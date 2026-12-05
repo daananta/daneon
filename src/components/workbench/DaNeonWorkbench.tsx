@@ -52,6 +52,7 @@ import {
 import { PanelState } from "@/components/ui/PanelState";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import { CoinPickerDropdown } from "./CoinPickerDropdown";
+import { DemoAccountButton } from "./DemoAccountButton";
 import {
   WalletConnectPopover,
   type ConnectedWalletState,
@@ -227,6 +228,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const requestSwapAmountPrefill = useWorkbenchStore(
     (s) => s.requestSwapAmountPrefill
   );
+  const setTradingMode = useWorkbenchStore((s) => s.setTradingMode);
   const hydrated = useWorkbenchStore((s) => s.hydrated);
   const hydrateFromStorage = useWorkbenchStore((s) => s.hydrateFromStorage);
 
@@ -1571,11 +1573,21 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             </button>
           </div>
 
+          <DemoAccountButton
+            hasConnectedWallet={wallet?.mode === "connected"}
+            onSwitchToLiveWallet={() => setWalletOpen(true)}
+          />
+
           <WalletConnectPopover
             wallet={wallet}
             open={walletOpen}
             onOpenChange={setWalletOpen}
-            onWalletChange={setWallet}
+            onWalletChange={(next) => {
+              setWallet(next);
+              if (next?.mode === "connected") {
+                setTradingMode("real");
+              }
+            }}
             onSimulateWallet={handleRunPrompt}
             externalInspectAddress={externalInspectWallet}
           />

@@ -1,11 +1,19 @@
 "use client";
 
 import { create } from "zustand";
+import {
+  createInitialPaperWallet,
+  loadPaperWallet,
+  resetPaperWallet,
+  savePaperWallet,
+  type PaperWalletState,
+} from "@/lib/paper-wallet";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
 
 export type ViewMode = "tiling" | "board";
 export type RightSidebarTab = "chat" | "saved";
+export type TradingMode = "demo" | "real";
 
 export interface SavedWorkspaceRecord {
   id?: string;
@@ -31,6 +39,7 @@ export const DOCK_LAYOUT_STORAGE_KEY = "daneon_dock_layout_v1";
 export const GRAPH_STORAGE_KEY = "daneon_whiteboard_graph_v2";
 export const WATCHLIST_STORAGE_KEY = "daneon_watchlist_v1";
 export const WORKSPACES_STORAGE_KEY = "daneon_workspaces_v1";
+export const TRADING_MODE_STORAGE_KEY = "daneon_trading_mode_v1";
 
 const EMPTY_GRAPH: WhiteboardGraphState = { nodes: [], edges: [] };
 
@@ -48,6 +57,8 @@ export interface WorkbenchStoreState {
   activeWorkspaceName: string;
   focusNodeRequest: FocusNodeRequest | null;
   swapAmountPrefill: SwapAmountPrefill | null;
+  tradingMode: TradingMode;
+  paperWallet: PaperWalletState;
   hydrated: boolean;
 
   setViewMode: (mode: ViewMode) => void;
@@ -69,6 +80,9 @@ export interface WorkbenchStoreState {
   setRightTab: (tab: RightSidebarTab) => void;
   requestFocusNode: (nodeId: string) => void;
   requestSwapAmountPrefill: (amountUsd: number) => void;
+  setTradingMode: (mode: TradingMode) => void;
+  setPaperWallet: (next: PaperWalletState) => void;
+  resetPaperWalletState: () => void;
   setSavedWorkspaces: (workspaces: SavedWorkspaceRecord[]) => void;
   setActiveWorkspaceName: (name: string) => void;
   hydrateFromStorage: () => void;
@@ -141,6 +155,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   activeWorkspaceName: "",
   focusNodeRequest: null,
   swapAmountPrefill: null,
+  tradingMode: "demo",
+  paperWallet: createInitialPaperWallet(),
   hydrated: false,
 
   setViewMode: (mode) => {
@@ -243,6 +259,28 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     });
   },
 
+  setTradingMode: (mode) => {
+    set({ tradingMode: mode });
+    const storage = getStorage();
+    if (storage) {
+      try {
+        storage.setItem(TRADING_MODE_STORAGE_KEY, mode);
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+  },
+
+  setPaperWallet: (next) => {
+    savePaperWallet(next);
+    set({ paperWallet: next });
+  },
+
+  resetPaperWalletState: () => {
+    const fresh = resetPaperWallet();
+    set({ paperWallet: fresh });
+  },
+
   setSavedWorkspaces: (workspaces) => {
     set({ savedWorkspaces: workspaces });
     writeStorageJson(WORKSPACES_STORAGE_KEY, workspaces);
@@ -261,9 +299,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
       if (savedMode === "tiling" || savedMode === "board") {
         patch.viewMode = savedMode;
       }
+      const savedTradingMode = storage.getItem(TRADING_MODE_STORAGE_KEY);
+      if (savedTradingMode === "demo" || savedTradingMode === "real") {
+        patch.tradingMode = savedTradingMode;
+      }
     } catch {
       // Ignore storage read errors
     }
+
+    patch.paperWallet = loadPaperWallet();
 
     const savedDock = readStorageJson(DOCK_LAYOUT_STORAGE_KEY);
     if (isPlainRecord(savedDock)) {

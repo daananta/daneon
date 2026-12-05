@@ -35,14 +35,10 @@ import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
 import {
   computePaperPortfolioStats,
-  createInitialPaperWallet,
   executePaperBuy,
   executePaperSell,
-  loadPaperWallet,
-  resetPaperWallet,
-  savePaperWallet,
-  type PaperWalletState,
 } from "@/lib/paper-wallet";
+import { useWorkbenchStore } from "@/store/workbenchStore";
 import {
   evaluatePreTradeVerdict,
   parseCoinGeckoAuthorityFlag,
@@ -177,13 +173,12 @@ export function TerminalRightStats({
   const [swapAmountInput, setSwapAmountInput] = useState<string>("200");
   const [copiedKey, setCopiedKey] = useState<"mint" | "pool" | null>(null);
 
-  // Paper Mode ($1,000 USDC Mainnet-verified) state — SSR-safe hydration
-  const [paperWallet, setPaperWallet] = useState<PaperWalletState>(() =>
-    createInitialPaperWallet()
-  );
-  const [swapModeOverride, setSwapModeOverride] = useState<
-    "demo" | "real" | null
-  >(null);
+  // Global Demo Mode & virtual balance from shared Zustand store
+  const swapMode = useWorkbenchStore((s) => s.tradingMode);
+  const paperWallet = useWorkbenchStore((s) => s.paperWallet);
+  const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
+  const resetPaperWalletState = useWorkbenchStore((s) => s.resetPaperWalletState);
+
   const [paperSide, setPaperSide] = useState<"buy" | "sell">("buy");
   const [paperSellAmountInput, setPaperSellAmountInput] = useState<string>("");
   const [paperExecuting, setPaperExecuting] = useState(false);
@@ -192,21 +187,6 @@ export function TerminalRightStats({
   >(null);
   const [prefillFlash, setPrefillFlash] = useState(false);
   const lastPrefillSeqRef = useRef<number>(0);
-
-  const swapMode: "demo" | "real" =
-    swapModeOverride ?? (walletProvider ? "real" : "demo");
-
-  useEffect(() => {
-    let active = true;
-    queueMicrotask(() => {
-      if (active) {
-        setPaperWallet(loadPaperWallet());
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     if (
@@ -754,15 +734,14 @@ export function TerminalRightStats({
     paperDangerConfirmScope === dangerConfirmKey;
 
   const handleResetPaperWallet = () => {
-    const fresh = resetPaperWallet();
-    setPaperWallet(fresh);
+    resetPaperWalletState();
     setPaperSellAmountInput("");
     setPaperDangerConfirmScope(null);
     setSwapAmountInput("200");
     toast.success(
       t(
-        "Đã đặt lại Ví Demo về $1,000 USDC",
-        "Demo Wallet reset to $1,000 USDC"
+        "Đã đặt lại số dư Demo về $1,000",
+        "Demo balance reset to $1,000"
       )
     );
   };
@@ -920,16 +899,15 @@ export function TerminalRightStats({
         if (!exec.ok) {
           throw new Error(exec.error);
         }
-        savePaperWallet(exec.state);
         setPaperWallet(exec.state);
         setPaperDangerConfirmScope(null);
         toast.success(
           t(
-            `Mua Demo +${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`,
-            `Paper Buy +${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`
+            `Đã mua ${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`,
+            `Bought ${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`
           ),
           {
-            description: `$${exec.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC · ${slotText} · ${cuText}`,
+            description: `$${exec.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC · ${slotText}`,
           }
         );
       } else {
@@ -947,7 +925,6 @@ export function TerminalRightStats({
         if (!exec.ok) {
           throw new Error(exec.error);
         }
-        savePaperWallet(exec.state);
         setPaperWallet(exec.state);
         setPaperSellAmountInput("");
         const pnlStr =
@@ -956,14 +933,15 @@ export function TerminalRightStats({
             : "";
         toast.success(
           t(
-            `Bán Demo +$${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
-            `Paper Sell +$${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
+            `Đã bán ${baseSymbol} · +$${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
+            `Sold ${baseSymbol} · +$${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
           ),
           {
-            description: `${slotText} · ${cuText}${pnlStr}`,
+            description: `${slotText}${pnlStr}`,
           }
         );
       }
+      void cuText;
     } catch (err) {
       const msg =
         err instanceof Error
@@ -1279,9 +1257,9 @@ export function TerminalRightStats({
         </div>
       </section>
 
-      {/* CARD 2: HOÁN ĐỔI JUPITER (DEMO $1,000 PAPER MODE | VÍ THẬT) & MÔ PHỎNG TX MAINNET */}
+      {/* CARD 2: HOÁN ĐỔI JUPITER (CHẾ ĐỘ DEMO / VÍ THẬT) */}
       <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="mb-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             <Route className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
             <span>{t("Hoán đổi Jupiter", "Jupiter Swap")}</span>
@@ -1293,86 +1271,56 @@ export function TerminalRightStats({
             )}
           </div>
 
-          {/* Segmented Mode Toggle: Demo $1,000 | Ví thật */}
-          <div className="nodrag nopan inline-flex rounded-[var(--radius-control)] border border-border bg-surface-1 p-0.5 text-[11px] font-medium">
-            <button
-              type="button"
-              data-testid="swap-mode-demo"
-              aria-pressed={swapMode === "demo"}
-              onClick={() => setSwapModeOverride("demo")}
-              className={`rounded px-2 py-0.5 transition-colors ${
-                swapMode === "demo"
-                  ? "bg-accent/15 font-semibold text-accent"
-                  : "text-zinc-400 hover:text-zinc-100"
-              }`}
+          {swapMode === "demo" && (
+            <span
+              data-testid="swap-demo-tag"
+              className="rounded-[var(--radius-control)] border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent"
             >
-              {t("Demo $1,000", "Demo $1,000")}
-            </button>
-            <button
-              type="button"
-              data-testid="swap-mode-real"
-              aria-pressed={swapMode === "real"}
-              onClick={() => setSwapModeOverride("real")}
-              className={`rounded px-2 py-0.5 transition-colors ${
-                swapMode === "real"
-                  ? "bg-surface-3 font-semibold text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-100"
-              }`}
-            >
-              {t("Ví thật", "Live Wallet")}
-            </button>
-          </div>
+              Demo
+            </span>
+          )}
         </div>
 
-        {/* Demo Mode Sub-Header: PAPER MODE Badge + Buy/Sell Tabs */}
+        {/* Clean Exchange-Grade Buy / Sell Tabs in Demo Mode */}
         {swapMode === "demo" && (
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="nodrag nopan inline-flex rounded-[var(--radius-control)] border border-border bg-surface-1 p-0.5 text-[11px] font-semibold">
-              <button
-                type="button"
-                data-testid="paper-side-buy"
-                aria-pressed={paperSide === "buy"}
-                onClick={() => {
-                  setPaperSide("buy");
-                  setPaperDangerConfirmScope(null);
-                }}
-                className={`rounded px-2.5 py-0.5 transition-colors ${
-                  paperSide === "buy"
-                    ? "bg-up/15 text-up"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
-              >
-                {t("Mua", "Buy")}
-              </button>
-              <button
-                type="button"
-                data-testid="paper-side-sell"
-                aria-pressed={paperSide === "sell"}
-                onClick={() => {
-                  setPaperSide("sell");
-                  setPaperDangerConfirmScope(null);
-                  if (heldActivePosition && !paperSellAmountInput) {
-                    setPaperSellAmountInput(
-                      String(Number(heldActivePosition.amount.toFixed(6)))
-                    );
-                  }
-                }}
-                className={`rounded px-2.5 py-0.5 transition-colors ${
-                  paperSide === "sell"
-                    ? "bg-down/15 text-down"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
-              >
-                {t("Bán", "Sell")}
-              </button>
-            </div>
-
-            <span
-              data-testid="paper-mode-badge"
-              className="inline-flex items-center rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-300"
+          <div className="nodrag nopan mb-2 grid grid-cols-2 gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              data-testid="paper-side-buy"
+              aria-pressed={paperSide === "buy"}
+              onClick={() => {
+                setPaperSide("buy");
+                setPaperDangerConfirmScope(null);
+              }}
+              className={`rounded py-1 transition-colors ${
+                paperSide === "buy"
+                  ? "bg-up/15 text-up"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
             >
-              PAPER MODE
-            </span>
+              {t("Mua", "Buy")}
+            </button>
+            <button
+              type="button"
+              data-testid="paper-side-sell"
+              aria-pressed={paperSide === "sell"}
+              onClick={() => {
+                setPaperSide("sell");
+                setPaperDangerConfirmScope(null);
+                if (heldActivePosition && !paperSellAmountInput) {
+                  setPaperSellAmountInput(
+                    String(Number(heldActivePosition.amount.toFixed(6)))
+                  );
+                }
+              }}
+              className={`rounded py-1 transition-colors ${
+                paperSide === "sell"
+                  ? "bg-down/15 text-down"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              {t("Bán", "Sell")}
+            </button>
           </div>
         )}
 
@@ -1459,11 +1407,12 @@ export function TerminalRightStats({
 
             {swapMode === "demo" && (
               <div className="mt-1 flex items-center justify-between font-mono text-[11px] tabular-nums text-zinc-400">
-                <span>{t("USDC Demo khả dụng:", "Demo USDC:")}</span>
+                <span>{t("Số dư:", "Balance:")}</span>
                 <span className="text-zinc-200">
                   ${paperWallet.usdcBalance.toLocaleString("en-US", {
                     maximumFractionDigits: 2,
-                  })}
+                  })}{" "}
+                  USDC
                 </span>
               </div>
             )}
@@ -1594,7 +1543,35 @@ export function TerminalRightStats({
           </div>
         )}
 
-        {/* Danger Token 2-Click Confirmation Gate in Paper Buy Mode */}
+        {/* Inline balance guard when pushed GenUI amount exceeds Demo balance */}
+        {swapMode === "demo" &&
+          paperSide === "buy" &&
+          parsedSwapAmount > paperWallet.usdcBalance + 1e-4 && (
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[11px] text-amber-200">
+              <span>
+                {t(
+                  `Vượt số dư ($${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })})`,
+                  `Exceeds balance ($${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })})`
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const maxUsdc = Math.max(
+                    1,
+                    Math.floor(paperWallet.usdcBalance * 100) / 100
+                  );
+                  setSwapAmountInput(String(maxUsdc));
+                  setPaperDangerConfirmScope(null);
+                }}
+                className="nodrag nopan shrink-0 rounded bg-amber-400/20 px-2 py-0.5 font-mono font-semibold text-amber-100 hover:bg-amber-400/30"
+              >
+                {t("Dùng Max", "Use Max")}
+              </button>
+            </div>
+          )}
+
+        {/* Danger Token 2-Click Confirmation Gate in Demo Buy Mode */}
         {awaitingDangerConfirm && (
           <div
             role="alert"
@@ -1605,8 +1582,8 @@ export function TerminalRightStats({
               <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-down" aria-hidden="true" />
               <span>
                 {t(
-                  "Token đang ở mức 🔴 NGUY HIỂM — Bấm Xác nhận để vẫn mua Demo.",
-                  "HIGH RISK Token — Click Confirm to proceed with Paper Buy."
+                  "Token rủi ro cao — Xác nhận tiếp tục mua?",
+                  "High-risk token — Confirm order?"
                 )}
               </span>
             </div>
@@ -1617,7 +1594,7 @@ export function TerminalRightStats({
                 onClick={() => void handleExecutePaperTrade(true)}
                 className="nodrag nopan inline-flex flex-1 items-center justify-center rounded-[var(--radius-control)] border border-down/50 bg-down/20 px-2 py-1 font-semibold text-red-100 transition-colors hover:bg-down/30 disabled:opacity-50"
               >
-                {t("Xác nhận vẫn mua Demo", "Confirm Paper Buy")}
+                {t("Xác nhận mua", "Confirm Buy")}
               </button>
               <button
                 type="button"
@@ -1662,11 +1639,13 @@ export function TerminalRightStats({
               disabled={
                 !canSimulateSwap ||
                 paperExecuting ||
+                (paperSide === "buy" &&
+                  parsedSwapAmount > paperWallet.usdcBalance + 1e-4) ||
                 (paperSide === "sell" &&
                   (!heldActivePosition || parsedSellAmount <= 0))
               }
               onClick={() => void handleExecutePaperTrade(false)}
-              className={`nodrag nopan inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              className={`nodrag nopan inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                 paperSide === "buy"
                   ? "bg-up text-zinc-950 hover:bg-up/90"
                   : "bg-down text-zinc-50 hover:bg-down/90"
@@ -1675,62 +1654,26 @@ export function TerminalRightStats({
               {paperExecuting ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>
-                    {t(
-                      "Đang xác thực trên Solana Mainnet...",
-                      "Verifying on Solana Mainnet..."
-                    )}
-                  </span>
+                  <span>{t("Đang đặt lệnh...", "Placing order...")}</span>
                 </>
               ) : (
-                <>
-                  <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {paperSide === "buy"
-                      ? t(
-                          "Mua Demo (Xác thực Mainnet)",
-                          "Paper Buy (Mainnet Verified)"
-                        )
-                      : t(
-                          "Bán Demo (Xác thực Mainnet)",
-                          "Paper Sell (Mainnet Verified)"
-                        )}
-                  </span>
-                </>
+                <span>
+                  {paperSide === "buy"
+                    ? t(`Mua ${baseSymbol}`, `Buy ${baseSymbol}`)
+                    : t(`Bán ${baseSymbol}`, `Sell ${baseSymbol}`)}
+                </span>
               )}
             </button>
 
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                data-testid="simulate-tx-btn"
-                disabled={!canSimulateSwap || simLoading || paperExecuting}
-                onClick={() => void handleSimulateSwap()}
-                className="nodrag nopan inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {simLoading ? (
-                  <>
-                    <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
-                    <span>{t("Đang chạy...", "Simulating...")}</span>
-                  </>
-                ) : (
-                  <>
-                    <FlaskConical className="h-3 w-3 text-accent" aria-hidden="true" />
-                    <span>{t("Mô phỏng TX", "Simulate TX")}</span>
-                  </>
-                )}
-              </button>
-
-              <a
-                href={jupiterSwapUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-white"
-              >
-                <span>{t("Mở Jupiter", "Open Jupiter")}</span>
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </a>
-            </div>
+            <a
+              href={jupiterSwapUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="nodrag nopan inline-flex w-full items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px] font-medium text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+            >
+              <span>{t("Mở trên Jupiter", "Open on Jupiter")}</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
           </div>
         ) : (
           <div className="mt-2 space-y-1.5">
@@ -1846,7 +1789,7 @@ export function TerminalRightStats({
           </div>
         )}
 
-        {/* Mini Paper Portfolio + Live-Ticking Real-Time PnL */}
+        {/* Mini Portfolio + Live-Ticking Real-Time PnL */}
         {swapMode === "demo" && (
           <div
             data-testid="paper-portfolio-card"
@@ -1854,16 +1797,17 @@ export function TerminalRightStats({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                {t("Danh mục Ví Demo", "Demo Portfolio")}
+                {t("Tài sản", "Portfolio")}
               </span>
               <button
                 type="button"
                 data-testid="paper-reset-btn"
                 onClick={handleResetPaperWallet}
-                className="nodrag nopan inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+                title={t("Đặt lại về $1,000 USDC", "Reset to $1,000 USDC")}
+                className="nodrag nopan inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                <span>Reset $1K</span>
+                <span>{t("Đặt lại", "Reset")}</span>
               </button>
             </div>
 
@@ -1967,15 +1911,15 @@ export function TerminalRightStats({
             >
               <summary className="font-medium text-zinc-300 hover:text-zinc-100">
                 {t(
-                  `Lịch sử lệnh Demo (${paperWallet.trades.length})`,
-                  `Demo Trade History (${paperWallet.trades.length})`
+                  `Lịch sử lệnh (${paperWallet.trades.length})`,
+                  `Order History (${paperWallet.trades.length})`
                 )}
               </summary>
               {paperWallet.trades.length === 0 ? (
                 <div className="mt-1.5 text-zinc-500">
                   {t(
-                    "Chưa có lệnh Demo nào. Thử Mua Demo để xác thực trực tiếp trên Solana Mainnet.",
-                    "No demo trades yet. Try a Paper Buy to verify directly on Solana Mainnet."
+                    "Chưa có lệnh nào.",
+                    "No orders placed yet."
                   )}
                 </div>
               ) : (
@@ -2027,8 +1971,8 @@ export function TerminalRightStats({
           </div>
         )}
 
-        {/* On-Chain Mainnet Simulation Receipt */}
-        {(simResult || simError) &&
+        {/* On-Chain Mainnet Simulation Receipt (Live Wallet dry-run or error) */}
+        {(simError || (swapMode === "real" && simResult)) &&
           (() => {
             const isOk = Boolean(simResult?.ok);
             const effectiveSimImpact =

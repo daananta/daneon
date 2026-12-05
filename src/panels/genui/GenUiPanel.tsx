@@ -146,11 +146,11 @@ export function GenUiPanel({
           <h3 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
             {title}
           </h3>
-          <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @md:inline-block">
+          <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @xl:inline-block">
             {effectiveSpec.badge}
           </span>
           {livePool && (
-            <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @lg:inline-block">
+            <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @2xl:inline-block">
               {livePool.baseSymbol}/{livePool.quoteSymbol}{" "}
               {formatTokenPrice(livePool.priceUsd)}
             </span>
@@ -159,26 +159,33 @@ export function GenUiPanel({
 
         <div className="nodrag nopan flex shrink-0 items-center gap-1.5">
           {onApplyAmountToSwap && primaryCapitalUsd !== null && (
-            <button
-              type="button"
-              data-testid="genui-apply-swap-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                onApplyAmountToSwap(primaryCapitalUsd, livePool?.address);
-              }}
-              className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+            <UiTooltip
+              content={t(
+                `Đẩy $${Math.round(primaryCapitalUsd).toLocaleString("en-US")} sang khung Hoán đổi Jupiter`,
+                `Push $${Math.round(primaryCapitalUsd).toLocaleString("en-US")} to Jupiter Swap`
+              )}
             >
-              <ArrowRightLeft
-                className="h-3.5 w-3.5 shrink-0 text-accent"
-                aria-hidden="true"
-              />
-              <span className="whitespace-nowrap font-mono tabular-nums">
-                {t(
-                  `Áp dụng $${Math.round(primaryCapitalUsd).toLocaleString("en-US")} vào Swap`,
-                  `Apply $${Math.round(primaryCapitalUsd).toLocaleString("en-US")} to Swap`
-                )}
-              </span>
-            </button>
+              <button
+                type="button"
+                data-testid="genui-apply-swap-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onApplyAmountToSwap(primaryCapitalUsd, livePool?.address);
+                }}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+              >
+                <ArrowRightLeft
+                  className="h-3 w-3 shrink-0 text-accent"
+                  aria-hidden="true"
+                />
+                <span className="whitespace-nowrap font-mono tabular-nums">
+                  {t(
+                    `Swap $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}`,
+                    `Swap $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}`
+                  )}
+                </span>
+              </button>
+            </UiTooltip>
           )}
           {onOpenExecutionFlow && (
             <button

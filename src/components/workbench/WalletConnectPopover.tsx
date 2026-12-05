@@ -28,6 +28,7 @@ import {
 } from "@/lib/solana-wallet-client";
 import { formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import { useWorkbenchStore } from "@/store/workbenchStore";
 
 export interface ConnectedWalletState {
   address: string;
@@ -55,6 +56,9 @@ export function WalletConnectPopover({
   externalInspectAddress,
 }: WalletConnectPopoverProps) {
   const { locale, t } = useLanguage();
+  const tradingMode = useWorkbenchStore((s) => s.tradingMode);
+  const setTradingMode = useWorkbenchStore((s) => s.setTradingMode);
+  const paperWallet = useWorkbenchStore((s) => s.paperWallet);
   const [detectedWallets, setDetectedWallets] = useState<DetectedSolanaWallet[]>([]);
   const [addressInput, setAddressInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -318,6 +322,49 @@ export function WalletConnectPopover({
           </div>
 
           <div className="daneon-scroll max-h-[75vh] space-y-3 overflow-y-auto p-3 text-xs">
+            {/* Quick Demo Account Row */}
+            <section className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      tradingMode === "demo" ? "bg-up" : "bg-zinc-500"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{t("Chế độ Demo", "Demo Mode")}</span>
+                </div>
+                <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-400">
+                  {t(
+                    `Số dư khả dụng: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
+                    `Available: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = tradingMode === "demo" ? "real" : "demo";
+                  setTradingMode(next);
+                  if (next === "demo") {
+                    onOpenChange(false);
+                    toast.success(
+                      t("Đã bật chế độ Demo", "Demo Mode enabled")
+                    );
+                  }
+                }}
+                className={`shrink-0 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  tradingMode === "demo"
+                    ? "border-accent/40 bg-accent/15 text-accent hover:bg-accent/20"
+                    : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:text-white"
+                }`}
+              >
+                {tradingMode === "demo"
+                  ? t("Đang bật", "Active")
+                  : t("Dùng Demo", "Use Demo")}
+              </button>
+            </section>
+
             {/* Section 1: Browser Wallets */}
             <section>
               <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">

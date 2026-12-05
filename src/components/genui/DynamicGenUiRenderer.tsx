@@ -1300,10 +1300,10 @@ export function DynamicGenUiRenderer({
   );
 
   return (
-    <div className="@container relative flex min-h-full w-full flex-col @2xl:h-full">
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 @2xl:grid-cols-[240px_minmax(0,1fr)] @2xl:overflow-hidden">
-        {/* LEFT COLUMN: Clean Sliders Card ONLY */}
-        <div className="flex min-w-0 flex-col gap-2.5 @2xl:min-h-0 @2xl:overflow-y-auto @2xl:pr-0.5 daneon-scroll">
+    <div className="@container relative flex min-h-full w-full flex-col @xl:h-full">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 @xl:grid-cols-[208px_minmax(0,1fr)] @xl:overflow-hidden @3xl:grid-cols-[236px_minmax(0,1fr)]">
+        {/* LEFT COLUMN: Clean Sliders Card (falls below results on ultra-narrow <576px so live KPIs stay visible!) */}
+        <div className="order-2 flex min-w-0 flex-col gap-2.5 @xl:order-1 @xl:min-h-0 @xl:overflow-y-auto @xl:pr-0.5 daneon-scroll">
           <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3">
             <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
@@ -1360,14 +1360,14 @@ export function DynamicGenUiRenderer({
           </div>
 
           {formulaAuditOpen && (
-            <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3 text-xs @2xl:hidden">
+            <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3 text-xs @xl:hidden">
               {formulaAuditContent}
             </div>
           )}
         </div>
 
         {/* RIGHT COLUMN: Verdict Banner -> Unwrapped KPI Grid -> Charts & Tables */}
-        <div className="@container flex min-w-0 flex-1 flex-col gap-3 @2xl:min-h-0 @2xl:overflow-y-auto @2xl:pr-0.5 daneon-scroll">
+        <div className="@container order-1 flex min-w-0 flex-1 flex-col gap-3 @xl:order-2 @xl:min-h-0 @xl:overflow-y-auto @xl:pr-0.5 daneon-scroll">
           {activeAlerts.length > 0 && (
             <div className="flex flex-col gap-2">
               {activeAlerts.slice(0, 1).map((alert) => (
@@ -1411,11 +1411,11 @@ export function DynamicGenUiRenderer({
         </div>
       </div>
 
-      {/* Inline Formula Audit Overlay (@2xl+) */}
+      {/* Inline Formula Audit Overlay (@xl+) */}
       {formulaAuditOpen && (
         <div
           onClick={() => setFormulaAuditOpen(false)}
-          className="hidden @2xl:absolute @2xl:inset-0 @2xl:z-30 @2xl:flex @2xl:items-center @2xl:justify-center @2xl:rounded-[var(--radius-panel)] @2xl:bg-surface-0/85 @2xl:p-5 @2xl:backdrop-blur-sm"
+          className="hidden @xl:absolute @xl:inset-0 @xl:z-30 @xl:flex @xl:items-center @xl:justify-center @xl:rounded-[var(--radius-panel)] @xl:bg-surface-0/85 @xl:p-5 @xl:backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}

@@ -156,6 +156,7 @@ export function PanelRenderer({
           walletProvider={walletProvider}
           onOpenWalletConnect={onOpenWalletConnect}
           onFocusNode={onFocusNode}
+          onApplyAmountToSwap={onApplyAmountToSwap}
         />
       );
 

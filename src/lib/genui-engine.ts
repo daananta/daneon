@@ -669,7 +669,17 @@ export function buildGenUiMarketContext(pool: SolanaPool | null, extras?: GenUiM
 }
 
 export function formatGenUiValue(value: number, format: GenUiValueFormat): string {
-  const v = finite(value);
+  const raw = finite(value);
+  const absRaw = Math.abs(raw);
+  const zeroThreshold =
+    format === "usd" || format === "usd_signed"
+      ? 0.005
+      : format === "pct" || format === "pct_signed"
+        ? 0.05
+        : format === "vnd"
+          ? 0.5
+          : 1e-9;
+  const v = absRaw < zeroThreshold ? 0 : raw;
   const abs = Math.abs(v);
   const neg = v < 0 ? "-" : "";
   const signed = v > 0 ? "+" : v < 0 ? "-" : "";

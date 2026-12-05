@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  ArrowRightLeft,
   CheckCircle2,
   Circle,
   ExternalLink,
@@ -32,6 +33,7 @@ import type {
 } from "@/lib/protocol-simulate";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
+import { useWorkbenchStore } from "@/store/workbenchStore";
 import type { WhiteboardNodeItem } from "@/whiteboard/types";
 
 export interface ExecutionFlowPanelProps {
@@ -43,6 +45,7 @@ export interface ExecutionFlowPanelProps {
   walletProvider?: SolanaInjectedProvider | null;
   onOpenWalletConnect?: () => void;
   onFocusNode?: (nodeId: string) => void;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
 }
 
 type StepRunStatus = "idle" | "running" | "ok" | "warn" | "error";
@@ -103,9 +106,11 @@ export function ExecutionFlowPanel({
   walletProvider,
   onOpenWalletConnect,
   onFocusNode,
+  onApplyAmountToSwap,
 }: ExecutionFlowPanelProps) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
+  const tradingMode = useWorkbenchStore((s) => s.tradingMode);
 
   const [stepStates, setStepStates] = useState<Record<string, StepRunState>>({});
   const [runAllBusy, setRunAllBusy] = useState(false);
@@ -498,7 +503,7 @@ export function ExecutionFlowPanel({
       </div>
 
       {/* Scrollable Step Cards Body */}
-      <div className="daneon-scroll min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
+      <div className="daneon-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
         {resolvedSteps.map(({ step, live }) => {
           const state = stepStates[step.id] ?? { status: "idle" as StepRunStatus };
           const res = state.response;
@@ -626,16 +631,41 @@ export function ExecutionFlowPanel({
                   </button>
                 )}
 
-                {step.protocol === "jupiter" && !canSignSwap && onOpenWalletConnect && (
-                  <button
-                    type="button"
-                    onClick={onOpenWalletConnect}
-                    className="nodrag nopan inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-white"
-                  >
-                    <Wallet className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                    <span>{t("Kết nối ví để ký", "Connect Wallet")}</span>
-                  </button>
-                )}
+                {step.protocol === "jupiter" &&
+                  !canSignSwap &&
+                  tradingMode === "demo" &&
+                  onApplyAmountToSwap && (
+                    <button
+                      type="button"
+                      data-testid={`exec-push-swap-${step.stepNumber}`}
+                      onClick={() =>
+                        onApplyAmountToSwap(live.amountUsd, resolvedPool.address)
+                      }
+                      className="nodrag nopan inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-2.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-up/90"
+                    >
+                      <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="font-mono tabular-nums">
+                        {t(
+                          `Swap $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
+                          `Swap $${Math.round(live.amountUsd).toLocaleString("en-US")}`
+                        )}
+                      </span>
+                    </button>
+                  )}
+
+                {step.protocol === "jupiter" &&
+                  !canSignSwap &&
+                  tradingMode !== "demo" &&
+                  onOpenWalletConnect && (
+                    <button
+                      type="button"
+                      onClick={onOpenWalletConnect}
+                      className="nodrag nopan inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                    >
+                      <Wallet className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                      <span>{t("Kết nối ví để ký", "Connect Wallet")}</span>
+                    </button>
+                  )}
 
                 <a
                   href={res?.deepLinkUrl || step.deepLinkUrl}
