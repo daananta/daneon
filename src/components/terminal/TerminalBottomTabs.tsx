@@ -735,9 +735,12 @@ export function TerminalBottomTabs({
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-surface-1">
-      {/* Tab Navigation Strip */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border bg-surface-1 px-2.5">
-        <div role="tablist" className="flex min-w-0 items-center gap-1">
+      {/* Tab Navigation Strip — tabs scroll cleanly in flex-1 slot, right (i) & refresh NEVER collide */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-1 px-2.5">
+        <div
+          role="tablist"
+          className="daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        >
           {tabs.map(({ key, label, Icon, badge }) => {
             const active = activeTab === key;
             return (
@@ -747,13 +750,13 @@ export function TerminalBottomTabs({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveTab(key)}
-                className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
                   active
                     ? "bg-accent/15 text-accent"
                     : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{label}</span>
                 {badge && (
                   <span className="rounded bg-surface-2 px-1.5 font-mono text-[11px] tabular-nums text-zinc-400">
@@ -765,7 +768,7 @@ export function TerminalBottomTabs({
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5 border-l border-border/60 pl-2">
           {(poolDataLoading || marketsLoading) && (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
           )}
@@ -792,8 +795,8 @@ export function TerminalBottomTabs({
         {/* TAB 1: TRANSACTIONS */}
         {activeTab === "transactions" && (
           <div className="flex h-full flex-col overflow-hidden">
-            <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-2.5">
-              <div className="flex items-center gap-1">
+            <div className="flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5">
+              <div className="daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
                 {(
                   [
                     { key: "all", label: t("Tất cả", "All") },
@@ -806,7 +809,7 @@ export function TerminalBottomTabs({
                     key={item.key}
                     type="button"
                     onClick={() => setTradeFilter(item.key)}
-                    className={`nodrag nopan rounded-[var(--radius-control)] px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    className={`nodrag nopan shrink-0 whitespace-nowrap rounded-[var(--radius-control)] px-2 py-0.5 text-[11px] font-medium transition-colors ${
                       tradeFilter === item.key
                         ? "bg-accent/15 text-accent"
                         : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
@@ -817,7 +820,7 @@ export function TerminalBottomTabs({
                 ))}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <div className="relative flex items-center">
                   <Filter
                     className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500"
@@ -827,8 +830,8 @@ export function TerminalBottomTabs({
                     type="text"
                     value={walletFilter}
                     onChange={(e) => setWalletFilter(e.target.value)}
-                    placeholder={t("Lọc địa chỉ ví...", "Filter maker...")}
-                    className="nodrag nopan h-6 w-36 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none"
+                    placeholder={t("Lọc ví...", "Filter wallet...")}
+                    className="nodrag nopan h-6 w-32 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none sm:w-36"
                   />
                   {walletFilter && (
                     <button
@@ -1630,8 +1633,8 @@ export function TerminalBottomTabs({
         {/* TAB 5: SOLANA SCREENER (MARKETS) */}
         {activeTab === "screener" && (
           <div className="flex h-full flex-col overflow-hidden">
-            <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-2.5">
-              <div className="flex items-center gap-1">
+            <div className="flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5">
+              <div className="daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
                 {(
                   [
                     {
@@ -1646,7 +1649,7 @@ export function TerminalBottomTabs({
                     key={cat.key}
                     type="button"
                     onClick={() => setMarketCategory(cat.key)}
-                    className={`nodrag nopan rounded-[var(--radius-control)] px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    className={`nodrag nopan shrink-0 whitespace-nowrap rounded-[var(--radius-control)] px-2 py-0.5 text-[11px] font-medium transition-colors ${
                       marketCategory === cat.key
                         ? "bg-accent/15 text-accent"
                         : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
@@ -1657,7 +1660,7 @@ export function TerminalBottomTabs({
                 ))}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <div className="relative flex items-center">
                   <Search
                     className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500"
@@ -1667,8 +1670,8 @@ export function TerminalBottomTabs({
                     type="text"
                     value={marketSearch}
                     onChange={(e) => setMarketSearch(e.target.value)}
-                    placeholder={t("Tìm coin hoặc mã...", "Search coin...")}
-                    className="nodrag nopan h-6 w-36 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none"
+                    placeholder={t("Tìm coin...", "Search coin...")}
+                    className="nodrag nopan h-6 w-32 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none sm:w-36"
                   />
                   {marketSearch && (
                     <button

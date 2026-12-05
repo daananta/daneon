@@ -34,6 +34,8 @@ interface PlannerTurn {
   id: string;
   role: "user" | "assistant";
   text: string;
+  textVi?: string;
+  textEn?: string;
   toolTrace?: AgentToolStep[];
   plannerSource?: "llm" | "local";
   newlyAddedCount?: number;
@@ -133,41 +135,44 @@ export function RightAiChatPane({
         timestamp: nowTime,
       };
       const outcome = onRunSlashCommandRef.current(instantCmd);
-      const isVi = localeRef.current === "vi";
-      const fallbackReply =
+      const replyVi =
         instantCmd.kind === "compare"
           ? instantCmd.preset === "ai-meme"
-            ? isVi
-              ? "Đã mở ngay bảng so sánh Top 3 Memecoin hệ AI Solana."
-              : "Opened Top 3 Solana AI meme comparison."
+            ? "Đã mở ngay bảng so sánh Top 3 Memecoin hệ AI Solana."
             : instantCmd.preset === "rwa"
-              ? isVi
-                ? "Đã mở bảng so sánh Top 3 tài sản RWA Solana."
-                : "Opened Top 3 Solana RWA comparison."
-              : isVi
-                ? `Đã mở so sánh ${instantCmd.symbols.join(" · ") || "Top Solana"}.`
-                : `Opened comparison for ${instantCmd.symbols.join(" · ") || "Top Solana"}.`
+              ? "Đã mở bảng so sánh Top 3 tài sản RWA Solana."
+              : `Đã mở so sánh ${instantCmd.symbols.join(" · ") || "Top Solana"}.`
           : instantCmd.kind === "whale"
-            ? isVi
-              ? `Đã mở phân tích Cá voi & Nến đột biến ${instantCmd.symbol || "hiện tại"}.`
-              : `Opened Whale & Spike analysis for ${instantCmd.symbol || "active pool"}.`
+            ? `Đã mở phân tích Cá voi & Nến đột biến ${instantCmd.symbol || "hiện tại"}.`
             : instantCmd.kind === "save"
-              ? isVi
-                ? `Đã lưu workspace "${instantCmd.name}".`
-                : `Saved workspace "${instantCmd.name}".`
+              ? `Đã lưu workspace "${instantCmd.name}".`
               : instantCmd.kind === "load"
-                ? isVi
-                  ? `Đã mở workspace "${instantCmd.name}".`
-                  : `Loaded workspace "${instantCmd.name}".`
-                : isVi
-                  ? "Đã đặt lại bố cục SOL/USDC mặc định."
-                  : "Reset layout to default SOL/USDC terminal.";
+                ? `Đã mở workspace "${instantCmd.name}".`
+                : "Đã đặt lại bố cục SOL/USDC mặc định.";
+      const replyEn =
+        instantCmd.kind === "compare"
+          ? instantCmd.preset === "ai-meme"
+            ? "Opened Top 3 Solana AI meme comparison."
+            : instantCmd.preset === "rwa"
+              ? "Opened Top 3 Solana RWA comparison."
+              : `Opened comparison for ${instantCmd.symbols.join(" · ") || "Top Solana"}.`
+          : instantCmd.kind === "whale"
+            ? `Opened Whale & Catalyst analysis for ${instantCmd.symbol || "active pool"}.`
+            : instantCmd.kind === "save"
+              ? `Saved workspace "${instantCmd.name}".`
+              : instantCmd.kind === "load"
+                ? `Loaded workspace "${instantCmd.name}".`
+                : "Reset layout to default SOL/USDC terminal.";
+      const isVi = localeRef.current === "vi";
+      const fallbackReply = isVi ? replyVi : replyEn;
 
       turnSeqRef.current += 1;
       const aTurn: PlannerTurn = {
         id: `a-${turnSeqRef.current}`,
         role: "assistant",
         text: typeof outcome === "string" && outcome.trim() ? outcome : fallbackReply,
+        textVi: replyVi,
+        textEn: replyEn,
         plannerSource: "local",
         timestamp: nowTime,
       };
@@ -493,7 +498,11 @@ export function RightAiChatPane({
                       : "border border-border bg-surface-2 text-zinc-200"
                   }`}
                 >
-                  <p className="whitespace-pre-wrap break-words">{turn.text}</p>
+                  <p className="whitespace-pre-wrap break-words">
+                    {locale === "vi"
+                      ? (turn.textVi ?? turn.text)
+                      : (turn.textEn ?? turn.text)}
+                  </p>
 
                   {turn.toolTrace && turn.toolTrace.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1 border-t border-border pt-2">

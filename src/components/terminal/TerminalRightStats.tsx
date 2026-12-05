@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
   Check,
@@ -119,26 +120,37 @@ export function TerminalRightStats({
   const [swapAmountInput, setSwapAmountInput] = useState<string>("1000");
   const [copiedKey, setCopiedKey] = useState<"mint" | "pool" | null>(null);
 
-  const [jupiterQuote, setJupiterQuote] = useState<JupiterLiveQuote | null>(null);
+  const [jupiterQuoteState, setJupiterQuoteState] = useState<{
+    key: string;
+    quote: JupiterLiveQuote;
+  } | null>(null);
   const [jupiterLoading, setJupiterLoading] = useState(false);
-  const [jupiterError, setJupiterError] = useState<string | null>(null);
+  const [jupiterErrorState, setJupiterErrorState] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
   const [quoteRetryTick, setQuoteRetryTick] = useState(0);
 
   const [swapSigning, setSwapSigning] = useState(false);
-  const [swapStatus, setSwapStatus] = useState<{
+  const [swapStatusState, setSwapStatusState] = useState<{
+    key: string;
     kind: "success" | "error";
     message: string;
     signature?: string;
   } | null>(null);
 
-  const [solanaIntel, setSolanaIntel] = useState<SolanaIntelPayload | null>(null);
-  const [intelLoading, setIntelLoading] = useState(false);
-  const [intelError, setIntelError] = useState<string | null>(null);
-  const [intelRetryTick, setIntelRetryTick] = useState(0);
   const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
 
   const poolAddress = poolDetail?.address ?? pool?.address ?? "";
   const baseMint = poolDetail?.baseToken.address ?? pool?.baseMint ?? "";
+  const quoteScopeKey = `${poolAddress}:${baseMint}`;
+
+  const jupiterQuote =
+    jupiterQuoteState?.key === quoteScopeKey ? jupiterQuoteState.quote : null;
+  const jupiterError =
+    jupiterErrorState?.key === quoteScopeKey ? jupiterErrorState.message : null;
+  const swapStatus =
+    swapStatusState?.key === quoteScopeKey ? swapStatusState : null;
   const baseSymbol = poolDetail?.baseToken.symbol ?? pool?.baseSymbol ?? "TOKEN";
   const reserveUsd = poolDetail?.reserveUsd ?? pool?.reserveUsd ?? 500_000;
   const feeTierBps = poolDetail?.feeTierBps ?? pool?.feeTierBps ?? 25;
@@ -167,13 +179,14 @@ export function TerminalRightStats({
     return Math.min(1_000_000, Math.max(1, num));
   })();
 
-  // Live Jupiter Quote fetch (debounced on amount/pool changes)
+  // Live Jupiter Quote fetch (debounced on amount/pool changes; scoped by pool:mint so coin switches never flash stale quotes)
   useEffect(() => {
     if (!open || !baseMint) return;
     const controller = new AbortController();
+    const targetScope = quoteScopeKey;
     const timer = setTimeout(() => {
       setJupiterLoading(true);
-      setJupiterError(null);
+      setJupiterErrorState((prev) => (prev?.key === targetScope ? null : prev));
       const qs = new URLSearchParams({
         outputMint: baseMint,
         amountUsd: String(Math.round(parsedSwapAmount)),
@@ -187,14 +200,14 @@ export function TerminalRightStats({
           if (!res.ok || !data?.quote) {
             throw new Error(data?.error || `HTTP ${res.status}`);
           }
-          setJupiterQuote(data.quote);
+          setJupiterQuoteState({ key: targetScope, quote: data.quote });
           setLastFetchedAt(Date.now());
         })
         .catch((err) => {
           if ((err as { name?: string })?.name === "AbortError") return;
           const msg =
             err instanceof Error ? err.message : "Jupiter quote unavailable";
-          setJupiterError(msg);
+          setJupiterErrorState({ key: targetScope, message: msg });
           if (quoteRetryTick > 0) {
             toast.error(
               t("Lỗi lấy báo giá Jupiter", "Jupiter quote failed"),
@@ -211,50 +224,42 @@ export function TerminalRightStats({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [open, baseMint, parsedSwapAmount, reserveUsd, feeTierBps, quoteRetryTick, t]);
+  }, [
+    open,
+    baseMint,
+    quoteScopeKey,
+    parsedSwapAmount,
+    reserveUsd,
+    feeTierBps,
+    quoteRetryTick,
+    t,
+  ]);
 
-  // Live Solana RPC + CoinGecko Security Audit fetch
-  useEffect(() => {
-    if (!open || !baseMint || !poolAddress) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      setIntelLoading(true);
-      setIntelError(null);
+  // Shared TanStack Query for Solana RPC + CoinGecko Security Audit (identical cache key with Board View compact card)
+  const intelQuery = useQuery<SolanaIntelPayload>({
+    queryKey: ["solana-intel", baseMint],
+    enabled: Boolean(open && baseMint && poolAddress),
+    staleTime: 60_000,
+    queryFn: async ({ signal }) => {
       const qs = new URLSearchParams({
         mint: baseMint,
         pool: poolAddress,
         symbol: baseSymbol,
       });
+      const res = await fetch(`/api/solana-intel?${qs.toString()}`, { signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as SolanaIntelPayload;
+    },
+  });
 
-      fetch(`/api/solana-intel?${qs.toString()}`, { signal: controller.signal })
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = (await res.json()) as SolanaIntelPayload;
-          setSolanaIntel(data);
-          setLastFetchedAt(Date.now());
-        })
-        .catch((err) => {
-          if ((err as { name?: string })?.name === "AbortError") return;
-          const msg =
-            err instanceof Error ? err.message : "Security audit unavailable";
-          setIntelError(msg);
-          if (intelRetryTick > 0) {
-            toast.error(
-              t("Lỗi kiểm tra bảo mật on-chain", "On-chain security check failed"),
-              { description: msg }
-            );
-          }
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setIntelLoading(false);
-        });
-    }, 0);
-
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [open, baseMint, poolAddress, baseSymbol, intelRetryTick, t]);
+  const solanaIntel = intelQuery.data ?? null;
+  const intelLoading = intelQuery.isFetching;
+  const intelError =
+    intelQuery.error instanceof Error
+      ? intelQuery.error.message
+      : intelQuery.isError
+        ? "Security audit unavailable"
+        : null;
 
   const handleCopy = async (text: string, key: "mint" | "pool") => {
     if (!text) return;
@@ -284,7 +289,8 @@ export function TerminalRightStats({
       return;
     }
     setSwapSigning(true);
-    setSwapStatus(null);
+    setSwapStatusState(null);
+    const targetScope = quoteScopeKey;
     try {
       const amountRaw = String(
         Math.max(1_000_000, Math.round(parsedSwapAmount * 1_000_000))
@@ -329,7 +335,8 @@ export function TerminalRightStats({
           )
         : t("Đã ký giao dịch trên ví", "Swap signed in wallet");
 
-      setSwapStatus({
+      setSwapStatusState({
+        key: targetScope,
         kind: "success",
         message: msg,
         signature: signature || undefined,
@@ -343,7 +350,7 @@ export function TerminalRightStats({
               "Đã hủy hoặc từ chối ký trên ví",
               "Swap cancelled or rejected in wallet"
             );
-      setSwapStatus({ kind: "error", message: msg });
+      setSwapStatusState({ key: targetScope, kind: "error", message: msg });
       toast.error(t("Hoán đổi Jupiter thất bại", "Jupiter swap failed"), {
         description: msg,
       });
@@ -387,7 +394,16 @@ export function TerminalRightStats({
   const permDelegate = onChain?.extensions?.permanentDelegate ?? null;
   const top10Pct = onChain?.top10SupplyPct ?? cgSafety?.top10HolderPct ?? null;
 
-  const effectiveUpdatedAt = updatedAt ?? lastFetchedAt;
+  const effectiveUpdatedAt =
+    updatedAt ?? (intelQuery.dataUpdatedAt || lastFetchedAt || null);
+  const formattedCreatedDate = formatUtcShortDate(poolCreatedAt);
+  const routeLabelText =
+    jupiterQuote?.routePlan && jupiterQuote.routePlan.length > 0
+      ? jupiterQuote.routePlan
+          .slice(0, 2)
+          .map((h) => h.dexLabel)
+          .join(" → ")
+      : (poolDetail?.dexName ?? pool?.dexName ?? t("Trực tiếp", "Direct"));
 
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
     return [
@@ -586,12 +602,15 @@ export function TerminalRightStats({
               {formatCompactSupply(circulatingSupply)}
             </div>
           </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+          <div className="min-w-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
             <div className="truncate font-sans text-[11px] text-zinc-500">
               {t("Tạo pool", "Created")}
             </div>
-            <div className="mt-0.5 truncate font-semibold text-zinc-200">
-              {formatUtcShortDate(poolCreatedAt)}
+            <div
+              title={formattedCreatedDate}
+              className="mt-0.5 truncate font-semibold text-zinc-200"
+            >
+              {formattedCreatedDate}
             </div>
           </div>
         </div>
@@ -665,7 +684,15 @@ export function TerminalRightStats({
             compact
             title={t("Lỗi đọc bảo mật RPC", "RPC audit failed")}
             description={intelError}
-            onRetry={() => setIntelRetryTick((v) => v + 1)}
+            onRetry={() => {
+              void intelQuery.refetch().then((res) => {
+                if (res.isError) {
+                  toast.error(
+                    t("Lỗi kiểm tra bảo mật on-chain", "On-chain security check failed")
+                  );
+                }
+              });
+            }}
           />
         ) : (
           <>
@@ -800,20 +827,16 @@ export function TerminalRightStats({
                 </span>
               </div>
 
-              <div className="flex items-center gap-1 overflow-hidden text-[11px] text-zinc-400">
+              <div className="flex min-w-0 items-center gap-1 overflow-hidden text-[11px] text-zinc-400">
                 <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-zinc-300">
                   USDC
                 </span>
                 <ArrowRight className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
-                <span className="truncate rounded border border-border bg-surface-2 px-1.5 py-0.5 text-accent">
-                  {jupiterQuote?.routePlan && jupiterQuote.routePlan.length > 0
-                    ? jupiterQuote.routePlan
-                        .slice(0, 2)
-                        .map((h) => h.dexLabel)
-                        .join(" → ")
-                    : (poolDetail?.dexName ??
-                        pool?.dexName ??
-                        t("Trực tiếp", "Direct"))}
+                <span
+                  title={routeLabelText}
+                  className="min-w-0 flex-1 truncate rounded border border-border bg-surface-2 px-1.5 py-0.5 text-accent"
+                >
+                  {routeLabelText}
                 </span>
                 <ArrowRight className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
                 <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-zinc-100">

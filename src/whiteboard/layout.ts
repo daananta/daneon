@@ -11,20 +11,21 @@ import type {
   WhiteboardNodeParams,
 } from "./types";
 
-export const NODE_WIDTH = 272;
-export const NODE_HEIGHT = 186;
+export const NODE_WIDTH = 380;
+export const NODE_HEIGHT = 248;
 export const POOL_ROOT_WIDTH = 420;
 export const POOL_ROOT_HEIGHT = 272;
 export const CUSTOM_CALC_WIDTH = 292;
 export const CUSTOM_CALC_HEIGHT = 248;
 export const GENUI_APP_WIDTH = 420;
 export const GENUI_APP_HEIGHT = 286;
-export const EXPANDED_POOL_WIDTH = 1280;
-export const EXPANDED_POOL_HEIGHT = 680;
-export const EXPANDED_GENUI_WIDTH = 1280;
-export const EXPANDED_GENUI_HEIGHT = 680;
+export const EXPANDED_POOL_WIDTH = 1180;
+export const EXPANDED_POOL_HEIGHT = 820;
+export const EXPANDED_GENUI_WIDTH = 1120;
+export const EXPANDED_GENUI_HEIGHT = 640;
 export const COMPACT_INTEL_WIDTH = 420;
 export const COMPACT_INTEL_HEIGHT = 272;
+export const COMPACT_BOARD_CARD_HEIGHT = 255;
 export const NODE_COLLAPSED_HEIGHT = 56;
 
 export function getMinNodeDimensions(kind: WhiteboardNodeKind): {
@@ -40,20 +41,26 @@ export function getMinNodeDimensions(kind: WhiteboardNodeKind): {
 export function getBoardPanelDimensions(
   node: Pick<
     WhiteboardNodeItem,
-    "kind" | "collapsed" | "expanded" | "width" | "height"
+    "kind" | "collapsed" | "expanded" | "boardExpanded" | "width" | "height"
   >
 ): { width: number; height: number } {
-  const isMinimized = Boolean(node.collapsed) || node.expanded === false;
+  const isBoardExpanded = Boolean(node.boardExpanded);
 
-  if (isMinimized) {
-    const defaultW =
-      node.kind === "pool-root"
-        ? POOL_ROOT_WIDTH
-        : node.kind === "genui-app"
-          ? GENUI_APP_WIDTH
-          : COMPACT_INTEL_WIDTH;
+  if (!isBoardExpanded) {
+    const isWideCompact =
+      node.kind === "pool-root" ||
+      node.kind === "genui-app" ||
+      node.kind === "whale-catalyst" ||
+      node.kind === "multi-compare";
+    const defaultW = isWideCompact ? POOL_ROOT_WIDTH : NODE_WIDTH;
     const defaultH =
-      node.kind === "genui-app" ? GENUI_APP_HEIGHT : POOL_ROOT_HEIGHT;
+      node.kind === "genui-app"
+        ? 266
+        : node.kind === "whale-catalyst"
+          ? 234
+          : isWideCompact
+            ? COMPACT_BOARD_CARD_HEIGHT
+            : NODE_HEIGHT;
     return {
       width:
         typeof node.width === "number" &&
@@ -64,7 +71,7 @@ export function getBoardPanelDimensions(
       height:
         typeof node.height === "number" &&
         Number.isFinite(node.height) &&
-        node.height >= 220
+        node.height >= 210
           ? Math.round(node.height)
           : defaultH,
     };
@@ -72,12 +79,12 @@ export function getBoardPanelDimensions(
 
   const defaultDims =
     node.kind === "pool-root"
-      ? { width: 1180, height: 640 }
+      ? { width: EXPANDED_POOL_WIDTH, height: EXPANDED_POOL_HEIGHT }
       : node.kind === "genui-app" ||
           node.kind === "whale-catalyst" ||
           node.kind === "multi-compare"
-        ? { width: 1120, height: 620 }
-        : { width: 480, height: 390 };
+        ? { width: EXPANDED_GENUI_WIDTH, height: EXPANDED_GENUI_HEIGHT }
+        : { width: 500, height: 400 };
 
   const { minWidth, minHeight } = getMinNodeDimensions(node.kind);
   const width =
@@ -95,7 +102,7 @@ export function getBoardPanelDimensions(
 export function getNodeDimensions(
   node: Pick<
     WhiteboardNodeItem,
-    "kind" | "collapsed" | "expanded" | "width" | "height"
+    "kind" | "collapsed" | "expanded" | "boardExpanded" | "width" | "height"
   >
 ): {
   width: number;
@@ -116,7 +123,7 @@ export function getNodeDimensions(
       ? Math.round(node.height)
       : null;
 
-  if (!node.collapsed && node.expanded) {
+  if (!node.collapsed && Boolean(node.boardExpanded)) {
     if (
       node.kind === "pool-root" ||
       node.kind === "whale-catalyst" ||
@@ -133,6 +140,10 @@ export function getNodeDimensions(
         height: customH ?? EXPANDED_GENUI_HEIGHT,
       };
     }
+    return {
+      width: customW ?? 500,
+      height: customH ?? 400,
+    };
   }
 
   const defaultWidth =

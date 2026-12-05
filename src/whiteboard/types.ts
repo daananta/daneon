@@ -71,6 +71,7 @@ export interface WhiteboardNodeItem {
   poolAddress: string;
   collapsed?: boolean;
   expanded?: boolean;
+  boardExpanded?: boolean;
   params: WhiteboardNodeParams;
   customCalc?: CustomCalcConfig;
   genUiApp?: GenUiAppSpec;
@@ -122,6 +123,7 @@ export interface WhiteboardCanvasProps {
   onSelectRelatedPool?: (poolAddress: string, name?: string) => void;
   onSelectMarketCoin?: (symbol: string) => void;
   onInspectWalletAddress?: (address: string) => void;
+  onOpenInGrid?: (nodeId: string) => void;
 }
 
 export {

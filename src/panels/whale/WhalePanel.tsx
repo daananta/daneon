@@ -232,11 +232,11 @@ function SpikeCandlestickChart({
         </span>
       </div>
 
-      <div className="relative h-[228px] w-full">
+      <div className="relative h-[240px] w-full shrink-0 overflow-hidden">
         {geom ? (
           <svg
             viewBox={`0 0 ${geom.width} ${geom.height}`}
-            className="h-full w-full overflow-visible"
+            className="h-full w-full overflow-hidden"
             role="img"
             aria-label={`${data.pairName} 15m spike candlestick chart`}
           >
@@ -753,191 +753,207 @@ export function WhalePanel({
           )}
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 daneon-scroll @3xl:grid-cols-2 @5xl:grid-cols-[minmax(330px,400px)_minmax(0,1fr)_330px] @5xl:overflow-hidden">
-          {/* COL 1: 15m Candlestick Chart + Spike Selectors + Tape Flow */}
-          <div className="flex min-h-0 flex-col gap-2.5 @5xl:overflow-hidden">
-            <SpikeCandlestickChart
-              data={data}
-              selectedSpikeId={selectedSpikeId}
-              onSelectSpike={handleSelectSpike}
-            />
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 daneon-scroll">
+          <div className="grid grid-cols-1 items-start gap-3 @3xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+            {/* LEFT COLUMN: Spike Pills -> Explicit-Height Candlestick Chart -> Live Tape Flow */}
+            <div className="flex min-w-0 flex-col gap-3">
+              {data.spikes.length > 0 && (
+                <div className="grid grid-cols-3 gap-2">
+                  {data.spikes.slice(0, 3).map((sp: CandleSpikeItem) => {
+                    const active = sp.id === selectedSpikeId;
+                    const isUp = sp.direction === "up";
+                    return (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSelectSpike(sp.id);
+                        }}
+                        className={`nodrag nopan flex flex-col rounded-[var(--radius-control)] border px-2.5 py-2 text-left transition-colors ${
+                          active
+                            ? "border-border-focus bg-surface-2"
+                            : "border-border bg-surface-0 hover:bg-surface-2/70"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between font-mono text-[11px]">
+                          <span className="font-bold text-zinc-100">
+                            #{sp.id}
+                          </span>
+                          <span className="text-zinc-400">
+                            {formatShortTime(sp.time)}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between font-mono text-[11px] font-semibold tabular-nums">
+                          <span className={isUp ? "text-up" : "text-down"}>
+                            {formatSignedPct(sp.changePct)}
+                          </span>
+                          <span className="text-zinc-300">
+                            {sp.volRatio.toFixed(1)}×
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-            {data.spikes.length > 0 && (
-              <div className="grid grid-cols-3 gap-1.5">
-                {data.spikes.slice(0, 3).map((sp: CandleSpikeItem) => {
-                  const active = sp.id === selectedSpikeId;
-                  const isUp = sp.direction === "up";
-                  return (
-                    <button
-                      key={sp.id}
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleSelectSpike(sp.id);
+              <SpikeCandlestickChart
+                data={data}
+                selectedSpikeId={selectedSpikeId}
+                onSelectSpike={handleSelectSpike}
+              />
+
+              <div className="flex shrink-0 flex-col gap-2.5 rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-wider text-zinc-400">
+                    <Activity
+                      className="h-3.5 w-3.5 text-accent"
+                      aria-hidden="true"
+                    />
+                    {t("Dòng tiền lệnh thật", "Live Tape Flow")}
+                  </span>
+                  <span className="font-mono tabular-nums text-zinc-400">
+                    {data.tapeSummary.totalTrades.toLocaleString("en-US")}{" "}
+                    {t("lệnh", "txns")}
+                  </span>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] tabular-nums">
+                    <span className="inline-flex items-center gap-1 font-semibold text-up">
+                      <TrendingUp className="h-3 w-3" aria-hidden="true" />
+                      {data.tapeSummary.buySharePct.toFixed(1)}% (
+                      {formatUsdCompact(data.tapeSummary.totalBuyUsd)})
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-down">
+                      {formatUsdCompact(data.tapeSummary.totalSellUsd)}
+                      <TrendingDown className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                  </div>
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-down/30">
+                    <div
+                      className="h-full bg-up"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, data.tapeSummary.buySharePct))}%`,
                       }}
-                      className={`nodrag nopan flex flex-col rounded-[var(--radius-control)] border px-2 py-1.5 text-left transition-colors ${
-                        active
-                          ? "border-border-focus bg-surface-2"
-                          : "border-border bg-surface-0 hover:bg-surface-2/70"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 border-t border-border pt-2.5 font-mono tabular-nums">
+                  <div>
+                    <div className="font-sans text-[11px] text-zinc-400">
+                      {t("Dòng ròng", "Net Flow")}
+                    </div>
+                    <div
+                      className={`text-xs font-semibold ${
+                        data.tapeSummary.netFlowUsd >= 0
+                          ? "text-up"
+                          : "text-down"
                       }`}
                     >
-                      <div className="flex items-center justify-between font-mono text-[11px]">
-                        <span className="font-bold text-zinc-100">#{sp.id}</span>
-                        <span className="text-zinc-400">
-                          {formatShortTime(sp.time)}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-between font-mono text-[11px] font-semibold tabular-nums">
-                        <span className={isUp ? "text-up" : "text-down"}>
-                          {formatSignedPct(sp.changePct)}
-                        </span>
-                        <span className="text-zinc-300">
-                          {sp.volRatio.toFixed(1)}×
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+                      {formatSignedUsd(data.tapeSummary.netFlowUsd)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-sans text-[11px] text-zinc-400">
+                      GT Score
+                    </div>
+                    <div className="text-xs font-semibold text-zinc-100">
+                      {data.tapeSummary.gtScore !== null
+                        ? `${data.tapeSummary.gtScore.toFixed(1)}/100`
+                        : "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-sans text-[11px] text-zinc-400">
+                      Top 10
+                    </div>
+                    <div className="text-xs font-semibold text-zinc-100">
+                      {data.tapeSummary.top10HolderPct !== null
+                        ? `${data.tapeSummary.top10HolderPct.toFixed(1)}%`
+                        : "—"}
+                    </div>
+                  </div>
+                </div>
               </div>
-            )}
+            </div>
 
-            <div className="flex flex-1 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-wider text-zinc-400">
-                  <Activity className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                  {t("Dòng tiền lệnh thật", "Live Tape Flow")}
-                </span>
-                <span className="font-mono tabular-nums text-zinc-400">
-                  {data.tapeSummary.totalTrades.toLocaleString("en-US")}{" "}
-                  {t("lệnh", "txns")}
-                </span>
-              </div>
-
-              <div className="mt-2">
-                <div className="mb-1 flex items-center justify-between font-mono text-[11px] tabular-nums">
-                  <span className="inline-flex items-center gap-1 font-semibold text-up">
-                    <TrendingUp className="h-3 w-3" aria-hidden="true" />
-                    {data.tapeSummary.buySharePct.toFixed(1)}% (
-                    {formatUsdCompact(data.tapeSummary.totalBuyUsd)})
+            {/* RIGHT COLUMN: Top 3 Net-Accumulating Whale Wallets + Catalyst Timeline */}
+            <div className="flex min-w-0 flex-col gap-3">
+              <div className="flex flex-col gap-2.5 rounded-[var(--radius-panel)] border border-border bg-surface-2/40 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                    {t("Top 3 Ví Gom Mạnh Nhất", "Top 3 Whale Buyers")}
                   </span>
-                  <span className="inline-flex items-center gap-1 font-semibold text-down">
-                    {formatUsdCompact(data.tapeSummary.totalSellUsd)}
-                    <TrendingDown className="h-3 w-3" aria-hidden="true" />
+                  <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+                    {data.tapeSummary.uniqueBuyers.toLocaleString("en-US")}{" "}
+                    {t("mua", "B")} ·{" "}
+                    {data.tapeSummary.uniqueSellers.toLocaleString("en-US")}{" "}
+                    {t("bán", "S")}
                   </span>
                 </div>
-                <div className="flex h-2 w-full overflow-hidden rounded-full bg-down/30">
-                  <div
-                    className="h-full bg-up"
-                    style={{
-                      width: `${Math.min(100, Math.max(0, data.tapeSummary.buySharePct))}%`,
-                    }}
-                  />
+
+                <div className="flex flex-col gap-2">
+                  {data.topWhaleBuyers.slice(0, 3).map((whale) => (
+                    <WhaleRankCard
+                      key={`${whale.rank}_${whale.address}`}
+                      whale={whale}
+                      onInspect={onInspectWalletAddress}
+                    />
+                  ))}
+                  {data.topWhaleBuyers.length === 0 && (
+                    <PanelState
+                      status="empty"
+                      compact
+                      title={t(
+                        "Chưa có giao dịch cá voi gần đây",
+                        "No recent whale trades"
+                      )}
+                    />
+                  )}
                 </div>
               </div>
 
-              <div className="mt-2.5 grid grid-cols-3 gap-2 border-t border-border pt-2 font-mono tabular-nums">
-                <div>
-                  <div className="font-sans text-[11px] text-zinc-400">
-                    {t("Dòng ròng", "Net Flow")}
-                  </div>
-                  <div
-                    className={`text-xs font-semibold ${
-                      data.tapeSummary.netFlowUsd >= 0 ? "text-up" : "text-down"
-                    }`}
-                  >
-                    {formatSignedUsd(data.tapeSummary.netFlowUsd)}
-                  </div>
-                </div>
-                <div>
-                  <div className="font-sans text-[11px] text-zinc-400">
-                    GT Score
-                  </div>
-                  <div className="text-xs font-semibold text-zinc-100">
-                    {data.tapeSummary.gtScore !== null
-                      ? `${data.tapeSummary.gtScore.toFixed(1)}/100`
-                      : "—"}
-                  </div>
-                </div>
-                <div>
-                  <div className="font-sans text-[11px] text-zinc-400">
-                    Top 10
-                  </div>
-                  <div className="text-xs font-semibold text-zinc-100">
-                    {data.tapeSummary.top10HolderPct !== null
-                      ? `${data.tapeSummary.top10HolderPct.toFixed(1)}%`
-                      : "—"}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* COL 2: Synchronized Catalyst & On-Chain Timeline */}
-          <div className="flex min-h-0 flex-col gap-2 @5xl:overflow-hidden">
-            <div className="flex shrink-0 items-center justify-between px-0.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                {t("Dòng sự kiện đồng bộ nến", "Catalyst & On-Chain Timeline")}
-              </span>
-              <span className="font-mono text-[11px] tabular-nums text-zinc-500">
-                {data.timeline.length}
-              </span>
-            </div>
-
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto daneon-scroll">
-              {data.timeline.length > 0 ? (
-                data.timeline.slice(0, 6).map((ev) => (
-                  <TimelineCard
-                    key={ev.id}
-                    ev={ev}
-                    highlighted={
-                      selectedSpikeId !== null && ev.spikeId === selectedSpikeId
-                    }
-                    onSelectSpike={handleSelectSpike}
-                  />
-                ))
-              ) : (
-                <PanelState
-                  status="empty"
-                  compact
-                  title={t("Chưa có sự kiện nổi bật", "No notable timeline events")}
-                />
-              )}
-            </div>
-          </div>
-
-          {/* COL 3: Top 3 Net-Accumulating Whale Wallets */}
-          <div className="flex min-h-0 flex-col gap-2 @3xl:col-span-2 @5xl:col-span-1 @5xl:overflow-hidden">
-            <div className="flex shrink-0 items-center justify-between px-0.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                {t("Top 3 Ví Gom Mạnh Nhất", "Top 3 Whale Buyers")}
-              </span>
-              <span className="font-mono text-[11px] tabular-nums text-zinc-400">
-                {data.tapeSummary.uniqueBuyers.toLocaleString("en-US")}{" "}
-                {t("mua", "B")} ·{" "}
-                {data.tapeSummary.uniqueSellers.toLocaleString("en-US")}{" "}
-                {t("bán", "S")}
-              </span>
-            </div>
-
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 @3xl:grid-cols-3 @5xl:grid-cols-1 @5xl:grid-rows-3">
-              {data.topWhaleBuyers.slice(0, 3).map((whale) => (
-                <WhaleRankCard
-                  key={`${whale.rank}_${whale.address}`}
-                  whale={whale}
-                  onInspect={onInspectWalletAddress}
-                />
-              ))}
-              {data.topWhaleBuyers.length === 0 && (
-                <div className="@3xl:col-span-3 @5xl:col-span-1 @5xl:row-span-3">
-                  <PanelState
-                    status="empty"
-                    title={t(
-                      "Chưa có giao dịch cá voi gần đây",
-                      "No recent whale trades"
+              <div className="flex flex-col gap-2.5 rounded-[var(--radius-panel)] border border-border bg-surface-2/40 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                    {t(
+                      "Dòng sự kiện đồng bộ nến",
+                      "Catalyst & On-Chain Timeline"
                     )}
-                  />
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+                    {data.timeline.length}
+                  </span>
                 </div>
-              )}
+
+                <div className="flex flex-col gap-2">
+                  {data.timeline.length > 0 ? (
+                    data.timeline.slice(0, 6).map((ev) => (
+                      <TimelineCard
+                        key={ev.id}
+                        ev={ev}
+                        highlighted={
+                          selectedSpikeId !== null &&
+                          ev.spikeId === selectedSpikeId
+                        }
+                        onSelectSpike={handleSelectSpike}
+                      />
+                    ))
+                  ) : (
+                    <PanelState
+                      status="empty"
+                      compact
+                      title={t(
+                        "Chưa có sự kiện nổi bật",
+                        "No notable timeline events"
+                      )}
+                    />
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>

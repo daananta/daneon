@@ -298,7 +298,7 @@ export function TradingViewChart({
   compact = false,
   error: externalError = null,
 }: TradingViewChartProps) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
 
   // Chart display & indicator state
   const [timeframe, setTimeframe] = useState<LocalTimeframe>("15m");
@@ -366,6 +366,7 @@ export function TradingViewChart({
   const onLivePriceTickRef = useRef(onLivePriceTick);
   const spotPriceRef = useRef(spotPrice);
   const enableWheelZoomRef = useRef(enableWheelZoom || isFullscreen);
+  const localeRef = useRef(locale);
   const pendingVisibleBarsRef = useRef<number | null>(null);
   const lastProcessedTickAtRef = useRef<number | null>(null);
   const manualRefreshRef = useRef(false);
@@ -543,6 +544,9 @@ export function TradingViewChart({
           "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
         attributionLogo: false,
       },
+      localization: {
+        locale: localeRef.current === "vi" ? "vi-VN" : "en-US",
+      },
       grid: {
         vertLines: { color: CHART_TOKENS.gridVert },
         horzLines: { color: CHART_TOKENS.gridHorz },
@@ -629,22 +633,28 @@ export function TradingViewChart({
       }
     });
 
+    let resizeRafId: number | null = null;
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
-      if (!entry || !chartRef.current) return;
+      if (!entry) return;
       const w = Math.floor(entry.contentRect.width);
       const h = Math.floor(entry.contentRect.height);
-      if (w > 0 && h > 0) {
+      if (w <= 0 || h <= 0) return;
+      if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = null;
+        if (disposed || !chartRef.current) return;
         chartRef.current.applyOptions({ width: w, height: h });
         setStageWidth(w);
         bumpDrawingSync();
-      }
+      });
     });
     ro.observe(container);
 
     return () => {
       disposed = true;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
       ro.disconnect();
       chart.unsubscribeCrosshairMove(handleCrosshair);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(bumpDrawingSync);
@@ -657,18 +667,39 @@ export function TradingViewChart({
     };
   }, []);
 
-  // Track root container width so drawing rail hides cleanly on ultra-narrow widgets (<480px)
+  // Track root container width via rAF so drawing rail & toolbar adapt with 0 ResizeObserver loop warnings
   const [rootWidth, setRootWidth] = useState<number>(800);
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
+    let disposed = false;
+    let rafId: number | null = null;
     const ro = new ResizeObserver((entries) => {
       const w = Math.floor(entries[0]?.contentRect.width ?? 0);
-      if (w > 0) setRootWidth(w);
+      if (w <= 0) return;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!disposed) setRootWidth(w);
+      });
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      disposed = true;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
+
+  // Reactively sync Lightweight Charts X-axis & date locale with VI | EN toggle
+  useEffect(() => {
+    localeRef.current = locale;
+    chartRef.current?.applyOptions({
+      localization: {
+        locale: locale === "vi" ? "vi-VN" : "en-US",
+      },
+    });
+  }, [locale]);
 
   // Update wheel/pinch zoom options reactively
   const effectiveWheelZoom = enableWheelZoom || isFullscreen;
@@ -682,7 +713,7 @@ export function TradingViewChart({
     });
   }, [effectiveWheelZoom]);
 
-  // Update price scale mode (Normal / Logarithmic / Percentage)
+  // Update price scale mode (Normal / Logarithmic / Percentage) strictly on Pane 0; keep RSI Pane 1 isolated in Normal 0..100
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -692,10 +723,17 @@ export function TradingViewChart({
         : scaleMode === "percentage"
           ? PriceScaleMode.Percentage
           : PriceScaleMode.Normal;
-    chart.priceScale("right").applyOptions({
+    chart.priceScale("right", 0).applyOptions({
       mode,
       autoScale: autoScaleActive,
     });
+    if (rsiSeriesRef.current) {
+      rsiSeriesRef.current.priceScale().applyOptions({
+        mode: PriceScaleMode.Normal,
+        autoScale: true,
+        scaleMargins: { top: 0.14, bottom: 0.14 },
+      });
+    }
     queueMicrotask(() => setDrawingVersion((v) => v + 1));
   }, [scaleMode, autoScaleActive]);
 
@@ -904,7 +942,7 @@ export function TradingViewChart({
 
     overlaySeriesRef.current = newOverlays;
 
-    // Native Lightweight Charts v5 Second Pane for RSI(14)
+    // Native Lightweight Charts v5 Second Pane for RSI(14) — isolated strictly in Normal 0..100 mode
     if (showRsi && indicators.rsi14.length > 0) {
       const rsiSeries = chart.addSeries(
         LineSeries,
@@ -915,16 +953,24 @@ export function TradingViewChart({
           lastValueVisible: true,
           priceLineVisible: false,
           priceFormat: { type: "price", precision: 1, minMove: 0.1 },
+          autoscaleInfoProvider: () => ({
+            priceRange: { minValue: 0, maxValue: 100 },
+          }),
         },
         1
       );
       rsiSeries.setData(indicators.rsi14);
+      rsiSeries.priceScale().applyOptions({
+        mode: PriceScaleMode.Normal,
+        autoScale: true,
+        scaleMargins: { top: 0.14, bottom: 0.14 },
+      });
       rsiSeries.createPriceLine({
         price: 70,
         color: CHART_TOKENS.rsiUpper,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
+        axisLabelVisible: false,
         title: "",
       });
       rsiSeries.createPriceLine({
@@ -932,7 +978,7 @@ export function TradingViewChart({
         color: CHART_TOKENS.rsiLower,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
+        axisLabelVisible: false,
         title: "",
       });
       const rsiPane = chart.panes()[1];
@@ -1143,7 +1189,14 @@ export function TradingViewChart({
   const handleAutoFit = useCallback(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    chart.priceScale("right").applyOptions({ autoScale: true });
+    chart.priceScale("right", 0).applyOptions({ autoScale: true });
+    if (rsiSeriesRef.current) {
+      rsiSeriesRef.current.priceScale().applyOptions({
+        mode: PriceScaleMode.Normal,
+        autoScale: true,
+        scaleMargins: { top: 0.14, bottom: 0.14 },
+      });
+    }
     chart.timeScale().fitContent();
     setAutoScaleActive(true);
     setDrawingVersion((v) => v + 1);
@@ -1154,10 +1207,17 @@ export function TradingViewChart({
     setAutoScaleActive(true);
     const chart = chartRef.current;
     if (!chart) return;
-    chart.priceScale("right").applyOptions({
+    chart.priceScale("right", 0).applyOptions({
       mode: PriceScaleMode.Normal,
       autoScale: true,
     });
+    if (rsiSeriesRef.current) {
+      rsiSeriesRef.current.priceScale().applyOptions({
+        mode: PriceScaleMode.Normal,
+        autoScale: true,
+        scaleMargins: { top: 0.14, bottom: 0.14 },
+      });
+    }
     chart.timeScale().fitContent();
     setDrawingVersion((v) => v + 1);
   }, []);
@@ -1250,6 +1310,8 @@ export function TradingViewChart({
   const activeError = externalError || fetchError;
   const effectiveUpdatedAt = updatedAt ?? liveTick.updatedAt ?? fetchedAtMs;
   const showDrawingRail = isFullscreen || (!compact && rootWidth >= 480);
+  const isNarrowToolbar = !isFullscreen && rootWidth < 680;
+  const hideLiveCountdown = !isFullscreen && rootWidth < 520;
 
   const overlayToggles: Array<{
     key: string;
@@ -1319,10 +1381,10 @@ export function TradingViewChart({
       }
     >
       {/* Top Pro Chart Toolbar */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border bg-surface-1 px-2.5">
-        <div className="nodrag nopan flex items-center gap-1">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-border bg-surface-1 px-2.5">
+        <div className="nodrag nopan daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {/* Timeframes: 1s | 1m | 5m | 15m | 1H | 4H | 1D */}
-          <div className="flex items-center gap-0.5">
+          <div className="flex shrink-0 items-center gap-0.5">
             {TIMEFRAMES.map((tf) => {
               const active = timeframe === tf.value;
               return (
@@ -1345,10 +1407,10 @@ export function TradingViewChart({
             })}
           </div>
 
-          <span className="mx-1 h-3.5 w-px bg-border" />
+          <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
 
           {/* Chart Style Switcher: Candles | Hollow | Line | Area */}
-          <div className="flex items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5">
+          <div className="flex shrink-0 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5">
             <UiTooltip content={t("Nến đặc", "Candles")}>
               <button
                 type="button"
@@ -1407,21 +1469,25 @@ export function TradingViewChart({
             </UiTooltip>
           </div>
 
-          <span className="mx-1 h-3.5 w-px bg-border" />
+          <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
 
           {/* fx Indicators Radix Popover */}
           <Popover.Root open={indicatorsOpen} onOpenChange={setIndicatorsOpen}>
             <Popover.Trigger asChild>
               <button
                 type="button"
-                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                title={t("Các chỉ báo", "Indicators")}
+                aria-label={t("Các chỉ báo", "Indicators")}
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                   indicatorsOpen
                     ? "border-border-focus bg-accent/15 text-accent"
                     : "border-border bg-surface-2 text-zinc-300 hover:border-border-focus hover:text-zinc-100"
                 }`}
               >
                 <span className="font-mono italic text-accent">fx</span>
-                <span>{t("Các chỉ báo", "Indicators")}</span>
+                {!isNarrowToolbar && (
+                  <span>{t("Các chỉ báo", "Indicators")}</span>
+                )}
                 {activeIndicatorCount > 0 && (
                   <span className="rounded bg-surface-3 px-1 font-mono text-[11px] tabular-nums text-zinc-200">
                     {activeIndicatorCount}
@@ -1557,11 +1623,14 @@ export function TradingViewChart({
                 }`}
               />
               <span>{liveEnabled ? "LIVE" : t("Tạm dừng", "Paused")}</span>
-              {liveEnabled && timeframe !== "1s" && countdownLabel && (
-                <span className="border-l border-border pl-1.5 text-[11px] font-normal text-zinc-300">
-                  {countdownLabel}
-                </span>
-              )}
+              {liveEnabled &&
+                !hideLiveCountdown &&
+                timeframe !== "1s" &&
+                countdownLabel && (
+                  <span className="border-l border-border pl-1.5 text-[11px] font-normal text-zinc-300">
+                    {countdownLabel}
+                  </span>
+                )}
             </button>
           </UiTooltip>
 
@@ -1635,37 +1704,37 @@ export function TradingViewChart({
         )}
 
         <div className="group relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          {/* Live Floating OHLCV & Active Indicator Legend */}
-          <div className="pointer-events-none absolute top-2 left-3 z-10 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums">
-            <span className="font-sans text-xs font-semibold text-zinc-100">
+          {/* Live Floating OHLCV & Active Indicator Legend — strictly single-line & stops before right price axis */}
+          <div className="pointer-events-none absolute top-2 left-3 right-[76px] z-10 flex flex-nowrap items-center gap-x-2 overflow-hidden whitespace-nowrap font-mono text-[11px] tabular-nums">
+            <span className="shrink-0 font-sans text-xs font-semibold text-zinc-100">
               {symbolLabel}
             </span>
             {dexLabel && (
-              <span className="rounded-[var(--radius-control)] border border-border bg-surface-2/90 px-1.5 py-0.5 font-sans text-[11px] text-zinc-400">
+              <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-2/90 px-1.5 py-0.5 font-sans text-[11px] text-zinc-400">
                 {dexLabel}
               </span>
             )}
             {displayedCandle ? (
               <>
-                <span className="text-zinc-500">
+                <span className="shrink-0 text-zinc-500">
                   O{" "}
                   <span className="text-zinc-200">
                     {formatAdaptivePrice(displayedCandle.open, pricePrecision)}
                   </span>
                 </span>
-                <span className="text-zinc-500">
+                <span className="shrink-0 text-zinc-500">
                   H{" "}
                   <span className="text-zinc-200">
                     {formatAdaptivePrice(displayedCandle.high, pricePrecision)}
                   </span>
                 </span>
-                <span className="text-zinc-500">
+                <span className="shrink-0 text-zinc-500">
                   L{" "}
                   <span className="text-zinc-200">
                     {formatAdaptivePrice(displayedCandle.low, pricePrecision)}
                   </span>
                 </span>
-                <span className="text-zinc-500">
+                <span className="shrink-0 text-zinc-500">
                   C{" "}
                   <span
                     className={candleDeltaPct >= 0 ? "text-up" : "text-down"}
@@ -1673,48 +1742,50 @@ export function TradingViewChart({
                     {formatAdaptivePrice(displayedCandle.close, pricePrecision)}
                   </span>
                 </span>
-                <span className={candleDeltaPct >= 0 ? "text-up" : "text-down"}>
+                <span
+                  className={`shrink-0 ${candleDeltaPct >= 0 ? "text-up" : "text-down"}`}
+                >
                   ({formatSignedPct(candleDeltaPct)})
                 </span>
-                <span className="text-zinc-500">
-                  Vol{" "}
+                <span className="shrink-0 text-zinc-500">
+                  V{" "}
                   <span className="text-zinc-300">
                     {formatUsdCompact(displayedCandle.volume)}
                   </span>
                 </span>
                 {showMa7 && activeMa7 !== undefined && (
-                  <span className="text-amber-400/90">
+                  <span className="shrink-0 text-amber-400/90">
                     MA7 {formatAdaptivePrice(activeMa7, pricePrecision)}
                   </span>
                 )}
                 {showMa25 && activeMa25 !== undefined && (
-                  <span className="text-zinc-400">
+                  <span className="shrink-0 text-zinc-400">
                     MA25 {formatAdaptivePrice(activeMa25, pricePrecision)}
                   </span>
                 )}
                 {showEma20 && activeEma20 !== undefined && (
-                  <span className="text-accent">
+                  <span className="shrink-0 text-accent">
                     EMA20 {formatAdaptivePrice(activeEma20, pricePrecision)}
                   </span>
                 )}
                 {showEma50 && activeEma50 !== undefined && (
-                  <span className="text-teal-300">
+                  <span className="shrink-0 text-teal-300">
                     EMA50 {formatAdaptivePrice(activeEma50, pricePrecision)}
                   </span>
                 )}
                 {showVwap && activeVwap !== undefined && (
-                  <span className="text-yellow-300">
+                  <span className="shrink-0 text-yellow-300">
                     VWAP {formatAdaptivePrice(activeVwap, pricePrecision)}
                   </span>
                 )}
                 {showRsi && activeRsi14 !== undefined && (
-                  <span className="text-violet-300">
-                    RSI(14) {activeRsi14.toFixed(1)}
+                  <span className="shrink-0 text-violet-300">
+                    RSI {activeRsi14.toFixed(1)}
                   </span>
                 )}
               </>
             ) : (
-              <span className="font-sans text-[11px] text-zinc-500">
+              <span className="truncate font-sans text-[11px] text-zinc-500">
                 {loading
                   ? t("Đang đồng bộ nến...", "Syncing candles...")
                   : activeError
@@ -1723,7 +1794,7 @@ export function TradingViewChart({
               </span>
             )}
             {(liveTickSource || sourceLabel) && (
-              <span className="font-sans text-[11px] text-zinc-500">
+              <span className="truncate font-sans text-[11px] text-zinc-500">
                 ·{" "}
                 {liveEnabled && liveTickSource
                   ? liveTickSource

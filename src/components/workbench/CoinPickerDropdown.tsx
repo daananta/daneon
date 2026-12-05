@@ -35,6 +35,7 @@ export interface CoinPickerDropdownProps {
   activePool: SolanaPool | null;
   watchlistAddresses: string[];
   savedWorkspaces?: SavedWorkspaceRecord[];
+  externalOpenRequest?: { seq: number; mode: "switch" | "add-tab" } | null;
   onToggleWatchlist: (pool: SolanaPool) => void;
   onPoolsLoaded?: (pools: SolanaPool[]) => void;
   onSelectPool: (pool: SolanaPool) => void;
@@ -116,6 +117,7 @@ export function CoinPickerDropdown({
   activePool,
   watchlistAddresses,
   savedWorkspaces = [],
+  externalOpenRequest,
   onToggleWatchlist,
   onPoolsLoaded,
   onSelectPool,
@@ -126,6 +128,7 @@ export function CoinPickerDropdown({
   const queryClient = useQueryClient();
 
   const [open, setOpen] = useState(false);
+  const [pickerMode, setPickerMode] = useState<"switch" | "add-tab">("switch");
   const [activeTab, setActiveTab] = useState<CoinPickerTabKey>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -137,6 +140,8 @@ export function CoinPickerDropdown({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const onPoolsLoadedRef = useRef(onPoolsLoaded);
+  const lastExternalOpenSeqRef = useRef(0);
+  const lastExternalOpenAtRef = useRef(0);
 
   useEffect(() => {
     onPoolsLoadedRef.current = onPoolsLoaded;
@@ -179,6 +184,7 @@ export function CoinPickerDropdown({
     queryKey: ["solana-pools-search", debouncedQuery],
     enabled: debouncedQuery.length > 0,
     staleTime: 20_000,
+    placeholderData: (prev) => prev,
     queryFn: async ({ signal }) => {
       const res = await fetch(
         `/api/pools?q=${encodeURIComponent(debouncedQuery)}&preset=top-solana`,
@@ -212,8 +218,28 @@ export function CoinPickerDropdown({
 
   const closePopover = useCallback(() => {
     setOpen(false);
+    setPickerMode("switch");
     setSearchQuery((q) => (q.trim().startsWith("/") ? "" : q));
   }, []);
+
+  // External open request (e.g. Dockview "+" -> "Mở cặp Coin mới" opens in Add-Tab mode)
+  useEffect(() => {
+    if (!externalOpenRequest) return;
+    if (externalOpenRequest.seq === lastExternalOpenSeqRef.current) return;
+    lastExternalOpenSeqRef.current = externalOpenRequest.seq;
+
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      lastExternalOpenAtRef.current = performance.now();
+      setPickerMode(externalOpenRequest.mode);
+      setSearchQuery("");
+      setOpen(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [externalOpenRequest]);
 
   // Global Cmd+K / Ctrl+K shortcut & "/" Raycast slash trigger
   useEffect(() => {
@@ -223,6 +249,7 @@ export function CoinPickerDropdown({
         setOpen((prev) => {
           const next = !prev;
           if (next) {
+            setPickerMode("switch");
             setSearchQuery((q) => (q.trim().startsWith("/") ? "" : q));
           }
           return next;
@@ -239,6 +266,7 @@ export function CoinPickerDropdown({
           Boolean(active?.isContentEditable);
         if (!isEditable) {
           e.preventDefault();
+          setPickerMode("switch");
           setSearchQuery("/");
           setOpen(true);
         }
@@ -262,10 +290,17 @@ export function CoinPickerDropdown({
     });
 
     const handleCapturePointerDown = (e: PointerEvent) => {
+      if (performance.now() - lastExternalOpenAtRef.current < 180) return;
       const target = e.target;
       if (!(target instanceof Node)) return;
       if (triggerRef.current?.contains(target)) return;
       if (contentRef.current?.contains(target)) return;
+      if (
+        target instanceof Element &&
+        target.closest("[data-dock-add-tab-menu]")
+      ) {
+        return;
+      }
       closePopover();
     };
 
@@ -319,7 +354,9 @@ export function CoinPickerDropdown({
     if (trimmed.length > 0 && !trimmed.startsWith("/")) {
       const seen = new Set<string>();
       const merged: SolanaPool[] = [];
-      for (const p of tabSource) {
+      const localSearchPool =
+        activeTab === "watchlist" ? watchlistedPools : allDedupedPools;
+      for (const p of localSearchPool) {
         const hay =
           `${p.baseSymbol} ${p.quoteSymbol} ${p.name} ${p.dexName} ${p.address}`.toLowerCase();
         if (hay.includes(trimmed) && !seen.has(p.address)) {
@@ -329,7 +366,12 @@ export function CoinPickerDropdown({
       }
       if (activeTab !== "watchlist" && searchRemoteQuery.data) {
         for (const p of searchRemoteQuery.data) {
-          if (!seen.has(p.address)) {
+          const hay =
+            `${p.baseSymbol} ${p.quoteSymbol} ${p.name} ${p.dexName} ${p.address}`.toLowerCase();
+          if (
+            (debouncedQuery.toLowerCase() === trimmed || hay.includes(trimmed)) &&
+            !seen.has(p.address)
+          ) {
             seen.add(p.address);
             merged.push(p);
           }
@@ -359,6 +401,7 @@ export function CoinPickerDropdown({
     rwaQuery.data,
     memeQuery.data,
     searchRemoteQuery.data,
+    debouncedQuery,
     sortKey,
     sortDir,
   ]);
@@ -422,7 +465,11 @@ export function CoinPickerDropdown({
   };
 
   const handleSelectAndClose = (pool: SolanaPool) => {
-    onSelectPool(pool);
+    if (pickerMode === "add-tab" && onAddPoolTab) {
+      onAddPoolTab(pool);
+    } else {
+      onSelectPool(pool);
+    }
     closePopover();
   };
 
@@ -471,6 +518,12 @@ export function CoinPickerDropdown({
       }
     }
   };
+
+  const trimmedCoinQuery = !isCommandMode ? searchQuery.trim() : "";
+  const isSearchingRemote =
+    trimmedCoinQuery.length > 0 &&
+    activeTab !== "watchlist" &&
+    (searchRemoteQuery.isFetching || trimmedCoinQuery !== debouncedQuery);
 
   const isLoadingTab =
     activeTab === "all"
@@ -528,8 +581,12 @@ export function CoinPickerDropdown({
     <Popover.Root
       open={open}
       onOpenChange={(next) => {
+        if (!next && performance.now() - lastExternalOpenAtRef.current < 180) {
+          return;
+        }
         setOpen(next);
         if (!next) {
+          setPickerMode("switch");
           setSearchQuery((q) => (q.trim().startsWith("/") ? "" : q));
         }
       }}
@@ -544,7 +601,7 @@ export function CoinPickerDropdown({
             "Chọn cặp coin (⌘K) hoặc chạy lệnh (/)",
             "Switch coin (⌘K) or run slash command (/)"
           )}
-          className={`inline-flex h-8 max-w-[280px] items-center gap-2 rounded-[var(--radius-control)] border px-2.5 text-left transition ${
+          className={`inline-flex h-8 max-w-[340px] shrink-0 items-center gap-2 rounded-[var(--radius-control)] border px-2.5 text-left transition ${
             open
               ? "border-border-focus bg-surface-3 text-white"
               : "border-border bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
@@ -557,17 +614,17 @@ export function CoinPickerDropdown({
                 imageUrl={activePool.baseImageUrl}
                 size={18}
               />
-              <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">
+              <span className="shrink-0 whitespace-nowrap text-xs font-semibold tracking-tight text-zinc-100">
                 {activePool.baseSymbol}
                 <span className="font-normal text-zinc-400">
                   /{activePool.quoteSymbol}
                 </span>
               </span>
-              <span className="hidden font-mono text-xs font-medium tabular-nums text-zinc-200 sm:inline">
+              <span className="hidden shrink-0 font-mono text-xs font-medium tabular-nums text-zinc-200 sm:inline">
                 {formatTokenPrice(activePool.priceUsd)}
               </span>
               <span
-                className={`hidden font-mono text-[11px] font-medium tabular-nums md:inline ${
+                className={`hidden shrink-0 font-mono text-[11px] font-medium tabular-nums md:inline ${
                   activeChange >= 0 ? "text-up" : "text-down"
                 }`}
               >
@@ -599,6 +656,37 @@ export function CoinPickerDropdown({
           align="start"
           sideOffset={6}
           collisionPadding={12}
+          onPointerDownOutside={(e) => {
+            if (performance.now() - lastExternalOpenAtRef.current < 180) {
+              e.preventDefault();
+              return;
+            }
+            const target = e.target;
+            if (
+              target instanceof Element &&
+              target.closest("[data-dock-add-tab-menu]")
+            ) {
+              e.preventDefault();
+            }
+          }}
+          onInteractOutside={(e) => {
+            if (performance.now() - lastExternalOpenAtRef.current < 180) {
+              e.preventDefault();
+              return;
+            }
+            const target = e.target;
+            if (
+              target instanceof Element &&
+              target.closest("[data-dock-add-tab-menu]")
+            ) {
+              e.preventDefault();
+            }
+          }}
+          onFocusOutside={(e) => {
+            if (performance.now() - lastExternalOpenAtRef.current < 180) {
+              e.preventDefault();
+            }
+          }}
           onEscapeKeyDown={() => {
             closePopover();
             triggerRef.current?.focus();
@@ -703,6 +791,27 @@ export function CoinPickerDropdown({
               </Command.List>
             ) : (
               <>
+                {pickerMode === "add-tab" && (
+                  <div className="flex items-center justify-between gap-2 border-b border-border bg-accent/10 px-3 py-1.5 text-[11px] font-medium text-accent">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {t(
+                          "Chọn coin để mở tab mới",
+                          "Select a coin to open in a new tab"
+                        )}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPickerMode("switch")}
+                      className="rounded px-1.5 py-0.5 text-[11px] text-zinc-300 transition hover:bg-surface-3 hover:text-white"
+                    >
+                      {t("Đổi coin chính", "Switch main")}
+                    </button>
+                  </div>
+                )}
+
                 {/* Category Tabs */}
                 <div
                   role="tablist"
@@ -737,7 +846,7 @@ export function CoinPickerDropdown({
 
                 {/* Accessible Sortable Market Table */}
                 <div className="daneon-scroll max-h-[380px] overflow-y-auto">
-                  {isLoadingTab ? (
+                  {isLoadingTab || (displayedPools.length === 0 && isSearchingRemote) ? (
                     <div className="p-4">
                       <PanelState status="loading" />
                     </div>

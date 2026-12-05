@@ -135,6 +135,7 @@ function WhiteboardCanvasInner({
   onSelectRelatedPool,
   onSelectMarketCoin,
   onInspectWalletAddress,
+  onOpenInGrid,
 }: WhiteboardCanvasProps) {
   const { t } = useLanguage();
   const { fitView, screenToFlowPosition } = useReactFlow<
@@ -211,6 +212,18 @@ function WhiteboardCanvasInner({
   const [liveResizeDims, setLiveResizeDims] = useState<
     Record<string, { width: number; height: number }>
   >({});
+  const pendingResizeDimsRef = useRef<
+    Record<string, { width: number; height: number }>
+  >({});
+  const resizeRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+      }
+    };
+  }, []);
 
   const poolByAddress = useMemo(() => {
     const map = new Map<string, SolanaPool>();
@@ -242,30 +255,38 @@ function WhiteboardCanvasInner({
       nodeId: string,
       rect: { x: number; y: number; width: number; height: number }
     ) => {
-      setLiveResizeDims((prev) => {
-        if (!(nodeId in prev)) return prev;
-        const next = { ...prev };
-        delete next[nodeId];
-        return next;
-      });
-      setDragPositions((prev) => {
-        if (!(nodeId in prev)) return prev;
-        const next = { ...prev };
-        delete next[nodeId];
-        return next;
-      });
-      onChangeGraph({
-        ...graph,
-        nodes: graph.nodes.map((node) =>
-          node.id === nodeId
-            ? {
-                ...node,
-                position: { x: rect.x, y: rect.y },
-                width: rect.width,
-                height: rect.height,
-              }
-            : node
-        ),
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+      delete pendingResizeDimsRef.current[nodeId];
+
+      requestAnimationFrame(() => {
+        setLiveResizeDims((prev) => {
+          if (!(nodeId in prev)) return prev;
+          const next = { ...prev };
+          delete next[nodeId];
+          return next;
+        });
+        setDragPositions((prev) => {
+          if (!(nodeId in prev)) return prev;
+          const next = { ...prev };
+          delete next[nodeId];
+          return next;
+        });
+        onChangeGraph({
+          ...graph,
+          nodes: graph.nodes.map((node) =>
+            node.id === nodeId
+              ? {
+                  ...node,
+                  position: { x: rect.x, y: rect.y },
+                  width: rect.width,
+                  height: rect.height,
+                }
+              : node
+          ),
+        });
       });
     },
     [graph, onChangeGraph]
@@ -290,8 +311,7 @@ function WhiteboardCanvasInner({
     (nodeId: string) => {
       const target = graph.nodes.find((n) => n.id === nodeId);
       if (!target) return;
-      const currentlyMinimized =
-        Boolean(target.collapsed) || target.expanded === false;
+      const currentlyExpanded = Boolean(target.boardExpanded);
 
       setLiveResizeDims((prev) => {
         if (!(nodeId in prev)) return prev;
@@ -300,23 +320,26 @@ function WhiteboardCanvasInner({
         return next;
       });
 
-      const next: WhiteboardGraphState = {
+      const rawNext: WhiteboardGraphState = {
         ...graph,
         nodes: graph.nodes.map((node) =>
           node.id === nodeId
             ? {
                 ...node,
                 collapsed: false,
-                expanded: currentlyMinimized ? true : false,
+                boardExpanded: !currentlyExpanded,
                 width: undefined,
                 height: undefined,
               }
             : node
         ),
       };
-      onChangeGraph(next);
+      // Reflow layout cleanly so neighboring cards never overlap an expanded card
+      const laidOut = applyDagreLayout(rawNext, "LR");
+      setDragPositions({});
+      onChangeGraph(laidOut);
 
-      if (currentlyMinimized) {
+      if (!currentlyExpanded) {
         requestAnimationFrame(() => {
           handleFocusNode(nodeId);
         });
@@ -354,6 +377,7 @@ function WhiteboardCanvasInner({
         type: "daneonNode",
         position,
         selected: selectedNodeId === item.id,
+        zIndex: item.boardExpanded ? 50 : selectedNodeId === item.id ? 20 : 1,
         width: dims.width,
         height: dims.height,
         style: { width: dims.width, height: dims.height },
@@ -380,6 +404,7 @@ function WhiteboardCanvasInner({
           onSelectRelatedPool,
           onSelectMarketCoin,
           onInspectWalletAddress,
+          onOpenInGrid,
         },
       };
     });
@@ -408,6 +433,7 @@ function WhiteboardCanvasInner({
     onSelectRelatedPool,
     onSelectMarketCoin,
     onInspectWalletAddress,
+    onOpenInGrid,
   ]);
 
   const rfEdges = useMemo<Edge[]>(
@@ -422,7 +448,7 @@ function WhiteboardCanvasInner({
   }, [graph.nodes, graph.edges]);
 
   const hasAnyPanelOpen = useMemo(
-    () => graph.nodes.some((n) => !n.collapsed && n.expanded !== false),
+    () => graph.nodes.some((n) => Boolean(n.boardExpanded)),
     [graph.nodes]
   );
 
@@ -525,7 +551,17 @@ function WhiteboardCanvasInner({
       }
 
       if (Object.keys(resizingUpdates).length > 0) {
-        setLiveResizeDims((prev) => ({ ...prev, ...resizingUpdates }));
+        Object.assign(pendingResizeDimsRef.current, resizingUpdates);
+        if (resizeRafRef.current === null) {
+          resizeRafRef.current = requestAnimationFrame(() => {
+            resizeRafRef.current = null;
+            const batch = pendingResizeDimsRef.current;
+            pendingResizeDimsRef.current = {};
+            if (Object.keys(batch).length > 0) {
+              setLiveResizeDims((prev) => ({ ...prev, ...batch }));
+            }
+          });
+        }
       }
 
       if (

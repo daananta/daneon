@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Handle,
   NodeResizer,
@@ -16,6 +17,7 @@ import {
   Calculator,
   CheckCircle2,
   Coins,
+  ExternalLink,
   Flame,
   GitBranch,
   Info,
@@ -35,7 +37,6 @@ import type {
 } from "@/app/api/terminal/compare/route";
 import { PanelState } from "@/components/ui/PanelState";
 import { UiTooltip } from "@/components/ui/Tooltip";
-import { computeRsi14 } from "@/lib/commands";
 import {
   formatSignedPct,
   formatSignedUsd,
@@ -47,10 +48,6 @@ import {
   buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
   type EvaluatedAlertWidget,
-  type EvaluatedBreakdownWidget,
-  type EvaluatedGaugeWidget,
-  type GenUiColor,
-  type GenUiInputSpec,
   type GenUiTone,
 } from "@/lib/genui-engine";
 import { NODE_KIND_LABELS_I18N, useLanguage } from "@/lib/i18n";
@@ -76,7 +73,6 @@ import {
   getCachedCrossIntel,
   isCachedCrossIntelFresh,
 } from "@/panels/whale/WhalePanel";
-import type { TerminalCandle } from "@/terminal/types";
 import {
   createDefaultCustomCalcConfig,
   evaluateCustomCalc,
@@ -113,27 +109,36 @@ export interface WhiteboardFlowNodeData extends Record<string, unknown> {
   onSelectRelatedPool?: (poolAddress: string, name?: string) => void;
   onSelectMarketCoin?: (symbol: string) => void;
   onInspectWalletAddress?: (address: string) => void;
+  onOpenInGrid?: (nodeId: string) => void;
 }
 
 export type WhiteboardFlowNode = Node<WhiteboardFlowNodeData, "daneonNode">;
 
 type PreviewTone = "neutral" | "positive" | "negative" | "warning" | "info";
 
-interface MiniCandleCacheEntry {
-  candles: TerminalCandle[];
-  expiresAt: number;
+interface SolanaIntelScorePayload {
+  riskScore?: number | null;
+  verdict?: string;
 }
 
-const miniCandleCache = new Map<string, MiniCandleCacheEntry>();
-const MINI_CACHE_TTL_MS = 30_000;
-
-const GENUI_BAR_BG: Record<GenUiColor, string> = {
-  sky: "bg-accent",
-  emerald: "bg-up",
-  rose: "bg-down",
-  amber: "bg-amber-400",
-  violet: "bg-zinc-400",
-};
+function AlertSeverityIcon({
+  severity,
+  className,
+}: {
+  severity?: EvaluatedAlertWidget["severity"];
+  className?: string;
+}) {
+  if (severity === "danger") {
+    return <ShieldAlert className={className} aria-hidden="true" />;
+  }
+  if (severity === "warning") {
+    return <AlertTriangle className={className} aria-hidden="true" />;
+  }
+  if (severity === "ok") {
+    return <CheckCircle2 className={className} aria-hidden="true" />;
+  }
+  return <Info className={className} aria-hidden="true" />;
+}
 
 function NodeKindIcon({
   kind,
@@ -181,19 +186,6 @@ function previewToneClass(tone: PreviewTone | GenUiTone): string {
   }
 }
 
-function gaugeBarClass(tone: GenUiTone): string {
-  switch (tone) {
-    case "positive":
-      return "bg-up";
-    case "negative":
-      return "bg-down";
-    case "warning":
-      return "bg-amber-400";
-    default:
-      return "bg-accent";
-  }
-}
-
 function formatCompactCount(count: number): string {
   if (!Number.isFinite(count) || count <= 0) return "0";
   if (count >= 1_000_000) {
@@ -208,46 +200,6 @@ function formatCompactCount(count: number): string {
 function shortenWallet(addr: string): string {
   if (!addr || addr.length < 10) return addr || "—";
   return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
-}
-
-function formatGenUiChipValue(
-  value: number,
-  input: GenUiInputSpec,
-  t: (vi: string, en: string) => string
-): string {
-  if (input.kind === "toggle") {
-    return value ? t("Bật", "On") : t("Tắt", "Off");
-  }
-  const abs = Math.abs(value);
-  const unit = input.unit?.trim() ?? "";
-  if (unit === "$" || unit.toUpperCase() === "USD") {
-    const sign = value < 0 ? "-" : "";
-    if (abs >= 1_000_000) {
-      return `${sign}$${(abs / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 })}M`;
-    }
-    if (abs >= 10_000) {
-      return `${sign}$${(abs / 1_000).toLocaleString("en-US", { maximumFractionDigits: 1 })}K`;
-    }
-    return `${sign}$${abs.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-  }
-  if (unit === "₫" || unit.toUpperCase() === "VND") {
-    const sign = value < 0 ? "-" : "";
-    if (abs >= 1_000_000_000) {
-      return `${sign}${(abs / 1_000_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 })}B ₫`;
-    }
-    if (abs >= 1_000_000) {
-      return `${sign}${(abs / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 })}M ₫`;
-    }
-    return `${sign}${Math.round(abs).toLocaleString("en-US")} ₫`;
-  }
-  if (unit === "%") {
-    return `${value.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`;
-  }
-  const formatted =
-    abs >= 1_000_000
-      ? `${(value / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 })}M`
-      : value.toLocaleString("en-US", { maximumFractionDigits: 2 });
-  return unit ? `${formatted}${unit.length <= 2 ? unit : ` ${unit}`}` : formatted;
 }
 
 function buildPreviewCandles(
@@ -273,58 +225,6 @@ function buildPreviewCandles(
     });
   }
   return candles;
-}
-
-function usePoolMiniCandles(poolAddress: string): TerminalCandle[] {
-  const cacheKey = `${poolAddress}::15m`;
-  const [candlesByKey, setCandlesByKey] = useState<
-    Record<string, TerminalCandle[]>
-  >({});
-
-  useEffect(() => {
-    if (!poolAddress) return;
-    const cached = miniCandleCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return;
-
-    const controller = new AbortController();
-    const load = async () => {
-      try {
-        const res = await fetch(
-          `/api/terminal/candles?pool=${encodeURIComponent(poolAddress)}&tf=15m&limit=48`,
-          { signal: controller.signal }
-        );
-        if (!res.ok) return;
-        const json = (await res.json()) as { candles?: TerminalCandle[] };
-        const list = (Array.isArray(json.candles) ? json.candles : [])
-          .filter(
-            (c) =>
-              Number.isFinite(c.open) &&
-              Number.isFinite(c.high) &&
-              Number.isFinite(c.low) &&
-              Number.isFinite(c.close) &&
-              c.close > 0
-          )
-          .slice(-48);
-        if (list.length > 0) {
-          miniCandleCache.set(cacheKey, {
-            candles: list,
-            expiresAt: Date.now() + MINI_CACHE_TTL_MS,
-          });
-          setCandlesByKey((prev) => ({ ...prev, [cacheKey]: list }));
-        }
-      } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") return;
-      }
-    };
-    void load();
-    return () => controller.abort();
-  }, [poolAddress, cacheKey]);
-
-  return useMemo(() => {
-    if (candlesByKey[cacheKey]) return candlesByKey[cacheKey];
-    const cached = miniCandleCache.get(cacheKey);
-    return cached ? cached.candles : [];
-  }, [candlesByKey, cacheKey]);
 }
 
 function useCrossIntelPreview(
@@ -414,47 +314,82 @@ function useMultiComparePreview(
 const ZoomCompensatedBoardActions = memo(function ZoomCompensatedBoardActions({
   nodeId,
   isMinimized,
+  floating = false,
   canDelete,
   onToggleMinimize,
+  onOpenInGrid,
   onBranch,
   onDelete,
 }: {
   nodeId: string;
   isMinimized: boolean;
+  floating?: boolean;
   canDelete: boolean;
   onToggleMinimize: (nodeId: string) => void;
+  onOpenInGrid?: (nodeId: string) => void;
   onBranch: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
 }) {
   const { t } = useLanguage();
   const scale = useViewportStore((s) => {
+    if (!floating) return 1;
     const z = s.transform[2];
-    if (!Number.isFinite(z) || z >= 0.75) return 1;
-    // Base button is 28px; compensate so visual screen target stays >= 26px at any zoom
-    const raw = Math.min(3, Math.max(1, 26 / (28 * Math.max(z, 0.2))));
+    if (!Number.isFinite(z) || z >= 0.65) return 1;
+    // Base button is 28px; compensate so visual screen target stays >= 26px when floating (<65%, even 25%)
+    const raw = Math.min(3.8, Math.max(1, 26 / (28 * Math.max(z, 0.2))));
     return Math.round(raw * 20) / 20;
   });
 
   return (
     <div
       data-board-node-actions={nodeId}
-      className="nodrag nopan relative z-30 flex shrink-0 items-center gap-1"
+      data-actions-floating={floating ? "true" : "false"}
+      className={
+        floating
+          ? "nodrag nopan absolute -top-2 right-0 z-50 flex shrink-0 items-center gap-1 rounded-[var(--radius-panel)] border border-border bg-surface-1/95 px-1.5 py-1 shadow-xl backdrop-blur-sm"
+          : "nodrag nopan relative z-30 flex shrink-0 items-center gap-1"
+      }
       style={
-        scale > 1.02
+        floating
           ? {
-              transform: `scale(${scale})`,
-              transformOrigin: "right center",
+              transform: `translateY(-100%) scale(${scale})`,
+              transformOrigin: "bottom right",
             }
           : undefined
       }
     >
+      {onOpenInGrid && (
+        <UiTooltip content={t("Mở trong Lưới", "Open in Grid")}>
+          <button
+            type="button"
+            data-open-in-grid-node={nodeId}
+            aria-label={t("Mở trong Lưới", "Open in Grid")}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenInGrid(nodeId);
+            }}
+            className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-accent transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </UiTooltip>
+      )}
+
       <UiTooltip
-        content={isMinimized ? t("Mở rộng panel", "Restore panel") : t("Thu gọn", "Minimize")}
+        content={
+          isMinimized
+            ? t("Mở rộng trên Bảng", "Expand on Board")
+            : t("Thu gọn chỉ số", "Compact metrics")
+        }
       >
         <button
           type="button"
           data-toggle-minimize-node={nodeId}
-          aria-label={isMinimized ? t("Mở rộng panel", "Restore panel") : t("Thu gọn", "Minimize")}
+          aria-label={
+            isMinimized
+              ? t("Mở rộng trên Bảng", "Expand on Board")
+              : t("Thu gọn chỉ số", "Compact metrics")
+          }
           onClick={(e) => {
             e.stopPropagation();
             onToggleMinimize(nodeId);
@@ -505,8 +440,8 @@ const ZoomCompensatedBoardActions = memo(function ZoomCompensatedBoardActions({
 });
 
 /**
- * Compact Preview Card (shown ONLY when user manually clicks minimize `⤡`).
- * Uses strict surface tokens, >=11px typography, zero neon glows, and real trader telemetry HUDs.
+ * Refined Compact Metrics Card (DEFAULT mode for every node on Board View).
+ * Displays clean high-value metrics mirroring Grid tabs with zero mini candlestick charts.
  */
 function CompactPreviewCard({
   item,
@@ -525,9 +460,24 @@ function CompactPreviewCard({
   const liveTick = useLiveMintTick(
     item.kind === "pool-root" ? pool?.baseMint ?? null : null
   );
-  const candles = usePoolMiniCandles(
-    item.kind === "pool-root" && pool ? pool.address : ""
-  );
+  const solanaIntelQuery = useQuery<SolanaIntelScorePayload, Error>({
+    queryKey: ["solana-intel", pool?.baseMint ?? ""],
+    queryFn: async () => {
+      if (!pool?.baseMint || !pool.address) return {};
+      const qs = new URLSearchParams({
+        mint: pool.baseMint,
+        pool: pool.address,
+        symbol: pool.baseSymbol,
+      });
+      const res = await fetch(`/api/solana-intel?${qs.toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as SolanaIntelScorePayload;
+    },
+    enabled:
+      item.kind === "pool-root" && Boolean(pool?.baseMint && pool?.address),
+    staleTime: 60_000,
+    retry: 1,
+  });
   const whaleData = useCrossIntelPreview(
     item.kind === "whale-catalyst",
     item.whaleConfig?.poolAddress || item.poolAddress || pool?.address,
@@ -547,27 +497,11 @@ function CompactPreviewCard({
   const sells24h = Math.max(0, pool?.sells24h ?? 0);
   const totalTrades = buys24h + sells24h;
   const buyPct = totalTrades > 0 ? Math.round((buys24h / totalTrades) * 100) : 50;
-
-  const rangeStats = useMemo(() => {
-    if (item.kind !== "pool-root" || candles.length < 2) return null;
-    let low = Infinity;
-    let high = -Infinity;
-    for (const c of candles) {
-      if (c.low < low) low = c.low;
-      if (c.high > high) high = c.high;
-    }
-    if (spotPrice > 0) {
-      low = Math.min(low, spotPrice);
-      high = Math.max(high, spotPrice);
-    }
-    const span = high - low;
-    const posPct =
-      span > 0
-        ? Math.min(96, Math.max(4, ((spotPrice - low) / span) * 100))
-        : 50;
-    const rsi14 = computeRsi14(candles.map((c) => c.close));
-    return { low, high, posPct, rsi14 };
-  }, [item.kind, candles, spotPrice]);
+  const securityScore =
+    typeof solanaIntelQuery.data?.riskScore === "number" &&
+    Number.isFinite(solanaIntelQuery.data.riskScore)
+      ? Math.round(solanaIntelQuery.data.riskScore)
+      : null;
 
   // GenUI evaluation
   const genUiEval = useMemo(() => {
@@ -580,57 +514,88 @@ function CompactPreviewCard({
     };
   }, [item.kind, item.genUiApp, item.genUiValues, pool]);
 
-  // Quant / custom-calc preview KPIs
-  const quantPreviewKpis = useMemo<
-    Array<{ label: string; value: string; tone: PreviewTone }>
-  >(() => {
+  // Quant / custom-calc preview KPIs + concise summary note
+  const quantPreview = useMemo<{
+    kpis: Array<{ label: string; value: string; tone: PreviewTone }>;
+    summary: string;
+  }>(() => {
     if (item.kind === "custom-calc") {
       const cfg =
         item.customCalc ?? createDefaultCustomCalcConfig("goal-seek-lp", pool);
-      return evaluateCustomCalc(cfg, pool).kpis;
+      const evaluated = evaluateCustomCalc(cfg, pool);
+      return {
+        kpis: evaluated.kpis,
+        summary: evaluated.detailLine,
+      };
     }
-    if (!pool) return [];
+    if (!pool) return { kpis: [], summary: "" };
     const { params } = item;
     switch (item.kind) {
       case "safety-xray": {
         const exec = computeExecutionQuality(pool, params.capitalUsd);
-        return [
-          {
-            label: t("Sức khỏe", "Health"),
-            value: `${pool.healthScore}/100`,
-            tone: pool.healthScore >= 72 ? "positive" : pool.healthScore >= 48 ? "warning" : "negative",
-          },
-          {
-            label: t("Lực mua", "Buy Flow"),
-            value: `${buyPct}%`,
-            tone: buyPct >= 50 ? "positive" : "negative",
-          },
-          {
-            label: t("Lệnh 1%", "1% Safe"),
-            value: formatUsdCompact(exec.maxSafeOrder1PctUsd),
-            tone: "info",
-          },
-        ];
+        return {
+          kpis: [
+            {
+              label: t("Bảo mật", "Health"),
+              value: `${pool.healthScore}/100`,
+              tone:
+                pool.healthScore >= 72
+                  ? "positive"
+                  : pool.healthScore >= 48
+                    ? "warning"
+                    : "negative",
+            },
+            {
+              label: t("Lực mua", "Buy Flow"),
+              value: `${buyPct}%`,
+              tone: buyPct >= 50 ? "positive" : "negative",
+            },
+            {
+              label: t("Lệnh 1%", "1% Safe"),
+              value: formatUsdCompact(exec.maxSafeOrder1PctUsd),
+              tone: "info",
+            },
+            {
+              label: t("Trượt giá", "Impact"),
+              value: `${exec.estimatedSlippagePct.toFixed(2)}%`,
+              tone:
+                exec.estimatedSlippagePct < 1
+                  ? "positive"
+                  : exec.estimatedSlippagePct < 2.5
+                    ? "warning"
+                    : "negative",
+            },
+          ],
+          summary: `${pool.healthLabel} · ${pool.dexName} · ${t("Phí", "Fee")} ${(pool.feeTierBps / 100).toFixed(2)}%`,
+        };
       }
       case "jupiter-routing": {
         const exec = computeExecutionQuality(pool, params.capitalUsd);
-        return [
-          {
-            label: t("Trượt giá", "Impact"),
-            value: `${exec.estimatedSlippagePct.toFixed(2)}%`,
-            tone: exec.estimatedSlippagePct < 0.85 ? "positive" : "warning",
-          },
-          {
-            label: t("Trần 1%", "1% Cap"),
-            value: formatUsdCompact(exec.maxSafeOrder1PctUsd),
-            tone: "info",
-          },
-          {
-            label: t("Chia lệnh", "Splits"),
-            value: `${exec.recommendedSplits}×`,
-            tone: "neutral",
-          },
-        ];
+        return {
+          kpis: [
+            {
+              label: t("Trượt giá", "Impact"),
+              value: `${exec.estimatedSlippagePct.toFixed(2)}%`,
+              tone: exec.estimatedSlippagePct < 0.85 ? "positive" : "warning",
+            },
+            {
+              label: t("Trần 1%", "1% Cap"),
+              value: formatUsdCompact(exec.maxSafeOrder1PctUsd),
+              tone: "info",
+            },
+            {
+              label: t("Chia lệnh", "Splits"),
+              value: `${exec.recommendedSplits}×`,
+              tone: exec.recommendedSplits === 1 ? "positive" : "warning",
+            },
+            {
+              label: t("Quy mô", "Order"),
+              value: formatUsdCompact(params.capitalUsd),
+              tone: "neutral",
+            },
+          ],
+          summary: `${t("Mỗi lệnh", "Per split")}: ${formatUsdCompact(params.capitalUsd / Math.max(1, exec.recommendedSplits))} · TVL ${formatUsdCompact(pool.reserveUsd)}`,
+        };
       }
       case "clmm-monte-carlo": {
         const lp = computeLpSimulation({
@@ -640,49 +605,68 @@ function CompactPreviewCard({
           rangeMinPct: params.rangeMinPct,
           rangeMaxPct: params.rangeMaxPct,
         });
-        return [
-          {
-            label: t("Khung giá", "Range"),
-            value: `${params.rangeMinPct}%/+${params.rangeMaxPct}%`,
-            tone: "info",
-          },
-          {
-            label: t("Phí APR", "Fee APR"),
-            value: `${lp.estFeeApr.toFixed(1)}%`,
-            tone: "positive",
-          },
-          {
-            label: t("Lãi 30N", "30d Net"),
-            value: formatSignedUsd(lp.net30dExpectedUsd),
-            tone: lp.net30dExpectedUsd >= 0 ? "positive" : "negative",
-          },
-        ];
+        return {
+          kpis: [
+            {
+              label: t("Phí APR", "Fee APR"),
+              value: `${lp.estFeeApr.toFixed(1)}%`,
+              tone: "positive",
+            },
+            {
+              label: t("Lãi 30N", "30d Net"),
+              value: formatSignedUsd(lp.net30dExpectedUsd),
+              tone: lp.net30dExpectedUsd >= 0 ? "positive" : "negative",
+            },
+            {
+              label: t("Hiệu suất", "Cap Eff."),
+              value: `${lp.capitalEfficiency.toFixed(1)}×`,
+              tone: "info",
+            },
+            {
+              label: t("Khung giá", "Range"),
+              value: `${params.rangeMinPct}%/+${params.rangeMaxPct}%`,
+              tone: "neutral",
+            },
+          ],
+          summary: `${t("Phí 30N", "30d Fees")}: +${formatUsdCompact(lp.estFees30dUsd)} · ${t("IL biên dưới", "Min IL")}: ${formatSignedPct(lp.ilAtMinPct)}`,
+        };
       }
       case "rwa-basket": {
-        const activeW = Math.max(0, 100 - params.goldWeightPct - params.usdcWeightPct);
+        const activeW = Math.max(
+          0,
+          100 - params.goldWeightPct - params.usdcWeightPct
+        );
         const basket = computeBasketBacktest({
           candles: buildPreviewCandles(pool, params.horizonDays),
           activeWeightPct: activeW,
           goldWeightPct: params.goldWeightPct,
           usdcWeightPct: params.usdcWeightPct,
         });
-        return [
-          {
-            label: t("Tỷ trọng", "Mix"),
-            value: `${activeW}/${params.goldWeightPct}/${params.usdcWeightPct}`,
-            tone: "info",
-          },
-          {
-            label: t("Vốn", "Capital"),
-            value: formatUsdCompact(params.capitalUsd),
-            tone: "neutral",
-          },
-          {
-            label: "Alpha",
-            value: formatSignedPct(basket.alphaPct),
-            tone: basket.alphaPct >= 0 ? "positive" : "negative",
-          },
-        ];
+        return {
+          kpis: [
+            {
+              label: t("Tỷ trọng", "Mix"),
+              value: `${activeW}/${params.goldWeightPct}/${params.usdcWeightPct}%`,
+              tone: "info",
+            },
+            {
+              label: "Alpha",
+              value: formatSignedPct(basket.alphaPct),
+              tone: basket.alphaPct >= 0 ? "positive" : "negative",
+            },
+            {
+              label: t("Lợi nhuận", "Return"),
+              value: formatSignedPct(basket.basketReturnPct),
+              tone: basket.basketReturnPct >= 0 ? "positive" : "negative",
+            },
+            {
+              label: t("Vốn", "Capital"),
+              value: formatUsdCompact(params.capitalUsd),
+              tone: "neutral",
+            },
+          ],
+          summary: `${pool.baseSymbol} ${activeW}% + PAXG ${params.goldWeightPct}% + USDC ${params.usdcWeightPct}% · ${params.horizonDays}d`,
+        };
       }
       case "stress-hedge": {
         const shock = computeShockwave({
@@ -693,54 +677,57 @@ function CompactPreviewCard({
           rangeMinPct: params.rangeMinPct,
           rangeMaxPct: params.rangeMaxPct,
         });
-        return [
-          {
-            label: t("Sốc giá", "Shock"),
-            value: formatSignedPct(params.shockPct),
-            tone: params.shockPct < 0 ? "negative" : "positive",
-          },
-          {
-            label: t("Không khiên", "Unhedged"),
-            value: formatSignedUsd(shock.unhedgedPnlUsd),
-            tone: shock.unhedgedPnlUsd < 0 ? "negative" : "positive",
-          },
-          {
-            label: t("Cứu lỗ", "Saved"),
-            value: `+${formatUsdCompact(shock.drawdownSavedUsd)}`,
-            tone: "positive",
-          },
-        ];
+        return {
+          kpis: [
+            {
+              label: t("Sốc giá", "Shock"),
+              value: formatSignedPct(params.shockPct),
+              tone: params.shockPct < 0 ? "negative" : "positive",
+            },
+            {
+              label: t("Không khiên", "Unhedged"),
+              value: formatSignedUsd(shock.unhedgedPnlUsd),
+              tone: shock.unhedgedPnlUsd < 0 ? "negative" : "positive",
+            },
+            {
+              label: t("Có khiên", "Hedged"),
+              value: formatSignedUsd(shock.hedgedPnlUsd),
+              tone: shock.hedgedPnlUsd < 0 ? "negative" : "positive",
+            },
+            {
+              label: t("Cứu lỗ", "Saved"),
+              value: `+${formatUsdCompact(shock.drawdownSavedUsd)}`,
+              tone: "positive",
+            },
+          ],
+          summary: `${t("Phòng thủ", "Hedge shift")} ${params.hedgeShiftPct}% · ${t("Vốn", "Capital")} ${formatUsdCompact(params.capitalUsd)}`,
+        };
       }
       default:
-        return [];
+        return { kpis: [], summary: "" };
     }
   }, [item, pool, buyPct, t]);
 
-  const compareItems: MultiCompareItem[] = (compareData?.items ?? []).slice(0, 3);
-  const compareVolLeader =
-    compareItems.length > 0
-      ? compareItems.reduce((a, b) =>
-          b.pool.volume24hUsd > a.pool.volume24hUsd ? b : a
-        )
-      : null;
-  const compareTvlLeader =
-    compareItems.length > 0
-      ? compareItems.reduce((a, b) =>
-          b.pool.reserveUsd > a.pool.reserveUsd ? b : a
-        )
-      : null;
-  const compareMinRsi = compareItems
-    .filter((i) => i.rsi14 !== null)
-    .reduce<MultiCompareItem | null>(
-      (best, cur) =>
-        !best || (cur.rsi14 ?? Infinity) < (best.rsi14 ?? Infinity) ? cur : best,
-      null
-    );
+  const compareItems: MultiCompareItem[] = (compareData?.items ?? []).slice(0, 4);
+  const latestCatalyst = whaleData?.timeline[0] ?? null;
 
   const headerTitle =
     item.kind === "pool-root" && pool
       ? `${pool.baseSymbol} / ${pool.quoteSymbol}`
       : item.title;
+
+  const headerSubtitle =
+    item.kind === "pool-root" && pool
+      ? pool.dexName
+      : item.kind === "genui-app" && pool
+        ? `${pool.baseSymbol}/${pool.quoteSymbol} · ${genUiEval?.spec.badge ?? kindLabel}`
+        : item.kind === "multi-compare" && compareItems.length > 0
+          ? `${compareItems.length} ${t("token trực tiếp", "live tokens")}`
+          : item.kind === "whale-catalyst" && whaleData
+            ? `${whaleData.baseSymbol}/${whaleData.quoteSymbol} · ${formatTokenPrice(whaleData.priceUsd)}`
+            : pool
+              ? `${pool.baseSymbol}/${pool.quoteSymbol} · ${kindLabel}`
+              : kindLabel;
 
   return (
     <div
@@ -749,463 +736,374 @@ function CompactPreviewCard({
         e.stopPropagation();
         onFocus?.();
       }}
-      className="flex h-full w-full flex-col justify-between gap-2.5 overflow-hidden bg-surface-1 p-3 select-none"
+      className={`flex h-full w-full flex-col gap-2 overflow-hidden bg-surface-1 p-3 select-none ${
+        item.kind === "whale-catalyst" ? "justify-start" : "justify-between"
+      }`}
     >
-      {/* Header Row */}
+      {/* Header Row: Neutral Icon + Title + Subtitle | Zoom-Compensated Actions */}
       <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {item.kind === "pool-root" && pool?.baseImageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={pool.baseImageUrl}
               alt={pool.baseSymbol}
               referrerPolicy="no-referrer"
-              className="h-8 w-8 shrink-0 rounded-full border border-border bg-surface-0 object-cover"
+              className="h-7 w-7 shrink-0 rounded-full border border-border bg-surface-0 object-cover"
             />
           ) : (
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-200">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-200">
               <NodeKindIcon kind={item.kind} className="h-4 w-4" />
             </span>
           )}
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
-              {headerTitle}
-            </h2>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
-              <span className="truncate">
-                {item.kind === "pool-root" && pool ? pool.dexName : kindLabel}
-              </span>
+            <div className="flex items-center gap-1.5">
+              <h2 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
+                {headerTitle}
+              </h2>
               {item.kind === "pool-root" && pool && (
-                <>
-                  <span className="font-mono font-semibold tabular-nums text-zinc-100">
-                    {formatTokenPrice(spotPrice)}
-                  </span>
-                  <span
-                    className={`font-mono font-semibold tabular-nums ${
-                      change24h >= 0 ? "text-up" : "text-down"
-                    }`}
-                  >
-                    {formatSignedPct(change24h)}
-                  </span>
-                </>
+                <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-zinc-300">
+                  {pool.dexName.split(" ")[0]}
+                </span>
               )}
             </div>
+            {item.kind !== "pool-root" && (
+              <div className="truncate text-[11px] text-zinc-400">
+                {headerSubtitle}
+              </div>
+            )}
           </div>
         </div>
 
         {actions}
       </div>
 
-      {/* Middle Telemetry HUD Box */}
+      {/* 1. POOL-ROOT: Hero Live Price + 24h Δ | Order-Flow Bar | 4 Clean KPI Cells */}
       {item.kind === "pool-root" && pool && (
         <>
-          <div className="flex flex-1 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-                <span className="font-semibold text-up">
-                  {t("Mua", "Buy")} {buyPct}% ({formatCompactCount(buys24h)})
-                </span>
-                <span className="font-semibold text-down">
-                  {t("Bán", "Sell")} {100 - buyPct}% ({formatCompactCount(sells24h)})
-                </span>
-              </div>
-              <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-3">
-                <div
-                  className="h-full bg-up"
-                  style={{ width: `${Math.min(96, Math.max(4, buyPct))}%` }}
-                />
-                <div className="h-full flex-1 bg-down" />
-              </div>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="font-mono text-xl font-bold tracking-tight tabular-nums text-zinc-50">
+              {formatTokenPrice(spotPrice)}
+            </span>
+            <span
+              className={`rounded-[var(--radius-control)] border px-2 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                change24h >= 0
+                  ? "border-up/35 bg-up/10 text-up"
+                  : "border-down/35 bg-down/10 text-down"
+              }`}
+            >
+              {formatSignedPct(change24h)} (24h)
+            </span>
+          </div>
+
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+            <div className="mb-1.5 flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
+              <span className="font-semibold text-up">
+                {t("Mua", "Buy")} {buyPct}% ({formatCompactCount(buys24h)})
+              </span>
+              <span className="font-semibold text-down">
+                {t("Bán", "Sell")} {100 - buyPct}% ({formatCompactCount(sells24h)})
+              </span>
             </div>
-
-            <div className="border-t border-border" />
-
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-                <span className="text-zinc-400">
-                  {t("Thấp", "L")}{" "}
-                  <span className="text-zinc-200">
-                    {rangeStats ? formatTokenPrice(rangeStats.low) : "—"}
-                  </span>
-                </span>
-                <span
-                  className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[11px] font-semibold ${
-                    rangeStats?.rsi14 == null
-                      ? "border-border bg-surface-2 text-zinc-300"
-                      : rangeStats.rsi14 < 30
-                        ? "border-up/40 bg-up/10 text-up"
-                        : rangeStats.rsi14 > 70
-                          ? "border-down/40 bg-down/10 text-down"
-                          : "border-border bg-surface-2 text-zinc-200"
-                  }`}
-                >
-                  RSI {rangeStats?.rsi14 != null ? rangeStats.rsi14.toFixed(1) : "…"}
-                </span>
-                <span className="text-zinc-400">
-                  {t("Cao", "H")}{" "}
-                  <span className="text-zinc-200">
-                    {rangeStats ? formatTokenPrice(rangeStats.high) : "—"}
-                  </span>
-                </span>
-              </div>
-              <div className="relative h-2 w-full rounded-full bg-surface-3">
-                {rangeStats && (
-                  <>
-                    <div
-                      className="h-full rounded-full bg-accent/70"
-                      style={{ width: `${rangeStats.posPct}%` }}
-                    />
-                    <span
-                      className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-accent bg-white"
-                      style={{ left: `${rangeStats.posPct}%` }}
-                    />
-                  </>
-                )}
-              </div>
+            <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-3">
+              <div
+                className="h-full bg-up"
+                style={{ width: `${Math.min(96, Math.max(4, buyPct))}%` }}
+              />
+              <div className="h-full flex-1 bg-down" />
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5">
+          <div className="grid grid-cols-4 gap-1.5">
+            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1.5">
               <div className="truncate text-[11px] text-zinc-400">
-                {t("KL / TVL", "Vol / TVL")}
+                {t("KL 24h", "24h Vol")}
               </div>
-              <div className="truncate font-mono text-xs font-semibold tabular-nums text-accent">
-                {(pool.reserveUsd > 0 ? pool.volume24hUsd / pool.reserveUsd : 0).toFixed(1)}×
+              <div className="mt-0.5 truncate font-mono text-xs font-semibold tabular-nums text-zinc-100">
+                {formatUsdCompact(pool.volume24hUsd)}
               </div>
             </div>
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5">
-              <div className="truncate text-[11px] text-zinc-400">
-                {t("APR Phí", "LP APR")}
-              </div>
-              <div className="truncate font-mono text-xs font-semibold tabular-nums text-up">
-                {Math.round(pool.estimatedBaseApr).toLocaleString("en-US")}%
+            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1.5">
+              <div className="truncate text-[11px] text-zinc-400">TVL</div>
+              <div className="mt-0.5 truncate font-mono text-xs font-semibold tabular-nums text-zinc-100">
+                {formatUsdCompact(pool.reserveUsd)}
               </div>
             </div>
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5">
+            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1.5">
               <div className="truncate text-[11px] text-zinc-400">
-                {t("Sức khỏe", "Health")}
+                {t("KL/TVL", "Vol/TVL")}
               </div>
-              <div className="truncate font-mono text-xs font-semibold tabular-nums text-zinc-100">
-                {pool.healthScore}/100
+              <div className="mt-0.5 truncate font-mono text-xs font-semibold tabular-nums text-accent">
+                {(pool.reserveUsd > 0
+                  ? pool.volume24hUsd / pool.reserveUsd
+                  : 0
+                ).toFixed(1)}
+                ×
               </div>
             </div>
-          </div>
-        </>
-      )}
-
-      {item.kind === "whale-catalyst" && (
-        <>
-          <div className="flex flex-1 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2">
-            <div className="flex flex-col gap-1.5">
-              {whaleData ? (
-                whaleData.topWhaleBuyers.slice(0, 3).map((w) => (
-                  <div
-                    key={w.address}
-                    className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums"
-                  >
-                    <span className="truncate font-semibold text-zinc-200">
-                      #{w.rank} {shortenWallet(w.address)}
-                    </span>
-                    <span className="shrink-0 text-zinc-400">
-                      {w.buyCount} {t("mua", "B")}
-                    </span>
-                    <span
-                      className={`shrink-0 font-semibold ${
-                        w.netUsd >= 0 ? "text-up" : "text-down"
-                      }`}
-                    >
-                      {formatSignedUsd(w.netUsd)}
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <PanelState status="loading" compact title={tk("loadingData")} />
-              )}
-            </div>
-            {whaleData && (
-              <div className="mt-1.5 border-t border-border pt-1.5">
-                <div className="mb-1 flex items-center justify-between font-mono text-[11px] tabular-nums">
-                  <span className="text-up">
-                    {t("Mua", "Buy")} {Math.round(whaleData.tapeSummary.buySharePct)}%
-                  </span>
-                  <span
-                    className={
-                      whaleData.tapeSummary.netFlowUsd >= 0
-                        ? "text-up"
-                        : "text-down"
-                    }
-                  >
-                    {formatSignedUsd(whaleData.tapeSummary.netFlowUsd)}
-                  </span>
-                </div>
-                <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
-                  <div
-                    className="h-full bg-up"
-                    style={{
-                      width: `${Math.min(96, Math.max(4, Math.round(whaleData.tapeSummary.buySharePct)))}%`,
-                    }}
-                  />
-                  <div className="h-full flex-1 bg-down" />
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5">
+            <div
+              title={
+                securityScore !== null
+                  ? `${t("Bảo mật", "Security")}: ${securityScore}/100${solanaIntelQuery.data?.verdict ? ` · ${solanaIntelQuery.data.verdict}` : ""}`
+                  : t("Đang tải điểm bảo mật...", "Loading security score...")
+              }
+              className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1.5"
+            >
               <div className="truncate text-[11px] text-zinc-400">
-                {t("Dòng ròng", "Net Flow")}
+                {t("Bảo mật", "Security")}
               </div>
               <div
-                className={`truncate font-mono text-xs font-semibold tabular-nums ${
-                  whaleData && whaleData.tapeSummary.netFlowUsd < 0
-                    ? "text-down"
-                    : "text-up"
+                className={`mt-0.5 truncate font-mono text-xs font-semibold tabular-nums ${
+                  securityScore === null
+                    ? "text-zinc-400"
+                    : securityScore >= 75
+                      ? "text-up"
+                      : securityScore >= 50
+                        ? "text-amber-400"
+                        : "text-down"
                 }`}
               >
-                {whaleData ? formatSignedUsd(whaleData.tapeSummary.netFlowUsd) : "…"}
-              </div>
-            </div>
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5">
-              <div className="truncate text-[11px] text-zinc-400">
-                {t("Đột biến #1", "Spike #1")}
-              </div>
-              <div className="truncate font-mono text-xs font-semibold tabular-nums text-zinc-100">
-                {whaleData?.spikes[0]
-                  ? `${formatSignedPct(whaleData.spikes[0].changePct)} · ${whaleData.spikes[0].volRatio.toFixed(1)}×`
-                  : whaleData
-                    ? t("Ổn định", "Calm")
-                    : "…"}
-              </div>
-            </div>
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5">
-              <div className="truncate text-[11px] text-zinc-400">Top 10</div>
-              <div className="truncate font-mono text-xs font-semibold tabular-nums text-zinc-100">
-                {whaleData?.tapeSummary.top10HolderPct != null
-                  ? `${whaleData.tapeSummary.top10HolderPct.toFixed(1)}%`
-                  : "—"}
+                {securityScore !== null ? `${securityScore}/100` : "—"}
               </div>
             </div>
           </div>
         </>
       )}
 
-      {item.kind === "multi-compare" && (
-        <>
-          <div className="flex flex-1 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2">
-            {compareItems.length > 0 ? (
-              <div className="flex flex-col gap-1">
-                <div className="grid grid-cols-[1.1fr_1fr_0.9fr_0.9fr_0.7fr] border-b border-border pb-1 text-[11px] text-zinc-400">
-                  <span>{t("Mã", "Token")}</span>
-                  <span className="text-right">{t("Giá", "Price")}</span>
-                  <span className="text-right">24h</span>
-                  <span className="text-right">{t("KL", "Vol")}</span>
-                  <span className="text-right">RSI</span>
-                </div>
-                {compareItems.map((ci) => (
-                  <div
-                    key={ci.pool.address}
-                    className="grid grid-cols-[1.1fr_1fr_0.9fr_0.9fr_0.7fr] items-center font-mono text-[11px] tabular-nums"
-                  >
-                    <span className="truncate font-semibold text-zinc-100">
-                      {ci.pool.baseSymbol}
-                    </span>
-                    <span className="truncate text-right text-zinc-200">
-                      {formatTokenPrice(ci.pool.priceUsd)}
+      {/* 2. WHALE-CATALYST: Tight Non-Void Net Flow + Top 3 Wallets + Latest Catalyst Headline */}
+      {item.kind === "whale-catalyst" && (
+        <div className="flex flex-col justify-start gap-2">
+          <div className="flex flex-col justify-start gap-2 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+            {whaleData ? (
+              <>
+                <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5 font-mono text-[11px] tabular-nums">
+                  <span className="font-sans font-medium text-zinc-400">
+                    {t("Dòng ròng cá voi", "Net Whale Flow")}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-up">
+                      {t("Mua", "Buy")}{" "}
+                      {Math.round(whaleData.tapeSummary.buySharePct)}%
                     </span>
                     <span
-                      className={`truncate text-right font-semibold ${
-                        ci.pool.priceChange24h >= 0 ? "text-up" : "text-down"
+                      className={`font-semibold ${
+                        whaleData.tapeSummary.netFlowUsd >= 0
+                          ? "text-up"
+                          : "text-down"
                       }`}
                     >
-                      {formatSignedPct(ci.pool.priceChange24h)}
-                    </span>
-                    <span className="truncate text-right text-zinc-300">
-                      {formatUsdCompact(ci.pool.volume24hUsd)}
-                    </span>
-                    <span className="truncate text-right text-zinc-300">
-                      {ci.rsi14 !== null ? ci.rsi14.toFixed(1) : "—"}
+                      {formatSignedUsd(whaleData.tapeSummary.netFlowUsd)}
                     </span>
                   </div>
-                ))}
-              </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  {whaleData.topWhaleBuyers.slice(0, 3).map((w) => (
+                    <div
+                      key={w.address}
+                      className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums"
+                    >
+                      <span className="truncate font-semibold text-zinc-200">
+                        #{w.rank} {shortenWallet(w.address)}
+                      </span>
+                      <span className="shrink-0 text-zinc-400">
+                        {w.buyCount} {t("mua", "B")}
+                      </span>
+                      <span
+                        className={`shrink-0 font-semibold ${
+                          w.netUsd >= 0 ? "text-up" : "text-down"
+                        }`}
+                      >
+                        {formatSignedUsd(w.netUsd)}
+                      </span>
+                    </div>
+                  ))}
+                  {whaleData.topWhaleBuyers.length === 0 && (
+                    <span className="text-[11px] text-zinc-400">
+                      {t("Chưa phát hiện ví gom ròng", "No net accumulators")}
+                    </span>
+                  )}
+                </div>
+              </>
             ) : (
               <PanelState status="loading" compact title={tk("loadingData")} />
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5">
-              <div className="truncate text-[11px] text-zinc-400">
-                {t("Dẫn đầu KL", "Vol Leader")}
-              </div>
-              <div className="truncate font-mono text-xs font-semibold tabular-nums text-accent">
-                {compareVolLeader
-                  ? `${compareVolLeader.pool.baseSymbol} ${formatUsdCompact(compareVolLeader.pool.volume24hUsd)}`
-                  : "…"}
-              </div>
-            </div>
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5">
-              <div className="truncate text-[11px] text-zinc-400">
-                {t("RSI thấp", "Lowest RSI")}
-              </div>
-              <div className="truncate font-mono text-xs font-semibold tabular-nums text-zinc-100">
-                {compareMinRsi && compareMinRsi.rsi14 !== null
-                  ? `${compareMinRsi.pool.baseSymbol} ${compareMinRsi.rsi14.toFixed(1)}`
-                  : "—"}
-              </div>
-            </div>
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5">
-              <div className="truncate text-[11px] text-zinc-400">TVL</div>
-              <div className="truncate font-mono text-xs font-semibold tabular-nums text-zinc-100">
-                {compareTvlLeader
-                  ? `${compareTvlLeader.pool.baseSymbol} ${formatUsdCompact(compareTvlLeader.pool.reserveUsd)}`
-                  : "…"}
-              </div>
-            </div>
+          <div className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5 text-[11px]">
+            <span className="truncate text-zinc-300">
+              {latestCatalyst
+                ? latestCatalyst.title
+                : whaleData
+                  ? t("Chưa có sự kiện đột biến mới", "No recent catalyst alerts")
+                  : tk("loadingData")}
+            </span>
+            {whaleData?.spikes[0] && (
+              <span
+                className={`shrink-0 font-mono font-semibold tabular-nums ${
+                  whaleData.spikes[0].direction === "up"
+                    ? "text-up"
+                    : "text-down"
+                }`}
+              >
+                {formatSignedPct(whaleData.spikes[0].changePct)} ·{" "}
+                {whaleData.spikes[0].volRatio.toFixed(1)}×
+              </span>
+            )}
           </div>
-        </>
+        </div>
       )}
 
-      {item.kind === "genui-app" && genUiEval && (() => {
-        const { spec, evaluated } = genUiEval;
-        const activeAlert = evaluated.widgets.find(
-          (w): w is EvaluatedAlertWidget => w.type === "alert" && w.active
-        );
-        const firstGauge = evaluated.widgets.find(
-          (w): w is EvaluatedGaugeWidget => w.type === "gauge"
-        );
-        const firstBreakdown = evaluated.widgets.find(
-          (w): w is EvaluatedBreakdownWidget => w.type === "breakdown"
-        );
-        const AlertIcon =
-          activeAlert?.severity === "danger"
-            ? ShieldAlert
-            : activeAlert?.severity === "warning"
-              ? AlertTriangle
-              : activeAlert?.severity === "ok"
-                ? CheckCircle2
-                : Info;
-
-        return (
-          <>
-            <div className="flex flex-1 flex-col justify-between gap-2 rounded-[var(--radius-panel)] border border-border bg-surface-0 p-2.5">
-              {activeAlert && (
-                <div className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-1 text-[11px] text-zinc-200">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <AlertIcon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                    <span className="truncate font-medium">{activeAlert.title}</span>
+      {/* 3. MULTI-COMPARE: Compact Live Leaderboard (Symbol, Price, 24h Δ, KL/TVL, RSI-14) */}
+      {item.kind === "multi-compare" && (
+        <div className="flex flex-1 flex-col justify-between rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+          {compareItems.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="grid grid-cols-[1.15fr_1fr_0.9fr_0.85fr_0.75fr] border-b border-border pb-1 text-[11px] font-medium text-zinc-400">
+                <span>{t("Mã", "Token")}</span>
+                <span className="text-right">{t("Giá", "Price")}</span>
+                <span className="text-right">24h</span>
+                <span className="text-right">{t("KL/TVL", "V/TVL")}</span>
+                <span className="text-right">RSI-14</span>
+              </div>
+              {compareItems.map((ci) => (
+                <div
+                  key={ci.pool.address}
+                  className="grid grid-cols-[1.15fr_1fr_0.9fr_0.85fr_0.75fr] items-center font-mono text-[11px] tabular-nums"
+                >
+                  <span className="truncate font-semibold text-zinc-100">
+                    {ci.pool.baseSymbol}
                   </span>
-                  {activeAlert.metricFormatted && (
-                    <span className="shrink-0 font-mono font-semibold tabular-nums">
-                      {activeAlert.metricFormatted}
-                    </span>
-                  )}
+                  <span className="truncate text-right text-zinc-200">
+                    {formatTokenPrice(ci.pool.priceUsd)}
+                  </span>
+                  <span
+                    className={`truncate text-right font-semibold ${
+                      ci.pool.priceChange24h >= 0 ? "text-up" : "text-down"
+                    }`}
+                  >
+                    {formatSignedPct(ci.pool.priceChange24h)}
+                  </span>
+                  <span className="truncate text-right text-accent">
+                    {ci.volToTvl.toFixed(1)}×
+                  </span>
+                  <span
+                    className={`truncate text-right font-semibold ${
+                      ci.rsi14 === null
+                        ? "text-zinc-500"
+                        : ci.rsi14 <= 30
+                          ? "text-up"
+                          : ci.rsi14 >= 70
+                            ? "text-down"
+                            : "text-zinc-200"
+                    }`}
+                  >
+                    {ci.rsi14 !== null ? ci.rsi14.toFixed(1) : "—"}
+                  </span>
                 </div>
-              )}
-
-              {firstGauge ? (
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="truncate text-zinc-300">{firstGauge.label}</span>
-                    <span
-                      className={`shrink-0 font-mono font-semibold tabular-nums ${previewToneClass(firstGauge.tone)}`}
-                    >
-                      {firstGauge.formatted}
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-surface-3">
-                    <div
-                      className={`h-full rounded-full ${gaugeBarClass(firstGauge.tone)}`}
-                      style={{ width: `${Math.min(100, Math.max(4, firstGauge.pct))}%` }}
-                    />
-                  </div>
-                </div>
-              ) : firstBreakdown && firstBreakdown.items.length > 0 ? (
-                <div className="flex flex-col gap-1">
-                  <div className="truncate text-[11px] text-zinc-300">
-                    {firstBreakdown.title}
-                  </div>
-                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-3">
-                    {firstBreakdown.items.map((seg, idx) => (
-                      <div
-                        key={`${seg.label}_${idx}`}
-                        className={`h-full ${GENUI_BAR_BG[seg.color] ?? "bg-accent"}`}
-                        style={{ width: `${Math.max(4, seg.sharePct)}%` }}
-                      />
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <p className="line-clamp-2 text-[11px] text-zinc-400">
-                  {spec.subtitle}
-                </p>
-              )}
-
-              {spec.inputs.length > 0 && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  {spec.inputs.slice(0, 4).map((inp) => (
-                    <div
-                      key={inp.key}
-                      className="flex items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px]"
-                    >
-                      <span className="truncate text-zinc-400">{inp.label}</span>
-                      <span className="shrink-0 font-mono font-semibold tabular-nums text-zinc-100">
-                        {formatGenUiChipValue(
-                          evaluated.values[inp.key] ?? inp.defaultValue,
-                          inp,
-                          t
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+              ))}
             </div>
+          ) : (
+            <PanelState status="loading" compact title={tk("loadingData")} />
+          )}
+        </div>
+      )}
 
-            <div className="grid grid-cols-3 gap-2">
-              {evaluated.summaryKpis.slice(0, 3).map((kpi) => (
+      {/* 4. GENUI-APP: Guardrail Status + Param Count + Top 3–4 Live Evaluated KPIs */}
+      {item.kind === "genui-app" &&
+        genUiEval &&
+        (() => {
+          const { spec, evaluated } = genUiEval;
+          const activeAlert = evaluated.widgets.find(
+            (w): w is EvaluatedAlertWidget => w.type === "alert" && w.active
+          );
+          const kpis = evaluated.summaryKpis.slice(0, 4);
+          const guardrailTone =
+            activeAlert?.severity === "danger"
+              ? "border-down/40 bg-down/10 text-down"
+              : activeAlert?.severity === "warning"
+                ? "border-amber-400/40 bg-amber-400/10 text-amber-300"
+                : "border-up/35 bg-up/10 text-up";
+
+          return (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] font-medium ${guardrailTone}`}
+                >
+                  <AlertSeverityIcon
+                    severity={activeAlert?.severity ?? "ok"}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                  <span className="truncate">
+                    {activeAlert
+                      ? activeAlert.title
+                      : t("Cảnh báo an toàn", "Guardrails clear")}
+                  </span>
+                </span>
+                <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1 font-mono text-[11px] tabular-nums text-zinc-300">
+                  {spec.inputs.length} {t("thông số", "params")}
+                </span>
+              </div>
+
+              <div
+                className={`grid flex-1 gap-1.5 ${
+                  kpis.length === 3 ? "grid-cols-3" : "grid-cols-2"
+                }`}
+              >
+                {kpis.map((kpi) => (
+                  <div
+                    key={kpi.label}
+                    className="flex flex-col justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2"
+                  >
+                    <div className="truncate text-[11px] text-zinc-400">
+                      {kpi.label}
+                    </div>
+                    <div
+                      className={`mt-0.5 truncate font-mono text-xs font-semibold tabular-nums ${previewToneClass(kpi.tone)}`}
+                    >
+                      {kpi.formatted}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          );
+        })()}
+
+      {/* 5. ALL 6 QUANT / CUSTOM-CALC CARDS: 3–4 Computed KPI Cells + Concise Summary Note */}
+      {item.kind !== "pool-root" &&
+        item.kind !== "whale-catalyst" &&
+        item.kind !== "multi-compare" &&
+        item.kind !== "genui-app" && (
+          <>
+            <div
+              className={`grid flex-1 gap-1.5 ${
+                quantPreview.kpis.length === 3 ? "grid-cols-3" : "grid-cols-2"
+              }`}
+            >
+              {quantPreview.kpis.slice(0, 4).map((kpi) => (
                 <div
                   key={kpi.label}
-                  className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5"
+                  className="flex flex-col justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5"
                 >
                   <div className="truncate text-[11px] text-zinc-400">
                     {kpi.label}
                   </div>
                   <div
-                    className={`truncate font-mono text-xs font-semibold tabular-nums ${previewToneClass(kpi.tone)}`}
+                    className={`mt-0.5 truncate font-mono text-xs font-semibold tabular-nums ${previewToneClass(kpi.tone)}`}
                   >
-                    {kpi.formatted}
+                    {kpi.value}
                   </div>
                 </div>
               ))}
             </div>
-          </>
-        );
-      })()}
-
-      {item.kind !== "pool-root" &&
-        item.kind !== "whale-catalyst" &&
-        item.kind !== "multi-compare" &&
-        item.kind !== "genui-app" && (
-          <div className="grid flex-1 grid-cols-3 items-center gap-2">
-            {quantPreviewKpis.slice(0, 3).map((kpi) => (
-              <div
-                key={kpi.label}
-                className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2"
-              >
-                <div className="truncate text-[11px] text-zinc-400">
-                  {kpi.label}
-                </div>
-                <div
-                  className={`mt-0.5 truncate font-mono text-xs font-semibold tabular-nums ${previewToneClass(kpi.tone)}`}
-                >
-                  {kpi.value}
-                </div>
+            {quantPreview.summary && (
+              <div className="truncate rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5 text-[11px] text-zinc-400">
+                {quantPreview.summary}
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
     </div>
   );
@@ -1238,18 +1136,24 @@ function DaneonWhiteboardNodeComponent({
     onSelectRelatedPool,
     onSelectMarketCoin,
     onInspectWalletAddress,
+    onOpenInGrid,
   } = data;
 
-  // Strictly 2 clean states ONLY: Resizable Panel (default) vs Compact Preview Card (when minimized)
-  const isMinimized = Boolean(item.collapsed) || item.expanded === false;
+  // Board View ALWAYS defaults to compact refined metrics card unless explicitly expanded via `boardExpanded`
+  const isBoardExpanded = Boolean(item.boardExpanded);
+  const isMinimized = !isBoardExpanded;
   const minDims = getMinNodeDimensions(item.kind);
+  // Below 65% zoom, float inverse-scaled action toolbar cleanly ABOVE the card so it never covers card title/metrics
+  const isFloatingActions = useViewportStore((s) => s.transform[2] < 0.65);
 
-  const actionsNode = (
+  const inlineActionsNode = isFloatingActions ? null : (
     <ZoomCompensatedBoardActions
       nodeId={item.id}
       isMinimized={isMinimized}
+      floating={false}
       canDelete={canDelete}
       onToggleMinimize={onToggleMinimize}
+      onOpenInGrid={onOpenInGrid}
       onBranch={onBranch}
       onDelete={onDelete}
     />
@@ -1268,11 +1172,25 @@ function DaneonWhiteboardNodeComponent({
         isSelected ? "border-border-focus" : "border-border"
       }`}
     >
+      {/* Floating Zoom-Compensated Action Bar OUTSIDE above top-right edge when zoom < 65% */}
+      {isFloatingActions && (
+        <ZoomCompensatedBoardActions
+          nodeId={item.id}
+          isMinimized={isMinimized}
+          floating
+          canDelete={canDelete}
+          onToggleMinimize={onToggleMinimize}
+          onOpenInGrid={onOpenInGrid}
+          onBranch={onBranch}
+          onDelete={onDelete}
+        />
+      )}
+
       {/* 4-Corner Resizer Handles (always available, crisp sky border on active/hover) */}
       <NodeResizer
         isVisible
         minWidth={isMinimized ? 360 : minDims.minWidth}
-        minHeight={isMinimized ? 240 : minDims.minHeight}
+        minHeight={isMinimized ? 210 : minDims.minHeight}
         color="#38bdf8"
         handleClassName={`!h-2.5 !w-2.5 !rounded-[2px] !border !border-surface-0 !bg-accent transition-opacity ${
           isSelected ? "!opacity-100" : "!opacity-0 group-hover:!opacity-80"
@@ -1283,11 +1201,14 @@ function DaneonWhiteboardNodeComponent({
             : "!border-transparent group-hover:!border-border"
         }
         onResizeEnd={(_event, params) => {
-          onResizeNode?.(item.id, {
+          const rect = {
             x: Math.round(params.x),
             y: Math.round(params.y),
             width: Math.round(params.width),
             height: Math.round(params.height),
+          };
+          requestAnimationFrame(() => {
+            onResizeNode?.(item.id, rect);
           });
         }}
       />
@@ -1303,12 +1224,12 @@ function DaneonWhiteboardNodeComponent({
         className={`${handleClass} !-right-[5px]`}
       />
 
-      <div className="h-full w-full overflow-hidden rounded-[calc(var(--radius-panel)-1px)]">
+      <div className="h-full min-h-0 w-full overflow-hidden rounded-[calc(var(--radius-panel)-1px)]">
         {isMinimized ? (
           <CompactPreviewCard
             item={item}
             pool={pool}
-            actions={actionsNode}
+            actions={inlineActionsNode}
             onFocus={() => onFocusNode?.(item.id)}
           />
         ) : pool ? (
@@ -1330,7 +1251,7 @@ function DaneonWhiteboardNodeComponent({
             onSelectRelatedPool={onSelectRelatedPool}
             onSelectMarketCoin={onSelectMarketCoin}
             onInspectWalletAddress={onInspectWalletAddress}
-            headerActions={actionsNode}
+            headerActions={inlineActionsNode ?? undefined}
             onCollapseToCompact={() => onToggleMinimize(item.id)}
           />
         ) : (
@@ -1339,7 +1260,7 @@ function DaneonWhiteboardNodeComponent({
               <span className="truncate text-sm font-semibold text-zinc-100">
                 {item.title}
               </span>
-              {actionsNode}
+              {inlineActionsNode}
             </div>
             <div className="flex flex-1 items-center justify-center p-4">
               <PanelState status="loading" title={tk("loadingData")} />

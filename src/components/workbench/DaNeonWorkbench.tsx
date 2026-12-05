@@ -1,13 +1,24 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   LayoutGrid,
   Loader2,
   Monitor,
+  PanelBottom,
   PanelRight,
+  Sparkles,
   Workflow,
   X,
 } from "lucide-react";
@@ -16,6 +27,8 @@ import type { DecisionLogEntry, PoolPreset, SolanaPool } from "@/lib/types";
 import { useLanguage } from "@/lib/i18n";
 import type { ParsedSlashCommand } from "@/lib/commands";
 import {
+  DOCK_LAYOUT_STORAGE_KEY,
+  GRAPH_STORAGE_KEY,
   useWorkbenchStore,
   type SavedWorkspaceRecord,
 } from "@/store/workbenchStore";
@@ -49,7 +62,10 @@ import {
   RightSidebar,
   type WhiteboardPlanResponse,
 } from "./right/RightSidebar";
-import type { DockviewWorkspaceHandle } from "./DockviewWorkspace";
+import type {
+  DockPaneVisibility,
+  DockviewWorkspaceHandle,
+} from "./DockviewWorkspace";
 
 const DockviewWorkspace = dynamic(
   () => import("./DockviewWorkspace").then((m) => m.DockviewWorkspace),
@@ -76,6 +92,76 @@ const WhiteboardCanvas = dynamic(
 );
 
 const DECISION_LOG_STORAGE_KEY = "daneon_decision_log_v1";
+
+interface WorkbenchErrorBoundaryProps {
+  resetLabel: string;
+  errorTitle: string;
+  errorDescription: string;
+  onResetLayout: () => void;
+  children: ReactNode;
+}
+
+interface WorkbenchErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class WorkbenchErrorBoundary extends Component<
+  WorkbenchErrorBoundaryProps,
+  WorkbenchErrorBoundaryState
+> {
+  constructor(props: WorkbenchErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, errorMessage: "" };
+  }
+
+  static getDerivedStateFromError(error: Error): WorkbenchErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || "Unexpected workspace error",
+    };
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo): void {
+    void _error;
+    void _info;
+  }
+
+  private handleRecover = () => {
+    try {
+      window.localStorage.removeItem(GRAPH_STORAGE_KEY);
+      window.localStorage.removeItem(DOCK_LAYOUT_STORAGE_KEY);
+    } catch {
+      // Ignore storage restriction
+    }
+    this.props.onResetLayout();
+    this.setState({ hasError: false, errorMessage: "" });
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex h-full w-full items-center justify-center bg-surface-0 p-6">
+          <div className="w-full max-w-md space-y-3 rounded-[var(--radius-panel)] border border-border bg-surface-1 p-5 text-center">
+            <PanelState
+              status="error"
+              title={this.props.errorTitle}
+              description={this.state.errorMessage || this.props.errorDescription}
+            />
+            <button
+              type="button"
+              onClick={this.handleRecover}
+              className="inline-flex h-8 items-center justify-center rounded-[var(--radius-control)] bg-accent px-4 text-xs font-semibold text-zinc-950 transition hover:bg-sky-300"
+            >
+              {this.props.resetLabel}
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export interface DaNeonWorkbenchProps {
   initialTierLabel?: string;
@@ -192,6 +278,17 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const prefillPromptSeqRef = useRef(0);
 
   const [decisionLog, setDecisionLog] = useState<DecisionLogEntry[]>([]);
+  const [dockPaneVisibility, setDockPaneVisibility] =
+    useState<DockPaneVisibility>({
+      chart: true,
+      bottom: true,
+      stats: true,
+    });
+  const [coinPickerOpenRequest, setCoinPickerOpenRequest] = useState<{
+    seq: number;
+    mode: "switch" | "add-tab";
+  } | null>(null);
+  const coinPickerOpenSeqRef = useRef(0);
 
   const dockHandleRef = useRef<DockviewWorkspaceHandle | null>(null);
   const hasBootstrappedRootRef = useRef(false);
@@ -397,31 +494,27 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     [registerExtraPools, toggleWatchlistAddr]
   );
 
-  // Switch primary active coin (updates Dockview primary 3-pane terminal & primary root node)
+  // Switch primary active coin (updates pinned primary root node cleanly)
   const handleSelectPrimaryPool = useCallback(
     (pool: SolanaPool) => {
       registerExtraPools([pool]);
       setActivePoolAddress(pool.address);
 
       const currentNodes = useWorkbenchStore.getState().graph.nodes;
-      const existingRoot =
-        currentNodes.find(
-          (n) => n.kind === "pool-root" && n.poolAddress === pool.address
-        ) ?? currentNodes.find((n) => n.kind === "pool-root");
+      const primaryRoot =
+        currentNodes.find((n) => n.id === "node_pool_root") ??
+        currentNodes.find((n) => n.kind === "pool-root");
 
-      if (existingRoot) {
-        updateNode(existingRoot.id, {
+      if (primaryRoot) {
+        updateNode(primaryRoot.id, {
           poolAddress: pool.address,
           title: `${pool.baseSymbol} / ${pool.quoteSymbol}`,
           expanded: true,
           collapsed: false,
         });
-        requestFocusNode(existingRoot.id);
+        requestFocusNode(primaryRoot.id);
       } else {
-        const newId = createUniqueNodeId(
-          "node_pool",
-          currentNodes.map((n) => n.id)
-        );
+        const newId = "node_pool_root";
         setGraph((prev) => ({
           nodes: [
             ...prev.nodes,
@@ -453,6 +546,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         (n) => n.kind === "pool-root" && n.poolAddress === pool.address
       );
       if (existing) {
+        setActivePoolAddress(pool.address);
         requestFocusNode(existing.id);
         return;
       }
@@ -460,6 +554,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         "node_pool",
         currentNodes.map((n) => n.id)
       );
+      setActivePoolAddress(pool.address);
       setGraph((prev) => ({
         nodes: [
           ...prev.nodes,
@@ -478,7 +573,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       }));
       requestFocusNode(newId);
     },
-    [registerExtraPools, setGraph, requestFocusNode]
+    [registerExtraPools, setActivePoolAddress, setGraph, requestFocusNode]
   );
 
   const handleSelectRelatedPool = useCallback(
@@ -590,11 +685,40 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         .graph.nodes.find((n) => n.id === nodeId);
       if (!target) return;
       updateNode(nodeId, {
-        expanded: !target.expanded,
+        boardExpanded: !Boolean(target.boardExpanded),
         collapsed: false,
+        width: undefined,
+        height: undefined,
       });
     },
     [updateNode]
+  );
+
+  const handleOpenCoinPickerForNewTab = useCallback(() => {
+    coinPickerOpenSeqRef.current += 1;
+    setCoinPickerOpenRequest({
+      seq: coinPickerOpenSeqRef.current,
+      mode: "add-tab",
+    });
+  }, []);
+
+  const handleOpenAiSidebarAndFocus = useCallback(() => {
+    setRightOpen(true);
+    setRightTab("chat");
+    requestAnimationFrame(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>(
+        "aside textarea"
+      );
+      textarea?.focus();
+    });
+  }, [setRightOpen, setRightTab]);
+
+  const handleOpenNodeInGrid = useCallback(
+    (nodeId: string) => {
+      setViewMode("tiling");
+      requestFocusNode(nodeId);
+    },
+    [setViewMode, requestFocusNode]
   );
 
   const handleBranchFromNode = useCallback(
@@ -1165,6 +1289,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             activePool={activePool}
             watchlistAddresses={watchlist}
             savedWorkspaces={savedWorkspaces}
+            externalOpenRequest={coinPickerOpenRequest}
             onToggleWatchlist={handleToggleWatchlist}
             onPoolsLoaded={registerExtraPools}
             onSelectPool={handleSelectPrimaryPool}
@@ -1207,6 +1332,67 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               <span>{tk("viewBoard")}</span>
             </button>
           </div>
+
+          {/* Explicit Pane Layout Toggles (Bottom Trades & Right Order-Flow/Swap) in Lưới mode */}
+          {viewMode === "tiling" && (
+            <div
+              role="group"
+              aria-label={t("Bật/tắt bảng dữ liệu", "Toggle terminal panels")}
+              className="inline-flex h-8 shrink-0 items-center gap-1"
+            >
+              <UiTooltip
+                side="bottom"
+                content={t(
+                  "Bật/tắt bảng dưới · Giao dịch & Ví",
+                  "Toggle Bottom Panel · Trades & Holders"
+                )}
+              >
+                <button
+                  type="button"
+                  data-testid="toggle-bottom-pane"
+                  onClick={() => dockHandleRef.current?.toggleBottomPanel()}
+                  aria-pressed={dockPaneVisibility.bottom}
+                  aria-label={t(
+                    "Bật/tắt bảng dưới · Giao dịch & Ví",
+                    "Toggle Bottom Panel · Trades & Holders"
+                  )}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] border transition ${
+                    dockPaneVisibility.bottom
+                      ? "border-accent/40 bg-accent/15 text-accent"
+                      : "border-border bg-surface-2 text-zinc-400 hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+                  }`}
+                >
+                  <PanelBottom className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </UiTooltip>
+
+              <UiTooltip
+                side="bottom"
+                content={t(
+                  "Bật/tắt bảng phải · Dòng lệnh & Swap",
+                  "Toggle Right Panel · Order-Flow & Swap"
+                )}
+              >
+                <button
+                  type="button"
+                  data-testid="toggle-stats-pane"
+                  onClick={() => dockHandleRef.current?.toggleStatsPanel()}
+                  aria-pressed={dockPaneVisibility.stats}
+                  aria-label={t(
+                    "Bật/tắt bảng phải · Dòng lệnh & Swap",
+                    "Toggle Right Panel · Order-Flow & Swap"
+                  )}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] border transition ${
+                    dockPaneVisibility.stats
+                      ? "border-accent/40 bg-accent/15 text-accent"
+                      : "border-border bg-surface-2 text-zinc-400 hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+                  }`}
+                >
+                  <PanelRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </UiTooltip>
+            </div>
+          )}
 
           <WorkspacePopover
             open={workspaceOpen}
@@ -1275,24 +1461,22 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
           <UiTooltip
             side="bottom"
-            content={
-              rightOpen
-                ? t("Ẩn thanh AI & Lưu", "Hide AI & Saved sidebar")
-                : t("Mở thanh AI & Lưu", "Open AI & Saved sidebar")
-            }
+            content={t("Bật/tắt Trợ lý AI", "Toggle AI Assistant")}
           >
             <button
               type="button"
+              data-testid="toggle-ai-sidebar"
               onClick={() => setRightOpen(!rightOpen)}
               aria-pressed={rightOpen}
-              aria-label={t("Bật/tắt thanh bên phải", "Toggle Right Sidebar")}
-              className={`relative inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] border transition ${
+              aria-label={t("Bật/tắt Trợ lý AI", "Toggle AI Assistant")}
+              className={`relative inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium transition ${
                 rightOpen
-                  ? "border-border-focus bg-surface-3 text-accent"
-                  : "border-border bg-surface-2 text-zinc-300 hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                  ? "border-accent/40 bg-accent/15 text-accent"
+                  : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
               }`}
             >
-              <PanelRight className="h-4 w-4" aria-hidden="true" />
+              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>AI</span>
               {aiRunning && (
                 <span
                   aria-hidden="true"
@@ -1325,92 +1509,120 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </div>
       )}
 
-      {/* Primary Workspace Stage + Collapsible Right Sidebar */}
+      {/* Primary Workspace Stage + Collapsible Right Sidebar (Protected by ErrorBoundary) */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <main className="relative h-full min-w-0 flex-1 overflow-hidden bg-surface-0">
-          {viewMode === "tiling" ? (
-            <DockviewWorkspace
-              graph={graph}
-              pools={pools}
-              activePool={activePool}
-              activePoolAddress={activePool?.address ?? activePoolAddress}
-              initialLayoutJson={dockLayoutJson}
-              focusNodeRequest={focusNodeRequest}
-              onLayoutChange={setDockLayoutJson}
-              onUpdateNode={updateNode}
-              onRemoveNode={removeNode}
-              onBranchNode={handleBranchFromNode}
-              onEvolveGenUi={handleEvolveGenUi}
-              onRunPrompt={handleRunPrompt}
-              onSelectNode={handleSelectNode}
-              walletAddress={wallet?.address ?? null}
-              walletProvider={
-                wallet?.mode === "connected" ? wallet.provider : null
-              }
-              onOpenWalletConnect={() => setWalletOpen(true)}
-              isWatchlisted={isWatchlisted}
-              onToggleWatchlist={handleToggleWatchlist}
-              onSelectRelatedPool={handleSelectRelatedPool}
-              onSelectMarketCoin={(sym) => {
-                void handleSelectMarketCoin(sym);
-              }}
-              onInspectWalletAddress={handleInspectWalletAddress}
-              onHandleReady={(handle) => {
-                dockHandleRef.current = handle;
-              }}
-            />
-          ) : (
-            <WhiteboardCanvas
-              graph={graph}
-              pools={pools}
-              selectedNodeId={selectedNodeId}
-              onSelectNode={handleSelectNode}
-              onChangeGraph={handleChangeGraph}
-              onDropPool={(pool, pos) => handleAddPoolTab(pool, pos)}
-              onBranchFromNode={handleBranchFromNode}
-              onRunPrompt={handleRunPrompt}
-              onToggleExpandNode={handleToggleExpandNode}
-              focusNodeRequest={focusNodeRequest}
-              onEvolveGenUi={handleEvolveGenUi}
-              walletAddress={wallet?.address ?? null}
-              walletProvider={
-                wallet?.mode === "connected" ? wallet.provider : null
-              }
-              onOpenWalletConnect={() => setWalletOpen(true)}
-              isWatchlisted={isWatchlisted}
-              onToggleWatchlist={handleToggleWatchlist}
-              onSelectRelatedPool={handleSelectRelatedPool}
-              onSelectMarketCoin={(sym) => {
-                void handleSelectMarketCoin(sym);
-              }}
-              onInspectWalletAddress={handleInspectWalletAddress}
-              onLoadDemoFlow={handleLoadDemoFlow}
-              onExportSnapshot={handleExportSnapshot}
-            />
+        <WorkbenchErrorBoundary
+          resetLabel={t("Đặt lại bố cục", "Reset Layout")}
+          errorTitle={t("Đã xảy ra lỗi hiển thị bố cục", "Workspace layout error")}
+          errorDescription={t(
+            "Nhấn Đặt lại bố cục để khôi phục giao diện SOL/USDC mặc định.",
+            "Click Reset Layout to restore the default SOL/USDC terminal."
           )}
-        </main>
+          onResetLayout={() => {
+            handleRunSlashCommand({ kind: "reset" });
+          }}
+        >
+          <main className="relative h-full min-w-0 flex-1 overflow-hidden bg-surface-0">
+            {/* Keep DockviewWorkspace permanently mounted so switching Lưới <-> Bảng preserves tabs, inputs & cache */}
+            <div
+              className={viewMode === "tiling" ? "h-full w-full" : "hidden"}
+              aria-hidden={viewMode !== "tiling"}
+            >
+              <DockviewWorkspace
+                isVisible={viewMode === "tiling"}
+                graph={graph}
+                pools={pools}
+                activePool={activePool}
+                activePoolAddress={activePool?.address ?? activePoolAddress}
+                initialLayoutJson={dockLayoutJson}
+                focusNodeRequest={focusNodeRequest}
+                onLayoutChange={setDockLayoutJson}
+                onPaneVisibilityChange={setDockPaneVisibility}
+                onOpenCoinPickerForNewTab={handleOpenCoinPickerForNewTab}
+                onRunSlashCommand={(cmd) => {
+                  handleRunSlashCommand(cmd);
+                }}
+                onOpenAiSidebar={handleOpenAiSidebarAndFocus}
+                onUpdateNode={updateNode}
+                onRemoveNode={removeNode}
+                onBranchNode={handleBranchFromNode}
+                onEvolveGenUi={handleEvolveGenUi}
+                onRunPrompt={handleRunPrompt}
+                onSelectNode={handleSelectNode}
+                walletAddress={wallet?.address ?? null}
+                walletProvider={
+                  wallet?.mode === "connected" ? wallet.provider : null
+                }
+                onOpenWalletConnect={() => setWalletOpen(true)}
+                isWatchlisted={isWatchlisted}
+                onToggleWatchlist={handleToggleWatchlist}
+                onSelectRelatedPool={handleSelectRelatedPool}
+                onSelectMarketCoin={(sym) => {
+                  void handleSelectMarketCoin(sym);
+                }}
+                onInspectWalletAddress={handleInspectWalletAddress}
+                onHandleReady={(handle) => {
+                  dockHandleRef.current = handle;
+                }}
+              />
+            </div>
 
-        <RightSidebar
-          open={rightOpen}
-          activeTab={rightTab}
-          onTabChange={setRightTab}
-          onClose={() => setRightOpen(false)}
-          graph={graph}
-          activePoolAddress={activePool?.address ?? activePoolAddress}
-          activePool={activePool}
-          pools={pools}
-          externalPrompt={externalPrompt}
-          prefillPrompt={prefillPrompt}
-          onPlanApplied={handlePlanApplied}
-          onRunSlashCommand={handleRunSlashCommand}
-          onRunningChange={setAiRunning}
-          decisionLog={decisionLog}
-          onSaveQuickTrade={handleSaveQuickTrade}
-          onRemovePaperTrade={(id) =>
-            persistDecisionLog(decisionLog.filter((e) => e.id !== id))
-          }
-          onClearPaperTrades={() => persistDecisionLog([])}
-        />
+            {viewMode === "board" && (
+              <div className="h-full w-full">
+                <WhiteboardCanvas
+                  graph={graph}
+                  pools={pools}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={handleSelectNode}
+                  onChangeGraph={handleChangeGraph}
+                  onDropPool={(pool, pos) => handleAddPoolTab(pool, pos)}
+                  onBranchFromNode={handleBranchFromNode}
+                  onRunPrompt={handleRunPrompt}
+                  onToggleExpandNode={handleToggleExpandNode}
+                  focusNodeRequest={focusNodeRequest}
+                  onEvolveGenUi={handleEvolveGenUi}
+                  walletAddress={wallet?.address ?? null}
+                  walletProvider={
+                    wallet?.mode === "connected" ? wallet.provider : null
+                  }
+                  onOpenWalletConnect={() => setWalletOpen(true)}
+                  isWatchlisted={isWatchlisted}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  onSelectRelatedPool={handleSelectRelatedPool}
+                  onSelectMarketCoin={(sym) => {
+                    void handleSelectMarketCoin(sym);
+                  }}
+                  onInspectWalletAddress={handleInspectWalletAddress}
+                  onLoadDemoFlow={handleLoadDemoFlow}
+                  onExportSnapshot={handleExportSnapshot}
+                  onOpenInGrid={handleOpenNodeInGrid}
+                />
+              </div>
+            )}
+          </main>
+
+          <RightSidebar
+            open={rightOpen}
+            activeTab={rightTab}
+            onTabChange={setRightTab}
+            onClose={() => setRightOpen(false)}
+            graph={graph}
+            activePoolAddress={activePool?.address ?? activePoolAddress}
+            activePool={activePool}
+            pools={pools}
+            externalPrompt={externalPrompt}
+            prefillPrompt={prefillPrompt}
+            onPlanApplied={handlePlanApplied}
+            onRunSlashCommand={handleRunSlashCommand}
+            onRunningChange={setAiRunning}
+            decisionLog={decisionLog}
+            onSaveQuickTrade={handleSaveQuickTrade}
+            onRemovePaperTrade={(id) =>
+              persistDecisionLog(decisionLog.filter((e) => e.id !== id))
+            }
+            onClearPaperTrades={() => persistDecisionLog([])}
+          />
+        </WorkbenchErrorBoundary>
       </div>
     </div>
   );

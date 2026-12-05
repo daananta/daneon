@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Minimize2, Sparkles, Star } from "lucide-react";
 import {
   ProvenancePopover,
@@ -64,6 +64,21 @@ export function TerminalHeaderStrip({
 }: TerminalHeaderStripProps) {
   const { t } = useLanguage();
   const [failedImgSrc, setFailedImgSrc] = useState<string | null>(null);
+  const [fallbackUpdatedAt, setFallbackUpdatedAt] = useState<number | null>(null);
+
+  const trackedPoolAddress = poolDetail?.address ?? pool?.address ?? "";
+  useEffect(() => {
+    if (!trackedPoolAddress && !livePriceUsd) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) setFallbackUpdatedAt(Date.now());
+    });
+    return () => {
+      active = false;
+    };
+  }, [trackedPoolAddress, poolDetail, livePriceUsd]);
+
+  const effectiveUpdatedAt = updatedAt ?? fallbackUpdatedAt;
 
   const handleCollapse = onClose ?? onShrink;
 
@@ -336,7 +351,7 @@ export function TerminalHeaderStrip({
           {provenanceSources.length > 0 && (
             <ProvenancePopover
               sources={provenanceSources}
-              updatedAt={updatedAt}
+              updatedAt={effectiveUpdatedAt}
               isStale={isStale}
             />
           )}
