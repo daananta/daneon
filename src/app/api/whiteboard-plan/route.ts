@@ -1,0 +1,251 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  runAgentGenUi,
+  type ConversationTurn,
+} from "@/lib/agent-genui";
+import { parseAndNormalizeGenUiAppSpec } from "@/lib/genui-engine";
+import {
+  DEFAULT_NODE_PARAMS,
+  normalizeNodeParams,
+  sanitizeNodeId,
+} from "@/whiteboard/layout";
+import type {
+  AgentToolStep,
+  WhiteboardGraphState,
+} from "@/whiteboard/types";
+
+const NodeKindSchema = z.enum([
+  "pool-root",
+  "safety-xray",
+  "jupiter-routing",
+  "clmm-monte-carlo",
+  "rwa-basket",
+  "stress-hedge",
+  "custom-calc",
+  "genui-app",
+  "whale-catalyst",
+  "multi-compare",
+]);
+
+const MultiCompareConfigSchema = z.object({
+  symbols: z.array(z.string().min(1).max(20)).max(4).optional(),
+  preset: z.enum(["ai-meme", "rwa", "top"]).optional(),
+  title: z.string().max(96).optional(),
+});
+
+const WhaleCatalystConfigSchema = z.object({
+  symbol: z.string().max(20).optional(),
+  poolAddress: z.string().max(80).optional(),
+  mint: z.string().max(80).optional(),
+});
+
+const CustomCalcSliderSchema = z.object({
+  key: z.enum(["varA", "varB", "varC"]),
+  label: z.string().min(1).max(48),
+  min: z.number(),
+  max: z.number(),
+  step: z.number().positive(),
+  defaultValue: z.number(),
+  unit: z.enum(["$", "%", "days", "x"]),
+});
+
+const CustomCalcConfigSchema = z.object({
+  mode: z.enum(["goal-seek-lp", "bag-recovery", "rwa-weekend-arb"]),
+  formulaNote: z.string().max(180),
+  sliders: z.array(CustomCalcSliderSchema).min(1).max(3),
+  values: z
+    .object({
+      varA: z.number().optional(),
+      varB: z.number().optional(),
+      varC: z.number().optional(),
+    })
+    .partial()
+    .optional(),
+});
+
+const NodeParamsSchema = z.object({
+  capitalUsd: z.number().default(DEFAULT_NODE_PARAMS.capitalUsd),
+  rangeMinPct: z.number().default(DEFAULT_NODE_PARAMS.rangeMinPct),
+  rangeMaxPct: z.number().default(DEFAULT_NODE_PARAMS.rangeMaxPct),
+  shockPct: z.number().default(DEFAULT_NODE_PARAMS.shockPct),
+  hedgeShiftPct: z.number().default(DEFAULT_NODE_PARAMS.hedgeShiftPct),
+  goldWeightPct: z.number().default(DEFAULT_NODE_PARAMS.goldWeightPct),
+  usdcWeightPct: z.number().default(DEFAULT_NODE_PARAMS.usdcWeightPct),
+  horizonDays: z.number().default(DEFAULT_NODE_PARAMS.horizonDays),
+});
+
+const NodeItemSchema = z.object({
+  id: z.string().min(1).max(64),
+  kind: NodeKindSchema,
+  title: z.string().min(1).max(80),
+  branchLabel: z.string().max(48).optional(),
+  agentReasoning: z.string().max(160).optional(),
+  poolAddress: z.string().default(""),
+  collapsed: z.boolean().optional(),
+  expanded: z.boolean().optional(),
+  params: NodeParamsSchema.partial().optional(),
+  customCalc: CustomCalcConfigSchema.optional(),
+  genUiApp: z.unknown().optional(),
+  genUiValues: z.record(z.number()).optional(),
+  compareConfig: MultiCompareConfigSchema.optional(),
+  whaleConfig: WhaleCatalystConfigSchema.optional(),
+  position: z
+    .object({
+      x: z.number(),
+      y: z.number(),
+    })
+    .optional(),
+});
+
+const EdgeItemSchema = z.object({
+  id: z.string().min(1).max(80),
+  source: z.string().min(1).max(64),
+  target: z.string().min(1).max(64),
+  label: z.string().max(40).optional(),
+});
+
+const GraphStateSchema = z.object({
+  nodes: z.array(NodeItemSchema).default([]),
+  edges: z.array(EdgeItemSchema).default([]),
+});
+
+const ConversationTurnSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string().max(1200),
+});
+
+function parseIncomingGraph(
+  rawGraph: unknown,
+  activePoolAddress: string
+): WhiteboardGraphState {
+  const parsed = GraphStateSchema.safeParse(rawGraph);
+  if (!parsed.success) {
+    return { nodes: [], edges: [] };
+  }
+
+  return {
+    nodes: parsed.data.nodes.map((n) => {
+      const normalizedGenUiApp =
+        n.genUiApp !== undefined
+          ? parseAndNormalizeGenUiAppSpec(n.genUiApp) ?? undefined
+          : undefined;
+      return {
+        id: sanitizeNodeId(n.id, "node"),
+        kind: n.kind,
+        title: n.title,
+        ...(n.branchLabel ? { branchLabel: n.branchLabel } : {}),
+        ...(n.agentReasoning ? { agentReasoning: n.agentReasoning } : {}),
+        poolAddress: n.poolAddress || activePoolAddress,
+        collapsed: Boolean(n.collapsed),
+        ...(n.expanded ? { expanded: true } : {}),
+        params: normalizeNodeParams(n.params),
+        ...(n.customCalc ? { customCalc: n.customCalc } : {}),
+        ...(normalizedGenUiApp ? { genUiApp: normalizedGenUiApp } : {}),
+        ...(n.genUiValues ? { genUiValues: n.genUiValues } : {}),
+        ...(n.compareConfig ? { compareConfig: n.compareConfig } : {}),
+        ...(n.whaleConfig ? { whaleConfig: n.whaleConfig } : {}),
+        ...(n.position ? { position: n.position } : {}),
+      };
+    }),
+    edges: parsed.data.edges.map((e) => ({
+      id: sanitizeNodeId(e.id, "edge"),
+      source: sanitizeNodeId(e.source, "node"),
+      target: sanitizeNodeId(e.target, "node"),
+      ...(e.label ? { label: e.label } : {}),
+    })),
+  };
+}
+
+function parseConversationHistory(raw: unknown): ConversationTurn[] {
+  if (!Array.isArray(raw)) return [];
+  const turns: ConversationTurn[] = [];
+  for (const item of raw.slice(-8)) {
+    const parsed = ConversationTurnSchema.safeParse(item);
+    if (parsed.success) {
+      turns.push(parsed.data);
+    }
+  }
+  return turns;
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = await request.json();
+    const prompt = String(body?.prompt || "").trim();
+    if (!prompt) {
+      return NextResponse.json(
+        { error: "Prompt is required" },
+        { status: 400 }
+      );
+    }
+
+    const activePoolAddress =
+      typeof body?.activePoolAddress === "string"
+        ? body.activePoolAddress.trim()
+        : "";
+    const currentGraph = parseIncomingGraph(
+      body?.currentGraph,
+      activePoolAddress
+    );
+    const conversationHistory = parseConversationHistory(
+      body?.conversationHistory
+    );
+    const wantsStream = body?.stream === true;
+
+    if (wantsStream) {
+      const encoder = new TextEncoder();
+      const readableStream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const emit = (payload: unknown) => {
+            controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+          };
+
+          try {
+            const result = await runAgentGenUi({
+              prompt,
+              currentGraph,
+              activePoolAddress,
+              conversationHistory,
+              onTrace: (step: AgentToolStep) => {
+                emit({ type: "trace", step });
+              },
+            });
+            emit({ type: "result", data: result });
+          } catch (err) {
+            emit({
+              type: "error",
+              error:
+                err instanceof Error
+                  ? err.message
+                  : "Agent whiteboard planner failed",
+            });
+          } finally {
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(readableStream, {
+        headers: {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Cache-Control": "no-cache",
+        },
+      });
+    }
+
+    const result = await runAgentGenUi({
+      prompt,
+      currentGraph,
+      activePoolAddress,
+      conversationHistory,
+    });
+
+    return NextResponse.json(result);
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid whiteboard plan request payload" },
+      { status: 400 }
+    );
+  }
+}

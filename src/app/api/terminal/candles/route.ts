@@ -1,0 +1,255 @@
+import { NextRequest, NextResponse } from "next/server";
+import type { ChartTimeframe, TerminalCandle } from "@/terminal/types";
+
+type DataSource = "coingecko-pro" | "geckoterminal-public" | "fallback";
+
+interface CacheEntry<T> {
+  data: T;
+  source: DataSource;
+  expiresAt: number;
+}
+
+const candlesCache = new Map<string, CacheEntry<TerminalCandle[]>>();
+
+const VALID_TIMEFRAMES: ReadonlySet<ChartTimeframe> = new Set([
+  "1m",
+  "5m",
+  "15m",
+  "1h",
+  "4h",
+  "1d",
+]);
+
+function getOnchainApiConfig() {
+  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
+  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
+
+  if (apiKey && (tier === "pro" || tier === "auto")) {
+    return {
+      mode: "coingecko-pro" as const,
+      baseUrl: "https://pro-api.coingecko.com/api/v3/onchain",
+      headers: {
+        Accept: "application/json",
+        "x-cg-pro-api-key": apiKey,
+      } as Record<string, string>,
+    };
+  }
+
+  return {
+    mode: "geckoterminal-public" as const,
+    baseUrl: "https://api.geckoterminal.com/api/v2",
+    headers: {
+      Accept: "application/json;version=20230302",
+    } as Record<string, string>,
+  };
+}
+
+async function fetchOnchainJson(path: string): Promise<{
+  json: unknown;
+  source: "coingecko-pro" | "geckoterminal-public";
+}> {
+  const cfg = getOnchainApiConfig();
+
+  const tryFetch = async (
+    baseUrl: string,
+    headers: Record<string, string>,
+    source: "coingecko-pro" | "geckoterminal-public"
+  ) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9_000);
+    try {
+      const res = await fetch(`${baseUrl}${path}`, {
+        headers,
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const json = await res.json();
+      return { json, source };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  if (cfg.mode === "coingecko-pro") {
+    try {
+      return await tryFetch(cfg.baseUrl, cfg.headers, "coingecko-pro");
+    } catch {
+      return await tryFetch(
+        "https://api.geckoterminal.com/api/v2",
+        { Accept: "application/json;version=20230302" },
+        "geckoterminal-public"
+      );
+    }
+  }
+
+  return await tryFetch(cfg.baseUrl, cfg.headers, "geckoterminal-public");
+}
+
+function buildOhlcvPath(
+  pool: string,
+  tf: ChartTimeframe,
+  limit: number
+): { path: string; ttlMs: number } {
+  const encodedPool = encodeURIComponent(pool);
+  switch (tf) {
+    case "1m":
+      return {
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=1&limit=${limit}&currency=usd`,
+        ttlMs: 20_000,
+      };
+    case "5m":
+      return {
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=5&limit=${limit}&currency=usd`,
+        ttlMs: 20_000,
+      };
+    case "15m":
+      return {
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=15&limit=${limit}&currency=usd`,
+        ttlMs: 20_000,
+      };
+    case "1h":
+      return {
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/hour?aggregate=1&limit=${limit}&currency=usd`,
+        ttlMs: 60_000,
+      };
+    case "4h":
+      return {
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/hour?aggregate=4&limit=${limit}&currency=usd`,
+        ttlMs: 60_000,
+      };
+    case "1d":
+      return {
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/day?aggregate=1&limit=${Math.min(limit, 180)}&currency=usd`,
+        ttlMs: 60_000,
+      };
+  }
+}
+
+function normalizeOhlcvList(rawList: unknown): TerminalCandle[] {
+  if (!Array.isArray(rawList)) return [];
+
+  const byTime = new Map<number, TerminalCandle>();
+  for (const row of rawList) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const rawTs = Number(row[0]);
+    const open = Number(row[1]);
+    const high = Number(row[2]);
+    const low = Number(row[3]);
+    const close = Number(row[4]);
+    const volume = row.length >= 6 ? Number(row[5]) : 0;
+
+    if (
+      !Number.isFinite(rawTs) ||
+      rawTs <= 0 ||
+      !Number.isFinite(open) ||
+      open <= 0 ||
+      !Number.isFinite(high) ||
+      high <= 0 ||
+      !Number.isFinite(low) ||
+      low <= 0 ||
+      !Number.isFinite(close) ||
+      close <= 0
+    ) {
+      continue;
+    }
+
+    const time = Math.floor(rawTs > 1_000_000_000_000 ? rawTs / 1000 : rawTs);
+    if (byTime.has(time)) continue; // GeckoTerminal returns newest first; keep newest entry
+
+    const safeHigh = Math.max(high, open, close);
+    const safeLow = Math.min(low, open, close);
+
+    byTime.set(time, {
+      time,
+      open,
+      high: safeHigh,
+      low: safeLow,
+      close,
+      volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
+    });
+  }
+
+  return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+}
+
+export async function GET(request: NextRequest) {
+  const sp = request.nextUrl.searchParams;
+  const pool = (sp.get("pool") || "").trim();
+  if (!pool) {
+    return NextResponse.json(
+      { error: "pool query parameter is required" },
+      { status: 400 }
+    );
+  }
+
+  const rawTf = (sp.get("tf") || "15m").trim().toLowerCase() as ChartTimeframe;
+  const tf: ChartTimeframe = VALID_TIMEFRAMES.has(rawTf) ? rawTf : "15m";
+
+  const rawLimit = Number(sp.get("limit") || "300");
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(1000, Math.max(10, Math.round(rawLimit)))
+    : 300;
+
+  const { path, ttlMs } = buildOhlcvPath(pool, tf, limit);
+  const cacheKey = `${pool}::${tf}::${limit}`;
+  const cached = candlesCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return NextResponse.json({
+      pool,
+      tf,
+      candles: cached.data,
+      source: cached.source,
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+
+  try {
+    const { json, source } = await fetchOnchainJson(path);
+    const rawList = (
+      json as { data?: { attributes?: { ohlcv_list?: unknown[] } } }
+    )?.data?.attributes?.ohlcv_list;
+
+    const candles = normalizeOhlcvList(rawList);
+
+    if (candles.length > 0) {
+      candlesCache.set(cacheKey, {
+        data: candles,
+        source,
+        expiresAt: Date.now() + ttlMs,
+      });
+    }
+
+    return NextResponse.json({
+      pool,
+      tf,
+      candles,
+      source,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    if (cached && cached.data.length > 0) {
+      return NextResponse.json({
+        pool,
+        tf,
+        candles: cached.data,
+        source: cached.source,
+        fetchedAt: new Date().toISOString(),
+      });
+    }
+    return NextResponse.json(
+      {
+        pool,
+        tf,
+        candles: [] as TerminalCandle[],
+        source: "fallback" as DataSource,
+        error:
+          err instanceof Error ? err.message : "Failed to fetch pool candles",
+        fetchedAt: new Date().toISOString(),
+      },
+      { status: 200 }
+    );
+  }
+}

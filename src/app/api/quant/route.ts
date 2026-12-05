@@ -1,0 +1,311 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { fetchPoolOhlcv90d, fetchSolanaPools } from "@/lib/coingecko";
+import {
+  alignMultiAssetCandles,
+  computeProPortfolioAnalytics,
+  runMonteCarloSimulation,
+} from "@/lib/quant-pro";
+import type { OhlcvCandle, SolanaPool } from "@/lib/types";
+
+const FALLBACK_SOL_USDC_POOL = "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
+
+const QuantRequestSchema = z.object({
+  poolAddress: z.string().trim().min(1, "poolAddress is required"),
+  baseSymbol: z.string().trim().min(1).max(24).optional(),
+  spotPrice: z.coerce.number().positive("spotPrice must be positive"),
+  capitalUsd: z.coerce.number().positive().max(100_000_000).default(10_000),
+  rangeMinPct: z.coerce.number().min(-95).max(400).default(-15),
+  rangeMaxPct: z.coerce.number().min(-90).max(500).default(20),
+  feeTierBps: z.coerce.number().min(0).max(5000).optional(),
+  volume24hUsd: z.coerce.number().min(0).optional(),
+  reserveUsd: z.coerce.number().min(0).optional(),
+  feeAprPct: z.coerce.number().min(0).max(1000).optional(),
+  goldWeightPct: z.coerce.number().min(0).max(100).default(25),
+  usdcWeightPct: z.coerce.number().min(0).max(100).default(15),
+  horizonDays: z.coerce.number().int().min(1).max(180).default(30),
+  paths: z.coerce.number().int().min(100).max(5000).default(1000),
+  seed: z.coerce.number().int().default(42),
+});
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function selectBestPaxgPool(pools: SolanaPool[]): SolanaPool | null {
+  if (pools.length === 0) return null;
+  const exactBase = pools
+    .filter((p) => p.baseSymbol.toUpperCase() === "PAXG")
+    .sort((a, b) => b.reserveUsd - a.reserveUsd);
+  if (exactBase.length > 0) return exactBase[0];
+
+  const mentionsPaxg = pools
+    .filter(
+      (p) =>
+        p.baseSymbol.toUpperCase().includes("PAXG") ||
+        p.name.toUpperCase().includes("PAXG")
+    )
+    .sort((a, b) => b.reserveUsd - a.reserveUsd);
+  if (mentionsPaxg.length > 0) return mentionsPaxg[0];
+
+  return null;
+}
+
+function selectBestSolPool(pools: SolanaPool[]): SolanaPool | null {
+  if (pools.length === 0) return null;
+  const solStable = pools
+    .filter((p) => {
+      const base = p.baseSymbol.toUpperCase();
+      const quote = p.quoteSymbol.toUpperCase();
+      return (base === "SOL" || base === "WSOL") && (quote === "USDC" || quote === "USDT");
+    })
+    .sort((a, b) => b.reserveUsd - a.reserveUsd);
+  if (solStable.length > 0) return solStable[0];
+
+  const solBase = pools
+    .filter((p) => {
+      const base = p.baseSymbol.toUpperCase();
+      return base === "SOL" || base === "WSOL";
+    })
+    .sort((a, b) => b.reserveUsd - a.reserveUsd);
+  if (solBase.length > 0) return solBase[0];
+
+  return null;
+}
+
+function computeInRangeFeeAprPct(params: {
+  spotPrice: number;
+  rangeMinPct: number;
+  rangeMaxPct: number;
+  feeTierBps?: number;
+  volume24hUsd?: number;
+  reserveUsd?: number;
+  explicitFeeAprPct?: number;
+}): number {
+  if (
+    params.explicitFeeAprPct !== undefined &&
+    Number.isFinite(params.explicitFeeAprPct)
+  ) {
+    return clamp(params.explicitFeeAprPct, 0, 500);
+  }
+
+  const minPrice = Math.max(
+    params.spotPrice * (1 + params.rangeMinPct / 100),
+    params.spotPrice * 0.05
+  );
+  const maxPrice = Math.max(
+    params.spotPrice * (1 + params.rangeMaxPct / 100),
+    minPrice * 1.04
+  );
+  const sqrtRatio = Math.sqrt(minPrice / maxPrice);
+  const capitalEfficiency = clamp(1 / Math.max(1 - sqrtRatio, 0.08), 1, 12);
+  const effectiveMultiplier = Math.min(capitalEfficiency, 6.5);
+
+  if (
+    params.volume24hUsd !== undefined &&
+    params.reserveUsd !== undefined &&
+    params.reserveUsd > 0
+  ) {
+    const feeRate = (params.feeTierBps ?? 25) / 10_000;
+    const tvl = Math.max(params.reserveUsd, 10_000);
+    const dailyPoolFeeYield = (params.volume24hUsd * feeRate) / tvl;
+    const baseAprPct = clamp(dailyPoolFeeYield * 365 * 100, 1, 250);
+    // Monte Carlo accrues daily fees strictly on days price stays inside [minPrice, maxPrice],
+    // so use conditional in-range APR without pre-multiplying by historical inRangePct.
+    return Number(clamp(baseAprPct * effectiveMultiplier, 1, 450).toFixed(1));
+  }
+
+  return Number(clamp(24 * Math.min(effectiveMultiplier, 4), 5, 250).toFixed(1));
+}
+
+export async function POST(request: NextRequest) {
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON request body" },
+      { status: 400 }
+    );
+  }
+
+  const parsed = QuantRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        error: "Invalid quant request parameters",
+        details: parsed.error.flatten().fieldErrors,
+      },
+      { status: 400 }
+    );
+  }
+
+  const input = parsed.data;
+  const rangeMinPct = Math.min(input.rangeMinPct, input.rangeMaxPct - 1);
+  const rangeMaxPct = Math.max(input.rangeMaxPct, rangeMinPct + 1);
+
+  // Fetch primary pool 90d candles + real Solana PAXG & SOL pool candidates in parallel
+  const [primaryOhlcv, paxgPoolsRes, solPoolsRes] = await Promise.all([
+    fetchPoolOhlcv90d(input.poolAddress, input.spotPrice),
+    fetchSolanaPools("PAXG", "rwa"),
+    fetchSolanaPools("SOL", "top-solana"),
+  ]);
+
+  const paxgPool = selectBestPaxgPool(paxgPoolsRes.pools);
+  const solPool = selectBestSolPool(solPoolsRes.pools);
+  const solPoolAddress = solPool?.address || FALLBACK_SOL_USDC_POOL;
+
+  const matchedPool =
+    [...solPoolsRes.pools, ...paxgPoolsRes.pools].find(
+      (p) => p.address === input.poolAddress
+    ) || null;
+
+  const inferredSymbol =
+    input.baseSymbol ||
+    matchedPool?.baseSymbol ||
+    (input.poolAddress === FALLBACK_SOL_USDC_POOL ? "SOL" : "ASSET");
+  const primarySymbol = inferredSymbol.trim() || "ASSET";
+  const primaryUpper = primarySymbol.toUpperCase();
+
+  const needPaxgFetch =
+    primaryUpper !== "PAXG" &&
+    paxgPool !== null &&
+    paxgPool.address !== input.poolAddress;
+  const needSolFetch =
+    primaryUpper !== "SOL" &&
+    primaryUpper !== "WSOL" &&
+    solPoolAddress !== input.poolAddress;
+
+  const [paxgOhlcv, solOhlcv] = await Promise.all([
+    needPaxgFetch && paxgPool
+      ? fetchPoolOhlcv90d(paxgPool.address, paxgPool.priceUsd || 2650)
+      : Promise.resolve(null),
+    needSolFetch
+      ? fetchPoolOhlcv90d(solPoolAddress, solPool?.priceUsd || 180)
+      : Promise.resolve(null),
+  ]);
+
+  const assetSources: Record<string, string> = {
+    [primarySymbol]: primaryOhlcv.source,
+    USDC: "constant-peg",
+  };
+
+  // Build synchronous multi-asset OHLCV map from real CoinGecko Pro candles
+  const fullSeriesMap: Record<string, OhlcvCandle[]> = {
+    [primarySymbol]: primaryOhlcv.candles,
+  };
+
+  if (primaryUpper !== "PAXG" && paxgOhlcv && paxgOhlcv.candles.length >= 3) {
+    fullSeriesMap["PAXG"] = paxgOhlcv.candles;
+    assetSources["PAXG"] = paxgOhlcv.source;
+  }
+
+  if (
+    primaryUpper !== "SOL" &&
+    primaryUpper !== "WSOL" &&
+    solOhlcv &&
+    solOhlcv.candles.length >= 3
+  ) {
+    fullSeriesMap["SOL"] = solOhlcv.candles;
+    assetSources["SOL"] = solOhlcv.source;
+  }
+
+  let aligned = alignMultiAssetCandles(fullSeriesMap);
+
+  // If a secondary pool had very short/non-overlapping history (<5 common days),
+  // gracefully drop the sparse secondary series so primary + remaining real series stay intact.
+  if (aligned.dates.length < 5 && Object.keys(fullSeriesMap).length > 1) {
+    const candidates: Array<Record<string, OhlcvCandle[]>> = [];
+    if (fullSeriesMap["PAXG"]) {
+      candidates.push({
+        [primarySymbol]: primaryOhlcv.candles,
+        PAXG: fullSeriesMap["PAXG"],
+      });
+    }
+    if (fullSeriesMap["SOL"]) {
+      candidates.push({
+        [primarySymbol]: primaryOhlcv.candles,
+        SOL: fullSeriesMap["SOL"],
+      });
+    }
+    candidates.push({ [primarySymbol]: primaryOhlcv.candles });
+
+    for (const candidate of candidates) {
+      const attempt = alignMultiAssetCandles(candidate);
+      if (attempt.dates.length > aligned.dates.length) {
+        aligned = attempt;
+        if (aligned.dates.length >= 5) break;
+      }
+    }
+  }
+
+  // Append USDC at constant 1.0 on the exact aligned UTC date grid
+  const alignedCloses: Record<string, number[]> = { ...aligned.alignedCloses };
+  if (primaryUpper !== "USDC") {
+    alignedCloses["USDC"] = aligned.dates.map(() => 1.0);
+  }
+
+  // Build portfolio weights (primary asset + PAXG gold hedge + USDC dry powder; SOL tracked in correlation matrix)
+  const goldW = clamp(input.goldWeightPct, 0, 100);
+  const usdcW = clamp(input.usdcWeightPct, 0, 100);
+  const activeW = Math.max(0, 100 - goldW - usdcW);
+
+  const weights: Record<string, number> = {};
+  for (const sym of Object.keys(alignedCloses)) {
+    weights[sym] = 0;
+  }
+
+  if (primaryUpper === "PAXG") {
+    weights[primarySymbol] = activeW + goldW;
+    if ("USDC" in alignedCloses) weights["USDC"] = usdcW;
+  } else if (primaryUpper === "USDC") {
+    weights[primarySymbol] = activeW + usdcW;
+    if ("PAXG" in alignedCloses) weights["PAXG"] = goldW;
+  } else {
+    weights[primarySymbol] = activeW;
+    if ("PAXG" in alignedCloses) weights["PAXG"] = goldW;
+    if ("USDC" in alignedCloses) weights["USDC"] = usdcW;
+  }
+
+  const portfolio = computeProPortfolioAnalytics({
+    alignedCloses,
+    weights,
+    dates: aligned.dates,
+    capitalUsd: input.capitalUsd,
+    primaryAsset: primarySymbol,
+  });
+
+  const feeAprPct = computeInRangeFeeAprPct({
+    spotPrice: input.spotPrice,
+    rangeMinPct,
+    rangeMaxPct,
+    feeTierBps: input.feeTierBps ?? matchedPool?.feeTierBps,
+    volume24hUsd: input.volume24hUsd ?? matchedPool?.volume24hUsd,
+    reserveUsd: input.reserveUsd ?? matchedPool?.reserveUsd,
+    explicitFeeAprPct: input.feeAprPct,
+  });
+
+  const monteCarlo = runMonteCarloSimulation({
+    candles: primaryOhlcv.candles,
+    spotPrice: input.spotPrice,
+    capitalUsd: input.capitalUsd,
+    rangeMinPct,
+    rangeMaxPct,
+    feeAprPct,
+    horizonDays: input.horizonDays,
+    paths: input.paths,
+    seed: input.seed,
+  });
+
+  return NextResponse.json({
+    monteCarlo,
+    portfolio,
+    correlation: portfolio.correlation,
+    candleCount: primaryOhlcv.candles.length,
+    alignedDays: aligned.dates.length,
+    feeAprUsedPct: feeAprPct,
+    source: primaryOhlcv.source,
+    assetSources,
+    computedAt: new Date().toISOString(),
+  });
+}

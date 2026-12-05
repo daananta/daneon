@@ -1,0 +1,645 @@
+import { NextRequest, NextResponse } from "next/server";
+import { fetchSolanaPools } from "@/lib/coingecko";
+import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
+import type { SolanaPool } from "@/lib/types";
+import type { TerminalCandle } from "@/terminal/types";
+
+export interface MultiCompareItem {
+  pool: SolanaPool;
+  candles: TerminalCandle[];
+  rsi14: number | null;
+  volToTvl: number;
+  top10HolderPct: number | null;
+  holdersCount: number | null;
+  tokenProgram: "spl-token" | "token-2022" | "unknown";
+  gtScore: number | null;
+  provenance: {
+    coingeckoUrl: string;
+    geckoTerminalUrl: string;
+    solscanUrl: string;
+  };
+}
+
+export interface MultiCompareResponse {
+  title: string;
+  preset?: string;
+  items: MultiCompareItem[];
+  fetchedAt: string;
+}
+
+interface CacheEntry {
+  data: MultiCompareResponse;
+  expiresAt: number;
+}
+
+const CACHE_TTL_MS = 30_000;
+const OHLCV_TIMEOUT_MS = 5_500;
+const ONCHAIN_BUDGET_MS = 3_000;
+const CATEGORY_TIMEOUT_MS = 4_000;
+
+const compareCache = new Map<string, CacheEntry>();
+const inFlightCompare = new Map<string, Promise<MultiCompareResponse>>();
+
+const EXCLUDED_MEME_SYMBOLS = new Set([
+  "SOL",
+  "WSOL",
+  "USDC",
+  "USDT",
+  "PYUSD",
+  "WETH",
+  "ETH",
+  "CBBTC",
+  "WBTC",
+  "BTC",
+  "JLP",
+  "MSOL",
+  "JITOSOL",
+  "BSOL",
+  "PAXG",
+  "NVDAX",
+  "USDS",
+  "USDG",
+]);
+
+const SOLANA_SYMBOL_ALIASES: Record<string, string[]> = {
+  ETH: ["WETH", "ETH"],
+  WETH: ["WETH", "ETH"],
+  BTC: ["CBBTC", "WBTC", "BTC"],
+  CBBTC: ["CBBTC", "WBTC", "BTC"],
+  SOL: ["SOL", "WSOL"],
+  WSOL: ["SOL", "WSOL"],
+};
+
+const AI_MEME_KEYWORDS = [
+  "AI",
+  "FART",
+  "GOAT",
+  "ZEREBRO",
+  "ACT",
+  "GRIFFAIN",
+  "PIPPIN",
+  "ALCH",
+  "ARC",
+  "SWARMS",
+  "AGENT",
+  "ELIZA",
+  "VIRTUAL",
+  "BOT",
+  "GPT",
+  "GROK",
+  "NEURAL",
+];
+
+function computeRsi14(closes: number[]): number | null {
+  const valid = closes.filter((c) => Number.isFinite(c) && c > 0);
+  if (valid.length < 15) return null;
+
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let i = 1; i <= 14; i += 1) {
+    const delta = valid[i] - valid[i - 1];
+    if (delta > 0) gainSum += delta;
+    else lossSum += Math.abs(delta);
+  }
+
+  let avgGain = gainSum / 14;
+  let avgLoss = lossSum / 14;
+
+  for (let i = 15; i < valid.length; i += 1) {
+    const delta = valid[i] - valid[i - 1];
+    const gain = delta > 0 ? delta : 0;
+    const loss = delta < 0 ? Math.abs(delta) : 0;
+    avgGain = (avgGain * 13 + gain) / 14;
+    avgLoss = (avgLoss * 13 + loss) / 14;
+  }
+
+  if (avgLoss === 0) {
+    return avgGain === 0 ? 50 : 100;
+  }
+
+  const rs = avgGain / avgLoss;
+  const rsi = 100 - 100 / (1 + rs);
+  return Number(Math.max(0, Math.min(100, rsi)).toFixed(1));
+}
+
+function getApiConfig() {
+  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
+  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
+
+  if (apiKey && (tier === "pro" || tier === "auto")) {
+    return {
+      isPro: true,
+      onchainBaseUrl: "https://pro-api.coingecko.com/api/v3/onchain",
+      coinsBaseUrl: "https://pro-api.coingecko.com/api/v3",
+      headers: {
+        Accept: "application/json",
+        "x-cg-pro-api-key": apiKey,
+      } as Record<string, string>,
+    };
+  }
+
+  return {
+    isPro: false,
+    onchainBaseUrl: "https://api.geckoterminal.com/api/v2",
+    coinsBaseUrl: "https://api.coingecko.com/api/v3",
+    headers: {
+      Accept: "application/json;version=20230302",
+    } as Record<string, string>,
+  };
+}
+
+async function fetchJsonTimed(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs: number
+): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers,
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchOhlcv15m(
+  poolAddress: string,
+  limit = 36
+): Promise<TerminalCandle[]> {
+  const cfg = getApiConfig();
+  const path = `/networks/solana/pools/${encodeURIComponent(
+    poolAddress
+  )}/ohlcv/minute?aggregate=15&limit=${limit}&currency=usd`;
+
+  let json: unknown = null;
+  try {
+    if (cfg.isPro) {
+      try {
+        json = await fetchJsonTimed(
+          `${cfg.onchainBaseUrl}${path}`,
+          cfg.headers,
+          OHLCV_TIMEOUT_MS
+        );
+      } catch {
+        json = await fetchJsonTimed(
+          `https://api.geckoterminal.com/api/v2${path}`,
+          { Accept: "application/json;version=20230302" },
+          OHLCV_TIMEOUT_MS
+        );
+      }
+    } else {
+      json = await fetchJsonTimed(
+        `${cfg.onchainBaseUrl}${path}`,
+        cfg.headers,
+        OHLCV_TIMEOUT_MS
+      );
+    }
+  } catch {
+    return [];
+  }
+
+  const rawList = (
+    json as { data?: { attributes?: { ohlcv_list?: unknown } } } | null
+  )?.data?.attributes?.ohlcv_list;
+
+  if (!Array.isArray(rawList)) return [];
+  const byTime = new Map<number, TerminalCandle>();
+  for (const row of rawList) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const rawTs = Number(row[0]);
+    const open = Number(row[1]);
+    const high = Number(row[2]);
+    const low = Number(row[3]);
+    const close = Number(row[4]);
+    const volume = row.length >= 6 ? Number(row[5]) : 0;
+
+    if (
+      !Number.isFinite(rawTs) ||
+      rawTs <= 0 ||
+      !Number.isFinite(open) ||
+      open <= 0 ||
+      !Number.isFinite(high) ||
+      high <= 0 ||
+      !Number.isFinite(low) ||
+      low <= 0 ||
+      !Number.isFinite(close) ||
+      close <= 0
+    ) {
+      continue;
+    }
+
+    const time = Math.floor(rawTs > 1_000_000_000_000 ? rawTs / 1000 : rawTs);
+    if (byTime.has(time)) continue;
+
+    byTime.set(time, {
+      time,
+      open,
+      high: Math.max(high, open, close),
+      low: Math.min(low, open, close),
+      close,
+      volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
+    });
+  }
+  return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+}
+
+async function fetchCategoryTopSymbols(category: string): Promise<string[]> {
+  const cfg = getApiConfig();
+  const path = `/coins/markets?vs_currency=usd&category=${encodeURIComponent(
+    category
+  )}&order=volume_desc&per_page=15&page=1`;
+  try {
+    const json = cfg.isPro
+      ? await fetchJsonTimed(
+          `${cfg.coinsBaseUrl}${path}`,
+          cfg.headers,
+          CATEGORY_TIMEOUT_MS
+        )
+      : await fetchJsonTimed(
+          `https://api.coingecko.com/api/v3${path}`,
+          { Accept: "application/json" },
+          CATEGORY_TIMEOUT_MS
+        );
+    if (!Array.isArray(json)) return [];
+    return (json as Array<{ symbol?: string }>)
+      .map((item) => (item?.symbol || "").trim().toUpperCase())
+      .filter((sym) => sym.length >= 2 && !EXCLUDED_MEME_SYMBOLS.has(sym));
+  } catch {
+    return [];
+  }
+}
+
+function normalizeSym(sym: string): string {
+  return sym.replace(/^\$+/, "").trim().toUpperCase();
+}
+
+function dedupeDistinctTokens(pools: SolanaPool[], limit: number): SolanaPool[] {
+  const seenMint = new Set<string>();
+  const seenSym = new Set<string>();
+  const result: SolanaPool[] = [];
+
+  for (const p of pools) {
+    const sym = normalizeSym(p.baseSymbol);
+    if (seenMint.has(p.baseMint) || seenSym.has(sym)) continue;
+    seenMint.add(p.baseMint);
+    seenSym.add(sym);
+    result.push(p);
+    if (result.length >= limit) break;
+  }
+
+  return result;
+}
+
+async function resolvePoolForSymbol(rawSym: string): Promise<SolanaPool | null> {
+  const clean = normalizeSym(rawSym);
+  if (!clean) return null;
+
+  const aliases = SOLANA_SYMBOL_ALIASES[clean] || [clean];
+  const primaryQuery = aliases[0];
+  const { pools, source } = await fetchSolanaPools(primaryQuery, "top-solana");
+
+  const exactMatches = pools.filter((p) =>
+    aliases.includes(normalizeSym(p.baseSymbol))
+  );
+
+  if (exactMatches.length > 0) {
+    // Prefer USDC/SOL quoted pool with top liquidity/volume
+    exactMatches.sort((a, b) => {
+      const aPreferred =
+        a.quoteSymbol.toUpperCase() === "USDC" ||
+        a.quoteSymbol.toUpperCase() === "SOL"
+          ? 1
+          : 0;
+      const bPreferred =
+        b.quoteSymbol.toUpperCase() === "USDC" ||
+        b.quoteSymbol.toUpperCase() === "SOL"
+          ? 1
+          : 0;
+      if (aPreferred !== bPreferred) return bPreferred - aPreferred;
+      return b.volume24hUsd - a.volume24hUsd;
+    });
+    return exactMatches[0];
+  }
+
+  // Do not return unrelated fallback pools when upstream search fell back
+  if (source === "fallback") {
+    return null;
+  }
+
+  return pools[0] ?? null;
+}
+
+async function resolveAiMemePools(): Promise<SolanaPool[]> {
+  const [aiCatRes, memePoolsRes] = await Promise.allSettled([
+    fetchCategoryTopSymbols("ai-meme-coins"),
+    fetchSolanaPools("", "meme"),
+  ]);
+
+  const aiSymbols =
+    aiCatRes.status === "fulfilled" ? aiCatRes.value.slice(0, 6) : [];
+  const trendingPools =
+    memePoolsRes.status === "fulfilled" ? memePoolsRes.value.pools : [];
+
+  const filteredTrending = trendingPools.filter(
+    (p) => !EXCLUDED_MEME_SYMBOLS.has(normalizeSym(p.baseSymbol))
+  );
+
+  // Prioritize trending pools that match live AI-meme symbols or AI keywords
+  const aiSymbolSet = new Set(aiSymbols);
+  const aiTrendingHits = filteredTrending.filter((p) => {
+    const sym = normalizeSym(p.baseSymbol);
+    return (
+      aiSymbolSet.has(sym) ||
+      AI_MEME_KEYWORDS.some((kw) => sym.includes(kw))
+    );
+  });
+
+  // Also resolve top AI-meme symbols from CoinGecko's live ai-meme-coins category in parallel
+  const candidateSymbolsToQuery = (
+    aiSymbols.length > 0
+      ? aiSymbols.slice(0, 4)
+      : ["FARTCOIN", "PIPPIN", "AI16Z", "GOAT"]
+  ).filter(
+    (sym) => !aiTrendingHits.some((p) => normalizeSym(p.baseSymbol) === sym)
+  );
+
+  const searchedResults = await Promise.allSettled(
+    candidateSymbolsToQuery.slice(0, 4).map((sym) => resolvePoolForSymbol(sym))
+  );
+
+  const aiSearchedPools: SolanaPool[] = [];
+  for (const res of searchedResults) {
+    if (res.status === "fulfilled" && res.value) {
+      if (!EXCLUDED_MEME_SYMBOLS.has(normalizeSym(res.value.baseSymbol))) {
+        aiSearchedPools.push(res.value);
+      }
+    }
+  }
+
+  const combinedAi = [...aiTrendingHits, ...aiSearchedPools].sort(
+    (a, b) => b.volume24hUsd - a.volume24hUsd
+  );
+  const distinctAi = dedupeDistinctTokens(combinedAi, 3);
+  if (distinctAi.length >= 3) {
+    return distinctAi;
+  }
+
+  // Top up with highest-volume live trending Solana meme pools
+  const combinedAll = [...distinctAi, ...filteredTrending].sort(
+    (a, b) => b.volume24hUsd - a.volume24hUsd
+  );
+  return dedupeDistinctTokens(combinedAll, 3);
+}
+
+async function resolveRwaPools(): Promise<SolanaPool[]> {
+  const [rwaRes, extraRes] = await Promise.allSettled([
+    fetchSolanaPools("", "rwa"),
+    resolvePoolForSymbol("TSLAx"),
+  ]);
+
+  const basePools = rwaRes.status === "fulfilled" ? rwaRes.value.pools : [];
+  const extra =
+    extraRes.status === "fulfilled" && extraRes.value ? [extraRes.value] : [];
+  const merged = [...basePools, ...extra].sort(
+    (a, b) => b.volume24hUsd - a.volume24hUsd
+  );
+  return dedupeDistinctTokens(merged, 3);
+}
+
+async function resolveTopPools(): Promise<SolanaPool[]> {
+  const { pools } = await fetchSolanaPools("", "top-solana");
+  const nonStable = pools.filter(
+    (p) => !["USDC", "USDT", "PYUSD", "USDS"].includes(p.baseSymbol.toUpperCase())
+  );
+  const sorted = nonStable.sort((a, b) => b.volume24hUsd - a.volume24hUsd);
+  return dedupeDistinctTokens(sorted, 3);
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        resolve(null);
+      });
+  });
+}
+
+async function fetchTokenMetaLight(mint: string): Promise<{
+  top10HolderPct: number | null;
+  holdersCount: number | null;
+  gtScore: number | null;
+}> {
+  const cfg = getApiConfig();
+  const path = `/networks/solana/tokens/${encodeURIComponent(mint)}/info`;
+  let json: unknown = null;
+  try {
+    if (cfg.isPro) {
+      try {
+        json = await fetchJsonTimed(
+          `${cfg.onchainBaseUrl}${path}`,
+          cfg.headers,
+          OHLCV_TIMEOUT_MS
+        );
+      } catch {
+        json = await fetchJsonTimed(
+          `https://api.geckoterminal.com/api/v2${path}`,
+          { Accept: "application/json;version=20230302" },
+          OHLCV_TIMEOUT_MS
+        );
+      }
+    } else {
+      json = await fetchJsonTimed(
+        `${cfg.onchainBaseUrl}${path}`,
+        cfg.headers,
+        OHLCV_TIMEOUT_MS
+      );
+    }
+  } catch {
+    return { top10HolderPct: null, holdersCount: null, gtScore: null };
+  }
+
+  const attr = (
+    json as {
+      data?: {
+        attributes?: {
+          gt_score?: number | string | null;
+          holders?: {
+            count?: number | string | null;
+            distribution_percentage?: { top_10?: number | string | null } | null;
+          } | null;
+        };
+      };
+    } | null
+  )?.data?.attributes;
+
+  const parsedGt = attr?.gt_score != null ? Number(attr.gt_score) : NaN;
+  const parsedTop10 =
+    attr?.holders?.distribution_percentage?.top_10 != null
+      ? Number(attr.holders.distribution_percentage.top_10)
+      : NaN;
+  const parsedHolders =
+    attr?.holders?.count != null ? Number(attr.holders.count) : NaN;
+
+  return {
+    top10HolderPct: Number.isFinite(parsedTop10)
+      ? Number(parsedTop10.toFixed(1))
+      : null,
+    holdersCount: Number.isFinite(parsedHolders)
+      ? Math.round(parsedHolders)
+      : null,
+    gtScore: Number.isFinite(parsedGt) ? Number(parsedGt.toFixed(1)) : null,
+  };
+}
+
+async function enrichPoolForCompare(pool: SolanaPool): Promise<MultiCompareItem> {
+  const [candles, tokenMeta, onChainRes] = await Promise.all([
+    fetchOhlcv15m(pool.address, 36),
+    fetchTokenMetaLight(pool.baseMint),
+    withTimeout(fetchSolanaMintOnChainIntel(pool.baseMint), ONCHAIN_BUDGET_MS),
+  ]);
+
+  const rsi14 = computeRsi14(candles.map((c) => c.close));
+  const volToTvl =
+    pool.reserveUsd > 0
+      ? Number((pool.volume24hUsd / pool.reserveUsd).toFixed(2))
+      : 0;
+
+  const top10HolderPct =
+    onChainRes?.top10SupplyPct ?? tokenMeta.top10HolderPct ?? null;
+  const holdersCount = tokenMeta.holdersCount;
+  const tokenProgram = onChainRes?.tokenProgram ?? "unknown";
+  const gtScore = tokenMeta.gtScore;
+
+  const canonicalCoinId =
+    pool.coingeckoCoinId === "wrapped-solana"
+      ? "solana"
+      : pool.coingeckoCoinId;
+
+  return {
+    pool,
+    candles,
+    rsi14,
+    volToTvl,
+    top10HolderPct,
+    holdersCount,
+    tokenProgram,
+    gtScore,
+    provenance: {
+      coingeckoUrl: canonicalCoinId
+        ? `https://www.coingecko.com/en/coins/${encodeURIComponent(canonicalCoinId)}`
+        : pool.geckoTerminalUrl,
+      geckoTerminalUrl: pool.geckoTerminalUrl,
+      solscanUrl: `https://solscan.io/token/${pool.baseMint}`,
+    },
+  };
+}
+
+async function buildCompareResponse(params: {
+  symbols: string[];
+  preset?: string;
+}): Promise<MultiCompareResponse> {
+  const { symbols, preset } = params;
+  let pools: SolanaPool[] = [];
+  let title = "So sánh trực tiếp Solana";
+
+  if (symbols.length > 0) {
+    const resolved = await Promise.allSettled(
+      symbols.slice(0, 4).map((sym) => resolvePoolForSymbol(sym))
+    );
+    const hits: SolanaPool[] = [];
+    for (const r of resolved) {
+      if (r.status === "fulfilled" && r.value) {
+        hits.push(r.value);
+      }
+    }
+    pools = dedupeDistinctTokens(hits, 4);
+    title = `So sánh ${pools.map((p) => p.baseSymbol).join(" · ") || symbols.join(" · ")}`;
+  } else if (preset === "ai-meme") {
+    pools = await resolveAiMemePools();
+    title = "Top 3 Memecoin AI Solana (Live)";
+  } else if (preset === "rwa") {
+    pools = await resolveRwaPools();
+    title = "Top 3 RWA & Vàng Solana (Live)";
+  } else {
+    pools = await resolveTopPools();
+    title = "Top 3 Pool Solana Thanh Khoản Cao";
+  }
+
+  const items = await Promise.all(pools.map((p) => enrichPoolForCompare(p)));
+
+  return {
+    title,
+    ...(preset ? { preset } : {}),
+    items,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+export async function GET(request: NextRequest) {
+  const sp = request.nextUrl.searchParams;
+  const rawSymbols = (sp.get("symbols") || "").trim();
+  const rawPreset = (sp.get("preset") || "").trim().toLowerCase();
+
+  const symbols = rawSymbols
+    ? Array.from(
+        new Set(
+          rawSymbols
+            .split(/[,\s]+/)
+            .map((s) => s.replace(/^\$+/, "").trim().toUpperCase())
+            .filter((s) => s.length > 0)
+        )
+      ).slice(0, 4)
+    : [];
+
+  const validPreset =
+    rawPreset === "ai-meme" || rawPreset === "rwa" || rawPreset === "top"
+      ? rawPreset
+      : symbols.length === 0
+        ? "top"
+        : undefined;
+
+  const cacheKey =
+    symbols.length > 0 ? `symbols:${symbols.join(",")}` : `preset:${validPreset}`;
+
+  const cached = compareCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return NextResponse.json(cached.data, {
+      headers: { "Cache-Control": "public, max-age=15, stale-while-revalidate=30" },
+    });
+  }
+
+  let promise = inFlightCompare.get(cacheKey);
+  if (!promise) {
+    promise = buildCompareResponse({ symbols, preset: validPreset });
+    inFlightCompare.set(cacheKey, promise);
+  }
+
+  try {
+    const data = await promise;
+    compareCache.set(cacheKey, {
+      data,
+      expiresAt: Date.now() + CACHE_TTL_MS,
+    });
+    return NextResponse.json(data, {
+      headers: { "Cache-Control": "public, max-age=15, stale-while-revalidate=30" },
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to build token comparison";
+    return NextResponse.json({ error: message }, { status: 502 });
+  } finally {
+    inFlightCompare.delete(cacheKey);
+  }
+}

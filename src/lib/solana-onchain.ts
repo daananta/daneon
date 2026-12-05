@@ -1,0 +1,1333 @@
+import type { TokenSafetyIntel } from "./types";
+
+export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export const SOL_MINT = "So11111111111111111111111111111111111111112";
+
+const DEFAULT_SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com";
+const JUPITER_QUOTE_BASE_URL = "https://lite-api.jup.ag/swap/v1/quote";
+
+const ONCHAIN_CACHE_TTL_MS = 90_000;
+const ONCHAIN_RPC_TIMEOUT_MS = 6_500;
+const JUPITER_CACHE_TTL_MS = 60_000;
+const JUPITER_TIMEOUT_MS = 6_500;
+
+export type SolanaTokenProgramKind = "spl-token" | "token-2022" | "unknown";
+
+export interface Token2022TransferFeeConfig {
+  transferFeeBasisPoints: number;
+  maximumFee: number;
+  epoch: number | null;
+  configAuthority: string | null;
+  withdrawWithheldAuthority: string | null;
+}
+
+export interface Token2022TransferHook {
+  programId: string | null;
+  authority: string | null;
+}
+
+export interface Token2022ConfidentialTransferMint {
+  authority: string | null;
+  autoApproveNewAccounts: boolean;
+}
+
+export interface Token2022PausableConfig {
+  authority: string | null;
+  paused: boolean;
+}
+
+export interface Token2022ExtensionsIntel {
+  permanentDelegate: string | null;
+  transferFeeConfig: Token2022TransferFeeConfig | null;
+  transferHook: Token2022TransferHook | null;
+  mintCloseAuthority: string | null;
+  confidentialTransferMint: Token2022ConfidentialTransferMint | null;
+  defaultAccountState: string | null;
+  pausableConfig: Token2022PausableConfig | null;
+  scaledUiAmountMultiplier: number | null;
+  extensionNames: string[];
+}
+
+export interface LargestTokenAccount {
+  address: string;
+  uiAmount: number;
+  sharePct: number;
+}
+
+export interface SolanaMintOnChainIntel {
+  mint: string;
+  ok: boolean;
+  rpcStatus: "ok" | "error";
+  tokenProgram: SolanaTokenProgramKind;
+  programOwner: string | null;
+  decimals: number | null;
+  rawSupply: string | null;
+  supplyUi: number | null;
+  isInitialized: boolean;
+  mintAuthority: string | null;
+  freezeAuthority: string | null;
+  extensions: Token2022ExtensionsIntel;
+  permanentDelegate: string | null;
+  transferFeeBasisPoints: number | null;
+  transferFeeBps: number | null;
+  maximumFee: number | null;
+  transferHook: string | null;
+  mintCloseAuthority: string | null;
+  top5SupplyPct: number | null;
+  top10SupplyPct: number | null;
+  largestAccounts: LargestTokenAccount[];
+  largestAccountsStatus: "ok" | "rate-limited" | "unavailable";
+  slot: number | null;
+  rpcHost: string;
+  error: string | null;
+  fetchedAt: string;
+}
+
+export interface JupiterRouteHop {
+  dexLabel: string;
+  ammKey: string;
+  percent: number;
+  inputMint: string;
+  outputMint: string;
+}
+
+export interface JupiterComparisonPoint {
+  orderSizeUsd: number;
+  sizeUsd: number;
+  jupiterPriceImpactPct: number;
+  jupiterImpactPct: number;
+  singlePoolImpactPct: number;
+  savingsPct: number;
+  savingsUsd: number;
+  jupiterHopCount: number;
+  isSelectedSize: boolean;
+}
+
+export interface JupiterLiveQuote {
+  inputMint: string;
+  outputMint: string;
+  inAmount: string;
+  outAmount: string;
+  inAmountUi: number;
+  outAmountUi: number | null;
+  outputDecimals: number | null;
+  amountUsd: number;
+  swapUsdValue: number | null;
+  effectivePriceUsd: number | null;
+  priceImpactPct: number;
+  jupiterPriceImpactPct: number;
+  singlePoolImpactPct: number;
+  slippageSavingsPct: number;
+  slippageSavingsUsd: number;
+  slippageBps: number;
+  routePlan: JupiterRouteHop[];
+  dexLabels: string[];
+  verdict:
+    | "Direct Identity"
+    | "Aggregator Advantage"
+    | "Clean Direct Fill"
+    | "Thin Global Liquidity";
+  verdictDetail: string;
+  source: "jupiter-live" | "identity" | "amm-fallback";
+  contextSlot: number | null;
+  timeTakenMs: number | null;
+}
+
+export interface JupiterLiveQuoteBundle {
+  quote: JupiterLiveQuote;
+  comparisonCurve: JupiterComparisonPoint[];
+  fetchedAt: string;
+}
+
+interface CacheEntry<T> {
+  data: T;
+  expiresAt: number;
+}
+
+const onChainCache = new Map<string, CacheEntry<SolanaMintOnChainIntel>>();
+const jupiterRawQuoteCache = new Map<string, CacheEntry<RawJupiterQuoteResponse>>();
+const jupiterBundleCache = new Map<string, CacheEntry<JupiterLiveQuoteBundle>>();
+
+const KNOWN_MINT_DECIMALS: Record<string, number> = {
+  [USDC_MINT]: 6,
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6, // USDT
+  [SOL_MINT]: 9,
+  JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 6, // JUP
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": 6, // PYUSD
+  EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: 6, // WIF
+  DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: 5, // BONK
+  Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: 8, // NVDAx
+};
+
+function getSolanaRpcUrl(): string {
+  const envUrl = process.env.SOLANA_RPC_URL?.trim();
+  return envUrl || DEFAULT_SOLANA_RPC_URL;
+}
+
+function getSanitizedHost(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "solana-mainnet-rpc";
+  }
+}
+
+function emptyExtensions(): Token2022ExtensionsIntel {
+  return {
+    permanentDelegate: null,
+    transferFeeConfig: null,
+    transferHook: null,
+    mintCloseAuthority: null,
+    confidentialTransferMint: null,
+    defaultAccountState: null,
+    pausableConfig: null,
+    scaledUiAmountMultiplier: null,
+    extensionNames: [],
+  };
+}
+
+function toFiniteNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === "") return null;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : null;
+}
+
+function toNonEmptyString(val: unknown): string | null {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function rawAmountToUi(rawAmount: string, decimals: number): number | null {
+  if (!/^\d+$/.test(rawAmount) || decimals < 0 || decimals > 18) {
+    const fallback = Number(rawAmount) / 10 ** Math.max(0, decimals);
+    return Number.isFinite(fallback) ? fallback : null;
+  }
+  if (decimals === 0) {
+    const n = Number(rawAmount);
+    return Number.isFinite(n) ? n : null;
+  }
+  const padded = rawAmount.padStart(decimals + 1, "0");
+  const intPart = padded.slice(0, padded.length - decimals);
+  const fracPart = padded.slice(padded.length - decimals);
+  const parsed = Number(`${intPart}.${fracPart}`);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+interface JsonRpcResponse<T> {
+  jsonrpc?: string;
+  id?: number;
+  result?: {
+    context?: { slot?: number };
+    value?: T;
+  };
+  error?: {
+    code?: number;
+    message?: string;
+  };
+}
+
+async function solanaRpcCall<T>(
+  rpcUrl: string,
+  method: string,
+  params: unknown[],
+  timeoutMs = ONCHAIN_RPC_TIMEOUT_MS
+): Promise<{
+  ok: boolean;
+  status: number;
+  value: T | null;
+  slot: number | null;
+  errorCode: number | null;
+  errorMessage: string | null;
+}> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(rpcUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params,
+      }),
+      signal: controller.signal,
+      cache: "no-store",
+    });
+
+    const text = await res.text();
+    let json: JsonRpcResponse<T> | null = null;
+    try {
+      json = JSON.parse(text) as JsonRpcResponse<T>;
+    } catch {
+      return {
+        ok: false,
+        status: res.status,
+        value: null,
+        slot: null,
+        errorCode: res.status,
+        errorMessage: `Non-JSON RPC response (HTTP ${res.status})`,
+      };
+    }
+
+    if (json?.error) {
+      return {
+        ok: false,
+        status: res.status,
+        value: null,
+        slot: null,
+        errorCode: json.error.code ?? res.status,
+        errorMessage: json.error.message || `RPC error ${json.error.code ?? res.status}`,
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        value: null,
+        slot: null,
+        errorCode: res.status,
+        errorMessage: `HTTP ${res.status}`,
+      };
+    }
+
+    return {
+      ok: true,
+      status: res.status,
+      value: (json?.result?.value ?? null) as T | null,
+      slot: toFiniteNumber(json?.result?.context?.slot),
+      errorCode: null,
+      errorMessage: null,
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    return {
+      ok: false,
+      status: 0,
+      value: null,
+      slot: null,
+      errorCode: isAbort ? 408 : null,
+      errorMessage: isAbort
+        ? `Solana RPC timeout after ${timeoutMs}ms`
+        : err instanceof Error
+          ? err.message
+          : "Solana RPC request failed",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface RawParsedExtension {
+  extension?: string;
+  state?: Record<string, unknown>;
+}
+
+interface RawParsedMintAccount {
+  owner?: string;
+  data?: {
+    program?: string;
+    parsed?: {
+      type?: string;
+      info?: {
+        decimals?: number;
+        supply?: string;
+        isInitialized?: boolean;
+        mintAuthority?: string | null;
+        freezeAuthority?: string | null;
+        extensions?: RawParsedExtension[];
+      };
+    };
+  };
+}
+
+interface RawLargestAccountEntry {
+  address?: string;
+  amount?: string;
+  decimals?: number;
+  uiAmount?: number | null;
+  uiAmountString?: string;
+}
+
+export function parseToken2022Extensions(
+  rawExtensions: RawParsedExtension[] | undefined | null
+): Token2022ExtensionsIntel {
+  const result = emptyExtensions();
+  if (!Array.isArray(rawExtensions)) return result;
+
+  for (const ext of rawExtensions) {
+    const name = toNonEmptyString(ext?.extension);
+    if (!name) continue;
+    result.extensionNames.push(name);
+    const state = (ext?.state && typeof ext.state === "object"
+      ? ext.state
+      : {}) as Record<string, unknown>;
+
+    switch (name) {
+      case "permanentDelegate": {
+        result.permanentDelegate = toNonEmptyString(state.delegate);
+        break;
+      }
+      case "transferFeeConfig": {
+        const newer =
+          state.newerTransferFee && typeof state.newerTransferFee === "object"
+            ? (state.newerTransferFee as Record<string, unknown>)
+            : null;
+        const older =
+          state.olderTransferFee && typeof state.olderTransferFee === "object"
+            ? (state.olderTransferFee as Record<string, unknown>)
+            : null;
+
+        const newerBps = toFiniteNumber(newer?.transferFeeBasisPoints);
+        const olderBps = toFiniteNumber(older?.transferFeeBasisPoints);
+        const directBps = toFiniteNumber(state.transferFeeBasisPoints);
+        const bps = newerBps ?? olderBps ?? directBps ?? 0;
+
+        const newerMax = toFiniteNumber(newer?.maximumFee);
+        const olderMax = toFiniteNumber(older?.maximumFee);
+        const directMax = toFiniteNumber(state.maximumFee);
+        const maxFee = newerMax ?? olderMax ?? directMax ?? 0;
+
+        result.transferFeeConfig = {
+          transferFeeBasisPoints: Math.max(0, Math.round(bps)),
+          maximumFee: Math.max(0, maxFee),
+          epoch: toFiniteNumber(newer?.epoch ?? older?.epoch),
+          configAuthority: toNonEmptyString(state.transferFeeConfigAuthority),
+          withdrawWithheldAuthority: toNonEmptyString(state.withdrawWithheldAuthority),
+        };
+        break;
+      }
+      case "transferHook": {
+        result.transferHook = {
+          programId: toNonEmptyString(state.programId),
+          authority: toNonEmptyString(state.authority),
+        };
+        break;
+      }
+      case "mintCloseAuthority": {
+        result.mintCloseAuthority = toNonEmptyString(state.closeAuthority);
+        break;
+      }
+      case "confidentialTransferMint": {
+        result.confidentialTransferMint = {
+          authority: toNonEmptyString(state.authority),
+          autoApproveNewAccounts: Boolean(state.autoApproveNewAccounts),
+        };
+        break;
+      }
+      case "defaultAccountState": {
+        result.defaultAccountState = toNonEmptyString(
+          state.accountState ?? state.state
+        );
+        break;
+      }
+      case "pausableConfig": {
+        result.pausableConfig = {
+          authority: toNonEmptyString(state.authority),
+          paused: Boolean(state.paused),
+        };
+        break;
+      }
+      case "scaledUiAmountConfig": {
+        result.scaledUiAmountMultiplier = toFiniteNumber(state.multiplier);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  return result;
+}
+
+export function identifyTokenProgram(
+  owner: string | null | undefined,
+  programLabel?: string | null
+): SolanaTokenProgramKind {
+  if (owner === TOKEN_PROGRAM_ID) return "spl-token";
+  if (owner === TOKEN_2022_PROGRAM_ID) return "token-2022";
+  const label = (programLabel || "").toLowerCase();
+  if (label === "spl-token-2022") return "token-2022";
+  if (label === "spl-token") return "spl-token";
+  return "unknown";
+}
+
+export async function fetchSolanaMintOnChainIntel(
+  mint: string
+): Promise<SolanaMintOnChainIntel> {
+  const cleanMint = mint.trim();
+  const cached = onChainCache.get(cleanMint);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const rpcUrl = getSolanaRpcUrl();
+  const rpcHost = getSanitizedHost(rpcUrl);
+  const fetchedAt = new Date().toISOString();
+
+  if (!cleanMint || cleanMint.length < 32 || cleanMint.length > 48) {
+    return {
+      mint: cleanMint,
+      ok: false,
+      rpcStatus: "error",
+      tokenProgram: "unknown",
+      programOwner: null,
+      decimals: null,
+      rawSupply: null,
+      supplyUi: null,
+      isInitialized: false,
+      mintAuthority: null,
+      freezeAuthority: null,
+      extensions: emptyExtensions(),
+      permanentDelegate: null,
+      transferFeeBasisPoints: null,
+      transferFeeBps: null,
+      maximumFee: null,
+      transferHook: null,
+      mintCloseAuthority: null,
+      top5SupplyPct: null,
+      top10SupplyPct: null,
+      largestAccounts: [],
+      largestAccountsStatus: "unavailable",
+      slot: null,
+      rpcHost,
+      error: "Invalid Solana mint address",
+      fetchedAt,
+    };
+  }
+
+  const [accountRes, largestRes] = await Promise.all([
+    solanaRpcCall<RawParsedMintAccount>(rpcUrl, "getAccountInfo", [
+      cleanMint,
+      { encoding: "jsonParsed" },
+    ]),
+    solanaRpcCall<RawLargestAccountEntry[]>(rpcUrl, "getTokenLargestAccounts", [
+      cleanMint,
+    ]),
+  ]);
+
+  const acc = accountRes.value;
+  const parsedInfo = acc?.data?.parsed?.info;
+  const owner = toNonEmptyString(acc?.owner);
+  const tokenProgram = identifyTokenProgram(owner, acc?.data?.program);
+
+  const decimals = toFiniteNumber(parsedInfo?.decimals);
+  const rawSupply = toNonEmptyString(parsedInfo?.supply);
+  const supplyUi =
+    rawSupply !== null && decimals !== null
+      ? rawAmountToUi(rawSupply, decimals)
+      : null;
+
+  const extensions = parseToken2022Extensions(parsedInfo?.extensions);
+
+  let largestAccountsStatus: SolanaMintOnChainIntel["largestAccountsStatus"] =
+    "unavailable";
+  let largestAccounts: LargestTokenAccount[] = [];
+  let top5SupplyPct: number | null = null;
+  let top10SupplyPct: number | null = null;
+
+  if (largestRes.ok && Array.isArray(largestRes.value)) {
+    largestAccountsStatus = "ok";
+    const normalizedAccounts = largestRes.value
+      .map((entry) => {
+        const address = toNonEmptyString(entry.address);
+        if (!address) return null;
+        const entryDecimals = toFiniteNumber(entry.decimals) ?? decimals ?? 0;
+        const uiAmount =
+          toFiniteNumber(entry.uiAmount) ??
+          toFiniteNumber(entry.uiAmountString) ??
+          (entry.amount ? rawAmountToUi(entry.amount, entryDecimals) : null) ??
+          0;
+        const sharePct =
+          supplyUi && supplyUi > 0
+            ? Number(Math.min(100, (uiAmount / supplyUi) * 100).toFixed(2))
+            : 0;
+        return {
+          address,
+          uiAmount: Number(uiAmount.toFixed(Math.min(entryDecimals, 6))),
+          sharePct,
+        };
+      })
+      .filter((x): x is LargestTokenAccount => x !== null);
+
+    if (supplyUi && supplyUi > 0 && normalizedAccounts.length > 0) {
+      const top5Sum = normalizedAccounts
+        .slice(0, 5)
+        .reduce((accSum, item) => accSum + item.uiAmount, 0);
+      const top10Sum = normalizedAccounts
+        .slice(0, 10)
+        .reduce((accSum, item) => accSum + item.uiAmount, 0);
+
+      top5SupplyPct = Number(Math.min(100, (top5Sum / supplyUi) * 100).toFixed(2));
+      top10SupplyPct = Number(Math.min(100, (top10Sum / supplyUi) * 100).toFixed(2));
+    }
+
+    largestAccounts = normalizedAccounts.slice(0, 6);
+  } else if (
+    largestRes.errorCode === 429 ||
+    largestRes.status === 429 ||
+    (largestRes.errorMessage || "").toLowerCase().includes("too many requests")
+  ) {
+    largestAccountsStatus = "rate-limited";
+  }
+
+  const ok = Boolean(accountRes.ok && acc && parsedInfo);
+  const transferFeeBps = extensions.transferFeeConfig?.transferFeeBasisPoints ?? null;
+  const intel: SolanaMintOnChainIntel = {
+    mint: cleanMint,
+    ok,
+    rpcStatus: ok ? "ok" : "error",
+    tokenProgram,
+    programOwner: owner,
+    decimals,
+    rawSupply,
+    supplyUi,
+    isInitialized: Boolean(parsedInfo?.isInitialized),
+    mintAuthority: toNonEmptyString(parsedInfo?.mintAuthority),
+    freezeAuthority: toNonEmptyString(parsedInfo?.freezeAuthority),
+    extensions,
+    permanentDelegate: extensions.permanentDelegate,
+    transferFeeBasisPoints: transferFeeBps,
+    transferFeeBps,
+    maximumFee: extensions.transferFeeConfig?.maximumFee ?? null,
+    transferHook: extensions.transferHook?.programId ?? null,
+    mintCloseAuthority: extensions.mintCloseAuthority,
+    top5SupplyPct,
+    top10SupplyPct,
+    largestAccounts,
+    largestAccountsStatus,
+    slot: accountRes.slot ?? largestRes.slot,
+    rpcHost,
+    error: ok
+      ? null
+      : accountRes.errorMessage ||
+        (acc ? "Account is not a parsed SPL/Token-2022 mint" : "Mint account not found on Solana mainnet"),
+    fetchedAt,
+  };
+
+  if (ok) {
+    onChainCache.set(cleanMint, {
+      data: intel,
+      expiresAt: Date.now() + ONCHAIN_CACHE_TTL_MS,
+    });
+  }
+
+  return intel;
+}
+
+interface RawJupiterRoutePlanItem {
+  swapInfo?: {
+    ammKey?: string;
+    label?: string;
+    inputMint?: string;
+    outputMint?: string;
+    inAmount?: string;
+    outAmount?: string;
+  };
+  percent?: number;
+  bps?: number | null;
+}
+
+interface RawJupiterQuoteResponse {
+  inputMint?: string;
+  inAmount?: string;
+  outputMint?: string;
+  outAmount?: string;
+  slippageBps?: number;
+  priceImpactPct?: string | number;
+  swapUsdValue?: string | number;
+  contextSlot?: number;
+  timeTaken?: number;
+  routePlan?: RawJupiterRoutePlanItem[];
+}
+
+/**
+ * Single-pool constant-product AMM slippage estimate:
+ * size / (0.42 * poolReserveUsd + size) * 100 + feeBps / 100
+ */
+export function computeSinglePoolImpactPct(
+  orderSizeUsd: number,
+  poolReserveUsd: number,
+  feeBps: number
+): number {
+  const safeSize = Math.max(0, orderSizeUsd);
+  const effectiveDepth = Math.max(poolReserveUsd * 0.42, 2_500);
+  const feePct = Math.max(0, feeBps) / 100;
+  const priceImpactPct = (safeSize / (effectiveDepth + safeSize)) * 100;
+  return Number(Math.min(65, priceImpactPct + feePct).toFixed(4));
+}
+
+/**
+ * Normalizes Jupiter's priceImpactPct (returned as a decimal fraction string,
+ * e.g. "0.00143" -> 0.143%) into clean percentage points.
+ */
+export function normalizeJupiterPriceImpactPct(raw: string | number | undefined): number {
+  const parsed = toFiniteNumber(raw);
+  if (parsed === null) return 0;
+  // Jupiter swap/v1/quote returns fractional ratio (e.g. 0.0014 = 0.14%).
+  const pct = Math.max(0, parsed * 100);
+  return Number(Math.min(99.99, pct).toFixed(4));
+}
+
+function parseJupiterRoutePlan(raw: RawJupiterRoutePlanItem[] | undefined): JupiterRouteHop[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => {
+      const info = item?.swapInfo;
+      if (!info) return null;
+      const percent =
+        toFiniteNumber(item.percent) ??
+        (toFiniteNumber(item.bps) !== null ? Number(item.bps) / 100 : 100);
+      return {
+        dexLabel: toNonEmptyString(info.label) || "Solana AMM",
+        ammKey: toNonEmptyString(info.ammKey) || "",
+        percent: Number(Math.max(0, Math.min(100, percent)).toFixed(1)),
+        inputMint: toNonEmptyString(info.inputMint) || "",
+        outputMint: toNonEmptyString(info.outputMint) || "",
+      };
+    })
+    .filter((hop): hop is JupiterRouteHop => hop !== null);
+}
+
+async function fetchRawJupiterQuote(
+  outputMint: string,
+  amountUsd: number,
+  slippageBps = 50
+): Promise<RawJupiterQuoteResponse | null> {
+  const amountAtoms = Math.max(1_000_000, Math.round(amountUsd * 1_000_000));
+  const cacheKey = `${outputMint}::${amountAtoms}::${slippageBps}`;
+  const cached = jupiterRawQuoteCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const url = `${JUPITER_QUOTE_BASE_URL}?inputMint=${USDC_MINT}&outputMint=${encodeURIComponent(
+    outputMint
+  )}&amount=${amountAtoms}&slippageBps=${slippageBps}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), JUPITER_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as RawJupiterQuoteResponse;
+    if (!json || !json.outAmount) return null;
+    jupiterRawQuoteCache.set(cacheKey, {
+      data: json,
+      expiresAt: Date.now() + JUPITER_CACHE_TTL_MS,
+    });
+    return json;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildComparisonSizes(amountUsd: number): number[] {
+  const roundedAmount = Math.max(1, Math.round(amountUsd));
+  const base = [1000, roundedAmount, 10000, 25000];
+  const unique = Array.from(new Set(base));
+  const extras = [5000, 2500, 50000, 500];
+  for (const extra of extras) {
+    if (unique.length >= 4) break;
+    if (!unique.includes(extra)) unique.push(extra);
+  }
+  return unique.sort((a, b) => a - b);
+}
+
+function resolveKnownDecimals(
+  outputMint: string,
+  explicitDecimals?: number
+): number | null {
+  if (
+    explicitDecimals !== undefined &&
+    Number.isFinite(explicitDecimals) &&
+    explicitDecimals >= 0 &&
+    explicitDecimals <= 18
+  ) {
+    return Math.round(explicitDecimals);
+  }
+  const cachedOnChain = onChainCache.get(outputMint);
+  if (cachedOnChain?.data.decimals !== null && cachedOnChain?.data.decimals !== undefined) {
+    return cachedOnChain.data.decimals;
+  }
+  return KNOWN_MINT_DECIMALS[outputMint] ?? null;
+}
+
+export async function fetchJupiterLiveQuote(params: {
+  outputMint: string;
+  outputDecimals?: number;
+  amountUsd: number;
+  poolReserveUsd: number;
+  feeBps: number;
+}): Promise<JupiterLiveQuoteBundle> {
+  const outputMint = params.outputMint.trim();
+  const amountUsd = Math.max(
+    1,
+    Number.isFinite(params.amountUsd) ? params.amountUsd : 2000
+  );
+  const poolReserveUsd = Math.max(
+    0,
+    Number.isFinite(params.poolReserveUsd) ? params.poolReserveUsd : 500_000
+  );
+  const feeBps = Math.max(0, Number.isFinite(params.feeBps) ? params.feeBps : 25);
+
+  const bundleKey = `${outputMint}::${Math.round(amountUsd)}::${Math.round(
+    poolReserveUsd
+  )}::${Math.round(feeBps)}::${params.outputDecimals ?? "auto"}`;
+  const cachedBundle = jupiterBundleCache.get(bundleKey);
+  if (cachedBundle && cachedBundle.expiresAt > Date.now()) {
+    return cachedBundle.data;
+  }
+
+  const fetchedAt = new Date().toISOString();
+  const comparisonSizes = buildComparisonSizes(amountUsd);
+  const roundedSelected = Math.max(1, Math.round(amountUsd));
+
+  // Direct identity path when outputMint is USDC
+  if (outputMint === USDC_MINT) {
+    const amountAtoms = String(Math.max(1_000_000, Math.round(amountUsd * 1_000_000)));
+    const singlePoolAtSelected = computeSinglePoolImpactPct(
+      amountUsd,
+      poolReserveUsd,
+      feeBps
+    );
+    const comparisonCurve: JupiterComparisonPoint[] = comparisonSizes.map((size) => {
+      const singlePct = computeSinglePoolImpactPct(size, poolReserveUsd, feeBps);
+      return {
+        orderSizeUsd: size,
+        sizeUsd: size,
+        jupiterPriceImpactPct: 0,
+        jupiterImpactPct: 0,
+        singlePoolImpactPct: singlePct,
+        savingsPct: singlePct,
+        savingsUsd: Number(((size * singlePct) / 100).toFixed(2)),
+        jupiterHopCount: 1,
+        isSelectedSize: size === roundedSelected,
+      };
+    });
+
+    const bundle: JupiterLiveQuoteBundle = {
+      quote: {
+        inputMint: USDC_MINT,
+        outputMint: USDC_MINT,
+        inAmount: amountAtoms,
+        outAmount: amountAtoms,
+        inAmountUi: Number(amountUsd.toFixed(6)),
+        outAmountUi: Number(amountUsd.toFixed(6)),
+        outputDecimals: 6,
+        amountUsd,
+        swapUsdValue: amountUsd,
+        effectivePriceUsd: 1,
+        priceImpactPct: 0,
+        jupiterPriceImpactPct: 0,
+        singlePoolImpactPct: singlePoolAtSelected,
+        slippageSavingsPct: singlePoolAtSelected,
+        slippageSavingsUsd: Number(((amountUsd * singlePoolAtSelected) / 100).toFixed(2)),
+        slippageBps: 0,
+        routePlan: [
+          {
+            dexLabel: "Direct USDC Identity",
+            ammKey: USDC_MINT,
+            percent: 100,
+            inputMint: USDC_MINT,
+            outputMint: USDC_MINT,
+          },
+        ],
+        dexLabels: ["Direct USDC Identity"],
+        verdict: "Direct Identity",
+        verdictDetail: "Input and output mint are both USDC — zero swap slippage or routing needed.",
+        source: "identity",
+        contextSlot: null,
+        timeTakenMs: 0,
+      },
+      comparisonCurve,
+      fetchedAt,
+    };
+
+    jupiterBundleCache.set(bundleKey, {
+      data: bundle,
+      expiresAt: Date.now() + JUPITER_CACHE_TTL_MS,
+    });
+    return bundle;
+  }
+
+  // Fetch all 4 comparison sizes in parallel against Jupiter Lite API
+  const rawResults = await Promise.all(
+    comparisonSizes.map((size) => fetchRawJupiterQuote(outputMint, size, 50))
+  );
+
+  const selectedIdx = comparisonSizes.indexOf(roundedSelected);
+  const primaryRaw =
+    (selectedIdx >= 0 ? rawResults[selectedIdx] : null) ??
+    (await fetchRawJupiterQuote(outputMint, amountUsd, 50));
+
+  const outputDecimals = resolveKnownDecimals(outputMint, params.outputDecimals);
+  const singlePoolAtSelected = computeSinglePoolImpactPct(
+    amountUsd,
+    poolReserveUsd,
+    feeBps
+  );
+
+  if (primaryRaw) {
+    const inAmount = String(
+      primaryRaw.inAmount ?? Math.max(1_000_000, Math.round(amountUsd * 1_000_000))
+    );
+    const outAmount = String(primaryRaw.outAmount ?? "0");
+    const inAmountUi = rawAmountToUi(inAmount, 6) ?? amountUsd;
+    const outAmountUi =
+      outputDecimals !== null ? rawAmountToUi(outAmount, outputDecimals) : null;
+    const swapUsdValue = toFiniteNumber(primaryRaw.swapUsdValue);
+    const effectivePriceUsd =
+      outAmountUi && outAmountUi > 0
+        ? Number((inAmountUi / outAmountUi).toPrecision(6))
+        : null;
+
+    const jupiterImpact = normalizeJupiterPriceImpactPct(primaryRaw.priceImpactPct);
+    const routePlan = parseJupiterRoutePlan(primaryRaw.routePlan);
+    const dexLabels = Array.from(new Set(routePlan.map((h) => h.dexLabel)));
+
+    const comparisonCurve: JupiterComparisonPoint[] = comparisonSizes.map((size, idx) => {
+      const singlePct = computeSinglePoolImpactPct(size, poolReserveUsd, feeBps);
+      const rawAtSize = rawResults[idx];
+      const jupPct = rawAtSize
+        ? normalizeJupiterPriceImpactPct(rawAtSize.priceImpactPct)
+        : Number(
+            Math.min(
+              65,
+              jupiterImpact * Math.max(0.25, size / Math.max(amountUsd, 1))
+            ).toFixed(4)
+          );
+      const savingsPct = Number((singlePct - jupPct).toFixed(4));
+      return {
+        orderSizeUsd: size,
+        sizeUsd: size,
+        jupiterPriceImpactPct: jupPct,
+        jupiterImpactPct: jupPct,
+        singlePoolImpactPct: singlePct,
+        savingsPct,
+        savingsUsd: Number(((size * savingsPct) / 100).toFixed(2)),
+        jupiterHopCount: rawAtSize?.routePlan?.length ?? routePlan.length,
+        isSelectedSize: size === roundedSelected,
+      };
+    });
+
+    const slippageSavingsPct = Number(
+      (singlePoolAtSelected - jupiterImpact).toFixed(4)
+    );
+    const slippageSavingsUsd = Number(
+      ((amountUsd * slippageSavingsPct) / 100).toFixed(2)
+    );
+
+    let verdict: JupiterLiveQuote["verdict"] = "Clean Direct Fill";
+    let verdictDetail = `Jupiter executes $${Math.round(amountUsd).toLocaleString()} across ${
+      routePlan.length || 1
+    } route hop(s) at ${jupiterImpact.toFixed(3)}% impact.`;
+
+    if (jupiterImpact >= 1.5) {
+      verdict = "Thin Global Liquidity";
+      verdictDetail = `Even with Jupiter multi-hop routing (${dexLabels.join(
+        " → "
+      )}), impact reaches ${jupiterImpact.toFixed(
+        2
+      )}% — global Solana liquidity is thin for $${Math.round(
+        amountUsd
+      ).toLocaleString()}; consider TWAP splitting.`;
+    } else if (slippageSavingsPct >= 0.15) {
+      verdict = "Aggregator Advantage";
+      verdictDetail = `Jupiter splits across ${
+        dexLabels.join(" + ") || "multiple pools"
+      } at ${jupiterImpact.toFixed(
+        3
+      )}% impact vs ~${singlePoolAtSelected.toFixed(
+        2
+      )}% in a single pool (saving ~$${Math.max(0, slippageSavingsUsd).toFixed(2)}).`;
+    }
+
+    const bundle: JupiterLiveQuoteBundle = {
+      quote: {
+        inputMint: USDC_MINT,
+        outputMint,
+        inAmount,
+        outAmount,
+        inAmountUi: Number(inAmountUi.toFixed(6)),
+        outAmountUi:
+          outAmountUi !== null ? Number(outAmountUi.toPrecision(8)) : null,
+        outputDecimals,
+        amountUsd,
+        swapUsdValue:
+          swapUsdValue !== null ? Number(swapUsdValue.toFixed(2)) : null,
+        effectivePriceUsd,
+        priceImpactPct: jupiterImpact,
+        jupiterPriceImpactPct: jupiterImpact,
+        singlePoolImpactPct: singlePoolAtSelected,
+        slippageSavingsPct,
+        slippageSavingsUsd,
+        slippageBps: toFiniteNumber(primaryRaw.slippageBps) ?? 50,
+        routePlan,
+        dexLabels,
+        verdict,
+        verdictDetail,
+        source: "jupiter-live",
+        contextSlot: toFiniteNumber(primaryRaw.contextSlot),
+        timeTakenMs:
+          toFiniteNumber(primaryRaw.timeTaken) !== null
+            ? Math.round(Number(primaryRaw.timeTaken) * 1000)
+            : null,
+      },
+      comparisonCurve,
+      fetchedAt,
+    };
+
+    jupiterBundleCache.set(bundleKey, {
+      data: bundle,
+      expiresAt: Date.now() + JUPITER_CACHE_TTL_MS,
+    });
+    return bundle;
+  }
+
+  // Graceful fallback if Jupiter API is momentarily unreachable or token unroutable
+  const amountAtoms = String(Math.max(1_000_000, Math.round(amountUsd * 1_000_000)));
+  const comparisonCurve: JupiterComparisonPoint[] = comparisonSizes.map((size) => {
+    const singlePct = computeSinglePoolImpactPct(size, poolReserveUsd, feeBps);
+    return {
+      orderSizeUsd: size,
+      sizeUsd: size,
+      jupiterPriceImpactPct: singlePct,
+      jupiterImpactPct: singlePct,
+      singlePoolImpactPct: singlePct,
+      savingsPct: 0,
+      savingsUsd: 0,
+      jupiterHopCount: 0,
+      isSelectedSize: size === roundedSelected,
+    };
+  });
+
+  return {
+    quote: {
+      inputMint: USDC_MINT,
+      outputMint,
+      inAmount: amountAtoms,
+      outAmount: "0",
+      inAmountUi: Number(amountUsd.toFixed(6)),
+      outAmountUi: null,
+      outputDecimals,
+      amountUsd,
+      swapUsdValue: null,
+      effectivePriceUsd: null,
+      priceImpactPct: singlePoolAtSelected,
+      jupiterPriceImpactPct: singlePoolAtSelected,
+      singlePoolImpactPct: singlePoolAtSelected,
+      slippageSavingsPct: 0,
+      slippageSavingsUsd: 0,
+      slippageBps: 50,
+      routePlan: [],
+      dexLabels: [],
+      verdict:
+        singlePoolAtSelected >= 1.5 ? "Thin Global Liquidity" : "Clean Direct Fill",
+      verdictDetail:
+        "Live Jupiter quote unavailable for this mint right now; displaying single-pool constant-product AMM estimate.",
+      source: "amm-fallback",
+      contextSlot: null,
+      timeTakenMs: null,
+    },
+    comparisonCurve,
+    fetchedAt,
+  };
+}
+
+export interface SolanaCriticalAlert {
+  level: "danger" | "warn" | "ok";
+  title: string;
+  detail: string;
+}
+
+export interface UnifiedSolanaRiskSummary {
+  riskScore: number;
+  verdict: "Clean" | "Caution" | "High Risk";
+  criticalAlerts: SolanaCriticalAlert[];
+}
+
+function shortAddress(addr: string | null | undefined): string {
+  if (!addr) return "unknown";
+  return addr.length > 12 ? `${addr.slice(0, 4)}…${addr.slice(-4)}` : addr;
+}
+
+function isCoinGeckoAuthorityActive(val: string | null | undefined): boolean {
+  if (!val) return false;
+  const lower = val.trim().toLowerCase();
+  if (
+    !lower ||
+    lower === "no" ||
+    lower === "false" ||
+    lower === "none" ||
+    lower === "revoked" ||
+    lower === "disabled" ||
+    lower === "null"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function evaluateUnifiedSolanaRisk(
+  onChain: SolanaMintOnChainIntel,
+  coingecko: TokenSafetyIntel
+): UnifiedSolanaRiskSummary {
+  let score = 100;
+  const alerts: SolanaCriticalAlert[] = [];
+
+  // 1. Token program & Token-2022 extensions
+  if (onChain.ok) {
+    if (onChain.tokenProgram === "spl-token") {
+      alerts.push({
+        level: "ok",
+        title: "Standard SPL Token Program",
+        detail:
+          "Classic SPL Token bytecode (Tokenkeg…) — no Token-2022 transfer fees, hooks, or permanent delegates.",
+      });
+    } else if (onChain.tokenProgram === "token-2022") {
+      const extCount = onChain.extensions.extensionNames.length;
+      alerts.push({
+        level: extCount > 0 ? "warn" : "ok",
+        title: `Token-2022 Program (${extCount} extension${extCount === 1 ? "" : "s"})`,
+        detail:
+          extCount > 0
+            ? `Active mint extensions: ${onChain.extensions.extensionNames.join(", ")}.`
+            : "Token-2022 mint with no active transfer extensions detected.",
+      });
+    }
+
+    const ext = onChain.extensions;
+    if (ext.permanentDelegate) {
+      score -= 24;
+      alerts.push({
+        level: "danger",
+        title: "Token-2022 Permanent Delegate Active",
+        detail: `Delegate ${shortAddress(ext.permanentDelegate)} can transfer or burn tokens from any holder wallet without approval (common on regulated RWAs like NVDAx/PYUSD; high rug risk on untrusted tokens).`,
+      });
+    }
+
+    if (ext.transferFeeConfig) {
+      const feeBps = ext.transferFeeConfig.transferFeeBasisPoints;
+      if (feeBps > 0) {
+        const feePct = (feeBps / 100).toFixed(2);
+        score -= feeBps >= 500 ? 25 : 12;
+        alerts.push({
+          level: feeBps >= 500 ? "danger" : "warn",
+          title: `Token-2022 Transfer Fee (${feePct}%)`,
+          detail: `Every on-chain transfer/swap withholds ${feeBps} bps (max fee raw ${ext.transferFeeConfig.maximumFee}), adding hidden slippage and draining LP fee yield.`,
+        });
+      } else if (ext.transferFeeConfig.configAuthority) {
+        score -= 5;
+        alerts.push({
+          level: "warn",
+          title: "Configurable Transfer Fee (0 bps currently)",
+          detail: `Fee authority ${shortAddress(ext.transferFeeConfig.configAuthority)} can activate a protocol-level transfer tax in future epochs.`,
+        });
+      }
+    }
+
+    if (ext.transferHook) {
+      if (ext.transferHook.programId) {
+        score -= 18;
+        alerts.push({
+          level: "danger",
+          title: "Active Token-2022 Transfer Hook",
+          detail: `Custom hook program ${shortAddress(ext.transferHook.programId)} executes on every transfer — can enforce whitelists or block sells.`,
+        });
+      } else if (ext.transferHook.authority) {
+        score -= 6;
+        alerts.push({
+          level: "warn",
+          title: "Transfer Hook Authority Retained",
+          detail: `No hook program is currently attached, but authority ${shortAddress(ext.transferHook.authority)} can set one later.`,
+        });
+      }
+    }
+
+    if (ext.defaultAccountState?.toLowerCase() === "frozen") {
+      score -= 20;
+      alerts.push({
+        level: "danger",
+        title: "Default Account State: Frozen",
+        detail:
+          "Newly created token accounts start frozen until explicitly thawed by the freeze authority.",
+      });
+    }
+
+    if (ext.pausableConfig?.paused) {
+      score -= 25;
+      alerts.push({
+        level: "danger",
+        title: "Token-2022 Transfers Paused",
+        detail: `Mint is currently paused via PausableConfig (${shortAddress(ext.pausableConfig.authority)}).`,
+      });
+    }
+
+    if (ext.mintCloseAuthority) {
+      score -= 3;
+      alerts.push({
+        level: "warn",
+        title: "Mint Close Authority Set",
+        detail: `Authority ${shortAddress(ext.mintCloseAuthority)} can close the mint account if supply reaches zero.`,
+      });
+    }
+  } else {
+    alerts.push({
+      level: "warn",
+      title: "Solana Mainnet RPC Unavailable",
+      detail:
+        onChain.error ||
+        "Could not parse live mint bytecode; relying on CoinGecko on-chain intelligence.",
+    });
+  }
+
+  // 2. Honeypot check (CoinGecko scanner)
+  if (coingecko.isHoneypot === true) {
+    score -= 45;
+    alerts.push({
+      level: "danger",
+      title: "Honeypot Warning Triggered",
+      detail:
+        "CoinGecko on-chain security scanner flagged this token as a potential honeypot (sells may fail).",
+    });
+  }
+
+  // 3. Mint & Freeze Authorities (authoritative on-chain RPC first, fallback to CoinGecko)
+  const effectiveMintAuth = onChain.ok
+    ? onChain.mintAuthority
+    : isCoinGeckoAuthorityActive(coingecko.mintAuthority)
+      ? coingecko.mintAuthority
+      : null;
+
+  if (effectiveMintAuth) {
+    score -= 15;
+    alerts.push({
+      level: "warn",
+      title: "Mint Authority Active",
+      detail: `Authority ${shortAddress(effectiveMintAuth)} can mint new token supply and dilute existing holders.`,
+    });
+  } else {
+    alerts.push({
+      level: "ok",
+      title: "Mint Authority Revoked",
+      detail: "Token supply is fixed on-chain — no arbitrary minting possible.",
+    });
+  }
+
+  const effectiveFreezeAuth = onChain.ok
+    ? onChain.freezeAuthority
+    : isCoinGeckoAuthorityActive(coingecko.freezeAuthority)
+      ? coingecko.freezeAuthority
+      : null;
+
+  if (effectiveFreezeAuth) {
+    score -= 18;
+    alerts.push({
+      level: "danger",
+      title: "Freeze Authority Active",
+      detail: `Authority ${shortAddress(effectiveFreezeAuth)} can freeze holder accounts and block exits or LP withdrawals.`,
+    });
+  } else {
+    alerts.push({
+      level: "ok",
+      title: "Freeze Authority Disabled",
+      detail: "Holder wallets cannot be arbitrarily frozen at the mint level.",
+    });
+  }
+
+  // 4. Top-10 Holder Concentration (prefer exact on-chain RPC, fallback to CoinGecko)
+  const top10Pct =
+    onChain.top10SupplyPct !== null
+      ? onChain.top10SupplyPct
+      : coingecko.top10HolderPct;
+  const top10Source =
+    onChain.top10SupplyPct !== null ? "Solana RPC" : "CoinGecko";
+
+  if (top10Pct !== null) {
+    if (top10Pct > 50) {
+      const severe = top10Pct >= 75;
+      score -= severe ? 22 : 14;
+      alerts.push({
+        level: severe ? "danger" : "warn",
+        title: `Concentrated Supply: Top-10 Hold ${top10Pct.toFixed(1)}%`,
+        detail: `Top 10 accounts control ${top10Pct.toFixed(1)}% of circulating supply (${top10Source}), elevating whale dump & governance risk.`,
+      });
+    } else if (top10Pct >= 30) {
+      score -= 5;
+      alerts.push({
+        level: "warn",
+        title: `Moderate Concentration: Top-10 Hold ${top10Pct.toFixed(1)}%`,
+        detail: `Top 10 accounts hold ${top10Pct.toFixed(1)}% of total supply (${top10Source}).`,
+      });
+    } else {
+      alerts.push({
+        level: "ok",
+        title: `Well-Distributed Supply (Top-10: ${top10Pct.toFixed(1)}%)`,
+        detail: `Healthy holder dispersion across wallets (${top10Source}).`,
+      });
+    }
+  }
+
+  // 5. Anomalous Trades & GeckoTerminal Score
+  if (coingecko.anomalousTradesCount > 0) {
+    score -= Math.min(15, coingecko.anomalousTradesCount * 5);
+    alerts.push({
+      level: "warn",
+      title: `${coingecko.anomalousTradesCount} Anomalous Swap${coingecko.anomalousTradesCount === 1 ? "" : "s"} in Recent Tape`,
+      detail:
+        "Recent pool trades triggered anomaly flags (possible wash volume or MEV sandwich extraction).",
+    });
+  }
+
+  if (coingecko.gtScore !== null) {
+    if (coingecko.gtScore < 45) {
+      score -= 12;
+      alerts.push({
+        level: "warn",
+        title: `Low GeckoTerminal Score (${coingecko.gtScore}/100)`,
+        detail:
+          "Token liquidity, age, or metadata scored below institutional trust standards.",
+      });
+    } else if (coingecko.gtScore >= 75) {
+      alerts.push({
+        level: "ok",
+        title: `Strong GeckoTerminal Trust Score (${coingecko.gtScore}/100)`,
+        detail: "Verified pool activity, market depth, and metadata profile.",
+      });
+    }
+  }
+
+  const riskScore = Math.max(0, Math.min(100, Math.round(score)));
+  const severityRank: Record<SolanaCriticalAlert["level"], number> = {
+    danger: 0,
+    warn: 1,
+    ok: 2,
+  };
+  alerts.sort((a, b) => severityRank[a.level] - severityRank[b.level]);
+
+  const verdict: UnifiedSolanaRiskSummary["verdict"] =
+    coingecko.isHoneypot === true || riskScore < 45
+      ? "High Risk"
+      : riskScore < 75
+        ? "Caution"
+        : "Clean";
+
+  return {
+    riskScore,
+    verdict,
+    criticalAlerts: alerts,
+  };
+}

@@ -1,0 +1,983 @@
+import { z } from "zod";
+import type { SolanaPool } from "@/lib/types";
+
+// 1. Safe Recursive-Descent Formula Evaluator (zero eval / zero new Function)
+
+export interface FormulaEvalResult {
+  value: number;
+  ok: boolean;
+  error?: string;
+}
+
+const MAX_TOKENS = 300;
+const MAX_AST_DEPTH = 40;
+const FORBIDDEN_IDS = new Set([
+  "constructor", "prototype", "__proto__", "window", "globalThis",
+  "process", "Function", "eval", "global", "self", "this",
+]);
+const SAFE_FNS = new Set([
+  "min", "max", "abs", "sqrt", "pow", "round", "floor",
+  "ceil", "log", "exp", "clamp", "if", "pct", "safeDiv",
+]);
+
+type Tok = { t: "num" | "id" | "op" | "p" | "c" | "q" | "col"; v: string };
+type Ast =
+  | { k: "num"; v: number }
+  | { k: "var"; name: string }
+  | { k: "un"; op: "-" | "+" | "!"; a: Ast }
+  | { k: "bin"; op: string; l: Ast; r: Ast }
+  | { k: "ter"; c: Ast; a: Ast; b: Ast }
+  | { k: "call"; fn: string; args: Ast[] };
+
+const finite = (n: number): number => (!Number.isFinite(n) ? 0 : Object.is(n, -0) ? 0 : n);
+
+function normalizeExpr(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^=(?!=)\s*/, "")
+    .replace(/\bMath\.(max|min|abs|sqrt|pow|round|floor|ceil|log|exp)\b/g, "$1")
+    .replace(/\*\*/g, "^")
+    .replace(/===/g, "==")
+    .replace(/!==/g, "!=");
+}
+
+function tokenize(expr: string): { tokens: Tok[]; error?: string } {
+  const tokens: Tok[] = [];
+  let i = 0;
+  while (i < expr.length) {
+    if (expr[i] <= " ") { i++; continue; }
+    const rest = expr.slice(i);
+    const numM = /^\d+(?:\.\d+)?/.exec(rest);
+    if (numM) {
+      if (expr[i + numM[0].length] === ".") return { tokens: [], error: "Forbidden character: ." };
+      tokens.push({ t: "num", v: numM[0] });
+      i += numM[0].length;
+    } else {
+      const idM = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(rest);
+      if (idM) {
+        if (FORBIDDEN_IDS.has(idM[0])) return { tokens: [], error: `Forbidden identifier: ${idM[0]}` };
+        tokens.push({ t: "id", v: idM[0] });
+        i += idM[0].length;
+      } else {
+        const two = rest.slice(0, 2);
+        const ch = expr[i];
+        if (two === "<=" || two === ">=" || two === "==" || two === "!=" || two === "&&" || two === "||") {
+          tokens.push({ t: "op", v: two });
+          i += 2;
+        } else if (ch === "(" || ch === ")") { tokens.push({ t: "p", v: ch }); i++; }
+        else if (ch === ",") { tokens.push({ t: "c", v: ch }); i++; }
+        else if (ch === "?") { tokens.push({ t: "q", v: ch }); i++; }
+        else if (ch === ":") { tokens.push({ t: "col", v: ch }); i++; }
+        else if ("+-*/%^<>!".includes(ch)) { tokens.push({ t: "op", v: ch }); i++; }
+        else { return { tokens: [], error: `Forbidden character: ${ch}` }; }
+      }
+    }
+    if (tokens.length > MAX_TOKENS) return { tokens: [], error: `Exceeds max tokens (${MAX_TOKENS})` };
+  }
+  return { tokens };
+}
+
+class Parser {
+  private i = 0;
+  private depth = 0;
+  constructor(private readonly toks: Tok[]) {}
+  private peek(): Tok | undefined { return this.toks[this.i]; }
+  private next(): Tok | undefined { return this.toks[this.i++]; }
+  private withDepth<T>(fn: () => T): T {
+    if (++this.depth > MAX_AST_DEPTH) throw new Error(`Exceeds max AST depth (${MAX_AST_DEPTH})`);
+    const out = fn();
+    this.depth--;
+    return out;
+  }
+  parse(): Ast {
+    const node = this.ternary();
+    if (this.i < this.toks.length) throw new Error(`Unexpected token: ${this.toks[this.i].v}`);
+    return node;
+  }
+  private ternary(): Ast {
+    const c = this.binOps(0);
+    if (this.peek()?.t !== "q") return c;
+    this.next();
+    return this.withDepth(() => {
+      const a = this.ternary();
+      if (this.next()?.t !== "col") throw new Error("Expected ':' in ternary");
+      return { k: "ter", c, a, b: this.ternary() };
+    });
+  }
+  private static readonly LEVELS: string[][] = [
+    ["||"], ["&&"], ["==", "!="], ["<", "<=", ">", ">="], ["+", "-"], ["*", "/", "%"],
+  ];
+  private binOps(level: number): Ast {
+    const nextFn = () => (level + 1 < Parser.LEVELS.length ? this.binOps(level + 1) : this.unary());
+    let left = nextFn();
+    const ops = Parser.LEVELS[level];
+    while (this.peek()?.t === "op" && ops.includes(this.peek()!.v)) {
+      left = { k: "bin", op: this.next()!.v, l: left, r: nextFn() };
+    }
+    return left;
+  }
+  private unary(): Ast {
+    const t = this.peek();
+    if (t?.t === "op" && (t.v === "-" || t.v === "+" || t.v === "!")) {
+      this.next();
+      return this.withDepth(() => ({ k: "un", op: t.v as "-" | "+" | "!", a: this.unary() }));
+    }
+    const left = this.primary();
+    if (this.peek()?.t === "op" && this.peek()!.v === "^") {
+      this.next();
+      return this.withDepth(() => ({ k: "bin", op: "^", l: left, r: this.unary() }));
+    }
+    return left;
+  }
+  private primary(): Ast {
+    const t = this.next();
+    if (!t) throw new Error("Unexpected end of formula");
+    if (t.t === "num") return { k: "num", v: Number(t.v) };
+    if (t.t === "p" && t.v === "(") {
+      return this.withDepth(() => {
+        const inner = this.ternary();
+        const cl = this.next();
+        if (cl?.t !== "p" || cl.v !== ")") throw new Error("Unclosed parenthesis");
+        return inner;
+      });
+    }
+    if (t.t === "id") {
+      if (this.peek()?.t === "p" && this.peek()!.v === "(") {
+        if (!SAFE_FNS.has(t.v)) throw new Error(`Unknown function: ${t.v}`);
+        this.next();
+        return this.withDepth(() => {
+          const args: Ast[] = [];
+          if (!(this.peek()?.t === "p" && this.peek()!.v === ")")) {
+            args.push(this.ternary());
+            while (this.peek()?.t === "c") { this.next(); args.push(this.ternary()); }
+          }
+          const cl = this.next();
+          if (cl?.t !== "p" || cl.v !== ")") throw new Error(`Unclosed call: ${t.v}`);
+          return { k: "call", fn: t.v, args };
+        });
+      }
+      if (t.v === "true") return { k: "num", v: 1 };
+      if (t.v === "false") return { k: "num", v: 0 };
+      return { k: "var", name: t.v };
+    }
+    throw new Error(`Unexpected token: ${t.v}`);
+  }
+}
+
+function evalAst(n: Ast, scope: Record<string, number>): number {
+  if (n.k === "num") return finite(n.v);
+  if (n.k === "var") {
+    if (!Object.prototype.hasOwnProperty.call(scope, n.name)) throw new Error(`Unknown identifier: ${n.name}`);
+    return finite(scope[n.name]);
+  }
+  if (n.k === "un") {
+    const v = evalAst(n.a, scope);
+    return n.op === "-" ? finite(-v) : n.op === "+" ? v : v === 0 ? 1 : 0;
+  }
+  if (n.k === "ter") return evalAst(n.c, scope) !== 0 ? evalAst(n.a, scope) : evalAst(n.b, scope);
+  if (n.k === "bin") {
+    if (n.op === "&&") return evalAst(n.l, scope) !== 0 && evalAst(n.r, scope) !== 0 ? 1 : 0;
+    if (n.op === "||") return evalAst(n.l, scope) !== 0 || evalAst(n.r, scope) !== 0 ? 1 : 0;
+    const l = evalAst(n.l, scope);
+    const r = evalAst(n.r, scope);
+    switch (n.op) {
+      case "+": return finite(l + r);
+      case "-": return finite(l - r);
+      case "*": return finite(l * r);
+      case "/": return r === 0 ? 0 : finite(l / r);
+      case "%": return r === 0 ? 0 : finite(l % r);
+      case "^": return finite(Math.pow(l, r));
+      case "<": return l < r ? 1 : 0;
+      case "<=": return l <= r ? 1 : 0;
+      case ">": return l > r ? 1 : 0;
+      case ">=": return l >= r ? 1 : 0;
+      case "==": return l === r ? 1 : 0;
+      case "!=": return l !== r ? 1 : 0;
+      default: throw new Error(`Unknown operator: ${n.op}`);
+    }
+  }
+  if (n.fn === "if") {
+    if (n.args.length < 2) throw new Error("if() requires at least 2 arguments");
+    return evalAst(n.args[0], scope) !== 0
+      ? evalAst(n.args[1], scope)
+      : n.args.length >= 3 ? evalAst(n.args[2], scope) : 0;
+  }
+  const a = n.args.map((x) => evalAst(x, scope));
+  switch (n.fn) {
+    case "min": if (!a.length) throw new Error("min() requires >=1 arg"); return finite(Math.min(...a));
+    case "max": if (!a.length) throw new Error("max() requires >=1 arg"); return finite(Math.max(...a));
+    case "abs": return finite(Math.abs(a[0] ?? 0));
+    case "sqrt": return (a[0] ?? 0) <= 0 ? 0 : finite(Math.sqrt(a[0]));
+    case "pow": return finite(Math.pow(a[0] ?? 0, a[1] ?? 0));
+    case "round": {
+      const x = a[0] ?? 0;
+      if (a.length >= 2) {
+        const p = Math.pow(10, Math.min(Math.max(Math.round(a[1]), 0), 10));
+        return finite(Math.round(x * p) / p);
+      }
+      return finite(Math.round(x));
+    }
+    case "floor": return finite(Math.floor(a[0] ?? 0));
+    case "ceil": return finite(Math.ceil(a[0] ?? 0));
+    case "log": return (a[0] ?? 0) <= 0 ? 0 : finite(Math.log(a[0]));
+    case "exp": return finite(Math.exp(a[0] ?? 0));
+    case "clamp": {
+      const lo = a[1] ?? 0;
+      const hi = a[2] ?? lo;
+      return finite(Math.min(Math.max(a[0] ?? 0, Math.min(lo, hi)), Math.max(lo, hi)));
+    }
+    case "pct": return (a[1] ?? 0) === 0 ? 0 : finite(((a[0] ?? 0) / a[1]) * 100);
+    case "safeDiv": return (a[1] ?? 0) === 0 ? finite(a[2] ?? 0) : finite((a[0] ?? 0) / a[1]);
+    default: throw new Error(`Unknown function: ${n.fn}`);
+  }
+}
+
+export function evaluateSafeFormula(expr: string, scope: Record<string, number>): FormulaEvalResult {
+  if (typeof expr !== "string") return { value: 0, ok: false, error: "Formula must be a string" };
+  const norm = normalizeExpr(expr);
+  if (!norm) return { value: 0, ok: false, error: "Formula is empty" };
+  const { tokens, error } = tokenize(norm);
+  if (error) return { value: 0, ok: false, error };
+  if (!tokens.length) return { value: 0, ok: false, error: "Formula is empty" };
+  try {
+    return { value: finite(evalAst(new Parser(tokens).parse(), scope)), ok: true };
+  } catch (err) {
+    return { value: 0, ok: false, error: err instanceof Error ? err.message : "Formula error" };
+  }
+}
+
+// 2. Schema, Types & Defensive Normalizer
+
+export const GenUiValueFormatSchema = z.enum([
+  "usd", "usd_signed", "pct", "pct_signed", "price", "number", "days", "vnd",
+]);
+export type GenUiValueFormat = z.infer<typeof GenUiValueFormatSchema>;
+
+export const GenUiColorSchema = z.enum(["sky", "emerald", "rose", "amber", "violet"]);
+export type GenUiColor = z.infer<typeof GenUiColorSchema>;
+export type GenUiTone = "positive" | "negative" | "warning" | "info" | "neutral";
+
+export const GenUiInputSpecSchema = z.object({
+  key: z.string().min(1).max(40),
+  label: z.string().min(1).max(60),
+  kind: z.enum(["slider", "number", "toggle"]),
+  min: z.number().finite(),
+  max: z.number().finite(),
+  step: z.number().finite().positive(),
+  defaultValue: z.number().finite(),
+  unit: z.string().max(16).optional(),
+});
+export type GenUiInputSpec = z.infer<typeof GenUiInputSpecSchema>;
+
+export const GenUiComputedVarSchema = z.object({
+  key: z.string().min(1).max(40),
+  formula: z.string().min(1).max(500),
+  label: z.string().max(60).optional(),
+});
+export type GenUiComputedVar = z.infer<typeof GenUiComputedVarSchema>;
+
+export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("kpi-grid"),
+    title: z.string().max(80).optional(),
+    items: z.array(z.object({
+      label: z.string().min(1).max(60),
+      formula: z.string().min(1).max(500),
+      format: GenUiValueFormatSchema,
+      toneFormula: z.string().max(300).optional(),
+      positiveWhen: z.enum(["gt0", "lt0", "neutral"]).optional(),
+      subtitle: z.string().max(80).optional(),
+    })).min(1).max(8),
+  }),
+  z.object({
+    type: z.literal("alert"),
+    conditionFormula: z.string().min(1).max(500),
+    severity: z.enum(["danger", "warning", "ok", "info"]),
+    title: z.string().min(1).max(80),
+    message: z.string().min(1).max(240),
+    metricFormula: z.string().max(300).optional(),
+    metricFormat: GenUiValueFormatSchema.optional(),
+  }),
+  z.object({
+    type: z.literal("gauge"),
+    label: z.string().min(1).max(80),
+    valueFormula: z.string().min(1).max(500),
+    min: z.number().finite(),
+    max: z.number().finite(),
+    warnAt: z.number().finite().optional(),
+    dangerAt: z.number().finite().optional(),
+    invertDanger: z.boolean().optional(),
+    format: GenUiValueFormatSchema,
+    caption: z.string().max(160).optional(),
+  }),
+  z.object({
+    type: z.literal("scenario-table"),
+    title: z.string().min(1).max(80),
+    rowVar: z.string().min(1).max(40),
+    rowValues: z.array(z.number().finite()).min(1).max(16),
+    rowLabel: z.string().max(40).optional(),
+    rowLabelFormat: GenUiValueFormatSchema.optional(),
+    columns: z.array(z.object({
+      label: z.string().min(1).max(50),
+      formula: z.string().min(1).max(500),
+      format: GenUiValueFormatSchema,
+      highlightNegative: z.boolean().optional(),
+    })).min(1).max(6),
+  }),
+  z.object({
+    type: z.literal("chart"),
+    title: z.string().min(1).max(80),
+    chartType: z.enum(["area", "line", "bar"]),
+    xVar: z.string().min(1).max(40),
+    xMinFormula: z.string().max(300).optional(),
+    xMaxFormula: z.string().max(300).optional(),
+    xMin: z.number().finite().optional(),
+    xMax: z.number().finite().optional(),
+    steps: z.number().int().min(2).max(60).optional(),
+    xLabel: z.string().max(50).optional(),
+    xFormat: GenUiValueFormatSchema.optional(),
+    yFormat: GenUiValueFormatSchema.optional(),
+    referenceXFormula: z.string().max(300).optional(),
+    referenceXLabel: z.string().max(40).optional(),
+    zeroLine: z.boolean().optional(),
+    series: z.array(z.object({
+      key: z.string().min(1).max(40),
+      label: z.string().min(1).max(50),
+      formula: z.string().min(1).max(500),
+      color: GenUiColorSchema.optional(),
+    })).min(1).max(5),
+  }),
+  z.object({
+    type: z.literal("breakdown"),
+    title: z.string().min(1).max(80),
+    items: z.array(z.object({
+      label: z.string().min(1).max(60),
+      formula: z.string().min(1).max(500),
+      format: GenUiValueFormatSchema,
+      color: GenUiColorSchema.optional(),
+    })).min(1).max(8),
+  }),
+]);
+export type GenUiWidgetSpec = z.infer<typeof GenUiWidgetSpecSchema>;
+
+export const GenUiAppSpecSchema = z.object({
+  version: z.literal("1.0"),
+  badge: z.string().min(1).max(60),
+  subtitle: z.string().min(1).max(180),
+  inputs: z.array(GenUiInputSpecSchema).max(10),
+  computed: z.array(GenUiComputedVarSchema).max(30).optional(),
+  widgets: z.array(GenUiWidgetSpecSchema).min(1).max(12),
+  notes: z.string().max(300).optional(),
+});
+export type GenUiAppSpec = z.infer<typeof GenUiAppSpecSchema>;
+
+const FORMAT_ALIASES: Record<string, GenUiValueFormat> = {
+  usd: "usd", currency: "usd", dollar: "usd", usd_signed: "usd_signed", pnl: "usd_signed",
+  pct: "pct", percent: "pct", percentage: "pct", pct_signed: "pct_signed", percent_signed: "pct_signed",
+  price: "price", number: "number", days: "days", vnd: "vnd",
+};
+const COLOR_ALIASES: Record<string, GenUiColor> = {
+  sky: "sky", blue: "sky", cyan: "sky", emerald: "emerald", green: "emerald", teal: "emerald",
+  rose: "rose", red: "rose", pink: "rose", amber: "amber", yellow: "amber", orange: "amber",
+  violet: "violet", purple: "violet", indigo: "violet",
+};
+const PALETTE: GenUiColor[] = ["sky", "emerald", "amber", "rose", "violet"];
+
+const isRec = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown, fb = ""): string => (typeof v === "string" && v.trim() ? v.trim() : fb);
+const num = (v: unknown, fb: number): number => {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : fb;
+};
+const optNum = (v: unknown): number | undefined => {
+  const n = num(v, NaN);
+  return Number.isFinite(n) ? n : undefined;
+};
+const normFmt = (v: unknown): GenUiValueFormat => FORMAT_ALIASES[str(v).toLowerCase()] ?? "number";
+const normColor = (v: unknown): GenUiColor | undefined => COLOR_ALIASES[str(v).toLowerCase()];
+
+function sanitizeKey(raw: unknown, fb: string): string {
+  const trimmed = str(raw, fb);
+  if (!trimmed) return "";
+  const base = trimmed.replace(/[^a-zA-Z0-9_]/g, "_");
+  let k = /^[a-zA-Z_]/.test(base) ? base : `v_${base}`;
+  if (FORBIDDEN_IDS.has(k) || SAFE_FNS.has(k)) k = `v_${k}`;
+  return k.slice(0, 40) || fb;
+}
+
+function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
+  if (!isRec(raw)) return null;
+  const type = str(raw.type);
+  if (type === "kpi-grid" && Array.isArray(raw.items)) {
+    const items = raw.items.filter(isRec).flatMap((it) => {
+      const label = str(it.label), formula = str(it.formula);
+      if (!label || !formula) return [];
+      const pw = str(it.positiveWhen);
+      const positiveWhen: "gt0" | "lt0" | "neutral" | undefined =
+        pw === "gt0" || pw === "lt0" || pw === "neutral" ? pw : undefined;
+      return [{
+        label: label.slice(0, 60), formula: formula.slice(0, 500), format: normFmt(it.format),
+        toneFormula: str(it.toneFormula).slice(0, 300) || undefined,
+        positiveWhen,
+        subtitle: str(it.subtitle).slice(0, 80) || undefined,
+      }];
+    }).slice(0, 8);
+    return items.length ? { type: "kpi-grid", title: str(raw.title).slice(0, 80) || undefined, items } : null;
+  }
+  if (type === "alert") {
+    const conditionFormula = str(raw.conditionFormula), title = str(raw.title);
+    if (!conditionFormula || !title) return null;
+    const s = str(raw.severity).toLowerCase();
+    const severity = s === "danger" || s === "error" || s === "critical" ? "danger"
+      : s === "warning" || s === "warn" ? "warning"
+      : s === "ok" || s === "success" ? "ok" : "info";
+    const metricFormula = str(raw.metricFormula).slice(0, 300) || undefined;
+    return {
+      type: "alert", conditionFormula: conditionFormula.slice(0, 500), severity,
+      title: title.slice(0, 80), message: str(raw.message, title).slice(0, 240),
+      metricFormula, metricFormat: metricFormula ? normFmt(raw.metricFormat) : undefined,
+    };
+  }
+  if (type === "gauge") {
+    const label = str(raw.label), valueFormula = str(raw.valueFormula);
+    if (!label || !valueFormula) return null;
+    const min = num(raw.min, 0);
+    const maxRaw = num(raw.max, min + 100);
+    return {
+      type: "gauge", label: label.slice(0, 80), valueFormula: valueFormula.slice(0, 500),
+      min, max: maxRaw <= min ? min + 100 : maxRaw,
+      warnAt: optNum(raw.warnAt), dangerAt: optNum(raw.dangerAt),
+      invertDanger: typeof raw.invertDanger === "boolean" ? raw.invertDanger : undefined,
+      format: normFmt(raw.format), caption: str(raw.caption).slice(0, 160) || undefined,
+    };
+  }
+  if (type === "scenario-table" && Array.isArray(raw.rowValues) && Array.isArray(raw.columns)) {
+    const title = str(raw.title), rowVar = sanitizeKey(raw.rowVar, "");
+    const rowValues = raw.rowValues.map((v) => num(v, NaN)).filter(Number.isFinite).slice(0, 16);
+    const columns = raw.columns.filter(isRec).flatMap((c) => {
+      const label = str(c.label), formula = str(c.formula);
+      if (!label || !formula) return [];
+      return [{
+        label: label.slice(0, 50), formula: formula.slice(0, 500), format: normFmt(c.format),
+        highlightNegative: typeof c.highlightNegative === "boolean" ? c.highlightNegative : undefined,
+      }];
+    }).slice(0, 6);
+    if (!title || !rowVar || !rowValues.length || !columns.length) return null;
+    return {
+      type: "scenario-table", title: title.slice(0, 80), rowVar, rowValues, columns,
+      rowLabel: str(raw.rowLabel).slice(0, 40) || undefined,
+      rowLabelFormat: raw.rowLabelFormat ? normFmt(raw.rowLabelFormat) : undefined,
+    };
+  }
+  if (type === "chart" && Array.isArray(raw.series)) {
+    const title = str(raw.title), xVar = sanitizeKey(raw.xVar, "");
+    const ct = str(raw.chartType);
+    const series = raw.series.filter(isRec).flatMap((s, idx) => {
+      const formula = str(s.formula);
+      if (!formula) return [];
+      const key = sanitizeKey(s.key, `s_${idx}`);
+      return [{ key, label: str(s.label, key).slice(0, 50), formula: formula.slice(0, 500), color: normColor(s.color) }];
+    }).slice(0, 5);
+    if (!title || !xVar || !series.length) return null;
+    const rawSteps = optNum(raw.steps);
+    return {
+      type: "chart", title: title.slice(0, 80),
+      chartType: ct === "line" || ct === "bar" ? ct : "area", xVar, series,
+      xMinFormula: str(raw.xMinFormula).slice(0, 300) || undefined,
+      xMaxFormula: str(raw.xMaxFormula).slice(0, 300) || undefined,
+      xMin: optNum(raw.xMin), xMax: optNum(raw.xMax),
+      steps: rawSteps !== undefined ? Math.min(Math.max(Math.round(rawSteps), 2), 60) : undefined,
+      xLabel: str(raw.xLabel).slice(0, 50) || undefined,
+      xFormat: raw.xFormat ? normFmt(raw.xFormat) : undefined,
+      yFormat: raw.yFormat ? normFmt(raw.yFormat) : undefined,
+      referenceXFormula: str(raw.referenceXFormula).slice(0, 300) || undefined,
+      referenceXLabel: str(raw.referenceXLabel).slice(0, 40) || undefined,
+      zeroLine: typeof raw.zeroLine === "boolean" ? raw.zeroLine : undefined,
+    };
+  }
+  if (type === "breakdown" && Array.isArray(raw.items)) {
+    const title = str(raw.title);
+    const items = raw.items.filter(isRec).flatMap((it) => {
+      const label = str(it.label), formula = str(it.formula);
+      if (!label || !formula) return [];
+      return [{ label: label.slice(0, 60), formula: formula.slice(0, 500), format: normFmt(it.format), color: normColor(it.color) }];
+    }).slice(0, 8);
+    return title && items.length ? { type: "breakdown", title: title.slice(0, 80), items } : null;
+  }
+  return null;
+}
+
+export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null {
+  if (!isRec(raw) || !Array.isArray(raw.widgets)) return null;
+  const seen = new Set<string>();
+  const inputs: GenUiInputSpec[] = (Array.isArray(raw.inputs) ? raw.inputs : [])
+    .filter(isRec).slice(0, 10).map((inp, idx) => {
+      let key = sanitizeKey(inp.key, `input_${idx}`);
+      if (seen.has(key)) key = `${key}_${idx}`.slice(0, 40);
+      seen.add(key);
+      const k = str(inp.kind);
+      const kind: GenUiInputSpec["kind"] = k === "number" || k === "toggle" ? k : "slider";
+      const min = kind === "toggle" ? 0 : num(inp.min, 0);
+      let max = kind === "toggle" ? 1 : num(inp.max, min + 100);
+      let step = kind === "toggle" ? 1 : num(inp.step, 1);
+      if (kind !== "toggle") {
+        if (max <= min) max = min + (step > 0 ? step * 10 : 100);
+        if (step <= 0) step = Number(((max - min) / 100).toPrecision(2)) || 1;
+      }
+      const dv = num(inp.defaultValue, min);
+      return {
+        key, label: str(inp.label, key).slice(0, 60), kind, min, max, step,
+        defaultValue: kind === "toggle" ? (dv ? 1 : 0) : Math.min(Math.max(dv, min), max),
+        unit: str(inp.unit).slice(0, 16) || undefined,
+      };
+    });
+  const computed = Array.isArray(raw.computed)
+    ? raw.computed.filter(isRec).flatMap((c, idx) => {
+        const formula = str(c.formula);
+        return formula ? [{ key: sanitizeKey(c.key, `calc_${idx}`), formula: formula.slice(0, 500), label: str(c.label).slice(0, 60) || undefined }] : [];
+      }).slice(0, 30)
+    : undefined;
+  const widgets = raw.widgets.map(normalizeWidget).filter((w): w is GenUiWidgetSpec => w !== null).slice(0, 12);
+  if (!widgets.length) return null;
+  const parsed = GenUiAppSpecSchema.safeParse({
+    version: "1.0",
+    badge: str(raw.badge, "Dynamic Micro-App").slice(0, 60),
+    subtitle: str(raw.subtitle, "Interactive simulation powered by live pool telemetry").slice(0, 180),
+    inputs,
+    computed: computed?.length ? computed : undefined,
+    widgets,
+    notes: str(raw.notes).slice(0, 300) || undefined,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+// 3. Live Market Context, Formatter & Full Evaluator
+
+export interface GenUiMarketExtras {
+  sigmaAnnual?: number;
+  high30d?: number;
+  low30d?: number;
+}
+
+export function buildGenUiMarketContext(pool: SolanaPool | null, extras?: GenUiMarketExtras): Record<string, number> {
+  const spotPrice = pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0 ? pool.priceUsd : 150;
+  const tvl = pool && Number.isFinite(pool.reserveUsd) && pool.reserveUsd >= 0 ? pool.reserveUsd : 10_000_000;
+  const vol24h = pool && Number.isFinite(pool.volume24hUsd) && pool.volume24hUsd >= 0 ? pool.volume24hUsd : 25_000_000;
+  const feeBps = pool && Number.isFinite(pool.feeTierBps) && pool.feeTierBps >= 0 ? pool.feeTierBps : 25;
+  const baseApr = pool && Number.isFinite(pool.estimatedBaseApr) ? pool.estimatedBaseApr : 35;
+  const change24h = pool && Number.isFinite(pool.priceChange24h) ? pool.priceChange24h : 0;
+  const fdv = pool?.fdvUsd != null && Number.isFinite(pool.fdvUsd) ? pool.fdvUsd : 0;
+  const sigmaAnnual = extras?.sigmaAnnual != null && Number.isFinite(extras.sigmaAnnual) ? extras.sigmaAnnual : 0.75;
+  const high30d = extras?.high30d != null && Number.isFinite(extras.high30d) ? extras.high30d : spotPrice * 1.25;
+  const low30d = extras?.low30d != null && Number.isFinite(extras.low30d) ? extras.low30d : spotPrice * 0.75;
+  return {
+    spotPrice, price: spotPrice, tvl, reserveUsd: tvl, vol24h, volume24hUsd: vol24h,
+    feeBps, feeRate: feeBps / 10_000, baseApr, change24h, fdv, marketCap: fdv,
+    sigmaAnnual, high30d, low30d, usdToVnd: 25_400,
+  };
+}
+
+export function formatGenUiValue(value: number, format: GenUiValueFormat): string {
+  const v = finite(value);
+  const abs = Math.abs(v);
+  const neg = v < 0 ? "-" : "";
+  const signed = v > 0 ? "+" : v < 0 ? "-" : "";
+  switch (format) {
+    case "usd":
+    case "usd_signed": {
+      const s = format === "usd_signed" ? signed : neg;
+      if (abs >= 1e9) return `${s}$${(abs / 1e9).toFixed(2)}B`;
+      if (abs >= 1e6) return `${s}$${(abs / 1e6).toFixed(2)}M`;
+      return `${s}$${abs.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+    }
+    case "pct":
+      return `${v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+    case "pct_signed":
+      return `${v > 0 ? "+" : ""}${v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+    case "price":
+      if (abs === 0) return "$0.00";
+      if (abs >= 1) return `${neg}$${abs.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      if (abs >= 0.01) return `${neg}$${abs.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`;
+      if (abs >= 0.0001) return `${neg}$${abs.toLocaleString("en-US", { minimumFractionDigits: 6, maximumFractionDigits: 6 })}`;
+      return `${neg}$${abs.toExponential(2)}`;
+    case "days":
+      return `${v.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 1 })}d`;
+    case "vnd":
+      if (abs >= 1e9) return `${neg}${(abs / 1e9).toFixed(2)}B ₫`;
+      if (abs >= 1e6) return `${neg}${(abs / 1e6).toFixed(1)}M ₫`;
+      return `${neg}${Math.round(abs).toLocaleString("en-US")} ₫`;
+    default:
+      if (abs >= 1e9) return `${neg}${(abs / 1e9).toFixed(2)}B`;
+      if (abs >= 1e6) return `${neg}${(abs / 1e6).toFixed(2)}M`;
+      return v.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  }
+}
+
+export interface EvaluatedKpiItem {
+  label: string; value: number; formatted: string; format: GenUiValueFormat; tone: GenUiTone; subtitle?: string;
+}
+export interface EvaluatedKpiGridWidget { type: "kpi-grid"; title?: string; items: EvaluatedKpiItem[]; }
+export interface EvaluatedAlertWidget {
+  type: "alert"; active: boolean; severity: "danger" | "warning" | "ok" | "info";
+  title: string; message: string; metricValue?: number; metricFormatted?: string;
+}
+export interface EvaluatedGaugeWidget {
+  type: "gauge"; label: string; value: number; formatted: string; format: GenUiValueFormat;
+  min: number; max: number; pct: number; tone: GenUiTone;
+  warnAt?: number; dangerAt?: number; invertDanger?: boolean; caption?: string;
+}
+export interface EvaluatedScenarioTableWidget {
+  type: "scenario-table"; title: string; rowVar: string; rowLabel: string;
+  columns: Array<{ label: string; format: GenUiValueFormat; highlightNegative?: boolean }>;
+  rows: Array<{
+    rowValue: number; rowLabelFormatted: string;
+    cells: Array<{ value: number; formatted: string; format: GenUiValueFormat; isNegativeHighlight: boolean }>;
+  }>;
+}
+export interface EvaluatedChartWidget {
+  type: "chart"; title: string; chartType: "area" | "line" | "bar"; xVar: string; xLabel?: string;
+  xFormat: GenUiValueFormat; yFormat: GenUiValueFormat; xMin: number; xMax: number;
+  referenceX?: number; referenceXLabel?: string; zeroLine: boolean;
+  series: Array<{ key: string; label: string; color: GenUiColor }>;
+  points: Array<{ x: number; xFormatted: string; [seriesKey: string]: number | string }>;
+}
+export interface EvaluatedBreakdownWidget {
+  type: "breakdown"; title: string; totalAbs: number;
+  items: Array<{ label: string; value: number; formatted: string; format: GenUiValueFormat; sharePct: number; color: GenUiColor }>;
+}
+export type EvaluatedGenUiWidget =
+  | EvaluatedKpiGridWidget | EvaluatedAlertWidget | EvaluatedGaugeWidget
+  | EvaluatedScenarioTableWidget | EvaluatedChartWidget | EvaluatedBreakdownWidget;
+
+export interface EvaluatedGenUiApp {
+  values: Record<string, number>;
+  scope: Record<string, number>;
+  computed: Record<string, number>;
+  widgets: EvaluatedGenUiWidget[];
+  summaryKpis: EvaluatedKpiItem[];
+  primaryPill: { label: string; value: string; tone: GenUiTone } | null;
+  activeDangerCount: number;
+  formulaErrors: string[];
+}
+
+function resolveTone(val: number, fmt: GenUiValueFormat, posWhen?: "gt0" | "lt0" | "neutral", toneVal?: number): GenUiTone {
+  if (toneVal !== undefined) return toneVal > 0 ? "positive" : toneVal < 0 ? "negative" : "neutral";
+  if (posWhen === "gt0") return val > 0 ? "positive" : val < 0 ? "negative" : "neutral";
+  if (posWhen === "lt0") return val < 0 ? "positive" : val > 0 ? "negative" : "neutral";
+  if (posWhen === "neutral") return "neutral";
+  return fmt === "usd_signed" || fmt === "pct_signed" ? (val > 0 ? "positive" : val < 0 ? "negative" : "neutral") : "neutral";
+}
+
+function runComputed(
+  base: Record<string, number>,
+  list: GenUiComputedVar[] | undefined,
+  errs: Set<string>,
+  skipKey?: string,
+) {
+  const scope: Record<string, number> = { ...base };
+  const computed: Record<string, number> = {};
+  for (const c of list ?? []) {
+    if (skipKey && c.key === skipKey) {
+      computed[c.key] = scope[c.key] ?? 0;
+      continue;
+    }
+    const r = evaluateSafeFormula(c.formula, scope);
+    if (!r.ok && r.error) errs.add(`computed.${c.key}: ${r.error}`);
+    scope[c.key] = r.value;
+    computed[c.key] = r.value;
+  }
+  return { scope, computed };
+}
+
+export function evaluateGenUiApp(
+  spec: GenUiAppSpec,
+  userValues: Record<string, number> | undefined,
+  marketCtx: Record<string, number>,
+): EvaluatedGenUiApp {
+  const values: Record<string, number> = {};
+  for (const inp of spec.inputs) {
+    const raw = userValues?.[inp.key];
+    const v = raw !== undefined && Number.isFinite(raw) ? raw : inp.defaultValue;
+    values[inp.key] = inp.kind === "toggle" ? (v ? 1 : 0) : Math.min(Math.max(v, inp.min), inp.max);
+  }
+  const baseScope: Record<string, number> = { ...marketCtx, ...values };
+  const errs = new Set<string>();
+  const ev = (tag: string, expr: string, sc: Record<string, number>): number => {
+    const r = evaluateSafeFormula(expr, sc);
+    if (!r.ok && r.error) errs.add(`${tag}: ${r.error}`);
+    return r.value;
+  };
+  const { scope, computed } = runComputed(baseScope, spec.computed, errs);
+  const widgets: EvaluatedGenUiWidget[] = [];
+  const allKpis: EvaluatedKpiItem[] = [];
+  let activeDangerCount = 0;
+  let firstDanger: EvaluatedAlertWidget | null = null;
+
+  for (const w of spec.widgets) {
+    if (w.type === "kpi-grid") {
+      const items = w.items.map((it) => {
+        const value = ev(`kpi.${it.label}`, it.formula, scope);
+        const tv = it.toneFormula ? ev(`kpi.${it.label}.tone`, it.toneFormula, scope) : undefined;
+        return {
+          label: it.label, value, formatted: formatGenUiValue(value, it.format),
+          format: it.format, tone: resolveTone(value, it.format, it.positiveWhen, tv), subtitle: it.subtitle,
+        };
+      });
+      allKpis.push(...items);
+      widgets.push({ type: "kpi-grid", title: w.title, items });
+    } else if (w.type === "alert") {
+      const active = ev(`alert.${w.title}`, w.conditionFormula, scope) !== 0;
+      const metricValue = w.metricFormula ? ev(`alert.${w.title}.metric`, w.metricFormula, scope) : undefined;
+      const item: EvaluatedAlertWidget = {
+        type: "alert", active, severity: w.severity, title: w.title, message: w.message, metricValue,
+        metricFormatted: metricValue !== undefined ? formatGenUiValue(metricValue, w.metricFormat ?? "number") : undefined,
+      };
+      if (active && w.severity === "danger") { activeDangerCount++; firstDanger ??= item; }
+      widgets.push(item);
+    } else if (w.type === "gauge") {
+      const value = ev(`gauge.${w.label}`, w.valueFormula, scope);
+      const pct = Math.min(Math.max(((value - w.min) / (w.max > w.min ? w.max - w.min : 1)) * 100, 0), 100);
+      let tone: GenUiTone = "info";
+      if (w.warnAt !== undefined || w.dangerAt !== undefined) {
+        tone = w.invertDanger
+          ? (w.dangerAt !== undefined && value <= w.dangerAt ? "negative" : w.warnAt !== undefined && value <= w.warnAt ? "warning" : "positive")
+          : (w.dangerAt !== undefined && value >= w.dangerAt ? "negative" : w.warnAt !== undefined && value >= w.warnAt ? "warning" : "positive");
+      }
+      widgets.push({
+        type: "gauge", label: w.label, value, formatted: formatGenUiValue(value, w.format), format: w.format,
+        min: w.min, max: w.max, pct, tone, warnAt: w.warnAt, dangerAt: w.dangerAt, invertDanger: w.invertDanger, caption: w.caption,
+      });
+    } else if (w.type === "scenario-table") {
+      const rowFmt = w.rowLabelFormat ?? "number";
+      const rows = w.rowValues.map((rowValue) => {
+        const { scope: rs } = runComputed({ ...baseScope, [w.rowVar]: rowValue }, spec.computed, errs, w.rowVar);
+        return {
+          rowValue, rowLabelFormatted: formatGenUiValue(rowValue, rowFmt),
+          cells: w.columns.map((c) => {
+            const v = ev(`table.${w.title}.${c.label}`, c.formula, rs);
+            return { value: v, formatted: formatGenUiValue(v, c.format), format: c.format, isNegativeHighlight: Boolean(c.highlightNegative && v < 0) };
+          }),
+        };
+      });
+      widgets.push({
+        type: "scenario-table", title: w.title, rowVar: w.rowVar, rowLabel: w.rowLabel ?? w.rowVar,
+        columns: w.columns.map((c) => ({ label: c.label, format: c.format, highlightNegative: c.highlightNegative })), rows,
+      });
+    } else if (w.type === "chart") {
+      const xFormat = w.xFormat ?? "number", yFormat = w.yFormat ?? "number";
+      let xMin = w.xMinFormula ? ev(`chart.${w.title}.xMin`, w.xMinFormula, scope) : (w.xMin ?? 0);
+      let xMax = w.xMaxFormula ? ev(`chart.${w.title}.xMax`, w.xMaxFormula, scope) : (w.xMax ?? xMin + 100);
+      if (xMin > xMax) [xMin, xMax] = [xMax, xMin];
+      if (xMin === xMax) xMax = xMin + 1;
+      const steps = Math.min(Math.max(Math.round(w.steps ?? 25), 2), 60);
+      const series = w.series.map((s, idx) => ({ key: s.key, label: s.label, color: s.color ?? PALETTE[idx % PALETTE.length] }));
+      const points = Array.from({ length: steps }, (_, idx) => {
+        const x = finite(xMin + ((xMax - xMin) * idx) / (steps - 1));
+        const { scope: ps } = runComputed({ ...baseScope, [w.xVar]: x }, spec.computed, errs, w.xVar);
+        const pt: { x: number; xFormatted: string; [k: string]: number | string } = { x, xFormatted: formatGenUiValue(x, xFormat) };
+        for (const s of w.series) pt[s.key] = ev(`chart.${w.title}.${s.key}`, s.formula, ps);
+        return pt;
+      });
+      widgets.push({
+        type: "chart", title: w.title, chartType: w.chartType, xVar: w.xVar, xLabel: w.xLabel,
+        xFormat, yFormat, xMin, xMax, zeroLine: Boolean(w.zeroLine), series, points,
+        referenceX: w.referenceXFormula ? ev(`chart.${w.title}.refX`, w.referenceXFormula, scope) : undefined,
+        referenceXLabel: w.referenceXLabel,
+      });
+    } else if (w.type === "breakdown") {
+      const raw = w.items.map((it, idx) => ({
+        label: it.label, value: ev(`breakdown.${w.title}.${it.label}`, it.formula, scope),
+        format: it.format, color: it.color ?? PALETTE[idx % PALETTE.length],
+      }));
+      const totalAbs = raw.reduce((acc, it) => acc + Math.abs(it.value), 0);
+      widgets.push({
+        type: "breakdown", title: w.title, totalAbs,
+        items: raw.map((it) => ({ ...it, formatted: formatGenUiValue(it.value, it.format), sharePct: totalAbs > 0 ? (Math.abs(it.value) / totalAbs) * 100 : 0 })),
+      });
+    }
+  }
+
+  const summaryKpis = allKpis.slice(0, 3);
+  const primaryPill = firstDanger
+    ? { label: firstDanger.title, value: firstDanger.metricFormatted ?? "DANGER", tone: "negative" as GenUiTone }
+    : summaryKpis[0]
+      ? { label: summaryKpis[0].label, value: summaryKpis[0].formatted, tone: summaryKpis[0].tone }
+      : null;
+
+  return { values, scope, computed, widgets, summaryKpis, primaryPill, activeDangerCount, formulaErrors: Array.from(errs) };
+}
+
+// 4. Built-in Fallback Micro-App Specs
+
+export function buildLeverageLpCashflowFallbackSpec(pool: SolanaPool | null): GenUiAppSpec {
+  const pair = pool ? `${pool.baseSymbol}/${pool.quoteSymbol}` : "SOL/USDC";
+  return {
+    version: "1.0",
+    badge: "Leveraged LP Cashflow",
+    subtitle: `${pair} concentrated LP carry, borrow interest & liquidation stress simulator`,
+    inputs: [
+      { key: "equityUsd", label: "Own Equity", kind: "slider", min: 500, max: 100_000, step: 500, defaultValue: 5_000, unit: "$" },
+      { key: "leverage", label: "Leverage", kind: "slider", min: 1, max: 5, step: 0.25, defaultValue: 2, unit: "x" },
+      { key: "borrowAprPct", label: "Borrow APR", kind: "slider", min: 0, max: 40, step: 0.5, defaultValue: 9.5, unit: "%" },
+      { key: "concentrationMult", label: "Fee Boost", kind: "slider", min: 1, max: 8, step: 0.5, defaultValue: 2.5, unit: "x" },
+      { key: "priceMovePct", label: "Price Shock", kind: "slider", min: -60, max: 100, step: 5, defaultValue: 0, unit: "%" },
+      { key: "holdDays", label: "Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: 30, unit: "d" },
+    ],
+    computed: [
+      { key: "totalPositionUsd", formula: "equityUsd * leverage" },
+      { key: "debtUsd", formula: "max(totalPositionUsd - equityUsd, 0)" },
+      { key: "priceRatio", formula: "max(1 + priceMovePct / 100, 0.05)" },
+      { key: "simPrice", formula: "spotPrice * priceRatio" },
+      { key: "effectiveFeeApr", formula: "max(baseApr, 12) * concentrationMult * if(abs(priceMovePct) > 35, 0.35, 1)" },
+      { key: "grossFeesUsd", formula: "totalPositionUsd * (effectiveFeeApr / 100) * (holdDays / 365)" },
+      { key: "borrowCostUsd", formula: "debtUsd * (borrowAprPct / 100) * (holdDays / 365)" },
+      { key: "lpAssetValueUsd", formula: "totalPositionUsd * sqrt(priceRatio)" },
+      { key: "netEquityUsd", formula: "lpAssetValueUsd + grossFeesUsd - debtUsd - borrowCostUsd" },
+      { key: "netPnlUsd", formula: "netEquityUsd - equityUsd" },
+      { key: "netRoiPct", formula: "pct(netPnlUsd, equityUsd)" },
+      { key: "monthlyCashflowUsd", formula: "(grossFeesUsd - borrowCostUsd) * safeDiv(30, holdDays)" },
+      { key: "monthlyCashflowVnd", formula: "monthlyCashflowUsd * usdToVnd" },
+      { key: "ltvPct", formula: "clamp(pct(debtUsd + borrowCostUsd, max(lpAssetValueUsd + grossFeesUsd, 1)), 0, 120)" },
+    ],
+    widgets: [
+      {
+        type: "kpi-grid", title: "Projected Carry & Equity",
+        items: [
+          { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: "Monthly Cashflow", formula: "monthlyCashflowUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: "Monthly (VND)", formula: "monthlyCashflowVnd", format: "vnd", positiveWhen: "gt0" },
+          { label: "Net ROI", formula: "netRoiPct", format: "pct_signed", positiveWhen: "gt0" },
+          { label: "Effective APR", formula: "effectiveFeeApr", format: "pct" },
+          { label: "Net Equity", formula: "netEquityUsd", format: "usd" },
+        ],
+      },
+      {
+        type: "alert", conditionFormula: "ltvPct >= 82 || netEquityUsd <= 0", severity: "danger",
+        title: "Liquidation Risk", message: "LTV breached 82% maintenance threshold under this shock.",
+        metricFormula: "ltvPct", metricFormat: "pct",
+      },
+      {
+        type: "alert", conditionFormula: "borrowCostUsd > grossFeesUsd", severity: "warning",
+        title: "Negative Fee Carry", message: "Borrow interest exceeds projected LP fee revenue.",
+        metricFormula: "grossFeesUsd - borrowCostUsd", metricFormat: "usd_signed",
+      },
+      {
+        type: "gauge", label: "Position LTV Ratio", valueFormula: "ltvPct", min: 0, max: 100,
+        warnAt: 65, dangerAt: 82, format: "pct", caption: "Liquidation typically triggers around 82-85% LTV",
+      },
+      {
+        type: "chart", title: "Net PnL & Carry vs Price Shock", chartType: "area", xVar: "priceMovePct",
+        xMin: -55, xMax: 80, steps: 28, xLabel: "Price Shock", xFormat: "pct_signed", yFormat: "usd_signed",
+        referenceXFormula: "priceMovePct", referenceXLabel: "Shock", zeroLine: true,
+        series: [
+          { key: "netPnl", label: "Net PnL", formula: "netPnlUsd", color: "sky" },
+          { key: "netCarry", label: "Fee Carry", formula: "grossFeesUsd - borrowCostUsd", color: "emerald" },
+        ],
+      },
+      {
+        type: "scenario-table", title: "Price Shock Stress Matrix", rowVar: "priceMovePct",
+        rowValues: [-50, -30, -15, 0, 20, 50], rowLabel: "Shock", rowLabelFormat: "pct_signed",
+        columns: [
+          { label: "Price", formula: "simPrice", format: "price" },
+          { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
+          { label: "ROI", formula: "netRoiPct", format: "pct_signed", highlightNegative: true },
+          { label: "LTV", formula: "ltvPct", format: "pct" },
+        ],
+      },
+      {
+        type: "breakdown", title: "Capital & Cashflow Breakdown",
+        items: [
+          { label: "Gross LP Fees", formula: "grossFeesUsd", format: "usd", color: "emerald" },
+          { label: "Borrow Cost", formula: "-borrowCostUsd", format: "usd_signed", color: "rose" },
+          { label: "Borrowed Debt", formula: "debtUsd", format: "usd", color: "amber" },
+          { label: "Net Equity", formula: "netEquityUsd", format: "usd", color: "sky" },
+        ],
+      },
+    ],
+    notes: "Approximates 50/50 concentrated LP value via sqrt(P1/P0) with out-of-range fee decay beyond +-35%.",
+  };
+}
+
+export function buildDcaLadderFallbackSpec(pool: SolanaPool | null): GenUiAppSpec {
+  const symbol = pool?.baseSymbol ?? "SOL";
+  return {
+    version: "1.0",
+    badge: "DCA Dip Ladder",
+    subtitle: `${symbol} weighted dip-buying ladder vs lump-sum spot breakeven planner`,
+    inputs: [
+      { key: "totalBudgetUsd", label: "Total Budget", kind: "slider", min: 200, max: 100_000, step: 200, defaultValue: 5_000, unit: "$" },
+      { key: "tranches", label: "Ladder Rungs", kind: "slider", min: 2, max: 10, step: 1, defaultValue: 5 },
+      { key: "maxDropPct", label: "Deepest Dip", kind: "slider", min: 5, max: 70, step: 5, defaultValue: 35, unit: "%" },
+      { key: "dipTilt", label: "Dip Weight Tilt", kind: "slider", min: 1, max: 3, step: 0.25, defaultValue: 1.5, unit: "x" },
+      { key: "targetPricePct", label: "Exit vs Spot", kind: "slider", min: -40, max: 200, step: 10, defaultValue: 40, unit: "%" },
+      { key: "filledPct", label: "Ladder Filled", kind: "slider", min: 20, max: 100, step: 10, defaultValue: 100, unit: "%" },
+    ],
+    computed: [
+      { key: "deployedUsd", formula: "totalBudgetUsd * (filledPct / 100)" },
+      { key: "cashReserveUsd", formula: "totalBudgetUsd - deployedUsd" },
+      { key: "tiltFactor", formula: "clamp(0.5 + (dipTilt - 1) * 0.16, 0.5, 0.85)" },
+      { key: "effectiveDropPct", formula: "maxDropPct * (filledPct / 100) * tiltFactor" },
+      { key: "avgEntryPrice", formula: "spotPrice * max(1 - effectiveDropPct / 100, 0.1)" },
+      { key: "discountVsSpotPct", formula: "pct(spotPrice - avgEntryPrice, spotPrice)" },
+      { key: "tokensAccumulated", formula: "safeDiv(deployedUsd, avgEntryPrice)" },
+      { key: "targetPrice", formula: "spotPrice * max(1 + targetPricePct / 100, 0.05)" },
+      { key: "exitValueUsd", formula: "tokensAccumulated * targetPrice + cashReserveUsd" },
+      { key: "netProfitUsd", formula: "exitValueUsd - totalBudgetUsd" },
+      { key: "netRoiPct", formula: "pct(netProfitUsd, totalBudgetUsd)" },
+      { key: "profitVnd", formula: "netProfitUsd * usdToVnd" },
+      { key: "breakevenMovePct", formula: "pct(avgEntryPrice - spotPrice, spotPrice)" },
+    ],
+    widgets: [
+      {
+        type: "kpi-grid", title: "Ladder Execution Summary",
+        items: [
+          { label: "Avg Entry", formula: "avgEntryPrice", format: "price" },
+          { label: "Projected PnL", formula: "netProfitUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: "Net ROI", formula: "netRoiPct", format: "pct_signed", positiveWhen: "gt0" },
+          { label: "Spot Discount", formula: "discountVsSpotPct", format: "pct", positiveWhen: "gt0" },
+          { label: "Tokens Bought", formula: "tokensAccumulated", format: "number" },
+          { label: "PnL (VND)", formula: "profitVnd", format: "vnd", positiveWhen: "gt0" },
+        ],
+      },
+      {
+        type: "alert", conditionFormula: "targetPrice < avgEntryPrice", severity: "danger",
+        title: "Below Breakeven", message: "Exit target sits below weighted DCA average entry.",
+        metricFormula: "netProfitUsd", metricFormat: "usd_signed",
+      },
+      {
+        type: "gauge", label: "Discount Below Spot", valueFormula: "discountVsSpotPct", min: 0, max: 50,
+        warnAt: 8, dangerAt: 3, invertDanger: true, format: "pct",
+        caption: "Larger dip tilt pushes average entry deeper below live spot price",
+      },
+      {
+        type: "chart", title: "DCA Ladder vs Lump-Sum Payoff", chartType: "line", xVar: "targetPricePct",
+        xMin: -50, xMax: 150, steps: 26, xLabel: "Exit vs Spot", xFormat: "pct_signed", yFormat: "usd_signed",
+        referenceXFormula: "breakevenMovePct", referenceXLabel: "Breakeven", zeroLine: true,
+        series: [
+          { key: "dcaPnl", label: "DCA Ladder PnL", formula: "netProfitUsd", color: "emerald" },
+          { key: "lumpPnl", label: "Lump-Sum PnL", formula: "totalBudgetUsd * (targetPricePct / 100)", color: "sky" },
+        ],
+      },
+      {
+        type: "scenario-table", title: "Exit Target Matrix", rowVar: "targetPricePct",
+        rowValues: [-40, -20, 0, 25, 50, 100], rowLabel: "Exit Move", rowLabelFormat: "pct_signed",
+        columns: [
+          { label: "Exit Price", formula: "targetPrice", format: "price" },
+          { label: "Total Value", formula: "exitValueUsd", format: "usd" },
+          { label: "Net PnL", formula: "netProfitUsd", format: "usd_signed", highlightNegative: true },
+          { label: "ROI", formula: "netRoiPct", format: "pct_signed", highlightNegative: true },
+        ],
+      },
+      {
+        type: "breakdown", title: "Budget Allocation",
+        items: [
+          { label: "Deployed Capital", formula: "deployedUsd", format: "usd", color: "sky" },
+          { label: "Dry Powder", formula: "cashReserveUsd", format: "usd", color: "amber" },
+          { label: "Projected Gain", formula: "max(netProfitUsd, 0)", format: "usd", color: "emerald" },
+        ],
+      },
+    ],
+    notes: "Weights deeper rungs more heavily as Dip Weight Tilt increases; dry powder remains in USDC.",
+  };
+}

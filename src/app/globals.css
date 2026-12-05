@@ -1,26 +1,330 @@
 @import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: dark;
+  --background: #090a0f;
+  --surface: #0b0c10;
+  --surface-elevated: #13151d;
+  --foreground: #f4f4f5;
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --brand-neon: #38bdf8;
+  --brand-emerald: #34d399;
+  --brand-coral: #fb7185;
+  --scrollbar-track: #090a0f;
+  --scrollbar-thumb: #232735;
+
+  accent-color: var(--brand-neon);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.daneon-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* Fallback for browsers without scrollbar-color */
+@supports not (scrollbar-color: auto) {
+  .daneon-scroll {
+    scrollbar-width: auto;
+  }
+  .daneon-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .daneon-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  .daneon-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+}
+
+/* Brand-consistent native range sliders with @supports not fallback */
+input[type="range"].daneon-slider {
+  accent-color: var(--brand-neon);
+  cursor: pointer;
+}
+
+input[type="range"].daneon-slider-emerald {
+  accent-color: var(--brand-emerald);
+  cursor: pointer;
+}
+
+input[type="range"].daneon-slider-coral {
+  accent-color: var(--brand-coral);
+  cursor: pointer;
+}
+
+@supports not (accent-color: auto) {
+  input[type="range"].daneon-slider,
+  input[type="range"].daneon-slider-emerald,
+  input[type="range"].daneon-slider-coral {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+  }
+
+  input[type="range"].daneon-slider::-webkit-slider-runnable-track,
+  input[type="range"].daneon-slider-emerald::-webkit-slider-runnable-track,
+  input[type="range"].daneon-slider-coral::-webkit-slider-runnable-track {
+    height: 5px;
+    border-radius: 9999px;
+    background: #1e293b;
+  }
+
+  input[type="range"].daneon-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    height: 14px;
+    width: 14px;
+    border-radius: 50%;
+    background: var(--brand-neon);
+    margin-top: -4.5px;
+  }
+
+  input[type="range"].daneon-slider-emerald::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    height: 14px;
+    width: 14px;
+    border-radius: 50%;
+    background: var(--brand-emerald);
+    margin-top: -4.5px;
+  }
+
+  input[type="range"].daneon-slider-coral::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    height: 14px;
+    width: 14px;
+    border-radius: 50%;
+    background: var(--brand-coral);
+    margin-top: -4.5px;
+  }
+}
+
+/* Progressive disclosure (<details>) with animated marker and intrinsic sizing */
+details.daneon-disclosure > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+details.daneon-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.daneon-disclosure > summary::before {
+  content: "";
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+  flex-shrink: 0;
+  background-color: currentColor;
+  opacity: 0.7;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    no-repeat center / contain;
+  rotate: -90deg;
+}
+
+details.daneon-disclosure[open] > summary::before {
+  rotate: 0deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.daneon-disclosure > summary::before {
+    transition: rotate 0.2s ease;
+  }
+}
+
+details.daneon-disclosure::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details.daneon-disclosure:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.daneon-disclosure::details-content {
+    transition: block-size 0.24s ease, content-visibility 0.24s ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* Native light-dismiss side drawer dialog */
+dialog.daneon-dialog {
+  margin: 0;
+  margin-inline-start: auto;
+  padding: 0;
+  max-height: 100dvh;
+  height: 100dvh;
+  width: min(100vw, 34rem);
+  max-width: 100vw;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+}
+
+dialog.daneon-dialog::backdrop {
+  background-color: rgba(3, 6, 12, 0.65);
+  backdrop-filter: blur(4px);
+}
+
+/* Dark Matte React Flow Overrides (Antigravity IDE obsidian surfaces) */
+.react-flow {
+  --xy-background-color-default: #090a0f;
+  --xy-edge-stroke-default: rgba(148, 163, 184, 0.35);
+  --xy-edge-stroke-selected-default: #38bdf8;
+  --xy-connectionline-stroke-default: #38bdf8;
+  --xy-handle-background-color-default: #1c202e;
+  --xy-handle-border-color-default: rgba(255, 255, 255, 0.24);
+  --xy-controls-button-background-color-default: #0c0d12;
+  --xy-controls-button-background-color-hover-default: #161924;
+  --xy-controls-button-color-default: #a1a1aa;
+  --xy-controls-button-color-hover-default: #f4f4f5;
+  --xy-controls-button-border-color-default: rgba(255, 255, 255, 0.08);
+  --xy-minimap-background-color-default: #0c0d12;
+  --xy-attribution-background-color-default: rgba(12, 13, 18, 0.72);
+  background-color: #090a0f;
+}
+
+.react-flow__controls {
+  background: #0c0d12;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0.625rem;
+  overflow: hidden;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.react-flow__controls-button {
+  background: #0c0d12;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  color: #a1a1aa;
+  width: 26px;
+  height: 26px;
+}
+
+.react-flow__controls-button:hover {
+  background: #161924;
+  color: #f4f4f5;
+}
+
+.react-flow__controls-button:last-child {
+  border-bottom: none;
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor;
+  max-width: 12px;
+  max-height: 12px;
+}
+
+.react-flow__attribution {
+  background: rgba(12, 13, 18, 0.75) !important;
+  color: #52525b !important;
+  font-size: 10px !important;
+  padding: 2px 6px !important;
+  border-top-left-radius: 6px;
+}
+
+.react-flow__attribution a {
+  color: #71717a !important;
+}
+
+.react-flow__edge-textbg {
+  fill: #0c0d12;
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 1px;
+}
+
+.react-flow__edge-text {
+  fill: #a1a1aa;
+  font-size: 10px;
+}
+
+.react-flow__handle {
+  width: 8px;
+  height: 8px;
+  background: #1a1e2b;
+  border: 1.5px solid rgba(148, 163, 184, 0.55);
+}
+
+.react-flow__handle:hover {
+  border-color: #38bdf8;
+  background: #38bdf8;
+}
+
+/* Responsive data table with sticky headers & container-query stacking */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: 320px;
+  container-type: inline-size;
+}
+
+.pool-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.pool-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: #0b0c10;
+}
+
+@container (width < 560px) {
+  .pool-table,
+  .pool-table thead,
+  .pool-table tbody,
+  .pool-table tr,
+  .pool-table th,
+  .pool-table td {
+    display: block;
+  }
+
+  .pool-table thead {
+    display: none;
+  }
+
+  .pool-table tbody tr {
+    margin-block-end: 0.65rem;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 0.75rem;
+    padding: 0.65rem;
+    background: #0c0d12;
+  }
+
+  .pool-table tbody td {
+    display: flex;
+    justify-content: space-between;
+    padding: 0.2rem 0;
+    border: none;
+  }
+
+  .pool-table tbody td::before {
+    content: attr(data-label);
+    color: #94a3b8;
+    font-size: 0.75rem;
+  }
 }

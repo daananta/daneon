@@ -1,0 +1,662 @@
+import { NextRequest, NextResponse } from "next/server";
+import type {
+  MultiWindowMetric,
+  TerminalCoinOverview,
+  TerminalPoolDetail,
+  WindowTxStats,
+} from "@/terminal/types";
+
+type DataSource = "coingecko-pro" | "geckoterminal-public" | "fallback";
+
+interface CacheEntry<T> {
+  data: T;
+  source: DataSource;
+  expiresAt: number;
+}
+
+interface PoolFullPayload {
+  poolDetail: TerminalPoolDetail;
+  coinOverview: TerminalCoinOverview;
+}
+
+const poolFullCache = new Map<string, CacheEntry<PoolFullPayload>>();
+const coinDetailCache = new Map<string, CacheEntry<RawCoinGeckoCoin>>();
+
+const POOL_FULL_TTL_MS = 30_000;
+const COIN_DETAIL_TTL_MS = 60_000;
+
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+function getOnchainApiConfig() {
+  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
+  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
+
+  if (apiKey && (tier === "pro" || tier === "auto")) {
+    return {
+      mode: "coingecko-pro" as const,
+      apiKey,
+      onchainBaseUrl: "https://pro-api.coingecko.com/api/v3/onchain",
+      coinsBaseUrl: "https://pro-api.coingecko.com/api/v3",
+      headers: {
+        Accept: "application/json",
+        "x-cg-pro-api-key": apiKey,
+      } as Record<string, string>,
+    };
+  }
+
+  return {
+    mode: "geckoterminal-public" as const,
+    apiKey: "",
+    onchainBaseUrl: "https://api.geckoterminal.com/api/v2",
+    coinsBaseUrl: "https://api.coingecko.com/api/v3",
+    headers: {
+      Accept: "application/json;version=20230302",
+    } as Record<string, string>,
+  };
+}
+
+async function fetchJsonTimeout(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 9_000
+): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers,
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchOnchainWithFallback(path: string): Promise<{
+  json: unknown;
+  source: "coingecko-pro" | "geckoterminal-public";
+}> {
+  const cfg = getOnchainApiConfig();
+  if (cfg.mode === "coingecko-pro") {
+    try {
+      const json = await fetchJsonTimeout(
+        `${cfg.onchainBaseUrl}${path}`,
+        cfg.headers
+      );
+      return { json, source: "coingecko-pro" };
+    } catch {
+      const json = await fetchJsonTimeout(
+        `https://api.geckoterminal.com/api/v2${path}`,
+        { Accept: "application/json;version=20230302" }
+      );
+      return { json, source: "geckoterminal-public" };
+    }
+  }
+
+  const json = await fetchJsonTimeout(
+    `${cfg.onchainBaseUrl}${path}`,
+    cfg.headers
+  );
+  return { json, source: "geckoterminal-public" };
+}
+
+interface RawCoinGeckoCoin {
+  id?: string;
+  symbol?: string;
+  name?: string;
+  categories?: string[];
+  description?: { en?: string };
+  image?: { large?: string; small?: string; thumb?: string };
+  market_cap_rank?: number | null;
+  links?: {
+    homepage?: string[];
+    twitter_screen_name?: string | null;
+    telegram_channel_identifier?: string | null;
+    chat_url?: string[];
+  };
+  market_data?: {
+    market_cap?: { usd?: number | null };
+    fully_diluted_valuation?: { usd?: number | null };
+    high_24h?: { usd?: number | null };
+    low_24h?: { usd?: number | null };
+    ath?: { usd?: number | null };
+    ath_change_percentage?: { usd?: number | null };
+    ath_date?: { usd?: string | null };
+    atl?: { usd?: number | null };
+    atl_change_percentage?: { usd?: number | null };
+    atl_date?: { usd?: string | null };
+    circulating_supply?: number | null;
+    total_supply?: number | null;
+    max_supply?: number | null;
+    price_change_percentage_7d?: number | null;
+    price_change_percentage_30d?: number | null;
+  };
+}
+
+async function fetchCoinGeckoCoinOverview(
+  coinId: string
+): Promise<RawCoinGeckoCoin | null> {
+  const canonicalId = coinId === "wrapped-solana" ? "solana" : coinId;
+  const cached = coinDetailCache.get(canonicalId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const cfg = getOnchainApiConfig();
+  const queryPath = `/coins/${encodeURIComponent(
+    canonicalId
+  )}?localization=false&tickers=false&community_data=false&developer_data=false`;
+
+  try {
+    let json: unknown;
+    let source: DataSource = "geckoterminal-public";
+    if (cfg.mode === "coingecko-pro") {
+      try {
+        json = await fetchJsonTimeout(
+          `${cfg.coinsBaseUrl}${queryPath}`,
+          cfg.headers,
+          8_000
+        );
+        source = "coingecko-pro";
+      } catch {
+        json = await fetchJsonTimeout(
+          `https://api.coingecko.com/api/v3${queryPath}`,
+          { Accept: "application/json" },
+          7_000
+        );
+      }
+    } else {
+      json = await fetchJsonTimeout(
+        `https://api.coingecko.com/api/v3${queryPath}`,
+        { Accept: "application/json" },
+        7_000
+      );
+    }
+
+    const coin = json as RawCoinGeckoCoin;
+    if (coin && (coin.id || coin.market_data)) {
+      coinDetailCache.set(canonicalId, {
+        data: coin,
+        source,
+        expiresAt: Date.now() + COIN_DETAIL_TTL_MS,
+      });
+      return coin;
+    }
+  } catch {
+    // Non-fatal: token-info & pool detail still populate coinOverview
+  }
+
+  return null;
+}
+
+function toNum(val: unknown, fallback = 0): number {
+  if (val === null || val === undefined || val === "") return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function toNullableNum(val: unknown): number | null {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toNonEmptyStr(val: unknown): string | null {
+  if (typeof val !== "string") return null;
+  const s = val.trim();
+  return s.length > 0 ? s : null;
+}
+
+function cleanDescription(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const stripped = raw
+    .replace(/<[^>]*>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return stripped.length > 0 ? stripped : null;
+}
+
+function normalizeSocialUrl(
+  raw: string | null | undefined,
+  prefix: string
+): string | null {
+  const s = toNonEmptyStr(raw);
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  const handle = s.replace(/^@+/, "").replace(/^\/+/, "");
+  return handle ? `${prefix}${handle}` : null;
+}
+
+function inferFeeBps(
+  poolFeePct: string | number | null | undefined,
+  name: string,
+  dexId: string
+): number {
+  const explicit = toNullableNum(poolFeePct);
+  if (explicit !== null && explicit >= 0 && explicit <= 25) {
+    return Math.round(explicit * 100);
+  }
+  const match = name.match(/(\d+(?:\.\d+)?)%/);
+  if (match) {
+    return Math.round(parseFloat(match[1]) * 100);
+  }
+  const d = dexId.toLowerCase();
+  if (d.includes("meteora")) return 20;
+  if (d.includes("orca")) return 30;
+  return 25;
+}
+
+function cleanDexName(dexId: string, includedDexName?: string): string {
+  if (includedDexName) return includedDexName;
+  const d = dexId.toLowerCase();
+  if (d.includes("raydium-clmm")) return "Raydium CLMM";
+  if (d.includes("raydium")) return "Raydium";
+  if (d.includes("meteora")) return "Meteora";
+  if (d.includes("orca")) return "Orca";
+  if (d.includes("pumpswap") || d.includes("pump")) return "PumpSwap";
+  return dexId || "Solana DEX";
+}
+
+function parseMultiWindow(
+  obj?: Record<string, string | number | null | undefined>
+): MultiWindowMetric {
+  return {
+    m5: toNum(obj?.m5, 0),
+    m15: toNum(obj?.m15, 0),
+    m30: toNum(obj?.m30, 0),
+    h1: toNum(obj?.h1, 0),
+    h6: toNum(obj?.h6, 0),
+    h24: toNum(obj?.h24, 0),
+  };
+}
+
+interface RawTxBucket {
+  buys?: number | string | null;
+  sells?: number | string | null;
+  buyers?: number | string | null;
+  sellers?: number | string | null;
+  unique_traders?: number | string | null;
+}
+
+function parseTxBucket(raw?: RawTxBucket | null): WindowTxStats {
+  const buys = Math.max(0, Math.round(toNum(raw?.buys, 0)));
+  const sells = Math.max(0, Math.round(toNum(raw?.sells, 0)));
+  const buyers = Math.max(0, Math.round(toNum(raw?.buyers, 0)));
+  const sellers = Math.max(0, Math.round(toNum(raw?.sellers, 0)));
+  const explicitUnique = toNullableNum(raw?.unique_traders);
+  const uniqueTraders =
+    explicitUnique !== null
+      ? Math.max(0, Math.round(explicitUnique))
+      : buyers + sellers;
+
+  return { buys, sells, buyers, sellers, uniqueTraders };
+}
+
+interface RawPoolDetailResponse {
+  data?: {
+    id?: string;
+    attributes?: {
+      address?: string;
+      name?: string;
+      pool_name?: string;
+      pool_fee_percentage?: string | number | null;
+      pool_created_at?: string | null;
+      base_token_price_usd?: string | number | null;
+      base_token_price_native_currency?: string | number | null;
+      market_cap_usd?: string | number | null;
+      fdv_usd?: string | number | null;
+      reserve_in_usd?: string | number | null;
+      price_change_percentage?: Record<string, string | number | null>;
+      volume_usd?: Record<string, string | number | null>;
+      transactions?: {
+        m5?: RawTxBucket;
+        h1?: RawTxBucket;
+        h6?: RawTxBucket;
+        h24?: RawTxBucket;
+      };
+    };
+    relationships?: {
+      base_token?: { data?: { id?: string } };
+      quote_token?: { data?: { id?: string } };
+      dex?: { data?: { id?: string } };
+    };
+  };
+  included?: Array<{
+    id?: string;
+    type?: string;
+    attributes?: {
+      address?: string;
+      symbol?: string;
+      name?: string;
+      decimals?: number | string | null;
+      image_url?: string | null;
+      coingecko_coin_id?: string | null;
+    };
+  }>;
+}
+
+interface RawTokenInfoResponse {
+  data?: {
+    attributes?: {
+      address?: string;
+      name?: string;
+      symbol?: string;
+      decimals?: number | string | null;
+      image_url?: string | null;
+      coingecko_coin_id?: string | null;
+      description?: string | null;
+      websites?: string[] | null;
+      twitter_handle?: string | null;
+      telegram_handle?: string | null;
+      discord_url?: string | null;
+      categories?: string[] | null;
+      gt_score?: number | string | null;
+      gt_verified?: boolean | null;
+      is_honeypot?: boolean | string | null;
+      mint_authority?: string | null;
+      freeze_authority?: string | null;
+    };
+  };
+}
+
+function parseHoneypot(raw: unknown): boolean | null {
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "string") {
+    const lower = raw.trim().toLowerCase();
+    if (lower === "yes" || lower === "true") return true;
+    if (lower === "no" || lower === "false") return false;
+  }
+  return null;
+}
+
+export async function GET(request: NextRequest) {
+  const pool = (request.nextUrl.searchParams.get("pool") || "").trim();
+  if (!pool) {
+    return NextResponse.json(
+      { error: "pool query parameter is required" },
+      { status: 400 }
+    );
+  }
+
+  const cached = poolFullCache.get(pool);
+  if (cached && cached.expiresAt > Date.now()) {
+    return NextResponse.json({
+      poolDetail: cached.data.poolDetail,
+      coinOverview: cached.data.coinOverview,
+      source: cached.source,
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+
+  try {
+    const poolRes = await fetchOnchainWithFallback(
+      `/networks/solana/pools/${encodeURIComponent(
+        pool
+      )}?include=base_token,quote_token,dex`
+    );
+
+    const raw = poolRes.json as RawPoolDetailResponse;
+    const attr = raw?.data?.attributes;
+    if (!attr?.address) {
+      return NextResponse.json(
+        { error: "Pool not found on Solana" },
+        { status: 404 }
+      );
+    }
+
+    const includedMap = new Map<
+      string,
+      NonNullable<RawPoolDetailResponse["included"]>[number]
+    >();
+    for (const item of raw.included || []) {
+      if (item.id) includedMap.set(item.id, item);
+    }
+
+    const baseRelId = raw.data?.relationships?.base_token?.data?.id || "";
+    const quoteRelId = raw.data?.relationships?.quote_token?.data?.id || "";
+    const dexId = raw.data?.relationships?.dex?.data?.id || "raydium";
+
+    const baseInc = includedMap.get(baseRelId)?.attributes;
+    const quoteInc = includedMap.get(quoteRelId)?.attributes;
+    const dexInc = includedMap.get(dexId)?.attributes;
+
+    const rawName = attr.name || attr.pool_name || "TOKEN / SOL";
+    const cleanedPair = rawName.replace(/\s+\d+(\.\d+)?%$/, "").trim();
+    const pairParts = cleanedPair.split("/").map((s) => s.trim());
+
+    const baseMint =
+      baseInc?.address || baseRelId.replace(/^solana_/, "") || SOL_MINT;
+    const quoteMint =
+      quoteInc?.address || quoteRelId.replace(/^solana_/, "") || USDC_MINT;
+    const baseSymbol = baseInc?.symbol || pairParts[0] || "TOKEN";
+    const quoteSymbol = quoteInc?.symbol || pairParts[1] || "USDC";
+    const baseName = baseInc?.name || baseSymbol;
+    const quoteName = quoteInc?.name || quoteSymbol;
+
+    const initialCoinId = toNonEmptyStr(baseInc?.coingecko_coin_id);
+
+    // Fetch token info & (if known already) CoinGecko coin overview in parallel
+    const [tokenInfoSettled, earlyCoinSettled] = await Promise.allSettled([
+      fetchOnchainWithFallback(
+        `/networks/solana/tokens/${encodeURIComponent(baseMint)}/info`
+      ),
+      initialCoinId
+        ? fetchCoinGeckoCoinOverview(initialCoinId)
+        : Promise.resolve(null),
+    ]);
+
+    const tokenInfoAttr =
+      tokenInfoSettled.status === "fulfilled"
+        ? (tokenInfoSettled.value.json as RawTokenInfoResponse)?.data?.attributes
+        : undefined;
+
+    const resolvedCoinId =
+      initialCoinId || toNonEmptyStr(tokenInfoAttr?.coingecko_coin_id);
+
+    let cgCoin: RawCoinGeckoCoin | null =
+      earlyCoinSettled.status === "fulfilled" ? earlyCoinSettled.value : null;
+
+    if (!cgCoin && resolvedCoinId && resolvedCoinId !== initialCoinId) {
+      cgCoin = await fetchCoinGeckoCoinOverview(resolvedCoinId);
+    }
+
+    const isWrappedSol =
+      resolvedCoinId === "wrapped-solana" || baseMint === SOL_MINT;
+    const displayCoinId = isWrappedSol ? "solana" : resolvedCoinId;
+
+    const poolMcapUsd = toNullableNum(attr.market_cap_usd);
+    const poolFdvUsd = toNullableNum(attr.fdv_usd);
+    const cgMcapUsd = toNullableNum(cgCoin?.market_data?.market_cap?.usd);
+    const cgFdvUsd = toNullableNum(
+      cgCoin?.market_data?.fully_diluted_valuation?.usd
+    );
+
+    const effectiveMarketCapUsd = isWrappedSol
+      ? cgMcapUsd ?? poolMcapUsd
+      : poolMcapUsd ?? cgMcapUsd;
+    const effectiveFdvUsd = isWrappedSol
+      ? cgFdvUsd ?? poolFdvUsd
+      : poolFdvUsd ?? cgFdvUsd;
+
+    const feeTierBps = inferFeeBps(attr.pool_fee_percentage, rawName, dexId);
+    const baseImageUrl =
+      toNonEmptyStr(baseInc?.image_url) ||
+      toNonEmptyStr(tokenInfoAttr?.image_url) ||
+      toNonEmptyStr(cgCoin?.image?.large) ||
+      toNonEmptyStr(cgCoin?.image?.small);
+
+    const poolDetail: TerminalPoolDetail = {
+      address: attr.address,
+      name: `${baseSymbol} / ${quoteSymbol}`,
+      dexId,
+      dexName: cleanDexName(dexId, dexInc?.name),
+      feeTierBps,
+      poolCreatedAt: toNonEmptyStr(attr.pool_created_at),
+      baseToken: {
+        address: baseMint,
+        symbol: baseSymbol,
+        name: baseName,
+        decimals: Math.max(
+          0,
+          Math.round(toNum(baseInc?.decimals ?? tokenInfoAttr?.decimals, 9))
+        ),
+        imageUrl: baseImageUrl,
+        coingeckoCoinId: displayCoinId,
+      },
+      quoteToken: {
+        address: quoteMint,
+        symbol: quoteSymbol,
+        name: quoteName,
+        decimals: Math.max(0, Math.round(toNum(quoteInc?.decimals, 6))),
+        imageUrl: toNonEmptyStr(quoteInc?.image_url),
+      },
+      priceUsd: toNum(attr.base_token_price_usd, 0),
+      priceNative: toNum(attr.base_token_price_native_currency, 0),
+      marketCapUsd: effectiveMarketCapUsd,
+      fdvUsd: effectiveFdvUsd,
+      reserveUsd: toNum(attr.reserve_in_usd, 0),
+      priceChangePct: parseMultiWindow(attr.price_change_percentage),
+      volumeUsd: parseMultiWindow(attr.volume_usd),
+      transactions: {
+        m5: parseTxBucket(attr.transactions?.m5),
+        h1: parseTxBucket(attr.transactions?.h1),
+        h6: parseTxBucket(attr.transactions?.h6),
+        h24: parseTxBucket(attr.transactions?.h24),
+      },
+      geckoTerminalUrl: `https://www.geckoterminal.com/solana/pools/${attr.address}`,
+      jupiterSwapUrl: `https://jup.ag/swap/USDC-${baseMint}`,
+      solscanTokenUrl: `https://solscan.io/token/${baseMint}`,
+    };
+
+    const tokenCategories = Array.isArray(tokenInfoAttr?.categories)
+      ? tokenInfoAttr.categories.filter(Boolean)
+      : [];
+    const cgCategories = Array.isArray(cgCoin?.categories)
+      ? cgCoin.categories.filter(Boolean)
+      : [];
+    const categories = Array.from(
+      new Set([...tokenCategories, ...cgCategories])
+    ).slice(0, 8);
+
+    const homepageFromToken = Array.isArray(tokenInfoAttr?.websites)
+      ? tokenInfoAttr.websites.find((u) => toNonEmptyStr(u)) ?? null
+      : null;
+    const homepageFromCg = Array.isArray(cgCoin?.links?.homepage)
+      ? cgCoin.links.homepage.find((u) => toNonEmptyStr(u)) ?? null
+      : null;
+    const discordFromCg = Array.isArray(cgCoin?.links?.chat_url)
+      ? cgCoin.links.chat_url.find((u) => /discord/i.test(u)) ?? null
+      : null;
+
+    const gtScoreRaw = toNullableNum(tokenInfoAttr?.gt_score);
+
+    const coinOverview: TerminalCoinOverview = {
+      coingeckoCoinId: displayCoinId,
+      name:
+        (isWrappedSol ? toNonEmptyStr(cgCoin?.name) : null) ||
+        toNonEmptyStr(tokenInfoAttr?.name) ||
+        toNonEmptyStr(cgCoin?.name) ||
+        baseName,
+      symbol: (
+        toNonEmptyStr(tokenInfoAttr?.symbol) ||
+        baseSymbol
+      ).toUpperCase(),
+      imageUrl: baseImageUrl,
+      description:
+        cleanDescription(tokenInfoAttr?.description) ||
+        cleanDescription(cgCoin?.description?.en),
+      categories,
+      marketCapRank: toNullableNum(cgCoin?.market_cap_rank),
+      marketCapUsd: effectiveMarketCapUsd,
+      fdvUsd: effectiveFdvUsd,
+      high24hUsd: toNullableNum(cgCoin?.market_data?.high_24h?.usd),
+      low24hUsd: toNullableNum(cgCoin?.market_data?.low_24h?.usd),
+      athUsd: toNullableNum(cgCoin?.market_data?.ath?.usd),
+      athChangePct: toNullableNum(
+        cgCoin?.market_data?.ath_change_percentage?.usd
+      ),
+      athDate: toNonEmptyStr(cgCoin?.market_data?.ath_date?.usd),
+      atlUsd: toNullableNum(cgCoin?.market_data?.atl?.usd),
+      atlChangePct: toNullableNum(
+        cgCoin?.market_data?.atl_change_percentage?.usd
+      ),
+      atlDate: toNonEmptyStr(cgCoin?.market_data?.atl_date?.usd),
+      circulatingSupply: toNullableNum(cgCoin?.market_data?.circulating_supply),
+      totalSupply: toNullableNum(cgCoin?.market_data?.total_supply),
+      maxSupply: toNullableNum(cgCoin?.market_data?.max_supply),
+      priceChange7dPct: toNullableNum(
+        cgCoin?.market_data?.price_change_percentage_7d
+      ),
+      priceChange30dPct: toNullableNum(
+        cgCoin?.market_data?.price_change_percentage_30d
+      ),
+      gtScore: gtScoreRaw !== null ? Number(gtScoreRaw.toFixed(1)) : null,
+      gtVerified: Boolean(tokenInfoAttr?.gt_verified),
+      isHoneypot: parseHoneypot(tokenInfoAttr?.is_honeypot),
+      mintAuthority: toNonEmptyStr(tokenInfoAttr?.mint_authority),
+      freezeAuthority: toNonEmptyStr(tokenInfoAttr?.freeze_authority),
+      links: {
+        homepage: toNonEmptyStr(homepageFromToken) || toNonEmptyStr(homepageFromCg),
+        twitter:
+          normalizeSocialUrl(tokenInfoAttr?.twitter_handle, "https://x.com/") ||
+          normalizeSocialUrl(
+            cgCoin?.links?.twitter_screen_name,
+            "https://x.com/"
+          ),
+        telegram:
+          normalizeSocialUrl(
+            tokenInfoAttr?.telegram_handle,
+            "https://t.me/"
+          ) ||
+          normalizeSocialUrl(
+            cgCoin?.links?.telegram_channel_identifier,
+            "https://t.me/"
+          ),
+        discord:
+          toNonEmptyStr(tokenInfoAttr?.discord_url) ||
+          toNonEmptyStr(discordFromCg),
+      },
+    };
+
+    poolFullCache.set(pool, {
+      data: { poolDetail, coinOverview },
+      source: poolRes.source,
+      expiresAt: Date.now() + POOL_FULL_TTL_MS,
+    });
+
+    return NextResponse.json({
+      poolDetail,
+      coinOverview,
+      source: poolRes.source,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    if (cached) {
+      return NextResponse.json({
+        poolDetail: cached.data.poolDetail,
+        coinOverview: cached.data.coinOverview,
+        source: cached.source,
+        fetchedAt: new Date().toISOString(),
+      });
+    }
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error ? err.message : "Failed to fetch pool details",
+      },
+      { status: 502 }
+    );
+  }
+}
