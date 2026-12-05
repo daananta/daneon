@@ -1,6 +1,6 @@
 # DaNeon `[10 Ne]`
 
-**Unified Spatial Quant Whiteboard, Expandable CoinGecko/TradingView Terminal & True Dynamic Generative-UI Lab on Solana**
+**Dual-Mode Solana Quantitative Terminal (Dockview Pro Tiling + White Spatial Whiteboard) & True Dynamic Generative-UI Lab**
 
 > Built for **Long Tail: a CoinGecko API Hackathon on Solana** — *Track: Trading & Financial Markets*
 
@@ -8,35 +8,35 @@
 
 ## Why DaNeon Is Different
 
-Most crypto tools trap traders between rigid single-token terminals and text-only chatbots that hallucinate math. **DaNeon `[10 Ne]`** fuses live CoinGecko Analyst Pro market intelligence, direct Solana Mainnet RPC bytecode auditing, Jupiter v1 execution, and a deterministic **Dynamic Generative UI Micro-App Engine** inside one unified spatial canvas:
+Most crypto apps force traders to choose between rigid single-token terminals, noisy low-contrast canvases, or text-only chatbots that hallucinate numbers. **DaNeon `[10 Ne]`** unifies live CoinGecko Analyst Pro market data, direct Solana Mainnet RPC bytecode auditing, Jupiter v1 execution, and a deterministic **Dynamic Generative UI Micro-App Engine** inside a clean dual-mode desktop workbench (`VI | EN` bilingual, Vietnamese default):
 
-1. **One Unified Spatial Whiteboard (`Compact Card ↔ Full CoinGecko Pro Window ↔ Mouse-Wheel Zoom-Out Shrink`):** Drop multiple Solana tokens side-by-side onto an infinite `@xyflow/react` + Dagre whiteboard as live candlestick mini-chart cards (`pool-root`), branch What-If scenarios (`Tight LP` vs `Wide LP`), click `⤢` to expand any card into a full **TradingView `lightweight-charts`** + CoinGecko Analyst Pro terminal, and scroll down on the chart/header (or press `Esc`) to shrink straight back to the panoramic Whiteboard — with zero overlap above the compact floating command dock.
-2. **True Dynamic Generative UI (`genui-app`) + Google A2UI v1.0:** Instead of hardcoded dashboard tabs or LLM-guessed numbers, **DeepSeek V4.1 Flash (`deepseek-flash`)** executes live CoinGecko Pro, Solana RPC, and Jupiter ReAct tools first, then synthesizes brand-new interactive **Micro-Apps** on the fly — complete with custom sliders/toggles, a **zero-`eval` safe recursive-descent formula AST engine** bound to 16 live CoinGecko market variables, color-coded KPIs, liquidation alerts & gauges, multi-row scenario matrices, and interactive payoff charts — and supports **in-place evolution (`update_genui`)** on follow-up prompts (*e.g., adding a slippage slider or VND payout column without wiping the board*).
-3. **Deep Solana-Native Execution & Custody Intelligence:** Direct Solana Mainnet JSON-RPC `jsonParsed` decoding (`SPL Token` vs `Token-2022` `permanentDelegate`, `transferFeeConfig`, `mintAuthority`, `freezeAuthority`), a live **Mainnet Wallet Portfolio Inspector** (`Phantom` / `Solflare` / `Backpack` + 1-click watch addresses that feed real holdings straight into an AI Micro-App), and live **Jupiter v1** multi-hop routing + unsigned `VersionedTransaction` swap preparation.
+1. **Dual-Mode Architecture (`Lưới` / Grid ↔ `Bảng` / Board):**
+   - **Primary Mode — `Lưới` / Grid (Dockview Tiling Dashboard):** Opens immediately at **100% zoom** into a readable 3-pane Solana terminal (**TradingView `lightweight-charts` Chart**, **Order-Flow & Jupiter Live Swap**, and **Transactions / Holders / Markets / Screener**). Drag any tab to split, stack, resize, or add Compare/Whale/GenUI panes; press `⌘S` to persist both the Dockview tiling layout JSON and Board graph under named workspaces.
+   - **Secondary Mode — `Bảng` / Board (White Spatial Whiteboard):** Flip cleanly to a crisp white React Flow canvas (`#ffffff` + subtle slate dot-grid) where dark obsidian trading cards sit with neutral 1px borders, 4-corner `<NodeResizer />` handles with persisted custom dimensions, 2 clean visual states (Full Interactive ↔ Compact Overview), zoom-compensated `>=24px` controls even below 50% zoom, and parallel What-If strategy branching.
+2. **True Dynamic Generative UI (`genui-app`) + Zero-Latency Slash Commands (`⌘K` / `/`):**
+   - Instant `/` slash commands (`/compare $SOL $ETH $JUP`, `/ai-meme`, `/compare rwa`, `/whale $SOL`, `/save`, `/load`, `/reset`) and natural-language fast-paths mount live multi-token comparison grids (3 ticking mini-charts + RSI-14 + Top-10 Holders) and whale spike radars in milliseconds.
+   - For bespoke multi-constraint financial scenarios (*leverage/borrow carry + liquidation price + living expenses + VND conversion, DCA dip ladders, or connected wallet stress tests*), **DeepSeek V4.1 Flash (`deepseek-flash`)** queries live CoinGecko Pro, Solana RPC, and Jupiter tools first, then synthesizes a brand-new declarative interactive **Micro-App** executed by a **zero-`eval` recursive-descent formula AST engine** — supporting **in-place evolution (`update_genui`)** on follow-up prompts.
+3. **Deep Solana-Native Custody & Execution Intelligence:**
+   - Direct Solana Mainnet JSON-RPC `jsonParsed` decoding (`SPL Token` vs `Token-2022` `permanentDelegate`, `transferFeeConfig`, `mintAuthority`, `freezeAuthority`), live **Mainnet Wallet Portfolio Inspector** (`Phantom` / `Solflare` / `Backpack` + 1-click watch addresses feeding real holdings into an AI Micro-App), and live **Jupiter v1** multi-hop routing + unsigned `VersionedTransaction` swap preparation.
 
 ---
 
 ## Live Production Screenshots
 
-### 1. Unified Spatial Whiteboard & Dynamic AI Micro-App
-*Live `SOL/USDC` candlestick card chained to an AI-synthesized `genui-app` Micro-App with inline sliders, live KPIs, mini payoff curve, stacked Right Inspector, and 1-click Judge Demo Flows.*
+### 1. Default 3-Pane Dockview Tiling Dashboard (`Lưới` / Grid at 100% Zoom)
+*Readable 3-pane default Solana terminal (`SOL / USDC` TradingView candlestick chart, live Order-Flow & Jupiter Swap, and 5-tab CoinGecko Transactions/Holders/Markets drawer), clean single-row 44px top bar, consolidated `ⓘ` Data Sources popover, and collapsible Right Sidebar (`AI` | `Lưu`).*
 
-![Unified Spatial Whiteboard & AI Micro-App](public/screenshots/03-whiteboard-genui.png)
+![Default 3-Pane Dockview Trading Dashboard](public/screenshots/01-dockview-dashboard.png)
 
-### 2. Style 2 Maximized Dynamic AI Micro-App Window
-*Expanded interactive Micro-App featuring custom sliders, adaptive KPI grid, liquidation risk gauge & alert banners, multi-row Scenario Matrix Table (including VND conversion), interactive Recharts payoff curve, collapsible Live Formula Audit, and zero-overlap compact Chat Dock.*
+### 2. Zero-Latency Slash Commands & Live Multi-Token Compare Tab (`/compare $SOL $ETH $JUP`)
+*Radix Portal + `cmdk` command palette (`⌘K` sortable market table + `/` slash commands with reliable click-outside dismissal) spawning a live side-by-side multi-token comparison tab with ticking mini-charts, Wilder RSI-14, Vol/TVL, Top-10 Holders, and verifiable source links.*
 
-![Style 2 Maximized Dynamic AI Micro-App Window](public/screenshots/04-maximized-genui-app.png)
+![Live Multi-Token Compare Tab via Slash Command](public/screenshots/02-compare-command-bar.png)
 
-### 3. Style 2 Maximized TradingView & CoinGecko Terminal
-*Full `lightweight-charts` OHLCV candlestick & volume chart (`1m`–`1d`), 5 CoinGecko tabs (`Transactions`, `Top Holders`, `Pools & Markets`, `About & Tokenomics`, `Solana Screener`), Token-2022 Safety X-Ray, and live Jupiter Swap widget — scroll down on the chart or header to shrink back to the Whiteboard.*
+### 3. Crisp White Spatial Whiteboard (`Bảng` / Board View)
+*Clean white `#ffffff` React Flow canvas with subtle slate dot-grid, elevated dark trading cards with neutral 1px borders (zero category neon glow), 4-corner `<NodeResizer />` drag handles, zoom-compensated controls, and What-If strategy branching.*
 
-![Style 2 Maximized TradingView & CoinGecko Terminal](public/screenshots/01-maximized-terminal.png)
-
-### 4. Live Solana Mainnet Wallet RPC Inspector
-*Direct Solana Mainnet RPC `getBalance` + SPL & Token-2022 `getTokenAccountsByOwner` priced live via CoinGecko Pro `/simple/token_price/solana`, with 1-click `"Simulate Holdings in AI Micro-App"` launch.*
-
-![Live Solana Mainnet Wallet RPC Inspector](public/screenshots/02-solana-wallet-rpc.png)
+![Crisp White Spatial Whiteboard View](public/screenshots/03-white-board-view.png)
 
 ---
 
@@ -44,14 +44,15 @@ Most crypto tools trap traders between rigid single-token terminals and text-onl
 
 ```mermaid
 flowchart LR
-  User["Trader / Quant Researcher"] --> UI["Spatial Whiteboard & Terminal (Next.js 16 + React Flow + Dagre + lightweight-charts)"]
-  UI --> A2UI["Google A2UI v1.0 Bridge (src/whiteboard/a2ui-bridge.ts)"]
-  UI --> API["Next.js 16 Server Route Handlers (src/app/api/**)"]
+  User["Trader / Quant Researcher"] --> Shell["Dual-Mode Workbench (Dockview Tiling Grid + White React Flow Board)"]
+  Shell --> State["Zustand Store + React Query + Live 1s Tick Hub"]
+  Shell --> A2UI["Google A2UI v1.0 Bridge (src/whiteboard/a2ui-bridge.ts)"]
+  Shell --> API["Hardened Next.js 16 Route Handlers (Rate-Limited + Edge Cached)"]
 
   API --> CG["CoinGecko Analyst Pro API + Public GeckoTerminal Fallback"]
   API --> RPC["Solana Mainnet JSON-RPC (SPL / Token-2022 + Wallet Balances)"]
-  API --> JUP["Jupiter Swap v1 API (Multi-Hop Quotes & Unsigned Swap Tx)"]
-  API --> LLM["DeepSeek V4.1 Flash ReAct Agent (src/lib/agent-genui.ts)"]
+  API --> JUP["Jupiter Swap v1 API (Coalesced 1s Ticks, Quotes & Unsigned Swap Tx)"]
+  API --> LLM["Modular DeepSeek V4.1 Flash Planner (src/lib/genui/*)"]
 
   LLM --> Tools["4 Live Evidence Tools (Pools, On-Chain Risk, Jupiter Quote, 90d OHLCV Vol)"]
   Tools --> CG
@@ -61,63 +62,68 @@ flowchart LR
   LLM --> Spec["Declarative GenUiAppSpec JSON (Inputs, Computed Vars, 6 Widget Types)"]
   Spec --> GenUI["Zero-eval Safe Formula AST Engine (src/lib/genui-engine.ts)"]
   CG --> GenUI
-  CG --> Quant["Deterministic Quant Engine (src/lib/quant-pro.ts: 1,000-Path Block-Bootstrap MC, VaR/CVaR)"]
+  CG --> Quant["Seeded Quant Engine (src/lib/quant-pro.ts: 1,000-Path Block-Bootstrap MC, VaR/CVaR)"]
 
-  GenUI --> UI
-  Quant --> UI
-  A2UI --> UI
+  GenUI --> Shell
+  Quant --> Shell
+  A2UI --> Shell
 ```
+
+---
+
+## Frontend Architecture & Design System
+
+- **Unified Design Tokens (`src/app/globals.css`):** Standardized `:root` + Tailwind `@theme inline` tokens — 4 matte obsidian surfaces (`--surface-0` `#090b10` → `--surface-3` `#1d2536`), unified structural `--border` (`rgba(255,255,255,0.08)`), single sky brand `--accent` (`#38bdf8`), strict semantic `--up` (`#22c55e`) / `--down` (`#ef4444`) reserved exclusively for prices/orders/PnL, consistent `:focus-visible` keyboard rings, and strict `>=11px` minimum typography scale across the entire UI.
+- **Battle-Tested UI & State Primitives:**
+  - `dockview` (`.dockview-theme-daneon`: 32px tab headers, 1px splitters, tabular-nums, zero glow) for the primary tiling workspace.
+  - `@radix-ui/react-{popover,tooltip,dropdown-menu,dialog,tabs}` + `cmdk` for accessible portaled popovers, `⌘K` sortable market picker (`aria-sort` + `th[scope="col"]`), `/` slash command palette, and reliable outside-click dismissal even over React Flow's `d3-zoom` canvas.
+  - `zustand` (`src/store/workbenchStore.ts`) + `@tanstack/react-query` (`src/components/Providers.tsx`) + `sonner` toast notifications.
+  - **Centralized 1s Live Tick Hub (`src/lib/live-tick-hub.ts`):** Ref-counted per-mint subscriber hub backed by `useSyncExternalStore` that automatically pauses polling when `document.visibilityState === "hidden"` or subscriber count drops to zero.
+  - **Consolidated Data Transparency (`src/components/ui/ProvenancePopover.tsx` & `PanelState.tsx`):** Every data pane exposes a single `24×24` `ⓘ` provenance button listing clickable CoinGecko/GeckoTerminal/Solscan/Jupiter verification links with live `"Updated Xs ago"` timestamps, plus uniform `loading` / `empty` / `error` / `stale` states with retry.
+- **Clean Modular Codebase:**
+  - `src/panels/*` (`PanelRenderer`, `terminal/TerminalPanel`, `compare/ComparePanel`, `whale/WhalePanel`, `genui/GenUiPanel`, `quant/QuantPanel`) — shared panel components rendered identically inside Dockview panes and Whiteboard nodes.
+  - `src/components/workbench/right/*` (`RightSidebar`, `RightAiChatPane`, `RightSavedPane`) — clean 2-tab (`AI` | `Lưu`) collapsible right drawer.
+  - `src/lib/genui/*` (`types`, `intent`, `tools`, `presets`, `materialize`, `heuristics`, `llm-planner`) + slim `src/lib/agent-genui.ts` orchestrator.
 
 ---
 
 ## How CoinGecko API Is Used
 
-All CoinGecko requests execute **server-side** through Next.js 16 Route Handlers (`x-cg-pro-api-key` is never sent to the browser), with per-resource in-memory TTL caching and automatic fallback to the public GeckoTerminal Solana Onchain API when no Pro key is configured (`COINGECKO_API_TIER=auto`).
+All CoinGecko requests execute **server-side** through Next.js 16 Route Handlers (`x-cg-pro-api-key` never leaves the server), protected by in-memory TTL caches, Vercel edge `Cache-Control` (`s-maxage` + `stale-while-revalidate`) headers, and automatic public GeckoTerminal fallback (`COINGECKO_API_TIER=auto`).
 
-| App Route / Module | CoinGecko / GeckoTerminal Upstream Endpoint(s) | Pro-Exclusive / Special Features | TTL Cache & Purpose |
+| Live App Route | CoinGecko / GeckoTerminal Upstream Endpoint(s) | Pro-Exclusive / Special Features | Caching & Role |
 | :--- | :--- | :--- | :--- |
-| `src/lib/coingecko.ts` & `/api/pools` | `GET /onchain/pools/megafilter?networks=solana&sort=h24_volume_usd_desc&reserve_in_usd_min=50000`, `/onchain/networks/solana/trending_pools`, `/onchain/search/pools?network=solana` | **Pro-exclusive `/pools/megafilter`** for liquidity-screened Top Solana DEX pools (auto-falls back to `/networks/solana/pools`) | `60s` TTL — powers Pool Watchlist, presets (`top-solana`, `rwa`, `meme`), and Agent discovery |
-| `src/lib/coingecko.ts` & `/api/ohlcv` | `GET /onchain/networks/solana/pools/{pool}/ohlcv/day?aggregate=1&limit=90&currency=usd` | Full 90-day daily USD OHLCV history | `120s` TTL — feeds 90d volatility `σ`, Block-Bootstrap Monte Carlo (`quant-pro.ts`), and RWA Basket backtests |
-| `src/lib/coingecko.ts` & `/api/token-intel` | `GET /onchain/networks/solana/tokens/{mint}/info` + `/onchain/networks/solana/pools/{pool}/trades` | GT trust score, verification, honeypot flags, categories, whale & anomalous trade tape | `120s` TTL — combined with Solana RPC Mint/Freeze/Token-2022 bytecode audit |
-| `/api/terminal/candles` | `GET /onchain/networks/solana/pools/{pool}/ohlcv/{minute\|hour\|day}?aggregate={1\|5\|15\|1\|4\|1}` | Live multi-timeframe OHLCV (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`) | `30s–120s` TTL — renders interactive TradingView `lightweight-charts` candlesticks & mini-chart cards |
-| `/api/terminal/pool-full` | `GET /onchain/networks/solana/pools/{pool}?include=base_token,quote_token,dex` + `GET /coins/{id}?localization=false&tickers=false&market_data=true` | Merges live DEX pool telemetry (reserve, FDV, multi-window txns/vol) with CoinGecko Coin Overview (ATH/ATL, rank, description, links) | `30s` pool / `60s` coin overview TTL — powers `About & Tokenomics` tab & right-hand terminal stats |
-| `/api/terminal/trades-holders` | `GET /onchain/networks/solana/tokens/{mint}/top_holders?holders=40`, `/pools/{pool}/trades`, `/tokens/{mint}/pools` | **Pro-exclusive `/tokens/{mint}/top_holders`** (falls back cleanly to Solana RPC `getTokenLargestAccounts`) | `30s` trades / `90s` holders & related pools TTL — powers `Transactions`, `Top Holders`, and `Pools & Markets` tabs |
-| `/api/terminal/markets` | `GET /coins/markets?vs_currency=usd&category=solana-ecosystem&per_page=40&sparkline=true&price_change_percentage=1h,24h,7d` | Live Solana Ecosystem, RWA & Meme market screener with embedded 7-day sparklines | `60s` TTL — powers the `Solana Screener` tab |
-| `src/lib/solana-wallet-rpc.ts` & `/api/solana-wallet` | `GET /simple/token_price/solana?contract_addresses=...`, `/onchain/simple/networks/solana/token_price/{mints}`, `/onchain/networks/solana/tokens/multi/{mints}` | **Pro batch `/simple/token_price/solana`** + Onchain token price & unknown-mint metadata enrichment | `30s` TTL — prices live SPL & Token-2022 mainnet wallet holdings in USD |
+| `GET /api/pools` (`src/lib/coingecko.ts`) | `GET /onchain/pools/megafilter?networks=solana&sort=h24_volume_usd_desc&reserve_in_usd_min=50000`, `/onchain/networks/solana/trending_pools`, `/onchain/search/pools?network=solana` | **Pro-exclusive `/pools/megafilter`** for liquidity-screened Solana pools (falls back to `/networks/solana/pools`) | `60s` memory TTL · `s-maxage=20, swr=40` — Watchlist, `⌘K` picker, and Agent pool discovery |
+| `GET /api/terminal/candles` | `GET /onchain/networks/solana/pools/{pool}/ohlcv/{minute\|hour\|day}?aggregate={1\|5\|15\|1\|4\|1}` | Live multi-timeframe OHLCV (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`) | `30s–120s` TTL · `s-maxage=15, swr=30` — TradingView `lightweight-charts` candlesticks & mini-charts |
+| `GET /api/terminal/pool-full` | `GET /onchain/networks/solana/pools/{pool}?include=base_token,quote_token,dex` + `GET /coins/{id}?localization=false&tickers=false&market_data=true` | Merges live DEX pool telemetry (TVL, FDV, multi-window txns/vol) with CoinGecko Coin Overview (ATH/ATL, rank, description, links) | `30s`/`60s` TTL · `s-maxage=15, swr=30` — `About & Tokenomics` tab & Order-Flow stats |
+| `GET /api/terminal/trades-holders` | `GET /onchain/networks/solana/tokens/{mint}/top_holders?holders=40`, `/pools/{pool}/trades`, `/tokens/{mint}/pools` | **Pro-exclusive `/tokens/{mint}/top_holders`** (falls back to Solana RPC `getTokenLargestAccounts`) | `30s`/`90s` TTL · `s-maxage=10, swr=20` — `Transactions`, `Top Holders`, and `Pools & Markets` tabs |
+| `GET /api/terminal/markets` | `GET /coins/markets?vs_currency=usd&category=solana-ecosystem&per_page=40&sparkline=true&price_change_percentage=1h,24h,7d` | Live Solana Ecosystem, RWA & Meme market screener with 7-day sparklines | `60s` TTL · `s-maxage=20, swr=40` — `⌘K` screener table & `Solana Screener` tab |
+| `GET /api/terminal/compare` | Parallel pool discovery + 15m OHLCV (`36` bars) + CoinGecko token info + Solana RPC | Computes live **Wilder RSI-14**, Vol/TVL, Top-10 Holders & Token-2022 badges across 2–4 tokens or `ai-meme` / `rwa` / `top` presets | `30s` TTL · `s-maxage=15, swr=30` — `/compare` & `/ai-meme` multi-token grid |
+| `GET /api/terminal/cross-intel` | Parallel 15m OHLCV (`48` bars) + live trades tape + CoinGecko coin overview | Detects Top-3 volatility/volume spike candles, aggregates Top-3 net-accumulating whale makers, and links verifiable catalysts | `30s` TTL · `s-maxage=20, swr=40` — `/whale` cross-tab spike radar |
+| `GET /api/solana-wallet` (`src/lib/solana-wallet-rpc.ts`) | `GET /simple/token_price/solana?contract_addresses=...`, `/onchain/simple/networks/solana/token_price/{mints}`, `/onchain/networks/solana/tokens/multi/{mints}` | **Pro batch `/simple/token_price/solana`** + unknown-mint metadata enrichment | `30s` TTL — live USD valuation of SPL & Token-2022 mainnet wallet holdings |
+| `GET /api/quant` & `POST /api/whiteboard-plan` | Server-side `fetchPoolOhlcv90d` (`90d` daily OHLCV) & `fetchTokenSafetyAndTrades` via `src/lib/coingecko.ts` | Feeds 90d volatility `σ`, Block-Bootstrap Monte Carlo, RWA Basket backtests, and Agent ReAct evidence tools | `120s` internal TTL (replaces retired legacy `/api/ohlcv`, `/api/side-question`, `/api/token-intel` routes) |
 
 ---
 
-## How Solana Is Used
+## How Solana & Backend Hardening Work
 
-DaNeon integrates directly with **Solana Mainnet** at the account, token-extension, wallet, and DEX execution layers:
-
-- **Direct Solana Mainnet JSON-RPC Bytecode Auditing (`src/lib/solana-onchain.ts`, `/api/solana-intel`):**
-  - Calls `getAccountInfo` (`encoding: "jsonParsed"`) directly on any Solana mint to classify `SPL Token` (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) vs **Token-2022** (`TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`), auditing `mintAuthority`, `freezeAuthority`, and Token-2022 extensions including **`permanentDelegate`** (critical for tokenized equities/RWAs like `NVDAx` or `PYUSD`) and **`transferFeeConfig`**.
-  - Calls `getTokenLargestAccounts` to compute real on-chain top-holder concentration alongside CoinGecko Pro's `/top_holders` and `gt_score`.
-- **Live Mainnet Wallet Portfolio Inspector (`src/lib/solana-wallet-rpc.ts`, `/api/solana-wallet`, `WalletConnectPopover.tsx`):**
-  - Supports browser wallet connection (**Phantom**, **Solflare**, **Backpack**) plus an instant **Mainnet Watch Address** inspector (with 1-click verified mainnet demo wallets like `toly.sol` and `Binance Solana Vault`).
-  - Executes parallel `getBalance` + dual `getTokenAccountsByOwner` queries across both `SPL Token` and `Token-2022` programs, aggregates holdings per mint, prices them live via CoinGecko Pro, and lets users launch **`Simulate Holdings in AI Micro-App`** in one click.
-- **Jupiter v1 Live Multi-Hop Routing & Unsigned Swap Preparation (`/api/jupiter-quote`, `/api/jupiter-swap`):**
-  - Queries `https://lite-api.jup.ag/swap/v1/quote` to compare real multi-hop Jupiter price impact and route hops against single-pool constant-product AMM slippage.
-  - Builds unsigned Solana `VersionedTransaction` payloads via `https://lite-api.jup.ag/swap/v1/swap` (`wrapAndUnwrapSol: true`, `dynamicComputeUnitLimit: true`, `prioritizationFeeLamports: "auto"`) for client-side wallet signing — private keys never touch the server.
-- **Solana-Specific LP Risk Modeling (`SOL-LP` Compounding Drawdown):**
-  - Models the compound risk unique to SOL-paired pools (e.g., `TOKEN/SOL` on Raydium/Orca/Meteora) where a SOL crash simultaneously slashes quote-asset USD value and accelerates CLMM out-of-range impermanent loss, contrasting unhedged exposure against PAXG/USDC hedge shifts.
+- **Direct Solana Mainnet JSON-RPC Auditing (`src/lib/solana-onchain.ts`, `GET /api/solana-intel`):** Calls `getAccountInfo` (`jsonParsed`) to classify `SPL Token` vs **Token-2022** extensions (`permanentDelegate`, `transferFeeConfig`, `mintAuthority`, `freezeAuthority`) and `getTokenLargestAccounts` for on-chain holder concentration.
+- **Live Mainnet Wallet Portfolio Inspector (`GET /api/solana-wallet`, `WalletConnectPopover.tsx`):** Connects browser wallets (**Phantom**, **Solflare**, **Backpack**) or inspects any Mainnet base58 pubkey (including 1-click watch wallets like `toly.sol`) via parallel `getBalance` + dual `getTokenAccountsByOwner` (SPL + Token-2022), launching a custom wallet stress Micro-App in 1 click.
+- **Jupiter v1 Coalesced Ticks, Routing & Unsigned Swap Builder (`GET /api/terminal/tick`, `GET /api/jupiter-quote`, `POST /api/jupiter-swap`):**
+  - `/api/terminal/tick` uses **server-side per-mint in-flight promise coalescing** + `900ms` shared cache + `Cache-Control: public, s-maxage=1, stale-while-revalidate=2` so concurrent clients share a single upstream Jupiter slot quote.
+  - `/api/jupiter-swap` builds unsigned Solana `VersionedTransaction` payloads (`wrapAndUnwrapSol: true`, `dynamicComputeUnitLimit: true`, `prioritizationFeeLamports: "auto"`) for client-side wallet signing — private keys never touch the server.
+- **API Hardening & Abuse Guards (`src/lib/rate-limit.ts`):**
+  - Sliding-window in-memory IP rate limiter (`24 req/min` per client IP returning HTTP `429` with `Retry-After`) + `2,000`-character prompt length guard (HTTP `400`) on `POST /api/whiteboard-plan` before invoking LLM/heuristics.
+  - Legacy unused v1/v2 routes (`/api/ohlcv`, `/api/side-question`, `/api/token-intel`) removed cleanly; only active production endpoints remain.
 
 ---
 
 ## How True Dynamic Generative UI & Google A2UI v1.0 Work
 
-### Strict Quant / LLM Separation (Zero Hallucinated Math)
-1. **Evidence-First ReAct Gathering (`src/lib/agent-genui.ts`):** When a user asks a bespoke question in English or Vietnamese (*e.g., borrowing USDC against 80 SOL, deploying CLMM LP, withdrawing $200/mo living expenses, and computing liquidation price + 90d VND PnL*), DeepSeek V4.1 Flash invokes up to 4 live server tools (`search_coingecko_pools`, `inspect_token_and_onchain_risk`, `check_jupiter_execution`, `analyze_ohlcv_volatility_90d`) before proposing any UI.
-2. **Declarative Micro-App Synthesis (`GenUiAppSpec`):** The LLM never hardcodes calculated outcomes. Instead, it outputs a Zod-validated declarative JSON specification (`inputs`, `computed`, and up to 6 widget primitives: `kpi-grid`, `alert`, `gauge`, `scenario-table`, `chart`, `breakdown`) using declarative math formulas. If `evaluateGenUiApp` flags any formula issue, the agent runs an automatic repair turn so shipped Micro-Apps land with **0 formula errors**.
-3. **Zero-`eval` Safe Formula AST Engine (`src/lib/genui-engine.ts`):**
-   - Custom recursive-descent tokenizer, parser, and AST evaluator (zero `eval`, zero `new Function`).
-   - Enforces security guardrails: rejects `.`, quotes, `;`, assignment `=`, and forbidden identifiers (`constructor`, `prototype`, `window`, `globalThis`, `process`), enforces a **300-token cap** and **40-level AST depth cap**, returns `0` on div/mod-by-0, and sanitizes all outputs to finite numbers.
-   - Exposes **14 safe math/finance built-ins** (`min`, `max`, `abs`, `sqrt`, `pow`, `round`, `floor`, `ceil`, `log`, `exp`, `clamp`, `if`, `pct`, `safeDiv`) and **16 live CoinGecko market variables** (`spotPrice`, `price`, `tvl`, `reserveUsd`, `vol24h`, `volume24hUsd`, `feeBps`, `feeRate`, `baseApr`, `change24h`, `fdv`, `marketCap`, `sigmaAnnual`, `high30d`, `low30d`, `usdToVnd`).
-   - Re-evaluates `computed` variables inside every `scenario-table` row and every `chart` sweep point so dragging any slider updates KPIs, risk alerts, gauges, matrices, and curves instantaneously at 60fps.
-   - Supports **in-place evolution (`action: "update_genui"`)**: follow-up prompts inspect the active `genUiApp` JSON on the board and upgrade it in place while preserving compatible user slider values.
-4. **Seeded Quantitative Engine (`src/lib/quant-pro.ts`):** Powers CLMM & RWA analytical cards with deterministic `mulberry32` PRNG, **1,000-path circular block-bootstrap Monte Carlo** over real 90-day CoinGecko log-returns (preserving fat tails & volatility clustering), exact Uniswap v3 / CLMM position valuation, 95% VaR/CVaR, Sharpe/Sortino, and multi-asset correlation matrices.
-5. **Google A2UI v1.0 Protocol Bridge (`src/whiteboard/a2ui-bridge.ts`):** Translates the live Whiteboard DAG into spec-compliant Google A2UI v1.0 messages (`createSurface`, `updateDataModel` at `/nodes/<id>` and `/edges`, and `updateComponents` with `@path` bindings and strict UAX #31 ASCII identifiers), inspectable live in the Right Inspector's `Saved & A2UI` tab and downloadable via `Export`.
+1. **Evidence-First ReAct Gathering (`src/lib/genui/*`):** DeepSeek V4.1 Flash runs up to 4 live server tools (`search_coingecko_pools`, `inspect_token_and_onchain_risk`, `check_jupiter_execution`, `analyze_ohlcv_volatility_90d`) before proposing any panel or Micro-App.
+2. **Zero-`eval` Safe Formula AST Engine (`src/lib/genui-engine.ts`):** Custom recursive-descent tokenizer, parser, and AST evaluator (zero `eval`, zero `new Function`), rejecting `.`, quotes, `;`, assignment `=`, and forbidden globals (`constructor`, `prototype`, `window`, `globalThis`, `process`), capped at **300 tokens** and **40 AST depth**, with **14 safe math/finance built-ins** (`min`, `max`, `abs`, `sqrt`, `pow`, `round`, `floor`, `ceil`, `log`, `exp`, `clamp`, `if`, `pct`, `safeDiv`) and **16 live CoinGecko market variables** (`spotPrice`, `tvl`, `vol24h`, `feeRate`, `baseApr`, `sigmaAnnual`, `high30d`, `low30d`, `usdToVnd`, etc.).
+3. **Seeded Quantitative Engine (`src/lib/quant-pro.ts`):** Deterministic `mulberry32` PRNG, **1,000-path circular block-bootstrap Monte Carlo** on real 90-day CoinGecko log-returns, exact CLMM valuation, 95% VaR/CVaR, Sharpe/Sortino, and multi-asset correlation matrices.
+4. **Google A2UI v1.0 Protocol Bridge (`src/whiteboard/a2ui-bridge.ts`):** Emits spec-compliant `createSurface`, `updateDataModel` (`/nodes/<id>`, `/edges`), and `updateComponents` (`@path` bindings + strict UAX #31 identifiers), inspectable in the Right Sidebar's `Lưu` / `Saved & A2UI` tab and exportable as JSON.
 
 ---
 
@@ -132,7 +138,7 @@ pnpm install
 cp .env.example .env.local
 ```
 
-Configure `.env.local` (already gitignored — **never commit `.env.local` or real API keys**):
+Configure `.env.local` (gitignored — **never commit `.env.local` or real API keys**):
 
 ```bash
 # CoinGecko Analyst Pro API (optional: leave blank to run live on public GeckoTerminal Onchain API)
@@ -153,22 +159,25 @@ LLM_THINKING=disabled
 ```bash
 pnpm dev
 ```
-Open [http://localhost:3000](http://localhost:3000). Try the **Demo Flows ▾** menu in the top-left whiteboard toolbar or click **Connect Wallet** -> **toly.sol** to test live Solana Mainnet RPC + CoinGecko Pro + Dynamic GenUI immediately.
+Open [http://localhost:3000](http://localhost:3000). Press `⌘K` to search live Solana markets, type `/` to run `/compare $SOL $ETH $JUP` or `/whale $SOL`, flip `Lưới` ↔ `Bảng` to switch between Dockview Tiling and the White Spatial Whiteboard, or click **Connect Wallet** → **toly.sol** to inspect live Solana Mainnet RPC holdings.
 
 ### 3. Tests, Lint & Production Build
 ```bash
-pnpm test              # Vitest unit suite: 36/36 tests (genui-engine, quant-pro, a2ui-bridge)
-pnpm run lint          # ESLint across the full codebase
-pnpm exec tsc --noEmit # Strict TypeScript type-check
+pnpm test              # Vitest unit suite: 58/58 tests across 6 suites
+pnpm run lint          # ESLint across the full codebase (0 errors, 0 warnings)
+pnpm exec tsc --noEmit # Strict TypeScript type-check (0 errors)
 pnpm run build         # Production Next.js 16 build
 pnpm run start         # Run production server
 ```
 
 | Test Suite | Coverage |
 | :--- | :--- |
-| `src/lib/__tests__/genui-engine.test.ts` (14 tests) | Safe recursive-descent AST evaluator, security blocks, token/depth limits, LLM normalization, 8 `en-US` formats (incl. VND), per-row/per-point `computed` sweeps, `update_genui` value carry-over, fallback specs, and null-pool resilience |
+| `src/lib/__tests__/genui-engine.test.ts` (14 tests) | Safe zero-`eval` AST evaluator, security blocks, token/depth limits, LLM normalization, 8 `en-US` formats (incl. VND), per-row/per-point `computed` sweeps, `update_genui` carry-over, fallback specs, and null-pool resilience |
 | `src/lib/__tests__/quant-pro.test.ts` (16 tests) | Seeded `mulberry32` PRNG, exact CLMM valuation, 1,000-path block-bootstrap Monte Carlo, multi-asset timestamp alignment, VaR/CVaR, correlation matrix, and `/api/quant` validation |
-| `src/lib/__tests__/a2ui-bridge.test.ts` (6 tests) | Google A2UI v1.0 `createSurface`/`updateDataModel`/`updateComponents` serialization, UAX #31 ID sanitization & collision deduplication, `genui-app`/`custom-calc`/`pool-root` bindings, and Dagre bounding-box non-overlap (`LR` & `TB`) |
+| `src/lib/__tests__/commands.test.ts` (9 tests) | Wilder RSI-14 calculation, `/` slash-command parsing (`/compare`, `/ai-meme`, `/whale`, `/save`, `/load`, `/reset`), VI/EN natural fast-path detection with bespoke guardrails, and SSR-safe workspace persistence |
+| `src/lib/__tests__/rate-limit.test.ts` (7 tests) | Sliding-window IP rate limiter, window expiry reset, separate IP bucket isolation, bounded pruning, client IP header parsing, and prompt-length input guard |
+| `src/lib/__tests__/a2ui-bridge.test.ts` (6 tests) | Google A2UI v1.0 `createSurface`/`updateDataModel`/`updateComponents` serialization, UAX #31 ID sanitization & collision deduplication, `genui-app`/`custom-calc`/`pool-root` bindings, and Dagre non-overlap (`LR` & `TB`) |
+| `src/lib/__tests__/agent-genui-intent.test.ts` (6 tests) | Zero-network VI/EN intent classification (compare, whale, borrow/leverage, DCA, RWA basket, LP), parameter extraction, deterministic GenUI builder formula validation, `update_genui` materialization, and JSON extraction |
 
 ---
 
