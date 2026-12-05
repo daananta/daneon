@@ -15,10 +15,13 @@ import {
   normalizeNodeParams,
   sanitizeNodeId,
 } from "@/whiteboard/layout";
+import type { ExecutionFlowConfig } from "@/lib/execution-flow";
 import type {
   AgentToolStep,
   WhiteboardGraphState,
 } from "@/whiteboard/types";
+
+export const maxDuration = 60;
 
 const NodeKindSchema = z.enum([
   "pool-root",
@@ -31,6 +34,7 @@ const NodeKindSchema = z.enum([
   "genui-app",
   "whale-catalyst",
   "multi-compare",
+  "execution-flow",
 ]);
 
 const MultiCompareConfigSchema = z.object({
@@ -96,6 +100,7 @@ const NodeItemSchema = z.object({
   genUiValues: z.record(z.number()).optional(),
   compareConfig: MultiCompareConfigSchema.optional(),
   whaleConfig: WhaleCatalystConfigSchema.optional(),
+  executionFlowConfig: z.unknown().optional(),
   position: z
     .object({
       x: z.number(),
@@ -154,6 +159,13 @@ function parseIncomingGraph(
         ...(n.genUiValues ? { genUiValues: n.genUiValues } : {}),
         ...(n.compareConfig ? { compareConfig: n.compareConfig } : {}),
         ...(n.whaleConfig ? { whaleConfig: n.whaleConfig } : {}),
+        ...(n.executionFlowConfig &&
+        typeof n.executionFlowConfig === "object"
+          ? {
+              executionFlowConfig:
+                n.executionFlowConfig as ExecutionFlowConfig,
+            }
+          : {}),
         ...(n.position ? { position: n.position } : {}),
         ...(n.width !== undefined ? { width: n.width } : {}),
         ...(n.height !== undefined ? { height: n.height } : {}),

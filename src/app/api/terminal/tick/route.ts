@@ -8,6 +8,9 @@ const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 const DEFAULT_SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com";
 const TICK_CACHE_TTL_MS = 900;
 const TICK_CACHE_CONTROL = "public, s-maxage=1, stale-while-revalidate=2";
+const COINGECKO_FALLBACK_CACHE_TTL_MS = 15_000;
+const COINGECKO_FALLBACK_CACHE_CONTROL =
+  "public, s-maxage=15, stale-while-revalidate=30";
 const JUPITER_TIMEOUT_MS = 2_800;
 const RPC_DECIMALS_TIMEOUT_MS = 2_000;
 const COINGECKO_TIMEOUT_MS = 3_500;
@@ -336,8 +339,12 @@ export async function GET(request: NextRequest) {
   const cacheKey = resolvedMint || effectivePool || symbol;
   const cached = tickCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
+    const cacheControl =
+      cached.data.source === "CoinGecko Pro"
+        ? COINGECKO_FALLBACK_CACHE_CONTROL
+        : TICK_CACHE_CONTROL;
     return NextResponse.json(cached.data, {
-      headers: { "Cache-Control": TICK_CACHE_CONTROL },
+      headers: { "Cache-Control": cacheControl },
     });
   }
 
@@ -373,9 +380,13 @@ export async function GET(request: NextRequest) {
       }
 
       if (result) {
+        const ttlMs =
+          result.source === "CoinGecko Pro"
+            ? COINGECKO_FALLBACK_CACHE_TTL_MS
+            : TICK_CACHE_TTL_MS;
         tickCache.set(cacheKey, {
           data: result,
-          expiresAt: Date.now() + TICK_CACHE_TTL_MS,
+          expiresAt: Date.now() + ttlMs,
         });
       }
 
@@ -396,7 +407,12 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const responseCacheControl =
+    payload.source === "CoinGecko Pro"
+      ? COINGECKO_FALLBACK_CACHE_CONTROL
+      : TICK_CACHE_CONTROL;
+
   return NextResponse.json(payload, {
-    headers: { "Cache-Control": TICK_CACHE_CONTROL },
+    headers: { "Cache-Control": responseCacheControl },
   });
 }

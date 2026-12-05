@@ -4,6 +4,8 @@ import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
 import type { TerminalCandle } from "@/terminal/types";
 
+export const maxDuration = 60;
+
 export interface MultiCompareItem {
   pool: SolanaPool;
   candles: TerminalCandle[];

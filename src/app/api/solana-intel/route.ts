@@ -5,6 +5,8 @@ import {
   fetchSolanaMintOnChainIntel,
 } from "@/lib/solana-onchain";
 
+export const maxDuration = 60;
+
 export async function GET(request: NextRequest) {
   const sp = request.nextUrl.searchParams;
   const mint = (sp.get("mint") || "").trim();

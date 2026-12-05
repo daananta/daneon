@@ -21,6 +21,11 @@ export interface FocusNodeRequest {
   seq: number;
 }
 
+export interface SwapAmountPrefill {
+  amountUsd: number;
+  seq: number;
+}
+
 export const VIEW_MODE_STORAGE_KEY = "daneon_view_mode_v1";
 export const DOCK_LAYOUT_STORAGE_KEY = "daneon_dock_layout_v1";
 export const GRAPH_STORAGE_KEY = "daneon_whiteboard_graph_v2";
@@ -42,6 +47,7 @@ export interface WorkbenchStoreState {
   savedWorkspaces: SavedWorkspaceRecord[];
   activeWorkspaceName: string;
   focusNodeRequest: FocusNodeRequest | null;
+  swapAmountPrefill: SwapAmountPrefill | null;
   hydrated: boolean;
 
   setViewMode: (mode: ViewMode) => void;
@@ -62,6 +68,7 @@ export interface WorkbenchStoreState {
   setRightOpen: (open: boolean) => void;
   setRightTab: (tab: RightSidebarTab) => void;
   requestFocusNode: (nodeId: string) => void;
+  requestSwapAmountPrefill: (amountUsd: number) => void;
   setSavedWorkspaces: (workspaces: SavedWorkspaceRecord[]) => void;
   setActiveWorkspaceName: (name: string) => void;
   hydrateFromStorage: () => void;
@@ -133,6 +140,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   savedWorkspaces: [],
   activeWorkspaceName: "",
   focusNodeRequest: null,
+  swapAmountPrefill: null,
   hydrated: false,
 
   setViewMode: (mode) => {
@@ -223,6 +231,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     set({
       selectedNodeId: nodeId,
       focusNodeRequest: { nodeId, seq: prevSeq + 1 },
+    });
+  },
+
+  requestSwapAmountPrefill: (amountUsd) => {
+    if (!Number.isFinite(amountUsd)) return;
+    const clamped = Math.min(1_000_000, Math.max(1, Math.round(amountUsd)));
+    const prevSeq = get().swapAmountPrefill?.seq ?? 0;
+    set({
+      swapAmountPrefill: { amountUsd: clamped, seq: prevSeq + 1 },
     });
   },
 

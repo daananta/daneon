@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import { fetchSolanaWalletPortfolio } from "@/lib/solana-wallet-rpc";
 
+export const maxDuration = 60;
+
 export async function GET(request: NextRequest) {
   const address = (request.nextUrl.searchParams.get("address") || "").trim();
 

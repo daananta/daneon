@@ -1,0 +1,453 @@
+export const PAPER_WALLET_STORAGE_KEY = "daneon_paper_wallet_v1";
+export const INITIAL_PAPER_USDC = 1_000;
+
+const DUST_AMOUNT_EPSILON = 1e-8;
+const MAX_TRADE_HISTORY = 100;
+
+export interface PaperPosition {
+  mint: string;
+  symbol: string;
+  poolAddress: string;
+  decimals: number;
+  amount: number;
+  avgEntryPriceUsd: number;
+  costBasisUsd: number;
+  lastPriceUsd: number;
+  updatedAt: string;
+}
+
+export interface PaperTradeRecord {
+  id: string;
+  side: "buy" | "sell";
+  mint: string;
+  symbol: string;
+  inAmountUi: number;
+  inSymbol: string;
+  outAmountUi: number;
+  outSymbol: string;
+  effectivePriceUsd: number;
+  notionalUsd: number;
+  priceImpactPct: number;
+  routeLabels: string[];
+  mainnetSlot: number | null;
+  unitsConsumed: number | null;
+  realizedPnlUsd?: number;
+  timestamp: string;
+}
+
+export interface PaperWalletState {
+  usdcBalance: number;
+  positions: Record<string, PaperPosition>;
+  trades: PaperTradeRecord[];
+  createdAt: string;
+}
+
+export interface ExecutePaperBuyParams {
+  mint: string;
+  symbol: string;
+  poolAddress?: string;
+  decimals?: number;
+  usdcSpent: number;
+  tokenReceived: number;
+  priceImpactPct?: number;
+  routeLabels?: string[];
+  mainnetSlot?: number | null;
+  unitsConsumed?: number | null;
+  timestamp?: string;
+}
+
+export interface ExecutePaperSellParams {
+  mint: string;
+  symbol?: string;
+  tokenSold: number;
+  usdcReceived: number;
+  priceImpactPct?: number;
+  routeLabels?: string[];
+  mainnetSlot?: number | null;
+  unitsConsumed?: number | null;
+  timestamp?: string;
+}
+
+export type PaperExecutionResult =
+  | { ok: true; state: PaperWalletState; trade: PaperTradeRecord }
+  | { ok: false; error: string; state: PaperWalletState };
+
+export interface PaperPositionWithLive extends PaperPosition {
+  livePriceUsd: number;
+  marketValueUsd: number;
+  unrealizedPnlUsd: number;
+  unrealizedPnlPct: number;
+}
+
+export interface PaperPortfolioStats {
+  totalEquityUsd: number;
+  usdcBalance: number;
+  positionsValueUsd: number;
+  totalPnlUsd: number;
+  totalPnlPct: number;
+  realizedPnlUsd: number;
+  unrealizedPnlUsd: number;
+  positions: PaperPositionWithLive[];
+}
+
+function roundUsd(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Number(value.toFixed(4));
+}
+
+function roundQty(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Number(value.toFixed(8));
+}
+
+function makeTradeId(side: "buy" | "sell"): string {
+  return `paper_${side}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function createInitialPaperWallet(): PaperWalletState {
+  return {
+    usdcBalance: INITIAL_PAPER_USDC,
+    positions: {},
+    trades: [],
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function isValidPosition(candidate: unknown): candidate is PaperPosition {
+  if (typeof candidate !== "object" || candidate === null) return false;
+  const r = candidate as Record<string, unknown>;
+  return (
+    typeof r.mint === "string" &&
+    r.mint.length > 0 &&
+    typeof r.symbol === "string" &&
+    typeof r.poolAddress === "string" &&
+    typeof r.decimals === "number" &&
+    Number.isFinite(r.decimals) &&
+    typeof r.amount === "number" &&
+    Number.isFinite(r.amount) &&
+    r.amount > 0 &&
+    typeof r.avgEntryPriceUsd === "number" &&
+    Number.isFinite(r.avgEntryPriceUsd) &&
+    typeof r.costBasisUsd === "number" &&
+    Number.isFinite(r.costBasisUsd) &&
+    typeof r.lastPriceUsd === "number" &&
+    Number.isFinite(r.lastPriceUsd) &&
+    typeof r.updatedAt === "string"
+  );
+}
+
+function isValidTradeRecord(candidate: unknown): candidate is PaperTradeRecord {
+  if (typeof candidate !== "object" || candidate === null) return false;
+  const r = candidate as Record<string, unknown>;
+  return (
+    typeof r.id === "string" &&
+    (r.side === "buy" || r.side === "sell") &&
+    typeof r.mint === "string" &&
+    typeof r.symbol === "string" &&
+    typeof r.inAmountUi === "number" &&
+    Number.isFinite(r.inAmountUi) &&
+    typeof r.inSymbol === "string" &&
+    typeof r.outAmountUi === "number" &&
+    Number.isFinite(r.outAmountUi) &&
+    typeof r.outSymbol === "string" &&
+    typeof r.effectivePriceUsd === "number" &&
+    Number.isFinite(r.effectivePriceUsd) &&
+    typeof r.notionalUsd === "number" &&
+    Number.isFinite(r.notionalUsd) &&
+    typeof r.priceImpactPct === "number" &&
+    Number.isFinite(r.priceImpactPct) &&
+    Array.isArray(r.routeLabels) &&
+    typeof r.timestamp === "string"
+  );
+}
+
+export function loadPaperWallet(): PaperWalletState {
+  if (typeof window === "undefined") {
+    return createInitialPaperWallet();
+  }
+  try {
+    const raw = window.localStorage.getItem(PAPER_WALLET_STORAGE_KEY);
+    if (!raw) return createInitialPaperWallet();
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object") {
+      return createInitialPaperWallet();
+    }
+    const usdcBalance =
+      typeof parsed.usdcBalance === "number" &&
+      Number.isFinite(parsed.usdcBalance) &&
+      parsed.usdcBalance >= 0
+        ? roundUsd(parsed.usdcBalance)
+        : INITIAL_PAPER_USDC;
+
+    const positions: Record<string, PaperPosition> = {};
+    if (parsed.positions && typeof parsed.positions === "object") {
+      for (const [key, val] of Object.entries(
+        parsed.positions as Record<string, unknown>
+      )) {
+        if (isValidPosition(val) && val.amount >= DUST_AMOUNT_EPSILON) {
+          positions[key] = val;
+        }
+      }
+    }
+
+    const trades: PaperTradeRecord[] = Array.isArray(parsed.trades)
+      ? parsed.trades
+          .filter(isValidTradeRecord)
+          .slice(0, MAX_TRADE_HISTORY)
+      : [];
+
+    return {
+      usdcBalance,
+      positions,
+      trades,
+      createdAt:
+        typeof parsed.createdAt === "string"
+          ? parsed.createdAt
+          : new Date().toISOString(),
+    };
+  } catch {
+    return createInitialPaperWallet();
+  }
+}
+
+export function savePaperWallet(state: PaperWalletState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(PAPER_WALLET_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+export function resetPaperWallet(): PaperWalletState {
+  const fresh = createInitialPaperWallet();
+  savePaperWallet(fresh);
+  return fresh;
+}
+
+export function executePaperBuy(
+  state: PaperWalletState,
+  params: ExecutePaperBuyParams
+): PaperExecutionResult {
+  const mint = params.mint?.trim();
+  const symbol = params.symbol?.trim() || "TOKEN";
+  if (!mint) {
+    return { ok: false, error: "Invalid token mint", state };
+  }
+  if (!Number.isFinite(params.usdcSpent) || params.usdcSpent <= 0) {
+    return { ok: false, error: "USDC spend amount must be positive", state };
+  }
+  if (!Number.isFinite(params.tokenReceived) || params.tokenReceived <= 0) {
+    return { ok: false, error: "Received token amount must be positive", state };
+  }
+  if (params.usdcSpent > state.usdcBalance + 1e-4) {
+    return {
+      ok: false,
+      error: `Insufficient demo USDC balance ($${state.usdcBalance.toFixed(2)} available)`,
+      state,
+    };
+  }
+
+  const actualSpent = Math.min(params.usdcSpent, state.usdcBalance);
+  const tokenQty = roundQty(params.tokenReceived);
+  const effectivePriceUsd = actualSpent / tokenQty;
+  const timestamp = params.timestamp || new Date().toISOString();
+
+  const existing = state.positions[mint];
+  const nextAmount = roundQty((existing?.amount ?? 0) + tokenQty);
+  const nextCostBasisUsd = roundUsd((existing?.costBasisUsd ?? 0) + actualSpent);
+  const nextAvgEntryPriceUsd =
+    nextAmount > 0 ? nextCostBasisUsd / nextAmount : effectivePriceUsd;
+
+  const nextPosition: PaperPosition = {
+    mint,
+    symbol,
+    poolAddress: params.poolAddress?.trim() || existing?.poolAddress || "",
+    decimals:
+      typeof params.decimals === "number" && Number.isInteger(params.decimals)
+        ? params.decimals
+        : existing?.decimals ?? 6,
+    amount: nextAmount,
+    avgEntryPriceUsd: nextAvgEntryPriceUsd,
+    costBasisUsd: nextCostBasisUsd,
+    lastPriceUsd: effectivePriceUsd,
+    updatedAt: timestamp,
+  };
+
+  const trade: PaperTradeRecord = {
+    id: makeTradeId("buy"),
+    side: "buy",
+    mint,
+    symbol,
+    inAmountUi: roundUsd(actualSpent),
+    inSymbol: "USDC",
+    outAmountUi: tokenQty,
+    outSymbol: symbol,
+    effectivePriceUsd,
+    notionalUsd: roundUsd(actualSpent),
+    priceImpactPct: Number.isFinite(params.priceImpactPct ?? NaN)
+      ? Number(params.priceImpactPct)
+      : 0,
+    routeLabels: Array.isArray(params.routeLabels) ? params.routeLabels : [],
+    mainnetSlot:
+      typeof params.mainnetSlot === "number" ? params.mainnetSlot : null,
+    unitsConsumed:
+      typeof params.unitsConsumed === "number" ? params.unitsConsumed : null,
+    timestamp,
+  };
+
+  const nextState: PaperWalletState = {
+    ...state,
+    usdcBalance: roundUsd(Math.max(0, state.usdcBalance - actualSpent)),
+    positions: {
+      ...state.positions,
+      [mint]: nextPosition,
+    },
+    trades: [trade, ...state.trades].slice(0, MAX_TRADE_HISTORY),
+  };
+
+  return { ok: true, state: nextState, trade };
+}
+
+export function executePaperSell(
+  state: PaperWalletState,
+  params: ExecutePaperSellParams
+): PaperExecutionResult {
+  const mint = params.mint?.trim();
+  if (!mint) {
+    return { ok: false, error: "Invalid token mint", state };
+  }
+  const existing = state.positions[mint];
+  if (!existing || existing.amount < DUST_AMOUNT_EPSILON) {
+    return { ok: false, error: "No demo position held for this token", state };
+  }
+  if (!Number.isFinite(params.tokenSold) || params.tokenSold <= 0) {
+    return { ok: false, error: "Sell quantity must be positive", state };
+  }
+  if (!Number.isFinite(params.usdcReceived) || params.usdcReceived <= 0) {
+    return { ok: false, error: "USDC proceeds must be positive", state };
+  }
+  if (params.tokenSold > existing.amount + 1e-6) {
+    return {
+      ok: false,
+      error: `Insufficient demo ${existing.symbol} balance (${existing.amount} held)`,
+      state,
+    };
+  }
+
+  const actualSold = Math.min(params.tokenSold, existing.amount);
+  const soldFraction = existing.amount > 0 ? actualSold / existing.amount : 1;
+  const soldCostBasis = existing.costBasisUsd * soldFraction;
+  const usdcReceived = roundUsd(params.usdcReceived);
+  const realizedPnlUsd = roundUsd(usdcReceived - soldCostBasis);
+  const effectivePriceUsd = actualSold > 0 ? usdcReceived / actualSold : existing.lastPriceUsd;
+  const timestamp = params.timestamp || new Date().toISOString();
+  const symbol = params.symbol?.trim() || existing.symbol;
+
+  const remainingAmount = roundQty(existing.amount - actualSold);
+  const nextPositions: Record<string, PaperPosition> = { ...state.positions };
+  if (remainingAmount < DUST_AMOUNT_EPSILON) {
+    delete nextPositions[mint];
+  } else {
+    nextPositions[mint] = {
+      ...existing,
+      amount: remainingAmount,
+      costBasisUsd: roundUsd(Math.max(0, existing.costBasisUsd - soldCostBasis)),
+      lastPriceUsd: effectivePriceUsd,
+      updatedAt: timestamp,
+    };
+  }
+
+  const trade: PaperTradeRecord = {
+    id: makeTradeId("sell"),
+    side: "sell",
+    mint,
+    symbol,
+    inAmountUi: roundQty(actualSold),
+    inSymbol: symbol,
+    outAmountUi: usdcReceived,
+    outSymbol: "USDC",
+    effectivePriceUsd,
+    notionalUsd: usdcReceived,
+    priceImpactPct: Number.isFinite(params.priceImpactPct ?? NaN)
+      ? Number(params.priceImpactPct)
+      : 0,
+    routeLabels: Array.isArray(params.routeLabels) ? params.routeLabels : [],
+    mainnetSlot:
+      typeof params.mainnetSlot === "number" ? params.mainnetSlot : null,
+    unitsConsumed:
+      typeof params.unitsConsumed === "number" ? params.unitsConsumed : null,
+    realizedPnlUsd,
+    timestamp,
+  };
+
+  const nextState: PaperWalletState = {
+    ...state,
+    usdcBalance: roundUsd(state.usdcBalance + usdcReceived),
+    positions: nextPositions,
+    trades: [trade, ...state.trades].slice(0, MAX_TRADE_HISTORY),
+  };
+
+  return { ok: true, state: nextState, trade };
+}
+
+export function computePaperPortfolioStats(
+  state: PaperWalletState,
+  livePricesByMint: Record<string, number> = {}
+): PaperPortfolioStats {
+  let positionsValueUsd = 0;
+  let unrealizedPnlUsd = 0;
+
+  const positions: PaperPositionWithLive[] = Object.values(state.positions)
+    .filter((pos) => pos.amount >= DUST_AMOUNT_EPSILON)
+    .map((pos) => {
+      const candidateLive = livePricesByMint[pos.mint];
+      const livePriceUsd =
+        typeof candidateLive === "number" &&
+        Number.isFinite(candidateLive) &&
+        candidateLive > 0
+          ? candidateLive
+          : pos.lastPriceUsd;
+      const marketValueUsd = roundUsd(pos.amount * livePriceUsd);
+      const posUnrealizedUsd = roundUsd(marketValueUsd - pos.costBasisUsd);
+      const posUnrealizedPct =
+        pos.costBasisUsd > 0
+          ? Number(((posUnrealizedUsd / pos.costBasisUsd) * 100).toFixed(2))
+          : 0;
+
+      positionsValueUsd += marketValueUsd;
+      unrealizedPnlUsd += posUnrealizedUsd;
+
+      return {
+        ...pos,
+        livePriceUsd,
+        marketValueUsd,
+        unrealizedPnlUsd: posUnrealizedUsd,
+        unrealizedPnlPct: posUnrealizedPct,
+      };
+    })
+    .sort((a, b) => b.marketValueUsd - a.marketValueUsd);
+
+  const realizedPnlUsd = roundUsd(
+    state.trades.reduce((sum, trade) => sum + (trade.realizedPnlUsd ?? 0), 0)
+  );
+  const usdcBalance = roundUsd(state.usdcBalance);
+  const roundedPositionsValue = roundUsd(positionsValueUsd);
+  const roundedUnrealized = roundUsd(unrealizedPnlUsd);
+  const totalEquityUsd = roundUsd(usdcBalance + roundedPositionsValue);
+  const totalPnlUsd = roundUsd(totalEquityUsd - INITIAL_PAPER_USDC);
+  const totalPnlPct = Number(
+    ((totalPnlUsd / INITIAL_PAPER_USDC) * 100).toFixed(2)
+  );
+
+  return {
+    totalEquityUsd,
+    usdcBalance,
+    positionsValueUsd: roundedPositionsValue,
+    totalPnlUsd,
+    totalPnlPct,
+    realizedPnlUsd,
+    unrealizedPnlUsd: roundedUnrealized,
+    positions,
+  };
+}

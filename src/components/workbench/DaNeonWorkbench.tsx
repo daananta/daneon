@@ -223,6 +223,10 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const setActiveWorkspaceName = useWorkbenchStore((s) => s.setActiveWorkspaceName);
   const focusNodeRequest = useWorkbenchStore((s) => s.focusNodeRequest);
   const requestFocusNode = useWorkbenchStore((s) => s.requestFocusNode);
+  const swapAmountPrefill = useWorkbenchStore((s) => s.swapAmountPrefill);
+  const requestSwapAmountPrefill = useWorkbenchStore(
+    (s) => s.requestSwapAmountPrefill
+  );
   const hydrated = useWorkbenchStore((s) => s.hydrated);
   const hydrateFromStorage = useWorkbenchStore((s) => s.hydrateFromStorage);
 
@@ -1205,6 +1209,26 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     [quickAskInput, aiRunning, handleRunSlashCommand, handleRunPrompt]
   );
 
+  // Bridge live GenUI Micro-App capital slider straight into Jupiter Swap (Demo / Real)
+  const handleApplyAmountToSwap = useCallback(
+    (amountUsd: number, poolAddress?: string) => {
+      if (!Number.isFinite(amountUsd) || amountUsd <= 0) return;
+      const cleanPool = poolAddress?.trim() ?? "";
+      if (cleanPool && cleanPool !== activePoolAddress) {
+        setActivePoolAddress(cleanPool);
+      }
+      const rounded = Math.min(1_000_000, Math.max(1, Math.round(amountUsd)));
+      requestSwapAmountPrefill(rounded);
+      toast.success(
+        t(
+          `Đã đẩy $${rounded.toLocaleString("en-US")} vào khung Hoán đổi Jupiter`,
+          `Applied $${rounded.toLocaleString("en-US")} to Jupiter Swap`
+        )
+      );
+    },
+    [activePoolAddress, setActivePoolAddress, requestSwapAmountPrefill, t]
+  );
+
   // Open or focus a linked Multi-Step On-Chain Execution Flow tab from any GenUI Micro-App
   const handleOpenExecutionFlowForNode = useCallback(
     (genUiNodeId: string) => {
@@ -1633,6 +1657,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               onTransformNewTabWithSlash={handleTransformNewTabWithSlash}
               onTransformNewTabWithPrompt={handleTransformNewTabWithPrompt}
               onOpenExecutionFlowForNode={handleOpenExecutionFlowForNode}
+              externalSwapAmount={swapAmountPrefill}
+              onApplyAmountToSwap={handleApplyAmountToSwap}
               pendingAiNodeId={pendingAiNodeId}
               aiRunning={aiRunning}
               onRunSlashCommand={(cmd) => {

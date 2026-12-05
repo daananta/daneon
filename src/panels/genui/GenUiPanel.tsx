@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { Sparkles, Workflow } from "lucide-react";
+import { ArrowRightLeft, Sparkles, Workflow } from "lucide-react";
 import {
   DynamicGenUiRenderer,
   MathVerifiedPopoverBadge,
@@ -32,8 +32,18 @@ export interface GenUiPanelProps {
   onResetValues?: () => void;
   onEvolveGenUi?: () => void;
   onOpenExecutionFlow?: () => void;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
   headerActions?: React.ReactNode;
 }
+
+const PRIMARY_CAPITAL_KEYS = [
+  "entryUsd",
+  "capitalUsd",
+  "totalBudgetUsd",
+  "equityUsd",
+  "portfolioUsd",
+  "positionUsd",
+] as const;
 
 export function GenUiPanel({
   title,
@@ -45,6 +55,7 @@ export function GenUiPanel({
   onResetValues,
   onEvolveGenUi,
   onOpenExecutionFlow,
+  onApplyAmountToSwap,
   headerActions,
 }: GenUiPanelProps) {
   const { t } = useLanguage();
@@ -66,6 +77,28 @@ export function GenUiPanel({
     const marketCtx = buildGenUiMarketContext(livePool);
     return evaluateGenUiApp(effectiveSpec, values, marketCtx).computed;
   }, [effectiveSpec, values, livePool]);
+
+  const primaryCapitalUsd = useMemo<number | null>(() => {
+    for (const key of PRIMARY_CAPITAL_KEYS) {
+      const inp = effectiveSpec.inputs.find((i) => i.key === key);
+      if (inp) {
+        const val = values[inp.key] ?? inp.defaultValue;
+        if (typeof val === "number" && Number.isFinite(val) && val >= 1) {
+          return val;
+        }
+      }
+    }
+    const usdSlider = effectiveSpec.inputs.find(
+      (i) => i.unit === "$" || i.unit?.toUpperCase() === "USD"
+    );
+    if (usdSlider) {
+      const val = values[usdSlider.key] ?? usdSlider.defaultValue;
+      if (typeof val === "number" && Number.isFinite(val) && val >= 1) {
+        return val;
+      }
+    }
+    return null;
+  }, [effectiveSpec.inputs, values]);
 
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
     const list: ProvenancePopoverSource[] = [
@@ -125,6 +158,28 @@ export function GenUiPanel({
         </div>
 
         <div className="nodrag nopan flex shrink-0 items-center gap-1.5">
+          {onApplyAmountToSwap && primaryCapitalUsd !== null && (
+            <button
+              type="button"
+              data-testid="genui-apply-swap-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onApplyAmountToSwap(primaryCapitalUsd, livePool?.address);
+              }}
+              className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+            >
+              <ArrowRightLeft
+                className="h-3.5 w-3.5 shrink-0 text-accent"
+                aria-hidden="true"
+              />
+              <span className="whitespace-nowrap font-mono tabular-nums">
+                {t(
+                  `Áp dụng $${Math.round(primaryCapitalUsd).toLocaleString("en-US")} vào Swap`,
+                  `Apply $${Math.round(primaryCapitalUsd).toLocaleString("en-US")} to Swap`
+                )}
+              </span>
+            </button>
+          )}
           {onOpenExecutionFlow && (
             <button
               type="button"

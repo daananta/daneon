@@ -10,9 +10,13 @@ import {
   type JupiterSimulateResponse,
   type JupiterSimulationMode,
 } from "@/lib/jupiter-simulate";
-import { normalizeJupiterPriceImpactPct } from "@/lib/solana-onchain";
+import {
+  normalizeJupiterPriceImpactPct,
+  USDC_MINT,
+} from "@/lib/solana-onchain";
 
 export type { JupiterSimulateResponse };
+export const maxDuration = 60;
 
 const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
@@ -111,21 +115,42 @@ export async function POST(request: NextRequest) {
   let routeLabels: string[] = [];
 
   try {
-    // Step 1a: Fetch live unsigned quote from Jupiter v1
+    // Step 1a: Fetch live unsigned quote from Jupiter v1 for the FULL requested order size
     const quoteUrl = `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
       inputMint
     )}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(
       amountRaw
     )}&slippageBps=${slippageBps}`;
 
-    const quoteRes = await fetchWithTimeout(
-      quoteUrl,
-      {
-        method: "GET",
-        headers: { Accept: "application/json" },
-      },
-      JUPITER_TIMEOUT_MS
-    );
+    const needsVaultSafeDryRunQuote =
+      simulationMode === "public-dry-run" &&
+      inputMint === USDC_MINT &&
+      BigInt(amountRaw) > BigInt(50_000_000);
+
+    const [quoteRes, dryRunQuoteRes] = await Promise.all([
+      fetchWithTimeout(
+        quoteUrl,
+        {
+          method: "GET",
+          headers: { Accept: "application/json" },
+        },
+        JUPITER_TIMEOUT_MS
+      ),
+      needsVaultSafeDryRunQuote
+        ? fetchWithTimeout(
+            `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
+              inputMint
+            )}&outputMint=${encodeURIComponent(
+              outputMint
+            )}&amount=50000000&slippageBps=${slippageBps}`,
+            {
+              method: "GET",
+              headers: { Accept: "application/json" },
+            },
+            JUPITER_TIMEOUT_MS
+          ).catch(() => null)
+        : Promise.resolve(null),
+    ]);
 
     const quoteJson = (await quoteRes.json()) as RawJupiterQuote;
     if (!quoteRes.ok || !quoteJson?.outAmount) {
@@ -155,6 +180,18 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    let txQuoteJson: RawJupiterQuote = quoteJson;
+    if (dryRunQuoteRes && dryRunQuoteRes.ok) {
+      try {
+        const parsedDry = (await dryRunQuoteRes.json()) as RawJupiterQuote;
+        if (parsedDry?.outAmount) {
+          txQuoteJson = parsedDry;
+        }
+      } catch {
+        // Fallback to full quote
+      }
+    }
+
     outAmount = String(quoteJson.outAmount);
     priceImpactPct = normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct);
     routeLabels = Array.from(
@@ -175,7 +212,7 @@ export async function POST(request: NextRequest) {
           Accept: "application/json",
         },
         body: JSON.stringify({
-          quoteResponse: quoteJson,
+          quoteResponse: txQuoteJson,
           userPublicKey: simulatedSigner,
           wrapAndUnwrapSol: true,
           dynamicComputeUnitLimit: true,
@@ -277,7 +314,13 @@ export async function POST(request: NextRequest) {
         const logs = fullLogs.slice(0, MAX_SIMULATION_LOG_LINES);
         const programsInvoked = extractInvokedProgramsFromLogs(fullLogs);
         const rpcErr = value.err ?? null;
-        const errSummary = summarizeSimulationError(rpcErr, fullLogs);
+        const rawErrSummary = summarizeSimulationError(rpcErr, fullLogs);
+        const errSummary =
+          rawErrSummary &&
+          /(?:6024|0x1788)/i.test(rawErrSummary) &&
+          !/InsufficientFunds/i.test(rawErrSummary)
+            ? `InsufficientFunds (6024 / 0x1788): ${rawErrSummary}`
+            : rawErrSummary;
         const slot =
           typeof rpcJson.result?.context?.slot === "number"
             ? rpcJson.result.context.slot

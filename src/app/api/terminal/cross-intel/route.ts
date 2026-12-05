@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { fetchSolanaPools } from "@/lib/coingecko";
 import type { TerminalCandle } from "@/terminal/types";
 
+export const maxDuration = 60;
+
 export interface CandleSpikeItem {
   id: number;
   time: number;

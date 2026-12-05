@@ -26,6 +26,7 @@ interface MintTickChannel {
 }
 
 const POLL_INTERVAL_MS = 1_000;
+const IDLE_PAUSE_MS = 5 * 60 * 1_000;
 const ERROR_BACKOFF_SCHEDULE_MS = [2_000, 5_000, 15_000, 30_000] as const;
 
 export const EMPTY_TICK_STATE: LiveMintTickState = Object.freeze({
@@ -37,10 +38,16 @@ export const EMPTY_TICK_STATE: LiveMintTickState = Object.freeze({
 
 const channels = new Map<string, MintTickChannel>();
 let visibilityHooked = false;
+let activityHooked = false;
+let lastActivityAt = Date.now();
 
 function isTabVisible(): boolean {
   if (typeof document === "undefined") return true;
   return document.visibilityState !== "hidden";
+}
+
+function isUserIdle(now = Date.now()): boolean {
+  return now - lastActivityAt >= IDLE_PAUSE_MS;
 }
 
 function notifyChannel(channel: MintTickChannel): void {
@@ -50,7 +57,14 @@ function notifyChannel(channel: MintTickChannel): void {
 }
 
 async function pollChannel(channel: MintTickChannel): Promise<void> {
-  if (channel.inFlight || channel.listeners.size === 0 || !isTabVisible()) return;
+  if (
+    channel.inFlight ||
+    channel.listeners.size === 0 ||
+    !isTabVisible() ||
+    isUserIdle()
+  ) {
+    return;
+  }
   if (channel.nextRetryAt > Date.now()) return;
 
   channel.inFlight = true;
@@ -168,6 +182,7 @@ function ensureVisibilityListener(): void {
   visibilityHooked = true;
   document.addEventListener("visibilitychange", () => {
     if (isTabVisible()) {
+      lastActivityAt = Date.now();
       for (const ch of channels.values()) {
         if (ch.listeners.size > 0) {
           ch.nextRetryAt = 0;
@@ -180,6 +195,30 @@ function ensureVisibilityListener(): void {
       }
     }
   });
+}
+
+function ensureActivityListeners(): void {
+  if (activityHooked || typeof window === "undefined") return;
+  activityHooked = true;
+
+  const handleUserActivity = () => {
+    const now = Date.now();
+    const wasIdle = isUserIdle(now);
+    lastActivityAt = now;
+    if (wasIdle && isTabVisible()) {
+      for (const ch of channels.values()) {
+        if (ch.listeners.size > 0) {
+          ch.nextRetryAt = 0;
+          void pollChannel(ch);
+        }
+      }
+    }
+  };
+
+  window.addEventListener("pointerdown", handleUserActivity, { passive: true });
+  window.addEventListener("keydown", handleUserActivity, { passive: true });
+  window.addEventListener("wheel", handleUserActivity, { passive: true });
+  window.addEventListener("touchstart", handleUserActivity, { passive: true });
 }
 
 function normalizeMint(mint?: string | null): string {
@@ -210,6 +249,8 @@ export function subscribeMintTick(
 
   const cleanPool = normalizePool(poolAddress);
   ensureVisibilityListener();
+  ensureActivityListeners();
+  lastActivityAt = Date.now();
 
   let channel = channels.get(key);
   if (!channel) {

@@ -34,6 +34,7 @@ import {
 } from "@/lib/solana-onchain";
 
 export type { ProtocolSimulateResponse };
+export const maxDuration = 60;
 
 const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";

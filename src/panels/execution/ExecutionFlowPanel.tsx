@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
+import { VersionedTransaction } from "@solana/web3.js";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -347,7 +348,8 @@ export function ExecutionFlowPanel({
           txBytes[i] = binStr.charCodeAt(i);
         }
 
-        const signed = await walletProvider.signAndSendTransaction(txBytes);
+        const versionedTx = VersionedTransaction.deserialize(txBytes);
+        const signed = await walletProvider.signAndSendTransaction(versionedTx);
         const signature =
           typeof signed === "string"
             ? signed

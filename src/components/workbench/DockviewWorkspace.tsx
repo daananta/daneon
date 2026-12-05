@@ -134,6 +134,8 @@ export interface DockviewWorkspaceProps {
   onTransformNewTabWithSlash: (nodeId: string, cmd: ParsedSlashCommand) => void;
   onTransformNewTabWithPrompt: (nodeId: string, prompt: string) => void;
   onOpenExecutionFlowForNode?: (genUiNodeId: string) => void;
+  externalSwapAmount?: { amountUsd: number; seq: number } | null;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
   pendingAiNodeId?: string | null;
   aiRunning?: boolean;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
@@ -434,6 +436,8 @@ export function DockviewWorkspace({
   onTransformNewTabWithSlash,
   onTransformNewTabWithPrompt,
   onOpenExecutionFlowForNode,
+  externalSwapAmount = null,
+  onApplyAmountToSwap,
   pendingAiNodeId = null,
   aiRunning = false,
   onUpdateNode,
@@ -1270,6 +1274,8 @@ export function DockviewWorkspace({
             walletAddress={walletAddress}
             walletProvider={walletProvider}
             onOpenWalletConnect={onOpenWalletConnect}
+            externalSwapAmount={externalSwapAmount}
+            allPools={pools}
           />
         </div>
       );
@@ -1369,6 +1375,7 @@ export function DockviewWorkspace({
               apiRef.current?.getPanel(dynamicPanelId(nid))?.api.setActive()
             }
             onOpenExecutionFlow={onOpenExecutionFlowForNode}
+            onApplyAmountToSwap={onApplyAmountToSwap}
             onRunPrompt={onRunPrompt}
             walletAddress={walletAddress}
             walletProvider={walletProvider}

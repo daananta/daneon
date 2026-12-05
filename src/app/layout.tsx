@@ -4,9 +4,9 @@ import { LanguageProvider } from "@/lib/i18n";
 import "./globals.css";
 
 const APP_TITLE =
-  "DaNeon [10 Ne] — Spatial Quant Whiteboard & Dynamic Generative-UI Lab on Solana";
+  "DaNeon [10 Ne] — Solana Pre-Trade Risk Verdict, Paper/Mainnet Execution & Math-Verified Generative UI Terminal";
 const APP_DESCRIPTION =
-  "Spatial quantitative whiteboard & dynamic generative-UI micro-app lab on Solana. Powered by CoinGecko Analyst Pro API, live Solana RPC token inspection, Jupiter routing, and Google A2UI v1.0.";
+  "Solana pre-trade risk verdict, Mainnet-verified $1,000 Paper Trading & Jupiter/Orca/Raydium/Meteora/Kamino/Jito multi-protocol execution terminal with a math-verified Generative UI engine powered by CoinGecko Analyst Pro API and live Solana RPC.";
 
 export const metadata: Metadata = {
   title: APP_TITLE,
@@ -15,13 +15,16 @@ export const metadata: Metadata = {
   keywords: [
     "DaNeon",
     "Solana",
-    "Quantitative Whiteboard",
+    "Pre-Trade Risk Verdict",
     "Generative UI",
-    "Google A2UI",
-    "CoinGecko Pro API",
-    "CLMM",
+    "Paper Trading",
     "Jupiter",
+    "Orca Whirlpool",
+    "Kamino",
+    "Jito",
+    "CoinGecko Pro API",
     "Token-2022",
+    "Google A2UI",
   ],
   openGraph: {
     type: "website",

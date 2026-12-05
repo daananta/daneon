@@ -26,6 +26,7 @@ export interface PanelRendererProps {
   onEvolveGenUi?: (nodeId: string) => void;
   onFocusNode?: (nodeId: string) => void;
   onOpenExecutionFlow?: (nodeId: string) => void;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
   onRunPrompt?: (prompt: string) => void;
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;
@@ -51,6 +52,7 @@ export function PanelRenderer({
   onEvolveGenUi,
   onFocusNode,
   onOpenExecutionFlow,
+  onApplyAmountToSwap,
   walletAddress,
   walletProvider,
   onOpenWalletConnect,
@@ -138,6 +140,7 @@ export function PanelRenderer({
           onOpenExecutionFlow={
             onOpenExecutionFlow ? () => onOpenExecutionFlow(node.id) : undefined
           }
+          onApplyAmountToSwap={onApplyAmountToSwap}
           headerActions={headerActions}
         />
       );
