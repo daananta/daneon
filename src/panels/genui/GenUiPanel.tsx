@@ -2,7 +2,10 @@
 
 import { useMemo } from "react";
 import { Sparkles } from "lucide-react";
-import { DynamicGenUiRenderer } from "@/components/genui/DynamicGenUiRenderer";
+import {
+  DynamicGenUiRenderer,
+  MathVerifiedPopoverBadge,
+} from "@/components/genui/DynamicGenUiRenderer";
 import {
   ProvenancePopover,
   type ProvenancePopoverSource,
@@ -10,7 +13,9 @@ import {
 import { UiTooltip } from "@/components/ui/Tooltip";
 import { formatTokenPrice } from "@/lib/format";
 import {
+  buildGenUiMarketContext,
   buildLeverageLpCashflowFallbackSpec,
+  evaluateGenUiApp,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
 import { useLanguage } from "@/lib/i18n";
@@ -55,22 +60,36 @@ export function GenUiPanel({
     return pool;
   }, [pool, liveTick.priceUsd]);
 
+  const evaluatedComputed = useMemo(() => {
+    const marketCtx = buildGenUiMarketContext(livePool);
+    return evaluateGenUiApp(effectiveSpec, values, marketCtx).computed;
+  }, [effectiveSpec, values, livePool]);
+
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
-    const list: ProvenancePopoverSource[] = [];
-    if (pool?.geckoTerminalUrl) {
-      list.push({
-        label: "GeckoTerminal",
-        href: pool.geckoTerminalUrl,
-        detail: t("Dữ liệu pool & APR trực tiếp", "Live pool telemetry & APR"),
-      });
-    }
-    if (pool?.baseMint) {
-      list.push({
-        label: "Solscan",
-        href: `https://solscan.io/token/${pool.baseMint}`,
-        detail: `${pool.baseSymbol} SPL mint`,
-      });
-    }
+    const list: ProvenancePopoverSource[] = [
+      {
+        label: "CoinGecko API",
+        href: "https://www.coingecko.com/en/api",
+        detail: t(
+          "Dữ liệu giá & thanh khoản thị trường Solana",
+          "Live Solana market price & liquidity data"
+        ),
+      },
+    ];
+    list.push({
+      label: "GeckoTerminal",
+      href: pool?.geckoTerminalUrl ?? "https://www.geckoterminal.com/solana/pools",
+      detail: t("Dữ liệu pool & APR trực tiếp", "Live pool telemetry & APR"),
+    });
+    list.push({
+      label: "Solana RPC / Solscan",
+      href: pool?.baseMint
+        ? `https://solscan.io/token/${pool.baseMint}`
+        : "https://solscan.io",
+      detail: pool?.baseMint
+        ? `${pool.baseSymbol} SPL mint`
+        : t("Dữ liệu on-chain Solana", "Solana on-chain telemetry"),
+    });
     return list;
   }, [pool, t]);
 
@@ -103,7 +122,11 @@ export function GenUiPanel({
           )}
         </div>
 
-        <div className="nodrag nopan flex shrink-0 items-center gap-1">
+        <div className="nodrag nopan flex shrink-0 items-center gap-1.5">
+          <MathVerifiedPopoverBadge
+            spec={effectiveSpec}
+            evaluatedComputed={evaluatedComputed}
+          />
           <ProvenancePopover
             sources={provenanceSources}
             updatedAt={liveTick.updatedAt}

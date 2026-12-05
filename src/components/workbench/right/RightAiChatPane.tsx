@@ -4,12 +4,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   CheckCircle2,
+  ExternalLink,
   Loader2,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PoolPreset } from "@/lib/types";
+import type { GenUiMathAudit } from "@/lib/genui-engine";
 import type { AgentToolStep, WhiteboardGraphState } from "@/whiteboard/types";
 import {
   detectInstantCommandFromNaturalPrompt,
@@ -18,6 +21,18 @@ import {
 } from "@/lib/commands";
 import { useLanguage } from "@/lib/i18n";
 import { PanelState } from "@/components/ui/PanelState";
+import { UiTooltip } from "@/components/ui/Tooltip";
+
+const HARNESS_SESSION_STORAGE_KEY = "daneon_harness_session_v1";
+
+const GENUI_MODIFICATION_PROMPT_RE =
+  /thêm\s+(thanh\s+trượt|cột|biến|cảnh\s+báo|kịch\s+bản|biểu\s+đồ|chỉ\s+số|kpi|dòng|slider)|chỉnh\s+sửa|sửa\b|cập\s+nhật|đổi\s+(tỷ\s+lệ|công\s+thức|mặc\s+định|sang)|\b(add\s+(slider|input|column|alert|scenario|chart|kpi|variable)|update|modify|edit|evolve)\b/i;
+
+function isGenUiModificationPrompt(prompt: string): boolean {
+  return GENUI_MODIFICATION_PROMPT_RE.test(prompt);
+}
+
+export type HarnessMathAudit = GenUiMathAudit;
 
 export interface WhiteboardPlanResponse {
   reply: string;
@@ -28,6 +43,9 @@ export interface WhiteboardPlanResponse {
   suggestedPreset?: PoolPreset;
   filterQuery?: string;
   plannerSource: "llm" | "local";
+  sessionId?: string;
+  llmCallsUsed?: number;
+  mathAudit?: HarnessMathAudit | null;
 }
 
 interface PlannerTurn {
@@ -39,7 +57,74 @@ interface PlannerTurn {
   toolTrace?: AgentToolStep[];
   plannerSource?: "llm" | "local";
   newlyAddedCount?: number;
+  sessionId?: string;
+  llmCallsUsed?: number;
+  mathAudit?: HarnessMathAudit | null;
   timestamp: string;
+}
+
+function isHarnessMathAudit(val: unknown): val is HarnessMathAudit {
+  if (!val || typeof val !== "object") return false;
+  const r = val as Record<string, unknown>;
+  return (
+    typeof r.verified === "boolean" &&
+    typeof r.checksPassed === "number" &&
+    typeof r.checksTotal === "number"
+  );
+}
+
+function extractMathAuditFromPayload(
+  payload: Partial<WhiteboardPlanResponse>
+): HarnessMathAudit | null {
+  if (isHarnessMathAudit(payload.mathAudit)) {
+    return payload.mathAudit;
+  }
+  const nodes = payload.nextGraph?.nodes;
+  if (Array.isArray(nodes)) {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const app = nodes[i]?.genUiApp as
+        | (Record<string, unknown> & { mathAudit?: unknown })
+        | undefined;
+      if (app && isHarnessMathAudit(app.mathAudit)) {
+        return app.mathAudit;
+      }
+    }
+  }
+  return null;
+}
+
+function formatToolPillLabel(step: AgentToolStep): string {
+  const tool = (step.tool || "").toLowerCase();
+  const label = (step.label || "").trim();
+  if (tool.includes("compute_quant_math") || tool.includes("quant")) {
+    return "Quant Math";
+  }
+  if (tool.includes("verify_formula") || tool.includes("math_verifier")) {
+    return "AST Verifier";
+  }
+  if (tool.includes("coingecko") || tool.includes("pool") || tool.includes("market")) {
+    return "CoinGecko Pro";
+  }
+  if (tool.includes("solana") || tool.includes("token") || tool.includes("wallet")) {
+    return "Solana RPC";
+  }
+  if (tool.includes("jupiter") || tool.includes("swap")) {
+    return "Jupiter v6";
+  }
+  return label || step.tool;
+}
+
+function getUniqueToolPills(steps: AgentToolStep[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const step of steps) {
+    const label = formatToolPillLabel(step);
+    if (label && !seen.has(label)) {
+      seen.add(label);
+      out.push(label);
+    }
+  }
+  return out;
 }
 
 export interface RightAiChatPaneProps {
@@ -80,6 +165,7 @@ export function RightAiChatPane({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [turns, setTurns] = useState<PlannerTurn[]>([]);
   const [activeTraceSteps, setActiveTraceSteps] = useState<AgentToolStep[]>([]);
+  const [sessionId, setSessionId] = useState<string>("");
 
   const submittingRef = useRef(false);
   const turnSeqRef = useRef(0);
@@ -88,11 +174,12 @@ export function RightAiChatPane({
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Latest-prop refs so submitAiPrompt stays referentially stable
+  // Latest-prop refs so submitPrompt stays referentially stable
   const graphRef = useRef(graph);
   const activePoolRef = useRef(activePoolAddress);
   const turnsRef = useRef(turns);
   const localeRef = useRef(locale);
+  const sessionIdRef = useRef(sessionId);
   const onPlanAppliedRef = useRef(onPlanApplied);
   const onRunSlashCommandRef = useRef(onRunSlashCommand);
   const onRunningChangeRef = useRef(onRunningChange);
@@ -102,10 +189,53 @@ export function RightAiChatPane({
     activePoolRef.current = activePoolAddress;
     turnsRef.current = turns;
     localeRef.current = locale;
+    sessionIdRef.current = sessionId;
     onPlanAppliedRef.current = onPlanApplied;
     onRunSlashCommandRef.current = onRunSlashCommand;
     onRunningChangeRef.current = onRunningChange;
   });
+
+  // Hydrate persistent Agent Harness sessionId from sessionStorage asynchronously (SSR-safe)
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      try {
+        const stored = window.sessionStorage.getItem(HARNESS_SESSION_STORAGE_KEY);
+        if (stored && stored.trim()) {
+          const clean = stored.trim();
+          sessionIdRef.current = clean;
+          setSessionId(clean);
+        }
+      } catch {
+        // Ignore sessionStorage restrictions
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const persistSessionId = useCallback((nextId: string) => {
+    const clean = nextId.trim();
+    sessionIdRef.current = clean;
+    setSessionId(clean);
+    try {
+      if (clean) {
+        window.sessionStorage.setItem(HARNESS_SESSION_STORAGE_KEY, clean);
+      } else {
+        window.sessionStorage.removeItem(HARNESS_SESSION_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const resetChatAndSession = useCallback(() => {
+    setTurns([]);
+    setErrorMsg(null);
+    persistSessionId("");
+  }, [persistSessionId]);
 
   useEffect(() => {
     if (visible) {
@@ -117,12 +247,21 @@ export function RightAiChatPane({
     const prompt = rawPrompt.trim();
     if (!prompt || submittingRef.current) return;
 
-    // Zero-latency (<25ms) instant fast-path for slash commands & direct compare/whale prompts
+    // Zero-latency (<25ms) instant fast-path for explicit "/" slash commands & non-GenUI quick compare/whale prompts.
+    // Never hijack Micro-App edit/evolution prompts when an active genui-app node exists on the board.
+    const hasActiveGenUi = graphRef.current.nodes.some(
+      (n) => n.kind === "genui-app"
+    );
+    const isGenUiEdit = hasActiveGenUi && isGenUiModificationPrompt(prompt);
     const instantCmd =
-      parseSlashCommand(prompt) ?? detectInstantCommandFromNaturalPrompt(prompt);
+      parseSlashCommand(prompt) ??
+      (isGenUiEdit ? null : detectInstantCommandFromNaturalPrompt(prompt));
     if (instantCmd && onRunSlashCommandRef.current) {
       setErrorMsg(null);
       setInput("");
+      if (instantCmd.kind === "reset") {
+        persistSessionId("");
+      }
       const nowTime = new Date().toLocaleTimeString("en-US", {
         hour: "2-digit",
         minute: "2-digit",
@@ -213,6 +352,7 @@ export function RightAiChatPane({
           currentGraph: graphRef.current,
           activePoolAddress: activePoolRef.current || undefined,
           conversationHistory,
+          sessionId: sessionIdRef.current || undefined,
           stream: true,
         }),
       });
@@ -332,6 +472,23 @@ export function RightAiChatPane({
           )
         : [];
 
+      const nextSessionId =
+        typeof finalPayload.sessionId === "string" &&
+        finalPayload.sessionId.trim().length > 0
+          ? finalPayload.sessionId.trim()
+          : sessionIdRef.current || undefined;
+      if (nextSessionId && nextSessionId !== sessionIdRef.current) {
+        persistSessionId(nextSessionId);
+      }
+
+      const llmCallsUsed =
+        typeof finalPayload.llmCallsUsed === "number" &&
+        Number.isFinite(finalPayload.llmCallsUsed)
+          ? finalPayload.llmCallsUsed
+          : undefined;
+
+      const mathAudit = extractMathAuditFromPayload(finalPayload);
+
       const result: WhiteboardPlanResponse = {
         reply:
           finalPayload.reply ||
@@ -354,6 +511,9 @@ export function RightAiChatPane({
             ? finalPayload.filterQuery
             : undefined,
         plannerSource: finalPayload.plannerSource === "llm" ? "llm" : "local",
+        sessionId: nextSessionId,
+        llmCallsUsed,
+        mathAudit,
       };
 
       onPlanAppliedRef.current(result, prompt);
@@ -367,6 +527,9 @@ export function RightAiChatPane({
         toolTrace: mergedTrace,
         plannerSource: result.plannerSource,
         newlyAddedCount: newlyAddedNodeIds.length,
+        sessionId: nextSessionId,
+        llmCallsUsed,
+        mathAudit,
         timestamp: new Date().toLocaleTimeString("en-US", {
           hour: "2-digit",
           minute: "2-digit",
@@ -388,7 +551,7 @@ export function RightAiChatPane({
       setSubmitting(false);
       onRunningChangeRef.current?.(false);
     }
-  }, []);
+  }, [persistSessionId]);
 
   // Trigger submission when presets / Wallet Simulate / panels send externalPrompt
   useEffect(() => {
@@ -467,15 +630,31 @@ export function RightAiChatPane({
         ) : (
           <>
             {turns.length > 0 && (
-              <div className="flex items-center justify-end">
+              <div className="flex items-center justify-between gap-2">
+                {sessionId ? (
+                  <UiTooltip
+                    side="bottom"
+                    content={t(
+                      `Phiên Agent Harness: ${sessionId}`,
+                      `Agent Harness Session: ${sessionId}`
+                    )}
+                  >
+                    <span
+                      data-testid="harness-session-pill"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400"
+                    >
+                      <span>Session</span>
+                      <span className="text-zinc-300">{sessionId.slice(0, 8)}</span>
+                    </span>
+                  </UiTooltip>
+                ) : (
+                  <span />
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setTurns([]);
-                    setErrorMsg(null);
-                  }}
-                  title={t("Xóa hội thoại", "Clear chat")}
-                  aria-label={t("Xóa hội thoại", "Clear chat")}
+                  onClick={resetChatAndSession}
+                  title={t("Xóa hội thoại & đặt lại phiên", "Clear chat & reset session")}
+                  aria-label={t("Xóa hội thoại & đặt lại phiên", "Clear chat & reset session")}
                   className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-2 py-1 text-[11px] text-zinc-400 transition hover:bg-surface-2 hover:text-zinc-100"
                 >
                   <Trash2 className="h-3 w-3" aria-hidden="true" />
@@ -484,58 +663,113 @@ export function RightAiChatPane({
               </div>
             )}
 
-            {turns.map((turn) => (
-              <div
-                key={turn.id}
-                className={`flex flex-col ${
-                  turn.role === "user" ? "items-end" : "items-start"
-                }`}
-              >
+            {turns.map((turn) => {
+              const toolPills =
+                turn.toolTrace && turn.toolTrace.length > 0
+                  ? getUniqueToolPills(turn.toolTrace)
+                  : [];
+              const hasMetadata =
+                toolPills.length > 0 || Boolean(turn.mathAudit);
+
+              return (
                 <div
-                  className={`max-w-[92%] rounded-[var(--radius-panel)] px-3 py-2 text-xs leading-relaxed ${
-                    turn.role === "user"
-                      ? "border border-border-focus/40 bg-accent/10 text-zinc-100"
-                      : "border border-border bg-surface-2 text-zinc-200"
+                  key={turn.id}
+                  className={`flex flex-col ${
+                    turn.role === "user" ? "items-end" : "items-start"
                   }`}
                 >
-                  <p className="whitespace-pre-wrap break-words">
-                    {locale === "vi"
-                      ? (turn.textVi ?? turn.text)
-                      : (turn.textEn ?? turn.text)}
-                  </p>
+                  <div
+                    className={`max-w-[92%] rounded-[var(--radius-panel)] px-3 py-2 text-xs leading-relaxed ${
+                      turn.role === "user"
+                        ? "border border-border-focus/40 bg-accent/10 text-zinc-100"
+                        : "border border-border bg-surface-2 text-zinc-200"
+                    }`}
+                  >
+                    <p className="whitespace-pre-wrap break-words">
+                      {locale === "vi"
+                        ? (turn.textVi ?? turn.text)
+                        : (turn.textEn ?? turn.text)}
+                    </p>
 
-                  {turn.toolTrace && turn.toolTrace.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1 border-t border-border pt-2">
-                      {turn.toolTrace.map((step) => (
-                        <span
-                          key={step.id}
-                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] text-zinc-300"
-                        >
-                          <CheckCircle2
-                            className="h-3 w-3 shrink-0 text-accent"
-                            aria-hidden="true"
-                          />
-                          <span className="max-w-[200px] truncate">{step.label}</span>
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                    {turn.role === "assistant" && hasMetadata && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-border pt-2">
+                        {turn.mathAudit?.verified && (
+                          <UiTooltip
+                            side="top"
+                            content={t(
+                              `AST đã quét ${turn.mathAudit.boundaryPointsTested} điểm biên (0 NaN · 0 Infinity)${turn.mathAudit.repaired ? " · Đã tự sửa công thức" : ""}`,
+                              `AST swept ${turn.mathAudit.boundaryPointsTested} boundary points (0 NaN · 0 Infinity)${turn.mathAudit.repaired ? " · Auto-repaired" : ""}`
+                            )}
+                          >
+                            <span
+                              data-testid="chat-math-verified-badge"
+                              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-up/25 bg-up/10 px-1.5 py-0.5 text-[11px] font-medium text-up"
+                            >
+                              <ShieldCheck
+                                className="h-3 w-3 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {t(
+                                  `Kiểm chứng toán (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`,
+                                  `Math Verified (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`
+                                )}
+                              </span>
+                            </span>
+                          </UiTooltip>
+                        )}
 
-                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-zinc-500">
-                    <span className="font-mono tabular-nums">{turn.timestamp}</span>
-                    {turn.role === "assistant" && turn.plannerSource && (
-                      <span className="font-mono text-[11px] text-zinc-400">
-                        {turn.plannerSource === "llm" ? "AI" : "Instant"}
-                        {typeof turn.newlyAddedCount === "number" &&
-                        turn.newlyAddedCount > 0
-                          ? ` · +${turn.newlyAddedCount}`
-                          : ""}
-                      </span>
+                        {toolPills.map((pillLabel) => (
+                          <span
+                            key={pillLabel}
+                            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] text-zinc-300"
+                          >
+                            <CheckCircle2
+                              className="h-3 w-3 shrink-0 text-accent"
+                              aria-hidden="true"
+                            />
+                            <span className="max-w-[160px] truncate">{pillLabel}</span>
+                          </span>
+                        ))}
+                      </div>
                     )}
+
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+                      <span className="font-mono tabular-nums">{turn.timestamp}</span>
+                      {turn.role === "assistant" && turn.plannerSource && (
+                        <div className="flex items-center gap-1.5 font-mono text-[11px] text-zinc-400">
+                          {turn.sessionId && (
+                            <UiTooltip
+                              side="top"
+                              content={
+                                typeof turn.llmCallsUsed === "number"
+                                  ? `Session ${turn.sessionId.slice(0, 8)} · ${turn.llmCallsUsed} LLM`
+                                  : `Session ${turn.sessionId.slice(0, 8)}`
+                              }
+                            >
+                              <span className="text-zinc-500">
+                                #{turn.sessionId.slice(0, 6)}
+                                {typeof turn.llmCallsUsed === "number" &&
+                                turn.llmCallsUsed > 0
+                                  ? `·${turn.llmCallsUsed}`
+                                  : ""}
+                              </span>
+                            </UiTooltip>
+                          )}
+                          <span>
+                            {turn.plannerSource === "llm" ? "AI" : "Instant"}
+                            {typeof turn.newlyAddedCount === "number" &&
+                            turn.newlyAddedCount > 0
+                              ? ` · +${turn.newlyAddedCount}`
+                              : ""}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             {/* Live Streaming Tool Trace */}
             {submitting && (
@@ -591,7 +825,7 @@ export function RightAiChatPane({
         </div>
       )}
 
-      {/* Composer */}
+      {/* Composer + Discreet CoinGecko API Attribution */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -627,6 +861,24 @@ export function RightAiChatPane({
               <ArrowUp className="h-4 w-4" aria-hidden="true" />
             )}
           </button>
+        </div>
+
+        <div className="mt-2 flex items-center justify-between gap-2 px-0.5 text-[11px] text-zinc-500">
+          <a
+            href="https://www.coingecko.com/en/api"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="coingecko-attribution-link"
+            className="inline-flex min-w-0 items-center gap-1 truncate text-zinc-400 transition hover:text-zinc-200"
+          >
+            <span className="truncate">
+              {t("Dữ liệu thị trường bởi CoinGecko API", "Market data by CoinGecko API")}
+            </span>
+            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+          </a>
+          <span className="shrink-0 font-mono text-[11px] text-zinc-500">
+            Solana RPC
+          </span>
         </div>
       </form>
     </div>

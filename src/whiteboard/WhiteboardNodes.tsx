@@ -1009,7 +1009,7 @@ function CompactPreviewCard({
         </div>
       )}
 
-      {/* 4. GENUI-APP: Guardrail Status + Param Count + Top 3–4 Live Evaluated KPIs */}
+      {/* 4. GENUI-APP: Math-Verified Badge / Guardrail Status + Param Count + Top 3–4 Live Evaluated KPIs */}
       {item.kind === "genui-app" &&
         genUiEval &&
         (() => {
@@ -1017,6 +1017,11 @@ function CompactPreviewCard({
           const activeAlert = evaluated.widgets.find(
             (w): w is EvaluatedAlertWidget => w.type === "alert" && w.active
           );
+          const hasRiskAlert =
+            activeAlert?.severity === "danger" ||
+            activeAlert?.severity === "warning";
+          const mathAudit = item.genUiApp?.mathAudit ?? spec.mathAudit;
+          const isMathVerified = Boolean(mathAudit?.verified);
           const kpis = evaluated.summaryKpis.slice(0, 4);
           const guardrailTone =
             activeAlert?.severity === "danger"
@@ -1024,23 +1029,41 @@ function CompactPreviewCard({
               : activeAlert?.severity === "warning"
                 ? "border-amber-400/40 bg-amber-400/10 text-amber-300"
                 : "border-up/35 bg-up/10 text-up";
+          const mathAuditTooltip = mathAudit
+            ? `${mathAudit.checksPassed}/${mathAudit.checksTotal} PASS · ${mathAudit.boundaryPointsTested.toLocaleString("en-US")} ${t("điểm biên", "boundary pts")}`
+            : undefined;
 
           return (
             <>
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`inline-flex min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] font-medium ${guardrailTone}`}
-                >
-                  <AlertSeverityIcon
-                    severity={activeAlert?.severity ?? "ok"}
-                    className="h-3.5 w-3.5 shrink-0"
-                  />
-                  <span className="truncate">
-                    {activeAlert
-                      ? activeAlert.title
-                      : t("Cảnh báo an toàn", "Guardrails clear")}
-                  </span>
-                </span>
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {(!isMathVerified || hasRiskAlert) && (
+                    <span
+                      className={`inline-flex min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] font-medium ${guardrailTone}`}
+                    >
+                      <AlertSeverityIcon
+                        severity={activeAlert?.severity ?? "ok"}
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                      <span className="truncate">
+                        {activeAlert
+                          ? activeAlert.title
+                          : t("Cảnh báo an toàn", "Guardrails clear")}
+                      </span>
+                    </span>
+                  )}
+                  {isMathVerified && (
+                    <span
+                      data-testid="board-math-verified-badge"
+                      title={mathAuditTooltip}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-up/25 bg-up/10 px-2 py-1 text-[11px] font-medium text-up"
+                    >
+                      <span className="whitespace-nowrap">
+                        {t("✓ Đã kiểm chứng toán", "✓ Math Verified")}
+                      </span>
+                    </span>
+                  )}
+                </div>
                 <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1 font-mono text-[11px] tabular-nums text-zinc-300">
                   {spec.inputs.length} {t("thông số", "params")}
                 </span>

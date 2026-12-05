@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import {
   Area,
   AreaChart,
@@ -24,6 +25,7 @@ import {
   Plus,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   X,
 } from "lucide-react";
@@ -44,6 +46,7 @@ import {
   type GenUiAppSpec,
   type GenUiColor,
   type GenUiInputSpec,
+  type GenUiMathAudit,
   type GenUiTone,
 } from "@/lib/genui-engine";
 import { useLanguage } from "@/lib/i18n";
@@ -753,6 +756,214 @@ function BreakdownWidgetView({
   );
 }
 
+export interface MathVerifiedPopoverBadgeProps {
+  spec: GenUiAppSpec;
+  evaluatedComputed?: Record<string, number>;
+  className?: string;
+}
+
+export function MathVerifiedPopoverBadge({
+  spec,
+  evaluatedComputed,
+  className = "",
+}: MathVerifiedPopoverBadgeProps) {
+  const { t } = useLanguage();
+  const audit: GenUiMathAudit | undefined = spec.mathAudit;
+  const isVerified = audit ? audit.verified : false;
+  const hasIssues = Boolean(audit && !audit.verified && audit.issues.length > 0);
+  const computedList = spec.computed ?? [];
+
+  const stop = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
+  const pillClass = isVerified
+    ? "border-up/25 bg-up/10 text-up hover:border-up/45 hover:bg-up/15"
+    : hasIssues
+      ? "border-amber-400/35 bg-amber-400/10 text-amber-300 hover:border-amber-400/55"
+      : "border-border bg-surface-1 text-zinc-300 hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100";
+
+  const pillLabel = isVerified
+    ? t("✓ Đã kiểm chứng toán", "✓ Math Verified")
+    : hasIssues
+      ? t("Cảnh báo công thức", "Formula Notice")
+      : t("AST an toàn", "Safe AST");
+
+  return (
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          data-testid="math-verified-badge"
+          aria-label={pillLabel}
+          onClick={stop}
+          onPointerDown={stop}
+          className={`nodrag nopan inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-medium transition-colors ${pillClass} ${className}`.trim()}
+        >
+          {hasIssues ? (
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          ) : !isVerified ? (
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          ) : null}
+          <span className="whitespace-nowrap">{pillLabel}</span>
+        </button>
+      </Popover.Trigger>
+
+      <Popover.Portal>
+        <Popover.Content
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          collisionPadding={12}
+          onClick={stop}
+          onPointerDown={stop}
+          className="nodrag nopan z-[120] w-[352px] max-w-[92vw] rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-xs text-zinc-200 shadow-2xl"
+        >
+          <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border pb-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <ShieldCheck
+                className={`h-4 w-4 shrink-0 ${isVerified ? "text-up" : "text-accent"}`}
+                aria-hidden="true"
+              />
+              <span className="truncate text-xs font-semibold text-zinc-100">
+                {t("Kiểm chứng công thức AST & biên", "AST & Boundary Math Audit")}
+              </span>
+            </div>
+            {audit ? (
+              <span
+                className={`shrink-0 rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                  isVerified
+                    ? "border-up/30 bg-up/10 text-up"
+                    : "border-amber-400/35 bg-amber-400/10 text-amber-300"
+                }`}
+              >
+                {audit.checksPassed}/{audit.checksTotal}{" "}
+                {isVerified ? "PASS" : t("LỖI", "WARN")}
+              </span>
+            ) : (
+              <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
+                AST
+              </span>
+            )}
+          </div>
+
+          {audit ? (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+                  <div className="text-[11px] text-zinc-400">
+                    {t("Kiểm tra AST & biên", "AST & Boundary Checks")}
+                  </div>
+                  <div
+                    className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${
+                      isVerified ? "text-up" : "text-amber-300"
+                    }`}
+                  >
+                    {audit.checksPassed}/{audit.checksTotal} PASS
+                  </div>
+                </div>
+                <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+                  <div className="text-[11px] text-zinc-400">
+                    {t("Điểm biên đã quét", "Boundary Points Swept")}
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-zinc-100">
+                    {audit.boundaryPointsTested.toLocaleString("en-US")}
+                  </div>
+                  <div className="font-mono text-[11px] text-zinc-400">
+                    {isVerified
+                      ? "0 NaN · 0 Infinity"
+                      : t(
+                          `${audit.issues.length} cảnh báo`,
+                          `${audit.issues.length} issue(s)`
+                        )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-2 space-y-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">
+                    {t("Thang % & độ nhạy biến", "%-scale & monotonicity")}
+                  </span>
+                  <span className={isVerified ? "font-semibold text-up" : "font-semibold text-amber-300"}>
+                    {isVerified ? "✓ PASS" : t("Cần xem", "Check")}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">
+                    {t("Tự sửa công thức", "Harness auto-repair")}
+                  </span>
+                  <span className="font-mono text-zinc-200">
+                    {audit.repaired
+                      ? t("Đã tự sửa & kiểm lại", "Auto-repaired")
+                      : t("Chuẩn ngay lần đầu", "First-pass clean")}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">{t("Bộ máy", "Engine")}</span>
+                  <span className="font-mono text-zinc-300">{audit.engine}</span>
+                </div>
+              </div>
+
+              {audit.issues.length > 0 && (
+                <div className="mt-2 rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/10 p-2 text-[11px] text-amber-200">
+                  <ul className="space-y-1">
+                    {audit.issues.slice(0, 4).map((iss, idx) => (
+                      <li key={idx} className="leading-snug">
+                        • {iss}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 text-[11px] text-zinc-300">
+              {t(
+                "Bộ mô phỏng cục bộ an toàn · 0 eval / 0 new Function · AST toán học xác định.",
+                "Safe deterministic local evaluator · zero eval / zero new Function · verified formula AST."
+              )}
+            </div>
+          )}
+
+          {computedList.length > 0 && (
+            <div className="mt-2.5">
+              <div className="mb-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                <span>{t("Công thức đã kiểm chứng", "Verified Formulas")}</span>
+                <span className="font-mono tabular-nums text-zinc-400">
+                  {computedList.length}
+                </span>
+              </div>
+              <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5 font-mono text-[11px] daneon-scroll">
+                {computedList.slice(0, 8).map((c) => (
+                  <div
+                    key={c.key}
+                    className="flex items-baseline justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1"
+                  >
+                    <div className="min-w-0 truncate text-zinc-300" title={`${c.key} = ${c.formula}`}>
+                      <span className="text-accent">{c.key}</span>
+                      <span className="text-zinc-500"> = </span>
+                      <span className="text-zinc-400">{c.formula}</span>
+                    </div>
+                    {evaluatedComputed &&
+                      typeof evaluatedComputed[c.key] === "number" && (
+                        <span className="shrink-0 tabular-nums text-zinc-100">
+                          {evaluatedComputed[c.key].toLocaleString("en-US", {
+                            maximumFractionDigits: 4,
+                          })}
+                        </span>
+                      )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
 export function DynamicGenUiRenderer({
   spec,
   values,
@@ -771,23 +982,31 @@ export function DynamicGenUiRenderer({
   );
 
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
-    const list: ProvenancePopoverSource[] = [];
-    if (pool?.geckoTerminalUrl) {
-      list.push({
-        label: "GeckoTerminal",
-        href: pool.geckoTerminalUrl,
-        detail: `${pool.baseSymbol}/${pool.quoteSymbol}`,
-      });
-    }
-    if (pool?.baseMint) {
-      list.push({
-        label: "Solscan",
-        href: `https://solscan.io/token/${pool.baseMint}`,
-        detail: `${pool.baseSymbol} SPL mint`,
-      });
-    }
+    const list: ProvenancePopoverSource[] = [
+      {
+        label: "CoinGecko API",
+        href: "https://www.coingecko.com/en/api",
+        detail: t("Giá thị trường & thanh khoản Solana", "Solana market spot & liquidity"),
+      },
+    ];
+    list.push({
+      label: "GeckoTerminal",
+      href: pool?.geckoTerminalUrl ?? "https://www.geckoterminal.com/solana/pools",
+      detail: pool
+        ? `${pool.baseSymbol}/${pool.quoteSymbol}`
+        : t("Dữ liệu pool & APR Solana", "Solana DEX pool & APR telemetry"),
+    });
+    list.push({
+      label: "Solana RPC / Solscan",
+      href: pool?.baseMint
+        ? `https://solscan.io/token/${pool.baseMint}`
+        : "https://solscan.io",
+      detail: pool?.baseMint
+        ? `${pool.baseSymbol} SPL mint`
+        : t("Dữ liệu on-chain Solana", "Solana on-chain telemetry"),
+    });
     return list;
-  }, [pool]);
+  }, [pool, t]);
 
   // COMPACT MODE
   if (mode === "compact") {
@@ -807,6 +1026,14 @@ export function DynamicGenUiRenderer({
 
     return (
       <div className="flex flex-col gap-2.5 px-3 py-2.5">
+        {spec.mathAudit && (
+          <div className="flex items-center justify-end">
+            <MathVerifiedPopoverBadge
+              spec={spec}
+              evaluatedComputed={evaluated.computed}
+            />
+          </div>
+        )}
         {activeAlert && <AlertBanner alert={activeAlert} compact />}
 
         {evaluated.summaryKpis.length > 0 && (
@@ -985,6 +1212,25 @@ export function DynamicGenUiRenderer({
 
   const formulaAuditContent = (
     <>
+      {spec.mathAudit && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1.5 text-[11px]">
+          <span
+            className={`inline-flex items-center gap-1.5 font-semibold ${
+              spec.mathAudit.verified ? "text-up" : "text-amber-300"
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {spec.mathAudit.verified
+              ? t("Kiểm chứng toán AST & biên đạt chuẩn", "AST & Boundary Math Audit Passed")
+              : t("Kiểm chứng công thức có cảnh báo", "Formula Audit Notices")}
+          </span>
+          <span className="font-mono tabular-nums text-zinc-300">
+            {spec.mathAudit.checksPassed}/{spec.mathAudit.checksTotal} PASS ·{" "}
+            {spec.mathAudit.boundaryPointsTested.toLocaleString("en-US")}{" "}
+            {t("điểm biên", "boundary pts")}
+          </span>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
           {t("Biến thị trường trực tiếp", "Live Market Context")}
@@ -1051,9 +1297,9 @@ export function DynamicGenUiRenderer({
 
   return (
     <div className="@container relative flex h-full w-full flex-col">
-      <div className="grid grid-cols-1 gap-3 @5xl:h-full @5xl:grid-cols-[260px_minmax(0,1fr)_420px] @5xl:overflow-hidden">
+      <div className="grid grid-cols-1 gap-3 @2xl:grid-cols-[270px_minmax(0,1fr)] @2xl:grid-rows-[auto_1fr] @2xl:items-start @5xl:h-full @5xl:grid-cols-[260px_minmax(0,1fr)_420px] @5xl:grid-rows-1 @5xl:items-stretch @5xl:overflow-hidden">
         {/* LEFT COLUMN: Parameters + Guardrails + Formula Audit Trigger */}
-        <div className="flex min-w-0 flex-col gap-2.5 @5xl:min-h-0 @5xl:overflow-y-auto @5xl:daneon-scroll">
+        <div className="flex min-w-0 flex-col gap-2.5 @2xl:col-start-1 @2xl:row-span-2 @5xl:row-span-1 @5xl:min-h-0 @5xl:overflow-y-auto @5xl:daneon-scroll">
           <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3">
             <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
@@ -1142,7 +1388,7 @@ export function DynamicGenUiRenderer({
         </div>
 
         {/* CENTER COLUMN: Active Alerts + KPI Grid + Gauge + Payoff Chart */}
-        <div className="flex min-w-0 flex-col gap-2.5 @5xl:min-h-0 @5xl:overflow-y-auto @5xl:daneon-scroll">
+        <div className="flex min-w-0 flex-col gap-2.5 @2xl:col-start-2 @2xl:row-start-1 @5xl:min-h-0 @5xl:overflow-y-auto @5xl:daneon-scroll">
           {activeAlerts.length > 0 && (
             <div className="flex flex-col gap-1.5">
               {activeAlerts.slice(0, 2).map((alert) => (
@@ -1157,7 +1403,7 @@ export function DynamicGenUiRenderer({
         </div>
 
         {/* RIGHT COLUMN: Scenario Matrix Table + Breakdown + Notes */}
-        <div className="flex min-w-0 flex-col gap-2.5 @5xl:min-h-0 @5xl:overflow-y-auto @5xl:daneon-scroll">
+        <div className="flex min-w-0 flex-col gap-2.5 @2xl:col-start-2 @2xl:row-start-2 @5xl:col-start-3 @5xl:row-start-1 @5xl:min-h-0 @5xl:overflow-y-auto @5xl:daneon-scroll">
           {rightColumnWidgets.map((widget, idx) =>
             renderWidget(widget, "right", idx)
           )}

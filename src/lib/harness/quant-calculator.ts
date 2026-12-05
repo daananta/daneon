@@ -1,0 +1,418 @@
+export type QuantMathMode =
+  | "clmm_lp"
+  | "borrow_liquidation"
+  | "dca_vs_savings"
+  | "spot_lp_split"
+  | "rwa_yield";
+
+export interface QuantMathInput {
+  mode: QuantMathMode;
+  // Shared
+  capitalUsd?: number;
+  spotPrice?: number;
+  horizonDays?: number;
+  usdToVnd?: number;
+  // clmm_lp
+  rangeMinPct?: number;
+  rangeMaxPct?: number;
+  lowerPrice?: number;
+  upperPrice?: number;
+  baseAprPct?: number;
+  shocksPct?: number[];
+  // borrow_liquidation
+  collateralQty?: number;
+  collateralPriceUsd?: number;
+  debtUsd?: number;
+  liquidationThreshold?: number;
+  borrowAprPct?: number;
+  yieldAprPct?: number;
+  monthlyWithdrawalUsd?: number;
+  // dca_vs_savings
+  monthlyContributionUsd?: number;
+  months?: number;
+  savingsAprPct?: number;
+  priceTrajectory?: number[];
+  startPriceUsd?: number;
+  endPriceUsd?: number;
+  // spot_lp_split
+  spotWeightPct?: number;
+  targetPriceUsd?: number;
+  stopPriceUsd?: number;
+  tpPct?: number;
+  slPct?: number;
+  lpAprPct?: number;
+  // rwa_yield
+  rwaWeightPct?: number;
+  goldWeightPct?: number;
+  usdcWeightPct?: number;
+  rwaApyPct?: number;
+  goldApyPct?: number;
+  usdcApyPct?: number;
+  equityShockPct?: number;
+  goldBetaDuringCrash?: number;
+}
+
+export interface QuantMathResult {
+  mode: QuantMathMode;
+  summary: string;
+  metrics: Record<string, number>;
+  scenarios?: Array<Record<string, number | boolean>>;
+  formulasUsed: string[];
+}
+
+const r2 = (n: number): number => {
+  if (!Number.isFinite(n)) return 0;
+  const v = Math.round(n * 100) / 100;
+  return v === 0 ? 0 : v;
+};
+const r4 = (n: number): number => {
+  if (!Number.isFinite(n)) return 0;
+  const v = Math.round(n * 10_000) / 10_000;
+  return v === 0 ? 0 : v;
+};
+const pos = (v: number | undefined, fallback: number): number =>
+  v !== undefined && Number.isFinite(v) && v > 0 ? v : fallback;
+const fin = (v: number | undefined, fallback: number): number =>
+  v !== undefined && Number.isFinite(v) ? v : fallback;
+
+function computeClmmLp(input: QuantMathInput): QuantMathResult {
+  const capitalUsd = pos(input.capitalUsd, 10_000);
+  const p0 = pos(input.spotPrice, 150);
+  const minPct = fin(input.rangeMinPct, -20);
+  const maxPct = fin(input.rangeMaxPct, 30);
+  const pa = pos(input.lowerPrice, p0 * Math.max(1 + minPct / 100, 0.05));
+  const pb = pos(input.upperPrice, p0 * Math.max(1 + maxPct / 100, 1.05));
+  const lower = Math.min(pa, p0 * 0.99);
+  const upper = Math.max(pb, p0 * 1.01);
+  const baseAprPct = Math.max(0, fin(input.baseAprPct, 35));
+  const horizonDays = pos(input.horizonDays, 30);
+  const shocks =
+    Array.isArray(input.shocksPct) && input.shocksPct.length > 0
+      ? input.shocksPct.filter(Number.isFinite)
+      : [-30, -15, 0, 20, 40];
+
+  const sqrtP0 = Math.sqrt(p0);
+  const sqrtPa = Math.sqrt(lower);
+  const sqrtPb = Math.sqrt(upper);
+
+  // Exact Uniswap V3 capital efficiency: 1 / (1 - sqrt(p_a / p_0))
+  const capitalEfficiency = 1 / Math.max(1 - Math.sqrt(lower / p0), 1e-6);
+  const effectiveAprPct = baseAprPct * capitalEfficiency;
+
+  // Solve exact virtual liquidity L from V(p0) = capitalUsd
+  const unitValueAtEntry = (sqrtP0 - sqrtPa) + p0 * (1 / sqrtP0 - 1 / sqrtPb);
+  const L = capitalUsd / Math.max(unitValueAtEntry, 1e-9);
+  const x0 = L * (1 / sqrtP0 - 1 / sqrtPb);
+  const y0 = L * (sqrtP0 - sqrtPa);
+
+  const evalAtPrice = (p: number) => {
+    const safeP = Math.max(p, 1e-6);
+    const hodlValueUsd = x0 * safeP + y0;
+    let lpValueUsd: number;
+    let inRange = false;
+    if (safeP <= lower) {
+      lpValueUsd = L * (1 / sqrtPa - 1 / sqrtPb) * safeP;
+    } else if (safeP >= upper) {
+      lpValueUsd = L * (sqrtPb - sqrtPa);
+    } else {
+      inRange = true;
+      lpValueUsd = L * (2 * Math.sqrt(safeP) - sqrtPa - safeP / sqrtPb);
+    }
+    const ilPct = hodlValueUsd > 0 ? ((lpValueUsd - hodlValueUsd) / hodlValueUsd) * 100 : 0;
+    return { lpValueUsd, hodlValueUsd, ilPct, inRange };
+  };
+
+  const fullRangeIlAt2xPct = ((2 * Math.sqrt(2)) / 3 - 1) * 100;
+  const fullHorizonFeeUsd = capitalUsd * (effectiveAprPct / 100) * (horizonDays / 365);
+
+  const scenarios = shocks.map((shockPct) => {
+    const price = Math.max(p0 * (1 + shockPct / 100), 1e-6);
+    const { lpValueUsd, hodlValueUsd, ilPct, inRange } = evalAtPrice(price);
+    const feeIncomeUsd = inRange ? fullHorizonFeeUsd : fullHorizonFeeUsd * 0.35;
+    const totalValueUsd = lpValueUsd + feeIncomeUsd;
+    const netPnlUsd = totalValueUsd - capitalUsd;
+    const netRoiPct = (netPnlUsd / capitalUsd) * 100;
+    return {
+      shockPct: r2(shockPct),
+      price: r4(price),
+      inRange,
+      lpValueUsd: r2(lpValueUsd),
+      hodlValueUsd: r2(hodlValueUsd),
+      ilPct: r2(ilPct),
+      feeIncomeUsd: r2(feeIncomeUsd),
+      netPnlUsd: r2(netPnlUsd),
+      netRoiPct: r2(netRoiPct),
+    };
+  });
+
+  const at2x = evalAtPrice(p0 * 2);
+
+  return {
+    mode: "clmm_lp",
+    summary: `CLMM [${r2(lower)}..${r2(upper)}] on $${r2(capitalUsd)}: efficiency ${r2(capitalEfficiency)}x, est ${horizonDays}d fees $${r2(fullHorizonFeeUsd)}, IL@2x ${r2(at2x.ilPct)}% (full-range ${r2(fullRangeIlAt2xPct)}%).`,
+    metrics: {
+      capitalUsd: r2(capitalUsd),
+      spotPrice: r4(p0),
+      lowerPrice: r4(lower),
+      upperPrice: r4(upper),
+      capitalEfficiency: r4(capitalEfficiency),
+      effectiveAprPct: r2(effectiveAprPct),
+      projectedFeesUsd: r2(fullHorizonFeeUsd),
+      ilAt2xPct: r2(at2x.ilPct),
+      fullRangeIlAt2xPct: r2(fullRangeIlAt2xPct),
+    },
+    scenarios,
+    formulasUsed: [
+      "capitalEfficiency = 1 / (1 - sqrt(p_a / p_0))",
+      "V_lp(p) = L * (2*sqrt(p) - sqrt(p_a) - p/sqrt(p_b)) for p in [p_a, p_b]",
+      "IL(p, p_a, p_b) = (V_lp(p) - V_hodl(p)) / V_hodl(p) * 100",
+      "fees = capital * (baseApr * efficiency / 100) * (horizonDays / 365)",
+    ],
+  };
+}
+
+function computeBorrowLiquidation(input: QuantMathInput): QuantMathResult {
+  const collateralQty = pos(input.collateralQty, 80);
+  const price = pos(input.collateralPriceUsd ?? input.spotPrice, 150);
+  const debtUsd = Math.max(0, fin(input.debtUsd, 3_000));
+  const rawLt = pos(input.liquidationThreshold, 0.8);
+  const liqThreshold = rawLt > 1 ? rawLt / 100 : rawLt;
+  const borrowAprPct = Math.max(0, fin(input.borrowAprPct, 12));
+  const yieldAprPct = Math.max(0, fin(input.yieldAprPct, 0));
+  const monthlyWithdrawalUsd = Math.max(0, fin(input.monthlyWithdrawalUsd, 0));
+  const horizonDays = pos(input.horizonDays, 90);
+  const usdToVnd = pos(input.usdToVnd, 25_400);
+
+  const collateralUsd = collateralQty * price;
+  const ltvPct = collateralUsd > 0 ? (debtUsd / collateralUsd) * 100 : 0;
+  const healthFactor = debtUsd > 0 ? (collateralUsd * liqThreshold) / debtUsd : 999;
+  const liquidationPriceUsd =
+    collateralQty > 0 && liqThreshold > 0 ? debtUsd / (collateralQty * liqThreshold) : 0;
+  const safetyDropBufferPct =
+    price > 0 ? ((price - liquidationPriceUsd) / price) * 100 : 0;
+  const borrowCostUsd = debtUsd * (borrowAprPct / 100) * (horizonDays / 365);
+  const yieldEarnedUsd = debtUsd * (yieldAprPct / 100) * (horizonDays / 365);
+  const livingWithdrawalsUsd = monthlyWithdrawalUsd * (horizonDays / 30);
+  const netCarryUsd = yieldEarnedUsd - borrowCostUsd - livingWithdrawalsUsd;
+  const netCarryVnd = netCarryUsd * usdToVnd;
+
+  return {
+    mode: "borrow_liquidation",
+    summary: `Collateral $${r2(collateralUsd)} vs Debt $${r2(debtUsd)}: HF ${r2(healthFactor)}, Liq Price $${r2(liquidationPriceUsd)} (-${r2(safetyDropBufferPct)}% buffer), ${horizonDays}d net carry $${r2(netCarryUsd)}.`,
+    metrics: {
+      collateralUsd: r2(collateralUsd),
+      debtUsd: r2(debtUsd),
+      ltvPct: r2(ltvPct),
+      liquidationThresholdPct: r2(liqThreshold * 100),
+      healthFactor: r4(healthFactor),
+      liquidationPriceUsd: r4(liquidationPriceUsd),
+      safetyDropBufferPct: r2(safetyDropBufferPct),
+      borrowCostUsd: r2(borrowCostUsd),
+      yieldEarnedUsd: r2(yieldEarnedUsd),
+      livingWithdrawalsUsd: r2(livingWithdrawalsUsd),
+      netCarryUsd: r2(netCarryUsd),
+      netCarryVnd: Math.round(netCarryVnd),
+    },
+    formulasUsed: [
+      "healthFactor = (collateralUsd * liqThreshold) / debtUsd",
+      "liquidationPrice = debtUsd / (collateralQty * liqThreshold)",
+      "safetyDropBufferPct = (spotPrice - liquidationPrice) / spotPrice * 100",
+      "netCarry = yieldEarned - borrowCost - livingWithdrawals",
+    ],
+  };
+}
+
+function computeDcaVsSavings(input: QuantMathInput): QuantMathResult {
+  const rawTrajectory = Array.isArray(input.priceTrajectory)
+    ? input.priceTrajectory.filter((p) => Number.isFinite(p) && p > 0)
+    : [];
+  const months =
+    rawTrajectory.length > 0
+      ? rawTrajectory.length
+      : Math.max(1, Math.min(120, Math.round(pos(input.months, 12))));
+  const contribution = pos(
+    input.monthlyContributionUsd,
+    input.capitalUsd ? input.capitalUsd / months : 500,
+  );
+  const savingsAprPct = Math.max(0, fin(input.savingsAprPct, 6));
+  const startPrice = pos(input.startPriceUsd ?? input.spotPrice, 150);
+  const endPrice = pos(
+    input.endPriceUsd,
+    rawTrajectory.length > 0 ? rawTrajectory[rawTrajectory.length - 1] : startPrice * 1.25,
+  );
+
+  const prices: number[] =
+    rawTrajectory.length > 0
+      ? rawTrajectory
+      : Array.from({ length: months }, (_, i) =>
+          months === 1 ? startPrice : startPrice + ((endPrice - startPrice) * i) / (months - 1),
+        );
+
+  const finalPrice = prices[prices.length - 1];
+  let totalShares = 0;
+  let totalInvestedUsd = 0;
+  const monthlyRate = savingsAprPct / 100 / 12;
+  let savingsRecurringFinalUsd = 0;
+
+  for (let i = 0; i < prices.length; i += 1) {
+    totalShares += contribution / prices[i];
+    totalInvestedUsd += contribution;
+    savingsRecurringFinalUsd += contribution * Math.pow(1 + monthlyRate, prices.length - i);
+  }
+
+  const averageEntryPriceUsd = totalShares > 0 ? totalInvestedUsd / totalShares : finalPrice;
+  const dcaFinalValueUsd = totalShares * finalPrice;
+  const dcaNetPnlUsd = dcaFinalValueUsd - totalInvestedUsd;
+  const dcaRoiPct = totalInvestedUsd > 0 ? (dcaNetPnlUsd / totalInvestedUsd) * 100 : 0;
+  const savingsLumpSumFinalUsd = totalInvestedUsd * Math.pow(1 + monthlyRate, months);
+  const savingsRecurringPnlUsd = savingsRecurringFinalUsd - totalInvestedUsd;
+  const alphaVsSavingsUsd = dcaFinalValueUsd - savingsRecurringFinalUsd;
+
+  return {
+    mode: "dca_vs_savings",
+    summary: `DCA $${r2(totalInvestedUsd)} over ${months}m: avg entry $${r2(averageEntryPriceUsd)}, final $${r2(dcaFinalValueUsd)} (${r2(dcaRoiPct)}% ROI) vs ${savingsAprPct}% savings $${r2(savingsRecurringFinalUsd)}.`,
+    metrics: {
+      months,
+      monthlyContributionUsd: r2(contribution),
+      totalInvestedUsd: r2(totalInvestedUsd),
+      totalShares: r4(totalShares),
+      averageEntryPriceUsd: r4(averageEntryPriceUsd),
+      breakevenPriceUsd: r4(averageEntryPriceUsd),
+      finalPriceUsd: r4(finalPrice),
+      dcaFinalValueUsd: r2(dcaFinalValueUsd),
+      dcaNetPnlUsd: r2(dcaNetPnlUsd),
+      dcaRoiPct: r2(dcaRoiPct),
+      savingsRecurringFinalUsd: r2(savingsRecurringFinalUsd),
+      savingsRecurringPnlUsd: r2(savingsRecurringPnlUsd),
+      savingsLumpSumFinalUsd: r2(savingsLumpSumFinalUsd),
+      alphaVsSavingsUsd: r2(alphaVsSavingsUsd),
+    },
+    formulasUsed: [
+      "shares = sum(monthlyContribution / price_i)",
+      "averageEntryPrice = totalInvested / shares",
+      "savingsRecurring = sum(C * (1 + r/12)^(n - i))",
+      "savingsLumpSum = totalInvested * (1 + r/12)^n",
+    ],
+  };
+}
+
+function computeSpotLpSplit(input: QuantMathInput): QuantMathResult {
+  const totalCapitalUsd = pos(input.capitalUsd, 10_000);
+  const spotWeightPct = Math.min(100, Math.max(0, fin(input.spotWeightPct, 50)));
+  const lpWeightPct = 100 - spotWeightPct;
+  const spotPrice = pos(input.spotPrice, 150);
+  const tpPct = fin(input.tpPct, 30);
+  const slPct = fin(input.slPct, -20);
+  const tpPrice = pos(input.targetPriceUsd, spotPrice * (1 + tpPct / 100));
+  const slPrice = pos(input.stopPriceUsd, spotPrice * Math.max(1 + slPct / 100, 0.05));
+  const lpAprPct = Math.max(0, fin(input.lpAprPct, 45));
+  const horizonDays = pos(input.horizonDays, 30);
+  const usdToVnd = pos(input.usdToVnd, 25_400);
+
+  const spotCapitalUsd = totalCapitalUsd * (spotWeightPct / 100);
+  const lpCapitalUsd = totalCapitalUsd * (lpWeightPct / 100);
+  const lpFeesUsd = lpCapitalUsd * (lpAprPct / 100) * (horizonDays / 365);
+
+  const tpRatio = tpPrice / spotPrice;
+  const slRatio = slPrice / spotPrice;
+
+  const spotTpValueUsd = spotCapitalUsd * tpRatio;
+  const lpTpValueUsd = lpCapitalUsd * Math.sqrt(tpRatio) + lpFeesUsd;
+  const combinedTpValueUsd = spotTpValueUsd + lpTpValueUsd;
+  const combinedTpPnlUsd = combinedTpValueUsd - totalCapitalUsd;
+
+  const spotSlValueUsd = spotCapitalUsd * slRatio;
+  const lpSlValueUsd = lpCapitalUsd * Math.sqrt(slRatio) + lpFeesUsd * 0.5;
+  const combinedSlValueUsd = spotSlValueUsd + lpSlValueUsd;
+  const combinedSlPnlUsd = combinedSlValueUsd - totalCapitalUsd;
+
+  return {
+    mode: "spot_lp_split",
+    summary: `Split ${spotWeightPct}% Spot / ${lpWeightPct}% LP on $${r2(totalCapitalUsd)}: TP PnL +$${r2(combinedTpPnlUsd)}, SL PnL $${r2(combinedSlPnlUsd)}, ${horizonDays}d LP fees $${r2(lpFeesUsd)}.`,
+    metrics: {
+      totalCapitalUsd: r2(totalCapitalUsd),
+      spotCapitalUsd: r2(spotCapitalUsd),
+      lpCapitalUsd: r2(lpCapitalUsd),
+      lpFeesUsd: r2(lpFeesUsd),
+      tpPriceUsd: r4(tpPrice),
+      slPriceUsd: r4(slPrice),
+      combinedTpValueUsd: r2(combinedTpValueUsd),
+      combinedTpPnlUsd: r2(combinedTpPnlUsd),
+      combinedTpPnlVnd: Math.round(combinedTpPnlUsd * usdToVnd),
+      combinedSlValueUsd: r2(combinedSlValueUsd),
+      combinedSlPnlUsd: r2(combinedSlPnlUsd),
+      combinedSlPnlVnd: Math.round(combinedSlPnlUsd * usdToVnd),
+    },
+    formulasUsed: [
+      "spotCapital = totalCapital * (spotWeightPct / 100)",
+      "lpFees = lpCapital * (lpAprPct / 100) * (horizonDays / 365)",
+      "lpValue(p) = lpCapital * sqrt(p / spotPrice) + lpFees",
+      "combinedPnl = spotValue + lpValue - totalCapital",
+    ],
+  };
+}
+
+function computeRwaYield(input: QuantMathInput): QuantMathResult {
+  const capitalUsd = pos(input.capitalUsd, 20_000);
+  const rawRwa = Math.max(0, fin(input.rwaWeightPct, 50));
+  const rawGold = Math.max(0, fin(input.goldWeightPct, 30));
+  const rawUsdc = Math.max(0, fin(input.usdcWeightPct, 20));
+  const weightSum = Math.max(rawRwa + rawGold + rawUsdc, 1e-6);
+  const wRwa = rawRwa / weightSum;
+  const wGold = rawGold / weightSum;
+  const wUsdc = rawUsdc / weightSum;
+
+  const rwaApyPct = Math.max(0, fin(input.rwaApyPct, 5.2));
+  const goldApyPct = Math.max(0, fin(input.goldApyPct, 0));
+  const usdcApyPct = Math.max(0, fin(input.usdcApyPct, 4.5));
+  const equityShockPct = fin(input.equityShockPct, -25);
+  const goldBeta = fin(input.goldBetaDuringCrash, 0.15);
+
+  const blendedApyPct = wRwa * rwaApyPct + wGold * goldApyPct + wUsdc * usdcApyPct;
+  const annualYieldUsd = capitalUsd * (blendedApyPct / 100);
+  const monthlyYieldUsd = annualYieldUsd / 12;
+
+  const goldShockPct = equityShockPct < 0 ? Math.abs(equityShockPct) * goldBeta : equityShockPct * 0.25;
+  const stressReturnPct = wRwa * equityShockPct + wGold * goldShockPct;
+  const stressPortfolioPnlUsd = capitalUsd * (stressReturnPct / 100);
+  const unhedgedRwaPnlUsd = capitalUsd * (equityShockPct / 100);
+  const drawdownSavedUsd = stressPortfolioPnlUsd - unhedgedRwaPnlUsd;
+
+  return {
+    mode: "rwa_yield",
+    summary: `Blended RWA/Gold/USDC (${r2(wRwa * 100)}/${r2(wGold * 100)}/${r2(wUsdc * 100)}%): APY ${r2(blendedApyPct)}% ($${r2(annualYieldUsd)}/yr), saves $${r2(drawdownSavedUsd)} under ${equityShockPct}% stress.`,
+    metrics: {
+      capitalUsd: r2(capitalUsd),
+      rwaWeightPct: r2(wRwa * 100),
+      goldWeightPct: r2(wGold * 100),
+      usdcWeightPct: r2(wUsdc * 100),
+      blendedApyPct: r2(blendedApyPct),
+      annualYieldUsd: r2(annualYieldUsd),
+      monthlyYieldUsd: r2(monthlyYieldUsd),
+      stressReturnPct: r2(stressReturnPct),
+      stressPortfolioPnlUsd: r2(stressPortfolioPnlUsd),
+      unhedgedRwaPnlUsd: r2(unhedgedRwaPnlUsd),
+      drawdownSavedUsd: r2(drawdownSavedUsd),
+    },
+    formulasUsed: [
+      "blendedApy = wRwa*rwaApy + wGold*goldApy + wUsdc*usdcApy",
+      "annualYield = capital * (blendedApy / 100)",
+      "stressPnl = capital * (wRwa*equityShock + wGold*goldShock) / 100",
+    ],
+  };
+}
+
+export function computeQuantMath(input: QuantMathInput): QuantMathResult {
+  switch (input.mode) {
+    case "clmm_lp":
+      return computeClmmLp(input);
+    case "borrow_liquidation":
+      return computeBorrowLiquidation(input);
+    case "dca_vs_savings":
+      return computeDcaVsSavings(input);
+    case "spot_lp_split":
+      return computeSpotLpSplit(input);
+    case "rwa_yield":
+      return computeRwaYield(input);
+  }
+}

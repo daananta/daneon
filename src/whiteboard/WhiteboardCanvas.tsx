@@ -17,6 +17,7 @@ import {
   Panel,
   ReactFlow,
   ReactFlowProvider,
+  useNodesInitialized,
   useReactFlow,
   useViewportStore,
   type Connection,
@@ -142,6 +143,7 @@ function WhiteboardCanvasInner({
     WhiteboardFlowNode,
     Edge
   >();
+  const nodesInitialized = useNodesInitialized();
   const [isDragOver, setIsDragOver] = useState(false);
   const [demoMenuOpen, setDemoMenuOpen] = useState(false);
   const demoMenuRef = useRef<HTMLDivElement | null>(null);
@@ -343,9 +345,13 @@ function WhiteboardCanvasInner({
         requestAnimationFrame(() => {
           handleFocusNode(nodeId);
         });
+      } else if (!laidOut.nodes.some((n) => Boolean(n.boardExpanded))) {
+        requestAnimationFrame(() => {
+          fitView({ padding: 0.16, maxZoom: 0.92, duration: 160 });
+        });
       }
     },
-    [graph, onChangeGraph, handleFocusNode]
+    [graph, onChangeGraph, handleFocusNode, fitView]
   );
 
   const handleDeleteNode = useCallback(
@@ -455,27 +461,50 @@ function WhiteboardCanvasInner({
   const fitViewOptions = useMemo(
     () =>
       hasAnyPanelOpen
-        ? { padding: 0.2, maxZoom: 0.75 }
-        : graph.nodes.length >= 2
-          ? { padding: 0.26, maxZoom: 0.9 }
-          : { padding: 0.24, maxZoom: 1 },
-    [hasAnyPanelOpen, graph.nodes.length]
+        ? { padding: 0.18, maxZoom: 0.75 }
+        : { padding: 0.16, maxZoom: 0.92 },
+    [hasAnyPanelOpen]
   );
 
+  // Auto-fit cleanly on initial Board View mount (once React Flow measures nodes)
+  // and whenever topology or total node count changes without an active boardExpanded card.
+  const hasInitialFitRef = useRef<boolean>(false);
   const prevTopologyRef = useRef<string>("");
+  const prevNodeCountRef = useRef<number>(graph.nodes.length);
   useEffect(() => {
-    if (prevTopologyRef.current !== topologySignature) {
-      prevTopologyRef.current = topologySignature;
-      if (graph.nodes.length > 0) {
-        const frame = requestAnimationFrame(() => {
-          fitView({ ...fitViewOptions, duration: 280 });
-        });
-        return () => cancelAnimationFrame(frame);
-      }
-    }
-  }, [topologySignature, graph.nodes.length, fitViewOptions, fitView]);
+    if (!nodesInitialized || graph.nodes.length === 0) return;
 
-  const lastFocusSeqRef = useRef<number>(-1);
+    const isInitialMount = !hasInitialFitRef.current;
+    const nodeCountChanged = prevNodeCountRef.current !== graph.nodes.length;
+    const topologyChanged = prevTopologyRef.current !== topologySignature;
+
+    if (!isInitialMount && !nodeCountChanged && !topologyChanged) return;
+
+    hasInitialFitRef.current = true;
+    prevNodeCountRef.current = graph.nodes.length;
+    prevTopologyRef.current = topologySignature;
+
+    if (!isInitialMount && hasAnyPanelOpen) return;
+
+    const frame = requestAnimationFrame(() => {
+      fitView({
+        padding: 0.16,
+        maxZoom: hasAnyPanelOpen ? 0.75 : 0.92,
+        duration: 160,
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    nodesInitialized,
+    topologySignature,
+    graph.nodes.length,
+    hasAnyPanelOpen,
+    fitView,
+  ]);
+
+  // Seed with current focusNodeRequest.seq on mount so stale Grid-mode focus
+  // requests never hijack initial Board View auto-fit when switching Lưới -> Bảng.
+  const lastFocusSeqRef = useRef<number>(focusNodeRequest?.seq ?? -1);
   useEffect(() => {
     if (!focusNodeRequest || focusNodeRequest.seq === lastFocusSeqRef.current) {
       return;

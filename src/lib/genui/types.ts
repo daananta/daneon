@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { GenUiAppSpec } from "@/lib/genui-engine";
+import type { GenUiAppSpec, GenUiMathAudit } from "@/lib/genui-engine";
 import type {
   JupiterLiveQuoteBundle,
   SolanaMintOnChainIntel,
@@ -17,6 +17,7 @@ export interface AgentGenUiRequest {
   prompt: string;
   currentGraph: WhiteboardGraphState;
   activePoolAddress: string;
+  sessionId?: string;
   conversationHistory?: ConversationTurn[];
   onTrace?: (step: AgentToolStep) => void;
 }
@@ -31,6 +32,9 @@ export interface AgentGenUiResponse {
   suggestedPreset?: PoolPreset;
   filterQuery?: string;
   plannerSource: "llm" | "local";
+  sessionId?: string;
+  llmCallsUsed?: number;
+  mathAudit?: GenUiMathAudit | null;
 }
 
 export interface VolatilityAnalysis {

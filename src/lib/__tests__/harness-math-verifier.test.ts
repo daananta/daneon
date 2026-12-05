@@ -1,0 +1,534 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  buildDcaLadderFallbackSpec,
+  buildLeverageLpCashflowFallbackSpec,
+  parseAndNormalizeGenUiAppSpec,
+  type GenUiAppSpec,
+} from "@/lib/genui-engine";
+import { MAX_LLM_CALLS_PER_TURN, runLlmReActPlanner } from "@/lib/genui/llm-planner";
+import { buildWalletPortfolioStressSpec } from "@/lib/genui/presets";
+import { AgentToolRunner } from "@/lib/genui/tools";
+import {
+  verifyAndAttachMathAudit,
+  verifyGenUiSpecMath,
+} from "@/lib/harness/math-verifier";
+import { computeQuantMath } from "@/lib/harness/quant-calculator";
+import {
+  MAX_SESSIONS,
+  SESSION_TTL_MS,
+  clearHarnessSessionsForTest,
+  getHarnessSessionCount,
+  getOrCreateHarnessSession,
+  getSessionSummaryPrompt,
+  recordSessionAudit,
+  recordSessionCalculation,
+  recordSessionEvidence,
+} from "@/lib/harness/session-store";
+import type { SolanaPool } from "@/lib/types";
+
+const MOCK_SOL_POOL: SolanaPool = {
+  address: "pool_sol_usdc_harness",
+  name: "SOL / USDC",
+  baseSymbol: "SOL",
+  quoteSymbol: "USDC",
+  baseMint: "So11111111111111111111111111111111111111112",
+  quoteMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  dexId: "raydium-clmm",
+  dexName: "Raydium CLMM",
+  priceUsd: 150,
+  priceChange24h: 2.5,
+  volume24hUsd: 40_000_000,
+  reserveUsd: 20_000_000,
+  fdvUsd: 80_000_000_000,
+  buys24h: 8_000,
+  sells24h: 7_500,
+  poolCreatedAt: "2024-01-01T00:00:00Z",
+  feeTierBps: 25,
+  estimatedBaseApr: 48,
+  healthScore: 90,
+  healthLabel: "Strong",
+  isSolPaired: true,
+  geckoTerminalUrl: "https://www.geckoterminal.com/solana/pools/pool_sol_usdc_harness",
+  jupiterSwapUrl: "https://jup.ag/swap/USDC-SOL",
+};
+
+function makeBaseSpec(overrides: Partial<GenUiAppSpec>): GenUiAppSpec {
+  return {
+    version: "1.0",
+    badge: "Test Micro-App",
+    subtitle: "Deterministic AST verification test spec",
+    inputs: [
+      { key: "capital", label: "Capital", kind: "slider", min: 100, max: 50_000, step: 100, defaultValue: 5_000, unit: "$" },
+      { key: "apy", label: "APY", kind: "slider", min: 1, max: 50, step: 1, defaultValue: 12, unit: "%" },
+      { key: "years", label: "Years", kind: "slider", min: 1, max: 10, step: 1, defaultValue: 2, unit: "yr" },
+    ],
+    computed: [
+      { key: "finalValue", formula: "capital * pow(1 + apy / 100, years)" },
+      { key: "netProfit", formula: "finalValue - capital" },
+    ],
+    widgets: [
+      {
+        type: "kpi-grid",
+        items: [
+          { label: "Final Value", formula: "finalValue", format: "usd" },
+          { label: "Net Profit", formula: "netProfit", format: "usd_signed" },
+        ],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe("computeQuantMath deterministic financial models", () => {
+  it("computes exact clmm_lp efficiency, full-range 2x IL, concentrated IL, and shock scenarios", () => {
+    // p0=100, pa=81 -> sqrt(pa/p0)=0.9 -> capitalEfficiency = 1/(1-0.9) = 10x
+    const res = computeQuantMath({
+      mode: "clmm_lp",
+      capitalUsd: 10_000,
+      spotPrice: 100,
+      lowerPrice: 81,
+      upperPrice: 121,
+      baseAprPct: 20,
+      horizonDays: 365,
+      shocksPct: [-30, 0, 40],
+    });
+    expect(res.metrics.capitalEfficiency).toBeCloseTo(10, 4);
+    expect(res.metrics.effectiveAprPct).toBeCloseTo(200, 2);
+    expect(res.metrics.projectedFeesUsd).toBeCloseTo(20_000, 2);
+    // Exact full-range 2x IL = (2*sqrt(2)/3 - 1)*100 = -5.72%
+    expect(res.metrics.fullRangeIlAt2xPct).toBeCloseTo(-5.72, 2);
+    // Concentrated IL at 2x move is strictly worse (more negative) than full-range -5.72%
+    expect(res.metrics.ilAt2xPct).toBeLessThan(res.metrics.fullRangeIlAt2xPct);
+    expect(res.scenarios).toHaveLength(3);
+    expect(res.scenarios![1].ilPct).toBe(0);
+    expect(res.scenarios![1].inRange).toBe(true);
+  });
+
+  it("computes exact borrow_liquidation Health Factor, Liquidation Price, buffer, and carry", () => {
+    // 80 SOL @ $150 = $12,000 collateral, $3,000 debt, 80% LT -> HF = (12000*0.8)/3000 = 3.2
+    // Liq price = 3000 / (80 * 0.8) = $46.875; safety buffer = (150 - 46.875)/150 = 68.75%
+    const res = computeQuantMath({
+      mode: "borrow_liquidation",
+      collateralQty: 80,
+      collateralPriceUsd: 150,
+      debtUsd: 3_000,
+      liquidationThreshold: 0.8,
+      borrowAprPct: 12,
+      yieldAprPct: 40,
+      monthlyWithdrawalUsd: 200,
+      horizonDays: 90,
+      usdToVnd: 25_400,
+    });
+    expect(res.metrics.collateralUsd).toBe(12_000);
+    expect(res.metrics.ltvPct).toBe(25);
+    expect(res.metrics.healthFactor).toBeCloseTo(3.2, 4);
+    expect(res.metrics.liquidationPriceUsd).toBeCloseTo(46.875, 4);
+    expect(res.metrics.safetyDropBufferPct).toBeCloseTo(68.75, 2);
+    // 90d yield = 3000*0.4*(90/365)=295.89, borrow = 3000*0.12*(90/365)=88.77, living = 600
+    expect(res.metrics.netCarryUsd).toBeCloseTo(295.89 - 88.77 - 600, 1);
+    expect(Math.abs(res.metrics.netCarryVnd - res.metrics.netCarryUsd * 25_400)).toBeLessThan(200);
+  });
+
+  it("computes exact dca_vs_savings share accumulation and 6% monthly compounding savings", () => {
+    // $1,000/month across prices [100, 50, 100, 200] -> shares = 10 + 20 + 10 + 5 = 45
+    // Total invested = $4,000, avg entry = 4000/45 = $88.8889, final value = 45 * 200 = $9,000
+    const res = computeQuantMath({
+      mode: "dca_vs_savings",
+      monthlyContributionUsd: 1_000,
+      savingsAprPct: 6,
+      priceTrajectory: [100, 50, 100, 200],
+    });
+    expect(res.metrics.totalInvestedUsd).toBe(4_000);
+    expect(res.metrics.totalShares).toBeCloseTo(45, 4);
+    expect(res.metrics.averageEntryPriceUsd).toBeCloseTo(88.8889, 3);
+    expect(res.metrics.dcaFinalValueUsd).toBe(9_000);
+    expect(res.metrics.dcaRoiPct).toBe(125);
+    // Exact lump sum 4000 * (1 + 0.06/12)^4 = 4080.60
+    expect(res.metrics.savingsLumpSumFinalUsd).toBeCloseTo(4000 * Math.pow(1.005, 4), 2);
+    const expectedRecurring =
+      1000 * (Math.pow(1.005, 4) + Math.pow(1.005, 3) + Math.pow(1.005, 2) + 1.005);
+    expect(res.metrics.savingsRecurringFinalUsd).toBeCloseTo(expectedRecurring, 2);
+  });
+
+  it("computes exact spot_lp_split and rwa_yield closed-form metrics", () => {
+    const split = computeQuantMath({
+      mode: "spot_lp_split",
+      capitalUsd: 10_000,
+      spotWeightPct: 60,
+      spotPrice: 100,
+      tpPct: 30,
+      slPct: -20,
+      lpAprPct: 45,
+      horizonDays: 365,
+    });
+    expect(split.metrics.spotCapitalUsd).toBe(6_000);
+    expect(split.metrics.lpCapitalUsd).toBe(4_000);
+    expect(split.metrics.lpFeesUsd).toBe(1_800);
+    // TP: spot=6000*1.3=7800, lp=4000*sqrt(1.3)+1800=6360.70 -> combined=14160.70, pnl=+4160.70
+    expect(split.metrics.combinedTpPnlUsd).toBeCloseTo(7800 + 4000 * Math.sqrt(1.3) + 1800 - 10_000, 1);
+
+    const rwa = computeQuantMath({
+      mode: "rwa_yield",
+      capitalUsd: 20_000,
+      rwaWeightPct: 50,
+      goldWeightPct: 30,
+      usdcWeightPct: 20,
+      rwaApyPct: 5.2,
+      goldApyPct: 0,
+      usdcApyPct: 4.5,
+      equityShockPct: -25,
+      goldBetaDuringCrash: 0.15,
+    });
+    // Blended APY = 0.5*5.2 + 0.3*0 + 0.2*4.5 = 3.5% -> $700/yr
+    expect(rwa.metrics.blendedApyPct).toBeCloseTo(3.5, 2);
+    expect(rwa.metrics.annualYieldUsd).toBeCloseTo(700, 2);
+    expect(rwa.metrics.drawdownSavedUsd).toBeGreaterThan(2_500);
+  });
+});
+
+describe("verifyGenUiSpecMath 5-stage AST & boundary verifier", () => {
+  it("passes 5/5 checks on clean custom specs and all built-in fallback specs", () => {
+    const cleanAudit = verifyGenUiSpecMath(makeBaseSpec({}), MOCK_SOL_POOL);
+    expect(cleanAudit.verified).toBe(true);
+    expect(cleanAudit.checksPassed).toBe(5);
+    expect(cleanAudit.checksTotal).toBe(5);
+    expect(cleanAudit.issues).toEqual([]);
+    expect(cleanAudit.boundaryPointsTested).toBeGreaterThanOrEqual(7);
+    expect(cleanAudit.engine).toBe("ast-boundary-verifier-v1");
+
+    for (const spec of [
+      buildLeverageLpCashflowFallbackSpec(MOCK_SOL_POOL),
+      buildDcaLadderFallbackSpec(MOCK_SOL_POOL),
+      buildWalletPortfolioStressSpec(MOCK_SOL_POOL, 25_000),
+    ]) {
+      const attached = verifyAndAttachMathAudit(spec, MOCK_SOL_POOL);
+      expect(attached.mathAudit?.verified, `${spec.badge} issues: ${attached.mathAudit?.issues.join("; ")}`).toBe(true);
+      expect(attached.mathAudit?.checksPassed).toBe(5);
+    }
+  });
+
+  it("catches %-scale multiplication trap (capital * apy without / 100)", () => {
+    const buggy = makeBaseSpec({
+      computed: [{ key: "annualYield", formula: "capital * apy" }],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Annual Yield", formula: "annualYield", format: "usd" }] }],
+    });
+    const audit = verifyGenUiSpecMath(buggy, MOCK_SOL_POOL);
+    expect(audit.verified).toBe(false);
+    expect(audit.issues.some((i) => i.includes("%-scale trap") && i.includes("apy"))).toBe(true);
+  });
+
+  it("catches %-scale compounding trap (pow(1 + apy, years) without / 100)", () => {
+    const buggy = makeBaseSpec({
+      computed: [{ key: "finalVal", formula: "capital * pow(1 + apy, years)" }],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Final Value", formula: "finalVal", format: "usd" }] }],
+    });
+    const audit = verifyGenUiSpecMath(buggy, MOCK_SOL_POOL);
+    expect(audit.verified).toBe(false);
+    expect(audit.issues.some((i) => i.includes("%-scale trap") && i.includes("apy"))).toBe(true);
+  });
+
+  it("catches divide-by-zero risk when a denominator input reaches min=0", () => {
+    const buggy = makeBaseSpec({
+      inputs: [
+        { key: "capital", label: "Capital", kind: "slider", min: 500, max: 10_000, step: 100, defaultValue: 5_000, unit: "$" },
+        { key: "months", label: "Months", kind: "slider", min: 0, max: 24, step: 1, defaultValue: 12 },
+      ],
+      computed: [{ key: "perMonth", formula: "capital / months" }],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Monthly", formula: "perMonth", format: "usd" }] }],
+    });
+    const audit = verifyGenUiSpecMath(buggy, MOCK_SOL_POOL);
+    expect(audit.verified).toBe(false);
+    expect(audit.issues.some((i) => i.includes("Division-by-zero"))).toBe(true);
+  });
+
+  it("catches NaN/Infinity domain overflows, dead constant KPIs, and undefined identifiers", () => {
+    const overflowSpec = makeBaseSpec({
+      inputs: [{ key: "x", label: "X", kind: "slider", min: -10, max: 1000, step: 10, defaultValue: 10 }],
+      computed: [
+        { key: "badExp", formula: "exp(x)" },
+        { key: "badSqrt", formula: "sqrt(x)" },
+      ],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Out", formula: "badExp + badSqrt", format: "number" }] }],
+    });
+    const overflowAudit = verifyGenUiSpecMath(overflowSpec, MOCK_SOL_POOL);
+    expect(overflowAudit.verified).toBe(false);
+    expect(overflowAudit.issues.some((i) => i.includes("overflows") || i.includes("negative"))).toBe(true);
+
+    const deadSpec = makeBaseSpec({
+      computed: [{ key: "fixed", formula: "420" }],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Hardcoded", formula: "fixed", format: "usd" }] }],
+    });
+    const deadAudit = verifyGenUiSpecMath(deadSpec, MOCK_SOL_POOL);
+    expect(deadAudit.verified).toBe(false);
+    expect(deadAudit.issues.some((i) => i.includes("Sensitivity"))).toBe(true);
+
+    const undefSpec = makeBaseSpec({
+      computed: [{ key: "broken", formula: "missingVar * 2" }],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Broken", formula: "broken", format: "usd" }] }],
+    });
+    const undefAudit = verifyGenUiSpecMath(undefSpec, MOCK_SOL_POOL);
+    expect(undefAudit.verified).toBe(false);
+    expect(undefAudit.issues.some((i) => i.includes("Unknown identifier"))).toBe(true);
+  });
+
+  it("catches mixed USD + VND breakdown bars and auto-sanitizes to primary currency in verifyAndAttachMathAudit", () => {
+    const mixedCurrencySpec = makeBaseSpec({
+      computed: [
+        { key: "spotUsd", formula: "capital * 0.6" },
+        { key: "lpUsd", formula: "capital * 0.4" },
+        { key: "totalVnd", formula: "capital * usdToVnd" },
+        { key: "annualYield", formula: "capital * (apy / 100)" },
+      ],
+      widgets: [
+        { type: "kpi-grid", items: [{ label: "Annual Yield", formula: "annualYield", format: "usd" }] },
+        {
+          type: "breakdown",
+          title: "Phân bổ vốn",
+          items: [
+            { label: "Spot SOL", formula: "spotUsd", format: "usd", color: "sky" },
+            { label: "CLMM LP", formula: "lpUsd", format: "usd", color: "emerald" },
+            { label: "Tổng VND", formula: "totalVnd", format: "vnd", color: "amber" },
+          ],
+        },
+      ],
+    });
+
+    const rawAudit = verifyGenUiSpecMath(mixedCurrencySpec, MOCK_SOL_POOL);
+    expect(rawAudit.verified).toBe(false);
+    expect(rawAudit.issues.some((i) => i.includes("Mixed-unit breakdown"))).toBe(true);
+
+    // verifyAndAttachMathAudit auto-sanitizes the mixed breakdown to primary USD items
+    const sanitized = verifyAndAttachMathAudit(mixedCurrencySpec, MOCK_SOL_POOL);
+    expect(sanitized.mathAudit?.verified).toBe(true);
+    expect(sanitized.mathAudit?.repaired).toBe(true);
+    const breakdownWidget = sanitized.widgets.find((w) => w.type === "breakdown");
+    expect(breakdownWidget?.type).toBe("breakdown");
+    if (breakdownWidget?.type === "breakdown") {
+      expect(breakdownWidget.items).toHaveLength(2);
+      expect(breakdownWidget.items.every((it) => it.format === "usd")).toBe(true);
+    }
+
+    // Also catch extreme >1000x mixed-scale collapse even when formats appear identical
+    const extremeScaleSpec = makeBaseSpec({
+      computed: [
+        { key: "tinyUsd", formula: "capital * 0.0001" },
+        { key: "hugeUsd", formula: "capital * 100" },
+        { key: "annualYield", formula: "capital * (apy / 100)" },
+      ],
+      widgets: [
+        { type: "kpi-grid", items: [{ label: "Annual Yield", formula: "annualYield", format: "usd" }] },
+        {
+          type: "breakdown",
+          title: "Scale Clash",
+          items: [
+            { label: "Small", formula: "tinyUsd", format: "usd" },
+            { label: "Huge", formula: "hugeUsd", format: "usd" },
+          ],
+        },
+      ],
+    });
+    const scaleAudit = verifyGenUiSpecMath(extremeScaleSpec, MOCK_SOL_POOL);
+    expect(scaleAudit.verified).toBe(false);
+    expect(scaleAudit.issues.some((i) => i.includes("Mixed-scale breakdown"))).toBe(true);
+  });
+
+  it("auto-normalizes misaligned slider steps (min=7, defaultValue=30, step=7 -> step=1) so DOM slider stays at 30", () => {
+    const normalized = parseAndNormalizeGenUiAppSpec({
+      badge: "Step Align Test",
+      subtitle: "Verifies HTML range slider step alignment",
+      inputs: [
+        { key: "horizonDays", label: "Kỳ hạn", kind: "slider", min: 7, max: 365, step: 7, defaultValue: 30, unit: "d" },
+        { key: "splitPct", label: "Tỷ trọng", kind: "slider", min: 10, max: 100, step: 10, defaultValue: 35, unit: "%" },
+        { key: "capital", label: "Vốn", kind: "slider", min: 500, max: 50_000, step: 250, defaultValue: 3_000, unit: "$" },
+      ],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Capital", formula: "capital", format: "usd" }] }],
+    });
+
+    expect(normalized).not.toBeNull();
+    const daysInput = normalized!.inputs.find((i) => i.key === "horizonDays")!;
+    expect(daysInput.defaultValue).toBe(30);
+    expect(daysInput.step).toBe(1);
+    expect((daysInput.defaultValue - daysInput.min) % daysInput.step).toBe(0);
+
+    const splitInput = normalized!.inputs.find((i) => i.key === "splitPct")!;
+    expect(splitInput.defaultValue).toBe(35);
+    expect(splitInput.step).toBe(5);
+    expect((splitInput.defaultValue - splitInput.min) % splitInput.step).toBe(0);
+
+    // Already-aligned slider preserves its original step
+    const capInput = normalized!.inputs.find((i) => i.key === "capital")!;
+    expect(capInput.step).toBe(250);
+    expect(capInput.defaultValue).toBe(3_000);
+  });
+});
+
+describe("harness session-store & strict LLM call budget guard", () => {
+  afterEach(() => {
+    clearHarnessSessionsForTest();
+    vi.restoreAllMocks();
+  });
+
+  it("persists multi-turn facts, calculations, audits, cumulativeLlmCalls, and enforces TTL + LRU bounds", () => {
+    const t0 = 1_700_000_000_000;
+    const s1 = getOrCreateHarnessSession("ses_demo_1", t0);
+    recordSessionEvidence(
+      s1.sessionId,
+      { pools: [MOCK_SOL_POOL], primaryPool: MOCK_SOL_POOL, risk: null, jupiter: null, volatility: null },
+      t0 + 1_000,
+    );
+    recordSessionCalculation(s1.sessionId, "borrow_liquidation", "HF 3.2, Liq $46.88", { healthFactor: 3.2 }, t0 + 2_000);
+    const audit = verifyGenUiSpecMath(makeBaseSpec({}), MOCK_SOL_POOL);
+    const updated = recordSessionAudit(s1.sessionId, audit, 2, t0 + 3_000);
+
+    expect(updated.turnCount).toBe(1);
+    expect(updated.cumulativeLlmCalls).toBe(2);
+    expect(updated.lastMathAudit?.verified).toBe(true);
+
+    const promptBlock = getSessionSummaryPrompt(updated);
+    expect(promptBlock).toContain("SOL/USDC");
+    expect(promptBlock).toContain("HF 3.2");
+    expect(promptBlock).toContain("verified=true");
+
+    // Expired session resets cleanly past SESSION_TTL_MS
+    const renewed = getOrCreateHarnessSession("ses_demo_1", t0 + SESSION_TTL_MS + 10_000);
+    expect(renewed.turnCount).toBe(0);
+    expect(renewed.cumulativeLlmCalls).toBe(0);
+
+    // Bounded LRU map never exceeds MAX_SESSIONS
+    clearHarnessSessionsForTest();
+    for (let i = 0; i < MAX_SESSIONS + 25; i += 1) {
+      getOrCreateHarnessSession(`ses_lru_${i}`, t0 + i * 10);
+    }
+    expect(getHarnessSessionCount()).toBe(MAX_SESSIONS);
+  });
+
+  it("enforces MAX_LLM_CALLS_PER_TURN = 3 with mocked fetch (zero live network calls)", async () => {
+    expect(MAX_LLM_CALLS_PER_TURN).toBe(3);
+    const makeToolCallResponse = () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: "",
+                tool_calls: [
+                  {
+                    id: "tc_1",
+                    type: "function",
+                    function: {
+                      name: "compute_quant_math",
+                      arguments: JSON.stringify({ mode: "borrow_liquidation", collateralQty: 80, debtUsd: 3000 }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => makeToolCallResponse());
+
+    const runner = new AgentToolRunner(undefined, "ses_budget_test");
+    const res = await runLlmReActPlanner({
+      prompt: "Calculate Kamino borrow liquidation",
+      currentGraph: { nodes: [], edges: [] },
+      effectivePoolAddr: MOCK_SOL_POOL.address,
+      activePoolMeta: MOCK_SOL_POOL,
+      resolvedBoardPools: [MOCK_SOL_POOL],
+      conversationHistory: [],
+      runner,
+      overrides: {},
+      baseUrl: "https://mock.local/v1",
+      apiKey: "test-key",
+      model: "deepseek-flash",
+      isThinkingDisabled: true,
+    });
+
+    expect(res.llmCallsUsed).toBe(MAX_LLM_CALLS_PER_TURN);
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_LLM_CALLS_PER_TURN);
+    expect(runner.trace.some((step) => step.tool === "compute_quant_math")).toBe(true);
+  });
+
+  it("auto-repairs a buggy genui-app formula within the 3-call budget using verify_formula_spec", async () => {
+    const buggySpec = makeBaseSpec({
+      computed: [{ key: "annualYield", formula: "capital * apy" }],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Annual Yield", formula: "annualYield", format: "usd" }] }],
+    });
+    const fixedSpec = makeBaseSpec({});
+
+    let callIdx = 0;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "tc_calc",
+                      type: "function",
+                      function: {
+                        name: "compute_quant_math",
+                        arguments: JSON.stringify({ mode: "rwa_yield", capitalUsd: 10000 }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      const planPayload = {
+        action: "replace",
+        reply: "Built custom yield model.",
+        newNodes: [
+          {
+            kind: "genui-app",
+            title: "Yield Model",
+            summary: "Custom yield calculator",
+            genUiApp: callIdx === 2 ? buggySpec : fixedSpec,
+          },
+        ],
+        followUpPrompts: ["Stress test APY"],
+      };
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify(planPayload) } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const runner = new AgentToolRunner(undefined, "ses_repair_test");
+    const res = await runLlmReActPlanner({
+      prompt: "Model my yield in a bespoke micro-app",
+      currentGraph: { nodes: [], edges: [] },
+      effectivePoolAddr: MOCK_SOL_POOL.address,
+      activePoolMeta: MOCK_SOL_POOL,
+      resolvedBoardPools: [MOCK_SOL_POOL],
+      conversationHistory: [],
+      runner,
+      overrides: {},
+      baseUrl: "https://mock.local/v1",
+      apiKey: "test-key",
+      model: "deepseek-flash",
+      isThinkingDisabled: true,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(res.llmCallsUsed).toBe(3);
+    expect(res.repaired).toBe(true);
+    expect(res.mathAudit?.verified).toBe(true);
+    expect(res.mathAudit?.repaired).toBe(true);
+    expect(runner.trace.some((step) => step.tool === "verify_formula_spec")).toBe(true);
+  });
+});

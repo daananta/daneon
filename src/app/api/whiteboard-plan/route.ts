@@ -89,6 +89,7 @@ const NodeItemSchema = z.object({
   poolAddress: z.string().default(""),
   collapsed: z.boolean().optional(),
   expanded: z.boolean().optional(),
+  boardExpanded: z.boolean().optional(),
   params: NodeParamsSchema.partial().optional(),
   customCalc: CustomCalcConfigSchema.optional(),
   genUiApp: z.unknown().optional(),
@@ -101,6 +102,8 @@ const NodeItemSchema = z.object({
       y: z.number(),
     })
     .optional(),
+  width: z.number().finite().positive().optional(),
+  height: z.number().finite().positive().optional(),
 });
 
 const EdgeItemSchema = z.object({
@@ -144,6 +147,7 @@ function parseIncomingGraph(
         poolAddress: n.poolAddress || activePoolAddress,
         collapsed: Boolean(n.collapsed),
         ...(n.expanded ? { expanded: true } : {}),
+        ...(typeof n.boardExpanded === "boolean" ? { boardExpanded: n.boardExpanded } : {}),
         params: normalizeNodeParams(n.params),
         ...(n.customCalc ? { customCalc: n.customCalc } : {}),
         ...(normalizedGenUiApp ? { genUiApp: normalizedGenUiApp } : {}),
@@ -151,6 +155,8 @@ function parseIncomingGraph(
         ...(n.compareConfig ? { compareConfig: n.compareConfig } : {}),
         ...(n.whaleConfig ? { whaleConfig: n.whaleConfig } : {}),
         ...(n.position ? { position: n.position } : {}),
+        ...(n.width !== undefined ? { width: n.width } : {}),
+        ...(n.height !== undefined ? { height: n.height } : {}),
       };
     }),
     edges: parsed.data.edges.map((e) => ({
@@ -217,6 +223,10 @@ export async function POST(request: NextRequest) {
       typeof body?.activePoolAddress === "string"
         ? body.activePoolAddress.trim()
         : "";
+    const sessionId =
+      typeof body?.sessionId === "string" && body.sessionId.trim()
+        ? body.sessionId.trim().slice(0, 64)
+        : undefined;
     const currentGraph = parseIncomingGraph(
       body?.currentGraph,
       activePoolAddress
@@ -239,6 +249,7 @@ export async function POST(request: NextRequest) {
               prompt,
               currentGraph,
               activePoolAddress,
+              sessionId,
               conversationHistory,
               onTrace: (step: AgentToolStep) => {
                 emit({ type: "trace", step });
@@ -271,6 +282,7 @@ export async function POST(request: NextRequest) {
       prompt,
       currentGraph,
       activePoolAddress,
+      sessionId,
       conversationHistory,
     });
 

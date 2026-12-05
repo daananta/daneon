@@ -13,6 +13,7 @@ import {
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ExternalLink,
   LayoutGrid,
   Loader2,
   Monitor,
@@ -1624,6 +1625,43 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           />
         </WorkbenchErrorBoundary>
       </div>
+
+      {/* Discreet 24px IDE Status Bar with CoinGecko API & Solana Attribution */}
+      <footer className="flex h-6 shrink-0 items-center justify-between gap-3 border-t border-border bg-surface-1 px-3 text-[11px] text-zinc-400">
+        <div className="flex min-w-0 items-center gap-2">
+          <a
+            href="https://www.coingecko.com/en/api"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="workbench-coingecko-attribution"
+            className="inline-flex items-center gap-1 text-zinc-300 transition hover:text-accent"
+          >
+            <span>
+              {t("Powered by CoinGecko API", "Powered by CoinGecko API")}
+            </span>
+            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+          </a>
+          <span aria-hidden="true" className="text-zinc-600">
+            ·
+          </span>
+          <a
+            href="https://www.geckoterminal.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hidden items-center gap-1 text-zinc-400 transition hover:text-zinc-200 sm:inline-flex"
+          >
+            <span>GeckoTerminal</span>
+            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+          </a>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-zinc-500">
+          <span>Solana Mainnet · Jupiter v6</span>
+          <span aria-hidden="true" className="hidden text-zinc-700 md:inline">
+            |
+          </span>
+          <span className="hidden md:inline">⌘K · / · ⌘S</span>
+        </div>
+      </footer>
     </div>
   );
 }

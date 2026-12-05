@@ -724,7 +724,7 @@ export function TerminalBottomTabs({
     },
     {
       key: "screener",
-      label: t("Bộ lọc Solana", "Screener"),
+      label: t("Bộ lọc", "Screener"),
       Icon: TrendingUp,
     },
   ];
@@ -735,11 +735,12 @@ export function TerminalBottomTabs({
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-surface-1">
-      {/* Tab Navigation Strip — tabs scroll cleanly in flex-1 slot, right (i) & refresh NEVER collide */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-1 px-2.5">
+      {/* Tab Navigation Strip — compact shrink-0 nowrap tabs fit comfortably even with AI sidebar open and scroll smoothly on narrow panes */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-border bg-surface-1 px-2">
         <div
           role="tablist"
-          className="daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+          aria-label={t("Tab dữ liệu thị trường", "Market data tabs")}
+          className="daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scroll-px-2"
         >
           {tabs.map(({ key, label, Icon, badge }) => {
             const active = activeTab === key;
@@ -749,17 +750,22 @@ export function TerminalBottomTabs({
                 type="button"
                 role="tab"
                 aria-selected={active}
+                title={
+                  key === "screener"
+                    ? t("Bộ lọc Solana", "Solana Screener")
+                    : label
+                }
                 onClick={() => setActiveTab(key)}
-                className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`nodrag nopan inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-control)] px-2 py-1 text-xs font-medium transition-colors ${
                   active
                     ? "bg-accent/15 text-accent"
                     : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
                 }`}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{label}</span>
+                <span className="whitespace-nowrap">{label}</span>
                 {badge && (
-                  <span className="rounded bg-surface-2 px-1.5 font-mono text-[11px] tabular-nums text-zinc-400">
+                  <span className="shrink-0 rounded bg-surface-2 px-1 font-mono text-[11px] tabular-nums text-zinc-400">
                     {badge}
                   </span>
                 )}
@@ -768,7 +774,7 @@ export function TerminalBottomTabs({
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 border-l border-border/60 pl-2">
+        <div className="flex shrink-0 items-center gap-1 border-l border-border/60 pl-1.5">
           {(poolDataLoading || marketsLoading) && (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
           )}

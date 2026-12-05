@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
   Check,
   Copy,
   ExternalLink,
+  FlaskConical,
   Loader2,
   Route,
   ShieldAlert,
@@ -21,6 +22,7 @@ import {
 } from "@/components/ui/ProvenancePopover";
 import { formatSignedPct, formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
 import type {
   JupiterLiveQuote,
   SolanaMintOnChainIntel,
@@ -139,6 +141,17 @@ export function TerminalRightStats({
     signature?: string;
   } | null>(null);
 
+  const [simLoadingKey, setSimLoadingKey] = useState<string | null>(null);
+  const [simResultState, setSimResultState] = useState<{
+    key: string;
+    data: JupiterSimulateResponse;
+  } | null>(null);
+  const [simErrorState, setSimErrorState] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const simAbortRef = useRef<AbortController | null>(null);
+
   const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
 
   const poolAddress = poolDetail?.address ?? pool?.address ?? "";
@@ -178,6 +191,19 @@ export function TerminalRightStats({
     if (!Number.isFinite(num) || num <= 0) return 1000;
     return Math.min(1_000_000, Math.max(1, num));
   })();
+
+  const simScopeKey = `${poolAddress}:${baseMint}:${Math.round(parsedSwapAmount)}:${walletAddress ?? "public"}`;
+  const simLoading = simLoadingKey === simScopeKey;
+  const simResult =
+    simResultState?.key === simScopeKey ? simResultState.data : null;
+  const simError =
+    simErrorState?.key === simScopeKey ? simErrorState.message : null;
+
+  useEffect(() => {
+    return () => {
+      simAbortRef.current?.abort();
+    };
+  }, [simScopeKey]);
 
   // Live Jupiter Quote fetch (debounced on amount/pool changes; scoped by pool:mint so coin switches never flash stale quotes)
   useEffect(() => {
@@ -283,6 +309,127 @@ export function TerminalRightStats({
       baseMint &&
       baseMint !== USDC_MINT
   );
+
+  const canSimulateSwap = Boolean(baseMint && baseMint !== USDC_MINT);
+
+  const handleSimulateSwap = async () => {
+    if (!canSimulateSwap) return;
+    simAbortRef.current?.abort();
+    const controller = new AbortController();
+    simAbortRef.current = controller;
+    const targetScope = simScopeKey;
+
+    setSimLoadingKey(targetScope);
+    setSimErrorState((prev) => (prev?.key === targetScope ? null : prev));
+
+    try {
+      const amountRaw = String(
+        Math.max(1_000_000, Math.round(parsedSwapAmount * 1_000_000))
+      );
+      const res = await fetch("/api/jupiter-simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          inputMint: USDC_MINT,
+          outputMint: baseMint,
+          amountRaw,
+          slippageBps: 50,
+          ...(walletAddress ? { userPublicKey: walletAddress } : {}),
+        }),
+      });
+
+      const data = (await res.json()) as Partial<JupiterSimulateResponse> & {
+        error?: string;
+      };
+      if (controller.signal.aborted) return;
+
+      if (typeof data.ok === "boolean" && typeof data.simulatedSigner === "string") {
+        const receipt: JupiterSimulateResponse = {
+          ok: data.ok,
+          rpcErr: data.rpcErr ?? null,
+          errSummary: data.errSummary ?? null,
+          slot: typeof data.slot === "number" ? data.slot : null,
+          unitsConsumed:
+            typeof data.unitsConsumed === "number" ? data.unitsConsumed : null,
+          logs: Array.isArray(data.logs) ? data.logs : [],
+          programsInvoked: Array.isArray(data.programsInvoked)
+            ? data.programsInvoked
+            : [],
+          outAmount: typeof data.outAmount === "string" ? data.outAmount : null,
+          priceImpactPct:
+            typeof data.priceImpactPct === "number" ? data.priceImpactPct : null,
+          routeLabels: Array.isArray(data.routeLabels) ? data.routeLabels : [],
+          simulationMode:
+            data.simulationMode === "connected-wallet"
+              ? "connected-wallet"
+              : "public-dry-run",
+          simulatedSigner: data.simulatedSigner,
+          rpcEndpointLabel: data.rpcEndpointLabel ?? "solana-rpc",
+          latencyMs: typeof data.latencyMs === "number" ? data.latencyMs : 0,
+        };
+        setSimResultState({ key: targetScope, data: receipt });
+
+        if (receipt.ok) {
+          const cuText =
+            receipt.unitsConsumed !== null
+              ? `${receipt.unitsConsumed.toLocaleString("en-US")} CU`
+              : "—";
+          const slotText =
+            receipt.slot !== null
+              ? `Slot #${receipt.slot.toLocaleString("en-US")}`
+              : "Mainnet";
+          toast.success(
+            t("Mô phỏng Mainnet thành công", "Mainnet simulation succeeded"),
+            {
+              description: `${slotText} · ${cuText} · ${receipt.programsInvoked.length} CPI`,
+            }
+          );
+        } else if (
+          receipt.slot !== null ||
+          receipt.unitsConsumed !== null ||
+          receipt.logs.length > 0
+        ) {
+          toast.warning(
+            t(
+              "Mô phỏng phát hiện cảnh báo on-chain",
+              "Simulation flagged an on-chain warning"
+            ),
+            {
+              description:
+                receipt.errSummary ??
+                t("Kiểm tra số dư hoặc độ trượt giá", "Check balance or slippage"),
+            }
+          );
+        } else {
+          toast.error(
+            t("Mô phỏng Mainnet thất bại", "Mainnet simulation failed"),
+            {
+              description:
+                receipt.errSummary ?? data.error ?? `HTTP ${res.status}`,
+            }
+          );
+        }
+        return;
+      }
+
+      throw new Error(data.error || `Simulation returned HTTP ${res.status}`);
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") return;
+      const msg =
+        err instanceof Error
+          ? err.message
+          : t("Không thể gọi RPC mô phỏng Mainnet", "Mainnet RPC simulation failed");
+      setSimErrorState({ key: targetScope, message: msg });
+      toast.error(t("Mô phỏng Mainnet thất bại", "Mainnet simulation failed"), {
+        description: msg,
+      });
+    } finally {
+      if (!controller.signal.aborted) {
+        setSimLoadingKey((prev) => (prev === targetScope ? null : prev));
+      }
+    }
+  };
 
   const handlePrepareAndSignSwap = async () => {
     if (!walletAddress || !walletProvider?.signAndSendTransaction || !baseMint) {
@@ -871,53 +1018,245 @@ export function TerminalRightStats({
         )}
 
         {/* Action CTA Row */}
-        <div className="mt-2 flex items-center gap-1.5">
-          {canSignWithWallet ? (
+        <div className="mt-2 space-y-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
-              disabled={swapSigning || jupiterLoading}
-              onClick={() => void handlePrepareAndSignSwap()}
-              className="nodrag nopan inline-flex flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-accent/90 disabled:opacity-60"
+              data-testid="simulate-tx-btn"
+              disabled={!canSimulateSwap || simLoading}
+              onClick={() => void handleSimulateSwap()}
+              title={
+                !canSimulateSwap
+                  ? t(
+                      "Chọn token khác USDC để mô phỏng hoán đổi",
+                      "Select a non-USDC token to simulate swap"
+                    )
+                  : walletAddress
+                    ? t(
+                        "Mô phỏng giao dịch trên Solana Mainnet bằng ví của bạn (không tốn phí)",
+                        "Dry-run simulateTransaction on Solana Mainnet with your wallet (0 gas)"
+                      )
+                    : t(
+                        "Mô phỏng giao dịch thực trên Solana Mainnet không cần ví (0 phí)",
+                        "Dry-run real Solana Mainnet simulateTransaction without wallet (0 gas)"
+                      )
+              }
+              className="nodrag nopan inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:border-accent/60 hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {swapSigning ? (
+              {simLoading ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>{t("Đang ký...", "Signing...")}</span>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+                  <span>{t("Đang chạy...", "Simulating...")}</span>
                 </>
               ) : (
                 <>
-                  <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("Ký Swap Jupiter", "Sign Swap")}</span>
+                  <FlaskConical className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                  <span>{t("Mô phỏng TX", "Simulate TX")}</span>
                 </>
               )}
             </button>
-          ) : onOpenWalletConnect ? (
-            <button
-              type="button"
-              onClick={onOpenWalletConnect}
-              className="nodrag nopan inline-flex flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-white"
-            >
-              <Wallet className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-              <span>{t("Kết nối ví", "Connect Wallet")}</span>
-            </button>
-          ) : null}
 
-          <a
-            href={jupiterSwapUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-              canSignWithWallet
-                ? "border border-border bg-surface-1 text-zinc-200 hover:border-border-focus hover:bg-surface-3"
-                : "flex-1 bg-accent text-zinc-950 hover:bg-accent/90"
-            }`}
-          >
-            <span>
-              {canSignWithWallet ? "Jupiter" : t("Mở Jupiter", "Open Jupiter")}
-            </span>
-            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-          </a>
+            {canSignWithWallet ? (
+              <button
+                type="button"
+                disabled={swapSigning || jupiterLoading}
+                onClick={() => void handlePrepareAndSignSwap()}
+                className="nodrag nopan inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-accent/90 disabled:opacity-60"
+              >
+                {swapSigning ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>{t("Đang ký...", "Signing...")}</span>
+                  </>
+                ) : (
+                  <>
+                    <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("Ký Swap", "Sign Swap")}</span>
+                  </>
+                )}
+              </button>
+            ) : onOpenWalletConnect ? (
+              <button
+                type="button"
+                onClick={onOpenWalletConnect}
+                className="nodrag nopan inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-white"
+              >
+                <Wallet className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                <span>{t("Kết nối ví", "Connect Wallet")}</span>
+              </button>
+            ) : (
+              <a
+                href={jupiterSwapUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-accent/90"
+              >
+                <span>{t("Mở Jupiter", "Open Jupiter")}</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            )}
+          </div>
+
+          {(canSignWithWallet || onOpenWalletConnect) && (
+            <a
+              href={jupiterSwapUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`nodrag nopan inline-flex w-full items-center justify-center gap-1 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                canSignWithWallet
+                  ? "border border-border bg-surface-1 text-zinc-200 hover:border-border-focus hover:bg-surface-3"
+                  : "bg-accent text-zinc-950 hover:bg-accent/90"
+              }`}
+            >
+              <span>
+                {canSignWithWallet
+                  ? t("Mở trên Jupiter", "Open on Jupiter")
+                  : t("Mở Jupiter", "Open Jupiter")}
+              </span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          )}
         </div>
+
+        {/* On-Chain Mainnet Simulation Receipt */}
+        {(simResult || simError) && (() => {
+          const isOk = Boolean(simResult?.ok);
+          const isRouteWarn = Boolean(
+            simResult &&
+              !simResult.ok &&
+              (simResult.slot !== null ||
+                simResult.unitsConsumed !== null ||
+                simResult.logs.length > 0)
+          );
+          const statusPillClass = isOk
+            ? "border-up/30 bg-up/10 text-up"
+            : isRouteWarn
+              ? "border-amber-400/30 bg-amber-400/10 text-amber-300"
+              : "border-down/30 bg-down/10 text-down";
+          const statusPillText = isOk
+            ? "✓ Mainnet OK"
+            : isRouteWarn
+              ? t("⚠ Kiểm tra số dư / Route", "⚠ Check Balance / Route")
+              : t("✗ Lỗi RPC", "✗ RPC Error");
+          const errorDetailText = !isOk
+            ? simResult?.errSummary ?? simError
+            : null;
+
+          return (
+            <div
+              data-testid="simulate-tx-receipt"
+              className="mt-2 space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-1 p-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span
+                  className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${statusPillClass}`}
+                >
+                  {statusPillText}
+                </span>
+                {simResult && (
+                  <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-zinc-400">
+                    <span>
+                      {simResult.simulationMode === "connected-wallet"
+                        ? t("Ví đã kết nối", "Connected Wallet")
+                        : t("Dry-Run · 0 phí", "Public Dry-Run")}
+                    </span>
+                    <span className="text-zinc-600" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-zinc-300">
+                      {simResult.latencyMs.toLocaleString("en-US")} ms
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              {simResult && (
+                <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+                  <div className="rounded border border-border bg-surface-2 px-2 py-1">
+                    <div className="font-sans text-[11px] text-zinc-500">Slot</div>
+                    <div className="whitespace-nowrap font-semibold text-zinc-100">
+                      {simResult.slot !== null
+                        ? `#${simResult.slot.toLocaleString("en-US")}`
+                        : "—"}
+                    </div>
+                  </div>
+                  <div className="rounded border border-border bg-surface-2 px-2 py-1">
+                    <div className="font-sans text-[11px] text-zinc-500">
+                      Compute Units
+                    </div>
+                    <div className="whitespace-nowrap font-semibold text-zinc-100">
+                      {simResult.unitsConsumed !== null
+                        ? `${simResult.unitsConsumed.toLocaleString("en-US")} CU`
+                        : "—"}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {errorDetailText && (
+                <div
+                  role="status"
+                  className={`rounded border px-2 py-1 text-[11px] leading-snug ${
+                    isRouteWarn
+                      ? "border-amber-400/25 bg-amber-400/10 text-amber-200"
+                      : "border-down/30 bg-down/10 text-red-200"
+                  }`}
+                >
+                  {errorDetailText}
+                </div>
+              )}
+
+              {simResult && simResult.programsInvoked.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-zinc-500">
+                    {t("Chương trình CPI", "CPI Programs")}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {simResult.programsInvoked.map((prog) => (
+                      <span
+                        key={prog}
+                        className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200"
+                      >
+                        {prog}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {simResult && (
+                <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-zinc-400">
+                  <span className="truncate font-mono" title={simResult.rpcEndpointLabel}>
+                    {simResult.rpcEndpointLabel}
+                  </span>
+                  <a
+                    href={`https://solscan.io/account/${simResult.simulatedSigner}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                  >
+                    <span>Solscan</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                </div>
+              )}
+
+              {simResult && simResult.logs.length > 0 && (
+                <details className="daneon-disclosure nodrag nopan border-t border-border pt-1.5">
+                  <summary className="text-[11px] font-medium text-zinc-300 hover:text-zinc-100">
+                    {t(
+                      `Nhật ký BPF On-Chain (${simResult.logs.length} dòng)`,
+                      `On-Chain BPF Logs (${simResult.logs.length} lines)`
+                    )}
+                  </summary>
+                  <pre className="daneon-scroll mt-1.5 max-h-44 overflow-y-auto rounded-[var(--radius-control)] border border-border bg-surface-0 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-zinc-300">
+                    {simResult.logs.join("\n")}
+                  </pre>
+                </details>
+              )}
+            </div>
+          );
+        })()}
       </section>
     </aside>
   );

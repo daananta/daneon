@@ -11,6 +11,17 @@ import {
 } from "@/lib/solana-onchain";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import type { AgentToolStep } from "@/whiteboard/types";
+import {
+  parseAndNormalizeGenUiAppSpec,
+  type GenUiAppSpec,
+} from "@/lib/genui-engine";
+import {
+  computeQuantMath,
+  type QuantMathInput,
+  type QuantMathMode,
+} from "@/lib/harness/quant-calculator";
+import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
+import { recordSessionCalculation } from "@/lib/harness/session-store";
 import { clamp, isRwaTokenSymbol } from "./intent";
 import type {
   GatheredEvidence,
@@ -144,9 +155,11 @@ export class AgentToolRunner {
   };
   private stepSeq = 0;
   private onTrace?: (step: AgentToolStep) => void;
+  public readonly sessionId?: string;
 
-  constructor(onTrace?: (step: AgentToolStep) => void) {
+  constructor(onTrace?: (step: AgentToolStep) => void, sessionId?: string) {
     this.onTrace = onTrace;
+    this.sessionId = sessionId;
   }
 
   private startStep(tool: string, label: string): AgentToolStep {
@@ -420,6 +433,77 @@ export class AgentToolRunner {
       capitalUsd: args.capitalUsd ?? 5000,
     };
   }
+
+  runQuantMath(args: QuantMathInput): Record<string, unknown> {
+    const step = this.startStep(
+      "compute_quant_math",
+      `Quant Math Engine: Computing exact ${args.mode} financial formulas`,
+    );
+    const enriched: QuantMathInput = {
+      ...args,
+      spotPrice: args.spotPrice ?? this.evidence.primaryPool?.priceUsd,
+      baseAprPct: args.baseAprPct ?? this.evidence.primaryPool?.estimatedBaseApr,
+    };
+    const result = computeQuantMath(enriched);
+    if (this.sessionId) {
+      recordSessionCalculation(
+        this.sessionId,
+        result.mode,
+        result.summary,
+        result.metrics,
+      );
+    }
+    this.finishStep(step, result.summary);
+    return {
+      mode: result.mode,
+      summary: result.summary,
+      metrics: result.metrics,
+      ...(result.scenarios ? { scenarios: result.scenarios } : {}),
+      formulasUsed: result.formulasUsed,
+    };
+  }
+
+  runVerifyFormulaSpec(
+    rawSpec: unknown,
+    repaired = false,
+  ): {
+    verified: boolean;
+    checksPassed: number;
+    checksTotal: number;
+    boundaryPointsTested: number;
+    issues: string[];
+    repaired: boolean;
+    engine: "ast-boundary-verifier-v1";
+    verifiedAt: number;
+    normalizedSpec: GenUiAppSpec | null;
+  } {
+    const step = this.startStep(
+      "verify_formula_spec",
+      "AST Math Verifier: Running 5-stage boundary & %-scale audit",
+    );
+    const normalized = parseAndNormalizeGenUiAppSpec(rawSpec);
+    if (!normalized) {
+      const failed = {
+        verified: false,
+        checksPassed: 0,
+        checksTotal: 5,
+        boundaryPointsTested: 0,
+        issues: ["GenUiAppSpec is missing or malformed"],
+        repaired,
+        engine: "ast-boundary-verifier-v1" as const,
+        verifiedAt: Date.now(),
+      };
+      this.finishStep(step, "0/5 checks passed · Malformed GenUiAppSpec");
+      return { ...failed, normalizedSpec: null };
+    }
+
+    const audit = verifyGenUiSpecMath(normalized, this.evidence.primaryPool, repaired);
+    const summary = audit.verified
+      ? `✓ Verified ${audit.checksPassed}/${audit.checksTotal} checks · ${audit.boundaryPointsTested} boundary sweeps · 0 NaN`
+      : `${audit.checksPassed}/${audit.checksTotal} checks · ${audit.issues.length} issue(s): ${audit.issues[0] ?? "check failed"}`;
+    this.finishStep(step, summary);
+    return { ...audit, normalizedSpec: normalized };
+  }
 }
 
 export const AGENT_TOOLS = [
@@ -497,6 +581,71 @@ export const AGENT_TOOLS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "compute_quant_math",
+      description:
+        "Deterministic closed-form DeFi & quant math calculator. Always use this to verify exact CLMM IL & efficiency, borrow Health Factor & Liquidation Price, DCA vs compounding savings, Spot+LP split PnL, or RWA blended yield before finalizing numbers.",
+      parameters: {
+        type: "object",
+        properties: {
+          mode: {
+            type: "string",
+            enum: [
+              "clmm_lp",
+              "borrow_liquidation",
+              "dca_vs_savings",
+              "spot_lp_split",
+              "rwa_yield",
+            ],
+          },
+          capitalUsd: { type: "number" },
+          spotPrice: { type: "number" },
+          horizonDays: { type: "number" },
+          rangeMinPct: { type: "number" },
+          rangeMaxPct: { type: "number" },
+          baseAprPct: { type: "number" },
+          collateralQty: { type: "number" },
+          collateralPriceUsd: { type: "number" },
+          debtUsd: { type: "number" },
+          liquidationThreshold: { type: "number" },
+          borrowAprPct: { type: "number" },
+          yieldAprPct: { type: "number" },
+          monthlyWithdrawalUsd: { type: "number" },
+          monthlyContributionUsd: { type: "number" },
+          months: { type: "number" },
+          savingsAprPct: { type: "number" },
+          spotWeightPct: { type: "number" },
+          tpPct: { type: "number" },
+          slPct: { type: "number" },
+          lpAprPct: { type: "number" },
+          rwaWeightPct: { type: "number" },
+          goldWeightPct: { type: "number" },
+          usdcWeightPct: { type: "number" },
+        },
+        required: ["mode"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "verify_formula_spec",
+      description:
+        "Run the 5-stage AST boundary & %-scale verifier on a draft GenUiAppSpec JSON before emitting your final answer. Catches missing '/ 100' scaling, divide-by-zero at min bounds, NaN/Infinity, and constant/dead KPIs.",
+      parameters: {
+        type: "object",
+        properties: {
+          spec: {
+            type: "object",
+            description: "Draft GenUiAppSpec JSON object to audit.",
+          },
+        },
+        required: ["spec"],
+      },
+    },
+  },
 ];
 
 export async function executeToolCall(
@@ -544,6 +693,59 @@ export async function executeToolCall(
           spotPrice: Number(args.spotPrice || runner.evidence.primaryPool?.priceUsd || 100),
           capitalUsd: args.capitalUsd !== undefined ? Number(args.capitalUsd) : undefined,
         });
+
+      case "compute_quant_math": {
+        const modeRaw = String(args.mode || "clmm_lp");
+        const validModes: QuantMathMode[] = [
+          "clmm_lp",
+          "borrow_liquidation",
+          "dca_vs_savings",
+          "spot_lp_split",
+          "rwa_yield",
+        ];
+        const mode: QuantMathMode = validModes.includes(modeRaw as QuantMathMode)
+          ? (modeRaw as QuantMathMode)
+          : "clmm_lp";
+        const numOpt = (k: string): number | undefined =>
+          typeof args[k] === "number" && Number.isFinite(args[k]) ? (args[k] as number) : undefined;
+        return runner.runQuantMath({
+          mode,
+          capitalUsd: numOpt("capitalUsd"),
+          spotPrice: numOpt("spotPrice"),
+          horizonDays: numOpt("horizonDays"),
+          rangeMinPct: numOpt("rangeMinPct"),
+          rangeMaxPct: numOpt("rangeMaxPct"),
+          baseAprPct: numOpt("baseAprPct"),
+          collateralQty: numOpt("collateralQty"),
+          collateralPriceUsd: numOpt("collateralPriceUsd"),
+          debtUsd: numOpt("debtUsd"),
+          liquidationThreshold: numOpt("liquidationThreshold"),
+          borrowAprPct: numOpt("borrowAprPct"),
+          yieldAprPct: numOpt("yieldAprPct"),
+          monthlyWithdrawalUsd: numOpt("monthlyWithdrawalUsd"),
+          monthlyContributionUsd: numOpt("monthlyContributionUsd"),
+          months: numOpt("months"),
+          savingsAprPct: numOpt("savingsAprPct"),
+          spotWeightPct: numOpt("spotWeightPct"),
+          tpPct: numOpt("tpPct"),
+          slPct: numOpt("slPct"),
+          lpAprPct: numOpt("lpAprPct"),
+          rwaWeightPct: numOpt("rwaWeightPct"),
+          goldWeightPct: numOpt("goldWeightPct"),
+          usdcWeightPct: numOpt("usdcWeightPct"),
+        });
+      }
+
+      case "verify_formula_spec": {
+        const res = runner.runVerifyFormulaSpec(args.spec ?? args);
+        return {
+          verified: res.verified,
+          checksPassed: res.checksPassed,
+          checksTotal: res.checksTotal,
+          boundaryPointsTested: res.boundaryPointsTested,
+          issues: res.issues,
+        };
+      }
 
       default:
         return { error: `Unknown tool: ${tc.function.name}` };

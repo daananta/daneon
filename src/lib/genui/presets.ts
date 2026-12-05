@@ -2,11 +2,15 @@ import {
   buildDcaLadderFallbackSpec,
   buildGenUiMarketContext,
   buildLeverageLpCashflowFallbackSpec,
-  evaluateGenUiApp,
   parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
   type GenUiMarketExtras,
+  type GenUiMathAudit,
 } from "@/lib/genui-engine";
+import {
+  verifyAndAttachMathAudit,
+  verifyGenUiSpecMath,
+} from "@/lib/harness/math-verifier";
 import type { SolanaPool } from "@/lib/types";
 import { createDefaultCustomCalcConfig } from "@/whiteboard/layout";
 import type { CustomCalcConfig, WhiteboardGraphState } from "@/whiteboard/types";
@@ -430,7 +434,7 @@ export function detectBespokeGenUiFallback(
         ? parsedTotal
         : 25_000;
     return {
-      spec: buildWalletPortfolioStressSpec(pool, initialUsd),
+      spec: verifyAndAttachMathAudit(buildWalletPortfolioStressSpec(pool, initialUsd), pool),
       title: `Solana Wallet Stress & Yield App`,
       edgeLabel: "Wallet Stress",
     };
@@ -463,7 +467,7 @@ export function detectBespokeGenUiFallback(
         }
       : baseSpec;
     return {
-      spec,
+      spec: verifyAndAttachMathAudit(spec, pool),
       title: `${sym} Borrow + LP Cashflow Lab`,
       edgeLabel: "Leverage App",
     };
@@ -496,7 +500,7 @@ export function detectBespokeGenUiFallback(
         }
       : baseSpec;
     return {
-      spec,
+      spec: verifyAndAttachMathAudit(spec, pool),
       title: `${sym} DCA & Exit Ladder App`,
       edgeLabel: "DCA Ladder",
     };
@@ -508,23 +512,38 @@ export function detectBespokeGenUiFallback(
 export function resolveNodeGenUiApp(
   spec: DeclarativeNodeSpec,
   prompt: string,
-  pool: SolanaPool | null
+  pool: SolanaPool | null,
+  repaired = false,
 ): GenUiAppSpec | undefined {
   if (spec.kind !== "genui-app") return undefined;
   const normalized = parseAndNormalizeGenUiAppSpec(spec.genUiApp);
-  if (normalized) return normalized;
+  if (normalized) {
+    const audited = verifyAndAttachMathAudit(
+      normalized,
+      pool,
+      repaired || Boolean(normalized.mathAudit?.repaired),
+    );
+    if (audited.mathAudit?.verified) {
+      return audited;
+    }
+  }
   const fallback = detectBespokeGenUiFallback(prompt, pool);
-  return fallback?.spec ?? buildLeverageLpCashflowFallbackSpec(pool);
+  return (
+    fallback?.spec ??
+    verifyAndAttachMathAudit(buildLeverageLpCashflowFallbackSpec(pool), pool, repaired)
+  );
 }
 
 export function validatePlanGenUiApps(
   plan: LlmActionPlan,
   evidence: GatheredEvidence,
-  fallbackPool: SolanaPool | null
-): { errors: string[]; hasGenUiNodes: boolean } {
+  fallbackPool: SolanaPool | null,
+  repaired = false,
+): { errors: string[]; hasGenUiNodes: boolean; audits: GenUiMathAudit[] } {
   const errors: string[] = [];
+  const audits: GenUiMathAudit[] = [];
   let hasGenUiNodes = false;
-  const marketCtx = buildEvidenceMarketContext(evidence, fallbackPool);
+  const pool = evidence.primaryPool ?? fallbackPool ?? null;
 
   for (let i = 0; i < plan.newNodes.length; i += 1) {
     const spec = plan.newNodes[i];
@@ -537,11 +556,12 @@ export function validatePlanGenUiApps(
       );
       continue;
     }
-    const evalRes = evaluateGenUiApp(normalized, spec.genUiValues, marketCtx);
-    for (const err of evalRes.formulaErrors.slice(0, 10)) {
-      errors.push(`newNodes[${i}] (${normalized.badge}): ${err}`);
+    const audit = verifyGenUiSpecMath(normalized, pool, repaired);
+    audits.push(audit);
+    for (const issue of audit.issues.slice(0, 10)) {
+      errors.push(`newNodes[${i}] (${normalized.badge}): ${issue}`);
     }
   }
 
-  return { errors, hasGenUiNodes };
+  return { errors, hasGenUiNodes, audits };
 }

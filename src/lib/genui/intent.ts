@@ -283,13 +283,41 @@ export function getTailLeafNode(
   return leaves[leaves.length - 1] ?? graph.nodes[graph.nodes.length - 1];
 }
 
+export function isGenUiModificationPrompt(prompt: string): boolean {
+  return /(?:thêm\s+(?:thanh\s*trượt|biến|cột|cảnh\s*báo|biểu\s*đồ|kịch\s*bản|dòng|slider|input)|cập\s*nhật\s*(?:công\s*thức|micro[\s-]?app|bảng\s*tính|thanh\s*trượt)|sửa\s*(?:công\s*thức|micro[\s-]?app|thanh\s*trượt|bảng\s*tính)|chỉnh\s*sửa\s*(?:micro[\s-]?app|công\s*thức)|nâng\s*cấp\s*micro[\s-]?app|đổi\s+(?:tỷ\s*lệ|hiển\s*thị|đơn\s*vị|sang\s*vnd)|add\s+(?:a\s+|an\s+)?(?:slider|input|variable|column|alert|chart|scenario|fee\s+slider|slippage\s+slider)|update\s+(?:the\s+)?(?:formula|micro[\s-]?app|calculator|slider)|edit\s+(?:the\s+)?(?:formula|micro[\s-]?app|calculator)|modify\s+(?:the\s+)?(?:formula|micro[\s-]?app|calculator)|evolve\s+(?:the\s+)?(?:micro[\s-]?app|app|model))/i.test(
+    prompt
+  );
+}
+
+export function shouldRouteToGenUiUpdate(
+  prompt: string,
+  currentGraph: WhiteboardGraphState,
+): boolean {
+  return (
+    currentGraph.nodes.some((n) => n.kind === "genui-app") &&
+    isGenUiModificationPrompt(prompt)
+  );
+}
+
 export function customCalcTitleForMode(mode: CustomCalcConfig["mode"]): string {
   if (mode === "bag-recovery") return "Bag Recovery vs DCA Solver";
   if (mode === "rwa-weekend-arb") return "RWA TradFi Spread Solver";
   return "LP Goal-Seek Capital Solver";
 }
 
-export function inferFollowUpNodeKind(lower: string): WhiteboardNodeKind {
+export function inferFollowUpNodeKind(
+  lower: string,
+  hasActiveGenUi = false,
+): WhiteboardNodeKind {
+  if (isGenUiModificationPrompt(lower)) {
+    return "genui-app";
+  }
+  if (
+    hasActiveGenUi &&
+    /(?:thanh\s*trượt|công\s*thức|micro[\s-]?app|\bslider\b|\bformula\b)/i.test(lower)
+  ) {
+    return "genui-app";
+  }
   if (
     /danh mục ví|ví solana|wallet.*portfolio|wallet.*holdings|kamino|marginfi|\bdrift\b|vay\s|borrow|đòn bẩy|leverage|thanh lý|liquidation|chi tiêu|sinh hoạt|living\s*expense|rút.*tháng|cashflow|dòng tiền|health\s*factor|\bltv\b|\bvnd\b|\bdca\b|rải lệnh|chia lệnh|bắt đáy|ladder|tranche|take[\s-]?profit|chốt lời|\btp1\b|moonbag|micro[\s-]?app/i.test(
       lower

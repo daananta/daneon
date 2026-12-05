@@ -360,6 +360,18 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
 ]);
 export type GenUiWidgetSpec = z.infer<typeof GenUiWidgetSpecSchema>;
 
+export const GenUiMathAuditSchema = z.object({
+  verified: z.boolean(),
+  checksPassed: z.number().int().min(0),
+  checksTotal: z.number().int().min(1),
+  boundaryPointsTested: z.number().int().min(0),
+  issues: z.array(z.string()),
+  repaired: z.boolean(),
+  engine: z.literal("ast-boundary-verifier-v1"),
+  verifiedAt: z.number().finite(),
+});
+export type GenUiMathAudit = z.infer<typeof GenUiMathAuditSchema>;
+
 export const GenUiAppSpecSchema = z.object({
   version: z.literal("1.0"),
   badge: z.string().min(1).max(60),
@@ -368,8 +380,30 @@ export const GenUiAppSpecSchema = z.object({
   computed: z.array(GenUiComputedVarSchema).max(30).optional(),
   widgets: z.array(GenUiWidgetSpecSchema).min(1).max(12),
   notes: z.string().max(300).optional(),
+  mathAudit: GenUiMathAuditSchema.optional(),
 });
 export type GenUiAppSpec = z.infer<typeof GenUiAppSpecSchema>;
+
+export function validateGenUiSpec(
+  spec: GenUiAppSpec,
+  marketCtx?: Record<string, number>,
+): { ok: boolean; errors: string[] } {
+  const schemaCheck = GenUiAppSpecSchema.safeParse(spec);
+  if (!schemaCheck.success) {
+    return {
+      ok: false,
+      errors: schemaCheck.error.issues.map(
+        (iss) => `${iss.path.join(".") || "spec"}: ${iss.message}`,
+      ),
+    };
+  }
+  const ctx = marketCtx ?? buildGenUiMarketContext(null);
+  const evaluated = evaluateGenUiApp(schemaCheck.data, undefined, ctx);
+  return {
+    ok: evaluated.formulaErrors.length === 0,
+    errors: evaluated.formulaErrors,
+  };
+}
 
 const FORMAT_ALIASES: Record<string, GenUiValueFormat> = {
   usd: "usd", currency: "usd", dollar: "usd", usd_signed: "usd_signed", pnl: "usd_signed",
@@ -508,6 +542,55 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
   return null;
 }
 
+function gcdInt(a: number, b: number): number {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+function normalizeAlignedStep(
+  min: number,
+  max: number,
+  defaultValue: number,
+  step: number,
+): number {
+  let resolved = step <= 0 ? Number(((max - min) / 100).toPrecision(2)) || 1 : step;
+  const offset = defaultValue - min;
+  const stepsFromMin = offset / resolved;
+  if (Math.abs(stepsFromMin - Math.round(stepsFromMin)) <= 1e-6) {
+    return resolved;
+  }
+
+  if (resolved > 1) {
+    if (Number.isInteger(min) && Number.isInteger(defaultValue)) {
+      if (Number.isInteger(resolved)) {
+        const g = gcdInt(offset, resolved);
+        return g >= 1 ? g : 1;
+      }
+      return 1;
+    }
+    const tenth = Number((resolved / 10).toPrecision(2));
+    if (tenth > 0) {
+      const r = offset / tenth;
+      if (Math.abs(r - Math.round(r)) <= 1e-6) return tenth;
+    }
+    resolved = 0.1;
+  }
+
+  for (const clean of [0.5, 0.25, 0.1, 0.05, 0.01]) {
+    if (clean <= resolved) {
+      const r = offset / clean;
+      if (Math.abs(r - Math.round(r)) <= 1e-6) return clean;
+    }
+  }
+  return resolved;
+}
+
 export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null {
   if (!isRec(raw) || !Array.isArray(raw.widgets)) return null;
   const seen = new Set<string>();
@@ -526,9 +609,13 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
         if (step <= 0) step = Number(((max - min) / 100).toPrecision(2)) || 1;
       }
       const dv = num(inp.defaultValue, min);
+      const clampedDefault = kind === "toggle" ? (dv ? 1 : 0) : Math.min(Math.max(dv, min), max);
+      if (kind !== "toggle") {
+        step = normalizeAlignedStep(min, max, clampedDefault, step);
+      }
       return {
         key, label: str(inp.label, key).slice(0, 60), kind, min, max, step,
-        defaultValue: kind === "toggle" ? (dv ? 1 : 0) : Math.min(Math.max(dv, min), max),
+        defaultValue: clampedDefault,
         unit: str(inp.unit).slice(0, 16) || undefined,
       };
     });
@@ -540,6 +627,8 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     : undefined;
   const widgets = raw.widgets.map(normalizeWidget).filter((w): w is GenUiWidgetSpec => w !== null).slice(0, 12);
   if (!widgets.length) return null;
+  const parsedAudit =
+    raw.mathAudit !== undefined ? GenUiMathAuditSchema.safeParse(raw.mathAudit) : null;
   const parsed = GenUiAppSpecSchema.safeParse({
     version: "1.0",
     badge: str(raw.badge, "Dynamic Micro-App").slice(0, 60),
@@ -548,6 +637,7 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     computed: computed?.length ? computed : undefined,
     widgets,
     notes: str(raw.notes).slice(0, 300) || undefined,
+    ...(parsedAudit?.success ? { mathAudit: parsedAudit.data } : {}),
   });
   return parsed.success ? parsed.data : null;
 }

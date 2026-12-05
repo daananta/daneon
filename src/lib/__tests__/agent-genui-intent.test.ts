@@ -14,6 +14,10 @@ import {
   resolveNodeCompareConfig,
   resolveNodeWhaleConfig,
 } from "@/lib/genui/heuristics";
+import {
+  isGenUiModificationPrompt,
+  shouldRouteToGenUiUpdate,
+} from "@/lib/genui/intent";
 import { extractJsonObject } from "@/lib/genui/llm-planner";
 import { materializeActionPlan } from "@/lib/genui/materialize";
 import {
@@ -303,6 +307,72 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
     expect(updatedNode.title).toBe("Kamino Borrow v2");
     expect(updatedNode.genUiValues?.equityUsd).toBe(12_000);
     expect(updatedNode.genUiValues?.slippagePct).toBe(1.2);
+  });
+
+  it("routes Micro-App modification prompts like 'Thêm thanh trượt phí trượt giá 0.5%' to update_genui (NOT jupiter-routing)", () => {
+    const prompt = "Thêm thanh trượt phí trượt giá 0.5%";
+    expect(isGenUiModificationPrompt(prompt)).toBe(true);
+    expect(isGenUiModificationPrompt("Add a 0.5% slippage slider and update formula")).toBe(true);
+    expect(isGenUiModificationPrompt("Kiểm tra trượt giá và đường đi Jupiter cho lệnh $20k")).toBe(
+      false,
+    );
+
+    expect(inferFollowUpNodeKind(prompt.toLowerCase(), true)).toBe("genui-app");
+    expect(inferFollowUpNodeKind("kiểm tra trượt giá và đường đi jupiter cho lệnh $20k", true)).toBe(
+      "jupiter-routing",
+    );
+
+    const validSpec = detectBespokeGenUiFallback("Kamino borrow $5,000 leverage cashflow", MOCK_SOL_POOL)!.spec;
+    const graphWithGenUi: WhiteboardGraphState = {
+      nodes: [
+        {
+          id: "node_pool_root",
+          kind: "pool-root",
+          title: "SOL / USDC",
+          poolAddress: MOCK_SOL_POOL.address,
+          params: { ...DEFAULT_NODE_PARAMS },
+          position: { x: 0, y: 0 },
+        },
+        {
+          id: "node_genui_1",
+          kind: "genui-app",
+          title: "Spot + LP Simulator",
+          poolAddress: MOCK_SOL_POOL.address,
+          params: { ...DEFAULT_NODE_PARAMS },
+          genUiApp: validSpec,
+          position: { x: 460, y: 0 },
+        },
+      ],
+      edges: [{ id: "edge_1", source: "node_pool_root", target: "node_genui_1" }],
+    };
+    const graphWithoutGenUi: WhiteboardGraphState = {
+      nodes: [graphWithGenUi.nodes[0]],
+      edges: [],
+    };
+
+    expect(shouldRouteToGenUiUpdate(prompt, graphWithGenUi)).toBe(true);
+    expect(shouldRouteToGenUiUpdate(prompt, graphWithoutGenUi)).toBe(false);
+
+    // Even if a planner mistakenly proposes jupiter-routing on a Micro-App edit prompt,
+    // materializeActionPlan guards against spawning jupiter-routing and routes to update_genui.
+    const guarded = materializeActionPlan({
+      plan: {
+        action: "tail_chain",
+        reply: "Checked slippage",
+        newNodes: [{ kind: "jupiter-routing", title: "Jupiter Swap Routing" }],
+      },
+      currentGraph: graphWithGenUi,
+      activePoolAddress: MOCK_SOL_POOL.address,
+      evidence: EMPTY_EVIDENCE,
+      prompt,
+      overrides: {},
+      plannerSource: "llm",
+      toolTrace: [],
+    });
+
+    expect(guarded.action).toBe("update_genui");
+    expect(guarded.nextGraph.nodes.some((n) => n.kind === "jupiter-routing")).toBe(false);
+    expect(guarded.newlyAddedNodeIds).toEqual(["node_genui_1"]);
   });
 
   it("extracts JSON cleanly from fenced, prose-wrapped, and invalid LLM responses", () => {

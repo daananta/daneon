@@ -1,7 +1,7 @@
-import type { GenUiAppSpec } from "@/lib/genui-engine";
+import type { GenUiAppSpec, GenUiMathAudit } from "@/lib/genui-engine";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
-import { getTailLeafNode } from "./intent";
+import { getTailLeafNode, isGenUiModificationPrompt } from "./intent";
 import { validatePlanGenUiApps } from "./presets";
 import { AGENT_TOOLS, type AgentToolRunner, executeToolCall } from "./tools";
 import {
@@ -12,6 +12,15 @@ import {
   type LlmActionPlan,
   type OpenAiToolCall,
 } from "./types";
+
+export const MAX_LLM_CALLS_PER_TURN = 3;
+
+export interface LlmReActPlannerResult {
+  plan: LlmActionPlan | null;
+  llmCallsUsed: number;
+  repaired: boolean;
+  mathAudit: GenUiMathAudit | null;
+}
 
 export function extractJsonObject(raw: string): unknown | null {
   const trimmed = raw.trim();
@@ -185,7 +194,7 @@ WHEN TO EMIT "genui-app" vs "multi-compare" / "whale-catalyst" vs STANDARD CARDS
   3) Take-Profit / exit ladders (TP1/TP2/TP3 + moonbag)
   4) Custom goal-seeking, tax/slippage/fee deduction, breakeven/bag-recovery, custom PnL payoff tables or curves
   5) Connected Solana wallet portfolio stress-tests & yield/hedge allocation (when user submits real wallet balances -> build a Portfolio Stress & Yield Allocation Micro-App using their exact SOL & token balances, LP yield allocation, USDC/PAXG hedge shield, USD/VND scenario table, and drawdown chart!)
-  6) Follow-up modifications to an existing Micro-App ("thêm thanh trượt...", "thêm cột...", "đổi sang VND...", "update micro-app...") -> use action="update_genui" with targetNodeId pointing to currentBoard.activeGenUiApps[i].id, returning the COMPLETE evolved genUiApp spec!
+  6) Follow-up modifications to an existing Micro-App ("thêm thanh trượt...", "thêm thanh trượt phí trượt giá 0.5%", "thêm biến...", "thêm cột...", "thêm cảnh báo...", "đổi sang VND...", "sửa công thức...", "update micro-app...", "add slider...") -> WHENEVER currentBoard.activeGenUiApps is non-empty, you MUST emit action="update_genui" with targetNodeId pointing to currentBoard.activeGenUiApps[last].id and newNodes=[{ kind: "genui-app", ...COMPLETE evolved genUiApp spec... }]! NEVER spawn "jupiter-routing", "safety-xray", or "clmm-monte-carlo" when the user asks to add a slider/input/column/rule to an existing Micro-App (even if the slider is named "slippage" / "phí trượt giá"!).
 - Keep using "safety-xray", "jupiter-routing", "clmm-monte-carlo", "rwa-basket", "stress-hedge" for standard single-focus CoinGecko/Solana audits (or chaining them alongside "genui-app"!).
 
 DYNAMIC GENUI MICRO-APP SCHEMA (for kind="genui-app" -> newNodes[i].genUiApp):
@@ -203,8 +212,12 @@ Widgets (use 3-5 widgets: kpi-grid + alert/gauge + scenario-table + chart; 3-5 i
   - scenario-table: { type:"scenario-table", title, rowVar, rowValues:number[], rowLabel?, rowLabelFormat?, columns:[{ label, formula, format, highlightNegative? }] }
   - chart: { type:"chart", title, chartType:"area"|"line"|"bar", xVar, xMinFormula?, xMaxFormula?, xMin?, xMax?, steps?, xLabel?, xFormat?, yFormat?, referenceXFormula?, referenceXLabel?, zeroLine?, series:[{ key, label, formula, color? }] }
   - breakdown: { type:"breakdown", title, items:[{ label, formula, format, color? }] }
-CRITICAL FORMULA RULE FOR TABLES & CHARTS:
-  Every computed var runs in order AND automatically re-evaluates inside scenario-table rows (with rowVar bound) and chart points (with xVar bound). If you define a computed var with the SAME key as rowVar/xVar (e.g. { "key": "simPrice", "formula": "spotPrice" }), top-level KPIs use spotPrice with ZERO undefined-variable errors, while the table/chart sweeps simPrice and auto-recomputes all downstream computed vars!
+CRITICAL FORMULA & UI HYGIENE RULES FOR GENUI-APP:
+  1. TABLES & CHARTS: Every computed var runs in order AND automatically re-evaluates inside scenario-table rows (with rowVar bound) and chart points (with xVar bound). If you define a computed var with the SAME key as rowVar/xVar (e.g. { "key": "simPrice", "formula": "spotPrice" }), top-level KPIs use spotPrice with ZERO undefined-variable errors, while the table/chart sweeps simPrice and auto-recomputes all downstream computed vars!
+  2. BREAKDOWN CURRENCY PURITY: NEVER mix USD ("usd"/"usd_signed") and VND ("vnd") inside the same "breakdown" widget (mixing USD and VND causes USD bars to render as 0.0% next to hundreds of millions of VND!). Keep every "breakdown" widget in ONE single currency (e.g. all "usd"); display VND conversions inside "kpi-grid" items or "scenario-table" columns instead!
+  3. PARAMETER-AGNOSTIC LABELS: NEVER hardcode mutable slider numbers (like "60% vốn", "Chỉ Spot 60%", "40% LP", "30 ngày") inside static subtitles, captions, or chart series labels! Use parameter-agnostic labels (e.g. "Phân bổ Spot SOL", "Tỷ trọng LP", "Chỉ giữ Spot", "Kỳ hạn mô phỏng") so labels stay accurate when users drag sliders!
+  4. SLIDER STEP ALIGNMENT: Ensure (defaultValue - min) is an exact multiple of step (e.g. min=1, defaultValue=30, step=1; NOT min=7, defaultValue=30, step=7) so the browser range slider never snaps away from defaultValue!
+  5. REPLY / KPI NUMERIC CONSISTENCY: Every number quoted in "reply" MUST match the exact computed formula outputs at default slider values (or exact compute_quant_math outputs) — never invent approximate numbers that disagree with the Micro-App KPIs!
 MINI EXAMPLE (genUiApp):
 {
   "version": "1.0",
@@ -241,6 +254,8 @@ MINI EXAMPLE (genUiApp):
 }
 
 MANDATORY DATA-FIRST PROTOCOL:
+0. DETERMINISTIC QUANT CALCULATOR & AST VERIFIER TOOLS:
+   - You ALSO have \`compute_quant_math\` (exact closed-form CLMM IL, borrow HF & Liquidation Price, DCA vs compounding savings, Spot+LP split, RWA yield) and \`verify_formula_spec\` (5-stage AST boundary + %-scale trap verifier). Call \`compute_quant_math\` in parallel with market tools for exact numbers; ALWAYS divide %-unit inputs (0..100) by 100 (e.g. \`capital * (apy / 100)\`, \`pow(1 + apy / 100 / 12, months)\`) and guard divisions with \`safeDiv\` or \`max(denom, 1)\`!
 1. When analyzing a token on an EMPTY board (or switching to a new token):
    - First call search_coingecko_pools({ query: "<SYMBOL>" }).
    - Next, call inspect_token_and_onchain_risk, check_jupiter_execution, AND analyze_ohlcv_volatility_90d IN PARALLEL (for bespoke genui-app requests on an empty board, calling search_coingecko_pools + analyze_ohlcv_volatility_90d is sufficient if risk/slippage is not the focus, or call all 3).
@@ -312,7 +327,8 @@ export async function runLlmReActPlanner(params: {
   apiKey: string;
   model: string;
   isThinkingDisabled: boolean;
-}): Promise<LlmActionPlan | null> {
+  sessionSummary?: string;
+}): Promise<LlmReActPlannerResult> {
   const {
     prompt,
     currentGraph,
@@ -326,6 +342,7 @@ export async function runLlmReActPlanner(params: {
     apiKey,
     model,
     isThinkingDisabled,
+    sessionSummary,
   } = params;
 
   const boardSummary = buildBoardSummary({
@@ -343,31 +360,55 @@ export async function runLlmReActPlanner(params: {
       content: t.content.slice(0, 420),
     }));
 
+  const activeGenUiTarget =
+    boardSummary.activeGenUiApps.length > 0
+      ? boardSummary.activeGenUiApps[boardSummary.activeGenUiApps.length - 1]
+      : null;
+  const isGenUiEditIntent = Boolean(activeGenUiTarget && isGenUiModificationPrompt(prompt));
+  const genUiEditDirective =
+    isGenUiEditIntent && activeGenUiTarget
+      ? `\n\n[MANDATORY ROUTING RULE] The user is evolving the active GenUI Micro-App "${activeGenUiTarget.title}" (id: "${activeGenUiTarget.id}") already on the board. You MUST return action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec built on activeGenUiApps spec... } }]. Do NOT return jupiter-routing, safety-xray, or clmm-monte-carlo instead of updating this Micro-App!`
+      : "";
+
+  const sessionBlock = sessionSummary ? `${sessionSummary}\n\n` : "";
   const messages: ChatMessage[] = [
     { role: "system", content: PLANNER_SYSTEM_PROMPT },
     ...recentHistory,
     {
       role: "user",
-      content: `Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}`,
+      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${genUiEditDirective}`,
     },
   ];
 
+  let llmCallsUsed = 0;
+  let repaired = false;
+  let mathAudit: GenUiMathAudit | null = null;
   let finalPlan: LlmActionPlan | null = null;
-  const maxRounds = 5;
 
-  for (let round = 0; round < maxRounds; round += 1) {
-    const completion = await callDeepSeekCompletion({
+  const invokeLlm = async (opts: { includeTools: boolean; forceJsonFormat?: boolean }) => {
+    if (llmCallsUsed >= MAX_LLM_CALLS_PER_TURN) return null;
+    llmCallsUsed += 1;
+    return callDeepSeekCompletion({
       baseUrl,
       apiKey,
       model,
       isThinkingDisabled,
       messages,
-      includeTools: round < maxRounds - 1,
+      includeTools: opts.includeTools,
+      forceJsonFormat: opts.forceJsonFormat,
+    });
+  };
+
+  while (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
+    const isLastBudgetCall = llmCallsUsed === MAX_LLM_CALLS_PER_TURN - 1;
+    const completion = await invokeLlm({
+      includeTools: !isLastBudgetCall,
+      forceJsonFormat: isLastBudgetCall,
     });
 
     if (!completion) break;
 
-    if (completion.toolCalls.length > 0) {
+    if (completion.toolCalls.length > 0 && !isLastBudgetCall) {
       messages.push({
         role: "assistant",
         content: completion.content ?? "",
@@ -410,7 +451,7 @@ export async function runLlmReActPlanner(params: {
       runner.trace.length === 0 &&
       !isPureCapital &&
       !isDirectInPlaceGenUiEdit &&
-      round < 2
+      llmCallsUsed < MAX_LLM_CALLS_PER_TURN - 1
     ) {
       messages.push({
         role: "assistant",
@@ -419,14 +460,44 @@ export async function runLlmReActPlanner(params: {
       messages.push({
         role: "user",
         content:
-          "You have not read live data yet. Call the appropriate live data tool(s) (search_coingecko_pools / inspect_token_and_onchain_risk / check_jupiter_execution / analyze_ohlcv_volatility_90d) first before emitting your final JSON plan.",
+          "You have not read live data yet. Call the appropriate live data tool(s) (search_coingecko_pools / inspect_token_and_onchain_risk / check_jupiter_execution / analyze_ohlcv_volatility_90d / compute_quant_math) first before emitting your final JSON plan.",
       });
       continue;
     }
 
     if (preValidated.success) {
-      finalPlan = preValidated.data;
-    } else {
+      const misroutedGenUiEdit =
+        isGenUiEditIntent &&
+        activeGenUiTarget &&
+        (preValidated.data.action !== "update_genui" ||
+          !preValidated.data.newNodes.some((n) => n.kind === "genui-app"));
+
+      if (misroutedGenUiEdit && llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
+        messages.push({
+          role: "assistant",
+          content: completion.content ?? "",
+        });
+        messages.push({
+          role: "user",
+          content:
+            `ROUTING CORRECTION: The user asked to modify the existing GenUI Micro-App "${activeGenUiTarget.title}" (id: "${activeGenUiTarget.id}"). ` +
+            `Do NOT emit "${preValidated.data.newNodes[0]?.kind ?? preValidated.data.action}". ` +
+            `Return ONLY valid JSON with action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec incorporating the requested change... } }].`,
+        });
+        const routedRepair = await invokeLlm({ includeTools: false, forceJsonFormat: true });
+        if (routedRepair?.content) {
+          const parsedRouted = extractJsonObject(routedRepair.content);
+          const validatedRouted = LlmActionPlanSchema.safeParse(parsedRouted);
+          if (validatedRouted.success) {
+            finalPlan = validatedRouted.data;
+            repaired = true;
+          }
+        }
+      }
+      if (!finalPlan) {
+        finalPlan = preValidated.data;
+      }
+    } else if (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
       messages.push({
         role: "assistant",
         content: completion.content ?? "",
@@ -437,16 +508,7 @@ export async function runLlmReActPlanner(params: {
           "Return ONLY the valid JSON object matching the required schema (action, reply, newNodes, followUpPrompts). No markdown, no extra text.",
       });
 
-      const repair = await callDeepSeekCompletion({
-        baseUrl,
-        apiKey,
-        model,
-        isThinkingDisabled,
-        messages,
-        includeTools: false,
-        forceJsonFormat: true,
-      });
-
+      const repair = await invokeLlm({ includeTools: false, forceJsonFormat: true });
       if (repair?.content) {
         const parsed = extractJsonObject(repair.content);
         const validated = LlmActionPlanSchema.safeParse(parsed);
@@ -456,9 +518,25 @@ export async function runLlmReActPlanner(params: {
       }
     }
 
+    // Run 5-stage AST boundary + %-scale verification on any generated genui-app node
     if (finalPlan) {
-      const check = validatePlanGenUiApps(finalPlan, runner.evidence, activePoolMeta);
-      if (check.hasGenUiNodes && check.errors.length > 0) {
+      const check = validatePlanGenUiApps(finalPlan, runner.evidence, activePoolMeta, false);
+      if (check.hasGenUiNodes) {
+        const firstGenUiSpec = finalPlan.newNodes.find((n) => n.kind === "genui-app")?.genUiApp;
+        const tracedAudit = runner.runVerifyFormulaSpec(firstGenUiSpec, false);
+        mathAudit = check.audits[0] ?? {
+          verified: tracedAudit.verified,
+          checksPassed: tracedAudit.checksPassed,
+          checksTotal: tracedAudit.checksTotal,
+          boundaryPointsTested: tracedAudit.boundaryPointsTested,
+          issues: tracedAudit.issues,
+          repaired: false,
+          engine: "ast-boundary-verifier-v1",
+          verifiedAt: tracedAudit.verifiedAt,
+        };
+      }
+
+      if (check.hasGenUiNodes && check.errors.length > 0 && llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
         messages.push({
           role: "assistant",
           content: JSON.stringify(finalPlan),
@@ -466,24 +544,17 @@ export async function runLlmReActPlanner(params: {
         messages.push({
           role: "user",
           content:
-            `Your genUiApp spec had formula validation errors:\n- ${check.errors.join("\n- ")}\n\n` +
-            `Fix ONLY these formula/schema issues so every formula evaluates cleanly with ZERO errors. ` +
-            `Remember: available live market vars are spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd; ` +
-            `each computed var can only reference market vars, input keys, and EARLIER computed keys; ` +
-            `if a scenario-table rowVar or chart xVar is referenced in computed, define a default computed entry with that same key (e.g. { "key": "simPrice", "formula": "spotPrice" }). ` +
+            `Your genUiApp spec failed the AST boundary & %-scale math verifier:\n- ${check.errors.join("\n- ")}\n\n` +
+            `Fix ALL listed math/formula issues so every check passes (5/5): ` +
+            `(1) divide %-unit inputs (0..100) by 100 before multiplying or compounding; ` +
+            `(2) guard every division with safeDiv(a, b) or max(denom, 1) so min=0 never divides by zero; ` +
+            `(3) ensure KPIs respond to inputs and scenario-table rows vary with rowVar; ` +
+            `(4) only reference live market vars (spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd), input keys, and earlier computed keys; ` +
+            `(5) NEVER mix USD and VND inside a single breakdown widget (keep breakdown in ONE currency, put VND in KPIs or scenario-table columns). ` +
             `Return ONLY the complete repaired JSON object.`,
         });
 
-        const formulaRepair = await callDeepSeekCompletion({
-          baseUrl,
-          apiKey,
-          model,
-          isThinkingDisabled,
-          messages,
-          includeTools: false,
-          forceJsonFormat: true,
-        });
-
+        const formulaRepair = await invokeLlm({ includeTools: false, forceJsonFormat: true });
         if (formulaRepair?.content) {
           const parsedRepaired = extractJsonObject(formulaRepair.content);
           const validatedRepaired = LlmActionPlanSchema.safeParse(parsedRepaired);
@@ -491,10 +562,26 @@ export async function runLlmReActPlanner(params: {
             const recheck = validatePlanGenUiApps(
               validatedRepaired.data,
               runner.evidence,
-              activePoolMeta
+              activePoolMeta,
+              true,
             );
+            const repairedSpec = validatedRepaired.data.newNodes.find(
+              (n) => n.kind === "genui-app",
+            )?.genUiApp;
+            const tracedRepair = runner.runVerifyFormulaSpec(repairedSpec, true);
             if (recheck.errors.length <= check.errors.length) {
               finalPlan = validatedRepaired.data;
+              repaired = true;
+              mathAudit = recheck.audits[0] ?? {
+                verified: tracedRepair.verified,
+                checksPassed: tracedRepair.checksPassed,
+                checksTotal: tracedRepair.checksTotal,
+                boundaryPointsTested: tracedRepair.boundaryPointsTested,
+                issues: tracedRepair.issues,
+                repaired: true,
+                engine: "ast-boundary-verifier-v1",
+                verifiedAt: tracedRepair.verifiedAt,
+              };
             }
           }
         }
@@ -504,5 +591,5 @@ export async function runLlmReActPlanner(params: {
     break;
   }
 
-  return finalPlan;
+  return { plan: finalPlan, llmCallsUsed, repaired, mathAudit };
 }

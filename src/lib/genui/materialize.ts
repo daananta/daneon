@@ -4,7 +4,9 @@ import {
   evaluateGenUiApp,
   parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
+  type GenUiMathAudit,
 } from "@/lib/genui-engine";
+import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
 import {
   DEFAULT_NODE_PARAMS,
   NODE_KIND_META,
@@ -29,6 +31,7 @@ import {
   extractTargetTokenSymbol,
   getTailLeafNode,
   inferFollowUpNodeKind,
+  isGenUiModificationPrompt,
   isVietnamesePrompt,
   resolveNodeCompareConfig,
   resolveNodeWhaleConfig,
@@ -144,10 +147,16 @@ function buildNodeItemFromSpec(args: {
   evidence: GatheredEvidence;
   prompt: string;
   branchLabel?: string;
+  mathAuditRepaired?: boolean;
 }): WhiteboardNodeItem {
-  const { id, spec, nodeParams, resolvedPool, evidence, prompt, branchLabel } = args;
+  const { id, spec, nodeParams, resolvedPool, evidence, prompt, branchLabel, mathAuditRepaired } = args;
   const resolvedCalc = resolveNodeCustomCalc(spec, prompt, evidence.primaryPool);
-  const resolvedGenUi = resolveNodeGenUiApp(spec, prompt, evidence.primaryPool);
+  const resolvedGenUi = resolveNodeGenUiApp(
+    spec,
+    prompt,
+    evidence.primaryPool,
+    Boolean(mathAuditRepaired),
+  );
   const resolvedGenUiValues = resolvedGenUi
     ? mergeCompatibleGenUiValues(resolvedGenUi, spec.genUiValues)
     : undefined;
@@ -175,6 +184,44 @@ function buildNodeItemFromSpec(args: {
   };
 }
 
+function extractPrimaryMathAudit(
+  nodes: WhiteboardNodeItem[],
+  newlyAddedNodeIds: string[],
+): GenUiMathAudit | null {
+  const idSet = new Set(newlyAddedNodeIds);
+  for (let i = nodes.length - 1; i >= 0; i -= 1) {
+    const n = nodes[i];
+    if (n.kind === "genui-app" && n.genUiApp?.mathAudit && (idSet.size === 0 || idSet.has(n.id))) {
+      return n.genUiApp.mathAudit;
+    }
+  }
+  return null;
+}
+
+function appendVerifiedKpiSummary(
+  reply: string,
+  nodes: WhiteboardNodeItem[],
+  newlyAddedNodeIds: string[],
+  evidence: GatheredEvidence,
+  isVi: boolean,
+): string {
+  const idSet = new Set(newlyAddedNodeIds);
+  const genUiNode = [...nodes]
+    .reverse()
+    .find((n) => n.kind === "genui-app" && n.genUiApp && (idSet.size === 0 || idSet.has(n.id)));
+  if (!genUiNode?.genUiApp) return reply;
+  const marketCtx = buildEvidenceMarketContext(evidence, evidence.primaryPool);
+  const evaluated = evaluateGenUiApp(genUiNode.genUiApp, genUiNode.genUiValues, marketCtx);
+  if (evaluated.summaryKpis.length === 0) return reply;
+  const kpiLine = evaluated.summaryKpis
+    .slice(0, 3)
+    .map((k) => `${k.label}: ${k.formatted}`)
+    .join(" · ");
+  if (!kpiLine || reply.includes(kpiLine)) return reply;
+  const prefix = isVi ? "KPI mặc định đã kiểm chứng" : "Verified default KPIs";
+  return `${reply.trim()}\n${prefix}: ${kpiLine}`;
+}
+
 export function materializeActionPlan(params: {
   plan: LlmActionPlan;
   currentGraph: WhiteboardGraphState;
@@ -184,6 +231,7 @@ export function materializeActionPlan(params: {
   overrides: ExtractedOverrides;
   plannerSource: "llm" | "local";
   toolTrace: AgentToolStep[];
+  mathAuditRepaired?: boolean;
 }): AgentGenUiResponse {
   const {
     plan,
@@ -194,6 +242,7 @@ export function materializeActionPlan(params: {
     overrides,
     plannerSource,
     toolTrace,
+    mathAuditRepaired = false,
   } = params;
 
   const isVi = isVietnamesePrompt(prompt);
@@ -247,17 +296,21 @@ export function materializeActionPlan(params: {
 
   const existingGenUiNodes = currentGraph.nodes.filter((n) => n.kind === "genui-app");
   const asksModifyExistingMicroApp =
-    existingGenUiNodes.length > 0 &&
-    /chỉnh sửa\s*micro[\s-]?app|sửa\s*micro[\s-]?app|cập nhật\s*micro[\s-]?app|nâng cấp\s*micro[\s-]?app|thêm\s+thanh\s*trượt|thêm\s+cột|đổi\s+(?:hiển\s+thị\s+)?sang\s+vnd|update\s+micro[\s-]?app|edit\s+micro[\s-]?app|add\s+(?:a\s+)?slider|add\s+(?:a\s+)?column/i.test(
-      lower
-    );
+    existingGenUiNodes.length > 0 && isGenUiModificationPrompt(prompt);
 
-  if (
-    effectiveAction === "tail_chain" &&
-    asksModifyExistingMicroApp &&
-    plan.newNodes.some((s) => s.kind === "genui-app")
-  ) {
-    effectiveAction = "update_genui";
+  if (asksModifyExistingMicroApp && effectiveAction !== "update_genui") {
+    const hasIncomingGenUi = plan.newNodes.some((s) => s.kind === "genui-app");
+    const isMisroutedStandardCard =
+      plan.newNodes.length === 0 ||
+      plan.newNodes.every(
+        (s) =>
+          s.kind === "jupiter-routing" ||
+          s.kind === "safety-xray" ||
+          s.kind === "clmm-monte-carlo",
+      );
+    if (hasIncomingGenUi || isMisroutedStandardCard) {
+      effectiveAction = "update_genui";
+    }
   }
 
   if (
@@ -296,7 +349,9 @@ export function materializeActionPlan(params: {
           },
         ];
       } else {
-        const inferredKind = promptCustomCalc ? "custom-calc" : inferFollowUpNodeKind(lower);
+        const inferredKind = promptCustomCalc
+          ? "custom-calc"
+          : inferFollowUpNodeKind(lower, existingGenUiNodes.length > 0);
         effectiveNewNodes = [
           {
             kind: inferredKind,
@@ -330,11 +385,27 @@ export function materializeActionPlan(params: {
     if (targetNode) {
       const incomingSpec =
         effectiveNewNodes.find((s) => s.kind === "genui-app") ?? effectiveNewNodes[0];
+      const parsedIncoming = incomingSpec
+        ? parseAndNormalizeGenUiAppSpec(incomingSpec.genUiApp)
+        : null;
+      const auditedIncoming = parsedIncoming
+        ? verifyAndAttachMathAudit(
+            parsedIncoming,
+            evidence.primaryPool,
+            mathAuditRepaired || Boolean(parsedIncoming.mathAudit?.repaired),
+          )
+        : null;
       const normalizedSpec =
-        (incomingSpec ? parseAndNormalizeGenUiAppSpec(incomingSpec.genUiApp) : null) ??
-        targetNode.genUiApp ??
+        (auditedIncoming?.mathAudit?.verified ? auditedIncoming : null) ??
+        (targetNode.genUiApp
+          ? verifyAndAttachMathAudit(targetNode.genUiApp, evidence.primaryPool, mathAuditRepaired)
+          : null) ??
         promptGenUiFallback?.spec ??
-        buildLeverageLpCashflowFallbackSpec(evidence.primaryPool);
+        verifyAndAttachMathAudit(
+          buildLeverageLpCashflowFallbackSpec(evidence.primaryPool),
+          evidence.primaryPool,
+          mathAuditRepaired,
+        );
 
       const updatedParams = normalizeNodeParams({
         ...targetNode.params,
@@ -377,7 +448,7 @@ export function materializeActionPlan(params: {
 
       return {
         action: "update_genui",
-        reply: plan.reply,
+        reply: appendVerifiedKpiSummary(plan.reply, nextGraph.nodes, [targetNode.id], evidence, isVi),
         toolTrace,
         followUpPrompts,
         newlyAddedNodeIds: [targetNode.id],
@@ -385,6 +456,7 @@ export function materializeActionPlan(params: {
         ...(plan.suggestedPreset ? { suggestedPreset: plan.suggestedPreset } : {}),
         ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
         plannerSource,
+        mathAudit: extractPrimaryMathAudit(nextGraph.nodes, [targetNode.id]),
       };
     }
 
@@ -420,6 +492,7 @@ export function materializeActionPlan(params: {
       ...(plan.suggestedPreset ? { suggestedPreset: plan.suggestedPreset } : {}),
       ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
       plannerSource,
+      mathAudit: null,
     };
   }
 
@@ -518,6 +591,7 @@ export function materializeActionPlan(params: {
             evidence,
             prompt,
             branchLabel: label,
+            mathAuditRepaired,
           })
         );
 
@@ -549,6 +623,7 @@ export function materializeActionPlan(params: {
       ...(plan.suggestedPreset ? { suggestedPreset: plan.suggestedPreset } : {}),
       ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
       plannerSource,
+      mathAudit: extractPrimaryMathAudit(nextGraph.nodes, newlyAddedNodeIds),
     };
   }
 
@@ -584,7 +659,7 @@ export function materializeActionPlan(params: {
       } else {
         const fallbackKind: WhiteboardNodeKind = promptCustomCalc
           ? "custom-calc"
-          : inferFollowUpNodeKind(lower);
+          : inferFollowUpNodeKind(lower, existingGenUiNodes.length > 0);
         specsToAppend = [
           {
             kind: fallbackKind,
@@ -630,6 +705,7 @@ export function materializeActionPlan(params: {
           resolvedPool,
           evidence,
           prompt,
+          mathAuditRepaired,
         })
       );
 
@@ -653,7 +729,7 @@ export function materializeActionPlan(params: {
 
     return {
       action: "tail_chain",
-      reply: plan.reply,
+      reply: appendVerifiedKpiSummary(plan.reply, nextGraph.nodes, newlyAddedNodeIds, evidence, isVi),
       toolTrace,
       followUpPrompts,
       newlyAddedNodeIds,
@@ -661,6 +737,7 @@ export function materializeActionPlan(params: {
       ...(plan.suggestedPreset ? { suggestedPreset: plan.suggestedPreset } : {}),
       ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
       plannerSource,
+      mathAudit: extractPrimaryMathAudit(nextGraph.nodes, newlyAddedNodeIds),
     };
   }
 
@@ -730,6 +807,7 @@ export function materializeActionPlan(params: {
         resolvedPool,
         evidence,
         prompt,
+        mathAuditRepaired,
       })
     );
 
@@ -754,7 +832,7 @@ export function materializeActionPlan(params: {
 
   return {
     action: "replace",
-    reply: plan.reply,
+    reply: appendVerifiedKpiSummary(plan.reply, nextGraph.nodes, newlyAddedNodeIds, evidence, isVi),
     toolTrace,
     followUpPrompts,
     newlyAddedNodeIds,
@@ -762,5 +840,6 @@ export function materializeActionPlan(params: {
     ...(plan.suggestedPreset ? { suggestedPreset: plan.suggestedPreset } : {}),
     ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
     plannerSource,
+    mathAudit: extractPrimaryMathAudit(nextGraph.nodes, newlyAddedNodeIds),
   };
 }
