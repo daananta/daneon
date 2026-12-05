@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import * as Popover from "@radix-ui/react-popover";
 import { useQuery } from "@tanstack/react-query";
 import {
+  DefaultTab,
   createDockview,
   type DockviewApi,
   type GroupPanelPartInitParameters,
@@ -14,14 +15,15 @@ import {
   type SerializedDockview,
 } from "dockview";
 import {
-  Activity,
+  ChevronDown,
+  ChevronUp,
   Coins,
-  LayoutGrid,
-  PanelBottom,
-  PanelRight,
   Plus,
   Radar,
+  RotateCcw,
+  Scale,
   Sparkles,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { SolanaPool } from "@/lib/types";
@@ -50,15 +52,72 @@ const TradingViewChart = dynamic(
   }
 );
 
+export const DOCK_LAYOUT_V2_STORAGE_KEY = "daneon_dock_layout_v2";
+
 const CORE_CHART_ID = "dock_chart";
 const CORE_STATS_ID = "dock_stats";
 const CORE_TRADES_ID = "dock_trades";
 const DYNAMIC_PANEL_PREFIX = "node:";
 
-export interface DockPaneVisibility {
-  chart: boolean;
-  bottom: boolean;
-  stats: boolean;
+type BottomSnapStage = "compact" | "normal" | "tall";
+
+function isCorePanelId(id: string): boolean {
+  return id === CORE_CHART_ID || id === CORE_STATS_ID || id === CORE_TRADES_ID;
+}
+
+function readDockLayoutV2(): Record<string, unknown> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(DOCK_LAYOUT_V2_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDockLayoutV2(layout: Record<string, unknown> | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (layout === null) {
+      window.localStorage.removeItem(DOCK_LAYOUT_V2_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        DOCK_LAYOUT_V2_STORAGE_KEY,
+        JSON.stringify(layout)
+      );
+    }
+  } catch {
+    // Ignore quota or storage restriction errors
+  }
+}
+
+class CoreLockedTab extends DefaultTab {
+  constructor() {
+    super();
+    this.element.setAttribute("data-core-panel", "true");
+  }
+
+  override init(params: GroupPanelPartInitParameters): void {
+    super.init(params);
+    this.element.setAttribute("data-core-panel", "true");
+    const actionEl = this.element.querySelector(".dv-default-tab-action");
+    if (actionEl) {
+      actionEl.remove();
+    }
+    const outerTab = this.element.closest(".dv-tab");
+    if (outerTab) {
+      outerTab.setAttribute("data-core-panel", "true");
+    } else {
+      requestAnimationFrame(() => {
+        this.element.closest(".dv-tab")?.setAttribute("data-core-panel", "true");
+      });
+    }
+  }
 }
 
 export interface DockviewWorkspaceHandle {
@@ -66,21 +125,15 @@ export interface DockviewWorkspaceHandle {
   applyLayoutJson: (layout: Record<string, unknown> | null) => void;
   resetLayout: () => void;
   activatePanelForNode: (nodeId: string) => void;
-  toggleBottomPanel: () => void;
-  toggleStatsPanel: () => void;
-  ensureChartPanel: () => void;
 }
 
 export interface DockviewWorkspaceProps {
-  isVisible?: boolean;
   graph: WhiteboardGraphState;
   pools: SolanaPool[];
   activePool: SolanaPool | null;
   activePoolAddress: string;
-  initialLayoutJson: Record<string, unknown> | null;
   focusNodeRequest: { nodeId: string; seq: number } | null;
   onLayoutChange: (layout: Record<string, unknown> | null) => void;
-  onPaneVisibilityChange?: (visibility: DockPaneVisibility) => void;
   onOpenCoinPickerForNewTab?: () => void;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
   onOpenAiSidebar?: () => void;
@@ -290,24 +343,20 @@ function extractNodeIdFromPanelId(panelId: string): string | null {
 
 interface DockAddTabPopoverProps {
   activeSymbol: string;
-  paneVisibility: DockPaneVisibility;
   onOpenCoinPickerForNewTab?: () => void;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
+  onRunPrompt: (prompt: string) => void;
   onOpenAiSidebar?: () => void;
-  onToggleBottomPanel: () => void;
-  onToggleStatsPanel: () => void;
-  onEnsureChartPanel: () => void;
+  onResetLayout: () => void;
 }
 
 function DockAddTabPopover({
   activeSymbol,
-  paneVisibility,
   onOpenCoinPickerForNewTab,
   onRunSlashCommand,
+  onRunPrompt,
   onOpenAiSidebar,
-  onToggleBottomPanel,
-  onToggleStatsPanel,
-  onEnsureChartPanel,
+  onResetLayout,
 }: DockAddTabPopoverProps) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
@@ -328,9 +377,6 @@ function DockAddTabPopover({
       document.removeEventListener("pointerdown", handleCapturePointerDown, true);
     };
   }, [open]);
-
-  const hasClosedCorePane =
-    !paneVisibility.bottom || !paneVisibility.stats || !paneVisibility.chart;
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -360,48 +406,34 @@ function DockAddTabPopover({
             setOpen(false);
             triggerRef.current?.focus();
           }}
-          className="z-[120] w-[264px] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-1.5 text-xs shadow-2xl outline-none"
+          className="z-[120] w-[276px] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-1.5 text-xs shadow-2xl outline-none"
         >
           <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            {t("Mở tab mới", "Open New Tab")}
+            {t("Mở tab Generative UI", "Open Generative UI Tab")}
           </div>
 
           <div className="space-y-0.5">
             <button
               type="button"
+              data-testid="dock-add-verdict-btn"
               onClick={() => {
                 setOpen(false);
-                window.setTimeout(() => {
-                  onOpenCoinPickerForNewTab?.();
-                }, 20);
+                onRunPrompt(
+                  t(
+                    "Vào $2,000 con này an toàn không?",
+                    "Is $2,000 into this safe?"
+                  )
+                );
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
+              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-100 transition hover:bg-surface-3 hover:text-white"
             >
               <span className="inline-flex items-center gap-2">
-                <Coins className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                <span>{t("Mở cặp Coin mới", "Open New Coin Tab")}</span>
+                <Zap className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                <span className="font-medium">
+                  {t("Phán quyết nhanh ($2K)", "Quick Verdict ($2K)")}
+                </span>
               </span>
-              <kbd className="rounded border border-border bg-surface-1 px-1 py-0.5 font-mono text-[11px] text-zinc-400">
-                ⌘K
-              </kbd>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                onRunSlashCommand?.({
-                  kind: "compare",
-                  symbols: ["SOL", "ETH", "JUP"],
-                });
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
-            >
-              <span className="inline-flex items-center gap-2">
-                <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                <span>{t("So sánh nhiều coin", "Compare Tokens")}</span>
-              </span>
-              <span className="font-mono text-[11px] text-zinc-400">/compare</span>
+              <span className="font-mono text-[11px] text-accent">GenUI</span>
             </button>
 
             <button
@@ -417,9 +449,46 @@ function DockAddTabPopover({
             >
               <span className="inline-flex items-center gap-2">
                 <Radar className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                <span>{t("Dòng tiền Cá voi", "Whale & Catalyst Flow")}</span>
+                <span>{t("Cá voi & Nến đột biến", "Whales & Catalysts")}</span>
               </span>
               <span className="font-mono text-[11px] text-zinc-400">/whale</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onRunSlashCommand?.({
+                  kind: "compare",
+                  symbols: ["SOL", "ETH", "JUP"],
+                });
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Scale className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                <span>{t("So sánh 3 coin", "Compare 3 Tokens")}</span>
+              </span>
+              <span className="font-mono text-[11px] text-zinc-400">/compare</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                window.setTimeout(() => {
+                  onOpenCoinPickerForNewTab?.();
+                }, 20);
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Coins className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                <span>{t("Mở thêm cặp Coin mới", "Open New Coin Tab")}</span>
+              </span>
+              <kbd className="rounded border border-border bg-surface-1 px-1 py-0.5 font-mono text-[11px] text-zinc-400">
+                ⌘K
+              </kbd>
             </button>
 
             <button
@@ -438,70 +507,73 @@ function DockAddTabPopover({
             </button>
           </div>
 
-          {hasClosedCorePane && (
-            <div className="mt-1.5 border-t border-border pt-1.5">
-              <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                {t("Khôi phục bảng", "Restore Panels")}
-              </div>
-              <div className="space-y-0.5">
-                {!paneVisibility.chart && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false);
-                      onEnsureChartPanel();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
-                  >
-                    <Activity className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                    <span>{t("Biểu đồ chính", "Main Chart")}</span>
-                  </button>
-                )}
-                {!paneVisibility.bottom && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false);
-                      onToggleBottomPanel();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
-                  >
-                    <PanelBottom className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                    <span>{t("Giao dịch & Ví", "Trades & Holders")}</span>
-                  </button>
-                )}
-                {!paneVisibility.stats && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false);
-                      onToggleStatsPanel();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
-                  >
-                    <PanelRight className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                    <span>{t("Dòng lệnh & Swap", "Order-Flow & Swap")}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
+          <div className="mt-1.5 border-t border-border pt-1.5">
+            <button
+              type="button"
+              data-testid="dock-reset-layout-btn"
+              onClick={() => {
+                setOpen(false);
+                onResetLayout();
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-300 transition hover:bg-surface-3 hover:text-white"
+            >
+              <span className="inline-flex items-center gap-2">
+                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                <span>{t("Đặt lại bố cục mặc định", "Reset Default Layout")}</span>
+              </span>
+              <span className="font-mono text-[11px] text-zinc-400">/reset</span>
+            </button>
+          </div>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
   );
 }
 
+interface BottomPaneSnapButtonProps {
+  stage: BottomSnapStage;
+  onSnap: () => void;
+}
+
+function BottomPaneSnapButton({ stage, onSnap }: BottomPaneSnapButtonProps) {
+  const { t } = useLanguage();
+  const isTall = stage === "tall";
+  const label = isTall
+    ? t("Thu gọn Giao dịch & Ví", "Collapse Trades & Holders")
+    : stage === "compact"
+      ? t("Mở rộng Giao dịch & Ví", "Expand Trades & Holders")
+      : t("Phóng to Giao dịch & Ví", "Maximize Trades & Holders");
+
+  return (
+    <button
+      type="button"
+      data-testid="bottom-pane-snap-btn"
+      data-snap-stage={stage}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onSnap();
+      }}
+      title={label}
+      aria-label={label}
+      className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border bg-surface-1 text-zinc-300 transition hover:border-accent/60 hover:bg-surface-3 hover:text-accent"
+    >
+      {isTall ? (
+        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+      ) : (
+        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+      )}
+    </button>
+  );
+}
+
 export function DockviewWorkspace({
-  isVisible = true,
   graph,
   pools,
   activePool,
   activePoolAddress,
-  initialLayoutJson,
   focusNodeRequest,
   onLayoutChange,
-  onPaneVisibilityChange,
   onOpenCoinPickerForNewTab,
   onRunSlashCommand,
   onOpenAiSidebar,
@@ -534,29 +606,31 @@ export function DockviewWorkspace({
   const [headerActionHosts, setHeaderActionHosts] = useState<
     HeaderActionHostEntry[]
   >([]);
+  const [rightHeaderActionHosts, setRightHeaderActionHosts] = useState<
+    HeaderActionHostEntry[]
+  >([]);
   const [utilityGroupIds, setUtilityGroupIds] = useState<Set<string>>(
     () => new Set()
   );
+  const [tradesGroupId, setTradesGroupId] = useState<string | null>(null);
+  const [bottomSnapStage, setBottomSnapStage] =
+    useState<BottomSnapStage>("normal");
+
   const headerActionHostMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const [paneVisibility, setPaneVisibility] = useState<DockPaneVisibility>({
-    chart: true,
-    bottom: true,
-    stats: true,
-  });
+  const rightHeaderActionHostMapRef = useRef<Map<string, HTMLDivElement>>(
+    new Map()
+  );
 
   // Refs for latest callbacks inside Dockview imperative event listeners
   const onLayoutChangeRef = useRef(onLayoutChange);
-  const onPaneVisibilityChangeRef = useRef(onPaneVisibilityChange);
   const onRemoveNodeRef = useRef(onRemoveNode);
   const onSelectNodeRef = useRef(onSelectNode);
   const onHandleReadyRef = useRef(onHandleReady);
-  const initialLayoutRef = useRef(initialLayoutJson);
   const localeRef = useRef(locale);
   const primaryChartPoolRef = useRef<SolanaPool | null>(activePool);
 
   useEffect(() => {
     onLayoutChangeRef.current = onLayoutChange;
-    onPaneVisibilityChangeRef.current = onPaneVisibilityChange;
     onRemoveNodeRef.current = onRemoveNode;
     onSelectNodeRef.current = onSelectNode;
     onHandleReadyRef.current = onHandleReady;
@@ -619,7 +693,7 @@ export function DockviewWorkspace({
     [pools]
   );
 
-  // Pin primaryRootNode & primaryRootId STABLY without depending on activePoolAddress (prevents React #185 ping-pong loop!)
+  // Pin primaryRootNode & primaryRootId STABLY without depending on activePoolAddress
   const primaryRootNode = useMemo(
     () =>
       graph.nodes.find((n) => n.id === "node_pool_root") ??
@@ -659,27 +733,32 @@ export function DockviewWorkspace({
       : isVi
         ? "Biểu đồ"
         : "Chart";
-    const statsTitle = isVi ? "Dòng lệnh & Swap" : "Order-Flow & Swap";
+    const statsTitle = isVi ? "Phán quyết & Swap" : "Verdict & Swap";
     const tradesTitle = isVi ? "Giao dịch & Ví" : "Trades & Holders";
     return { chartTitle, statsTitle, tradesTitle };
   }, []);
 
-  const emitPaneVisibility = useCallback((api: DockviewApi) => {
-    const next: DockPaneVisibility = {
-      chart: Boolean(api.getPanel(CORE_CHART_ID)),
-      bottom: Boolean(api.getPanel(CORE_TRADES_ID)),
-      stats: Boolean(api.getPanel(CORE_STATS_ID)),
-    };
-    setPaneVisibility((prev) =>
-      prev.chart === next.chart &&
-      prev.bottom === next.bottom &&
-      prev.stats === next.stats
-        ? prev
-        : next
-    );
-    onPaneVisibilityChangeRef.current?.(next);
+  const applyCoreConstraints = useCallback((api: DockviewApi) => {
+    try {
+      api
+        .getPanel(CORE_CHART_ID)
+        ?.group.api.setConstraints({ minimumWidth: 320, minimumHeight: 150 });
+      api
+        .getPanel(CORE_TRADES_ID)
+        ?.group.api.setConstraints({ minimumWidth: 320, minimumHeight: 42 });
+      api
+        .getPanel(CORE_STATS_ID)
+        ?.group.api.setConstraints({ minimumWidth: 280 });
+    } catch {
+      // Ignore constraint errors on disposed groups
+    }
+  }, []);
 
-    // Hide "+" action button on utility-only groups (Trades & Holders / Order-Flow & Swap)
+  const syncGroupHeaderState = useCallback((api: DockviewApi) => {
+    const tradesPanel = api.getPanel(CORE_TRADES_ID);
+    const nextTradesGroupId = tradesPanel?.group.id ?? null;
+
+    // Hide "+" button on utility-only groups; show snap chevron ONLY on bottom trades group
     const nextUtility = new Set<string>();
     for (const grp of api.groups) {
       const isUtilityOnly =
@@ -690,11 +769,36 @@ export function DockviewWorkspace({
       if (isUtilityOnly) {
         nextUtility.add(grp.id);
       }
-      const hostEl = headerActionHostMapRef.current.get(grp.id);
-      if (hostEl) {
-        hostEl.style.display = isUtilityOnly ? "none" : "flex";
+      const leftHostEl = headerActionHostMapRef.current.get(grp.id);
+      if (leftHostEl) {
+        leftHostEl.style.display = isUtilityOnly ? "none" : "flex";
+      }
+      const rightHostEl = rightHeaderActionHostMapRef.current.get(grp.id);
+      if (rightHostEl) {
+        rightHostEl.style.display =
+          grp.id === nextTradesGroupId ? "flex" : "none";
       }
     }
+
+    setTradesGroupId((prev) =>
+      prev === nextTradesGroupId ? prev : nextTradesGroupId
+    );
+
+    if (tradesPanel) {
+      const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 480);
+      const curH =
+        tradesPanel.group.element?.clientHeight ||
+        tradesPanel.group.api.height ||
+        220;
+      const nextStage: BottomSnapStage =
+        curH <= 85
+          ? "compact"
+          : curH >= Math.round(totalH * 0.46)
+            ? "tall"
+            : "normal";
+      setBottomSnapStage((prev) => (prev === nextStage ? prev : nextStage));
+    }
+
     setUtilityGroupIds((prev) => {
       if (prev.size === nextUtility.size) {
         let same = true;
@@ -719,14 +823,14 @@ export function DockviewWorkspace({
         const totalW = Math.max(containerRef.current?.clientWidth ?? 1120, 900);
         const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 620);
         const statsW = Math.min(440, Math.max(330, Math.round(totalW * 0.34)));
-        const tradesH = Math.min(340, Math.max(220, Math.round(totalH * 0.36)));
+        const tradesH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
 
         const chartPanel = api.addPanel({
           id: CORE_CHART_ID,
           component: "chart",
           title: chartTitle,
           minimumWidth: 320,
-          minimumHeight: 200,
+          minimumHeight: 150,
         });
 
         const statsPanel = api.addPanel({
@@ -745,10 +849,10 @@ export function DockviewWorkspace({
           position: { referencePanel: chartPanel, direction: "below" },
           initialHeight: tradesH,
           minimumWidth: 320,
-          minimumHeight: 140,
+          minimumHeight: 42,
         });
 
-        // Re-sync any existing dynamic AI/Slash nodes into the top-left tab strip
+        // Re-sync any existing dynamic AI/Slash/Extra coin nodes into the main chart tab strip
         for (const node of dynamicNodesRef.current) {
           api.addPanel({
             id: dynamicPanelId(node.id),
@@ -761,12 +865,15 @@ export function DockviewWorkspace({
         }
 
         chartPanel.api.setActive();
+        applyCoreConstraints(api);
 
         requestAnimationFrame(() => {
           if (apiRef.current !== api) return;
           try {
+            applyCoreConstraints(api);
             statsPanel.group.api.setSize({ width: statsW });
             tradesPanel.group.api.setSize({ height: tradesH });
+            syncGroupHeaderState(api);
           } catch {
             // Ignore resize if group disposed
           }
@@ -774,122 +881,77 @@ export function DockviewWorkspace({
       } finally {
         suppressRemoveRef.current = false;
       }
-      emitPaneVisibility(api);
+      syncGroupHeaderState(api);
     },
-    [getCoreTitles, emitPaneVisibility]
+    [getCoreTitles, applyCoreConstraints, syncGroupHeaderState]
   );
 
-  const toggleBottomPanel = useCallback(() => {
+  const handleSnapBottomPane = useCallback(() => {
     const api = apiRef.current;
     if (!api) return;
-    const existing = api.getPanel(CORE_TRADES_ID);
-    if (existing) {
-      api.removePanel(existing);
-      emitPaneVisibility(api);
-      return;
-    }
-
-    const { tradesTitle } = getCoreTitles();
-    const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 620);
-    const tradesH = Math.min(340, Math.max(200, Math.round(totalH * 0.34)));
-    const anchor =
-      api.getPanel(CORE_CHART_ID) ??
-      api.panels.find((p) => p.id !== CORE_STATS_ID) ??
-      api.panels[0];
-
-    const tradesPanel = api.addPanel({
-      id: CORE_TRADES_ID,
-      component: "trades",
-      title: tradesTitle,
-      ...(anchor
-        ? { position: { referencePanel: anchor, direction: "below" as const } }
-        : {}),
-      initialHeight: tradesH,
-      minimumWidth: 320,
-      minimumHeight: 140,
-    });
-    tradesPanel.api.setActive();
-    requestAnimationFrame(() => {
-      if (apiRef.current !== api) return;
-      try {
-        tradesPanel.group.api.setSize({ height: tradesH });
-      } catch {
-        // Ignore if disposed
-      }
-    });
-    emitPaneVisibility(api);
-  }, [getCoreTitles, emitPaneVisibility]);
-
-  const toggleStatsPanel = useCallback(() => {
-    const api = apiRef.current;
-    if (!api) return;
-    const existing = api.getPanel(CORE_STATS_ID);
-    if (existing) {
-      api.removePanel(existing);
-      emitPaneVisibility(api);
-      return;
-    }
-
-    const { statsTitle } = getCoreTitles();
-    const totalW = Math.max(containerRef.current?.clientWidth ?? 1120, 900);
-    const statsW = Math.min(440, Math.max(320, Math.round(totalW * 0.33)));
-
-    const statsPanel = api.addPanel({
-      id: CORE_STATS_ID,
-      component: "stats",
-      title: statsTitle,
-      ...(api.totalPanels > 0
-        ? { position: { direction: "right" as const } }
-        : {}),
-      initialWidth: statsW,
-      minimumWidth: 280,
-    });
-    statsPanel.api.setActive();
-    requestAnimationFrame(() => {
-      if (apiRef.current !== api) return;
-      try {
-        statsPanel.group.api.setSize({ width: statsW });
-      } catch {
-        // Ignore if disposed
-      }
-    });
-    emitPaneVisibility(api);
-  }, [getCoreTitles, emitPaneVisibility]);
-
-  const ensureChartPanel = useCallback(() => {
-    const api = apiRef.current;
-    if (!api) return;
-    const existing = api.getPanel(CORE_CHART_ID);
-    if (existing) {
-      existing.api.setActive();
-      return;
-    }
-
-    const { chartTitle } = getCoreTitles();
     const tradesPanel = api.getPanel(CORE_TRADES_ID);
-    const statsPanel = api.getPanel(CORE_STATS_ID);
+    if (!tradesPanel) return;
 
-    const chartPanel = api.addPanel({
-      id: CORE_CHART_ID,
-      component: "chart",
-      title: chartTitle,
-      ...(tradesPanel
-        ? { position: { referencePanel: tradesPanel, direction: "above" as const } }
-        : statsPanel
-          ? { position: { referencePanel: statsPanel, direction: "left" as const } }
-          : {}),
-      minimumWidth: 320,
-      minimumHeight: 200,
-    });
-    chartPanel.api.setActive();
-    emitPaneVisibility(api);
-  }, [getCoreTitles, emitPaneVisibility]);
+    applyCoreConstraints(api);
+
+    const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 480);
+    const curH =
+      tradesPanel.group.element?.clientHeight ||
+      tradesPanel.group.api.height ||
+      220;
+
+    const compactH = 44;
+    const normalH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
+    const tallH = Math.min(
+      Math.round(totalH * 0.62),
+      Math.max(360, Math.round(totalH * 0.56))
+    );
+
+    let targetH: number;
+    let nextStage: BottomSnapStage;
+    if (curH <= 85) {
+      targetH = normalH;
+      nextStage = "normal";
+    } else if (curH < Math.round(totalH * 0.46)) {
+      targetH = tallH;
+      nextStage = "tall";
+    } else {
+      targetH = compactH;
+      nextStage = "compact";
+    }
+
+    try {
+      tradesPanel.group.api.setSize({ height: targetH });
+      setBottomSnapStage(nextStage);
+    } catch {
+      // Ignore if group disposed
+    }
+  }, [applyCoreConstraints]);
+
+  const handleResetLayoutAction = useCallback(() => {
+    if (onRunSlashCommand) {
+      onRunSlashCommand({ kind: "reset" });
+      return;
+    }
+    const api = apiRef.current;
+    if (!api) return;
+    writeDockLayoutV2(null);
+    buildDefaultLayout(api);
+    try {
+      const json = api.toJSON() as unknown as Record<string, unknown>;
+      writeDockLayoutV2(json);
+      onLayoutChangeRef.current(json);
+    } catch {
+      onLayoutChangeRef.current(null);
+    }
+  }, [onRunSlashCommand, buildDefaultLayout]);
 
   // Mount Dockview instance once
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const hostMap = headerActionHostMapRef.current;
+    const leftHostMap = headerActionHostMapRef.current;
+    const rightHostMap = rightHeaderActionHostMapRef.current;
 
     const api = createDockview(el, {
       theme: {
@@ -900,6 +962,13 @@ export function DockviewWorkspace({
       },
       proportionalLayout: true,
       disableFloatingGroups: false,
+      defaultTabComponent: "daneon-tab",
+      createTabComponent: ({ id }) => {
+        if (isCorePanelId(id)) {
+          return new CoreLockedTab();
+        }
+        return new DefaultTab();
+      },
       createLeftHeaderActionComponent: (group) => {
         headerActionSeqRef.current += 1;
         const hostId = `hdr_add_${headerActionSeqRef.current}`;
@@ -910,7 +979,7 @@ export function DockviewWorkspace({
         const renderer: IHeaderActionsRenderer = {
           element: hostEl,
           init: () => {
-            hostMap.set(groupId, hostEl);
+            leftHostMap.set(groupId, hostEl);
             const isUtilityOnly =
               group.panels.length > 0 &&
               group.panels.every(
@@ -923,10 +992,39 @@ export function DockviewWorkspace({
             ]);
           },
           dispose: () => {
-            if (hostMap.get(groupId) === hostEl) {
-              hostMap.delete(groupId);
+            if (leftHostMap.get(groupId) === hostEl) {
+              leftHostMap.delete(groupId);
             }
             setHeaderActionHosts((prev) =>
+              prev.filter((item) => item.id !== hostId)
+            );
+          },
+        };
+        return renderer;
+      },
+      createRightHeaderActionComponent: (group) => {
+        headerActionSeqRef.current += 1;
+        const hostId = `hdr_snap_${headerActionSeqRef.current}`;
+        const groupId = group.id;
+        const hostEl = document.createElement("div");
+        hostEl.className = "flex h-full items-center";
+
+        const renderer: IHeaderActionsRenderer = {
+          element: hostEl,
+          init: () => {
+            rightHostMap.set(groupId, hostEl);
+            const hasTrades = group.panels.some((p) => p.id === CORE_TRADES_ID);
+            hostEl.style.display = hasTrades ? "flex" : "none";
+            setRightHeaderActionHosts((prev) => [
+              ...prev.filter((item) => item.id !== hostId),
+              { id: hostId, groupId, element: hostEl },
+            ]);
+          },
+          dispose: () => {
+            if (rightHostMap.get(groupId) === hostEl) {
+              rightHostMap.delete(groupId);
+            }
+            setRightHeaderActionHosts((prev) =>
               prev.filter((item) => item.id !== hostId)
             );
           },
@@ -967,18 +1065,18 @@ export function DockviewWorkspace({
 
     apiRef.current = api;
 
-    // Restore persisted layout safely or build classic 3-pane default layout
+    // Restore persisted v2 layout ONLY when ALL 3 core panels are present; otherwise heal to clean 3-pane default
     const restoreOrBuild = (rawLayout: Record<string, unknown> | null) => {
       let restoredOk = false;
       if (rawLayout) {
         suppressRemoveRef.current = true;
         try {
           api.fromJSON(rawLayout as unknown as SerializedDockview);
-          const hasCore =
-            Boolean(api.getPanel(CORE_CHART_ID)) ||
-            Boolean(api.getPanel(CORE_STATS_ID)) ||
+          const hasAllCore =
+            Boolean(api.getPanel(CORE_CHART_ID)) &&
+            Boolean(api.getPanel(CORE_STATS_ID)) &&
             Boolean(api.getPanel(CORE_TRADES_ID));
-          restoredOk = api.totalPanels > 0 && hasCore;
+          restoredOk = api.totalPanels >= 3 && hasAllCore;
           if (restoredOk) {
             const validIds = new Set(dynamicNodesRef.current.map((n) => n.id));
             for (const panel of [...api.panels]) {
@@ -998,22 +1096,30 @@ export function DockviewWorkspace({
       if (!restoredOk) {
         buildDefaultLayout(api);
       } else {
-        emitPaneVisibility(api);
+        applyCoreConstraints(api);
+        syncGroupHeaderState(api);
       }
     };
 
-    restoreOrBuild(initialLayoutRef.current);
+    restoreOrBuild(readDockLayoutV2());
 
-    // Debounced layout persistence to Zustand + localStorage
+    // Debounced layout persistence to daneon_dock_layout_v2 + Zustand
     const layoutDisp = api.onDidLayoutChange(() => {
       if (suppressRemoveRef.current) return;
+      syncGroupHeaderState(api);
       if (layoutSaveTimerRef.current) {
         clearTimeout(layoutSaveTimerRef.current);
       }
       layoutSaveTimerRef.current = setTimeout(() => {
         if (apiRef.current !== api) return;
         try {
+          const hasAllCore =
+            Boolean(api.getPanel(CORE_CHART_ID)) &&
+            Boolean(api.getPanel(CORE_STATS_ID)) &&
+            Boolean(api.getPanel(CORE_TRADES_ID));
+          if (!hasAllCore) return;
           const json = api.toJSON() as unknown as Record<string, unknown>;
+          writeDockLayoutV2(json);
           onLayoutChangeRef.current(json);
         } catch {
           // Ignore transient serialization failure
@@ -1037,18 +1143,33 @@ export function DockviewWorkspace({
 
     const addDisp = api.onDidAddPanel(() => {
       if (suppressRemoveRef.current) return;
-      emitPaneVisibility(api);
+      applyCoreConstraints(api);
+      syncGroupHeaderState(api);
     });
 
     const moveDisp = api.onDidMovePanel(() => {
       if (suppressRemoveRef.current) return;
-      emitPaneVisibility(api);
+      applyCoreConstraints(api);
+      syncGroupHeaderState(api);
     });
 
-    // Closing a dynamic Dockview tab removes its node cleanly from graph
+    // Closing a dynamic tab removes its node cleanly; core panels self-heal immediately if ever removed
     const removeDisp = api.onDidRemovePanel((panel) => {
       if (suppressRemoveRef.current) return;
-      emitPaneVisibility(api);
+      if (isCorePanelId(panel.id)) {
+        queueMicrotask(() => {
+          if (apiRef.current !== api) return;
+          const missingCore =
+            !api.getPanel(CORE_CHART_ID) ||
+            !api.getPanel(CORE_STATS_ID) ||
+            !api.getPanel(CORE_TRADES_ID);
+          if (missingCore) {
+            buildDefaultLayout(api);
+          }
+        });
+        return;
+      }
+      syncGroupHeaderState(api);
       const nodeId = extractNodeIdFromPanelId(panel.id);
       if (nodeId) {
         onRemoveNodeRef.current(nodeId);
@@ -1085,6 +1206,7 @@ export function DockviewWorkspace({
         resizeRafId = null;
         if (apiRef.current !== api) return;
         api.layout(width, height);
+        syncGroupHeaderState(api);
       });
     });
     ro.observe(el);
@@ -1101,11 +1223,12 @@ export function DockviewWorkspace({
         restoreOrBuild(layout);
       },
       resetLayout: () => {
+        writeDockLayoutV2(null);
         buildDefaultLayout(api);
         try {
-          onLayoutChangeRef.current(
-            api.toJSON() as unknown as Record<string, unknown>
-          );
+          const json = api.toJSON() as unknown as Record<string, unknown>;
+          writeDockLayoutV2(json);
+          onLayoutChangeRef.current(json);
         } catch {
           onLayoutChangeRef.current(null);
         }
@@ -1117,9 +1240,6 @@ export function DockviewWorkspace({
             : api.getPanel(dynamicPanelId(nodeId));
         panel?.api.setActive();
       },
-      toggleBottomPanel,
-      toggleStatsPanel,
-      ensureChartPanel,
     };
     onHandleReadyRef.current?.(handle);
 
@@ -1141,31 +1261,13 @@ export function DockviewWorkspace({
       activeDisp.dispose();
       api.dispose();
       apiRef.current = null;
-      hostMap.clear();
+      leftHostMap.clear();
+      rightHostMap.clear();
       setPortalPanels([]);
       setHeaderActionHosts([]);
+      setRightHeaderActionHosts([]);
     };
-  }, [
-    buildDefaultLayout,
-    emitPaneVisibility,
-    toggleBottomPanel,
-    toggleStatsPanel,
-    ensureChartPanel,
-  ]);
-
-  // Reflow immediately via rAF when returning from Board View -> Grid View (zero remount!)
-  useEffect(() => {
-    if (!isVisible) return;
-    const raf = requestAnimationFrame(() => {
-      const api = apiRef.current;
-      const el = containerRef.current;
-      if (!api || !el) return;
-      if (el.clientWidth > 0 && el.clientHeight > 0) {
-        api.layout(el.clientWidth, el.clientHeight);
-      }
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [isVisible]);
+  }, [buildDefaultLayout, applyCoreConstraints, syncGroupHeaderState]);
 
   // Keep core & dynamic panel titles synced with primaryChartPool & VI/EN language switch
   useEffect(() => {
@@ -1229,11 +1331,11 @@ export function DockviewWorkspace({
 
     if (lastAddedPanelId) {
       api.getPanel(lastAddedPanelId)?.api.setActive();
-      emitPaneVisibility(api);
+      syncGroupHeaderState(api);
     }
-  }, [dynamicNodes, locale, emitPaneVisibility]);
+  }, [dynamicNodes, locale, syncGroupHeaderState]);
 
-  // Honor explicit focus requests (e.g. clicking a coin, running a command, or Open in Grid from Board)
+  // Honor explicit focus requests (e.g. clicking a coin or running a command)
   useEffect(() => {
     if (!focusNodeRequest) return;
     if (focusNodeRequest.seq === lastFocusSeqRef.current) return;
@@ -1384,13 +1486,23 @@ export function DockviewWorkspace({
           createPortal(
             <DockAddTabPopover
               activeSymbol={baseSymbol}
-              paneVisibility={paneVisibility}
               onOpenCoinPickerForNewTab={onOpenCoinPickerForNewTab}
               onRunSlashCommand={onRunSlashCommand}
+              onRunPrompt={onRunPrompt}
               onOpenAiSidebar={onOpenAiSidebar}
-              onToggleBottomPanel={toggleBottomPanel}
-              onToggleStatsPanel={toggleStatsPanel}
-              onEnsureChartPanel={ensureChartPanel}
+              onResetLayout={handleResetLayoutAction}
+            />,
+            host.element,
+            host.id
+          )
+        )}
+      {rightHeaderActionHosts
+        .filter((host) => host.groupId === tradesGroupId)
+        .map((host) =>
+          createPortal(
+            <BottomPaneSnapButton
+              stage={bottomSnapStage}
+              onSnap={handleSnapBottomPane}
             />,
             host.element,
             host.id

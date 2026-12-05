@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ArrowRight,
   Check,
   Copy,
   ExternalLink,
   FlaskConical,
   Loader2,
+  RefreshCw,
   Route,
   ShieldAlert,
   ShieldCheck,
@@ -20,7 +22,7 @@ import {
   ProvenancePopover,
   type ProvenancePopoverSource,
 } from "@/components/ui/ProvenancePopover";
-import { formatSignedPct, formatUsdCompact } from "@/lib/format";
+import { formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
 import type {
@@ -32,8 +34,7 @@ import type { SolanaPool, TokenSafetyIntel } from "@/lib/types";
 import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
 
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-
-type ActivityWindow = "m5" | "h1" | "h6" | "h24";
+const SWAP_PRESETS = [100, 1000, 2000, 5000] as const;
 
 export interface TerminalRightStatsProps {
   open?: boolean;
@@ -63,15 +64,6 @@ interface JupiterQuotePayload {
   quote?: JupiterLiveQuote | null;
   error?: string;
 }
-
-const WINDOW_TABS: Array<{ key: ActivityWindow; label: string }> = [
-  { key: "m5", label: "5M" },
-  { key: "h1", label: "1H" },
-  { key: "h6", label: "6H" },
-  { key: "h24", label: "24H" },
-];
-
-const SWAP_PRESETS = [100, 1000, 5000, 25000];
 
 function shortAddr(addr?: string | null): string {
   if (!addr) return "—";
@@ -118,7 +110,6 @@ export function TerminalRightStats({
   error = null,
 }: TerminalRightStatsProps) {
   const { t } = useLanguage();
-  const [activeWindow, setActiveWindow] = useState<ActivityWindow>("h24");
   const [swapAmountInput, setSwapAmountInput] = useState<string>("1000");
   const [copiedKey, setCopiedKey] = useState<"mint" | "pool" | null>(null);
 
@@ -205,7 +196,7 @@ export function TerminalRightStats({
     };
   }, [simScopeKey]);
 
-  // Live Jupiter Quote fetch (debounced on amount/pool changes; scoped by pool:mint so coin switches never flash stale quotes)
+  // Live Jupiter Quote fetch (debounced on amount/pool changes; scoped by pool:mint)
   useEffect(() => {
     if (!open || !baseMint) return;
     const controller = new AbortController();
@@ -261,7 +252,7 @@ export function TerminalRightStats({
     t,
   ]);
 
-  // Shared TanStack Query for Solana RPC + CoinGecko Security Audit (identical cache key with Board View compact card)
+  // Shared TanStack Query for Solana RPC + CoinGecko Security Audit
   const intelQuery = useQuery<SolanaIntelPayload>({
     queryKey: ["solana-intel", baseMint],
     enabled: Boolean(open && baseMint && poolAddress),
@@ -344,7 +335,10 @@ export function TerminalRightStats({
       };
       if (controller.signal.aborted) return;
 
-      if (typeof data.ok === "boolean" && typeof data.simulatedSigner === "string") {
+      if (
+        typeof data.ok === "boolean" &&
+        typeof data.simulatedSigner === "string"
+      ) {
         const receipt: JupiterSimulateResponse = {
           ok: data.ok,
           rpcErr: data.rpcErr ?? null,
@@ -506,22 +500,18 @@ export function TerminalRightStats({
     }
   };
 
-  // Multi-window activity stats
-  const windowStats = poolDetail?.transactions[activeWindow] ?? {
-    buys: activeWindow === "h24" ? (pool?.buys24h ?? 0) : 0,
-    sells: activeWindow === "h24" ? (pool?.sells24h ?? 0) : 0,
+  // 24H order-flow & valuation metrics
+  const h24Stats = poolDetail?.transactions.h24 ?? {
+    buys: pool?.buys24h ?? 0,
+    sells: pool?.sells24h ?? 0,
     buyers: 0,
     sellers: 0,
     uniqueTraders: 0,
   };
-  const windowVolume =
-    poolDetail?.volumeUsd[activeWindow] ??
-    (activeWindow === "h24" ? (pool?.volume24hUsd ?? 0) : 0);
+  const totalTxns24h = h24Stats.buys + h24Stats.sells;
+  const buyPct24h =
+    totalTxns24h > 0 ? (h24Stats.buys / totalTxns24h) * 100 : 50;
 
-  const totalTxns = windowStats.buys + windowStats.sells;
-  const buyPct = totalTxns > 0 ? (windowStats.buys / totalTxns) * 100 : 50;
-
-  // Valuation metrics
   const marketCapUsd =
     coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? null;
   const fdvUsd = coinOverview?.fdvUsd ?? poolDetail?.fdvUsd ?? pool?.fdvUsd ?? null;
@@ -530,7 +520,7 @@ export function TerminalRightStats({
   const circulatingSupply = coinOverview?.circulatingSupply ?? null;
   const poolCreatedAt = poolDetail?.poolCreatedAt ?? pool?.poolCreatedAt ?? null;
 
-  // Security metrics
+  // On-chain security metrics
   const cgSafety = solanaIntel?.coingecko;
   const onChain = solanaIntel?.onChain;
   const riskScore = solanaIntel?.riskScore ?? null;
@@ -540,6 +530,31 @@ export function TerminalRightStats({
     onChain?.freezeAuthority ?? coinOverview?.freezeAuthority ?? null;
   const permDelegate = onChain?.extensions?.permanentDelegate ?? null;
   const top10Pct = onChain?.top10SupplyPct ?? cgSafety?.top10HolderPct ?? null;
+
+  // Instant deterministic Pre-Trade Verdict (0 LLM calls)
+  const isHighRisk = Boolean(
+    permDelegate ||
+      cgSafety?.isHoneypot ||
+      (riskScore !== null && riskScore < 50) ||
+      (reserveUsd > 0 && reserveUsd < 25_000)
+  );
+  const isCaution =
+    !isHighRisk &&
+    Boolean(
+      (riskScore !== null && riskScore < 75) ||
+        (top10Pct !== null && top10Pct > 55) ||
+        mintAuth ||
+        freezeAuth ||
+        isToken2022 ||
+        (jupiterQuote?.priceImpactPct ?? 0) >= 2
+    );
+  const verdictTier: "safe" | "caution" | "danger" = isHighRisk
+    ? "danger"
+    : isCaution
+      ? "caution"
+      : "safe";
+
+  const maxLossUsd = Math.round(parsedSwapAmount * 0.2);
 
   const effectiveUpdatedAt =
     updatedAt ?? (intelQuery.dataUpdatedAt || lastFetchedAt || null);
@@ -562,17 +577,23 @@ export function TerminalRightStats({
       {
         label: "GeckoTerminal",
         href: geckoTerminalUrl,
-        detail: t("Hoạt động mua/bán đa khung", "Multi-window buy/sell flow"),
+        detail: t("Thanh khoản & dòng lệnh 24H", "Liquidity & 24H order flow"),
       },
       {
         label: "Solscan / Solana RPC",
         href: solscanTokenUrl,
-        detail: t("Kiểm toán quyền Mint/Freeze & Token-2022", "Mint/Freeze & Token-2022 audit"),
+        detail: t(
+          "Kiểm toán quyền Mint/Freeze & Token-2022",
+          "Mint/Freeze & Token-2022 audit"
+        ),
       },
       {
         label: "Jupiter v1",
         href: jupiterSwapUrl,
-        detail: t("Báo giá định tuyến & hoán đổi", "Multi-hop quote & swap"),
+        detail: t(
+          "Báo giá định tuyến & mô phỏng Mainnet",
+          "Multi-hop quote & Mainnet dry-run"
+        ),
       },
     ];
   }, [coingeckoUrl, geckoTerminalUrl, solscanTokenUrl, jupiterSwapUrl, t]);
@@ -594,33 +615,40 @@ export function TerminalRightStats({
     );
   }
 
+  const verdictBadgeClass =
+    verdictTier === "safe"
+      ? "border-up/35 bg-up/15 text-up"
+      : verdictTier === "caution"
+        ? "border-amber-400/35 bg-amber-400/15 text-amber-300"
+        : "border-down/35 bg-down/15 text-down";
+  const verdictLabel =
+    verdictTier === "safe"
+      ? t("AN TOÀN", "SAFE")
+      : verdictTier === "caution"
+        ? t("CẨN TRỌNG", "CAUTION")
+        : t("NGUY HIỂM", "HIGH RISK");
+
+  const authoritySummaryText = permDelegate
+    ? t("Token-2022 · PermanentDelegate!", "Token-2022 · PermanentDelegate!")
+    : `${isToken2022 ? "Token-2022" : "SPL"} · Mint ${
+        mintAuth ? t("Còn", "On") : t("Hủy", "Off")
+      } · Freeze ${freezeAuth ? t("Còn", "On") : t("Hủy", "Off")}`;
+  const authorityToneClass = permDelegate
+    ? "text-down"
+    : mintAuth || freezeAuth || isToken2022
+      ? "text-amber-300"
+      : "text-zinc-100";
+
   return (
     <aside
       aria-label={t(
-        "Hoạt động thị trường, Định giá, Bảo mật và Hoán đổi Jupiter",
-        "Market Activity, Valuation, Security Audit and Jupiter Swap"
+        "Phán quyết nhanh trước giao dịch và Hoán đổi Jupiter",
+        "Pre-Trade Verdict and Jupiter Swap"
       )}
       className={`${open ? "flex" : "hidden"} h-full ${
         className ?? "w-[348px]"
       } daneon-scroll max-w-full shrink-0 flex-col gap-2.5 overflow-y-auto border-l border-border bg-surface-1 p-2.5`}
     >
-      {/* Unified Header with Single Provenance Popover */}
-      <div className="flex shrink-0 items-center justify-between gap-2 px-0.5">
-        <span className="text-xs font-semibold text-zinc-100">
-          {t("Dòng lệnh & Hoán đổi", "Order-Flow & Swap")}
-        </span>
-        <div className="flex items-center gap-1.5">
-          {(detailLoading || intelLoading || jupiterLoading) && (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
-          )}
-          <ProvenancePopover
-            sources={provenanceSources}
-            updatedAt={effectiveUpdatedAt}
-            isStale={isStale}
-          />
-        </div>
-      </div>
-
       {error && (
         <PanelState
           status="error"
@@ -631,263 +659,161 @@ export function TerminalRightStats({
         />
       )}
 
-      {/* 1. HOẠT ĐỘNG THỊ TRƯỜNG */}
-      <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            {t("Hoạt động thị trường", "Market Activity")}
-          </span>
-          <span className="font-mono text-[11px] tabular-nums text-zinc-400">
-            {t("KL", "Vol")}{" "}
-            <strong className="font-semibold text-zinc-100">
-              {formatUsdCompact(windowVolume)}
-            </strong>
-          </span>
-        </div>
-
-        {/* 4 Window Selector Strip (5M / 1H / 6H / 24H) */}
-        <div className="grid grid-cols-4 gap-1">
-          {WINDOW_TABS.map((tab) => {
-            const pct =
-              poolDetail?.priceChangePct[tab.key] ??
-              (tab.key === "h24" ? (pool?.priceChange24h ?? 0) : 0);
-            const selected = activeWindow === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setActiveWindow(tab.key)}
-                className={`nodrag nopan rounded-[var(--radius-control)] border px-1.5 py-1.5 text-center transition-colors ${
-                  selected
-                    ? "border-border-focus bg-accent/10"
-                    : "border-border bg-surface-1 hover:border-border-focus/50"
-                }`}
-              >
-                <div className="text-[11px] font-medium leading-none text-zinc-400">
-                  {tab.label}
-                </div>
-                <div
-                  className={`mt-1 font-mono text-[11px] font-semibold leading-none tabular-nums ${
-                    pct >= 0 ? "text-up" : "text-down"
-                  }`}
-                >
-                  {formatSignedPct(pct)}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Slim Buy/Sell Bar + Counts */}
-        <div className="mt-2.5 space-y-1.5">
-          <div className="flex h-1.5 overflow-hidden rounded-full bg-surface-0">
-            <div
-              className="bg-up/85 transition-all"
-              style={{ width: `${buyPct.toFixed(1)}%` }}
-            />
-            <div
-              className="bg-down/85 transition-all"
-              style={{ width: `${(100 - buyPct).toFixed(1)}%` }}
-            />
-          </div>
-          <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-            <span className="text-up">
-              {t("Mua", "Buys")} {windowStats.buys.toLocaleString("en-US")}
-            </span>
-            <span className="text-zinc-400">
-              {totalTxns.toLocaleString("en-US")} {t("GD", "txns")}
-            </span>
-            <span className="text-down">
-              {t("Bán", "Sells")} {windowStats.sells.toLocaleString("en-US")}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* 2. ĐỊNH GIÁ & THANH KHOẢN */}
-      <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
-        <div className="mb-2 flex items-center justify-between gap-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            {t("Định giá & Thanh khoản", "Valuation & Liquidity")}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-3 gap-1.5 font-mono text-xs tabular-nums">
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
-              {t("Vốn hóa", "MCap")}
-            </div>
-            <div className="mt-0.5 truncate font-semibold text-zinc-100">
-              {marketCapUsd !== null ? formatUsdCompact(marketCapUsd) : "—"}
-            </div>
-          </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="truncate font-sans text-[11px] text-zinc-500">FDV</div>
-            <div className="mt-0.5 truncate font-semibold text-zinc-100">
-              {fdvUsd !== null ? formatUsdCompact(fdvUsd) : "—"}
-            </div>
-          </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="truncate font-sans text-[11px] text-zinc-500">TVL</div>
-            <div className="mt-0.5 truncate font-semibold text-zinc-100">
-              {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
-            </div>
-          </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
-              {t("KL/TVL", "Vol/TVL")}
-            </div>
-            <div className="mt-0.5 truncate font-semibold text-accent">
-              {volToLiq > 0 ? `${volToLiq.toFixed(2)}x` : "—"}
-            </div>
-          </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
-              {t("Lưu hành", "Circ.")}
-            </div>
-            <div className="mt-0.5 truncate font-semibold text-zinc-200">
-              {formatCompactSupply(circulatingSupply)}
-            </div>
-          </div>
-          <div className="min-w-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
-              {t("Tạo pool", "Created")}
-            </div>
-            <div
-              title={formattedCreatedDate}
-              className="mt-0.5 truncate font-semibold text-zinc-200"
-            >
-              {formattedCreatedDate}
-            </div>
-          </div>
-        </div>
-
-        {/* Mint / Pool Copy Row */}
-        <div className="mt-2 flex items-center gap-1.5 font-mono text-[11px]">
-          <button
-            type="button"
-            onClick={() => void handleCopy(baseMint, "mint")}
-            title={baseMint}
-            className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
-          >
-            <span className="truncate">
-              <span className="text-zinc-500">Mint </span>
-              {shortAddr(baseMint)}
-            </span>
-            {copiedKey === "mint" ? (
-              <Check className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-            ) : (
-              <Copy className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleCopy(poolAddress, "pool")}
-            title={poolAddress}
-            className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
-          >
-            <span className="truncate">
-              <span className="text-zinc-500">Pool </span>
-              {shortAddr(poolAddress)}
-            </span>
-            {copiedKey === "pool" ? (
-              <Check className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-            ) : (
-              <Copy className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
-            )}
-          </button>
-        </div>
-      </section>
-
-      {/* 3. BẢO MẬT ON-CHAIN SOLANA */}
-      <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
-        <div className="mb-2 flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            {(riskScore ?? 80) < 50 ? (
-              <ShieldAlert className="h-3.5 w-3.5 text-down" aria-hidden="true" />
-            ) : (
-              <ShieldCheck className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-            )}
-            <span>{t("Bảo mật On-Chain", "On-Chain Security")}</span>
-          </div>
-          {riskScore !== null && (
+      {/* CARD 1: PHÁN QUYẾT NHANH (0 LLM calls — live CoinGecko Pro + Solana RPC + Jupiter) */}
+      <section
+        data-testid="pretrade-verdict-card"
+        className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5"
+      >
+        {/* Verdict Header + Score + Single Provenance Popover */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
             <span
-              className={`font-mono text-[11px] font-semibold tabular-nums ${
-                riskScore >= 75
-                  ? "text-zinc-100"
-                  : riskScore >= 50
+              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-xs font-bold tracking-wide ${verdictBadgeClass}`}
+            >
+              {verdictTier === "safe" ? (
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : verdictTier === "caution" ? (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{verdictLabel}</span>
+            </span>
+            <span className="font-mono text-xs font-semibold tabular-nums text-zinc-200">
+              {riskScore !== null ? `${riskScore}/100` : "—"}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {(detailLoading || intelLoading) && (
+              <Loader2
+                className="h-3.5 w-3.5 animate-spin text-accent"
+                aria-hidden="true"
+              />
+            )}
+            <ProvenancePopover
+              sources={provenanceSources}
+              updatedAt={effectiveUpdatedAt}
+              isStale={isStale}
+            />
+          </div>
+        </div>
+
+        {/* 3 Crisp 1-Line Check Bullets */}
+        <div className="mt-2.5 space-y-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 p-2 text-[11px]">
+          {/* Bullet 1: Liquidity & Buy/Sell Bar */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="shrink-0 text-zinc-400">
+              {t("Thanh khoản", "Liquidity")}
+            </span>
+            <div className="flex min-w-0 items-center gap-1.5 font-mono tabular-nums">
+              <span className="font-semibold text-zinc-100">
+                {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
+              </span>
+              <div
+                className="flex h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-surface-0"
+                title={t(
+                  `24H: Mua ${h24Stats.buys.toLocaleString("en-US")} / Bán ${h24Stats.sells.toLocaleString("en-US")}`,
+                  `24H: ${h24Stats.buys.toLocaleString("en-US")} buys / ${h24Stats.sells.toLocaleString("en-US")} sells`
+                )}
+              >
+                <div
+                  className="bg-up/85"
+                  style={{ width: `${buyPct24h.toFixed(0)}%` }}
+                />
+                <div
+                  className="bg-down/85"
+                  style={{ width: `${(100 - buyPct24h).toFixed(0)}%` }}
+                />
+              </div>
+              <span className={buyPct24h >= 50 ? "text-up" : "text-down"}>
+                {t("Mua", "Buy")} {Math.round(buyPct24h)}%
+              </span>
+            </div>
+          </div>
+
+          {/* Bullet 2: Mint / Freeze / Token Standard */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="shrink-0 text-zinc-400">
+              {t("Quyền Token", "Authorities")}
+            </span>
+            <span
+              className={`truncate font-mono font-medium ${authorityToneClass}`}
+              title={authoritySummaryText}
+            >
+              {authoritySummaryText}
+            </span>
+          </div>
+
+          {/* Bullet 3: Top 10 Holder Concentration */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="shrink-0 text-zinc-400">
+              {t("Tập trung Top 10", "Top 10 Supply")}
+            </span>
+            <span
+              className={`font-mono font-semibold tabular-nums ${
+                (top10Pct ?? 0) > 65
+                  ? "text-down"
+                  : (top10Pct ?? 0) > 55
                     ? "text-amber-300"
-                    : "text-down"
+                    : "text-zinc-100"
               }`}
             >
-              {riskScore}/100
+              {top10Pct !== null ? `${top10Pct.toFixed(1)}%` : "—"}
             </span>
+          </div>
+
+          {intelError && (
+            <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-amber-300">
+              <span className="truncate">
+                {t("RPC chậm — thử tải lại", "RPC delayed — retry audit")}
+              </span>
+              <button
+                type="button"
+                onClick={() => void intelQuery.refetch()}
+                className="nodrag nopan inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-medium text-zinc-200 hover:bg-surface-3"
+              >
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                <span>{t("Thử lại", "Retry")}</span>
+              </button>
+            </div>
           )}
         </div>
 
-        {intelError ? (
-          <PanelState
-            status="error"
-            compact
-            title={t("Lỗi đọc bảo mật RPC", "RPC audit failed")}
-            description={intelError}
-            onRetry={() => {
-              void intelQuery.refetch().then((res) => {
-                if (res.isError) {
-                  toast.error(
-                    t("Lỗi kiểm tra bảo mật on-chain", "On-chain security check failed")
-                  );
-                }
-              });
-            }}
-          />
-        ) : (
-          <>
-            <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-              <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-                <span className="font-sans text-zinc-500">Mint</span>
-                <span className={mintAuth ? "text-amber-300" : "text-zinc-200"}>
-                  {mintAuth ? t("Còn", "Active") : t("Hủy", "Off")}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-                <span className="font-sans text-zinc-500">Freeze</span>
-                <span className={freezeAuth ? "text-amber-300" : "text-zinc-200"}>
-                  {freezeAuth ? t("Còn", "Active") : t("Hủy", "Off")}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-                <span className="font-sans text-zinc-500">
-                  {t("Chuẩn", "Std")}
-                </span>
-                <span
-                  className={
-                    permDelegate
-                      ? "text-down"
-                      : isToken2022
-                        ? "text-amber-300"
-                        : "text-zinc-200"
-                  }
-                >
-                  {isToken2022
-                    ? permDelegate
-                      ? "T-2022!"
-                      : "Token-2022"
-                    : "SPL"}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-                <span className="font-sans text-zinc-500">Top 10</span>
-                <span className={(top10Pct ?? 0) > 50 ? "text-down" : "text-zinc-200"}>
-                  {top10Pct !== null ? `${top10Pct.toFixed(1)}%` : "—"}
-                </span>
-              </div>
+        {/* Live Risk Estimate Synced to Selected Order Size */}
+        <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+            <div className="font-sans text-[11px] text-zinc-400">
+              {t("Lỗ tối đa (-20%)", "Est. Max Loss (-20%)")}
             </div>
-          </>
-        )}
+            <div className="mt-0.5 text-sm font-semibold text-down">
+              -${maxLossUsd.toLocaleString("en-US")}
+            </div>
+          </div>
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+            <div className="font-sans text-[11px] text-zinc-400">
+              {t("Trượt giá thật", "Live Impact")}
+            </div>
+            <div
+              className={`mt-0.5 text-sm font-semibold ${
+                typeof jupiterQuote?.priceImpactPct !== "number"
+                  ? "text-zinc-400"
+                  : jupiterQuote.priceImpactPct < 0.5
+                    ? "text-up"
+                    : jupiterQuote.priceImpactPct < 2
+                      ? "text-amber-300"
+                      : "text-down"
+              }`}
+            >
+              {typeof jupiterQuote?.priceImpactPct === "number"
+                ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
+                : "—"}
+            </div>
+          </div>
+        </div>
       </section>
 
-      {/* 4. HOÁN ĐỔI TRỰC TIẾP JUPITER */}
+      {/* CARD 2: HOÁN ĐỔI JUPITER & MÔ PHỎNG TX MAINNET */}
       <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -895,11 +821,14 @@ export function TerminalRightStats({
             <span>{t("Hoán đổi Jupiter", "Jupiter Live Swap")}</span>
           </div>
           {jupiterLoading && (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+            <Loader2
+              className="h-3.5 w-3.5 animate-spin text-accent"
+              aria-hidden="true"
+            />
           )}
         </div>
 
-        {/* Amount Input + Preset Pills */}
+        {/* Amount Input + Quick Presets ($100, $1K, $2K, $5K) */}
         <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 p-2">
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-[11px] text-zinc-400">
@@ -937,7 +866,7 @@ export function TerminalRightStats({
           </div>
         </div>
 
-        {/* Output + Slippage + Compact Route (or Error PanelState) */}
+        {/* Live Output + Route */}
         <div className="mt-2">
           {jupiterError ? (
             <PanelState
@@ -978,14 +907,20 @@ export function TerminalRightStats({
                 <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-zinc-300">
                   USDC
                 </span>
-                <ArrowRight className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
+                <ArrowRight
+                  className="h-3 w-3 shrink-0 text-zinc-500"
+                  aria-hidden="true"
+                />
                 <span
                   title={routeLabelText}
                   className="min-w-0 flex-1 truncate rounded border border-border bg-surface-2 px-1.5 py-0.5 text-accent"
                 >
                   {routeLabelText}
                 </span>
-                <ArrowRight className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
+                <ArrowRight
+                  className="h-3 w-3 shrink-0 text-zinc-500"
+                  aria-hidden="true"
+                />
                 <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-zinc-100">
                   {baseSymbol}
                 </span>
@@ -1045,12 +980,18 @@ export function TerminalRightStats({
             >
               {simLoading ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin text-accent"
+                    aria-hidden="true"
+                  />
                   <span>{t("Đang chạy...", "Simulating...")}</span>
                 </>
               ) : (
                 <>
-                  <FlaskConical className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                  <FlaskConical
+                    className="h-3.5 w-3.5 text-accent"
+                    aria-hidden="true"
+                  />
                   <span>{t("Mô phỏng TX", "Simulate TX")}</span>
                 </>
               )}
@@ -1065,7 +1006,10 @@ export function TerminalRightStats({
               >
                 {swapSigning ? (
                   <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin"
+                      aria-hidden="true"
+                    />
                     <span>{t("Đang ký...", "Signing...")}</span>
                   </>
                 ) : (
@@ -1081,7 +1025,10 @@ export function TerminalRightStats({
                 onClick={onOpenWalletConnect}
                 className="nodrag nopan inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-white"
               >
-                <Wallet className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                <Wallet
+                  className="h-3.5 w-3.5 text-accent"
+                  aria-hidden="true"
+                />
                 <span>{t("Kết nối ví", "Connect Wallet")}</span>
               </button>
             ) : (
@@ -1119,144 +1066,259 @@ export function TerminalRightStats({
         </div>
 
         {/* On-Chain Mainnet Simulation Receipt */}
-        {(simResult || simError) && (() => {
-          const isOk = Boolean(simResult?.ok);
-          const isRouteWarn = Boolean(
-            simResult &&
-              !simResult.ok &&
-              (simResult.slot !== null ||
-                simResult.unitsConsumed !== null ||
-                simResult.logs.length > 0)
-          );
-          const statusPillClass = isOk
-            ? "border-up/30 bg-up/10 text-up"
-            : isRouteWarn
-              ? "border-amber-400/30 bg-amber-400/10 text-amber-300"
-              : "border-down/30 bg-down/10 text-down";
-          const statusPillText = isOk
-            ? "✓ Mainnet OK"
-            : isRouteWarn
-              ? t("⚠ Kiểm tra số dư / Route", "⚠ Check Balance / Route")
-              : t("✗ Lỗi RPC", "✗ RPC Error");
-          const errorDetailText = !isOk
-            ? simResult?.errSummary ?? simError
-            : null;
+        {(simResult || simError) &&
+          (() => {
+            const isOk = Boolean(simResult?.ok);
+            const isRouteWarn = Boolean(
+              simResult &&
+                !simResult.ok &&
+                (simResult.slot !== null ||
+                  simResult.unitsConsumed !== null ||
+                  simResult.logs.length > 0)
+            );
+            const statusPillClass = isOk
+              ? "border-up/30 bg-up/10 text-up"
+              : isRouteWarn
+                ? "border-amber-400/30 bg-amber-400/10 text-amber-300"
+                : "border-down/30 bg-down/10 text-down";
+            const statusPillText = isOk
+              ? "✓ Mainnet OK"
+              : isRouteWarn
+                ? t("⚠ Kiểm tra số dư / Route", "⚠ Check Balance / Route")
+                : t("✗ Lỗi RPC", "✗ RPC Error");
+            const errorDetailText = !isOk
+              ? simResult?.errSummary ?? simError
+              : null;
 
-          return (
-            <div
-              data-testid="simulate-tx-receipt"
-              className="mt-2 space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-1 p-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <span
-                  className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${statusPillClass}`}
-                >
-                  {statusPillText}
-                </span>
-                {simResult && (
-                  <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-zinc-400">
-                    <span>
-                      {simResult.simulationMode === "connected-wallet"
-                        ? t("Ví đã kết nối", "Connected Wallet")
-                        : t("Dry-Run · 0 phí", "Public Dry-Run")}
-                    </span>
-                    <span className="text-zinc-600" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="text-zinc-300">
-                      {simResult.latencyMs.toLocaleString("en-US")} ms
-                    </span>
+            return (
+              <div
+                data-testid="simulate-tx-receipt"
+                className="mt-2 space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-1 p-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span
+                    className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${statusPillClass}`}
+                  >
+                    {statusPillText}
                   </span>
+                  {simResult && (
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-zinc-400">
+                      <span>
+                        {simResult.simulationMode === "connected-wallet"
+                          ? t("Ví đã kết nối", "Connected Wallet")
+                          : t("Dry-Run · 0 phí", "Public Dry-Run")}
+                      </span>
+                      <span className="text-zinc-600" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-zinc-300">
+                        {simResult.latencyMs.toLocaleString("en-US")} ms
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                {simResult && (
+                  <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+                    <div className="rounded border border-border bg-surface-2 px-2 py-1">
+                      <div className="font-sans text-[11px] text-zinc-500">
+                        Slot
+                      </div>
+                      <div className="whitespace-nowrap font-semibold text-zinc-100">
+                        {simResult.slot !== null
+                          ? `#${simResult.slot.toLocaleString("en-US")}`
+                          : "—"}
+                      </div>
+                    </div>
+                    <div className="rounded border border-border bg-surface-2 px-2 py-1">
+                      <div className="font-sans text-[11px] text-zinc-500">
+                        Compute Units
+                      </div>
+                      <div className="whitespace-nowrap font-semibold text-zinc-100">
+                        {simResult.unitsConsumed !== null
+                          ? `${simResult.unitsConsumed.toLocaleString("en-US")} CU`
+                          : "—"}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {errorDetailText && (
+                  <div
+                    role="status"
+                    className={`rounded border px-2 py-1 text-[11px] leading-snug ${
+                      isRouteWarn
+                        ? "border-amber-400/25 bg-amber-400/10 text-amber-200"
+                        : "border-down/30 bg-down/10 text-red-200"
+                    }`}
+                  >
+                    {errorDetailText}
+                  </div>
+                )}
+
+                {simResult && simResult.programsInvoked.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-zinc-500">
+                      {t("Chương trình CPI", "CPI Programs")}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {simResult.programsInvoked.map((prog) => (
+                        <span
+                          key={prog}
+                          className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200"
+                        >
+                          {prog}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {simResult && (
+                  <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-zinc-400">
+                    <span
+                      className="truncate font-mono"
+                      title={simResult.rpcEndpointLabel}
+                    >
+                      {simResult.rpcEndpointLabel}
+                    </span>
+                    <a
+                      href={`https://solscan.io/account/${simResult.simulatedSigner}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                    >
+                      <span>Solscan</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  </div>
+                )}
+
+                {simResult && simResult.logs.length > 0 && (
+                  <details className="daneon-disclosure nodrag nopan border-t border-border pt-1.5">
+                    <summary className="text-[11px] font-medium text-zinc-300 hover:text-zinc-100">
+                      {t(
+                        `Nhật ký BPF On-Chain (${simResult.logs.length} dòng)`,
+                        `On-Chain BPF Logs (${simResult.logs.length} lines)`
+                      )}
+                    </summary>
+                    <pre className="daneon-scroll mt-1.5 max-h-44 overflow-y-auto rounded-[var(--radius-control)] border border-border bg-surface-0 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-zinc-300">
+                      {simResult.logs.join("\n")}
+                    </pre>
+                  </details>
                 )}
               </div>
+            );
+          })()}
 
-              {simResult && (
-                <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-                  <div className="rounded border border-border bg-surface-2 px-2 py-1">
-                    <div className="font-sans text-[11px] text-zinc-500">Slot</div>
-                    <div className="whitespace-nowrap font-semibold text-zinc-100">
-                      {simResult.slot !== null
-                        ? `#${simResult.slot.toLocaleString("en-US")}`
-                        : "—"}
-                    </div>
-                  </div>
-                  <div className="rounded border border-border bg-surface-2 px-2 py-1">
-                    <div className="font-sans text-[11px] text-zinc-500">
-                      Compute Units
-                    </div>
-                    <div className="whitespace-nowrap font-semibold text-zinc-100">
-                      {simResult.unitsConsumed !== null
-                        ? `${simResult.unitsConsumed.toLocaleString("en-US")} CU`
-                        : "—"}
-                    </div>
-                  </div>
+        {/* Collapsible Pool & Contract Details */}
+        <details className="daneon-disclosure nodrag nopan mt-2.5 border-t border-border pt-2">
+          <summary className="text-[11px] font-medium text-zinc-400 hover:text-zinc-100">
+            {t("Chi tiết Pool & Contract", "Pool & Contract Details")}
+          </summary>
+          <div className="mt-2 space-y-2">
+            <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px] tabular-nums">
+              <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <div className="truncate font-sans text-[11px] text-zinc-500">
+                  {t("Vốn hóa", "MCap")}
                 </div>
-              )}
-
-              {errorDetailText && (
+                <div className="mt-0.5 truncate font-semibold text-zinc-100">
+                  {marketCapUsd !== null ? formatUsdCompact(marketCapUsd) : "—"}
+                </div>
+              </div>
+              <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <div className="truncate font-sans text-[11px] text-zinc-500">
+                  FDV
+                </div>
+                <div className="mt-0.5 truncate font-semibold text-zinc-100">
+                  {fdvUsd !== null ? formatUsdCompact(fdvUsd) : "—"}
+                </div>
+              </div>
+              <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <div className="truncate font-sans text-[11px] text-zinc-500">
+                  TVL
+                </div>
+                <div className="mt-0.5 truncate font-semibold text-zinc-100">
+                  {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
+                </div>
+              </div>
+              <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <div className="truncate font-sans text-[11px] text-zinc-500">
+                  {t("KL/TVL", "Vol/TVL")}
+                </div>
+                <div className="mt-0.5 truncate font-semibold text-accent">
+                  {volToLiq > 0 ? `${volToLiq.toFixed(2)}x` : "—"}
+                </div>
+              </div>
+              <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <div className="truncate font-sans text-[11px] text-zinc-500">
+                  {t("Lưu hành", "Circ.")}
+                </div>
+                <div className="mt-0.5 truncate font-semibold text-zinc-200">
+                  {formatCompactSupply(circulatingSupply)}
+                </div>
+              </div>
+              <div className="min-w-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <div className="truncate font-sans text-[11px] text-zinc-500">
+                  {t("Tạo pool", "Created")}
+                </div>
                 <div
-                  role="status"
-                  className={`rounded border px-2 py-1 text-[11px] leading-snug ${
-                    isRouteWarn
-                      ? "border-amber-400/25 bg-amber-400/10 text-amber-200"
-                      : "border-down/30 bg-down/10 text-red-200"
-                  }`}
+                  title={formattedCreatedDate}
+                  className="mt-0.5 truncate font-semibold text-zinc-200"
                 >
-                  {errorDetailText}
+                  {formattedCreatedDate}
                 </div>
-              )}
-
-              {simResult && simResult.programsInvoked.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[11px] font-medium text-zinc-500">
-                    {t("Chương trình CPI", "CPI Programs")}
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {simResult.programsInvoked.map((prog) => (
-                      <span
-                        key={prog}
-                        className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200"
-                      >
-                        {prog}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {simResult && (
-                <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-zinc-400">
-                  <span className="truncate font-mono" title={simResult.rpcEndpointLabel}>
-                    {simResult.rpcEndpointLabel}
-                  </span>
-                  <a
-                    href={`https://solscan.io/account/${simResult.simulatedSigner}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
-                  >
-                    <span>Solscan</span>
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
-                </div>
-              )}
-
-              {simResult && simResult.logs.length > 0 && (
-                <details className="daneon-disclosure nodrag nopan border-t border-border pt-1.5">
-                  <summary className="text-[11px] font-medium text-zinc-300 hover:text-zinc-100">
-                    {t(
-                      `Nhật ký BPF On-Chain (${simResult.logs.length} dòng)`,
-                      `On-Chain BPF Logs (${simResult.logs.length} lines)`
-                    )}
-                  </summary>
-                  <pre className="daneon-scroll mt-1.5 max-h-44 overflow-y-auto rounded-[var(--radius-control)] border border-border bg-surface-0 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-zinc-300">
-                    {simResult.logs.join("\n")}
-                  </pre>
-                </details>
-              )}
+              </div>
             </div>
-          );
-        })()}
+
+            <div className="flex items-center gap-1.5 font-mono text-[11px]">
+              <button
+                type="button"
+                onClick={() => void handleCopy(baseMint, "mint")}
+                title={baseMint}
+                className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+              >
+                <span className="truncate">
+                  <span className="text-zinc-500">Mint </span>
+                  {shortAddr(baseMint)}
+                </span>
+                {copiedKey === "mint" ? (
+                  <Check
+                    className="h-3 w-3 shrink-0 text-accent"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Copy
+                    className="h-3 w-3 shrink-0 text-zinc-500"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopy(poolAddress, "pool")}
+                title={poolAddress}
+                className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+              >
+                <span className="truncate">
+                  <span className="text-zinc-500">Pool </span>
+                  {shortAddr(poolAddress)}
+                </span>
+                {copiedKey === "pool" ? (
+                  <Check
+                    className="h-3 w-3 shrink-0 text-accent"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Copy
+                    className="h-3 w-3 shrink-0 text-zinc-500"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            </div>
+          </div>
+        </details>
       </section>
     </aside>
   );

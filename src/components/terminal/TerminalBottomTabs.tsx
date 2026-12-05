@@ -10,15 +10,9 @@ import {
   ChevronRight,
   ExternalLink,
   Filter,
-  Globe,
-  Info,
   Layers,
   Loader2,
   RefreshCw,
-  Search,
-  Send,
-  ShieldCheck,
-  TrendingUp,
   Users,
   X,
 } from "lucide-react";
@@ -37,7 +31,6 @@ import {
 import { useLanguage, type Locale } from "@/lib/i18n";
 import type {
   TerminalCoinOverview,
-  TerminalMarketCoin,
   TerminalPoolDetail,
   TerminalRelatedPool,
   TerminalTopHolder,
@@ -51,7 +44,7 @@ export interface TerminalBottomTabsProps {
   poolDetail: TerminalPoolDetail | null;
   coinOverview: TerminalCoinOverview | null;
   onSelectPoolAddress: (poolAddress: string) => void;
-  onSelectMarketCoin: (symbol: string) => void;
+  onSelectMarketCoin?: (symbol: string) => void;
   updatedAt?: number | null;
   isStale?: boolean;
   onRetry?: () => void;
@@ -59,15 +52,9 @@ export interface TerminalBottomTabsProps {
   error?: string | null;
 }
 
-type BottomTabKey =
-  | "transactions"
-  | "holders"
-  | "pools"
-  | "about"
-  | "screener";
+type BottomTabKey = "transactions" | "holders" | "pools";
 
 type TradeFilterKind = "all" | "buy" | "sell" | "whale";
-type MarketCategoryKey = "solana-ecosystem" | "rwa" | "meme";
 type SortDir = "asc" | "desc";
 
 type TradeSortKey = "timestamp" | "priceUsd" | "amount" | "volumeUsd";
@@ -79,14 +66,6 @@ type PoolSortKey =
   | "volume24hUsd"
   | "reserveUsd"
   | "txns24h";
-type MarketSortKey =
-  | "marketCapRank"
-  | "currentPrice"
-  | "priceChange1hPct"
-  | "priceChange24hPct"
-  | "priceChange7dPct"
-  | "totalVolume"
-  | "marketCap";
 
 const PAGE_SIZE = 6;
 
@@ -120,66 +99,6 @@ function formatRelativeAge(
   if (diffHr < 24) return locale === "vi" ? `${diffHr}h trước` : `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
   return locale === "vi" ? `${diffDay}n trước` : `${diffDay}d ago`;
-}
-
-function formatShortDate(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (!Number.isFinite(d.getTime())) return "—";
-  return d.toISOString().slice(0, 10);
-}
-
-function stripHtmlTags(raw: string): string {
-  return raw
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function SparklineSvg({
-  points,
-  positive,
-}: {
-  points: number[];
-  positive: boolean;
-}) {
-  const polyline = useMemo(() => {
-    const valid = points.filter((p) => Number.isFinite(p));
-    if (valid.length < 2) return "";
-    const min = Math.min(...valid);
-    const max = Math.max(...valid);
-    const span = max - min || 1;
-    const width = 76;
-    const height = 18;
-    return valid
-      .map((val, idx) => {
-        const x = (idx / (valid.length - 1)) * width;
-        const y = height - 2 - ((val - min) / span) * (height - 4);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-  }, [points]);
-
-  if (!polyline) {
-    return <span className="text-[11px] text-zinc-500">—</span>;
-  }
-
-  return (
-    <svg
-      viewBox="0 0 76 18"
-      className="h-[18px] w-[76px] overflow-visible"
-      aria-hidden="true"
-    >
-      <polyline
-        fill="none"
-        stroke={positive ? "#22c55e" : "#ef4444"}
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        points={polyline}
-      />
-    </svg>
-  );
 }
 
 function SortableTh({
@@ -222,7 +141,10 @@ function SortableTh({
             <ArrowDown className="h-3 w-3 shrink-0" aria-hidden="true" />
           )
         ) : (
-          <ArrowUpDown className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />
+          <ArrowUpDown
+            className="h-3 w-3 shrink-0 opacity-45"
+            aria-hidden="true"
+          />
         )}
       </button>
     </th>
@@ -280,7 +202,6 @@ export function TerminalBottomTabs({
   poolDetail,
   coinOverview,
   onSelectPoolAddress,
-  onSelectMarketCoin,
   updatedAt = null,
   isStale = false,
   onRetry,
@@ -306,10 +227,6 @@ export function TerminalBottomTabs({
     key: "volume24hUsd",
     dir: "desc",
   });
-  const [marketSort, setMarketSort] = useState<{
-    key: MarketSortKey;
-    dir: SortDir;
-  }>({ key: "marketCapRank", dir: "asc" });
 
   // Scoped page state keyed by context so switching pool/filter resets to page 1 cleanly
   const [pageState, setPageState] = useState<{ scope: string; page: number }>({
@@ -324,17 +241,6 @@ export function TerminalBottomTabs({
   const [poolDataLoading, setPoolDataLoading] = useState(false);
   const [poolDataError, setPoolDataError] = useState<string | null>(null);
   const [poolDataFetchedAt, setPoolDataFetchedAt] = useState<number>(0);
-
-  // Solana Ecosystem Market Screener
-  const [marketCategory, setMarketCategory] =
-    useState<MarketCategoryKey>("solana-ecosystem");
-  const [marketSearch, setMarketSearch] = useState("");
-  const [marketsByCat, setMarketsByCat] = useState<
-    Partial<Record<MarketCategoryKey, TerminalMarketCoin[]>>
-  >({});
-  const [marketsLoading, setMarketsLoading] = useState(false);
-  const [marketsError, setMarketsError] = useState<string | null>(null);
-  const [marketsFetchedAt, setMarketsFetchedAt] = useState<number>(0);
 
   // Fetch trades, holders & related pools when poolAddress/baseMint changes
   useEffect(() => {
@@ -370,7 +276,10 @@ export function TerminalBottomTabs({
         setPoolDataError(msg);
         if (manualRefreshRef.current) {
           toast.error(
-            t("Lỗi tải dữ liệu giao dịch & ví", "Failed to refresh trades & holders"),
+            t(
+              "Lỗi tải dữ liệu giao dịch & ví",
+              "Failed to refresh trades & holders"
+            ),
             { description: msg }
           );
         }
@@ -385,47 +294,6 @@ export function TerminalBottomTabs({
     void load();
     return () => controller.abort();
   }, [poolAddress, baseMint, refreshTick, t]);
-
-  // Fetch CoinGecko Market Screener lazily when Screener tab is opened
-  useEffect(() => {
-    if (activeTab !== "screener") return;
-    const controller = new AbortController();
-
-    const loadMarkets = async () => {
-      setMarketsLoading(true);
-      setMarketsError(null);
-      try {
-        const res = await fetch(
-          `/api/terminal/markets?category=${encodeURIComponent(marketCategory)}`,
-          { signal: controller.signal }
-        );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = (await res.json()) as { coins?: TerminalMarketCoin[] };
-        const coins = Array.isArray(json.coins) ? json.coins : [];
-        setMarketsByCat((prev) => ({ ...prev, [marketCategory]: coins }));
-        setMarketsFetchedAt(Date.now());
-      } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") return;
-        const msg =
-          err instanceof Error ? err.message : "Failed to load Solana markets";
-        setMarketsError(msg);
-        if (manualRefreshRef.current) {
-          toast.error(
-            t("Lỗi tải bộ lọc thị trường", "Failed to refresh market screener"),
-            { description: msg }
-          );
-        }
-      } finally {
-        manualRefreshRef.current = false;
-        if (!controller.signal.aborted) {
-          setMarketsLoading(false);
-        }
-      }
-    };
-
-    void loadMarkets();
-    return () => controller.abort();
-  }, [activeTab, marketCategory, refreshTick, t]);
 
   const toggleTradeSort = (key: TradeSortKey) => {
     setTradeSort((prev) =>
@@ -448,14 +316,6 @@ export function TerminalBottomTabs({
       prev.key === key
         ? { key, dir: prev.dir === "desc" ? "asc" : "desc" }
         : { key, dir: key === "feeTierBps" ? "asc" : "desc" }
-    );
-  };
-
-  const toggleMarketSort = (key: MarketSortKey) => {
-    setMarketSort((prev) =>
-      prev.key === key
-        ? { key, dir: prev.dir === "desc" ? "asc" : "desc" }
-        : { key, dir: key === "marketCapRank" ? "asc" : "desc" }
     );
   };
 
@@ -518,27 +378,6 @@ export function TerminalBottomTabs({
     });
   }, [relatedPools, poolSort]);
 
-  const activeMarketCoins = useMemo(() => {
-    const list = marketsByCat[marketCategory] ?? [];
-    const q = marketSearch.trim().toLowerCase();
-    const filtered = q
-      ? list.filter(
-          (c) =>
-            c.symbol.toLowerCase().includes(q) ||
-            c.name.toLowerCase().includes(q)
-        )
-      : list;
-    const mult = marketSort.dir === "asc" ? 1 : -1;
-    return [...filtered].sort((a, b) => {
-      if (marketSort.key === "marketCapRank") {
-        const ar = a.marketCapRank ?? 999999;
-        const br = b.marketCapRank ?? 999999;
-        return (ar - br) * mult;
-      }
-      return ((a[marketSort.key] ?? 0) - (b[marketSort.key] ?? 0)) * mult;
-    });
-  }, [marketsByCat, marketCategory, marketSearch, marketSort]);
-
   // Pagination calculation scoped to active tab + pool + filter + sort
   const currentScope = useMemo(() => {
     if (activeTab === "transactions") {
@@ -547,13 +386,7 @@ export function TerminalBottomTabs({
     if (activeTab === "holders") {
       return `hd:${poolAddress}:${baseMint}:${holderSort.key}:${holderSort.dir}`;
     }
-    if (activeTab === "pools") {
-      return `pl:${poolAddress}:${baseMint}:${poolSort.key}:${poolSort.dir}`;
-    }
-    if (activeTab === "screener") {
-      return `sc:${marketCategory}:${marketSearch.trim().toLowerCase()}:${marketSort.key}:${marketSort.dir}`;
-    }
-    return `ab:${poolAddress}`;
+    return `pl:${poolAddress}:${baseMint}:${poolSort.key}:${poolSort.dir}`;
   }, [
     activeTab,
     poolAddress,
@@ -563,9 +396,6 @@ export function TerminalBottomTabs({
     tradeSort,
     holderSort,
     poolSort,
-    marketCategory,
-    marketSearch,
-    marketSort,
   ]);
 
   const rawPage = pageState.scope === currentScope ? pageState.page : 1;
@@ -579,15 +409,10 @@ export function TerminalBottomTabs({
     Math.ceil(sortedHolders.length / PAGE_SIZE)
   );
   const poolsTotalPages = Math.max(1, Math.ceil(sortedPools.length / PAGE_SIZE));
-  const screenerTotalPages = Math.max(
-    1,
-    Math.ceil(activeMarketCoins.length / PAGE_SIZE)
-  );
 
   const tradesPage = Math.min(rawPage, tradesTotalPages);
   const holdersPage = Math.min(rawPage, holdersTotalPages);
   const poolsPage = Math.min(rawPage, poolsTotalPages);
-  const screenerPage = Math.min(rawPage, screenerTotalPages);
 
   const visibleTrades = useMemo(() => {
     const start = (tradesPage - 1) * PAGE_SIZE;
@@ -604,11 +429,6 @@ export function TerminalBottomTabs({
     return sortedPools.slice(start, start + PAGE_SIZE);
   }, [sortedPools, poolsPage]);
 
-  const visibleMarkets = useMemo(() => {
-    const start = (screenerPage - 1) * PAGE_SIZE;
-    return activeMarketCoins.slice(start, start + PAGE_SIZE);
-  }, [activeMarketCoins, screenerPage]);
-
   const goToPage = (nextPage: number, maxPages: number) => {
     const clamped = Math.min(Math.max(1, nextPage), Math.max(1, maxPages));
     setPageState({ scope: currentScope, page: clamped });
@@ -620,43 +440,7 @@ export function TerminalBottomTabs({
     onRetry?.();
   };
 
-  // About & Tokenomics computed metrics
-  const currentPrice = poolDetail?.priceUsd ?? 0;
-  const low24h = coinOverview?.low24hUsd ?? null;
-  const high24h = coinOverview?.high24hUsd ?? null;
-  const rangePosPct = useMemo(() => {
-    if (
-      low24h === null ||
-      high24h === null ||
-      high24h <= low24h ||
-      currentPrice <= 0
-    ) {
-      return 50;
-    }
-    return Math.min(
-      100,
-      Math.max(0, ((currentPrice - low24h) / (high24h - low24h)) * 100)
-    );
-  }, [low24h, high24h, currentPrice]);
-
-  const circulatingPct = useMemo(() => {
-    const circ = coinOverview?.circulatingSupply;
-    const maxOrTotal = coinOverview?.maxSupply ?? coinOverview?.totalSupply;
-    if (!circ || !maxOrTotal || maxOrTotal <= 0) return null;
-    return Math.min(100, Math.max(0, (circ / maxOrTotal) * 100));
-  }, [coinOverview]);
-
-  const cleanDescription = useMemo(
-    () =>
-      coinOverview?.description ? stripHtmlTags(coinOverview.description) : null,
-    [coinOverview]
-  );
-
-  const effectiveUpdatedAt =
-    updatedAt ??
-    (activeTab === "screener"
-      ? marketsFetchedAt || null
-      : poolDataFetchedAt || null);
+  const effectiveUpdatedAt = updatedAt ?? (poolDataFetchedAt || null);
 
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
     const gtUrl =
@@ -678,17 +462,23 @@ export function TerminalBottomTabs({
       {
         label: "GeckoTerminal",
         href: gtUrl,
-        detail: t("Băng lệnh trực tiếp & các pool DEX", "Live trade tape & DEX pools"),
+        detail: t(
+          "Băng lệnh trực tiếp & các pool DEX",
+          "Live trade tape & DEX pools"
+        ),
       },
       {
         label: "CoinGecko Pro",
         href: cgUrl,
-        detail: t("Top Holders, Tokenomics & Bộ lọc Solana", "Top holders, tokenomics & screener"),
+        detail: t("Top Holders & dữ liệu Solana", "Top holders & Solana data"),
       },
       {
         label: "Solscan",
         href: solscanUrl,
-        detail: t("Xác minh giao dịch & ví on-chain", "Verify on-chain txs & holders"),
+        detail: t(
+          "Xác minh giao dịch & ví on-chain",
+          "Verify on-chain txs & holders"
+        ),
       },
     ];
   }, [poolDetail, coinOverview, poolAddress, baseMint, t]);
@@ -717,16 +507,6 @@ export function TerminalBottomTabs({
       Icon: Layers,
       badge: relatedPools.length > 0 ? String(relatedPools.length) : undefined,
     },
-    {
-      key: "about",
-      label: t("Thông tin", "About"),
-      Icon: Info,
-    },
-    {
-      key: "screener",
-      label: t("Bộ lọc", "Screener"),
-      Icon: TrendingUp,
-    },
   ];
 
   const prevLabel = t("Trang trước", "Previous page");
@@ -735,8 +515,8 @@ export function TerminalBottomTabs({
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-surface-1">
-      {/* Tab Navigation Strip — compact shrink-0 nowrap tabs fit comfortably even with AI sidebar open and scroll smoothly on narrow panes */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-border bg-surface-1 px-2">
+      {/* Tab Navigation Strip — 3 focused Solana tabs, crisp & unclipped at any width */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-1 px-2.5">
         <div
           role="tablist"
           aria-label={t("Tab dữ liệu thị trường", "Market data tabs")}
@@ -750,13 +530,8 @@ export function TerminalBottomTabs({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                title={
-                  key === "screener"
-                    ? t("Bộ lọc Solana", "Solana Screener")
-                    : label
-                }
                 onClick={() => setActiveTab(key)}
-                className={`nodrag nopan inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-control)] px-2 py-1 text-xs font-medium transition-colors ${
+                className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
                   active
                     ? "bg-accent/15 text-accent"
                     : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
@@ -765,7 +540,7 @@ export function TerminalBottomTabs({
                 <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="whitespace-nowrap">{label}</span>
                 {badge && (
-                  <span className="shrink-0 rounded bg-surface-2 px-1 font-mono text-[11px] tabular-nums text-zinc-400">
+                  <span className="shrink-0 rounded bg-surface-2 px-1.5 font-mono text-[11px] tabular-nums text-zinc-400">
                     {badge}
                   </span>
                 )}
@@ -774,9 +549,12 @@ export function TerminalBottomTabs({
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 border-l border-border/60 pl-1.5">
-          {(poolDataLoading || marketsLoading) && (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+        <div className="flex shrink-0 items-center gap-1.5 border-l border-border/60 pl-2">
+          {poolDataLoading && (
+            <Loader2
+              className="h-3.5 w-3.5 animate-spin text-accent"
+              aria-hidden="true"
+            />
           )}
           <ProvenancePopover
             sources={provenanceSources}
@@ -1002,7 +780,10 @@ export function TerminalBottomTabs({
                               <button
                                 type="button"
                                 onClick={() => setWalletFilter(trade.makerAddress)}
-                                title={t("Lọc theo ví này", "Filter by maker wallet")}
+                                title={t(
+                                  "Lọc theo ví này",
+                                  "Filter by maker wallet"
+                                )}
                                 className="nodrag nopan text-zinc-400 transition-colors hover:text-accent"
                               >
                                 {shortenAddress(trade.makerAddress)}
@@ -1011,10 +792,16 @@ export function TerminalBottomTabs({
                                 href={`https://solscan.io/tx/${trade.txHash}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                aria-label={t("Xem trên Solscan", "View on Solscan")}
+                                aria-label={t(
+                                  "Xem trên Solscan",
+                                  "View on Solscan"
+                                )}
                                 className="nodrag nopan text-zinc-500 transition-colors hover:text-zinc-100"
                               >
-                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                <ExternalLink
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
                               </a>
                             </div>
                           </td>
@@ -1138,7 +925,9 @@ export function TerminalBottomTabs({
                         key={`${holder.rank}_${holder.address}`}
                         className="transition-colors hover:bg-surface-2/60"
                       >
-                        <td className="px-2.5 py-1.5 text-zinc-400">{holder.rank}</td>
+                        <td className="px-2.5 py-1.5 text-zinc-400">
+                          {holder.rank}
+                        </td>
                         <td className="px-2 py-1.5">
                           <div className="inline-flex items-center gap-1.5">
                             <a
@@ -1317,7 +1106,9 @@ export function TerminalBottomTabs({
                         <tr
                           key={p.address}
                           className={`transition-colors ${
-                            isActive ? "bg-accent/[0.06]" : "hover:bg-surface-2/60"
+                            isActive
+                              ? "bg-accent/[0.06]"
+                              : "hover:bg-surface-2/60"
                           }`}
                         >
                           <td className="whitespace-nowrap px-2.5 py-1.5 font-sans font-medium text-zinc-100">
@@ -1366,509 +1157,6 @@ export function TerminalBottomTabs({
                         </tr>
                       );
                     })}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 4: ABOUT & TOKENOMICS */}
-        {activeTab === "about" && (
-          <div className="daneon-scroll h-full overflow-y-auto p-2.5">
-            <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-[1.2fr_1fr]">
-              {/* Left Column: Identity, Categories, Description & Links */}
-              <div className="flex flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      {coinOverview?.imageUrl || poolDetail?.baseToken.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={
-                            (coinOverview?.imageUrl ||
-                              poolDetail?.baseToken.imageUrl) as string
-                          }
-                          alt={baseSymbol}
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          className="h-6 w-6 shrink-0 rounded-full border border-border bg-surface-1 object-cover"
-                        />
-                      ) : (
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-surface-1 text-[11px] font-semibold text-accent">
-                          {baseSymbol.slice(0, 2).toUpperCase()}
-                        </span>
-                      )}
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <h3 className="truncate text-sm font-semibold text-zinc-100">
-                          {coinOverview?.name ||
-                            poolDetail?.baseToken.name ||
-                            baseSymbol}
-                        </h3>
-                        <span className="font-mono text-xs text-zinc-400">
-                          {baseSymbol}
-                        </span>
-                        {coinOverview?.marketCapRank && (
-                          <span className="shrink-0 rounded border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
-                            #{coinOverview.marketCapRank}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {coinOverview?.gtScore !== null &&
-                      coinOverview?.gtScore !== undefined && (
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-zinc-300">
-                          <ShieldCheck
-                            className="h-3.5 w-3.5 text-accent"
-                            aria-hidden="true"
-                          />
-                          GT {coinOverview.gtScore.toFixed(0)}/100
-                        </span>
-                      )}
-                  </div>
-
-                  {coinOverview && coinOverview.categories.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {coinOverview.categories.slice(0, 4).map((cat) => (
-                        <span
-                          key={cat}
-                          className="rounded border border-border bg-surface-1 px-2 py-0.5 text-[11px] text-zinc-300"
-                        >
-                          {cat}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  <p className="line-clamp-4 text-xs leading-relaxed text-zinc-400">
-                    {cleanDescription ||
-                      t(
-                        "Token Solana on-chain được theo dõi trực tiếp qua CoinGecko Analyst Pro và nguồn DEX GeckoTerminal.",
-                        "On-chain Solana token tracked live via CoinGecko Analyst Pro and GeckoTerminal DEX feeds."
-                      )}
-                  </p>
-                </div>
-
-                {/* Official Links */}
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                  {coinOverview?.links.homepage && (
-                    <a
-                      href={coinOverview.links.homepage}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px] text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
-                    >
-                      <Globe className="h-3 w-3" aria-hidden="true" />
-                      {t("Trang web", "Website")}
-                    </a>
-                  )}
-                  {coinOverview?.links.twitter && (
-                    <a
-                      href={coinOverview.links.twitter}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px] text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
-                    >
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />X
-                    </a>
-                  )}
-                  {coinOverview?.links.telegram && (
-                    <a
-                      href={coinOverview.links.telegram}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px] text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
-                    >
-                      <Send className="h-3 w-3" aria-hidden="true" />
-                      Telegram
-                    </a>
-                  )}
-                  {coinOverview?.links.discord && (
-                    <a
-                      href={coinOverview.links.discord}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px] text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
-                    >
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      Discord
-                    </a>
-                  )}
-                  <a
-                    href={
-                      poolDetail?.solscanTokenUrl ||
-                      `https://solscan.io/token/${baseMint}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px] text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
-                  >
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    Solscan
-                  </a>
-                </div>
-              </div>
-
-              {/* Right Column: 24h Range + Supply + ATH/ATL */}
-              <div className="flex flex-col gap-2">
-                <div className="rounded-[var(--radius-panel)] border border-border bg-surface-2 px-3 py-2">
-                  <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-zinc-400">
-                    <span>{t("Biên độ 24h", "24h Price Range")}</span>
-                    <span className="font-mono text-zinc-200 tabular-nums">
-                      {t("Hiện tại", "Spot")} {formatTokenPrice(currentPrice)}
-                    </span>
-                  </div>
-                  <div className="mt-2 flex items-center gap-2 font-mono text-[11px] tabular-nums">
-                    <span className="text-zinc-400">
-                      {low24h !== null ? formatTokenPrice(low24h) : "—"}
-                    </span>
-                    <div className="relative h-1.5 flex-1 rounded-full bg-surface-0">
-                      <div
-                        className="absolute inset-y-0 left-0 rounded-full bg-accent/70"
-                        style={{ width: `${rangePosPct}%` }}
-                      />
-                      <span
-                        className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white bg-accent"
-                        style={{ left: `${rangePosPct}%` }}
-                      />
-                    </div>
-                    <span className="text-zinc-400">
-                      {high24h !== null ? formatTokenPrice(high24h) : "—"}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="rounded-[var(--radius-panel)] border border-border bg-surface-2 px-3 py-2">
-                  <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-zinc-400">
-                    <span>{t("Cơ cấu nguồn cung", "Supply Breakdown")}</span>
-                    {circulatingPct !== null && (
-                      <span className="font-mono text-accent tabular-nums">
-                        {circulatingPct.toFixed(1)}%
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1.5 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
-                    <div>
-                      <div className="font-sans text-[11px] text-zinc-500">
-                        {t("Lưu hành", "Circulating")}
-                      </div>
-                      <div className="text-zinc-100">
-                        {formatCompactAmount(coinOverview?.circulatingSupply)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="font-sans text-[11px] text-zinc-500">
-                        {t("Tổng cung", "Total")}
-                      </div>
-                      <div className="text-zinc-100">
-                        {formatCompactAmount(coinOverview?.totalSupply)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="font-sans text-[11px] text-zinc-500">
-                        {t("Tối đa", "Max")}
-                      </div>
-                      <div className="text-zinc-100">
-                        {coinOverview?.maxSupply
-                          ? formatCompactAmount(coinOverview.maxSupply)
-                          : "∞"}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-[var(--radius-panel)] border border-border bg-surface-2 px-3 py-2 font-mono tabular-nums">
-                    <div className="flex items-center justify-between font-sans text-[11px] uppercase tracking-wider text-zinc-400">
-                      <span>{t("Đỉnh (ATH)", "ATH")}</span>
-                      <span className="font-mono text-[11px] text-zinc-500">
-                        {formatShortDate(coinOverview?.athDate)}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-baseline justify-between gap-1">
-                      <span className="text-xs font-semibold text-zinc-100">
-                        {coinOverview?.athUsd !== null &&
-                        coinOverview?.athUsd !== undefined
-                          ? formatTokenPrice(coinOverview.athUsd)
-                          : "—"}
-                      </span>
-                      {coinOverview?.athChangePct !== null &&
-                        coinOverview?.athChangePct !== undefined && (
-                          <span
-                            className={`text-[11px] ${
-                              coinOverview.athChangePct >= 0
-                                ? "text-up"
-                                : "text-down"
-                            }`}
-                          >
-                            {formatSignedPct(coinOverview.athChangePct)}
-                          </span>
-                        )}
-                    </div>
-                  </div>
-
-                  <div className="rounded-[var(--radius-panel)] border border-border bg-surface-2 px-3 py-2 font-mono tabular-nums">
-                    <div className="flex items-center justify-between font-sans text-[11px] uppercase tracking-wider text-zinc-400">
-                      <span>{t("Đáy (ATL)", "ATL")}</span>
-                      <span className="font-mono text-[11px] text-zinc-500">
-                        {formatShortDate(coinOverview?.atlDate)}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-baseline justify-between gap-1">
-                      <span className="text-xs font-semibold text-zinc-100">
-                        {coinOverview?.atlUsd !== null &&
-                        coinOverview?.atlUsd !== undefined
-                          ? formatTokenPrice(coinOverview.atlUsd)
-                          : "—"}
-                      </span>
-                      {coinOverview?.atlChangePct !== null &&
-                        coinOverview?.atlChangePct !== undefined && (
-                          <span className="text-[11px] text-up">
-                            {formatSignedPct(coinOverview.atlChangePct)}
-                          </span>
-                        )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 5: SOLANA SCREENER (MARKETS) */}
-        {activeTab === "screener" && (
-          <div className="flex h-full flex-col overflow-hidden">
-            <div className="flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5">
-              <div className="daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-                {(
-                  [
-                    {
-                      key: "solana-ecosystem",
-                      label: t("Hệ sinh thái Solana", "Solana Ecosystem"),
-                    },
-                    { key: "rwa", label: "RWA" },
-                    { key: "meme", label: "Meme" },
-                  ] as const
-                ).map((cat) => (
-                  <button
-                    key={cat.key}
-                    type="button"
-                    onClick={() => setMarketCategory(cat.key)}
-                    className={`nodrag nopan shrink-0 whitespace-nowrap rounded-[var(--radius-control)] px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                      marketCategory === cat.key
-                        ? "bg-accent/15 text-accent"
-                        : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-2">
-                <div className="relative flex items-center">
-                  <Search
-                    className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    value={marketSearch}
-                    onChange={(e) => setMarketSearch(e.target.value)}
-                    placeholder={t("Tìm coin...", "Search coin...")}
-                    className="nodrag nopan h-6 w-32 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none sm:w-36"
-                  />
-                  {marketSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setMarketSearch("")}
-                      aria-label={t("Xóa tìm kiếm", "Clear search")}
-                      className="nodrag nopan absolute right-1.5 text-zinc-400 hover:text-zinc-100"
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
-                <CompactPagination
-                  page={screenerPage}
-                  totalPages={screenerTotalPages}
-                  onPrev={() => goToPage(screenerPage - 1, screenerTotalPages)}
-                  onNext={() => goToPage(screenerPage + 1, screenerTotalPages)}
-                  prevLabel={prevLabel}
-                  nextLabel={nextLabel}
-                />
-              </div>
-            </div>
-
-            <div className="daneon-scroll min-h-0 flex-1 overflow-auto">
-              {visibleMarkets.length === 0 ? (
-                <div className="flex h-full items-center justify-center p-3">
-                  <PanelState
-                    status={
-                      marketsLoading
-                        ? "loading"
-                        : marketsError
-                          ? "error"
-                          : "empty"
-                    }
-                    description={
-                      marketsError ||
-                      (marketsLoading
-                        ? undefined
-                        : t(
-                            "Không tìm thấy đồng coin phù hợp.",
-                            "No matching coins found."
-                          ))
-                    }
-                    updatedAt={effectiveUpdatedAt}
-                    onRetry={marketsLoading ? undefined : handleRefresh}
-                    className="max-w-sm border-0 bg-transparent"
-                  />
-                </div>
-              ) : (
-                <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
-                  <thead className="sticky top-0 z-10 bg-surface-2 font-sans text-[11px] text-zinc-400">
-                    <tr className="border-b border-border">
-                      <SortableTh
-                        label={t("Hạng", "#")}
-                        active={marketSort.key === "marketCapRank"}
-                        direction={marketSort.dir}
-                        onSort={() => toggleMarketSort("marketCapRank")}
-                        className="pl-2.5"
-                      />
-                      <th
-                        scope="col"
-                        className="px-2 py-1.5 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400"
-                      >
-                        {t("Coin", "Coin")}
-                      </th>
-                      <SortableTh
-                        label={t("Giá", "Price")}
-                        active={marketSort.key === "currentPrice"}
-                        direction={marketSort.dir}
-                        onSort={() => toggleMarketSort("currentPrice")}
-                        align="right"
-                      />
-                      <SortableTh
-                        label="1h %"
-                        active={marketSort.key === "priceChange1hPct"}
-                        direction={marketSort.dir}
-                        onSort={() => toggleMarketSort("priceChange1hPct")}
-                        align="right"
-                      />
-                      <SortableTh
-                        label="24h %"
-                        active={marketSort.key === "priceChange24hPct"}
-                        direction={marketSort.dir}
-                        onSort={() => toggleMarketSort("priceChange24hPct")}
-                        align="right"
-                      />
-                      <SortableTh
-                        label={t("7n %", "7d %")}
-                        active={marketSort.key === "priceChange7dPct"}
-                        direction={marketSort.dir}
-                        onSort={() => toggleMarketSort("priceChange7dPct")}
-                        align="right"
-                      />
-                      <SortableTh
-                        label={t("KL 24h", "24h Vol")}
-                        active={marketSort.key === "totalVolume"}
-                        direction={marketSort.dir}
-                        onSort={() => toggleMarketSort("totalVolume")}
-                        align="right"
-                      />
-                      <SortableTh
-                        label={t("Vốn hóa", "MCap")}
-                        active={marketSort.key === "marketCap"}
-                        direction={marketSort.dir}
-                        onSort={() => toggleMarketSort("marketCap")}
-                        align="right"
-                      />
-                      <th
-                        scope="col"
-                        className="px-2.5 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
-                      >
-                        {t("7n", "7d")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/60">
-                    {visibleMarkets.map((coin, idx) => (
-                      <tr
-                        key={coin.id}
-                        onClick={() => onSelectMarketCoin(coin.symbol)}
-                        className="nodrag nopan cursor-pointer transition-colors hover:bg-surface-2/70"
-                      >
-                        <td className="px-2.5 py-1.5 text-zinc-400">
-                          {coin.marketCapRank ??
-                            (screenerPage - 1) * PAGE_SIZE + idx + 1}
-                        </td>
-                        <td className="px-2 py-1.5 font-sans">
-                          <div className="flex items-center gap-1.5">
-                            {coin.image ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={coin.image}
-                                alt={coin.symbol}
-                                loading="lazy"
-                                referrerPolicy="no-referrer"
-                                className="h-4 w-4 shrink-0 rounded-full border border-border bg-surface-2 object-cover"
-                              />
-                            ) : (
-                              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[11px] font-semibold text-accent">
-                                {coin.symbol.slice(0, 1).toUpperCase()}
-                              </span>
-                            )}
-                            <span className="font-semibold text-zinc-100">
-                              {coin.symbol.toUpperCase()}
-                            </span>
-                            <span className="max-w-[110px] truncate text-[11px] text-zinc-400">
-                              {coin.name}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="px-2 py-1.5 text-right text-zinc-100">
-                          {formatTokenPrice(coin.currentPrice)}
-                        </td>
-                        <td
-                          className={`px-2 py-1.5 text-right ${
-                            coin.priceChange1hPct >= 0 ? "text-up" : "text-down"
-                          }`}
-                        >
-                          {formatSignedPct(coin.priceChange1hPct)}
-                        </td>
-                        <td
-                          className={`px-2 py-1.5 text-right ${
-                            coin.priceChange24hPct >= 0 ? "text-up" : "text-down"
-                          }`}
-                        >
-                          {formatSignedPct(coin.priceChange24hPct)}
-                        </td>
-                        <td
-                          className={`px-2 py-1.5 text-right ${
-                            coin.priceChange7dPct >= 0 ? "text-up" : "text-down"
-                          }`}
-                        >
-                          {formatSignedPct(coin.priceChange7dPct)}
-                        </td>
-                        <td className="px-2 py-1.5 text-right text-zinc-300">
-                          {formatUsdCompact(coin.totalVolume)}
-                        </td>
-                        <td className="px-2 py-1.5 text-right text-zinc-200">
-                          {formatUsdCompact(coin.marketCap)}
-                        </td>
-                        <td className="px-2.5 py-1.5 text-right">
-                          <div className="inline-flex justify-end">
-                            <SparklineSvg
-                              points={coin.sparkline7d}
-                              positive={coin.priceChange7dPct >= 0}
-                            />
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
                   </tbody>
                 </table>
               )}

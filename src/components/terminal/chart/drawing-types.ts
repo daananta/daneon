@@ -7,6 +7,9 @@ export type DrawingToolId =
   | "measure"
   | "long-position";
 
+export type DrawingLineWidth = 1 | 2 | 3;
+export type DrawingLineStyle = "solid" | "dashed";
+
 export interface DrawingAnchor {
   time: number; // unix seconds
   price: number;
@@ -17,7 +20,18 @@ export interface ChartDrawingItem {
   tool: Exclude<DrawingToolId, "cursor">;
   anchors: DrawingAnchor[];
   color?: string;
+  lineWidth?: DrawingLineWidth;
+  lineStyle?: DrawingLineStyle;
+  locked?: boolean;
 }
+
+export const DRAWING_COLOR_PRESETS: readonly string[] = [
+  "#38bdf8",
+  "#22c55e",
+  "#ef4444",
+  "#f59e0b",
+  "#f4f4f5",
+];
 
 export const FIB_RETRACEMENT_LEVELS: ReadonlyArray<{
   ratio: number;

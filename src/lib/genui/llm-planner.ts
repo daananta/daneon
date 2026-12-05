@@ -1,7 +1,11 @@
 import type { GenUiAppSpec, GenUiMathAudit } from "@/lib/genui-engine";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
-import { getTailLeafNode, isGenUiModificationPrompt } from "./intent";
+import {
+  getTailLeafNode,
+  isGenUiModificationPrompt,
+  isQuickVerdictPrompt,
+} from "./intent";
 import { validatePlanGenUiApps } from "./presets";
 import { AGENT_TOOLS, type AgentToolRunner, executeToolCall } from "./tools";
 import {
@@ -195,6 +199,7 @@ WHEN TO EMIT "genui-app" vs "multi-compare" / "whale-catalyst" vs STANDARD CARDS
   4) Custom goal-seeking, tax/slippage/fee deduction, breakeven/bag-recovery, custom PnL payoff tables or curves
   5) Connected Solana wallet portfolio stress-tests & yield/hedge allocation (when user submits real wallet balances -> build a Portfolio Stress & Yield Allocation Micro-App using their exact SOL & token balances, LP yield allocation, USDC/PAXG hedge shield, USD/VND scenario table, and drawdown chart!)
   6) Follow-up modifications to an existing Micro-App ("thêm thanh trượt...", "thêm thanh trượt phí trượt giá 0.5%", "thêm biến...", "thêm cột...", "thêm cảnh báo...", "đổi sang VND...", "sửa công thức...", "update micro-app...", "add slider...") -> WHENEVER currentBoard.activeGenUiApps is non-empty, you MUST emit action="update_genui" with targetNodeId pointing to currentBoard.activeGenUiApps[last].id and newNodes=[{ kind: "genui-app", ...COMPLETE evolved genUiApp spec... }]! NEVER spawn "jupiter-routing", "safety-xray", or "clmm-monte-carlo" when the user asks to add a slider/input/column/rule to an existing Micro-App (even if the slider is named "slippage" / "phí trượt giá"!).
+  7) Short Pre-Trade Verdict / Entry-Safety questions ("Vào $2k con này an toàn không?", "Is $2k safe?", "Có nên mua?", "Max loss?") -> ALWAYS emit a concise, high-impact 3-slider Verdict Micro-App (ONLY 3 sliders: Position Size $, Stop Loss %, Take Profit % — NEVER bloated 6–7 slider forms!), a prominent Verdict Alert Banner (🟢 AN TOÀN / 🟡 CẨN TRỌNG / 🔴 NGUY HIỂM grounded in live on-chain risk score & slippage), 4 clear KPIs (Max Loss at SL, Target Profit at TP, Est. Slippage Cost, R:R), and a compact 6-row Price Shock Table (-30%, -15%, -5%, 0%, +15%, +30% in USD & VND)!
 - Keep using "safety-xray", "jupiter-routing", "clmm-monte-carlo", "rwa-basket", "stress-hedge" for standard single-focus CoinGecko/Solana audits (or chaining them alongside "genui-app"!).
 
 DYNAMIC GENUI MICRO-APP SCHEMA (for kind="genui-app" -> newNodes[i].genUiApp):
@@ -217,7 +222,7 @@ CRITICAL FORMULA & UI HYGIENE RULES FOR GENUI-APP:
   2. BREAKDOWN CURRENCY PURITY: NEVER mix USD ("usd"/"usd_signed") and VND ("vnd") inside the same "breakdown" widget (mixing USD and VND causes USD bars to render as 0.0% next to hundreds of millions of VND!). Keep every "breakdown" widget in ONE single currency (e.g. all "usd"); display VND conversions inside "kpi-grid" items or "scenario-table" columns instead!
   3. PARAMETER-AGNOSTIC LABELS: NEVER hardcode mutable slider numbers (like "60% vốn", "Chỉ Spot 60%", "40% LP", "30 ngày") inside static subtitles, captions, or chart series labels! Use parameter-agnostic labels (e.g. "Phân bổ Spot SOL", "Tỷ trọng LP", "Chỉ giữ Spot", "Kỳ hạn mô phỏng") so labels stay accurate when users drag sliders!
   4. SLIDER STEP ALIGNMENT: Ensure (defaultValue - min) is an exact multiple of step (e.g. min=1, defaultValue=30, step=1; NOT min=7, defaultValue=30, step=7) so the browser range slider never snaps away from defaultValue!
-  5. REPLY / KPI NUMERIC CONSISTENCY: Every number quoted in "reply" MUST match the exact computed formula outputs at default slider values (or exact compute_quant_math outputs) — never invent approximate numbers that disagree with the Micro-App KPIs!
+  5. ZERO PROSE-VS-KPI CONTRADICTIONS: When emitting or updating a "genui-app", keep "reply" to 1–2 concise sentences explaining WHAT the Micro-App evaluates and citing the live market/on-chain verdict (token safety, TVL, slippage) WITHOUT guessing or hard-coding calculated PnL / Max-Loss / ROI dollar numbers in free prose! The runtime automatically appends the exact AST-evaluated default KPIs below your reply so chat prose and Micro-App cards NEVER contradict each other!
 MINI EXAMPLE (genUiApp):
 {
   "version": "1.0",
@@ -283,7 +288,7 @@ Respond with ONLY a single valid JSON object (no markdown fences, no commentary 
 {
   "action": "replace" | "tail_chain" | "branch" | "mutate_params" | "update_genui",
   "targetNodeId": "existing genui-app node id (ONLY when action === 'update_genui')",
-  "reply": "1-3 concise sentences in the user's language (Vietnamese or English) citing EXACT numbers returned by the tools",
+  "reply": "1-2 concise sentences in the user's language (VI/EN) stating the live verdict and WHAT the Micro-App computes — do NOT guess or hard-code calculated PnL dollar projections in prose (exact AST-evaluated KPIs are appended automatically)",
   "suggestedPreset": "top-solana" | "rwa" | "meme" (optional),
   "filterQuery": "TICKER" (optional),
   "followUpPrompts": ["3 short clickable follow-up prompts"],
@@ -370,13 +375,18 @@ export async function runLlmReActPlanner(params: {
       ? `\n\n[MANDATORY ROUTING RULE] The user is evolving the active GenUI Micro-App "${activeGenUiTarget.title}" (id: "${activeGenUiTarget.id}") already on the board. You MUST return action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec built on activeGenUiApps spec... } }]. Do NOT return jupiter-routing, safety-xray, or clmm-monte-carlo instead of updating this Micro-App!`
       : "";
 
+  const isQuickVerdictIntent = !isGenUiEditIntent && isQuickVerdictPrompt(prompt);
+  const quickVerdictDirective = isQuickVerdictIntent
+    ? `\n\n[QUICK VERDICT DIRECTIVE] The user asked a short Pre-Trade Entry Safety / Verdict question. First gather live on-chain risk + Jupiter slippage for the active/target token (if not already in evidence), then emit a crisp 3-slider "genui-app" Verdict Micro-App (ONLY 3 sliders: entryUsd defaulted to ${overrides.capitalUsd ?? 2000}, stopLossPct default 15% min 2%, takeProfitPct default 25% min 5% — NEVER 6-7 sliders!), with a prominent Verdict Alert Banner (🟢 AN TOÀN / 🟡 CẨN TRỌNG / 🔴 NGUY HIỂM), 4 KPIs (Max Loss at SL, Target Profit at TP, Slippage Cost, R:R), and a 6-row Price Shock Table (-30, -15, -5, 0, 15, 30 in USD & VND). Keep "reply" to 1-2 short sentences describing the live safety verdict WITHOUT hard-coding guessed PnL numbers in prose (exact AST KPIs are auto-appended).`
+    : "";
+
   const sessionBlock = sessionSummary ? `${sessionSummary}\n\n` : "";
   const messages: ChatMessage[] = [
     { role: "system", content: PLANNER_SYSTEM_PROMPT },
     ...recentHistory,
     {
       role: "user",
-      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${genUiEditDirective}`,
+      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${genUiEditDirective}${quickVerdictDirective}`,
     },
   ];
 

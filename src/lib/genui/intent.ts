@@ -289,6 +289,13 @@ export function isGenUiModificationPrompt(prompt: string): boolean {
   );
 }
 
+export function isQuickVerdictPrompt(prompt: string): boolean {
+  if (isGenUiModificationPrompt(prompt)) return false;
+  return /(?:vào\s+\$?\s*[\d,]+|vào\s+(?:lệnh|con\s+này|kèo\s+này)|an\s+toàn\s*(?:không|ko|chưa|k\b|\?)|ổn\s*(?:không|ko|chưa|\?)|có\s+nên\s+(?:vào|mua|xuống\s+tiền)|rủi\s+ro\s*(?:không|ko|cao\s+không|\?)|lỗ\s+tối\s+đa|phán\s+quyết(?:\s+nhanh)?|\bis\s+(?:it|this|\$?\s*[\d,]+(?:\.\d+)?k?\b[^?.!]{0,24})\s+safe\b|\bsafe\s+to\s+(?:buy|enter|ape)\b|\bshould\s+i\s+(?:buy|enter)\b|\bmax\s+loss\b|\bverdict\b|\bcheck\s+risk\b)/i.test(
+    prompt,
+  );
+}
+
 export function shouldRouteToGenUiUpdate(
   prompt: string,
   currentGraph: WhiteboardGraphState,
@@ -309,7 +316,7 @@ export function inferFollowUpNodeKind(
   lower: string,
   hasActiveGenUi = false,
 ): WhiteboardNodeKind {
-  if (isGenUiModificationPrompt(lower)) {
+  if (isGenUiModificationPrompt(lower) || isQuickVerdictPrompt(lower)) {
     return "genui-app";
   }
   if (

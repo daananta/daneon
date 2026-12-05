@@ -25,7 +25,11 @@ export const EXPANDED_GENUI_WIDTH = 1120;
 export const EXPANDED_GENUI_HEIGHT = 640;
 export const COMPACT_INTEL_WIDTH = 420;
 export const COMPACT_INTEL_HEIGHT = 272;
-export const COMPACT_BOARD_CARD_HEIGHT = 255;
+export const COMPACT_BOARD_CARD_HEIGHT = 246;
+export const COMPACT_CARD_MIN_WIDTH = 340;
+export const COMPACT_CARD_MAX_WIDTH = 540;
+export const COMPACT_CARD_MIN_HEIGHT = 210;
+export const COMPACT_CARD_MAX_HEIGHT = 310;
 export const NODE_COLLAPSED_HEIGHT = 56;
 
 export function getMinNodeDimensions(kind: WhiteboardNodeKind): {
@@ -54,26 +58,28 @@ export function getBoardPanelDimensions(
       node.kind === "multi-compare";
     const defaultW = isWideCompact ? POOL_ROOT_WIDTH : NODE_WIDTH;
     const defaultH =
-      node.kind === "genui-app"
-        ? 266
-        : node.kind === "whale-catalyst"
-          ? 234
-          : isWideCompact
-            ? COMPACT_BOARD_CARD_HEIGHT
-            : NODE_HEIGHT;
+      node.kind === "pool-root"
+        ? 246
+        : node.kind === "genui-app"
+          ? 254
+          : node.kind === "whale-catalyst"
+            ? 234
+            : node.kind === "multi-compare"
+              ? 248
+              : 236;
+    const validCompactW =
+      typeof node.width === "number" &&
+      Number.isFinite(node.width) &&
+      node.width >= COMPACT_CARD_MIN_WIDTH &&
+      node.width <= COMPACT_CARD_MAX_WIDTH;
+    const validCompactH =
+      typeof node.height === "number" &&
+      Number.isFinite(node.height) &&
+      node.height >= COMPACT_CARD_MIN_HEIGHT &&
+      node.height <= COMPACT_CARD_MAX_HEIGHT;
     return {
-      width:
-        typeof node.width === "number" &&
-        Number.isFinite(node.width) &&
-        node.width >= 320
-          ? Math.round(node.width)
-          : defaultW,
-      height:
-        typeof node.height === "number" &&
-        Number.isFinite(node.height) &&
-        node.height >= 210
-          ? Math.round(node.height)
-          : defaultH,
+      width: validCompactW ? Math.round(node.width as number) : defaultW,
+      height: validCompactH ? Math.round(node.height as number) : defaultH,
     };
   }
 
@@ -172,9 +178,23 @@ export function getNodeDimensions(
             ? CUSTOM_CALC_HEIGHT
             : NODE_HEIGHT;
 
+  // Compact cards strictly ignore stale oversized localStorage widths/heights (>540x310)
+  const compactCustomW =
+    customW !== null &&
+    customW >= COMPACT_CARD_MIN_WIDTH &&
+    customW <= COMPACT_CARD_MAX_WIDTH
+      ? customW
+      : null;
+  const compactCustomH =
+    customH !== null &&
+    customH >= COMPACT_CARD_MIN_HEIGHT &&
+    customH <= COMPACT_CARD_MAX_HEIGHT
+      ? customH
+      : null;
+
   return {
-    width: customW ?? defaultWidth,
-    height: customH ?? defaultHeight,
+    width: compactCustomW ?? defaultWidth,
+    height: compactCustomH ?? defaultHeight,
   };
 }
 

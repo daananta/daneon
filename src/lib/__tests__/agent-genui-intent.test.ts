@@ -16,11 +16,13 @@ import {
 } from "@/lib/genui/heuristics";
 import {
   isGenUiModificationPrompt,
+  isQuickVerdictPrompt,
   shouldRouteToGenUiUpdate,
 } from "@/lib/genui/intent";
 import { extractJsonObject } from "@/lib/genui/llm-planner";
 import { materializeActionPlan } from "@/lib/genui/materialize";
 import {
+  buildQuickVerdictGenUiSpec,
   buildWalletPortfolioStressSpec,
   detectBespokeGenUiFallback,
   detectCustomCalcFromPrompt,
@@ -28,6 +30,7 @@ import {
   validatePlanGenUiApps,
 } from "@/lib/genui/presets";
 import type { GatheredEvidence, LlmActionPlan } from "@/lib/genui/types";
+import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
 import type { SolanaPool } from "@/lib/types";
 import { DEFAULT_NODE_PARAMS } from "@/whiteboard/layout";
 import type { WhiteboardGraphState } from "@/whiteboard/types";
@@ -373,6 +376,81 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
     expect(guarded.action).toBe("update_genui");
     expect(guarded.nextGraph.nodes.some((n) => n.kind === "jupiter-routing")).toBe(false);
     expect(guarded.newlyAddedNodeIds).toEqual(["node_genui_1"]);
+  });
+
+  it("detects short Pre-Trade Verdict prompts and builds a 5/5 AST-verified 3-slider Verdict Micro-App", () => {
+    expect(isQuickVerdictPrompt("Vào $2k con này an toàn không?")).toBe(true);
+    expect(isQuickVerdictPrompt("Is $2k safe?")).toBe(true);
+    expect(isQuickVerdictPrompt("Is $2k into this safe?")).toBe(true);
+    expect(isQuickVerdictPrompt("Có nên mua $5,000 SOL không?")).toBe(true);
+    expect(isQuickVerdictPrompt("Check risk verdict and max loss")).toBe(true);
+
+    // Must not hijack Micro-App edit prompts or standard single-focus tools
+    expect(isQuickVerdictPrompt("Thêm thanh trượt phí trượt giá 0.5%")).toBe(false);
+    expect(isQuickVerdictPrompt("Kiểm tra trượt giá và đường đi Jupiter cho lệnh $20k")).toBe(false);
+    expect(isQuickVerdictPrompt("Nếu SOL sập 25% thì lỗ bao nhiêu và phòng vệ thế nào?")).toBe(false);
+
+    expect(inferFollowUpNodeKind("vào $2k con này an toàn không?")).toBe("genui-app");
+
+    const spec = buildQuickVerdictGenUiSpec({
+      pool: MOCK_SOL_POOL,
+      evidence: EMPTY_EVIDENCE,
+      capitalUsd: 2_000,
+      isVi: true,
+    });
+
+    expect(spec.inputs).toHaveLength(3);
+    expect(spec.inputs[0].defaultValue).toBe(2_000);
+    expect(spec.inputs[1].defaultValue).toBe(15);
+    expect(spec.inputs[2].defaultValue).toBe(25);
+
+    const audit = verifyGenUiSpecMath(spec, MOCK_SOL_POOL);
+    expect(audit.verified, `Quick Verdict issues: ${audit.issues.join("; ")}`).toBe(true);
+    expect(audit.checksPassed).toBe(5);
+    expect(audit.checksTotal).toBe(5);
+
+    const evaluated = evaluateGenUiApp(spec, undefined, marketCtx);
+    expect(evaluated.formulaErrors).toEqual([]);
+    expect(evaluated.computed.maxLossUsd).toBe(-300); // Exact -$300 at $2,000 × -15% SL
+    expect(evaluated.computed.targetProfitUsd).toBe(500); // Exact +$500 at $2,000 × +25% TP
+    expect(evaluated.computed.rrRatio).toBeCloseTo(25 / 15, 4);
+
+    const kpiWidget = evaluated.widgets.find((w) => w.type === "kpi-grid");
+    expect(kpiWidget?.type).toBe("kpi-grid");
+    if (kpiWidget?.type === "kpi-grid") {
+      expect(kpiWidget.items).toHaveLength(4);
+      expect(kpiWidget.items[0].formatted).toBe("-$300");
+      expect(kpiWidget.items[1].formatted).toBe("+$500");
+    }
+
+    const shockTable = evaluated.widgets.find((w) => w.type === "scenario-table");
+    expect(shockTable?.type).toBe("scenario-table");
+    if (shockTable?.type === "scenario-table") {
+      expect(shockTable.rows).toHaveLength(6);
+      expect(shockTable.rows.map((r) => r.rowValue)).toEqual([-30, -15, -5, 0, 15, 30]);
+    }
+
+    // Materialized chat reply auto-appends all 4 exact AST-evaluated KPIs (zero prose contradiction)
+    const materialized = materializeActionPlan({
+      plan: {
+        action: "replace",
+        reply: "Đã kiểm tra rủi ro on-chain và thanh khoản cho SOL.",
+        newNodes: [
+          { kind: "pool-root", title: "SOL / USDC" },
+          { kind: "genui-app", title: "Phán quyết nhanh SOL", genUiApp: spec },
+        ],
+      },
+      currentGraph: { nodes: [], edges: [] },
+      activePoolAddress: MOCK_SOL_POOL.address,
+      evidence: EMPTY_EVIDENCE,
+      prompt: "Vào $2k con này an toàn không?",
+      overrides: { capitalUsd: 2_000 },
+      plannerSource: "llm",
+      toolTrace: [],
+    });
+    expect(materialized.reply).toContain("Lỗ tối đa tại SL: -$300");
+    expect(materialized.reply).toContain("Lãi kỳ vọng tại TP: +$500");
+    expect(materialized.reply).toContain("Tỷ lệ R:R:");
   });
 
   it("extracts JSON cleanly from fenced, prose-wrapped, and invalid LLM responses", () => {

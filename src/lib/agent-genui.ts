@@ -13,11 +13,13 @@ import {
 } from "./genui/heuristics";
 import {
   isGenUiModificationPrompt,
+  isQuickVerdictPrompt,
   isVietnamesePrompt,
   shouldRouteToGenUiUpdate,
 } from "./genui/intent";
 import { runLlmReActPlanner } from "./genui/llm-planner";
 import { materializeActionPlan } from "./genui/materialize";
+import { buildQuickVerdictGenUiSpec } from "./genui/presets";
 import { AgentToolRunner, resolvePoolByAddress } from "./genui/tools";
 import type {
   AgentGenUiRequest,
@@ -30,6 +32,7 @@ export {
   extractParamOverrides,
   extractTargetTokenSymbol,
   isGenUiModificationPrompt,
+  isQuickVerdictPrompt,
   shouldRouteToGenUiUpdate,
 };
 
@@ -148,6 +151,99 @@ export async function runAgentGenUi(
         return finalize(materialized, llmCallsUsed);
       }
     }
+
+    if (isQuickVerdictPrompt(prompt)) {
+      const isVi = isVietnamesePrompt(prompt);
+      const mentioned = extractTargetTokenSymbol(prompt);
+      let pool: SolanaPool | null = activePoolMeta;
+      if (mentioned && (!pool || pool.baseSymbol.toUpperCase() !== mentioned.toUpperCase())) {
+        await runner.searchCoinGeckoPools({ query: mentioned });
+        pool = runner.evidence.primaryPool ?? pool;
+      } else if (!pool) {
+        await runner.searchCoinGeckoPools({ query: "SOL" });
+        pool = runner.evidence.primaryPool ?? null;
+      }
+      if (pool && !runner.evidence.primaryPool) {
+        runner.evidence.primaryPool = pool;
+        if (runner.evidence.pools.length === 0) {
+          runner.evidence.pools = [pool];
+        }
+      }
+
+      const capitalUsd = overrides.capitalUsd ?? 2_000;
+      if (pool) {
+        await Promise.all([
+          runner.evidence.risk
+            ? Promise.resolve(null)
+            : runner.inspectTokenAndOnChainRisk({
+                mint: pool.baseMint,
+                poolAddress: pool.address,
+                symbol: pool.baseSymbol,
+              }),
+          runner.evidence.jupiter
+            ? Promise.resolve(null)
+            : runner.checkJupiterExecution({
+                outputMint: pool.baseMint,
+                amountUsd: capitalUsd,
+                poolReserveUsd: pool.reserveUsd,
+                feeBps: pool.feeTierBps,
+              }),
+          runner.evidence.volatility
+            ? Promise.resolve(null)
+            : runner.analyzeOhlcvVolatility90d({
+                poolAddress: pool.address,
+                spotPrice: pool.priceUsd,
+                capitalUsd,
+              }),
+        ]);
+      }
+
+      const sym = pool?.baseSymbol ?? mentioned ?? "SOL";
+      const spec = buildQuickVerdictGenUiSpec({
+        pool,
+        evidence: runner.evidence,
+        capitalUsd,
+        isVi,
+      });
+      const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
+      const materialized = materializeActionPlan({
+        plan: {
+          action,
+          reply: isVi
+            ? `Đã kiểm tra thanh khoản CoinGecko Pro, hợp đồng on-chain Solana RPC và trượt giá Jupiter cho ${sym}, đồng thời dựng Micro-App Phán quyết nhanh 3 thanh trượt để đo rủi ro cắt lỗ/chốt lời.`
+            : `Audited live CoinGecko Pro liquidity, Solana RPC token safety, and Jupiter slippage for ${sym}, and built a focused 3-slider Pre-Trade Verdict Micro-App.`,
+          newNodes: [
+            ...(action === "replace"
+              ? [
+                  {
+                    kind: "pool-root" as const,
+                    title: `${sym}/${pool?.quoteSymbol ?? "USDC"} Chart`,
+                    poolAddress: pool?.address || effectivePoolAddr,
+                    params: { capitalUsd },
+                  },
+                ]
+              : []),
+            {
+              kind: "genui-app" as const,
+              title: isVi ? `Phán quyết nhanh ${sym}` : `${sym} Pre-Trade Verdict`,
+              edgeLabel: isVi ? "Phán quyết" : "Verdict",
+              poolAddress: pool?.address || effectivePoolAddr,
+              params: { capitalUsd },
+              genUiApp: spec,
+            },
+          ],
+        },
+        currentGraph,
+        activePoolAddress: effectivePoolAddr,
+        evidence: runner.evidence,
+        prompt,
+        overrides,
+        plannerSource: "local",
+        toolTrace: runner.trace,
+      });
+      return finalize(materialized, llmCallsUsed);
+    }
+
     const localResp = await runDataFirstLocalFallback({
       prompt,
       currentGraph,

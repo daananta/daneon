@@ -1,3 +1,4 @@
+import { formatUsdCompact } from "@/lib/format";
 import {
   buildDcaLadderFallbackSpec,
   buildGenUiMarketContext,
@@ -14,7 +15,12 @@ import {
 import type { SolanaPool } from "@/lib/types";
 import { createDefaultCustomCalcConfig } from "@/whiteboard/layout";
 import type { CustomCalcConfig, WhiteboardGraphState } from "@/whiteboard/types";
-import { clamp, extractParamOverrides } from "./intent";
+import {
+  clamp,
+  extractParamOverrides,
+  isQuickVerdictPrompt,
+  isVietnamesePrompt,
+} from "./intent";
 import type {
   BespokeGenUiFallbackMatch,
   DeclarativeNodeSpec,
@@ -411,9 +417,233 @@ export function buildWalletPortfolioStressSpec(
   };
 }
 
+export interface BuildQuickVerdictGenUiOptions {
+  pool: SolanaPool | null;
+  evidence?: GatheredEvidence;
+  capitalUsd?: number;
+  isVi?: boolean;
+}
+
+export function buildQuickVerdictGenUiSpec(
+  options: BuildQuickVerdictGenUiOptions,
+): GenUiAppSpec {
+  const { pool, evidence, capitalUsd, isVi = true } = options;
+  const resolvedPool = evidence?.primaryPool ?? pool ?? null;
+  const sym = resolvedPool?.baseSymbol ?? evidence?.risk?.symbol ?? "SOL";
+
+  const rawEntry =
+    capitalUsd !== undefined && Number.isFinite(capitalUsd) && capitalUsd >= 100
+      ? Math.round(capitalUsd)
+      : 2_000;
+  const maxEntry = Math.max(25_000, Math.ceil((rawEntry * 4) / 1_000) * 1_000);
+  const entryDefault = clamp(rawEntry, 100, maxEntry);
+  const entryStep = entryDefault % 100 === 0 ? 100 : entryDefault % 50 === 0 ? 50 : 10;
+
+  const riskScore =
+    evidence?.risk?.unified.riskScore ?? resolvedPool?.healthScore ?? 72;
+  const hasPermDelegate = Boolean(evidence?.risk?.onChain.permanentDelegate);
+  const transferFeeBps = evidence?.risk?.onChain.transferFeeBps ?? 0;
+  const top10Pct = evidence?.risk?.effectiveTop10Pct ?? null;
+  const tvlUsd = resolvedPool?.reserveUsd ?? 0;
+  const jupImpactPct = evidence?.jupiter?.quote.jupiterPriceImpactPct;
+  const poolFeePct = (resolvedPool?.feeTierBps ?? 25) / 100;
+  const rawSlippagePct =
+    jupImpactPct !== undefined && Number.isFinite(jupImpactPct) && jupImpactPct >= 0
+      ? Math.max(jupImpactPct, poolFeePct)
+      : Math.max(0.05, poolFeePct);
+  const effectiveSlippagePct = Math.round(clamp(rawSlippagePct, 0.02, 20) * 100) / 100;
+
+  const isDanger =
+    hasPermDelegate ||
+    riskScore < 50 ||
+    (tvlUsd > 0 && tvlUsd < 50_000) ||
+    effectiveSlippagePct >= 3;
+  const isWarning =
+    !isDanger &&
+    (riskScore < 75 ||
+      transferFeeBps > 0 ||
+      (top10Pct !== null && top10Pct > 55) ||
+      effectiveSlippagePct >= 1);
+
+  const severity: "danger" | "warning" | "ok" = isDanger
+    ? "danger"
+    : isWarning
+      ? "warning"
+      : "ok";
+
+  const verdictTitle = isDanger
+    ? isVi
+      ? `🔴 NGUY HIỂM · Điểm an toàn ${riskScore}/100`
+      : `🔴 HIGH RISK · Safety Score ${riskScore}/100`
+    : isWarning
+      ? isVi
+        ? `🟡 CẨN TRỌNG · Điểm an toàn ${riskScore}/100`
+        : `🟡 CAUTION · Safety Score ${riskScore}/100`
+      : isVi
+        ? `🟢 AN TOÀN · Điểm an toàn ${riskScore}/100`
+        : `🟢 SAFE · Safety Score ${riskScore}/100`;
+
+  const signalParts: string[] = [];
+  if (tvlUsd > 0) signalParts.push(`TVL ${formatUsdCompact(tvlUsd)}`);
+  signalParts.push(
+    isVi
+      ? `Trượt giá + phí ~${effectiveSlippagePct}%`
+      : `Slippage + fee ~${effectiveSlippagePct}%`,
+  );
+  if (hasPermDelegate) {
+    signalParts.push("Token-2022 PermanentDelegate");
+  } else if (transferFeeBps > 0) {
+    signalParts.push(`Token-2022 TransferFee ${transferFeeBps} bps`);
+  } else if (evidence?.risk?.onChain.tokenProgram) {
+    signalParts.push(
+      evidence.risk.onChain.tokenProgram === "token-2022" ? "Token-2022" : "SPL chuẩn",
+    );
+  }
+  if (top10Pct !== null) {
+    signalParts.push(`Top-10 ${top10Pct.toFixed(1)}%`);
+  }
+  if (evidence?.volatility) {
+    signalParts.push(`σ 90d ${evidence.volatility.sigmaAnnualPct}%/yr`);
+  }
+
+  const verdictMessage = isVi
+    ? `Dữ liệu thực ${sym}: ${signalParts.join(" · ")}. Điều chỉnh vốn, cắt lỗ (SL) và chốt lời (TP) bên cạnh để đo rủi ro trực tiếp.`
+    : `Live ${sym} telemetry: ${signalParts.join(" · ")}. Adjust position size, Stop Loss (SL), and Take Profit (TP) to inspect exact payoff risk.`;
+
+  const spec: GenUiAppSpec = {
+    version: "1.0",
+    badge: isVi ? `Phán quyết ${sym}` : `${sym} Pre-Trade Verdict`,
+    subtitle: isVi
+      ? `Đánh giá an toàn on-chain, lỗ tối đa tại cắt lỗ và ma trận sốc giá ${sym}`
+      : `Live on-chain safety verdict, max stop-loss drawdown, and ${sym} price shock matrix`,
+    inputs: [
+      {
+        key: "entryUsd",
+        label: isVi ? "Số vốn vào lệnh ($)" : "Position Size ($)",
+        kind: "slider",
+        min: 100,
+        max: maxEntry,
+        step: entryStep,
+        defaultValue: entryDefault,
+        unit: "$",
+      },
+      {
+        key: "stopLossPct",
+        label: isVi ? "Mức cắt lỗ (%)" : "Stop Loss (%)",
+        kind: "slider",
+        min: 2,
+        max: 50,
+        step: 1,
+        defaultValue: 15,
+        unit: "%",
+      },
+      {
+        key: "takeProfitPct",
+        label: isVi ? "Mức chốt lời (%)" : "Take Profit (%)",
+        kind: "slider",
+        min: 5,
+        max: 150,
+        step: 5,
+        defaultValue: 25,
+        unit: "%",
+      },
+    ],
+    computed: [
+      { key: "shockPct", formula: "0" },
+      { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
+      { key: "maxLossUsd", formula: "-entryUsd * (stopLossPct / 100)" },
+      { key: "targetProfitUsd", formula: "entryUsd * (takeProfitPct / 100)" },
+      {
+        key: "slippageCostUsd",
+        formula: `entryUsd * (${effectiveSlippagePct} / 100)`,
+      },
+      { key: "rrRatio", formula: "safeDiv(takeProfitPct, max(stopLossPct, 1))" },
+      {
+        key: "shockPnlUsd",
+        formula: "entryUsd * (shockPct / 100) - slippageCostUsd",
+      },
+      { key: "shockPnlVnd", formula: "shockPnlUsd * usdToVnd" },
+    ],
+    widgets: [
+      {
+        type: "alert",
+        conditionFormula: "entryUsd > 0",
+        severity,
+        title: verdictTitle,
+        message: verdictMessage,
+        metricFormula: "maxLossUsd",
+        metricFormat: "usd_signed",
+      },
+      {
+        type: "kpi-grid",
+        title: isVi ? "Chỉ số rủi ro & mục tiêu lệnh" : "Position Risk & Target KPIs",
+        items: [
+          {
+            label: isVi ? "Lỗ tối đa tại SL" : "Max Loss at SL",
+            formula: "maxLossUsd",
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "Lãi kỳ vọng tại TP" : "Target Profit at TP",
+            formula: "targetProfitUsd",
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "Chi phí trượt giá" : "Est. Slippage Cost",
+            formula: "slippageCostUsd",
+            format: "usd",
+            positiveWhen: "lt0",
+          },
+          {
+            label: isVi ? "Tỷ lệ R:R" : "Risk / Reward (R:R)",
+            formula: "rrRatio",
+            format: "number",
+            positiveWhen: "gt0",
+          },
+        ],
+      },
+      {
+        type: "scenario-table",
+        title: isVi ? `Bảng sốc giá ${sym} (USD & VND)` : `${sym} Price Shock Matrix (USD & VND)`,
+        rowVar: "shockPct",
+        rowValues: [-30, -15, -5, 0, 15, 30],
+        rowLabel: isVi ? "Biến động giá" : "Price Shock",
+        rowLabelFormat: "pct_signed",
+        columns: [
+          {
+            label: isVi ? `Giá ${sym}` : `${sym} Price`,
+            formula: "simPrice",
+            format: "price",
+          },
+          {
+            label: isVi ? "Lời / Lỗ (USD)" : "Net PnL (USD)",
+            formula: "shockPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "Lời / Lỗ (VND)" : "Net PnL (VND)",
+            formula: "shockPnlVnd",
+            format: "vnd",
+            highlightNegative: true,
+          },
+        ],
+      },
+    ],
+    notes: isVi
+      ? "Phán quyết tổng hợp từ thanh khoản CoinGecko Pro, hợp đồng Solana RPC và ước tính trượt giá Jupiter v1."
+      : "Verdict synthesized from live CoinGecko Pro liquidity, Solana RPC token risk, and Jupiter v1 slippage.",
+  };
+
+  return verifyAndAttachMathAudit(spec, resolvedPool);
+}
+
 export function detectBespokeGenUiFallback(
   prompt: string,
-  pool: SolanaPool | null
+  pool: SolanaPool | null,
+  evidence?: GatheredEvidence,
 ): BespokeGenUiFallbackMatch | null {
   const lower = prompt.toLowerCase();
   const sym = pool?.baseSymbol ?? "SOL";
@@ -506,6 +736,23 @@ export function detectBespokeGenUiFallback(
     };
   }
 
+  // 3. Short Pre-Trade Verdict / Entry-Safety Prompt ("Vào $2k con này an toàn không?", "Is $2k safe?")
+  if (isQuickVerdictPrompt(prompt)) {
+    const overrides = extractParamOverrides(prompt);
+    const isVi = isVietnamesePrompt(prompt);
+    const spec = buildQuickVerdictGenUiSpec({
+      pool,
+      evidence,
+      capitalUsd: overrides.capitalUsd,
+      isVi,
+    });
+    return {
+      spec,
+      title: isVi ? `Phán quyết nhanh ${sym}` : `${sym} Pre-Trade Verdict`,
+      edgeLabel: isVi ? "Phán quyết" : "Verdict",
+    };
+  }
+
   return null;
 }
 
@@ -514,6 +761,7 @@ export function resolveNodeGenUiApp(
   prompt: string,
   pool: SolanaPool | null,
   repaired = false,
+  evidence?: GatheredEvidence,
 ): GenUiAppSpec | undefined {
   if (spec.kind !== "genui-app") return undefined;
   const normalized = parseAndNormalizeGenUiAppSpec(spec.genUiApp);
@@ -527,7 +775,7 @@ export function resolveNodeGenUiApp(
       return audited;
     }
   }
-  const fallback = detectBespokeGenUiFallback(prompt, pool);
+  const fallback = detectBespokeGenUiFallback(prompt, pool, evidence);
   return (
     fallback?.spec ??
     verifyAndAttachMathAudit(buildLeverageLpCashflowFallbackSpec(pool), pool, repaired)

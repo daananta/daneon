@@ -313,11 +313,24 @@ dialog.daneon-dialog::backdrop {
   font-weight: 600;
 }
 
+.dockview-theme-daneon .dv-tab[data-core-panel="true"] .dv-default-tab-action,
+.dockview-theme-daneon .dv-default-tab[data-core-panel="true"] .dv-default-tab-action {
+  display: none !important;
+}
+
 .dockview-theme-daneon .dv-left-actions-container {
   display: flex;
   align-items: center;
   padding-top: 5px;
   padding-left: 2px;
+  flex-shrink: 0;
+}
+
+.dockview-theme-daneon .dv-right-actions-container {
+  display: flex;
+  align-items: center;
+  padding-top: 4px;
+  padding-right: 2px;
   flex-shrink: 0;
 }
 

@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowRight,
   ArrowUp,
   CheckCircle2,
   ExternalLink,
   Loader2,
   ShieldCheck,
   Sparkles,
-  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PoolPreset } from "@/lib/types";
@@ -131,8 +131,11 @@ export interface RightAiChatPaneProps {
   visible: boolean;
   graph: WhiteboardGraphState;
   activePoolAddress: string;
+  externalPromptRequest?: { text: string; seq: number } | null;
   externalPrompt?: { id: number; text: string } | null;
   prefillPrompt?: { id: number; text: string } | null;
+  clearRequestSeq?: number;
+  onTurnsCountChange?: (count: number) => void;
   onPlanApplied: (result: WhiteboardPlanResponse, prompt: string) => void;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => string | boolean | void;
   onRunningChange?: (running: boolean) => void;
@@ -153,8 +156,11 @@ export function RightAiChatPane({
   visible,
   graph,
   activePoolAddress,
+  externalPromptRequest,
   externalPrompt,
   prefillPrompt,
+  clearRequestSeq = 0,
+  onTurnsCountChange,
   onPlanApplied,
   onRunSlashCommand,
   onRunningChange,
@@ -169,8 +175,10 @@ export function RightAiChatPane({
 
   const submittingRef = useRef(false);
   const turnSeqRef = useRef(0);
+  const lastExternalReqSeqRef = useRef(0);
   const lastExternalIdRef = useRef(0);
   const lastPrefillIdRef = useRef(0);
+  const lastClearSeqRef = useRef(clearRequestSeq);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -183,6 +191,7 @@ export function RightAiChatPane({
   const onPlanAppliedRef = useRef(onPlanApplied);
   const onRunSlashCommandRef = useRef(onRunSlashCommand);
   const onRunningChangeRef = useRef(onRunningChange);
+  const onTurnsCountChangeRef = useRef(onTurnsCountChange);
 
   useEffect(() => {
     graphRef.current = graph;
@@ -193,7 +202,12 @@ export function RightAiChatPane({
     onPlanAppliedRef.current = onPlanApplied;
     onRunSlashCommandRef.current = onRunSlashCommand;
     onRunningChangeRef.current = onRunningChange;
+    onTurnsCountChangeRef.current = onTurnsCountChange;
   });
+
+  useEffect(() => {
+    onTurnsCountChangeRef.current?.(turns.length);
+  }, [turns.length]);
 
   // Hydrate persistent Agent Harness sessionId from sessionStorage asynchronously (SSR-safe)
   useEffect(() => {
@@ -553,7 +567,24 @@ export function RightAiChatPane({
     }
   }, [persistSessionId]);
 
-  // Trigger submission when presets / Wallet Simulate / panels send externalPrompt
+  // Trigger submission when Top Bar Quick-Ask or panels send externalPromptRequest
+  useEffect(() => {
+    if (!externalPromptRequest || !externalPromptRequest.text.trim()) return;
+    if (externalPromptRequest.seq === lastExternalReqSeqRef.current) return;
+    lastExternalReqSeqRef.current = externalPromptRequest.seq;
+
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void submitPrompt(externalPromptRequest.text);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [externalPromptRequest, submitPrompt]);
+
+  // Backwards-compatible trigger for legacy externalPrompt prop
   useEffect(() => {
     if (!externalPrompt || !externalPrompt.text.trim()) return;
     if (externalPrompt.id === lastExternalIdRef.current) return;
@@ -569,6 +600,22 @@ export function RightAiChatPane({
       cancelled = true;
     };
   }, [externalPrompt, submitPrompt]);
+
+  // Clear chat turns & session when RightSidebar header Clear button is clicked
+  useEffect(() => {
+    if (clearRequestSeq === lastClearSeqRef.current) return;
+    lastClearSeqRef.current = clearRequestSeq;
+
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        resetChatAndSession();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [clearRequestSeq, resetChatAndSession]);
 
   // Prefill composer when user clicks "Evolve AI" on a GenUI panel
   useEffect(() => {
@@ -604,62 +651,115 @@ export function RightAiChatPane({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-1">
       {/* Conversation Feed */}
-      <div className="daneon-scroll min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <div
+        className={`daneon-scroll min-h-0 flex-1 overflow-y-auto p-3 ${
+          turns.length === 0 && !submitting ? "flex flex-col" : "space-y-3"
+        }`}
+      >
         {turns.length === 0 && !submitting ? (
-          <div className="flex h-full flex-col justify-between py-2">
-            <div className="space-y-2.5 rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
-                <Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                <span>{t("Trợ lý định lượng DaNeon", "DaNeon Quant Copilot")}</span>
+          <div className="flex flex-1 flex-col items-center justify-center px-3 text-center">
+            <div className="w-full max-w-[308px] space-y-3.5">
+              <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full border border-border bg-surface-2">
+                <Sparkles className="h-4 w-4 text-accent" aria-hidden="true" />
               </div>
-              <p className="text-xs leading-relaxed text-zinc-400">
-                {t(
-                  "Hỏi phân tích LP, Kamino vay/thanh lý, kiểm toán Token-2022 hoặc dựng Micro-App tùy biến trực tiếp trên giao diện.",
-                  "Ask for LP strategies, Kamino borrow/liquidation risk, Token-2022 audits, or bespoke GenUI micro-apps."
-                )}
-              </p>
-              <div className="border-t border-border pt-2 font-mono text-[11px] leading-relaxed text-zinc-400">
-                <span className="text-zinc-300">/compare $SOL $ETH $JUP</span>
-                {" · "}
-                <span className="text-zinc-300">/whale $SOL</span>
-                {" · "}
-                <span className="text-zinc-300">/ai-meme</span>
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold tracking-tight text-zinc-100">
+                  {t("Trợ lý Generative UI DaNeon", "DaNeon Generative UI")}
+                </h2>
+                <p className="text-xs leading-relaxed text-zinc-400">
+                  {t(
+                    "Hỏi ngắn về độ an toàn, chia vốn LP/Spot hoặc dòng tiền cá voi để mở Micro-App kiểm chứng toán học.",
+                    "Ask a quick safety, LP/Spot split, or whale flow question to launch a math-verified Micro-App."
+                  )}
+                </p>
+              </div>
+              <div className="space-y-1.5 text-left" data-testid="ai-starter-pills">
+                <button
+                  type="button"
+                  data-testid="ai-starter-verdict"
+                  onClick={() =>
+                    void submitPrompt(
+                      t(
+                        "Vào $2k con này an toàn không?",
+                        "Is $2k into this safe?"
+                      )
+                    )
+                  }
+                  className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                >
+                  <span className="truncate">
+                    {t(
+                      "Vào $2k con này an toàn không?",
+                      "Is $2k into this safe?"
+                    )}
+                  </span>
+                  <ArrowRight
+                    className="h-3.5 w-3.5 shrink-0 text-accent"
+                    aria-hidden="true"
+                  />
+                </button>
+                <button
+                  type="button"
+                  data-testid="ai-starter-split"
+                  onClick={() =>
+                    void submitPrompt(
+                      t(
+                        "Chia $10k: 60% Spot + 40% LP",
+                        "Split $10k: 60% Spot + 40% LP"
+                      )
+                    )
+                  }
+                  className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                >
+                  <span className="truncate">
+                    {t(
+                      "Chia $10k: 60% Spot + 40% LP",
+                      "Split $10k: 60% Spot + 40% LP"
+                    )}
+                  </span>
+                  <ArrowRight
+                    className="h-3.5 w-3.5 shrink-0 text-accent"
+                    aria-hidden="true"
+                  />
+                </button>
+                <button
+                  type="button"
+                  data-testid="ai-starter-whale"
+                  onClick={() => void submitPrompt("/whale")}
+                  className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                >
+                  <span className="truncate">
+                    {t(
+                      "Cá voi đang gom hay xả?",
+                      "Are whales buying or dumping?"
+                    )}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-accent">
+                    /whale
+                  </span>
+                </button>
               </div>
             </div>
           </div>
         ) : (
           <>
-            {turns.length > 0 && (
+            {turns.length > 0 && sessionId && (
               <div className="flex items-center justify-between gap-2">
-                {sessionId ? (
-                  <UiTooltip
-                    side="bottom"
-                    content={t(
-                      `Phiên Agent Harness: ${sessionId}`,
-                      `Agent Harness Session: ${sessionId}`
-                    )}
-                  >
-                    <span
-                      data-testid="harness-session-pill"
-                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400"
-                    >
-                      <span>Session</span>
-                      <span className="text-zinc-300">{sessionId.slice(0, 8)}</span>
-                    </span>
-                  </UiTooltip>
-                ) : (
-                  <span />
-                )}
-                <button
-                  type="button"
-                  onClick={resetChatAndSession}
-                  title={t("Xóa hội thoại & đặt lại phiên", "Clear chat & reset session")}
-                  aria-label={t("Xóa hội thoại & đặt lại phiên", "Clear chat & reset session")}
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-2 py-1 text-[11px] text-zinc-400 transition hover:bg-surface-2 hover:text-zinc-100"
+                <UiTooltip
+                  side="bottom"
+                  content={t(
+                    `Phiên Agent Harness: ${sessionId}`,
+                    `Agent Harness Session: ${sessionId}`
+                  )}
                 >
-                  <Trash2 className="h-3 w-3" aria-hidden="true" />
-                  <span>{t("Xóa", "Clear")}</span>
-                </button>
+                  <span
+                    data-testid="harness-session-pill"
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400"
+                  >
+                    <span>Session</span>
+                    <span className="text-zinc-300">{sessionId.slice(0, 8)}</span>
+                  </span>
+                </UiTooltip>
               </div>
             )}
 

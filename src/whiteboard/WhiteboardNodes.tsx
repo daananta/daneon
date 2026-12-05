@@ -74,6 +74,10 @@ import {
   isCachedCrossIntelFresh,
 } from "@/panels/whale/WhalePanel";
 import {
+  COMPACT_CARD_MAX_HEIGHT,
+  COMPACT_CARD_MAX_WIDTH,
+  COMPACT_CARD_MIN_HEIGHT,
+  COMPACT_CARD_MIN_WIDTH,
   createDefaultCustomCalcConfig,
   evaluateCustomCalc,
   getMinNodeDimensions,
@@ -200,6 +204,29 @@ function formatCompactCount(count: number): string {
 function shortenWallet(addr: string): string {
   if (!addr || addr.length < 10) return addr || "—";
   return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
+}
+
+function formatCompactGenUiInputValue(val: number, unit?: string): string {
+  if (!Number.isFinite(val)) return "—";
+  const u = (unit ?? "").trim();
+  if (u === "$" || u.toUpperCase() === "USD") {
+    return formatUsdCompact(val);
+  }
+  if (u === "%") {
+    return `${val.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`;
+  }
+  if (u === "₫" || u.toUpperCase() === "VND") {
+    const abs = Math.abs(val);
+    if (abs >= 1_000_000_000) {
+      return `${(val / 1_000_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 })}B ₫`;
+    }
+    if (abs >= 1_000_000) {
+      return `${(val / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 })}M ₫`;
+    }
+    return `${Math.round(val).toLocaleString("en-US")} ₫`;
+  }
+  const num = val.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return u ? `${num} ${u}` : num;
 }
 
 function buildPreviewCandles(
@@ -334,8 +361,8 @@ const ZoomCompensatedBoardActions = memo(function ZoomCompensatedBoardActions({
   const scale = useViewportStore((s) => {
     if (!floating) return 1;
     const z = s.transform[2];
-    if (!Number.isFinite(z) || z >= 0.65) return 1;
-    // Base button is 28px; compensate so visual screen target stays >= 26px when floating (<65%, even 25%)
+    if (!Number.isFinite(z) || z >= 0.48) return 1;
+    // Base button is 28px; compensate so visual screen target stays >= 26px when floating (<48%, even 25%)
     const raw = Math.min(3.8, Math.max(1, 26 / (28 * Math.max(z, 0.2))));
     return Math.round(raw * 20) / 20;
   });
@@ -736,9 +763,7 @@ function CompactPreviewCard({
         e.stopPropagation();
         onFocus?.();
       }}
-      className={`flex h-full w-full flex-col gap-2 overflow-hidden bg-surface-1 p-3 select-none ${
-        item.kind === "whale-catalyst" ? "justify-start" : "justify-between"
-      }`}
+      className="flex h-full w-full flex-col justify-start gap-2.5 overflow-hidden bg-surface-1 p-3.5 select-none"
     >
       {/* Header Row: Neutral Icon + Title + Subtitle | Zoom-Compensated Actions */}
       <div className="flex items-start justify-between gap-2">
@@ -758,7 +783,7 @@ function CompactPreviewCard({
           )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <h2 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
+              <h2 className="truncate text-sm leading-tight font-semibold tracking-tight text-zinc-100">
                 {headerTitle}
               </h2>
               {item.kind === "pool-root" && pool && (
@@ -768,7 +793,7 @@ function CompactPreviewCard({
               )}
             </div>
             {item.kind !== "pool-root" && (
-              <div className="truncate text-[11px] text-zinc-400">
+              <div className="truncate text-[11px] leading-tight text-zinc-400">
                 {headerSubtitle}
               </div>
             )}
@@ -956,7 +981,7 @@ function CompactPreviewCard({
 
       {/* 3. MULTI-COMPARE: Compact Live Leaderboard (Symbol, Price, 24h Δ, KL/TVL, RSI-14) */}
       {item.kind === "multi-compare" && (
-        <div className="flex flex-1 flex-col justify-between rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+        <div className="flex flex-col rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
           {compareItems.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               <div className="grid grid-cols-[1.15fr_1fr_0.9fr_0.85fr_0.75fr] border-b border-border pb-1 text-[11px] font-medium text-zinc-400">
@@ -1039,7 +1064,7 @@ function CompactPreviewCard({
                 <div className="flex min-w-0 items-center gap-1.5">
                   {(!isMathVerified || hasRiskAlert) && (
                     <span
-                      className={`inline-flex min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] font-medium ${guardrailTone}`}
+                      className={`inline-flex min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-[11px] font-medium ${guardrailTone}`}
                     >
                       <AlertSeverityIcon
                         severity={activeAlert?.severity ?? "ok"}
@@ -1056,7 +1081,7 @@ function CompactPreviewCard({
                     <span
                       data-testid="board-math-verified-badge"
                       title={mathAuditTooltip}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-up/25 bg-up/10 px-2 py-1 text-[11px] font-medium text-up"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-up/25 bg-up/10 px-2 py-0.5 text-[11px] font-medium text-up"
                     >
                       <span className="whitespace-nowrap">
                         {t("✓ Đã kiểm chứng toán", "✓ Math Verified")}
@@ -1064,32 +1089,68 @@ function CompactPreviewCard({
                     </span>
                   )}
                 </div>
-                <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1 font-mono text-[11px] tabular-nums text-zinc-300">
+                <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300">
                   {spec.inputs.length} {t("thông số", "params")}
                 </span>
               </div>
 
               <div
-                className={`grid flex-1 gap-1.5 ${
+                className={`grid gap-1.5 ${
                   kpis.length === 3 ? "grid-cols-3" : "grid-cols-2"
                 }`}
               >
                 {kpis.map((kpi) => (
                   <div
                     key={kpi.label}
-                    className="flex flex-col justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2"
+                    className="flex flex-col justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-3 py-2"
                   >
-                    <div className="truncate text-[11px] text-zinc-400">
+                    <div className="truncate text-[11px] leading-none text-zinc-400">
                       {kpi.label}
                     </div>
                     <div
-                      className={`mt-0.5 truncate font-mono text-xs font-semibold tabular-nums ${previewToneClass(kpi.tone)}`}
+                      className={`mt-1 truncate font-mono text-sm leading-tight font-semibold tabular-nums ${previewToneClass(kpi.tone)}`}
                     >
                       {kpi.formatted}
                     </div>
                   </div>
                 ))}
               </div>
+
+              {spec.inputs.length > 0 && (
+                <div
+                  data-testid="board-genui-inputs-strip"
+                  className="flex items-center gap-2 overflow-hidden rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1 text-[11px] leading-tight text-zinc-400"
+                >
+                  {spec.inputs.slice(0, 3).map((inp, idx) => {
+                    const currentVal =
+                      evaluated.values[inp.key] ?? inp.defaultValue;
+                    const formattedVal = formatCompactGenUiInputValue(
+                      currentVal,
+                      inp.unit
+                    );
+                    return (
+                      <span
+                        key={inp.key}
+                        className="flex min-w-0 items-center gap-1"
+                        title={`${inp.label}: ${formattedVal}`}
+                      >
+                        {idx > 0 && (
+                          <span
+                            className="shrink-0 text-zinc-600"
+                            aria-hidden="true"
+                          >
+                            ·
+                          </span>
+                        )}
+                        <span className="truncate">{inp.label}</span>
+                        <span className="shrink-0 font-mono font-medium tabular-nums text-zinc-200">
+                          {formattedVal}
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </>
           );
         })()}
@@ -1101,20 +1162,20 @@ function CompactPreviewCard({
         item.kind !== "genui-app" && (
           <>
             <div
-              className={`grid flex-1 gap-1.5 ${
+              className={`grid gap-1.5 ${
                 quantPreview.kpis.length === 3 ? "grid-cols-3" : "grid-cols-2"
               }`}
             >
               {quantPreview.kpis.slice(0, 4).map((kpi) => (
                 <div
                   key={kpi.label}
-                  className="flex flex-col justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5"
+                  className="flex flex-col justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-3 py-2"
                 >
-                  <div className="truncate text-[11px] text-zinc-400">
+                  <div className="truncate text-[11px] leading-none text-zinc-400">
                     {kpi.label}
                   </div>
                   <div
-                    className={`mt-0.5 truncate font-mono text-xs font-semibold tabular-nums ${previewToneClass(kpi.tone)}`}
+                    className={`mt-1 truncate font-mono text-sm leading-tight font-semibold tabular-nums ${previewToneClass(kpi.tone)}`}
                   >
                     {kpi.value}
                   </div>
@@ -1122,7 +1183,7 @@ function CompactPreviewCard({
               ))}
             </div>
             {quantPreview.summary && (
-              <div className="truncate rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5 text-[11px] text-zinc-400">
+              <div className="truncate rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5 text-[11px] leading-tight text-zinc-400">
                 {quantPreview.summary}
               </div>
             )}
@@ -1166,8 +1227,8 @@ function DaneonWhiteboardNodeComponent({
   const isBoardExpanded = Boolean(item.boardExpanded);
   const isMinimized = !isBoardExpanded;
   const minDims = getMinNodeDimensions(item.kind);
-  // Below 65% zoom, float inverse-scaled action toolbar cleanly ABOVE the card so it never covers card title/metrics
-  const isFloatingActions = useViewportStore((s) => s.transform[2] < 0.65);
+  // Below 48% zoom, float inverse-scaled action toolbar cleanly ABOVE the card so it never covers card title/metrics
+  const isFloatingActions = useViewportStore((s) => s.transform[2] < 0.48);
 
   const inlineActionsNode = isFloatingActions ? null : (
     <ZoomCompensatedBoardActions
@@ -1192,10 +1253,16 @@ function DaneonWhiteboardNodeComponent({
       data-board-node={item.id}
       data-board-node-state={isMinimized ? "preview" : "panel"}
       className={`group relative h-full w-full rounded-[var(--radius-panel)] border bg-surface-1 text-zinc-100 transition-colors ${
-        isSelected ? "border-border-focus" : "border-border"
+        isMinimized
+          ? isSelected
+            ? "border-border-focus shadow-[0_8px_24px_rgba(15,23,42,0.18)] ring-1 ring-inset ring-white/10"
+            : "border-white/12 shadow-[0_8px_24px_rgba(15,23,42,0.16)] ring-1 ring-inset ring-white/5"
+          : isSelected
+            ? "border-border-focus shadow-[0_12px_32px_rgba(15,23,42,0.22)]"
+            : "border-border shadow-[0_10px_28px_rgba(15,23,42,0.18)]"
       }`}
     >
-      {/* Floating Zoom-Compensated Action Bar OUTSIDE above top-right edge when zoom < 65% */}
+      {/* Floating Zoom-Compensated Action Bar OUTSIDE above top-right edge when zoom < 48% */}
       {isFloatingActions && (
         <ZoomCompensatedBoardActions
           nodeId={item.id}
@@ -1212,8 +1279,10 @@ function DaneonWhiteboardNodeComponent({
       {/* 4-Corner Resizer Handles (always available, crisp sky border on active/hover) */}
       <NodeResizer
         isVisible
-        minWidth={isMinimized ? 360 : minDims.minWidth}
-        minHeight={isMinimized ? 210 : minDims.minHeight}
+        minWidth={isMinimized ? COMPACT_CARD_MIN_WIDTH : minDims.minWidth}
+        minHeight={isMinimized ? COMPACT_CARD_MIN_HEIGHT : minDims.minHeight}
+        maxWidth={isMinimized ? COMPACT_CARD_MAX_WIDTH : undefined}
+        maxHeight={isMinimized ? COMPACT_CARD_MAX_HEIGHT : undefined}
         color="#38bdf8"
         handleClassName={`!h-2.5 !w-2.5 !rounded-[2px] !border !border-surface-0 !bg-accent transition-opacity ${
           isSelected ? "!opacity-100" : "!opacity-0 group-hover:!opacity-80"

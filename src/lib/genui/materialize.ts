@@ -156,6 +156,7 @@ function buildNodeItemFromSpec(args: {
     prompt,
     evidence.primaryPool,
     Boolean(mathAuditRepaired),
+    evidence,
   );
   const resolvedGenUiValues = resolvedGenUi
     ? mergeCompatibleGenUiValues(resolvedGenUi, spec.genUiValues)
@@ -212,9 +213,12 @@ function appendVerifiedKpiSummary(
   if (!genUiNode?.genUiApp) return reply;
   const marketCtx = buildEvidenceMarketContext(evidence, evidence.primaryPool);
   const evaluated = evaluateGenUiApp(genUiNode.genUiApp, genUiNode.genUiValues, marketCtx);
-  if (evaluated.summaryKpis.length === 0) return reply;
-  const kpiLine = evaluated.summaryKpis
-    .slice(0, 3)
+  const kpiItems = evaluated.widgets
+    .filter((w) => w.type === "kpi-grid")
+    .flatMap((w) => w.items);
+  const topKpis = (kpiItems.length > 0 ? kpiItems : evaluated.summaryKpis).slice(0, 4);
+  if (topKpis.length === 0) return reply;
+  const kpiLine = topKpis
     .map((k) => `${k.label}: ${k.formatted}`)
     .join(" · ");
   if (!kpiLine || reply.includes(kpiLine)) return reply;
@@ -285,7 +289,7 @@ export function materializeActionPlan(params: {
       ));
 
   const lower = prompt.toLowerCase();
-  const promptGenUiFallback = detectBespokeGenUiFallback(prompt, evidence.primaryPool);
+  const promptGenUiFallback = detectBespokeGenUiFallback(prompt, evidence.primaryPool, evidence);
   const promptCustomCalc = detectCustomCalcFromPrompt(prompt, evidence.primaryPool);
   const asksNewAnalyticalAngle =
     Boolean(promptGenUiFallback) ||

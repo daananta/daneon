@@ -328,6 +328,7 @@ export function TradingViewChart({
   const [drawingVersion, setDrawingVersion] = useState(0);
   const [undoSignal, setUndoSignal] = useState(0);
   const [clearSignal, setClearSignal] = useState(0);
+  const [hasSelectedDrawing, setHasSelectedDrawing] = useState(false);
 
   // Chart API React mirrors (avoids reading refs during render for ChartDrawingLayer)
   const [chartInstance, setChartInstance] = useState<IChartApi | null>(null);
@@ -387,17 +388,21 @@ export function TradingViewChart({
     spotPriceRef.current = spotPrice;
   }, [spotPrice]);
 
-  // Escape exits fullscreen when not actively drafting a drawing
+  // Escape exits fullscreen only when not drafting or editing a selected drawing
   useEffect(() => {
     if (!isFullscreen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && activeTool === "cursor") {
+      if (
+        e.key === "Escape" &&
+        activeTool === "cursor" &&
+        !hasSelectedDrawing
+      ) {
         setIsFullscreen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isFullscreen, activeTool]);
+  }, [isFullscreen, activeTool, hasSelectedDrawing]);
 
   const baseSymbol = useMemo(() => {
     const first =
@@ -1830,6 +1835,7 @@ export function TradingViewChart({
               undoSignal={undoSignal}
               clearSignal={clearSignal}
               onCountChange={setDrawingCount}
+              onSelectionChange={setHasSelectedDrawing}
             />
           )}
 
