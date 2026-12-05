@@ -138,6 +138,9 @@ export function buildReasoningForKind(
     case "multi-compare": {
       return "Live Multi-Compare: 3 charts · RSI-14 · Vol/TVL · Top-10 holders";
     }
+    case "new-tab": {
+      return "New Tab Launcher";
+    }
   }
 }
 
@@ -694,8 +697,8 @@ export function materializeActionPlan(params: {
           },
         ];
       } else {
-        const fallbackKind: WhiteboardNodeKind = promptCustomCalc
-          ? "custom-calc"
+        const fallbackKind = promptCustomCalc
+          ? ("custom-calc" as const)
           : inferFollowUpNodeKind(lower, existingGenUiNodes.length > 0);
         specsToAppend = [
           {

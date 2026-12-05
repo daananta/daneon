@@ -18,13 +18,20 @@ import {
   ExternalLink,
   Loader2,
   Monitor,
+  Radar,
+  Scale,
   Sparkles,
   X,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import { useLanguage } from "@/lib/i18n";
-import { parseSlashCommand, type ParsedSlashCommand } from "@/lib/commands";
+import {
+  detectInstantCommandFromNaturalPrompt,
+  parseSlashCommand,
+  type ParsedSlashCommand,
+} from "@/lib/commands";
 import {
   DOCK_LAYOUT_STORAGE_KEY,
   GRAPH_STORAGE_KEY,
@@ -111,6 +118,7 @@ class WorkbenchErrorBoundary extends Component<
       window.localStorage.removeItem(GRAPH_STORAGE_KEY);
       window.localStorage.removeItem(DOCK_LAYOUT_STORAGE_KEY);
       window.localStorage.removeItem(DOCK_LAYOUT_V2_STORAGE_KEY);
+      window.localStorage.removeItem("daneon_dock_layout_v3");
     } catch {
       // Ignore storage restriction
     }
@@ -231,10 +239,16 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const inspectWalletSeqRef = useRef(0);
 
   const [quickAskInput, setQuickAskInput] = useState("");
+  const [quickAskFocused, setQuickAskFocused] = useState(false);
+  const quickAskWrapRef = useRef<HTMLDivElement | null>(null);
+  const quickAskInputRef = useRef<HTMLInputElement | null>(null);
+
   const [resolvingCoinSymbol, setResolvingCoinSymbol] = useState<string | null>(
     null
   );
   const [aiRunning, setAiRunning] = useState(false);
+  const [pendingAiNodeId, setPendingAiNodeId] = useState<string | null>(null);
+  const pendingAiNodeIdRef = useRef<string | null>(null);
   const [viewportBannerDismissed, setViewportBannerDismissed] = useState(false);
 
   const [externalPromptRequest, setExternalPromptRequest] = useState<{
@@ -248,15 +262,24 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   } | null>(null);
   const prefillPromptSeqRef = useRef(0);
 
-  const [coinPickerOpenRequest, setCoinPickerOpenRequest] = useState<{
-    seq: number;
-    mode: "switch" | "add-tab";
-  } | null>(null);
-  const coinPickerOpenSeqRef = useRef(0);
-
   const dockHandleRef = useRef<DockviewWorkspaceHandle | null>(null);
   const hasBootstrappedRootRef = useRef(false);
   const poolsErrorToastedRef = useRef(false);
+
+  // Dismiss Top Bar Quick-Ask shortcut bar on outside pointerdown
+  useEffect(() => {
+    if (!quickAskFocused) return;
+    const handleCapturePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (quickAskWrapRef.current?.contains(target)) return;
+      setQuickAskFocused(false);
+    };
+    document.addEventListener("pointerdown", handleCapturePointerDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", handleCapturePointerDown, true);
+    };
+  }, [quickAskFocused]);
 
   // Hydrate Zustand store once after mount (SSR-safe)
   useEffect(() => {
@@ -431,25 +454,54 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     [registerExtraPools, toggleWatchlistAddr]
   );
 
-  // Switch primary active coin (updates pinned primary root node cleanly)
+  // Transform an existing Tab mới node into a coin chart tab in-place
+  const handleTransformNewTabToPool = useCallback(
+    (nodeId: string, pool: SolanaPool) => {
+      registerExtraPools([pool]);
+      setActivePoolAddress(pool.address);
+      updateNode(nodeId, {
+        kind: "pool-root",
+        title: `${pool.baseSymbol} / ${pool.quoteSymbol}`,
+        poolAddress: pool.address,
+        expanded: true,
+        collapsed: false,
+      });
+      requestFocusNode(nodeId);
+    },
+    [registerExtraPools, setActivePoolAddress, updateNode, requestFocusNode]
+  );
+
+  // Switch active coin (morphs selected new-tab in-place, or updates active/primary pool-root)
   const handleSelectPrimaryPool = useCallback(
     (pool: SolanaPool) => {
       registerExtraPools([pool]);
       setActivePoolAddress(pool.address);
 
-      const currentNodes = useWorkbenchStore.getState().graph.nodes;
-      const primaryRoot =
-        currentNodes.find((n) => n.id === "node_pool_root") ??
-        currentNodes.find((n) => n.kind === "pool-root");
+      const curState = useWorkbenchStore.getState();
+      const currentNodes = curState.graph.nodes;
+      const selectedNode = curState.selectedNodeId
+        ? currentNodes.find((n) => n.id === curState.selectedNodeId) ?? null
+        : null;
 
-      if (primaryRoot) {
-        updateNode(primaryRoot.id, {
+      if (selectedNode?.kind === "new-tab") {
+        handleTransformNewTabToPool(selectedNode.id, pool);
+        return;
+      }
+
+      const targetRoot =
+        selectedNode?.kind === "pool-root"
+          ? selectedNode
+          : (currentNodes.find((n) => n.id === "node_pool_root") ??
+            currentNodes.find((n) => n.kind === "pool-root"));
+
+      if (targetRoot) {
+        updateNode(targetRoot.id, {
           poolAddress: pool.address,
           title: `${pool.baseSymbol} / ${pool.quoteSymbol}`,
           expanded: true,
           collapsed: false,
         });
-        requestFocusNode(primaryRoot.id);
+        requestFocusNode(targetRoot.id);
       } else {
         const newId = "node_pool_root";
         setGraph((prev) => ({
@@ -471,7 +523,14 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         requestFocusNode(newId);
       }
     },
-    [registerExtraPools, setActivePoolAddress, updateNode, setGraph, requestFocusNode]
+    [
+      registerExtraPools,
+      setActivePoolAddress,
+      handleTransformNewTabToPool,
+      updateNode,
+      setGraph,
+      requestFocusNode,
+    ]
   );
 
   // Open an extra coin as a separate Dockview tab without replacing the primary coin
@@ -615,23 +674,58 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     [setActivePoolAddress, setGraph, requestFocusNode]
   );
 
-  const handleOpenCoinPickerForNewTab = useCallback(() => {
-    coinPickerOpenSeqRef.current += 1;
-    setCoinPickerOpenRequest({
-      seq: coinPickerOpenSeqRef.current,
-      mode: "add-tab",
-    });
-  }, []);
+  // Create a fresh Arc/Raycast-style New Tab and focus it immediately
+  const handleCreateNewTab = useCallback(() => {
+    const curState = useWorkbenchStore.getState();
+    const newId = createUniqueNodeId(
+      "node_newtab",
+      curState.graph.nodes.map((n) => n.id)
+    );
+    const fallbackPoolAddr =
+      activePool?.address || curState.activePoolAddress || "";
+    setGraph((prev) => ({
+      nodes: [
+        ...prev.nodes,
+        {
+          id: newId,
+          kind: "new-tab",
+          title: t("Tab mới", "New Tab"),
+          poolAddress: fallbackPoolAddr,
+          collapsed: false,
+          expanded: true,
+          params: { ...DEFAULT_NODE_PARAMS },
+          position: nextRootPosition(prev.nodes),
+        },
+      ],
+      edges: prev.edges,
+    }));
+    requestFocusNode(newId);
+  }, [activePool, setGraph, requestFocusNode, t]);
 
-  const handleOpenAiSidebarAndFocus = useCallback(() => {
-    setRightOpen(true);
-    requestAnimationFrame(() => {
-      const textarea = document.querySelector<HTMLTextAreaElement>(
-        "aside textarea"
-      );
-      textarea?.focus();
+  // Ensure center workspace never becomes an empty black void when the last tab closes
+  const handleEnsureNewTab = useCallback(() => {
+    const curState = useWorkbenchStore.getState();
+    if (curState.graph.nodes.length > 0) return;
+    const newId = createUniqueNodeId("node_newtab", []);
+    const fallbackPoolAddr =
+      activePool?.address || curState.activePoolAddress || "";
+    setGraph({
+      nodes: [
+        {
+          id: newId,
+          kind: "new-tab",
+          title: t("Tab mới", "New Tab"),
+          poolAddress: fallbackPoolAddr,
+          collapsed: false,
+          expanded: true,
+          params: { ...DEFAULT_NODE_PARAMS },
+          position: { x: 40, y: 40 },
+        },
+      ],
+      edges: [],
     });
-  }, [setRightOpen]);
+    requestFocusNode(newId);
+  }, [activePool, setGraph, requestFocusNode, t]);
 
   const handleBranchFromNode = useCallback(
     (sourceNodeId: string) => {
@@ -987,6 +1081,132 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     [setRightOpen]
   );
 
+  // Transform a Tab mới in-place for slash commands (zero extra tab)
+  const handleTransformNewTabWithSlash = useCallback(
+    (nodeId: string, cmd: ParsedSlashCommand) => {
+      const curState = useWorkbenchStore.getState();
+
+      if (cmd.kind === "compare") {
+        const title =
+          cmd.preset === "ai-meme"
+            ? t("So sánh Top 3 Memecoin AI", "Top 3 Solana AI Memes")
+            : cmd.preset === "rwa"
+              ? t("So sánh Top 3 RWA Solana", "Top 3 Solana RWA")
+              : cmd.symbols.length > 0
+                ? `${t("So sánh", "Compare")}: ${cmd.symbols.join(" · ")}`
+                : t("So sánh Top Solana", "Top Solana Compare");
+
+        updateNode(nodeId, {
+          kind: "multi-compare",
+          title,
+          poolAddress:
+            activePool?.address ||
+            curState.activePoolAddress ||
+            curState.pools[0]?.address ||
+            "",
+          collapsed: false,
+          expanded: true,
+          compareConfig: {
+            ...(cmd.symbols.length > 0 ? { symbols: cmd.symbols } : {}),
+            ...(cmd.preset ? { preset: cmd.preset } : {}),
+            title,
+          },
+        });
+        requestFocusNode(nodeId);
+        toast.success(t(`Đã mở ngay "${title}".`, `Opened "${title}".`));
+        return;
+      }
+
+      if (cmd.kind === "whale") {
+        const rawSym = cmd.symbol.trim().toUpperCase();
+        const normalizedSym =
+          rawSym === "ETH" ? "WETH" : rawSym === "BTC" ? "CBBTC" : rawSym;
+        const matchedPool = normalizedSym
+          ? (curState.pools.find(
+              (p) => p.baseSymbol.toUpperCase() === normalizedSym
+            ) ??
+            curState.pools.find((p) =>
+              p.baseSymbol.toUpperCase().includes(normalizedSym)
+            ) ??
+            null)
+          : activePool;
+        const targetSym = rawSym || matchedPool?.baseSymbol || "SOL";
+        const title = `${t("Cá voi & Nến đột biến", "Whales & Spikes")} · ${targetSym}`;
+
+        updateNode(nodeId, {
+          kind: "whale-catalyst",
+          title,
+          poolAddress:
+            matchedPool?.address ||
+            (rawSym ? "" : curState.activePoolAddress) ||
+            activePool?.address ||
+            "",
+          collapsed: false,
+          expanded: true,
+          whaleConfig: {
+            symbol: targetSym,
+            ...(matchedPool?.address ? { poolAddress: matchedPool.address } : {}),
+            ...(matchedPool?.baseMint ? { mint: matchedPool.baseMint } : {}),
+          },
+        });
+        requestFocusNode(nodeId);
+        toast.success(
+          t(
+            `Đã mở Cá voi & Nến đột biến cho ${targetSym}.`,
+            `Opened Whales & Spikes for ${targetSym}.`
+          )
+        );
+        return;
+      }
+
+      if (cmd.kind === "save") {
+        removeNode(nodeId);
+      }
+      handleRunSlashCommand(cmd);
+    },
+    [
+      activePool,
+      updateNode,
+      requestFocusNode,
+      removeNode,
+      handleRunSlashCommand,
+      t,
+    ]
+  );
+
+  // Transform a Tab mới in-place via slash/instant command or live AI Micro-App
+  const handleTransformNewTabWithPrompt = useCallback(
+    (nodeId: string, prompt: string) => {
+      const trimmed = prompt.trim();
+      if (!trimmed) return;
+
+      const slashCmd = parseSlashCommand(trimmed);
+      if (slashCmd) {
+        handleTransformNewTabWithSlash(nodeId, slashCmd);
+        return;
+      }
+
+      const instantCmd = detectInstantCommandFromNaturalPrompt(trimmed);
+      if (instantCmd) {
+        handleTransformNewTabWithSlash(nodeId, instantCmd);
+        return;
+      }
+
+      pendingAiNodeIdRef.current = nodeId;
+      setPendingAiNodeId(nodeId);
+      handleRunPrompt(trimmed);
+    },
+    [handleTransformNewTabWithSlash, handleRunPrompt]
+  );
+
+  const handleAiRunningChange = useCallback((running: boolean) => {
+    setAiRunning(running);
+    if (!running) {
+      pendingAiNodeIdRef.current = null;
+      setPendingAiNodeId(null);
+    }
+  }, []);
+
   // Center Top Bar Quick-Ask submission: slash commands run instantly; natural prompts open AI Copilot & fire live
   const handleQuickAskSubmit = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
@@ -994,6 +1214,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       const trimmed = quickAskInput.trim();
       if (!trimmed || aiRunning) return;
       setQuickAskInput("");
+      setQuickAskFocused(false);
 
       const slashCmd = parseSlashCommand(trimmed);
       if (slashCmd) {
@@ -1005,6 +1226,19 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     },
     [quickAskInput, aiRunning, handleRunSlashCommand, handleRunPrompt]
   );
+
+  const handleOpenAiMicroAppStarter = useCallback(() => {
+    setQuickAskFocused(false);
+    setRightOpen(true);
+    prefillPromptSeqRef.current += 1;
+    setPrefillPrompt({
+      id: prefillPromptSeqRef.current,
+      text: t(
+        "Mô phỏng chiến lược LP $5,000 biên độ ±15% trong 30 ngày, tính IL & so sánh HODL",
+        "Simulate a $5,000 ±15% 30d CLMM LP strategy with IL vs HODL"
+      ),
+    });
+  }, [setRightOpen, t]);
 
   const handleEvolveGenUi = useCallback(
     (nodeId: string) => {
@@ -1029,28 +1263,83 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         ...n,
         poolAddress: n.poolAddress || fallbackAddr,
       }));
-      const nextGraph: WhiteboardGraphState = {
-        nodes: hydratedNodes,
-        edges: result.nextGraph.edges,
-      };
-      setGraph(nextGraph);
 
-      const newestId =
-        (Array.isArray(result.newlyAddedNodeIds) &&
-        result.newlyAddedNodeIds.length > 0
-          ? result.newlyAddedNodeIds[result.newlyAddedNodeIds.length - 1]
-          : undefined) ??
+      const targetNewTabId =
+        pendingAiNodeIdRef.current ??
+        curState.graph.nodes.find((n) => n.kind === "new-tab")?.id ??
+        null;
+      pendingAiNodeIdRef.current = null;
+      setPendingAiNodeId(null);
+
+      const newlyAddedIds = Array.isArray(result.newlyAddedNodeIds)
+        ? result.newlyAddedNodeIds.filter(
+            (id): id is string => typeof id === "string" && id.trim().length > 0
+          )
+        : [];
+      const newlyAddedSet = new Set(newlyAddedIds);
+      const newlyAddedNodes = hydratedNodes.filter((n) => newlyAddedSet.has(n.id));
+      const primaryNew =
+        [...newlyAddedNodes].reverse().find((n) => n.kind !== "pool-root") ??
+        newlyAddedNodes[newlyAddedNodes.length - 1] ??
+        null;
+
+      const targetStillExists = Boolean(
+        targetNewTabId &&
+          curState.graph.nodes.some(
+            (n) => n.id === targetNewTabId && n.kind === "new-tab"
+          )
+      );
+
+      let finalNodes: WhiteboardNodeItem[] = hydratedNodes;
+      let finalEdges = result.nextGraph.edges;
+      let focusTargetId: string | null =
+        newlyAddedIds[newlyAddedIds.length - 1] ??
         hydratedNodes[hydratedNodes.length - 1]?.id ??
         null;
 
-      if (newestId) {
-        requestFocusNode(newestId);
+      if (targetStillExists && targetNewTabId && primaryNew) {
+        const oldPrimaryId = primaryNew.id;
+        const remappedFromResult = hydratedNodes
+          .filter((n) => !(n.id === targetNewTabId && n.kind === "new-tab"))
+          .map((n) =>
+            n.id === oldPrimaryId ? { ...n, id: targetNewTabId } : n
+          );
+        const remappedIdSet = new Set(remappedFromResult.map((n) => n.id));
+
+        if (result.action !== "replace") {
+          const preservedExisting = curState.graph.nodes.filter(
+            (n) =>
+              n.id !== targetNewTabId &&
+              n.kind !== "new-tab" &&
+              !remappedIdSet.has(n.id)
+          );
+          finalNodes = [...preservedExisting, ...remappedFromResult];
+        } else {
+          finalNodes = remappedFromResult;
+        }
+
+        finalEdges = result.nextGraph.edges.map((e) => ({
+          ...e,
+          source: e.source === oldPrimaryId ? targetNewTabId : e.source,
+          target: e.target === oldPrimaryId ? targetNewTabId : e.target,
+        }));
+        focusTargetId = targetNewTabId;
+      }
+
+      const nextGraph: WhiteboardGraphState = {
+        nodes: finalNodes,
+        edges: finalEdges,
+      };
+      setGraph(nextGraph);
+
+      if (focusTargetId) {
+        requestFocusNode(focusTargetId);
       }
 
       const trimmedFilter =
         typeof result.filterQuery === "string" ? result.filterQuery.trim() : "";
-      const newestNode = newestId
-        ? hydratedNodes.find((n) => n.id === newestId) ?? null
+      const newestNode = focusTargetId
+        ? finalNodes.find((n) => n.id === focusTargetId) ?? null
         : null;
       const targetPoolAddr = newestNode?.poolAddress || "";
 
@@ -1099,7 +1388,6 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             activePool={activePool}
             watchlistAddresses={watchlist}
             savedWorkspaces={savedWorkspaces}
-            externalOpenRequest={coinPickerOpenRequest}
             onToggleWatchlist={handleToggleWatchlist}
             onPoolsLoaded={registerExtraPools}
             onSelectPool={handleSelectPrimaryPool}
@@ -1117,48 +1405,131 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           )}
         </div>
 
-        {/* Zone 2 (Center HERO): Inline Quick-Ask / Generative UI Command Bar */}
+        {/* Zone 2 (Center HERO): Inline Quick-Ask / Generative UI Command Bar + Focus 4-Chip Bar */}
         <div className="flex min-w-0 flex-1 justify-center">
-          <form
-            data-testid="topbar-quick-ask"
-            onSubmit={handleQuickAskSubmit}
-            className="flex h-8 w-full max-w-[540px] items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 pl-2.5 pr-1 transition focus-within:border-border-focus"
-          >
-            <Sparkles
-              className="h-3.5 w-3.5 shrink-0 text-accent"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              data-testid="topbar-quick-ask-input"
-              value={quickAskInput}
-              onChange={(e) => setQuickAskInput(e.target.value)}
-              disabled={aiRunning}
-              placeholder={t(
-                'Hỏi nhanh: "Vào $2k con này an toàn không?" hoặc /compare, /whale...',
-                'Quick ask: "Is $2k into this safe?" or /compare, /whale...'
-              )}
-              aria-label={t(
-                "Hỏi nhanh AI hoặc chạy lệnh Generative UI",
-                "Quick ask AI or run Generative UI command"
-              )}
-              className="h-full min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
-            />
-            <button
-              type="submit"
-              data-testid="topbar-quick-ask-submit"
-              disabled={!quickAskInput.trim() || aiRunning}
-              title={t("Gửi (Enter)", "Submit (Enter)")}
-              aria-label={t("Gửi câu hỏi nhanh", "Submit quick ask")}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent text-zinc-950 transition hover:bg-sky-300 disabled:bg-surface-3 disabled:text-zinc-500"
+          <div ref={quickAskWrapRef} className="relative w-full max-w-[540px]">
+            <form
+              data-testid="topbar-quick-ask"
+              onSubmit={handleQuickAskSubmit}
+              className="flex h-8 w-full items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 pl-2.5 pr-1 transition focus-within:border-border-focus"
             >
-              {aiRunning ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-          </form>
+              <Sparkles
+                className="h-3.5 w-3.5 shrink-0 text-accent"
+                aria-hidden="true"
+              />
+              <input
+                ref={quickAskInputRef}
+                type="text"
+                data-testid="topbar-quick-ask-input"
+                value={quickAskInput}
+                onFocus={() => setQuickAskFocused(true)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setQuickAskFocused(false);
+                    quickAskInputRef.current?.blur();
+                  }
+                }}
+                onChange={(e) => setQuickAskInput(e.target.value)}
+                disabled={aiRunning}
+                placeholder={t(
+                  'Hỏi nhanh: "Vào $2k con này an toàn không?" hoặc /compare, /whale...',
+                  'Quick ask: "Is $2k into this safe?" or /compare, /whale...'
+                )}
+                aria-label={t(
+                  "Hỏi nhanh AI hoặc chạy lệnh Generative UI",
+                  "Quick ask AI or run Generative UI command"
+                )}
+                className="h-full min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                data-testid="topbar-quick-ask-submit"
+                disabled={!quickAskInput.trim() || aiRunning}
+                title={t("Gửi (Enter)", "Submit (Enter)")}
+                aria-label={t("Gửi câu hỏi nhanh", "Submit quick ask")}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent text-zinc-950 transition hover:bg-sky-300 disabled:bg-surface-3 disabled:text-zinc-500"
+              >
+                {aiRunning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </form>
+
+            {quickAskFocused && !aiRunning && (
+              <div
+                data-testid="topbar-quick-ask-chips"
+                className="absolute left-0 right-0 top-full z-50 mt-1.5 rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2 shadow-2xl"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="topbar-chip-verdict"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setQuickAskFocused(false);
+                      handleRunPrompt(
+                        t(
+                          "Vào $2,000 con này an toàn không?",
+                          "Is $2,000 into this safe?"
+                        )
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                  >
+                    <Zap className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                    <span>{t("Phán quyết nhanh", "Quick Verdict")}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="topbar-chip-compare"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setQuickAskFocused(false);
+                      handleRunSlashCommand({
+                        kind: "compare",
+                        symbols: ["SOL", "ETH", "JUP"],
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                  >
+                    <Scale className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                    <span>{t("So sánh 3 coin", "Compare 3 Coins")}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="topbar-chip-whale"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setQuickAskFocused(false);
+                      handleRunSlashCommand({
+                        kind: "whale",
+                        symbol: activePool?.baseSymbol || "SOL",
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                  >
+                    <Radar className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                    <span>{t("Cá voi & Nến đột biến", "Whales & Spikes")}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="topbar-chip-microapp"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleOpenAiMicroAppStarter}
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                  >
+                    <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                    <span>{t("Tạo Micro-App bằng AI", "Build AI Micro-App")}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Zone 3 (Right): VI | EN | Wallet | ✨ AI Toggle */}
@@ -1284,11 +1655,16 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               activePoolAddress={activePool?.address ?? activePoolAddress}
               focusNodeRequest={focusNodeRequest}
               onLayoutChange={setDockLayoutJson}
-              onOpenCoinPickerForNewTab={handleOpenCoinPickerForNewTab}
+              onCreateNewTab={handleCreateNewTab}
+              onEnsureNewTab={handleEnsureNewTab}
+              onTransformNewTabToPool={handleTransformNewTabToPool}
+              onTransformNewTabWithSlash={handleTransformNewTabWithSlash}
+              onTransformNewTabWithPrompt={handleTransformNewTabWithPrompt}
+              pendingAiNodeId={pendingAiNodeId}
+              aiRunning={aiRunning}
               onRunSlashCommand={(cmd) => {
                 handleRunSlashCommand(cmd);
               }}
-              onOpenAiSidebar={handleOpenAiSidebarAndFocus}
               onUpdateNode={updateNode}
               onRemoveNode={removeNode}
               onBranchNode={handleBranchFromNode}
@@ -1322,7 +1698,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             prefillPrompt={prefillPrompt}
             onPlanApplied={handlePlanApplied}
             onRunSlashCommand={handleRunSlashCommand}
-            onRunningChange={setAiRunning}
+            onRunningChange={handleAiRunningChange}
           />
         </WorkbenchErrorBoundary>
       </div>

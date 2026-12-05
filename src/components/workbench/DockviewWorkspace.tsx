@@ -3,7 +3,6 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import * as Popover from "@radix-ui/react-popover";
 import { useQuery } from "@tanstack/react-query";
 import {
   DefaultTab,
@@ -14,17 +13,7 @@ import {
   type IHeaderActionsRenderer,
   type SerializedDockview,
 } from "dockview";
-import {
-  ChevronDown,
-  ChevronUp,
-  Coins,
-  Plus,
-  Radar,
-  RotateCcw,
-  Scale,
-  Sparkles,
-  Zap,
-} from "lucide-react";
+import { ChevronDown, ChevronUp, Plus } from "lucide-react";
 import { toast } from "sonner";
 import type { SolanaPool } from "@/lib/types";
 import type { ParsedSlashCommand } from "@/lib/commands";
@@ -38,6 +27,7 @@ import { TerminalHeaderStrip } from "@/components/terminal/TerminalHeaderStrip";
 import { TerminalRightStats } from "@/components/terminal/TerminalRightStats";
 import { TerminalBottomTabs } from "@/components/terminal/TerminalBottomTabs";
 import { PanelRenderer } from "@/panels/PanelRenderer";
+import { NewTabPanel } from "@/panels/new-tab/NewTabPanel";
 import type { LivePriceTickEvent } from "@/components/terminal/TradingViewChart";
 
 const TradingViewChart = dynamic(
@@ -52,23 +42,26 @@ const TradingViewChart = dynamic(
   }
 );
 
-export const DOCK_LAYOUT_V2_STORAGE_KEY = "daneon_dock_layout_v2";
+export const DOCK_LAYOUT_V3_STORAGE_KEY = "daneon_dock_layout_v3";
+// Alias kept for backwards-compatible reset callers so resetting wipes v3 cleanly
+export const DOCK_LAYOUT_V2_STORAGE_KEY = DOCK_LAYOUT_V3_STORAGE_KEY;
+const LEGACY_DOCK_LAYOUT_V2_KEY = "daneon_dock_layout_v2";
 
-const CORE_CHART_ID = "dock_chart";
 const CORE_STATS_ID = "dock_stats";
 const CORE_TRADES_ID = "dock_trades";
+const LEGACY_CORE_CHART_ID = "dock_chart";
 const DYNAMIC_PANEL_PREFIX = "node:";
 
 type BottomSnapStage = "compact" | "normal" | "tall";
 
 function isCorePanelId(id: string): boolean {
-  return id === CORE_CHART_ID || id === CORE_STATS_ID || id === CORE_TRADES_ID;
+  return id === CORE_STATS_ID || id === CORE_TRADES_ID;
 }
 
-function readDockLayoutV2(): Record<string, unknown> | null {
+function readDockLayoutV3(): Record<string, unknown> | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(DOCK_LAYOUT_V2_STORAGE_KEY);
+    const raw = window.localStorage.getItem(DOCK_LAYOUT_V3_STORAGE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -80,14 +73,15 @@ function readDockLayoutV2(): Record<string, unknown> | null {
   }
 }
 
-function writeDockLayoutV2(layout: Record<string, unknown> | null): void {
+function writeDockLayoutV3(layout: Record<string, unknown> | null): void {
   if (typeof window === "undefined") return;
   try {
     if (layout === null) {
-      window.localStorage.removeItem(DOCK_LAYOUT_V2_STORAGE_KEY);
+      window.localStorage.removeItem(DOCK_LAYOUT_V3_STORAGE_KEY);
+      window.localStorage.removeItem(LEGACY_DOCK_LAYOUT_V2_KEY);
     } else {
       window.localStorage.setItem(
-        DOCK_LAYOUT_V2_STORAGE_KEY,
+        DOCK_LAYOUT_V3_STORAGE_KEY,
         JSON.stringify(layout)
       );
     }
@@ -134,9 +128,14 @@ export interface DockviewWorkspaceProps {
   activePoolAddress: string;
   focusNodeRequest: { nodeId: string; seq: number } | null;
   onLayoutChange: (layout: Record<string, unknown> | null) => void;
-  onOpenCoinPickerForNewTab?: () => void;
+  onCreateNewTab: () => void;
+  onEnsureNewTab: () => void;
+  onTransformNewTabToPool: (nodeId: string, pool: SolanaPool) => void;
+  onTransformNewTabWithSlash: (nodeId: string, cmd: ParsedSlashCommand) => void;
+  onTransformNewTabWithPrompt: (nodeId: string, prompt: string) => void;
+  pendingAiNodeId?: string | null;
+  aiRunning?: boolean;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
-  onOpenAiSidebar?: () => void;
   onUpdateNode: (
     nodeId: string,
     updater: (prev: WhiteboardNodeItem) => WhiteboardNodeItem
@@ -170,11 +169,34 @@ interface HeaderActionHostEntry {
   element: HTMLDivElement;
 }
 
+function dynamicPanelId(nodeId: string): string {
+  return `${DYNAMIC_PANEL_PREFIX}${nodeId}`;
+}
+
+function extractNodeIdFromPanelId(panelId: string): string | null {
+  return panelId.startsWith(DYNAMIC_PANEL_PREFIX)
+    ? panelId.slice(DYNAMIC_PANEL_PREFIX.length)
+    : null;
+}
+
 function localizeNodeTitle(
   node: WhiteboardNodeItem,
-  locale: "vi" | "en"
+  locale: "vi" | "en",
+  poolsByAddress?: Map<string, SolanaPool>
 ): string {
   const isVi = locale === "vi";
+  if (node.kind === "new-tab") {
+    return isVi ? "Tab mới" : "New Tab";
+  }
+
+  if (node.kind === "pool-root") {
+    const pool = node.poolAddress ? poolsByAddress?.get(node.poolAddress) : null;
+    if (pool) {
+      return `${pool.baseSymbol} / ${pool.quoteSymbol}`;
+    }
+    return node.title || (isVi ? "Biểu đồ" : "Chart");
+  }
+
   if (node.kind === "multi-compare") {
     if (node.compareConfig?.preset === "ai-meme") {
       return isVi ? "So sánh Top 3 Memecoin AI" : "Top 3 Solana AI Memes";
@@ -203,6 +225,27 @@ function localizeNodeTitle(
   }
 
   return node.title;
+}
+
+function findCenterAnchor(api: DockviewApi): {
+  referencePanel: NonNullable<ReturnType<DockviewApi["getPanel"]>>;
+  direction: "within" | "above" | "left";
+} | null {
+  const existingCenter = api.panels.find((p) =>
+    p.id.startsWith(DYNAMIC_PANEL_PREFIX)
+  );
+  if (existingCenter) {
+    return { referencePanel: existingCenter, direction: "within" };
+  }
+  const tradesPanel = api.getPanel(CORE_TRADES_ID);
+  if (tradesPanel) {
+    return { referencePanel: tradesPanel, direction: "above" };
+  }
+  const statsPanel = api.getPanel(CORE_STATS_ID);
+  if (statsPanel) {
+    return { referencePanel: statsPanel, direction: "left" };
+  }
+  return null;
 }
 
 interface PoolFullPayload {
@@ -331,205 +374,6 @@ function DockCoinChartPane({
   );
 }
 
-function dynamicPanelId(nodeId: string): string {
-  return `${DYNAMIC_PANEL_PREFIX}${nodeId}`;
-}
-
-function extractNodeIdFromPanelId(panelId: string): string | null {
-  return panelId.startsWith(DYNAMIC_PANEL_PREFIX)
-    ? panelId.slice(DYNAMIC_PANEL_PREFIX.length)
-    : null;
-}
-
-interface DockAddTabPopoverProps {
-  activeSymbol: string;
-  onOpenCoinPickerForNewTab?: () => void;
-  onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
-  onRunPrompt: (prompt: string) => void;
-  onOpenAiSidebar?: () => void;
-  onResetLayout: () => void;
-}
-
-function DockAddTabPopover({
-  activeSymbol,
-  onOpenCoinPickerForNewTab,
-  onRunSlashCommand,
-  onRunPrompt,
-  onOpenAiSidebar,
-  onResetLayout,
-}: DockAddTabPopoverProps) {
-  const { t } = useLanguage();
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const handleCapturePointerDown = (e: PointerEvent) => {
-      const target = e.target;
-      if (!(target instanceof Node)) return;
-      if (triggerRef.current?.contains(target)) return;
-      if (contentRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    document.addEventListener("pointerdown", handleCapturePointerDown, true);
-    return () => {
-      document.removeEventListener("pointerdown", handleCapturePointerDown, true);
-    };
-  }, [open]);
-
-  return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger asChild>
-        <button
-          ref={triggerRef}
-          type="button"
-          data-testid="dock-add-tab-btn"
-          aria-label={t("Thêm tab mới", "New Tab")}
-          title={t("Thêm tab mới", "New Tab")}
-          onPointerDown={(e) => e.stopPropagation()}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/15 bg-surface-1 text-slate-300 transition hover:border-accent/60 hover:bg-surface-3 hover:text-accent"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </Popover.Trigger>
-
-      <Popover.Portal>
-        <Popover.Content
-          ref={contentRef}
-          data-dock-add-tab-menu="true"
-          side="bottom"
-          align="start"
-          sideOffset={6}
-          collisionPadding={12}
-          onEscapeKeyDown={() => {
-            setOpen(false);
-            triggerRef.current?.focus();
-          }}
-          className="z-[120] w-[276px] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-1.5 text-xs shadow-2xl outline-none"
-        >
-          <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            {t("Mở tab Generative UI", "Open Generative UI Tab")}
-          </div>
-
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              data-testid="dock-add-verdict-btn"
-              onClick={() => {
-                setOpen(false);
-                onRunPrompt(
-                  t(
-                    "Vào $2,000 con này an toàn không?",
-                    "Is $2,000 into this safe?"
-                  )
-                );
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-100 transition hover:bg-surface-3 hover:text-white"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Zap className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                <span className="font-medium">
-                  {t("Phán quyết nhanh ($2K)", "Quick Verdict ($2K)")}
-                </span>
-              </span>
-              <span className="font-mono text-[11px] text-accent">GenUI</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                onRunSlashCommand?.({
-                  kind: "whale",
-                  symbol: activeSymbol || "SOL",
-                });
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Radar className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                <span>{t("Cá voi & Nến đột biến", "Whales & Catalysts")}</span>
-              </span>
-              <span className="font-mono text-[11px] text-zinc-400">/whale</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                onRunSlashCommand?.({
-                  kind: "compare",
-                  symbols: ["SOL", "ETH", "JUP"],
-                });
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Scale className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                <span>{t("So sánh 3 coin", "Compare 3 Tokens")}</span>
-              </span>
-              <span className="font-mono text-[11px] text-zinc-400">/compare</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                window.setTimeout(() => {
-                  onOpenCoinPickerForNewTab?.();
-                }, 20);
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Coins className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                <span>{t("Mở thêm cặp Coin mới", "Open New Coin Tab")}</span>
-              </span>
-              <kbd className="rounded border border-border bg-surface-1 px-1 py-0.5 font-mono text-[11px] text-zinc-400">
-                ⌘K
-              </kbd>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                onOpenAiSidebar?.();
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-surface-3 hover:text-white"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                <span>{t("Tạo Micro-App bằng AI", "New AI Micro-App")}</span>
-              </span>
-              <span className="font-mono text-[11px] text-zinc-400">AI</span>
-            </button>
-          </div>
-
-          <div className="mt-1.5 border-t border-border pt-1.5">
-            <button
-              type="button"
-              data-testid="dock-reset-layout-btn"
-              onClick={() => {
-                setOpen(false);
-                onResetLayout();
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs text-zinc-300 transition hover:bg-surface-3 hover:text-white"
-            >
-              <span className="inline-flex items-center gap-2">
-                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                <span>{t("Đặt lại bố cục mặc định", "Reset Default Layout")}</span>
-              </span>
-              <span className="font-mono text-[11px] text-zinc-400">/reset</span>
-            </button>
-          </div>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
-  );
-}
-
 interface BottomPaneSnapButtonProps {
   stage: BottomSnapStage;
   onSnap: () => void;
@@ -574,9 +418,13 @@ export function DockviewWorkspace({
   activePoolAddress,
   focusNodeRequest,
   onLayoutChange,
-  onOpenCoinPickerForNewTab,
-  onRunSlashCommand,
-  onOpenAiSidebar,
+  onCreateNewTab,
+  onEnsureNewTab,
+  onTransformNewTabToPool,
+  onTransformNewTabWithSlash,
+  onTransformNewTabWithPrompt,
+  pendingAiNodeId = null,
+  aiRunning = false,
   onUpdateNode,
   onRemoveNode,
   onBranchNode,
@@ -621,20 +469,30 @@ export function DockviewWorkspace({
     new Map()
   );
 
-  // Refs for latest callbacks inside Dockview imperative event listeners
+  // Refs for latest callbacks & data inside Dockview imperative event listeners
   const onLayoutChangeRef = useRef(onLayoutChange);
   const onRemoveNodeRef = useRef(onRemoveNode);
+  const onEnsureNewTabRef = useRef(onEnsureNewTab);
   const onSelectNodeRef = useRef(onSelectNode);
   const onHandleReadyRef = useRef(onHandleReady);
   const localeRef = useRef(locale);
-  const primaryChartPoolRef = useRef<SolanaPool | null>(activePool);
+  const graphNodesRef = useRef<WhiteboardNodeItem[]>(graph.nodes);
+
+  const poolsByAddress = useMemo(
+    () => new Map(pools.map((p) => [p.address, p])),
+    [pools]
+  );
+  const poolsByAddressRef = useRef(poolsByAddress);
 
   useEffect(() => {
     onLayoutChangeRef.current = onLayoutChange;
     onRemoveNodeRef.current = onRemoveNode;
+    onEnsureNewTabRef.current = onEnsureNewTab;
     onSelectNodeRef.current = onSelectNode;
     onHandleReadyRef.current = onHandleReady;
     localeRef.current = locale;
+    graphNodesRef.current = graph.nodes;
+    poolsByAddressRef.current = poolsByAddress;
   });
 
   // React Query: fetch pool-full metadata & coin overview for active primary pool
@@ -688,61 +546,21 @@ export function DockviewWorkspace({
   const coinOverview = poolFullQuery.data?.coinOverview ?? null;
   const detailLoading = poolFullQuery.isPending && poolDetail === null;
 
-  const poolsByAddress = useMemo(
-    () => new Map(pools.map((p) => [p.address, p])),
-    [pools]
-  );
-
-  // Pin primaryRootNode & primaryRootId STABLY without depending on activePoolAddress
-  const primaryRootNode = useMemo(
-    () =>
-      graph.nodes.find((n) => n.id === "node_pool_root") ??
-      graph.nodes.find((n) => n.kind === "pool-root") ??
-      null,
-    [graph.nodes]
-  );
-  const primaryRootId = primaryRootNode?.id ?? null;
-  const primaryRootPoolAddress = primaryRootNode?.poolAddress ?? "";
-
-  const primaryChartPool = useMemo(() => {
-    if (primaryRootPoolAddress) {
-      const hit = poolsByAddress.get(primaryRootPoolAddress);
-      if (hit) return hit;
-    }
-    return activePool ?? pools[0] ?? null;
-  }, [primaryRootPoolAddress, poolsByAddress, activePool, pools]);
-
-  const dynamicNodes = useMemo(
-    () => graph.nodes.filter((n) => n.id !== primaryRootId),
-    [graph.nodes, primaryRootId]
-  );
-
-  const dynamicNodesRef = useRef(dynamicNodes);
-  const primaryRootIdRef = useRef(primaryRootId);
-  useEffect(() => {
-    dynamicNodesRef.current = dynamicNodes;
-    primaryRootIdRef.current = primaryRootId;
-    primaryChartPoolRef.current = primaryChartPool;
-  });
-
-  const getCoreTitles = useCallback(() => {
-    const p = primaryChartPoolRef.current;
+  const getUtilityTitles = useCallback(() => {
     const isVi = localeRef.current === "vi";
-    const chartTitle = p
-      ? `${p.baseSymbol} / ${p.quoteSymbol}`
-      : isVi
-        ? "Biểu đồ"
-        : "Chart";
-    const statsTitle = isVi ? "Phán quyết & Swap" : "Verdict & Swap";
-    const tradesTitle = isVi ? "Giao dịch & Ví" : "Trades & Holders";
-    return { chartTitle, statsTitle, tradesTitle };
+    return {
+      statsTitle: isVi ? "Phán quyết & Swap" : "Verdict & Swap",
+      tradesTitle: isVi ? "Giao dịch & Ví" : "Trades & Holders",
+    };
   }, []);
 
   const applyCoreConstraints = useCallback((api: DockviewApi) => {
     try {
-      api
-        .getPanel(CORE_CHART_ID)
-        ?.group.api.setConstraints({ minimumWidth: 320, minimumHeight: 150 });
+      for (const grp of api.groups) {
+        if (grp.panels.some((p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX))) {
+          grp.api.setConstraints({ minimumWidth: 320, minimumHeight: 150 });
+        }
+      }
       api
         .getPanel(CORE_TRADES_ID)
         ?.group.api.setConstraints({ minimumWidth: 320, minimumHeight: 42 });
@@ -819,52 +637,91 @@ export function DockviewWorkspace({
       suppressRemoveRef.current = true;
       try {
         api.clear();
-        const { chartTitle, statsTitle, tradesTitle } = getCoreTitles();
+        const { statsTitle, tradesTitle } = getUtilityTitles();
         const totalW = Math.max(containerRef.current?.clientWidth ?? 1120, 900);
         const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 620);
         const statsW = Math.min(440, Math.max(330, Math.round(totalW * 0.34)));
         const tradesH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
 
-        const chartPanel = api.addPanel({
-          id: CORE_CHART_ID,
-          component: "chart",
-          title: chartTitle,
-          minimumWidth: 320,
-          minimumHeight: 150,
-        });
+        const currentNodes = graphNodesRef.current;
+        let statsPanel: ReturnType<DockviewApi["addPanel"]>;
+        let tradesPanel: ReturnType<DockviewApi["addPanel"]>;
 
-        const statsPanel = api.addPanel({
-          id: CORE_STATS_ID,
-          component: "stats",
-          title: statsTitle,
-          position: { referencePanel: chartPanel, direction: "right" },
-          initialWidth: statsW,
-          minimumWidth: 280,
-        });
-
-        const tradesPanel = api.addPanel({
-          id: CORE_TRADES_ID,
-          component: "trades",
-          title: tradesTitle,
-          position: { referencePanel: chartPanel, direction: "below" },
-          initialHeight: tradesH,
-          minimumWidth: 320,
-          minimumHeight: 42,
-        });
-
-        // Re-sync any existing dynamic AI/Slash/Extra coin nodes into the main chart tab strip
-        for (const node of dynamicNodesRef.current) {
-          api.addPanel({
-            id: dynamicPanelId(node.id),
+        if (currentNodes.length > 0) {
+          const [firstNode, ...restNodes] = currentNodes;
+          const firstPanel = api.addPanel({
+            id: dynamicPanelId(firstNode.id),
             component: "dynamic-node",
-            title: localizeNodeTitle(node, localeRef.current),
-            params: { nodeId: node.id },
-            position: { referencePanel: chartPanel, direction: "within" },
-            inactive: true,
+            title: localizeNodeTitle(
+              firstNode,
+              localeRef.current,
+              poolsByAddressRef.current
+            ),
+            params: { nodeId: firstNode.id },
+            minimumWidth: 320,
+            minimumHeight: 150,
+          });
+
+          statsPanel = api.addPanel({
+            id: CORE_STATS_ID,
+            component: "stats",
+            title: statsTitle,
+            position: { referencePanel: firstPanel, direction: "right" },
+            initialWidth: statsW,
+            minimumWidth: 280,
+          });
+
+          tradesPanel = api.addPanel({
+            id: CORE_TRADES_ID,
+            component: "trades",
+            title: tradesTitle,
+            position: { referencePanel: firstPanel, direction: "below" },
+            initialHeight: tradesH,
+            minimumWidth: 320,
+            minimumHeight: 42,
+          });
+
+          for (const node of restNodes) {
+            api.addPanel({
+              id: dynamicPanelId(node.id),
+              component: "dynamic-node",
+              title: localizeNodeTitle(
+                node,
+                localeRef.current,
+                poolsByAddressRef.current
+              ),
+              params: { nodeId: node.id },
+              position: { referencePanel: firstPanel, direction: "within" },
+              inactive: true,
+            });
+          }
+
+          const selectedId = useWorkbenchStore.getState().selectedNodeId;
+          const selectedPanel = selectedId
+            ? api.getPanel(dynamicPanelId(selectedId))
+            : null;
+          (selectedPanel ?? firstPanel).api.setActive();
+        } else {
+          // Clean boot before topPoolsQuery hydrates root: mount locked utility panes first;
+          // center node mounts cleanly above dock_trades the moment graph.nodes populates.
+          tradesPanel = api.addPanel({
+            id: CORE_TRADES_ID,
+            component: "trades",
+            title: tradesTitle,
+            minimumWidth: 320,
+            minimumHeight: 42,
+          });
+
+          statsPanel = api.addPanel({
+            id: CORE_STATS_ID,
+            component: "stats",
+            title: statsTitle,
+            position: { referencePanel: tradesPanel, direction: "right" },
+            initialWidth: statsW,
+            minimumWidth: 280,
           });
         }
 
-        chartPanel.api.setActive();
         applyCoreConstraints(api);
 
         requestAnimationFrame(() => {
@@ -872,7 +729,9 @@ export function DockviewWorkspace({
           try {
             applyCoreConstraints(api);
             statsPanel.group.api.setSize({ width: statsW });
-            tradesPanel.group.api.setSize({ height: tradesH });
+            if (api.panels.some((p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX))) {
+              tradesPanel.group.api.setSize({ height: tradesH });
+            }
             syncGroupHeaderState(api);
           } catch {
             // Ignore resize if group disposed
@@ -883,7 +742,7 @@ export function DockviewWorkspace({
       }
       syncGroupHeaderState(api);
     },
-    [getCoreTitles, applyCoreConstraints, syncGroupHeaderState]
+    [getUtilityTitles, applyCoreConstraints, syncGroupHeaderState]
   );
 
   const handleSnapBottomPane = useCallback(() => {
@@ -927,24 +786,6 @@ export function DockviewWorkspace({
       // Ignore if group disposed
     }
   }, [applyCoreConstraints]);
-
-  const handleResetLayoutAction = useCallback(() => {
-    if (onRunSlashCommand) {
-      onRunSlashCommand({ kind: "reset" });
-      return;
-    }
-    const api = apiRef.current;
-    if (!api) return;
-    writeDockLayoutV2(null);
-    buildDefaultLayout(api);
-    try {
-      const json = api.toJSON() as unknown as Record<string, unknown>;
-      writeDockLayoutV2(json);
-      onLayoutChangeRef.current(json);
-    } catch {
-      onLayoutChangeRef.current(null);
-    }
-  }, [onRunSlashCommand, buildDefaultLayout]);
 
   // Mount Dockview instance once
   useEffect(() => {
@@ -1065,24 +906,50 @@ export function DockviewWorkspace({
 
     apiRef.current = api;
 
-    // Restore persisted v2 layout ONLY when ALL 3 core panels are present; otherwise heal to clean 3-pane default
+    // Restore persisted v3 layout ONLY when both locked utility panes exist and legacy dock_chart is absent
     const restoreOrBuild = (rawLayout: Record<string, unknown> | null) => {
       let restoredOk = false;
       if (rawLayout) {
         suppressRemoveRef.current = true;
         try {
           api.fromJSON(rawLayout as unknown as SerializedDockview);
-          const hasAllCore =
-            Boolean(api.getPanel(CORE_CHART_ID)) &&
+          const hasUtilities =
             Boolean(api.getPanel(CORE_STATS_ID)) &&
             Boolean(api.getPanel(CORE_TRADES_ID));
-          restoredOk = api.totalPanels >= 3 && hasAllCore;
+          const hasLegacyChart = Boolean(api.getPanel(LEGACY_CORE_CHART_ID));
+          restoredOk = hasUtilities && !hasLegacyChart;
           if (restoredOk) {
-            const validIds = new Set(dynamicNodesRef.current.map((n) => n.id));
+            const validIds = new Set(graphNodesRef.current.map((n) => n.id));
             for (const panel of [...api.panels]) {
               const nid = extractNodeIdFromPanelId(panel.id);
               if (nid && !validIds.has(nid)) {
                 api.removePanel(panel);
+              }
+            }
+            for (const node of graphNodesRef.current) {
+              const pid = dynamicPanelId(node.id);
+              if (!api.getPanel(pid)) {
+                const anchor = findCenterAnchor(api);
+                api.addPanel({
+                  id: pid,
+                  component: "dynamic-node",
+                  title: localizeNodeTitle(
+                    node,
+                    localeRef.current,
+                    poolsByAddressRef.current
+                  ),
+                  params: { nodeId: node.id },
+                  minimumWidth: 320,
+                  minimumHeight: 150,
+                  ...(anchor
+                    ? {
+                        position: {
+                          referencePanel: anchor.referencePanel,
+                          direction: anchor.direction,
+                        },
+                      }
+                    : {}),
+                });
               }
             }
           }
@@ -1101,9 +968,9 @@ export function DockviewWorkspace({
       }
     };
 
-    restoreOrBuild(readDockLayoutV2());
+    restoreOrBuild(readDockLayoutV3());
 
-    // Debounced layout persistence to daneon_dock_layout_v2 + Zustand
+    // Debounced layout persistence to daneon_dock_layout_v3 + Zustand
     const layoutDisp = api.onDidLayoutChange(() => {
       if (suppressRemoveRef.current) return;
       syncGroupHeaderState(api);
@@ -1113,13 +980,15 @@ export function DockviewWorkspace({
       layoutSaveTimerRef.current = setTimeout(() => {
         if (apiRef.current !== api) return;
         try {
-          const hasAllCore =
-            Boolean(api.getPanel(CORE_CHART_ID)) &&
+          const hasUtilities =
             Boolean(api.getPanel(CORE_STATS_ID)) &&
             Boolean(api.getPanel(CORE_TRADES_ID));
-          if (!hasAllCore) return;
+          const hasCenter = api.panels.some((p) =>
+            p.id.startsWith(DYNAMIC_PANEL_PREFIX)
+          );
+          if (!hasUtilities || !hasCenter) return;
           const json = api.toJSON() as unknown as Record<string, unknown>;
-          writeDockLayoutV2(json);
+          writeDockLayoutV3(json);
           onLayoutChangeRef.current(json);
         } catch {
           // Ignore transient serialization failure
@@ -1153,42 +1022,42 @@ export function DockviewWorkspace({
       syncGroupHeaderState(api);
     });
 
-    // Closing a dynamic tab removes its node cleanly; core panels self-heal immediately if ever removed
+    // Closing a center tab removes its node cleanly; if 0 center tabs remain, auto-spawn a fresh Tab mới!
     const removeDisp = api.onDidRemovePanel((panel) => {
       if (suppressRemoveRef.current) return;
       if (isCorePanelId(panel.id)) {
         queueMicrotask(() => {
           if (apiRef.current !== api) return;
-          const missingCore =
-            !api.getPanel(CORE_CHART_ID) ||
-            !api.getPanel(CORE_STATS_ID) ||
-            !api.getPanel(CORE_TRADES_ID);
-          if (missingCore) {
+          const missingUtility =
+            !api.getPanel(CORE_STATS_ID) || !api.getPanel(CORE_TRADES_ID);
+          if (missingUtility) {
             buildDefaultLayout(api);
           }
         });
         return;
       }
+
       syncGroupHeaderState(api);
       const nodeId = extractNodeIdFromPanelId(panel.id);
       if (nodeId) {
         onRemoveNodeRef.current(nodeId);
       }
+
+      const remainingCenter = api.panels.filter((p) =>
+        p.id.startsWith(DYNAMIC_PANEL_PREFIX)
+      );
+      if (remainingCenter.length === 0) {
+        onEnsureNewTabRef.current();
+      }
     });
 
-    // Activating a panel selects that node cleanly (guarded against redundant updates)
+    // Activating a center panel selects that node cleanly (guarded against redundant updates)
     const activeDisp = api.onDidActivePanelChange((ev) => {
       if (!ev?.panel) return;
       const curSelected = useWorkbenchStore.getState().selectedNodeId;
       const nodeId = extractNodeIdFromPanelId(ev.panel.id);
-      if (nodeId) {
-        if (curSelected !== nodeId) {
-          onSelectNodeRef.current(nodeId);
-        }
-      } else if (ev.panel.id === CORE_CHART_ID && primaryRootIdRef.current) {
-        if (curSelected !== primaryRootIdRef.current) {
-          onSelectNodeRef.current(primaryRootIdRef.current);
-        }
+      if (nodeId && curSelected !== nodeId) {
+        onSelectNodeRef.current(nodeId);
       }
     });
 
@@ -1223,22 +1092,18 @@ export function DockviewWorkspace({
         restoreOrBuild(layout);
       },
       resetLayout: () => {
-        writeDockLayoutV2(null);
+        writeDockLayoutV3(null);
         buildDefaultLayout(api);
         try {
           const json = api.toJSON() as unknown as Record<string, unknown>;
-          writeDockLayoutV2(json);
+          writeDockLayoutV3(json);
           onLayoutChangeRef.current(json);
         } catch {
           onLayoutChangeRef.current(null);
         }
       },
       activatePanelForNode: (nodeId) => {
-        const panel =
-          nodeId === primaryRootIdRef.current
-            ? api.getPanel(CORE_CHART_ID)
-            : api.getPanel(dynamicPanelId(nodeId));
-        panel?.api.setActive();
+        api.getPanel(dynamicPanelId(nodeId))?.api.setActive();
       },
     };
     onHandleReadyRef.current?.(handle);
@@ -1269,48 +1134,58 @@ export function DockviewWorkspace({
     };
   }, [buildDefaultLayout, applyCoreConstraints, syncGroupHeaderState]);
 
-  // Keep core & dynamic panel titles synced with primaryChartPool & VI/EN language switch
+  // Keep locked utility pane titles & center node titles synced with VI/EN language switch & pools
   useEffect(() => {
     const api = apiRef.current;
     if (!api) return;
-    const { chartTitle, statsTitle, tradesTitle } = getCoreTitles();
-    api.getPanel(CORE_CHART_ID)?.api.setTitle(chartTitle);
+    const { statsTitle, tradesTitle } = getUtilityTitles();
     api.getPanel(CORE_STATS_ID)?.api.setTitle(statsTitle);
     api.getPanel(CORE_TRADES_ID)?.api.setTitle(tradesTitle);
-    for (const node of dynamicNodes) {
+    for (const node of graph.nodes) {
       const panel = api.getPanel(dynamicPanelId(node.id));
-      const nextTitle = localizeNodeTitle(node, locale);
+      const nextTitle = localizeNodeTitle(node, locale, poolsByAddress);
       if (panel && panel.title !== nextTitle) {
         panel.api.setTitle(nextTitle);
       }
     }
-  }, [primaryChartPool, locale, dynamicNodes, getCoreTitles]);
+  }, [locale, graph.nodes, poolsByAddress, getUtilityTitles]);
 
-  // Sync dynamic AI / Slash / Extra nodes <-> Dockview tabs automatically
+  // Sync ALL center workspace nodes <-> uniform closeable Dockview tabs automatically
   useEffect(() => {
     const api = apiRef.current;
     if (!api) return;
 
-    const currentIds = new Set(dynamicNodes.map((n) => n.id));
+    const currentIds = new Set(graph.nodes.map((n) => n.id));
     let lastAddedPanelId: string | null = null;
+    let recreatedCenterAboveTrades = false;
 
-    for (const node of dynamicNodes) {
+    for (const node of graph.nodes) {
       const pid = dynamicPanelId(node.id);
-      const localizedTitle = localizeNodeTitle(node, locale);
+      const localizedTitle = localizeNodeTitle(node, locale, poolsByAddress);
       const existing = api.getPanel(pid);
       if (existing) {
         if (existing.title !== localizedTitle) {
           existing.api.setTitle(localizedTitle);
         }
       } else {
-        const chartPanel = api.getPanel(CORE_CHART_ID);
+        const anchor = findCenterAnchor(api);
+        if (anchor?.direction === "above") {
+          recreatedCenterAboveTrades = true;
+        }
         api.addPanel({
           id: pid,
           component: "dynamic-node",
           title: localizedTitle,
           params: { nodeId: node.id },
-          ...(chartPanel
-            ? { position: { referencePanel: chartPanel, direction: "within" as const } }
+          minimumWidth: 320,
+          minimumHeight: 150,
+          ...(anchor
+            ? {
+                position: {
+                  referencePanel: anchor.referencePanel,
+                  direction: anchor.direction,
+                },
+              }
             : {}),
         });
         lastAddedPanelId = pid;
@@ -1331,11 +1206,26 @@ export function DockviewWorkspace({
 
     if (lastAddedPanelId) {
       api.getPanel(lastAddedPanelId)?.api.setActive();
+      applyCoreConstraints(api);
+      if (recreatedCenterAboveTrades) {
+        const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 620);
+        const tradesH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
+        requestAnimationFrame(() => {
+          if (apiRef.current !== api) return;
+          try {
+            applyCoreConstraints(api);
+            api.getPanel(CORE_TRADES_ID)?.group.api.setSize({ height: tradesH });
+            syncGroupHeaderState(api);
+          } catch {
+            // Ignore transient resize failure
+          }
+        });
+      }
       syncGroupHeaderState(api);
     }
-  }, [dynamicNodes, locale, syncGroupHeaderState]);
+  }, [graph.nodes, locale, poolsByAddress, applyCoreConstraints, syncGroupHeaderState]);
 
-  // Honor explicit focus requests (e.g. clicking a coin or running a command)
+  // Honor explicit focus requests (e.g. clicking a coin, creating a tab, or running a command)
   useEffect(() => {
     if (!focusNodeRequest) return;
     if (focusNodeRequest.seq === lastFocusSeqRef.current) return;
@@ -1343,27 +1233,13 @@ export function DockviewWorkspace({
 
     const api = apiRef.current;
     if (!api) return;
-    const targetPanel =
-      focusNodeRequest.nodeId === primaryRootId
-        ? api.getPanel(CORE_CHART_ID)
-        : api.getPanel(dynamicPanelId(focusNodeRequest.nodeId));
-    targetPanel?.api.setActive();
-  }, [focusNodeRequest, primaryRootId]);
+    api.getPanel(dynamicPanelId(focusNodeRequest.nodeId))?.api.setActive();
+  }, [focusNodeRequest]);
 
   const baseSymbol = poolDetail?.baseToken.symbol ?? activePool?.baseSymbol ?? "SOL";
   const baseMint = poolDetail?.baseToken.address ?? activePool?.baseMint ?? "";
 
   const renderPanelContent = (entry: PortalPanelEntry) => {
-    if (entry.component === "chart") {
-      return (
-        <DockCoinChartPane
-          pool={primaryChartPool}
-          isWatchlisted={isWatchlisted}
-          onToggleWatchlist={onToggleWatchlist}
-        />
-      );
-    }
-
     if (entry.component === "stats") {
       if (!activePool) {
         return (
@@ -1417,13 +1293,8 @@ export function DockviewWorkspace({
           ? entry.params.nodeId
           : extractNodeIdFromPanelId(entry.id) ?? "";
       const node = graph.nodes.find((n) => n.id === nodeId);
-      const resolvedPool =
-        (node?.poolAddress ? poolsByAddress.get(node.poolAddress) : null) ??
-        activePool ??
-        pools[0] ??
-        null;
 
-      if (!node || !resolvedPool) {
+      if (!node) {
         return (
           <div className="h-full w-full p-3">
             <PanelState status="empty" />
@@ -1431,7 +1302,36 @@ export function DockviewWorkspace({
         );
       }
 
-      // Extra coin tabs in Dockview render a clean Chart-only pane (shared right Stats & bottom Trades sync via activePool!)
+      if (node.kind === "new-tab") {
+        return (
+          <NewTabPanel
+            nodeId={node.id}
+            pools={pools}
+            activePool={activePool}
+            aiRunning={aiRunning}
+            isPendingAiTarget={pendingAiNodeId === node.id}
+            onSelectCoin={(p) => onTransformNewTabToPool(node.id, p)}
+            onRunSlashCommand={(cmd) => onTransformNewTabWithSlash(node.id, cmd)}
+            onRunPrompt={(prompt) => onTransformNewTabWithPrompt(node.id, prompt)}
+          />
+        );
+      }
+
+      const resolvedPool =
+        (node.poolAddress ? poolsByAddress.get(node.poolAddress) : null) ??
+        activePool ??
+        pools[0] ??
+        null;
+
+      if (!resolvedPool) {
+        return (
+          <div className="h-full w-full p-3">
+            <PanelState status="loading" />
+          </div>
+        );
+      }
+
+      // Every coin chart tab in Dockview renders a crisp Chart pane (shared Right Verdict & Bottom Trades sync via activePool!)
       if (node.kind === "pool-root") {
         return (
           <DockCoinChartPane
@@ -1484,14 +1384,20 @@ export function DockviewWorkspace({
         .filter((host) => !utilityGroupIds.has(host.groupId))
         .map((host) =>
           createPortal(
-            <DockAddTabPopover
-              activeSymbol={baseSymbol}
-              onOpenCoinPickerForNewTab={onOpenCoinPickerForNewTab}
-              onRunSlashCommand={onRunSlashCommand}
-              onRunPrompt={onRunPrompt}
-              onOpenAiSidebar={onOpenAiSidebar}
-              onResetLayout={handleResetLayoutAction}
-            />,
+            <button
+              type="button"
+              data-testid="dock-add-tab-btn"
+              aria-label={t("Thêm tab mới", "New Tab")}
+              title={t("Thêm tab mới", "New Tab")}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCreateNewTab();
+              }}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/15 bg-surface-1 text-slate-300 transition hover:border-accent/60 hover:bg-surface-3 hover:text-accent"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>,
             host.element,
             host.id
           )

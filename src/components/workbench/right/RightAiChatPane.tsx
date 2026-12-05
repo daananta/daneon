@@ -2,13 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowRight,
   ArrowUp,
   CheckCircle2,
   ExternalLink,
   Loader2,
+  Radar,
+  Scale,
   ShieldCheck,
   Sparkles,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PoolPreset } from "@/lib/types";
@@ -377,12 +379,23 @@ export function RightAiChatPane({
     setTurns((prev) => [...prev.slice(-15), userTurn]);
 
     try {
+      const sanitizedNodes = graphRef.current.nodes.filter(
+        (n) => n.kind !== "new-tab"
+      );
+      const validNodeIds = new Set(sanitizedNodes.map((n) => n.id));
+      const sanitizedGraph: WhiteboardGraphState = {
+        nodes: sanitizedNodes,
+        edges: graphRef.current.edges.filter(
+          (e) => validNodeIds.has(e.source) && validNodeIds.has(e.target)
+        ),
+      };
+
       const res = await fetch("/api/whiteboard-plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt,
-          currentGraph: graphRef.current,
+          currentGraph: sanitizedGraph,
           activePoolAddress: activePoolRef.current || undefined,
           conversationHistory,
           sessionId: sessionIdRef.current || undefined,
@@ -683,87 +696,21 @@ export function RightAiChatPane({
         }`}
       >
         {turns.length === 0 && !submitting ? (
-          <div className="flex flex-1 flex-col items-center justify-center px-3 text-center">
-            <div className="w-full max-w-[308px] space-y-3.5">
+          <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
+            <div className="w-full max-w-[292px] space-y-3">
               <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full border border-border bg-surface-2">
                 <Sparkles className="h-4 w-4 text-accent" aria-hidden="true" />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <h2 className="text-sm font-semibold tracking-tight text-zinc-100">
                   {t("Trợ lý Generative UI DaNeon", "DaNeon Generative UI")}
                 </h2>
                 <p className="text-xs leading-relaxed text-zinc-400">
                   {t(
-                    "Hỏi ngắn về độ an toàn, chia vốn LP/Spot hoặc dòng tiền cá voi để mở Micro-App kiểm chứng toán học.",
-                    "Ask a quick safety, LP/Spot split, or whale flow question to launch a math-verified Micro-App."
+                    "Hỏi ngắn về độ an toàn, chiến lược LP/Spot hoặc chọn nhanh một lối tắt bên dưới để dựng Micro-App kiểm chứng toán học.",
+                    "Ask a quick safety or LP/Spot strategy question, or pick a shortcut below to launch a math-verified Micro-App."
                   )}
                 </p>
-              </div>
-              <div className="space-y-1.5 text-left" data-testid="ai-starter-pills">
-                <button
-                  type="button"
-                  data-testid="ai-starter-verdict"
-                  onClick={() =>
-                    void submitPrompt(
-                      t(
-                        "Vào $2k con này an toàn không?",
-                        "Is $2k into this safe?"
-                      )
-                    )
-                  }
-                  className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
-                >
-                  <span className="truncate">
-                    {t(
-                      "Vào $2k con này an toàn không?",
-                      "Is $2k into this safe?"
-                    )}
-                  </span>
-                  <ArrowRight
-                    className="h-3.5 w-3.5 shrink-0 text-accent"
-                    aria-hidden="true"
-                  />
-                </button>
-                <button
-                  type="button"
-                  data-testid="ai-starter-split"
-                  onClick={() =>
-                    void submitPrompt(
-                      t(
-                        "Chia $10k: 60% Spot + 40% LP",
-                        "Split $10k: 60% Spot + 40% LP"
-                      )
-                    )
-                  }
-                  className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
-                >
-                  <span className="truncate">
-                    {t(
-                      "Chia $10k: 60% Spot + 40% LP",
-                      "Split $10k: 60% Spot + 40% LP"
-                    )}
-                  </span>
-                  <ArrowRight
-                    className="h-3.5 w-3.5 shrink-0 text-accent"
-                    aria-hidden="true"
-                  />
-                </button>
-                <button
-                  type="button"
-                  data-testid="ai-starter-whale"
-                  onClick={() => void submitPrompt("/whale")}
-                  className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
-                >
-                  <span className="truncate">
-                    {t(
-                      "Cá voi đang gom hay xả?",
-                      "Are whales buying or dumping?"
-                    )}
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] text-accent">
-                    /whale
-                  </span>
-                </button>
               </div>
             </div>
           </div>
@@ -1073,7 +1020,7 @@ export function RightAiChatPane({
         </div>
       )}
 
-      {/* Composer + Discreet CoinGecko API Attribution */}
+      {/* 4 One-Click Shortcut Chips + Composer + CoinGecko API Attribution */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -1081,6 +1028,75 @@ export function RightAiChatPane({
         }}
         className="shrink-0 border-t border-border bg-surface-1 p-2.5"
       >
+        <div
+          data-testid="ai-quick-chips"
+          className="mb-2 flex flex-wrap items-center gap-1.5"
+        >
+          <button
+            type="button"
+            data-testid="ai-chip-verdict"
+            disabled={submitting}
+            onClick={() =>
+              void submitPrompt(
+                t(
+                  "Vào $2,000 con này an toàn không?",
+                  "Is $2,000 into this safe?"
+                )
+              )
+            }
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white disabled:opacity-50"
+          >
+            <Zap className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+            <span>{t("Phán quyết nhanh", "Quick Verdict")}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="ai-chip-compare"
+            disabled={submitting}
+            onClick={() => void submitPrompt("/compare $SOL $ETH $JUP")}
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white disabled:opacity-50"
+          >
+            <Scale className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+            <span>{t("So sánh 3 coin", "Compare 3 Coins")}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="ai-chip-whale"
+            disabled={submitting}
+            onClick={() => void submitPrompt("/whale")}
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white disabled:opacity-50"
+          >
+            <Radar className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+            <span>{t("Cá voi & Nến đột biến", "Whales & Spikes")}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="ai-chip-microapp"
+            disabled={submitting}
+            onClick={() => {
+              const starter = t(
+                "Mô phỏng chiến lược LP $5,000 biên độ ±15% trong 30 ngày, tính IL & so sánh HODL",
+                "Simulate a $5,000 ±15% 30d CLMM LP strategy with IL vs HODL"
+              );
+              setInput(starter);
+              requestAnimationFrame(() => {
+                const el = inputRef.current;
+                if (el) {
+                  el.focus();
+                  el.setSelectionRange(0, starter.length);
+                }
+              });
+            }}
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white disabled:opacity-50"
+          >
+            <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+            <span>{t("Tạo Micro-App bằng AI", "Build AI Micro-App")}</span>
+          </button>
+        </div>
+
         <div className="flex items-end gap-2 rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2 focus-within:border-border-focus">
           <textarea
             ref={inputRef}

@@ -132,6 +132,9 @@ export function PanelRenderer({
         />
       );
 
+    case "new-tab":
+      return null;
+
     default:
       return (
         <QuantPanel

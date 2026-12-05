@@ -289,6 +289,13 @@ export const NODE_KIND_META: Record<
     accent: "cyan",
     description: "3 live candlestick charts side-by-side + sortable RSI-14, liquidity & provenance matrix",
   },
+  "new-tab": {
+    shortLabel: "Tab mới",
+    defaultTitle: "Tab mới",
+    idPrefix: "node_newtab",
+    accent: "sky",
+    description: "Arc/Raycast minimalist launcher for Solana charts, slash commands & AI Micro-Apps",
+  },
 };
 
 export interface CustomCalcEvaluation {

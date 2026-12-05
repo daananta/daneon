@@ -20,6 +20,7 @@ const KIND_TO_A2UI_COMPONENT: Record<WhiteboardNodeKind, string> = {
   "genui-app": "WhiteboardDynamicGenUiNode",
   "whale-catalyst": "WhiteboardWhaleCatalystNode",
   "multi-compare": "WhiteboardMultiCompareNode",
+  "new-tab": "NewTabLauncher",
 };
 
 function buildSafeIdMap(graph: WhiteboardGraphState): Map<string, string> {
@@ -110,6 +111,8 @@ function buildNodeComponentDefinition(
         ...baseDef,
         compareConfig: { "@path": `${basePath}/compareConfig` },
       };
+    case "new-tab":
+      return baseDef;
   }
 }
 

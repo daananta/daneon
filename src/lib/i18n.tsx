@@ -68,6 +68,7 @@ export const NODE_KIND_LABELS_I18N: Record<string, { vi: string; en: string }> =
   "genui-app": { vi: "Ứng Dụng AI", en: "AI Micro-App" },
   "whale-catalyst": { vi: "Cá Voi & Nến Đột Biến", en: "Whale & Catalyst" },
   "multi-compare": { vi: "So Sánh Đa Token", en: "Multi-Compare" },
+  "new-tab": { vi: "Tab mới", en: "New Tab" },
 };
 
 const DEFAULT_CONTEXT: LanguageContextValue = {

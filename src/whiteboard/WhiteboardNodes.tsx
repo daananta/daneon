@@ -172,6 +172,8 @@ function NodeKindIcon({
       return <Flame className={className} aria-hidden="true" />;
     case "multi-compare":
       return <BarChart3 className={className} aria-hidden="true" />;
+    case "new-tab":
+      return <Sparkles className={className} aria-hidden="true" />;
   }
 }
 

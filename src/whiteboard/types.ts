@@ -12,7 +12,8 @@ export type WhiteboardNodeKind =
   | "custom-calc"
   | "genui-app"
   | "whale-catalyst"
-  | "multi-compare";
+  | "multi-compare"
+  | "new-tab";
 
 export interface MultiCompareNodeConfig {
   symbols?: string[];
