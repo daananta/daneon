@@ -400,7 +400,7 @@ export function RightAiChatPane({
 
     try {
       const sanitizedNodes = graphRef.current.nodes.filter(
-        (n) => n.kind !== "new-tab"
+        (n) => n.kind !== "new-tab" && n.kind !== "portfolio"
       );
       const validNodeIds = new Set(sanitizedNodes.map((n) => n.id));
       const sanitizedGraph: WhiteboardGraphState = {

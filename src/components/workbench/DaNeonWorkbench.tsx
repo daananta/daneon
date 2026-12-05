@@ -766,6 +766,63 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     requestFocusNode(newId);
   }, [activePool, setGraph, requestFocusNode, t]);
 
+  // Open or focus the dedicated Portfolio ("Danh mục") tab in Dockview
+  const handleOpenPortfolioTab = useCallback(() => {
+    const curState = useWorkbenchStore.getState();
+    const existing = curState.graph.nodes.find((n) => n.kind === "portfolio");
+    if (existing) {
+      requestFocusNode(existing.id);
+      return;
+    }
+    const newId = createUniqueNodeId(
+      "node_portfolio",
+      curState.graph.nodes.map((n) => n.id)
+    );
+    const fallbackPoolAddr =
+      activePool?.address || curState.activePoolAddress || "";
+    setGraph((prev) => ({
+      nodes: [
+        ...prev.nodes,
+        {
+          id: newId,
+          kind: "portfolio",
+          title: t("Danh mục", "Portfolio"),
+          poolAddress: fallbackPoolAddr,
+          collapsed: false,
+          expanded: true,
+          params: { ...DEFAULT_NODE_PARAMS },
+          position: nextRootPosition(prev.nodes),
+        },
+      ],
+      edges: prev.edges,
+    }));
+    requestFocusNode(newId);
+  }, [activePool, setGraph, requestFocusNode, t]);
+
+  const handleOpenPoolChartFromPortfolio = useCallback(
+    (poolAddress: string, symbol: string) => {
+      const cleanAddr = poolAddress.trim();
+      if (cleanAddr) {
+        const matched = poolsByAddress.get(cleanAddr);
+        if (matched) {
+          handleSelectPrimaryPool(matched);
+          return;
+        }
+        handleSelectRelatedPool(cleanAddr, symbol);
+        return;
+      }
+      if (symbol.trim()) {
+        void handleSelectMarketCoin(symbol);
+      }
+    },
+    [
+      poolsByAddress,
+      handleSelectPrimaryPool,
+      handleSelectRelatedPool,
+      handleSelectMarketCoin,
+    ]
+  );
+
   // Ensure center workspace never becomes an empty black void when the last tab closes
   const handleEnsureNewTab = useCallback(() => {
     const curState = useWorkbenchStore.getState();
@@ -1655,6 +1712,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           <DemoAccountButton
             hasConnectedWallet={wallet?.mode === "connected"}
             onSwitchToLiveWallet={() => setWalletOpen(true)}
+            onOpenPortfolioTab={handleOpenPortfolioTab}
           />
 
           <WalletConnectPopover
@@ -1762,10 +1820,14 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               onRunPrompt={handleRunPrompt}
               onSelectNode={handleSelectNode}
               walletAddress={wallet?.address ?? null}
+              walletName={wallet?.walletName ?? null}
+              walletPortfolio={wallet?.portfolio ?? null}
               walletProvider={
                 wallet?.mode === "connected" ? wallet.provider : null
               }
               onOpenWalletConnect={() => setWalletOpen(true)}
+              onOpenPortfolioTab={handleOpenPortfolioTab}
+              onOpenPoolChart={handleOpenPoolChartFromPortfolio}
               isWatchlisted={isWatchlisted}
               onToggleWatchlist={handleToggleWatchlist}
               onSelectRelatedPool={handleSelectRelatedPool}

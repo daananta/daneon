@@ -6,6 +6,7 @@ import {
   CornerDownLeft,
   Layers,
   Loader2,
+  PieChart,
   Search,
   Sparkles,
   Terminal,
@@ -38,6 +39,7 @@ export interface NewTabPanelProps {
   onSelectCoin: (pool: SolanaPool) => void;
   onRunSlashCommand: (cmd: ParsedSlashCommand) => void;
   onRunPrompt: (prompt: string) => void;
+  onOpenPortfolioTab?: () => void;
 }
 
 const BASE58_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -81,6 +83,7 @@ export function NewTabPanel({
   onSelectCoin,
   onRunSlashCommand,
   onRunPrompt,
+  onOpenPortfolioTab,
 }: NewTabPanelProps) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
@@ -584,12 +587,24 @@ export function NewTabPanel({
           )}
         </div>
 
-        {/* 3 Flagship 1-Click AI Starters (Empty Query) */}
+        {/* 3 Flagship 1-Click AI Starters + Portfolio Shortcut (Empty Query) */}
         {trimmed.length === 0 && (
           <section className="space-y-2">
-            <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
               <span>{t("Khởi chạy nhanh AI Micro-App", "1-Click AI Micro-Apps")}</span>
-              <span className="font-mono text-zinc-500">Live · AST Verified</span>
+              {onOpenPortfolioTab ? (
+                <button
+                  type="button"
+                  data-testid="newtab-open-portfolio-btn"
+                  onClick={onOpenPortfolioTab}
+                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/35 bg-accent/10 px-2 py-0.5 font-sans text-[11px] font-semibold normal-case tracking-normal text-accent transition-colors hover:border-accent hover:bg-accent/20"
+                >
+                  <PieChart className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t("Mở tab Danh mục", "Open Portfolio Tab")}</span>
+                </button>
+              ) : (
+                <span className="font-mono text-zinc-500">Live · AST Verified</span>
+              )}
             </div>
             <div
               data-testid="new-tab-ai-starters"

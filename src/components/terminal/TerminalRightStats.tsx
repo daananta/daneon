@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FlaskConical,
   Loader2,
+  PieChart,
   RefreshCw,
   RotateCcw,
   Route,
@@ -31,7 +32,7 @@ import {
 } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
-import { useLiveMintTick } from "@/lib/live-tick-hub";
+import { useLiveMintPrices, useLiveMintTick } from "@/lib/live-tick-hub";
 import {
   computePaperPortfolioStats,
   executePaperBuy,
@@ -99,6 +100,7 @@ export interface TerminalRightStatsProps {
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;
   onOpenWalletConnect?: () => void;
+  onOpenPortfolioTab?: () => void;
   externalSwapAmount?: { amountUsd: number; seq: number } | null;
   allPools?: SolanaPool[];
   className?: string;
@@ -165,6 +167,7 @@ export function TerminalRightStats({
   walletAddress,
   walletProvider,
   onOpenWalletConnect,
+  onOpenPortfolioTab,
   externalSwapAmount = null,
   allPools,
   className,
@@ -257,20 +260,35 @@ export function TerminalRightStats({
   const activeLivePriceUsd =
     liveTick.priceUsd ?? poolDetail?.priceUsd ?? pool?.priceUsd ?? 0;
 
+  const heldPaperEntries = useMemo(
+    () =>
+      Object.values(paperWallet.positions).map((pos) => ({
+        mint: pos.mint,
+        poolAddress: pos.poolAddress,
+      })),
+    [paperWallet.positions]
+  );
+  const livePaperTickPrices = useLiveMintPrices(heldPaperEntries);
+
   const livePricesByMint = useMemo(() => {
     const map: Record<string, number> = {};
     if (allPools) {
       for (const p of allPools) {
-        if (p.baseMint && Number.isFinite(p.priceUsd) && p.priceUsd > 0) {
+        if (p.baseMint && Number.isFinite(p.priceUsd) && p.priceUsd > 0 && !map[p.baseMint]) {
           map[p.baseMint] = p.priceUsd;
         }
+      }
+    }
+    for (const [mint, price] of Object.entries(livePaperTickPrices)) {
+      if (Number.isFinite(price) && price > 0) {
+        map[mint] = price;
       }
     }
     if (baseMint && Number.isFinite(activeLivePriceUsd) && activeLivePriceUsd > 0) {
       map[baseMint] = activeLivePriceUsd;
     }
     return map;
-  }, [allPools, baseMint, activeLivePriceUsd]);
+  }, [allPools, livePaperTickPrices, baseMint, activeLivePriceUsd]);
 
   const paperStats = useMemo(
     () => computePaperPortfolioStats(paperWallet, livePricesByMint),
@@ -873,8 +891,7 @@ export function TerminalRightStats({
         Boolean(receipt.outAmount && /^\d+$/.test(receipt.outAmount) && Number(receipt.outAmount) > 0) &&
         (receipt.ok ||
           (receipt.simulationMode === "public-dry-run" &&
-            receipt.slot !== null &&
-            /InsufficientFunds|AccountNotFound/i.test(receipt.errSummary || "")));
+            receipt.slot !== null));
 
       if (!acceptedByMainnet || !receipt.outAmount) {
         throw new Error(
@@ -1771,20 +1788,36 @@ export function TerminalRightStats({
             data-testid="paper-portfolio-card"
             className="mt-2.5 space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-1 p-2"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-1.5">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                 {t("Tài sản", "Portfolio")}
               </span>
-              <button
-                type="button"
-                data-testid="paper-reset-btn"
-                onClick={handleResetPaperWallet}
-                title={t("Đặt lại về $1,000 USDC", "Reset to $1,000 USDC")}
-                className="nodrag nopan inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
-              >
-                <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                <span>{t("Đặt lại", "Reset")}</span>
-              </button>
+              <div className="flex items-center gap-1">
+                {onOpenPortfolioTab && (
+                  <button
+                    type="button"
+                    data-testid="sidebar-open-portfolio-btn"
+                    onClick={onOpenPortfolioTab}
+                    title={t("Mở tab Danh mục đầy đủ", "Open full Portfolio tab")}
+                    className="nodrag nopan inline-flex items-center gap-1 rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/20"
+                  >
+                    <PieChart className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="whitespace-nowrap">
+                      {t("Mở tab Danh mục", "Portfolio Tab")}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="paper-reset-btn"
+                  onClick={handleResetPaperWallet}
+                  title={t("Đặt lại về $1,000 USDC", "Reset to $1,000 USDC")}
+                  className="nodrag nopan inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span>{t("Đặt lại", "Reset")}</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
@@ -1955,6 +1988,19 @@ export function TerminalRightStats({
               )}
             </details>
           </div>
+        )}
+
+        {/* Quick Portfolio Entry in Real Mode */}
+        {swapMode === "real" && onOpenPortfolioTab && (
+          <button
+            type="button"
+            data-testid="sidebar-open-portfolio-btn"
+            onClick={onOpenPortfolioTab}
+            className="nodrag nopan mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-accent/50 hover:bg-surface-3 hover:text-accent"
+          >
+            <PieChart className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+            <span>{t("Mở tab Danh mục", "Open Portfolio Tab")}</span>
+          </button>
         )}
 
         {/* On-Chain Mainnet Simulation Receipt (Live Wallet dry-run or error) */}

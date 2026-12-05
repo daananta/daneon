@@ -175,6 +175,8 @@ function NodeKindIcon({
       return <BarChart3 className={className} aria-hidden="true" />;
     case "new-tab":
       return <Sparkles className={className} aria-hidden="true" />;
+    case "portfolio":
+      return <PieChart className={className} aria-hidden="true" />;
     case "execution-flow":
       return <Workflow className={className} aria-hidden="true" />;
   }

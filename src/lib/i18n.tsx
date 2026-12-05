@@ -69,6 +69,7 @@ export const NODE_KIND_LABELS_I18N: Record<string, { vi: string; en: string }> =
   "whale-catalyst": { vi: "Cá Voi & Nến Đột Biến", en: "Whale & Catalyst" },
   "multi-compare": { vi: "So Sánh Đa Token", en: "Multi-Compare" },
   "new-tab": { vi: "Tab mới", en: "New Tab" },
+  portfolio: { vi: "Danh mục", en: "Portfolio" },
   "execution-flow": { vi: "Luồng thực thi", en: "Execution Flow" },
 };
 

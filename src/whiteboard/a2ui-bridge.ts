@@ -21,6 +21,7 @@ const KIND_TO_A2UI_COMPONENT: Record<WhiteboardNodeKind, string> = {
   "whale-catalyst": "WhiteboardWhaleCatalystNode",
   "multi-compare": "WhiteboardMultiCompareNode",
   "new-tab": "NewTabLauncher",
+  portfolio: "PortfolioDashboard",
   "execution-flow": "ExecutionFlowPipeline",
 };
 
@@ -113,6 +114,8 @@ function buildNodeComponentDefinition(
         compareConfig: { "@path": `${basePath}/compareConfig` },
       };
     case "new-tab":
+      return baseDef;
+    case "portfolio":
       return baseDef;
     case "execution-flow":
       return {

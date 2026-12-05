@@ -298,6 +298,13 @@ export const NODE_KIND_META: Record<
     accent: "sky",
     description: "Arc/Raycast minimalist launcher for Solana charts, slash commands & AI Micro-Apps",
   },
+  portfolio: {
+    shortLabel: "Danh mục",
+    defaultTitle: "Danh mục",
+    idPrefix: "node_portfolio",
+    accent: "emerald",
+    description: "Visual Solana portfolio allocation, live positions PnL, order history & AI Surgery",
+  },
   "execution-flow": {
     shortLabel: "Execution Flow",
     defaultTitle: "Luồng thực thi",

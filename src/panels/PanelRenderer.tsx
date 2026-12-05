@@ -161,6 +161,7 @@ export function PanelRenderer({
       );
 
     case "new-tab":
+    case "portfolio":
       return null;
 
     default:

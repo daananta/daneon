@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { ChevronDown, RotateCcw, Wallet } from "lucide-react";
+import { ChevronDown, PieChart, RotateCcw, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { formatSignedUsd } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
@@ -13,11 +13,13 @@ import { useWorkbenchStore } from "@/store/workbenchStore";
 export interface DemoAccountButtonProps {
   hasConnectedWallet: boolean;
   onSwitchToLiveWallet: () => void;
+  onOpenPortfolioTab?: () => void;
 }
 
 export function DemoAccountButton({
   hasConnectedWallet,
   onSwitchToLiveWallet,
+  onOpenPortfolioTab,
 }: DemoAccountButtonProps) {
   const { t } = useLanguage();
   const tradingMode = useWorkbenchStore((s) => s.tradingMode);
@@ -195,7 +197,22 @@ export function DemoAccountButton({
             </span>
           </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-1.5">
+          {onOpenPortfolioTab && (
+            <button
+              type="button"
+              data-testid="topbar-open-portfolio-btn"
+              onClick={() => {
+                setOpen(false);
+                onOpenPortfolioTab();
+              }}
+              className="mt-3 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-sky-300"
+            >
+              <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("Mở tab Danh mục", "Open Portfolio Tab")}</span>
+            </button>
+          )}
+
+          <div className="mt-2 grid grid-cols-2 gap-1.5">
             <button
               type="button"
               data-testid="topbar-demo-reset"

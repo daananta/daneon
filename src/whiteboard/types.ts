@@ -15,6 +15,7 @@ export type WhiteboardNodeKind =
   | "whale-catalyst"
   | "multi-compare"
   | "new-tab"
+  | "portfolio"
   | "execution-flow";
 
 export interface MultiCompareNodeConfig {

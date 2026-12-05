@@ -330,7 +330,10 @@ export async function runWalletSurgeryAudit(params: {
     stableBeforeUsd,
     riskySharePct,
     tokenCount: portfolio.tokenCount,
-    token2022Count: portfolio.token2022Count,
+    token2022Count: Math.max(
+      portfolio.token2022Count,
+      auditedTop.filter((h) => h.tokenProgram === "token-2022").length,
+    ),
     redFlagCount,
     topRiskSymbol: topRisk?.symbol ?? "SOL",
     topRiskSharePct: topRisk?.weightPct ?? riskySharePct,

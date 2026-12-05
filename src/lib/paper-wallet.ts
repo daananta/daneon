@@ -219,6 +219,24 @@ export function savePaperWallet(state: PaperWalletState): void {
   }
 }
 
+export function rawAmountToUi(rawAmount: string, decimals: number): number {
+  const safeDec = Math.min(18, Math.max(0, Math.round(decimals)));
+  if (!/^\d+$/.test(rawAmount)) {
+    const parsed = Number(rawAmount);
+    return Number.isFinite(parsed) ? parsed / 10 ** safeDec : 0;
+  }
+  if (safeDec === 0) return Number(rawAmount);
+  const padded = rawAmount.padStart(safeDec + 1, "0");
+  const intPart = padded.slice(0, padded.length - safeDec);
+  const fracPart = padded.slice(padded.length - safeDec);
+  const num = Number(`${intPart}.${fracPart}`);
+  return Number.isFinite(num) ? num : 0;
+}
+
+export function formatInitialDemoUsdc(): string {
+  return `$${INITIAL_PAPER_USDC.toLocaleString("en-US")}`;
+}
+
 export function resetPaperWallet(): PaperWalletState {
   const fresh = createInitialPaperWallet();
   savePaperWallet(fresh);

@@ -17,7 +17,10 @@ import { ChevronDown, ChevronUp, Plus } from "lucide-react";
 import { toast } from "sonner";
 import type { SolanaPool } from "@/lib/types";
 import type { ParsedSlashCommand } from "@/lib/commands";
-import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
+import type {
+  SolanaInjectedProvider,
+  SolanaWalletPortfolio,
+} from "@/lib/solana-wallet-client";
 import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
 import { useWorkbenchStore } from "@/store/workbenchStore";
@@ -28,6 +31,7 @@ import { TerminalRightStats } from "@/components/terminal/TerminalRightStats";
 import { TerminalBottomTabs } from "@/components/terminal/TerminalBottomTabs";
 import { PanelRenderer } from "@/panels/PanelRenderer";
 import { NewTabPanel } from "@/panels/new-tab/NewTabPanel";
+import { PortfolioPanel } from "@/panels/portfolio/PortfolioPanel";
 import type { LivePriceTickEvent } from "@/components/terminal/TradingViewChart";
 
 const TradingViewChart = dynamic(
@@ -151,8 +155,12 @@ export interface DockviewWorkspaceProps {
   onRunPrompt: (prompt: string) => void;
   onSelectNode: (nodeId: string | null) => void;
   walletAddress?: string | null;
+  walletName?: string | null;
+  walletPortfolio?: SolanaWalletPortfolio | null;
   walletProvider?: SolanaInjectedProvider | null;
   onOpenWalletConnect?: () => void;
+  onOpenPortfolioTab?: () => void;
+  onOpenPoolChart?: (poolAddress: string, symbol: string) => void;
   isWatchlisted: (poolAddress: string) => boolean;
   onToggleWatchlist: (pool: SolanaPool) => void;
   onSelectRelatedPool: (poolAddress: string, name?: string) => void;
@@ -192,6 +200,9 @@ function localizeNodeTitle(
   const isVi = locale === "vi";
   if (node.kind === "new-tab") {
     return isVi ? "Tab mới" : "New Tab";
+  }
+  if (node.kind === "portfolio") {
+    return isVi ? "Danh mục" : "Portfolio";
   }
 
   if (node.kind === "pool-root") {
@@ -485,8 +496,12 @@ export function DockviewWorkspace({
   onRunPrompt,
   onSelectNode,
   walletAddress,
+  walletName = null,
+  walletPortfolio = null,
   walletProvider,
   onOpenWalletConnect,
+  onOpenPortfolioTab,
+  onOpenPoolChart,
   isWatchlisted,
   onToggleWatchlist,
   onSelectRelatedPool,
@@ -1452,6 +1467,7 @@ export function DockviewWorkspace({
             walletAddress={walletAddress}
             walletProvider={walletProvider}
             onOpenWalletConnect={onOpenWalletConnect}
+            onOpenPortfolioTab={onOpenPortfolioTab}
             externalSwapAmount={externalSwapAmount}
             allPools={pools}
           />
@@ -1518,6 +1534,29 @@ export function DockviewWorkspace({
             onSelectCoin={(p) => onTransformNewTabToPool(node.id, p)}
             onRunSlashCommand={(cmd) => onTransformNewTabWithSlash(node.id, cmd)}
             onRunPrompt={(prompt) => onTransformNewTabWithPrompt(node.id, prompt)}
+            onOpenPortfolioTab={onOpenPortfolioTab}
+          />
+        );
+      }
+
+      if (node.kind === "portfolio") {
+        return (
+          <PortfolioPanel
+            pools={pools}
+            walletAddress={walletAddress ?? null}
+            walletName={walletName}
+            walletPortfolio={walletPortfolio}
+            onOpenWalletConnect={() => onOpenWalletConnect?.()}
+            onOpenPoolChart={(poolAddr, sym) => {
+              if (onOpenPoolChart) {
+                onOpenPoolChart(poolAddr, sym);
+              } else if (poolAddr) {
+                onSelectRelatedPool(poolAddr, sym);
+              } else {
+                onSelectMarketCoin(sym);
+              }
+            }}
+            onRunAiPrompt={onRunPrompt}
           />
         );
       }

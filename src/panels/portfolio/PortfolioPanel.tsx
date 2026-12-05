@@ -1,0 +1,1120 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+} from "recharts";
+import {
+  ArrowUpRight,
+  BarChart2,
+  ExternalLink,
+  Loader2,
+  PieChart as PieChartIcon,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  Wallet,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  formatSignedPct,
+  formatSignedUsd,
+  formatTokenPrice,
+  formatUsdCompact,
+} from "@/lib/format";
+import { useLanguage } from "@/lib/i18n";
+import { useLiveMintPrices } from "@/lib/live-tick-hub";
+import {
+  executePaperSell,
+  rawAmountToUi,
+  type PaperTradeRecord,
+} from "@/lib/paper-wallet";
+import {
+  PORTFOLIO_USDC_MINT,
+  buildDemoPortfolioAnalytics,
+  buildLivePortfolioAnalytics,
+  type PortfolioAssetGroup,
+  type PortfolioPositionRow,
+} from "@/lib/portfolio-analytics";
+import {
+  buildWalletSurgeryPrompt,
+  shortenSolanaAddress,
+  type SolanaWalletPortfolio,
+} from "@/lib/solana-wallet-client";
+import type { SolanaPool } from "@/lib/types";
+import { useWorkbenchStore } from "@/store/workbenchStore";
+
+export interface PortfolioPanelProps {
+  pools: SolanaPool[];
+  walletAddress: string | null;
+  walletName?: string | null;
+  walletPortfolio: SolanaWalletPortfolio | null;
+  onOpenWalletConnect: () => void;
+  onOpenPoolChart: (poolAddress: string, symbol: string) => void;
+  onRunAiPrompt: (prompt: string) => void;
+}
+
+function formatUsdExact(val: number): string {
+  const abs = Math.abs(val);
+  const whole = Math.abs(abs - Math.round(abs)) < 0.005;
+  return `$${val.toLocaleString("en-US", {
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatPositionPrice(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return "—";
+  if (val < 0.0001) return "<$0.0001";
+  return formatTokenPrice(val);
+}
+
+function formatOrderTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleTimeString("vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function groupLabel(group: PortfolioAssetGroup, isVi: boolean): string {
+  if (group === "stable") return "Stablecoin";
+  if (group === "rwa") return isVi ? "RWA (Vàng / Cổ phiếu)" : "RWA (Gold / Equities)";
+  return "Crypto";
+}
+
+function groupShortTag(group: PortfolioAssetGroup): string {
+  if (group === "stable") return "Stable";
+  if (group === "rwa") return "RWA";
+  return "Crypto";
+}
+
+export function PortfolioPanel({
+  pools,
+  walletAddress,
+  walletName,
+  walletPortfolio,
+  onOpenWalletConnect,
+  onOpenPoolChart,
+  onRunAiPrompt,
+}: PortfolioPanelProps) {
+  const { locale, t } = useLanguage();
+  const isVi = locale === "vi";
+  const tradingMode = useWorkbenchStore((s) => s.tradingMode);
+  const paperWallet = useWorkbenchStore((s) => s.paperWallet);
+  const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
+  const resetPaperWalletState = useWorkbenchStore((s) => s.resetPaperWalletState);
+
+  const [sourceMode, setSourceMode] = useState<"demo" | "live">(() =>
+    tradingMode === "real" && Boolean(walletPortfolio) ? "live" : "demo"
+  );
+  const [sellingMint, setSellingMint] = useState<string | null>(null);
+
+  const poolAddressByMint = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of pools) {
+      if (p.baseMint && p.address && !map[p.baseMint]) {
+        map[p.baseMint] = p.address;
+      }
+    }
+    return map;
+  }, [pools]);
+
+  // Subscribe to live-tick-hub for ALL held tokens (Demo + Live) so prices & PnL tick live!
+  const liveEntries = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ mint: string; poolAddress?: string }> = [];
+    for (const pos of Object.values(paperWallet.positions)) {
+      if (pos.mint && !seen.has(pos.mint)) {
+        seen.add(pos.mint);
+        list.push({
+          mint: pos.mint,
+          poolAddress: pos.poolAddress || poolAddressByMint[pos.mint],
+        });
+      }
+    }
+    for (const h of walletPortfolio?.holdings ?? []) {
+      if (h.mint && h.mint !== PORTFOLIO_USDC_MINT && !seen.has(h.mint)) {
+        const matchedPool = poolAddressByMint[h.mint];
+        if (matchedPool) {
+          seen.add(h.mint);
+          list.push({ mint: h.mint, poolAddress: matchedPool });
+        }
+      }
+    }
+    return list;
+  }, [paperWallet.positions, walletPortfolio?.holdings, poolAddressByMint]);
+
+  const liveTickPrices = useLiveMintPrices(liveEntries);
+
+  const livePricesByMint = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const p of pools) {
+      if (p.baseMint && Number.isFinite(p.priceUsd) && p.priceUsd > 0 && !map[p.baseMint]) {
+        map[p.baseMint] = p.priceUsd;
+      }
+    }
+    for (const [mint, price] of Object.entries(liveTickPrices)) {
+      if (Number.isFinite(price) && price > 0) {
+        map[mint] = price;
+      }
+    }
+    return map;
+  }, [pools, liveTickPrices]);
+
+  const snapshot = useMemo(() => {
+    if (sourceMode === "live") {
+      return buildLivePortfolioAnalytics(
+        walletPortfolio,
+        livePricesByMint,
+        poolAddressByMint
+      );
+    }
+    return buildDemoPortfolioAnalytics(paperWallet, livePricesByMint);
+  }, [sourceMode, walletPortfolio, paperWallet, livePricesByMint, poolAddressByMint]);
+
+  const handleRunAiSurgery = () => {
+    if (sourceMode === "live" && walletAddress) {
+      const prompt = buildWalletSurgeryPrompt(
+        walletAddress,
+        walletName || shortenSolanaAddress(walletAddress),
+        locale
+      );
+      onRunAiPrompt(prompt);
+      return;
+    }
+
+    const breakdownText = snapshot.rows
+      .slice(0, 5)
+      .map((r) => `${r.symbol} ${r.weightPct.toFixed(1)}%`)
+      .join(", ");
+    const prompt = isVi
+      ? `Phẫu thuật Ví Demo ($1K): tổng tài sản ${formatUsdExact(snapshot.totalEquityUsd)} (${breakdownText}). Kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng cú sập -30% cùng thanh trượt tái cân bằng Trước → Sau với Vàng PAXG + USDC.`
+      : `Run Wallet Surgery on Demo Wallet ($1K): total equity ${formatUsdExact(snapshot.totalEquityUsd)} (${breakdownText}). Audit Token-2022 flags, live Jupiter exit slippage, and simulate a -30% crash with Before → After PAXG Gold + USDC rebalance sliders.`;
+    onRunAiPrompt(prompt);
+  };
+
+  const handleQuickDemoSell = async (row: PortfolioPositionRow) => {
+    if (!row.canSellDemo || sellingMint) return;
+    setSellingMint(row.mint);
+    try {
+      const decimals = Number.isInteger(row.decimals) ? row.decimals : 6;
+      const amountRaw = String(Math.max(1, Math.round(row.amount * 10 ** decimals)));
+
+      const res = await fetch("/api/jupiter-simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inputMint: row.mint,
+          outputMint: PORTFOLIO_USDC_MINT,
+          amountRaw,
+          slippageBps: 50,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        outAmount?: string | null;
+        priceImpactPct?: number | null;
+        routeLabels?: string[];
+        slot?: number | null;
+        unitsConsumed?: number | null;
+        errSummary?: string | null;
+        simulationMode?: string;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+
+      // In public dry-run mode (Binance Vault signer), selling a Token-2022 or token not held by
+      // the vault hits ATA/balance errors (e.g. Custom 6025 / 3012 / InsufficientFunds) even though
+      // Jupiter v1 already returned a live Mainnet outAmount + route and Solana RPC simulated at a live slot.
+      const accepted =
+        Boolean(data.outAmount && /^\d+$/.test(data.outAmount) && Number(data.outAmount) > 0) &&
+        (Boolean(data.ok) ||
+          (data.simulationMode === "public-dry-run" &&
+            typeof data.slot === "number"));
+
+      if (!accepted || !data.outAmount) {
+        throw new Error(
+          data.errSummary ||
+            t(
+              "Không xác nhận được tuyến bán qua Jupiter Mainnet",
+              "Failed to verify Jupiter Mainnet sell route"
+            )
+        );
+      }
+
+      const usdcReceived = rawAmountToUi(data.outAmount, 6);
+      const latestPaper = useWorkbenchStore.getState().paperWallet;
+      const exec = executePaperSell(latestPaper, {
+        mint: row.mint,
+        symbol: row.symbol,
+        tokenSold: row.amount,
+        usdcReceived,
+        priceImpactPct: typeof data.priceImpactPct === "number" ? data.priceImpactPct : 0,
+        routeLabels: Array.isArray(data.routeLabels) ? data.routeLabels : [],
+        mainnetSlot: typeof data.slot === "number" ? data.slot : null,
+        unitsConsumed:
+          typeof data.unitsConsumed === "number" ? data.unitsConsumed : null,
+      });
+
+      if (!exec.ok) {
+        throw new Error(exec.error);
+      }
+      setPaperWallet(exec.state);
+      const slotStr =
+        typeof data.slot === "number"
+          ? `Slot #${data.slot.toLocaleString("en-US")}`
+          : "Mainnet";
+      const pnlStr =
+        typeof exec.trade.realizedPnlUsd === "number"
+          ? ` · PnL ${formatSignedUsd(exec.trade.realizedPnlUsd)}`
+          : "";
+      toast.success(
+        t(
+          `Đã bán toàn bộ ${row.symbol} · +${formatUsdExact(exec.trade.outAmountUi)} USDC`,
+          `Sold ${row.symbol} · +${formatUsdExact(exec.trade.outAmountUi)} USDC`
+        ),
+        { description: `${slotStr}${pnlStr}` }
+      );
+    } catch (err) {
+      toast.error(
+        t(`Bán ${row.symbol} thất bại`, `Failed to sell ${row.symbol}`),
+        { description: err instanceof Error ? err.message : undefined }
+      );
+    } finally {
+      setSellingMint(null);
+    }
+  };
+
+  const handleResetDemo = () => {
+    resetPaperWalletState();
+    toast.success(
+      t("Đã đặt lại Ví Demo về $1,000 USDC", "Demo Wallet reset to $1,000 USDC")
+    );
+  };
+
+  const riskBadgeMeta =
+    snapshot.riskLevel === "high"
+      ? {
+          label: t("Cao", "High"),
+          tone: "text-down",
+          pill: "border-down/35 bg-down/10 text-down",
+        }
+      : snapshot.riskLevel === "medium"
+        ? {
+            label: t("Trung bình", "Moderate"),
+            tone: "text-amber-300",
+            pill: "border-amber-400/35 bg-amber-400/10 text-amber-300",
+          }
+        : {
+            label: t("Thấp", "Low"),
+            tone: "text-up",
+            pill: "border-up/35 bg-up/10 text-up",
+          };
+
+  const totalPctSum = useMemo(
+    () =>
+      Number(
+        snapshot.rows.reduce((acc, r) => acc + r.weightPct, 0).toFixed(1)
+      ),
+    [snapshot.rows]
+  );
+
+  const showLiveEmptyState = sourceMode === "live" && !walletPortfolio;
+
+  return (
+    <div
+      data-testid="portfolio-panel"
+      className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
+    >
+      {/* Top Header Bar */}
+      <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-3 text-accent">
+            <PieChartIcon className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+          <h2 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
+            {t("Danh mục tài sản", "Portfolio")}
+          </h2>
+
+          {/* Demo vs Live Wallet Segmented Switcher */}
+          <div
+            role="tablist"
+            aria-label={t("Chọn nguồn ví", "Select wallet source")}
+            className="inline-flex items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sourceMode === "demo"}
+              data-testid="portfolio-mode-demo"
+              onClick={() => setSourceMode("demo")}
+              className={`rounded-[calc(var(--radius-control)-2px)] px-2 py-0.5 font-medium transition-colors ${
+                sourceMode === "demo"
+                  ? "bg-surface-3 text-accent"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {t("Ví Demo ($1K)", "Demo ($1K)")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sourceMode === "live"}
+              data-testid="portfolio-mode-live"
+              onClick={() => setSourceMode("live")}
+              className={`inline-flex items-center gap-1 rounded-[calc(var(--radius-control)-2px)] px-2 py-0.5 font-medium transition-colors ${
+                sourceMode === "live"
+                  ? "bg-surface-3 text-accent"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              <span>{t("Ví thật", "Live Wallet")}</span>
+              {walletAddress && (
+                <span className="hidden font-mono text-[10px] text-zinc-400 @lg:inline">
+                  · {shortenSolanaAddress(walletAddress)}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {sourceMode === "demo" && (
+            <button
+              type="button"
+              data-testid="portfolio-demo-reset-btn"
+              onClick={handleResetDemo}
+              title={t("Đặt lại số dư Demo về $1,000", "Reset Demo balance to $1,000")}
+              className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span className="hidden @xl:inline">{t("Đặt lại $1K", "Reset $1K")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="portfolio-ai-surgery-btn"
+            disabled={showLiveEmptyState}
+            onClick={handleRunAiSurgery}
+            className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 text-[11px] font-semibold text-zinc-950 transition-colors hover:bg-sky-300 disabled:opacity-45"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden @2xl:inline">
+              {t(
+                "Phẫu thuật & Tái cân bằng danh mục bằng AI",
+                "AI Portfolio Surgery & Rebalance"
+              )}
+            </span>
+            <span className="@2xl:hidden">
+              {t("Phẫu thuật AI", "AI Surgery")}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Scrollable Body */}
+      <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto p-3">
+        {showLiveEmptyState ? (
+          <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-3 rounded-[var(--radius-panel)] border border-border bg-surface-0 p-6 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-accent/30 bg-accent/10 text-accent">
+              <Wallet className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div className="max-w-sm space-y-1">
+              <h3 className="text-sm font-semibold text-zinc-100">
+                {t("Chưa kết nối ví Solana thật", "No Live Solana Wallet Connected")}
+              </h3>
+              <p className="text-xs leading-relaxed text-zinc-400">
+                {t(
+                  "Kết nối Phantom / Solflare hoặc chọn ví watch-only (như toly.sol) để xem phân bổ tài sản on-chain và chạy phẫu thuật rủi ro bằng AI.",
+                  "Connect Phantom / Solflare or inspect a watch-only mainnet address (like toly.sol) to visualize live allocation and run AI risk surgery."
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onOpenWalletConnect}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3.5 text-xs font-semibold text-zinc-950 transition hover:bg-sky-300"
+              >
+                <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("Kết nối / Soi ví Solana", "Connect / Watch Wallet")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSourceMode("demo")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 text-xs font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3"
+              >
+                <span>{t("Quay lại Ví Demo ($1K)", "Back to Demo ($1K)")}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-3">
+            {/* Row 1: 4 Overview KPI Cards */}
+            <div
+              data-testid="portfolio-kpi-grid"
+              className="grid grid-cols-2 gap-2.5 @xl:grid-cols-4"
+            >
+              {/* KPI 1: Total Equity */}
+              <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
+                <div className="text-[11px] font-medium text-zinc-400">
+                  {t("Tổng tài sản ($)", "Total Equity ($)")}
+                </div>
+                <div
+                  data-testid="portfolio-kpi-equity"
+                  className="mt-1 font-mono text-base font-semibold tabular-nums text-zinc-50"
+                >
+                  {formatUsdExact(snapshot.totalEquityUsd)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-500">
+                  {t(
+                    `${snapshot.rows.length} tài sản · ${sourceMode === "demo" ? "Giá nhảy live" : walletPortfolio?.rpcSource || "Mainnet RPC"}`,
+                    `${snapshot.rows.length} assets · ${sourceMode === "demo" ? "Live mark-to-market" : walletPortfolio?.rpcSource || "Mainnet RPC"}`
+                  )}
+                </div>
+              </div>
+
+              {/* KPI 2: Net PnL (Demo) or On-Chain Exposure (Live) */}
+              <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
+                <div className="text-[11px] font-medium text-zinc-400">
+                  {sourceMode === "demo"
+                    ? t("Lời/Lỗ ròng (PnL)", "Net PnL ($ & %)")
+                    : t("Tài sản biến động", "Volatile Holdings")}
+                </div>
+                {sourceMode === "demo" ? (
+                  <>
+                    <div
+                      data-testid="portfolio-kpi-pnl"
+                      className={`mt-1 flex items-baseline gap-1.5 font-mono text-base font-semibold tabular-nums ${
+                        (snapshot.totalPnlUsd ?? 0) > 0
+                          ? "text-up"
+                          : (snapshot.totalPnlUsd ?? 0) < 0
+                            ? "text-down"
+                            : "text-zinc-200"
+                      }`}
+                    >
+                      <span>{formatSignedUsd(snapshot.totalPnlUsd ?? 0)}</span>
+                      <span className="text-xs font-medium">
+                        ({formatSignedPct(snapshot.totalPnlPct ?? 0)})
+                      </span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-500">
+                      {t("Vốn gốc:", "Baseline:")} $1,000 ·{" "}
+                      {t("Đã chốt:", "Realized:")}{" "}
+                      {formatSignedUsd(snapshot.realizedPnlUsd ?? 0)}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="mt-1 font-mono text-base font-semibold tabular-nums text-zinc-100">
+                      {formatUsdCompact(snapshot.positionsValueUsd)}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-zinc-500">
+                      {snapshot.token2022Count > 0
+                        ? `${snapshot.token2022Count} Token-2022 · ${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`
+                        : `${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* KPI 3: Available Stablecoin / USDC */}
+              <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
+                <div className="text-[11px] font-medium text-zinc-400">
+                  {t("USDC khả dụng", "Available USDC")}
+                </div>
+                <div
+                  data-testid="portfolio-kpi-usdc"
+                  className="mt-1 flex items-baseline gap-1.5 font-mono text-base font-semibold tabular-nums text-accent"
+                >
+                  <span>{formatUsdExact(snapshot.stableUsd)}</span>
+                  <span className="text-xs font-medium text-zinc-400">
+                    ({snapshot.stablePct.toFixed(1)}%)
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-500">
+                  {t("Đệm thanh khoản & phòng thủ", "Dry powder & cash buffer")}
+                </div>
+              </div>
+
+              {/* KPI 4: Concentration & Portfolio Risk */}
+              <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-zinc-400">
+                  <span className="truncate">
+                    {t("Tập trung & Rủi ro", "Concentration / Risk")}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] font-semibold ${riskBadgeMeta.pill}`}
+                  >
+                    {riskBadgeMeta.label}
+                  </span>
+                </div>
+                <div
+                  data-testid="portfolio-kpi-risk"
+                  className={`mt-1 truncate font-mono text-base font-semibold tabular-nums ${riskBadgeMeta.tone}`}
+                >
+                  {snapshot.topVolatileSymbol
+                    ? `${snapshot.topVolatileSymbol} ${snapshot.topVolatileSharePct.toFixed(1)}%`
+                    : t("100% Tiền mặt", "100% Cash")}
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-500">
+                  {t(
+                    `Biến động ${snapshot.riskySharePct.toFixed(1)}% · RWA ${snapshot.rwaSharePct.toFixed(1)}%`,
+                    `Volatile ${snapshot.riskySharePct.toFixed(1)}% · RWA ${snapshot.rwaSharePct.toFixed(1)}%`
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Row 2: Visual Asset Allocation (Donut Chart + Group Stacked Bar) */}
+            <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+              {/* Left: Asset Allocation Donut Chart + Exact % Legend */}
+              <div
+                data-testid="portfolio-donut-card"
+                className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3"
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-zinc-100">
+                    {t("Phân bổ tài sản chi tiết", "Asset Allocation")}
+                  </span>
+                  <span
+                    data-testid="portfolio-total-pct"
+                    className="rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-zinc-300"
+                  >
+                    {t("Tổng:", "Total:")} {totalPctSum.toFixed(1)}%
+                  </span>
+                </div>
+
+                {snapshot.rows.length === 0 ? (
+                  <div className="flex h-[180px] items-center justify-center text-xs text-zinc-500">
+                    {t("Chưa có tài sản nào.", "No holdings to display.")}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 items-center gap-3 @md:grid-cols-[176px_minmax(0,1fr)]">
+                    <div className="relative mx-auto h-[176px] w-[176px]">
+                      <ResponsiveContainer width="100%" height={176} minWidth={1}>
+                        <PieChart>
+                          <Pie
+                            data={snapshot.rows}
+                            dataKey="valueUsd"
+                            nameKey="symbol"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={52}
+                            outerRadius={78}
+                            paddingAngle={snapshot.rows.length > 1 ? 2 : 0}
+                            stroke="none"
+                            isAnimationActive={false}
+                          >
+                            {snapshot.rows.map((entry) => (
+                              <Cell key={entry.mint} fill={entry.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            contentStyle={{
+                              backgroundColor: "#151b27",
+                              border: "1px solid rgba(255,255,255,0.12)",
+                              borderRadius: 8,
+                              fontSize: 11,
+                            }}
+                            formatter={(value: unknown, _name: unknown, item) => {
+                              const v = typeof value === "number" ? value : Number(value ?? 0);
+                              const row = item?.payload as PortfolioPositionRow | undefined;
+                              return [
+                                `${formatUsdExact(v)} (${(row?.weightPct ?? 0).toFixed(1)}%)`,
+                                row?.symbol ?? "",
+                              ];
+                            }}
+                          />
+                        </PieChart>
+                      </ResponsiveContainer>
+                      {/* Center Donut Readout */}
+                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                        <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                          {t("Tổng", "Total")}
+                        </span>
+                        <span className="font-mono text-xs font-semibold tabular-nums text-zinc-100">
+                          {formatUsdCompact(snapshot.totalEquityUsd)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Crisp Per-Asset Breakdown Legend */}
+                    <div
+                      data-testid="portfolio-donut-legend"
+                      className="daneon-scroll max-h-[176px] space-y-1.5 overflow-y-auto pr-1"
+                    >
+                      {snapshot.rows.map((row) => (
+                        <div
+                          key={row.mint}
+                          className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-1 px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: row.color }}
+                              aria-hidden="true"
+                            />
+                            <span className="shrink-0 font-semibold text-zinc-100">
+                              {row.symbol}
+                            </span>
+                            <span className="hidden shrink-0 rounded bg-surface-2 px-1 py-0.2 text-[10px] text-zinc-400 @2xl:inline">
+                              {groupShortTag(row.group)}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+                            <span className="text-zinc-200">
+                              {row.valueUsd >= 10_000
+                                ? formatUsdCompact(row.valueUsd)
+                                : formatUsdExact(row.valueUsd)}
+                            </span>
+                            <span className="w-11 text-right font-semibold text-zinc-300">
+                              {row.weightPct.toFixed(1)}%
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right: Asset Group Stacked Bar (Stablecoin vs Crypto vs RWA) */}
+              <div
+                data-testid="portfolio-group-card"
+                className="flex flex-col justify-between gap-3 rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3"
+              >
+                <div>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {t("Phân nhóm tài sản", "Asset Class Breakdown")}
+                    </span>
+                    <span className="font-mono text-[10.5px] text-zinc-400">
+                      Stable · Crypto · RWA
+                    </span>
+                  </div>
+
+                  {/* Stacked Horizontal Bar */}
+                  <div className="flex h-3 w-full overflow-hidden rounded-full bg-surface-3">
+                    {snapshot.groups.map((g) => (
+                      <div
+                        key={g.group}
+                        title={`${groupLabel(g.group, isVi)}: ${g.weightPct.toFixed(1)}%`}
+                        style={{
+                          width: `${g.weightPct}%`,
+                          backgroundColor: g.color,
+                        }}
+                        className="h-full transition-[width] duration-200"
+                      />
+                    ))}
+                  </div>
+
+                  {/* 3 Group Rows */}
+                  <div className="mt-3 space-y-2">
+                    {snapshot.groups.map((g) => (
+                      <div
+                        key={g.group}
+                        className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-1 px-2.5 py-2 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: g.color }}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-zinc-200">
+                              {groupLabel(g.group, isVi)}
+                            </div>
+                            <div className="text-[10.5px] text-zinc-500">
+                              {g.count} {t("tài sản", g.count === 1 ? "asset" : "assets")}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right font-mono tabular-nums">
+                          <div className="text-xs font-semibold text-zinc-100">
+                            {formatUsdExact(g.valueUsd)}
+                          </div>
+                          <div className="text-[11px] text-zinc-400">
+                            {g.weightPct.toFixed(1)}%
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Contextual Risk Tip -> 1-Click AI Rebalance */}
+                <div className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 text-[11px]">
+                  <div className="flex min-w-0 items-center gap-1.5 text-zinc-300">
+                    <ShieldAlert
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        snapshot.riskLevel === "high"
+                          ? "text-down"
+                          : snapshot.riskLevel === "medium"
+                            ? "text-amber-300"
+                            : "text-accent"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {snapshot.rwaSharePct === 0 && snapshot.riskySharePct >= 25
+                        ? t(
+                            "0% PAXG — mô phỏng tái cân bằng -30%",
+                            "0% PAXG — simulate -30% rebalance"
+                          )
+                        : t(
+                            "Stress-test -30% & soi Token-2022",
+                            "Stress-test -30% & audit Token-2022"
+                          )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRunAiSurgery}
+                    className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-accent hover:underline"
+                  >
+                    <span>{t("Chạy AI", "Run AI")}</span>
+                    <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Row 3: Detailed Positions Table */}
+            <div
+              data-testid="portfolio-positions-table"
+              className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
+                <span className="text-xs font-semibold text-zinc-100">
+                  {t("Vị thế chi tiết (Positions)", "Detailed Positions")} ({snapshot.rows.length})
+                </span>
+                <span className="text-[11px] text-zinc-400">
+                  {t("Giá cập nhật trực tiếp theo thị trường", "Live market prices synced")}
+                </span>
+              </div>
+              <div className="overflow-x-auto daneon-scroll">
+                <table className="w-full border-collapse text-left font-mono text-[11px] tabular-nums">
+                  <thead className="bg-surface-1 font-sans text-[10.5px] uppercase text-zinc-400">
+                    <tr className="border-b border-border">
+                      <th scope="col" className="whitespace-nowrap px-3 py-2 font-medium">
+                        {t("Tài sản", "Asset")}
+                      </th>
+                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                        {t("Số lượng", "Qty")}
+                      </th>
+                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                        {t("Giá vốn TB", "Avg Entry")}
+                      </th>
+                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                        {t("Giá hiện tại", "Live Price")}
+                      </th>
+                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                        {t("Giá trị ($)", "Value ($)")}
+                      </th>
+                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                        {t("Tỷ trọng", "Weight")}
+                      </th>
+                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                        PnL
+                      </th>
+                      <th scope="col" className="whitespace-nowrap px-3 py-2 text-right font-medium">
+                        {t("Thao tác", "Actions")}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {snapshot.rows.map((row) => {
+                      const isSelling = sellingMint === row.mint;
+                      const pnlVal = row.unrealizedPnlUsd;
+                      const pnlPct = row.unrealizedPnlPct;
+                      const pnlTone =
+                        pnlVal === null || row.group === "stable"
+                          ? "text-zinc-500"
+                          : pnlVal > 0
+                            ? "text-up"
+                            : pnlVal < 0
+                              ? "text-down"
+                              : "text-zinc-300";
+
+                      return (
+                        <tr
+                          key={row.mint}
+                          data-testid={`portfolio-pos-row-${row.symbol}`}
+                          className="transition-colors hover:bg-surface-2/50"
+                        >
+                          <td className="whitespace-nowrap px-3 py-2">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: row.color }}
+                                aria-hidden="true"
+                              />
+                              <span className="font-semibold text-zinc-100">
+                                {row.symbol}
+                              </span>
+                              <span className="rounded bg-surface-2 px-1 py-0.2 font-sans text-[10px] text-zinc-400">
+                                {groupShortTag(row.group)}
+                              </span>
+                              {row.tokenProgram === "token-2022" && (
+                                <span className="rounded border border-amber-400/35 bg-amber-400/10 px-1 py-0.2 text-[9.5px] font-semibold text-amber-300">
+                                  T22
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-200">
+                            {row.amount.toLocaleString("en-US", {
+                              maximumFractionDigits: row.amount >= 100 ? 2 : 5,
+                            })}
+                          </td>
+                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-400">
+                            {row.avgEntryPriceUsd !== null
+                              ? formatPositionPrice(row.avgEntryPriceUsd)
+                              : "—"}
+                          </td>
+                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-100">
+                            {formatPositionPrice(row.livePriceUsd)}
+                          </td>
+                          <td className="whitespace-nowrap px-2.5 py-2 text-right font-semibold text-zinc-100">
+                            {formatUsdExact(row.valueUsd)}
+                          </td>
+                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-300">
+                            {row.weightPct.toFixed(1)}%
+                          </td>
+                          <td className={`whitespace-nowrap px-2.5 py-2 text-right font-medium ${pnlTone}`}>
+                            {pnlVal !== null && row.group !== "stable" ? (
+                              <span>
+                                {formatSignedUsd(pnlVal)}{" "}
+                                <span className="text-[10.5px] opacity-85">
+                                  ({formatSignedPct(pnlPct ?? 0)})
+                                </span>
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-right font-sans">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {row.group !== "stable" && (
+                                <button
+                                  type="button"
+                                  data-testid={`portfolio-open-chart-${row.symbol}`}
+                                  onClick={() =>
+                                    onOpenPoolChart(
+                                      row.poolAddress || poolAddressByMint[row.mint] || "",
+                                      row.symbol
+                                    )
+                                  }
+                                  className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                                >
+                                  <BarChart2 className="h-3 w-3" aria-hidden="true" />
+                                  <span>{t("Mở Chart", "Chart")}</span>
+                                </button>
+                              )}
+                              {row.canSellDemo && (
+                                <button
+                                  type="button"
+                                  data-testid={`portfolio-sell-${row.symbol}`}
+                                  disabled={Boolean(sellingMint)}
+                                  onClick={() => void handleQuickDemoSell(row)}
+                                  className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-down/40 bg-down/10 px-2 text-[11px] font-semibold text-down transition-colors hover:bg-down/20 disabled:opacity-50"
+                                >
+                                  {isSelling && (
+                                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                  )}
+                                  <span>{t("Bán", "Sell")}</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Row 4: Recent Order History */}
+            <div
+              data-testid="portfolio-order-history"
+              className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
+                <span className="text-xs font-semibold text-zinc-100">
+                  {t("Lịch sử giao dịch gần đây", "Recent Order History")}
+                  {sourceMode === "demo" ? ` (${paperWallet.trades.length})` : ""}
+                </span>
+                {sourceMode === "demo" ? (
+                  <span className="font-mono text-[10.5px] text-zinc-400">
+                    Jupiter v1 · Solana Mainnet Slot & CU
+                  </span>
+                ) : (
+                  walletAddress && (
+                    <a
+                      href={`https://solscan.io/account/${walletAddress}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                    >
+                      <span>{t("Xem trên Solscan", "View on Solscan")}</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  )
+                )}
+              </div>
+
+              {sourceMode === "live" ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-4 text-xs text-zinc-400">
+                  <span>
+                    {t(
+                      "Lịch sử giao dịch on-chain của ví thật được tra cứu trực tiếp trên Solscan để đảm bảo đầy đủ chữ ký giao dịch.",
+                      "Full live-wallet transaction signatures are indexed directly on Solscan."
+                    )}
+                  </span>
+                  {walletAddress && (
+                    <a
+                      href={`https://solscan.io/account/${walletAddress}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-border-focus hover:text-accent"
+                    >
+                      <span>Solscan ({shortenSolanaAddress(walletAddress)})</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              ) : paperWallet.trades.length === 0 ? (
+                <div className="px-3 py-5 text-center text-xs text-zinc-500">
+                  {t(
+                    "Chưa có lệnh Demo nào. Hãy mua thử token ở khung Hoán đổi Jupiter bên phải để xem lệnh khớp kèm bằng chứng Mainnet Slot & Compute Units.",
+                    "No Demo orders yet. Place a trade in the Jupiter Swap panel to record fills with live Mainnet Slot & Compute Units proof."
+                  )}
+                </div>
+              ) : (
+                <div className="overflow-x-auto daneon-scroll">
+                  <table className="w-full border-collapse text-left font-mono text-[11px] tabular-nums">
+                    <thead className="bg-surface-1 font-sans text-[10.5px] uppercase text-zinc-400">
+                      <tr className="border-b border-border">
+                        <th scope="col" className="whitespace-nowrap px-2.5 py-2 font-medium">
+                          {t("Thời gian", "Time")}
+                        </th>
+                        <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
+                          {t("Loại", "Side")}
+                        </th>
+                        <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
+                          {t("Cặp & Số lượng", "Pair & Fill")}
+                        </th>
+                        <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
+                          {t("Giá trị", "Notional")}
+                        </th>
+                        <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
+                          {t("Tuyến Jupiter", "Route")}
+                        </th>
+                        <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
+                          {t("Trượt", "Impact")}
+                        </th>
+                        <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                          {t("Mainnet Slot", "Mainnet Slot")}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {paperWallet.trades.slice(0, 20).map((tr: PaperTradeRecord) => (
+                        <tr
+                          key={tr.id}
+                          className="transition-colors hover:bg-surface-2/50"
+                        >
+                          <td className="whitespace-nowrap px-2.5 py-2 text-zinc-400">
+                            {formatOrderTime(tr.timestamp)}
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-2 font-sans">
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                tr.side === "buy"
+                                  ? "border-up/35 bg-up/10 text-up"
+                                  : "border-down/35 bg-down/10 text-down"
+                              }`}
+                            >
+                              {tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-2 text-zinc-200">
+                            <span>
+                              {tr.inAmountUi.toLocaleString("en-US", {
+                                maximumFractionDigits: tr.inSymbol === "USDC" ? 2 : 4,
+                              })}{" "}
+                              {tr.inSymbol} →{" "}
+                              <strong className="text-zinc-50">
+                                {tr.outAmountUi.toLocaleString("en-US", {
+                                  maximumFractionDigits: tr.outSymbol === "USDC" ? 2 : 4,
+                                })}{" "}
+                                {tr.outSymbol}
+                              </strong>
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
+                            <div>{formatUsdExact(tr.notionalUsd)}</div>
+                            {typeof tr.realizedPnlUsd === "number" && (
+                              <div
+                                className={`text-[10px] ${
+                                  tr.realizedPnlUsd >= 0 ? "text-up" : "text-down"
+                                }`}
+                              >
+                                PnL {formatSignedUsd(tr.realizedPnlUsd)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-2 font-sans text-zinc-300">
+                            {tr.routeLabels.length > 0
+                              ? tr.routeLabels.slice(0, 2).join(" → ")
+                              : "Jupiter Direct"}
+                          </td>
+                          <td
+                            className={`whitespace-nowrap px-2 py-2 text-right ${
+                              tr.priceImpactPct >= 1
+                                ? "text-amber-300"
+                                : "text-zinc-300"
+                            }`}
+                          >
+                            {tr.priceImpactPct.toFixed(2)}%
+                          </td>
+                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-300">
+                            <div>
+                              {tr.mainnetSlot !== null
+                                ? `#${tr.mainnetSlot.toLocaleString("en-US")}`
+                                : "Mainnet"}
+                            </div>
+                            {tr.unitsConsumed !== null && (
+                              <div className="text-[10px] text-accent">
+                                {tr.unitsConsumed.toLocaleString("en-US")} CU
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default PortfolioPanel;

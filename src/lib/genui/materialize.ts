@@ -149,6 +149,9 @@ export function buildReasoningForKind(
     case "new-tab": {
       return "New Tab Launcher";
     }
+    case "portfolio": {
+      return "Portfolio Dashboard";
+    }
   }
 }
 

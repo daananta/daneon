@@ -398,7 +398,7 @@ export function customCalcTitleForMode(mode: CustomCalcConfig["mode"]): string {
 export function inferFollowUpNodeKind(
   lower: string,
   hasActiveGenUi = false,
-): Exclude<WhiteboardNodeKind, "new-tab"> {
+): Exclude<WhiteboardNodeKind, "new-tab" | "portfolio"> {
   if (isGenUiModificationPrompt(lower) || isQuickVerdictPrompt(lower)) {
     return "genui-app";
   }
