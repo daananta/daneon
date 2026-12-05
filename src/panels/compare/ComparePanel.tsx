@@ -223,7 +223,7 @@ function CompareMiniChartCard({
               src={pool.baseImageUrl}
               alt={pool.baseSymbol}
               referrerPolicy="no-referrer"
-              className="h-6 w-6 shrink-0 rounded-full border border-border bg-surface-2 object-cover"
+              className="h-6 w-6 shrink-0 rounded-full border border-white/15 bg-zinc-200/15 object-cover"
             />
           ) : (
             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-surface-2 font-mono text-[11px] font-bold text-zinc-200">
@@ -317,10 +317,15 @@ export function ComparePanel({
 }: ComparePanelProps) {
   const { t, tk } = useLanguage();
   const symbolsKey = symbols && symbols.length > 0 ? symbols.join(",") : "";
+  const [selectedPreset, setSelectedPreset] = useState<
+    "top" | "rwa" | "ai-meme" | null
+  >(null);
+  const activePreset = selectedPreset ?? preset ?? "top";
   const cacheKey = useMemo(() => {
-    const list = symbolsKey ? symbolsKey.split(",") : undefined;
-    return buildMultiCompareQuery({ symbols: list, preset });
-  }, [symbolsKey, preset]);
+    const list =
+      !selectedPreset && symbolsKey ? symbolsKey.split(",") : undefined;
+    return buildMultiCompareQuery({ symbols: list, preset: activePreset });
+  }, [selectedPreset, symbolsKey, activePreset]);
 
   const [sortKey, setSortKey] = useState<CompareSortKey>("volume24hUsd");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
@@ -337,9 +342,10 @@ export function ComparePanel({
   } = useQuery<MultiCompareResponse | null, Error>({
     queryKey: ["multi-compare", cacheKey],
     queryFn: () => {
-      const list = symbolsKey ? symbolsKey.split(",") : undefined;
+      const list =
+        !selectedPreset && symbolsKey ? symbolsKey.split(",") : undefined;
       return fetchMultiCompareCached(
-        { symbols: list, preset },
+        { symbols: list, preset: activePreset },
         { force: false }
       );
     },
@@ -490,8 +496,12 @@ export function ComparePanel({
 
   const handleForceRefresh = async () => {
     try {
-      const list = symbolsKey ? symbolsKey.split(",") : undefined;
-      await fetchMultiCompareCached({ symbols: list, preset }, { force: true });
+      const list =
+        !selectedPreset && symbolsKey ? symbolsKey.split(",") : undefined;
+      await fetchMultiCompareCached(
+        { symbols: list, preset: activePreset },
+        { force: true }
+      );
       await refetch();
     } catch (err) {
       toast.error(
@@ -500,10 +510,15 @@ export function ComparePanel({
     }
   };
 
-  const headerTitle =
-    title ||
-    data?.title ||
-    t("So sánh thị trường Solana", "Solana Multi-Token Compare");
+  const headerTitle = selectedPreset
+    ? selectedPreset === "rwa"
+      ? t("So sánh RWA & Vàng Solana", "Solana RWA & Gold Compare")
+      : selectedPreset === "ai-meme"
+        ? t("So sánh Top Memecoin AI", "Solana AI Memes Compare")
+        : t("So sánh Top Solana", "Top Solana Compare")
+    : title ||
+      data?.title ||
+      t("So sánh thị trường Solana", "Solana Multi-Token Compare");
 
   const columns: ReadonlyArray<{
     key: CompareSortKey;
@@ -539,6 +554,40 @@ export function ComparePanel({
           <h3 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
             {headerTitle}
           </h3>
+          <div
+            role="tablist"
+            aria-label={t("Chọn nhóm so sánh", "Select comparison preset")}
+            className="nodrag nopan hidden items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px] @[560px]:inline-flex"
+          >
+            {(
+              [
+                { key: "top", label: "Top" },
+                { key: "rwa", label: "RWA" },
+                { key: "ai-meme", label: "AI Meme" },
+              ] as const
+            ).map((opt) => {
+              const isAct = (!symbolsKey || Boolean(selectedPreset)) && activePreset === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={isAct}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedPreset(opt.key);
+                  }}
+                  className={`rounded-[calc(var(--radius-control)-2px)] px-2 py-0.5 font-medium transition-colors ${
+                    isAct
+                      ? "bg-surface-3 text-accent"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="nodrag nopan flex shrink-0 items-center gap-1">

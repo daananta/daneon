@@ -39,6 +39,8 @@ export interface CrossTimelineEvent {
   sentiment: "bullish" | "bearish" | "neutral";
   title: string;
   detail: string;
+  titleEn?: string;
+  detailEn?: string;
   source: "coingecko" | "geckoterminal" | "solscan" | "x-live";
   href: string;
 }
@@ -595,6 +597,10 @@ function buildTimeline(params: {
       windowTrades.length > 0
         ? ` · Tape ${windowTrades.length} lệnh (Mua ${fmtUsdShort(winBuy)} / Bán ${fmtUsdShort(winSell)})`
         : ` · ${fmtPriceShort(spike.open)} → ${fmtPriceShort(spike.close)}`;
+    const flowNoteEn =
+      windowTrades.length > 0
+        ? ` · ${windowTrades.length} tape txns (Buy ${fmtUsdShort(winBuy)} / Sell ${fmtUsdShort(winSell)})`
+        : ` · ${fmtPriceShort(spike.open)} → ${fmtPriceShort(spike.close)}`;
 
     events.push({
       id: `spike-${spike.id}`,
@@ -604,6 +610,8 @@ function buildTimeline(params: {
       sentiment: spike.direction === "up" ? "bullish" : "bearish",
       title: `Nến #${spike.id} ${signedPct} · Vol ${spike.volRatio.toFixed(1)}× TB`,
       detail: `KL nến ${fmtUsdShort(spike.volume)}${flowNote}`,
+      titleEn: `Candle #${spike.id} ${signedPct} · Vol ${spike.volRatio.toFixed(1)}× avg`,
+      detailEn: `Candle Vol ${fmtUsdShort(spike.volume)}${flowNoteEn}`,
       source: "geckoterminal",
       href: links.geckoTerminalUrl,
     });
@@ -632,6 +640,8 @@ function buildTimeline(params: {
       sentiment: whale.netUsd >= 0 ? "bullish" : "neutral",
       title: `Ví #${whale.rank} (${shortAddr(whale.address)}) gom ròng ${fmtUsdShort(whale.netUsd)}`,
       detail: `${whale.buyCount} lệnh mua (${whale.shareOfBuyFlowPct}% dòng tiền mua) · TB ${fmtPriceShort(whale.avgPriceUsd)}`,
+      titleEn: `Whale #${whale.rank} (${shortAddr(whale.address)}) net buy ${fmtUsdShort(whale.netUsd)}`,
+      detailEn: `${whale.buyCount} buys (${whale.shareOfBuyFlowPct}% of buy flow) · Avg ${fmtPriceShort(whale.avgPriceUsd)}`,
       source: "solscan",
       href: whale.solscanUrl,
     });
@@ -640,14 +650,18 @@ function buildTimeline(params: {
   if (sentimentUpPct !== null || categories.length > 0) {
     const catStr = categories.slice(0, 3).join(" · ");
     const parts: string[] = [];
+    const partsEn: string[] = [];
     if (sentimentUpPct !== null) {
       parts.push(`Tâm lý CoinGecko: ${sentimentUpPct.toFixed(0)}% tích cực`);
+      partsEn.push(`CoinGecko Sentiment: ${sentimentUpPct.toFixed(0)}% bullish`);
     }
     if (athChangePct !== null && Number.isFinite(athChangePct)) {
       parts.push(`Cách ATH ${athChangePct.toFixed(1)}%`);
+      partsEn.push(`From ATH ${athChangePct.toFixed(1)}%`);
     }
     if (catStr) {
       parts.push(catStr);
+      partsEn.push(catStr);
     }
 
     events.push({
@@ -664,6 +678,8 @@ function buildTimeline(params: {
           : "neutral",
       title: `Tín hiệu CoinGecko · $${baseSymbol}`,
       detail: parts.join(" · "),
+      titleEn: `CoinGecko Signal · $${baseSymbol}`,
+      detailEn: partsEn.join(" · "),
       source: "coingecko",
       href: links.coingeckoUrl,
     });
@@ -676,6 +692,8 @@ function buildTimeline(params: {
     sentiment: "neutral",
     title: `Kiểm chứng trực tiếp $${baseSymbol} trên X Live`,
     detail: `Mở luồng bài đăng thời gian thực cho $${baseSymbol} Solana để đối chiếu tin tức cùng nhịp nến & dòng tiền ví lớn.`,
+    titleEn: `Verify $${baseSymbol} live on X`,
+    detailEn: `Open real-time $${baseSymbol} Solana social feed to cross-check news catalysts against candle spikes & whale flow.`,
     source: "x-live",
     href: links.xLiveUrl,
   });

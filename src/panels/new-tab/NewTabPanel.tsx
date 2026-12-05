@@ -615,12 +615,12 @@ export function NewTabPanel({
                   id: "multi-pool-3k",
                   icon: Layers,
                   title: t(
-                    "Tìm 3 chiến lược $3K (lỗ tối đa $300)",
+                    "3 chiến lược $3K (lỗ ≤ $300)",
                     "3 $3K Strategies ($300 Max Loss)"
                   ),
                   subtitle: t(
-                    "Quét SOL/JUP + PAXG + USDC",
-                    "Scan Crypto + PAXG + USDC"
+                    "Crypto LP + PAXG + USDC",
+                    "Crypto LP + PAXG + USDC"
                   ),
                   prompt: t(
                     "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool uy tín đề xuất 3 phương án giúp tôi",
@@ -631,12 +631,12 @@ export function NewTabPanel({
                   id: "backtest-90d",
                   icon: TrendingUp,
                   title: t(
-                    "Backtest 90 ngày thật: LP SOL vs HODL",
-                    "Real 90d Backtest: SOL LP vs HODL"
+                    "Backtest 90n: LP SOL vs HODL",
+                    "90d Backtest: SOL LP vs HODL"
                   ),
                   subtitle: t(
                     "90 nến ngày CoinGecko Pro",
-                    "90 real CoinGecko Pro candles"
+                    "90d CoinGecko Pro OHLCV"
                   ),
                   prompt: t(
                     "Backtest 90 ngày lịch sử thật CoinGecko Pro cho chiến lược LP SOL/USDC ±15% vốn $5,000 so với giữ Spot HODL",
@@ -652,12 +652,12 @@ export function NewTabPanel({
                         `Wallet Surgery (${shortenSolanaAddress(walletAddress)})`
                       )
                     : t(
-                        "Phẫu thuật & tái cân bằng ví (toly.sol / Ví đang nối)",
-                        "Wallet Surgery (toly.sol / Connected)"
+                        "Phẫu thuật & tái cân bằng ví",
+                        "Wallet Surgery & Rebalance"
                       ),
                   subtitle: t(
-                    "Token-2022 · Trượt giá · Trước → Sau",
-                    "Token-2022 · Slippage · Before → After"
+                    "Token-2022 · Trước → Sau",
+                    "Token-2022 · Before → After"
                   ),
                   prompt: walletAddress
                     ? t(

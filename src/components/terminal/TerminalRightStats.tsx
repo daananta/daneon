@@ -990,13 +990,18 @@ export function TerminalRightStats({
   const effectiveUpdatedAt =
     updatedAt ?? (intelQuery.dataUpdatedAt || lastFetchedAt || null);
   const formattedCreatedDate = formatUtcShortDate(poolCreatedAt, locale);
-  const routeLabelText =
-    jupiterQuote?.routePlan && jupiterQuote.routePlan.length > 0
-      ? jupiterQuote.routePlan
-          .slice(0, 2)
-          .map((h) => h.dexLabel)
-          .join(" → ")
-      : (poolDetail?.dexName ?? pool?.dexName ?? t("Trực tiếp", "Direct"));
+  const routeLabelText = (() => {
+    const plan = jupiterQuote?.routePlan;
+    if (plan && plan.length > 0) {
+      const labels = plan.map((h) => h.dexLabel.trim()).filter(Boolean);
+      const unique = Array.from(new Set(labels));
+      if (unique.length === 1 && labels.length > 1) {
+        return `${unique[0]} (${labels.length} hops)`;
+      }
+      return unique.slice(0, 2).join(" → ");
+    }
+    return poolDetail?.dexName ?? pool?.dexName ?? t("Trực tiếp", "Direct");
+  })();
 
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
     return [

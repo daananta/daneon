@@ -51,8 +51,8 @@ export const DEMO_WATCH_WALLETS: ReadonlyArray<{
   address: string;
 }> = [
   {
-    label: "toly.sol (Solana Co-Founder)",
-    tag: "SOL · BONK · Token-2022",
+    label: "toly.sol · Co-Founder",
+    tag: "SOL · BONK · T22",
     address: "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY",
   },
   {

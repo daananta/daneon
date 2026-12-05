@@ -434,24 +434,39 @@ export function buildExecutionFlowFromGenUi(params: {
       ...jitoLink,
     });
   } else if (isRwaGoldStrategy) {
-    const goldWeightVar = pickVar(["goldWeightPct", "hedgeAllocPct", "paxgWeightPct"]);
-    const mainWeightVar = pickVar(["nvdaxWeightPct", "rwaWeightPct", "mainWeightPct", "equityWeightPct"]);
+    const hasBalancedMultiPoolVars =
+      hasVar("balLpCapitalUsd") && hasVar("balGoldCapitalUsd");
+    const goldWeightVar = pickVar([
+      "balGoldWeightPct",
+      "goldWeightPct",
+      "hedgeAllocPct",
+      "paxgWeightPct",
+    ]);
+    const mainWeightVar = pickVar([
+      "balLpWeightPct",
+      "nvdaxWeightPct",
+      "rwaWeightPct",
+      "mainWeightPct",
+      "equityWeightPct",
+    ]);
     const paxgPctMatch = prompt.match(/(\d{1,2})\s*%\s*(?:vàng\s*)?(?:paxg|gold|vàng)/i);
     const parsedPaxgFrac = paxgPctMatch
       ? Math.max(0.05, Math.min(0.95, Number(paxgPctMatch[1]) / 100))
       : 0.3;
     const parsedMainFrac = Number((1 - parsedPaxgFrac).toFixed(4));
 
-    const mainFormula =
-      capitalVar && mainWeightVar
+    const mainFormula = hasBalancedMultiPoolVars
+      ? "balLpCapitalUsd"
+      : capitalVar && mainWeightVar
         ? `${capitalVar} * (${mainWeightVar} / 100)`
         : capitalVar && goldWeightVar
           ? `${capitalVar} * (max(100 - ${goldWeightVar}, 0) / 100)`
           : capitalVar
             ? `${capitalVar} * ${parsedMainFrac}`
             : undefined;
-    const paxgFormula =
-      capitalVar && goldWeightVar
+    const paxgFormula = hasBalancedMultiPoolVars
+      ? "balGoldCapitalUsd"
+      : capitalVar && goldWeightVar
         ? `${capitalVar} * (${goldWeightVar} / 100)`
         : capitalVar && mainWeightVar
           ? `${capitalVar} * (max(100 - ${mainWeightVar}, 0) / 100)`

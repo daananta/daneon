@@ -400,18 +400,29 @@ async function resolveAiMemePools(): Promise<SolanaPool[]> {
 }
 
 async function resolveRwaPools(): Promise<SolanaPool[]> {
-  const [rwaRes, extraRes] = await Promise.allSettled([
+  const [rwaRes, tslaRes, paxgRes] = await Promise.allSettled([
     fetchSolanaPools("", "rwa"),
     resolvePoolForSymbol("TSLAx"),
+    resolvePoolForSymbol("PAXG"),
   ]);
 
   const basePools = rwaRes.status === "fulfilled" ? rwaRes.value.pools : [];
-  const extra =
-    extraRes.status === "fulfilled" && extraRes.value ? [extraRes.value] : [];
-  const merged = [...basePools, ...extra].sort(
-    (a, b) => b.volume24hUsd - a.volume24hUsd
+  const extras: SolanaPool[] = [];
+  if (paxgRes.status === "fulfilled" && paxgRes.value) extras.push(paxgRes.value);
+  if (tslaRes.status === "fulfilled" && tslaRes.value) extras.push(tslaRes.value);
+  const cleanQuotes = new Set(["USDC", "USDT", "SOL", "WSOL", "USDG", "PYUSD"]);
+  const merged = [...basePools, ...extras]
+    .filter((p) => cleanQuotes.has(p.quoteSymbol.trim().toUpperCase()))
+    .sort((a, b) => b.volume24hUsd - a.volume24hUsd);
+
+  // Ensure flagship tokenized gold (PAXG) is always represented alongside top tokenized equities
+  const topPaxg = merged.find((p) => p.baseSymbol.toUpperCase() === "PAXG");
+  const topEquities = dedupeDistinctTokens(
+    merged.filter((p) => p.baseSymbol.toUpperCase() !== "PAXG"),
+    topPaxg ? 2 : 3
   );
-  return dedupeDistinctTokens(merged, 3);
+  const combined = topPaxg ? [...topEquities, topPaxg] : topEquities;
+  return dedupeDistinctTokens(combined, 3);
 }
 
 async function resolveTopPools(): Promise<SolanaPool[]> {

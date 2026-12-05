@@ -19,7 +19,7 @@ export function formatTokenPrice(price: number): string {
   if (price >= 1) return `$${price.toFixed(2)}`;
   if (price >= 0.01) return `$${price.toFixed(4)}`;
   if (price >= 0.00001) return `$${price.toFixed(6)}`;
-  return `$${price.toExponential(2)}`;
+  return "<$0.00001";
 }
 
 export function formatSignedPct(value: number): string {

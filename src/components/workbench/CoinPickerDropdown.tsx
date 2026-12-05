@@ -355,9 +355,8 @@ export function CoinPickerDropdown({
     if (trimmed.length > 0 && !trimmed.startsWith("/")) {
       const seen = new Set<string>();
       const merged: SolanaPool[] = [];
-      const localSearchPool =
-        activeTab === "watchlist" ? watchlistedPools : allDedupedPools;
-      for (const p of localSearchPool) {
+      // Always search globally across all pools (even if Watchlist tab is active!) so users never hit false empty states
+      for (const p of allDedupedPools) {
         const hay =
           `${p.baseSymbol} ${p.quoteSymbol} ${p.name} ${p.dexName} ${p.address}`.toLowerCase();
         if (hay.includes(trimmed) && !seen.has(p.address)) {
@@ -365,7 +364,7 @@ export function CoinPickerDropdown({
           merged.push(p);
         }
       }
-      if (activeTab !== "watchlist" && searchRemoteQuery.data) {
+      if (searchRemoteQuery.data) {
         for (const p of searchRemoteQuery.data) {
           const hay =
             `${p.baseSymbol} ${p.quoteSymbol} ${p.name} ${p.dexName} ${p.address}`.toLowerCase();

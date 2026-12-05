@@ -575,7 +575,7 @@ export function TerminalBottomTabs({
                 type="text"
                 value={walletFilter}
                 onChange={(e) => setWalletFilter(e.target.value)}
-                placeholder={t("Lọc ví...", "Filter wallet")}
+                placeholder={compactMode ? t("Lọc ví...", "Wallet...") : t("Lọc ví...", "Filter wallet")}
                 className={`nodrag nopan h-6 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none ${
                   compactMode ? "w-28 @[1040px]:w-36" : "w-36 sm:w-44"
                 }`}

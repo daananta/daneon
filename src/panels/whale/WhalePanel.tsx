@@ -334,6 +334,28 @@ function SpikeCandlestickChart({
             })}
 
             <text
+              x={geom.padX}
+              y={geom.height - 8}
+              textAnchor="start"
+              fontSize="10"
+              fill="#64748b"
+              fontFamily="monospace"
+            >
+              {geom.bars.length > 0 ? formatShortTime(geom.bars[0].time) : ""}
+            </text>
+            <text
+              x={geom.width / 2}
+              y={geom.height - 8}
+              textAnchor="middle"
+              fontSize="10"
+              fill="#64748b"
+              fontFamily="monospace"
+            >
+              {geom.bars.length > 2
+                ? formatShortTime(geom.bars[Math.floor(geom.bars.length / 2)].time)
+                : ""}
+            </text>
+            <text
               x={geom.width - geom.padX}
               y={14}
               textAnchor="end"
@@ -371,8 +393,10 @@ function TimelineCard({
   highlighted: boolean;
   onSelectSpike: (spikeId: number) => void;
 }) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
   const isSpikeEvent = ev.kind === "spike" && ev.spikeId !== undefined;
+  const displayTitle = locale === "en" && ev.titleEn ? ev.titleEn : ev.title;
+  const displayDetail = locale === "en" && ev.detailEn ? ev.detailEn : ev.detail;
   const sentimentLabel =
     ev.sentiment === "bullish"
       ? "text-up"
@@ -402,7 +426,7 @@ function TimelineCard({
             </span>
           )}
           <span className={`truncate text-xs font-semibold ${sentimentLabel}`}>
-            {ev.title}
+            {displayTitle}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -426,7 +450,7 @@ function TimelineCard({
         </div>
       </div>
       <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-zinc-400">
-        {ev.detail}
+        {displayDetail}
       </p>
     </div>
   );
@@ -507,19 +531,18 @@ function WhaleRankCard({
           <ExternalLink className="h-3 w-3" aria-hidden="true" />
         </a>
         {onInspect && (
-          <UiTooltip content={t("Soi ví này", "Inspect wallet")}>
-            <button
-              type="button"
-              aria-label={t("Soi ví này", "Inspect wallet")}
-              onClick={(e) => {
-                e.stopPropagation();
-                onInspect(whale.address);
-              }}
-              className="nodrag nopan flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
-            >
-              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </UiTooltip>
+          <button
+            type="button"
+            aria-label={t("Soi ví này", "Inspect wallet")}
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspect(whale.address);
+            }}
+            className="nodrag nopan inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+          >
+            <Wallet className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{t("Soi ví", "Inspect")}</span>
+          </button>
         )}
       </div>
     </div>

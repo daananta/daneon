@@ -329,6 +329,50 @@ export function PortfolioPanel({
     [snapshot.rows]
   );
 
+  // Pure Crypto % (excludes RWA so "Crypto X% · RWA Y%" is crystal clear and non-overlapping)
+  const pureCryptoSharePct = useMemo(
+    () =>
+      Number(
+        (
+          snapshot.groups.find((g) => g.group === "crypto")?.weightPct ?? 0
+        ).toFixed(1)
+      ),
+    [snapshot.groups]
+  );
+
+  // Group long tail beyond top 5 into an explicit "Khác (N)" / "Others (N)" slice so Donut & Legend always total 100.0%
+  const donutRows = useMemo(() => {
+    if (snapshot.rows.length <= 5) return snapshot.rows;
+    const head = snapshot.rows.slice(0, 5);
+    const tail = snapshot.rows.slice(5);
+    const tailVal = tail.reduce((acc, r) => acc + r.valueUsd, 0);
+    const tailWeight = Number(
+      tail.reduce((acc, r) => acc + r.weightPct, 0).toFixed(1)
+    );
+    return [
+      ...head,
+      {
+        mint: "__others__",
+        symbol: isVi ? `Khác (${tail.length})` : `Others (${tail.length})`,
+        group: "crypto" as const,
+        amount: tail.length,
+        avgEntryPriceUsd: null,
+        livePriceUsd: 0,
+        valueUsd: tailVal,
+        weightPct: tailWeight,
+        unrealizedPnlUsd: null,
+        unrealizedPnlPct: null,
+        color: "#64748b",
+        canSellDemo: false,
+      },
+    ];
+  }, [snapshot.rows, isVi]);
+
+  const displayedToken2022Count = useMemo(
+    () => snapshot.rows.filter((r) => r.tokenProgram === "token-2022").length,
+    [snapshot.rows]
+  );
+
   const showLiveEmptyState = sourceMode === "live" && !walletPortfolio;
 
   return (
@@ -520,9 +564,11 @@ export function PortfolioPanel({
                       {formatUsdCompact(snapshot.positionsValueUsd)}
                     </div>
                     <div className="mt-0.5 text-[11px] text-zinc-500">
-                      {snapshot.token2022Count > 0
-                        ? `${snapshot.token2022Count} Token-2022 · ${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`
-                        : `${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`}
+                      {displayedToken2022Count > 0
+                        ? `${displayedToken2022Count}/${snapshot.rows.length} Token-2022 · ${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`
+                        : snapshot.token2022Count > 0
+                          ? `${snapshot.token2022Count}/${walletPortfolio?.tokenCount ?? snapshot.token2022Count} ${t("mint T22", "T22 mints")} · ${snapshot.riskySharePct.toFixed(1)}%`
+                          : `${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`}
                     </div>
                   </>
                 )}
@@ -551,7 +597,7 @@ export function PortfolioPanel({
               <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
                 <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-zinc-400">
                   <span className="truncate">
-                    {t("Rủi ro tập trung", "Concentration Risk")}
+                    {t("Rủi ro tập trung", "Risk Level")}
                   </span>
                   <span
                     className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] font-semibold ${riskBadgeMeta.pill}`}
@@ -568,10 +614,7 @@ export function PortfolioPanel({
                     : t("100% Tiền mặt", "100% Cash")}
                 </div>
                 <div className="mt-0.5 text-[11px] text-zinc-500">
-                  {t(
-                    `Biến động ${snapshot.riskySharePct.toFixed(1)}% · RWA ${snapshot.rwaSharePct.toFixed(1)}%`,
-                    `Volatile ${snapshot.riskySharePct.toFixed(1)}% · RWA ${snapshot.rwaSharePct.toFixed(1)}%`
-                  )}
+                  {`Crypto ${pureCryptoSharePct.toFixed(1)}% · RWA ${snapshot.rwaSharePct.toFixed(1)}%`}
                 </div>
               </div>
             </div>
@@ -605,18 +648,18 @@ export function PortfolioPanel({
                       <ResponsiveContainer width="100%" height={176} minWidth={1}>
                         <PieChart>
                           <Pie
-                            data={snapshot.rows}
+                            data={donutRows}
                             dataKey="valueUsd"
                             nameKey="symbol"
                             cx="50%"
                             cy="50%"
                             innerRadius={52}
                             outerRadius={78}
-                            paddingAngle={snapshot.rows.length > 1 ? 2 : 0}
+                            paddingAngle={donutRows.length > 1 ? 2 : 0}
                             stroke="none"
                             isAnimationActive={false}
                           >
-                            {snapshot.rows.map((entry) => (
+                            {donutRows.map((entry) => (
                               <Cell key={entry.mint} fill={entry.color} />
                             ))}
                           </Pie>
@@ -652,9 +695,9 @@ export function PortfolioPanel({
                     {/* Crisp Per-Asset Breakdown Legend */}
                     <div
                       data-testid="portfolio-donut-legend"
-                      className="daneon-scroll max-h-[176px] space-y-1.5 overflow-y-auto pr-1"
+                      className="daneon-scroll max-h-[188px] space-y-1.5 overflow-y-auto pr-1"
                     >
-                      {snapshot.rows.map((row) => (
+                      {donutRows.map((row) => (
                         <div
                           key={row.mint}
                           className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-1 px-2.5 py-1.5 text-xs"
@@ -814,22 +857,22 @@ export function PortfolioPanel({
                       <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
                         {t("Số lượng", "Qty")}
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                      <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[680px]:table-cell">
                         {t("Giá vốn TB", "Avg Entry")}
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
-                        {t("Giá hiện tại", "Live Price")}
+                      <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
+                        {t("Giá hiện tại", "Price")}
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
-                        {t("Giá trị ($)", "Value ($)")}
+                      <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
+                        {t("Giá trị ($)", "Value")}
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                      <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         {t("Tỷ trọng", "Weight")}
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                      <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         PnL
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-3 py-2 text-right font-medium">
+                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
                         {t("Thao tác", "Actions")}
                       </th>
                     </tr>
@@ -879,21 +922,21 @@ export function PortfolioPanel({
                               maximumFractionDigits: row.amount >= 100 ? 2 : 5,
                             })}
                           </td>
-                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-400">
+                          <td className="hidden whitespace-nowrap px-2 py-2 text-right text-zinc-400 @[680px]:table-cell">
                             {row.avgEntryPriceUsd !== null
                               ? formatPositionPrice(row.avgEntryPriceUsd)
                               : "—"}
                           </td>
-                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-100">
+                          <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
                             {formatPositionPrice(row.livePriceUsd)}
                           </td>
-                          <td className="whitespace-nowrap px-2.5 py-2 text-right font-semibold text-zinc-100">
+                          <td className="whitespace-nowrap px-2 py-2 text-right font-semibold text-zinc-100">
                             {formatUsdExact(row.valueUsd)}
                           </td>
-                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-300">
+                          <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-300">
                             {row.weightPct.toFixed(1)}%
                           </td>
-                          <td className={`whitespace-nowrap px-2.5 py-2 text-right font-medium ${pnlTone}`}>
+                          <td className={`whitespace-nowrap px-2 py-2 text-right font-medium ${pnlTone}`}>
                             {pnlVal !== null && row.group !== "stable" ? (
                               <span>
                                 {formatSignedUsd(pnlVal)}{" "}

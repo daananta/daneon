@@ -1640,14 +1640,14 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               onChange={(e) => setQuickAskInput(e.target.value)}
               disabled={aiRunning}
               placeholder={t(
-                'Hỏi nhanh: "Vào $2k con này an toàn không?" hoặc /compare, /whale...',
-                'Quick ask: "Is $2k into this safe?" or /compare, /whale...'
+                "Hỏi AI nhanh hoặc gõ /compare, /whale...",
+                "Quick ask AI or type /compare, /whale..."
               )}
               aria-label={t(
                 "Hỏi nhanh AI hoặc chạy lệnh Generative UI",
                 "Quick ask AI or run Generative UI command"
               )}
-              className="h-full min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
+              className="h-full min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:outline-none disabled:opacity-60"
             />
             <button
               type="submit"
@@ -1758,11 +1758,11 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </div>
       </header>
 
-      {/* Dismissible <1280px Desktop-Recommended Banner */}
+      {/* Dismissible <1024px Desktop-Recommended Banner */}
       {!viewportBannerDismissed && (
         <div
           role="status"
-          className="hidden max-[1279px]:flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5 text-[11px] text-zinc-200"
+          className="hidden max-[1023px]:flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5 text-[11px] text-zinc-200"
         >
           <div className="flex min-w-0 items-center gap-2">
             <Monitor className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />

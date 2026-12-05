@@ -978,7 +978,17 @@ export function ExecutionFlowPanel({
                             ({shortenProgramId(res.verifiedProgramId)})
                           </span>
                         )}
-                        {res.programsInvoked.slice(0, 4).map((prog) => (
+                        {res.programsInvoked
+                          .filter((prog) => {
+                            const primary = (
+                              res.verifiedProgramName ||
+                              PROTOCOL_DISPLAY_LABELS[res.protocol] ||
+                              ""
+                            ).toLowerCase();
+                            return !res.verifiedProgramId || prog.toLowerCase() !== primary;
+                          })
+                          .slice(0, 4)
+                          .map((prog) => (
                           <span
                             key={prog}
                             className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-zinc-300"

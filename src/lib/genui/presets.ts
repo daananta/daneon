@@ -711,10 +711,10 @@ export function buildClmmLpVsHodlSpec(
             positiveWhen: "gt0",
           },
           {
-            label: isVi ? "LP so với Mua Spot" : "LP vs 100% Spot",
-            formula: "lpTotalUsd - spot100Usd",
-            format: "usd_signed",
-            positiveWhen: "gt0",
+            label: isVi ? "Giá sàn khung (Pa)" : "Lower Bound (Pa)",
+            formula: "pa",
+            format: "price",
+            positiveWhen: "neutral",
           },
         ],
       },
@@ -814,7 +814,7 @@ export function buildClmmLpVsHodlSpec(
           },
           {
             key: "hodlNet",
-            label: "HODL (tỷ lệ đầu)",
+            label: isVi ? "HODL (tỷ lệ đầu)" : "HODL (Initial Split)",
             formula: "hodlNetPnlUsd",
             color: "amber",
           },
@@ -1217,7 +1217,7 @@ export function buildMultiPoolLossBudgetSpec(
     ? `${primarySym}/${quoteSym} + ${secSym}/${quoteSym} (±22%) + ${goldSym} + USDC`
     : `${primarySym}/${quoteSym} (±22%) + ${goldSym} + USDC`;
   const aggPoolsLabel = secSym
-    ? `${primarySym}/${quoteSym} + ${secSym}/${quoteSym} (±12%) + ${goldSym}`
+    ? `${primarySym}/${quoteSym} + ${secSym}/${quoteSym} (±12%) + ${goldSym} + USDC`
     : `${primarySym}/${quoteSym} (±12%) + ${goldSym} + USDC`;
 
   const spec: GenUiAppSpec = {

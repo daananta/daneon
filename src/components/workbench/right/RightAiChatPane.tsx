@@ -728,12 +728,12 @@ export function RightAiChatPane({
         id: "multi-pool-3k",
         icon: Layers,
         title: t(
-          "Tìm 3 chiến lược $3K (lỗ tối đa $300)",
-          "Find 3 $3K Strategies (Max $300 Loss)"
+          "3 chiến lược $3K (lỗ tối đa $300)",
+          "3 $3K Strategies ($300 Max Loss)"
         ),
         subtitle: t(
-          "Quét SOL/JUP + Vàng PAXG + USDC theo trần chịu lỗ",
-          "Scan Solana + PAXG Gold + USDC fitted to loss cap"
+          "Quét Crypto LP + Vàng PAXG + USDC",
+          "Scan Crypto LP + PAXG Gold + USDC"
         ),
         prompt: t(
           "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool uy tín đề xuất 3 phương án giúp tôi",
@@ -744,12 +744,12 @@ export function RightAiChatPane({
         id: "backtest-90d",
         icon: TrendingUp,
         title: t(
-          `Backtest 90 ngày thật: LP ${activeBaseSymbol} vs HODL`,
+          `Backtest 90n thật: LP ${activeBaseSymbol} vs HODL`,
           `Real 90d Backtest: ${activeBaseSymbol} LP vs HODL`
         ),
         subtitle: t(
-          "Chạy lại 90 nến ngày thật CoinGecko Pro từng ngày",
-          "Replay 90 real CoinGecko Pro daily candles live"
+          "90 nến ngày thật CoinGecko Pro",
+          "90 live CoinGecko Pro daily bars"
         ),
         prompt: t(
           `Backtest 90 ngày lịch sử thật CoinGecko Pro cho chiến lược LP ${activePairLabel} ±15% vốn $5,000 so với giữ Spot HODL`,
@@ -761,16 +761,16 @@ export function RightAiChatPane({
         icon: Wallet,
         title: walletAddress
           ? t(
-              `Phẫu thuật & tái cân bằng ví (${walletShortLabel})`,
-              `Wallet Surgery & Rebalance (${walletShortLabel})`
+              `Phẫu thuật ví (${walletShortLabel})`,
+              `Wallet Surgery (${walletShortLabel})`
             )
           : t(
-              "Phẫu thuật & tái cân bằng ví (toly.sol / Ví đang nối)",
-              "Wallet Surgery & Rebalance (toly.sol / Connected)"
+              "Phẫu thuật & tái cân bằng ví",
+              "Wallet Surgery & Rebalance"
             ),
         subtitle: t(
-          "Soi Token-2022, trượt giá thoát Jupiter & Trước → Sau",
-          "Audit Token-2022, Jupiter exit slippage & Before → After"
+          "Soi Token-2022, trượt giá & Trước → Sau",
+          "Token-2022, slippage & Before → After"
         ),
         prompt: walletAddress
           ? t(
@@ -1156,7 +1156,7 @@ export function RightAiChatPane({
               "What would you like me to analyze?"
             )}
             aria-label={t("Nhập câu hỏi hoặc lệnh AI", "Enter AI prompt or slash command")}
-            className="min-h-[40px] max-h-28 w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
+            className="min-h-[40px] max-h-28 w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:outline-none disabled:opacity-60"
           />
 
           <div className="mt-2 flex items-center justify-between gap-2 pt-1">

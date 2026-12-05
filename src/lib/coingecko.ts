@@ -520,10 +520,18 @@ export async function fetchSolanaPools(
       }
     } else {
       // Curated presets (top-solana, rwa, meme): strictly exclude suspicious pools & cap duplicate pairs
+      const cleanRwaQuotes = new Set(["USDC", "USDT", "SOL", "WSOL", "USDG", "PYUSD"]);
       const cleanCurated = taggedPools
-        .filter((p) => !p.suspiciousFlags || p.suspiciousFlags.length === 0)
+        .filter((p) => {
+          if (p.suspiciousFlags && p.suspiciousFlags.length > 0) return false;
+          if (preset === "rwa") {
+            const q = p.quoteSymbol.trim().toUpperCase();
+            if (!cleanRwaQuotes.has(q)) return false;
+          }
+          return true;
+        })
         .sort((a, b) => b.volume24hUsd - a.volume24hUsd);
-      const maxPerPair = preset === "rwa" ? 3 : preset === "meme" ? 1 : 2;
+      const maxPerPair = preset === "rwa" ? 2 : preset === "meme" ? 1 : 2;
       pools = deduplicateCuratedPairs(cleanCurated, maxPerPair, 18);
     }
 

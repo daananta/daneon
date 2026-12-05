@@ -75,9 +75,9 @@ body {
   background-position: 0 0, 8px 8px;
 }
 
-/* Consistent Keyboard Focus Ring (inside @layer base so Tailwind focus:outline-none on composite inputs works cleanly) */
+/* Consistent Keyboard Focus Ring for interactive controls (composite inputs manage focus via container border) */
 @layer base {
-  :is(button, a, input, select, textarea, [role="tab"], [role="button"], [tabindex]):focus-visible {
+  :is(button, a, select, [role="tab"], [role="button"], [tabindex]):focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
