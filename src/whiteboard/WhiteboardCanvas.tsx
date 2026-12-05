@@ -87,23 +87,23 @@ function buildFlowEdges(
         type: MarkerType.ArrowClosed,
         width: 14,
         height: 14,
-        color: isHighlighted ? "#0284c7" : "#64748b",
+        color: isHighlighted ? "#0284c7" : "#475569",
       },
       style: {
-        stroke: isHighlighted ? "#0284c7" : "#64748b",
-        strokeWidth: isHighlighted ? 1.8 : 1.35,
+        stroke: isHighlighted ? "#0284c7" : "#475569",
+        strokeWidth: isHighlighted ? 1.9 : 1.45,
       },
       labelStyle: {
-        fill: isHighlighted ? "#0284c7" : "#334155",
+        fill: isHighlighted ? "#0284c7" : "#1e293b",
         fontSize: 11,
         fontWeight: 500,
       },
       labelBgStyle: {
         fill: "#ffffff",
-        fillOpacity: 0.96,
+        fillOpacity: 0.94,
         stroke: isHighlighted
-          ? "rgba(2, 132, 199, 0.35)"
-          : "rgba(15, 23, 42, 0.12)",
+          ? "rgba(2, 132, 199, 0.4)"
+          : "rgba(15, 23, 42, 0.18)",
         strokeWidth: 1,
       },
       labelBgPadding: [6, 3] as [number, number],
@@ -708,7 +708,7 @@ function WhiteboardCanvasInner({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`relative h-full w-full bg-white transition-colors ${
+      className={`relative h-full w-full bg-[var(--whiteboard-bg,#e6eaf0)] transition-colors ${
         isDragOver ? "ring-2 ring-inset ring-sky-500/40" : ""
       }`}
     >
@@ -725,26 +725,35 @@ function WhiteboardCanvasInner({
         fitViewOptions={fitViewOptions}
         minZoom={0.18}
         maxZoom={1.5}
-        className="bg-white"
+        className="bg-[var(--whiteboard-bg,#e6eaf0)]"
         deleteKeyCode={["Backspace", "Delete"]}
       >
         <Background
-          variant={BackgroundVariant.Dots}
-          color="#cbd5e1"
-          bgColor="#ffffff"
-          gap={20}
-          size={1.25}
+          id="grid-minor"
+          variant={BackgroundVariant.Lines}
+          color="rgba(0, 0, 0, 0.11)"
+          bgColor="#e6eaf0"
+          gap={28}
+          lineWidth={1}
+        />
+        <Background
+          id="grid-major"
+          variant={BackgroundVariant.Lines}
+          color="rgba(0, 0, 0, 0.22)"
+          bgColor="transparent"
+          gap={112}
+          lineWidth={1}
         />
 
         <Controls
           position="bottom-left"
           showInteractive={false}
-          className="!mb-4 !ml-4 !overflow-hidden !rounded-[var(--radius-panel)] !border !border-slate-200 !bg-white/95 !shadow-sm backdrop-blur-md [&>button]:!border-b [&>button]:!border-slate-200 [&>button]:!bg-transparent [&>button]:!text-slate-700 [&>button:hover]:!bg-slate-100 [&>button:hover]:!text-sky-600 [&>button:last-child]:!border-b-0"
+          className="!mb-4 !ml-4 !overflow-hidden !rounded-[var(--radius-panel)] !border !border-slate-300/80 !bg-white/90 !shadow-sm backdrop-blur-md [&>button]:!border-b [&>button]:!border-slate-300/80 [&>button]:!bg-transparent [&>button]:!text-slate-700 [&>button:hover]:!bg-slate-100 [&>button:hover]:!text-sky-600 [&>button:last-child]:!border-b-0"
         />
 
         {graph.nodes.length > 0 && (
           <Panel position="top-left" className="!m-3">
-            <div className="flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-2 py-1 text-slate-800 shadow-sm backdrop-blur-md">
+            <div className="flex items-center gap-1 rounded-full border border-slate-300/80 bg-white/90 px-2 py-1 text-slate-800 shadow-sm backdrop-blur-md">
               <UiTooltip content={t("Sắp xếp", "Auto-Layout")}>
                 <button
                   type="button"
@@ -756,7 +765,7 @@ function WhiteboardCanvasInner({
                 </button>
               </UiTooltip>
 
-              <span className="h-3.5 w-px bg-slate-200" />
+              <span className="h-3.5 w-px bg-slate-300/80" />
 
               <div ref={demoMenuRef} className="relative">
                 <button
@@ -775,7 +784,7 @@ function WhiteboardCanvasInner({
                 </button>
 
                 {demoMenuOpen && (
-                  <div className="absolute left-0 top-full z-30 mt-2 w-72 rounded-[var(--radius-panel)] border border-slate-200 bg-white/95 p-1.5 text-slate-800 shadow-lg backdrop-blur-md">
+                  <div className="absolute left-0 top-full z-30 mt-2 w-72 rounded-[var(--radius-panel)] border border-slate-300/80 bg-white/95 p-1.5 text-slate-800 shadow-lg backdrop-blur-md">
                     {onLoadDemoFlow && (
                       <div className="flex flex-col gap-0.5">
                         {demoFlowItems.map((flow) => (
@@ -832,7 +841,7 @@ function WhiteboardCanvasInner({
                 )}
               </div>
 
-              <span className="h-3.5 w-px bg-slate-200" />
+              <span className="h-3.5 w-px bg-slate-300/80" />
 
               <UiTooltip content={t("Đặt lại", "Reset")}>
                 <button
@@ -845,7 +854,7 @@ function WhiteboardCanvasInner({
                 </button>
               </UiTooltip>
 
-              <span className="h-3.5 w-px bg-slate-200" />
+              <span className="h-3.5 w-px bg-slate-300/80" />
 
               <ZoomLevelBadge />
             </div>
@@ -855,7 +864,7 @@ function WhiteboardCanvasInner({
 
       {graph.nodes.length === 0 && !isDragOver && (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
-          <p className="rounded-full border border-slate-200 bg-white/95 px-4 py-2 text-xs font-medium text-slate-600 shadow-sm backdrop-blur-sm">
+          <p className="rounded-full border border-slate-300/80 bg-white/90 px-4 py-2 text-xs font-medium text-slate-700 shadow-sm backdrop-blur-sm">
             {t(
               "Nhấn ⌘K để mở coin hoặc hỏi AI bên phải.",
               "Press ⌘K to open a coin or ask AI on the right."

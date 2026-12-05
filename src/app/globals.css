@@ -260,10 +260,10 @@ dialog.daneon-dialog::backdrop {
   --dv-tab-font-size: 12px;
   --dv-border-radius: 0px;
   --dv-tab-margin: 0;
-  --dv-sash-color: transparent;
-  --dv-active-sash-color: var(--accent);
+  --dv-sash-color: var(--surface-0);
+  --dv-active-sash-color: rgba(56, 189, 248, 0.18);
   --dv-active-sash-transition-duration: 0.12s;
-  --dv-active-sash-transition-delay: 0.08s;
+  --dv-active-sash-transition-delay: 0s;
   --dv-spacing-padding: 0px;
   --dv-tab-border-radius: 0px;
   --dv-sash-border-radius: 0px;
@@ -289,44 +289,139 @@ dialog.daneon-dialog::backdrop {
   outline: none;
 }
 
-.dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash {
-  transition: background-color 120ms ease;
+.dockview-theme-daneon .dv-split-view-container.dv-separator-border > .dv-view-container > .dv-view:not(:first-child)::before {
+  display: none;
 }
 
-/* Crisp White Whiteboard React Flow Theme (Dark Obsidian Cards Float on White Canvas) */
+/* Tactile Hyperliquid-style Resize Drag Bars (8px physical gap + centered 3-dot grip) */
+.dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash {
+  box-sizing: border-box;
+  z-index: 25;
+  background-color: var(--surface-0);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+/* Top/Bottom split -> Horizontal drag bar with centered horizontal 3-dot grip (• • •) */
+.dockview-theme-daneon .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash {
+  width: 100%;
+  height: 8px;
+  margin-top: -2px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.dockview-theme-daneon .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash.dv-enabled {
+  cursor: row-resize;
+}
+
+.dockview-theme-daneon .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: 9999px;
+  transform: translate(-50%, -50%);
+  background-color: rgba(148, 163, 184, 0.72);
+  box-shadow:
+    -7px 0 0 rgba(148, 163, 184, 0.72),
+    7px 0 0 rgba(148, 163, 184, 0.72);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+  pointer-events: none;
+}
+
+/* Left/Right split -> Vertical drag bar with centered vertical 3-dot grip (⋮) */
+.dockview-theme-daneon .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash {
+  height: 100%;
+  width: 8px;
+  margin-left: -2px;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+
+.dockview-theme-daneon .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash.dv-enabled {
+  cursor: col-resize;
+}
+
+.dockview-theme-daneon .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: 9999px;
+  transform: translate(-50%, -50%);
+  background-color: rgba(148, 163, 184, 0.72);
+  box-shadow:
+    0 -7px 0 rgba(148, 163, 184, 0.72),
+    0 7px 0 rgba(148, 163, 184, 0.72);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+  pointer-events: none;
+}
+
+/* Active / Hover highlight */
+.dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash:not(.dv-disabled):hover,
+.dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash:not(.dv-disabled):active,
+.dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash.dv-active {
+  background-color: rgba(56, 189, 248, 0.18);
+  border-color: var(--border-focus);
+}
+
+.dockview-theme-daneon .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash:not(.dv-disabled):hover::after,
+.dockview-theme-daneon .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash:not(.dv-disabled):active::after,
+.dockview-theme-daneon .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash.dv-active::after {
+  background-color: var(--accent);
+  box-shadow:
+    -7px 0 0 var(--accent),
+    7px 0 0 var(--accent);
+}
+
+.dockview-theme-daneon .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:not(.dv-disabled):hover::after,
+.dockview-theme-daneon .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:not(.dv-disabled):active::after,
+.dockview-theme-daneon .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash.dv-active::after {
+  background-color: var(--accent);
+  box-shadow:
+    0 -7px 0 var(--accent),
+    0 7px 0 var(--accent);
+}
+
+/* Matte Off-White Drafting-Paper Whiteboard React Flow Theme (Black Grid + Dark Obsidian Cards) */
 .react-flow {
-  --whiteboard-bg: #ffffff;
-  --whiteboard-surface: #f8fafc;
-  --whiteboard-dot: #cbd5e1;
-  --whiteboard-control-bg: rgba(255, 255, 255, 0.94);
+  --whiteboard-bg: #e6eaf0;
+  --whiteboard-surface: #f1f5f9;
+  --whiteboard-grid-line: rgba(0, 0, 0, 0.11);
+  --whiteboard-grid-major: rgba(0, 0, 0, 0.22);
+  --whiteboard-control-bg: rgba(255, 255, 255, 0.92);
   --whiteboard-control-hover: #f1f5f9;
-  --whiteboard-control-border: rgba(15, 23, 42, 0.12);
+  --whiteboard-control-border: rgba(15, 23, 42, 0.18);
   --whiteboard-control-text: #334155;
   --whiteboard-control-text-hover: #0f172a;
-  --whiteboard-edge: #64748b;
+  --whiteboard-edge: #475569;
   --whiteboard-accent: #0284c7;
 
   --xy-background-color-default: var(--whiteboard-bg);
-  --xy-background-pattern-dots-color-default: var(--whiteboard-dot);
+  --xy-background-pattern-lines-color-default: var(--whiteboard-grid-line);
   --xy-edge-stroke-default: var(--whiteboard-edge);
   --xy-edge-stroke-selected-default: var(--whiteboard-accent);
   --xy-connectionline-stroke-default: var(--whiteboard-accent);
   --xy-handle-background-color-default: #ffffff;
-  --xy-handle-border-color-default: #64748b;
+  --xy-handle-border-color-default: #475569;
   --xy-controls-button-background-color-default: var(--whiteboard-control-bg);
   --xy-controls-button-background-color-hover-default: var(--whiteboard-control-hover);
   --xy-controls-button-color-default: var(--whiteboard-control-text);
   --xy-controls-button-color-hover-default: var(--whiteboard-control-text-hover);
   --xy-controls-button-border-color-default: var(--whiteboard-control-border);
-  --xy-controls-box-shadow-default: 0 4px 16px rgba(15, 23, 42, 0.08);
+  --xy-controls-box-shadow-default: 0 4px 16px rgba(15, 23, 42, 0.1);
   --xy-minimap-background-color-default: var(--whiteboard-surface);
-  --xy-minimap-mask-background-color-default: rgba(15, 23, 42, 0.08);
+  --xy-minimap-mask-background-color-default: rgba(15, 23, 42, 0.1);
   --xy-minimap-node-background-color-default: #1e293b;
   --xy-attribution-background-color-default: rgba(255, 255, 255, 0.88);
   --xy-edge-label-background-color-default: #ffffff;
-  --xy-edge-label-color-default: #334155;
-  --xy-selection-background-color-default: rgba(2, 132, 199, 0.08);
-  --xy-selection-border-default: 1px dashed rgba(2, 132, 199, 0.6);
+  --xy-edge-label-color-default: #1e293b;
+  --xy-selection-background-color-default: rgba(2, 132, 199, 0.1);
+  --xy-selection-border-default: 1px dashed rgba(2, 132, 199, 0.65);
   --xy-resize-background-color-default: var(--whiteboard-accent);
   background-color: var(--whiteboard-bg);
 }

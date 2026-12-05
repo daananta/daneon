@@ -278,6 +278,8 @@ export function DockviewWorkspace({
           id: CORE_CHART_ID,
           component: "chart",
           title: chartTitle,
+          minimumWidth: 320,
+          minimumHeight: 200,
         });
 
         const statsPanel = api.addPanel({
@@ -286,6 +288,7 @@ export function DockviewWorkspace({
           title: statsTitle,
           position: { referencePanel: chartPanel, direction: "right" },
           initialWidth: statsW,
+          minimumWidth: 280,
         });
 
         const tradesPanel = api.addPanel({
@@ -294,6 +297,8 @@ export function DockviewWorkspace({
           title: tradesTitle,
           position: { referencePanel: chartPanel, direction: "below" },
           initialHeight: tradesH,
+          minimumWidth: 320,
+          minimumHeight: 140,
         });
 
         // Re-sync any existing dynamic AI/Slash nodes into the top-left tab strip
@@ -332,6 +337,12 @@ export function DockviewWorkspace({
     if (!el) return;
 
     const api = createDockview(el, {
+      theme: {
+        name: "daneon",
+        className: "dockview-theme-daneon",
+        colorScheme: "dark",
+        gap: 8,
+      },
       proportionalLayout: true,
       disableFloatingGroups: false,
       createComponent: ({ id, name }) => {
@@ -625,6 +636,7 @@ export function DockviewWorkspace({
               dexLabel={dexLabel}
               spotPrice={spotPrice}
               onLivePriceTick={handleLivePriceTick}
+              enableWheelZoom={true}
             />
           </div>
         </div>

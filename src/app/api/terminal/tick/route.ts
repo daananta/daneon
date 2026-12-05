@@ -136,6 +136,21 @@ async function resolveMintDecimals(mint: string): Promise<number | null> {
   return null;
 }
 
+function isExcessiveJupiterImpact(
+  rawImpact: string | number | null | undefined
+): boolean {
+  if (rawImpact === null || rawImpact === undefined || rawImpact === "") {
+    return false;
+  }
+  const n = Number(rawImpact);
+  if (!Number.isFinite(n)) return false;
+  const abs = Math.abs(n);
+  // Jupiter swap/v1/quote returns fractional priceImpactPct (e.g. "0.35" = 35%);
+  // reject >25% whether represented as a decimal fraction (>0.25) or percentage points (>25).
+  const pct = abs <= 1 ? abs * 100 : abs;
+  return pct > 25;
+}
+
 async function fetchJupiterSlotPrice(
   mint: string
 ): Promise<{ priceUsd: number; routeLabel?: string } | null> {
@@ -150,9 +165,11 @@ async function fetchJupiterSlotPrice(
       JUPITER_TIMEOUT_MS
     )) as {
       outAmount?: string;
+      priceImpactPct?: string | number | null;
       routePlan?: Array<{ swapInfo?: { label?: string } }>;
     } | null;
 
+    if (isExcessiveJupiterImpact(quote?.priceImpactPct)) return null;
     const outRaw = Number(quote?.outAmount);
     if (!Number.isFinite(outRaw) || outRaw <= 0) return null;
     const priceUsd = outRaw / 1e6 / 100;
@@ -180,8 +197,11 @@ async function fetchJupiterSlotPrice(
     JUPITER_TIMEOUT_MS
   )) as {
     outAmount?: string;
+    priceImpactPct?: string | number | null;
     routePlan?: Array<{ swapInfo?: { label?: string } }>;
   } | null;
+
+  if (isExcessiveJupiterImpact(quote?.priceImpactPct)) return null;
 
   const outRaw = Number(quote?.outAmount);
   if (!Number.isFinite(outRaw) || outRaw <= 0) return null;
