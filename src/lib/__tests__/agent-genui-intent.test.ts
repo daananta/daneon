@@ -411,16 +411,18 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
 
     const evaluated = evaluateGenUiApp(spec, undefined, marketCtx);
     expect(evaluated.formulaErrors).toEqual([]);
-    expect(evaluated.computed.maxLossUsd).toBe(-300); // Exact -$300 at $2,000 × -15% SL
-    expect(evaluated.computed.targetProfitUsd).toBe(500); // Exact +$500 at $2,000 × +25% TP
-    expect(evaluated.computed.rrRatio).toBeCloseTo(25 / 15, 4);
+    // At $2,000 with 0.25% pool fee ($5 slippage) and 15% SL: -(5 + 1995 * 0.15) = -$304.25
+    expect(evaluated.computed.slippageCostUsd).toBeCloseTo(5, 2);
+    expect(evaluated.computed.maxLossUsd).toBeCloseTo(-304.25, 2);
+    expect(evaluated.computed.targetProfitUsd).toBeCloseTo(493.75, 2);
+    expect(evaluated.computed.rrRatio).toBeCloseTo(493.75 / 304.25, 3);
 
     const kpiWidget = evaluated.widgets.find((w) => w.type === "kpi-grid");
     expect(kpiWidget?.type).toBe("kpi-grid");
     if (kpiWidget?.type === "kpi-grid") {
       expect(kpiWidget.items).toHaveLength(4);
-      expect(kpiWidget.items[0].formatted).toBe("-$300");
-      expect(kpiWidget.items[1].formatted).toBe("+$500");
+      expect(kpiWidget.items[0].formatted).toBe("-$304.25");
+      expect(kpiWidget.items[1].formatted).toBe("+$493.75");
     }
 
     const shockTable = evaluated.widgets.find((w) => w.type === "scenario-table");
@@ -448,9 +450,10 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
       plannerSource: "llm",
       toolTrace: [],
     });
-    expect(materialized.reply).toContain("Lỗ tối đa tại SL: -$300");
-    expect(materialized.reply).toContain("Lãi kỳ vọng tại TP: +$500");
+    expect(materialized.reply).toContain("Lỗ tối đa tại SL: -$304.25");
+    expect(materialized.reply).toContain("Lãi ròng tại TP: +$493.75");
     expect(materialized.reply).toContain("Tỷ lệ R:R:");
+    expect(materialized.verdictChecklist).not.toBeNull();
   });
 
   it("extracts JSON cleanly from fenced, prose-wrapped, and invalid LLM responses", () => {

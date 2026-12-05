@@ -13,6 +13,10 @@ import {
 import { toast } from "sonner";
 import type { PoolPreset } from "@/lib/types";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
+import type {
+  PreTradeCheckItem,
+  PreTradeVerdictSummary,
+} from "@/lib/solana-onchain";
 import type { AgentToolStep, WhiteboardGraphState } from "@/whiteboard/types";
 import {
   detectInstantCommandFromNaturalPrompt,
@@ -46,6 +50,7 @@ export interface WhiteboardPlanResponse {
   sessionId?: string;
   llmCallsUsed?: number;
   mathAudit?: HarnessMathAudit | null;
+  verdictChecklist?: PreTradeVerdictSummary | null;
 }
 
 interface PlannerTurn {
@@ -60,7 +65,21 @@ interface PlannerTurn {
   sessionId?: string;
   llmCallsUsed?: number;
   mathAudit?: HarnessMathAudit | null;
+  verdictChecklist?: PreTradeVerdictSummary | null;
   timestamp: string;
+}
+
+function isPreTradeVerdictSummary(val: unknown): val is PreTradeVerdictSummary {
+  if (!val || typeof val !== "object") return false;
+  const r = val as Record<string, unknown>;
+  return (
+    (r.level === "safe" || r.level === "caution" || r.level === "danger") &&
+    typeof r.score === "number" &&
+    typeof r.passedCount === "number" &&
+    typeof r.failedCount === "number" &&
+    typeof r.totalCount === "number" &&
+    Array.isArray(r.checks)
+  );
 }
 
 function isHarnessMathAudit(val: unknown): val is HarnessMathAudit {
@@ -502,6 +521,11 @@ export function RightAiChatPane({
           : undefined;
 
       const mathAudit = extractMathAuditFromPayload(finalPayload);
+      const verdictChecklist = isPreTradeVerdictSummary(
+        finalPayload.verdictChecklist
+      )
+        ? finalPayload.verdictChecklist
+        : null;
 
       const result: WhiteboardPlanResponse = {
         reply:
@@ -528,6 +552,7 @@ export function RightAiChatPane({
         sessionId: nextSessionId,
         llmCallsUsed,
         mathAudit,
+        verdictChecklist,
       };
 
       onPlanAppliedRef.current(result, prompt);
@@ -544,6 +569,7 @@ export function RightAiChatPane({
         sessionId: nextSessionId,
         llmCallsUsed,
         mathAudit,
+        verdictChecklist,
         timestamp: new Date().toLocaleTimeString("en-US", {
           hour: "2-digit",
           minute: "2-digit",
@@ -768,8 +794,9 @@ export function RightAiChatPane({
                 turn.toolTrace && turn.toolTrace.length > 0
                   ? getUniqueToolPills(turn.toolTrace)
                   : [];
-              const hasMetadata =
-                toolPills.length > 0 || Boolean(turn.mathAudit);
+              const verdict = turn.verdictChecklist ?? null;
+              const showAuditDisclosure =
+                Boolean(turn.mathAudit?.verified) || toolPills.length > 0;
 
               return (
                 <div
@@ -779,7 +806,7 @@ export function RightAiChatPane({
                   }`}
                 >
                   <div
-                    className={`max-w-[92%] rounded-[var(--radius-panel)] px-3 py-2 text-xs leading-relaxed ${
+                    className={`max-w-[94%] rounded-[var(--radius-panel)] px-3 py-2 text-xs leading-relaxed ${
                       turn.role === "user"
                         ? "border border-border-focus/40 bg-accent/10 text-zinc-100"
                         : "border border-border bg-surface-2 text-zinc-200"
@@ -791,79 +818,164 @@ export function RightAiChatPane({
                         : (turn.textEn ?? turn.text)}
                     </p>
 
-                    {turn.role === "assistant" && hasMetadata && (
-                      <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-border pt-2">
-                        {turn.mathAudit?.verified && (
-                          <UiTooltip
-                            side="top"
-                            content={t(
-                              `AST đã quét ${turn.mathAudit.boundaryPointsTested} điểm biên (0 NaN · 0 Infinity)${turn.mathAudit.repaired ? " · Đã tự sửa công thức" : ""}`,
-                              `AST swept ${turn.mathAudit.boundaryPointsTested} boundary points (0 NaN · 0 Infinity)${turn.mathAudit.repaired ? " · Auto-repaired" : ""}`
+                    {/* Collapsible 5-Criteria Verdict Summary (zero essay clutter when closed) */}
+                    {turn.role === "assistant" && verdict && (
+                      <details
+                        data-testid="chat-criteria-summary"
+                        className="daneon-disclosure mt-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <summary className="font-medium text-zinc-200">
+                          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
+                            <span className="text-up">
+                              {t(
+                                `✓ Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`,
+                                `✓ Passed ${verdict.passedCount}/${verdict.totalCount}`
+                              )}
+                            </span>
+                            {verdict.failedCount > 0 && (
+                              <>
+                                <span aria-hidden="true" className="text-zinc-500">
+                                  ·
+                                </span>
+                                <span
+                                  className={
+                                    verdict.level === "danger"
+                                      ? "text-down"
+                                      : "text-amber-300"
+                                  }
+                                >
+                                  {t(
+                                    `✗ Không đạt ${verdict.failedCount}`,
+                                    `✗ Failed ${verdict.failedCount}`
+                                  )}
+                                </span>
+                              </>
                             )}
-                          >
-                            <span
-                              data-testid="chat-math-verified-badge"
-                              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-up/25 bg-up/10 px-1.5 py-0.5 text-[11px] font-medium text-up"
-                            >
-                              <ShieldCheck
-                                className="h-3 w-3 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
+                          </span>
+                        </summary>
+                        <ul className="mt-2 space-y-1.5 border-t border-border pt-2">
+                          {verdict.checks.map((item: PreTradeCheckItem) => {
+                            const isPass = item.status === "pass";
+                            const isWarn = item.status === "warn";
+                            return (
+                              <li
+                                key={item.id}
+                                className="flex items-start gap-1.5 text-[11px] leading-snug"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={
+                                    isPass
+                                      ? "shrink-0 font-semibold text-up"
+                                      : isWarn
+                                        ? "shrink-0 font-semibold text-amber-300"
+                                        : "shrink-0 font-semibold text-down"
+                                  }
+                                >
+                                  {isPass ? "✓" : isWarn ? "⚠" : "✗"}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <span className="font-medium text-zinc-200">
+                                    {locale === "vi" ? item.labelVi : item.labelEn}:
+                                  </span>{" "}
+                                  <span className="text-zinc-400">
+                                    {locale === "vi" ? item.detailVi : item.detailEn}
+                                  </span>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </details>
+                    )}
+
+                    {/* Compact Collapsible Math & Audit Disclosure (replaces noisy bottom tool chips) */}
+                    {turn.role === "assistant" && showAuditDisclosure && (
+                      <details
+                        data-testid="chat-math-verified-badge"
+                        className="daneon-disclosure mt-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <summary className="text-zinc-300">
+                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                            {turn.mathAudit?.verified ? (
+                              <>
+                                <ShieldCheck
+                                  className="h-3 w-3 shrink-0 text-up"
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate font-medium text-up">
+                                  {t(
+                                    `Kiểm chứng toán (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`,
+                                    `Math Verified (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`
+                                  )}
+                                </span>
+                                <span aria-hidden="true" className="text-zinc-500">
+                                  ·
+                                </span>
+                                <span className="shrink-0 text-zinc-400">
+                                  {t("Chi tiết", "Details")}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="truncate text-zinc-400">
                                 {t(
-                                  `Kiểm chứng toán (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`,
-                                  `Math Verified (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`
+                                  `Chi tiết kiểm tra (${toolPills.length} nguồn)`,
+                                  `Audit details (${toolPills.length} sources)`
                                 )}
                               </span>
-                            </span>
-                          </UiTooltip>
-                        )}
-
-                        {toolPills.map((pillLabel) => (
-                          <span
-                            key={pillLabel}
-                            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] text-zinc-300"
-                          >
-                            <CheckCircle2
-                              className="h-3 w-3 shrink-0 text-accent"
-                              aria-hidden="true"
-                            />
-                            <span className="max-w-[160px] truncate">{pillLabel}</span>
+                            )}
                           </span>
-                        ))}
-                      </div>
+                        </summary>
+                        <div className="mt-2 space-y-1.5 border-t border-border pt-2 text-[11px] text-zinc-400">
+                          {turn.mathAudit && (
+                            <div className="tabular-nums text-zinc-300">
+                              {t(
+                                `AST đã quét ${turn.mathAudit.boundaryPointsTested} điểm biên (0 NaN · 0 Infinity)${turn.mathAudit.repaired ? " · Đã tự sửa công thức" : ""}`,
+                                `AST swept ${turn.mathAudit.boundaryPointsTested} boundary points (0 NaN · 0 Infinity)${turn.mathAudit.repaired ? " · Auto-repaired" : ""}`
+                              )}
+                            </div>
+                          )}
+                          {toolPills.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {toolPills.map((pillLabel) => (
+                                <span
+                                  key={pillLabel}
+                                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-zinc-300"
+                                >
+                                  <CheckCircle2
+                                    className="h-3 w-3 shrink-0 text-accent"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="max-w-[160px] truncate">
+                                    {pillLabel}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {turn.sessionId && (
+                            <div className="font-mono text-[11px] tabular-nums text-zinc-500">
+                              Session {turn.sessionId.slice(0, 8)}
+                              {typeof turn.llmCallsUsed === "number" &&
+                              turn.llmCallsUsed > 0
+                                ? ` · ${turn.llmCallsUsed} LLM`
+                                : ""}
+                            </div>
+                          )}
+                        </div>
+                      </details>
                     )}
 
                     <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-zinc-500">
                       <span className="font-mono tabular-nums">{turn.timestamp}</span>
                       {turn.role === "assistant" && turn.plannerSource && (
-                        <div className="flex items-center gap-1.5 font-mono text-[11px] text-zinc-400">
-                          {turn.sessionId && (
-                            <UiTooltip
-                              side="top"
-                              content={
-                                typeof turn.llmCallsUsed === "number"
-                                  ? `Session ${turn.sessionId.slice(0, 8)} · ${turn.llmCallsUsed} LLM`
-                                  : `Session ${turn.sessionId.slice(0, 8)}`
-                              }
-                            >
-                              <span className="text-zinc-500">
-                                #{turn.sessionId.slice(0, 6)}
-                                {typeof turn.llmCallsUsed === "number" &&
-                                turn.llmCallsUsed > 0
-                                  ? `·${turn.llmCallsUsed}`
-                                  : ""}
-                              </span>
-                            </UiTooltip>
-                          )}
-                          <span>
-                            {turn.plannerSource === "llm" ? "AI" : "Instant"}
-                            {typeof turn.newlyAddedCount === "number" &&
-                            turn.newlyAddedCount > 0
-                              ? ` · +${turn.newlyAddedCount}`
-                              : ""}
-                          </span>
-                        </div>
+                        <span className="font-mono text-[11px] text-zinc-400">
+                          {turn.plannerSource === "llm" ? "AI" : "Instant"}
+                          {typeof turn.newlyAddedCount === "number" &&
+                          turn.newlyAddedCount > 0
+                            ? ` · +${turn.newlyAddedCount}`
+                            : ""}
+                        </span>
                       )}
                     </div>
                   </div>

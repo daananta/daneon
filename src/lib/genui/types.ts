@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { GenUiAppSpec, GenUiMathAudit } from "@/lib/genui-engine";
 import type {
   JupiterLiveQuoteBundle,
+  PreTradeVerdictSummary,
   SolanaMintOnChainIntel,
   UnifiedSolanaRiskSummary,
 } from "@/lib/solana-onchain";
@@ -35,6 +36,7 @@ export interface AgentGenUiResponse {
   sessionId?: string;
   llmCallsUsed?: number;
   mathAudit?: GenUiMathAudit | null;
+  verdictChecklist?: PreTradeVerdictSummary | null;
 }
 
 export interface VolatilityAnalysis {

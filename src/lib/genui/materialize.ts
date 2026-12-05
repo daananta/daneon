@@ -32,6 +32,7 @@ import {
   getTailLeafNode,
   inferFollowUpNodeKind,
   isGenUiModificationPrompt,
+  isQuickVerdictPrompt,
   isVietnamesePrompt,
   resolveNodeCompareConfig,
   resolveNodeWhaleConfig,
@@ -39,6 +40,7 @@ import {
 import {
   buildDynamicFollowUpPrompts,
   buildEvidenceMarketContext,
+  buildVerdictChecklistFromEvidence,
   detectBespokeGenUiFallback,
   detectCustomCalcFromPrompt,
   mergeCompatibleGenUiValues,
@@ -199,31 +201,42 @@ function extractPrimaryMathAudit(
   return null;
 }
 
+function condenseReplyIfBloated(reply: string, isQuickVerdict: boolean): string {
+  const cleaned = reply.replace(/\s+/g, " ").trim();
+  if (!isQuickVerdict || cleaned.length <= 240) return cleaned;
+  const sentences = cleaned.split(/(?<=[.!?])\s+/).filter(Boolean);
+  if (sentences.length <= 2) return cleaned.slice(0, 240).trim();
+  const compact = sentences.slice(0, 2).join(" ");
+  return compact.length <= 260 ? compact : compact.slice(0, 240).trim();
+}
+
 function appendVerifiedKpiSummary(
   reply: string,
   nodes: WhiteboardNodeItem[],
   newlyAddedNodeIds: string[],
   evidence: GatheredEvidence,
   isVi: boolean,
+  isQuickVerdict = false,
 ): string {
+  const conciseReply = condenseReplyIfBloated(reply, isQuickVerdict);
   const idSet = new Set(newlyAddedNodeIds);
   const genUiNode = [...nodes]
     .reverse()
     .find((n) => n.kind === "genui-app" && n.genUiApp && (idSet.size === 0 || idSet.has(n.id)));
-  if (!genUiNode?.genUiApp) return reply;
+  if (!genUiNode?.genUiApp) return conciseReply;
   const marketCtx = buildEvidenceMarketContext(evidence, evidence.primaryPool);
   const evaluated = evaluateGenUiApp(genUiNode.genUiApp, genUiNode.genUiValues, marketCtx);
   const kpiItems = evaluated.widgets
     .filter((w) => w.type === "kpi-grid")
     .flatMap((w) => w.items);
   const topKpis = (kpiItems.length > 0 ? kpiItems : evaluated.summaryKpis).slice(0, 4);
-  if (topKpis.length === 0) return reply;
+  if (topKpis.length === 0) return conciseReply;
   const kpiLine = topKpis
     .map((k) => `${k.label}: ${k.formatted}`)
     .join(" · ");
-  if (!kpiLine || reply.includes(kpiLine)) return reply;
+  if (!kpiLine || conciseReply.includes(kpiLine)) return conciseReply;
   const prefix = isVi ? "KPI mặc định đã kiểm chứng" : "Verified default KPIs";
-  return `${reply.trim()}\n${prefix}: ${kpiLine}`;
+  return `${conciseReply}\n${prefix}: ${kpiLine}`;
 }
 
 export function materializeActionPlan(params: {
@@ -289,6 +302,16 @@ export function materializeActionPlan(params: {
       ));
 
   const lower = prompt.toLowerCase();
+  const quickVerdictPrompt = isQuickVerdictPrompt(prompt);
+  const verdictChecklist =
+    evidence.risk || evidence.jupiter || quickVerdictPrompt
+      ? buildVerdictChecklistFromEvidence(
+          evidence,
+          evidence.primaryPool,
+          overrides.capitalUsd ?? baseParams.capitalUsd,
+          quickVerdictPrompt ? 15 : 20,
+        )
+      : null;
   const promptGenUiFallback = detectBespokeGenUiFallback(prompt, evidence.primaryPool, evidence);
   const promptCustomCalc = detectCustomCalcFromPrompt(prompt, evidence.primaryPool);
   const asksNewAnalyticalAngle =
@@ -452,7 +475,14 @@ export function materializeActionPlan(params: {
 
       return {
         action: "update_genui",
-        reply: appendVerifiedKpiSummary(plan.reply, nextGraph.nodes, [targetNode.id], evidence, isVi),
+        reply: appendVerifiedKpiSummary(
+          plan.reply,
+          nextGraph.nodes,
+          [targetNode.id],
+          evidence,
+          isVi,
+          quickVerdictPrompt,
+        ),
         toolTrace,
         followUpPrompts,
         newlyAddedNodeIds: [targetNode.id],
@@ -461,6 +491,7 @@ export function materializeActionPlan(params: {
         ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
         plannerSource,
         mathAudit: extractPrimaryMathAudit(nextGraph.nodes, [targetNode.id]),
+        verdictChecklist,
       };
     }
 
@@ -497,6 +528,7 @@ export function materializeActionPlan(params: {
       ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
       plannerSource,
       mathAudit: null,
+      verdictChecklist,
     };
   }
 
@@ -628,6 +660,7 @@ export function materializeActionPlan(params: {
       ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
       plannerSource,
       mathAudit: extractPrimaryMathAudit(nextGraph.nodes, newlyAddedNodeIds),
+      verdictChecklist,
     };
   }
 
@@ -733,7 +766,14 @@ export function materializeActionPlan(params: {
 
     return {
       action: "tail_chain",
-      reply: appendVerifiedKpiSummary(plan.reply, nextGraph.nodes, newlyAddedNodeIds, evidence, isVi),
+      reply: appendVerifiedKpiSummary(
+        plan.reply,
+        nextGraph.nodes,
+        newlyAddedNodeIds,
+        evidence,
+        isVi,
+        quickVerdictPrompt,
+      ),
       toolTrace,
       followUpPrompts,
       newlyAddedNodeIds,
@@ -742,6 +782,7 @@ export function materializeActionPlan(params: {
       ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
       plannerSource,
       mathAudit: extractPrimaryMathAudit(nextGraph.nodes, newlyAddedNodeIds),
+      verdictChecklist,
     };
   }
 
@@ -836,7 +877,14 @@ export function materializeActionPlan(params: {
 
   return {
     action: "replace",
-    reply: appendVerifiedKpiSummary(plan.reply, nextGraph.nodes, newlyAddedNodeIds, evidence, isVi),
+    reply: appendVerifiedKpiSummary(
+      plan.reply,
+      nextGraph.nodes,
+      newlyAddedNodeIds,
+      evidence,
+      isVi,
+      quickVerdictPrompt,
+    ),
     toolTrace,
     followUpPrompts,
     newlyAddedNodeIds,
@@ -845,5 +893,6 @@ export function materializeActionPlan(params: {
     ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
     plannerSource,
     mathAudit: extractPrimaryMathAudit(nextGraph.nodes, newlyAddedNodeIds),
+    verdictChecklist,
   };
 }

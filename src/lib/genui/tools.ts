@@ -5,6 +5,7 @@ import {
 } from "@/lib/coingecko";
 import { formatUsdCompact } from "@/lib/format";
 import {
+  evaluatePreTradeVerdict,
   evaluateUnifiedSolanaRisk,
   fetchJupiterLiveQuote,
   fetchSolanaMintOnChainIntel,
@@ -288,7 +289,9 @@ export class AgentToolRunner {
       fetchSolanaMintOnChainIntel(args.mint),
     ]);
 
-    const unified = evaluateUnifiedSolanaRisk(onChain, coingecko);
+    const unified = evaluateUnifiedSolanaRisk(onChain, coingecko, {
+      jupiterImpactPct: this.evidence.jupiter?.quote.jupiterPriceImpactPct ?? null,
+    });
     const effectiveTop10Pct = onChain.top10SupplyPct ?? coingecko.top10HolderPct ?? null;
 
     this.evidence.risk = {
@@ -300,6 +303,34 @@ export class AgentToolRunner {
       unified,
       effectiveTop10Pct,
     };
+
+    const cgAuthActive = (val: string | null | undefined): boolean | null => {
+      if (!val) return null;
+      const lower = val.trim().toLowerCase();
+      if (!lower || ["no", "false", "none", "revoked", "disabled", "null"].includes(lower)) {
+        return false;
+      }
+      return true;
+    };
+    const mintAuthorityActive = onChain.ok
+      ? Boolean(onChain.mintAuthority)
+      : cgAuthActive(coingecko.mintAuthority);
+    const freezeAuthorityActive = onChain.ok
+      ? Boolean(onChain.freezeAuthority)
+      : cgAuthActive(coingecko.freezeAuthority);
+
+    const preTradeVerdict = evaluatePreTradeVerdict({
+      baseMint: args.mint,
+      mintAuthorityActive,
+      freezeAuthorityActive,
+      isToken2022: onChain.tokenProgram === "token-2022",
+      hasPermanentDelegate: Boolean(onChain.permanentDelegate),
+      transferFeeBps: onChain.transferFeeBps ?? 0,
+      top10Pct: effectiveTop10Pct,
+      tvlUsd: this.evidence.primaryPool?.reserveUsd ?? null,
+      jupiterImpactPct: this.evidence.jupiter?.quote.jupiterPriceImpactPct ?? null,
+      tradeAmountUsd: this.evidence.jupiter?.quote.amountUsd ?? 2_000,
+    });
 
     const programTag =
       onChain.tokenProgram === "token-2022"
@@ -313,7 +344,7 @@ export class AgentToolRunner {
 
     this.finishStep(
       step,
-      `${programTag}${delegateTag}${top10Tag}${gtTag} · Risk ${unified.riskScore}/100 (${unified.verdict})`
+      `${programTag}${delegateTag}${top10Tag}${gtTag} · Risk ${preTradeVerdict.score}/100 (${preTradeVerdict.level.toUpperCase()})`
     );
 
     return {
@@ -323,8 +354,8 @@ export class AgentToolRunner {
       permanentDelegateActive: Boolean(onChain.permanentDelegate),
       transferFeeBps: onChain.transferFeeBps,
       transferHookActive: Boolean(onChain.transferHook),
-      mintAuthorityActive: Boolean(onChain.mintAuthority ?? coingecko.mintAuthority),
-      freezeAuthorityActive: Boolean(onChain.freezeAuthority ?? coingecko.freezeAuthority),
+      mintAuthorityActive,
+      freezeAuthorityActive,
       extensionNames: onChain.extensions.extensionNames,
       top5SupplyPct: onChain.top5SupplyPct,
       top10SupplyPct: effectiveTop10Pct,
@@ -338,6 +369,7 @@ export class AgentToolRunner {
       buyVolumeSharePct: coingecko.buyVolumeSharePct,
       unifiedRiskScore: unified.riskScore,
       unifiedVerdict: unified.verdict,
+      preTradeVerdict,
       criticalAlerts: unified.criticalAlerts.slice(0, 5),
     };
   }
@@ -377,6 +409,30 @@ export class AgentToolRunner {
           : 1;
 
     this.evidence.jupiter = { ...bundle, recommendedSplits };
+    if (this.evidence.risk) {
+      this.evidence.risk.unified = evaluateUnifiedSolanaRisk(
+        this.evidence.risk.onChain,
+        this.evidence.risk.coingecko,
+        { jupiterImpactPct: jupImpact },
+      );
+    }
+
+    const preTradeVerdict = evaluatePreTradeVerdict({
+      baseMint: args.outputMint,
+      mintAuthorityActive: this.evidence.risk?.onChain.ok
+        ? Boolean(this.evidence.risk.onChain.mintAuthority)
+        : null,
+      freezeAuthorityActive: this.evidence.risk?.onChain.ok
+        ? Boolean(this.evidence.risk.onChain.freezeAuthority)
+        : null,
+      isToken2022: this.evidence.risk?.onChain.tokenProgram === "token-2022",
+      hasPermanentDelegate: Boolean(this.evidence.risk?.onChain.permanentDelegate),
+      transferFeeBps: this.evidence.risk?.onChain.transferFeeBps ?? 0,
+      top10Pct: this.evidence.risk?.effectiveTop10Pct ?? null,
+      tvlUsd: poolReserveUsd,
+      jupiterImpactPct: jupImpact,
+      tradeAmountUsd: amountUsd,
+    });
 
     this.finishStep(
       step,
@@ -395,6 +451,7 @@ export class AgentToolRunner {
       dexLabels: bundle.quote.dexLabels,
       hopCount: bundle.quote.routePlan.length,
       recommendedSplits,
+      preTradeVerdict,
       comparisonCurve: bundle.comparisonCurve.map((pt) => ({
         sizeUsd: pt.orderSizeUsd,
         jupiterImpactPct: pt.jupiterPriceImpactPct,

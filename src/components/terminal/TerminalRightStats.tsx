@@ -25,9 +25,10 @@ import {
 import { formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
-import type {
-  JupiterLiveQuote,
-  SolanaMintOnChainIntel,
+import {
+  evaluatePreTradeVerdict,
+  type JupiterLiveQuote,
+  type SolanaMintOnChainIntel,
 } from "@/lib/solana-onchain";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import type { SolanaPool, TokenSafetyIntel } from "@/lib/types";
@@ -109,7 +110,8 @@ export function TerminalRightStats({
   onRetry,
   error = null,
 }: TerminalRightStatsProps) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
+  const isVi = locale === "vi";
   const [swapAmountInput, setSwapAmountInput] = useState<string>("1000");
   const [copiedKey, setCopiedKey] = useState<"mint" | "pool" | null>(null);
 
@@ -500,18 +502,7 @@ export function TerminalRightStats({
     }
   };
 
-  // 24H order-flow & valuation metrics
-  const h24Stats = poolDetail?.transactions.h24 ?? {
-    buys: pool?.buys24h ?? 0,
-    sells: pool?.sells24h ?? 0,
-    buyers: 0,
-    sellers: 0,
-    uniqueTraders: 0,
-  };
-  const totalTxns24h = h24Stats.buys + h24Stats.sells;
-  const buyPct24h =
-    totalTxns24h > 0 ? (h24Stats.buys / totalTxns24h) * 100 : 50;
-
+  // Valuation metrics (for collapsible Pool & Contract Details)
   const marketCapUsd =
     coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? null;
   const fdvUsd = coinOverview?.fdvUsd ?? poolDetail?.fdvUsd ?? pool?.fdvUsd ?? null;
@@ -520,41 +511,67 @@ export function TerminalRightStats({
   const circulatingSupply = coinOverview?.circulatingSupply ?? null;
   const poolCreatedAt = poolDetail?.poolCreatedAt ?? pool?.poolCreatedAt ?? null;
 
-  // On-chain security metrics
+  // On-chain security inputs for the unified 5-criteria truth engine
   const cgSafety = solanaIntel?.coingecko;
   const onChain = solanaIntel?.onChain;
-  const riskScore = solanaIntel?.riskScore ?? null;
   const isToken2022 = onChain?.tokenProgram === "token-2022";
-  const mintAuth = onChain?.mintAuthority ?? coinOverview?.mintAuthority ?? null;
-  const freezeAuth =
-    onChain?.freezeAuthority ?? coinOverview?.freezeAuthority ?? null;
-  const permDelegate = onChain?.extensions?.permanentDelegate ?? null;
-  const top10Pct = onChain?.top10SupplyPct ?? cgSafety?.top10HolderPct ?? null;
-
-  // Instant deterministic Pre-Trade Verdict (0 LLM calls)
-  const isHighRisk = Boolean(
-    permDelegate ||
-      cgSafety?.isHoneypot ||
-      (riskScore !== null && riskScore < 50) ||
-      (reserveUsd > 0 && reserveUsd < 25_000)
+  const mintAuthorityActive = onChain?.ok
+    ? Boolean(onChain.mintAuthority)
+    : coinOverview && coinOverview.mintAuthority !== undefined
+      ? Boolean(coinOverview.mintAuthority)
+      : null;
+  const freezeAuthorityActive = onChain?.ok
+    ? Boolean(onChain.freezeAuthority)
+    : coinOverview && coinOverview.freezeAuthority !== undefined
+      ? Boolean(coinOverview.freezeAuthority)
+      : null;
+  const hasPermanentDelegate = Boolean(
+    onChain?.extensions?.permanentDelegate ?? onChain?.permanentDelegate
   );
-  const isCaution =
-    !isHighRisk &&
-    Boolean(
-      (riskScore !== null && riskScore < 75) ||
-        (top10Pct !== null && top10Pct > 55) ||
-        mintAuth ||
-        freezeAuth ||
-        isToken2022 ||
-        (jupiterQuote?.priceImpactPct ?? 0) >= 2
-    );
-  const verdictTier: "safe" | "caution" | "danger" = isHighRisk
-    ? "danger"
-    : isCaution
-      ? "caution"
-      : "safe";
+  const transferFeeBps =
+    onChain?.transferFeeBps ??
+    onChain?.transferFeeBasisPoints ??
+    onChain?.extensions?.transferFeeConfig?.transferFeeBasisPoints ??
+    0;
+  const top10Pct = onChain?.top10SupplyPct ?? cgSafety?.top10HolderPct ?? null;
+  const liveTvlUsd = poolDetail?.reserveUsd ?? pool?.reserveUsd ?? null;
+  const liveJupiterImpactPct =
+    typeof jupiterQuote?.priceImpactPct === "number"
+      ? jupiterQuote.priceImpactPct
+      : null;
 
-  const maxLossUsd = Math.round(parsedSwapAmount * 0.2);
+  // Unified 5-criteria Pre-Trade Verdict (0 LLM calls — single source of truth)
+  const verdict = useMemo(
+    () =>
+      evaluatePreTradeVerdict({
+        baseMint,
+        mintAuthorityActive,
+        freezeAuthorityActive,
+        isToken2022,
+        hasPermanentDelegate,
+        transferFeeBps,
+        top10Pct,
+        tvlUsd: liveTvlUsd,
+        jupiterImpactPct: liveJupiterImpactPct,
+        tradeAmountUsd: parsedSwapAmount,
+        stopLossPct: 20,
+      }),
+    [
+      baseMint,
+      mintAuthorityActive,
+      freezeAuthorityActive,
+      isToken2022,
+      hasPermanentDelegate,
+      transferFeeBps,
+      top10Pct,
+      liveTvlUsd,
+      liveJupiterImpactPct,
+      parsedSwapAmount,
+    ]
+  );
+
+  const verdictTier = verdict.level;
+  const maxLossUsd = Math.round(verdict.maxLossUsd);
 
   const effectiveUpdatedAt =
     updatedAt ?? (intelQuery.dataUpdatedAt || lastFetchedAt || null);
@@ -628,17 +645,6 @@ export function TerminalRightStats({
         ? t("CẨN TRỌNG", "CAUTION")
         : t("NGUY HIỂM", "HIGH RISK");
 
-  const authoritySummaryText = permDelegate
-    ? t("Token-2022 · PermanentDelegate!", "Token-2022 · PermanentDelegate!")
-    : `${isToken2022 ? "Token-2022" : "SPL"} · Mint ${
-        mintAuth ? t("Còn", "On") : t("Hủy", "Off")
-      } · Freeze ${freezeAuth ? t("Còn", "On") : t("Hủy", "Off")}`;
-  const authorityToneClass = permDelegate
-    ? "text-down"
-    : mintAuth || freezeAuth || isToken2022
-      ? "text-amber-300"
-      : "text-zinc-100";
-
   return (
     <aside
       aria-label={t(
@@ -659,7 +665,7 @@ export function TerminalRightStats({
         />
       )}
 
-      {/* CARD 1: PHÁN QUYẾT NHANH (0 LLM calls — live CoinGecko Pro + Solana RPC + Jupiter) */}
+      {/* CARD 1: PHÁN QUYẾT NHANH (0 LLM calls — unified 5-criteria truth engine) */}
       <section
         data-testid="pretrade-verdict-card"
         className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5"
@@ -679,8 +685,16 @@ export function TerminalRightStats({
               )}
               <span>{verdictLabel}</span>
             </span>
-            <span className="font-mono text-xs font-semibold tabular-nums text-zinc-200">
-              {riskScore !== null ? `${riskScore}/100` : "—"}
+            <span
+              className={`font-mono text-xs font-semibold tabular-nums ${
+                verdictTier === "danger"
+                  ? "text-down"
+                  : verdictTier === "caution"
+                    ? "text-amber-300"
+                    : "text-zinc-200"
+              }`}
+            >
+              {verdict.score}/100
             </span>
           </div>
 
@@ -699,88 +713,109 @@ export function TerminalRightStats({
           </div>
         </div>
 
-        {/* 3 Crisp 1-Line Check Bullets */}
-        <div className="mt-2.5 space-y-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 p-2 text-[11px]">
-          {/* Bullet 1: Liquidity & Buy/Sell Bar */}
-          <div className="flex items-center justify-between gap-2">
-            <span className="shrink-0 text-zinc-400">
-              {t("Thanh khoản", "Liquidity")}
-            </span>
-            <div className="flex min-w-0 items-center gap-1.5 font-mono tabular-nums">
-              <span className="font-semibold text-zinc-100">
-                {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
-              </span>
-              <div
-                className="flex h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-surface-0"
-                title={t(
-                  `24H: Mua ${h24Stats.buys.toLocaleString("en-US")} / Bán ${h24Stats.sells.toLocaleString("en-US")}`,
-                  `24H: ${h24Stats.buys.toLocaleString("en-US")} buys / ${h24Stats.sells.toLocaleString("en-US")} sells`
+        {/* Sleek Collapsible 5-Criteria Pass/Fail Summary */}
+        <details
+          data-testid="verdict-criteria-toggle"
+          className="daneon-disclosure nodrag nopan mt-2.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5"
+        >
+          <summary className="text-[11px] font-medium text-zinc-200 hover:text-white">
+            {verdict.failedCount === 0 ? (
+              <span className="font-semibold text-up">
+                ✓{" "}
+                {t(
+                  `Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`,
+                  `Passed ${verdict.passedCount}/${verdict.totalCount} checks`
                 )}
-              >
-                <div
-                  className="bg-up/85"
-                  style={{ width: `${buyPct24h.toFixed(0)}%` }}
-                />
-                <div
-                  className="bg-down/85"
-                  style={{ width: `${(100 - buyPct24h).toFixed(0)}%` }}
-                />
-              </div>
-              <span className={buyPct24h >= 50 ? "text-up" : "text-down"}>
-                {t("Mua", "Buy")} {Math.round(buyPct24h)}%
               </span>
-            </div>
-          </div>
+            ) : (
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-up">
+                  ✓{" "}
+                  {t(
+                    `Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`,
+                    `Passed ${verdict.passedCount}/${verdict.totalCount}`
+                  )}
+                </span>
+                <span className="text-zinc-600" aria-hidden="true">
+                  ·
+                </span>
+                <span
+                  className={
+                    verdictTier === "danger"
+                      ? "font-semibold text-down"
+                      : "font-semibold text-amber-300"
+                  }
+                >
+                  ✗{" "}
+                  {t(
+                    `Không đạt ${verdict.failedCount}`,
+                    `Failed ${verdict.failedCount}`
+                  )}
+                </span>
+              </span>
+            )}
+          </summary>
 
-          {/* Bullet 2: Mint / Freeze / Token Standard */}
-          <div className="flex items-center justify-between gap-2">
-            <span className="shrink-0 text-zinc-400">
-              {t("Quyền Token", "Authorities")}
-            </span>
-            <span
-              className={`truncate font-mono font-medium ${authorityToneClass}`}
-              title={authoritySummaryText}
-            >
-              {authoritySummaryText}
-            </span>
-          </div>
-
-          {/* Bullet 3: Top 10 Holder Concentration */}
-          <div className="flex items-center justify-between gap-2">
-            <span className="shrink-0 text-zinc-400">
-              {t("Tập trung Top 10", "Top 10 Supply")}
-            </span>
-            <span
-              className={`font-mono font-semibold tabular-nums ${
-                (top10Pct ?? 0) > 65
-                  ? "text-down"
-                  : (top10Pct ?? 0) > 55
+          <div className="mt-2 space-y-1.5 border-t border-border pt-2 text-[11px]">
+            {verdict.checks.map((check) => {
+              const glyph =
+                check.status === "pass"
+                  ? "✓"
+                  : check.status === "warn"
+                    ? "⚠"
+                    : "✗";
+              const toneClass =
+                check.status === "pass"
+                  ? "text-up"
+                  : check.status === "warn"
                     ? "text-amber-300"
-                    : "text-zinc-100"
-              }`}
-            >
-              {top10Pct !== null ? `${top10Pct.toFixed(1)}%` : "—"}
-            </span>
+                    : "text-down";
+              return (
+                <div
+                  key={check.id}
+                  className="flex items-start gap-1.5 leading-snug"
+                >
+                  <span
+                    className={`shrink-0 font-mono font-bold ${toneClass}`}
+                    aria-hidden="true"
+                  >
+                    {glyph}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-zinc-200">
+                      {isVi ? check.labelVi : check.labelEn}
+                    </div>
+                    <div
+                      className={`text-[11px] ${
+                        check.status === "pass" ? "text-zinc-400" : toneClass
+                      }`}
+                    >
+                      {isVi ? check.detailVi : check.detailEn}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {intelError && (
+              <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-amber-300">
+                <span className="truncate">
+                  {t("RPC chậm — thử tải lại", "RPC delayed — retry audit")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void intelQuery.refetch()}
+                  className="nodrag nopan inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-medium text-zinc-200 hover:bg-surface-3"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  <span>{t("Thử lại", "Retry")}</span>
+                </button>
+              </div>
+            )}
           </div>
+        </details>
 
-          {intelError && (
-            <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-amber-300">
-              <span className="truncate">
-                {t("RPC chậm — thử tải lại", "RPC delayed — retry audit")}
-              </span>
-              <button
-                type="button"
-                onClick={() => void intelQuery.refetch()}
-                className="nodrag nopan inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-medium text-zinc-200 hover:bg-surface-3"
-              >
-                <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                <span>{t("Thử lại", "Retry")}</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Live Risk Estimate Synced to Selected Order Size */}
+        {/* Live Risk Estimate Synced to Selected Order Size & Real Jupiter Slippage */}
         <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
           <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
             <div className="font-sans text-[11px] text-zinc-400">
@@ -798,11 +833,13 @@ export function TerminalRightStats({
               className={`mt-0.5 text-sm font-semibold ${
                 typeof jupiterQuote?.priceImpactPct !== "number"
                   ? "text-zinc-400"
-                  : jupiterQuote.priceImpactPct < 0.5
-                    ? "text-up"
-                    : jupiterQuote.priceImpactPct < 2
+                  : jupiterQuote.priceImpactPct >= 10
+                    ? "font-bold text-down"
+                    : jupiterQuote.priceImpactPct >= 2
                       ? "text-amber-300"
-                      : "text-down"
+                      : jupiterQuote.priceImpactPct < 0.5
+                        ? "text-up"
+                        : "text-zinc-200"
               }`}
             >
               {typeof jupiterQuote?.priceImpactPct === "number"

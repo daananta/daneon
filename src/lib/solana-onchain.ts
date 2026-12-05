@@ -931,7 +931,7 @@ export async function fetchJupiterLiveQuote(params: {
     );
 
     let verdict: JupiterLiveQuote["verdict"] = "Clean Direct Fill";
-    let verdictDetail = `Jupiter executes $${Math.round(amountUsd).toLocaleString()} across ${
+    let verdictDetail = `Jupiter executes $${Math.round(amountUsd).toLocaleString("en-US")} across ${
       routePlan.length || 1
     } route hop(s) at ${jupiterImpact.toFixed(3)}% impact.`;
 
@@ -943,7 +943,7 @@ export async function fetchJupiterLiveQuote(params: {
         2
       )}% — global Solana liquidity is thin for $${Math.round(
         amountUsd
-      ).toLocaleString()}; consider TWAP splitting.`;
+      ).toLocaleString("en-US")}; consider TWAP splitting.`;
     } else if (slippageSavingsPct >= 0.15) {
       verdict = "Aggregator Advantage";
       verdictDetail = `Jupiter splits across ${
@@ -1081,9 +1081,322 @@ function isCoinGeckoAuthorityActive(val: string | null | undefined): boolean {
   return true;
 }
 
+export interface PreTradeCheckItem {
+  id: "mint" | "freeze" | "token2022" | "top10" | "slippage_tvl";
+  status: "pass" | "warn" | "fail";
+  critical?: boolean;
+  labelVi: string;
+  labelEn: string;
+  detailVi: string;
+  detailEn: string;
+}
+
+export interface PreTradeVerdictSummary {
+  level: "safe" | "caution" | "danger";
+  score: number; // 0..100
+  passedCount: number;
+  failedCount: number; // count of warn + fail criteria
+  totalCount: number; // 5
+  checks: PreTradeCheckItem[];
+  effectiveSlippagePct: number;
+  maxLossUsd: number; // reflects BOTH price drop AND real slippage!
+}
+
+function formatCompactTvl(tvlUsd: number): string {
+  if (tvlUsd >= 1_000_000_000) return `$${(tvlUsd / 1_000_000_000).toFixed(2)}B`;
+  if (tvlUsd >= 1_000_000) return `$${(tvlUsd / 1_000_000).toFixed(2)}M`;
+  if (tvlUsd >= 1_000) return `$${(tvlUsd / 1_000).toFixed(1)}K`;
+  return `$${Math.round(tvlUsd).toLocaleString("en-US")}`;
+}
+
+export function evaluatePreTradeVerdict(input: {
+  baseMint?: string | null;
+  mintAuthorityActive?: boolean | null;
+  freezeAuthorityActive?: boolean | null;
+  isToken2022?: boolean;
+  hasPermanentDelegate?: boolean;
+  transferFeeBps?: number;
+  top10Pct?: number | null;
+  tvlUsd?: number | null;
+  jupiterImpactPct?: number | null;
+  tradeAmountUsd?: number;
+  stopLossPct?: number; // default 20
+}): PreTradeVerdictSummary {
+  const isNativeSol = input.baseMint?.trim() === SOL_MINT;
+  const checks: PreTradeCheckItem[] = [];
+  let rawScore = 100;
+
+  // 1. Mint Authority
+  if (isNativeSol || input.mintAuthorityActive === false) {
+    checks.push({
+      id: "mint",
+      status: "pass",
+      labelVi: "Quyền phát hành (Mint)",
+      labelEn: "Mint Authority",
+      detailVi: isNativeSol ? "SOL gốc (Native Wrapped SOL)" : "Đã hủy vĩnh viễn",
+      detailEn: isNativeSol ? "Native Wrapped SOL" : "Revoked on-chain",
+    });
+  } else if (input.mintAuthorityActive === true) {
+    rawScore -= 15;
+    checks.push({
+      id: "mint",
+      status: "fail",
+      labelVi: "Quyền phát hành (Mint)",
+      labelEn: "Mint Authority",
+      detailVi: "Đang bật — có thể in thêm nguồn cung",
+      detailEn: "Active — supply can be inflated",
+    });
+  } else {
+    rawScore -= 6;
+    checks.push({
+      id: "mint",
+      status: "warn",
+      labelVi: "Quyền phát hành (Mint)",
+      labelEn: "Mint Authority",
+      detailVi: "Chưa xác minh được từ Solana RPC",
+      detailEn: "Unverified via Solana RPC",
+    });
+  }
+
+  // 2. Freeze Authority
+  if (isNativeSol || input.freezeAuthorityActive === false) {
+    checks.push({
+      id: "freeze",
+      status: "pass",
+      labelVi: "Quyền đóng băng (Freeze)",
+      labelEn: "Freeze Authority",
+      detailVi: isNativeSol ? "SOL gốc (không đóng băng)" : "Đã tắt — không thể khóa ví",
+      detailEn: isNativeSol ? "Native SOL (non-freezable)" : "Disabled — wallets cannot be frozen",
+    });
+  } else if (input.freezeAuthorityActive === true) {
+    rawScore -= 15;
+    checks.push({
+      id: "freeze",
+      status: "fail",
+      labelVi: "Quyền đóng băng (Freeze)",
+      labelEn: "Freeze Authority",
+      detailVi: "Đang bật — có thể khóa lệnh bán/rút",
+      detailEn: "Active — holder accounts can be frozen",
+    });
+  } else {
+    rawScore -= 6;
+    checks.push({
+      id: "freeze",
+      status: "warn",
+      labelVi: "Quyền đóng băng (Freeze)",
+      labelEn: "Freeze Authority",
+      detailVi: "Chưa xác minh được từ Solana RPC",
+      detailEn: "Unverified via Solana RPC",
+    });
+  }
+
+  // 3. Token-2022 Extensions (PermanentDelegate & TransferFee)
+  const feeBps = Math.max(
+    0,
+    Number.isFinite(input.transferFeeBps ?? NaN) ? Number(input.transferFeeBps) : 0,
+  );
+  const feePctStr = (feeBps / 100).toFixed(2);
+  if (input.hasPermanentDelegate || feeBps > 300) {
+    rawScore -= 45;
+    const reasonVi = input.hasPermanentDelegate
+      ? "Token-2022 có PermanentDelegate (có thể thu hồi token)"
+      : `Thuế chuyển Token-2022 rất cao (${feePctStr}%)`;
+    const reasonEn = input.hasPermanentDelegate
+      ? "Token-2022 PermanentDelegate active (can claw back tokens)"
+      : `Excessive Token-2022 transfer tax (${feePctStr}%)`;
+    checks.push({
+      id: "token2022",
+      status: "fail",
+      critical: true,
+      labelVi: "Hợp đồng Token-2022",
+      labelEn: "Token-2022 Contract",
+      detailVi: reasonVi,
+      detailEn: reasonEn,
+    });
+  } else if (feeBps > 100) {
+    rawScore -= 12;
+    checks.push({
+      id: "token2022",
+      status: "warn",
+      labelVi: "Hợp đồng Token-2022",
+      labelEn: "Token-2022 Contract",
+      detailVi: `Phí chuyển Token-2022 ${feePctStr}%`,
+      detailEn: `Token-2022 transfer fee ${feePctStr}%`,
+    });
+  } else {
+    checks.push({
+      id: "token2022",
+      status: "pass",
+      labelVi: "Hợp đồng Token-2022",
+      labelEn: "Token-2022 Contract",
+      detailVi: input.isToken2022
+        ? feeBps > 0
+          ? `Token-2022 phí thấp (${feePctStr}%), không PermanentDelegate`
+          : "Token-2022 sạch, không thuế/delegate"
+        : "SPL chuẩn — không extension rủi ro",
+      detailEn: input.isToken2022
+        ? feeBps > 0
+          ? `Token-2022 low fee (${feePctStr}%), no PermanentDelegate`
+          : "Clean Token-2022, no fee/delegate"
+        : "Standard SPL — no risky extensions",
+    });
+  }
+
+  // 4. Top-10 Holder Concentration
+  const top10 =
+    input.top10Pct !== null &&
+    input.top10Pct !== undefined &&
+    Number.isFinite(input.top10Pct)
+      ? Math.max(0, Math.min(100, input.top10Pct))
+      : null;
+  if (top10 === null) {
+    rawScore -= 8;
+    checks.push({
+      id: "top10",
+      status: "warn",
+      labelVi: "Tập trung Top 10 ví",
+      labelEn: "Top-10 Concentration",
+      detailVi: "Chưa có dữ liệu phân bổ Top 10",
+      detailEn: "Top-10 holder share unavailable",
+    });
+  } else if (top10 >= 80) {
+    rawScore -= 45;
+    checks.push({
+      id: "top10",
+      status: "fail",
+      critical: true,
+      labelVi: "Tập trung Top 10 ví",
+      labelEn: "Top-10 Concentration",
+      detailVi: `Rủi ro xả cực cao — Top 10 nắm ${top10.toFixed(1)}% nguồn cung`,
+      detailEn: `Extreme concentration — Top 10 hold ${top10.toFixed(1)}% of supply`,
+    });
+  } else if (top10 >= 50) {
+    rawScore -= 12;
+    checks.push({
+      id: "top10",
+      status: "warn",
+      labelVi: "Tập trung Top 10 ví",
+      labelEn: "Top-10 Concentration",
+      detailVi: `Tập trung cao (${top10.toFixed(1)}% nguồn cung)`,
+      detailEn: `Elevated concentration (${top10.toFixed(1)}% of supply)`,
+    });
+  } else {
+    checks.push({
+      id: "top10",
+      status: "pass",
+      labelVi: "Tập trung Top 10 ví",
+      labelEn: "Top-10 Concentration",
+      detailVi: `Phân tán tốt (${top10.toFixed(1)}% < 50%)`,
+      detailEn: `Well distributed (${top10.toFixed(1)}% < 50%)`,
+    });
+  }
+
+  // 5. Slippage & Pool TVL
+  const effectiveSlippagePct = Math.max(
+    0,
+    Math.min(
+      99.99,
+      Number.isFinite(input.jupiterImpactPct ?? NaN)
+        ? Number(input.jupiterImpactPct)
+        : 0,
+    ),
+  );
+  const hasTvl =
+    input.tvlUsd !== null &&
+    input.tvlUsd !== undefined &&
+    Number.isFinite(input.tvlUsd);
+  const tvl = hasTvl ? Math.max(0, Number(input.tvlUsd)) : null;
+
+  if (effectiveSlippagePct >= 10 || (tvl !== null && tvl < 25_000)) {
+    rawScore -= 50;
+    const slipText = `${effectiveSlippagePct.toFixed(2)}%`;
+    const tvlText = tvl !== null ? formatCompactTvl(tvl) : "N/A";
+    checks.push({
+      id: "slippage_tvl",
+      status: "fail",
+      critical: true,
+      labelVi: "Trượt giá & Thanh khoản",
+      labelEn: "Slippage & Liquidity",
+      detailVi:
+        effectiveSlippagePct >= 10
+          ? `Trượt giá Jupiter cực lớn (${slipText}) · TVL ${tvlText}`
+          : `Thanh khoản quá mỏng (TVL ${tvlText}) · trượt giá ${slipText}`,
+      detailEn:
+        effectiveSlippagePct >= 10
+          ? `Extreme Jupiter slippage (${slipText}) · TVL ${tvlText}`
+          : `Critically thin liquidity (TVL ${tvlText}) · impact ${slipText}`,
+    });
+  } else if (effectiveSlippagePct >= 2 || tvl === null || tvl < 100_000) {
+    rawScore -= 15;
+    const slipText = `${effectiveSlippagePct.toFixed(2)}%`;
+    const tvlText = tvl !== null ? formatCompactTvl(tvl) : "N/A";
+    checks.push({
+      id: "slippage_tvl",
+      status: "warn",
+      labelVi: "Trượt giá & Thanh khoản",
+      labelEn: "Slippage & Liquidity",
+      detailVi: `Trượt giá ${slipText} · TVL ${tvlText}`,
+      detailEn: `Impact ${slipText} · TVL ${tvlText}`,
+    });
+  } else {
+    checks.push({
+      id: "slippage_tvl",
+      status: "pass",
+      labelVi: "Trượt giá & Thanh khoản",
+      labelEn: "Slippage & Liquidity",
+      detailVi: `Trượt giá ${effectiveSlippagePct.toFixed(2)}% · TVL ${formatCompactTvl(tvl)}`,
+      detailEn: `Impact ${effectiveSlippagePct.toFixed(2)}% · TVL ${formatCompactTvl(tvl)}`,
+    });
+  }
+
+  const hasCriticalFail = checks.some((c) => c.critical && c.status === "fail");
+  let score = Math.max(0, Math.min(100, Math.round(rawScore)));
+  if (hasCriticalFail) {
+    score = Math.min(score, 25);
+  }
+
+  const passedCount = checks.filter((c) => c.status === "pass").length;
+  const failedCount = checks.length - passedCount;
+  const level: PreTradeVerdictSummary["level"] =
+    hasCriticalFail || score < 50
+      ? "danger"
+      : score >= 75 && failedCount === 0
+        ? "safe"
+        : "caution";
+
+  const tradeAmountUsd = Math.max(
+    0,
+    Number.isFinite(input.tradeAmountUsd ?? NaN) ? Number(input.tradeAmountUsd) : 1_000,
+  );
+  const stopLossPct = Math.max(
+    0,
+    Math.min(
+      100,
+      Number.isFinite(input.stopLossPct ?? NaN) ? Number(input.stopLossPct) : 20,
+    ),
+  );
+  const slipFrac = Math.min(1, effectiveSlippagePct / 100);
+  const slFrac = stopLossPct / 100;
+  const maxLossUsd = Number(
+    (tradeAmountUsd * Math.min(1, slipFrac + (1 - slipFrac) * slFrac)).toFixed(2),
+  );
+
+  return {
+    level,
+    score,
+    passedCount,
+    failedCount,
+    totalCount: checks.length,
+    checks,
+    effectiveSlippagePct: Number(effectiveSlippagePct.toFixed(4)),
+    maxLossUsd,
+  };
+}
+
 export function evaluateUnifiedSolanaRisk(
   onChain: SolanaMintOnChainIntel,
-  coingecko: TokenSafetyIntel
+  coingecko: TokenSafetyIntel,
+  options?: { jupiterImpactPct?: number | null },
 ): UnifiedSolanaRiskSummary {
   let score = 100;
   const alerts: SolanaCriticalAlert[] = [];
@@ -1256,8 +1569,18 @@ export function evaluateUnifiedSolanaRisk(
   const top10Source =
     onChain.top10SupplyPct !== null ? "Solana RPC" : "CoinGecko";
 
+  let hardRiskCap = false;
+
   if (top10Pct !== null) {
-    if (top10Pct > 50) {
+    if (top10Pct >= 80) {
+      score -= 45;
+      hardRiskCap = true;
+      alerts.push({
+        level: "danger",
+        title: `Extreme Supply Concentration: Top-10 Hold ${top10Pct.toFixed(1)}%`,
+        detail: `Top 10 accounts control ${top10Pct.toFixed(1)}% of circulating supply (${top10Source}) — severe rug/dump risk.`,
+      });
+    } else if (top10Pct > 50) {
       const severe = top10Pct >= 75;
       score -= severe ? 22 : 14;
       alerts.push({
@@ -1279,6 +1602,17 @@ export function evaluateUnifiedSolanaRisk(
         detail: `Healthy holder dispersion across wallets (${top10Source}).`,
       });
     }
+  }
+
+  const jupImpact = options?.jupiterImpactPct;
+  if (jupImpact !== null && jupImpact !== undefined && Number.isFinite(jupImpact) && jupImpact >= 10) {
+    score -= 50;
+    hardRiskCap = true;
+    alerts.push({
+      level: "danger",
+      title: `Extreme Jupiter Slippage (${jupImpact.toFixed(2)}%)`,
+      detail: `Live Jupiter swap quote indicates ${jupImpact.toFixed(2)}% price impact — severe liquidity trap or unroutable market.`,
+    });
   }
 
   // 5. Anomalous Trades & GeckoTerminal Score
@@ -1310,7 +1644,8 @@ export function evaluateUnifiedSolanaRisk(
     }
   }
 
-  const riskScore = Math.max(0, Math.min(100, Math.round(score)));
+  const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
+  const riskScore = hardRiskCap ? Math.min(clampedScore, 25) : clampedScore;
   const severityRank: Record<SolanaCriticalAlert["level"], number> = {
     danger: 0,
     warn: 1,
@@ -1319,7 +1654,7 @@ export function evaluateUnifiedSolanaRisk(
   alerts.sort((a, b) => severityRank[a.level] - severityRank[b.level]);
 
   const verdict: UnifiedSolanaRiskSummary["verdict"] =
-    coingecko.isHoneypot === true || riskScore < 45
+    coingecko.isHoneypot === true || hardRiskCap || riskScore < 45
       ? "High Risk"
       : riskScore < 75
         ? "Caution"

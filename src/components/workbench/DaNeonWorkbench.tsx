@@ -1240,8 +1240,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </div>
       )}
 
-      {/* Primary Dockview Pro Terminal Stage + Collapsible Dedicated DaNeon AI Drawer */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      {/* Primary Dockview Pro Terminal Stage + Non-Squishing Overlay DaNeon AI Drawer */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <WorkbenchErrorBoundary
           resetLabel={t("Đặt lại bố cục", "Reset Layout")}
           errorTitle={t("Đã xảy ra lỗi hiển thị bố cục", "Workspace layout error")}

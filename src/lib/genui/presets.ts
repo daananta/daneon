@@ -12,6 +12,10 @@ import {
   verifyAndAttachMathAudit,
   verifyGenUiSpecMath,
 } from "@/lib/harness/math-verifier";
+import {
+  evaluatePreTradeVerdict,
+  type PreTradeVerdictSummary,
+} from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
 import { createDefaultCustomCalcConfig } from "@/whiteboard/layout";
 import type { CustomCalcConfig, WhiteboardGraphState } from "@/whiteboard/types";
@@ -417,6 +421,58 @@ export function buildWalletPortfolioStressSpec(
   };
 }
 
+function parseCoinGeckoAuthorityFlag(val: string | null | undefined): boolean | null {
+  if (!val) return null;
+  const lower = val.trim().toLowerCase();
+  if (!lower || ["no", "false", "none", "revoked", "disabled", "null"].includes(lower)) {
+    return false;
+  }
+  return true;
+}
+
+export function buildVerdictChecklistFromEvidence(
+  evidence?: GatheredEvidence,
+  pool?: SolanaPool | null,
+  tradeAmountUsd?: number,
+  stopLossPct = 20,
+): PreTradeVerdictSummary {
+  const resolvedPool = evidence?.primaryPool ?? pool ?? null;
+  const risk = evidence?.risk ?? null;
+  const jup = evidence?.jupiter?.quote ?? null;
+
+  const mintAuthorityActive = risk
+    ? risk.onChain.ok
+      ? Boolean(risk.onChain.mintAuthority)
+      : parseCoinGeckoAuthorityFlag(risk.coingecko.mintAuthority)
+    : null;
+  const freezeAuthorityActive = risk
+    ? risk.onChain.ok
+      ? Boolean(risk.onChain.freezeAuthority)
+      : parseCoinGeckoAuthorityFlag(risk.coingecko.freezeAuthority)
+    : null;
+
+  const jupiterImpactPct =
+    jup !== null
+      ? Number.isFinite(jup.jupiterPriceImpactPct)
+        ? jup.jupiterPriceImpactPct
+        : jup.priceImpactPct
+      : null;
+
+  return evaluatePreTradeVerdict({
+    baseMint: risk?.mint ?? resolvedPool?.baseMint ?? null,
+    mintAuthorityActive,
+    freezeAuthorityActive,
+    isToken2022: risk?.onChain.tokenProgram === "token-2022",
+    hasPermanentDelegate: Boolean(risk?.onChain.permanentDelegate),
+    transferFeeBps: risk?.onChain.transferFeeBps ?? 0,
+    top10Pct: risk?.effectiveTop10Pct ?? null,
+    tvlUsd: resolvedPool?.reserveUsd ?? null,
+    jupiterImpactPct,
+    tradeAmountUsd: tradeAmountUsd ?? jup?.amountUsd ?? 2_000,
+    stopLossPct,
+  });
+}
+
 export interface BuildQuickVerdictGenUiOptions {
   pool: SolanaPool | null;
   evidence?: GatheredEvidence;
@@ -439,83 +495,65 @@ export function buildQuickVerdictGenUiSpec(
   const entryDefault = clamp(rawEntry, 100, maxEntry);
   const entryStep = entryDefault % 100 === 0 ? 100 : entryDefault % 50 === 0 ? 50 : 10;
 
-  const riskScore =
-    evidence?.risk?.unified.riskScore ?? resolvedPool?.healthScore ?? 72;
-  const hasPermDelegate = Boolean(evidence?.risk?.onChain.permanentDelegate);
-  const transferFeeBps = evidence?.risk?.onChain.transferFeeBps ?? 0;
-  const top10Pct = evidence?.risk?.effectiveTop10Pct ?? null;
+  const verdict = buildVerdictChecklistFromEvidence(evidence, resolvedPool, entryDefault, 15);
   const tvlUsd = resolvedPool?.reserveUsd ?? 0;
-  const jupImpactPct = evidence?.jupiter?.quote.jupiterPriceImpactPct;
-  const poolFeePct = (resolvedPool?.feeTierBps ?? 25) / 100;
-  const rawSlippagePct =
-    jupImpactPct !== undefined && Number.isFinite(jupImpactPct) && jupImpactPct >= 0
-      ? Math.max(jupImpactPct, poolFeePct)
-      : Math.max(0.05, poolFeePct);
-  const effectiveSlippagePct = Math.round(clamp(rawSlippagePct, 0.02, 20) * 100) / 100;
 
-  const isDanger =
-    hasPermDelegate ||
-    riskScore < 50 ||
-    (tvlUsd > 0 && tvlUsd < 50_000) ||
-    effectiveSlippagePct >= 3;
-  const isWarning =
-    !isDanger &&
-    (riskScore < 75 ||
-      transferFeeBps > 0 ||
-      (top10Pct !== null && top10Pct > 55) ||
-      effectiveSlippagePct >= 1);
-
-  const severity: "danger" | "warning" | "ok" = isDanger
-    ? "danger"
-    : isWarning
-      ? "warning"
-      : "ok";
-
-  const verdictTitle = isDanger
-    ? isVi
-      ? `🔴 NGUY HIỂM · Điểm an toàn ${riskScore}/100`
-      : `🔴 HIGH RISK · Safety Score ${riskScore}/100`
-    : isWarning
-      ? isVi
-        ? `🟡 CẨN TRỌNG · Điểm an toàn ${riskScore}/100`
-        : `🟡 CAUTION · Safety Score ${riskScore}/100`
-      : isVi
-        ? `🟢 AN TOÀN · Điểm an toàn ${riskScore}/100`
-        : `🟢 SAFE · Safety Score ${riskScore}/100`;
-
-  const signalParts: string[] = [];
-  if (tvlUsd > 0) signalParts.push(`TVL ${formatUsdCompact(tvlUsd)}`);
-  signalParts.push(
-    isVi
-      ? `Trượt giá + phí ~${effectiveSlippagePct}%`
-      : `Slippage + fee ~${effectiveSlippagePct}%`,
-  );
-  if (hasPermDelegate) {
-    signalParts.push("Token-2022 PermanentDelegate");
-  } else if (transferFeeBps > 0) {
-    signalParts.push(`Token-2022 TransferFee ${transferFeeBps} bps`);
-  } else if (evidence?.risk?.onChain.tokenProgram) {
-    signalParts.push(
-      evidence.risk.onChain.tokenProgram === "token-2022" ? "Token-2022" : "SPL chuẩn",
+  // ALWAYS honor real Jupiter slippage when present (e.g. 99.99% rug slippage -> $1,999.80 on $2k!)
+  const hasLiveJupiterImpact =
+    evidence?.jupiter?.quote !== undefined &&
+    Number.isFinite(
+      evidence.jupiter.quote.jupiterPriceImpactPct ?? evidence.jupiter.quote.priceImpactPct,
     );
-  }
-  if (top10Pct !== null) {
-    signalParts.push(`Top-10 ${top10Pct.toFixed(1)}%`);
-  }
-  if (evidence?.volatility) {
-    signalParts.push(`σ 90d ${evidence.volatility.sigmaAnnualPct}%/yr`);
-  }
+  const poolFeePct = (resolvedPool?.feeTierBps ?? 25) / 100;
+  const rawSlippagePct = hasLiveJupiterImpact
+    ? verdict.effectiveSlippagePct
+    : Math.max(0.05, poolFeePct);
+  const effectiveSlippagePct = Number(clamp(rawSlippagePct, 0, 99.99).toFixed(4));
 
-  const verdictMessage = isVi
-    ? `Dữ liệu thực ${sym}: ${signalParts.join(" · ")}. Điều chỉnh vốn, cắt lỗ (SL) và chốt lời (TP) bên cạnh để đo rủi ro trực tiếp.`
-    : `Live ${sym} telemetry: ${signalParts.join(" · ")}. Adjust position size, Stop Loss (SL), and Take Profit (TP) to inspect exact payoff risk.`;
+  const severity: "danger" | "warning" | "ok" =
+    verdict.level === "danger"
+      ? "danger"
+      : verdict.level === "caution"
+        ? "warning"
+        : "ok";
+
+  const verdictTitle =
+    verdict.level === "danger"
+      ? isVi
+        ? `🔴 NGUY HIỂM · ${verdict.score}/100`
+        : `🔴 HIGH RISK · ${verdict.score}/100`
+      : verdict.level === "caution"
+        ? isVi
+          ? `🟡 CẨN TRỌNG · ${verdict.score}/100`
+          : `🟡 CAUTION · ${verdict.score}/100`
+        : isVi
+          ? `🟢 AN TOÀN · ${verdict.score}/100`
+          : `🟢 SAFE · ${verdict.score}/100`;
+
+  const topFails = verdict.checks
+    .filter((c) => c.status === "fail" || c.status === "warn")
+    .slice(0, 2)
+    .map((c) => (isVi ? c.detailVi : c.detailEn));
+
+  const summaryBits = [
+    isVi
+      ? `Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`
+      : `Passed ${verdict.passedCount}/${verdict.totalCount} checks`,
+    tvlUsd > 0 ? `TVL ${formatUsdCompact(tvlUsd)}` : null,
+    isVi
+      ? `Trượt giá ${effectiveSlippagePct.toFixed(2)}%`
+      : `Slippage ${effectiveSlippagePct.toFixed(2)}%`,
+    ...topFails,
+  ].filter(Boolean);
+
+  const verdictMessage = `${sym}: ${summaryBits.join(" · ")}.`;
 
   const spec: GenUiAppSpec = {
     version: "1.0",
     badge: isVi ? `Phán quyết ${sym}` : `${sym} Pre-Trade Verdict`,
     subtitle: isVi
-      ? `Đánh giá an toàn on-chain, lỗ tối đa tại cắt lỗ và ma trận sốc giá ${sym}`
-      : `Live on-chain safety verdict, max stop-loss drawdown, and ${sym} price shock matrix`,
+      ? `Phán quyết on-chain, chi phí trượt giá thật & lỗ tối đa ${sym}`
+      : `On-chain verdict, live Jupiter slippage cost & max stop-loss drawdown for ${sym}`,
     inputs: [
       {
         key: "entryUsd",
@@ -551,16 +589,26 @@ export function buildQuickVerdictGenUiSpec(
     computed: [
       { key: "shockPct", formula: "0" },
       { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
-      { key: "maxLossUsd", formula: "-entryUsd * (stopLossPct / 100)" },
-      { key: "targetProfitUsd", formula: "entryUsd * (takeProfitPct / 100)" },
       {
         key: "slippageCostUsd",
-        formula: `entryUsd * (${effectiveSlippagePct} / 100)`,
+        formula: `min(entryUsd, entryUsd * (${effectiveSlippagePct} / 100))`,
       },
-      { key: "rrRatio", formula: "safeDiv(takeProfitPct, max(stopLossPct, 1))" },
+      { key: "effectiveEntryUsd", formula: "max(entryUsd - slippageCostUsd, 0)" },
+      {
+        key: "maxLossUsd",
+        formula: "-min(entryUsd, slippageCostUsd + effectiveEntryUsd * (stopLossPct / 100))",
+      },
+      {
+        key: "targetProfitUsd",
+        formula: "effectiveEntryUsd * (takeProfitPct / 100) - slippageCostUsd",
+      },
+      {
+        key: "rrRatio",
+        formula: "safeDiv(max(targetProfitUsd, 0), max(abs(maxLossUsd), 1))",
+      },
       {
         key: "shockPnlUsd",
-        formula: "entryUsd * (shockPct / 100) - slippageCostUsd",
+        formula: "effectiveEntryUsd * (shockPct / 100) - slippageCostUsd",
       },
       { key: "shockPnlVnd", formula: "shockPnlUsd * usdToVnd" },
     ],
@@ -576,7 +624,7 @@ export function buildQuickVerdictGenUiSpec(
       },
       {
         type: "kpi-grid",
-        title: isVi ? "Chỉ số rủi ro & mục tiêu lệnh" : "Position Risk & Target KPIs",
+        title: isVi ? "Chỉ số rủi ro & mục tiêu" : "Risk & Target KPIs",
         items: [
           {
             label: isVi ? "Lỗ tối đa tại SL" : "Max Loss at SL",
@@ -585,22 +633,45 @@ export function buildQuickVerdictGenUiSpec(
             positiveWhen: "gt0",
           },
           {
-            label: isVi ? "Lãi kỳ vọng tại TP" : "Target Profit at TP",
+            label: isVi ? "Lãi ròng tại TP" : "Net Profit at TP",
             formula: "targetProfitUsd",
             format: "usd_signed",
             positiveWhen: "gt0",
           },
           {
-            label: isVi ? "Chi phí trượt giá" : "Est. Slippage Cost",
+            label: isVi ? "Chi phí trượt giá" : "Slippage Cost",
             formula: "slippageCostUsd",
             format: "usd",
             positiveWhen: "lt0",
           },
           {
-            label: isVi ? "Tỷ lệ R:R" : "Risk / Reward (R:R)",
+            label: isVi ? "Tỷ lệ R:R" : "Risk / Reward",
             formula: "rrRatio",
             format: "number",
             positiveWhen: "gt0",
+          },
+        ],
+      },
+      {
+        type: "chart",
+        title: isVi ? `Đường cong Lời / Lỗ ${sym}` : `${sym} Net PnL Payoff Curve`,
+        chartType: "area",
+        xVar: "shockPct",
+        xMin: -40,
+        xMax: 40,
+        steps: 17,
+        xLabel: isVi ? "Biến động giá" : "Price Shock",
+        xFormat: "pct_signed",
+        yFormat: "usd_signed",
+        referenceXFormula: "-stopLossPct",
+        referenceXLabel: "SL",
+        zeroLine: true,
+        series: [
+          {
+            key: "pnlUsd",
+            label: isVi ? "Lời / Lỗ ròng (USD)" : "Net PnL (USD)",
+            formula: "shockPnlUsd",
+            color: verdict.level === "danger" ? "rose" : "sky",
           },
         ],
       },
@@ -633,8 +704,8 @@ export function buildQuickVerdictGenUiSpec(
       },
     ],
     notes: isVi
-      ? "Phán quyết tổng hợp từ thanh khoản CoinGecko Pro, hợp đồng Solana RPC và ước tính trượt giá Jupiter v1."
-      : "Verdict synthesized from live CoinGecko Pro liquidity, Solana RPC token risk, and Jupiter v1 slippage.",
+      ? "Phán quyết 5 tiêu chí từ CoinGecko Pro, Solana RPC và trượt giá thực Jupiter v1."
+      : "5-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter v1 slippage.",
   };
 
   return verifyAndAttachMathAudit(spec, resolvedPool);
@@ -766,6 +837,32 @@ export function resolveNodeGenUiApp(
   if (spec.kind !== "genui-app") return undefined;
   const normalized = parseAndNormalizeGenUiAppSpec(spec.genUiApp);
   if (normalized) {
+    // Hard truth guard: for Quick Verdict prompts on danger/high-slippage tokens (e.g. 99.99% rug),
+    // never ship an LLM spec that contradicts preTradeVerdict (wrong alert severity or missing real slippage!)
+    if (isQuickVerdictPrompt(prompt) && evidence && (evidence.risk || evidence.jupiter)) {
+      const truthVerdict = buildVerdictChecklistFromEvidence(evidence, pool);
+      const alertWidgets = normalized.widgets.filter((w) => w.type === "alert");
+      const hasConflictingAlerts =
+        alertWidgets.length > 1 ||
+        (truthVerdict.level === "danger" &&
+          !alertWidgets.some((w) => w.type === "alert" && w.severity === "danger"));
+      const hasGauge = normalized.widgets.some((w) => w.type === "gauge");
+      const realSlip = truthVerdict.effectiveSlippagePct;
+      const specFormulaStr = JSON.stringify(normalized.computed ?? []) + JSON.stringify(normalized.widgets);
+      const missesSevereSlippage =
+        realSlip >= 10 && !specFormulaStr.includes(String(Math.floor(realSlip)));
+
+      if (hasConflictingAlerts || hasGauge || missesSevereSlippage) {
+        const overrides = extractParamOverrides(prompt);
+        return buildQuickVerdictGenUiSpec({
+          pool,
+          evidence,
+          capitalUsd: overrides.capitalUsd,
+          isVi: isVietnamesePrompt(prompt),
+        });
+      }
+    }
+
     const audited = verifyAndAttachMathAudit(
       normalized,
       pool,

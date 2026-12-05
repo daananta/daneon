@@ -283,8 +283,14 @@ function AlertBanner({
     >
       <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-xs font-semibold">{alert.title}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span
+            className={`text-xs font-semibold ${
+              compact ? "truncate" : "leading-snug"
+            }`}
+          >
+            {alert.title}
+          </span>
           {alert.metricFormatted && (
             <span className="shrink-0 rounded-[var(--radius-control)] bg-surface-0/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums">
               {alert.metricFormatted}
@@ -1090,30 +1096,31 @@ export function DynamicGenUiRenderer({
     );
   }
 
-  // EXPANDED MODE (Responsive 3-Col Bento on @5xl, clean vertical flow on narrower sizes)
+  // EXPANDED MODE (Clean breathable 2-col layout: 240px Sliders Left + Uncluttered Results Right)
   const alertWidgets = evaluated.widgets.filter(
     (w): w is EvaluatedAlertWidget => w.type === "alert"
   );
-  const activeAlerts = alertWidgets.filter((a) => a.active);
-  const inactiveAlerts = alertWidgets.filter((a) => !a.active);
-  const nonAlertWidgets = evaluated.widgets.filter((w) => w.type !== "alert");
-
-  const tableWidgets = nonAlertWidgets.filter((w) => w.type === "scenario-table");
-  const breakdownWidgets = nonAlertWidgets.filter((w) => w.type === "breakdown");
-  const primaryCenterWidgets = nonAlertWidgets.filter(
-    (w) => w.type === "kpi-grid" || w.type === "gauge" || w.type === "chart"
+  const rawActiveAlerts = alertWidgets.filter((a) => a.active);
+  const hasDangerOrWarnAlert = rawActiveAlerts.some(
+    (a) => a.severity === "danger" || a.severity === "warning"
   );
+  // Never display contradictory "ok" banner alongside an active danger/warning verdict
+  const activeAlerts = (
+    hasDangerOrWarnAlert
+      ? rawActiveAlerts.filter((a) => a.severity !== "ok")
+      : rawActiveAlerts
+  ).sort((a, b) => {
+    const rank = { danger: 0, warning: 1, ok: 2, info: 3 } as const;
+    return rank[a.severity] - rank[b.severity];
+  });
 
-  const rightColumnWidgets: typeof nonAlertWidgets = [
-    ...tableWidgets,
-    ...breakdownWidgets,
-  ];
-  let centerColumnWidgets = primaryCenterWidgets;
-  if (rightColumnWidgets.length === 0 && primaryCenterWidgets.length > 2) {
-    const promoted = primaryCenterWidgets[primaryCenterWidgets.length - 1];
-    rightColumnWidgets.push(promoted);
-    centerColumnWidgets = primaryCenterWidgets.slice(0, -1);
-  }
+  const nonAlertWidgets = evaluated.widgets.filter((w) => w.type !== "alert");
+  const kpiWidgets = nonAlertWidgets.filter((w) => w.type === "kpi-grid");
+  const gaugeWidgets = nonAlertWidgets.filter((w) => w.type === "gauge");
+  const dataWidgets = nonAlertWidgets.filter(
+    (w) =>
+      w.type === "chart" || w.type === "scenario-table" || w.type === "breakdown"
+  );
 
   const renderWidget = (
     widget: (typeof nonAlertWidgets)[number],
@@ -1130,7 +1137,7 @@ export function DynamicGenUiRenderer({
             : count === 3
               ? "grid-cols-1 @md:grid-cols-3"
               : count === 4
-                ? "grid-cols-2 @2xl:grid-cols-4"
+                ? "grid-cols-2 @xl:grid-cols-4"
                 : "grid-cols-2 @xl:grid-cols-3";
       return (
         <div key={`${keyPrefix}_kpi_${idx}`} className="flex flex-col gap-1.5">
@@ -1143,21 +1150,18 @@ export function DynamicGenUiRenderer({
             {widget.items.map((kpi) => (
               <div
                 key={kpi.label}
-                className="min-w-0 rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2"
+                className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5"
               >
-                <div
-                  title={kpi.label}
-                  className="truncate text-[11px] font-medium text-zinc-400"
-                >
+                <div className="text-[11px] leading-snug font-medium text-zinc-400">
                   {kpi.label}
                 </div>
                 <div
-                  className={`mt-0.5 truncate font-mono text-sm font-semibold tabular-nums ${toneTextClass(kpi.tone)}`}
+                  className={`mt-1 break-words font-mono text-sm leading-tight font-semibold tabular-nums ${toneTextClass(kpi.tone)}`}
                 >
                   {kpi.formatted}
                 </div>
                 {kpi.subtitle && (
-                  <div className="mt-0.5 truncate text-[11px] text-zinc-500">
+                  <div className="mt-0.5 text-[11px] leading-snug text-zinc-500">
                     {kpi.subtitle}
                   </div>
                 )}
@@ -1296,10 +1300,10 @@ export function DynamicGenUiRenderer({
   );
 
   return (
-    <div className="@container relative flex h-full w-full flex-col">
-      <div className="grid grid-cols-1 gap-3 @2xl:grid-cols-[270px_minmax(0,1fr)] @2xl:grid-rows-[auto_1fr] @2xl:items-start @5xl:h-full @5xl:grid-cols-[260px_minmax(0,1fr)_420px] @5xl:grid-rows-1 @5xl:items-stretch @5xl:overflow-hidden">
-        {/* LEFT COLUMN: Parameters + Guardrails + Formula Audit Trigger */}
-        <div className="flex min-w-0 flex-col gap-2.5 @2xl:col-start-1 @2xl:row-span-2 @5xl:row-span-1 @5xl:min-h-0 @5xl:overflow-y-auto @5xl:daneon-scroll">
+    <div className="@container relative flex min-h-full w-full flex-col @2xl:h-full">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 @2xl:grid-cols-[240px_minmax(0,1fr)] @2xl:overflow-hidden">
+        {/* LEFT COLUMN: Clean Sliders Card ONLY */}
+        <div className="flex min-w-0 flex-col gap-2.5 @2xl:min-h-0 @2xl:overflow-y-auto @2xl:pr-0.5 daneon-scroll">
           <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3">
             <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
@@ -1355,57 +1359,48 @@ export function DynamicGenUiRenderer({
             </div>
           </div>
 
-          {inactiveAlerts.length > 0 && (
-            <div className="flex flex-col gap-1.5 rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                {t("Cảnh báo", "Guardrails")}
-              </div>
-              {inactiveAlerts.slice(0, 3).map((a) => (
-                <div
-                  key={a.title}
-                  className="flex items-center justify-between gap-2 text-[11px] text-zinc-300"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <CheckCircle2
-                      className="h-3.5 w-3.5 shrink-0 text-up"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{a.title}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] text-up">
-                    {a.metricFormatted ?? t("An toàn", "Clear")}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
           {formulaAuditOpen && (
-            <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3 text-xs @5xl:hidden">
+            <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3 text-xs @2xl:hidden">
               {formulaAuditContent}
             </div>
           )}
         </div>
 
-        {/* CENTER COLUMN: Active Alerts + KPI Grid + Gauge + Payoff Chart */}
-        <div className="flex min-w-0 flex-col gap-2.5 @2xl:col-start-2 @2xl:row-start-1 @5xl:min-h-0 @5xl:overflow-y-auto @5xl:daneon-scroll">
+        {/* RIGHT COLUMN: Verdict Banner -> Unwrapped KPI Grid -> Charts & Tables */}
+        <div className="@container flex min-w-0 flex-1 flex-col gap-3 @2xl:min-h-0 @2xl:overflow-y-auto @2xl:pr-0.5 daneon-scroll">
           {activeAlerts.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              {activeAlerts.slice(0, 2).map((alert) => (
-                <AlertBanner key={alert.title} alert={alert} compact />
+            <div className="flex flex-col gap-2">
+              {activeAlerts.slice(0, 1).map((alert) => (
+                <AlertBanner key={alert.title} alert={alert} compact={false} />
               ))}
             </div>
           )}
 
-          {centerColumnWidgets.map((widget, idx) =>
-            renderWidget(widget, "center", idx)
-          )}
-        </div>
+          {kpiWidgets.map((widget, idx) => renderWidget(widget, "kpi", idx))}
 
-        {/* RIGHT COLUMN: Scenario Matrix Table + Breakdown + Notes */}
-        <div className="flex min-w-0 flex-col gap-2.5 @2xl:col-start-2 @2xl:row-start-2 @5xl:col-start-3 @5xl:row-start-1 @5xl:min-h-0 @5xl:overflow-y-auto @5xl:daneon-scroll">
-          {rightColumnWidgets.map((widget, idx) =>
-            renderWidget(widget, "right", idx)
+          {gaugeWidgets.map((widget, idx) => renderWidget(widget, "gauge", idx))}
+
+          {dataWidgets.length > 0 && (
+            <div
+              className={`grid grid-cols-1 gap-3 ${
+                dataWidgets.length >= 2 ? "@3xl:grid-cols-2" : ""
+              }`}
+            >
+              {dataWidgets.map((widget, idx) => {
+                const isTrailingOdd =
+                  dataWidgets.length >= 3 &&
+                  dataWidgets.length % 2 === 1 &&
+                  idx === dataWidgets.length - 1;
+                return (
+                  <div
+                    key={`data_wrap_${idx}`}
+                    className={`min-w-0 ${isTrailingOdd ? "@3xl:col-span-2" : ""}`}
+                  >
+                    {renderWidget(widget, "data", idx)}
+                  </div>
+                );
+              })}
+            </div>
           )}
 
           {spec.notes && (
@@ -1416,11 +1411,11 @@ export function DynamicGenUiRenderer({
         </div>
       </div>
 
-      {/* Widescreen Inline Formula Audit Overlay */}
+      {/* Inline Formula Audit Overlay (@2xl+) */}
       {formulaAuditOpen && (
         <div
           onClick={() => setFormulaAuditOpen(false)}
-          className="hidden @5xl:absolute @5xl:inset-0 @5xl:z-30 @5xl:flex @5xl:items-center @5xl:justify-center @5xl:rounded-[var(--radius-panel)] @5xl:bg-surface-0/85 @5xl:p-5 @5xl:backdrop-blur-sm"
+          className="hidden @2xl:absolute @2xl:inset-0 @2xl:z-30 @2xl:flex @2xl:items-center @2xl:justify-center @2xl:rounded-[var(--radius-panel)] @2xl:bg-surface-0/85 @2xl:p-5 @2xl:backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Sparkles, Trash2, X } from "lucide-react";
 import type { WhiteboardGraphState } from "@/whiteboard/types";
 import type { ParsedSlashCommand } from "@/lib/commands";
@@ -42,6 +42,17 @@ export function RightSidebar({
   const [clearRequestSeq, setClearRequestSeq] = useState(0);
   const [turnsCount, setTurnsCount] = useState(0);
 
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
+
   return (
     <aside
       data-testid="right-ai-sidebar"
@@ -49,7 +60,7 @@ export function RightSidebar({
       aria-hidden={!open}
       className={
         open
-          ? "flex h-full w-[360px] shrink-0 flex-col overflow-hidden border-l border-border bg-surface-1"
+          ? "absolute inset-y-0 right-0 z-40 flex w-[370px] max-w-[92vw] flex-col overflow-hidden border-l border-border bg-surface-1 shadow-2xl"
           : "hidden"
       }
     >

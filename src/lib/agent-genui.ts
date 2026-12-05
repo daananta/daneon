@@ -5,6 +5,11 @@ import {
   recordSessionAudit,
   recordSessionEvidence,
 } from "@/lib/harness/session-store";
+import {
+  evaluatePreTradeVerdict,
+  type PreTradeCheckItem,
+  type PreTradeVerdictSummary,
+} from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
 import {
   extractParamOverrides,
@@ -19,7 +24,10 @@ import {
 } from "./genui/intent";
 import { runLlmReActPlanner } from "./genui/llm-planner";
 import { materializeActionPlan } from "./genui/materialize";
-import { buildQuickVerdictGenUiSpec } from "./genui/presets";
+import {
+  buildQuickVerdictGenUiSpec,
+  buildVerdictChecklistFromEvidence,
+} from "./genui/presets";
 import { AgentToolRunner, resolvePoolByAddress } from "./genui/tools";
 import type {
   AgentGenUiRequest,
@@ -27,8 +35,16 @@ import type {
   ConversationTurn,
 } from "./genui/types";
 
-export type { AgentGenUiRequest, AgentGenUiResponse, ConversationTurn, GenUiMathAudit };
+export type {
+  AgentGenUiRequest,
+  AgentGenUiResponse,
+  ConversationTurn,
+  GenUiMathAudit,
+  PreTradeCheckItem,
+  PreTradeVerdictSummary,
+};
 export {
+  evaluatePreTradeVerdict,
   extractParamOverrides,
   extractTargetTokenSymbol,
   isGenUiModificationPrompt,
@@ -99,12 +115,22 @@ export async function runAgentGenUi(
       }
     }
     recordSessionAudit(session.sessionId, resolvedAudit, llmCallsUsed);
+    const resolvedChecklist =
+      response.verdictChecklist ??
+      (runner.evidence.risk || runner.evidence.jupiter
+        ? buildVerdictChecklistFromEvidence(
+            runner.evidence,
+            activePoolMeta,
+            overrides.capitalUsd,
+          )
+        : null);
     return {
       ...response,
       toolTrace: runner.trace,
       sessionId: session.sessionId,
       llmCallsUsed,
       mathAudit: resolvedAudit,
+      verdictChecklist: resolvedChecklist,
     };
   };
 
@@ -199,19 +225,32 @@ export async function runAgentGenUi(
       }
 
       const sym = pool?.baseSymbol ?? mentioned ?? "SOL";
+      const verdict = buildVerdictChecklistFromEvidence(runner.evidence, pool, capitalUsd, 15);
       const spec = buildQuickVerdictGenUiSpec({
         pool,
         evidence: runner.evidence,
         capitalUsd,
         isVi,
       });
+      const verdictLabel =
+        verdict.level === "danger"
+          ? isVi
+            ? "🔴 NGUY HIỂM"
+            : "🔴 HIGH RISK"
+          : verdict.level === "caution"
+            ? isVi
+              ? "🟡 CẨN TRỌNG"
+              : "🟡 CAUTION"
+            : isVi
+              ? "🟢 AN TOÀN"
+              : "🟢 SAFE";
       const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
       const materialized = materializeActionPlan({
         plan: {
           action,
           reply: isVi
-            ? `Đã kiểm tra thanh khoản CoinGecko Pro, hợp đồng on-chain Solana RPC và trượt giá Jupiter cho ${sym}, đồng thời dựng Micro-App Phán quyết nhanh 3 thanh trượt để đo rủi ro cắt lỗ/chốt lời.`
-            : `Audited live CoinGecko Pro liquidity, Solana RPC token safety, and Jupiter slippage for ${sym}, and built a focused 3-slider Pre-Trade Verdict Micro-App.`,
+            ? `${verdictLabel} (${verdict.score}/100) cho ${sym} — đã mở Micro-App đo trượt giá thật & lỗ tối đa.`
+            : `${verdictLabel} (${verdict.score}/100) for ${sym} — opened live slippage & max-loss Verdict Micro-App.`,
           newNodes: [
             ...(action === "replace"
               ? [
