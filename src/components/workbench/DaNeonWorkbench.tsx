@@ -311,7 +311,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     }
   }, [topPoolsQuery.isError, topPoolsQuery.isSuccess, queryClient, t, tk]);
 
-  // Merge deduplicated pool registry into Zustand store
+  // Merge deduplicated pool registry into Zustand store, preserving fresher pool-full 24h% overrides
   const mergedPools = useMemo(() => {
     const byAddr = new Map<string, SolanaPool>();
     for (const list of [
@@ -331,7 +331,28 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
   useEffect(() => {
     if (mergedPools.length > 0) {
-      setPools(mergedPools);
+      const prevByAddr = new Map(
+        useWorkbenchStore.getState().pools.map((p) => [p.address, p])
+      );
+      const next = mergedPools.map((p) => {
+        const prev = prevByAddr.get(p.address);
+        if (
+          prev &&
+          p.address === useWorkbenchStore.getState().activePoolAddress &&
+          Number.isFinite(prev.priceChange24h) &&
+          prev.priceChange24h !== p.priceChange24h
+        ) {
+          return {
+            ...p,
+            priceUsd: prev.priceUsd > 0 ? prev.priceUsd : p.priceUsd,
+            priceChange24h: prev.priceChange24h,
+            volume24hUsd: prev.volume24hUsd > 0 ? prev.volume24hUsd : p.volume24hUsd,
+            reserveUsd: prev.reserveUsd > 0 ? prev.reserveUsd : p.reserveUsd,
+          };
+        }
+        return p;
+      });
+      setPools(next);
     }
   }, [mergedPools, setPools]);
 
@@ -566,18 +587,76 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         handleSelectPrimaryPool(existingPool);
         return;
       }
-      setActivePoolAddress(trimmed);
-      const currentNodes = useWorkbenchStore.getState().graph.nodes;
-      const root = currentNodes.find((n) => n.kind === "pool-root");
-      if (root) {
-        updateNode(root.id, {
-          poolAddress: trimmed,
-          title: name?.trim() || t("Biểu đồ Pool Solana", "Solana Pool Chart"),
-        });
-        requestFocusNode(root.id);
-      }
+
+      // Fetch real pool details so related pools not yet in top-pools still switch chart & tab cleanly
+      void (async () => {
+        try {
+          const res = await fetch(
+            `/api/terminal/pool-full?pool=${encodeURIComponent(trimmed)}`
+          );
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = (await res.json()) as {
+            poolDetail?: {
+              address: string;
+              name: string;
+              dexId: string;
+              dexName: string;
+              feeTierBps: number;
+              baseToken: { address: string; symbol: string; imageUrl?: string | null; coingeckoCoinId?: string | null };
+              quoteToken: { address: string; symbol: string };
+              priceUsd: number;
+              priceChangePct?: { h24?: number };
+              volumeUsd?: { h24?: number };
+              reserveUsd: number;
+              fdvUsd?: number | null;
+              transactions?: { h24?: { buys: number; sells: number } };
+              geckoTerminalUrl?: string;
+              jupiterSwapUrl?: string;
+            } | null;
+          };
+          const d = data.poolDetail;
+          if (d?.address) {
+            const hydratedPool: SolanaPool = {
+              address: d.address,
+              name: d.name || name || `${d.baseToken.symbol} / ${d.quoteToken.symbol}`,
+              baseSymbol: d.baseToken.symbol,
+              quoteSymbol: d.quoteToken.symbol,
+              baseMint: d.baseToken.address,
+              quoteMint: d.quoteToken.address,
+              baseImageUrl: d.baseToken.imageUrl ?? undefined,
+              coingeckoCoinId: d.baseToken.coingeckoCoinId ?? undefined,
+              dexId: d.dexId || "solana",
+              dexName: d.dexName || "Solana DEX",
+              feeTierBps: d.feeTierBps || 25,
+              priceUsd: d.priceUsd || 0,
+              priceChange24h: d.priceChangePct?.h24 ?? 0,
+              volume24hUsd: d.volumeUsd?.h24 ?? 0,
+              reserveUsd: d.reserveUsd || 0,
+              fdvUsd: d.fdvUsd ?? 0,
+              buys24h: d.transactions?.h24?.buys ?? 0,
+              sells24h: d.transactions?.h24?.sells ?? 0,
+              poolCreatedAt: null,
+              estimatedBaseApr: 0,
+              healthScore: 80,
+              healthLabel: "Strong",
+              isSolPaired: d.quoteToken.symbol.toUpperCase() === "SOL",
+              geckoTerminalUrl:
+                d.geckoTerminalUrl ||
+                `https://www.geckoterminal.com/solana/pools/${d.address}`,
+              jupiterSwapUrl:
+                d.jupiterSwapUrl || `https://jup.ag/swap/USDC-${d.baseToken.address}`,
+            };
+            handleSelectPrimaryPool(hydratedPool);
+            return;
+          }
+        } catch {
+          toast.error(
+            t("Không thể tải pool DEX này.", "Failed to load selected DEX pool.")
+          );
+        }
+      })();
     },
-    [poolsByAddress, handleSelectPrimaryPool, setActivePoolAddress, updateNode, requestFocusNode, t]
+    [poolsByAddress, handleSelectPrimaryPool, t]
   );
 
   const handleSelectMarketCoin = useCallback(

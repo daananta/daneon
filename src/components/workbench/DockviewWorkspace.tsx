@@ -308,6 +308,42 @@ function DockCoinChartPane({
     },
   });
 
+  // Keep global pools store in sync with fresher pool-full 24h% & stats so Top Bar matches Chart Sub-Header on every coin
+  useEffect(() => {
+    const detail = poolFullQuery.data?.poolDetail;
+    if (!detail?.address) return;
+    const freshChange = detail.priceChangePct?.h24;
+    const currentPools = useWorkbenchStore.getState().pools;
+    const idx = currentPools.findIndex((p) => p.address === detail.address);
+    if (idx === -1) return;
+    const cur = currentPools[idx];
+    const nextChange =
+      typeof freshChange === "number" && Number.isFinite(freshChange)
+        ? freshChange
+        : cur.priceChange24h;
+    const nextPrice =
+      typeof detail.priceUsd === "number" && detail.priceUsd > 0
+        ? detail.priceUsd
+        : cur.priceUsd;
+    if (
+      Math.abs(cur.priceChange24h - nextChange) > 0.05 ||
+      Math.abs(cur.priceUsd - nextPrice) / Math.max(cur.priceUsd, 1e-9) > 0.002
+    ) {
+      const updated = [...currentPools];
+      updated[idx] = {
+        ...cur,
+        priceUsd: nextPrice,
+        priceChange24h: nextChange,
+        volume24hUsd:
+          detail.volumeUsd?.h24 && detail.volumeUsd.h24 > 0
+            ? detail.volumeUsd.h24
+            : cur.volume24hUsd,
+        reserveUsd: detail.reserveUsd > 0 ? detail.reserveUsd : cur.reserveUsd,
+      };
+      useWorkbenchStore.getState().setPools(updated);
+    }
+  }, [poolFullQuery.data?.poolDetail]);
+
   const handleLivePriceTick = useCallback(
     (tick: LivePriceTickEvent) => {
       if (!Number.isFinite(tick.priceUsd) || tick.priceUsd <= 0) return;
@@ -535,6 +571,42 @@ export function DockviewWorkspace({
       };
     },
   });
+
+  // Keep global pools store in sync with fresher pool-full 24h% & stats so Top Bar matches Chart Sub-Header on every coin
+  useEffect(() => {
+    const detail = poolFullQuery.data?.poolDetail;
+    if (!detail?.address) return;
+    const freshChange = detail.priceChangePct?.h24;
+    const currentPools = useWorkbenchStore.getState().pools;
+    const idx = currentPools.findIndex((p) => p.address === detail.address);
+    if (idx === -1) return;
+    const cur = currentPools[idx];
+    const nextChange =
+      typeof freshChange === "number" && Number.isFinite(freshChange)
+        ? freshChange
+        : cur.priceChange24h;
+    const nextPrice =
+      typeof detail.priceUsd === "number" && detail.priceUsd > 0
+        ? detail.priceUsd
+        : cur.priceUsd;
+    if (
+      Math.abs(cur.priceChange24h - nextChange) > 0.05 ||
+      Math.abs(cur.priceUsd - nextPrice) / Math.max(cur.priceUsd, 1e-9) > 0.002
+    ) {
+      const updated = [...currentPools];
+      updated[idx] = {
+        ...cur,
+        priceUsd: nextPrice,
+        priceChange24h: nextChange,
+        volume24hUsd:
+          detail.volumeUsd?.h24 && detail.volumeUsd.h24 > 0
+            ? detail.volumeUsd.h24
+            : cur.volume24hUsd,
+        reserveUsd: detail.reserveUsd > 0 ? detail.reserveUsd : cur.reserveUsd,
+      };
+      useWorkbenchStore.getState().setPools(updated);
+    }
+  }, [poolFullQuery.data?.poolDetail]);
 
   // Surface pool-full API failure via Sonner toast (deduped)
   useEffect(() => {
@@ -774,7 +846,7 @@ export function DockviewWorkspace({
       tradesPanel.group.api.height ||
       220;
 
-    const compactH = 44;
+    const compactH = 36;
     const normalH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
     const tallH = Math.min(
       Math.round(totalH * 0.62),

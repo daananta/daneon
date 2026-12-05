@@ -291,11 +291,13 @@ function AlertBanner({
           >
             {alert.title}
           </span>
-          {alert.metricFormatted && (
-            <span className="shrink-0 rounded-[var(--radius-control)] bg-surface-0/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums">
-              {alert.metricFormatted}
-            </span>
-          )}
+          {alert.metricFormatted &&
+            (alert.metricValue === undefined ||
+              Math.abs(alert.metricValue) >= 0.005) && (
+              <span className="shrink-0 rounded-[var(--radius-control)] bg-surface-0/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums">
+                {alert.metricFormatted}
+              </span>
+            )}
         </div>
         <p
           className={`mt-0.5 text-[11px] leading-snug opacity-90 ${
@@ -718,6 +720,9 @@ function BreakdownWidgetView({
   breakdown: EvaluatedBreakdownWidget;
   compact: boolean;
 }) {
+  const positiveItems = breakdown.items.filter((i) => i.value > 0);
+  const positiveSum = positiveItems.reduce((acc, i) => acc + i.value, 0);
+
   return (
     <div
       className={`rounded-[var(--radius-panel)] border border-border bg-surface-0 ${
@@ -728,35 +733,49 @@ function BreakdownWidgetView({
         {breakdown.title}
       </div>
       <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-surface-3">
-        {breakdown.items.map((item, idx) => (
-          <div
-            key={`${item.label}_${idx}`}
-            title={`${item.label}: ${item.formatted} (${item.sharePct.toFixed(1)}%)`}
-            className={`h-full ${COLOR_BAR_CLASS[item.color]}`}
-            style={{ width: `${Math.max(item.sharePct, 0)}%` }}
-          />
-        ))}
+        {positiveItems.map((item, idx) => {
+          const barPct = positiveSum > 0 ? (item.value / positiveSum) * 100 : 0;
+          return (
+            <div
+              key={`${item.label}_${idx}`}
+              title={`${item.label}: ${item.formatted} (${barPct.toFixed(1)}%)`}
+              className={`h-full ${COLOR_BAR_CLASS[item.color]}`}
+              style={{ width: `${Math.max(barPct, 0)}%` }}
+            />
+          );
+        })}
       </div>
       <div className="mt-2.5 flex flex-col gap-1.5">
-        {breakdown.items.map((item, idx) => (
-          <div
-            key={`${item.label}_${idx}`}
-            className="flex items-center justify-between gap-2 text-xs"
-          >
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${COLOR_BAR_CLASS[item.color]}`}
-              />
-              <span className="truncate text-zinc-300">{item.label}</span>
+        {breakdown.items.map((item, idx) => {
+          const isDeduction = item.value < 0;
+          const displayPct =
+            !isDeduction && positiveSum > 0
+              ? `${((item.value / positiveSum) * 100).toFixed(1)}%`
+              : "—";
+          return (
+            <div
+              key={`${item.label}_${idx}`}
+              className="flex items-center justify-between gap-2 text-xs"
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    isDeduction ? "bg-down" : COLOR_BAR_CLASS[item.color]
+                  }`}
+                />
+                <span className="truncate text-zinc-300">{item.label}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
+                <span className={isDeduction ? "text-down" : "text-zinc-100"}>
+                  {item.formatted}
+                </span>
+                <span className="w-11 text-right text-[11px] text-zinc-400">
+                  {displayPct}
+                </span>
+              </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
-              <span className="text-zinc-100">{item.formatted}</span>
-              <span className="w-11 text-right text-[11px] text-zinc-400">
-                {item.sharePct.toFixed(1)}%
-              </span>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -954,7 +973,10 @@ export function MathVerifiedPopoverBadge({
                     {evaluatedComputed &&
                       typeof evaluatedComputed[c.key] === "number" && (
                         <span className="shrink-0 tabular-nums text-zinc-100">
-                          {evaluatedComputed[c.key].toLocaleString("en-US", {
+                          {(Math.abs(evaluatedComputed[c.key]) < 1e-9
+                            ? 0
+                            : evaluatedComputed[c.key]
+                          ).toLocaleString("en-US", {
                             maximumFractionDigits: 4,
                           })}
                         </span>
@@ -1147,26 +1169,32 @@ export function DynamicGenUiRenderer({
             </div>
           )}
           <div className={`grid gap-2 ${kpiGridCols}`}>
-            {widget.items.map((kpi) => (
-              <div
-                key={kpi.label}
-                className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5"
-              >
-                <div className="text-[11px] leading-snug font-medium text-zinc-400">
-                  {kpi.label}
-                </div>
+            {widget.items.map((kpi, kIdx) => {
+              const isTrailingOrphanIn2Col =
+                count >= 5 && count % 2 === 1 && kIdx === count - 1;
+              return (
                 <div
-                  className={`mt-1 break-words font-mono text-sm leading-tight font-semibold tabular-nums ${toneTextClass(kpi.tone)}`}
+                  key={kpi.label}
+                  className={`flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2 ${
+                    isTrailingOrphanIn2Col ? "col-span-2 @xl:col-span-1" : ""
+                  }`}
                 >
-                  {kpi.formatted}
-                </div>
-                {kpi.subtitle && (
-                  <div className="mt-0.5 text-[11px] leading-snug text-zinc-500">
-                    {kpi.subtitle}
+                  <div className="text-[11px] leading-snug font-medium text-zinc-400">
+                    {kpi.label}
                   </div>
-                )}
-              </div>
-            ))}
+                  <div
+                    className={`mt-1 break-words font-mono text-sm leading-tight font-semibold tabular-nums ${toneTextClass(kpi.tone)}`}
+                  >
+                    {kpi.formatted}
+                  </div>
+                  {kpi.subtitle && (
+                    <div className="mt-0.5 text-[11px] leading-snug text-zinc-500">
+                      {kpi.subtitle}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       );
@@ -1279,7 +1307,10 @@ export function DynamicGenUiRenderer({
                   <span className="text-zinc-400">{c.formula}</span>
                 </div>
                 <span className="shrink-0 tabular-nums text-zinc-100">
-                  {(evaluated.computed[c.key] ?? 0).toLocaleString("en-US", {
+                  {(Math.abs(evaluated.computed[c.key] ?? 0) < 1e-9
+                    ? 0
+                    : (evaluated.computed[c.key] ?? 0)
+                  ).toLocaleString("en-US", {
                     maximumFractionDigits: 4,
                   })}
                 </span>
@@ -1300,10 +1331,10 @@ export function DynamicGenUiRenderer({
   );
 
   return (
-    <div className="@container relative flex min-h-full w-full flex-col @xl:h-full">
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 @xl:grid-cols-[208px_minmax(0,1fr)] @xl:overflow-hidden @3xl:grid-cols-[236px_minmax(0,1fr)]">
-        {/* LEFT COLUMN: Clean Sliders Card (falls below results on ultra-narrow <576px so live KPIs stay visible!) */}
-        <div className="order-2 flex min-w-0 flex-col gap-2.5 @xl:order-1 @xl:min-h-0 @xl:overflow-y-auto @xl:pr-0.5 daneon-scroll">
+    <div className="@container relative flex min-h-full w-full flex-col @[520px]:h-full">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 @[520px]:grid-cols-[192px_minmax(0,1fr)] @[520px]:overflow-hidden @2xl:grid-cols-[224px_minmax(0,1fr)]">
+        {/* LEFT COLUMN: Clean Sliders Card (falls below results on ultra-narrow <520px so live KPIs stay visible!) */}
+        <div className="order-2 flex min-w-0 flex-col gap-2.5 @[520px]:order-1 @[520px]:min-h-0 @[520px]:overflow-y-auto @[520px]:pr-0.5 daneon-scroll">
           <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3">
             <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
@@ -1360,14 +1391,14 @@ export function DynamicGenUiRenderer({
           </div>
 
           {formulaAuditOpen && (
-            <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3 text-xs @xl:hidden">
+            <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3 text-xs @[520px]:hidden">
               {formulaAuditContent}
             </div>
           )}
         </div>
 
         {/* RIGHT COLUMN: Verdict Banner -> Unwrapped KPI Grid -> Charts & Tables */}
-        <div className="@container order-1 flex min-w-0 flex-1 flex-col gap-3 @xl:order-2 @xl:min-h-0 @xl:overflow-y-auto @xl:pr-0.5 daneon-scroll">
+        <div className="@container order-1 flex min-w-0 flex-1 flex-col gap-2.5 @[520px]:order-2 @[520px]:min-h-0 @[520px]:overflow-y-auto @[520px]:pr-0.5 daneon-scroll">
           {activeAlerts.length > 0 && (
             <div className="flex flex-col gap-2">
               {activeAlerts.slice(0, 1).map((alert) => (
@@ -1411,11 +1442,11 @@ export function DynamicGenUiRenderer({
         </div>
       </div>
 
-      {/* Inline Formula Audit Overlay (@xl+) */}
+      {/* Inline Formula Audit Overlay (@[520px]+) */}
       {formulaAuditOpen && (
         <div
           onClick={() => setFormulaAuditOpen(false)}
-          className="hidden @xl:absolute @xl:inset-0 @xl:z-30 @xl:flex @xl:items-center @xl:justify-center @xl:rounded-[var(--radius-panel)] @xl:bg-surface-0/85 @xl:p-5 @xl:backdrop-blur-sm"
+          className="hidden @[520px]:absolute @[520px]:inset-0 @[520px]:z-30 @[520px]:flex @[520px]:items-center @[520px]:justify-center @[520px]:rounded-[var(--radius-panel)] @[520px]:bg-surface-0/85 @[520px]:p-4 @[520px]:backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}

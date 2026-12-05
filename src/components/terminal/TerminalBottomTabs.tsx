@@ -84,6 +84,8 @@ function formatCompactAmount(val: number | null | undefined): string {
   return val.toLocaleString("en-US", { maximumFractionDigits: 5 });
 }
 
+const NATIVE_WSOL_MINT = "So11111111111111111111111111111111111111112";
+
 function formatRelativeAge(
   iso: string,
   referenceMs: number,
@@ -92,13 +94,13 @@ function formatRelativeAge(
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return "—";
   const diffSec = Math.max(0, Math.floor((referenceMs - ts) / 1000));
-  if (diffSec < 60) return locale === "vi" ? `${diffSec}g trước` : `${diffSec}s ago`;
+  if (diffSec < 60) return locale === "vi" ? `${diffSec}s trước` : `${diffSec}s ago`;
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return locale === "vi" ? `${diffMin}p trước` : `${diffMin}m ago`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return locale === "vi" ? `${diffHr}h trước` : `${diffHr}h ago`;
+  if (diffHr < 24) return locale === "vi" ? `${diffHr} giờ trước` : `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
-  return locale === "vi" ? `${diffDay}n trước` : `${diffDay}d ago`;
+  return locale === "vi" ? `${diffDay} ngày trước` : `${diffDay}d ago`;
 }
 
 function SortableTh({
@@ -759,14 +761,14 @@ export function TerminalBottomTabs({
                           <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
                             {formatCompactAmount(tokenAmount)}
                           </td>
-                          <td className="relative whitespace-nowrap px-2.5 py-1.5 text-right">
+                          <td className="relative whitespace-nowrap px-3 py-1.5 text-right">
                             <div
-                              className={`pointer-events-none absolute inset-y-0.5 right-1 rounded-sm ${
-                                isBuy ? "bg-up/12" : "bg-down/12"
+                              className={`pointer-events-none absolute inset-y-1 right-2 rounded-sm ${
+                                isBuy ? "bg-up/14" : "bg-down/14"
                               }`}
-                              style={{ width: `${barWidthPct}%` }}
+                              style={{ width: `calc(${barWidthPct}% - 12px)` }}
                             />
-                            <span className="relative inline-flex items-center gap-1.5 text-zinc-100">
+                            <span className="relative inline-flex items-center gap-1.5 pr-0.5 text-zinc-100">
                               {trade.isWhale && (
                                 <span className="rounded bg-accent/15 px-1.5 py-0.5 font-sans text-[11px] font-medium text-accent">
                                   {t("Cá voi", "Whale")}
@@ -820,20 +822,29 @@ export function TerminalBottomTabs({
           <div className="flex h-full flex-col overflow-hidden">
             <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-2.5 text-[11px]">
               <div className="flex items-center gap-2.5">
-                <span className="text-zinc-400">
-                  {t("Tập trung Top 10:", "Top-10 Share:")}{" "}
-                  <span
-                    className={`font-mono font-semibold tabular-nums ${
-                      top10HolderPct >= 55
-                        ? "text-down"
-                        : top10HolderPct >= 35
-                          ? "text-amber-300"
-                          : "text-zinc-100"
-                    }`}
-                  >
-                    {top10HolderPct.toFixed(2)}%
+                {baseMint === NATIVE_WSOL_MINT ? (
+                  <span className="text-zinc-400">
+                    {t("Kho thanh khoản wSOL Top 10:", "Top-10 wSOL DeFi Vaults:")}{" "}
+                    <span className="font-mono font-semibold tabular-nums text-accent">
+                      {top10HolderPct.toFixed(1)}%
+                    </span>
                   </span>
-                </span>
+                ) : (
+                  <span className="text-zinc-400">
+                    {t("Tập trung Top 10:", "Top-10 Share:")}{" "}
+                    <span
+                      className={`font-mono font-semibold tabular-nums ${
+                        top10HolderPct >= 55
+                          ? "text-down"
+                          : top10HolderPct >= 35
+                            ? "text-amber-300"
+                            : "text-zinc-100"
+                      }`}
+                    >
+                      {top10HolderPct.toFixed(2)}%
+                    </span>
+                  </span>
+                )}
                 <span className="text-zinc-600">·</span>
                 <span className="text-zinc-400">
                   {t(

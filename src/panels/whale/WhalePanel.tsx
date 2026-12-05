@@ -31,6 +31,7 @@ import {
   formatUsdCompact,
 } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import { useLiveMintTick } from "@/lib/live-tick-hub";
 import type { SolanaPool } from "@/lib/types";
 
 export interface CrossIntelFetchParams {
@@ -370,30 +371,32 @@ function TimelineCard({
   highlighted: boolean;
   onSelectSpike: (spikeId: number) => void;
 }) {
+  const { t } = useLanguage();
+  const isSpikeEvent = ev.kind === "spike" && ev.spikeId !== undefined;
   const sentimentLabel =
     ev.sentiment === "bullish"
       ? "text-up"
       : ev.sentiment === "bearish"
         ? "text-down"
-        : "text-zinc-400";
+        : "text-zinc-300";
 
   return (
     <div
       onClick={(e) => {
-        if (ev.spikeId !== undefined) {
+        if (isSpikeEvent && ev.spikeId !== undefined) {
           e.stopPropagation();
           onSelectSpike(ev.spikeId);
         }
       }}
       className={`nodrag nopan flex flex-col justify-between rounded-[var(--radius-panel)] border px-3 py-2 transition-colors ${
-        highlighted
+        highlighted && isSpikeEvent
           ? "border-border-focus bg-surface-2"
           : "border-border bg-surface-0 hover:bg-surface-2/60"
-      } ${ev.spikeId !== undefined ? "cursor-pointer" : ""}`}
+      } ${isSpikeEvent ? "cursor-pointer" : ""}`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          {ev.spikeId !== undefined && (
+          {isSpikeEvent && ev.spikeId !== undefined && (
             <span className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-control)] border border-border-focus bg-surface-2 px-1.5 font-mono text-[11px] font-semibold text-accent">
               #{ev.spikeId}
             </span>
@@ -404,7 +407,9 @@ function TimelineCard({
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <span className="font-mono text-[11px] tabular-nums text-zinc-400">
-            {formatShortTime(ev.timestamp)}
+            {isSpikeEvent
+              ? formatShortTime(ev.timestamp)
+              : t("Trực tiếp", "Live")}
           </span>
           {ev.href.startsWith("http") && (
             <a
@@ -605,9 +610,11 @@ export function WhalePanel({
         ? `${symbol.toUpperCase()} / USDC`
         : "SOL / USDC");
 
-  const displayPrice = data?.priceUsd ?? fallbackPool?.priceUsd ?? 0;
+  const liveTick = useLiveMintTick(effectiveMint || null, effectivePool || null);
+  const displayPrice =
+    liveTick.priceUsd ?? data?.priceUsd ?? fallbackPool?.priceUsd ?? 0;
   const displayChange24h =
-    data?.priceChange24h ?? fallbackPool?.priceChange24h ?? 0;
+    fallbackPool?.priceChange24h ?? data?.priceChange24h ?? 0;
   const displayAvatar = data?.imageUrl ?? fallbackPool?.baseImageUrl ?? null;
 
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
@@ -753,10 +760,10 @@ export function WhalePanel({
           )}
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto p-3 daneon-scroll">
-          <div className="grid grid-cols-1 items-start gap-3 @3xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-            {/* LEFT COLUMN: Spike Pills -> Explicit-Height Candlestick Chart -> Live Tape Flow */}
-            <div className="flex min-w-0 flex-col gap-3">
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 daneon-scroll @2xl:overflow-hidden">
+          <div className="grid grid-cols-1 gap-3 @2xl:h-full @2xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] @2xl:overflow-hidden">
+            {/* LEFT COLUMN: Pinned Spike Pills -> Candlestick Chart -> Live Tape Flow (independent scroll) */}
+            <div className="daneon-scroll flex min-w-0 flex-col gap-2.5 @2xl:min-h-0 @2xl:overflow-y-auto @2xl:pr-0.5">
               {data.spikes.length > 0 && (
                 <div className="grid grid-cols-3 gap-2">
                   {data.spikes.slice(0, 3).map((sp: CandleSpikeItem) => {
@@ -880,8 +887,8 @@ export function WhalePanel({
               </div>
             </div>
 
-            {/* RIGHT COLUMN: Top 3 Net-Accumulating Whale Wallets + Catalyst Timeline */}
-            <div className="flex min-w-0 flex-col gap-3">
+            {/* RIGHT COLUMN: Independent scroll for Top 3 Whale Wallets + Catalyst Timeline */}
+            <div className="daneon-scroll flex min-w-0 flex-col gap-2.5 @2xl:min-h-0 @2xl:overflow-y-auto @2xl:pr-0.5">
               <div className="flex flex-col gap-2.5 rounded-[var(--radius-panel)] border border-border bg-surface-2/40 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
@@ -889,9 +896,9 @@ export function WhalePanel({
                   </span>
                   <span className="font-mono text-[11px] tabular-nums text-zinc-400">
                     {data.tapeSummary.uniqueBuyers.toLocaleString("en-US")}{" "}
-                    {t("mua", "B")} ·{" "}
+                    {t("ví mua", "buyers")} ·{" "}
                     {data.tapeSummary.uniqueSellers.toLocaleString("en-US")}{" "}
-                    {t("bán", "S")}
+                    {t("ví bán", "sellers")}
                   </span>
                 </div>
 

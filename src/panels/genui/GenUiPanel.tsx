@@ -143,21 +143,21 @@ export function GenUiPanel({
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-3 text-accent">
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           </span>
-          <h3 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
+          <h3 className="hidden min-w-0 truncate text-sm font-semibold tracking-tight text-zinc-100 @[520px]:block">
             {title}
           </h3>
-          <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @xl:inline-block">
+          <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @2xl:inline-block">
             {effectiveSpec.badge}
           </span>
           {livePool && (
-            <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @2xl:inline-block">
+            <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @3xl:inline-block">
               {livePool.baseSymbol}/{livePool.quoteSymbol}{" "}
               {formatTokenPrice(livePool.priceUsd)}
             </span>
           )}
         </div>
 
-        <div className="nodrag nopan flex shrink-0 items-center gap-1.5">
+        <div className="nodrag nopan flex shrink-0 items-center gap-1">
           {onApplyAmountToSwap && primaryCapitalUsd !== null && (
             <UiTooltip
               content={t(
@@ -195,11 +195,14 @@ export function GenUiPanel({
                 e.stopPropagation();
                 onOpenExecutionFlow();
               }}
-              className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/45 bg-accent/10 px-2 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/15 hover:text-zinc-50"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-accent/45 bg-accent/10 px-2 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/15 hover:text-zinc-50"
             >
               <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">
+              <span className="hidden whitespace-nowrap @[460px]:inline">
                 {t("Mô phỏng luồng", "Simulate Flow")}
+              </span>
+              <span className="whitespace-nowrap @[460px]:hidden">
+                {t("Luồng", "Flow")}
               </span>
             </button>
           )}

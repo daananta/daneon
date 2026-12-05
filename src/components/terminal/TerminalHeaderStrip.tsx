@@ -174,7 +174,7 @@ export function TerminalHeaderStrip({
 
   return (
     <div
-      className={`flex shrink-0 items-center justify-between gap-x-3 gap-y-1.5 border-b border-border bg-surface-1 px-3.5 py-2 ${
+      className={`@container flex shrink-0 items-center justify-between gap-x-3 gap-y-1.5 border-b border-border bg-surface-1 px-3.5 py-2 ${
         inCanvas ? "cursor-grab select-none active:cursor-grabbing" : "flex-wrap px-4 py-2.5"
       }`}
     >
@@ -295,12 +295,8 @@ export function TerminalHeaderStrip({
       {/* Right KPI Strip + Provenance Popover + Controls */}
       <div className="flex shrink-0 items-center gap-x-3 gap-y-1">
         {!compact && (
-          <div
-            className={`${
-              inCanvas ? "hidden lg:flex" : "hidden 2xl:flex"
-            } items-center gap-3.5 text-xs tabular-nums`}
-          >
-            <div>
+          <div className="hidden @[640px]:flex items-center gap-3 text-xs tabular-nums">
+            <div className="hidden @[860px]:block">
               <div className="text-[11px] text-zinc-500">
                 {t("Cao 24h", "24h High")}
               </div>
@@ -308,7 +304,7 @@ export function TerminalHeaderStrip({
                 {high24h !== null ? formatTokenPrice(high24h) : loading ? "…" : "—"}
               </div>
             </div>
-            <div>
+            <div className="hidden @[860px]:block">
               <div className="text-[11px] text-zinc-500">
                 {t("Thấp 24h", "24h Low")}
               </div>

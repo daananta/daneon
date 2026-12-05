@@ -18,6 +18,7 @@ import { TerminalRightStats } from "@/components/terminal/TerminalRightStats";
 import { PanelState } from "@/components/ui/PanelState";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
+import { useWorkbenchStore } from "@/store/workbenchStore";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
 import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
@@ -182,6 +183,49 @@ export function TerminalPanel({
   const poolDetail = poolFullData?.poolDetail ?? null;
   const coinOverview = poolFullData?.coinOverview ?? null;
   const detailLoading = isLoading && poolDetail === null;
+
+  // Keep global pools store in sync with fresher pool-full 24h% & price so Top Bar matches Chart Sub-Header
+  useEffect(() => {
+    if (!poolDetail || !poolDetail.address) return;
+    const freshChange = poolDetail.priceChangePct?.h24;
+    const freshPrice = poolDetail.priceUsd;
+    const freshVol = poolDetail.volumeUsd?.h24;
+    const freshTvl = poolDetail.reserveUsd;
+    const currentPools = useWorkbenchStore.getState().pools;
+    const idx = currentPools.findIndex((p) => p.address === poolDetail.address);
+    if (idx === -1) return;
+    const cur = currentPools[idx];
+    const nextChange =
+      typeof freshChange === "number" && Number.isFinite(freshChange)
+        ? freshChange
+        : cur.priceChange24h;
+    const nextPrice =
+      typeof freshPrice === "number" && Number.isFinite(freshPrice) && freshPrice > 0
+        ? freshPrice
+        : cur.priceUsd;
+    const nextVol =
+      typeof freshVol === "number" && Number.isFinite(freshVol) && freshVol > 0
+        ? freshVol
+        : cur.volume24hUsd;
+    const nextTvl =
+      typeof freshTvl === "number" && Number.isFinite(freshTvl) && freshTvl > 0
+        ? freshTvl
+        : cur.reserveUsd;
+    if (
+      Math.abs(cur.priceChange24h - nextChange) > 0.05 ||
+      Math.abs(cur.priceUsd - nextPrice) / Math.max(cur.priceUsd, 1e-9) > 0.002
+    ) {
+      const updated = [...currentPools];
+      updated[idx] = {
+        ...cur,
+        priceUsd: nextPrice,
+        priceChange24h: nextChange,
+        volume24hUsd: nextVol,
+        reserveUsd: nextTvl,
+      };
+      useWorkbenchStore.getState().setPools(updated);
+    }
+  }, [poolDetail]);
 
   const baseSymbol = poolDetail?.baseToken.symbol ?? pool.baseSymbol;
   const quoteSymbol = poolDetail?.quoteToken.symbol ?? pool.quoteSymbol;

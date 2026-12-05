@@ -689,7 +689,11 @@ export function formatGenUiValue(value: number, format: GenUiValueFormat): strin
       const s = format === "usd_signed" ? signed : neg;
       if (abs >= 1e9) return `${s}$${(abs / 1e9).toFixed(2)}B`;
       if (abs >= 1e6) return `${s}$${(abs / 1e6).toFixed(2)}M`;
-      return `${s}$${abs.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+      const isWhole = Math.abs(abs - Math.round(abs)) < 0.005;
+      return `${s}$${abs.toLocaleString("en-US", {
+        minimumFractionDigits: isWhole ? 0 : 2,
+        maximumFractionDigits: 2,
+      })}`;
     }
     case "pct":
       return `${v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;

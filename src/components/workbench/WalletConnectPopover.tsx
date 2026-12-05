@@ -435,7 +435,7 @@ export function WalletConnectPopover({
               </form>
 
               {/* 1-Click Real Mainnet Demo Watch Wallets */}
-              <div className="mt-2 flex flex-wrap gap-1.5">
+              <div className="mt-2 flex flex-col gap-1.5">
                 {DEMO_WATCH_WALLETS.map((demo) => (
                   <button
                     key={demo.address}
@@ -449,10 +449,10 @@ export function WalletConnectPopover({
                         provider: null,
                       });
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px] text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white disabled:opacity-50"
+                    className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-left text-[11px] text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white disabled:opacity-50"
                   >
-                    <span className="font-medium">{demo.label}</span>
-                    <span className="rounded bg-surface-3 px-1 font-mono text-[11px] text-zinc-400">
+                    <span className="truncate font-medium">{demo.label}</span>
+                    <span className="shrink-0 whitespace-nowrap rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400">
                       {demo.tag}
                     </span>
                   </button>

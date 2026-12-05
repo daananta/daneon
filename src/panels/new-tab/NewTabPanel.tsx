@@ -21,6 +21,7 @@ import {
   formatUsdCompact,
 } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import { useLiveMintTick } from "@/lib/live-tick-hub";
 import type { SolanaPool } from "@/lib/types";
 
 export interface NewTabPanelProps {
@@ -68,6 +69,7 @@ function isSuspiciousPool(pool: SolanaPool): boolean {
 export function NewTabPanel({
   nodeId,
   pools,
+  activePool,
   aiRunning = false,
   isPendingAiTarget = false,
   onSelectCoin,
@@ -76,6 +78,10 @@ export function NewTabPanel({
 }: NewTabPanelProps) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
+  const activeLiveTick = useLiveMintTick(
+    activePool?.baseMint ?? null,
+    activePool?.address ?? null
+  );
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -140,19 +146,32 @@ export function NewTabPanel({
     };
   }, [trimmed, isSlashQuery]);
 
-  // 8 curated distinct verified top Solana coins for empty-query launcher
+  // 8 curated distinct verified top Solana coins (deduping wrapped BTC duplicates + syncing live tick price)
   const curatedTopCoins = useMemo<SolanaPool[]>(() => {
     const clean = pools.filter((p) => !isSuspiciousPool(p));
-    const bestBySymbol = new Map<string, SolanaPool>();
+    const bestByAssetFamily = new Map<string, SolanaPool>();
     for (const p of clean) {
       const sym = p.baseSymbol.trim().toUpperCase();
       if (!sym) continue;
-      const existing = bestBySymbol.get(sym);
+      // Group duplicate BTC wrappers (cbBTC & WBTC) so Top 8 showcases 8 distinct assets
+      const familyKey = sym === "CBBTC" || sym === "WBTC" ? "BTC_WRAP" : sym;
+      const existing = bestByAssetFamily.get(familyKey);
       if (!existing || p.volume24hUsd > existing.volume24hUsd) {
-        bestBySymbol.set(sym, p);
+        bestByAssetFamily.set(familyKey, p);
       }
     }
-    return Array.from(bestBySymbol.values())
+    return Array.from(bestByAssetFamily.values())
+      .map((p) => {
+        if (
+          activePool &&
+          p.baseMint === activePool.baseMint &&
+          activeLiveTick.priceUsd !== null &&
+          activeLiveTick.priceUsd > 0
+        ) {
+          return { ...p, priceUsd: activeLiveTick.priceUsd };
+        }
+        return p;
+      })
       .sort((a, b) => {
         const pa = symbolPriorityIndex(a.baseSymbol);
         const pb = symbolPriorityIndex(b.baseSymbol);
@@ -160,7 +179,7 @@ export function NewTabPanel({
         return b.volume24hUsd - a.volume24hUsd;
       })
       .slice(0, 8);
-  }, [pools]);
+  }, [pools, activePool, activeLiveTick.priceUsd]);
 
   // Merge local + remote matched pools (clean pools strictly ahead of suspicious)
   const matchedPools = useMemo<SolanaPool[]>(() => {

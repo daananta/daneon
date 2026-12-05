@@ -6,6 +6,7 @@ import { ChevronDown, RotateCcw, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { formatSignedUsd } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import { useLiveMintPrices } from "@/lib/live-tick-hub";
 import { computePaperPortfolioStats } from "@/lib/paper-wallet";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 
@@ -29,6 +30,16 @@ export function DemoAccountButton({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
+  const heldEntries = useMemo(
+    () =>
+      Object.values(paperWallet.positions).map((pos) => ({
+        mint: pos.mint,
+        poolAddress: pos.poolAddress,
+      })),
+    [paperWallet.positions]
+  );
+  const liveTickPrices = useLiveMintPrices(heldEntries);
+
   const livePricesByMint = useMemo(() => {
     const map: Record<string, number> = {};
     for (const p of pools) {
@@ -36,8 +47,13 @@ export function DemoAccountButton({
         map[p.baseMint] = p.priceUsd;
       }
     }
+    for (const [mint, price] of Object.entries(liveTickPrices)) {
+      if (Number.isFinite(price) && price > 0) {
+        map[mint] = price;
+      }
+    }
     return map;
-  }, [pools]);
+  }, [pools, liveTickPrices]);
 
   const stats = useMemo(
     () => computePaperPortfolioStats(paperWallet, livePricesByMint),
@@ -61,8 +77,11 @@ export function DemoAccountButton({
   }, [open]);
 
   const isDemo = tradingMode === "demo";
+  const isWholeEquity =
+    Math.abs(stats.totalEquityUsd - Math.round(stats.totalEquityUsd)) < 0.005;
   const equityLabel = `$${stats.totalEquityUsd.toLocaleString("en-US", {
-    maximumFractionDigits: stats.totalEquityUsd >= 1000 ? 0 : 2,
+    minimumFractionDigits: isWholeEquity ? 0 : 2,
+    maximumFractionDigits: 2,
   })}`;
 
   if (!isDemo) {
@@ -145,9 +164,7 @@ export function DemoAccountButton({
                 {t("Tổng vốn", "Equity")}
               </div>
               <div className="mt-0.5 text-xs font-semibold text-zinc-100">
-                ${stats.totalEquityUsd.toLocaleString("en-US", {
-                  maximumFractionDigits: 2,
-                })}
+                {equityLabel}
               </div>
             </div>
             <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
@@ -156,6 +173,10 @@ export function DemoAccountButton({
               </div>
               <div className="mt-0.5 text-xs font-semibold text-zinc-100">
                 ${stats.usdcBalance.toLocaleString("en-US", {
+                  minimumFractionDigits:
+                    Math.abs(stats.usdcBalance - Math.round(stats.usdcBalance)) < 0.005
+                      ? 0
+                      : 2,
                   maximumFractionDigits: 2,
                 })}
               </div>

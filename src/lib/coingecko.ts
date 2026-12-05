@@ -288,6 +288,8 @@ async function fetchJsonWithFallback(
 
 const SOLANA_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
+const NSFW_SPAM_TICKER_RE = /^(?:P[=3E]NIS|PENIS|DICK|COCK|PORN|FUCK|CUNT|NIGG|SHITCOIN|RUGPULL)$/i;
+
 export function classifyPoolHygiene(pool: SolanaPool): {
   suspicious: boolean;
   flags: string[];
@@ -309,13 +311,24 @@ export function classifyPoolHygiene(pool: SolanaPool): {
     flags.push("self-pair");
   }
 
+  if (
+    NSFW_SPAM_TICKER_RE.test(pool.baseSymbol.trim()) ||
+    NSFW_SPAM_TICKER_RE.test(normBase)
+  ) {
+    flags.push("spam-ticker");
+  }
+
   const totalTx = Math.max(0, (pool.buys24h || 0) + (pool.sells24h || 0));
   const reserveUsd = Number.isFinite(pool.reserveUsd) ? pool.reserveUsd : 0;
   const volume24hUsd = Number.isFinite(pool.volume24hUsd) ? pool.volume24hUsd : 0;
+  const change24h = Number.isFinite(pool.priceChange24h) ? pool.priceChange24h : 0;
 
   const isSpoofedTvl =
     reserveUsd > 20_000_000_000 ||
     (reserveUsd > 20_000_000 && volume24hUsd < 1_000) ||
+    (reserveUsd >= 50_000_000 &&
+      volume24hUsd / Math.max(reserveUsd, 1) < 0.01 &&
+      !isCanonicalMintMatch(pool)) ||
     (reserveUsd > 1_000_000 &&
       totalTx <= 15 &&
       volume24hUsd < 500_000 &&
@@ -324,10 +337,20 @@ export function classifyPoolHygiene(pool: SolanaPool): {
     flags.push("spoofed-tvl");
   }
 
+  const isDeadRug =
+    change24h <= -98 || (pool.priceUsd > 0 && pool.priceUsd < 1e-7 && change24h <= -90);
+  if (isDeadRug) {
+    flags.push("dead-rug");
+  }
+
   const isWashTrade =
     (totalTx <= 10 && volume24hUsd >= 500_000) ||
     (totalTx <= 30 && volume24hUsd / Math.max(totalTx, 1) >= 250_000) ||
-    (totalTx < 5 && reserveUsd < 10_000_000);
+    (totalTx < 5 && reserveUsd < 10_000_000) ||
+    (reserveUsd > 0 &&
+      reserveUsd < 350_000 &&
+      volume24hUsd / reserveUsd > 50 &&
+      !isCanonicalMintMatch(pool));
   if (isWashTrade) {
     flags.push("wash-trade");
   }
@@ -500,7 +523,7 @@ export async function fetchSolanaPools(
       const cleanCurated = taggedPools
         .filter((p) => !p.suspiciousFlags || p.suspiciousFlags.length === 0)
         .sort((a, b) => b.volume24hUsd - a.volume24hUsd);
-      const maxPerPair = preset === "rwa" ? 3 : 2;
+      const maxPerPair = preset === "rwa" ? 3 : preset === "meme" ? 1 : 2;
       pools = deduplicateCuratedPairs(cleanCurated, maxPerPair, 18);
     }
 

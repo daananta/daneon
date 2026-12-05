@@ -186,4 +186,77 @@ describe("classifyPoolHygiene", () => {
       flags: [],
     });
   });
+
+  it("flags spoofed bridged stablecoins (TRC20-USDT / USDT-ERC20) and inflated $1.78B MONERO/SOL TVL", () => {
+    const fakeTrc20 = makeBasePool({
+      name: "TRC20-USDT / USDC",
+      baseSymbol: "TRC20-USDT",
+      quoteSymbol: "USDC",
+      baseMint: "FakeTrc20UsdtMint11111111111111111111111111",
+      quoteMint: USDC_MINT,
+      priceUsd: 1.0,
+      reserveUsd: 986_980_000,
+      volume24hUsd: 210_000,
+      buys24h: 120,
+      sells24h: 110,
+    });
+    const res1 = classifyPoolHygiene(fakeTrc20);
+    expect(res1.suspicious).toBe(true);
+    expect(res1.flags).toContain("fake-canonical");
+    expect(res1.flags).toContain("spoofed-tvl");
+
+    const fakeMonero = makeBasePool({
+      name: "MONERO / SOL",
+      baseSymbol: "MONERO",
+      quoteSymbol: "SOL",
+      baseMint: "FakeMoneroMint11111111111111111111111111111",
+      quoteMint: SOL_MINT,
+      priceUsd: 55.34,
+      reserveUsd: 1_780_000_000,
+      volume24hUsd: 420_000,
+      buys24h: 95,
+      sells24h: 90,
+    });
+    const res2 = classifyPoolHygiene(fakeMonero);
+    expect(res2.suspicious).toBe(true);
+    expect(res2.flags).toContain("spoofed-tvl");
+  });
+
+  it("flags dead -100% rugs and extreme low-TVL wash-trade/NSFW Pump pools", () => {
+    const deadRug = makeBasePool({
+      name: "QRL / SOL",
+      baseSymbol: "QRL",
+      quoteSymbol: "SOL",
+      baseMint: "DeadQrlMint11111111111111111111111111111111",
+      quoteMint: SOL_MINT,
+      priceUsd: 6.47e-9,
+      priceChange24h: -100.0,
+      reserveUsd: 229_200,
+      volume24hUsd: 17_550_000,
+      buys24h: 400,
+      sells24h: 350,
+    });
+    const res1 = classifyPoolHygiene(deadRug);
+    expect(res1.suspicious).toBe(true);
+    expect(res1.flags).toContain("dead-rug");
+    expect(res1.flags).toContain("wash-trade");
+
+    const nsfwPump = makeBasePool({
+      name: "P=NIS / SOL",
+      baseSymbol: "P=NIS",
+      quoteSymbol: "SOL",
+      baseMint: "NsfwPumpMint1111111111111111111111111111111",
+      quoteMint: SOL_MINT,
+      priceUsd: 0.002,
+      priceChange24h: 3607.7,
+      reserveUsd: 73_600,
+      volume24hUsd: 7_210_000,
+      buys24h: 900,
+      sells24h: 820,
+    });
+    const res2 = classifyPoolHygiene(nsfwPump);
+    expect(res2.suspicious).toBe(true);
+    expect(res2.flags).toContain("spam-ticker");
+    expect(res2.flags).toContain("wash-trade");
+  });
 });

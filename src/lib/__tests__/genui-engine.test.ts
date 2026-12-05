@@ -188,7 +188,7 @@ describe("buildGenUiMarketContext & formatGenUiValue", () => {
   });
 
   it("formats all 8 value formats deterministically with en-US locale", () => {
-    expect(formatGenUiValue(1250.5, "usd")).toBe("$1,250.5");
+    expect(formatGenUiValue(1250.5, "usd")).toBe("$1,250.50");
     expect(formatGenUiValue(1_500_000, "usd")).toBe("$1.50M");
     expect(formatGenUiValue(420, "usd_signed")).toBe("+$420");
     expect(formatGenUiValue(-420, "usd_signed")).toBe("-$420");

@@ -185,7 +185,7 @@ Open [http://localhost:3000](http://localhost:3000). Try **Ví Demo `$1,000`** (
 
 ### 3. Tests, Lint & Production Build
 ```bash
-pnpm test              # Vitest unit suite: 122/122 tests across 14 suites (zero live network calls)
+pnpm test              # Vitest unit suite: 124/124 tests across 14 suites (zero live network calls)
 pnpm run lint          # ESLint across the full codebase (0 errors, 0 warnings)
 pnpm exec tsc --noEmit # Strict TypeScript type-check (0 errors)
 pnpm run build         # Production Next.js 16 build (Vercel ready, maxDuration = 60)
@@ -208,7 +208,7 @@ pnpm run start         # Run production server
 | `src/lib/__tests__/rate-limit.test.ts` | Sliding-window IP rate limiter, window expiry reset, IP bucket isolation, bounded pruning, and prompt-length input guard |
 | `src/lib/__tests__/a2ui-bridge.test.ts` | Google A2UI v1.0 `createSurface`/`updateDataModel`/`updateComponents` serialization, UAX #31 ID sanitization, `genui-app`/`execution-flow`/`pool-root` bindings, and Dagre layout |
 | `src/lib/__tests__/chart-indicators.test.ts` | Pure TradingView chart technical indicators (`SMA`, `EMA`, `Bollinger Bands`, `VWAP`, and Wilder `RSI-14` sub-pane math) |
-| **Total: 14 Suites (`122/122` Tests)** | **100% deterministic · 0 live network or LLM calls** |
+| **Total: 14 Suites (`124/124` Tests)** | **100% deterministic · 0 live network or LLM calls** |
 
 ---
 

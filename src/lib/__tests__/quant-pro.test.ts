@@ -432,7 +432,8 @@ describe("runMonteCarloSimulation", () => {
   });
 });
 
-vi.mock("@/lib/coingecko", () => {
+vi.mock("@/lib/coingecko", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/coingecko")>();
   const mockPool = (address: string, baseSymbol: string, quoteSymbol: string, priceUsd: number): SolanaPool => ({
     address,
     name: `${baseSymbol} / ${quoteSymbol}`,
@@ -464,6 +465,7 @@ vi.mock("@/lib/coingecko", () => {
   );
 
   return {
+    ...actual,
     fetchSolanaPools: vi.fn(async (query?: string) => {
       if (query?.toUpperCase() === "PAXG") {
         return {

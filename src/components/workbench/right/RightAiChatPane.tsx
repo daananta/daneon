@@ -707,7 +707,7 @@ export function RightAiChatPane({
       {
         id: "audit",
         icon: ShieldCheck,
-        title: t("Kiểm tra an toàn", "Safety Audit"),
+        title: t("An toàn token", "Token Safety"),
         prompt: t(
           `Vào $2,000 ${activeBaseSymbol} lúc này an toàn không?`,
           `Is entering $2,000 into ${activeBaseSymbol} safe right now?`
@@ -716,13 +716,13 @@ export function RightAiChatPane({
       {
         id: "compare",
         icon: Scale,
-        title: t("So sánh cặp coin", "Compare Pairs"),
+        title: t("So sánh coin", "Compare Coins"),
         prompt: "/compare",
       },
       {
         id: "whale",
         icon: Activity,
-        title: t("Cá voi & Đột biến", "Whale Activity"),
+        title: t("Cá voi Solana", "Whale Activity"),
         prompt: `/whale ${activeBaseSymbol}`,
       },
     ],

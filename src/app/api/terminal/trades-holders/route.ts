@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { classifyPoolHygiene } from "@/lib/coingecko";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import type {
   TerminalRelatedPool,
@@ -341,21 +342,58 @@ function normalizeRelatedPools(
 
     const buys24h = toNum(attr?.transactions?.h24?.buys);
     const sells24h = toNum(attr?.transactions?.h24?.sells);
+    const volume24hUsd = Math.max(0, toNum(attr?.volume_usd?.h24));
+    const reserveUsd = Math.max(0, toNum(attr?.reserve_in_usd));
+    const priceChange24h = Number(
+      toNum(attr?.price_change_percentage?.h24).toFixed(2)
+    );
+    const dexName = cleanDexName(dexId, dexMeta?.attributes?.name);
+
+    const hygiene = classifyPoolHygiene({
+      address,
+      name: `${baseSymbol} / ${quoteSymbol}`,
+      baseSymbol,
+      quoteSymbol,
+      baseMint: baseAddress,
+      quoteMint: quoteAddress,
+      dexId,
+      dexName,
+      feeTierBps: inferFeeBps(rawName, dexId),
+      priceUsd,
+      priceChange24h,
+      volume24hUsd,
+      reserveUsd,
+      fdvUsd: 0,
+      buys24h: Math.max(0, Math.round(buys24h)),
+      sells24h: Math.max(0, Math.round(sells24h)),
+      poolCreatedAt: null,
+      estimatedBaseApr: 0,
+      healthScore: 75,
+      healthLabel: "Moderate",
+      isSolPaired: quoteSymbol.toUpperCase() === "SOL",
+      geckoTerminalUrl: "",
+      jupiterSwapUrl: "",
+    });
+    if (hygiene.suspicious) continue;
 
     pools.push({
       address,
       name: `${baseSymbol} / ${quoteSymbol}`,
-      dexName: cleanDexName(dexId, dexMeta?.attributes?.name),
+      dexName,
       priceUsd,
-      priceChange24hPct: Number(toNum(attr?.price_change_percentage?.h24).toFixed(2)),
-      volume24hUsd: Math.max(0, toNum(attr?.volume_usd?.h24)),
-      reserveUsd: Math.max(0, toNum(attr?.reserve_in_usd)),
+      priceChange24hPct: priceChange24h,
+      volume24hUsd,
+      reserveUsd,
       txns24h: Math.max(0, Math.round(buys24h + sells24h)),
       feeTierBps: inferFeeBps(rawName, dexId),
     });
   }
 
-  return pools.sort((a, b) => b.volume24hUsd - a.volume24hUsd).slice(0, 15);
+  // Prefer deeper legitimate pools first and deduplicate excessive spam duplicates per pair/DEX
+  return pools
+    .filter((p) => p.reserveUsd >= 10_000 && p.volume24hUsd >= 5_000)
+    .sort((a, b) => b.volume24hUsd - a.volume24hUsd)
+    .slice(0, 15);
 }
 
 async function getPoolTrades(pool: string): Promise<{

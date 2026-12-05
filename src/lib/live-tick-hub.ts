@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 export interface LiveMintTickState {
   priceUsd: number | null;
@@ -316,4 +316,70 @@ export function useLiveMintTick(
   const getServerSnapshot = useCallback(() => EMPTY_TICK_STATE, []);
 
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+}
+
+/**
+ * Subscribe reactively to live 1s tick prices for multiple mints simultaneously
+ * (used by Top Bar DemoAccountButton so equity stays 100% penny-synced with Portfolio).
+ */
+export function useLiveMintPrices(
+  entries: ReadonlyArray<{ mint: string; poolAddress?: string | null }>
+): Record<string, number> {
+  const key = entries
+    .map((e) => `${normalizeMint(e.mint)}:${normalizePool(e.poolAddress) ?? ""}`)
+    .filter((s) => !s.startsWith(":"))
+    .sort()
+    .join("|");
+
+  const [prices, setPrices] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!key) return;
+    const parts = key.split("|");
+    const unsubs: Array<() => void> = [];
+
+    const syncFromChannels = () => {
+      const next: Record<string, number> = {};
+      for (const part of parts) {
+        const [mint] = part.split(":");
+        if (!mint) continue;
+        const snap = getMintTickSnapshot(mint);
+        if (snap.priceUsd !== null && snap.priceUsd > 0) {
+          next[mint] = snap.priceUsd;
+        }
+      }
+      setPrices((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(next);
+        if (
+          prevKeys.length === nextKeys.length &&
+          nextKeys.every((k) => prev[k] === next[k])
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+
+    for (const part of parts) {
+      const [mint, poolAddr] = part.split(":");
+      if (!mint) continue;
+      unsubs.push(
+        subscribeMintTick(
+          mint,
+          () => {
+            syncFromChannels();
+          },
+          poolAddr || null
+        )
+      );
+    }
+    syncFromChannels();
+
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [key]);
+
+  return useMemo(() => (key ? prices : {}), [key, prices]);
 }

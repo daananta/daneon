@@ -139,14 +139,20 @@ function formatCompactSupply(val?: number | null): string {
   return val.toLocaleString("en-US", { maximumFractionDigits: 2 });
 }
 
-function formatUtcShortDate(iso?: string | null): string {
+function formatUtcShortDate(iso?: string | null, locale: "vi" | "en" = "en"): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
+  if (locale === "vi") {
+    const day = String(d.getUTCDate()).padStart(2, "0");
+    const month = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const year = d.getUTCFullYear();
+    return `${day}/${month}/${year}`;
+  }
   return d.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
-    year: "2-digit",
+    year: "numeric",
     timeZone: "UTC",
   });
 }
@@ -656,7 +662,13 @@ export function TerminalRightStats({
   // Valuation metrics (for collapsible Pool & Contract Details)
   const marketCapUsd =
     coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? null;
-  const fdvUsd = coinOverview?.fdvUsd ?? poolDetail?.fdvUsd ?? pool?.fdvUsd ?? null;
+  const rawFdvUsd =
+    coinOverview?.fdvUsd ?? poolDetail?.fdvUsd ?? pool?.fdvUsd ?? null;
+  // Financial invariant: FDV can never be lower than circulating Market Cap
+  const fdvUsd =
+    rawFdvUsd !== null && marketCapUsd !== null
+      ? Math.max(rawFdvUsd, marketCapUsd)
+      : rawFdvUsd;
   const vol24h = poolDetail?.volumeUsd.h24 ?? pool?.volume24hUsd ?? 0;
   const volToLiq = reserveUsd > 0 ? vol24h / reserveUsd : 0;
   const circulatingSupply = coinOverview?.circulatingSupply ?? null;
@@ -958,7 +970,7 @@ export function TerminalRightStats({
 
   const effectiveUpdatedAt =
     updatedAt ?? (intelQuery.dataUpdatedAt || lastFetchedAt || null);
-  const formattedCreatedDate = formatUtcShortDate(poolCreatedAt);
+  const formattedCreatedDate = formatUtcShortDate(poolCreatedAt, locale);
   const routeLabelText =
     jupiterQuote?.routePlan && jupiterQuote.routePlan.length > 0
       ? jupiterQuote.routePlan
@@ -1225,8 +1237,11 @@ export function TerminalRightStats({
         {/* Live Risk Estimate Synced to Selected Order Size & Real Jupiter Slippage */}
         <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
           <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="font-sans text-[11px] text-zinc-400">
-              {t("Lỗ tối đa (-20%)", "Est. Max Loss (-20%)")}
+            <div className="truncate font-sans text-[11px] text-zinc-400">
+              {t("Lỗ -20%", "Max -20%")}{" "}
+              <span className="font-mono text-zinc-500">
+                (${Math.round(parsedSwapAmount).toLocaleString("en-US")})
+              </span>
             </div>
             <div className="mt-0.5 text-sm font-semibold text-down">
               -${maxLossUsd.toLocaleString("en-US")}
@@ -1516,27 +1531,27 @@ export function TerminalRightStats({
                   </span>
                 </div>
 
-                <div className="flex min-w-0 items-center gap-1 overflow-hidden text-[11px] text-zinc-400">
-                  <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-zinc-300">
-                    USDC
-                  </span>
-                  <ArrowRight
-                    className="h-3 w-3 shrink-0 text-zinc-500"
-                    aria-hidden="true"
-                  />
-                  <span
-                    title={routeLabelText}
-                    className="min-w-0 flex-1 truncate rounded border border-border bg-surface-2 px-1.5 py-0.5 text-accent"
-                  >
-                    {routeLabelText}
-                  </span>
-                  <ArrowRight
-                    className="h-3 w-3 shrink-0 text-zinc-500"
-                    aria-hidden="true"
-                  />
-                  <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-zinc-100">
-                    {baseSymbol}
-                  </span>
+                <div className="flex min-w-0 items-center justify-between gap-1.5 overflow-hidden text-[11px] text-zinc-400">
+                  <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+                    <span className="shrink-0 font-medium text-zinc-300">USDC</span>
+                    <ArrowRight
+                      className="h-3 w-3 shrink-0 text-zinc-500"
+                      aria-hidden="true"
+                    />
+                    <span
+                      title={routeLabelText}
+                      className="truncate rounded-full bg-accent/10 px-2 py-0.5 font-sans text-[11px] font-medium text-accent"
+                    >
+                      {routeLabelText}
+                    </span>
+                    <ArrowRight
+                      className="h-3 w-3 shrink-0 text-zinc-500"
+                      aria-hidden="true"
+                    />
+                    <span className="shrink-0 font-medium text-zinc-100">
+                      {baseSymbol}
+                    </span>
+                  </div>
                 </div>
               </div>
             )}
@@ -1633,37 +1648,39 @@ export function TerminalRightStats({
         {/* Action CTA Row */}
         {swapMode === "demo" ? (
           <div className="mt-2 space-y-1.5">
-            <button
-              type="button"
-              data-testid="paper-execute-btn"
-              disabled={
-                !canSimulateSwap ||
-                paperExecuting ||
-                (paperSide === "buy" &&
-                  parsedSwapAmount > paperWallet.usdcBalance + 1e-4) ||
-                (paperSide === "sell" &&
-                  (!heldActivePosition || parsedSellAmount <= 0))
-              }
-              onClick={() => void handleExecutePaperTrade(false)}
-              className={`nodrag nopan inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                paperSide === "buy"
-                  ? "bg-up text-zinc-950 hover:bg-up/90"
-                  : "bg-down text-zinc-50 hover:bg-down/90"
-              }`}
-            >
-              {paperExecuting ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>{t("Đang đặt lệnh...", "Placing order...")}</span>
-                </>
-              ) : (
-                <span>
-                  {paperSide === "buy"
-                    ? t(`Mua ${baseSymbol}`, `Buy ${baseSymbol}`)
-                    : t(`Bán ${baseSymbol}`, `Sell ${baseSymbol}`)}
-                </span>
-              )}
-            </button>
+            {!awaitingDangerConfirm && (
+              <button
+                type="button"
+                data-testid="paper-execute-btn"
+                disabled={
+                  !canSimulateSwap ||
+                  paperExecuting ||
+                  (paperSide === "buy" &&
+                    parsedSwapAmount > paperWallet.usdcBalance + 1e-4) ||
+                  (paperSide === "sell" &&
+                    (!heldActivePosition || parsedSellAmount <= 0))
+                }
+                onClick={() => void handleExecutePaperTrade(false)}
+                className={`nodrag nopan inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  paperSide === "buy"
+                    ? "bg-up text-zinc-950 hover:bg-up/90"
+                    : "bg-down text-zinc-50 hover:bg-down/90"
+                }`}
+              >
+                {paperExecuting ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>{t("Đang đặt lệnh...", "Placing order...")}</span>
+                  </>
+                ) : (
+                  <span>
+                    {paperSide === "buy"
+                      ? t(`Mua ${baseSymbol}`, `Buy ${baseSymbol}`)
+                      : t(`Bán ${baseSymbol}`, `Sell ${baseSymbol}`)}
+                  </span>
+                )}
+              </button>
+            )}
 
             <a
               href={jupiterSwapUrl}
@@ -1811,23 +1828,27 @@ export function TerminalRightStats({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px] tabular-nums">
-              <div className="rounded border border-border bg-surface-2 px-1.5 py-1">
+            <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+              <div className="rounded border border-border bg-surface-2 px-2 py-1.5">
                 <div className="truncate font-sans text-[11px] text-zinc-500">
                   {t("Tổng vốn", "Equity")}
                 </div>
-                <div className="truncate font-semibold text-zinc-100">
+                <div className="truncate text-xs font-semibold text-zinc-100">
                   ${paperStats.totalEquityUsd.toLocaleString("en-US", {
+                    minimumFractionDigits:
+                      Math.abs(paperStats.totalEquityUsd - Math.round(paperStats.totalEquityUsd)) < 0.005
+                        ? 0
+                        : 2,
                     maximumFractionDigits: 2,
                   })}
                 </div>
               </div>
-              <div className="rounded border border-border bg-surface-2 px-1.5 py-1">
+              <div className="rounded border border-border bg-surface-2 px-2 py-1.5">
                 <div className="truncate font-sans text-[11px] text-zinc-500">
                   PnL
                 </div>
                 <div
-                  className={`truncate font-semibold ${
+                  className={`truncate text-xs font-semibold ${
                     paperStats.totalPnlUsd > 0
                       ? "text-up"
                       : paperStats.totalPnlUsd < 0
@@ -1838,16 +1859,21 @@ export function TerminalRightStats({
                   {formatSignedUsd(paperStats.totalPnlUsd)}
                 </div>
               </div>
-              <div className="rounded border border-border bg-surface-2 px-1.5 py-1">
-                <div className="truncate font-sans text-[11px] text-zinc-500">
-                  USDC
-                </div>
-                <div className="truncate font-semibold text-zinc-200">
-                  ${paperStats.usdcBalance.toLocaleString("en-US", {
-                    maximumFractionDigits: 2,
-                  })}
-                </div>
-              </div>
+            </div>
+
+            <div className="flex items-center justify-between rounded border border-border bg-surface-2/60 px-2 py-1 font-mono text-[11px] tabular-nums">
+              <span className="font-sans text-zinc-500">
+                {t("USDC khả dụng", "Available USDC")}
+              </span>
+              <span className="font-semibold text-zinc-200">
+                ${paperStats.usdcBalance.toLocaleString("en-US", {
+                  minimumFractionDigits:
+                    Math.abs(paperStats.usdcBalance - Math.round(paperStats.usdcBalance)) < 0.005
+                      ? 0
+                      : 2,
+                  maximumFractionDigits: 2,
+                })}
+              </span>
             </div>
 
             {paperStats.positions.length > 0 && (
@@ -1884,6 +1910,7 @@ export function TerminalRightStats({
                     <div className="flex shrink-0 items-center gap-1.5">
                       <span className="font-semibold text-zinc-100">
                         ${pos.marketValueUsd.toLocaleString("en-US", {
+                          minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
                         })}
                       </span>
@@ -2250,6 +2277,36 @@ export function TerminalRightStats({
                   />
                 )}
               </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+              <a
+                href={solscanTokenUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+              >
+                <span>Solscan</span>
+                <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              </a>
+              <a
+                href={coingeckoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+              >
+                <span>CoinGecko</span>
+                <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              </a>
+              <a
+                href={geckoTerminalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+              >
+                <span>GT Pool</span>
+                <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              </a>
             </div>
           </div>
         </details>

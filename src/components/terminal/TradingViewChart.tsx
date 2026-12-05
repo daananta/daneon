@@ -339,12 +339,10 @@ export function TradingViewChart({
   // Live candle & clock state
   const [candles, setCandles] = useState<TerminalCandle[]>([]);
   const [liveLatestBar, setLiveLatestBar] = useState<TerminalCandle | null>(null);
-  const [liveTickSource, setLiveTickSource] = useState<string>("");
   const [liveDirection, setLiveDirection] = useState<"up" | "down" | "flat">("flat");
   const [countdownLabel, setCountdownLabel] = useState<string | null>(null);
   const [utcClockLabel, setUtcClockLabel] = useState<string | null>(null);
 
-  const [sourceLabel, setSourceLabel] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [fetchedAtMs, setFetchedAtMs] = useState<number | null>(null);
@@ -477,7 +475,6 @@ export function TradingViewChart({
       lastBarRef.current = null;
       lastProcessedTickAtRef.current = null;
       setLiveLatestBar(null);
-      setLiveTickSource("");
       setLiveDirection("flat");
       try {
         const apiTf: ChartTimeframe = timeframe === "1s" ? "1m" : timeframe;
@@ -503,7 +500,6 @@ export function TradingViewChart({
         setCandles(finalCandles);
         lastBarRef.current =
           finalCandles.length > 0 ? finalCandles[finalCandles.length - 1] : null;
-        setSourceLabel(json.source ?? "");
         setFetchedAtMs(Date.now());
         setHoveredCandle(null);
 
@@ -570,7 +566,7 @@ export function TradingViewChart({
       },
       rightPriceScale: {
         borderColor: CHART_TOKENS.border,
-        scaleMargins: { top: 0.1, bottom: 0.22 },
+        scaleMargins: { top: 0.16, bottom: 0.22 },
       },
       timeScale: {
         borderColor: CHART_TOKENS.border,
@@ -1165,7 +1161,6 @@ export function TradingViewChart({
       setHoveredCandle((cur) =>
         cur && cur.time === nextBar.time ? nextBar : cur
       );
-      setLiveTickSource(tickSource);
       setLiveDirection(direction);
       setDrawingVersion((v) => v + 1);
       onLivePriceTickRef.current?.({
@@ -1800,16 +1795,6 @@ export function TradingViewChart({
                   : activeError
                     ? t("Không thể tải dữ liệu nến", "Unable to load live candles")
                     : t("Chọn pool để xem", "Select a pool")}
-              </span>
-            )}
-            {(liveTickSource || sourceLabel) && (
-              <span className="truncate font-sans text-[11px] text-zinc-500">
-                ·{" "}
-                {liveEnabled && liveTickSource
-                  ? liveTickSource
-                  : sourceLabel === "coingecko-pro"
-                    ? "CoinGecko Pro"
-                    : sourceLabel}
               </span>
             )}
           </div>

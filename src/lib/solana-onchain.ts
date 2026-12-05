@@ -1237,6 +1237,9 @@ export interface TokenImpersonationResult {
   reasonEn?: string;
 }
 
+const BRIDGED_SPOOF_STABLE_RE =
+  /^(?:(?:TRC20|ERC20|BEP20|TON|BSC|OMNI|POLYGON|ARB|BASE|OP|AVAX)[-_ ]?(USDT|USDC|SOL|BTC|ETH)|(USDT|USDC|SOL)[-_ ](?:TRC20|ERC20|BEP20|TON|BSC|OMNI|POLYGON|ARB|BASE|OP|AVAX))$/i;
+
 export function detectTokenImpersonation(
   symbol: string | null | undefined,
   mint: string | null | undefined,
@@ -1255,11 +1258,21 @@ export function detectTokenImpersonation(
   }
   const isHomograph = hasConfusableChar && normalizedSymbol.length > 0;
 
-  const canonicalMints = normalizedSymbol
-    ? CANONICAL_SOLANA_MINTS[normalizedSymbol]
+  const bridgedMatch = BRIDGED_SPOOF_STABLE_RE.exec(nfkc.trim());
+  const bridgedTarget = bridgedMatch
+    ? (bridgedMatch[1] || bridgedMatch[2] || "").toUpperCase()
+    : "";
+
+  const canonicalKey = bridgedTarget || normalizedSymbol;
+  const canonicalMints = canonicalKey
+    ? CANONICAL_SOLANA_MINTS[canonicalKey]
     : undefined;
+  const looksLikeRealMint = cleanMint.length >= 32;
   const isFakeCanonical = Boolean(
-    canonicalMints && cleanMint.length > 0 && !canonicalMints.has(cleanMint),
+    canonicalMints &&
+      (bridgedTarget.length > 0
+        ? !canonicalMints.has(cleanMint)
+        : looksLikeRealMint && !canonicalMints.has(cleanMint)),
   );
 
   if (isHomograph && isFakeCanonical) {
