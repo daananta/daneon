@@ -493,11 +493,13 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
       "capitalUsd",
       "rangePct",
       "horizonDays",
+      "baseAprPct",
       "shockPct",
     ]);
     expect(specVi.inputs[0].label).toContain("Vốn");
-    expect(specVi.inputs[1].label).toContain("Biên độ");
-    expect(specVi.inputs[2].label).toContain("Thời gian");
+    expect(specVi.inputs[1].label).toContain("Biên");
+    expect(specVi.inputs[2].label).toContain("ngày");
+    expect(specVi.inputs[3].max).toBeGreaterThanOrEqual(specVi.inputs[3].defaultValue * 1.5);
     expect(specVi.notes).toContain("không đòn bẩy");
 
     // Passes 5/5 AST verifier
@@ -506,13 +508,21 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
     expect(audit.checksPassed).toBe(5);
     expect(audit.checksTotal).toBe(5);
 
-    // Exact V3 IL = 0 at shockPct = 0, realistic 30d LP fees (< $1,500 on $5,000 even at 450% baseApr)
+    // Exact V3 IL = 0 at shockPct = 0, realistic smooth-saturated APR (< 260%) & 30d LP fees (< $1,500 on $5,000 even at 450% baseApr)
     const evalAt0 = evaluateGenUiApp(specVi, { shockPct: 0 }, volatileCtx);
     expect(evalAt0.formulaErrors).toEqual([]);
     expect(evalAt0.computed.ilUsd).toBe(0);
-    expect(evalAt0.computed.effAprPct).toBeLessThanOrEqual(180);
+    expect(evalAt0.computed.effAprPct).toBeLessThan(260);
     expect(evalAt0.computed.lpFeesUsd).toBeGreaterThan(0);
     expect(evalAt0.computed.lpFeesUsd).toBeLessThan(1_500);
+
+    // Widening range strictly reduces effective APR & fees (never flat-clamped!)
+    const evalAt30 = evaluateGenUiApp(specVi, { rangePct: 30, shockPct: 0 }, volatileCtx);
+    const evalAt50 = evaluateGenUiApp(specVi, { rangePct: 50, shockPct: 0 }, volatileCtx);
+    expect(evalAt0.computed.effAprPct).toBeGreaterThan(evalAt30.computed.effAprPct);
+    expect(evalAt30.computed.effAprPct).toBeGreaterThan(evalAt50.computed.effAprPct);
+    expect(evalAt0.computed.lpFeesUsd).toBeGreaterThan(evalAt30.computed.lpFeesUsd);
+    expect(evalAt30.computed.lpFeesUsd).toBeGreaterThan(evalAt50.computed.lpFeesUsd);
 
     // Exact V3 IL < 0 at both +15% and -15% shocks
     const evalPlus15 = evaluateGenUiApp(specVi, { shockPct: 15 }, volatileCtx);

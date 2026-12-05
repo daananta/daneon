@@ -11,6 +11,7 @@ import { MAX_LLM_CALLS_PER_TURN, runLlmReActPlanner } from "@/lib/genui/llm-plan
 import {
   buildClmmLpVsHodlSpec,
   buildWalletPortfolioStressSpec,
+  detectBespokeGenUiFallback,
 } from "@/lib/genui/presets";
 import { AgentToolRunner } from "@/lib/genui/tools";
 import {
@@ -85,8 +86,8 @@ function makeBaseSpec(overrides: Partial<GenUiAppSpec>): GenUiAppSpec {
 }
 
 describe("computeQuantMath deterministic financial models", () => {
-  it("computes exact clmm_lp efficiency, full-range 2x IL, concentrated IL, and shock scenarios", () => {
-    // p0=100, pa=81 -> sqrt(pa/p0)=0.9 -> capitalEfficiency = 1/(1-0.9) = 10x
+  it("computes exact two-sided clmm_lp efficiency, smooth monotonic APR, full-range 2x IL, concentrated IL, and shock scenarios", () => {
+    // p0=100, pa=81, pb=121 -> exact two-sided V3 conc = 2 / (2 - 0.9 - 10/11) ~= 10.4762x
     const res = computeQuantMath({
       mode: "clmm_lp",
       capitalUsd: 10_000,
@@ -97,9 +98,14 @@ describe("computeQuantMath deterministic financial models", () => {
       horizonDays: 365,
       shocksPct: [-30, 0, 40],
     });
-    expect(res.metrics.capitalEfficiency).toBeCloseTo(10, 4);
-    expect(res.metrics.effectiveAprPct).toBeCloseTo(200, 2);
-    expect(res.metrics.projectedFeesUsd).toBeCloseTo(20_000, 2);
+    const expectedConc = 2 / (2 - Math.sqrt(0.81) - Math.sqrt(100 / 121));
+    expect(res.metrics.capitalEfficiency).toBeCloseTo(expectedConc, 3);
+    expect(res.metrics.effectiveAprPct).toBeGreaterThan(15);
+    expect(res.metrics.effectiveAprPct).toBeLessThan(260);
+    expect(res.metrics.projectedFeesUsd).toBeCloseTo(
+      10_000 * (res.metrics.effectiveAprPct / 100),
+      0,
+    );
     // Exact full-range 2x IL = (2*sqrt(2)/3 - 1)*100 = -5.72%
     expect(res.metrics.fullRangeIlAt2xPct).toBeCloseTo(-5.72, 2);
     // Concentrated IL at 2x move is strictly worse (more negative) than full-range -5.72%
@@ -107,6 +113,28 @@ describe("computeQuantMath deterministic financial models", () => {
     expect(res.scenarios).toHaveLength(3);
     expect(res.scenarios![1].ilPct).toBe(0);
     expect(res.scenarios![1].inRange).toBe(true);
+
+    // Monotonicity sweep on extreme 450% pool APR across +-10% -> +-15% -> +-30% -> +-50%
+    const highAprSweep = [10, 15, 30, 50].map((r) =>
+      computeQuantMath({
+        mode: "clmm_lp",
+        capitalUsd: 5_000,
+        spotPrice: 55,
+        rangeMinPct: -r,
+        rangeMaxPct: r,
+        baseAprPct: 450,
+        horizonDays: 30,
+      }),
+    );
+    for (let i = 0; i < highAprSweep.length - 1; i += 1) {
+      expect(highAprSweep[i].metrics.effectiveAprPct).toBeGreaterThan(
+        highAprSweep[i + 1].metrics.effectiveAprPct,
+      );
+      expect(highAprSweep[i].metrics.projectedFeesUsd).toBeGreaterThan(
+        highAprSweep[i + 1].metrics.projectedFeesUsd,
+      );
+      expect(highAprSweep[i].metrics.effectiveAprPct).toBeLessThan(260);
+    }
   });
 
   it("computes exact borrow_liquidation Health Factor, Liquidation Price, buffer, and carry", () => {
@@ -436,6 +464,183 @@ describe("verifyGenUiSpecMath 5-stage AST & boundary verifier", () => {
       expect(ev.computed.ilUsd).toBeLessThan(0);
       expect(ev.computed.ilPct).toBeLessThan(0);
     }
+  });
+
+  it("enforces CLMM range monotonicity (10% -> 15% -> 30% -> 50% strictly decreases effAprPct & fees), asymmetric bounds, and slider headroom", () => {
+    const highAprSolPool: SolanaPool = {
+      ...MOCK_SOL_POOL,
+      priceUsd: 54.76,
+      estimatedBaseApr: 450,
+    };
+    const highCtx = buildGenUiMarketContext(highAprSolPool);
+
+    // 1. Symmetric CLMM spec on 450% live pool: APR & fees strictly decrease across 10% -> 15% -> 30% -> 50% -> 80%
+    const symSpec = buildClmmLpVsHodlSpec({
+      pool: highAprSolPool,
+      capitalUsd: 5_000,
+      rangePct: 15,
+      horizonDays: 30,
+      isVi: true,
+    });
+    expect(symSpec.mathAudit?.verified, `sym CLMM issues: ${symSpec.mathAudit?.issues.join("; ")}`).toBe(true);
+    expect(symSpec.mathAudit?.checksPassed).toBe(5);
+
+    // Base APR slider starts at 450% with >= 1.5x headroom (never pinned at 450/450)
+    const aprSlider = symSpec.inputs.find((i) => i.key === "baseAprPct")!;
+    expect(aprSlider.defaultValue).toBe(450);
+    expect(aprSlider.max).toBeGreaterThanOrEqual(aprSlider.defaultValue * 1.5);
+
+    const sweepRanges = [5, 10, 15, 30, 50, 80];
+    const sweepResults = sweepRanges.map((r) =>
+      evaluateGenUiApp(symSpec, { rangePct: r, shockPct: 0 }, highCtx),
+    );
+    for (let i = 0; i < sweepResults.length - 1; i += 1) {
+      expect(sweepResults[i].computed.effAprPct).toBeGreaterThan(
+        sweepResults[i + 1].computed.effAprPct,
+      );
+      expect(sweepResults[i].computed.lpFeesUsd).toBeGreaterThan(
+        sweepResults[i + 1].computed.lpFeesUsd,
+      );
+      expect(sweepResults[i].computed.effAprPct).toBeLessThan(260);
+    }
+
+    // 2. Asymmetric prompt (-12% đến +18%) spawns TWO separate range sliders (lowerRangePct=12, upperRangePct=18)
+    const asymPrompt =
+      "Tôi muốn bỏ $5,000 vào LP SOL/USDC trong 30 ngày, đặt khung giá từ -12% đến +18%. Tính tiền phí kiếm được trừ Impermanent Loss khi SOL biến động từ -30% đến +40%, so sánh với mua Spot SOL thường";
+    const asymMatch = detectBespokeGenUiFallback(asymPrompt, highAprSolPool)!;
+    expect(asymMatch).not.toBeNull();
+    expect(asymMatch.spec.mathAudit?.verified, `asym issues: ${asymMatch.spec.mathAudit?.issues.join("; ")}`).toBe(true);
+    const lowerInp = asymMatch.spec.inputs.find((i) => i.key === "lowerRangePct");
+    const upperInp = asymMatch.spec.inputs.find((i) => i.key === "upperRangePct");
+    expect(lowerInp?.defaultValue).toBe(12);
+    expect(upperInp?.defaultValue).toBe(18);
+
+    // Widening EITHER lowerRangePct (12 -> 25 -> 45) OR upperRangePct (18 -> 35 -> 60) strictly reduces effAprPct
+    const lowerSweep = [12, 25, 45].map((l) =>
+      evaluateGenUiApp(asymMatch.spec, { lowerRangePct: l, shockPct: 0 }, highCtx).computed.effAprPct,
+    );
+    expect(lowerSweep[0]).toBeGreaterThan(lowerSweep[1]);
+    expect(lowerSweep[1]).toBeGreaterThan(lowerSweep[2]);
+
+    const upperSweep = [18, 35, 60].map((u) =>
+      evaluateGenUiApp(asymMatch.spec, { upperRangePct: u, shockPct: 0 }, highCtx).computed.effAprPct,
+    );
+    expect(upperSweep[0]).toBeGreaterThan(upperSweep[1]);
+    expect(upperSweep[1]).toBeGreaterThan(upperSweep[2]);
+
+    // 3. Old flat-clamped spec (capEfficiency clamp(..., 1, 5) + min(..., 180)) MUST FAIL verifier!
+    const stuckAprSpec: GenUiAppSpec = {
+      ...symSpec,
+      computed: (symSpec.computed ?? []).map((c) => {
+        if (c.key === "rawConc") {
+          return { key: "rawConc", formula: "clamp(safeDiv(1, max(1 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))), 0.08)), 1, 5)" };
+        }
+        if (c.key === "effAprPct") {
+          return { key: "effAprPct", formula: "min(clamp(safeDiv(baseAprPct, 4), 10, 55) * rawConc, 180)" };
+        }
+        return c;
+      }),
+    };
+    const stuckAudit = verifyGenUiSpecMath(stuckAprSpec, highAprSolPool);
+    expect(stuckAudit.verified).toBe(false);
+    expect(stuckAudit.issues.some((i) => i.includes("Monotonicity check failed"))).toBe(true);
+
+    // 4. Pinned baseAprPct slider (default 450, max 450) fails headroom check and is auto-expanded by normalizer
+    const pinnedSpec: GenUiAppSpec = {
+      ...symSpec,
+      inputs: symSpec.inputs.map((i) =>
+        i.key === "baseAprPct" ? { ...i, max: 450, defaultValue: 450 } : i,
+      ),
+    };
+    const pinnedAudit = verifyGenUiSpecMath(pinnedSpec, highAprSolPool);
+    expect(pinnedAudit.verified).toBe(false);
+    expect(pinnedAudit.issues.some((i) => i.includes("Slider headroom check failed"))).toBe(true);
+
+    const normalizedPinned = parseAndNormalizeGenUiAppSpec(pinnedSpec)!;
+    const expandedApr = normalizedPinned.inputs.find((i) => i.key === "baseAprPct")!;
+    expect(expandedApr.max).toBeGreaterThanOrEqual(450 * 1.5);
+  });
+
+  it("blocks 50/50 breakdown double-counting (Phí LP + LP ròng), auto-sanitizes it, and allows clean 50/50 capital splits", () => {
+    // Buggy breakdown combining child 'Phí LP kiếm được' with aggregate 'LP ròng'
+    const doubleCountSpec = makeBaseSpec({
+      computed: [
+        { key: "lpFeesUsd", formula: "capital * (apy / 100)" },
+        { key: "lpNetPnlUsd", formula: "lpFeesUsd" },
+      ],
+      widgets: [
+        { type: "kpi-grid", items: [{ label: "Phí LP", formula: "lpFeesUsd", format: "usd" }] },
+        {
+          type: "breakdown",
+          title: "Phân rã PnL của LP tại giá hiện tại",
+          items: [
+            { label: "Phí LP kiếm được", formula: "lpFeesUsd", format: "usd", color: "emerald" },
+            { label: "LP ròng", formula: "lpNetPnlUsd", format: "usd_signed", color: "sky" },
+          ],
+        },
+      ],
+    });
+    const badAudit = verifyGenUiSpecMath(doubleCountSpec, MOCK_SOL_POOL);
+    expect(badAudit.verified).toBe(false);
+    expect(badAudit.issues.some((i) => i.includes("Double-counting breakdown"))).toBe(true);
+
+    // Auto-sanitization removes the broken double-counted breakdown so clean widgets still pass 5/5
+    const sanitized = verifyAndAttachMathAudit(doubleCountSpec, MOCK_SOL_POOL);
+    expect(sanitized.mathAudit?.verified).toBe(true);
+    expect(sanitized.mathAudit?.repaired).toBe(true);
+    expect(sanitized.widgets.some((w) => w.type === "breakdown")).toBe(false);
+
+    // Legitimate independent 50/50 Spot vs LP capital allocation passes 5/5 with ZERO false positives
+    const legit5050Spec = makeBaseSpec({
+      inputs: [
+        { key: "capital", label: "Vốn", kind: "slider", min: 1000, max: 50_000, step: 500, defaultValue: 10_000, unit: "$" },
+        { key: "spotWeightPct", label: "Tỷ trọng Spot", kind: "slider", min: 0, max: 100, step: 5, defaultValue: 50, unit: "%" },
+      ],
+      computed: [
+        { key: "spotCapitalUsd", formula: "capital * (spotWeightPct / 100)" },
+        { key: "lpCapitalUsd", formula: "capital * ((100 - spotWeightPct) / 100)" },
+      ],
+      widgets: [
+        { type: "kpi-grid", items: [{ label: "Vốn Spot", formula: "spotCapitalUsd", format: "usd" }] },
+        {
+          type: "breakdown",
+          title: "Phân bổ vốn Spot vs LP",
+          items: [
+            { label: "Vốn Spot SOL", formula: "spotCapitalUsd", format: "usd", color: "sky" },
+            { label: "Vốn CLMM LP", formula: "lpCapitalUsd", format: "usd", color: "emerald" },
+          ],
+        },
+      ],
+    });
+    const legitAudit = verifyGenUiSpecMath(legit5050Spec, MOCK_SOL_POOL);
+    expect(legitAudit.verified, `legit 50/50 issues: ${legitAudit.issues.join("; ")}`).toBe(true);
+    expect(legitAudit.checksPassed).toBe(5);
+  });
+
+  it("verifies live Jupiter slippage consistency when expectedSlippagePct is provided", () => {
+    const slipSpec = makeBaseSpec({
+      inputs: [
+        { key: "entryUsd", label: "Position Size", kind: "slider", min: 100, max: 25_000, step: 100, defaultValue: 2_000, unit: "$" },
+      ],
+      computed: [
+        { key: "slippageCostUsd", formula: "min(entryUsd, entryUsd * (0.25 / 100))" },
+      ],
+      widgets: [
+        { type: "kpi-grid", items: [{ label: "Slippage Cost", formula: "slippageCostUsd", format: "usd" }] },
+      ],
+    });
+
+    // Matches live 0.25% slippage -> PASS
+    expect(
+      verifyGenUiSpecMath(slipSpec, MOCK_SOL_POOL, false, { expectedSlippagePct: 0.25 }).verified,
+    ).toBe(true);
+
+    // Ignores live 18.5% rug slippage -> FAIL
+    const mismatched = verifyGenUiSpecMath(slipSpec, MOCK_SOL_POOL, false, {
+      expectedSlippagePct: 18.5,
+    });
+    expect(mismatched.verified).toBe(false);
+    expect(mismatched.issues.some((i) => i.includes("Slippage consistency check failed"))).toBe(true);
   });
 });
 

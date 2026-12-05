@@ -146,11 +146,11 @@ export function GenUiPanel({
           <h3 className="hidden min-w-0 truncate text-sm font-semibold tracking-tight text-zinc-100 @[520px]:block">
             {title}
           </h3>
-          <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @2xl:inline-block">
+          <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @4xl:inline-block">
             {effectiveSpec.badge}
           </span>
           {livePool && (
-            <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @3xl:inline-block">
+            <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @5xl:inline-block">
               {livePool.baseSymbol}/{livePool.quoteSymbol}{" "}
               {formatTokenPrice(livePool.priceUsd)}
             </span>

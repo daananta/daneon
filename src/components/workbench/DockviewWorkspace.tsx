@@ -51,6 +51,8 @@ const CORE_STATS_ID = "dock_stats";
 const CORE_TRADES_ID = "dock_trades";
 const LEGACY_CORE_CHART_ID = "dock_chart";
 const DYNAMIC_PANEL_PREFIX = "node:";
+// Exact 36px tab strip + 2px border so collapsed Trades bar never peeks half-cut filter buttons
+const TRADES_COLLAPSED_HEIGHT = 38;
 
 type BottomSnapStage = "compact" | "normal" | "tall";
 
@@ -500,6 +502,8 @@ export function DockviewWorkspace({
   const lastFocusSeqRef = useRef(0);
   const lastToastErrorRef = useRef<string>("");
   const headerActionSeqRef = useRef(0);
+  const lastExpandedTradesHeightRef = useRef<number>(260);
+  const lastAutoTradesContextRef = useRef<string>("");
 
   const [portalPanels, setPortalPanels] = useState<PortalPanelEntry[]>([]);
   const [headerActionHosts, setHeaderActionHosts] = useState<
@@ -650,7 +654,10 @@ export function DockviewWorkspace({
       }
       api
         .getPanel(CORE_TRADES_ID)
-        ?.group.api.setConstraints({ minimumWidth: 320, minimumHeight: 42 });
+        ?.group.api.setConstraints({
+          minimumWidth: 320,
+          minimumHeight: TRADES_COLLAPSED_HEIGHT,
+        });
       api
         .getPanel(CORE_STATS_ID)
         ?.group.api.setConstraints({ minimumWidth: 260 });
@@ -695,8 +702,14 @@ export function DockviewWorkspace({
         tradesPanel.group.element?.clientHeight ||
         tradesPanel.group.api.height ||
         220;
+      if (curH > 85) {
+        lastExpandedTradesHeightRef.current = Math.min(
+          Math.max(curH, 180),
+          Math.round(totalH * 0.55)
+        );
+      }
       const nextStage: BottomSnapStage =
-        curH <= 85
+        curH <= 64
           ? "compact"
           : curH >= Math.round(totalH * 0.46)
             ? "tall"
@@ -718,6 +731,62 @@ export function DockviewWorkspace({
       return nextUtility;
     });
   }, []);
+
+  const syncTradesAutoCollapseForNode = useCallback(
+    (api: DockviewApi, nodeId: string | null | undefined) => {
+      if (!nodeId) return;
+      const node = graphNodesRef.current.find((n) => n.id === nodeId);
+      if (!node) return;
+
+      const contextKey = `${node.id}:${node.kind}`;
+      if (lastAutoTradesContextRef.current === contextKey) return;
+      lastAutoTradesContextRef.current = contextKey;
+
+      const tradesPanel = api.getPanel(CORE_TRADES_ID);
+      if (!tradesPanel) return;
+
+      applyCoreConstraints(api);
+      const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 480);
+      const curH =
+        tradesPanel.group.element?.clientHeight ||
+        tradesPanel.group.api.height ||
+        220;
+
+      // Only coin candlestick chart tabs ("pool-root") need Trades & Holders open by default;
+      // GenUI Micro-Apps, New Tab, Multi-Compare, Whale Radar & Execution Flows get full vertical canvas!
+      const shouldShowTrades = node.kind === "pool-root";
+      if (!shouldShowTrades) {
+        if (curH > 85) {
+          lastExpandedTradesHeightRef.current = Math.min(
+            Math.max(curH, 180),
+            Math.round(totalH * 0.55)
+          );
+        }
+        try {
+          tradesPanel.group.api.setSize({ height: TRADES_COLLAPSED_HEIGHT });
+          setBottomSnapStage("compact");
+        } catch {
+          // Ignore if group disposed
+        }
+      } else if (curH <= 64) {
+        const defaultNormalH = Math.min(
+          320,
+          Math.max(210, Math.round(totalH * 0.34))
+        );
+        const restoreH =
+          lastExpandedTradesHeightRef.current > 120
+            ? Math.min(lastExpandedTradesHeightRef.current, Math.round(totalH * 0.5))
+            : defaultNormalH;
+        try {
+          tradesPanel.group.api.setSize({ height: restoreH });
+          setBottomSnapStage("normal");
+        } catch {
+          // Ignore if group disposed
+        }
+      }
+    },
+    [applyCoreConstraints]
+  );
 
   const buildDefaultLayout = useCallback(
     (api: DockviewApi) => {
@@ -765,7 +834,7 @@ export function DockviewWorkspace({
             position: { referencePanel: firstPanel, direction: "below" },
             initialHeight: tradesH,
             minimumWidth: 320,
-            minimumHeight: 42,
+            minimumHeight: TRADES_COLLAPSED_HEIGHT,
           });
 
           for (const node of restNodes) {
@@ -796,7 +865,7 @@ export function DockviewWorkspace({
             component: "trades",
             title: tradesTitle,
             minimumWidth: 320,
-            minimumHeight: 42,
+            minimumHeight: TRADES_COLLAPSED_HEIGHT,
           });
 
           statsPanel = api.addPanel({
@@ -846,7 +915,7 @@ export function DockviewWorkspace({
       tradesPanel.group.api.height ||
       220;
 
-    const compactH = 36;
+    const compactH = TRADES_COLLAPSED_HEIGHT;
     const normalH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
     const tallH = Math.min(
       Math.round(totalH * 0.62),
@@ -855,7 +924,7 @@ export function DockviewWorkspace({
 
     let targetH: number;
     let nextStage: BottomSnapStage;
-    if (curH <= 85) {
+    if (curH <= 64) {
       targetH = normalH;
       nextStage = "normal";
     } else if (curH < Math.round(totalH * 0.46)) {
@@ -1138,13 +1207,16 @@ export function DockviewWorkspace({
       }
     });
 
-    // Activating a center panel selects that node cleanly (guarded against redundant updates)
+    // Activating a center panel selects that node cleanly & auto-collapses/restores bottom Trades pane
     const activeDisp = api.onDidActivePanelChange((ev) => {
       if (!ev?.panel) return;
       const curSelected = useWorkbenchStore.getState().selectedNodeId;
       const nodeId = extractNodeIdFromPanelId(ev.panel.id);
-      if (nodeId && curSelected !== nodeId) {
-        onSelectNodeRef.current(nodeId);
+      if (nodeId) {
+        if (curSelected !== nodeId) {
+          onSelectNodeRef.current(nodeId);
+        }
+        syncTradesAutoCollapseForNode(api, nodeId);
       }
     });
 
@@ -1219,7 +1291,12 @@ export function DockviewWorkspace({
       setHeaderActionHosts([]);
       setRightHeaderActionHosts([]);
     };
-  }, [buildDefaultLayout, applyCoreConstraints, syncGroupHeaderState]);
+  }, [
+    buildDefaultLayout,
+    applyCoreConstraints,
+    syncGroupHeaderState,
+    syncTradesAutoCollapseForNode,
+  ]);
 
   // Keep locked utility pane titles & center node titles synced with VI/EN language switch & pools
   useEffect(() => {
@@ -1292,7 +1369,9 @@ export function DockviewWorkspace({
     }
 
     if (lastAddedPanelId) {
-      api.getPanel(lastAddedPanelId)?.api.setActive();
+      const addedPanel = api.getPanel(lastAddedPanelId);
+      addedPanel?.api.setActive();
+      const addedNodeId = extractNodeIdFromPanelId(lastAddedPanelId);
       applyCoreConstraints(api);
       if (recreatedCenterAboveTrades) {
         const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 620);
@@ -1302,15 +1381,41 @@ export function DockviewWorkspace({
           try {
             applyCoreConstraints(api);
             api.getPanel(CORE_TRADES_ID)?.group.api.setSize({ height: tradesH });
+            lastAutoTradesContextRef.current = "";
+            syncTradesAutoCollapseForNode(api, addedNodeId);
             syncGroupHeaderState(api);
           } catch {
             // Ignore transient resize failure
           }
         });
+      } else {
+        requestAnimationFrame(() => {
+          if (apiRef.current !== api) return;
+          syncTradesAutoCollapseForNode(api, addedNodeId);
+          syncGroupHeaderState(api);
+        });
       }
       syncGroupHeaderState(api);
+    } else {
+      // Handle in-place node kind transforms (e.g. "new-tab" -> "pool-root" or "new-tab" -> "genui-app")
+      const activeDynamic = api.panels.find(
+        (p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX) && p.api.isActive
+      );
+      const activeId = activeDynamic
+        ? extractNodeIdFromPanelId(activeDynamic.id)
+        : useWorkbenchStore.getState().selectedNodeId;
+      if (activeId) {
+        syncTradesAutoCollapseForNode(api, activeId);
+      }
     }
-  }, [graph.nodes, locale, poolsByAddress, applyCoreConstraints, syncGroupHeaderState]);
+  }, [
+    graph.nodes,
+    locale,
+    poolsByAddress,
+    applyCoreConstraints,
+    syncGroupHeaderState,
+    syncTradesAutoCollapseForNode,
+  ]);
 
   // Honor explicit focus requests (e.g. clicking a coin, creating a tab, or running a command)
   useEffect(() => {
@@ -1321,7 +1426,8 @@ export function DockviewWorkspace({
     const api = apiRef.current;
     if (!api) return;
     api.getPanel(dynamicPanelId(focusNodeRequest.nodeId))?.api.setActive();
-  }, [focusNodeRequest]);
+    syncTradesAutoCollapseForNode(api, focusNodeRequest.nodeId);
+  }, [focusNodeRequest, syncTradesAutoCollapseForNode]);
 
   const baseSymbol = poolDetail?.baseToken.symbol ?? activePool?.baseSymbol ?? "SOL";
   const baseMint = poolDetail?.baseToken.address ?? activePool?.baseMint ?? "";
@@ -1354,6 +1460,15 @@ export function DockviewWorkspace({
     }
 
     if (entry.component === "trades") {
+      if (bottomSnapStage === "compact") {
+        return (
+          <div
+            data-testid="trades-collapsed-body"
+            className="hidden"
+            aria-hidden="true"
+          />
+        );
+      }
       if (!activePool) {
         return (
           <div className="h-full w-full p-3">

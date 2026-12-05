@@ -11,6 +11,7 @@ import {
   LineSeries,
   LineStyle,
   PriceScaleMode,
+  TickMarkType,
   createChart,
   type IChartApi,
   type ISeriesApi,
@@ -207,6 +208,39 @@ function formatCountdown(remainingSec: number, tf: LocalTimeframe): string | nul
   const pad = (n: number) => String(n).padStart(2, "0");
   if (hrs > 0) return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
   return `${pad(mins)}:${pad(secs)}`;
+}
+
+const EN_SHORT_MONTHS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+] as const;
+
+function formatCompactTickMark(
+  time: Time,
+  tickMarkType: TickMarkType,
+  locale: string
+): string {
+  const sec = typeof time === "number" ? time : 0;
+  const d = new Date(sec * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const isVi = locale === "vi";
+
+  switch (tickMarkType) {
+    case TickMarkType.Year:
+      return String(d.getUTCFullYear());
+    case TickMarkType.Month: {
+      const m = d.getUTCMonth();
+      // Short 3-4 char month label (e.g. "Th10", "Th11") prevents Vietnamese "Tháng 10 '26" collision
+      return isVi ? `Th${m + 1}` : EN_SHORT_MONTHS[m];
+    }
+    case TickMarkType.DayOfMonth:
+      return String(d.getUTCDate());
+    case TickMarkType.TimeWithSeconds:
+      return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+    case TickMarkType.Time:
+    default:
+      return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+  }
 }
 
 function formatUtcClock(nowMs: number): string {
@@ -478,7 +512,7 @@ export function TradingViewChart({
       setLiveDirection("flat");
       try {
         const apiTf: ChartTimeframe = timeframe === "1s" ? "1m" : timeframe;
-        const apiLimit = timeframe === "1s" ? 30 : 300;
+        const apiLimit = timeframe === "1s" ? 30 : timeframe === "1d" ? 365 : 300;
         const res = await fetch(
           `/api/terminal/candles?pool=${encodeURIComponent(poolAddress)}&tf=${apiTf}&limit=${apiLimit}`,
           { signal: controller.signal }
@@ -572,8 +606,11 @@ export function TradingViewChart({
         borderColor: CHART_TOKENS.border,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 6,
+        rightOffset: 5,
         barSpacing: 7,
+        fixLeftEdge: true,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+          formatCompactTickMark(time, tickMarkType, localeRef.current),
       },
       // Drag pans horizontally; mouse-wheel & pinch zoom timeScale when enabled
       handleScroll: {
@@ -699,6 +736,10 @@ export function TradingViewChart({
     chartRef.current?.applyOptions({
       localization: {
         locale: locale === "vi" ? "vi-VN" : "en-US",
+      },
+      timeScale: {
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+          formatCompactTickMark(time, tickMarkType, locale),
       },
     });
   }, [locale]);
@@ -995,8 +1036,13 @@ export function TradingViewChart({
       pendingVisibleBarsRef.current = null;
       if (requestedBars !== null && candles.length > requestedBars) {
         chart.timeScale().setVisibleLogicalRange({
-          from: candles.length - requestedBars,
-          to: candles.length + 5,
+          from: Math.max(0, candles.length - requestedBars),
+          to: candles.length + 4,
+        });
+      } else if (timeframe === "1d" && candles.length > 140) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, candles.length - 140),
+          to: candles.length + 4,
         });
       } else {
         chart.timeScale().fitContent();
@@ -1015,6 +1061,7 @@ export function TradingViewChart({
     };
   }, [
     candles,
+    timeframe,
     chartStyle,
     showMa7,
     showMa25,

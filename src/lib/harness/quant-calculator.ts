@@ -75,6 +75,47 @@ const pos = (v: number | undefined, fallback: number): number =>
 const fin = (v: number | undefined, fallback: number): number =>
   v !== undefined && Number.isFinite(v) ? v : fallback;
 
+// Exact V3 two-sided concentration at benchmark +-20% band:
+// 2 / (2 - sqrt(0.8) - sqrt(1 / 1.2)) ~= 10.378726
+export const CLMM_REF_CONC_20PCT = 2 / (2 - Math.sqrt(0.8) - Math.sqrt(1 / 1.2));
+export const CLMM_APR_SMOOTH_CAP = 260;
+
+export function computeClmmSmoothEffectiveApr(params: {
+  spotPrice: number;
+  lowerPrice: number;
+  upperPrice: number;
+  baseAprPct: number;
+}): {
+  rawConcentration: number;
+  relativeMultiplier: number;
+  rawEffectiveAprPct: number;
+  effectiveAprPct: number;
+} {
+  const p0 = Math.max(params.spotPrice, 1e-6);
+  const pa = Math.min(Math.max(params.lowerPrice, 1e-6), p0 * 0.999);
+  const pb = Math.max(params.upperPrice, p0 * 1.001);
+  const baseApr = Math.max(0, Number.isFinite(params.baseAprPct) ? params.baseAprPct : 0);
+
+  // Exact Uniswap V3 / Orca two-sided capital efficiency without flat clamping:
+  // L_conc / L_full = 2 / (2 - sqrt(pa/p0) - sqrt(p0/pb))
+  const denom = Math.max(2 - Math.sqrt(pa / p0) - Math.sqrt(p0 / pb), 0.04);
+  const rawConcentration = 2 / denom;
+  const relativeMultiplier = rawConcentration / CLMM_REF_CONC_20PCT;
+  const rawEffectiveAprPct = baseApr * relativeMultiplier;
+  // Strictly monotonic smooth hyperbolic saturation bounded below CLMM_APR_SMOOTH_CAP (260%)
+  const effectiveAprPct =
+    rawEffectiveAprPct > 0
+      ? (CLMM_APR_SMOOTH_CAP * rawEffectiveAprPct) / (CLMM_APR_SMOOTH_CAP + rawEffectiveAprPct)
+      : 0;
+
+  return {
+    rawConcentration,
+    relativeMultiplier,
+    rawEffectiveAprPct,
+    effectiveAprPct,
+  };
+}
+
 function computeClmmLp(input: QuantMathInput): QuantMathResult {
   const capitalUsd = pos(input.capitalUsd, 10_000);
   const p0 = pos(input.spotPrice, 150);
@@ -95,9 +136,17 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
   const sqrtPa = Math.sqrt(lower);
   const sqrtPb = Math.sqrt(upper);
 
-  // Exact Uniswap V3 capital efficiency: 1 / (1 - sqrt(p_a / p_0))
-  const capitalEfficiency = 1 / Math.max(1 - Math.sqrt(lower / p0), 1e-6);
-  const effectiveAprPct = baseAprPct * capitalEfficiency;
+  // Exact two-sided V3 concentration normalized to +-20% with smooth monotonic APR saturation
+  const {
+    rawConcentration: capitalEfficiency,
+    relativeMultiplier,
+    effectiveAprPct,
+  } = computeClmmSmoothEffectiveApr({
+    spotPrice: p0,
+    lowerPrice: lower,
+    upperPrice: upper,
+    baseAprPct,
+  });
 
   // Solve exact virtual liquidity L from V(p0) = capitalUsd
   const unitValueAtEntry = (sqrtP0 - sqrtPa) + p0 * (1 / sqrtP0 - 1 / sqrtPb);
@@ -149,13 +198,14 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
 
   return {
     mode: "clmm_lp",
-    summary: `CLMM [${r2(lower)}..${r2(upper)}] on $${r2(capitalUsd)}: efficiency ${r2(capitalEfficiency)}x, est ${horizonDays}d fees $${r2(fullHorizonFeeUsd)}, IL@2x ${r2(at2x.ilPct)}% (full-range ${r2(fullRangeIlAt2xPct)}%).`,
+    summary: `CLMM [${r2(lower)}..${r2(upper)}] on $${r2(capitalUsd)}: efficiency ${r2(capitalEfficiency)}x (${r2(relativeMultiplier)}x vs ±20%), smooth eff APR ${r2(effectiveAprPct)}%, est ${horizonDays}d fees $${r2(fullHorizonFeeUsd)}, IL@2x ${r2(at2x.ilPct)}% (full-range ${r2(fullRangeIlAt2xPct)}%).`,
     metrics: {
       capitalUsd: r2(capitalUsd),
       spotPrice: r4(p0),
       lowerPrice: r4(lower),
       upperPrice: r4(upper),
       capitalEfficiency: r4(capitalEfficiency),
+      relativeMultiplier: r4(relativeMultiplier),
       effectiveAprPct: r2(effectiveAprPct),
       projectedFeesUsd: r2(fullHorizonFeeUsd),
       ilAt2xPct: r2(at2x.ilPct),
@@ -163,10 +213,10 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
     },
     scenarios,
     formulasUsed: [
-      "capitalEfficiency = 1 / (1 - sqrt(p_a / p_0))",
+      "rawConc = 2 / max(2 - sqrt(p_a / p_0) - sqrt(p_0 / p_b), 0.04)",
+      "relMult = rawConc / 10.3787; effAprPct = (260 * baseApr * relMult) / (260 + baseApr * relMult)",
       "V_lp(p) = L * (2*sqrt(p) - sqrt(p_a) - p/sqrt(p_b)) for p in [p_a, p_b]",
       "IL(p, p_a, p_b) = (V_lp(p) - V_hodl(p)) / V_hodl(p) * 100",
-      "fees = capital * (baseApr * efficiency / 100) * (horizonDays / 365)",
     ],
   };
 }

@@ -649,26 +649,38 @@ function ScenarioTableView({
   table: EvaluatedScenarioTableWidget;
   compact: boolean;
 }) {
-  const displayRows = compact ? table.rows.slice(0, 3) : table.rows.slice(0, 8);
-  const cellPad = table.columns.length >= 4 ? "px-2 py-1.5" : "px-2.5 py-2";
+  const displayRows = compact ? table.rows.slice(0, 3) : table.rows.slice(0, 10);
+  const isDense = table.columns.length >= 5;
+  const cellPad = isDense
+    ? "px-1.5 py-1.5"
+    : table.columns.length >= 4
+      ? "px-2 py-1.5"
+      : "px-2.5 py-2";
+  const textSize = isDense ? "text-[11px]" : "text-[11px]";
 
   return (
-    <div className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0 text-[11px]">
+    <div
+      data-testid="genui-scenario-table"
+      className={`overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0 ${textSize}`}
+    >
       <div className="border-b border-border bg-surface-2 px-3 py-2 text-xs font-semibold text-zinc-100">
         {table.title}
       </div>
       <div className="overflow-x-auto daneon-scroll">
         <table className="w-full border-collapse text-left font-mono tabular-nums">
-          <thead className="bg-surface-1 font-sans text-[11px] uppercase tracking-wider text-zinc-400">
+          <thead className="bg-surface-1 font-sans text-[10.5px] uppercase tracking-normal text-zinc-400">
             <tr className="border-b border-border">
-              <th scope="col" className={`${cellPad} font-medium leading-tight`}>
+              <th
+                scope="col"
+                className={`whitespace-nowrap ${cellPad} font-medium leading-tight`}
+              >
                 {table.rowLabel}
               </th>
               {table.columns.map((c) => (
                 <th
                   key={c.label}
                   scope="col"
-                  className={`${cellPad} text-right font-medium leading-tight`}
+                  className={`whitespace-nowrap ${cellPad} text-right font-medium leading-tight`}
                 >
                   {c.label}
                 </th>
@@ -681,7 +693,7 @@ function ScenarioTableView({
                 key={`${row.rowValue}_${idx}`}
                 className="transition-colors hover:bg-surface-2/50"
               >
-                <td className={`whitespace-nowrap ${cellPad} text-zinc-300`}>
+                <td className={`whitespace-nowrap ${cellPad} font-medium text-zinc-300`}>
                   {row.rowLabelFormatted}
                 </td>
                 {row.cells.map((cell, cIdx) => {
@@ -1336,13 +1348,15 @@ export function DynamicGenUiRenderer({
         {/* LEFT COLUMN: Clean Sliders Card (falls below results on ultra-narrow <520px so live KPIs stay visible!) */}
         <div className="order-2 flex min-w-0 flex-col gap-2.5 @[520px]:order-1 @[520px]:min-h-0 @[520px]:overflow-y-auto @[520px]:pr-0.5 daneon-scroll">
           <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3">
-            <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+            <div className="flex items-center justify-between gap-1.5 border-b border-border pb-2">
+              <div className="flex min-w-0 items-center gap-1 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
                 <SlidersHorizontal
-                  className="h-3.5 w-3.5 text-accent"
+                  className="h-3.5 w-3.5 shrink-0 text-accent"
                   aria-hidden="true"
                 />
-                {t("Thông số", "Parameters")} ({spec.inputs.length})
+                <span className="truncate">
+                  {t("Thông số", "Params")} ({spec.inputs.length})
+                </span>
               </div>
               <div className="nodrag nopan flex items-center gap-1">
                 <UiTooltip content={t("Công thức toán", "Formulas")}>
@@ -1411,28 +1425,47 @@ export function DynamicGenUiRenderer({
 
           {gaugeWidgets.map((widget, idx) => renderWidget(widget, "gauge", idx))}
 
-          {dataWidgets.length > 0 && (
-            <div
-              className={`grid grid-cols-1 gap-3 ${
-                dataWidgets.length >= 2 ? "@3xl:grid-cols-2" : ""
-              }`}
-            >
-              {dataWidgets.map((widget, idx) => {
-                const isTrailingOdd =
-                  dataWidgets.length >= 3 &&
-                  dataWidgets.length % 2 === 1 &&
-                  idx === dataWidgets.length - 1;
-                return (
-                  <div
-                    key={`data_wrap_${idx}`}
-                    className={`min-w-0 ${isTrailingOdd ? "@3xl:col-span-2" : ""}`}
-                  >
-                    {renderWidget(widget, "data", idx)}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          {dataWidgets.length > 0 && (() => {
+            // Wide scenario tables (>=3 data cols, i.e. >=4 total cols) ALWAYS span full width so zero columns ever clip
+            const fullSpanIdx = new Set<number>();
+            dataWidgets.forEach((w, i) => {
+              if (w.type === "scenario-table" && w.columns.length >= 3) {
+                fullSpanIdx.add(i);
+              }
+            });
+            let runCount = 0;
+            for (let i = 0; i < dataWidgets.length; i += 1) {
+              if (fullSpanIdx.has(i)) {
+                if (runCount % 2 === 1) fullSpanIdx.add(i - 1);
+                runCount = 0;
+              } else {
+                runCount += 1;
+              }
+            }
+            if (runCount % 2 === 1 && dataWidgets.length > 0) {
+              fullSpanIdx.add(dataWidgets.length - 1);
+            }
+
+            return (
+              <div
+                className={`grid grid-cols-1 gap-3 ${
+                  dataWidgets.length >= 2 ? "@3xl:grid-cols-2" : ""
+                }`}
+              >
+                {dataWidgets.map((widget, idx) => {
+                  const spanFull = fullSpanIdx.has(idx);
+                  return (
+                    <div
+                      key={`data_wrap_${idx}`}
+                      className={`min-w-0 ${spanFull ? "@3xl:col-span-2" : ""}`}
+                    >
+                      {renderWidget(widget, "data", idx)}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
           {spec.notes && (
             <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2 text-[11px] leading-snug text-zinc-400">

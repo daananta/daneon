@@ -328,7 +328,7 @@ export function buildWalletPortfolioStressSpec(
       {
         key: "lpFeesUsd",
         formula:
-          "portfolioUsd * (lpAllocPct / 100) * (min(clamp(safeDiv(baseApr, 4), 10, 55) * 1.8, 120) / 100) * (horizonDays / 365) * if(abs(solShockPct) > 35, 0.45, 1)",
+          "portfolioUsd * (lpAllocPct / 100) * (safeDiv(160 * max(baseApr, 12), 160 + max(baseApr, 12)) / 100) * (horizonDays / 365) * if(abs(solShockPct) > 35, 0.45, 1)",
       },
       {
         key: "lpValueUsd",
@@ -434,6 +434,8 @@ export interface BuildClmmLpVsHodlOptions {
   pool: SolanaPool | null;
   capitalUsd?: number;
   rangePct?: number;
+  rangeMinPct?: number;
+  rangeMaxPct?: number;
   horizonDays?: number;
   isVi?: boolean;
   repaired?: boolean;
@@ -442,7 +444,16 @@ export interface BuildClmmLpVsHodlOptions {
 export function buildClmmLpVsHodlSpec(
   options: BuildClmmLpVsHodlOptions,
 ): GenUiAppSpec {
-  const { pool, capitalUsd, rangePct, horizonDays, isVi = true, repaired = false } = options;
+  const {
+    pool,
+    capitalUsd,
+    rangePct,
+    rangeMinPct,
+    rangeMaxPct,
+    horizonDays,
+    isVi = true,
+    repaired = false,
+  } = options;
   const sym = pool?.baseSymbol ?? "SOL";
   const quoteSym = pool?.quoteSymbol ?? "USDC";
 
@@ -453,27 +464,93 @@ export function buildClmmLpVsHodlSpec(
   const maxCap = Math.max(50_000, Math.ceil((rawCap * 4) / 500) * 500);
   const capDefault = Math.round(clamp(rawCap, 500, maxCap) / 500) * 500;
 
+  const hasAsymmetricRange =
+    rangeMinPct !== undefined &&
+    rangeMaxPct !== undefined &&
+    Number.isFinite(rangeMinPct) &&
+    Number.isFinite(rangeMaxPct) &&
+    Math.abs(Math.abs(rangeMinPct) - Math.abs(rangeMaxPct)) >= 1;
+
+  const lowerDefault =
+    rangeMinPct !== undefined && Number.isFinite(rangeMinPct)
+      ? Math.round(clamp(Math.abs(rangeMinPct), 5, 75))
+      : 15;
+  const upperDefault =
+    rangeMaxPct !== undefined && Number.isFinite(rangeMaxPct)
+      ? Math.round(clamp(Math.abs(rangeMaxPct), 5, 120))
+      : 15;
+
   const rawRange =
     rangePct !== undefined && Number.isFinite(rangePct)
-      ? Math.round(clamp(Math.abs(rangePct), 5, 50) / 5) * 5
+      ? Math.round(clamp(Math.abs(rangePct), 5, 80) / 5) * 5
       : 15;
-  const rangeDefault = clamp(rawRange, 5, 50);
+  const rangeDefault = clamp(rawRange, 5, 80);
 
   const daysDefault =
     horizonDays !== undefined && Number.isFinite(horizonDays)
       ? Math.round(clamp(horizonDays, 7, 180))
       : 30;
 
+  const liveBaseAprRaw =
+    pool && Number.isFinite(pool.estimatedBaseApr) && pool.estimatedBaseApr > 0
+      ? pool.estimatedBaseApr
+      : 45;
+  const baseAprDefault = Math.max(
+    10,
+    Math.round(clamp(liveBaseAprRaw, 10, 450) / 5) * 5,
+  );
+  // Always provide >= 1.5x headroom above live pool APR so the slider never boots pinned at 100%
+  const baseAprMax = Math.max(
+    200,
+    Math.ceil((baseAprDefault * 1.65) / 25) * 25,
+  );
+
+  const rangeInputs: GenUiAppSpec["inputs"] = hasAsymmetricRange
+    ? [
+        {
+          key: "lowerRangePct",
+          label: isVi ? "Biên dưới khung giá (-%)" : "Lower Range Bound (-%)",
+          kind: "slider",
+          min: 5,
+          max: 75,
+          step: 1,
+          defaultValue: lowerDefault,
+          unit: "%",
+        },
+        {
+          key: "upperRangePct",
+          label: isVi ? "Biên trên khung giá (+%)" : "Upper Range Bound (+%)",
+          kind: "slider",
+          min: 5,
+          max: 120,
+          step: 1,
+          defaultValue: upperDefault,
+          unit: "%",
+        },
+      ]
+    : [
+        {
+          key: "rangePct",
+          label: isVi ? "Biên khung giá ± (%)" : "Price Range ± (%)",
+          kind: "slider",
+          min: 5,
+          max: 80,
+          step: 5,
+          defaultValue: rangeDefault,
+          unit: "%",
+        },
+      ];
+
   const spec: GenUiAppSpec = {
     version: "1.0",
-    badge: isVi ? `CLMM LP vs HODL · ${sym}/${quoteSym}` : `CLMM LP vs HODL · ${sym}/${quoteSym}`,
+    badge: isVi ? `CLMM LP vs Spot · ${sym}/${quoteSym}` : `CLMM LP vs Spot · ${sym}/${quoteSym}`,
     subtitle: isVi
-      ? `Mô phỏng thanh khoản tập trung ${sym}/${quoteSym}: Impermanent Loss chính xác, phí LP & so sánh HODL`
-      : `Concentrated ${sym}/${quoteSym} liquidity model: exact Uniswap V3/Orca IL, LP fee yield & HODL comparison`,
+      ? `Mô phỏng thanh khoản tập trung ${sym}/${quoteSym}: Impermanent Loss V3 chính xác, phí LP mượt theo biên độ & so sánh Spot/HODL`
+      : `Concentrated ${sym}/${quoteSym} liquidity model: exact Uniswap V3/Orca IL, smooth monotonic fee curve & Spot/HODL comparison`,
     inputs: [
       {
         key: "capitalUsd",
-        label: isVi ? "Vốn cung cấp LP ($)" : "LP Capital ($)",
+        label: isVi ? "Vốn LP ($)" : "LP Capital ($)",
         kind: "slider",
         min: 500,
         max: maxCap,
@@ -481,25 +558,26 @@ export function buildClmmLpVsHodlSpec(
         defaultValue: capDefault,
         unit: "$",
       },
-      {
-        key: "rangePct",
-        label: isVi ? "Biên độ giá ± (%)" : "Price Range ± (%)",
-        kind: "slider",
-        min: 5,
-        max: 50,
-        step: 5,
-        defaultValue: rangeDefault,
-        unit: "%",
-      },
+      ...rangeInputs,
       {
         key: "horizonDays",
-        label: isVi ? "Thời gian giữ (ngày)" : "Holding Horizon (days)",
+        label: isVi ? "Số ngày giữ LP" : "Holding Horizon",
         kind: "slider",
         min: 7,
         max: 180,
         step: 1,
         defaultValue: daysDefault,
         unit: isVi ? "ngày" : "d",
+      },
+      {
+        key: "baseAprPct",
+        label: isVi ? "APR tham chiếu pool" : "Pool Reference APR",
+        kind: "slider",
+        min: 5,
+        max: baseAprMax,
+        step: 5,
+        defaultValue: baseAprDefault,
+        unit: "%",
       },
       {
         key: "shockPct",
@@ -513,8 +591,18 @@ export function buildClmmLpVsHodlSpec(
       },
     ],
     computed: [
-      { key: "pa", formula: "spotPrice * max(1 - rangePct / 100, 0.05)" },
-      { key: "pb", formula: "spotPrice * (1 + rangePct / 100)" },
+      {
+        key: "pa",
+        formula: hasAsymmetricRange
+          ? "spotPrice * max(1 - lowerRangePct / 100, 0.05)"
+          : "spotPrice * max(1 - rangePct / 100, 0.05)",
+      },
+      {
+        key: "pb",
+        formula: hasAsymmetricRange
+          ? "spotPrice * (1 + upperRangePct / 100)"
+          : "spotPrice * (1 + rangePct / 100)",
+      },
       { key: "sqrtP0", formula: "sqrt(max(spotPrice, 0.000001))" },
       { key: "sqrtPa", formula: "sqrt(max(pa, 0.000001))" },
       { key: "sqrtPb", formula: "sqrt(max(pb, 0.000001))" },
@@ -527,23 +615,31 @@ export function buildClmmLpVsHodlSpec(
       { key: "y0", formula: "L * (sqrtP0 - sqrtPa)" },
       { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
       { key: "hodlValueUsd", formula: "x0 * simPrice + y0" },
+      { key: "spot100Usd", formula: "capitalUsd * safeDiv(simPrice, max(spotPrice, 0.000001))" },
       {
-        key: "lpPosUsd",
+        key: "lpBaseValUsd",
         formula:
-          "if(simPrice <= pa, L * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, L * (sqrtPb - sqrtPa), L * (2 * sqrt(simPrice) - sqrtPa - safeDiv(simPrice, sqrtPb))))",
+          "if(simPrice <= pa, L * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, 0, L * (safeDiv(1, sqrt(max(simPrice, 0.000001))) - safeDiv(1, sqrtPb)) * simPrice))",
       },
+      {
+        key: "lpQuoteValUsd",
+        formula:
+          "if(simPrice <= pa, 0, if(simPrice >= pb, L * (sqrtPb - sqrtPa), L * (sqrt(max(simPrice, 0.000001)) - sqrtPa)))",
+      },
+      { key: "lpPosUsd", formula: "lpBaseValUsd + lpQuoteValUsd" },
       {
         key: "ilUsd",
         formula: "if(abs(shockPct) < 0.0001, 0, min(lpPosUsd - hodlValueUsd, 0))",
       },
       { key: "ilPct", formula: "pct(ilUsd, max(hodlValueUsd, 1))" },
-      { key: "fullRangeAprPct", formula: "clamp(safeDiv(baseApr, 4), 10, 55)" },
       {
-        key: "capEfficiency",
+        key: "rawConc",
         formula:
-          "clamp(safeDiv(1, max(1 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))), 0.08)), 1, 5)",
+          "safeDiv(2, max(2 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))) - sqrt(safeDiv(max(spotPrice, 0.000001), max(pb, 0.000001))), 0.04))",
       },
-      { key: "effAprPct", formula: "min(fullRangeAprPct * capEfficiency, 180)" },
+      { key: "relMult", formula: "safeDiv(rawConc, 10.3787)" },
+      { key: "rawEffApr", formula: "baseAprPct * relMult" },
+      { key: "effAprPct", formula: "safeDiv(260 * rawEffApr, 260 + rawEffApr)" },
       { key: "inRange", formula: "if(simPrice > pa && simPrice < pb, 1, 0)" },
       {
         key: "lpFeesUsd",
@@ -552,6 +648,7 @@ export function buildClmmLpVsHodlSpec(
       { key: "lpTotalUsd", formula: "lpPosUsd + lpFeesUsd" },
       { key: "lpNetPnlUsd", formula: "lpTotalUsd - capitalUsd" },
       { key: "hodlNetPnlUsd", formula: "hodlValueUsd - capitalUsd" },
+      { key: "spotNetPnlUsd", formula: "spot100Usd - capitalUsd" },
       { key: "lpVsHodlUsd", formula: "lpTotalUsd - hodlValueUsd" },
     ],
     widgets: [
@@ -570,18 +667,18 @@ export function buildClmmLpVsHodlSpec(
       },
       {
         type: "kpi-grid",
-        title: isVi ? "Hiệu suất CLMM LP so với HODL" : "CLMM LP vs HODL Performance",
+        title: isVi ? "Tóm tắt vị thế LP" : "LP Position Summary",
         items: [
-          {
-            label: isVi ? "Lãi/Lỗ ròng LP" : "LP Net PnL",
-            formula: "lpNetPnlUsd",
-            format: "usd_signed",
-            positiveWhen: "gt0",
-          },
           {
             label: isVi ? "Phí LP dự kiến" : "Est. LP Fees",
             formula: "lpFeesUsd",
             format: "usd",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "Lãi/Lỗ ròng LP" : "LP Net PnL",
+            formula: "lpNetPnlUsd",
+            format: "usd_signed",
             positiveWhen: "gt0",
           },
           {
@@ -591,9 +688,9 @@ export function buildClmmLpVsHodlSpec(
             positiveWhen: "gt0",
           },
           {
-            label: "Impermanent Loss ($)",
-            formula: "ilUsd",
-            format: "usd_signed",
+            label: isVi ? "APR hiệu dụng" : "Effective APR",
+            formula: "effAprPct",
+            format: "pct",
             positiveWhen: "gt0",
           },
           {
@@ -603,21 +700,67 @@ export function buildClmmLpVsHodlSpec(
             positiveWhen: "gt0",
           },
           {
-            label: isVi ? "APR hiệu dụng (ước tính)" : "Effective APR (Est.)",
-            formula: "effAprPct",
-            format: "pct",
+            label: isVi ? "LP so với Mua Spot" : "LP vs 100% Spot",
+            formula: "lpTotalUsd - spot100Usd",
+            format: "usd_signed",
             positiveWhen: "gt0",
           },
         ],
       },
       {
+        type: "scenario-table",
+        title: isVi
+          ? `Ma trận sốc giá ${sym} (-30% → +40%)`
+          : `${sym} Price Shock Matrix (-30% → +40%)`,
+        rowVar: "shockPct",
+        rowValues: [-30, -15, -5, 0, 15, 30, 40],
+        rowLabel: isVi ? "Sốc giá" : "Shock",
+        rowLabelFormat: "pct_signed",
+        columns: [
+          {
+            label: isVi ? `Giá ${sym}` : `${sym} Price`,
+            formula: "simPrice",
+            format: "price",
+          },
+          {
+            label: "IL (%)",
+            formula: "ilPct",
+            format: "pct_signed",
+            highlightNegative: true,
+          },
+          {
+            label: "IL ($)",
+            formula: "ilUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "Phí LP" : "LP Fees",
+            formula: "lpFeesUsd",
+            format: "usd",
+          },
+          {
+            label: isVi ? "LP ròng" : "LP Net",
+            formula: "lpNetPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "vs Spot" : "vs Spot",
+            formula: "lpTotalUsd - spot100Usd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+        ],
+      },
+      {
         type: "chart",
-        title: isVi ? "Đường cong Lãi/Lỗ: LP + Phí vs HODL" : "Payoff Curve: LP + Fees vs HODL",
+        title: isVi ? `Lãi/Lỗ ròng: LP + Phí vs Mua Spot ${sym}` : `Net PnL: LP + Fees vs Spot ${sym}`,
         chartType: "area",
         xVar: "shockPct",
-        xMin: -50,
-        xMax: 100,
-        steps: 31,
+        xMin: -40,
+        xMax: 50,
+        steps: 37,
         xLabel: isVi ? "Biến động giá" : "Price Shock",
         xFormat: "pct_signed",
         yFormat: "usd_signed",
@@ -627,62 +770,54 @@ export function buildClmmLpVsHodlSpec(
         series: [
           {
             key: "lpNet",
-            label: isVi ? "LP + Phí" : "LP + Fees",
+            label: isVi ? "LP + Phí (ròng)" : "LP + Fees (Net)",
             formula: "lpNetPnlUsd",
             color: "emerald",
           },
           {
-            key: "hodlNet",
-            label: "HODL",
-            formula: "hodlNetPnlUsd",
+            key: "spotNet",
+            label: isVi ? `Mua Spot ${sym}` : `Buy Spot ${sym}`,
+            formula: "spotNetPnlUsd",
             color: "sky",
+          },
+          {
+            key: "hodlNet",
+            label: "HODL (tỷ lệ đầu)",
+            formula: "hodlNetPnlUsd",
+            color: "amber",
           },
         ],
       },
       {
-        type: "scenario-table",
+        type: "breakdown",
         title: isVi
-          ? `Kịch bản biến động giá ${sym}/${quoteSym}`
-          : `${sym}/${quoteSym} Price Shock Scenarios`,
-        rowVar: "shockPct",
-        rowValues: [-30, -15, -5, 0, 15, 30],
-        rowLabel: isVi ? "Biến động giá" : "Price Shock",
-        rowLabelFormat: "pct_signed",
-        columns: [
+          ? `Cơ cấu giá trị LP (${sym} + ${quoteSym} + Phí)`
+          : `LP Value Composition (${sym} + ${quoteSym} + Fees)`,
+        items: [
           {
-            label: isVi ? `Giá ${sym}` : `${sym} Price`,
-            formula: "simPrice",
-            format: "price",
+            label: isVi ? `Tài sản ${sym} trong LP` : `${sym} LP Inventory`,
+            formula: "lpBaseValUsd",
+            format: "usd",
+            color: "sky",
           },
           {
-            label: "Impermanent Loss",
-            formula: "ilPct",
-            format: "pct_signed",
-            highlightNegative: true,
+            label: isVi ? `Tài sản ${quoteSym} trong LP` : `${quoteSym} LP Inventory`,
+            formula: "lpQuoteValUsd",
+            format: "usd",
+            color: "amber",
           },
           {
-            label: isVi ? "Phí LP" : "LP Fees",
+            label: isVi ? "Phí LP dự kiến" : "Est. LP Fees",
             formula: "lpFeesUsd",
             format: "usd",
-          },
-          {
-            label: isVi ? "Lãi/Lỗ LP" : "LP Net PnL",
-            formula: "lpNetPnlUsd",
-            format: "usd_signed",
-            highlightNegative: true,
-          },
-          {
-            label: "LP vs HODL",
-            formula: "lpVsHodlUsd",
-            format: "usd_signed",
-            highlightNegative: true,
+            color: "emerald",
           },
         ],
       },
     ],
     notes: isVi
-      ? "Công thức thanh khoản tập trung Uniswap V3 / Orca Whirlpool không đòn bẩy; APR hiệu dụng đã khử hiệu ứng đếm kép và giới hạn thực tế ≤180%."
-      : "Unleveraged closed-form Uniswap V3 / Orca Whirlpool concentrated liquidity model; effective APR calibrated without double-counting and capped at <=180%.",
+      ? "Công thức Uniswap V3 / Orca Whirlpool hai phía không đòn bẩy; APR hiệu dụng chuẩn hóa theo khung ±20% và bão hòa mượt đơn điệu (<260%) để mọi mức mở rộng khung giá đều giảm APR và IL đúng kinh tế học CLMM."
+      : "Unleveraged closed-form two-sided Uniswap V3 / Orca Whirlpool model; effective APR normalized to ±20% benchmark with smooth monotonic hyperbolic saturation (<260%) so widening bounds always lowers both APR and IL.",
   };
 
   return verifyAndAttachMathAudit(spec, pool, repaired);
@@ -976,7 +1111,9 @@ export function buildQuickVerdictGenUiSpec(
       : "5-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter v1 slippage.",
   };
 
-  return verifyAndAttachMathAudit(spec, resolvedPool);
+  return verifyAndAttachMathAudit(spec, resolvedPool, false, {
+    expectedSlippagePct: hasLiveJupiterImpact ? effectiveSlippagePct : null,
+  });
 }
 
 export function detectBespokeGenUiFallback(
@@ -1091,12 +1228,14 @@ export function detectBespokeGenUiFallback(
       pool,
       capitalUsd: overrides.capitalUsd,
       rangePct,
+      rangeMinPct: overrides.rangeMinPct,
+      rangeMaxPct: overrides.rangeMaxPct,
       horizonDays: overrides.horizonDays,
       isVi,
     });
     return {
       spec,
-      title: isVi ? `Mô phỏng CLMM LP vs HODL · ${sym}` : `${sym} CLMM LP vs HODL Lab`,
+      title: isVi ? `LP ${sym}/${pool?.quoteSymbol ?? "USDC"} vs Spot — IL Lab` : `${sym}/${pool?.quoteSymbol ?? "USDC"} CLMM LP vs Spot Lab`,
       edgeLabel: "CLMM LP",
     };
   }
@@ -1158,6 +1297,14 @@ export function resolveNodeGenUiApp(
     }
 
     if (isUnleveragedLpVsHodlPrompt(prompt)) {
+      const overrides = extractParamOverrides(prompt);
+      const wantsAsymmetricRange =
+        overrides.rangeMinPct !== undefined &&
+        overrides.rangeMaxPct !== undefined &&
+        Math.abs(Math.abs(overrides.rangeMinPct) - Math.abs(overrides.rangeMaxPct)) >= 1;
+      const hasAsymmetricSliders =
+        normalized.inputs.some((inp) => /lower|min.*range|down/i.test(inp.key)) &&
+        normalized.inputs.some((inp) => /upper|max.*range|up/i.test(inp.key));
       const hasLeverageInputs = normalized.inputs.some((inp) =>
         /leverage|borrow|ltv/i.test(inp.key),
       );
@@ -1176,17 +1323,20 @@ export function resolveNodeGenUiApp(
         buildGenUiMarketContext(pool),
       );
       const hasAbsurdApr = Object.entries(lpEval.computed).some(
-        ([k, v]) => /(?:apr|apy)/i.test(k) && Number.isFinite(v) && v > 250,
+        ([k, v]) =>
+          /(?:eff.*apr|effective.*apr|eff.*apy)/i.test(k) &&
+          Number.isFinite(v) &&
+          v > 265,
       );
 
       if (
         hasLeverageInputs ||
         !hasIlVar ||
         !hasHodlVar ||
+        (wantsAsymmetricRange && !hasAsymmetricSliders) ||
         !lpAudited.mathAudit?.verified ||
         hasAbsurdApr
       ) {
-        const overrides = extractParamOverrides(prompt);
         const rangePct =
           overrides.rangeMaxPct ??
           (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
@@ -1195,6 +1345,8 @@ export function resolveNodeGenUiApp(
           pool,
           capitalUsd: overrides.capitalUsd,
           rangePct,
+          rangeMinPct: overrides.rangeMinPct,
+          rangeMaxPct: overrides.rangeMaxPct,
           horizonDays: overrides.horizonDays,
           isVi: isVietnamesePrompt(prompt),
           repaired: true,
@@ -1226,6 +1378,8 @@ export function resolveNodeGenUiApp(
       pool,
       capitalUsd: overrides.capitalUsd,
       rangePct,
+      rangeMinPct: overrides.rangeMinPct,
+      rangeMaxPct: overrides.rangeMaxPct,
       horizonDays: overrides.horizonDays,
       isVi: isVietnamesePrompt(prompt),
     });
@@ -1255,7 +1409,15 @@ export function validatePlanGenUiApps(
       );
       continue;
     }
-    const audit = verifyGenUiSpecMath(normalized, pool, repaired);
+    const expectedSlippagePct =
+      evidence.jupiter?.quote !== undefined
+        ? Number.isFinite(evidence.jupiter.quote.jupiterPriceImpactPct)
+          ? evidence.jupiter.quote.jupiterPriceImpactPct
+          : evidence.jupiter.quote.priceImpactPct
+        : null;
+    const audit = verifyGenUiSpecMath(normalized, pool, repaired, {
+      expectedSlippagePct,
+    });
     audits.push(audit);
     for (const issue of audit.issues.slice(0, 10)) {
       errors.push(`newNodes[${i}] (${normalized.badge}): ${issue}`);

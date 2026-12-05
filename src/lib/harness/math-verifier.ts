@@ -13,6 +13,10 @@ import type { SolanaPool } from "@/lib/types";
 
 export type { GenUiMathAudit };
 
+export interface VerifyMathOptions {
+  expectedSlippagePct?: number | null;
+}
+
 const MAX_ABS_VALUE = 1e15;
 const PCT_INPUT_NAME_RE =
   /(?:apr|apy|pct|percent|rate|ltv|shock|slippage|weight|discount|drop|roi|tp|sl)$/i;
@@ -23,6 +27,20 @@ const IL_VAR_RE = /^(?:il|impermanent[_-]?loss)(?:[_-]?(?:usd|pct|percent|ratio)
 const IL_LABEL_RE = /impermanent\s*loss|\bil\b/i;
 const SWEEP_INPUT_RE =
   /^(?:shock|price[_-]?shock|price[_-]?change|sol[_-]?shock|sim[_-]?price|target[_-]?price|future[_-]?price|end[_-]?price|price[_-]?ratio)/i;
+const RANGE_SLIDER_RE =
+  /^(?:range(?:[_-]?pct|[_-]?width)?|lower[_-]?range(?:[_-]?pct)?|upper[_-]?range(?:[_-]?pct)?|band(?:[_-]?pct|[_-]?width)?|range[_-]?(?:min|max)(?:[_-]?pct)?)$/i;
+const EFF_APR_VAR_RE =
+  /^(?:eff(?:ective)?[_-]?(?:fee[_-]?)?apr(?:[_-]?pct)?|lp[_-]?apr[_-]?eff|effective[_-]?apy)$/i;
+const LP_FEE_VAR_RE =
+  /^(?:lp[_-]?fees?(?:[_-]?usd)?|fee[_-]?income(?:[_-]?usd)?|expected[_-]?fees?(?:[_-]?usd)?|gross[_-]?fees?(?:[_-]?usd)?)$/i;
+const BASE_APR_SLIDER_RE = /^(?:base[_-]?apr|pool[_-]?apr)(?:[_-]?pct)?$/i;
+const CAPITAL_SLIDER_RE = /^(?:capital|entry|position|equity|total[_-]?budget|portfolio)(?:[_-]?usd)?$/i;
+const HORIZON_SLIDER_RE = /^(?:horizon|hold|holding)[_-]?days$/i;
+const SLIPPAGE_VAR_RE = /^(?:slippage[_-]?cost|slippage)(?:[_-]?usd)?$/i;
+const AGGREGATE_BREAKDOWN_LABEL_RE =
+  /(?:^|[\s(])(?:lp\s*ròng|lãi\/?lỗ\s*ròng|kết\s*quả\s*ròng|ròng|tổng\s*cộng|tổng\s*(?:giá\s*trị|lãi|lỗ|vốn|pnl)|net\s*(?:pnl|profit|equity|value|return|lp|carry|yield)|total\s*(?:value|pnl|equity|return|lp))(?:$|[\s):])/i;
+const AGGREGATE_BREAKDOWN_FORMULA_RE =
+  /^(?:lpNetPnl|netPnl|netProfit|netEquity|lpTotal|totalValue|totalEquity|lpVsHodl|hedgedValueUsd|exitValueUsd)/i;
 
 interface FormulaRecord {
   label: string;
@@ -342,38 +360,420 @@ function detectMixedBreakdownIssues(
   return issues;
 }
 
+function buildComputedDependencyMap(spec: GenUiAppSpec): Map<string, Set<string>> {
+  const direct = new Map<string, Set<string>>();
+  for (const c of spec.computed ?? []) {
+    const refs = new Set<string>();
+    const ids = c.formula.match(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g) ?? [];
+    for (const id of ids) {
+      if (id !== c.key) refs.add(id);
+    }
+    direct.set(c.key, refs);
+  }
+  const transitive = new Map<string, Set<string>>();
+  const visit = (key: string, seen: Set<string>): Set<string> => {
+    const cached = transitive.get(key);
+    if (cached) return cached;
+    const out = new Set<string>();
+    const deps = direct.get(key);
+    if (deps) {
+      for (const dep of deps) {
+        out.add(dep);
+        if (!seen.has(dep) && direct.has(dep)) {
+          seen.add(dep);
+          for (const sub of visit(dep, seen)) out.add(sub);
+        }
+      }
+    }
+    transitive.set(key, out);
+    return out;
+  };
+  for (const key of direct.keys()) {
+    visit(key, new Set([key]));
+  }
+  return transitive;
+}
+
+function formulaDependsOnKey(
+  formula: string,
+  targetKey: string,
+  depMap: Map<string, Set<string>>,
+): boolean {
+  const trimmed = formula.trim();
+  if (!targetKey || trimmed === targetKey) return false;
+  const ids = trimmed.match(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g) ?? [];
+  for (const id of ids) {
+    if (id === targetKey) return true;
+    if (depMap.get(id)?.has(targetKey)) return true;
+  }
+  return false;
+}
+
+function isAggregateBreakdownItem(item: { label: string; formula: string }): boolean {
+  const normalizedFormula = item.formula.trim().replace(/^[+-]\s*/, "");
+  return (
+    AGGREGATE_BREAKDOWN_LABEL_RE.test(item.label.trim()) ||
+    AGGREGATE_BREAKDOWN_FORMULA_RE.test(normalizedFormula)
+  );
+}
+
+function detectDoubleCountingBreakdownIssues(
+  spec: GenUiAppSpec,
+  defaultEval: EvaluatedGenUiApp,
+  marketCtx: Record<string, number>,
+): string[] {
+  const issues: string[] = [];
+  const depMap = buildComputedDependencyMap(spec);
+
+  // Build a perturbed evaluation (bump first capital/horizon/slider input by +20%) to confirm structural sum-of-parts
+  const perturbedValues: Record<string, number> = { ...defaultEval.values };
+  let didPerturb = false;
+  for (const inp of spec.inputs) {
+    if (inp.kind === "slider" && inp.max > inp.min && !SWEEP_INPUT_RE.test(inp.key)) {
+      const candidate = Math.min(
+        inp.max,
+        inp.defaultValue + Math.max(inp.step, (inp.max - inp.min) * 0.2),
+      );
+      if (Math.abs(candidate - inp.defaultValue) > 1e-9) {
+        perturbedValues[inp.key] = candidate;
+        didPerturb = true;
+        break;
+      }
+    }
+  }
+  const perturbedEval = didPerturb
+    ? evaluateGenUiApp(spec, perturbedValues, marketCtx)
+    : null;
+
+  let breakdownIdx = 0;
+  for (const w of spec.widgets) {
+    if (w.type !== "breakdown") continue;
+    const evalW = defaultEval.widgets.filter((ew) => ew.type === "breakdown")[breakdownIdx];
+    const pertW = perturbedEval?.widgets.filter((ew) => ew.type === "breakdown")[breakdownIdx];
+    breakdownIdx += 1;
+
+    if (w.items.length < 2) continue;
+
+    // 1. Aggregate/Net/Total item mixed into a proportion breakdown
+    for (const it of w.items) {
+      if (isAggregateBreakdownItem(it)) {
+        issues.push(
+          `Double-counting breakdown in '${w.title}': aggregate/net summary '${it.label}' cannot be combined with component parts in a proportion bar`,
+        );
+      }
+    }
+
+    // 2. Duplicate normalized formula or direct computed-variable dependency (parent + child in same bar)
+    const seenFormulas = new Map<string, string>();
+    const bareKeys = w.items.map((it) => {
+      const m = /^[+-]?\s*([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(it.formula.trim());
+      return m ? m[1] : null;
+    });
+
+    for (let i = 0; i < w.items.length; i += 1) {
+      const it = w.items[i];
+      const norm = it.formula.replace(/\s+/g, "");
+      const dupOf = seenFormulas.get(norm);
+      if (dupOf) {
+        issues.push(
+          `Double-counting breakdown in '${w.title}': '${it.label}' duplicates formula of '${dupOf}'`,
+        );
+      } else {
+        seenFormulas.set(norm, it.label);
+      }
+
+      for (let j = 0; j < w.items.length; j += 1) {
+        if (i === j) continue;
+        const otherKey = bareKeys[j];
+        if (otherKey && formulaDependsOnKey(it.formula, otherKey, depMap)) {
+          issues.push(
+            `Double-counting breakdown in '${w.title}': '${it.label}' (${it.formula}) depends on child component '${w.items[j].label}' (${otherKey})`,
+          );
+          break;
+        }
+      }
+    }
+
+    // 3. Structural sum-of-parts check (item value === sum of all other items at BOTH default & perturbed inputs)
+    if (evalW && evalW.type === "breakdown" && evalW.items.length >= 3 && pertW && pertW.type === "breakdown") {
+      for (let i = 0; i < evalW.items.length; i += 1) {
+        const val = evalW.items[i].value;
+        const sumOthers = evalW.items.reduce(
+          (acc, item, idx) => (idx === i ? acc : acc + item.value),
+          0,
+        );
+        const pVal = pertW.items[i]?.value ?? 0;
+        const pSumOthers = pertW.items.reduce(
+          (acc, item, idx) => (idx === i ? acc : acc + item.value),
+          0,
+        );
+        const tol = Math.max(0.05, Math.abs(sumOthers) * 1e-4);
+        const pTol = Math.max(0.05, Math.abs(pSumOthers) * 1e-4);
+        if (
+          Math.abs(val) > 1e-3 &&
+          Math.abs(val - sumOthers) <= tol &&
+          Math.abs(pVal - pSumOthers) <= pTol
+        ) {
+          issues.push(
+            `Double-counting breakdown in '${w.title}': '${evalW.items[i].label}' equals the sum of the remaining items (50/50 total double-count)`,
+          );
+          break;
+        }
+      }
+    }
+  }
+
+  return issues;
+}
+
 function sanitizeMixedBreakdownWidgets(spec: GenUiAppSpec): {
   spec: GenUiAppSpec;
   sanitized: boolean;
 } {
   let sanitized = false;
-  const nextWidgets: GenUiWidgetSpec[] = spec.widgets.map((w) => {
-    if (w.type !== "breakdown" || w.items.length < 2) return w;
-    const vndItems = w.items.filter((it) => it.format === "vnd");
-    const usdItems = w.items.filter((it) => isUsdBreakdownFormat(it.format));
-    const otherItems = w.items.filter(
+  const depMap = buildComputedDependencyMap(spec);
+  const nonBreakdownCount = spec.widgets.filter((w) => w.type !== "breakdown").length;
+  const nextWidgets: GenUiWidgetSpec[] = [];
+
+  for (const w of spec.widgets) {
+    if (w.type !== "breakdown" || w.items.length < 2) {
+      nextWidgets.push(w);
+      continue;
+    }
+
+    let items = w.items;
+
+    // Step A: Currency purity (never mix VND with USD/other)
+    const vndItems = items.filter((it) => it.format === "vnd");
+    const usdItems = items.filter((it) => isUsdBreakdownFormat(it.format));
+    const otherItems = items.filter(
       (it) => it.format !== "vnd" && !isUsdBreakdownFormat(it.format),
     );
-
-    if (vndItems.length === 0 || (usdItems.length === 0 && otherItems.length === 0)) {
-      return w;
+    if (vndItems.length > 0 && (usdItems.length > 0 || otherItems.length > 0)) {
+      sanitized = true;
+      if (usdItems.length > 0 && usdItems.length >= vndItems.length) {
+        items = usdItems;
+      } else if (vndItems.length > usdItems.length && vndItems.length >= otherItems.length) {
+        items = vndItems;
+      } else if (usdItems.length > 0) {
+        items = usdItems;
+      } else {
+        items = otherItems;
+      }
     }
 
-    sanitized = true;
-    // Keep the primary currency group (prefer USD on tie since DeFi models are USD-native)
-    if (usdItems.length > 0 && usdItems.length >= vndItems.length) {
-      return { ...w, items: usdItems };
-    }
-    if (vndItems.length > usdItems.length && vndItems.length >= otherItems.length) {
-      return { ...w, items: vndItems };
-    }
-    if (usdItems.length > 0) {
-      return { ...w, items: usdItems };
-    }
-    return { ...w, items: otherItems };
-  });
+    // Step B: Strip aggregate/net/total items & parent-depends-on-child double-counting items
+    const bareKeys = items.map((it) => {
+      const m = /^[+-]?\s*([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(it.formula.trim());
+      return m ? m[1] : null;
+    });
+    const seenFormulas = new Set<string>();
+    const independentItems = items.filter((it, idx) => {
+      const norm = it.formula.replace(/\s+/g, "");
+      if (seenFormulas.has(norm)) return false;
+      if (isAggregateBreakdownItem(it)) return false;
+      const dependsOnPeer = bareKeys.some(
+        (otherKey, j) =>
+          j !== idx && otherKey !== null && formulaDependsOnKey(it.formula, otherKey, depMap),
+      );
+      if (dependsOnPeer) return false;
+      seenFormulas.add(norm);
+      return true;
+    });
 
-  return sanitized ? { spec: { ...spec, widgets: nextWidgets }, sanitized: true } : { spec, sanitized: false };
+    if (independentItems.length !== items.length) {
+      sanitized = true;
+      if (independentItems.length >= 2) {
+        nextWidgets.push({ ...w, items: independentItems });
+      } else if (nonBreakdownCount === 0 && independentItems.length >= 1) {
+        nextWidgets.push({ ...w, items: independentItems });
+      }
+      // Drop degenerate <2-item breakdown if other widgets exist so no broken 100% single-slice bar renders
+      continue;
+    }
+
+    nextWidgets.push(items === w.items ? w : { ...w, items });
+  }
+
+  return sanitized
+    ? { spec: { ...spec, widgets: nextWidgets }, sanitized: true }
+    : { spec, sanitized: false };
+}
+
+function detectSlippageConsistencyIssues(
+  spec: GenUiAppSpec,
+  defaultEval: EvaluatedGenUiApp,
+  expectedSlippagePct?: number | null,
+): string[] {
+  const issues: string[] = [];
+  if (
+    expectedSlippagePct === undefined ||
+    expectedSlippagePct === null ||
+    !Number.isFinite(expectedSlippagePct) ||
+    expectedSlippagePct < 0
+  ) {
+    return issues;
+  }
+
+  const slipKey = (spec.computed ?? [])
+    .map((c) => c.key)
+    .find((k) => SLIPPAGE_VAR_RE.test(k));
+  if (!slipKey) return issues;
+
+  const entryKey = spec.inputs
+    .map((i) => i.key)
+    .find((k) => CAPITAL_SLIDER_RE.test(k));
+  const entryUsd = entryKey ? defaultEval.scope[entryKey] : NaN;
+  const actualSlipUsd = defaultEval.computed[slipKey];
+  if (!Number.isFinite(entryUsd) || entryUsd <= 0 || !Number.isFinite(actualSlipUsd)) {
+    return issues;
+  }
+
+  const expectedSlipUsd = Math.min(entryUsd, entryUsd * (expectedSlippagePct / 100));
+  const tol = Math.max(0.5, expectedSlipUsd * 0.025);
+  if (Math.abs(actualSlipUsd - expectedSlipUsd) > tol) {
+    issues.push(
+      `Slippage consistency check failed: computed.${slipKey} ($${actualSlipUsd.toFixed(2)}) diverges from live Jupiter impact ${expectedSlippagePct.toFixed(2)}% (expected ~$${expectedSlipUsd.toFixed(2)})`,
+    );
+  }
+  return issues;
+}
+
+function detectSliderMonotonicityAndHeadroomIssues(
+  spec: GenUiAppSpec,
+  marketCtx: Record<string, number>,
+): string[] {
+  const issues: string[] = [];
+  const defaults: Record<string, number> = {};
+  for (const inp of spec.inputs) {
+    defaults[inp.key] = inp.defaultValue;
+  }
+
+  // Zero out shock slider for in-range CLMM fee/APR monotonicity probes
+  const inRangeBase: Record<string, number> = { ...defaults };
+  for (const inp of spec.inputs) {
+    if (SWEEP_INPUT_RE.test(inp.key) && inp.min <= 0 && inp.max >= 0) {
+      inRangeBase[inp.key] = 0;
+    }
+  }
+
+  const computedKeys = (spec.computed ?? []).map((c) => c.key);
+  const effAprKeys = computedKeys.filter((k) => EFF_APR_VAR_RE.test(k));
+  const lpFeeKeys = computedKeys.filter((k) => LP_FEE_VAR_RE.test(k));
+
+  // 1. Live-derived base/pool APR slider headroom check (max >= 1.45 * defaultValue)
+  for (const inp of spec.inputs) {
+    if (
+      inp.kind === "slider" &&
+      inp.defaultValue > 0 &&
+      BASE_APR_SLIDER_RE.test(inp.key) &&
+      inp.max < inp.defaultValue * 1.45
+    ) {
+      issues.push(
+        `Slider headroom check failed: '${inp.key}' starts pinned at ${inp.defaultValue}/${inp.max} (max must be >= 1.5x defaultValue)`,
+      );
+    }
+  }
+
+  // 2. Range/Band slider strict monotonicity (anti-flat-clamp check: widening range MUST strictly reduce effAprPct & LP fees)
+  for (const inp of spec.inputs) {
+    if (inp.kind !== "slider" || inp.max <= inp.min) continue;
+    if (!RANGE_SLIDER_RE.test(inp.key)) continue;
+
+    const canonical = [10, 15, 30, 50].filter((v) => v >= inp.min && v <= inp.max);
+    const probes =
+      canonical.length >= 3
+        ? canonical
+        : Array.from(
+            new Set([
+              inp.min,
+              Number((inp.min + (inp.max - inp.min) * 0.25).toFixed(4)),
+              Number((inp.min + (inp.max - inp.min) * 0.55).toFixed(4)),
+              inp.max,
+            ]),
+          ).sort((a, b) => a - b);
+
+    if (probes.length < 2) continue;
+
+    const evals = probes.map((p) =>
+      evaluateGenUiApp(spec, { ...inRangeBase, [inp.key]: p }, marketCtx),
+    );
+
+    for (const aprKey of effAprKeys) {
+      const vals = evals.map((ev) => ev.computed[aprKey] ?? 0);
+      if (vals[0] <= 1e-6) continue;
+      let flatOrWrongDir = false;
+      for (let i = 0; i < vals.length - 1; i += 1) {
+        if (vals[i] <= vals[i + 1] + 1e-4) {
+          flatOrWrongDir = true;
+          break;
+        }
+      }
+      if (flatOrWrongDir) {
+        issues.push(
+          `Monotonicity check failed for '${inp.key}': computed.${aprKey} does not strictly decrease across [${probes.join("→")}] (got [${vals.map((v) => v.toFixed(2)).join(", ")}]) — remove flat clamp/min ceiling`,
+        );
+      }
+    }
+
+    for (const feeKey of lpFeeKeys) {
+      const vals = evals.map((ev) => ev.computed[feeKey] ?? 0);
+      if (vals[0] <= 1e-6) continue;
+      let flatOrWrongDir = false;
+      for (let i = 0; i < vals.length - 1; i += 1) {
+        if (vals[i] <= vals[i + 1] + 1e-4) {
+          flatOrWrongDir = true;
+          break;
+        }
+      }
+      if (flatOrWrongDir) {
+        issues.push(
+          `Monotonicity check failed for '${inp.key}': computed.${feeKey} does not strictly decrease across [${probes.join("→")}] (got [${vals.map((v) => v.toFixed(2)).join(", ")}])`,
+        );
+      }
+    }
+  }
+
+  // 3. Capital / Horizon / Base APR slider strict positive monotonicity against LP fees / APR
+  if (lpFeeKeys.length > 0 || effAprKeys.length > 0) {
+    for (const inp of spec.inputs) {
+      if (inp.kind !== "slider" || inp.max <= inp.min) continue;
+      const isCapOrDays = CAPITAL_SLIDER_RE.test(inp.key) || HORIZON_SLIDER_RE.test(inp.key);
+      const isBaseApr = BASE_APR_SLIDER_RE.test(inp.key);
+      if (!isCapOrDays && !isBaseApr) continue;
+
+      const probes = Array.from(
+        new Set([inp.min, inp.defaultValue, inp.max].filter((v) => v > 0)),
+      ).sort((a, b) => a - b);
+      if (probes.length < 2) continue;
+
+      const targetKeys = isBaseApr
+        ? [...effAprKeys, ...lpFeeKeys]
+        : lpFeeKeys;
+      const evals = probes.map((p) =>
+        evaluateGenUiApp(spec, { ...inRangeBase, [inp.key]: p }, marketCtx),
+      );
+
+      for (const tk of targetKeys) {
+        const vals = evals.map((ev) => ev.computed[tk] ?? 0);
+        if (vals[vals.length - 1] <= 1e-6) continue;
+        let stuckOrInverted = false;
+        for (let i = 0; i < vals.length - 1; i += 1) {
+          if (vals[i + 1] <= vals[i] + 1e-4) {
+            stuckOrInverted = true;
+            break;
+          }
+        }
+        if (stuckOrInverted) {
+          issues.push(
+            `Monotonicity check failed for '${inp.key}': computed.${tk} must strictly increase across [${probes.join("→")}] (got [${vals.map((v) => v.toFixed(2)).join(", ")}])`,
+          );
+        }
+      }
+    }
+  }
+
+  return issues;
 }
 
 function evalComputedAtSweep(
@@ -508,15 +908,24 @@ function detectImpermanentLossInvariantIssues(
         continue;
       }
 
-      const vNeg30 = byShock.get(-30) ?? 0;
-      const vZero = byShock.get(0) ?? 0;
-      const vPos30 = byShock.get(30) ?? 0;
-      const bothZeroAt30 = Math.abs(vNeg30) < 0.01 && Math.abs(vPos30) < 0.01;
-      const crashZeroWhenEntryZero = Math.abs(vZero) < 0.01 && Math.abs(vNeg30) < 0.01;
-
-      if (bothZeroAt30 || crashZeroWhenEntryZero) {
+      const vZero = byShock.get(0);
+      if (vZero !== undefined && Math.abs(vZero) > 1e-4) {
         issues.push(
-          `Impermanent Loss invariant violated in computed.${ilKey}: IL cannot be 0% during a ±30% price shock (got ${vNeg30.toFixed(2)} at -30%, ${vPos30.toFixed(2)} at +30%)`,
+          `Impermanent Loss invariant violated in computed.${ilKey} at 0% shock: IL(0%) must equal 0, got ${vZero.toFixed(4)}`,
+        );
+        continue;
+      }
+
+      const nonZeroViolations = [-30, -15, 15, 30]
+        .map((s) => ({ shockPct: s, val: byShock.get(s) }))
+        .filter((item): item is { shockPct: number; val: number } =>
+          item.val !== undefined && item.val >= -1e-4,
+        );
+
+      if (nonZeroViolations.length > 0) {
+        const sample = nonZeroViolations[0];
+        issues.push(
+          `Impermanent Loss invariant violated in computed.${ilKey}: IL must be strictly < 0 at non-zero price shock (${sample.shockPct}% gave ${sample.val.toFixed(4)})`,
         );
       }
     }
@@ -547,6 +956,7 @@ export function verifyGenUiSpecMath(
   spec: GenUiAppSpec,
   pool?: SolanaPool | null,
   repaired = false,
+  options?: VerifyMathOptions,
 ): GenUiMathAudit {
   const verifiedAt = Date.now();
   const marketCtx = buildGenUiMarketContext(pool ?? null);
@@ -643,15 +1053,35 @@ export function verifyGenUiSpecMath(
     computedSnapshots.push(Object.values(evalRes.computed));
   }
 
-  // Check 3: %-Unit Scale Trap & Mixed-Unit Breakdown Detector
+  // Check 3: %-Unit Scale Trap, Breakdown Accounting Purity & Slippage Consistency
   const pctIssues = detectPctScaleTraps(spec, formulas);
   const mixedBreakdownIssues = detectMixedBreakdownIssues(spec, defaultEval);
-  if (pctIssues.length > 0 || mixedBreakdownIssues.length > 0) {
+  const doubleCountBreakdownIssues = detectDoubleCountingBreakdownIssues(
+    spec,
+    defaultEval,
+    marketCtx,
+  );
+  const slippageIssues = detectSlippageConsistencyIssues(
+    spec,
+    defaultEval,
+    options?.expectedSlippagePct,
+  );
+  if (
+    pctIssues.length > 0 ||
+    mixedBreakdownIssues.length > 0 ||
+    doubleCountBreakdownIssues.length > 0 ||
+    slippageIssues.length > 0
+  ) {
     failedChecks.add(3);
-    issues.push(...pctIssues.slice(0, 6), ...mixedBreakdownIssues.slice(0, 4));
+    issues.push(
+      ...pctIssues.slice(0, 4),
+      ...mixedBreakdownIssues.slice(0, 3),
+      ...doubleCountBreakdownIssues.slice(0, 4),
+      ...slippageIssues.slice(0, 2),
+    );
   }
 
-  // Check 4: Sensitivity / Non-Dead Formula Check
+  // Check 4: Sensitivity, Slider Monotonicity & Live APR Headroom Check
   if (spec.inputs.length > 0 && kpiSnapshots.length >= 2) {
     const refSeries = kpiSnapshots[0].length > 0 ? kpiSnapshots : computedSnapshots;
     const base = refSeries[0] ?? [];
@@ -671,6 +1101,12 @@ export function verifyGenUiSpecMath(
         "Sensitivity check failed: KPI/computed outputs stay constant when inputs sweep from min to max",
       );
     }
+  }
+
+  const monotonicityIssues = detectSliderMonotonicityAndHeadroomIssues(spec, marketCtx);
+  if (monotonicityIssues.length > 0) {
+    failedChecks.add(4);
+    issues.push(...monotonicityIssues.slice(0, 4));
   }
 
   // Check 5: Financial Sanity Bounds (Health Factor > 0, Scenario Table row variance, IL <= 0 invariant)
@@ -735,9 +1171,10 @@ export function verifyAndAttachMathAudit(
   spec: GenUiAppSpec,
   pool?: SolanaPool | null,
   repaired = false,
+  options?: VerifyMathOptions,
 ): GenUiAppSpec {
   const { spec: cleanSpec, sanitized } = sanitizeMixedBreakdownWidgets(spec);
-  const mathAudit = verifyGenUiSpecMath(cleanSpec, pool, repaired || sanitized);
+  const mathAudit = verifyGenUiSpecMath(cleanSpec, pool, repaired || sanitized, options);
   return {
     ...cleanSpec,
     mathAudit,

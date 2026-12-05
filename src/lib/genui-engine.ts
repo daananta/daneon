@@ -601,20 +601,34 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
       seen.add(key);
       const k = str(inp.kind);
       const kind: GenUiInputSpec["kind"] = k === "number" || k === "toggle" ? k : "slider";
+      const label = str(inp.label, key).slice(0, 60);
       const min = kind === "toggle" ? 0 : num(inp.min, 0);
-      let max = kind === "toggle" ? 1 : num(inp.max, min + 100);
+      const rawMax = kind === "toggle" ? 1 : num(inp.max, min + 100);
+      let max = rawMax;
       let step = kind === "toggle" ? 1 : num(inp.step, 1);
       if (kind !== "toggle") {
         if (max <= min) max = min + (step > 0 ? step * 10 : 100);
         if (step <= 0) step = Number(((max - min) / 100).toPrecision(2)) || 1;
       }
       const dv = num(inp.defaultValue, min);
+      // Guarantee headroom (>= 1.5x defaultValue) on live-derived APR/yield sliders so they never boot pinned at 100% max
+      if (
+        kind === "slider" &&
+        rawMax > min &&
+        dv > min &&
+        dv <= rawMax &&
+        /(?:apr|apy|pool_?apr|base_?apr|yield_?rate)/i.test(`${key} ${label}`) &&
+        max < dv * 1.5
+      ) {
+        const snapUnit = Math.max(step, dv >= 100 ? 25 : 5);
+        max = Math.ceil((dv * 1.65) / snapUnit) * snapUnit;
+      }
       const clampedDefault = kind === "toggle" ? (dv ? 1 : 0) : Math.min(Math.max(dv, min), max);
       if (kind !== "toggle") {
         step = normalizeAlignedStep(min, max, clampedDefault, step);
       }
       return {
-        key, label: str(inp.label, key).slice(0, 60), kind, min, max, step,
+        key, label, kind, min, max, step,
         defaultValue: clampedDefault,
         unit: str(inp.unit).slice(0, 16) || undefined,
       };
@@ -933,7 +947,8 @@ export function buildLeverageLpCashflowFallbackSpec(pool: SolanaPool | null): Ge
       { key: "debtUsd", formula: "max(totalPositionUsd - equityUsd, 0)" },
       { key: "priceRatio", formula: "max(1 + priceMovePct / 100, 0.05)" },
       { key: "simPrice", formula: "spotPrice * priceRatio" },
-      { key: "effectiveFeeApr", formula: "max(baseApr, 12) * concentrationMult * if(abs(priceMovePct) > 35, 0.35, 1)" },
+      { key: "rawEffApr", formula: "max(baseApr, 12) * concentrationMult" },
+      { key: "effectiveFeeApr", formula: "safeDiv(260 * rawEffApr, 260 + rawEffApr) * if(abs(priceMovePct) > 35, 0.35, 1)" },
       { key: "grossFeesUsd", formula: "totalPositionUsd * (effectiveFeeApr / 100) * (holdDays / 365)" },
       { key: "borrowCostUsd", formula: "debtUsd * (borrowAprPct / 100) * (holdDays / 365)" },
       { key: "lpAssetValueUsd", formula: "totalPositionUsd * sqrt(priceRatio)" },
@@ -992,10 +1007,10 @@ export function buildLeverageLpCashflowFallbackSpec(pool: SolanaPool | null): Ge
       {
         type: "breakdown", title: "Capital & Cashflow Breakdown",
         items: [
+          { label: "Own Equity", formula: "equityUsd", format: "usd", color: "sky" },
+          { label: "Borrowed Debt", formula: "debtUsd", format: "usd", color: "amber" },
           { label: "Gross LP Fees", formula: "grossFeesUsd", format: "usd", color: "emerald" },
           { label: "Borrow Cost", formula: "-borrowCostUsd", format: "usd_signed", color: "rose" },
-          { label: "Borrowed Debt", formula: "debtUsd", format: "usd", color: "amber" },
-          { label: "Net Equity", formula: "netEquityUsd", format: "usd", color: "sky" },
         ],
       },
     ],
@@ -1021,7 +1036,8 @@ export function buildDcaLadderFallbackSpec(pool: SolanaPool | null): GenUiAppSpe
       { key: "deployedUsd", formula: "totalBudgetUsd * (filledPct / 100)" },
       { key: "cashReserveUsd", formula: "totalBudgetUsd - deployedUsd" },
       { key: "tiltFactor", formula: "clamp(0.5 + (dipTilt - 1) * 0.16, 0.5, 0.85)" },
-      { key: "effectiveDropPct", formula: "maxDropPct * (filledPct / 100) * tiltFactor" },
+      { key: "rungSpreadFactor", formula: "0.75 + 0.25 * safeDiv(tranches - 1, max(tranches, 1))" },
+      { key: "effectiveDropPct", formula: "maxDropPct * (filledPct / 100) * tiltFactor * rungSpreadFactor" },
       { key: "avgEntryPrice", formula: "spotPrice * max(1 - effectiveDropPct / 100, 0.1)" },
       { key: "discountVsSpotPct", formula: "pct(spotPrice - avgEntryPrice, spotPrice)" },
       { key: "tokensAccumulated", formula: "safeDiv(deployedUsd, avgEntryPrice)" },

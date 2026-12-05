@@ -122,7 +122,7 @@ function buildOhlcvPath(
       };
     case "1d":
       return {
-        path: `/networks/solana/pools/${encodedPool}/ohlcv/day?aggregate=1&limit=${Math.min(limit, 180)}&currency=usd`,
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/day?aggregate=1&limit=${Math.min(limit, 365)}&currency=usd`,
         ttlMs: 60_000,
       };
   }
