@@ -24,8 +24,12 @@ import {
   RefreshCw,
   TrendingUp,
 } from "lucide-react";
+import { toast } from "sonner";
+import { PanelState } from "@/components/ui/PanelState";
+import { UiTooltip } from "@/components/ui/Tooltip";
 import { formatSignedPct, formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import { useLiveMintTick } from "@/lib/live-tick-hub";
 import type { ChartTimeframe, TerminalCandle } from "@/terminal/types";
 
 export interface LivePriceTickEvent {
@@ -43,6 +47,11 @@ export interface TradingViewChartProps {
   dexLabel?: string;
   spotPrice?: number;
   onLivePriceTick?: (tick: LivePriceTickEvent) => void;
+  updatedAt?: number | null;
+  isStale?: boolean;
+  onRetry?: () => void;
+  compact?: boolean;
+  error?: string | null;
 }
 
 type LocalTimeframe = "1s" | ChartTimeframe;
@@ -66,6 +75,51 @@ const BUCKET_SECONDS: Record<LocalTimeframe, number> = {
   "4h": 14400,
   "1d": 86400,
 };
+
+const KNOWN_SYMBOL_MINTS: Record<string, string> = {
+  SOL: "So11111111111111111111111111111111111111112",
+  WSOL: "So11111111111111111111111111111111111111112",
+  USDC: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  USDT: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+  CBBTC: "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
+  WETH: "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
+  JUP: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+  BONK: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+  WIF: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+  NVDAX: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+  PAXG: "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe",
+  PYUSD: "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
+  JLP: "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
+  MSOL: "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+  JITOSOL: "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+  RAY: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+  RENDER: "rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof",
+  PYTH: "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
+  ORCA: "orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE",
+  JTO: "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+};
+
+// Strictly aligned to globals.css design tokens
+const CHART_TOKENS = {
+  surface1: "#0f131c",
+  surface2: "#151b27",
+  border: "rgba(255, 255, 255, 0.08)",
+  gridVert: "rgba(255, 255, 255, 0.035)",
+  gridHorz: "rgba(255, 255, 255, 0.045)",
+  accent: "#38bdf8",
+  accentTop: "rgba(56, 189, 248, 0.22)",
+  accentBottom: "rgba(56, 189, 248, 0.01)",
+  up: "#22c55e",
+  upVol: "rgba(34, 197, 94, 0.28)",
+  down: "#ef4444",
+  downVol: "rgba(239, 68, 68, 0.28)",
+  textMuted: "#94a3b8",
+  ma7: "#f59e0b",
+  ma25: "#94a3b8",
+  ema20: "#38bdf8",
+  bbEdge: "rgba(148, 163, 184, 0.45)",
+  bbMid: "rgba(148, 163, 184, 0.22)",
+} as const;
 
 type ChartStyle = "candles" | "area";
 
@@ -146,7 +200,7 @@ function normalizeCandles(raw: TerminalCandle[]): TerminalCandle[] {
 
 /**
  * Seeds a clean 30-second baseline for `1s` mode strictly from real latest 1m close(s)
- * with ZERO synthetic/random noise — then live 1-second Jupiter ticks paint real bars forward.
+ * with zero random noise — then live 1-second Jupiter ticks paint real bars forward.
  */
 function buildOneSecondBaseline(
   minuteCandles: TerminalCandle[],
@@ -155,17 +209,18 @@ function buildOneSecondBaseline(
   const nowSec = Math.floor(Date.now() / 1000);
   const recent = minuteCandles.slice(-2);
   const latest = recent[recent.length - 1];
-  const anchorClose = latest?.close ?? (fallbackSpot && fallbackSpot > 0 ? fallbackSpot : 0);
+  const anchorClose =
+    latest?.close ?? (fallbackSpot && fallbackSpot > 0 ? fallbackSpot : 0);
   if (anchorClose <= 0) return [];
 
   const baseline: TerminalCandle[] = [];
   const startSec = nowSec - 29;
-  const prevClose = recent.length >= 2 ? recent[0].close : latest?.open ?? anchorClose;
+  const prevClose =
+    recent.length >= 2 ? recent[0].close : (latest?.open ?? anchorClose);
   const totalVolPerSec = latest && latest.volume > 0 ? latest.volume / 60 : 0;
 
   for (let i = 0; i < 30; i += 1) {
     const t = startSec + i;
-    // Linear anchor from previous real 1m close to latest real 1m close (zero random noise)
     const frac0 = i / 30;
     const frac1 = (i + 1) / 30;
     const o = prevClose + (anchorClose - prevClose) * frac0;
@@ -266,6 +321,11 @@ export function TradingViewChart({
   dexLabel,
   spotPrice,
   onLivePriceTick,
+  updatedAt,
+  isStale = false,
+  onRetry,
+  compact = false,
+  error: externalError = null,
 }: TradingViewChartProps) {
   const { t } = useLanguage();
   const [timeframe, setTimeframe] = useState<LocalTimeframe>("15m");
@@ -284,7 +344,8 @@ export function TradingViewChart({
 
   const [sourceLabel, setSourceLabel] = useState<string>("");
   const [loading, setLoading] = useState(false);
-  const [hasError, setHasError] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchedAtMs, setFetchedAtMs] = useState<number | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [hoveredCandle, setHoveredCandle] = useState<TerminalCandle | null>(null);
 
@@ -300,6 +361,8 @@ export function TradingViewChart({
   const chartStyleRef = useRef<ChartStyle>(chartStyle);
   const onLivePriceTickRef = useRef(onLivePriceTick);
   const spotPriceRef = useRef(spotPrice);
+  const lastProcessedTickAtRef = useRef<number | null>(null);
+  const manualRefreshRef = useRef(false);
 
   useEffect(() => {
     chartStyleRef.current = chartStyle;
@@ -314,9 +377,21 @@ export function TradingViewChart({
   }, [spotPrice]);
 
   const baseSymbol = useMemo(() => {
-    const first = baseSymbolProp?.trim() || symbolLabel.split("/")[0]?.trim() || "";
-    return first.toUpperCase();
+    const first =
+      baseSymbolProp?.trim() || symbolLabel.split("/")[0]?.trim() || "";
+    return first.replace(/^\$+/, "").toUpperCase();
   }, [baseSymbolProp, symbolLabel]);
+
+  const effectiveMint = useMemo(() => {
+    const trimmed = baseMint?.trim() || "";
+    if (trimmed) return trimmed;
+    return KNOWN_SYMBOL_MINTS[baseSymbol] || "";
+  }, [baseMint, baseSymbol]);
+
+  // Centralized 1-second live tick subscription shared across all widgets on the page
+  const liveTick = useLiveMintTick(
+    liveEnabled && poolAddress && effectiveMint ? effectiveMint : null
+  );
 
   const indicators = useMemo(() => computeIndicators(candles), [candles]);
 
@@ -331,8 +406,7 @@ export function TradingViewChart({
     candleByTimeRef.current = candleByTime;
   }, [candleByTime]);
 
-  // Keep series precision anchored on loaded candles / spotPrice (NEVER liveLatestBar)
-  // so 1-second live ticks update in place via series.update() without recreating series.
+  // Anchor series precision strictly on loaded candles / spotPrice (NEVER liveLatestBar)
   const referencePrice = useMemo(() => {
     if (candles.length > 0) return candles[candles.length - 1].close;
     return spotPrice ?? 1;
@@ -348,8 +422,9 @@ export function TradingViewChart({
 
     const load = async () => {
       setLoading(true);
-      setHasError(false);
+      setFetchError(null);
       lastBarRef.current = null;
+      lastProcessedTickAtRef.current = null;
       setLiveLatestBar(null);
       setLiveTickSource("");
       setLiveDirection("flat");
@@ -361,11 +436,12 @@ export function TradingViewChart({
           { signal: controller.signal }
         );
         if (!res.ok) {
-          throw new Error(`Candles HTTP ${res.status}`);
+          throw new Error(`HTTP ${res.status}`);
         }
         const json = (await res.json()) as {
           candles?: TerminalCandle[];
           source?: string;
+          error?: string;
         };
         const rawClean = normalizeCandles(json.candles ?? []);
         const finalCandles =
@@ -377,11 +453,25 @@ export function TradingViewChart({
         lastBarRef.current =
           finalCandles.length > 0 ? finalCandles[finalCandles.length - 1] : null;
         setSourceLabel(json.source ?? "");
+        setFetchedAtMs(Date.now());
         setHoveredCandle(null);
+
+        if (finalCandles.length === 0 && json.error) {
+          setFetchError(json.error);
+        }
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") return;
-        setHasError(true);
+        const msg =
+          err instanceof Error ? err.message : "Failed to load live candles";
+        setFetchError(msg);
+        if (manualRefreshRef.current) {
+          toast.error(
+            t("Không thể tải lại dữ liệu nến", "Failed to refresh chart candles"),
+            { description: msg }
+          );
+        }
       } finally {
+        manualRefreshRef.current = false;
         if (!controller.signal.aborted) {
           setLoading(false);
         }
@@ -390,52 +480,51 @@ export function TradingViewChart({
 
     void load();
     return () => controller.abort();
-  }, [poolAddress, timeframe, refreshTick]);
+  }, [poolAddress, timeframe, refreshTick, t]);
 
-  // Initialize TradingView lightweight-charts v5.3.0 instance once on mount
+  // Initialize TradingView lightweight-charts v5 instance once on mount
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     const chart = createChart(container, {
       width: Math.max(container.clientWidth, 240),
-      height: Math.max(container.clientHeight, 220),
+      height: Math.max(container.clientHeight, 200),
       layout: {
-        background: { type: ColorType.Solid, color: "#090a0f" },
-        textColor: "#94a3b8",
+        background: { type: ColorType.Solid, color: CHART_TOKENS.surface1 },
+        textColor: CHART_TOKENS.textMuted,
         fontSize: 11,
         fontFamily:
           "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
         attributionLogo: false,
       },
       grid: {
-        vertLines: { color: "rgba(255, 255, 255, 0.035)" },
-        horzLines: { color: "rgba(255, 255, 255, 0.045)" },
+        vertLines: { color: CHART_TOKENS.gridVert },
+        horzLines: { color: CHART_TOKENS.gridHorz },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
           color: "rgba(148, 163, 184, 0.35)",
-          labelBackgroundColor: "#1b2030",
+          labelBackgroundColor: CHART_TOKENS.surface2,
         },
         horzLine: {
           color: "rgba(148, 163, 184, 0.35)",
-          labelBackgroundColor: "#1b2030",
+          labelBackgroundColor: CHART_TOKENS.surface2,
         },
       },
       rightPriceScale: {
-        borderColor: "rgba(255, 255, 255, 0.07)",
+        borderColor: CHART_TOKENS.border,
         scaleMargins: { top: 0.1, bottom: 0.24 },
       },
       timeScale: {
-        borderColor: "rgba(255, 255, 255, 0.07)",
+        borderColor: CHART_TOKENS.border,
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 6,
         barSpacing: 7,
       },
-      // Do NOT hijack mouse wheel — allow wheel events to bubble to React Flow
-      // so the entire Whiteboard + Full Terminal scales smoothly & proportionally!
+      // Do NOT hijack mouse wheel — allow wheel events to bubble cleanly in Board View
       handleScroll: {
         mouseWheel: false,
         pressedMouseMove: true,
@@ -543,12 +632,12 @@ export function TradingViewChart({
 
     if (chartStyle === "candles") {
       const candleSeries = chart.addSeries(CandlestickSeries, {
-        upColor: "#10b981",
-        downColor: "#f43f5e",
-        borderUpColor: "#10b981",
-        borderDownColor: "#f43f5e",
-        wickUpColor: "#10b981",
-        wickDownColor: "#f43f5e",
+        upColor: CHART_TOKENS.up,
+        downColor: CHART_TOKENS.down,
+        borderUpColor: CHART_TOKENS.up,
+        borderDownColor: CHART_TOKENS.down,
+        wickUpColor: CHART_TOKENS.up,
+        wickDownColor: CHART_TOKENS.down,
         priceFormat: {
           type: "price",
           precision: pricePrecision,
@@ -567,9 +656,9 @@ export function TradingViewChart({
       mainSeriesRef.current = candleSeries;
     } else {
       const areaSeries = chart.addSeries(AreaSeries, {
-        lineColor: "#38bdf8",
-        topColor: "rgba(56, 189, 248, 0.24)",
-        bottomColor: "rgba(56, 189, 248, 0.01)",
+        lineColor: CHART_TOKENS.accent,
+        topColor: CHART_TOKENS.accentTop,
+        bottomColor: CHART_TOKENS.accentBottom,
         lineWidth: 2,
         priceFormat: {
           type: "price",
@@ -591,9 +680,7 @@ export function TradingViewChart({
         time: c.time as UTCTimestamp,
         value: c.volume,
         color:
-          c.close >= c.open
-            ? "rgba(52, 211, 153, 0.28)"
-            : "rgba(251, 113, 133, 0.28)",
+          c.close >= c.open ? CHART_TOKENS.upVol : CHART_TOKENS.downVol,
       }))
     );
 
@@ -610,7 +697,7 @@ export function TradingViewChart({
     if (showMa && indicators.ma7.length > 0) {
       const s7 = chart.addSeries(LineSeries, {
         ...baseLineOpts,
-        color: "#f59e0b",
+        color: CHART_TOKENS.ma7,
       });
       s7.setData(indicators.ma7);
       newOverlays.push(s7);
@@ -618,7 +705,7 @@ export function TradingViewChart({
       if (indicators.ma25.length > 0) {
         const s25 = chart.addSeries(LineSeries, {
           ...baseLineOpts,
-          color: "#a78bfa",
+          color: CHART_TOKENS.ma25,
         });
         s25.setData(indicators.ma25);
         newOverlays.push(s25);
@@ -628,7 +715,7 @@ export function TradingViewChart({
     if (showEma && indicators.ema20.length > 0) {
       const sEma = chart.addSeries(LineSeries, {
         ...baseLineOpts,
-        color: "#38bdf8",
+        color: CHART_TOKENS.ema20,
       });
       sEma.setData(indicators.ema20);
       newOverlays.push(sEma);
@@ -637,17 +724,17 @@ export function TradingViewChart({
     if (showBb && indicators.bbUpper.length > 0) {
       const sUpper = chart.addSeries(LineSeries, {
         ...baseLineOpts,
-        color: "rgba(148, 163, 184, 0.5)",
+        color: CHART_TOKENS.bbEdge,
         lineStyle: LineStyle.Dashed,
       });
       const sMid = chart.addSeries(LineSeries, {
         ...baseLineOpts,
-        color: "rgba(148, 163, 184, 0.25)",
+        color: CHART_TOKENS.bbMid,
         lineStyle: LineStyle.Dotted,
       });
       const sLower = chart.addSeries(LineSeries, {
         ...baseLineOpts,
-        color: "rgba(148, 163, 184, 0.5)",
+        color: CHART_TOKENS.bbEdge,
         lineStyle: LineStyle.Dashed,
       });
       sUpper.setData(indicators.bbUpper);
@@ -661,7 +748,16 @@ export function TradingViewChart({
     if (candles.length > 0) {
       chart.timeScale().fitContent();
     }
-  }, [candles, chartStyle, showMa, showEma, showBb, indicators, pricePrecision, priceMinMove]);
+  }, [
+    candles,
+    chartStyle,
+    showMa,
+    showEma,
+    showBb,
+    indicators,
+    pricePrecision,
+    priceMinMove,
+  ]);
 
   // Client-only candle-close countdown ticker (zero hydration mismatch)
   useEffect(() => {
@@ -676,170 +772,125 @@ export function TradingViewChart({
     return () => window.clearInterval(id);
   }, [timeframe]);
 
-  // Real-Time 1-Second Live Candlestick Tick Engine (ALL timeframes: 1s, 1m, 5m, 15m, 1H, 4H, 1D)
+  // Apply ticks from centralized Live Tick Hub onto active candle in place
   useEffect(() => {
     if (!liveEnabled || !poolAddress) return;
+    const priceUsd = liveTick.priceUsd;
+    const timestampMs = liveTick.updatedAt;
+    if (
+      priceUsd === null ||
+      timestampMs === null ||
+      !Number.isFinite(priceUsd) ||
+      priceUsd <= 0 ||
+      timestampMs === lastProcessedTickAtRef.current
+    ) {
+      return;
+    }
 
-    let cancelled = false;
-    let inFlight = false;
-    let activeController: AbortController | null = null;
+    lastProcessedTickAtRef.current = timestampMs;
+    const direction = liveTick.direction ?? "flat";
+    const tickSource = liveTick.source || "Jupiter · Solana";
     const bucketSec = BUCKET_SECONDS[timeframe];
+    const tickSec = Math.floor(timestampMs / 1000);
+    const barTime = Math.floor(tickSec / bucketSec) * bucketSec;
 
-    const pollTick = async () => {
-      if (cancelled || inFlight) return;
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        return;
-      }
+    const last = lastBarRef.current;
+    let nextBar: TerminalCandle;
+    if (!last) {
+      nextBar = {
+        time: barTime,
+        open: priceUsd,
+        high: priceUsd,
+        low: priceUsd,
+        close: priceUsd,
+        volume: 0,
+      };
+    } else if (barTime > last.time) {
+      nextBar = {
+        time: barTime,
+        open: last.close,
+        high: Math.max(last.close, priceUsd),
+        low: Math.min(last.close, priceUsd),
+        close: priceUsd,
+        volume: 0,
+      };
+    } else {
+      nextBar = {
+        time: last.time,
+        open: last.open,
+        high: Math.max(last.high, priceUsd),
+        low: Math.min(last.low, priceUsd),
+        close: priceUsd,
+        volume: last.volume,
+      };
+    }
 
-      inFlight = true;
-      activeController = new AbortController();
+    lastBarRef.current = nextBar;
+    candleByTimeRef.current.set(nextBar.time, nextBar);
 
+    const mainSeries = mainSeriesRef.current;
+    if (mainSeries) {
       try {
-        const qs = new URLSearchParams({ pool: poolAddress });
-        if (baseMint) qs.set("mint", baseMint);
-        if (baseSymbol) qs.set("symbol", baseSymbol);
-
-        const res = await fetch(`/api/terminal/tick?${qs.toString()}`, {
-          signal: activeController.signal,
-          cache: "no-store",
-        });
-        if (!res.ok || cancelled) return;
-
-        const tick = (await res.json()) as {
-          priceUsd?: number;
-          direction?: "up" | "down" | "flat";
-          timestampMs?: number;
-          source?: string;
-        };
-
-        const priceUsd = Number(tick.priceUsd);
-        if (!Number.isFinite(priceUsd) || priceUsd <= 0 || cancelled) return;
-
-        const timestampMs =
-          typeof tick.timestampMs === "number" && Number.isFinite(tick.timestampMs)
-            ? tick.timestampMs
-            : Date.now();
-        const direction =
-          tick.direction === "up" || tick.direction === "down"
-            ? tick.direction
-            : "flat";
-        const tickSource = tick.source || "Jupiter · Solana";
-
-        const tickSec = Math.floor(timestampMs / 1000);
-        const barTime = Math.floor(tickSec / bucketSec) * bucketSec;
-
-        const last = lastBarRef.current;
-        let nextBar: TerminalCandle;
-        if (!last) {
-          nextBar = {
-            time: barTime,
-            open: priceUsd,
-            high: priceUsd,
-            low: priceUsd,
-            close: priceUsd,
-            volume: 0,
-          };
-        } else if (barTime > last.time) {
-          // Roll over cleanly to a new live candlestick bar
-          nextBar = {
-            time: barTime,
-            open: last.close,
-            high: Math.max(last.close, priceUsd),
-            low: Math.min(last.close, priceUsd),
-            close: priceUsd,
-            volume: 0,
-          };
+        if (chartStyleRef.current === "candles") {
+          (mainSeries as ISeriesApi<"Candlestick">).update({
+            time: nextBar.time as UTCTimestamp,
+            open: nextBar.open,
+            high: nextBar.high,
+            low: nextBar.low,
+            close: nextBar.close,
+          });
         } else {
-          // Update the active right-most candlestick in place (guard clock skew with last.time)
-          nextBar = {
-            time: last.time,
-            open: last.open,
-            high: Math.max(last.high, priceUsd),
-            low: Math.min(last.low, priceUsd),
-            close: priceUsd,
-            volume: last.volume,
-          };
+          (mainSeries as ISeriesApi<"Area">).update({
+            time: nextBar.time as UTCTimestamp,
+            value: nextBar.close,
+          });
         }
-
-        lastBarRef.current = nextBar;
-        candleByTimeRef.current.set(nextBar.time, nextBar);
-
-        const mainSeries = mainSeriesRef.current;
-        if (mainSeries) {
-          try {
-            if (chartStyleRef.current === "candles") {
-              (mainSeries as ISeriesApi<"Candlestick">).update({
-                time: nextBar.time as UTCTimestamp,
-                open: nextBar.open,
-                high: nextBar.high,
-                low: nextBar.low,
-                close: nextBar.close,
-              });
-            } else {
-              (mainSeries as ISeriesApi<"Area">).update({
-                time: nextBar.time as UTCTimestamp,
-                value: nextBar.close,
-              });
-            }
-          } catch {
-            // Ignore transient chart update errors during timeframe transitions
-          }
-        }
-
-        const volSeries = volumeSeriesRef.current;
-        if (volSeries) {
-          try {
-            volSeries.update({
-              time: nextBar.time as UTCTimestamp,
-              value: nextBar.volume,
-              color:
-                nextBar.close >= nextBar.open
-                  ? "rgba(52, 211, 153, 0.28)"
-                  : "rgba(251, 113, 133, 0.28)",
-            });
-          } catch {
-            // Ignore transient volume update errors
-          }
-        }
-
-        setLiveLatestBar(nextBar);
-        setHoveredCandle((cur) =>
-          cur && cur.time === nextBar.time ? nextBar : cur
-        );
-        setLiveTickSource(tickSource);
-        setLiveDirection(direction);
-        onLivePriceTickRef.current?.({
-          priceUsd,
-          direction,
-          timestampMs,
-          source: tickSource,
-        });
-      } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") return;
-      } finally {
-        inFlight = false;
+      } catch {
+        // Ignore transient update errors during timeframe transitions
       }
-    };
+    }
 
-    // Kick off immediately then repeat cleanly every 1,000ms
-    const initialTimer = window.setTimeout(() => {
-      void pollTick();
-    }, 250);
-    const intervalId = window.setInterval(() => {
-      void pollTick();
-    }, 1000);
+    const volSeries = volumeSeriesRef.current;
+    if (volSeries) {
+      try {
+        volSeries.update({
+          time: nextBar.time as UTCTimestamp,
+          value: nextBar.volume,
+          color:
+            nextBar.close >= nextBar.open
+              ? CHART_TOKENS.upVol
+              : CHART_TOKENS.downVol,
+        });
+      } catch {
+        // Ignore transient volume update errors
+      }
+    }
 
-    return () => {
-      cancelled = true;
-      window.clearTimeout(initialTimer);
-      window.clearInterval(intervalId);
-      activeController?.abort();
-    };
-  }, [liveEnabled, poolAddress, baseMint, baseSymbol, timeframe]);
+    queueMicrotask(() => {
+      setLiveLatestBar(nextBar);
+      setHoveredCandle((cur) =>
+        cur && cur.time === nextBar.time ? nextBar : cur
+      );
+      setLiveTickSource(tickSource);
+      setLiveDirection(direction);
+      onLivePriceTickRef.current?.({
+        priceUsd,
+        direction,
+        timestampMs,
+        source: tickSource,
+      });
+    });
+  }, [liveEnabled, poolAddress, timeframe, liveTick]);
 
   const handleAutoFit = useCallback(() => {
     chartRef.current?.timeScale().fitContent();
   }, []);
+
+  const handleManualRefresh = useCallback(() => {
+    manualRefreshRef.current = true;
+    setRefreshTick((v) => v + 1);
+    onRetry?.();
+  }, [onRetry]);
 
   const displayedCandle = useMemo(() => {
     if (hoveredCandle) return hoveredCandle;
@@ -865,29 +916,27 @@ export function TradingViewChart({
     ? indicators.ema20Map.get(displayedCandle.time)
     : undefined;
 
+  const activeError = externalError || fetchError;
+  const effectiveUpdatedAt = updatedAt ?? liveTick.updatedAt ?? fetchedAtMs;
+
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#090a0f]">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-surface-1">
       {/* Top Chart Toolbar */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-white/[0.06] bg-[#0d1017] px-3">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border bg-surface-1 px-3">
         <div className="nodrag nopan flex items-center gap-1">
           {/* Timeframe Selector (1s | 1m | 5m | 15m | 1H | 4H | 1D) */}
           <div className="flex items-center gap-0.5">
             {TIMEFRAMES.map((tf) => {
               const active = timeframe === tf.value;
-              const is1s = tf.value === "1s";
               return (
                 <button
                   key={tf.value}
                   type="button"
                   onClick={() => setTimeframe(tf.value)}
-                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  className={`rounded-[var(--radius-control)] px-2 py-0.5 text-[11px] font-medium transition-colors ${
                     active
-                      ? is1s
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : "bg-sky-500/15 text-sky-300"
-                      : is1s
-                        ? "text-emerald-400/80 hover:bg-emerald-500/10 hover:text-emerald-300"
-                        : "text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200"
+                      ? "bg-accent/15 text-accent"
+                      : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
                   }`}
                 >
                   {tf.label}
@@ -896,159 +945,175 @@ export function TradingViewChart({
             })}
           </div>
 
-          <span className="mx-1 h-3.5 w-px bg-white/[0.08]" />
+          <span className="mx-1 h-3.5 w-px bg-border" />
 
           {/* Chart Style Toggle (icon-only) */}
-          <div className="flex items-center rounded-md border border-white/[0.07] bg-[#090a0f] p-0.5">
-            <button
-              type="button"
-              onClick={() => setChartStyle("candles")}
-              title={t("Biểu đồ nến", "Candles")}
-              aria-label={t("Biểu đồ nến", "Candles")}
-              className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
-                chartStyle === "candles"
-                  ? "bg-white/[0.09] text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <CandlestickChart className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setChartStyle("area")}
-              title={t("Biểu đồ vùng", "Area")}
-              aria-label={t("Biểu đồ vùng", "Area")}
-              className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
-                chartStyle === "area"
-                  ? "bg-white/[0.09] text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <TrendingUp className="h-3.5 w-3.5" />
-            </button>
+          <div className="flex items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5">
+            <UiTooltip content={t("Biểu đồ nến", "Candles")}>
+              <button
+                type="button"
+                onClick={() => setChartStyle("candles")}
+                aria-label={t("Biểu đồ nến", "Candles")}
+                className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
+                  chartStyle === "candles"
+                    ? "bg-surface-3 text-accent"
+                    : "text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </UiTooltip>
+            <UiTooltip content={t("Biểu đồ vùng", "Area")}>
+              <button
+                type="button"
+                onClick={() => setChartStyle("area")}
+                aria-label={t("Biểu đồ vùng", "Area")}
+                className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
+                  chartStyle === "area"
+                    ? "bg-surface-3 text-accent"
+                    : "text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </UiTooltip>
           </div>
 
-          <span className="mx-1 h-3.5 w-px bg-white/[0.08]" />
+          {!compact && (
+            <>
+              <span className="mx-1 h-3.5 w-px bg-border" />
 
-          {/* Indicators */}
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setShowMa((v) => !v)}
-              className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                showMa
-                  ? "border border-amber-400/30 bg-amber-500/10 text-amber-300"
-                  : "border border-transparent text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200"
-              }`}
-            >
-              MA 7/25
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowEma((v) => !v)}
-              className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                showEma
-                  ? "border border-sky-400/30 bg-sky-500/10 text-sky-300"
-                  : "border border-transparent text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200"
-              }`}
-            >
-              EMA 20
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowBb((v) => !v)}
-              className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                showBb
-                  ? "border border-zinc-400/30 bg-white/[0.08] text-zinc-200"
-                  : "border border-transparent text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200"
-              }`}
-            >
-              BB 20
-            </button>
-          </div>
+              {/* Indicators */}
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShowMa((v) => !v)}
+                  className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                    showMa
+                      ? "border-border-focus bg-accent/12 text-accent"
+                      : "border-transparent text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
+                  }`}
+                >
+                  MA 7/25
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowEma((v) => !v)}
+                  className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                    showEma
+                      ? "border-border-focus bg-accent/12 text-accent"
+                      : "border-transparent text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
+                  }`}
+                >
+                  EMA 20
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBb((v) => !v)}
+                  className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                    showBb
+                      ? "border-border-focus bg-accent/12 text-accent"
+                      : "border-transparent text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
+                  }`}
+                >
+                  BB 20
+                </button>
+              </div>
+            </>
+          )}
         </div>
 
-        {/* Right Controls: ● LIVE Pill + Candle Countdown (>=1m) + Log + Auto Fit + Refresh */}
+        {/* Right Controls: LIVE Pill + Countdown (>=1m) + Log + Auto Fit + Refresh */}
         <div className="nodrag nopan flex shrink-0 items-center gap-1.5">
           {loading && (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
           )}
-          <button
-            type="button"
-            onClick={() => setLiveEnabled((v) => !v)}
-            title={
+          <UiTooltip
+            content={
               liveEnabled
                 ? t(
-                    "Đang cập nhật nến trực tiếp mỗi 1 giây — bấm để tạm dừng",
-                    "Live 1-second candle updates active — click to pause"
+                    "Đang cập nhật trực tiếp mỗi 1 giây — bấm để tạm dừng",
+                    "Live 1-second updates active — click to pause"
                   )
                 : t(
                     "Đã tạm dừng cập nhật 1s — bấm để bật lại",
                     "Live 1-second updates paused — click to resume"
                   )
             }
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums transition-colors ${
-              liveEnabled
-                ? "border-emerald-400/35 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20"
-                : "border-white/[0.09] bg-white/[0.03] text-zinc-500 hover:text-zinc-300"
-            }`}
           >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
+            <button
+              type="button"
+              onClick={() => setLiveEnabled((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums transition-colors ${
                 liveEnabled
-                  ? liveDirection === "down"
-                    ? "animate-pulse bg-rose-400"
-                    : "animate-pulse bg-emerald-400"
-                  : "bg-zinc-500"
+                  ? "border-border-focus bg-accent/12 text-accent hover:bg-accent/20"
+                  : "border-border bg-surface-2 text-zinc-400 hover:text-zinc-100"
               }`}
-            />
-            <span>{liveEnabled ? "LIVE" : t("Tạm dừng", "Paused")}</span>
-            {liveEnabled && timeframe !== "1s" && countdownLabel && (
-              <span className="border-l border-emerald-400/25 pl-1.5 text-[9.5px] font-normal text-emerald-200/80">
-                {countdownLabel}
-              </span>
-            )}
-          </button>
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  liveEnabled
+                    ? liveDirection === "up"
+                      ? "animate-pulse bg-up"
+                      : liveDirection === "down"
+                        ? "animate-pulse bg-down"
+                        : "animate-pulse bg-accent"
+                    : "bg-zinc-500"
+                }`}
+              />
+              <span>{liveEnabled ? "LIVE" : t("Tạm dừng", "Paused")}</span>
+              {liveEnabled && timeframe !== "1s" && countdownLabel && (
+                <span className="border-l border-border pl-1.5 text-[11px] font-normal text-zinc-300">
+                  {countdownLabel}
+                </span>
+              )}
+            </button>
+          </UiTooltip>
 
           <button
             type="button"
             onClick={() => setLogScale((v) => !v)}
-            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+            className={`rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
               logScale
-                ? "bg-sky-500/15 text-sky-300"
-                : "text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200"
+                ? "bg-accent/15 text-accent"
+                : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
             }`}
           >
             Log
           </button>
-          <button
-            type="button"
-            onClick={handleAutoFit}
-            title={t("Tự căn khung biểu đồ", "Auto Fit")}
-            aria-label={t("Tự căn khung biểu đồ", "Auto Fit")}
-            className="flex h-6 w-6 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-white/[0.05] hover:text-zinc-200"
-          >
-            <Maximize2 className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setRefreshTick((tVal) => tVal + 1)}
-            title={t("Tải lại dữ liệu nến", "Refresh candles")}
-            aria-label={t("Tải lại dữ liệu nến", "Refresh candles")}
-            className="flex h-6 w-6 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-white/[0.05] hover:text-zinc-200"
-          >
-            <RefreshCw className="h-3 w-3" />
-          </button>
+
+          <UiTooltip content={t("Tự căn khung biểu đồ", "Auto Fit")}>
+            <button
+              type="button"
+              onClick={handleAutoFit}
+              aria-label={t("Tự căn khung biểu đồ", "Auto Fit")}
+              className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition-colors hover:bg-surface-2 hover:text-zinc-100"
+            >
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </UiTooltip>
+
+          <UiTooltip content={t("Tải lại dữ liệu nến", "Refresh candles")}>
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              aria-label={t("Tải lại dữ liệu nến", "Refresh candles")}
+              className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition-colors hover:bg-surface-2 hover:text-zinc-100"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </UiTooltip>
         </div>
       </div>
 
       {/* Live Floating OHLCV Legend Overlay */}
       <div className="pointer-events-none absolute top-11 left-3 z-10 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums">
-        <span className="font-sans font-semibold text-zinc-200">
+        <span className="font-sans text-xs font-semibold text-zinc-100">
           {symbolLabel}
         </span>
         {dexLabel && (
-          <span className="rounded border border-white/[0.07] bg-[#12151f]/90 px-1.5 py-0.5 font-sans text-[10px] text-zinc-400">
+          <span className="rounded-[var(--radius-control)] border border-border bg-surface-2/90 px-1.5 py-0.5 font-sans text-[11px] text-zinc-400">
             {dexLabel}
           </span>
         )}
@@ -1075,18 +1140,12 @@ export function TradingViewChart({
             <span className="text-zinc-500">
               C{" "}
               <span
-                className={
-                  candleDeltaPct >= 0 ? "text-emerald-400" : "text-rose-400"
-                }
+                className={candleDeltaPct >= 0 ? "text-up" : "text-down"}
               >
                 {formatAdaptivePrice(displayedCandle.close, pricePrecision)}
               </span>
             </span>
-            <span
-              className={
-                candleDeltaPct >= 0 ? "text-emerald-400" : "text-rose-400"
-              }
-            >
+            <span className={candleDeltaPct >= 0 ? "text-up" : "text-down"}>
               ({formatSignedPct(candleDeltaPct)})
             </span>
             <span className="text-zinc-500">
@@ -1101,27 +1160,27 @@ export function TradingViewChart({
               </span>
             )}
             {showMa && activeMa25 !== undefined && (
-              <span className="text-violet-400/90">
+              <span className="text-zinc-400">
                 MA25 {formatAdaptivePrice(activeMa25, pricePrecision)}
               </span>
             )}
             {showEma && activeEma20 !== undefined && (
-              <span className="text-sky-400/90">
+              <span className="text-accent">
                 EMA20 {formatAdaptivePrice(activeEma20, pricePrecision)}
               </span>
             )}
           </>
         ) : (
-          <span className="text-zinc-500">
+          <span className="font-sans text-[11px] text-zinc-500">
             {loading
               ? t("Đang đồng bộ nến...", "Syncing candles...")
-              : hasError
+              : activeError
                 ? t("Không thể tải dữ liệu nến", "Unable to load live candles")
                 : t("Chọn pool để xem", "Select a pool")}
           </span>
         )}
         {(liveTickSource || sourceLabel) && (
-          <span className="text-[10px] text-zinc-600">
+          <span className="font-sans text-[11px] text-zinc-500">
             ·{" "}
             {liveEnabled && liveTickSource
               ? liveTickSource
@@ -1132,20 +1191,41 @@ export function TradingViewChart({
         )}
       </div>
 
-      {/* TradingView Lightweight-Charts Mount Container (nodrag only — NO nowheel so wheel zooms React Flow!) */}
+      {/* Stale / Live-Tick Error Banner */}
+      {(isStale || liveTick.error) && candles.length > 0 && (
+        <div className="pointer-events-auto absolute right-3 bottom-3 z-10 max-w-xs">
+          <PanelState
+            status="stale"
+            compact
+            description={liveTick.error ?? undefined}
+            updatedAt={effectiveUpdatedAt}
+            onRetry={handleManualRefresh}
+          />
+        </div>
+      )}
+
+      {/* TradingView Lightweight-Charts Mount Container (nodrag only — NO nowheel so wheel zooms Board View) */}
       <div ref={containerRef} className="nodrag min-h-0 flex-1 w-full" />
 
-      {/* Empty / Error fallback overlay */}
-      {!loading && candles.length === 0 && !liveLatestBar && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 top-9 flex items-center justify-center">
-          <div className="rounded-xl border border-white/[0.08] bg-[#11131b]/90 px-4 py-2.5 text-xs text-zinc-400">
-            {hasError
-              ? t("Không thể tải dữ liệu nến trực tiếp", "Unable to load live candles")
-              : t(
-                  "Không có dữ liệu nến cho pool/khung thời gian này",
-                  "No candle data available for this pool/timeframe"
-                )}
-          </div>
+      {/* Loading / Empty / Error PanelState Overlay */}
+      {candles.length === 0 && !liveLatestBar && (
+        <div className="absolute inset-x-0 bottom-0 top-9 z-10 flex items-center justify-center bg-surface-1/85 p-4">
+          <PanelState
+            status={loading ? "loading" : activeError ? "error" : "empty"}
+            description={
+              activeError
+                ? activeError
+                : loading
+                  ? undefined
+                  : t(
+                      "Không có dữ liệu nến cho pool/khung thời gian này",
+                      "No candle data available for this pool/timeframe"
+                    )
+            }
+            updatedAt={effectiveUpdatedAt}
+            onRetry={loading ? undefined : handleManualRefresh}
+            className="max-w-sm border-0 bg-transparent"
+          />
         </div>
       )}
     </div>

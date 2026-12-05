@@ -1,0 +1,145 @@
+"use client";
+
+import { useMemo } from "react";
+import { Sparkles } from "lucide-react";
+import { DynamicGenUiRenderer } from "@/components/genui/DynamicGenUiRenderer";
+import {
+  ProvenancePopover,
+  type ProvenancePopoverSource,
+} from "@/components/ui/ProvenancePopover";
+import { UiTooltip } from "@/components/ui/Tooltip";
+import { formatTokenPrice } from "@/lib/format";
+import {
+  buildLeverageLpCashflowFallbackSpec,
+  type GenUiAppSpec,
+} from "@/lib/genui-engine";
+import { useLanguage } from "@/lib/i18n";
+import { useLiveMintTick } from "@/lib/live-tick-hub";
+import type { SolanaPool } from "@/lib/types";
+
+export interface GenUiPanelProps {
+  title: string;
+  spec?: GenUiAppSpec;
+  values: Record<string, number>;
+  pool: SolanaPool | null;
+  mode: "dock" | "board";
+  onChangeValue: (key: string, value: number) => void;
+  onResetValues?: () => void;
+  onEvolveGenUi?: () => void;
+  headerActions?: React.ReactNode;
+}
+
+export function GenUiPanel({
+  title,
+  spec,
+  values,
+  pool,
+  mode,
+  onChangeValue,
+  onResetValues,
+  onEvolveGenUi,
+  headerActions,
+}: GenUiPanelProps) {
+  const { t } = useLanguage();
+  const effectiveSpec = useMemo(
+    () => spec ?? buildLeverageLpCashflowFallbackSpec(pool),
+    [spec, pool]
+  );
+
+  const liveTick = useLiveMintTick(pool?.baseMint ?? null);
+  const livePool = useMemo(() => {
+    if (!pool) return null;
+    if (liveTick.priceUsd !== null && liveTick.priceUsd > 0) {
+      return { ...pool, priceUsd: liveTick.priceUsd };
+    }
+    return pool;
+  }, [pool, liveTick.priceUsd]);
+
+  const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
+    const list: ProvenancePopoverSource[] = [];
+    if (pool?.geckoTerminalUrl) {
+      list.push({
+        label: "GeckoTerminal",
+        href: pool.geckoTerminalUrl,
+        detail: t("Dữ liệu pool & APR trực tiếp", "Live pool telemetry & APR"),
+      });
+    }
+    if (pool?.baseMint) {
+      list.push({
+        label: "Solscan",
+        href: `https://solscan.io/token/${pool.baseMint}`,
+        detail: `${pool.baseSymbol} SPL mint`,
+      });
+    }
+    return list;
+  }, [pool, t]);
+
+  return (
+    <div
+      data-panel-mode={mode}
+      className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
+    >
+      {/* Clean Neutral Header Bar */}
+      <div
+        className={`flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 ${
+          mode === "board" ? "cursor-grab active:cursor-grabbing" : ""
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-3 text-accent">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+          <h3 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
+            {title}
+          </h3>
+          <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @md:inline-block">
+            {effectiveSpec.badge}
+          </span>
+          {livePool && (
+            <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @lg:inline-block">
+              {livePool.baseSymbol}/{livePool.quoteSymbol}{" "}
+              {formatTokenPrice(livePool.priceUsd)}
+            </span>
+          )}
+        </div>
+
+        <div className="nodrag nopan flex shrink-0 items-center gap-1">
+          <ProvenancePopover
+            sources={provenanceSources}
+            updatedAt={liveTick.updatedAt}
+          />
+          {onEvolveGenUi && (
+            <UiTooltip content={t("Nâng cấp bằng AI", "Evolve with AI")}>
+              <button
+                type="button"
+                aria-label={t("Nâng cấp bằng AI", "Evolve with AI")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEvolveGenUi();
+                }}
+                className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-accent transition-colors hover:border-border-focus hover:bg-surface-3"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </UiTooltip>
+          )}
+          {headerActions}
+        </div>
+      </div>
+
+      {/* Micro-App Body (Scrolls smoothly on narrower dock/board widths, zero-scroll bento at @5xl) */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 daneon-scroll @5xl:overflow-hidden">
+        <DynamicGenUiRenderer
+          spec={effectiveSpec}
+          values={values}
+          pool={livePool}
+          mode="expanded"
+          onChangeValue={onChangeValue}
+          onResetValues={onResetValues}
+        />
+      </div>
+    </div>
+  );
+}
+
+export default GenUiPanel;

@@ -1,0 +1,547 @@
+import {
+  buildDcaLadderFallbackSpec,
+  buildGenUiMarketContext,
+  buildLeverageLpCashflowFallbackSpec,
+  evaluateGenUiApp,
+  parseAndNormalizeGenUiAppSpec,
+  type GenUiAppSpec,
+  type GenUiMarketExtras,
+} from "@/lib/genui-engine";
+import type { SolanaPool } from "@/lib/types";
+import { createDefaultCustomCalcConfig } from "@/whiteboard/layout";
+import type { CustomCalcConfig, WhiteboardGraphState } from "@/whiteboard/types";
+import { clamp, extractParamOverrides } from "./intent";
+import type {
+  BespokeGenUiFallbackMatch,
+  DeclarativeNodeSpec,
+  GatheredEvidence,
+  LlmActionPlan,
+} from "./types";
+
+export function buildDynamicFollowUpPrompts(
+  graph: WhiteboardGraphState,
+  symbol: string,
+  capitalUsd: number,
+  isVi: boolean
+): string[] {
+  const existingKinds = new Set(graph.nodes.map((n) => n.kind));
+  const capText = `$${capitalUsd.toLocaleString("en-US")}`;
+  const suggestions: string[] = [];
+
+  if (existingKinds.has("genui-app")) {
+    suggestions.push(
+      isVi
+        ? `Thêm thanh trượt trừ phí trượt giá 1.2% và cột so sánh với giữ nguyên USDC vào Micro-App`
+        : `Add a 1.2% slippage slider and a Hold-USDC comparison column to the Micro-App`
+    );
+  }
+  if (!existingKinds.has("clmm-monte-carlo")) {
+    suggestions.push(
+      isVi
+        ? `Thế nếu đem ${capText} đi rải LP cho ${symbol} thì xác suất lọt khung 30 ngày thế nào?`
+        : `What if I deploy ${capText} into a 30d ${symbol} CLMM LP range?`
+    );
+  }
+  if (!existingKinds.has("stress-hedge")) {
+    suggestions.push(
+      isVi
+        ? `Nếu tuần tới SOL sập 25% thì vị thế ${symbol} lỗ bao nhiêu và phòng vệ sao?`
+        : `If SOL crashes 25% next week, how much does ${symbol} lose and how do I hedge?`
+    );
+  }
+  if (!existingKinds.has("jupiter-routing")) {
+    suggestions.push(
+      isVi
+        ? `Nối thêm bảng kiểm tra đường đi và trượt giá Jupiter cho lệnh ${capText}`
+        : `Append Jupiter multi-hop routing & slippage audit for ${capText}`
+    );
+  }
+  if (!existingKinds.has("rwa-basket")) {
+    suggestions.push(
+      isVi
+        ? `Phối rổ phòng thủ ${symbol} + 30% Vàng PAXG + 20% USDC backtest 90 ngày`
+        : `Backtest a 90d ${symbol} + 30% PAXG Gold + 20% USDC basket`
+    );
+  }
+  if (!existingKinds.has("safety-xray")) {
+    suggestions.push(
+      isVi
+        ? `Nối thêm bảng X-Ray kiểm tra Token-2022 và cá mập của ${symbol}`
+        : `Append Token-2022 bytecode & whale tape Safety X-Ray for ${symbol}`
+    );
+  }
+  if (suggestions.length < 3) {
+    suggestions.push(
+      isVi
+        ? `Tách 2 nhánh What-If so sánh Tight LP vs Wide LP cho ${capText}`
+        : `Fork 2 What-If branches comparing Tight LP vs Wide LP on ${capText}`
+    );
+  }
+
+  return suggestions.slice(0, 3);
+}
+
+export function detectCustomCalcFromPrompt(
+  prompt: string,
+  pool: SolanaPool | null
+): CustomCalcConfig | null {
+  const lower = prompt.toLowerCase();
+
+  // 1. Inverted Goal-Seek LP
+  if (
+    /cần\s*(?:tối thiểu\s*)?bao nhiêu vốn|kiếm\s*\$?\s*[\d,]+.*(?:tháng|month|mo)|target\s+monthly|goal[\s-]?seek|mục tiêu.*(?:tháng|phí)|tiền phí.*tháng|rủi ro văng khung|minimum.*capital/i.test(
+      lower
+    )
+  ) {
+    const feeMatch = prompt.match(
+      /\$\s*([\d,]+(?:\.\d+)?)\s*(?:\/tháng|\/mo|mỗi tháng|per month|monthly)?|([\d,]+)\s*(?:usd|usdc)\s*(?:\/tháng|mỗi tháng)/i
+    );
+    const targetFee = feeMatch
+      ? Math.max(
+          50,
+          Math.min(20000, Number((feeMatch[1] || feeMatch[2]).replace(/,/g, "")) || 400)
+        )
+      : 400;
+    const riskMatch = prompt.match(
+      /(?:dưới|under|<=|<|max|tối đa|văng khung[^\d]{0,12}|risk[^\d]{0,12})\s*(\d{1,2})\s*%/i
+    );
+    const maxRisk = riskMatch ? clamp(Number(riskMatch[1]) || 20, 5, 60) : 20;
+    return createDefaultCustomCalcConfig("goal-seek-lp", pool, {
+      varA: targetFee,
+      varB: maxRisk,
+    });
+  }
+
+  // 2. Underwater Bag Recovery
+  if (
+    /đu đỉnh|kẹp hàng|gỡ lỗ|về bờ|bag recovery|underwater|stuck|gồng lỗ|trung bình giá/i.test(
+      lower
+    )
+  ) {
+    const priceMatch = prompt.match(/(?:giá|entry|mua ở|at)\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+    const entryOverride = priceMatch ? Number(priceMatch[1].replace(/,/g, "")) : undefined;
+    const sizeMatch = prompt.match(/\$\s*([\d,]+(?:\.\d+)?)\s*(k)?\b/i);
+    const stuckOverride = sizeMatch
+      ? Number(sizeMatch[1].replace(/,/g, "")) * (sizeMatch[2] ? 1000 : 1)
+      : undefined;
+    return createDefaultCustomCalcConfig("bag-recovery", pool, {
+      ...(entryOverride && Number.isFinite(entryOverride) ? { varA: entryOverride } : {}),
+      ...(stuckOverride && Number.isFinite(stuckOverride) && stuckOverride >= 100
+        ? { varB: stuckOverride }
+        : {}),
+    });
+  }
+
+  // 3. RWA Reference Spread
+  if (
+    /lệch giá|depeg|chênh lệch\s*(?:nasdaq|tradfi|giá)|tradfi|\barbitrage\b|\barb\b|premium|discount|cuối tuần/i.test(
+      lower
+    )
+  ) {
+    const refMatch = prompt.match(
+      /(?:nasdaq|tradfi|close|đóng cửa|ref)\s*(?:ở|at|=|:)?\s*\$?\s*([\d,]+(?:\.\d+)?)/i
+    );
+    const refOverride = refMatch ? Number(refMatch[1].replace(/,/g, "")) : undefined;
+    const sizeMatch = prompt.match(/(?:size|lệnh|vốn|trade)\s*\$?\s*([\d,]+(?:\.\d+)?)\s*(k)?\b/i);
+    const sizeOverride = sizeMatch
+      ? Number(sizeMatch[1].replace(/,/g, "")) * (sizeMatch[2] ? 1000 : 1)
+      : undefined;
+    return createDefaultCustomCalcConfig("rwa-weekend-arb", pool, {
+      ...(refOverride && Number.isFinite(refOverride) ? { varA: refOverride } : {}),
+      ...(sizeOverride && Number.isFinite(sizeOverride) ? { varB: sizeOverride } : {}),
+    });
+  }
+
+  return null;
+}
+
+export function resolveNodeCustomCalc(
+  spec: DeclarativeNodeSpec,
+  prompt: string,
+  pool: SolanaPool | null
+): CustomCalcConfig | undefined {
+  if (spec.kind !== "custom-calc") return undefined;
+  const fromPrompt = detectCustomCalcFromPrompt(prompt, pool);
+  if (spec.customCalc) {
+    const defaults = createDefaultCustomCalcConfig(
+      spec.customCalc.mode,
+      pool,
+      spec.customCalc.values
+    );
+    return {
+      mode: spec.customCalc.mode,
+      formulaNote: spec.customCalc.formulaNote || defaults.formulaNote,
+      sliders:
+        spec.customCalc.sliders && spec.customCalc.sliders.length > 0
+          ? spec.customCalc.sliders
+          : defaults.sliders,
+      values: {
+        ...(defaults.values ?? {}),
+        ...(spec.customCalc.values ?? {}),
+      },
+    };
+  }
+  return fromPrompt ?? createDefaultCustomCalcConfig("goal-seek-lp", pool);
+}
+
+export function extractDefaultGenUiValues(spec: GenUiAppSpec): Record<string, number> {
+  const values: Record<string, number> = {};
+  for (const inp of spec.inputs) {
+    values[inp.key] = inp.defaultValue;
+  }
+  return values;
+}
+
+export function mergeCompatibleGenUiValues(
+  newSpec: GenUiAppSpec,
+  previousValues?: Record<string, number>,
+  previousSpec?: GenUiAppSpec
+): Record<string, number> {
+  const merged = extractDefaultGenUiValues(newSpec);
+  if (!previousValues) return merged;
+  const oldDefaults = new Map<string, number>();
+  for (const inp of previousSpec?.inputs ?? []) {
+    oldDefaults.set(inp.key, inp.defaultValue);
+  }
+
+  for (const inp of newSpec.inputs) {
+    const prev = previousValues[inp.key];
+    if (prev === undefined || !Number.isFinite(prev)) continue;
+    const oldDefault = oldDefaults.get(inp.key);
+    if (
+      oldDefault !== undefined &&
+      prev === oldDefault &&
+      inp.defaultValue !== oldDefault
+    ) {
+      merged[inp.key] = inp.defaultValue;
+      continue;
+    }
+    merged[inp.key] =
+      inp.kind === "toggle" ? (prev ? 1 : 0) : clamp(prev, inp.min, inp.max);
+  }
+  return merged;
+}
+
+export function buildEvidenceMarketContext(
+  evidence: GatheredEvidence,
+  fallbackPool?: SolanaPool | null
+): Record<string, number> {
+  const pool = evidence.primaryPool ?? fallbackPool ?? null;
+  const vol = evidence.volatility;
+  const extras: GenUiMarketExtras | undefined = vol
+    ? {
+        sigmaAnnual: vol.sigmaAnnualPct / 100,
+        high30d: vol.high30d,
+        low30d: vol.low30d,
+      }
+    : undefined;
+  return buildGenUiMarketContext(pool, extras);
+}
+
+export function buildWalletPortfolioStressSpec(
+  pool: SolanaPool | null,
+  initialPortfolioUsd: number
+): GenUiAppSpec {
+  const sym = pool?.baseSymbol ?? "SOL";
+  const maxUsd = Math.max(250_000, Math.round(initialPortfolioUsd * 2.5));
+  const stepUsd = initialPortfolioUsd >= 100_000 ? 5_000 : 500;
+  return {
+    version: "1.0",
+    badge: "Wallet Portfolio Stress",
+    subtitle: `Live Solana wallet ${sym} drawdown stress-test, LP fee carry & USDC/PAXG hedge allocator`,
+    inputs: [
+      {
+        key: "portfolioUsd",
+        label: "Wallet Value",
+        kind: "slider",
+        min: 500,
+        max: maxUsd,
+        step: stepUsd,
+        defaultValue: clamp(Math.round(initialPortfolioUsd), 500, maxUsd),
+        unit: "$",
+      },
+      {
+        key: "lpAllocPct",
+        label: "CLMM LP Allocation",
+        kind: "slider",
+        min: 0,
+        max: 80,
+        step: 5,
+        defaultValue: 35,
+        unit: "%",
+      },
+      {
+        key: "hedgeAllocPct",
+        label: "USDC + PAXG Shield",
+        kind: "slider",
+        min: 0,
+        max: 70,
+        step: 5,
+        defaultValue: 25,
+        unit: "%",
+      },
+      {
+        key: "solShockPct",
+        label: "SOL Shock Scenario",
+        kind: "slider",
+        min: -50,
+        max: 80,
+        step: 5,
+        defaultValue: -25,
+        unit: "%",
+      },
+      {
+        key: "horizonDays",
+        label: "Horizon",
+        kind: "slider",
+        min: 14,
+        max: 180,
+        step: 7,
+        defaultValue: 90,
+        unit: "d",
+      },
+    ],
+    computed: [
+      { key: "shockRatio", formula: "max(1 + solShockPct / 100, 0.05)" },
+      { key: "simPrice", formula: "spotPrice * shockRatio" },
+      { key: "spotWeightPct", formula: "max(100 - lpAllocPct - hedgeAllocPct, 0)" },
+      { key: "unhedgedValueUsd", formula: "portfolioUsd * shockRatio" },
+      {
+        key: "lpFeesUsd",
+        formula:
+          "portfolioUsd * (lpAllocPct / 100) * (max(baseApr, 18) * 1.8 / 100) * (horizonDays / 365) * if(abs(solShockPct) > 35, 0.45, 1)",
+      },
+      {
+        key: "lpValueUsd",
+        formula: "portfolioUsd * (lpAllocPct / 100) * sqrt(shockRatio) + lpFeesUsd",
+      },
+      {
+        key: "hedgeValueUsd",
+        formula:
+          "portfolioUsd * (hedgeAllocPct / 100) * (1 + if(solShockPct < 0, abs(solShockPct) * 0.0005, 0.005))",
+      },
+      { key: "spotValueUsd", formula: "portfolioUsd * (spotWeightPct / 100) * shockRatio" },
+      { key: "hedgedValueUsd", formula: "spotValueUsd + lpValueUsd + hedgeValueUsd" },
+      { key: "netPnlUsd", formula: "hedgedValueUsd - portfolioUsd" },
+      { key: "netPnlVnd", formula: "netPnlUsd * usdToVnd" },
+      { key: "drawdownPct", formula: "pct(hedgedValueUsd - portfolioUsd, max(portfolioUsd, 1))" },
+      { key: "drawdownSavedUsd", formula: "hedgedValueUsd - unhedgedValueUsd" },
+    ],
+    widgets: [
+      {
+        type: "kpi-grid",
+        title: "Wallet Stress & Yield Projection",
+        items: [
+          { label: "Hedged Net PnL", formula: "netPnlUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: "Net PnL (VND)", formula: "netPnlVnd", format: "vnd", positiveWhen: "gt0" },
+          { label: "Drawdown Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: "LP Fee Yield", formula: "lpFeesUsd", format: "usd", positiveWhen: "gt0" },
+        ],
+      },
+      {
+        type: "alert",
+        conditionFormula: "drawdownPct <= -20",
+        severity: "danger",
+        title: "Deep Portfolio Drawdown",
+        message:
+          "Wallet drawdown exceeds -20% under this SOL shock — increase USDC/PAXG shield allocation.",
+        metricFormula: "drawdownPct",
+        metricFormat: "pct_signed",
+      },
+      {
+        type: "gauge",
+        label: "Hedged Drawdown Severity",
+        valueFormula: "max(-drawdownPct, 0)",
+        min: 0,
+        max: 60,
+        warnAt: 12,
+        dangerAt: 25,
+        format: "pct",
+        caption: "Lower drawdown indicates stronger defensive shield during SOL selloffs",
+      },
+      {
+        type: "chart",
+        title: "Hedged + LP Portfolio vs Unhedged Spot",
+        chartType: "area",
+        xVar: "solShockPct",
+        xMin: -50,
+        xMax: 80,
+        steps: 27,
+        xLabel: "SOL Shock",
+        xFormat: "pct_signed",
+        yFormat: "usd_signed",
+        referenceXFormula: "solShockPct",
+        referenceXLabel: "Shock",
+        zeroLine: true,
+        series: [
+          { key: "hedgedPnl", label: "Hedged + LP PnL", formula: "netPnlUsd", color: "emerald" },
+          { key: "spotPnl", label: "Unhedged Spot PnL", formula: "unhedgedValueUsd - portfolioUsd", color: "rose" },
+        ],
+      },
+      {
+        type: "scenario-table",
+        title: "SOL Shock Matrix (USD & VND)",
+        rowVar: "solShockPct",
+        rowValues: [-50, -30, -15, 0, 30, 80],
+        rowLabel: "SOL Shock",
+        rowLabelFormat: "pct_signed",
+        columns: [
+          { label: "SOL Price", formula: "simPrice", format: "price" },
+          { label: "Hedged PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
+          { label: "PnL (VND)", formula: "netPnlVnd", format: "vnd", highlightNegative: true },
+          { label: "Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed" },
+        ],
+      },
+      {
+        type: "breakdown",
+        title: "Projected Wallet Allocation",
+        items: [
+          { label: "Spot Exposure", formula: "spotValueUsd", format: "usd", color: "sky" },
+          { label: "CLMM LP + Fees", formula: "lpValueUsd", format: "usd", color: "emerald" },
+          { label: "USDC + PAXG Shield", formula: "hedgeValueUsd", format: "usd", color: "amber" },
+        ],
+      },
+    ],
+    notes:
+      "Simulates real wallet USD equity split across Spot, concentrated LP carry, and low-beta USDC/PAXG defensive reserve.",
+  };
+}
+
+export function detectBespokeGenUiFallback(
+  prompt: string,
+  pool: SolanaPool | null
+): BespokeGenUiFallbackMatch | null {
+  const lower = prompt.toLowerCase();
+  const sym = pool?.baseSymbol ?? "SOL";
+
+  // 0. Connected / Watch Solana Wallet Portfolio Stress-Test & Yield Allocation
+  if (
+    /danh mục ví|ví solana|wallet.*portfolio|wallet.*holdings|connected wallet|stress[\s-]?test.*ví|mô phỏng.*ví/i.test(
+      lower
+    )
+  ) {
+    const overrides = extractParamOverrides(prompt);
+    const totalMatch = prompt.match(/tổng giá trị\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+    const parsedTotal = totalMatch
+      ? Number(totalMatch[1].replace(/,/g, ""))
+      : overrides.capitalUsd;
+    const initialUsd =
+      parsedTotal && Number.isFinite(parsedTotal) && parsedTotal >= 100
+        ? parsedTotal
+        : 25_000;
+    return {
+      spec: buildWalletPortfolioStressSpec(pool, initialUsd),
+      title: `Solana Wallet Stress & Yield App`,
+      edgeLabel: "Wallet Stress",
+    };
+  }
+
+  // 1. Borrowing / Leverage / Kamino / Marginfi / Liquidation / Living Expenses / Cashflow / VND
+  if (
+    /kamino|marginfi|\bdrift\b|vay\s|borrow|đòn bẩy|leverage|thanh lý|liquidation|chi tiêu|sinh hoạt|living\s*expense|rút.*tháng|monthly\s*withdraw|cashflow|dòng tiền|health\s*factor|\bltv\b|\bvnd\b|triệu\s*(?:đồng|vnd)/i.test(
+      lower
+    )
+  ) {
+    const baseSpec = buildLeverageLpCashflowFallbackSpec(pool);
+    const overrides = extractParamOverrides(prompt);
+    const spec: GenUiAppSpec = overrides.capitalUsd
+      ? {
+          ...baseSpec,
+          inputs: baseSpec.inputs.map((inp) =>
+            inp.key === "equityUsd"
+              ? {
+                  ...inp,
+                  max: Math.max(inp.max, overrides.capitalUsd! * 2),
+                  defaultValue: clamp(
+                    overrides.capitalUsd!,
+                    inp.min,
+                    Math.max(inp.max, overrides.capitalUsd! * 2)
+                  ),
+                }
+              : inp
+          ),
+        }
+      : baseSpec;
+    return {
+      spec,
+      title: `${sym} Borrow + LP Cashflow Lab`,
+      edgeLabel: "Leverage App",
+    };
+  }
+
+  // 2. Multi-tranche DCA dip ladder / Take-Profit ladder
+  if (
+    /\bdca\b|rải lệnh|chia lệnh|bắt đáy|dip\s*ladder|ladder|tranche|nhiều mức giá|take[\s-]?profit|chốt lời|\btp1\b|moonbag|bình quân giá/i.test(
+      lower
+    )
+  ) {
+    const baseSpec = buildDcaLadderFallbackSpec(pool);
+    const overrides = extractParamOverrides(prompt);
+    const spec: GenUiAppSpec = overrides.capitalUsd
+      ? {
+          ...baseSpec,
+          inputs: baseSpec.inputs.map((inp) =>
+            inp.key === "totalBudgetUsd"
+              ? {
+                  ...inp,
+                  max: Math.max(inp.max, overrides.capitalUsd! * 2),
+                  defaultValue: clamp(
+                    overrides.capitalUsd!,
+                    inp.min,
+                    Math.max(inp.max, overrides.capitalUsd! * 2)
+                  ),
+                }
+              : inp
+          ),
+        }
+      : baseSpec;
+    return {
+      spec,
+      title: `${sym} DCA & Exit Ladder App`,
+      edgeLabel: "DCA Ladder",
+    };
+  }
+
+  return null;
+}
+
+export function resolveNodeGenUiApp(
+  spec: DeclarativeNodeSpec,
+  prompt: string,
+  pool: SolanaPool | null
+): GenUiAppSpec | undefined {
+  if (spec.kind !== "genui-app") return undefined;
+  const normalized = parseAndNormalizeGenUiAppSpec(spec.genUiApp);
+  if (normalized) return normalized;
+  const fallback = detectBespokeGenUiFallback(prompt, pool);
+  return fallback?.spec ?? buildLeverageLpCashflowFallbackSpec(pool);
+}
+
+export function validatePlanGenUiApps(
+  plan: LlmActionPlan,
+  evidence: GatheredEvidence,
+  fallbackPool: SolanaPool | null
+): { errors: string[]; hasGenUiNodes: boolean } {
+  const errors: string[] = [];
+  let hasGenUiNodes = false;
+  const marketCtx = buildEvidenceMarketContext(evidence, fallbackPool);
+
+  for (let i = 0; i < plan.newNodes.length; i += 1) {
+    const spec = plan.newNodes[i];
+    if (spec.kind !== "genui-app") continue;
+    hasGenUiNodes = true;
+    const normalized = parseAndNormalizeGenUiAppSpec(spec.genUiApp);
+    if (!normalized) {
+      errors.push(
+        `newNodes[${i}].genUiApp is missing or malformed (must be an object with version:"1.0", badge, subtitle, inputs[], optional computed[], and >=1 valid widget in widgets[])`
+      );
+      continue;
+    }
+    const evalRes = evaluateGenUiApp(normalized, spec.genUiValues, marketCtx);
+    for (const err of evalRes.formulaErrors.slice(0, 10)) {
+      errors.push(`newNodes[${i}] (${normalized.badge}): ${err}`);
+    }
+  }
+
+  return { errors, hasGenUiNodes };
+}

@@ -32,19 +32,21 @@ import {
   Play,
   RotateCcw,
 } from "lucide-react";
+import { UiTooltip } from "@/components/ui/Tooltip";
 import { useLanguage } from "@/lib/i18n";
 import type { SolanaPool } from "@/lib/types";
 import {
   POOL_ROOT_WIDTH,
   applyDagreLayout,
-  createDefaultCustomCalcConfig,
   createUniqueNodeId,
+  getBoardPanelDimensions,
 } from "./layout";
 import type {
   DemoFlowId,
   WhiteboardCanvasProps,
   WhiteboardEdgeItem,
   WhiteboardGraphState,
+  WhiteboardNodeItem,
 } from "./types";
 import {
   WHITEBOARD_NODE_TYPES,
@@ -58,7 +60,7 @@ const ZoomLevelBadge = memo(function ZoomLevelBadge() {
     <span
       data-zoom-level-badge
       data-zoom-pct={zoomPct}
-      className="inline-flex items-center rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 font-mono text-[10.5px] font-medium tabular-nums text-zinc-300"
+      className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-slate-700"
     >
       {zoomPct}%
     </span>
@@ -85,21 +87,23 @@ function buildFlowEdges(
         type: MarkerType.ArrowClosed,
         width: 14,
         height: 14,
-        color: isHighlighted ? "#38bdf8" : "#475569",
+        color: isHighlighted ? "#0284c7" : "#64748b",
       },
       style: {
-        stroke: isHighlighted ? "#38bdf8" : "#334155",
+        stroke: isHighlighted ? "#0284c7" : "#64748b",
         strokeWidth: isHighlighted ? 1.8 : 1.35,
       },
       labelStyle: {
-        fill: isHighlighted ? "#e0f2fe" : "#94a3b8",
-        fontSize: 10,
+        fill: isHighlighted ? "#0284c7" : "#334155",
+        fontSize: 11,
         fontWeight: 500,
       },
       labelBgStyle: {
-        fill: "#12141c",
-        fillOpacity: 0.92,
-        stroke: "rgba(255,255,255,0.08)",
+        fill: "#ffffff",
+        fillOpacity: 0.96,
+        stroke: isHighlighted
+          ? "rgba(2, 132, 199, 0.35)"
+          : "rgba(15, 23, 42, 0.12)",
         strokeWidth: 1,
       },
       labelBgPadding: [6, 3] as [number, number],
@@ -116,13 +120,11 @@ function WhiteboardCanvasInner({
   onChangeGraph,
   onDropPool,
   onBranchFromNode,
+  onRunPrompt,
   expandedChartNodeId,
-  onExpandChartNode,
   expandedGenUiNodeId,
-  onExpandGenUiNode,
   onLoadDemoFlow,
   onExportSnapshot,
-  onToggleExpandNode,
   focusNodeRequest,
   onEvolveGenUi,
   walletAddress,
@@ -135,7 +137,10 @@ function WhiteboardCanvasInner({
   onInspectWalletAddress,
 }: WhiteboardCanvasProps) {
   const { t } = useLanguage();
-  const { fitView, screenToFlowPosition } = useReactFlow<WhiteboardFlowNode, Edge>();
+  const { fitView, screenToFlowPosition } = useReactFlow<
+    WhiteboardFlowNode,
+    Edge
+  >();
   const [isDragOver, setIsDragOver] = useState(false);
   const [demoMenuOpen, setDemoMenuOpen] = useState(false);
   const demoMenuRef = useRef<HTMLDivElement | null>(null);
@@ -145,7 +150,6 @@ function WhiteboardCanvasInner({
       id: DemoFlowId;
       title: string;
       subtitle: string;
-      accent: string;
     }>
   >(
     () => [
@@ -156,7 +160,6 @@ function WhiteboardCanvasInner({
           "Vay USDC thế chấp SOL + rải LP + cảnh báo thanh lý",
           "SOL Borrow + LP Carry + Liquidation Solver"
         ),
-        accent: "text-violet-300",
       },
       {
         id: "rwa-audit",
@@ -165,7 +168,6 @@ function WhiteboardCanvasInner({
           "Kiểm tra PermanentDelegate trên NVDAx + Rổ vàng PAXG",
           "NVDAx PermanentDelegate X-Ray + PAXG Basket"
         ),
-        accent: "text-amber-300",
       },
       {
         id: "multi-compare",
@@ -174,7 +176,6 @@ function WhiteboardCanvasInner({
           "Thẻ biểu đồ SOL + cbBTC & 2 nhánh LP Hẹp vs Rộng",
           "SOL + cbBTC Chart Cards & Tight vs Wide LP"
         ),
-        accent: "text-sky-300",
       },
     ],
     [t]
@@ -203,11 +204,11 @@ function WhiteboardCanvasInner({
     };
   }, [demoMenuOpen]);
 
-  // Ephemeral UI state strictly for 60fps dragging & React Flow v13 measured dimensions
+  // Ephemeral UI state strictly for 60fps dragging & live corner resizing
   const [dragPositions, setDragPositions] = useState<
     Record<string, { x: number; y: number }>
   >({});
-  const [measuredSizes, setMeasuredSizes] = useState<
+  const [liveResizeDims, setLiveResizeDims] = useState<
     Record<string, { width: number; height: number }>
   >({});
 
@@ -221,60 +222,53 @@ function WhiteboardCanvasInner({
 
   const fallbackPool = pools[0] ?? null;
 
-  const clearNodeMeasured = useCallback((nodeId: string) => {
-    setMeasuredSizes((prev) => {
-      const prefix = `${nodeId}:`;
-      let changed = false;
-      const copy = { ...prev };
-      for (const key of Object.keys(copy)) {
-        if (key === nodeId || key.startsWith(prefix)) {
-          delete copy[key];
-          changed = true;
-        }
-      }
-      return changed ? copy : prev;
-    });
-  }, []);
+  const handleUpdateNode = useCallback(
+    (
+      nodeId: string,
+      updater: (prev: WhiteboardNodeItem) => WhiteboardNodeItem
+    ) => {
+      onChangeGraph({
+        ...graph,
+        nodes: graph.nodes.map((node) =>
+          node.id === nodeId ? updater(node) : node
+        ),
+      });
+    },
+    [graph, onChangeGraph]
+  );
 
-  const handleToggleCollapse = useCallback(
-    (nodeId: string) => {
-      const next: WhiteboardGraphState = {
+  const handleResizeNode = useCallback(
+    (
+      nodeId: string,
+      rect: { x: number; y: number; width: number; height: number }
+    ) => {
+      setLiveResizeDims((prev) => {
+        if (!(nodeId in prev)) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      setDragPositions((prev) => {
+        if (!(nodeId in prev)) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      onChangeGraph({
         ...graph,
         nodes: graph.nodes.map((node) =>
           node.id === nodeId
-            ? { ...node, collapsed: !node.collapsed, expanded: false }
+            ? {
+                ...node,
+                position: { x: rect.x, y: rect.y },
+                width: rect.width,
+                height: rect.height,
+              }
             : node
         ),
-      };
-      clearNodeMeasured(nodeId);
-      onChangeGraph(next);
+      });
     },
-    [graph, onChangeGraph, clearNodeMeasured]
-  );
-
-  const handleToggleExpand = useCallback(
-    (nodeId: string) => {
-      clearNodeMeasured(nodeId);
-      setDragPositions({});
-      if (onToggleExpandNode) {
-        onToggleExpandNode(nodeId);
-        return;
-      }
-      // Graceful fallback if parent didn't pass onToggleExpandNode
-      const next = applyDagreLayout(
-        {
-          ...graph,
-          nodes: graph.nodes.map((node) =>
-            node.id === nodeId
-              ? { ...node, expanded: !node.expanded, collapsed: false }
-              : node
-          ),
-        },
-        "LR"
-      );
-      onChangeGraph(next);
-    },
-    [clearNodeMeasured, onToggleExpandNode, graph, onChangeGraph]
+    [graph, onChangeGraph]
   );
 
   const handleFocusNode = useCallback(
@@ -282,13 +276,53 @@ function WhiteboardCanvasInner({
       requestAnimationFrame(() => {
         fitView({
           nodes: [{ id: nodeId }],
-          padding: 0.22,
-          maxZoom: 0.72,
-          duration: 320,
+          padding: 0.16,
+          minZoom: 0.75,
+          maxZoom: 0.75,
+          duration: 300,
         });
       });
     },
     [fitView]
+  );
+
+  const handleToggleMinimize = useCallback(
+    (nodeId: string) => {
+      const target = graph.nodes.find((n) => n.id === nodeId);
+      if (!target) return;
+      const currentlyMinimized =
+        Boolean(target.collapsed) || target.expanded === false;
+
+      setLiveResizeDims((prev) => {
+        if (!(nodeId in prev)) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+
+      const next: WhiteboardGraphState = {
+        ...graph,
+        nodes: graph.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                collapsed: false,
+                expanded: currentlyMinimized ? true : false,
+                width: undefined,
+                height: undefined,
+              }
+            : node
+        ),
+      };
+      onChangeGraph(next);
+
+      if (currentlyMinimized) {
+        requestAnimationFrame(() => {
+          handleFocusNode(nodeId);
+        });
+      }
+    },
+    [graph, onChangeGraph, handleFocusNode]
   );
 
   const handleDeleteNode = useCallback(
@@ -305,69 +339,6 @@ function WhiteboardCanvasInner({
     [graph, selectedNodeId, onChangeGraph, onSelectNode]
   );
 
-  const handleUpdateCustomCalc = useCallback(
-    (nodeId: string, key: "varA" | "varB" | "varC", value: number) => {
-      const next: WhiteboardGraphState = {
-        ...graph,
-        nodes: graph.nodes.map((node) => {
-          if (node.id !== nodeId) return node;
-          const pool =
-            (node.poolAddress
-              ? poolByAddress.get(node.poolAddress)
-              : undefined) ?? fallbackPool;
-          const baseConfig =
-            node.customCalc ??
-            createDefaultCustomCalcConfig("goal-seek-lp", pool);
-          return {
-            ...node,
-            customCalc: {
-              ...baseConfig,
-              values: {
-                ...(baseConfig.values ?? {}),
-                [key]: value,
-              },
-            },
-          };
-        }),
-      };
-      onChangeGraph(next);
-    },
-    [graph, poolByAddress, fallbackPool, onChangeGraph]
-  );
-
-  const handleUpdateGenUiValue = useCallback(
-    (nodeId: string, key: string, value: number) => {
-      const next: WhiteboardGraphState = {
-        ...graph,
-        nodes: graph.nodes.map((node) => {
-          if (node.id !== nodeId) return node;
-          return {
-            ...node,
-            genUiValues: {
-              ...(node.genUiValues ?? {}),
-              [key]: value,
-            },
-          };
-        }),
-      };
-      onChangeGraph(next);
-    },
-    [graph, onChangeGraph]
-  );
-
-  const handleResetGenUiValues = useCallback(
-    (nodeId: string) => {
-      const next: WhiteboardGraphState = {
-        ...graph,
-        nodes: graph.nodes.map((node) =>
-          node.id === nodeId ? { ...node, genUiValues: {} } : node
-        ),
-      };
-      onChangeGraph(next);
-    },
-    [graph, onChangeGraph]
-  );
-
   const rfNodes = useMemo<WhiteboardFlowNode[]>(() => {
     return graph.nodes.map((item, idx) => {
       const pool =
@@ -376,37 +347,35 @@ function WhiteboardCanvasInner({
       const position =
         dragPositions[item.id] ??
         item.position ?? { x: idx * (POOL_ROOT_WIDTH + 96) + 40, y: 40 };
-      const sizeKey = `${item.id}:${item.collapsed ? "c" : item.expanded ? "e" : "n"}`;
-      const measured = measuredSizes[sizeKey];
-      const watchlisted = pool ? Boolean(isWatchlisted?.(pool.address)) : false;
+      const dims = liveResizeDims[item.id] ?? getBoardPanelDimensions(item);
 
       return {
         id: item.id,
         type: "daneonNode",
         position,
         selected: selectedNodeId === item.id,
-        ...(measured ? { measured } : {}),
+        width: dims.width,
+        height: dims.height,
+        style: { width: dims.width, height: dims.height },
         data: {
           item,
           pool,
+          allPools: pools,
           isSelected: selectedNodeId === item.id,
           canDelete: true,
-          onToggleCollapse: handleToggleCollapse,
+          onUpdateNode: handleUpdateNode,
+          onResizeNode: handleResizeNode,
+          onToggleMinimize: handleToggleMinimize,
           onBranch: onBranchFromNode,
           onDelete: handleDeleteNode,
           onSelect: onSelectNode,
-          onToggleExpand: handleToggleExpand,
           onFocusNode: handleFocusNode,
           onEvolveGenUi,
-          onExpandChart: onExpandChartNode,
-          onExpandGenUi: onExpandGenUiNode,
-          onUpdateCustomCalc: handleUpdateCustomCalc,
-          onUpdateGenUiValue: handleUpdateGenUiValue,
-          onResetGenUiValues: handleResetGenUiValues,
+          onRunPrompt,
           walletAddress,
           walletProvider,
           onOpenWalletConnect,
-          isWatchlisted: watchlisted,
+          isWatchlisted,
           onToggleWatchlist,
           onSelectRelatedPool,
           onSelectMarketCoin,
@@ -416,27 +385,25 @@ function WhiteboardCanvasInner({
     });
   }, [
     graph.nodes,
+    pools,
     poolByAddress,
     fallbackPool,
     dragPositions,
-    measuredSizes,
+    liveResizeDims,
     selectedNodeId,
-    isWatchlisted,
-    handleToggleCollapse,
+    handleUpdateNode,
+    handleResizeNode,
+    handleToggleMinimize,
     onBranchFromNode,
     handleDeleteNode,
     onSelectNode,
-    handleToggleExpand,
     handleFocusNode,
     onEvolveGenUi,
-    onExpandChartNode,
-    onExpandGenUiNode,
-    handleUpdateCustomCalc,
-    handleUpdateGenUiValue,
-    handleResetGenUiValues,
+    onRunPrompt,
     walletAddress,
     walletProvider,
     onOpenWalletConnect,
+    isWatchlisted,
     onToggleWatchlist,
     onSelectRelatedPool,
     onSelectMarketCoin,
@@ -448,26 +415,25 @@ function WhiteboardCanvasInner({
     [graph.edges, selectedNodeId]
   );
 
-  // Smooth auto-fit when topology changes (new AI plan, branch added, new chart card)
   const topologySignature = useMemo(() => {
     const nodeSig = graph.nodes.map((n) => n.id).join(",");
     const edgeSig = graph.edges.map((e) => `${e.source}>${e.target}`).join(",");
     return `${nodeSig}|${edgeSig}`;
   }, [graph.nodes, graph.edges]);
 
-  const hasAnyExpandedNode = useMemo(
-    () => graph.nodes.some((n) => Boolean(n.expanded) && !n.collapsed),
+  const hasAnyPanelOpen = useMemo(
+    () => graph.nodes.some((n) => !n.collapsed && n.expanded !== false),
     [graph.nodes]
   );
 
   const fitViewOptions = useMemo(
     () =>
-      hasAnyExpandedNode
-        ? { padding: 0.22, maxZoom: 0.72 }
+      hasAnyPanelOpen
+        ? { padding: 0.2, maxZoom: 0.75 }
         : graph.nodes.length >= 2
-          ? { padding: 0.28, maxZoom: 0.9 }
+          ? { padding: 0.26, maxZoom: 0.9 }
           : { padding: 0.24, maxZoom: 1 },
-    [hasAnyExpandedNode, graph.nodes.length]
+    [hasAnyPanelOpen, graph.nodes.length]
   );
 
   const prevTopologyRef = useRef<string>("");
@@ -476,20 +442,13 @@ function WhiteboardCanvasInner({
       prevTopologyRef.current = topologySignature;
       if (graph.nodes.length > 0) {
         const frame = requestAnimationFrame(() => {
-          fitView(
-            hasAnyExpandedNode
-              ? { padding: 0.22, maxZoom: 0.72, duration: 280 }
-              : graph.nodes.length >= 2
-                ? { padding: 0.28, maxZoom: 0.9, duration: 280 }
-                : { padding: 0.24, maxZoom: 1, duration: 280 }
-          );
+          fitView({ ...fitViewOptions, duration: 280 });
         });
         return () => cancelAnimationFrame(frame);
       }
     }
-  }, [topologySignature, graph.nodes.length, hasAnyExpandedNode, fitView]);
+  }, [topologySignature, graph.nodes.length, fitViewOptions, fitView]);
 
-  // Smoothly frame a specific node at ~70% Whiteboard viewport whenever focusNodeRequest updates (Expand or Focus)
   const lastFocusSeqRef = useRef<number>(-1);
   useEffect(() => {
     if (!focusNodeRequest || focusNodeRequest.seq === lastFocusSeqRef.current) {
@@ -497,15 +456,15 @@ function WhiteboardCanvasInner({
     }
     lastFocusSeqRef.current = focusNodeRequest.seq;
     const targetId = focusNodeRequest.nodeId;
-    // Wait 2 animation frames so React Flow measures expanded 1280x680 artboard before framing
     let frame2 = 0;
     const frame1 = requestAnimationFrame(() => {
       frame2 = requestAnimationFrame(() => {
         fitView({
           nodes: [{ id: targetId }],
-          padding: 0.22,
-          maxZoom: 0.72,
-          duration: 320,
+          padding: 0.16,
+          minZoom: 0.75,
+          maxZoom: 0.75,
+          duration: 300,
         });
       });
     });
@@ -515,7 +474,6 @@ function WhiteboardCanvasInner({
     };
   }, [focusNodeRequest, fitView]);
 
-  // Legacy overlay shrink fitView compatibility
   const activeExpandedId = expandedChartNodeId ?? expandedGenUiNodeId ?? null;
   const prevExpandedRef = useRef<string | null>(activeExpandedId);
   useEffect(() => {
@@ -525,15 +483,11 @@ function WhiteboardCanvasInner({
 
     if (wasExpanded && !isNowExpanded && graph.nodes.length > 0) {
       const frame = requestAnimationFrame(() => {
-        fitView(
-          graph.nodes.length >= 2
-            ? { padding: 0.28, maxZoom: 0.9, duration: 280 }
-            : { padding: 0.24, maxZoom: 1, duration: 320 }
-        );
+        fitView({ ...fitViewOptions, duration: 280 });
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [activeExpandedId, graph.nodes.length, fitView]);
+  }, [activeExpandedId, graph.nodes.length, fitViewOptions, fitView]);
 
   const handleNodesChange: OnNodesChange<WhiteboardFlowNode> = useCallback(
     (changes) => {
@@ -541,13 +495,18 @@ function WhiteboardCanvasInner({
       const finalPositions = new Map<string, { x: number; y: number }>();
       const liveDragUpdates: Record<string, { x: number; y: number }> = {};
       const dragEndedIds: string[] = [];
-      const dimUpdates: Record<string, { width: number; height: number }> = {};
+      const resizingUpdates: Record<string, { width: number; height: number }> =
+        {};
 
       for (const change of changes) {
-        if (change.type === "dimensions" && change.dimensions) {
-          dimUpdates[change.id] = {
-            width: change.dimensions.width,
-            height: change.dimensions.height,
+        if (
+          change.type === "dimensions" &&
+          change.resizing &&
+          change.dimensions
+        ) {
+          resizingUpdates[change.id] = {
+            width: Math.round(change.dimensions.width),
+            height: Math.round(change.dimensions.height),
           };
         } else if (change.type === "position" && change.position) {
           const rounded = {
@@ -565,27 +524,14 @@ function WhiteboardCanvasInner({
         }
       }
 
-      if (Object.keys(dimUpdates).length > 0) {
-        const modeById = new Map<string, string>();
-        for (const n of graph.nodes) {
-          modeById.set(n.id, n.collapsed ? "c" : n.expanded ? "e" : "n");
-        }
-        setMeasuredSizes((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (const [id, dims] of Object.entries(dimUpdates)) {
-            const key = `${id}:${modeById.get(id) ?? "n"}`;
-            const cur = prev[key];
-            if (!cur || cur.width !== dims.width || cur.height !== dims.height) {
-              next[key] = dims;
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
+      if (Object.keys(resizingUpdates).length > 0) {
+        setLiveResizeDims((prev) => ({ ...prev, ...resizingUpdates }));
       }
 
-      if (Object.keys(liveDragUpdates).length > 0 || dragEndedIds.length > 0) {
+      if (
+        Object.keys(liveDragUpdates).length > 0 ||
+        dragEndedIds.length > 0
+      ) {
         setDragPositions((prev) => {
           const next = { ...prev, ...liveDragUpdates };
           for (const id of dragEndedIds) {
@@ -626,7 +572,6 @@ function WhiteboardCanvasInner({
           removedEdgeIds.add(change.id);
         }
       }
-
       if (removedEdgeIds.size > 0) {
         onChangeGraph({
           ...graph,
@@ -674,18 +619,13 @@ function WhiteboardCanvasInner({
 
   const handleAutoLayout = useCallback(() => {
     setDragPositions({});
+    setLiveResizeDims({});
     const laidOut = applyDagreLayout(graph, "LR");
     onChangeGraph(laidOut);
     requestAnimationFrame(() => {
-      fitView(
-        hasAnyExpandedNode
-          ? { padding: 0.22, maxZoom: 0.72, duration: 280 }
-          : laidOut.nodes.length >= 2
-            ? { padding: 0.28, maxZoom: 0.9, duration: 280 }
-            : { padding: 0.24, maxZoom: 1, duration: 280 }
-      );
+      fitView({ ...fitViewOptions, duration: 280 });
     });
-  }, [graph, hasAnyExpandedNode, onChangeGraph, fitView]);
+  }, [graph, fitViewOptions, onChangeGraph, fitView]);
 
   const handleCompareBranch = useCallback(() => {
     const preferredTarget =
@@ -702,7 +642,7 @@ function WhiteboardCanvasInner({
 
   const handleReset = useCallback(() => {
     setDragPositions({});
-    setMeasuredSizes({});
+    setLiveResizeDims({});
     onChangeGraph({ nodes: [], edges: [] });
     onSelectNode(null);
   }, [onChangeGraph, onSelectNode]);
@@ -741,7 +681,11 @@ function WhiteboardCanvasInner({
 
       try {
         const parsed = JSON.parse(raw) as Partial<SolanaPool>;
-        if (!parsed || typeof parsed.address !== "string" || !parsed.baseSymbol) {
+        if (
+          !parsed ||
+          typeof parsed.address !== "string" ||
+          !parsed.baseSymbol
+        ) {
           return;
         }
         const flowPos = screenToFlowPosition({
@@ -764,10 +708,8 @@ function WhiteboardCanvasInner({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`relative h-full w-full bg-[#090a0f] transition-colors ${
-        isDragOver
-          ? "ring-1 ring-inset ring-sky-400/50 bg-sky-500/[0.02]"
-          : ""
+      className={`relative h-full w-full bg-white transition-colors ${
+        isDragOver ? "ring-2 ring-inset ring-sky-500/40" : ""
       }`}
     >
       <ReactFlow<WhiteboardFlowNode, Edge>
@@ -783,12 +725,13 @@ function WhiteboardCanvasInner({
         fitViewOptions={fitViewOptions}
         minZoom={0.18}
         maxZoom={1.5}
-        className="dark bg-[#090a0f]"
+        className="bg-white"
         deleteKeyCode={["Backspace", "Delete"]}
       >
         <Background
           variant={BackgroundVariant.Dots}
-          color="#222634"
+          color="#cbd5e1"
+          bgColor="#ffffff"
           gap={20}
           size={1.25}
         />
@@ -796,24 +739,24 @@ function WhiteboardCanvasInner({
         <Controls
           position="bottom-left"
           showInteractive={false}
-          className="!mb-4 !ml-4 !overflow-hidden !rounded-xl !border !border-white/[0.08] !bg-[#12141c]/95 !shadow-xl [&>button]:!border-b [&>button]:!border-white/[0.06] [&>button]:!bg-transparent [&>button]:!text-zinc-300 [&>button:hover]:!bg-white/[0.06] [&>button:hover]:!text-zinc-100 [&>button:last-child]:!border-b-0"
+          className="!mb-4 !ml-4 !overflow-hidden !rounded-[var(--radius-panel)] !border !border-slate-200 !bg-white/95 !shadow-sm backdrop-blur-md [&>button]:!border-b [&>button]:!border-slate-200 [&>button]:!bg-transparent [&>button]:!text-slate-700 [&>button:hover]:!bg-slate-100 [&>button:hover]:!text-sky-600 [&>button:last-child]:!border-b-0"
         />
 
-        {/* Quiet Minimalist Top-Left Floating Pill Toolbar */}
         {graph.nodes.length > 0 && (
           <Panel position="top-left" className="!m-3">
-            <div className="flex items-center gap-0.5 rounded-2xl border border-white/[0.08] bg-[#12141c]/92 px-1.5 py-1 shadow-xl backdrop-blur-md">
-              <button
-                type="button"
-                onClick={handleAutoLayout}
-                title={t("Sắp xếp", "Auto-Layout")}
-                aria-label={t("Sắp xếp", "Auto-Layout")}
-                className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100"
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-              </button>
+            <div className="flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-2 py-1 text-slate-800 shadow-sm backdrop-blur-md">
+              <UiTooltip content={t("Sắp xếp", "Auto-Layout")}>
+                <button
+                  type="button"
+                  onClick={handleAutoLayout}
+                  aria-label={t("Sắp xếp", "Auto-Layout")}
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-slate-600 transition-colors hover:bg-slate-100 hover:text-sky-600"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </UiTooltip>
 
-              <span className="h-3.5 w-px bg-white/[0.08]" />
+              <span className="h-3.5 w-px bg-slate-200" />
 
               <div ref={demoMenuRef} className="relative">
                 <button
@@ -822,17 +765,17 @@ function WhiteboardCanvasInner({
                   aria-expanded={demoMenuOpen}
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
                     demoMenuOpen
-                      ? "bg-violet-500/18 text-violet-200"
-                      : "text-violet-300 hover:bg-violet-500/12 hover:text-violet-200"
+                      ? "bg-sky-50 text-sky-600"
+                      : "text-slate-800 hover:bg-slate-100 hover:text-slate-950"
                   }`}
                 >
-                  <Play className="h-2.5 w-2.5 fill-current" />
+                  <Play className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
                   {t("Mẫu", "Demos")}
-                  <ChevronDown className="h-3 w-3 opacity-80" />
+                  <ChevronDown className="h-3 w-3 opacity-80" aria-hidden="true" />
                 </button>
 
                 {demoMenuOpen && (
-                  <div className="absolute left-0 top-full z-30 mt-2 w-68 rounded-xl border border-white/[0.1] bg-[#11131c]/98 p-1.5 shadow-2xl backdrop-blur-md">
+                  <div className="absolute left-0 top-full z-30 mt-2 w-72 rounded-[var(--radius-panel)] border border-slate-200 bg-white/95 p-1.5 text-slate-800 shadow-lg backdrop-blur-md">
                     {onLoadDemoFlow && (
                       <div className="flex flex-col gap-0.5">
                         {demoFlowItems.map((flow) => (
@@ -843,14 +786,12 @@ function WhiteboardCanvasInner({
                               setDemoMenuOpen(false);
                               onLoadDemoFlow(flow.id);
                             }}
-                            className="flex flex-col rounded-lg border border-transparent px-2.5 py-1.5 text-left transition-colors hover:border-white/[0.08] hover:bg-white/[0.05]"
+                            className="flex flex-col rounded-[var(--radius-control)] border border-transparent px-2.5 py-1.5 text-left transition-colors hover:border-slate-200 hover:bg-slate-100"
                           >
-                            <span
-                              className={`text-[11px] font-semibold ${flow.accent}`}
-                            >
+                            <span className="text-xs font-semibold text-slate-900">
                               {flow.title}
                             </span>
-                            <span className="mt-0.5 text-[10px] leading-snug text-zinc-400">
+                            <span className="mt-0.5 text-[11px] leading-snug text-slate-500">
                               {flow.subtitle}
                             </span>
                           </button>
@@ -858,7 +799,7 @@ function WhiteboardCanvasInner({
                       </div>
                     )}
 
-                    <div className="my-1.5 h-px bg-white/[0.07]" />
+                    <div className="my-1.5 h-px bg-slate-200" />
 
                     <div className="flex flex-col gap-0.5">
                       <button
@@ -867,9 +808,9 @@ function WhiteboardCanvasInner({
                           setDemoMenuOpen(false);
                           handleCompareBranch();
                         }}
-                        className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-sky-300 transition-colors hover:bg-sky-500/10 hover:text-sky-200"
+                        className="flex items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-[11px] font-medium text-sky-600 transition-colors hover:bg-slate-100"
                       >
-                        <GitFork className="h-3.5 w-3.5 shrink-0" />
+                        <GitFork className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         {t("+ Tách nhánh so sánh", "+ Compare Branch")}
                       </button>
 
@@ -880,9 +821,9 @@ function WhiteboardCanvasInner({
                             setDemoMenuOpen(false);
                             onExportSnapshot();
                           }}
-                          className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white"
+                          className="flex items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950"
                         >
-                          <Download className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                          <Download className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
                           {t("Xuất JSON", "Export JSON")}
                         </button>
                       )}
@@ -891,19 +832,20 @@ function WhiteboardCanvasInner({
                 )}
               </div>
 
-              <span className="h-3.5 w-px bg-white/[0.08]" />
+              <span className="h-3.5 w-px bg-slate-200" />
 
-              <button
-                type="button"
-                onClick={handleReset}
-                title={t("Đặt lại", "Reset")}
-                aria-label={t("Đặt lại", "Reset")}
-                className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-200"
-              >
-                <RotateCcw className="h-3 w-3" />
-              </button>
+              <UiTooltip content={t("Đặt lại", "Reset")}>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  aria-label={t("Đặt lại", "Reset")}
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-slate-600 transition-colors hover:bg-slate-100 hover:text-sky-600"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </UiTooltip>
 
-              <span className="h-3.5 w-px bg-white/[0.08]" />
+              <span className="h-3.5 w-px bg-slate-200" />
 
               <ZoomLevelBadge />
             </div>
@@ -911,10 +853,9 @@ function WhiteboardCanvasInner({
         )}
       </ReactFlow>
 
-      {/* Quiet Single-Line Empty State */}
       {graph.nodes.length === 0 && !isDragOver && (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
-          <p className="rounded-full border border-white/[0.07] bg-[#11131b]/85 px-4 py-2 text-xs text-zinc-400 backdrop-blur-sm">
+          <p className="rounded-full border border-slate-200 bg-white/95 px-4 py-2 text-xs font-medium text-slate-600 shadow-sm backdrop-blur-sm">
             {t(
               "Nhấn ⌘K để mở coin hoặc hỏi AI bên phải.",
               "Press ⌘K to open a coin or ask AI on the right."
@@ -923,10 +864,9 @@ function WhiteboardCanvasInner({
         </div>
       )}
 
-      {/* Subtle drag-and-drop overlay indicator */}
       {isDragOver && (
-        <div className="pointer-events-none absolute inset-4 flex items-center justify-center rounded-2xl border border-dashed border-sky-400/50 bg-sky-500/[0.04]">
-          <div className="rounded-full border border-sky-400/35 bg-[#12141c]/95 px-4 py-1.5 text-xs font-medium text-sky-300 shadow-lg">
+        <div className="pointer-events-none absolute inset-4 flex items-center justify-center rounded-[var(--radius-panel)] border border-dashed border-sky-500/60 bg-sky-50/70">
+          <div className="rounded-full border border-sky-200 bg-white/95 px-4 py-1.5 text-xs font-medium text-sky-600 shadow-sm">
             {t(
               "Thả pool Solana để mở thẻ biểu đồ sống trên bảng",
               "Drop Solana pool to spawn live Chart Card on Whiteboard"

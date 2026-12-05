@@ -26,12 +26,12 @@ const SOURCE_META: Record<
   coingecko: {
     defaultLabel: "CG Pro",
     defaultTitle: "Verified live data via CoinGecko Analyst Pro API",
-    dotClass: "bg-emerald-400",
+    dotClass: "bg-[var(--up)]",
   },
   geckoterminal: {
     defaultLabel: "GT",
     defaultTitle: "Inspect live DEX pool on GeckoTerminal",
-    dotClass: "bg-sky-400",
+    dotClass: "bg-[var(--accent)]",
   },
   solscan: {
     defaultLabel: "Solscan",
@@ -41,7 +41,7 @@ const SOURCE_META: Record<
   "solana-rpc": {
     defaultLabel: "RPC",
     defaultTitle: "Decoded directly from Solana Mainnet JSON-RPC",
-    dotClass: "bg-cyan-400",
+    dotClass: "bg-[var(--accent)]",
   },
   jupiter: {
     defaultLabel: "Jupiter",
@@ -73,10 +73,10 @@ export function ProvenanceBadge({
   const hasHref = isSafeExternalHref(href);
 
   const baseClasses = [
-    "font-mono rounded border border-white/[0.08] bg-white/[0.03] text-zinc-400",
+    "font-mono text-[11px] rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300",
     "inline-flex items-center gap-1 nodrag nopan transition-colors leading-none shrink-0",
-    compact ? "text-[9px] px-1 py-0.5" : "text-[9.5px] px-1.5 py-0.5",
-    hasHref ? "hover:border-sky-400/35 hover:text-zinc-100 cursor-pointer" : "",
+    compact ? "px-1.5 py-0.5" : "px-2 py-1",
+    hasHref ? "hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100 cursor-pointer" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -98,7 +98,7 @@ export function ProvenanceBadge({
       >
         <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${meta.dotClass}`} />
         <span>{resolvedLabel}</span>
-        <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-75" />
+        <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
       </a>
     );
   }

@@ -293,43 +293,83 @@ dialog.daneon-dialog::backdrop {
   transition: background-color 120ms ease;
 }
 
-/* Dark Matte React Flow Overrides (Unified Surface & Border Tokens) */
+/* Crisp White Whiteboard React Flow Theme (Dark Obsidian Cards Float on White Canvas) */
 .react-flow {
-  --xy-background-color-default: var(--surface-0);
-  --xy-edge-stroke-default: rgba(148, 163, 184, 0.35);
-  --xy-edge-stroke-selected-default: var(--accent);
-  --xy-connectionline-stroke-default: var(--accent);
-  --xy-handle-background-color-default: var(--surface-3);
-  --xy-handle-border-color-default: var(--border);
-  --xy-controls-button-background-color-default: var(--surface-1);
-  --xy-controls-button-background-color-hover-default: var(--surface-2);
-  --xy-controls-button-color-default: #a1a1aa;
-  --xy-controls-button-color-hover-default: var(--foreground);
-  --xy-controls-button-border-color-default: var(--border);
-  --xy-minimap-background-color-default: var(--surface-1);
-  --xy-attribution-background-color-default: var(--surface-1);
-  background-color: var(--surface-0);
+  --whiteboard-bg: #ffffff;
+  --whiteboard-surface: #f8fafc;
+  --whiteboard-dot: #cbd5e1;
+  --whiteboard-control-bg: rgba(255, 255, 255, 0.94);
+  --whiteboard-control-hover: #f1f5f9;
+  --whiteboard-control-border: rgba(15, 23, 42, 0.12);
+  --whiteboard-control-text: #334155;
+  --whiteboard-control-text-hover: #0f172a;
+  --whiteboard-edge: #64748b;
+  --whiteboard-accent: #0284c7;
+
+  --xy-background-color-default: var(--whiteboard-bg);
+  --xy-background-pattern-dots-color-default: var(--whiteboard-dot);
+  --xy-edge-stroke-default: var(--whiteboard-edge);
+  --xy-edge-stroke-selected-default: var(--whiteboard-accent);
+  --xy-connectionline-stroke-default: var(--whiteboard-accent);
+  --xy-handle-background-color-default: #ffffff;
+  --xy-handle-border-color-default: #64748b;
+  --xy-controls-button-background-color-default: var(--whiteboard-control-bg);
+  --xy-controls-button-background-color-hover-default: var(--whiteboard-control-hover);
+  --xy-controls-button-color-default: var(--whiteboard-control-text);
+  --xy-controls-button-color-hover-default: var(--whiteboard-control-text-hover);
+  --xy-controls-button-border-color-default: var(--whiteboard-control-border);
+  --xy-controls-box-shadow-default: 0 4px 16px rgba(15, 23, 42, 0.08);
+  --xy-minimap-background-color-default: var(--whiteboard-surface);
+  --xy-minimap-mask-background-color-default: rgba(15, 23, 42, 0.08);
+  --xy-minimap-node-background-color-default: #1e293b;
+  --xy-attribution-background-color-default: rgba(255, 255, 255, 0.88);
+  --xy-edge-label-background-color-default: #ffffff;
+  --xy-edge-label-color-default: #334155;
+  --xy-selection-background-color-default: rgba(2, 132, 199, 0.08);
+  --xy-selection-border-default: 1px dashed rgba(2, 132, 199, 0.6);
+  --xy-resize-background-color-default: var(--whiteboard-accent);
+  background-color: var(--whiteboard-bg);
+}
+
+.react-flow__node {
+  color-scheme: dark;
+  filter: drop-shadow(0 8px 20px rgba(15, 23, 42, 0.14))
+    drop-shadow(0 2px 6px rgba(15, 23, 42, 0.08));
+  transition: filter 150ms ease;
+}
+
+.react-flow__node.selected {
+  filter: drop-shadow(0 12px 28px rgba(15, 23, 42, 0.2))
+    drop-shadow(0 3px 8px rgba(15, 23, 42, 0.1));
 }
 
 .react-flow__controls {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
+  background: var(--whiteboard-control-bg);
+  border: 1px solid var(--whiteboard-control-border);
   border-radius: var(--radius-panel);
   overflow: hidden;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 .react-flow__controls-button {
-  background: var(--surface-1);
-  border-bottom: 1px solid var(--border);
-  color: #a1a1aa;
-  width: 26px;
-  height: 26px;
+  background: var(--whiteboard-control-bg);
+  border-bottom: 1px solid var(--whiteboard-control-border);
+  color: var(--whiteboard-control-text);
+  width: 28px;
+  height: 28px;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .react-flow__controls-button:hover {
-  background: var(--surface-2);
-  color: var(--foreground);
+  background: var(--whiteboard-control-hover);
+  color: var(--whiteboard-accent);
+}
+
+.react-flow__controls-button:focus-visible {
+  outline: 2px solid var(--whiteboard-accent);
+  outline-offset: -2px;
+  color: var(--whiteboard-accent);
 }
 
 .react-flow__controls-button:last-child {
@@ -342,39 +382,56 @@ dialog.daneon-dialog::backdrop {
   max-height: 12px;
 }
 
+.react-flow__minimap {
+  background: var(--whiteboard-surface);
+  border: 1px solid var(--whiteboard-control-border);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
 .react-flow__attribution {
-  background: var(--surface-1) !important;
-  color: #52525b !important;
-  font-size: 10px !important;
+  background: rgba(255, 255, 255, 0.88) !important;
+  color: #64748b !important;
+  font-size: 11px !important;
   padding: 2px 6px !important;
+  border-top: 1px solid var(--whiteboard-control-border);
+  border-left: 1px solid var(--whiteboard-control-border);
   border-top-left-radius: var(--radius-control);
 }
 
 .react-flow__attribution a {
-  color: #71717a !important;
+  color: #475569 !important;
+}
+
+.react-flow__attribution a:hover {
+  color: var(--whiteboard-accent) !important;
 }
 
 .react-flow__edge-textbg {
-  fill: var(--surface-1);
-  stroke: var(--border);
+  fill: #ffffff;
+  stroke: var(--whiteboard-control-border);
   stroke-width: 1px;
 }
 
 .react-flow__edge-text {
-  fill: #a1a1aa;
+  fill: #334155;
   font-size: 11px;
+  font-weight: 500;
 }
 
 .react-flow__handle {
   width: 8px;
   height: 8px;
-  background: var(--surface-3);
-  border: 1.5px solid rgba(148, 163, 184, 0.55);
+  background: #ffffff;
+  border: 1.5px solid #64748b;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.react-flow__handle:hover {
-  border-color: var(--accent);
-  background: var(--accent);
+.react-flow__handle:hover,
+.react-flow__handle:focus-visible {
+  border-color: var(--whiteboard-accent);
+  background: var(--whiteboard-accent);
 }
 
 /* Responsive data table with sticky headers & container-query stacking */

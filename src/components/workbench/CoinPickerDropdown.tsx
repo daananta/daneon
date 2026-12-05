@@ -1,25 +1,31 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
+import { Command } from "cmdk";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
   Star,
   Terminal,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import {
   SLASH_COMMAND_CATALOG,
   parseSlashCommand,
   type ParsedSlashCommand,
-  type SavedWorkspace,
 } from "@/lib/commands";
+import type { SavedWorkspaceRecord } from "@/store/workbenchStore";
 import { formatSignedPct, formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import { PanelState } from "@/components/ui/PanelState";
 
 export type CoinPickerTabKey = "all" | "top-solana" | "rwa" | "meme" | "watchlist";
 type SortKey = "symbol" | "priceUsd" | "priceChange24h" | "volume24hUsd" | "reserveUsd";
@@ -27,12 +33,12 @@ type SortDir = "asc" | "desc";
 
 export interface CoinPickerDropdownProps {
   activePool: SolanaPool | null;
-  watchlist: SolanaPool[];
-  savedWorkspaces?: SavedWorkspace[];
+  watchlistAddresses: string[];
+  savedWorkspaces?: SavedWorkspaceRecord[];
   onToggleWatchlist: (pool: SolanaPool) => void;
-  onRefreshWatchlistPrices?: (freshPools: SolanaPool[]) => void;
-  onPoolsLoaded: (pools: SolanaPool[], source?: string) => void;
+  onPoolsLoaded?: (pools: SolanaPool[]) => void;
   onSelectPool: (pool: SolanaPool) => void;
+  onAddPoolTab?: (pool: SolanaPool) => void;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
 }
 
@@ -41,21 +47,8 @@ interface CommandPaletteEntry {
   command: string;
   example: string;
   label: string;
-  accent: "sky" | "emerald" | "violet" | "amber";
   prefillOnly?: boolean;
   executeRaw?: string;
-}
-
-const ACCENT_PILL_CLASSES: Record<CommandPaletteEntry["accent"], string> = {
-  sky: "border-sky-400/25 bg-sky-400/12 text-sky-300",
-  emerald: "border-emerald-400/25 bg-emerald-400/12 text-emerald-300",
-  violet: "border-violet-400/25 bg-violet-400/12 text-violet-300",
-  amber: "border-amber-400/25 bg-amber-400/12 text-amber-300",
-};
-
-interface PresetBucket {
-  pools: SolanaPool[];
-  loading: boolean;
 }
 
 function shortenDex(dexName: string): string {
@@ -81,11 +74,10 @@ function TokenAvatar({
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const showImage = Boolean(imageUrl && failedSrc !== imageUrl);
   const dimClass = size === 22 ? "h-[22px] w-[22px]" : "h-[18px] w-[18px]";
-  const textClass = size === 22 ? "text-[9px]" : "text-[8px]";
 
   return (
     <span
-      className={`flex ${dimClass} shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/[0.1] bg-[#171b26]`}
+      className={`flex ${dimClass} shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-surface-3`}
     >
       {showImage && imageUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
@@ -98,7 +90,7 @@ function TokenAvatar({
           className="h-full w-full object-cover"
         />
       ) : (
-        <span className={`font-mono font-semibold text-sky-300 ${textClass}`}>
+        <span className="font-mono text-[11px] font-semibold text-accent">
           {symbol.slice(0, 2).toUpperCase()}
         </span>
       )}
@@ -106,152 +98,124 @@ function TokenAvatar({
   );
 }
 
+async function fetchPoolsPreset(
+  preset: PoolPreset,
+  signal?: AbortSignal
+): Promise<SolanaPool[]> {
+  const res = await fetch(`/api/pools?preset=${encodeURIComponent(preset)}`, {
+    signal,
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as { pools?: SolanaPool[] };
+  return Array.isArray(data.pools) ? data.pools : [];
+}
+
 export function CoinPickerDropdown({
   activePool,
-  watchlist,
+  watchlistAddresses,
   savedWorkspaces = [],
   onToggleWatchlist,
-  onRefreshWatchlistPrices,
   onPoolsLoaded,
   onSelectPool,
+  onAddPoolTab,
   onRunSlashCommand,
 }: CoinPickerDropdownProps) {
   const { locale, t } = useLanguage();
+  const queryClient = useQueryClient();
+
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<CoinPickerTabKey>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<SolanaPool[]>([]);
-  const [searchLoading, setSearchLoading] = useState(false);
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [refreshingAll, setRefreshingAll] = useState(false);
 
-  const [buckets, setBuckets] = useState<Record<PoolPreset, PresetBucket>>({
-    "top-solana": { pools: [], loading: true },
-    rwa: { pools: [], loading: true },
-    meme: { pools: [], loading: true },
-  });
-
-  // Scoped highlight index so switching tabs/search/reopening starts cleanly at 0 without effect setState
-  const [highlightState, setHighlightState] = useState<{
-    scope: string;
-    index: number;
-  }>({ scope: "", index: 0 });
-
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const searchAbortRef = useRef<AbortController | null>(null);
-  const rowRefs = useRef<Array<HTMLTableRowElement | null>>([]);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const onPoolsLoadedRef = useRef(onPoolsLoaded);
-  const onRefreshWatchlistRef = useRef(onRefreshWatchlistPrices);
 
   useEffect(() => {
     onPoolsLoadedRef.current = onPoolsLoaded;
   }, [onPoolsLoaded]);
 
-  useEffect(() => {
-    onRefreshWatchlistRef.current = onRefreshWatchlistPrices;
-  }, [onRefreshWatchlistPrices]);
-
-  const watchlistAddresses = useMemo(
-    () => new Set(watchlist.map((p) => p.address)),
-    [watchlist]
+  const watchlistSet = useMemo(
+    () => new Set(watchlistAddresses),
+    [watchlistAddresses]
   );
 
-  // Background loader for all 3 Solana presets on mount (bootstraps SOL/USDC deterministically)
-  const loadPreset = useCallback(async (preset: PoolPreset) => {
-    try {
-      const res = await fetch(`/api/pools?preset=${encodeURIComponent(preset)}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { pools?: SolanaPool[]; source?: string };
-      const fetched = Array.isArray(data.pools) ? data.pools : [];
-      setBuckets((prev) => ({
-        ...prev,
-        [preset]: { pools: fetched, loading: false },
-      }));
-      if (fetched.length > 0) {
-        onPoolsLoadedRef.current(
-          fetched,
-          typeof data.source === "string" ? data.source : undefined
-        );
-        onRefreshWatchlistRef.current?.(fetched);
-      }
-    } catch {
-      setBuckets((prev) => ({
-        ...prev,
-        [preset]: { ...prev[preset], loading: false },
-      }));
-    }
-  }, []);
+  // Shared React Query pool buckets (deduplicated with DaNeonWorkbench)
+  const topQuery = useQuery<SolanaPool[]>({
+    queryKey: ["solana-pools", "top-solana"],
+    staleTime: 30_000,
+    queryFn: ({ signal }) => fetchPoolsPreset("top-solana", signal),
+  });
+  const rwaQuery = useQuery<SolanaPool[]>({
+    queryKey: ["solana-pools", "rwa"],
+    staleTime: 30_000,
+    queryFn: ({ signal }) => fetchPoolsPreset("rwa", signal),
+  });
+  const memeQuery = useQuery<SolanaPool[]>({
+    queryKey: ["solana-pools", "meme"],
+    staleTime: 30_000,
+    queryFn: ({ signal }) => fetchPoolsPreset("meme", signal),
+  });
 
-  const handleRefreshAll = useCallback(async () => {
-    setRefreshingAll(true);
-    await Promise.allSettled([
-      loadPreset("top-solana"),
-      loadPreset("rwa"),
-      loadPreset("meme"),
-    ]);
-    setRefreshingAll(false);
-  }, [loadPreset]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.resolve().then(() => {
-      if (cancelled) return;
-      void Promise.allSettled([
-        loadPreset("top-solana"),
-        loadPreset("rwa"),
-        loadPreset("meme"),
-      ]);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [loadPreset]);
-
-  // Debounced live server search when user types a coin query (skip in "/" slash command mode)
+  // Debounce server search when not in "/" command mode
   useEffect(() => {
     const trimmed = searchQuery.trim();
     if (!trimmed || trimmed.startsWith("/")) {
-      searchAbortRef.current?.abort();
-      return;
+      const timer = setTimeout(() => setDebouncedQuery(""), 0);
+      return () => clearTimeout(timer);
     }
-
-    const timer = setTimeout(async () => {
-      searchAbortRef.current?.abort();
-      const controller = new AbortController();
-      searchAbortRef.current = controller;
-      setSearchLoading(true);
-      try {
-        const res = await fetch(
-          `/api/pools?q=${encodeURIComponent(trimmed)}&preset=top-solana`,
-          { signal: controller.signal }
-        );
-        if (!res.ok) throw new Error("Search failed");
-        const data = (await res.json()) as { pools?: SolanaPool[]; source?: string };
-        const found = Array.isArray(data.pools) ? data.pools : [];
-        setSearchResults(found);
-        if (found.length > 0) {
-          onPoolsLoadedRef.current(
-            found,
-            typeof data.source === "string" ? data.source : undefined
-          );
-        }
-      } catch (err) {
-        if ((err as Error)?.name !== "AbortError") {
-          setSearchResults([]);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setSearchLoading(false);
-        }
-      }
-    }, 280);
-
+    const timer = setTimeout(() => setDebouncedQuery(trimmed), 260);
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Global Cmd+K / Ctrl+K shortcut, "/" Raycast command trigger, & Escape close
+  const searchRemoteQuery = useQuery<SolanaPool[]>({
+    queryKey: ["solana-pools-search", debouncedQuery],
+    enabled: debouncedQuery.length > 0,
+    staleTime: 20_000,
+    queryFn: async ({ signal }) => {
+      const res = await fetch(
+        `/api/pools?q=${encodeURIComponent(debouncedQuery)}&preset=top-solana`,
+        { signal }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as { pools?: SolanaPool[] };
+      return Array.isArray(data.pools) ? data.pools : [];
+    },
+  });
+
+  // Notify parent registry when remote search yields extra pools
+  useEffect(() => {
+    if (searchRemoteQuery.data && searchRemoteQuery.data.length > 0) {
+      onPoolsLoadedRef.current?.(searchRemoteQuery.data);
+    }
+  }, [searchRemoteQuery.data]);
+
+  const handleRefreshAll = useCallback(async () => {
+    setRefreshingAll(true);
+    try {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["solana-pools"] }),
+      ]);
+    } catch {
+      toast.error(t("Không thể làm mới danh sách pool.", "Failed to refresh pools."));
+    } finally {
+      setRefreshingAll(false);
+    }
+  }, [queryClient, t]);
+
+  const closePopover = useCallback(() => {
+    setOpen(false);
+    setSearchQuery((q) => (q.trim().startsWith("/") ? "" : q));
+  }, []);
+
+  // Global Cmd+K / Ctrl+K shortcut & "/" Raycast slash trigger
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -263,11 +227,6 @@ export function CoinPickerDropdown({
           }
           return next;
         });
-        return;
-      }
-      if (e.key === "Escape") {
-        setOpen(false);
-        setSearchQuery((q) => (q.trim().startsWith("/") ? "" : q));
         return;
       }
       if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -289,12 +248,12 @@ export function CoinPickerDropdown({
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, []);
 
-  // Outside click closes dropdown & auto-focuses search input on open
+  // Capture-phase outside pointerdown guard (guarantees dismissal over React Flow d3-zoom & Dockview)
   useEffect(() => {
     if (!open) return;
 
     const raf = requestAnimationFrame(() => {
-      const el = searchInputRef.current;
+      const el = inputRef.current;
       if (el) {
         el.focus();
         const end = el.value.length;
@@ -302,31 +261,28 @@ export function CoinPickerDropdown({
       }
     });
 
-    const handlePointerDown = (e: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(e.target as globalThis.Node)
-      ) {
-        setOpen(false);
-        setSearchQuery((q) => (q.trim().startsWith("/") ? "" : q));
-      }
+    const handleCapturePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (contentRef.current?.contains(target)) return;
+      closePopover();
     };
-    document.addEventListener("mousedown", handlePointerDown);
+
+    document.addEventListener("pointerdown", handleCapturePointerDown, true);
     return () => {
       cancelAnimationFrame(raf);
-      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("pointerdown", handleCapturePointerDown, true);
     };
-  }, [open]);
+  }, [open, closePopover]);
 
-  // Deduplicated merged list for "all" tab (Top Solana first, then RWA, then Meme)
   const allDedupedPools = useMemo(() => {
     const seen = new Set<string>();
     const out: SolanaPool[] = [];
     for (const list of [
-      buckets["top-solana"].pools,
-      buckets.rwa.pools,
-      buckets.meme.pools,
-      watchlist,
+      topQuery.data ?? [],
+      rwaQuery.data ?? [],
+      memeQuery.data ?? [],
     ]) {
       for (const p of list) {
         if (!seen.has(p.address)) {
@@ -336,32 +292,43 @@ export function CoinPickerDropdown({
       }
     }
     return out;
-  }, [buckets, watchlist]);
+  }, [topQuery.data, rwaQuery.data, memeQuery.data]);
+
+  const watchlistedPools = useMemo(
+    () => allDedupedPools.filter((p) => watchlistSet.has(p.address)),
+    [allDedupedPools, watchlistSet]
+  );
+
+  const isCommandMode = searchQuery.trim().startsWith("/");
 
   const displayedPools = useMemo(() => {
     const trimmed = searchQuery.trim().toLowerCase();
     let baseList: SolanaPool[];
 
-    if (trimmed.length > 0) {
-      // Combine instant local matches + live server search results, deduplicated by address
+    const tabSource =
+      activeTab === "all"
+        ? allDedupedPools
+        : activeTab === "watchlist"
+          ? watchlistedPools
+          : activeTab === "top-solana"
+            ? (topQuery.data ?? [])
+            : activeTab === "rwa"
+              ? (rwaQuery.data ?? [])
+              : (memeQuery.data ?? []);
+
+    if (trimmed.length > 0 && !trimmed.startsWith("/")) {
       const seen = new Set<string>();
       const merged: SolanaPool[] = [];
-      const localSource =
-        activeTab === "watchlist"
-          ? watchlist
-          : activeTab === "all"
-            ? allDedupedPools
-            : buckets[activeTab].pools;
-
-      for (const p of localSource) {
-        const hay = `${p.baseSymbol} ${p.quoteSymbol} ${p.name} ${p.dexName} ${p.address}`.toLowerCase();
+      for (const p of tabSource) {
+        const hay =
+          `${p.baseSymbol} ${p.quoteSymbol} ${p.name} ${p.dexName} ${p.address}`.toLowerCase();
         if (hay.includes(trimmed) && !seen.has(p.address)) {
           seen.add(p.address);
           merged.push(p);
         }
       }
-      if (activeTab !== "watchlist") {
-        for (const p of searchResults) {
+      if (activeTab !== "watchlist" && searchRemoteQuery.data) {
+        for (const p of searchRemoteQuery.data) {
           if (!seen.has(p.address)) {
             seen.add(p.address);
             merged.push(p);
@@ -369,16 +336,11 @@ export function CoinPickerDropdown({
         }
       }
       baseList = merged;
-    } else if (activeTab === "all") {
-      baseList = allDedupedPools;
-    } else if (activeTab === "watchlist") {
-      baseList = watchlist;
     } else {
-      baseList = buckets[activeTab].pools;
+      baseList = tabSource;
     }
 
     if (!sortKey) return baseList;
-
     const sorted = [...baseList];
     const dir = sortDir === "asc" ? 1 : -1;
     sorted.sort((a, b) => {
@@ -391,15 +353,15 @@ export function CoinPickerDropdown({
   }, [
     searchQuery,
     activeTab,
-    watchlist,
     allDedupedPools,
-    buckets,
-    searchResults,
+    watchlistedPools,
+    topQuery.data,
+    rwaQuery.data,
+    memeQuery.data,
+    searchRemoteQuery.data,
     sortKey,
     sortDir,
   ]);
-
-  const isCommandMode = searchQuery.trim().startsWith("/");
 
   const commandEntries = useMemo<CommandPaletteEntry[]>(() => {
     if (!isCommandMode) return [];
@@ -415,7 +377,6 @@ export function CoinPickerDropdown({
           command: item.command,
           example: item.example,
           label,
-          accent: item.accent,
           prefillOnly: item.command === "/save",
           executeRaw:
             item.command === "/compare"
@@ -427,16 +388,21 @@ export function CoinPickerDropdown({
       }
     }
 
-    if ((q === "/" || q.startsWith("/load") || q.startsWith("/open")) && savedWorkspaces.length > 0) {
+    if (
+      (q === "/" || q.startsWith("/load") || q.startsWith("/open")) &&
+      savedWorkspaces.length > 0
+    ) {
       const loadArg = q.replace(/^\/(?:load|open)\s*/, "").trim();
       for (const ws of savedWorkspaces) {
         if (!loadArg || ws.name.toLowerCase().includes(loadArg)) {
           out.push({
-            id: `ws:${ws.id}`,
+            id: `ws:${ws.id ?? ws.name}`,
             command: `/load ${ws.name}`,
-            example: `${ws.nodeCount} ${locale === "vi" ? "nút" : "nodes"}`,
-            label: t(`Mở lại workspace "${ws.name}"`, `Load saved workspace "${ws.name}"`),
-            accent: "violet",
+            example: `${ws.graph.nodes.length} ${locale === "vi" ? "nút" : "nodes"}`,
+            label: t(
+              `Mở lại workspace "${ws.name}"`,
+              `Load saved workspace "${ws.name}"`
+            ),
             executeRaw: `/load ${ws.name}`,
           });
         }
@@ -445,15 +411,6 @@ export function CoinPickerDropdown({
 
     return out;
   }, [isCommandMode, searchQuery, locale, savedWorkspaces, t]);
-
-  const activeListLength = isCommandMode ? commandEntries.length : displayedPools.length;
-  const highlightScope = `${open ? "1" : "0"}:${isCommandMode ? "cmd" : activeTab}:${searchQuery.trim().toLowerCase()}:${sortKey ?? ""}:${sortDir}`;
-  const rawHighlight =
-    highlightState.scope === highlightScope ? highlightState.index : 0;
-  const highlightedIndex =
-    activeListLength === 0
-      ? -1
-      : Math.min(Math.max(0, rawHighlight), activeListLength - 1);
 
   const handleSortClick = (key: SortKey) => {
     if (sortKey === key) {
@@ -466,7 +423,7 @@ export function CoinPickerDropdown({
 
   const handleSelectAndClose = (pool: SolanaPool) => {
     onSelectPool(pool);
-    setOpen(false);
+    closePopover();
   };
 
   const executeCommandEntry = (entry: CommandPaletteEntry) => {
@@ -474,7 +431,7 @@ export function CoinPickerDropdown({
       const nextText = `${entry.command} `;
       setSearchQuery(nextText);
       requestAnimationFrame(() => {
-        const el = searchInputRef.current;
+        const el = inputRef.current;
         if (el) {
           el.focus();
           el.setSelectionRange(nextText.length, nextText.length);
@@ -490,484 +447,511 @@ export function CoinPickerDropdown({
     }
   };
 
-  const handleDropdownKeyDown = (e: React.KeyboardEvent) => {
-    if (isCommandMode) {
-      if (e.key === "ArrowDown" && commandEntries.length > 0) {
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!isCommandMode) {
+      if (e.key === "Enter" && displayedPools.length > 0) {
         e.preventDefault();
-        const next = (highlightedIndex + 1) % commandEntries.length;
-        setHighlightState({ scope: highlightScope, index: next });
-        return;
-      }
-      if (e.key === "ArrowUp" && commandEntries.length > 0) {
-        e.preventDefault();
-        const next =
-          (highlightedIndex - 1 + commandEntries.length) % commandEntries.length;
-        setHighlightState({ scope: highlightScope, index: next });
-        return;
-      }
-      if (e.key === "Tab" && commandEntries.length > 0) {
-        const entry = commandEntries[highlightedIndex] ?? commandEntries[0];
-        if (entry) {
-          e.preventDefault();
-          const completed = `${entry.command} `;
-          setSearchQuery(completed);
-        }
-        return;
-      }
-      if (e.key === "Enter") {
-        e.preventDefault();
-        const exact = parseSlashCommand(searchQuery);
-        if (
-          exact &&
-          onRunSlashCommand &&
-          !(exact.kind === "load" && !exact.name)
-        ) {
-          onRunSlashCommand(exact);
-          setSearchQuery("");
-          setOpen(false);
-          return;
-        }
-        const entry = commandEntries[highlightedIndex] ?? commandEntries[0];
-        if (entry) {
-          executeCommandEntry(entry);
-        }
+        handleSelectAndClose(displayedPools[0]);
       }
       return;
     }
-
-    if (displayedPools.length === 0) return;
-
-    if (e.key === "ArrowDown") {
+    if (e.key === "Tab" && commandEntries.length > 0) {
       e.preventDefault();
-      const next = (highlightedIndex + 1) % displayedPools.length;
-      setHighlightState({ scope: highlightScope, index: next });
-      rowRefs.current[next]?.scrollIntoView({ block: "nearest" });
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const next =
-        (highlightedIndex - 1 + displayedPools.length) % displayedPools.length;
-      setHighlightState({ scope: highlightScope, index: next });
-      rowRefs.current[next]?.scrollIntoView({ block: "nearest" });
-    } else if (e.key === "Enter") {
-      const picked = displayedPools[highlightedIndex] ?? displayedPools[0];
-      if (picked) {
+      const first = commandEntries[0];
+      if (first) setSearchQuery(`${first.command} `);
+      return;
+    }
+    if (e.key === "Enter") {
+      const exact = parseSlashCommand(searchQuery);
+      if (exact && onRunSlashCommand && !(exact.kind === "load" && !exact.name)) {
         e.preventDefault();
-        handleSelectAndClose(picked);
+        onRunSlashCommand(exact);
+        setSearchQuery("");
+        setOpen(false);
       }
     }
   };
 
+  const isLoadingTab =
+    activeTab === "all"
+      ? topQuery.isPending && allDedupedPools.length === 0
+      : activeTab === "top-solana"
+        ? topQuery.isPending
+        : activeTab === "rwa"
+          ? rwaQuery.isPending
+          : activeTab === "meme"
+            ? memeQuery.isPending
+            : false;
+
+  const hasErrorTab =
+    activeTab === "all"
+      ? topQuery.isError && allDedupedPools.length === 0
+      : activeTab === "top-solana"
+        ? topQuery.isError
+        : activeTab === "rwa"
+          ? rwaQuery.isError
+          : activeTab === "meme"
+            ? memeQuery.isError
+            : false;
+
   const tabs: Array<{ key: CoinPickerTabKey; label: string; count?: number }> = [
     { key: "all", label: t("Tất cả", "All") },
-    { key: "top-solana", label: t("Top Pool", "Top Pools") },
-    { key: "rwa", label: t("RWA & Vàng", "RWA") },
+    { key: "top-solana", label: t("Top Pools", "Top Pools") },
+    { key: "rwa", label: t("RWA & Vàng", "RWA & Gold") },
     { key: "meme", label: t("Xu hướng", "Trending") },
     {
       key: "watchlist",
       label: t("Theo dõi", "Watchlist"),
-      count: watchlist.length > 0 ? watchlist.length : undefined,
+      count: watchlistedPools.length,
     },
   ];
-
-  const isBucketLoading =
-    activeTab === "all"
-      ? buckets["top-solana"].loading && displayedPools.length === 0
-      : activeTab !== "watchlist" &&
-        buckets[activeTab].loading &&
-        displayedPools.length === 0;
 
   const renderSortIcon = (key: SortKey) => {
     if (sortKey !== key) return null;
     return sortDir === "asc" ? (
-      <ChevronUp className="inline h-3 w-3 text-sky-400" />
+      <ChevronUp className="h-3 w-3 text-accent" aria-hidden="true" />
     ) : (
-      <ChevronDown className="inline h-3 w-3 text-sky-400" />
+      <ChevronDown className="h-3 w-3 text-accent" aria-hidden="true" />
     );
   };
 
-  return (
-    <div ref={containerRef} className="relative">
-      {/* Hyperliquid-style Top-Bar Coin Picker Trigger Pill */}
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        title={t("Chọn đồng coin (⌘K)", "Switch or open coin (⌘K)")}
-        className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 transition ${
-          open
-            ? "border-sky-400/40 bg-[#181c28] text-white"
-            : "border-white/[0.08] bg-[#141720] text-zinc-100 hover:border-white/[0.14] hover:bg-white/[0.06]"
-        }`}
-      >
-        <TokenAvatar
-          symbol={activePool?.baseSymbol ?? "SOL"}
-          imageUrl={activePool?.baseImageUrl}
-          size={18}
-        />
-        <span className="whitespace-nowrap text-xs font-semibold tracking-tight text-zinc-100">
-          {activePool
-            ? `${activePool.baseSymbol}/${activePool.quoteSymbol}`
-            : "SOL/USDC"}
-        </span>
-        {activePool && (
-          <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
-            {formatTokenPrice(activePool.priceUsd)}
-          </span>
-        )}
-        <kbd className="hidden rounded border border-white/[0.08] bg-white/[0.03] px-1 py-0 font-mono text-[9.5px] leading-4 text-zinc-500 md:inline">
-          ⌘K
-        </kbd>
-        <ChevronDown
-          className={`h-3.5 w-3.5 text-zinc-400 transition-transform ${
-            open ? "rotate-180 text-sky-300" : ""
-          }`}
-        />
-      </button>
+  const getAriaSort = (
+    key: SortKey
+  ): "ascending" | "descending" | undefined => {
+    if (sortKey !== key) return undefined;
+    return sortDir === "asc" ? "ascending" : "descending";
+  };
 
-      {/* Floating Hyperliquid-Style Pro Market Table Dropdown */}
-      {open && (
-        <div
-          onKeyDown={handleDropdownKeyDown}
-          role="dialog"
-          aria-label={t("Chọn thị trường Solana", "Solana Market Picker")}
-          className="absolute left-0 top-[calc(100%+6px)] z-50 w-[760px] max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-white/[0.1] bg-[#0e1016]/98 shadow-2xl backdrop-blur-xl"
+  const activeChange = activePool?.priceChange24h ?? 0;
+
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) {
+          setSearchQuery((q) => (q.trim().startsWith("/") ? "" : q));
+        }
+      }}
+    >
+      <Popover.Trigger asChild>
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          title={t(
+            "Chọn cặp coin (⌘K) hoặc chạy lệnh (/)",
+            "Switch coin (⌘K) or run slash command (/)"
+          )}
+          className={`inline-flex h-8 max-w-[280px] items-center gap-2 rounded-[var(--radius-control)] border px-2.5 text-left transition ${
+            open
+              ? "border-border-focus bg-surface-3 text-white"
+              : "border-border bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
+          }`}
         >
-          {/* 1. Search / Slash Command Input Bar */}
-          <div className="p-2.5 pb-2">
-            <div className="relative flex items-center">
-              {isCommandMode ? (
-                <Terminal className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-sky-400" />
-              ) : (
-                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-500" />
-              )}
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSearchQuery(val);
-                  if (!val.trim() || val.trim().startsWith("/")) {
-                    setSearchResults([]);
-                    setSearchLoading(false);
-                  }
-                }}
-                placeholder={t(
-                  "Tìm kiếm coin hoặc gõ /lệnh...",
-                  "Search coins or type /command..."
-                )}
-                aria-label={t("Tìm kiếm coin hoặc nhập lệnh", "Search coins or run slash command")}
-                className="w-full rounded-lg border border-white/[0.08] bg-[#141720] py-1.5 pl-8 pr-8 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-sky-400/45 focus:outline-none"
+          {activePool ? (
+            <>
+              <TokenAvatar
+                symbol={activePool.baseSymbol}
+                imageUrl={activePool.baseImageUrl}
+                size={18}
               />
-              {searchLoading ? (
-                <Loader2 className="absolute right-2.5 h-3.5 w-3.5 animate-spin text-sky-400" />
-              ) : searchQuery ? (
+              <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">
+                {activePool.baseSymbol}
+                <span className="font-normal text-zinc-400">
+                  /{activePool.quoteSymbol}
+                </span>
+              </span>
+              <span className="hidden font-mono text-xs font-medium tabular-nums text-zinc-200 sm:inline">
+                {formatTokenPrice(activePool.priceUsd)}
+              </span>
+              <span
+                className={`hidden font-mono text-[11px] font-medium tabular-nums md:inline ${
+                  activeChange >= 0 ? "text-up" : "text-down"
+                }`}
+              >
+                {formatSignedPct(activeChange)}
+              </span>
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-xs text-zinc-300">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+              <span>SOL/USDC</span>
+            </span>
+          )}
+          <kbd className="hidden rounded border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[11px] leading-none text-zinc-400 sm:inline">
+            ⌘K
+          </kbd>
+          <ChevronDown
+            className={`h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform ${
+              open ? "rotate-180 text-accent" : ""
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+      </Popover.Trigger>
+
+      <Popover.Portal>
+        <Popover.Content
+          ref={contentRef}
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          collisionPadding={12}
+          onEscapeKeyDown={() => {
+            closePopover();
+            triggerRef.current?.focus();
+          }}
+          className="z-[110] w-[min(94vw,660px)] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 shadow-2xl outline-none"
+        >
+          <Command
+            shouldFilter={false}
+            loop
+            label={t("Chọn thị trường hoặc lệnh", "Coin picker and slash commands")}
+            className="flex flex-col"
+          >
+            {/* Top Search / Slash Command Input */}
+            <div className="flex items-center gap-2 border-b border-border bg-surface-1 px-3 py-2">
+              {isCommandMode ? (
+                <Terminal className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+              ) : (
+                <Search className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
+              )}
+              <Command.Input
+                ref={inputRef}
+                value={searchQuery}
+                onValueChange={setSearchQuery}
+                onKeyDown={handleInputKeyDown}
+                placeholder={t(
+                  "Tìm coin (SOL, NVDAx, JUP...) hoặc gõ / để chạy lệnh nhanh...",
+                  "Search coins (SOL, NVDAx, JUP...) or type / for quick commands..."
+                )}
+                aria-label={t("Tìm coin hoặc gõ lệnh", "Search coins or slash commands")}
+                className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              />
+              {searchRemoteQuery.isFetching && !isCommandMode && (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
+              )}
+              {searchQuery && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery("");
-                    setSearchResults([]);
-                    searchInputRef.current?.focus();
+                    inputRef.current?.focus();
                   }}
                   aria-label={t("Xóa tìm kiếm", "Clear search")}
-                  className="absolute right-2 rounded p-0.5 text-zinc-500 transition hover:text-zinc-200"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition hover:bg-surface-3 hover:text-zinc-100"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
-              ) : null}
-            </div>
-          </div>
-
-          {isCommandMode ? (
-            /* Raycast "/" Slash-Command Palette Mode */
-            <div className="daneon-scroll max-h-[420px] space-y-1 overflow-y-auto px-2 pb-2 pt-0.5">
-              {commandEntries.length === 0 ? (
-                <div className="px-3 py-8 text-center text-xs text-zinc-500">
-                  {t(
-                    "Nhấn Enter để thực thi lệnh hoặc gõ /compare, /ai-meme, /whale, /save, /load, /reset.",
-                    "Press Enter to run or try /compare, /ai-meme, /whale, /save, /load, /reset."
-                  )}
-                </div>
-              ) : (
-                commandEntries.map((entry, idx) => {
-                  const isHighlighted = idx === highlightedIndex;
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      onClick={() => executeCommandEntry(entry)}
-                      onMouseEnter={() =>
-                        setHighlightState({ scope: highlightScope, index: idx })
-                      }
-                      className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition ${
-                        isHighlighted
-                          ? "bg-white/[0.07] text-white"
-                          : "text-zinc-300 hover:bg-white/[0.04]"
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold ${ACCENT_PILL_CLASSES[entry.accent]}`}
-                        >
-                          {entry.command}
-                        </span>
-                        <span className="truncate text-xs text-zinc-300">
-                          {entry.label}
-                        </span>
-                      </div>
-                      <span className="hidden shrink-0 font-mono text-[10px] text-zinc-500 sm:inline">
-                        {entry.example}
-                      </span>
-                    </button>
-                  );
-                })
               )}
+              <button
+                type="button"
+                onClick={() => void handleRefreshAll()}
+                disabled={refreshingAll}
+                title={t("Làm mới giá pools", "Refresh pool prices")}
+                aria-label={t("Làm mới giá pools", "Refresh pool prices")}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition hover:bg-surface-3 hover:text-zinc-100 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${refreshingAll ? "animate-spin text-accent" : ""}`}
+                  aria-hidden="true"
+                />
+              </button>
             </div>
-          ) : (
-            <>
-              {/* 2. Underlined Category Tabs */}
-          <div className="flex items-center justify-between border-b border-white/[0.07] px-3">
-            <div className="flex items-center gap-1" role="tablist">
-              {tabs.map((tab) => {
-                const selected = activeTab === tab.key;
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setActiveTab(tab.key)}
-                    className={`inline-flex items-center gap-1 border-b-2 px-2.5 py-2 text-[11px] font-medium transition ${
-                      selected
-                        ? "border-sky-400 text-zinc-100"
-                        : "border-transparent text-zinc-500 hover:text-zinc-300"
-                    }`}
-                  >
-                    <span>{tab.label}</span>
-                    {tab.count !== undefined && (
-                      <span className="rounded bg-white/[0.07] px-1 font-mono text-[9.5px] tabular-nums text-zinc-300">
-                        {tab.count}
+
+            {isCommandMode ? (
+              /* Raycast "/" Slash-Command Palette (powered by cmdk) */
+              <Command.List className="daneon-scroll max-h-[380px] overflow-y-auto p-2">
+                <Command.Empty className="px-3 py-8 text-center text-xs text-zinc-400">
+                  {t(
+                    "Gõ /compare $SOL $ETH $JUP, /ai-meme, /whale $SOL, /save, /load hoặc /reset",
+                    "Try /compare $SOL $ETH $JUP, /ai-meme, /whale $SOL, /save, /load, or /reset"
+                  )}
+                </Command.Empty>
+                {commandEntries.length > 0 && (
+                  <Command.Group
+                    heading={
+                      <span className="px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                        {t("Lệnh nhanh DaNeon", "DaNeon Slash Commands")}
                       </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void handleRefreshAll()}
-              disabled={refreshingAll}
-              title={t("Tải lại", "Refresh")}
-              aria-label={t("Tải lại thị trường", "Refresh markets")}
-              className="flex h-6 w-6 items-center justify-center rounded text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3 w-3 ${refreshingAll ? "animate-spin text-sky-400" : ""}`}
-              />
-            </button>
-          </div>
-
-          {/* 3. Sortable 5-Column Pro Market Table */}
-          <div className="daneon-scroll max-h-[420px] overflow-y-auto">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead className="sticky top-0 z-10 bg-[#0e1016] text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-                <tr className="border-b border-white/[0.06]">
-                  <th className="w-8 px-2.5 py-2" aria-label={t("Theo dõi", "Star")} />
-                  <th className="px-2 py-2">
-                    <button
-                      type="button"
-                      onClick={() => handleSortClick("symbol")}
-                      className="inline-flex items-center gap-0.5 uppercase tracking-wider transition hover:text-zinc-200"
-                    >
-                      {t("Mã", "Symbol")} {renderSortIcon("symbol")}
-                    </button>
-                  </th>
-                  <th className="px-2.5 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleSortClick("priceUsd")}
-                      className="inline-flex items-center gap-0.5 uppercase tracking-wider transition hover:text-zinc-200"
-                    >
-                      {t("Giá", "Price")} {renderSortIcon("priceUsd")}
-                    </button>
-                  </th>
-                  <th className="px-2.5 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleSortClick("priceChange24h")}
-                      className="inline-flex items-center gap-0.5 uppercase tracking-wider transition hover:text-zinc-200"
-                    >
-                      {t("Thay đổi 24h", "24h Change")} {renderSortIcon("priceChange24h")}
-                    </button>
-                  </th>
-                  <th className="px-2.5 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleSortClick("volume24hUsd")}
-                      className="inline-flex items-center gap-0.5 uppercase tracking-wider transition hover:text-zinc-200"
-                    >
-                      {t("KL 24h", "24h Vol")} {renderSortIcon("volume24hUsd")}
-                    </button>
-                  </th>
-                  <th className="px-3 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleSortClick("reserveUsd")}
-                      className="inline-flex items-center gap-0.5 uppercase tracking-wider transition hover:text-zinc-200"
-                    >
-                      {t("Thanh khoản", "Liquidity")} {renderSortIcon("reserveUsd")}
-                    </button>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.04]">
-                {isBucketLoading ? (
-                  Array.from({ length: 6 }).map((_, idx) => (
-                    <tr key={idx}>
-                      <td colSpan={6} className="px-3 py-2">
-                        <div className="h-7 animate-pulse rounded-md bg-white/[0.03]" />
-                      </td>
-                    </tr>
-                  ))
-                ) : displayedPools.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={6}
-                      className="px-4 py-10 text-center text-xs text-zinc-500"
-                    >
-                      {activeTab === "watchlist"
-                        ? t("Chưa có cặp theo dõi.", "No starred pools yet.")
-                        : t("Không tìm thấy thị trường phù hợp.", "No matching markets.")}
-                    </td>
-                  </tr>
-                ) : (
-                  displayedPools.map((pool, idx) => {
-                    const isStarred = watchlistAddresses.has(pool.address);
-                    const isActive = activePool?.address === pool.address;
-                    const isHighlighted = idx === highlightedIndex;
+                    }
+                  >
+                    {commandEntries.map((entry) => (
+                      <Command.Item
+                        key={entry.id}
+                        value={`${entry.command} ${entry.label}`}
+                        onSelect={() => executeCommandEntry(entry)}
+                        className="mt-1 flex cursor-pointer items-center justify-between gap-3 rounded-[var(--radius-control)] px-2.5 py-2 text-xs text-zinc-200 transition data-[selected=true]:bg-surface-3 data-[selected=true]:text-white hover:bg-surface-3"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="shrink-0 rounded-[var(--radius-control)] border border-border-focus/40 bg-accent/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-accent">
+                            {entry.command}
+                          </span>
+                          <span className="truncate text-xs text-zinc-300">
+                            {entry.label}
+                          </span>
+                        </div>
+                        <span className="hidden shrink-0 font-mono text-[11px] text-zinc-400 sm:inline">
+                          {entry.example}
+                        </span>
+                      </Command.Item>
+                    ))}
+                  </Command.Group>
+                )}
+              </Command.List>
+            ) : (
+              <>
+                {/* Category Tabs */}
+                <div
+                  role="tablist"
+                  aria-label={t("Danh mục thị trường", "Market categories")}
+                  className="flex items-center gap-1 border-b border-border bg-surface-1 px-2.5 py-1.5"
+                >
+                  {tabs.map((tab) => {
+                    const isActive = activeTab === tab.key;
                     return (
-                      <tr
-                        key={pool.address}
-                        ref={(el) => {
-                          rowRefs.current[idx] = el;
-                        }}
-                        onClick={() => handleSelectAndClose(pool)}
-                        onMouseEnter={() =>
-                          setHighlightState({ scope: highlightScope, index: idx })
-                        }
-                        className={`cursor-pointer border-l-2 transition-colors ${
+                      <button
+                        key={tab.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => setActiveTab(tab.key)}
+                        className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] px-2.5 py-1 text-[11px] font-medium transition ${
                           isActive
-                            ? "border-l-sky-400 bg-sky-400/[0.06]"
-                            : isHighlighted
-                              ? "border-l-transparent bg-white/[0.05]"
-                              : "border-l-transparent hover:bg-white/[0.04]"
+                            ? "bg-accent/15 text-accent"
+                            : "text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
                         }`}
                       >
-                        <td className="px-2.5 py-2 text-center">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleWatchlist(pool);
-                            }}
-                            aria-label={
-                              isStarred
-                                ? t("Bỏ theo dõi", "Unstar")
-                                : t("Theo dõi", "Star")
-                            }
-                            className={`inline-flex items-center justify-center rounded p-0.5 transition ${
-                              isStarred
-                                ? "text-amber-400 hover:text-amber-300"
-                                : "text-zinc-600 hover:text-zinc-300"
-                            }`}
-                          >
-                            <Star
-                              className={`h-3.5 w-3.5 ${isStarred ? "fill-amber-400" : ""}`}
-                            />
-                          </button>
-                        </td>
-                        <td className="whitespace-nowrap px-2 py-2">
-                          <div className="flex items-center gap-2">
-                            <TokenAvatar
-                              symbol={pool.baseSymbol}
-                              imageUrl={pool.baseImageUrl}
-                              size={22}
-                            />
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-semibold text-zinc-100">
-                                {pool.baseSymbol}
-                                <span className="font-normal text-zinc-500">
-                                  /{pool.quoteSymbol}
-                                </span>
-                              </span>
-                              <span className="rounded bg-sky-400/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium leading-none text-sky-300/90">
-                                {shortenDex(pool.dexName)}
-                              </span>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono tabular-nums text-zinc-100">
-                          {formatTokenPrice(pool.priceUsd)}
-                        </td>
-                        <td
-                          className={`whitespace-nowrap px-2.5 py-2 text-right font-mono tabular-nums ${
-                            pool.priceChange24h >= 0
-                              ? "text-emerald-400"
-                              : "text-rose-400"
-                          }`}
-                        >
-                          {formatSignedPct(pool.priceChange24h)}
-                        </td>
-                        <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono tabular-nums text-zinc-300">
-                          {formatUsdCompact(pool.volume24hUsd)}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums text-zinc-300">
-                          {formatUsdCompact(pool.reserveUsd)}
-                        </td>
-                      </tr>
+                        <span>{tab.label}</span>
+                        {typeof tab.count === "number" && tab.count > 0 && (
+                          <span className="rounded bg-surface-3 px-1 font-mono text-[11px] tabular-nums text-zinc-300">
+                            {tab.count}
+                          </span>
+                        )}
+                      </button>
                     );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-            </>
-          )}
+                  })}
+                </div>
 
-          {/* 4. Crisp Keyboard Shortcut Footer Bar */}
-          <div className="flex flex-wrap items-center gap-3.5 border-t border-white/[0.07] bg-[#0b0d12] px-3 py-1.5 text-[10px] text-zinc-500">
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-white/[0.1] bg-white/[0.04] px-1 py-0.5 font-mono text-[9.5px] leading-none text-zinc-300">
-                ⌘K
-              </kbd>
-              <span>Coin</span>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-white/[0.1] bg-white/[0.04] px-1 py-0.5 font-mono text-[9.5px] leading-none text-zinc-300">
-                /
-              </kbd>
-              <span>{t("Lệnh", "Cmd")}</span>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-white/[0.1] bg-white/[0.04] px-1 py-0.5 font-mono text-[9.5px] leading-none text-zinc-300">
-                ↑↓
-              </kbd>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-white/[0.1] bg-white/[0.04] px-1 py-0.5 font-mono text-[9.5px] leading-none text-zinc-300">
-                Enter
-              </kbd>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-white/[0.1] bg-white/[0.04] px-1 py-0.5 font-mono text-[9.5px] leading-none text-zinc-300">
-                Esc
-              </kbd>
-            </span>
-          </div>
-        </div>
-      )}
-    </div>
+                {/* Accessible Sortable Market Table */}
+                <div className="daneon-scroll max-h-[380px] overflow-y-auto">
+                  {isLoadingTab ? (
+                    <div className="p-4">
+                      <PanelState status="loading" />
+                    </div>
+                  ) : hasErrorTab ? (
+                    <div className="p-4">
+                      <PanelState
+                        status="error"
+                        onRetry={() => void handleRefreshAll()}
+                      />
+                    </div>
+                  ) : displayedPools.length === 0 ? (
+                    <div className="p-4">
+                      <PanelState
+                        status="empty"
+                        title={
+                          activeTab === "watchlist"
+                            ? t(
+                                "Chưa có coin nào trong danh sách theo dõi",
+                                "No watchlisted pools yet"
+                              )
+                            : t("Không tìm thấy cặp giao dịch", "No matching pools found")
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className="sticky top-0 z-10 border-b border-border bg-surface-1 text-[11px] font-medium text-zinc-400">
+                        <tr>
+                          <th scope="col" aria-sort={getAriaSort("symbol")} className="py-2 pl-3 pr-2">
+                            <button
+                              type="button"
+                              onClick={() => handleSortClick("symbol")}
+                              className="inline-flex items-center gap-1 transition hover:text-zinc-100"
+                            >
+                              <span>{t("Cặp / DEX", "Pair / DEX")}</span>
+                              {renderSortIcon("symbol")}
+                            </button>
+                          </th>
+                          <th scope="col" aria-sort={getAriaSort("priceUsd")} className="px-2 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleSortClick("priceUsd")}
+                              className="inline-flex items-center justify-end gap-1 transition hover:text-zinc-100"
+                            >
+                              <span>{t("Giá", "Price")}</span>
+                              {renderSortIcon("priceUsd")}
+                            </button>
+                          </th>
+                          <th scope="col" aria-sort={getAriaSort("priceChange24h")} className="px-2 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleSortClick("priceChange24h")}
+                              className="inline-flex items-center justify-end gap-1 transition hover:text-zinc-100"
+                            >
+                              <span>24h</span>
+                              {renderSortIcon("priceChange24h")}
+                            </button>
+                          </th>
+                          <th scope="col" aria-sort={getAriaSort("volume24hUsd")} className="hidden px-2 py-2 text-right sm:table-cell">
+                            <button
+                              type="button"
+                              onClick={() => handleSortClick("volume24hUsd")}
+                              className="inline-flex items-center justify-end gap-1 transition hover:text-zinc-100"
+                            >
+                              <span>{t("KL 24h", "24h Vol")}</span>
+                              {renderSortIcon("volume24hUsd")}
+                            </button>
+                          </th>
+                          <th scope="col" aria-sort={getAriaSort("reserveUsd")} className="hidden px-2 py-2 text-right md:table-cell">
+                            <button
+                              type="button"
+                              onClick={() => handleSortClick("reserveUsd")}
+                              className="inline-flex items-center justify-end gap-1 transition hover:text-zinc-100"
+                            >
+                              <span>TVL</span>
+                              {renderSortIcon("reserveUsd")}
+                            </button>
+                          </th>
+                          <th scope="col" className="py-2 pl-1 pr-3 text-right">
+                            <span className="sr-only">{t("Thao tác", "Actions")}</span>
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border font-mono tabular-nums">
+                        {displayedPools.map((pool) => {
+                          const isSelected = activePool?.address === pool.address;
+                          const isWatched = watchlistSet.has(pool.address);
+                          const isUp = pool.priceChange24h >= 0;
+
+                          return (
+                            <tr
+                              key={pool.address}
+                              onClick={() => handleSelectAndClose(pool)}
+                              className={`cursor-pointer transition ${
+                                isSelected
+                                  ? "bg-accent/10 text-white"
+                                  : "text-zinc-200 hover:bg-surface-3/80"
+                              }`}
+                            >
+                              <td className="py-2 pl-3 pr-2 font-sans">
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onToggleWatchlist(pool);
+                                    }}
+                                    aria-label={
+                                      isWatched
+                                        ? t("Bỏ theo dõi", "Remove from watchlist")
+                                        : t("Theo dõi", "Add to watchlist")
+                                    }
+                                    className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] transition ${
+                                      isWatched
+                                        ? "text-amber-400 hover:bg-surface-3"
+                                        : "text-zinc-500 hover:bg-surface-3 hover:text-zinc-200"
+                                    }`}
+                                  >
+                                    <Star
+                                      className={`h-3.5 w-3.5 ${isWatched ? "fill-amber-400" : ""}`}
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                  <TokenAvatar
+                                    symbol={pool.baseSymbol}
+                                    imageUrl={pool.baseImageUrl}
+                                    size={22}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="truncate text-xs font-semibold text-zinc-100">
+                                      {pool.baseSymbol}
+                                      <span className="font-normal text-zinc-400">
+                                        /{pool.quoteSymbol}
+                                      </span>
+                                    </div>
+                                    <div className="truncate text-[11px] text-zinc-400">
+                                      {shortenDex(pool.dexName)}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-2 py-2 text-right text-xs text-zinc-100">
+                                {formatTokenPrice(pool.priceUsd)}
+                              </td>
+                              <td
+                                className={`px-2 py-2 text-right text-xs font-medium ${
+                                  isUp ? "text-up" : "text-down"
+                                }`}
+                              >
+                                {formatSignedPct(pool.priceChange24h)}
+                              </td>
+                              <td className="hidden px-2 py-2 text-right text-xs text-zinc-300 sm:table-cell">
+                                {formatUsdCompact(pool.volume24hUsd)}
+                              </td>
+                              <td className="hidden px-2 py-2 text-right text-xs text-zinc-400 md:table-cell">
+                                {formatUsdCompact(pool.reserveUsd)}
+                              </td>
+                              <td className="py-2 pl-1 pr-3 text-right">
+                                {onAddPoolTab && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onAddPoolTab(pool);
+                                      closePopover();
+                                    }}
+                                    title={t(
+                                      `Mở ${pool.baseSymbol} trong tab mới`,
+                                      `Open ${pool.baseSymbol} as new tab`
+                                    )}
+                                    aria-label={t(
+                                      `Mở ${pool.baseSymbol} trong tab mới`,
+                                      `Open ${pool.baseSymbol} as new tab`
+                                    )}
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-zinc-300 transition hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* Keyboard Shortcut Footer */}
+            <div className="flex items-center justify-between border-t border-border bg-surface-1 px-3 py-1.5 text-[11px] text-zinc-400">
+              <span>
+                <kbd className="rounded border border-border bg-surface-2 px-1 py-0.5 font-mono text-[11px] text-zinc-300">
+                  ⌘K
+                </kbd>{" "}
+                {t("Coin", "Coins")} ·{" "}
+                <kbd className="rounded border border-border bg-surface-2 px-1 py-0.5 font-mono text-[11px] text-zinc-300">
+                  /
+                </kbd>{" "}
+                {t("Lệnh", "Commands")} ·{" "}
+                <kbd className="rounded border border-border bg-surface-2 px-1 py-0.5 font-mono text-[11px] text-zinc-300">
+                  Esc
+                </kbd>
+              </span>
+              {!isCommandMode && onAddPoolTab && (
+                <span className="hidden sm:inline">
+                  {t("+ để mở thêm tab", "+ opens extra tab")}
+                </span>
+              )}
+            </div>
+          </Command>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

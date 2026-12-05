@@ -1,11 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Minimize2, Sparkles, Star } from "lucide-react";
-import type { SolanaPool } from "@/lib/types";
-import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
+import {
+  ProvenancePopover,
+  type ProvenancePopoverSource,
+} from "@/components/ui/ProvenancePopover";
+import { UiTooltip } from "@/components/ui/Tooltip";
 import { formatSignedPct, formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import type { SolanaPool } from "@/lib/types";
+import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
 
 export interface TerminalHeaderStripProps {
   pool: SolanaPool | null;
@@ -22,6 +27,11 @@ export interface TerminalHeaderStripProps {
   shrinkHint?: string;
   livePriceUsd?: number | null;
   liveTickDirection?: "up" | "down" | "flat";
+  updatedAt?: number | null;
+  isStale?: boolean;
+  onRetry?: () => void;
+  compact?: boolean;
+  error?: string | null;
 }
 
 function shortenDex(dexName: string): string {
@@ -48,6 +58,9 @@ export function TerminalHeaderStrip({
   inCanvas = false,
   livePriceUsd,
   liveTickDirection,
+  updatedAt = null,
+  isStale = false,
+  compact = false,
 }: TerminalHeaderStripProps) {
   const { t } = useLanguage();
   const [failedImgSrc, setFailedImgSrc] = useState<string | null>(null);
@@ -82,7 +95,8 @@ export function TerminalHeaderStrip({
   const change24h = poolDetail?.priceChangePct.h24 ?? pool?.priceChange24h ?? 0;
   const volume24h = poolDetail?.volumeUsd.h24 ?? pool?.volume24hUsd ?? 0;
   const reserveUsd = poolDetail?.reserveUsd ?? pool?.reserveUsd ?? 0;
-  const marketCapUsd = coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? null;
+  const marketCapUsd =
+    coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? null;
   const fdvUsd = coinOverview?.fdvUsd ?? poolDetail?.fdvUsd ?? pool?.fdvUsd ?? null;
   const high24h = coinOverview?.high24hUsd ?? null;
   const low24h = coinOverview?.low24hUsd ?? null;
@@ -90,15 +104,68 @@ export function TerminalHeaderStrip({
 
   const isPositive = change24h >= 0;
 
+  const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
+    const sources: ProvenancePopoverSource[] = [];
+    const poolAddr = poolDetail?.address ?? pool?.address ?? "";
+    const baseMint = poolDetail?.baseToken.address ?? pool?.baseMint ?? "";
+    const gtUrl =
+      poolDetail?.geckoTerminalUrl ??
+      pool?.geckoTerminalUrl ??
+      (poolAddr ? `https://www.geckoterminal.com/solana/pools/${poolAddr}` : "");
+    const cgId = coinOverview?.coingeckoCoinId ?? pool?.coingeckoCoinId ?? null;
+    const cgUrl = cgId
+      ? `https://www.coingecko.com/en/coins/${encodeURIComponent(
+          cgId === "wrapped-solana" ? "solana" : cgId
+        )}`
+      : gtUrl;
+    const solscanUrl =
+      poolDetail?.solscanTokenUrl ??
+      (baseMint ? `https://solscan.io/token/${baseMint}` : "");
+    const jupUrl =
+      poolDetail?.jupiterSwapUrl ??
+      pool?.jupiterSwapUrl ??
+      (baseMint ? `https://jup.ag/swap/USDC-${baseMint}` : "");
+
+    if (cgUrl) {
+      sources.push({
+        label: "CoinGecko",
+        href: cgUrl,
+        detail: t("Giá tham chiếu, vốn hóa & OHLCV", "Spot price, market cap & OHLCV"),
+      });
+    }
+    if (gtUrl) {
+      sources.push({
+        label: "GeckoTerminal",
+        href: gtUrl,
+        detail: `${shortenDex(dexName)} · ${feePctLabel}`,
+      });
+    }
+    if (solscanUrl) {
+      sources.push({
+        label: "Solscan",
+        href: solscanUrl,
+        detail: t("Kiểm chứng token mint trên Solana", "Verify token mint on Solana"),
+      });
+    }
+    if (jupUrl) {
+      sources.push({
+        label: "Jupiter",
+        href: jupUrl,
+        detail: t("Giá slot trực tiếp 1s & hoán đổi", "Live 1s slot quotes & swap"),
+      });
+    }
+    return sources;
+  }, [pool, poolDetail, coinOverview, dexName, feePctLabel, t]);
+
   return (
     <div
-      className={`flex shrink-0 items-center justify-between gap-x-3 gap-y-1.5 border-b border-white/[0.07] bg-[#0b0d13] px-3.5 py-2 ${
+      className={`flex shrink-0 items-center justify-between gap-x-3 gap-y-1.5 border-b border-border bg-surface-1 px-3.5 py-2 ${
         inCanvas ? "cursor-grab select-none active:cursor-grabbing" : "flex-wrap px-4 py-2.5"
       }`}
     >
-      {/* Left: Avatar + Pair + Rank + DEX/Fee + Watchlist Star + Live Price */}
+      {/* Left: Avatar + Pair + Rank + DEX/Fee + Watchlist Star + Hero Live Price */}
       <div className="flex min-w-0 items-center gap-2.5">
-        <div className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/[0.1] bg-[#131722]">
+        <div className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-surface-2">
           {showImage && imageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -110,7 +177,7 @@ export function TerminalHeaderStrip({
               className="h-full w-full object-cover"
             />
           ) : (
-            <span className="font-mono text-[11px] font-semibold text-sky-300">
+            <span className="font-mono text-[11px] font-semibold text-accent">
               {baseSymbol.slice(0, 3).toUpperCase()}
             </span>
           )}
@@ -118,70 +185,78 @@ export function TerminalHeaderStrip({
 
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <h1 className="truncate text-sm font-semibold tracking-tight text-white">
+            <h1 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
               {baseSymbol}
               <span className="font-normal text-zinc-500"> / {quoteSymbol}</span>
             </h1>
 
             {rank !== null && rank > 0 && (
-              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-zinc-300">
+              <span className="rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-zinc-300">
                 #{rank}
               </span>
             )}
 
-            <button
-              type="button"
-              onClick={onToggleWatchlist}
-              title={
+            <UiTooltip
+              content={
                 isWatchlisted
                   ? t("Bỏ khỏi danh sách theo dõi", "Remove from Watchlist")
                   : t("Thêm vào danh sách theo dõi", "Add to Watchlist")
               }
-              aria-label={
-                isWatchlisted
-                  ? t("Bỏ khỏi danh sách theo dõi", "Remove from Watchlist")
-                  : t("Thêm vào danh sách theo dõi", "Add to Watchlist")
-              }
-              className={`nodrag nopan rounded p-0.5 transition ${
-                isWatchlisted
-                  ? "text-amber-400 hover:text-amber-300"
-                  : "text-zinc-600 hover:text-zinc-300"
-              }`}
             >
-              <Star className={`h-3.5 w-3.5 ${isWatchlisted ? "fill-amber-400" : ""}`} />
-            </button>
+              <button
+                type="button"
+                onClick={onToggleWatchlist}
+                aria-label={
+                  isWatchlisted
+                    ? t("Bỏ khỏi danh sách theo dõi", "Remove from Watchlist")
+                    : t("Thêm vào danh sách theo dõi", "Add to Watchlist")
+                }
+                className={`nodrag nopan rounded p-0.5 transition-colors ${
+                  isWatchlisted
+                    ? "text-amber-400 hover:text-amber-300"
+                    : "text-zinc-500 hover:text-zinc-200"
+                }`}
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${isWatchlisted ? "fill-amber-400" : ""}`}
+                  aria-hidden="true"
+                />
+              </button>
+            </UiTooltip>
           </div>
 
           <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500">
             <span className="max-w-[120px] truncate text-zinc-400">{tokenName}</span>
             <span className="text-zinc-700">·</span>
-            <span className="rounded bg-white/[0.04] px-1.5 py-0.25 font-mono text-[10px] text-zinc-400">
+            <span className="rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400">
               {shortenDex(dexName)} · {feePctLabel}
             </span>
           </div>
         </div>
 
-        {/* Center-Left: Live Price + 24h % Pill */}
-        <div className="ml-1 flex items-center gap-2 border-l border-white/[0.07] pl-3">
+        {/* Hero Live Price + 24h % Pill */}
+        <div className="ml-1 flex items-center gap-2 border-l border-border pl-3">
           {priceUsd > 0 ? (
             <>
               <div className="flex items-center gap-1.5">
                 {hasLiveTick && (
                   <span
-                    title={t("Giá trực tiếp mỗi 1 giây", "Live 1-second price tick")}
+                    aria-hidden="true"
                     className={`h-2 w-2 shrink-0 animate-pulse rounded-full ${
                       liveTickDirection === "down"
-                        ? "bg-rose-400"
-                        : "bg-emerald-400"
+                        ? "bg-down"
+                        : liveTickDirection === "up"
+                          ? "bg-up"
+                          : "bg-accent"
                     }`}
                   />
                 )}
                 <span
-                  className={`font-mono text-lg font-bold tracking-tight tabular-nums transition-colors duration-200 ${
+                  className={`font-mono text-xl font-bold tracking-tight tabular-nums transition-colors duration-200 ${
                     hasLiveTick && liveTickDirection === "up"
-                      ? "text-emerald-300"
+                      ? "text-up"
                       : hasLiveTick && liveTickDirection === "down"
-                        ? "text-rose-300"
+                        ? "text-down"
                         : "text-white"
                   }`}
                 >
@@ -189,91 +264,107 @@ export function TerminalHeaderStrip({
                 </span>
               </div>
               <span
-                className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${
-                  isPositive
-                    ? "bg-emerald-400/12 text-emerald-400"
-                    : "bg-rose-400/12 text-rose-400"
+                className={`rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums ${
+                  isPositive ? "bg-up/12 text-up" : "bg-down/12 text-down"
                 }`}
               >
                 {formatSignedPct(change24h)}
               </span>
             </>
           ) : (
-            <div className="h-6 w-24 animate-pulse rounded bg-white/[0.06]" />
+            <div className="h-6 w-24 animate-pulse rounded bg-surface-2" />
           )}
         </div>
       </div>
 
-      {/* Right KPI Strip + Canvas Controls */}
+      {/* Right KPI Strip + Provenance Popover + Controls */}
       <div className="flex shrink-0 items-center gap-x-3 gap-y-1">
-        <div
-          className={`${
-            inCanvas ? "flex" : "hidden 2xl:flex"
-          } items-center gap-3 text-xs tabular-nums`}
-        >
-          <div>
-            <div className="text-[9.5px] text-zinc-500">{t("Cao 24h", "24h High")}</div>
-            <div className="font-mono text-[11px] text-zinc-200">
-              {high24h !== null ? formatTokenPrice(high24h) : loading ? "…" : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-[9.5px] text-zinc-500">{t("Thấp 24h", "24h Low")}</div>
-            <div className="font-mono text-[11px] text-zinc-200">
-              {low24h !== null ? formatTokenPrice(low24h) : loading ? "…" : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-[9.5px] text-zinc-500">{t("KL 24h", "24h Vol")}</div>
-            <div className="font-mono text-[11px] text-zinc-200">
-              {volume24h > 0 ? formatUsdCompact(volume24h) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-[9.5px] text-zinc-500">
-              {t("Thanh khoản", "Liquidity")}
-            </div>
-            <div className="font-mono text-[11px] text-zinc-200">
-              {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-[9.5px] text-zinc-500">
-              {marketCapUsd !== null ? t("Vốn hóa", "MCap") : "FDV"}
-            </div>
-            <div className="font-mono text-[11px] text-zinc-200">
-              {marketCapUsd !== null
-                ? formatUsdCompact(marketCapUsd)
-                : fdvUsd !== null
-                  ? formatUsdCompact(fdvUsd)
-                  : "—"}
-            </div>
-          </div>
-        </div>
-
-        {handleCollapse ? (
-          <div className="nodrag nopan flex items-center gap-1.5 border-l border-white/[0.07] pl-2.5">
-            <button
-              type="button"
-              onClick={handleCollapse}
-              title={t("Thu gọn", "Collapse")}
-              aria-label={t("Thu gọn", "Collapse")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-sky-400/30 bg-sky-400/12 text-sky-200 transition hover:border-sky-400/50 hover:bg-sky-400/20 hover:text-white"
-            >
-              <Minimize2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : onAnalyzeInWhiteboard ? (
-          <button
-            type="button"
-            onClick={onAnalyzeInWhiteboard}
-            title={t("Phân tích AI", "AI Analysis")}
-            aria-label={t("Phân tích AI", "AI Analysis")}
-            className="nodrag nopan flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-sky-400/25 bg-sky-400/10 text-sky-300 transition hover:border-sky-400/40 hover:bg-sky-400/20 hover:text-sky-200"
+        {!compact && (
+          <div
+            className={`${
+              inCanvas ? "hidden lg:flex" : "hidden 2xl:flex"
+            } items-center gap-3.5 text-xs tabular-nums`}
           >
-            <Sparkles className="h-3.5 w-3.5" />
-          </button>
-        ) : null}
+            <div>
+              <div className="text-[11px] text-zinc-500">
+                {t("Cao 24h", "24h High")}
+              </div>
+              <div className="font-mono text-xs text-zinc-200">
+                {high24h !== null ? formatTokenPrice(high24h) : loading ? "…" : "—"}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-zinc-500">
+                {t("Thấp 24h", "24h Low")}
+              </div>
+              <div className="font-mono text-xs text-zinc-200">
+                {low24h !== null ? formatTokenPrice(low24h) : loading ? "…" : "—"}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-zinc-500">
+                {t("KL 24h", "24h Vol")}
+              </div>
+              <div className="font-mono text-xs text-zinc-200">
+                {volume24h > 0 ? formatUsdCompact(volume24h) : "—"}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-zinc-500">
+                {t("Thanh khoản", "Liquidity")}
+              </div>
+              <div className="font-mono text-xs text-zinc-200">
+                {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-zinc-500">
+                {marketCapUsd !== null ? t("Vốn hóa", "MCap") : "FDV"}
+              </div>
+              <div className="font-mono text-xs text-zinc-200">
+                {marketCapUsd !== null
+                  ? formatUsdCompact(marketCapUsd)
+                  : fdvUsd !== null
+                    ? formatUsdCompact(fdvUsd)
+                    : "—"}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="nodrag nopan flex items-center gap-1.5 border-l border-border pl-2.5">
+          {provenanceSources.length > 0 && (
+            <ProvenancePopover
+              sources={provenanceSources}
+              updatedAt={updatedAt}
+              isStale={isStale}
+            />
+          )}
+
+          {handleCollapse ? (
+            <UiTooltip content={t("Thu gọn", "Collapse")}>
+              <button
+                type="button"
+                onClick={handleCollapse}
+                aria-label={t("Thu gọn", "Collapse")}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+              >
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </UiTooltip>
+          ) : onAnalyzeInWhiteboard ? (
+            <UiTooltip content={t("Phân tích AI", "AI Analysis")}>
+              <button
+                type="button"
+                onClick={onAnalyzeInWhiteboard}
+                aria-label={t("Phân tích AI", "AI Analysis")}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-accent transition-colors hover:border-border-focus hover:bg-surface-3"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </UiTooltip>
+          ) : null}
+        </div>
       </div>
     </div>
   );

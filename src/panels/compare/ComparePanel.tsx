@@ -1,0 +1,777 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, BarChart3, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
+import type {
+  MultiCompareItem,
+  MultiCompareResponse,
+} from "@/app/api/terminal/compare/route";
+import { PanelState } from "@/components/ui/PanelState";
+import {
+  ProvenancePopover,
+  type ProvenancePopoverSource,
+} from "@/components/ui/ProvenancePopover";
+import { UiTooltip } from "@/components/ui/Tooltip";
+import {
+  formatSignedPct,
+  formatTokenPrice,
+  formatUsdCompact,
+} from "@/lib/format";
+import { useLanguage } from "@/lib/i18n";
+import { useLiveMintTick } from "@/lib/live-tick-hub";
+
+export interface MultiCompareFetchParams {
+  symbols?: string[];
+  preset?: "ai-meme" | "rwa" | "top";
+}
+
+interface MultiCompareCacheEntry {
+  data: MultiCompareResponse;
+  expiresAt: number;
+}
+
+const MULTI_COMPARE_CACHE = new Map<string, MultiCompareCacheEntry>();
+const MULTI_COMPARE_INFLIGHT = new Map<string, Promise<MultiCompareResponse>>();
+const MULTI_COMPARE_TTL_MS = 30_000;
+
+export function buildMultiCompareQuery(
+  params: MultiCompareFetchParams
+): string {
+  const qs = new URLSearchParams();
+  if (params.symbols && params.symbols.length > 0) {
+    qs.set("symbols", params.symbols.join(","));
+  } else if (params.preset) {
+    qs.set("preset", params.preset);
+  } else {
+    qs.set("preset", "top");
+  }
+  return qs.toString();
+}
+
+export function getCachedMultiCompare(
+  cacheKey: string
+): MultiCompareResponse | null {
+  const cached = MULTI_COMPARE_CACHE.get(cacheKey);
+  return cached ? cached.data : null;
+}
+
+export function isCachedMultiCompareFresh(cacheKey: string): boolean {
+  const cached = MULTI_COMPARE_CACHE.get(cacheKey);
+  return Boolean(cached && cached.expiresAt > Date.now());
+}
+
+export async function fetchMultiCompareCached(
+  params: MultiCompareFetchParams,
+  options?: { force?: boolean }
+): Promise<MultiCompareResponse | null> {
+  const queryParams = buildMultiCompareQuery(params);
+  if (!queryParams) return null;
+
+  const cacheKey = queryParams;
+  if (!options?.force) {
+    const cached = MULTI_COMPARE_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+    const inFlight = MULTI_COMPARE_INFLIGHT.get(cacheKey);
+    if (inFlight) {
+      return inFlight;
+    }
+  }
+
+  const req = (async () => {
+    const res = await fetch(`/api/terminal/compare?${queryParams}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = (await res.json()) as MultiCompareResponse;
+    MULTI_COMPARE_CACHE.set(cacheKey, {
+      data: json,
+      expiresAt: Date.now() + MULTI_COMPARE_TTL_MS,
+    });
+    return json;
+  })();
+
+  MULTI_COMPARE_INFLIGHT.set(cacheKey, req);
+  try {
+    return await req;
+  } finally {
+    if (MULTI_COMPARE_INFLIGHT.get(cacheKey) === req) {
+      MULTI_COMPARE_INFLIGHT.delete(cacheKey);
+    }
+  }
+}
+
+export interface ComparePanelProps {
+  symbols?: string[];
+  preset?: "ai-meme" | "rwa" | "top";
+  title?: string;
+  mode: "dock" | "board";
+  headerActions?: React.ReactNode;
+}
+
+type CompareSortKey =
+  | "symbol"
+  | "priceUsd"
+  | "priceChange24h"
+  | "volume24hUsd"
+  | "reserveUsd"
+  | "volToTvl"
+  | "rsi14"
+  | "top10HolderPct";
+
+function rsiBadgeClass(rsi: number | null): string {
+  if (rsi === null) {
+    return "border-border bg-surface-2 text-zinc-400";
+  }
+  if (rsi >= 70) {
+    return "border-down/35 bg-down/10 text-down";
+  }
+  if (rsi <= 30) {
+    return "border-up/35 bg-up/10 text-up";
+  }
+  return "border-border bg-surface-2 text-zinc-200";
+}
+
+function CompareMiniChartCard({
+  item,
+  livePriceUsd,
+  liveDirection,
+}: {
+  item: MultiCompareItem;
+  livePriceUsd: number | null;
+  liveDirection?: "up" | "down" | "flat";
+}) {
+  const { pool } = item;
+  const livePrice = livePriceUsd ?? pool.priceUsd;
+  const priceTone =
+    liveDirection === "up"
+      ? "text-up"
+      : liveDirection === "down"
+        ? "text-down"
+        : "text-zinc-100";
+
+  const geom = useMemo(() => {
+    const raw = item.candles.slice(-36);
+    if (raw.length < 2) return null;
+    const candles = raw.map((c, idx) =>
+      idx === raw.length - 1 && livePrice > 0
+        ? {
+            ...c,
+            close: livePrice,
+            high: Math.max(c.high, livePrice),
+            low: Math.min(c.low, livePrice),
+          }
+        : c
+    );
+
+    const width = 360;
+    const height = 148;
+    const padX = 8;
+    const padY = 10;
+    let minP = Infinity;
+    let maxP = -Infinity;
+    for (const c of candles) {
+      if (c.low < minP) minP = c.low;
+      if (c.high > maxP) maxP = c.high;
+    }
+    const span = maxP - minP || Math.abs(maxP) * 0.01 || 1;
+    const stepX = (width - padX * 2) / candles.length;
+    const bodyW = Math.max(2.5, Math.min(6, stepX * 0.62));
+    const mapY = (p: number) =>
+      height - padY - ((p - minP) / span) * (height - padY * 2);
+
+    const bars = candles.map((c, idx) => {
+      const cx = padX + idx * stepX + stepX / 2;
+      const up = c.close >= c.open;
+      const yOpen = mapY(c.open);
+      const yClose = mapY(c.close);
+      return {
+        key: `${c.time}_${idx}`,
+        cx,
+        up,
+        wickTop: mapY(c.high),
+        wickBot: mapY(c.low),
+        bodyTop: Math.min(yOpen, yClose),
+        bodyH: Math.max(1.5, Math.abs(yClose - yOpen)),
+        bodyW,
+      };
+    });
+
+    const linePts = candles
+      .map(
+        (c, idx) =>
+          `${(padX + idx * stepX + stepX / 2).toFixed(1)},${mapY(c.close).toFixed(1)}`
+      )
+      .join(" ");
+    const firstX = (padX + stepX / 2).toFixed(1);
+    const lastX = (padX + (candles.length - 1) * stepX + stepX / 2).toFixed(1);
+    const baseY = (height - padY).toFixed(1);
+    const areaPath = `M ${firstX},${baseY} L ${linePts} L ${lastX},${baseY} Z`;
+    const isPositive = candles[candles.length - 1].close >= candles[0].open;
+
+    return { width, height, bars, areaPath, isPositive };
+  }, [item.candles, livePrice]);
+
+  return (
+    <div className="flex flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          {pool.baseImageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={pool.baseImageUrl}
+              alt={pool.baseSymbol}
+              referrerPolicy="no-referrer"
+              className="h-6 w-6 shrink-0 rounded-full border border-border bg-surface-2 object-cover"
+            />
+          ) : (
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-surface-2 font-mono text-[11px] font-bold text-zinc-200">
+              {pool.baseSymbol.slice(0, 2)}
+            </span>
+          )}
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-xs font-semibold text-zinc-100">
+                {pool.baseSymbol}/{pool.quoteSymbol}
+              </span>
+              <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-zinc-400">
+                {pool.dexName.split(" ")[0]}
+              </span>
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+              <span className={`font-semibold transition-colors ${priceTone}`}>
+                {formatTokenPrice(livePrice)}
+              </span>
+              <span
+                className={`font-semibold ${
+                  pool.priceChange24h >= 0 ? "text-up" : "text-down"
+                }`}
+              >
+                {formatSignedPct(pool.priceChange24h)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <span
+          className={`shrink-0 rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${rsiBadgeClass(item.rsi14)}`}
+        >
+          RSI {item.rsi14 !== null ? item.rsi14.toFixed(1) : "—"}
+        </span>
+      </div>
+
+      <div className="my-2 flex h-[140px] w-full items-center justify-center">
+        {geom ? (
+          <svg
+            viewBox={`0 0 ${geom.width} ${geom.height}`}
+            className="h-full w-full overflow-visible"
+            role="img"
+            aria-label={`${pool.baseSymbol} 15m chart`}
+          >
+            <path
+              d={geom.areaPath}
+              fill={geom.isPositive ? "#22c55e" : "#ef4444"}
+              fillOpacity="0.1"
+            />
+            {geom.bars.map((b) => (
+              <g key={b.key}>
+                <line
+                  x1={b.cx}
+                  x2={b.cx}
+                  y1={b.wickTop}
+                  y2={b.wickBot}
+                  stroke={b.up ? "#22c55e" : "#ef4444"}
+                  strokeWidth="1.15"
+                />
+                <rect
+                  x={b.cx - b.bodyW / 2}
+                  y={b.bodyTop}
+                  width={b.bodyW}
+                  height={b.bodyH}
+                  rx={1}
+                  fill={b.up ? "#22c55e" : "#ef4444"}
+                />
+              </g>
+            ))}
+          </svg>
+        ) : (
+          <span className="text-[11px] text-zinc-400">15m OHLCV</span>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-2 border-t border-border pt-2 font-mono text-[11px] tabular-nums text-zinc-400">
+        <span>Vol {formatUsdCompact(pool.volume24hUsd)}</span>
+        <span>TVL {formatUsdCompact(pool.reserveUsd)}</span>
+      </div>
+    </div>
+  );
+}
+
+export function ComparePanel({
+  symbols,
+  preset,
+  title,
+  mode,
+  headerActions,
+}: ComparePanelProps) {
+  const { t, tk } = useLanguage();
+  const symbolsKey = symbols && symbols.length > 0 ? symbols.join(",") : "";
+  const cacheKey = useMemo(() => {
+    const list = symbolsKey ? symbolsKey.split(",") : undefined;
+    return buildMultiCompareQuery({ symbols: list, preset });
+  }, [symbolsKey, preset]);
+
+  const [sortKey, setSortKey] = useState<CompareSortKey>("volume24hUsd");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const lastErrorRef = useRef<string | null>(null);
+
+  const {
+    data: queryData,
+    isLoading,
+    isFetching,
+    isError,
+    error,
+    dataUpdatedAt,
+    refetch,
+  } = useQuery<MultiCompareResponse | null, Error>({
+    queryKey: ["multi-compare", cacheKey],
+    queryFn: () => {
+      const list = symbolsKey ? symbolsKey.split(",") : undefined;
+      return fetchMultiCompareCached(
+        { symbols: list, preset },
+        { force: false }
+      );
+    },
+    enabled: Boolean(cacheKey),
+    staleTime: 30_000,
+    retry: 1,
+    initialData: () =>
+      cacheKey ? getCachedMultiCompare(cacheKey) ?? undefined : undefined,
+  });
+
+  useEffect(() => {
+    if (!isError || !error) {
+      lastErrorRef.current = null;
+      return;
+    }
+    const sig = `${cacheKey}:${error.message}`;
+    if (lastErrorRef.current === sig) return;
+    lastErrorRef.current = sig;
+    toast.error(`${tk("apiError")}: ${error.message}`);
+  }, [isError, error, cacheKey, tk]);
+
+  const data = queryData ?? null;
+  const rawItems = useMemo(() => data?.items ?? [], [data]);
+  const topThreeItems = useMemo(() => rawItems.slice(0, 3), [rawItems]);
+
+  // Centralized ref-counted live tick subscriptions (zero standalone setInterval!)
+  const tick0 = useLiveMintTick(rawItems[0]?.pool.baseMint ?? null);
+  const tick1 = useLiveMintTick(rawItems[1]?.pool.baseMint ?? null);
+  const tick2 = useLiveMintTick(rawItems[2]?.pool.baseMint ?? null);
+  const tick3 = useLiveMintTick(rawItems[3]?.pool.baseMint ?? null);
+
+  const liveTicksByMint = useMemo(() => {
+    const map = new Map<
+      string,
+      { priceUsd: number | null; direction?: "up" | "down" | "flat" }
+    >();
+    const entries = [
+      [rawItems[0]?.pool.baseMint, tick0],
+      [rawItems[1]?.pool.baseMint, tick1],
+      [rawItems[2]?.pool.baseMint, tick2],
+      [rawItems[3]?.pool.baseMint, tick3],
+    ] as const;
+    for (const [mint, st] of entries) {
+      if (mint && st.priceUsd !== null) {
+        map.set(mint, { priceUsd: st.priceUsd, direction: st.direction });
+      }
+    }
+    return map;
+  }, [rawItems, tick0, tick1, tick2, tick3]);
+
+  const sortedItems = useMemo(() => {
+    const list = [...rawItems];
+    const dir = sortDir === "asc" ? 1 : -1;
+    list.sort((a, b) => {
+      if (sortKey === "symbol") {
+        return a.pool.baseSymbol.localeCompare(b.pool.baseSymbol) * dir;
+      }
+      const getVal = (it: MultiCompareItem): number => {
+        switch (sortKey) {
+          case "priceUsd":
+            return (
+              liveTicksByMint.get(it.pool.baseMint)?.priceUsd ??
+              it.pool.priceUsd
+            );
+          case "priceChange24h":
+            return it.pool.priceChange24h;
+          case "volume24hUsd":
+            return it.pool.volume24hUsd;
+          case "reserveUsd":
+            return it.pool.reserveUsd;
+          case "volToTvl":
+            return it.volToTvl;
+          case "rsi14":
+            return it.rsi14 ?? -1;
+          case "top10HolderPct":
+            return it.top10HolderPct ?? 999;
+        }
+      };
+      return (getVal(a) - getVal(b)) * dir;
+    });
+    return list;
+  }, [rawItems, liveTicksByMint, sortKey, sortDir]);
+
+  const leaders = useMemo(() => {
+    if (rawItems.length < 2) {
+      return {
+        bestChange: null as string | null,
+        bestVol: null as string | null,
+        bestTvl: null as string | null,
+        bestVolToTvl: null as string | null,
+        bestTop10: null as string | null,
+      };
+    }
+    const maxBy = (fn: (i: MultiCompareItem) => number) =>
+      rawItems.reduce((best, cur) => (fn(cur) > fn(best) ? cur : best)).pool
+        .address;
+    const validTop10 = rawItems.filter((i) => i.top10HolderPct !== null);
+    const minTop10 =
+      validTop10.length > 0
+        ? validTop10.reduce((best, cur) =>
+            (cur.top10HolderPct ?? 999) < (best.top10HolderPct ?? 999)
+              ? cur
+              : best
+          ).pool.address
+        : null;
+    return {
+      bestChange: maxBy((i) => i.pool.priceChange24h),
+      bestVol: maxBy((i) => i.pool.volume24hUsd),
+      bestTvl: maxBy((i) => i.pool.reserveUsd),
+      bestVolToTvl: maxBy((i) => i.volToTvl),
+      bestTop10: minTop10,
+    };
+  }, [rawItems]);
+
+  const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
+    const sources: ProvenancePopoverSource[] = [
+      {
+        label: "CoinGecko Solana",
+        href: "https://www.coingecko.com/en/chains/solana",
+        detail: t("Giá, thanh khoản & khối lượng 24h", "Spot, TVL & 24h volume"),
+      },
+    ];
+    for (const item of rawItems.slice(0, 4)) {
+      sources.push({
+        label: `${item.pool.baseSymbol} · Solscan`,
+        href: item.provenance.solscanUrl,
+        detail: `GeckoTerminal & Solana RPC`,
+      });
+    }
+    return sources;
+  }, [rawItems, t]);
+
+  const fetchedAtParsed = data?.fetchedAt ? Date.parse(data.fetchedAt) : NaN;
+  const updatedAtMs = Number.isFinite(fetchedAtParsed)
+    ? fetchedAtParsed
+    : dataUpdatedAt || null;
+
+  const handleSort = (key: CompareSortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setSortKey(key);
+      setSortDir(
+        key === "symbol" || key === "top10HolderPct" ? "asc" : "desc"
+      );
+    }
+  };
+
+  const handleForceRefresh = async () => {
+    try {
+      const list = symbolsKey ? symbolsKey.split(",") : undefined;
+      await fetchMultiCompareCached({ symbols: list, preset }, { force: true });
+      await refetch();
+    } catch (err) {
+      toast.error(
+        `${tk("apiError")}: ${err instanceof Error ? err.message : "Refresh failed"}`
+      );
+    }
+  };
+
+  const headerTitle =
+    title ||
+    data?.title ||
+    t("So sánh thị trường Solana", "Solana Multi-Token Compare");
+
+  const columns: ReadonlyArray<{
+    key: CompareSortKey;
+    label: string;
+    align: "left" | "right";
+  }> = [
+    { key: "symbol", label: t("Mã", "Token"), align: "left" },
+    { key: "priceUsd", label: t("Giá", "Price"), align: "right" },
+    { key: "priceChange24h", label: "24h", align: "right" },
+    { key: "volume24hUsd", label: t("KL 24h", "24h Vol"), align: "right" },
+    { key: "reserveUsd", label: "TVL", align: "right" },
+    { key: "volToTvl", label: t("KL/TVL", "Vol/TVL"), align: "right" },
+    { key: "rsi14", label: "RSI-14", align: "right" },
+    { key: "top10HolderPct", label: "Top 10", align: "right" },
+  ];
+
+  return (
+    <div
+      data-multi-compare-node={cacheKey}
+      data-panel-mode={mode}
+      className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
+    >
+      {/* Clean Neutral Header Bar */}
+      <div
+        className={`flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 ${
+          mode === "board" ? "cursor-grab active:cursor-grabbing" : ""
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-3 text-zinc-200">
+            <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+          <h3 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
+            {headerTitle}
+          </h3>
+        </div>
+
+        <div className="nodrag nopan flex shrink-0 items-center gap-1">
+          <ProvenancePopover
+            sources={provenanceSources}
+            updatedAt={updatedAtMs}
+          />
+          <UiTooltip content={t("Tải lại", "Refresh")}>
+            <button
+              type="button"
+              aria-label={t("Tải lại", "Refresh")}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleForceRefresh();
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+            </button>
+          </UiTooltip>
+          {headerActions}
+        </div>
+      </div>
+
+      {/* Main Content */}
+      {!data ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+          {isError ? (
+            <PanelState
+              status="error"
+              title={tk("apiError")}
+              description={error?.message}
+              onRetry={() => void handleForceRefresh()}
+            />
+          ) : isLoading ? (
+            <PanelState status="loading" title={tk("loadingData")} />
+          ) : (
+            <PanelState status="empty" title={tk("noData")} />
+          )}
+        </div>
+      ) : rawItems.length === 0 ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+          <PanelState
+            status="empty"
+            title={tk("noData")}
+            onRetry={() => void handleForceRefresh()}
+          />
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 daneon-scroll">
+          {/* Top 3 Live Candlestick Cards (responsive @xl:grid-cols-3) */}
+          <div className="grid shrink-0 grid-cols-1 gap-2.5 @xl:grid-cols-3">
+            {topThreeItems.map((item) => {
+              const live = liveTicksByMint.get(item.pool.baseMint);
+              return (
+                <CompareMiniChartCard
+                  key={item.pool.address}
+                  item={item}
+                  livePriceUsd={live?.priceUsd ?? null}
+                  liveDirection={live?.direction}
+                />
+              );
+            })}
+          </div>
+
+          {/* Accessible Sortable Comparison Table */}
+          <div className="min-h-0 flex-1 overflow-x-auto rounded-[var(--radius-panel)] border border-border bg-surface-0 daneon-scroll">
+            <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
+              <thead className="border-b border-border bg-surface-2 font-sans text-[11px] uppercase tracking-wider text-zinc-400">
+                <tr>
+                  {columns.map((col) => {
+                    const isActive = sortKey === col.key;
+                    const ariaSort = isActive
+                      ? sortDir === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : undefined;
+                    return (
+                      <th
+                        key={col.key}
+                        scope="col"
+                        aria-sort={ariaSort}
+                        className={`px-3 py-2.5 font-medium ${
+                          col.align === "right" ? "text-right" : "text-left"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSort(col.key);
+                          }}
+                          className={`nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] transition-colors hover:text-zinc-100 ${
+                            isActive ? "text-zinc-100" : "text-zinc-400"
+                          }`}
+                        >
+                          <span>{col.label}</span>
+                          {isActive &&
+                            (sortDir === "desc" ? (
+                              <ArrowDown
+                                className="h-3 w-3 text-accent"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ArrowUp
+                                className="h-3 w-3 text-accent"
+                                aria-hidden="true"
+                              />
+                            ))}
+                        </button>
+                      </th>
+                    );
+                  })}
+                  <th
+                    scope="col"
+                    className="px-3 py-2.5 text-center font-medium"
+                  >
+                    {t("Chuẩn", "Std")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {sortedItems.slice(0, 6).map((item) => {
+                  const addr = item.pool.address;
+                  const live = liveTicksByMint.get(item.pool.baseMint);
+                  const spot = live?.priceUsd ?? item.pool.priceUsd;
+                  return (
+                    <tr
+                      key={addr}
+                      className="transition-colors hover:bg-surface-2/60"
+                    >
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center gap-2">
+                          {item.pool.baseImageUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={item.pool.baseImageUrl}
+                              alt={item.pool.baseSymbol}
+                              referrerPolicy="no-referrer"
+                              className="h-5 w-5 shrink-0 rounded-full border border-border object-cover"
+                            />
+                          ) : (
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[11px] font-bold text-zinc-300">
+                              {item.pool.baseSymbol.slice(0, 2)}
+                            </span>
+                          )}
+                          <span className="font-sans text-xs font-semibold text-zinc-100">
+                            {item.pool.baseSymbol}/{item.pool.quoteSymbol}
+                          </span>
+                          <span className="rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-sans text-[11px] text-zinc-400">
+                            {item.pool.dexName.split(" ")[0]}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-zinc-100">
+                        {formatTokenPrice(spot)}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right font-semibold ${
+                          item.pool.priceChange24h >= 0
+                            ? "text-up"
+                            : "text-down"
+                        } ${leaders.bestChange === addr ? "bg-surface-2/70" : ""}`}
+                      >
+                        {formatSignedPct(item.pool.priceChange24h)}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right ${
+                          leaders.bestVol === addr
+                            ? "bg-surface-2/70 font-semibold text-accent"
+                            : "text-zinc-200"
+                        }`}
+                      >
+                        {formatUsdCompact(item.pool.volume24hUsd)}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right ${
+                          leaders.bestTvl === addr
+                            ? "bg-surface-2/70 font-semibold text-accent"
+                            : "text-zinc-200"
+                        }`}
+                      >
+                        {formatUsdCompact(item.pool.reserveUsd)}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right ${
+                          leaders.bestVolToTvl === addr
+                            ? "bg-surface-2/70 font-semibold text-accent"
+                            : "text-zinc-300"
+                        }`}
+                      >
+                        {item.volToTvl.toFixed(2)}×
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <span
+                          className={`inline-block rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[11px] font-semibold ${rsiBadgeClass(item.rsi14)}`}
+                        >
+                          {item.rsi14 !== null ? item.rsi14.toFixed(1) : "—"}
+                        </span>
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right ${
+                          leaders.bestTop10 === addr
+                            ? "bg-surface-2/70 font-semibold text-accent"
+                            : "text-zinc-300"
+                        }`}
+                      >
+                        {item.top10HolderPct !== null
+                          ? `${item.top10HolderPct.toFixed(1)}%`
+                          : "—"}
+                      </td>
+                      <td className="px-3 py-2.5 text-center">
+                        <span className="rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-sans text-[11px] font-medium text-zinc-300">
+                          {item.tokenProgram === "token-2022"
+                            ? "T-2022"
+                            : item.tokenProgram === "spl-token"
+                              ? "SPL"
+                              : "—"}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default ComparePanel;

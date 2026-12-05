@@ -27,26 +27,115 @@ export const COMPACT_INTEL_WIDTH = 420;
 export const COMPACT_INTEL_HEIGHT = 272;
 export const NODE_COLLAPSED_HEIGHT = 56;
 
+export function getMinNodeDimensions(kind: WhiteboardNodeKind): {
+  minWidth: number;
+  minHeight: number;
+} {
+  if (kind === "pool-root") {
+    return { minWidth: 520, minHeight: 380 };
+  }
+  return { minWidth: 360, minHeight: 260 };
+}
+
+export function getBoardPanelDimensions(
+  node: Pick<
+    WhiteboardNodeItem,
+    "kind" | "collapsed" | "expanded" | "width" | "height"
+  >
+): { width: number; height: number } {
+  const isMinimized = Boolean(node.collapsed) || node.expanded === false;
+
+  if (isMinimized) {
+    const defaultW =
+      node.kind === "pool-root"
+        ? POOL_ROOT_WIDTH
+        : node.kind === "genui-app"
+          ? GENUI_APP_WIDTH
+          : COMPACT_INTEL_WIDTH;
+    const defaultH =
+      node.kind === "genui-app" ? GENUI_APP_HEIGHT : POOL_ROOT_HEIGHT;
+    return {
+      width:
+        typeof node.width === "number" &&
+        Number.isFinite(node.width) &&
+        node.width >= 320
+          ? Math.round(node.width)
+          : defaultW,
+      height:
+        typeof node.height === "number" &&
+        Number.isFinite(node.height) &&
+        node.height >= 220
+          ? Math.round(node.height)
+          : defaultH,
+    };
+  }
+
+  const defaultDims =
+    node.kind === "pool-root"
+      ? { width: 1180, height: 640 }
+      : node.kind === "genui-app" ||
+          node.kind === "whale-catalyst" ||
+          node.kind === "multi-compare"
+        ? { width: 1120, height: 620 }
+        : { width: 480, height: 390 };
+
+  const { minWidth, minHeight } = getMinNodeDimensions(node.kind);
+  const width =
+    typeof node.width === "number" && Number.isFinite(node.width)
+      ? Math.max(minWidth, Math.round(node.width))
+      : defaultDims.width;
+  const height =
+    typeof node.height === "number" && Number.isFinite(node.height)
+      ? Math.max(minHeight, Math.round(node.height))
+      : defaultDims.height;
+
+  return { width, height };
+}
+
 export function getNodeDimensions(
-  node: Pick<WhiteboardNodeItem, "kind" | "collapsed" | "expanded">
+  node: Pick<
+    WhiteboardNodeItem,
+    "kind" | "collapsed" | "expanded" | "width" | "height"
+  >
 ): {
   width: number;
   height: number;
 } {
+  const customW =
+    !node.collapsed &&
+    typeof node.width === "number" &&
+    Number.isFinite(node.width) &&
+    node.width >= 200
+      ? Math.round(node.width)
+      : null;
+  const customH =
+    !node.collapsed &&
+    typeof node.height === "number" &&
+    Number.isFinite(node.height) &&
+    node.height >= 160
+      ? Math.round(node.height)
+      : null;
+
   if (!node.collapsed && node.expanded) {
     if (
       node.kind === "pool-root" ||
       node.kind === "whale-catalyst" ||
       node.kind === "multi-compare"
     ) {
-      return { width: EXPANDED_POOL_WIDTH, height: EXPANDED_POOL_HEIGHT };
+      return {
+        width: customW ?? EXPANDED_POOL_WIDTH,
+        height: customH ?? EXPANDED_POOL_HEIGHT,
+      };
     }
     if (node.kind === "genui-app") {
-      return { width: EXPANDED_GENUI_WIDTH, height: EXPANDED_GENUI_HEIGHT };
+      return {
+        width: customW ?? EXPANDED_GENUI_WIDTH,
+        height: customH ?? EXPANDED_GENUI_HEIGHT,
+      };
     }
   }
 
-  const width =
+  const defaultWidth =
     node.kind === "genui-app"
       ? GENUI_APP_WIDTH
       : node.kind === "whale-catalyst" || node.kind === "multi-compare"
@@ -58,10 +147,10 @@ export function getNodeDimensions(
             : NODE_WIDTH;
 
   if (node.collapsed) {
-    return { width, height: NODE_COLLAPSED_HEIGHT };
+    return { width: defaultWidth, height: NODE_COLLAPSED_HEIGHT };
   }
 
-  const height =
+  const defaultHeight =
     node.kind === "genui-app"
       ? GENUI_APP_HEIGHT
       : node.kind === "whale-catalyst" || node.kind === "multi-compare"
@@ -72,7 +161,10 @@ export function getNodeDimensions(
             ? CUSTOM_CALC_HEIGHT
             : NODE_HEIGHT;
 
-  return { width, height };
+  return {
+    width: customW ?? defaultWidth,
+    height: customH ?? defaultHeight,
+  };
 }
 
 export const DEFAULT_NODE_PARAMS: WhiteboardNodeParams = {

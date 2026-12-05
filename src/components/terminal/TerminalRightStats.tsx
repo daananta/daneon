@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -12,16 +12,21 @@ import {
   ShieldCheck,
   Wallet,
 } from "lucide-react";
-import type { SolanaPool, TokenSafetyIntel } from "@/lib/types";
+import { toast } from "sonner";
+import { PanelState } from "@/components/ui/PanelState";
+import {
+  ProvenancePopover,
+  type ProvenancePopoverSource,
+} from "@/components/ui/ProvenancePopover";
+import { formatSignedPct, formatUsdCompact } from "@/lib/format";
+import { useLanguage } from "@/lib/i18n";
 import type {
   JupiterLiveQuote,
   SolanaMintOnChainIntel,
 } from "@/lib/solana-onchain";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
+import type { SolanaPool, TokenSafetyIntel } from "@/lib/types";
 import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
-import { formatSignedPct, formatUsdCompact } from "@/lib/format";
-import { useLanguage } from "@/lib/i18n";
-import { ProvenanceBadge } from "@/components/ui/ProvenanceBadge";
 
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
@@ -37,6 +42,11 @@ export interface TerminalRightStatsProps {
   walletProvider?: SolanaInjectedProvider | null;
   onOpenWalletConnect?: () => void;
   className?: string;
+  updatedAt?: number | null;
+  isStale?: boolean;
+  onRetry?: () => void;
+  compact?: boolean;
+  error?: string | null;
 }
 
 interface SolanaIntelPayload {
@@ -48,6 +58,7 @@ interface SolanaIntelPayload {
 
 interface JupiterQuotePayload {
   quote?: JupiterLiveQuote | null;
+  error?: string;
 }
 
 const WINDOW_TABS: Array<{ key: ActivityWindow; label: string }> = [
@@ -66,7 +77,9 @@ function shortAddr(addr?: string | null): string {
 }
 
 function formatCompactSupply(val?: number | null): string {
-  if (val === null || val === undefined || !Number.isFinite(val) || val <= 0) return "—";
+  if (val === null || val === undefined || !Number.isFinite(val) || val <= 0) {
+    return "—";
+  }
   if (val >= 1_000_000_000_000) return `${(val / 1_000_000_000_000).toFixed(2)}T`;
   if (val >= 1_000_000_000) return `${(val / 1_000_000_000).toFixed(2)}B`;
   if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2)}M`;
@@ -96,6 +109,10 @@ export function TerminalRightStats({
   walletProvider,
   onOpenWalletConnect,
   className,
+  updatedAt = null,
+  isStale = false,
+  onRetry,
+  error = null,
 }: TerminalRightStatsProps) {
   const { t } = useLanguage();
   const [activeWindow, setActiveWindow] = useState<ActivityWindow>("h24");
@@ -104,6 +121,8 @@ export function TerminalRightStats({
 
   const [jupiterQuote, setJupiterQuote] = useState<JupiterLiveQuote | null>(null);
   const [jupiterLoading, setJupiterLoading] = useState(false);
+  const [jupiterError, setJupiterError] = useState<string | null>(null);
+  const [quoteRetryTick, setQuoteRetryTick] = useState(0);
 
   const [swapSigning, setSwapSigning] = useState(false);
   const [swapStatus, setSwapStatus] = useState<{
@@ -114,6 +133,9 @@ export function TerminalRightStats({
 
   const [solanaIntel, setSolanaIntel] = useState<SolanaIntelPayload | null>(null);
   const [intelLoading, setIntelLoading] = useState(false);
+  const [intelError, setIntelError] = useState<string | null>(null);
+  const [intelRetryTick, setIntelRetryTick] = useState(0);
+  const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
 
   const poolAddress = poolDetail?.address ?? pool?.address ?? "";
   const baseMint = poolDetail?.baseToken.address ?? pool?.baseMint ?? "";
@@ -151,6 +173,7 @@ export function TerminalRightStats({
     const controller = new AbortController();
     const timer = setTimeout(() => {
       setJupiterLoading(true);
+      setJupiterError(null);
       const qs = new URLSearchParams({
         outputMint: baseMint,
         amountUsd: String(Math.round(parsedSwapAmount)),
@@ -159,12 +182,25 @@ export function TerminalRightStats({
       });
 
       fetch(`/api/jupiter-quote?${qs.toString()}`, { signal: controller.signal })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data: JupiterQuotePayload | null) => {
-          if (data?.quote) setJupiterQuote(data.quote);
+        .then(async (res) => {
+          const data = (await res.json()) as JupiterQuotePayload;
+          if (!res.ok || !data?.quote) {
+            throw new Error(data?.error || `HTTP ${res.status}`);
+          }
+          setJupiterQuote(data.quote);
+          setLastFetchedAt(Date.now());
         })
-        .catch(() => {
-          // Keep previous quote or fallback cleanly
+        .catch((err) => {
+          if ((err as { name?: string })?.name === "AbortError") return;
+          const msg =
+            err instanceof Error ? err.message : "Jupiter quote unavailable";
+          setJupiterError(msg);
+          if (quoteRetryTick > 0) {
+            toast.error(
+              t("Lỗi lấy báo giá Jupiter", "Jupiter quote failed"),
+              { description: msg }
+            );
+          }
         })
         .finally(() => {
           if (!controller.signal.aborted) setJupiterLoading(false);
@@ -175,7 +211,7 @@ export function TerminalRightStats({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [open, baseMint, parsedSwapAmount, reserveUsd, feeTierBps]);
+  }, [open, baseMint, parsedSwapAmount, reserveUsd, feeTierBps, quoteRetryTick, t]);
 
   // Live Solana RPC + CoinGecko Security Audit fetch
   useEffect(() => {
@@ -183,6 +219,7 @@ export function TerminalRightStats({
     const controller = new AbortController();
     const timer = setTimeout(() => {
       setIntelLoading(true);
+      setIntelError(null);
       const qs = new URLSearchParams({
         mint: baseMint,
         pool: poolAddress,
@@ -190,12 +227,23 @@ export function TerminalRightStats({
       });
 
       fetch(`/api/solana-intel?${qs.toString()}`, { signal: controller.signal })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data: SolanaIntelPayload | null) => {
-          if (data) setSolanaIntel(data);
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = (await res.json()) as SolanaIntelPayload;
+          setSolanaIntel(data);
+          setLastFetchedAt(Date.now());
         })
-        .catch(() => {
-          // Ignore transient fetch errors
+        .catch((err) => {
+          if ((err as { name?: string })?.name === "AbortError") return;
+          const msg =
+            err instanceof Error ? err.message : "Security audit unavailable";
+          setIntelError(msg);
+          if (intelRetryTick > 0) {
+            toast.error(
+              t("Lỗi kiểm tra bảo mật on-chain", "On-chain security check failed"),
+              { description: msg }
+            );
+          }
         })
         .finally(() => {
           if (!controller.signal.aborted) setIntelLoading(false);
@@ -206,29 +254,41 @@ export function TerminalRightStats({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [open, baseMint, poolAddress, baseSymbol]);
+  }, [open, baseMint, poolAddress, baseSymbol, intelRetryTick, t]);
 
   const handleCopy = async (text: string, key: "mint" | "pool") => {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
+      toast.success(
+        key === "mint"
+          ? t("Đã sao chép địa chỉ Mint", "Mint address copied")
+          : t("Đã sao chép địa chỉ Pool", "Pool address copied")
+      );
       setTimeout(() => setCopiedKey(null), 1500);
     } catch {
-      // Ignore clipboard failure
+      toast.error(t("Không thể sao chép địa chỉ", "Clipboard copy failed"));
     }
   };
 
   const canSignWithWallet = Boolean(
-    walletAddress && walletProvider?.signAndSendTransaction && baseMint && baseMint !== USDC_MINT
+    walletAddress &&
+      walletProvider?.signAndSendTransaction &&
+      baseMint &&
+      baseMint !== USDC_MINT
   );
 
   const handlePrepareAndSignSwap = async () => {
-    if (!walletAddress || !walletProvider?.signAndSendTransaction || !baseMint) return;
+    if (!walletAddress || !walletProvider?.signAndSendTransaction || !baseMint) {
+      return;
+    }
     setSwapSigning(true);
     setSwapStatus(null);
     try {
-      const amountRaw = String(Math.max(1_000_000, Math.round(parsedSwapAmount * 1_000_000)));
+      const amountRaw = String(
+        Math.max(1_000_000, Math.round(parsedSwapAmount * 1_000_000))
+      );
       const res = await fetch("/api/jupiter-swap", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -262,16 +322,19 @@ export function TerminalRightStats({
             ? String(signed.signature)
             : "";
 
+      const msg = signature
+        ? t(
+            "Đã gửi giao dịch lên Solana Mainnet",
+            "Transaction submitted to Solana Mainnet"
+          )
+        : t("Đã ký giao dịch trên ví", "Swap signed in wallet");
+
       setSwapStatus({
         kind: "success",
-        message: signature
-          ? t(
-              "Đã gửi giao dịch lên Solana Mainnet",
-              "Transaction submitted to Solana Mainnet"
-            )
-          : t("Đã ký giao dịch trên ví", "Swap signed in wallet"),
+        message: msg,
         signature: signature || undefined,
       });
+      toast.success(msg);
     } catch (err) {
       const msg =
         err instanceof Error
@@ -281,6 +344,9 @@ export function TerminalRightStats({
               "Swap cancelled or rejected in wallet"
             );
       setSwapStatus({ kind: "error", message: msg });
+      toast.error(t("Hoán đổi Jupiter thất bại", "Jupiter swap failed"), {
+        description: msg,
+      });
     } finally {
       setSwapSigning(false);
     }
@@ -302,7 +368,8 @@ export function TerminalRightStats({
   const buyPct = totalTxns > 0 ? (windowStats.buys / totalTxns) * 100 : 50;
 
   // Valuation metrics
-  const marketCapUsd = coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? null;
+  const marketCapUsd =
+    coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? null;
   const fdvUsd = coinOverview?.fdvUsd ?? poolDetail?.fdvUsd ?? pool?.fdvUsd ?? null;
   const vol24h = poolDetail?.volumeUsd.h24 ?? pool?.volume24hUsd ?? 0;
   const volToLiq = reserveUsd > 0 ? vol24h / reserveUsd : 0;
@@ -315,9 +382,54 @@ export function TerminalRightStats({
   const riskScore = solanaIntel?.riskScore ?? null;
   const isToken2022 = onChain?.tokenProgram === "token-2022";
   const mintAuth = onChain?.mintAuthority ?? coinOverview?.mintAuthority ?? null;
-  const freezeAuth = onChain?.freezeAuthority ?? coinOverview?.freezeAuthority ?? null;
+  const freezeAuth =
+    onChain?.freezeAuthority ?? coinOverview?.freezeAuthority ?? null;
   const permDelegate = onChain?.extensions?.permanentDelegate ?? null;
   const top10Pct = onChain?.top10SupplyPct ?? cgSafety?.top10HolderPct ?? null;
+
+  const effectiveUpdatedAt = updatedAt ?? lastFetchedAt;
+
+  const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
+    return [
+      {
+        label: "CoinGecko",
+        href: coingeckoUrl,
+        detail: t("Định giá, vốn hóa & nguồn cung", "Valuation, MCap & supply"),
+      },
+      {
+        label: "GeckoTerminal",
+        href: geckoTerminalUrl,
+        detail: t("Hoạt động mua/bán đa khung", "Multi-window buy/sell flow"),
+      },
+      {
+        label: "Solscan / Solana RPC",
+        href: solscanTokenUrl,
+        detail: t("Kiểm toán quyền Mint/Freeze & Token-2022", "Mint/Freeze & Token-2022 audit"),
+      },
+      {
+        label: "Jupiter v1",
+        href: jupiterSwapUrl,
+        detail: t("Báo giá định tuyến & hoán đổi", "Multi-hop quote & swap"),
+      },
+    ];
+  }, [coingeckoUrl, geckoTerminalUrl, solscanTokenUrl, jupiterSwapUrl, t]);
+
+  if (!pool && !poolDetail) {
+    return (
+      <aside
+        className={`${open ? "flex" : "hidden"} h-full ${
+          className ?? "w-[348px]"
+        } max-w-full shrink-0 flex-col border-l border-border bg-surface-1 p-3`}
+      >
+        <PanelState
+          status={error ? "error" : detailLoading ? "loading" : "empty"}
+          description={error ?? undefined}
+          updatedAt={effectiveUpdatedAt}
+          onRetry={onRetry}
+        />
+      </aside>
+    );
+  }
 
   return (
     <aside
@@ -325,28 +437,49 @@ export function TerminalRightStats({
         "Hoạt động thị trường, Định giá, Bảo mật và Hoán đổi Jupiter",
         "Market Activity, Valuation, Security Audit and Jupiter Swap"
       )}
-      className={`${
-        open ? "flex" : "hidden"
-      } h-full ${
+      className={`${open ? "flex" : "hidden"} h-full ${
         className ?? "w-[348px]"
-      } max-w-full shrink-0 flex-col justify-between gap-2 overflow-hidden border-l border-white/[0.07] bg-[#0b0c10] p-2.5`}
+      } daneon-scroll max-w-full shrink-0 flex-col gap-2.5 overflow-y-auto border-l border-border bg-surface-1 p-2.5`}
     >
-      {/* 1. HOẠT ĐỘNG THỊ TRƯỜNG (Compact 4-window strip + buy/sell bar + 1-line counts) */}
-      <section className="rounded-lg border border-white/[0.07] bg-[#0e1017] p-2.5">
-        <div className="mb-1.5 flex items-center justify-between">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-            {t("HOẠT ĐỘNG THỊ TRƯỜNG", "Market Activity")}
+      {/* Unified Header with Single Provenance Popover */}
+      <div className="flex shrink-0 items-center justify-between gap-2 px-0.5">
+        <span className="text-xs font-semibold text-zinc-100">
+          {t("Dòng lệnh & Hoán đổi", "Order-Flow & Swap")}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {(detailLoading || intelLoading || jupiterLoading) && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+          )}
+          <ProvenancePopover
+            sources={provenanceSources}
+            updatedAt={effectiveUpdatedAt}
+            isStale={isStale}
+          />
+        </div>
+      </div>
+
+      {error && (
+        <PanelState
+          status="error"
+          compact
+          description={error}
+          updatedAt={effectiveUpdatedAt}
+          onRetry={onRetry}
+        />
+      )}
+
+      {/* 1. HOẠT ĐỘNG THỊ TRƯỜNG */}
+      <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            {t("Hoạt động thị trường", "Market Activity")}
           </span>
-          <div className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums text-zinc-400">
-            {detailLoading && <Loader2 className="h-3 w-3 animate-spin text-sky-400" />}
-            <span>
-              {t("KL", "Vol")}{" "}
-              <strong className="font-semibold text-zinc-100">
-                {formatUsdCompact(windowVolume)}
-              </strong>
-            </span>
-            <ProvenanceBadge source="geckoterminal" href={geckoTerminalUrl} compact />
-          </div>
+          <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+            {t("KL", "Vol")}{" "}
+            <strong className="font-semibold text-zinc-100">
+              {formatUsdCompact(windowVolume)}
+            </strong>
+          </span>
         </div>
 
         {/* 4 Window Selector Strip (5M / 1H / 6H / 24H) */}
@@ -361,18 +494,18 @@ export function TerminalRightStats({
                 key={tab.key}
                 type="button"
                 onClick={() => setActiveWindow(tab.key)}
-                className={`nodrag nopan rounded border px-1 py-1 text-center transition ${
+                className={`nodrag nopan rounded-[var(--radius-control)] border px-1.5 py-1.5 text-center transition-colors ${
                   selected
-                    ? "border-sky-400/40 bg-sky-400/[0.09]"
-                    : "border-white/[0.05] bg-[#090a0f] hover:border-white/[0.12]"
+                    ? "border-border-focus bg-accent/10"
+                    : "border-border bg-surface-1 hover:border-border-focus/50"
                 }`}
               >
-                <div className="text-[9.5px] font-medium leading-none text-zinc-400">
+                <div className="text-[11px] font-medium leading-none text-zinc-400">
                   {tab.label}
                 </div>
                 <div
-                  className={`mt-1 font-mono text-[10.5px] font-semibold leading-none tabular-nums ${
-                    pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                  className={`mt-1 font-mono text-[11px] font-semibold leading-none tabular-nums ${
+                    pct >= 0 ? "text-up" : "text-down"
                   }`}
                 >
                   {formatSignedPct(pct)}
@@ -382,83 +515,79 @@ export function TerminalRightStats({
           })}
         </div>
 
-        {/* Slim Buy/Sell Bar + 1-Line Counts */}
-        <div className="mt-2 space-y-1">
-          <div className="flex h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+        {/* Slim Buy/Sell Bar + Counts */}
+        <div className="mt-2.5 space-y-1.5">
+          <div className="flex h-1.5 overflow-hidden rounded-full bg-surface-0">
             <div
-              className="bg-emerald-400/85 transition-all"
+              className="bg-up/85 transition-all"
               style={{ width: `${buyPct.toFixed(1)}%` }}
             />
             <div
-              className="bg-rose-400/85 transition-all"
+              className="bg-down/85 transition-all"
               style={{ width: `${(100 - buyPct).toFixed(1)}%` }}
             />
           </div>
-          <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
-            <span className="text-emerald-400">
+          <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+            <span className="text-up">
               {t("Mua", "Buys")} {windowStats.buys.toLocaleString("en-US")}
             </span>
-            <span className="text-zinc-500">
+            <span className="text-zinc-400">
               {totalTxns.toLocaleString("en-US")} {t("GD", "txns")}
-              {windowStats.uniqueTraders > 0
-                ? ` · ${windowStats.uniqueTraders.toLocaleString("en-US")} ${t("ví", "traders")}`
-                : ""}
             </span>
-            <span className="text-rose-400">
+            <span className="text-down">
               {t("Bán", "Sells")} {windowStats.sells.toLocaleString("en-US")}
             </span>
           </div>
         </div>
       </section>
 
-      {/* 2. ĐỊNH GIÁ & THANH KHOẢN (Compact 3×2 micro-grid + 1-line Mint/Pool copy & links) */}
-      <section className="rounded-lg border border-white/[0.07] bg-[#0e1017] p-2.5">
-        <div className="mb-1.5 flex items-center justify-between gap-1.5">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-            {t("ĐỊNH GIÁ & THANH KHOẢN", "Market & Valuation")}
+      {/* 2. ĐỊNH GIÁ & THANH KHOẢN */}
+      <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
+        <div className="mb-2 flex items-center justify-between gap-1.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            {t("Định giá & Thanh khoản", "Valuation & Liquidity")}
           </span>
-          <ProvenanceBadge source="coingecko" href={coingeckoUrl} compact />
         </div>
 
-        <div className="grid grid-cols-3 gap-1 font-mono text-[10.5px] tabular-nums">
-          <div className="rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <div className="truncate font-sans text-[9.5px] text-zinc-500">
-              {t("Vốn hóa", "Market Cap")}
+        <div className="grid grid-cols-3 gap-1.5 font-mono text-xs tabular-nums">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+            <div className="truncate font-sans text-[11px] text-zinc-500">
+              {t("Vốn hóa", "MCap")}
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {marketCapUsd !== null ? formatUsdCompact(marketCapUsd) : "—"}
             </div>
           </div>
-          <div className="rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <div className="truncate font-sans text-[9.5px] text-zinc-500">FDV</div>
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+            <div className="truncate font-sans text-[11px] text-zinc-500">FDV</div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {fdvUsd !== null ? formatUsdCompact(fdvUsd) : "—"}
             </div>
           </div>
-          <div className="rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <div className="truncate font-sans text-[9.5px] text-zinc-500">TVL</div>
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+            <div className="truncate font-sans text-[11px] text-zinc-500">TVL</div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
             </div>
           </div>
-          <div className="rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <div className="truncate font-sans text-[9.5px] text-zinc-500">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+            <div className="truncate font-sans text-[11px] text-zinc-500">
               {t("KL/TVL", "Vol/TVL")}
             </div>
-            <div className="mt-0.5 truncate font-semibold text-sky-300">
+            <div className="mt-0.5 truncate font-semibold text-accent">
               {volToLiq > 0 ? `${volToLiq.toFixed(2)}x` : "—"}
             </div>
           </div>
-          <div className="rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <div className="truncate font-sans text-[9.5px] text-zinc-500">
-              {t("Cung lưu hành", "Circ. Supply")}
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+            <div className="truncate font-sans text-[11px] text-zinc-500">
+              {t("Lưu hành", "Circ.")}
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-200">
               {formatCompactSupply(circulatingSupply)}
             </div>
           </div>
-          <div className="rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <div className="truncate font-sans text-[9.5px] text-zinc-500">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+            <div className="truncate font-sans text-[11px] text-zinc-500">
               {t("Tạo pool", "Created")}
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-200">
@@ -467,162 +596,139 @@ export function TerminalRightStats({
           </div>
         </div>
 
-        {/* 1-Line Mint/Pool Copy & Solscan/GeckoTerminal Links */}
-        <div className="mt-1.5 flex items-center justify-between gap-1 font-mono text-[9.5px]">
-          <div className="flex min-w-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => void handleCopy(baseMint, "mint")}
-              title={baseMint}
-              className="nodrag nopan inline-flex items-center gap-1 rounded border border-white/[0.06] bg-[#090a0f] px-1.5 py-0.5 text-zinc-300 transition hover:border-sky-400/40 hover:text-sky-300"
-            >
-              <span className="text-zinc-500">Mint</span>
-              <span>{shortAddr(baseMint)}</span>
-              {copiedKey === "mint" ? (
-                <Check className="h-2.5 w-2.5 text-emerald-400" />
-              ) : (
-                <Copy className="h-2.5 w-2.5 text-zinc-500" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopy(poolAddress, "pool")}
-              title={poolAddress}
-              className="nodrag nopan inline-flex items-center gap-1 rounded border border-white/[0.06] bg-[#090a0f] px-1.5 py-0.5 text-zinc-300 transition hover:border-sky-400/40 hover:text-sky-300"
-            >
-              <span className="text-zinc-500">Pool</span>
-              <span>{shortAddr(poolAddress)}</span>
-              {copiedKey === "pool" ? (
-                <Check className="h-2.5 w-2.5 text-emerald-400" />
-              ) : (
-                <Copy className="h-2.5 w-2.5 text-zinc-500" />
-              )}
-            </button>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1 font-sans">
-            <a
-              href={solscanTokenUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="nodrag nopan inline-flex items-center gap-0.5 rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
-            >
-              Solscan
-              <ExternalLink className="h-2.5 w-2.5" />
-            </a>
-            <a
-              href={geckoTerminalUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="GeckoTerminal"
-              className="nodrag nopan inline-flex items-center gap-0.5 rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-200"
-            >
-              GT
-              <ExternalLink className="h-2.5 w-2.5" />
-            </a>
-          </div>
+        {/* Mint / Pool Copy Row */}
+        <div className="mt-2 flex items-center gap-1.5 font-mono text-[11px]">
+          <button
+            type="button"
+            onClick={() => void handleCopy(baseMint, "mint")}
+            title={baseMint}
+            className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+          >
+            <span className="truncate">
+              <span className="text-zinc-500">Mint </span>
+              {shortAddr(baseMint)}
+            </span>
+            {copiedKey === "mint" ? (
+              <Check className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+            ) : (
+              <Copy className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopy(poolAddress, "pool")}
+            title={poolAddress}
+            className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+          >
+            <span className="truncate">
+              <span className="text-zinc-500">Pool </span>
+              {shortAddr(poolAddress)}
+            </span>
+            {copiedKey === "pool" ? (
+              <Check className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+            ) : (
+              <Copy className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
+            )}
+          </button>
         </div>
       </section>
 
-      {/* 3. BẢO MẬT ON-CHAIN SOLANA (Ultra-compact 2-row horizontal pill strip) */}
-      <section className="rounded-lg border border-white/[0.07] bg-[#0e1017] p-2">
-        <div className="mb-1.5 flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+      {/* 3. BẢO MẬT ON-CHAIN SOLANA */}
+      <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
+        <div className="mb-2 flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             {(riskScore ?? 80) < 50 ? (
-              <ShieldAlert className="h-3 w-3 text-rose-400" />
+              <ShieldAlert className="h-3.5 w-3.5 text-down" aria-hidden="true" />
             ) : (
-              <ShieldCheck className="h-3 w-3 text-emerald-400" />
+              <ShieldCheck className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
             )}
-            <span>{t("BẢO MẬT ON-CHAIN SOLANA", "Solana On-Chain Security")}</span>
+            <span>{t("Bảo mật On-Chain", "On-Chain Security")}</span>
           </div>
-          <div className="flex items-center gap-1.5">
-            {intelLoading && <Loader2 className="h-3 w-3 animate-spin text-sky-400" />}
-            <ProvenanceBadge source="solana-rpc" href={solscanTokenUrl} compact />
-          </div>
-        </div>
-
-        {/* Row 1: Điểm an toàn | Mint | Freeze */}
-        <div className="grid grid-cols-3 gap-1 font-mono text-[10px] tabular-nums">
-          <div className="flex items-center justify-between rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <span className="font-sans text-[9.5px] text-zinc-500">
-              {t("Điểm", "Score")}
-            </span>
+          {riskScore !== null && (
             <span
-              className={`font-semibold ${
-                riskScore === null
-                  ? "text-zinc-400"
-                  : riskScore >= 75
-                    ? "text-emerald-400"
-                    : riskScore >= 50
-                      ? "text-amber-300"
-                      : "text-rose-400"
+              className={`font-mono text-[11px] font-semibold tabular-nums ${
+                riskScore >= 75
+                  ? "text-zinc-100"
+                  : riskScore >= 50
+                    ? "text-amber-300"
+                    : "text-down"
               }`}
             >
-              {riskScore !== null ? `${riskScore}/100` : "—"}
+              {riskScore}/100
             </span>
-          </div>
-          <div className="flex items-center justify-between rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <span className="font-sans text-[9.5px] text-zinc-500">Mint</span>
-            <span className={mintAuth ? "text-amber-300" : "text-emerald-400"}>
-              {mintAuth ? t("Còn", "Active") : t("Hủy ✓", "Off ✓")}
-            </span>
-          </div>
-          <div className="flex items-center justify-between rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <span className="font-sans text-[9.5px] text-zinc-500">Freeze</span>
-            <span className={freezeAuth ? "text-amber-300" : "text-emerald-400"}>
-              {freezeAuth ? t("Còn", "Active") : t("Hủy ✓", "Off ✓")}
-            </span>
-          </div>
+          )}
         </div>
 
-        {/* Row 2: Token-2022 / SPL | Top 10 */}
-        <div className="mt-1 grid grid-cols-2 gap-1 font-mono text-[10px] tabular-nums">
-          <div className="flex items-center justify-between rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <span className="font-sans text-[9.5px] text-zinc-500">
-              {t("Chuẩn", "Standard")}
-            </span>
-            <span
-              className={
-                permDelegate
-                  ? "text-rose-400"
-                  : isToken2022
-                    ? "text-amber-300"
-                    : "text-sky-300"
-              }
-            >
-              {isToken2022
-                ? permDelegate
-                  ? "T-2022 · Del!"
-                  : "Token-2022"
-                : "SPL Token"}
-            </span>
-          </div>
-          <div className="flex items-center justify-between rounded border border-white/[0.05] bg-[#090a0f] px-1.5 py-1">
-            <span className="font-sans text-[9.5px] text-zinc-500">Top 10</span>
-            <span className={(top10Pct ?? 0) > 50 ? "text-rose-400" : "text-sky-300"}>
-              {top10Pct !== null ? `${top10Pct.toFixed(1)}%` : "—"}
-            </span>
-          </div>
-        </div>
+        {intelError ? (
+          <PanelState
+            status="error"
+            compact
+            title={t("Lỗi đọc bảo mật RPC", "RPC audit failed")}
+            description={intelError}
+            onRetry={() => setIntelRetryTick((v) => v + 1)}
+          />
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+              <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <span className="font-sans text-zinc-500">Mint</span>
+                <span className={mintAuth ? "text-amber-300" : "text-zinc-200"}>
+                  {mintAuth ? t("Còn", "Active") : t("Hủy", "Off")}
+                </span>
+              </div>
+              <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <span className="font-sans text-zinc-500">Freeze</span>
+                <span className={freezeAuth ? "text-amber-300" : "text-zinc-200"}>
+                  {freezeAuth ? t("Còn", "Active") : t("Hủy", "Off")}
+                </span>
+              </div>
+              <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <span className="font-sans text-zinc-500">
+                  {t("Chuẩn", "Std")}
+                </span>
+                <span
+                  className={
+                    permDelegate
+                      ? "text-down"
+                      : isToken2022
+                        ? "text-amber-300"
+                        : "text-zinc-200"
+                  }
+                >
+                  {isToken2022
+                    ? permDelegate
+                      ? "T-2022!"
+                      : "Token-2022"
+                    : "SPL"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
+                <span className="font-sans text-zinc-500">Top 10</span>
+                <span className={(top10Pct ?? 0) > 50 ? "text-down" : "text-zinc-200"}>
+                  {top10Pct !== null ? `${top10Pct.toFixed(1)}%` : "—"}
+                </span>
+              </div>
+            </div>
+          </>
+        )}
       </section>
 
-      {/* 4. HOÁN ĐỔI TRỰC TIẾP JUPITER (Compact amount + presets + output/slippage + CTA) */}
-      <section className="rounded-lg border border-white/[0.07] bg-[#0e1017] p-2.5">
-        <div className="mb-1.5 flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-            <Route className="h-3 w-3 text-sky-400" />
-            <span>{t("HOÁN ĐỔI TRỰC TIẾP JUPITER", "Jupiter Live Swap")}</span>
+      {/* 4. HOÁN ĐỔI TRỰC TIẾP JUPITER */}
+      <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
+        <div className="mb-2 flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            <Route className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+            <span>{t("Hoán đổi Jupiter", "Jupiter Live Swap")}</span>
           </div>
-          <div className="flex items-center gap-1.5">
-            {jupiterLoading && <Loader2 className="h-3 w-3 animate-spin text-sky-400" />}
-            <ProvenanceBadge source="jupiter" href={jupiterSwapUrl} compact />
-          </div>
+          {jupiterLoading && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+          )}
         </div>
 
         {/* Amount Input + Preset Pills */}
-        <div className="rounded border border-white/[0.07] bg-[#090a0f] p-1.5">
+        <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 p-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-mono text-[10px] text-zinc-500">
+            <span className="font-mono text-[11px] text-zinc-400">
               {t("TRẢ (USDC)", "PAY (USDC)")}
             </span>
             <input
@@ -633,10 +739,10 @@ export function TerminalRightStats({
               value={swapAmountInput}
               onChange={(e) => setSwapAmountInput(e.target.value)}
               aria-label={t("Số tiền hoán đổi (USD)", "Swap amount in USD")}
-              className="nodrag nopan w-24 bg-transparent text-right font-mono text-xs font-semibold tabular-nums text-white focus:outline-none"
+              className="nodrag nopan w-28 bg-transparent text-right font-mono text-sm font-semibold tabular-nums text-white focus:outline-none"
             />
           </div>
-          <div className="mt-1.5 grid grid-cols-4 gap-1">
+          <div className="mt-2 grid grid-cols-4 gap-1">
             {SWAP_PRESETS.map((amt) => {
               const active = Math.round(parsedSwapAmount) === amt;
               return (
@@ -644,10 +750,10 @@ export function TerminalRightStats({
                   key={amt}
                   type="button"
                   onClick={() => setSwapAmountInput(String(amt))}
-                  className={`nodrag nopan rounded py-0.5 font-mono text-[9.5px] tabular-nums transition ${
+                  className={`nodrag nopan rounded-[var(--radius-control)] py-1 font-mono text-[11px] tabular-nums transition-colors ${
                     active
-                      ? "bg-sky-400/20 text-sky-300"
-                      : "bg-white/[0.04] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200"
+                      ? "bg-accent/15 font-medium text-accent"
+                      : "bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
                   }`}
                 >
                   ${amt >= 1000 ? `${amt / 1000}K` : amt}
@@ -657,59 +763,74 @@ export function TerminalRightStats({
           </div>
         </div>
 
-        {/* Output + Slippage + Compact 1-line Route */}
-        <div className="mt-1.5 space-y-1 rounded border border-white/[0.05] bg-[#090a0f] px-2 py-1.5 font-mono text-[10px] tabular-nums">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-semibold text-emerald-400">
-              {t("Nhận", "Out")}{" "}
-              {typeof jupiterQuote?.outAmountUi === "number"
-                ? `${jupiterQuote.outAmountUi.toLocaleString("en-US", {
-                    maximumFractionDigits: 4,
-                  })} ${baseSymbol}`
-                : "—"}
-            </span>
-            <span
-              className={`shrink-0 ${
-                (jupiterQuote?.priceImpactPct ?? 0) < 0.5
-                  ? "text-emerald-400"
-                  : (jupiterQuote?.priceImpactPct ?? 0) < 2
-                    ? "text-amber-300"
-                    : "text-rose-400"
-              }`}
-            >
-              {t("Trượt", "Imp")}{" "}
-              {typeof jupiterQuote?.priceImpactPct === "number"
-                ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
-                : "—"}
-            </span>
-          </div>
+        {/* Output + Slippage + Compact Route (or Error PanelState) */}
+        <div className="mt-2">
+          {jupiterError ? (
+            <PanelState
+              status="error"
+              compact
+              title={t("Lỗi báo giá Jupiter", "Quote failed")}
+              description={jupiterError}
+              onRetry={() => setQuoteRetryTick((v) => v + 1)}
+            />
+          ) : (
+            <div className="space-y-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 font-mono text-[11px] tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-xs font-semibold text-zinc-100">
+                  {t("Nhận", "Out")}{" "}
+                  {typeof jupiterQuote?.outAmountUi === "number"
+                    ? `${jupiterQuote.outAmountUi.toLocaleString("en-US", {
+                        maximumFractionDigits: 4,
+                      })} ${baseSymbol}`
+                    : "—"}
+                </span>
+                <span
+                  className={`shrink-0 ${
+                    (jupiterQuote?.priceImpactPct ?? 0) < 0.5
+                      ? "text-zinc-300"
+                      : (jupiterQuote?.priceImpactPct ?? 0) < 2
+                        ? "text-amber-300"
+                        : "text-down"
+                  }`}
+                >
+                  {t("Trượt", "Imp")}{" "}
+                  {typeof jupiterQuote?.priceImpactPct === "number"
+                    ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
+                    : "—"}
+                </span>
+              </div>
 
-          <div className="flex items-center gap-1 overflow-hidden text-[9px] text-zinc-400">
-            <span className="shrink-0 rounded bg-white/[0.06] px-1 py-0 text-zinc-300">
-              USDC
-            </span>
-            <ArrowRight className="h-2.5 w-2.5 shrink-0 text-zinc-600" />
-            <span className="truncate rounded border border-sky-400/20 bg-sky-400/10 px-1 py-0 text-sky-200">
-              {jupiterQuote?.routePlan && jupiterQuote.routePlan.length > 0
-                ? jupiterQuote.routePlan
-                    .slice(0, 2)
-                    .map((h) => h.dexLabel)
-                    .join(" → ")
-                : (poolDetail?.dexName ?? pool?.dexName ?? t("Trực tiếp", "Direct"))}
-            </span>
-            <ArrowRight className="h-2.5 w-2.5 shrink-0 text-zinc-600" />
-            <span className="shrink-0 rounded bg-emerald-400/15 px-1 py-0 text-emerald-300">
-              {baseSymbol}
-            </span>
-          </div>
+              <div className="flex items-center gap-1 overflow-hidden text-[11px] text-zinc-400">
+                <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-zinc-300">
+                  USDC
+                </span>
+                <ArrowRight className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
+                <span className="truncate rounded border border-border bg-surface-2 px-1.5 py-0.5 text-accent">
+                  {jupiterQuote?.routePlan && jupiterQuote.routePlan.length > 0
+                    ? jupiterQuote.routePlan
+                        .slice(0, 2)
+                        .map((h) => h.dexLabel)
+                        .join(" → ")
+                    : (poolDetail?.dexName ??
+                        pool?.dexName ??
+                        t("Trực tiếp", "Direct"))}
+                </span>
+                <ArrowRight className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
+                <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-zinc-100">
+                  {baseSymbol}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
 
         {swapStatus && (
           <div
-            className={`mt-1.5 flex items-center justify-between gap-1.5 rounded border px-2 py-1 text-[9.5px] ${
+            role={swapStatus.kind === "error" ? "alert" : "status"}
+            className={`mt-2 flex items-center justify-between gap-1.5 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
               swapStatus.kind === "success"
-                ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
-                : "border-rose-400/25 bg-rose-500/10 text-rose-200"
+                ? "border-border-focus bg-accent/10 text-zinc-100"
+                : "border-down/30 bg-down/10 text-red-200"
             }`}
           >
             <span className="truncate">{swapStatus.message}</span>
@@ -718,31 +839,31 @@ export function TerminalRightStats({
                 href={`https://solscan.io/tx/${swapStatus.signature}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="nodrag nopan inline-flex shrink-0 items-center gap-0.5 font-mono text-sky-300 underline"
+                className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
               >
-                Solscan <ExternalLink className="h-2.5 w-2.5" />
+                Solscan <ExternalLink className="h-3 w-3" aria-hidden="true" />
               </a>
             )}
           </div>
         )}
 
         {/* Action CTA Row */}
-        <div className="mt-1.5 flex items-center gap-1.5">
+        <div className="mt-2 flex items-center gap-1.5">
           {canSignWithWallet ? (
             <button
               type="button"
               disabled={swapSigning || jupiterLoading}
               onClick={() => void handlePrepareAndSignSwap()}
-              className="nodrag nopan inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-emerald-400 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-950 transition hover:bg-emerald-300 disabled:opacity-60"
+              className="nodrag nopan inline-flex flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-accent/90 disabled:opacity-60"
             >
               {swapSigning ? (
                 <>
-                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   <span>{t("Đang ký...", "Signing...")}</span>
                 </>
               ) : (
                 <>
-                  <Wallet className="h-3 w-3" />
+                  <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("Ký Swap Jupiter", "Sign Swap")}</span>
                 </>
               )}
@@ -751,9 +872,9 @@ export function TerminalRightStats({
             <button
               type="button"
               onClick={onOpenWalletConnect}
-              className="nodrag nopan inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-white/[0.09] bg-white/[0.04] px-2 py-1.5 text-[10.5px] font-medium text-zinc-200 transition hover:border-sky-400/35 hover:bg-sky-400/10 hover:text-sky-200"
+              className="nodrag nopan inline-flex flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-white"
             >
-              <Wallet className="h-3 w-3 text-sky-400" />
+              <Wallet className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
               <span>{t("Kết nối ví", "Connect Wallet")}</span>
             </button>
           ) : null}
@@ -762,14 +883,16 @@ export function TerminalRightStats({
             href={jupiterSwapUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className={`nodrag nopan inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1.5 text-[10.5px] font-semibold transition ${
+            className={`nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-semibold transition-colors ${
               canSignWithWallet
-                ? "border border-white/[0.08] bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08]"
-                : "flex-1 bg-sky-400 text-zinc-950 hover:bg-sky-300"
+                ? "border border-border bg-surface-1 text-zinc-200 hover:border-border-focus hover:bg-surface-3"
+                : "flex-1 bg-accent text-zinc-950 hover:bg-accent/90"
             }`}
           >
-            <span>{canSignWithWallet ? "Jupiter" : t("Mở trên Jupiter", "Open Jupiter")}</span>
-            <ExternalLink className="h-3 w-3" />
+            <span>
+              {canSignWithWallet ? "Jupiter" : t("Mở Jupiter", "Open Jupiter")}
+            </span>
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
           </a>
         </div>
       </section>
