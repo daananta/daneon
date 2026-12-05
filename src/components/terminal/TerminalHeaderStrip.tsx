@@ -174,13 +174,16 @@ export function TerminalHeaderStrip({
 
   return (
     <div
-      className={`@container flex shrink-0 items-center justify-between gap-x-3 gap-y-1.5 border-b border-border bg-surface-1 px-3.5 py-2 ${
-        inCanvas ? "cursor-grab select-none active:cursor-grabbing" : "flex-wrap px-4 py-2.5"
+      className={`@container flex shrink-0 items-center justify-between gap-x-3 gap-y-1 border-b border-border bg-surface-1 px-3 py-1.5 ${
+        inCanvas ? "cursor-grab select-none active:cursor-grabbing" : "flex-wrap"
       }`}
     >
-      {/* Left: Avatar + Pair + Rank + DEX/Fee + Watchlist Star + Hero Live Price */}
-      <div className="flex min-w-0 items-center gap-2.5">
-        <div className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-surface-2">
+      {/* Left: Compact Single-Row Avatar + Pair + Rank + Star + DEX/Fee + Live Price */}
+      <div className="flex min-w-0 items-center gap-2">
+        <div
+          title={tokenName}
+          className="relative flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-surface-2"
+        >
           {showImage && imageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -192,72 +195,69 @@ export function TerminalHeaderStrip({
               className="h-full w-full object-cover"
             />
           ) : (
-            <span className="font-mono text-[11px] font-semibold text-accent">
+            <span className="font-mono text-[10px] font-semibold text-accent">
               {baseSymbol.slice(0, 3).toUpperCase()}
             </span>
           )}
         </div>
 
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <h1 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
-              {baseSymbol}
-              <span className="font-normal text-zinc-500"> / {quoteSymbol}</span>
-            </h1>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h1
+            title={tokenName}
+            className="truncate text-sm font-semibold tracking-tight text-zinc-100"
+          >
+            {baseSymbol}
+            <span className="font-normal text-zinc-500">/{quoteSymbol}</span>
+          </h1>
 
-            {rank !== null && rank > 0 && (
-              <span className="rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-zinc-300">
-                #{rank}
-              </span>
-            )}
+          {rank !== null && rank > 0 && (
+            <span className="rounded-[var(--radius-control)] bg-surface-2 px-1 py-0.5 font-mono text-[10px] font-medium leading-none tabular-nums text-zinc-400">
+              #{rank}
+            </span>
+          )}
 
-            <UiTooltip
-              content={
+          <UiTooltip
+            content={
+              isWatchlisted
+                ? t("Bỏ khỏi danh sách theo dõi", "Remove from Watchlist")
+                : t("Thêm vào danh sách theo dõi", "Add to Watchlist")
+            }
+          >
+            <button
+              type="button"
+              onClick={onToggleWatchlist}
+              aria-label={
                 isWatchlisted
                   ? t("Bỏ khỏi danh sách theo dõi", "Remove from Watchlist")
                   : t("Thêm vào danh sách theo dõi", "Add to Watchlist")
               }
+              className={`nodrag nopan rounded p-0.5 transition-colors ${
+                isWatchlisted
+                  ? "text-amber-400 hover:text-amber-300"
+                  : "text-zinc-500 hover:text-zinc-200"
+              }`}
             >
-              <button
-                type="button"
-                onClick={onToggleWatchlist}
-                aria-label={
-                  isWatchlisted
-                    ? t("Bỏ khỏi danh sách theo dõi", "Remove from Watchlist")
-                    : t("Thêm vào danh sách theo dõi", "Add to Watchlist")
-                }
-                className={`nodrag nopan rounded p-0.5 transition-colors ${
-                  isWatchlisted
-                    ? "text-amber-400 hover:text-amber-300"
-                    : "text-zinc-500 hover:text-zinc-200"
-                }`}
-              >
-                <Star
-                  className={`h-3.5 w-3.5 ${isWatchlisted ? "fill-amber-400" : ""}`}
-                  aria-hidden="true"
-                />
-              </button>
-            </UiTooltip>
-          </div>
+              <Star
+                className={`h-3.5 w-3.5 ${isWatchlisted ? "fill-amber-400" : ""}`}
+                aria-hidden="true"
+              />
+            </button>
+          </UiTooltip>
 
-          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500">
-            <span className="max-w-[120px] truncate text-zinc-400">{tokenName}</span>
-            <span className="text-zinc-700">·</span>
-            <span className="rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400">
-              {shortenDex(dexName)} · {feePctLabel}
-            </span>
-          </div>
+          <span className="hidden @[560px]:inline-flex rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] leading-none text-zinc-400">
+            {shortenDex(dexName)} · {feePctLabel}
+          </span>
         </div>
 
         {/* Hero Live Price + 24h % Pill */}
-        <div className="ml-1 flex items-center gap-2 border-l border-border pl-3">
+        <div className="ml-0.5 flex items-center gap-1.5 border-l border-border pl-2.5">
           {priceUsd > 0 ? (
             <>
               <div className="flex items-center gap-1.5">
                 {hasLiveTick && (
                   <span
                     aria-hidden="true"
-                    className={`h-2 w-2 shrink-0 animate-pulse rounded-full ${
+                    className={`h-1.5 w-1.5 shrink-0 animate-pulse rounded-full ${
                       liveTickDirection === "down"
                         ? "bg-down"
                         : liveTickDirection === "up"
@@ -267,7 +267,7 @@ export function TerminalHeaderStrip({
                   />
                 )}
                 <span
-                  className={`font-mono text-xl font-bold tracking-tight tabular-nums transition-colors duration-200 ${
+                  className={`font-mono text-base font-bold leading-none tracking-tight tabular-nums transition-colors duration-200 ${
                     hasLiveTick && liveTickDirection === "up"
                       ? "text-up"
                       : hasLiveTick && liveTickDirection === "down"
@@ -279,7 +279,7 @@ export function TerminalHeaderStrip({
                 </span>
               </div>
               <span
-                className={`rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums ${
+                className={`rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tabular-nums ${
                   isPositive ? "bg-up/12 text-up" : "bg-down/12 text-down"
                 }`}
               >
@@ -287,7 +287,7 @@ export function TerminalHeaderStrip({
               </span>
             </>
           ) : (
-            <div className="h-6 w-24 animate-pulse rounded bg-surface-2" />
+            <div className="h-5 w-20 animate-pulse rounded bg-surface-2" />
           )}
         </div>
       </div>
@@ -295,44 +295,44 @@ export function TerminalHeaderStrip({
       {/* Right KPI Strip + Provenance Popover + Controls */}
       <div className="flex shrink-0 items-center gap-x-3 gap-y-1">
         {!compact && (
-          <div className="hidden @[640px]:flex items-center gap-3 text-xs tabular-nums">
+          <div className="hidden @[640px]:flex items-center gap-3 leading-tight tabular-nums">
             <div className="hidden @[860px]:block">
-              <div className="text-[11px] text-zinc-500">
+              <div className="text-[10px] text-zinc-500">
                 {t("Cao 24h", "24h High")}
               </div>
-              <div className="font-mono text-xs text-zinc-200">
+              <div className="font-mono text-[11px] font-medium text-zinc-200">
                 {high24h !== null ? formatTokenPrice(high24h) : loading ? "…" : "—"}
               </div>
             </div>
             <div className="hidden @[860px]:block">
-              <div className="text-[11px] text-zinc-500">
+              <div className="text-[10px] text-zinc-500">
                 {t("Thấp 24h", "24h Low")}
               </div>
-              <div className="font-mono text-xs text-zinc-200">
+              <div className="font-mono text-[11px] font-medium text-zinc-200">
                 {low24h !== null ? formatTokenPrice(low24h) : loading ? "…" : "—"}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-zinc-500">
+              <div className="text-[10px] text-zinc-500">
                 {t("KL 24h", "24h Vol")}
               </div>
-              <div className="font-mono text-xs text-zinc-200">
+              <div className="font-mono text-[11px] font-medium text-zinc-200">
                 {volume24h > 0 ? formatUsdCompact(volume24h) : "—"}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-zinc-500">
+              <div className="text-[10px] text-zinc-500">
                 {t("Thanh khoản", "Liquidity")}
               </div>
-              <div className="font-mono text-xs text-zinc-200">
+              <div className="font-mono text-[11px] font-medium text-zinc-200">
                 {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-zinc-500">
+              <div className="text-[10px] text-zinc-500">
                 {marketCapUsd !== null ? t("Vốn hóa", "MCap") : "FDV"}
               </div>
-              <div className="font-mono text-xs text-zinc-200">
+              <div className="font-mono text-[11px] font-medium text-zinc-200">
                 {marketCapUsd !== null
                   ? formatUsdCompact(marketCapUsd)
                   : fdvUsd !== null

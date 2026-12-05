@@ -526,9 +526,9 @@ export function ComparePanel({
       data-panel-mode={mode}
       className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
     >
-      {/* Clean Neutral Header Bar */}
+      {/* Clean Compact Header Bar */}
       <div
-        className={`flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 ${
+        className={`flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2/80 px-3 ${
           mode === "board" ? "cursor-grab active:cursor-grabbing" : ""
         }`}
       >

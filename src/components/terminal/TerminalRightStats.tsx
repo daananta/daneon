@@ -1065,60 +1065,80 @@ export function TerminalRightStats({
       )}
       className={`${open ? "flex" : "hidden"} h-full ${
         className ?? "w-[348px]"
-      } daneon-scroll max-w-full shrink-0 flex-col gap-2.5 overflow-y-auto border-l border-border bg-surface-1 p-2.5`}
+      } max-w-full shrink-0 flex-col overflow-hidden bg-surface-1`}
     >
-      {error && (
-        <PanelState
-          status="error"
-          compact
-          description={error}
-          updatedAt={effectiveUpdatedAt}
-          onRetry={onRetry}
-        />
-      )}
+      {/* Full-bleed 36px Header Bar — aligns pixel-for-pixel with Dockview tab strip & AI sidebar */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0/80 px-3">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Route className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+          <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">
+            {t("Hoán đổi Jupiter", "Jupiter Swap")}
+          </span>
+          {(jupiterLoading || detailLoading || intelLoading) && (
+            <Loader2
+              className="h-3 w-3 shrink-0 animate-spin text-accent"
+              aria-hidden="true"
+            />
+          )}
+        </div>
 
-      {/* RISK GUARD ALERT — rendered ONLY when unsafe or warning conditions are detected */}
-      {hasRiskWarnings && (
-        <section
-          data-testid="pretrade-verdict-card"
-          className={`rounded-[var(--radius-panel)] border p-2.5 ${riskCardClass}`}
-        >
-          {/* Risk Header + Score + Single Provenance Popover */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-xs font-bold tracking-wide ${riskBadgeClass}`}
-              >
-                {isHighRisk ? (
-                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                ) : (
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                )}
-                <span>{riskLabel}</span>
-              </span>
-              <span
-                className={`font-mono text-xs font-semibold tabular-nums ${
-                  isHighRisk ? "text-down" : "text-amber-300"
-                }`}
-              >
-                {verdict.score}/100
-              </span>
-            </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {swapMode === "demo" && (
+            <span
+              data-testid="swap-demo-tag"
+              className="rounded-[var(--radius-control)] border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-accent"
+            >
+              Demo
+            </span>
+          )}
+          <ProvenancePopover
+            sources={provenanceSources}
+            updatedAt={effectiveUpdatedAt}
+            isStale={isStale}
+          />
+        </div>
+      </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
-              {(detailLoading || intelLoading) && (
-                <Loader2
-                  className="h-3.5 w-3.5 animate-spin text-accent"
-                  aria-hidden="true"
-                />
-              )}
-              <ProvenancePopover
-                sources={provenanceSources}
-                updatedAt={effectiveUpdatedAt}
-                isStale={isStale}
-              />
+      {/* Scrollable Body — flat, unboxed terminal density */}
+      <div className="daneon-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
+        {error && (
+          <PanelState
+            status="error"
+            compact
+            description={error}
+            updatedAt={effectiveUpdatedAt}
+            onRetry={onRetry}
+          />
+        )}
+
+        {/* RISK GUARD ALERT — rendered ONLY when unsafe or warning conditions are detected */}
+        {hasRiskWarnings && (
+          <section
+            data-testid="pretrade-verdict-card"
+            className={`rounded-[var(--radius-panel)] border p-2.5 ${riskCardClass}`}
+          >
+            {/* Risk Header + Score */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-xs font-bold tracking-wide ${riskBadgeClass}`}
+                >
+                  {isHighRisk ? (
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{riskLabel}</span>
+                </span>
+                <span
+                  className={`font-mono text-xs font-semibold tabular-nums ${
+                    isHighRisk ? "text-down" : "text-amber-300"
+                  }`}
+                >
+                  {verdict.score}/100
+                </span>
+              </div>
             </div>
-          </div>
 
           {/* Collapsible Unsafe Conditions Summary (ONLY fail/warn checks) */}
           <details
@@ -1238,43 +1258,12 @@ export function TerminalRightStats({
         </section>
       )}
 
-      {/* CARD 2: HOÁN ĐỔI JUPITER (CHẾ ĐỘ DEMO / VÍ THẬT) */}
-      <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            <Route className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-            <span>{t("Hoán đổi Jupiter", "Jupiter Swap")}</span>
-            {(jupiterLoading ||
-              (!hasRiskWarnings && (detailLoading || intelLoading))) && (
-              <Loader2
-                className="h-3 w-3 animate-spin text-accent"
-                aria-hidden="true"
-              />
-            )}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            {swapMode === "demo" && (
-              <span
-                data-testid="swap-demo-tag"
-                className="rounded-[var(--radius-control)] border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent"
-              >
-                Demo
-              </span>
-            )}
-            {!hasRiskWarnings && (
-              <ProvenancePopover
-                sources={provenanceSources}
-                updatedAt={effectiveUpdatedAt}
-                isStale={isStale}
-              />
-            )}
-          </div>
-        </div>
+      {/* SWAP FORM (CHẾ ĐỘ DEMO / VÍ THẬT) — clean unboxed terminal section */}
+      <section className="space-y-2">
 
         {/* Clean Exchange-Grade Buy / Sell Tabs in Demo Mode */}
         {swapMode === "demo" && (
-          <div className="nodrag nopan mb-2 grid grid-cols-2 gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 p-0.5 text-xs font-semibold">
+          <div className="nodrag nopan grid grid-cols-2 gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-xs font-semibold">
             <button
               type="button"
               data-testid="paper-side-buy"
@@ -1317,7 +1306,7 @@ export function TerminalRightStats({
 
         {/* Amount Input Box: Buy (USDC) OR Paper Sell (Token) */}
         {swapMode === "demo" && paperSide === "sell" ? (
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 p-2 transition-colors focus-within:border-border-focus">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-2/80 p-2 transition-colors focus-within:border-border-focus">
             <div className="flex items-center justify-between gap-2">
               <span className="font-mono text-[11px] text-zinc-400">
                 {t(`BÁN (${baseSymbol})`, `SELL (${baseSymbol})`)}
@@ -1362,7 +1351,7 @@ export function TerminalRightStats({
                         : Number(((heldActivePosition.amount * pct) / 100).toFixed(6));
                     setPaperSellAmountInput(String(qty));
                   }}
-                  className="nodrag nopan rounded-[var(--radius-control)] bg-surface-2 py-1 font-mono text-[11px] tabular-nums text-zinc-300 transition-colors hover:bg-surface-3 hover:text-zinc-100 disabled:opacity-40"
+                  className="nodrag nopan rounded-[var(--radius-control)] border border-border/70 bg-surface-1 py-1 font-mono text-[11px] tabular-nums text-zinc-300 transition-colors hover:bg-surface-3 hover:text-zinc-100 disabled:opacity-40"
                 >
                   {pct}%
                 </button>
@@ -1371,7 +1360,7 @@ export function TerminalRightStats({
           </div>
         ) : (
           <div
-            className={`rounded-[var(--radius-control)] border bg-surface-1 p-2 transition-all focus-within:border-border-focus ${
+            className={`rounded-[var(--radius-control)] border bg-surface-2/80 p-2 transition-all focus-within:border-border-focus ${
               prefillFlash
                 ? "border-accent ring-1 ring-accent/50"
                 : "border-border"
@@ -1421,10 +1410,10 @@ export function TerminalRightStats({
                           setSwapAmountInput(String(amt));
                           setPaperDangerConfirmScope(null);
                         }}
-                        className={`nodrag nopan rounded-[var(--radius-control)] py-1 font-mono text-[11px] tabular-nums transition-colors ${
+                        className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
                           active
-                            ? "bg-accent/15 font-medium text-accent"
-                            : "bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
+                            ? "border-accent/40 bg-accent/15 font-medium text-accent"
+                            : "border-border/70 bg-surface-1 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
                         }`}
                       >
                         ${amt}
@@ -1441,7 +1430,7 @@ export function TerminalRightStats({
                       setSwapAmountInput(String(maxUsdc));
                       setPaperDangerConfirmScope(null);
                     }}
-                    className="nodrag nopan rounded-[var(--radius-control)] bg-surface-2 py-1 font-mono text-[11px] text-zinc-300 transition-colors hover:bg-surface-3 hover:text-accent"
+                    className="nodrag nopan rounded-[var(--radius-control)] border border-border/70 bg-surface-1 py-1 font-mono text-[11px] text-zinc-300 transition-colors hover:bg-surface-3 hover:text-accent"
                   >
                     Max
                   </button>
@@ -1454,10 +1443,10 @@ export function TerminalRightStats({
                       key={amt}
                       type="button"
                       onClick={() => setSwapAmountInput(String(amt))}
-                      className={`nodrag nopan rounded-[var(--radius-control)] py-1 font-mono text-[11px] tabular-nums transition-colors ${
+                      className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
                         active
-                          ? "bg-accent/15 font-medium text-accent"
-                          : "bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
+                          ? "border-accent/40 bg-accent/15 font-medium text-accent"
+                          : "border-border/70 bg-surface-1 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
                       }`}
                     >
                       ${amt >= 1000 ? `${amt / 1000}K` : amt}
@@ -1481,7 +1470,7 @@ export function TerminalRightStats({
                 onRetry={() => setQuoteRetryTick((v) => v + 1)}
               />
             ) : (
-              <div className="space-y-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 font-mono text-[11px] tabular-nums">
+              <div className="space-y-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2/70 px-2.5 py-2 font-mono text-[11px] tabular-nums">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-xs font-semibold text-zinc-100">
                     {t("Nhận", "Out")}{" "}
@@ -1786,7 +1775,7 @@ export function TerminalRightStats({
         {swapMode === "demo" && (
           <div
             data-testid="paper-portfolio-card"
-            className="mt-2.5 space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-1 p-2"
+            className="space-y-2 border-t border-border pt-2.5"
           >
             <div className="flex items-center justify-between gap-1.5">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -1799,11 +1788,11 @@ export function TerminalRightStats({
                     data-testid="sidebar-open-portfolio-btn"
                     onClick={onOpenPortfolioTab}
                     title={t("Mở tab Danh mục đầy đủ", "Open full Portfolio tab")}
-                    className="nodrag nopan inline-flex items-center gap-1 rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/20"
+                    className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/35 bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/20"
                   >
                     <PieChart className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span className="whitespace-nowrap">
-                      {t("Mở tab Danh mục", "Portfolio Tab")}
+                      {t("Danh mục", "Portfolio")}
                     </span>
                   </button>
                 )}
@@ -1812,7 +1801,7 @@ export function TerminalRightStats({
                   data-testid="paper-reset-btn"
                   onClick={handleResetPaperWallet}
                   title={t("Đặt lại về $1,000 USDC", "Reset to $1,000 USDC")}
-                  className="nodrag nopan inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+                  className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
                 >
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
                   <span>{t("Đặt lại", "Reset")}</span>
@@ -2316,6 +2305,7 @@ export function TerminalRightStats({
           </div>
         </details>
       </section>
+      </div>
     </aside>
   );
 }

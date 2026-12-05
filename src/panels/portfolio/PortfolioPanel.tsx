@@ -337,7 +337,7 @@ export function PortfolioPanel({
       className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
     >
       {/* Top Header Bar */}
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/80 px-3 py-1">
         <div className="flex min-w-0 items-center gap-2">
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-3 text-accent">
             <PieChartIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -551,7 +551,7 @@ export function PortfolioPanel({
               <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
                 <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-zinc-400">
                   <span className="truncate">
-                    {t("Tập trung & Rủi ro", "Concentration / Risk")}
+                    {t("Rủi ro tập trung", "Concentration Risk")}
                   </span>
                   <span
                     className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] font-semibold ${riskBadgeMeta.pill}`}

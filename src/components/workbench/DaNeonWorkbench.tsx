@@ -1585,8 +1585,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
   return (
     <div className="flex h-dvh w-screen flex-col overflow-hidden bg-surface-0 text-zinc-100">
-      {/* Ultra-Clean 3-Zone Top Bar (48px) */}
-      <header className="relative z-30 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface-1 px-3">
+      {/* Ultra-Clean 3-Zone Top Bar (44px) */}
+      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface-1 px-3">
         {/* Zone 1 (Left): Brand + Coin Picker (⌘K) */}
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex shrink-0 items-center gap-1.5">
@@ -1682,7 +1682,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
                 }
               }}
               aria-pressed={locale === "vi"}
-              className={`h-7 rounded-[var(--radius-control)] px-2 transition ${
+              className={`inline-flex h-full items-center rounded-[calc(var(--radius-control)-2px)] px-2 transition ${
                 locale === "vi"
                   ? "bg-surface-3 text-accent"
                   : "text-zinc-400 hover:text-zinc-100"
@@ -1699,7 +1699,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
                 }
               }}
               aria-pressed={locale === "en"}
-              className={`h-7 rounded-[var(--radius-control)] px-2 transition ${
+              className={`inline-flex h-full items-center rounded-[calc(var(--radius-control)-2px)] px-2 transition ${
                 locale === "en"
                   ? "bg-surface-3 text-accent"
                   : "text-zinc-400 hover:text-zinc-100"

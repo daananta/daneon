@@ -6,8 +6,10 @@ import {
   ArrowLeftRight,
   ArrowUp,
   ArrowUpDown,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ExternalLink,
   Filter,
   Layers,
@@ -50,6 +52,10 @@ export interface TerminalBottomTabsProps {
   onRetry?: () => void;
   compact?: boolean;
   error?: string | null;
+  collapsed?: boolean;
+  snapStage?: "compact" | "normal" | "tall";
+  onSnap?: () => void;
+  onExpandRequest?: () => void;
 }
 
 type BottomTabKey = "transactions" | "holders" | "pools";
@@ -208,6 +214,10 @@ export function TerminalBottomTabs({
   isStale = false,
   onRetry,
   error: externalError = null,
+  collapsed = false,
+  snapStage = "normal",
+  onSnap,
+  onExpandRequest,
 }: TerminalBottomTabsProps) {
   const { locale, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<BottomTabKey>("transactions");
@@ -515,25 +525,176 @@ export function TerminalBottomTabs({
   const nextLabel = t("Trang sau", "Next page");
   const activePoolError = externalError || poolDataError;
 
+  const isTallSnap = snapStage === "tall";
+  const snapLabel = isTallSnap
+    ? t("Thu gọn bảng dữ liệu", "Collapse market data")
+    : snapStage === "compact"
+      ? t("Mở rộng bảng dữ liệu", "Expand market data")
+      : t("Phóng to bảng dữ liệu", "Maximize market data");
+
+  const renderInlineTabControls = (compactMode: boolean) => {
+    if (activeTab === "transactions") {
+      return (
+        <>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {(
+              [
+                { key: "all", label: t("Tất cả", "All") },
+                { key: "buy", label: t("Mua", "Buys") },
+                { key: "sell", label: t("Bán", "Sells") },
+                {
+                  key: "whale",
+                  label: compactMode
+                    ? t("Cá voi", "Whales")
+                    : t("Cá voi ≥$10K", "Whales ≥$10K"),
+                },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setTradeFilter(item.key)}
+                className={`nodrag nopan shrink-0 whitespace-nowrap rounded-[var(--radius-control)] px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  tradeFilter === item.key
+                    ? "bg-accent/15 text-accent"
+                    : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div className="relative flex items-center">
+              <Filter
+                className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={walletFilter}
+                onChange={(e) => setWalletFilter(e.target.value)}
+                placeholder={t("Lọc ví...", "Filter wallet")}
+                className={`nodrag nopan h-6 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none ${
+                  compactMode ? "w-28 @[1040px]:w-36" : "w-36 sm:w-44"
+                }`}
+              />
+              {walletFilter && (
+                <button
+                  type="button"
+                  onClick={() => setWalletFilter("")}
+                  aria-label={t("Xóa bộ lọc", "Clear filter")}
+                  className="nodrag nopan absolute right-1.5 text-zinc-400 hover:text-zinc-100"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <CompactPagination
+              page={tradesPage}
+              totalPages={tradesTotalPages}
+              onPrev={() => goToPage(tradesPage - 1, tradesTotalPages)}
+              onNext={() => goToPage(tradesPage + 1, tradesTotalPages)}
+              prevLabel={prevLabel}
+              nextLabel={nextLabel}
+            />
+          </div>
+        </>
+      );
+    }
+
+    if (activeTab === "holders") {
+      return (
+        <>
+          <div className="flex min-w-0 items-center gap-2 text-[11px]">
+            {baseMint === NATIVE_WSOL_MINT ? (
+              <span className="truncate text-zinc-400">
+                {t("Kho wSOL Top 10:", "Top-10 wSOL:")}{" "}
+                <span className="font-mono font-semibold tabular-nums text-accent">
+                  {top10HolderPct.toFixed(1)}%
+                </span>
+              </span>
+            ) : (
+              <span className="truncate text-zinc-400">
+                {t("Top 10:", "Top 10:")}{" "}
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    top10HolderPct >= 55
+                      ? "text-down"
+                      : top10HolderPct >= 35
+                        ? "text-amber-300"
+                        : "text-zinc-100"
+                  }`}
+                >
+                  {top10HolderPct.toFixed(2)}%
+                </span>
+              </span>
+            )}
+          </div>
+
+          <CompactPagination
+            page={holdersPage}
+            totalPages={holdersTotalPages}
+            onPrev={() => goToPage(holdersPage - 1, holdersTotalPages)}
+            onNext={() => goToPage(holdersPage + 1, holdersTotalPages)}
+            prevLabel={prevLabel}
+            nextLabel={nextLabel}
+          />
+        </>
+      );
+    }
+
+    return (
+      <>
+        <span className="truncate text-[11px] text-zinc-400">
+          {t(
+            `Pool thanh khoản ${baseSymbol} (${sortedPools.length})`,
+            `${baseSymbol} DEX pools (${sortedPools.length})`
+          )}
+        </span>
+
+        <CompactPagination
+          page={poolsPage}
+          totalPages={poolsTotalPages}
+          onPrev={() => goToPage(poolsPage - 1, poolsTotalPages)}
+          onNext={() => goToPage(poolsPage + 1, poolsTotalPages)}
+          prevLabel={prevLabel}
+          nextLabel={nextLabel}
+        />
+      </>
+    );
+  };
+
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-surface-1">
-      {/* Tab Navigation Strip — 3 focused Solana tabs, crisp & unclipped at any width */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-1 px-2.5">
+    <div className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1">
+      {/* Unified Single-Row 36px Market Data Toolbar (Tabs + Inline Filters + Utilities + Snap Chevron) */}
+      <div
+        className={`flex h-9 shrink-0 items-center justify-between gap-2 overflow-hidden bg-surface-0/80 px-2.5 ${
+          collapsed ? "" : "border-b border-border"
+        }`}
+      >
         <div
           role="tablist"
           aria-label={t("Tab dữ liệu thị trường", "Market data tabs")}
-          className="daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scroll-px-2"
+          className="daneon-scroll flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto scroll-px-2"
         >
           {tabs.map(({ key, label, Icon, badge }) => {
-            const active = activeTab === key;
+            const active = !collapsed && activeTab === key;
             return (
               <button
                 key={key}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setActiveTab(key)}
-                className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
+                onClick={() => {
+                  setActiveTab(key);
+                  if (collapsed) {
+                    onExpandRequest?.();
+                  }
+                }}
+                className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] px-2 py-1 text-xs font-medium transition-colors ${
                   active
                     ? "bg-accent/15 text-accent"
                     : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
@@ -551,7 +712,14 @@ export function TerminalBottomTabs({
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 border-l border-border/60 pl-2">
+        {/* Inline Filters & Pagination on wide desktop containers (>= 920px) — guaranteed zero collision */}
+        {!collapsed && (
+          <div className="hidden min-w-0 flex-1 items-center justify-end gap-2 overflow-hidden border-l border-border/60 pl-2 @[920px]:flex">
+            {renderInlineTabControls(true)}
+          </div>
+        )}
+
+        <div className="flex shrink-0 items-center gap-1 border-l border-border/60 pl-2">
           {poolDataLoading && (
             <Loader2
               className="h-3.5 w-3.5 animate-spin text-accent"
@@ -573,76 +741,51 @@ export function TerminalBottomTabs({
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </UiTooltip>
+          {onSnap && (
+            <UiTooltip content={snapLabel}>
+              <button
+                type="button"
+                data-testid="bottom-pane-snap-btn"
+                data-snap-stage={snapStage}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSnap();
+                }}
+                aria-label={snapLabel}
+                className="nodrag nopan flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition-colors hover:bg-surface-2 hover:text-accent"
+              >
+                {isTallSnap ? (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </UiTooltip>
+          )}
         </div>
       </div>
 
-      {/* Tab Body */}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {/* TAB 1: TRANSACTIONS */}
-        {activeTab === "transactions" && (
-          <div className="flex h-full flex-col overflow-hidden">
-            <div className="flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5">
-              <div className="daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-                {(
-                  [
-                    { key: "all", label: t("Tất cả", "All") },
-                    { key: "buy", label: t("Mua", "Buys") },
-                    { key: "sell", label: t("Bán", "Sells") },
-                    { key: "whale", label: t("Cá voi ≥$10K", "Whales ≥$10K") },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => setTradeFilter(item.key)}
-                    className={`nodrag nopan shrink-0 whitespace-nowrap rounded-[var(--radius-control)] px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                      tradeFilter === item.key
-                        ? "bg-accent/15 text-accent"
-                        : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
+      {/* Collapsed state keeps only the sleek 36px toolbar above */}
+      {collapsed ? (
+        <div
+          data-testid="trades-collapsed-body"
+          className="hidden"
+          aria-hidden="true"
+        />
+      ) : (
+        <>
+          {/* Compact fallback filter row ONLY when container width < 920px (e.g. narrow laptop or AI drawer open) */}
+          <div className="flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5 @[920px]:hidden">
+            {renderInlineTabControls(false)}
+          </div>
 
-              <div className="flex shrink-0 items-center gap-2">
-                <div className="relative flex items-center">
-                  <Filter
-                    className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    value={walletFilter}
-                    onChange={(e) => setWalletFilter(e.target.value)}
-                    placeholder={t("Lọc ví...", "Filter wallet")}
-                    className="nodrag nopan h-6 w-36 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none sm:w-44"
-                  />
-                  {walletFilter && (
-                    <button
-                      type="button"
-                      onClick={() => setWalletFilter("")}
-                      aria-label={t("Xóa bộ lọc", "Clear filter")}
-                      className="nodrag nopan absolute right-1.5 text-zinc-400 hover:text-zinc-100"
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
-                <CompactPagination
-                  page={tradesPage}
-                  totalPages={tradesTotalPages}
-                  onPrev={() => goToPage(tradesPage - 1, tradesTotalPages)}
-                  onNext={() => goToPage(tradesPage + 1, tradesTotalPages)}
-                  prevLabel={prevLabel}
-                  nextLabel={nextLabel}
-                />
-              </div>
-            </div>
-
-            <div className="daneon-scroll min-h-0 flex-1 overflow-auto">
+          {/* Tab Body */}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {/* TAB 1: TRANSACTIONS */}
+            {activeTab === "transactions" && (
+              <div className="flex h-full flex-col overflow-hidden">
+                <div className="daneon-scroll min-h-0 flex-1 overflow-auto">
               {visibleTrades.length === 0 ? (
                 <div className="flex h-full items-center justify-center p-3">
                   <PanelState
@@ -820,50 +963,6 @@ export function TerminalBottomTabs({
         {/* TAB 2: TOP HOLDERS */}
         {activeTab === "holders" && (
           <div className="flex h-full flex-col overflow-hidden">
-            <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-2.5 text-[11px]">
-              <div className="flex items-center gap-2.5">
-                {baseMint === NATIVE_WSOL_MINT ? (
-                  <span className="text-zinc-400">
-                    {t("Kho thanh khoản wSOL Top 10:", "Top-10 wSOL DeFi Vaults:")}{" "}
-                    <span className="font-mono font-semibold tabular-nums text-accent">
-                      {top10HolderPct.toFixed(1)}%
-                    </span>
-                  </span>
-                ) : (
-                  <span className="text-zinc-400">
-                    {t("Tập trung Top 10:", "Top-10 Share:")}{" "}
-                    <span
-                      className={`font-mono font-semibold tabular-nums ${
-                        top10HolderPct >= 55
-                          ? "text-down"
-                          : top10HolderPct >= 35
-                            ? "text-amber-300"
-                            : "text-zinc-100"
-                      }`}
-                    >
-                      {top10HolderPct.toFixed(2)}%
-                    </span>
-                  </span>
-                )}
-                <span className="text-zinc-600">·</span>
-                <span className="text-zinc-400">
-                  {t(
-                    `${sortedHolders.length} ví lớn nhất`,
-                    `${sortedHolders.length} largest wallets`
-                  )}
-                </span>
-              </div>
-
-              <CompactPagination
-                page={holdersPage}
-                totalPages={holdersTotalPages}
-                onPrev={() => goToPage(holdersPage - 1, holdersTotalPages)}
-                onNext={() => goToPage(holdersPage + 1, holdersTotalPages)}
-                prevLabel={prevLabel}
-                nextLabel={nextLabel}
-              />
-            </div>
-
             <div className="daneon-scroll min-h-0 flex-1 overflow-auto">
               {visibleHolders.length === 0 ? (
                 <div className="flex h-full items-center justify-center p-3">
@@ -998,27 +1097,6 @@ export function TerminalBottomTabs({
         {/* TAB 3: POOLS & MARKETS */}
         {activeTab === "pools" && (
           <div className="flex h-full flex-col overflow-hidden">
-            <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-2.5 text-[11px]">
-              <span className="text-zinc-400">
-                {t(
-                  `Các pool thanh khoản Solana DEX cho ${baseSymbol}`,
-                  `Solana DEX liquidity pools for ${baseSymbol}`
-                )}{" "}
-                <span className="font-mono text-zinc-500">
-                  ({sortedPools.length})
-                </span>
-              </span>
-
-              <CompactPagination
-                page={poolsPage}
-                totalPages={poolsTotalPages}
-                onPrev={() => goToPage(poolsPage - 1, poolsTotalPages)}
-                onNext={() => goToPage(poolsPage + 1, poolsTotalPages)}
-                prevLabel={prevLabel}
-                nextLabel={nextLabel}
-              />
-            </div>
-
             <div className="daneon-scroll min-h-0 flex-1 overflow-auto">
               {visiblePools.length === 0 ? (
                 <div className="flex h-full items-center justify-center p-3">
@@ -1194,6 +1272,8 @@ export function TerminalBottomTabs({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

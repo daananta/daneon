@@ -1565,7 +1565,7 @@ export function TradingViewChart({
       }
     >
       {/* Top Pro Chart Toolbar */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-border bg-surface-1 px-2.5">
+      <div className="flex h-8 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-border bg-surface-1 px-2.5">
         <div className="nodrag nopan daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {/* Timeframes: 1s | 1m | 5m | 15m | 1H | 4H | 1D */}
           <div className="flex shrink-0 items-center gap-0.5">
@@ -2106,7 +2106,7 @@ export function TradingViewChart({
       </div>
 
       {/* Bottom Pro Footer Bar: Quick Ranges | Live UTC Clock + %, log, Auto */}
-      <div className="flex h-7 shrink-0 items-center justify-between gap-2 overflow-x-auto border-t border-border bg-surface-1 px-2.5 text-[11px]">
+      <div className="flex h-[26px] shrink-0 items-center justify-between gap-2 overflow-x-auto border-t border-border bg-surface-1 px-2.5 text-[11px]">
         <div className="nodrag nopan flex items-center gap-0.5">
           {QUICK_RANGES.map((preset) => {
             const active = activeRange === preset.id;

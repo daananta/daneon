@@ -13,7 +13,7 @@ import {
   type IHeaderActionsRenderer,
   type SerializedDockview,
 } from "dockview";
-import { ChevronDown, ChevronUp, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import type { SolanaPool } from "@/lib/types";
 import type { ParsedSlashCommand } from "@/lib/commands";
@@ -55,8 +55,8 @@ const CORE_STATS_ID = "dock_stats";
 const CORE_TRADES_ID = "dock_trades";
 const LEGACY_CORE_CHART_ID = "dock_chart";
 const DYNAMIC_PANEL_PREFIX = "node:";
-// Exact 36px tab strip + 2px border so collapsed Trades bar never peeks half-cut filter buttons
-const TRADES_COLLAPSED_HEIGHT = 38;
+// Exact 36px single-row toolbar height when bottom Trades pane is collapsed
+const TRADES_COLLAPSED_HEIGHT = 36;
 
 type BottomSnapStage = "compact" | "normal" | "tall";
 
@@ -435,43 +435,6 @@ function DockCoinChartPane({
   );
 }
 
-interface BottomPaneSnapButtonProps {
-  stage: BottomSnapStage;
-  onSnap: () => void;
-}
-
-function BottomPaneSnapButton({ stage, onSnap }: BottomPaneSnapButtonProps) {
-  const { t } = useLanguage();
-  const isTall = stage === "tall";
-  const label = isTall
-    ? t("Thu gọn Giao dịch & Ví", "Collapse Trades & Holders")
-    : stage === "compact"
-      ? t("Mở rộng Giao dịch & Ví", "Expand Trades & Holders")
-      : t("Phóng to Giao dịch & Ví", "Maximize Trades & Holders");
-
-  return (
-    <button
-      type="button"
-      data-testid="bottom-pane-snap-btn"
-      data-snap-stage={stage}
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => {
-        e.stopPropagation();
-        onSnap();
-      }}
-      title={label}
-      aria-label={label}
-      className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border bg-surface-1 text-zinc-300 transition hover:border-accent/60 hover:bg-surface-3 hover:text-accent"
-    >
-      {isTall ? (
-        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-      ) : (
-        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-      )}
-    </button>
-  );
-}
-
 export function DockviewWorkspace({
   graph,
   pools,
@@ -524,20 +487,13 @@ export function DockviewWorkspace({
   const [headerActionHosts, setHeaderActionHosts] = useState<
     HeaderActionHostEntry[]
   >([]);
-  const [rightHeaderActionHosts, setRightHeaderActionHosts] = useState<
-    HeaderActionHostEntry[]
-  >([]);
   const [utilityGroupIds, setUtilityGroupIds] = useState<Set<string>>(
     () => new Set()
   );
-  const [tradesGroupId, setTradesGroupId] = useState<string | null>(null);
   const [bottomSnapStage, setBottomSnapStage] =
     useState<BottomSnapStage>("normal");
 
   const headerActionHostMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const rightHeaderActionHostMapRef = useRef<Map<string, HTMLDivElement>>(
-    new Map()
-  );
 
   // Refs for latest callbacks & data inside Dockview imperative event listeners
   const onLayoutChangeRef = useRef(onLayoutChange);
@@ -683,9 +639,9 @@ export function DockviewWorkspace({
 
   const syncGroupHeaderState = useCallback((api: DockviewApi) => {
     const tradesPanel = api.getPanel(CORE_TRADES_ID);
-    const nextTradesGroupId = tradesPanel?.group.id ?? null;
 
-    // Hide "+" button on utility-only groups; show snap chevron ONLY on bottom trades group
+    // Hide redundant Dockview single-tab header bars on dedicated utility panes (Trades & Swap),
+    // and automatically restore them if another tab is ever docked into that group.
     const nextUtility = new Set<string>();
     for (const grp of api.groups) {
       const isUtilityOnly =
@@ -696,20 +652,22 @@ export function DockviewWorkspace({
       if (isUtilityOnly) {
         nextUtility.add(grp.id);
       }
+
+      const shouldHideHeader = isUtilityOnly && grp.panels.length === 1;
+      try {
+        if (grp.header.hidden !== shouldHideHeader) {
+          grp.header.hidden = shouldHideHeader;
+          grp.relayout();
+        }
+      } catch {
+        // Ignore if group disposed
+      }
+
       const leftHostEl = headerActionHostMapRef.current.get(grp.id);
       if (leftHostEl) {
         leftHostEl.style.display = isUtilityOnly ? "none" : "flex";
       }
-      const rightHostEl = rightHeaderActionHostMapRef.current.get(grp.id);
-      if (rightHostEl) {
-        rightHostEl.style.display =
-          grp.id === nextTradesGroupId ? "flex" : "none";
-      }
     }
-
-    setTradesGroupId((prev) =>
-      prev === nextTradesGroupId ? prev : nextTradesGroupId
-    );
 
     if (tradesPanel) {
       const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 480);
@@ -958,19 +916,45 @@ export function DockviewWorkspace({
     }
   }, [applyCoreConstraints]);
 
+  const handleExpandBottomPane = useCallback(() => {
+    const api = apiRef.current;
+    if (!api) return;
+    const tradesPanel = api.getPanel(CORE_TRADES_ID);
+    if (!tradesPanel) return;
+
+    applyCoreConstraints(api);
+    const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 480);
+    const curH =
+      tradesPanel.group.element?.clientHeight ||
+      tradesPanel.group.api.height ||
+      TRADES_COLLAPSED_HEIGHT;
+    if (curH > 64) return;
+
+    const normalH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
+    const restoreH =
+      lastExpandedTradesHeightRef.current > 120
+        ? Math.min(lastExpandedTradesHeightRef.current, Math.round(totalH * 0.5))
+        : normalH;
+    try {
+      tradesPanel.group.api.setSize({ height: restoreH });
+      setBottomSnapStage("normal");
+    } catch {
+      // Ignore if group disposed
+    }
+  }, [applyCoreConstraints]);
+
   // Mount Dockview instance once
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const leftHostMap = headerActionHostMapRef.current;
-    const rightHostMap = rightHeaderActionHostMapRef.current;
 
     const api = createDockview(el, {
       theme: {
         name: "daneon",
         className: "dockview-theme-daneon",
         colorScheme: "dark",
-        gap: 10,
+        gap: 6,
       },
       proportionalLayout: true,
       disableFloatingGroups: false,
@@ -1008,35 +992,6 @@ export function DockviewWorkspace({
               leftHostMap.delete(groupId);
             }
             setHeaderActionHosts((prev) =>
-              prev.filter((item) => item.id !== hostId)
-            );
-          },
-        };
-        return renderer;
-      },
-      createRightHeaderActionComponent: (group) => {
-        headerActionSeqRef.current += 1;
-        const hostId = `hdr_snap_${headerActionSeqRef.current}`;
-        const groupId = group.id;
-        const hostEl = document.createElement("div");
-        hostEl.className = "flex h-full items-center";
-
-        const renderer: IHeaderActionsRenderer = {
-          element: hostEl,
-          init: () => {
-            rightHostMap.set(groupId, hostEl);
-            const hasTrades = group.panels.some((p) => p.id === CORE_TRADES_ID);
-            hostEl.style.display = hasTrades ? "flex" : "none";
-            setRightHeaderActionHosts((prev) => [
-              ...prev.filter((item) => item.id !== hostId),
-              { id: hostId, groupId, element: hostEl },
-            ]);
-          },
-          dispose: () => {
-            if (rightHostMap.get(groupId) === hostEl) {
-              rightHostMap.delete(groupId);
-            }
-            setRightHeaderActionHosts((prev) =>
               prev.filter((item) => item.id !== hostId)
             );
           },
@@ -1301,10 +1256,8 @@ export function DockviewWorkspace({
       api.dispose();
       apiRef.current = null;
       leftHostMap.clear();
-      rightHostMap.clear();
       setPortalPanels([]);
       setHeaderActionHosts([]);
-      setRightHeaderActionHosts([]);
     };
   }, [
     buildDefaultLayout,
@@ -1457,9 +1410,10 @@ export function DockviewWorkspace({
         );
       }
       return (
-        <div className="daneon-scroll h-full w-full overflow-y-auto bg-surface-1">
+        <div className="h-full w-full overflow-hidden bg-surface-1">
           <TerminalRightStats
             open
+            className="w-full"
             pool={activePool}
             poolDetail={poolDetail}
             coinOverview={coinOverview}
@@ -1476,19 +1430,10 @@ export function DockviewWorkspace({
     }
 
     if (entry.component === "trades") {
-      if (bottomSnapStage === "compact") {
-        return (
-          <div
-            data-testid="trades-collapsed-body"
-            className="hidden"
-            aria-hidden="true"
-          />
-        );
-      }
       if (!activePool) {
         return (
-          <div className="h-full w-full p-3">
-            <PanelState status="loading" />
+          <div className="flex h-full w-full items-center px-3 bg-surface-1">
+            <PanelState status="loading" compact />
           </div>
         );
       }
@@ -1502,6 +1447,10 @@ export function DockviewWorkspace({
             coinOverview={coinOverview}
             onSelectPoolAddress={(addr) => onSelectRelatedPool(addr)}
             onSelectMarketCoin={(sym) => onSelectMarketCoin(sym)}
+            collapsed={bottomSnapStage === "compact"}
+            snapStage={bottomSnapStage}
+            onSnap={handleSnapBottomPane}
+            onExpandRequest={handleExpandBottomPane}
           />
         </div>
       );
@@ -1644,22 +1593,10 @@ export function DockviewWorkspace({
                 e.stopPropagation();
                 onCreateNewTab();
               }}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/15 bg-surface-1 text-slate-300 transition hover:border-accent/60 hover:bg-surface-3 hover:text-accent"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition hover:bg-surface-2 hover:text-zinc-100"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>,
-            host.element,
-            host.id
-          )
-        )}
-      {rightHeaderActionHosts
-        .filter((host) => host.groupId === tradesGroupId)
-        .map((host) =>
-          createPortal(
-            <BottomPaneSnapButton
-              stage={bottomSnapStage}
-              onSnap={handleSnapBottomPane}
-            />,
             host.element,
             host.id
           )
