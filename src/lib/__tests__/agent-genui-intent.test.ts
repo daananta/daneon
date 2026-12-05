@@ -13,24 +13,30 @@ import {
   isVietnamesePrompt,
   resolveNodeCompareConfig,
   resolveNodeWhaleConfig,
+  runDataFirstLocalFallback,
 } from "@/lib/genui/heuristics";
 import {
   isGenUiModificationPrompt,
   isQuickVerdictPrompt,
+  isUnleveragedLpVsHodlPrompt,
   shouldRouteToGenUiUpdate,
 } from "@/lib/genui/intent";
 import { extractJsonObject } from "@/lib/genui/llm-planner";
 import { materializeActionPlan } from "@/lib/genui/materialize";
 import {
+  buildClmmLpVsHodlSpec,
   buildQuickVerdictGenUiSpec,
   buildWalletPortfolioStressSpec,
   detectBespokeGenUiFallback,
   detectCustomCalcFromPrompt,
   mergeCompatibleGenUiValues,
+  resolveNodeGenUiApp,
   validatePlanGenUiApps,
 } from "@/lib/genui/presets";
+import { AgentToolRunner, poolMetadataCache } from "@/lib/genui/tools";
 import type { GatheredEvidence, LlmActionPlan } from "@/lib/genui/types";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
+import { buildWalletGenUiPrompt } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
 import { DEFAULT_NODE_PARAMS } from "@/whiteboard/layout";
 import type { WhiteboardGraphState } from "@/whiteboard/types";
@@ -401,7 +407,7 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
 
     expect(spec.inputs).toHaveLength(3);
     expect(spec.inputs[0].defaultValue).toBe(2_000);
-    expect(spec.inputs[1].defaultValue).toBe(15);
+    expect(spec.inputs[1].defaultValue).toBe(20);
     expect(spec.inputs[2].defaultValue).toBe(25);
 
     const audit = verifyGenUiSpecMath(spec, MOCK_SOL_POOL);
@@ -411,17 +417,17 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
 
     const evaluated = evaluateGenUiApp(spec, undefined, marketCtx);
     expect(evaluated.formulaErrors).toEqual([]);
-    // At $2,000 with 0.25% pool fee ($5 slippage) and 15% SL: -(5 + 1995 * 0.15) = -$304.25
+    // At $2,000 with 0.25% pool fee ($5 slippage) and 20% SL (aligned with Right Panel): -(5 + 1995 * 0.20) = -$404
     expect(evaluated.computed.slippageCostUsd).toBeCloseTo(5, 2);
-    expect(evaluated.computed.maxLossUsd).toBeCloseTo(-304.25, 2);
+    expect(evaluated.computed.maxLossUsd).toBeCloseTo(-404, 2);
     expect(evaluated.computed.targetProfitUsd).toBeCloseTo(493.75, 2);
-    expect(evaluated.computed.rrRatio).toBeCloseTo(493.75 / 304.25, 3);
+    expect(evaluated.computed.rrRatio).toBeCloseTo(493.75 / 404, 3);
 
     const kpiWidget = evaluated.widgets.find((w) => w.type === "kpi-grid");
-    expect(kpiWidget?.type).toBe("kpi-grid");
+    expect(kpiWidget?.type === "kpi-grid").toBe(true);
     if (kpiWidget?.type === "kpi-grid") {
       expect(kpiWidget.items).toHaveLength(4);
-      expect(kpiWidget.items[0].formatted).toBe("-$304.25");
+      expect(kpiWidget.items[0].formatted).toBe("-$404");
       expect(kpiWidget.items[1].formatted).toBe("+$493.75");
     }
 
@@ -450,10 +456,237 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
       plannerSource: "llm",
       toolTrace: [],
     });
-    expect(materialized.reply).toContain("Lỗ tối đa tại SL: -$304.25");
+    expect(materialized.reply).toContain("Lỗ tối đa tại SL: -$404");
     expect(materialized.reply).toContain("Lãi ròng tại TP: +$493.75");
     expect(materialized.reply).toContain("Tỷ lệ R:R:");
     expect(materialized.verdictChecklist).not.toBeNull();
+  });
+
+  it("builds a 5/5 verified bilingual CLMM LP vs HODL spec with exact V3 IL, realistic APR (even at 450% pool APR), and bilingual wallet prompts", () => {
+    const lpPromptVi =
+      "Mô phỏng cung cấp thanh khoản LP $5,000 vào pool SOL/USDC khoảng ±15% trong 30 ngày, tính rõ Impermanent Loss, phí LP và so sánh với HODL";
+    expect(isUnleveragedLpVsHodlPrompt(lpPromptVi)).toBe(true);
+    expect(
+      isUnleveragedLpVsHodlPrompt("Vay $3,000 trên Kamino để rải LP SOL/USDC tính LTV"),
+    ).toBe(false);
+
+    const overrides = extractParamOverrides(lpPromptVi);
+    expect(overrides.capitalUsd).toBe(5_000);
+    expect(overrides.rangeMinPct).toBe(-15);
+    expect(overrides.rangeMaxPct).toBe(15);
+    expect(overrides.horizonDays).toBe(30);
+
+    // Volatile 450% baseApr pool (Orca CLMM case that previously double-counted to 1,125% APR!)
+    const volatilePool: SolanaPool = { ...MOCK_SOL_POOL, estimatedBaseApr: 450 };
+    const volatileCtx = buildGenUiMarketContext(volatilePool);
+
+    const specVi = buildClmmLpVsHodlSpec({
+      pool: volatilePool,
+      capitalUsd: 5_000,
+      rangePct: 15,
+      horizonDays: 30,
+      isVi: true,
+    });
+
+    // 100% VI labels, zero leverage/borrow inputs
+    expect(specVi.inputs.map((i) => i.key)).toEqual([
+      "capitalUsd",
+      "rangePct",
+      "horizonDays",
+      "shockPct",
+    ]);
+    expect(specVi.inputs[0].label).toContain("Vốn");
+    expect(specVi.inputs[1].label).toContain("Biên độ");
+    expect(specVi.inputs[2].label).toContain("Thời gian");
+    expect(specVi.notes).toContain("không đòn bẩy");
+
+    // Passes 5/5 AST verifier
+    const audit = verifyGenUiSpecMath(specVi, volatilePool);
+    expect(audit.verified, `CLMM LP issues: ${audit.issues.join("; ")}`).toBe(true);
+    expect(audit.checksPassed).toBe(5);
+    expect(audit.checksTotal).toBe(5);
+
+    // Exact V3 IL = 0 at shockPct = 0, realistic 30d LP fees (< $1,500 on $5,000 even at 450% baseApr)
+    const evalAt0 = evaluateGenUiApp(specVi, { shockPct: 0 }, volatileCtx);
+    expect(evalAt0.formulaErrors).toEqual([]);
+    expect(evalAt0.computed.ilUsd).toBe(0);
+    expect(evalAt0.computed.effAprPct).toBeLessThanOrEqual(180);
+    expect(evalAt0.computed.lpFeesUsd).toBeGreaterThan(0);
+    expect(evalAt0.computed.lpFeesUsd).toBeLessThan(1_500);
+
+    // Exact V3 IL < 0 at both +15% and -15% shocks
+    const evalPlus15 = evaluateGenUiApp(specVi, { shockPct: 15 }, volatileCtx);
+    const evalMinus15 = evaluateGenUiApp(specVi, { shockPct: -15 }, volatileCtx);
+    expect(evalPlus15.computed.ilUsd).toBeLessThan(0);
+    expect(evalMinus15.computed.ilUsd).toBeLessThan(0);
+
+    // Fallback routes unleveraged LP prompt to CLMM LP vs HODL (NEVER Leveraged Borrow preset)
+    const fallbackMatch = detectBespokeGenUiFallback(lpPromptVi, volatilePool);
+    expect(fallbackMatch).not.toBeNull();
+    expect(fallbackMatch!.spec.inputs.some((i) => /leverage|borrow/i.test(i.key))).toBe(false);
+
+    // Even if LLM fails verification on LP prompt, resolveNodeGenUiApp falls back to CLMM LP vs HODL
+    const resolved = resolveNodeGenUiApp(
+      { kind: "genui-app", title: "Broken", genUiApp: { invalid: true } },
+      lpPromptVi,
+      volatilePool,
+    )!;
+    expect(resolved.inputs.some((i) => /leverage|borrow/i.test(i.key))).toBe(false);
+    expect(resolved.inputs[0].label).toContain("Vốn");
+
+    // Hard Truth Guard: even if LLM produces a syntactically valid LP spec with positive +4.5% IL (100% SOL HODL bug),
+    // resolveNodeGenUiApp catches the IL invariant failure and overrides with exact closed-form Vietnamese V3 buildClmmLpVsHodlSpec!
+    const brokenPositiveIlLlmSpec = {
+      version: "1.0",
+      badge: "LP SOL/USDC ±15% vs HODL",
+      subtitle: "Buggy positive IL",
+      inputs: [
+        { key: "capitalUsd", label: "Vốn LP", kind: "slider", min: 500, max: 50_000, step: 500, defaultValue: 5_000, unit: "$" },
+        { key: "rangePct", label: "Biên độ", kind: "slider", min: 5, max: 50, step: 5, defaultValue: 15, unit: "%" },
+      ],
+      computed: [
+        { key: "simPrice", formula: "spotPrice" },
+        { key: "pa", formula: "spotPrice * max(1 - rangePct / 100, 0.05)" },
+        { key: "pb", formula: "spotPrice * (1 + rangePct / 100)" },
+        { key: "hodlValueUsd", formula: "capitalUsd * safeDiv(simPrice, spotPrice)" },
+        {
+          key: "lpPosUsd",
+          formula:
+            "if(simPrice <= pa, capitalUsd * safeDiv(simPrice, spotPrice), capitalUsd * sqrt(safeDiv(simPrice, spotPrice)))",
+        },
+        { key: "ilUsd", formula: "lpPosUsd - hodlValueUsd" },
+        { key: "ilPct", formula: "pct(ilUsd, max(hodlValueUsd, 1))" },
+      ],
+      widgets: [
+        {
+          type: "kpi-grid",
+          items: [
+            { label: "LP Value", formula: "lpPosUsd", format: "usd" },
+            { label: "Impermanent Loss", formula: "ilPct", format: "pct_signed" },
+          ],
+        },
+        {
+          type: "scenario-table",
+          title: "Shock Matrix",
+          rowVar: "simPrice",
+          rowValues: [118, 143, 160, 168.5, 193.8, 219],
+          rowLabel: "Giá SOL",
+          rowLabelFormat: "price",
+          columns: [
+            { label: "Impermanent Loss", formula: "ilPct", format: "pct_signed" },
+            { label: "LP", formula: "lpPosUsd", format: "usd" },
+          ],
+        },
+      ],
+    };
+
+    const overridden = resolveNodeGenUiApp(
+      { kind: "genui-app", title: "LP SOL/USDC ±15% vs HODL", genUiApp: brokenPositiveIlLlmSpec },
+      lpPromptVi,
+      volatilePool,
+    )!;
+    expect(overridden.mathAudit?.verified).toBe(true);
+    expect(overridden.mathAudit?.repaired).toBe(true);
+    expect(overridden.inputs[0].label).toContain("Vốn");
+    expect(evaluateGenUiApp(overridden, { shockPct: 0 }, volatileCtx).computed.ilPct).toBe(0);
+    expect(evaluateGenUiApp(overridden, { shockPct: -15 }, volatileCtx).computed.ilPct).toBeLessThan(0);
+    expect(evaluateGenUiApp(overridden, { shockPct: -30 }, volatileCtx).computed.ilPct).toBeLessThan(0);
+    expect(evaluateGenUiApp(overridden, { shockPct: 15 }, volatileCtx).computed.ilPct).toBeLessThan(0);
+    expect(evaluateGenUiApp(overridden, { shockPct: 30 }, volatileCtx).computed.ilPct).toBeLessThan(0);
+
+    // Bilingual Wallet AI Prompt (P1-3)
+    const mockWallet = {
+      address: "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY",
+      solBalance: 420.5,
+      solPriceUsd: 168.5,
+      totalValueUsd: 102_700,
+      tokenCount: 4,
+      token2022Count: 1,
+      holdings: [
+        {
+          mint: MOCK_SOL_POOL.baseMint,
+          symbol: "SOL",
+          name: "Solana",
+          amount: 420.5,
+          decimals: 9,
+          priceUsd: 168.5,
+          valueUsd: 70_854,
+          tokenProgram: "native-sol" as const,
+        },
+      ],
+      rpcSource: "api.mainnet-beta.solana.com",
+      fetchedAt: "2026-12-05T12:00:00Z",
+    };
+    const enPrompt = buildWalletGenUiPrompt(mockWallet, "en");
+    const viPrompt = buildWalletGenUiPrompt(mockWallet, "vi");
+    expect(enPrompt).toContain("Analyze Solana wallet portfolio");
+    expect(enPrompt).not.toContain("Phân tích danh mục ví");
+    expect(viPrompt).toContain("Phân tích danh mục ví Solana");
+  });
+
+  it("routes LP + IL + HODL prompt in runDataFirstLocalFallback to 1 Vietnamese CLMM LP vs HODL genui-app (NEVER 4 Tight/Wide branch tabs)", async () => {
+    const prompt =
+      "Mô phỏng cung cấp thanh khoản LP $5,000 vào pool SOL/USDC khoảng ±15% trong 30 ngày, tính rõ Impermanent Loss, phí LP và so sánh với HODL";
+    const volatileSolPool: SolanaPool = { ...MOCK_SOL_POOL, estimatedBaseApr: 450 };
+    poolMetadataCache.set(volatileSolPool.address, volatileSolPool);
+    const runner = new AgentToolRunner();
+    runner.evidence.primaryPool = volatileSolPool;
+    runner.evidence.pools = [volatileSolPool];
+    runner.evidence.volatility = {
+      poolAddress: volatileSolPool.address,
+      candleCount: 90,
+      source: "coingecko-pro",
+      spotPrice: volatileSolPool.priceUsd,
+      sigmaDailyPct: 4.1,
+      sigmaAnnualPct: 78,
+      band30dPct: 22,
+      var95Pct: -6.5,
+      maxDrawdown90dPct: -28,
+      periodReturnPct: 12,
+      high30d: 190,
+      low30d: 140,
+      suggestedRangeMinPct: -15,
+      suggestedRangeMaxPct: 15,
+    };
+
+    const existingGraph: WhiteboardGraphState = {
+      nodes: [
+        {
+          id: "node_pool_root",
+          kind: "pool-root",
+          title: "SOL / USDC",
+          poolAddress: volatileSolPool.address,
+          params: { ...DEFAULT_NODE_PARAMS },
+        },
+      ],
+      edges: [],
+    };
+
+    const res = await runDataFirstLocalFallback({
+      prompt,
+      currentGraph: existingGraph,
+      activePoolAddress: volatileSolPool.address,
+      runner,
+      overrides: extractParamOverrides(prompt),
+    });
+
+    expect(res.action).not.toBe("branch");
+    expect(res.nextGraph.nodes.some((n) => n.kind === "clmm-monte-carlo")).toBe(false);
+    expect(res.nextGraph.nodes.some((n) => n.kind === "stress-hedge")).toBe(false);
+
+    const genUiNodes = res.nextGraph.nodes.filter((n) => n.kind === "genui-app");
+    expect(genUiNodes).toHaveLength(1);
+    const spec = genUiNodes[0].genUiApp!;
+    expect(spec.mathAudit?.verified).toBe(true);
+    expect(spec.mathAudit?.checksPassed).toBe(5);
+    expect(spec.inputs[0].label).toContain("Vốn");
+    expect(spec.inputs.some((i) => /leverage|borrow|ltv/i.test(i.key))).toBe(false);
+
+    const ctx = buildGenUiMarketContext(volatileSolPool);
+    expect(evaluateGenUiApp(spec, { shockPct: 0 }, ctx).computed.ilPct).toBe(0);
+    for (const shock of [-30, -15, 15, 30]) {
+      expect(evaluateGenUiApp(spec, { shockPct: shock }, ctx).computed.ilPct).toBeLessThan(0);
+    }
   });
 
   it("extracts JSON cleanly from fenced, prose-wrapped, and invalid LLM responses", () => {

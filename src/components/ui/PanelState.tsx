@@ -91,8 +91,14 @@ export function PanelState({
       >
         <div className="flex min-w-0 items-center gap-1.5">
           {renderIcon()}
-          <span className="truncate font-medium">{resolvedTitle}</span>
-          {description && <span className="hidden truncate text-zinc-400 sm:inline">· {description}</span>}
+          <span className="shrink-0 whitespace-nowrap font-medium">
+            {resolvedTitle}
+          </span>
+          {description && (
+            <span className="hidden truncate text-zinc-400 sm:inline">
+              · {description}
+            </span>
+          )}
           {ageText && (
             <span className="shrink-0 font-mono text-[11px] text-zinc-400 tabular-nums">
               · {ageText}

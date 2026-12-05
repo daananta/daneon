@@ -1,12 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildDcaLadderFallbackSpec,
+  buildGenUiMarketContext,
   buildLeverageLpCashflowFallbackSpec,
+  evaluateGenUiApp,
   parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
 import { MAX_LLM_CALLS_PER_TURN, runLlmReActPlanner } from "@/lib/genui/llm-planner";
-import { buildWalletPortfolioStressSpec } from "@/lib/genui/presets";
+import {
+  buildClmmLpVsHodlSpec,
+  buildWalletPortfolioStressSpec,
+} from "@/lib/genui/presets";
 import { AgentToolRunner } from "@/lib/genui/tools";
 import {
   verifyAndAttachMathAudit,
@@ -359,6 +364,78 @@ describe("verifyGenUiSpecMath 5-stage AST & boundary verifier", () => {
     const capInput = normalized!.inputs.find((i) => i.key === "capital")!;
     expect(capInput.step).toBe(250);
     expect(capInput.defaultValue).toBe(3_000);
+  });
+
+  it("catches mathematically impossible positive IL / 0% crash IL (Jensen's Inequality) and verifies buildClmmLpVsHodlSpec 5/5", () => {
+    // Exact live LLM bug: 100% SOL HODL + wrong below-range lpPosUsd yields +4.5% positive IL at -15% and 0% IL at -30% crash!
+    const brokenPositiveIlSpec: GenUiAppSpec = {
+      version: "1.0",
+      badge: "Broken LP Model",
+      subtitle: "Buggy 100% SOL HODL producing positive IL",
+      inputs: [
+        { key: "capitalUsd", label: "Vốn LP", kind: "slider", min: 500, max: 50_000, step: 500, defaultValue: 5_000, unit: "$" },
+        { key: "rangePct", label: "Biên độ", kind: "slider", min: 5, max: 50, step: 5, defaultValue: 15, unit: "%" },
+      ],
+      computed: [
+        { key: "simPrice", formula: "spotPrice" },
+        { key: "pa", formula: "spotPrice * max(1 - rangePct / 100, 0.05)" },
+        { key: "pb", formula: "spotPrice * (1 + rangePct / 100)" },
+        { key: "hodlValueUsd", formula: "capitalUsd * safeDiv(simPrice, spotPrice)" },
+        {
+          key: "lpPosUsd",
+          formula:
+            "if(simPrice <= pa, capitalUsd * safeDiv(simPrice, spotPrice), if(simPrice >= pb, capitalUsd * (1 + rangePct / 200), capitalUsd * sqrt(safeDiv(simPrice, spotPrice))))",
+        },
+        { key: "ilUsd", formula: "lpPosUsd - hodlValueUsd" },
+        { key: "ilPct", formula: "pct(ilUsd, max(hodlValueUsd, 1))" },
+      ],
+      widgets: [
+        {
+          type: "kpi-grid",
+          items: [
+            { label: "LP Value", formula: "lpPosUsd", format: "usd" },
+            { label: "Impermanent Loss", formula: "ilPct", format: "pct_signed" },
+          ],
+        },
+        {
+          type: "scenario-table",
+          title: "Shock Matrix",
+          rowVar: "simPrice",
+          rowValues: [105, 127.5, 142.5, 150, 172.5, 195],
+          rowLabel: "Price",
+          rowLabelFormat: "price",
+          columns: [
+            { label: "LP", formula: "lpPosUsd", format: "usd" },
+            { label: "Impermanent Loss", formula: "ilPct", format: "pct_signed" },
+          ],
+        },
+      ],
+    };
+
+    const brokenAudit = verifyGenUiSpecMath(brokenPositiveIlSpec, MOCK_SOL_POOL);
+    expect(brokenAudit.verified).toBe(false);
+    expect(brokenAudit.issues.some((i) => i.includes("Impermanent Loss invariant violated"))).toBe(true);
+
+    // Exact closed-form Uniswap V3 spec passes 5/5 with IL === 0 at 0% and IL < 0 at ±15% & ±30%
+    const cleanClmmSpec = buildClmmLpVsHodlSpec({
+      pool: MOCK_SOL_POOL,
+      capitalUsd: 5_000,
+      rangePct: 15,
+      horizonDays: 30,
+      isVi: true,
+    });
+    const cleanAudit = verifyGenUiSpecMath(cleanClmmSpec, MOCK_SOL_POOL);
+    expect(cleanAudit.verified, `CLMM issues: ${cleanAudit.issues.join("; ")}`).toBe(true);
+    expect(cleanAudit.checksPassed).toBe(5);
+    expect(cleanAudit.checksTotal).toBe(5);
+
+    const ctx = buildGenUiMarketContext(MOCK_SOL_POOL);
+    expect(evaluateGenUiApp(cleanClmmSpec, { shockPct: 0 }, ctx).computed.ilPct).toBe(0);
+    for (const shock of [-30, -15, 15, 30]) {
+      const ev = evaluateGenUiApp(cleanClmmSpec, { shockPct: shock }, ctx);
+      expect(ev.computed.ilUsd).toBeLessThan(0);
+      expect(ev.computed.ilPct).toBeLessThan(0);
+    }
   });
 });
 

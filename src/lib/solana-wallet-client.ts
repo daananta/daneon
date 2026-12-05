@@ -159,7 +159,8 @@ function formatHoldingAmount(amount: number): string {
 }
 
 export function buildWalletGenUiPrompt(
-  portfolio: SolanaWalletPortfolio
+  portfolio: SolanaWalletPortfolio,
+  locale: "vi" | "en" = "vi",
 ): string {
   const shortAddr = shortenSolanaAddress(portfolio.address);
   const topValued = portfolio.holdings
@@ -181,6 +182,15 @@ export function buildWalletGenUiPrompt(
   const totalUsdText = `$${Math.round(portfolio.totalValueUsd).toLocaleString(
     "en-US"
   )}`;
+
+  if (locale === "en") {
+    const t22NoteEn =
+      portfolio.token2022Count > 0
+        ? ` (${portfolio.token2022Count} Token-2022 account${portfolio.token2022Count === 1 ? "" : "s"})`
+        : "";
+    return `Analyze Solana wallet portfolio ${shortAddr} with total value ${totalUsdText}${t22NoteEn} holding: ${holdingsText}. Build an AI Micro-App simulating SOL crash stress-tests (-50% to +80%), CLMM LP fee yield + USDC/PAXG Gold hedge allocation, USD & VND scenario PnL matrix, and drawdown chart.`;
+  }
+
   const t22Note =
     portfolio.token2022Count > 0
       ? ` (có ${portfolio.token2022Count} tài khoản Token-2022)`

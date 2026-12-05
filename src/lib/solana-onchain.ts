@@ -1064,11 +1064,13 @@ function shortAddress(addr: string | null | undefined): string {
   return addr.length > 12 ? `${addr.slice(0, 4)}…${addr.slice(-4)}` : addr;
 }
 
-function isCoinGeckoAuthorityActive(val: string | null | undefined): boolean {
-  if (!val) return false;
+export function parseCoinGeckoAuthorityFlag(
+  val: string | null | undefined,
+): boolean | null {
+  if (val === null || val === undefined) return null;
   const lower = val.trim().toLowerCase();
+  if (!lower) return null;
   if (
-    !lower ||
     lower === "no" ||
     lower === "false" ||
     lower === "none" ||
@@ -1079,6 +1081,213 @@ function isCoinGeckoAuthorityActive(val: string | null | undefined): boolean {
     return false;
   }
   return true;
+}
+
+function isCoinGeckoAuthorityActive(val: string | null | undefined): boolean {
+  return parseCoinGeckoAuthorityFlag(val) === true;
+}
+
+const HOMOGLYPH_MAP: Readonly<Record<string, string>> = {
+  // Armenian
+  Ս: "U",
+  ս: "U",
+  Օ: "O",
+  օ: "O",
+  Տ: "S",
+  տ: "S",
+  Հ: "H",
+  // Cyrillic
+  Ѕ: "S",
+  ѕ: "S",
+  Т: "T",
+  т: "T",
+  А: "A",
+  а: "A",
+  В: "B",
+  в: "B",
+  Е: "E",
+  е: "E",
+  К: "K",
+  к: "K",
+  М: "M",
+  м: "M",
+  Н: "H",
+  н: "H",
+  О: "O",
+  о: "O",
+  Р: "P",
+  р: "P",
+  С: "C",
+  с: "C",
+  Х: "X",
+  х: "X",
+  І: "I",
+  і: "I",
+  Ј: "J",
+  ј: "J",
+  У: "Y",
+  у: "Y",
+  // Greek
+  Α: "A",
+  α: "A",
+  Β: "B",
+  β: "B",
+  Ε: "E",
+  ε: "E",
+  Ζ: "Z",
+  ζ: "Z",
+  Η: "H",
+  η: "H",
+  Ι: "I",
+  ι: "I",
+  Κ: "K",
+  κ: "K",
+  Μ: "M",
+  μ: "M",
+  Ν: "N",
+  ν: "N",
+  Ο: "O",
+  ο: "O",
+  Ρ: "P",
+  ρ: "P",
+  Τ: "T",
+  τ: "T",
+  Υ: "Y",
+  υ: "Y",
+  Χ: "X",
+  χ: "X",
+  // Cherokee
+  Ꭰ: "D",
+  Ꭺ: "A",
+  Ᏼ: "B",
+  Ꮯ: "C",
+  Ꭼ: "E",
+  Ꮋ: "H",
+  Ꮖ: "I",
+  Ꭻ: "J",
+  Ꮶ: "K",
+  Ꮇ: "M",
+  Ꮲ: "P",
+  Ꮪ: "S",
+  Ꭲ: "T",
+  Ꮩ: "V",
+  Ꮃ: "W",
+  Ꮓ: "Z",
+};
+
+export function normalizeConfusableSymbol(raw: string): string {
+  if (typeof raw !== "string") return "";
+  const nfkc = raw.normalize("NFKC");
+  let mapped = "";
+  for (const ch of nfkc) {
+    mapped += HOMOGLYPH_MAP[ch] ?? ch;
+  }
+  return mapped.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+export const CANONICAL_SOLANA_MINTS: Readonly<Record<string, ReadonlySet<string>>> = {
+  SOL: new Set([SOL_MINT]),
+  WSOL: new Set([SOL_MINT]),
+  USDC: new Set([USDC_MINT]),
+  USDT: new Set(["Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]),
+  CBBTC: new Set(["cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"]),
+  WBTC: new Set([
+    "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
+    "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E",
+  ]),
+  WETH: new Set(["7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs"]),
+  JUP: new Set(["JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"]),
+  PYUSD: new Set(["2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo"]),
+  PAXG: new Set([
+    "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe",
+    "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW",
+  ]),
+  NVDAX: new Set(["Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"]),
+  BONK: new Set(["DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"]),
+  WIF: new Set(["EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"]),
+  RAY: new Set(["4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R"]),
+  ORCA: new Set(["orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE"]),
+  JTO: new Set(["jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL"]),
+  PYTH: new Set(["HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3"]),
+  JITOSOL: new Set(["J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn"]),
+  MSOL: new Set(["mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So"]),
+  JLP: new Set(["27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4"]),
+};
+
+export const REGULATED_RWA_MINTS: ReadonlySet<string> = new Set([
+  "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", // NVDAx
+  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
+  "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG (Wormhole)
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
+  "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", // TSLAx
+]);
+
+export interface TokenImpersonationResult {
+  isHomograph: boolean;
+  isFakeCanonical: boolean;
+  normalizedSymbol: string;
+  reasonVi?: string;
+  reasonEn?: string;
+}
+
+export function detectTokenImpersonation(
+  symbol: string | null | undefined,
+  mint: string | null | undefined,
+): TokenImpersonationResult {
+  const raw = typeof symbol === "string" ? symbol.trim() : "";
+  const cleanMint = typeof mint === "string" ? mint.trim() : "";
+  const normalizedSymbol = normalizeConfusableSymbol(raw);
+
+  const nfkc = raw.normalize("NFKC");
+  let hasConfusableChar = false;
+  for (const ch of nfkc) {
+    if (Object.prototype.hasOwnProperty.call(HOMOGLYPH_MAP, ch)) {
+      hasConfusableChar = true;
+      break;
+    }
+  }
+  const isHomograph = hasConfusableChar && normalizedSymbol.length > 0;
+
+  const canonicalMints = normalizedSymbol
+    ? CANONICAL_SOLANA_MINTS[normalizedSymbol]
+    : undefined;
+  const isFakeCanonical = Boolean(
+    canonicalMints && cleanMint.length > 0 && !canonicalMints.has(cleanMint),
+  );
+
+  if (isHomograph && isFakeCanonical) {
+    return {
+      isHomograph,
+      isFakeCanonical,
+      normalizedSymbol,
+      reasonVi: `Ký hiệu "${raw}" dùng ký tự giả mạo (homograph) ${normalizedSymbol} với mint không chính chủ`,
+      reasonEn: `Symbol "${raw}" spoofs canonical ${normalizedSymbol} via Unicode homoglyphs with a non-canonical mint`,
+    };
+  }
+  if (isHomograph) {
+    return {
+      isHomograph,
+      isFakeCanonical,
+      normalizedSymbol,
+      reasonVi: `Ký hiệu "${raw}" chứa ký tự Unicode giả mạo (homograph -> ${normalizedSymbol})`,
+      reasonEn: `Symbol "${raw}" contains Unicode homoglyph spoofing characters (-> ${normalizedSymbol})`,
+    };
+  }
+  if (isFakeCanonical) {
+    return {
+      isHomograph,
+      isFakeCanonical,
+      normalizedSymbol,
+      reasonVi: `Token giả mạo ký hiệu ${normalizedSymbol} — địa chỉ mint không khớp bản chính chủ Solana`,
+      reasonEn: `Impersonates canonical ${normalizedSymbol} — mint address does not match official Solana mint`,
+    };
+  }
+
+  return {
+    isHomograph: false,
+    isFakeCanonical: false,
+    normalizedSymbol,
+  };
 }
 
 export interface PreTradeCheckItem {
@@ -1095,7 +1304,8 @@ export interface PreTradeVerdictSummary {
   level: "safe" | "caution" | "danger";
   score: number; // 0..100
   passedCount: number;
-  failedCount: number; // count of warn + fail criteria
+  warnCount: number; // strictly status === "warn"
+  failedCount: number; // strictly status === "fail"
   totalCount: number; // 5
   checks: PreTradeCheckItem[];
   effectiveSlippagePct: number;
@@ -1111,6 +1321,7 @@ function formatCompactTvl(tvlUsd: number): string {
 
 export function evaluatePreTradeVerdict(input: {
   baseMint?: string | null;
+  baseSymbol?: string | null;
   mintAuthorityActive?: boolean | null;
   freezeAuthorityActive?: boolean | null;
   isToken2022?: boolean;
@@ -1122,7 +1333,11 @@ export function evaluatePreTradeVerdict(input: {
   tradeAmountUsd?: number;
   stopLossPct?: number; // default 20
 }): PreTradeVerdictSummary {
-  const isNativeSol = input.baseMint?.trim() === SOL_MINT;
+  const cleanMint = input.baseMint?.trim() ?? "";
+  const isNativeSol = cleanMint === SOL_MINT;
+  const isRegulatedRwa = cleanMint.length > 0 && REGULATED_RWA_MINTS.has(cleanMint);
+  const impersonation = detectTokenImpersonation(input.baseSymbol, cleanMint);
+  const hasImpersonation = impersonation.isHomograph || impersonation.isFakeCanonical;
   const checks: PreTradeCheckItem[] = [];
   let rawScore = 100;
 
@@ -1190,19 +1405,38 @@ export function evaluatePreTradeVerdict(input: {
     });
   }
 
-  // 3. Token-2022 Extensions (PermanentDelegate & TransferFee)
+  // 3. Token-2022 Extensions & Canonical Mint Authenticity
   const feeBps = Math.max(
     0,
     Number.isFinite(input.transferFeeBps ?? NaN) ? Number(input.transferFeeBps) : 0,
   );
   const feePctStr = (feeBps / 100).toFixed(2);
-  if (input.hasPermanentDelegate || feeBps > 300) {
+  if (hasImpersonation) {
+    rawScore -= 60;
+    checks.push({
+      id: "token2022",
+      status: "fail",
+      critical: true,
+      labelVi: "Xác thực hợp đồng & Mint",
+      labelEn: "Contract & Mint Authenticity",
+      detailVi:
+        impersonation.reasonVi ??
+        `Token giả mạo ký hiệu ${impersonation.normalizedSymbol} với mint không chính chủ`,
+      detailEn:
+        impersonation.reasonEn ??
+        `Impersonates canonical ${impersonation.normalizedSymbol} with a non-canonical mint`,
+    });
+  } else if (input.hasPermanentDelegate || feeBps > 300) {
     rawScore -= 45;
     const reasonVi = input.hasPermanentDelegate
-      ? "Token-2022 có PermanentDelegate (có thể thu hồi token)"
+      ? isRegulatedRwa
+        ? "Token-2022 RWA có PermanentDelegate (quyền thu hồi tuân thủ — rủi ro tập trung cao)"
+        : "Token-2022 có PermanentDelegate (có thể thu hồi token)"
       : `Thuế chuyển Token-2022 rất cao (${feePctStr}%)`;
     const reasonEn = input.hasPermanentDelegate
-      ? "Token-2022 PermanentDelegate active (can claw back tokens)"
+      ? isRegulatedRwa
+        ? "Regulated RWA Token-2022 PermanentDelegate (compliance clawback — high custody risk)"
+        : "Token-2022 PermanentDelegate active (can claw back tokens)"
       : `Excessive Token-2022 transfer tax (${feePctStr}%)`;
     checks.push({
       id: "token2022",
@@ -1242,14 +1476,29 @@ export function evaluatePreTradeVerdict(input: {
     });
   }
 
-  // 4. Top-10 Holder Concentration
+  // 4. Top-10 Holder Concentration (exempt Native wSOL whose SPL accounts are DeFi protocol vaults)
   const top10 =
     input.top10Pct !== null &&
     input.top10Pct !== undefined &&
     Number.isFinite(input.top10Pct)
       ? Math.max(0, Math.min(100, input.top10Pct))
       : null;
-  if (top10 === null) {
+  if (isNativeSol) {
+    checks.push({
+      id: "top10",
+      status: "pass",
+      labelVi: "Tập trung Top 10 ví",
+      labelEn: "Top-10 Concentration",
+      detailVi:
+        top10 !== null
+          ? `SOL gốc — Top 10 là pool/vault thanh khoản DeFi (${top10.toFixed(1)}%)`
+          : "SOL gốc (Native Wrapped SOL)",
+      detailEn:
+        top10 !== null
+          ? `Native wSOL — Top 10 are DeFi protocol vaults (${top10.toFixed(1)}%)`
+          : "Native Wrapped SOL",
+    });
+  } else if (top10 === null) {
     rawScore -= 8;
     checks.push({
       id: "top10",
@@ -1349,18 +1598,22 @@ export function evaluatePreTradeVerdict(input: {
     });
   }
 
-  const hasCriticalFail = checks.some((c) => c.critical && c.status === "fail");
+  const hasCriticalFail =
+    hasImpersonation || checks.some((c) => c.critical && c.status === "fail");
   let score = Math.max(0, Math.min(100, Math.round(rawScore)));
-  if (hasCriticalFail) {
+  if (hasImpersonation) {
+    score = Math.min(score, 15);
+  } else if (hasCriticalFail) {
     score = Math.min(score, 25);
   }
 
   const passedCount = checks.filter((c) => c.status === "pass").length;
-  const failedCount = checks.length - passedCount;
+  const warnCount = checks.filter((c) => c.status === "warn").length;
+  const failedCount = checks.filter((c) => c.status === "fail").length;
   const level: PreTradeVerdictSummary["level"] =
     hasCriticalFail || score < 50
       ? "danger"
-      : score >= 75 && failedCount === 0
+      : score >= 75 && failedCount === 0 && warnCount === 0
         ? "safe"
         : "caution";
 
@@ -1385,6 +1638,7 @@ export function evaluatePreTradeVerdict(input: {
     level,
     score,
     passedCount,
+    warnCount,
     failedCount,
     totalCount: checks.length,
     checks,
@@ -1562,6 +1816,7 @@ export function evaluateUnifiedSolanaRisk(
   }
 
   // 4. Top-10 Holder Concentration (prefer exact on-chain RPC, fallback to CoinGecko)
+  const isNativeSolMint = onChain.mint?.trim() === SOL_MINT;
   const top10Pct =
     onChain.top10SupplyPct !== null
       ? onChain.top10SupplyPct
@@ -1571,7 +1826,14 @@ export function evaluateUnifiedSolanaRisk(
 
   let hardRiskCap = false;
 
-  if (top10Pct !== null) {
+  if (isNativeSolMint) {
+    alerts.push({
+      level: "ok",
+      title: `Native wSOL DeFi Liquidity Vaults${top10Pct !== null ? ` (${top10Pct.toFixed(1)}%)` : ""}`,
+      detail:
+        "Largest wSOL token accounts represent Solana DeFi protocol pools and liquidity vaults, not single-holder concentration.",
+    });
+  } else if (top10Pct !== null) {
     if (top10Pct >= 80) {
       score -= 45;
       hardRiskCap = true;

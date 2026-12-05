@@ -10,6 +10,7 @@ import {
   USDC_MINT,
   evaluatePreTradeVerdict,
   evaluateUnifiedSolanaRisk,
+  parseCoinGeckoAuthorityFlag,
   type SolanaMintOnChainIntel,
 } from "@/lib/solana-onchain";
 import type { SolanaPool, TokenSafetyIntel } from "@/lib/types";
@@ -212,26 +213,115 @@ describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
     expect(unified.verdict).toBe("High Risk");
   });
 
-  it("scores clean native SOL/USDC as SAFE with score >= 85 and 5/5 passed criteria", () => {
+  it("scores clean native SOL/USDC (even with 59.2% wSOL DeFi vault Top-10) as SAFE 100/100 with 5/5 passed", () => {
     const cleanSol = evaluatePreTradeVerdict({
       baseMint: SOL_MINT,
+      baseSymbol: "SOL",
       mintAuthorityActive: null,
       freezeAuthorityActive: null,
       isToken2022: false,
       hasPermanentDelegate: false,
       transferFeeBps: 0,
-      top10Pct: 45,
+      top10Pct: 59.2,
       tvlUsd: 13_800_000,
       jupiterImpactPct: 0.02,
       tradeAmountUsd: 2_000,
     });
 
     expect(cleanSol.level).toBe("safe");
-    expect(cleanSol.score).toBeGreaterThanOrEqual(85);
+    expect(cleanSol.score).toBe(100);
     expect(cleanSol.passedCount).toBe(5);
+    expect(cleanSol.warnCount).toBe(0);
     expect(cleanSol.failedCount).toBe(0);
     expect(cleanSol.totalCount).toBe(5);
     expect(cleanSol.maxLossUsd).toBeCloseTo(400.32, 1);
+    const top10Check = cleanSol.checks.find((c) => c.id === "top10");
+    expect(top10Check?.status).toBe("pass");
+    expect(top10Check?.detailEn).toContain("59.2%");
+  });
+
+  it("caps homograph ՍЅᎠТ/ՍЅᎠТ and fake non-canonical PAXG to DANGER <= 15", () => {
+    const homographUsdt = evaluatePreTradeVerdict({
+      baseMint: "FakeHomographUsdtMint1111111111111111111111",
+      baseSymbol: "ՍЅᎠТ",
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      isToken2022: false,
+      hasPermanentDelegate: false,
+      transferFeeBps: 0,
+      top10Pct: 99.5,
+      tvlUsd: 24_640_000,
+      jupiterImpactPct: 99.99,
+      tradeAmountUsd: 2_000,
+    });
+
+    expect(homographUsdt.level).toBe("danger");
+    expect(homographUsdt.score).toBeLessThanOrEqual(15);
+    expect(homographUsdt.failedCount).toBeGreaterThanOrEqual(3);
+    expect(homographUsdt.maxLossUsd).toBeGreaterThanOrEqual(1_990);
+
+    const fakePaxg = evaluatePreTradeVerdict({
+      baseMint: "FakePaxgMint1111111111111111111111111111111",
+      baseSymbol: "PAXG",
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      isToken2022: false,
+      hasPermanentDelegate: false,
+      transferFeeBps: 0,
+      top10Pct: 20,
+      tvlUsd: 2_560_000_000,
+      jupiterImpactPct: 0.1,
+      tradeAmountUsd: 1_000,
+    });
+
+    expect(fakePaxg.level).toBe("danger");
+    expect(fakePaxg.score).toBeLessThanOrEqual(15);
+    expect(fakePaxg.failedCount).toBeGreaterThanOrEqual(1);
+    expect(fakePaxg.checks.find((c) => c.id === "token2022")?.status).toBe("fail");
+  });
+
+  it("keeps regulated RWA NVDAx PermanentDelegate as DANGER <= 25 with RWA compliance context and separate warnCount vs failedCount", () => {
+    const nvdax = evaluatePreTradeVerdict({
+      baseMint: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+      baseSymbol: "NVDAx",
+      mintAuthorityActive: true,
+      freezeAuthorityActive: true,
+      isToken2022: true,
+      hasPermanentDelegate: true,
+      transferFeeBps: 0,
+      top10Pct: 64.3,
+      tvlUsd: 4_200_000,
+      jupiterImpactPct: 0.15,
+      tradeAmountUsd: 1_000,
+    });
+
+    expect(nvdax.level).toBe("danger");
+    expect(nvdax.score).toBeLessThanOrEqual(25);
+    expect(nvdax.passedCount).toBe(1);
+    expect(nvdax.warnCount).toBe(1);
+    expect(nvdax.failedCount).toBe(3);
+    expect(nvdax.totalCount).toBe(5);
+    const t2022 = nvdax.checks.find((c) => c.id === "token2022");
+    expect(t2022?.status).toBe("fail");
+    expect(t2022?.critical).toBe(true);
+    expect(t2022?.detailVi).toContain("RWA");
+    expect(t2022?.detailEn).toContain("Regulated RWA");
+  });
+
+  it("parses CoinGecko authority flags without treating 'no' or 'false' as active", () => {
+    expect(parseCoinGeckoAuthorityFlag("no")).toBe(false);
+    expect(parseCoinGeckoAuthorityFlag("FALSE")).toBe(false);
+    expect(parseCoinGeckoAuthorityFlag("revoked")).toBe(false);
+    expect(parseCoinGeckoAuthorityFlag("none")).toBe(false);
+    expect(parseCoinGeckoAuthorityFlag("disabled")).toBe(false);
+    expect(parseCoinGeckoAuthorityFlag("null")).toBe(false);
+    expect(parseCoinGeckoAuthorityFlag("yes")).toBe(true);
+    expect(
+      parseCoinGeckoAuthorityFlag("9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"),
+    ).toBe(true);
+    expect(parseCoinGeckoAuthorityFlag(null)).toBeNull();
+    expect(parseCoinGeckoAuthorityFlag(undefined)).toBeNull();
+    expect(parseCoinGeckoAuthorityFlag("   ")).toBeNull();
   });
 
   it("builds a 5/5 verified DANGER Quick Verdict Micro-App on rug USDT/USDT with >= $1,900 slippage cost (never $4.39) and no gauge", () => {

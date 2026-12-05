@@ -309,7 +309,7 @@ export function materializeActionPlan(params: {
           evidence,
           evidence.primaryPool,
           overrides.capitalUsd ?? baseParams.capitalUsd,
-          quickVerdictPrompt ? 15 : 20,
+          20,
         )
       : null;
   const promptGenUiFallback = detectBespokeGenUiFallback(prompt, evidence.primaryPool, evidence);

@@ -12,6 +12,7 @@ import {
   extractTargetTokenSymbol,
   inferFollowUpNodeKind,
   isRwaTokenSymbol,
+  isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
 } from "./intent";
 import { materializeActionPlan } from "./materialize";
@@ -94,10 +95,11 @@ export async function runDataFirstLocalFallback(params: {
 
   const isEmptyOrNewAnalysis = currentGraph.nodes.length === 0 || isSwitchingToken;
 
-  const isBranchIntent =
-    /so sánh|tách\s*(?:thêm\s*)?2\s*nhánh|2\s*nhánh|rẽ nhánh|what[\s-]?if|\bbranch\b|\bcompare\b|tight\s+vs\s+wide|spot\s+vs\s+lp|mua thẳng\s+vs|đọ\s+mua/i.test(
+  const explicitForkIntent =
+    /tách\s*(?:thêm\s*)?2\s*nhánh|2\s*nhánh|rẽ nhánh|what[\s-]?if|\bbranch(?:es)?\b|\bfork\b|tight\s+vs\s+wide|spot\s+vs\s+lp|mua thẳng\s+vs|đọ\s+mua/i.test(
       lower
     );
+  const rawBranchIntent = explicitForkIntent || /so sánh|\bcompare\b/i.test(lower);
 
   // 1. Ensure live pool data is fetched first
   if (!runner.evidence.primaryPool) {
@@ -121,6 +123,11 @@ export async function runDataFirstLocalFallback(params: {
   }
 
   const pool = runner.evidence.primaryPool;
+  const earlyBespokeMatch = detectBespokeGenUiFallback(prompt, pool, runner.evidence);
+  const isBranchIntent =
+    rawBranchIntent &&
+    !isUnleveragedLpVsHodlPrompt(prompt) &&
+    (explicitForkIntent || earlyBespokeMatch === null);
 
   // 2. Branch comparison
   if (isBranchIntent) {

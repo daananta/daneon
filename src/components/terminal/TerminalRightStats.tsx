@@ -27,6 +27,7 @@ import { useLanguage } from "@/lib/i18n";
 import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
 import {
   evaluatePreTradeVerdict,
+  parseCoinGeckoAuthorityFlag,
   type JupiterLiveQuote,
   type SolanaMintOnChainIntel,
 } from "@/lib/solana-onchain";
@@ -375,12 +376,29 @@ export function TerminalRightStats({
             receipt.slot !== null
               ? `Slot #${receipt.slot.toLocaleString("en-US")}`
               : "Mainnet";
-          toast.success(
-            t("Mô phỏng Mainnet thành công", "Mainnet simulation succeeded"),
-            {
-              description: `${slotText} · ${cuText} · ${receipt.programsInvoked.length} CPI`,
-            }
-          );
+          const simImpact =
+            receipt.priceImpactPct ?? jupiterQuote?.priceImpactPct ?? 0;
+          if (Number.isFinite(simImpact) && simImpact >= 10) {
+            toast.warning(
+              t(
+                `Mainnet OK · Trượt giá cực lớn (${simImpact.toFixed(1)}%)`,
+                `Mainnet OK · Extreme Impact (${simImpact.toFixed(1)}%)`
+              ),
+              {
+                description: `${slotText} · ${cuText} · ${t(
+                  `Mất ~${simImpact.toFixed(1)}% giá trị khi hoán đổi`,
+                  `Swap loses ~${simImpact.toFixed(1)}% of value`
+                )}`,
+              }
+            );
+          } else {
+            toast.success(
+              t("Mô phỏng Mainnet thành công", "Mainnet simulation succeeded"),
+              {
+                description: `${slotText} · ${cuText} · ${receipt.programsInvoked.length} CPI`,
+              }
+            );
+          }
         } else if (
           receipt.slot !== null ||
           receipt.unitsConsumed !== null ||
@@ -517,14 +535,14 @@ export function TerminalRightStats({
   const isToken2022 = onChain?.tokenProgram === "token-2022";
   const mintAuthorityActive = onChain?.ok
     ? Boolean(onChain.mintAuthority)
-    : coinOverview && coinOverview.mintAuthority !== undefined
-      ? Boolean(coinOverview.mintAuthority)
-      : null;
+    : parseCoinGeckoAuthorityFlag(
+        cgSafety?.mintAuthority ?? coinOverview?.mintAuthority ?? null
+      );
   const freezeAuthorityActive = onChain?.ok
     ? Boolean(onChain.freezeAuthority)
-    : coinOverview && coinOverview.freezeAuthority !== undefined
-      ? Boolean(coinOverview.freezeAuthority)
-      : null;
+    : parseCoinGeckoAuthorityFlag(
+        cgSafety?.freezeAuthority ?? coinOverview?.freezeAuthority ?? null
+      );
   const hasPermanentDelegate = Boolean(
     onChain?.extensions?.permanentDelegate ?? onChain?.permanentDelegate
   );
@@ -545,6 +563,7 @@ export function TerminalRightStats({
     () =>
       evaluatePreTradeVerdict({
         baseMint,
+        baseSymbol,
         mintAuthorityActive,
         freezeAuthorityActive,
         isToken2022,
@@ -558,6 +577,7 @@ export function TerminalRightStats({
       }),
     [
       baseMint,
+      baseSymbol,
       mintAuthorityActive,
       freezeAuthorityActive,
       isToken2022,
@@ -571,6 +591,7 @@ export function TerminalRightStats({
   );
 
   const verdictTier = verdict.level;
+  const warnCount = verdict.warnCount ?? 0;
   const maxLossUsd = Math.round(verdict.maxLossUsd);
 
   const effectiveUpdatedAt =
@@ -719,7 +740,7 @@ export function TerminalRightStats({
           className="daneon-disclosure nodrag nopan mt-2.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5"
         >
           <summary className="text-[11px] font-medium text-zinc-200 hover:text-white">
-            {verdict.failedCount === 0 ? (
+            {verdict.failedCount === 0 && warnCount === 0 ? (
               <span className="font-semibold text-up">
                 ✓{" "}
                 {t(
@@ -727,29 +748,53 @@ export function TerminalRightStats({
                   `Passed ${verdict.passedCount}/${verdict.totalCount} checks`
                 )}
               </span>
-            ) : (
+            ) : verdict.failedCount > 0 ? (
               <span className="inline-flex flex-wrap items-center gap-1.5">
                 <span className="font-semibold text-up">
                   ✓{" "}
                   {t(
-                    `Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`,
+                    `Đạt ${verdict.passedCount}/${verdict.totalCount}`,
                     `Passed ${verdict.passedCount}/${verdict.totalCount}`
                   )}
                 </span>
                 <span className="text-zinc-600" aria-hidden="true">
                   ·
                 </span>
-                <span
-                  className={
-                    verdictTier === "danger"
-                      ? "font-semibold text-down"
-                      : "font-semibold text-amber-300"
-                  }
-                >
+                <span className="font-semibold text-down">
                   ✗{" "}
                   {t(
                     `Không đạt ${verdict.failedCount}`,
                     `Failed ${verdict.failedCount}`
+                  )}
+                </span>
+                {warnCount > 0 && (
+                  <>
+                    <span className="text-zinc-600" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="font-semibold text-amber-300">
+                      ⚠ {t(`${warnCount} lưu ý`, `${warnCount} warn`)}
+                    </span>
+                  </>
+                )}
+              </span>
+            ) : (
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-up">
+                  ✓{" "}
+                  {t(
+                    `Đạt ${verdict.passedCount}/${verdict.totalCount}`,
+                    `Passed ${verdict.passedCount}/${verdict.totalCount}`
+                  )}
+                </span>
+                <span className="text-zinc-600" aria-hidden="true">
+                  ·
+                </span>
+                <span className="font-semibold text-amber-300">
+                  ⚠{" "}
+                  {t(
+                    `Lưu ý ${warnCount}`,
+                    `${warnCount} warning${warnCount > 1 ? "s" : ""}`
                   )}
                 </span>
               </span>
@@ -1106,6 +1151,12 @@ export function TerminalRightStats({
         {(simResult || simError) &&
           (() => {
             const isOk = Boolean(simResult?.ok);
+            const effectiveSimImpact =
+              simResult?.priceImpactPct ?? jupiterQuote?.priceImpactPct ?? 0;
+            const isHighImpactSim =
+              isOk &&
+              Number.isFinite(effectiveSimImpact) &&
+              effectiveSimImpact >= 10;
             const isRouteWarn = Boolean(
               simResult &&
                 !simResult.ok &&
@@ -1113,16 +1164,25 @@ export function TerminalRightStats({
                   simResult.unitsConsumed !== null ||
                   simResult.logs.length > 0)
             );
-            const statusPillClass = isOk
-              ? "border-up/30 bg-up/10 text-up"
-              : isRouteWarn
-                ? "border-amber-400/30 bg-amber-400/10 text-amber-300"
-                : "border-down/30 bg-down/10 text-down";
-            const statusPillText = isOk
-              ? "✓ Mainnet OK"
-              : isRouteWarn
-                ? t("⚠ Kiểm tra số dư / Route", "⚠ Check Balance / Route")
-                : t("✗ Lỗi RPC", "✗ RPC Error");
+            const statusPillClass = isHighImpactSim
+              ? effectiveSimImpact >= 25
+                ? "border-down/35 bg-down/10 text-down"
+                : "border-amber-400/35 bg-amber-400/10 text-amber-300"
+              : isOk
+                ? "border-up/30 bg-up/10 text-up"
+                : isRouteWarn
+                  ? "border-amber-400/30 bg-amber-400/10 text-amber-300"
+                  : "border-down/30 bg-down/10 text-down";
+            const statusPillText = isHighImpactSim
+              ? t(
+                  `⚠ Mainnet OK · Trượt ${effectiveSimImpact.toFixed(1)}%`,
+                  `⚠ Mainnet OK · ${effectiveSimImpact.toFixed(1)}% Impact`
+                )
+              : isOk
+                ? "✓ Mainnet OK"
+                : isRouteWarn
+                  ? t("⚠ Kiểm tra số dư / Route", "⚠ Check Balance / Route")
+                  : t("✗ Lỗi RPC", "✗ RPC Error");
             const errorDetailText = !isOk
               ? simResult?.errSummary ?? simError
               : null;
@@ -1154,6 +1214,19 @@ export function TerminalRightStats({
                     </span>
                   )}
                 </div>
+
+                {isHighImpactSim && (
+                  <div
+                    role="alert"
+                    data-testid="simulate-tx-impact-warning"
+                    className="rounded border border-down/30 bg-down/10 px-2 py-1.5 text-[11px] leading-snug text-red-200"
+                  >
+                    {t(
+                      `Giao dịch khớp on-chain nhưng lệnh mô phỏng mất ~${effectiveSimImpact.toFixed(1)}% giá trị do trượt giá cực lớn / thanh khoản mỏng.`,
+                      `Transaction executes on-chain, but the simulated swap loses ~${effectiveSimImpact.toFixed(1)}% of value due to extreme slippage / thin liquidity.`
+                    )}
+                  </div>
+                )}
 
                 {simResult && (
                   <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">

@@ -47,6 +47,15 @@ export function extractParamOverrides(prompt: string): ExtractedOverrides {
       overrides.rangeMinPct = clamp(minVal, -75, -1);
       overrides.rangeMaxPct = clamp(maxVal, 1, 150);
     }
+  } else {
+    const symRangeMatch = prompt.match(/(?:±|\+\/-)\s*(\d{1,2})\s*%/);
+    if (symRangeMatch) {
+      const pct = Number(symRangeMatch[1]);
+      if (Number.isFinite(pct) && pct >= 1) {
+        overrides.rangeMinPct = -clamp(pct, 1, 75);
+        overrides.rangeMaxPct = clamp(pct, 1, 150);
+      }
+    }
   }
 
   const shockMatch = prompt.match(
@@ -292,6 +301,18 @@ export function isGenUiModificationPrompt(prompt: string): boolean {
 export function isQuickVerdictPrompt(prompt: string): boolean {
   if (isGenUiModificationPrompt(prompt)) return false;
   return /(?:vào\s+\$?\s*[\d,]+|vào\s+(?:lệnh|con\s+này|kèo\s+này)|an\s+toàn\s*(?:không|ko|chưa|k\b|\?)|ổn\s*(?:không|ko|chưa|\?)|có\s+nên\s+(?:vào|mua|xuống\s+tiền)|rủi\s+ro\s*(?:không|ko|cao\s+không|\?)|lỗ\s+tối\s+đa|phán\s+quyết(?:\s+nhanh)?|\bis\s+(?:it|this|\$?\s*[\d,]+(?:\.\d+)?k?\b[^?.!]{0,24})\s+safe\b|\bsafe\s+to\s+(?:buy|enter|ape)\b|\bshould\s+i\s+(?:buy|enter)\b|\bmax\s+loss\b|\bverdict\b|\bcheck\s+risk\b)/i.test(
+    prompt,
+  );
+}
+
+export function isUnleveragedLpVsHodlPrompt(prompt: string): boolean {
+  if (isGenUiModificationPrompt(prompt)) return false;
+  const hasLeverageOrBorrow =
+    /vay\s|borrow|đòn\s*bẩy|leverage|kamino|marginfi|\bdrift\b|thanh\s*lý|liquidation|chi\s*tiêu|sinh\s*hoạt|living\s*expense|\bltv\b|health\s*factor/i.test(
+      prompt,
+    );
+  if (hasLeverageOrBorrow) return false;
+  return /\b(clmm|impermanent\s*loss|il)\b|phí\s*lp|cung\s+cấp\s+thanh\s+khoản|rải\s+lp|\blp\b[^?.!]{0,60}\bhodl\b|\bhodl\b[^?.!]{0,60}\blp\b/i.test(
     prompt,
   );
 }

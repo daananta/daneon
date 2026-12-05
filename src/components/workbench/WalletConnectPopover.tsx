@@ -245,7 +245,7 @@ export function WalletConnectPopover({
 
   const handleSimulateClick = () => {
     if (!wallet?.portfolio) return;
-    const prompt = buildWalletGenUiPrompt(wallet.portfolio);
+    const prompt = buildWalletGenUiPrompt(wallet.portfolio, locale);
     onOpenChange(false);
     onSimulateWallet(prompt);
   };

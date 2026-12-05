@@ -27,7 +27,7 @@ export function Providers({
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={250}>
         {children}
-        <Toaster theme="dark" position="bottom-right" richColors closeButton />
+        <Toaster theme="dark" position="bottom-center" richColors closeButton />
       </TooltipProvider>
     </QueryClientProvider>
   );

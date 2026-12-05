@@ -350,6 +350,9 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       return;
     }
 
+    // Never bootstrap off meme/RWA fallback while top-solana is still pending!
+    if (topPoolsQuery.isPending) return;
+
     const sourceList =
       (topPoolsQuery.data?.length ?? 0) > 0 ? topPoolsQuery.data! : mergedPools;
     const primary = findPrimarySolPool(sourceList);
@@ -375,6 +378,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     requestFocusNode("node_pool_root");
   }, [
     hydrated,
+    topPoolsQuery.isPending,
     topPoolsQuery.data,
     mergedPools,
     setActivePoolAddress,
@@ -387,8 +391,17 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       const hit = poolsByAddress.get(activePoolAddress);
       if (hit) return hit;
     }
-    return findPrimarySolPool(pools);
-  }, [activePoolAddress, poolsByAddress, pools]);
+    if (topPoolsQuery.isPending) return null;
+    const source =
+      (topPoolsQuery.data?.length ?? 0) > 0 ? topPoolsQuery.data! : pools;
+    return findPrimarySolPool(source);
+  }, [
+    activePoolAddress,
+    poolsByAddress,
+    topPoolsQuery.isPending,
+    topPoolsQuery.data,
+    pools,
+  ]);
 
   const registerExtraPools = useCallback((incoming: SolanaPool[]) => {
     if (!incoming.length) return;
@@ -1157,7 +1170,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           >
             <button
               type="button"
-              onClick={() => setLocale("vi")}
+              onClick={() => {
+                if (locale !== "vi") {
+                  toast.dismiss();
+                  setLocale("vi");
+                }
+              }}
               aria-pressed={locale === "vi"}
               className={`h-7 rounded-[var(--radius-control)] px-2 transition ${
                 locale === "vi"
@@ -1169,7 +1187,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             </button>
             <button
               type="button"
-              onClick={() => setLocale("en")}
+              onClick={() => {
+                if (locale !== "en") {
+                  toast.dismiss();
+                  setLocale("en");
+                }
+              }}
               aria-pressed={locale === "en"}
               className={`h-7 rounded-[var(--radius-control)] px-2 transition ${
                 locale === "en"

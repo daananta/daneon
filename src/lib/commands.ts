@@ -84,8 +84,8 @@ export const SLASH_COMMAND_CATALOG: ReadonlyArray<SlashCommandCatalogItem> = [
   {
     command: "/save",
     example: "/save ChienLuocSOL",
-    labelVi: "Lưu bảng Whiteboard hiện tại theo tên",
-    labelEn: "Save current Whiteboard layout under a name",
+    labelVi: "Lưu bố cục Terminal hiện tại theo tên",
+    labelEn: "Save current Terminal workspace under a name",
     accent: "sky",
   },
   {
@@ -98,8 +98,8 @@ export const SLASH_COMMAND_CATALOG: ReadonlyArray<SlashCommandCatalogItem> = [
   {
     command: "/reset",
     example: "/reset",
-    labelVi: "Đặt lại Whiteboard về thẻ SOL/USDC mặc định",
-    labelEn: "Reset Whiteboard to the default SOL/USDC card",
+    labelVi: "Đặt lại Terminal về SOL/USDC mặc định",
+    labelEn: "Reset Terminal to the default SOL/USDC view",
     accent: "amber",
   },
 ];
@@ -270,19 +270,25 @@ export function parseSlashCommand(input: string): ParsedSlashCommand | null {
 }
 
 const BESPOKE_AGENT_GUARD_RE =
-  /\b(what-?if|tight\s+lp|wide\s+lp|clmm|monte\s*carlo|dca|ladder|borrow|liquidation|backtest|token-?2022|slippage|leverage|hedge|micro-?app)\b|tách\s*2\s*nhánh|vay\s+thêm|giá\s+thanh\s+lý|rải\s+lp|bảng\s+tính|thêm\s+thanh\s+trượt|thêm\s+cột|đổi\s+sang|dựng\s+rổ/i;
+  /\b(what-?if|tight\s+lp|wide\s+lp|clmm|monte\s*carlo|dca|ladder|borrow|liquidation|backtest|token-?2022|slippage|leverage|hedge|micro-?app|impermanent\s*loss|il|hodl|lp|liquidity\s*provid\w*|fee\s*yield|stop[\s-]*loss|take[\s-]*profit)\b|±|tách\s*2\s*nhánh|vay\s+thêm|giá\s+thanh\s+lý|rải\s+lp|bảng\s+tính|thêm\s+thanh\s+trượt|thêm\s+cột|đổi\s+sang|dựng\s+rổ|cung\s+cấp\s+thanh\s+khoản|phí\s+lp|mô\s+phỏng|chốt\s+lời|cắt\s+lỗ/i;
 
 function extractNaturalSymbols(prompt: string): string[] {
+  // Collapse explicit pool pair notations (e.g. "SOL/USDC", "NVDAx/USDC") to their base token
+  // so a single trading pair is never misread as two distinct tokens to compare.
+  const normalizedPrompt = prompt.replace(
+    /\b([A-Za-z][A-Za-z0-9]{1,11})\s*\/\s*(USDC|USDT|SOL|WSOL|PYUSD|USD)\b/gi,
+    "$1",
+  );
   const found: string[] = [];
 
   // 1. Explicit $TICKER tags first
-  for (const m of prompt.matchAll(/\$([A-Za-z][A-Za-z0-9]{1,11})\b/g)) {
+  for (const m of normalizedPrompt.matchAll(/\$([A-Za-z][A-Za-z0-9]{1,11})\b/g)) {
     const sym = cleanSymbolToken(m[1]);
     if (sym && !SYMBOL_STOPWORDS.has(sym)) found.push(sym);
   }
 
   // 2. Known Solana / crypto tickers anywhere in the prompt (case-insensitive)
-  for (const m of prompt.matchAll(/\b([A-Za-z][A-Za-z0-9]{1,11})\b/g)) {
+  for (const m of normalizedPrompt.matchAll(/\b([A-Za-z][A-Za-z0-9]{1,11})\b/g)) {
     const upper = m[1].toUpperCase();
     if (KNOWN_SOLANA_TICKERS.has(upper)) {
       found.push(upper);

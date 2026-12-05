@@ -19,6 +19,7 @@ import {
 import {
   isGenUiModificationPrompt,
   isQuickVerdictPrompt,
+  isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
   shouldRouteToGenUiUpdate,
 } from "./genui/intent";
@@ -314,7 +315,13 @@ export async function runAgentGenUi(
     sessionSummary,
   });
 
-  if (llmRes.plan) {
+  const lpMisroutedWithoutGenUi =
+    Boolean(llmRes.plan) &&
+    isUnleveragedLpVsHodlPrompt(prompt) &&
+    (llmRes.plan!.action === "branch" ||
+      !llmRes.plan!.newNodes.some((n) => n.kind === "genui-app"));
+
+  if (llmRes.plan && !lpMisroutedWithoutGenUi) {
     if (!runner.evidence.primaryPool && activePoolMeta) {
       runner.evidence.primaryPool = activePoolMeta;
       if (runner.evidence.pools.length === 0) {

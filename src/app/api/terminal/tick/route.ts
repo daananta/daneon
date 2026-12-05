@@ -68,6 +68,7 @@ const KNOWN_SYMBOL_TO_MINT: Record<string, string> = {
 };
 
 const poolToMintCache = new Map<string, string>();
+const mintToPoolCache = new Map<string, string>();
 const tickCache = new Map<
   string,
   { data: TerminalTickPayload; expiresAt: number }
@@ -258,6 +259,7 @@ async function fetchCoinGeckoPoolPrice(pool: string): Promise<{
 
   if (baseMint) {
     poolToMintCache.set(pool, baseMint);
+    mintToPoolCache.set(baseMint, pool);
     if (
       typeof baseDec === "number" &&
       Number.isInteger(baseDec) &&
@@ -325,9 +327,13 @@ export async function GET(request: NextRequest) {
 
   if (pool && rawMint) {
     poolToMintCache.set(pool, rawMint);
+    mintToPoolCache.set(rawMint, pool);
   }
 
-  const cacheKey = resolvedMint || pool || symbol;
+  const effectivePool =
+    pool || (resolvedMint ? mintToPoolCache.get(resolvedMint) : undefined) || "";
+
+  const cacheKey = resolvedMint || effectivePool || symbol;
   const cached = tickCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return NextResponse.json(cached.data, {
@@ -354,8 +360,8 @@ export async function GET(request: NextRequest) {
       }
 
       // Fallback / pool-to-mint discovery via CoinGecko Pro Onchain
-      if (!result && pool) {
-        const cg = await fetchCoinGeckoPoolPrice(pool);
+      if (!result && effectivePool) {
+        const cg = await fetchCoinGeckoPoolPrice(effectivePool);
         if (cg) {
           result = buildTickPayload(cacheKey, cg.priceUsd, "CoinGecko Pro");
         }

@@ -1,3 +1,8 @@
+import {
+  CANONICAL_SOLANA_MINTS,
+  detectTokenImpersonation,
+  normalizeConfusableSymbol,
+} from "./solana-onchain";
 import type {
   OhlcvCandle,
   PoolPreset,
@@ -281,6 +286,91 @@ async function fetchJsonWithFallback(
   return await tryFetch(cfg.baseUrl, publicPath, cfg.headers, "geckoterminal-public");
 }
 
+const SOLANA_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export function classifyPoolHygiene(pool: SolanaPool): {
+  suspicious: boolean;
+  flags: string[];
+} {
+  const flags: string[] = [];
+  const baseImp = detectTokenImpersonation(pool.baseSymbol, pool.baseMint);
+  const quoteImp = detectTokenImpersonation(pool.quoteSymbol, pool.quoteMint);
+
+  if (baseImp.isHomograph || quoteImp.isHomograph) {
+    flags.push("homograph-spoof");
+  }
+  if (baseImp.isFakeCanonical || quoteImp.isFakeCanonical) {
+    flags.push("fake-canonical");
+  }
+
+  const normBase = normalizeConfusableSymbol(pool.baseSymbol);
+  const normQuote = normalizeConfusableSymbol(pool.quoteSymbol);
+  if (normBase.length > 0 && normBase === normQuote) {
+    flags.push("self-pair");
+  }
+
+  const totalTx = Math.max(0, (pool.buys24h || 0) + (pool.sells24h || 0));
+  const reserveUsd = Number.isFinite(pool.reserveUsd) ? pool.reserveUsd : 0;
+  const volume24hUsd = Number.isFinite(pool.volume24hUsd) ? pool.volume24hUsd : 0;
+
+  const isSpoofedTvl =
+    reserveUsd > 20_000_000_000 ||
+    (reserveUsd > 20_000_000 && volume24hUsd < 1_000) ||
+    (reserveUsd > 1_000_000 &&
+      totalTx <= 15 &&
+      volume24hUsd < 500_000 &&
+      normBase === "PAXG");
+  if (isSpoofedTvl) {
+    flags.push("spoofed-tvl");
+  }
+
+  const isWashTrade =
+    (totalTx <= 10 && volume24hUsd >= 500_000) ||
+    (totalTx <= 30 && volume24hUsd / Math.max(totalTx, 1) >= 250_000) ||
+    (totalTx < 5 && reserveUsd < 10_000_000);
+  if (isWashTrade) {
+    flags.push("wash-trade");
+  }
+
+  return {
+    suspicious: flags.length > 0,
+    flags,
+  };
+}
+
+function attachPoolHygiene(list: SolanaPool[]): SolanaPool[] {
+  return list.map((pool) => {
+    const hygiene = classifyPoolHygiene(pool);
+    return hygiene.flags.length > 0
+      ? { ...pool, suspiciousFlags: hygiene.flags }
+      : pool;
+  });
+}
+
+function deduplicateCuratedPairs(
+  list: SolanaPool[],
+  maxPerPair: number,
+  maxTotal: number
+): SolanaPool[] {
+  const counts = new Map<string, number>();
+  const kept: SolanaPool[] = [];
+  for (const pool of list) {
+    const pairKey = `${normalizeConfusableSymbol(pool.baseSymbol)}/${normalizeConfusableSymbol(pool.quoteSymbol)}`;
+    const seen = counts.get(pairKey) ?? 0;
+    if (seen >= maxPerPair) continue;
+    counts.set(pairKey, seen + 1);
+    kept.push(pool);
+    if (kept.length >= maxTotal) break;
+  }
+  return kept;
+}
+
+function isCanonicalMintMatch(pool: SolanaPool): boolean {
+  const norm = normalizeConfusableSymbol(pool.baseSymbol);
+  const set = norm ? CANONICAL_SOLANA_MINTS[norm] : undefined;
+  return Boolean(set && set.has(pool.baseMint.trim()));
+}
+
 function mergeUniquePools(lists: SolanaPool[][]): SolanaPool[] {
   const seen = new Set<string>();
   const merged: SolanaPool[] = [];
@@ -361,18 +451,58 @@ export async function fetchSolanaPools(
       pools = normalizePools(res.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] });
     }
 
-    // If non-search returned very few pools, top up from trending pools
-    if (pools.length < 4 && cleanQuery.length < 2) {
-      const trending = await fetchJsonWithFallback(
-        `/networks/solana/trending_pools?include=base_token,quote_token,dex`
-      );
-      const extra = normalizePools(
-        trending.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] }
-      );
-      pools = mergeUniquePools([pools, extra]);
+    // If non-RWA curated list returned too few clean pools, top up from trending pools
+    if (cleanQuery.length < 2 && preset !== "rwa") {
+      const cleanCount = pools.filter((p) => !classifyPoolHygiene(p).suspicious).length;
+      if (cleanCount < 6) {
+        const trending = await fetchJsonWithFallback(
+          `/networks/solana/trending_pools?include=base_token,quote_token,dex`
+        );
+        const extra = normalizePools(
+          trending.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] }
+        );
+        pools = mergeUniquePools([pools, extra]);
+      }
     }
 
-    pools = pools.sort((a, b) => b.volume24hUsd - a.volume24hUsd).slice(0, 14);
+    const taggedPools = attachPoolHygiene(pools);
+
+    if (cleanQuery.length >= 2) {
+      const isAddressSearch = SOLANA_PUBKEY_RE.test(cleanQuery);
+      if (isAddressSearch) {
+        // Explicit Solana mint/pool address paste: preserve all matching pools (tagged with suspiciousFlags) so judges can audit scam mints
+        pools = taggedPools
+          .sort((a, b) => b.volume24hUsd - a.volume24hUsd)
+          .slice(0, 18);
+      } else {
+        const cleanPools = taggedPools.filter(
+          (p) => !p.suspiciousFlags || p.suspiciousFlags.length === 0
+        );
+        const suspiciousPools = taggedPools.filter(
+          (p) => p.suspiciousFlags && p.suspiciousFlags.length > 0
+        );
+        const sortCleanFirst = (a: SolanaPool, b: SolanaPool) => {
+          const canonDiff =
+            Number(isCanonicalMintMatch(b)) - Number(isCanonicalMintMatch(a));
+          if (canonDiff !== 0) return canonDiff;
+          return b.volume24hUsd - a.volume24hUsd;
+        };
+        if (cleanPools.length >= 1) {
+          pools = cleanPools.sort(sortCleanFirst).slice(0, 18);
+        } else {
+          pools = suspiciousPools
+            .sort((a, b) => b.volume24hUsd - a.volume24hUsd)
+            .slice(0, 18);
+        }
+      }
+    } else {
+      // Curated presets (top-solana, rwa, meme): strictly exclude suspicious pools & cap duplicate pairs
+      const cleanCurated = taggedPools
+        .filter((p) => !p.suspiciousFlags || p.suspiciousFlags.length === 0)
+        .sort((a, b) => b.volume24hUsd - a.volume24hUsd);
+      const maxPerPair = preset === "rwa" ? 3 : 2;
+      pools = deduplicateCuratedPairs(cleanCurated, maxPerPair, 18);
+    }
 
     if (pools.length > 0) {
       poolCache.set(cacheKey, {

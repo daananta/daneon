@@ -146,6 +146,26 @@ describe("detectInstantCommandFromNaturalPrompt", () => {
         "Phân tích token NVDAx với vốn $20,000, kiểm tra Token-2022 và dựng rổ phòng thủ cùng PAXG",
       ),
     ).toBeNull();
+    // P0-1 regression: LP / Impermanent Loss / HODL simulation with SOL/USDC pair must NEVER hijack to /compare
+    expect(
+      detectInstantCommandFromNaturalPrompt(
+        "Mô phỏng cung cấp thanh khoản LP $5,000 vào pool SOL/USDC khoảng ±15% trong 30 ngày, tính rõ Impermanent Loss, phí LP và so sánh với HODL",
+      ),
+    ).toBeNull();
+    expect(
+      detectInstantCommandFromNaturalPrompt(
+        "Compare SOL/USDC LP fee yield vs HODL with ±10% range",
+      ),
+    ).toBeNull();
+    // Single trading pair like SOL/USDC is collapsed to base token (never split into 2 comparison tokens)
+    expect(detectInstantCommandFromNaturalPrompt("So sánh pool SOL/USDC với hôm qua")).toBeNull();
+  });
+
+  it("contains no stale Whiteboard copy in SLASH_COMMAND_CATALOG", () => {
+    for (const item of SLASH_COMMAND_CATALOG) {
+      expect(item.labelVi.toLowerCase()).not.toContain("whiteboard");
+      expect(item.labelEn.toLowerCase()).not.toContain("whiteboard");
+    }
   });
 });
 

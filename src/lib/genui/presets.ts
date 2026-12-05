@@ -3,6 +3,7 @@ import {
   buildDcaLadderFallbackSpec,
   buildGenUiMarketContext,
   buildLeverageLpCashflowFallbackSpec,
+  evaluateGenUiApp,
   parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
   type GenUiMarketExtras,
@@ -23,6 +24,7 @@ import {
   clamp,
   extractParamOverrides,
   isQuickVerdictPrompt,
+  isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
 } from "./intent";
 import type {
@@ -254,19 +256,22 @@ export function buildEvidenceMarketContext(
 
 export function buildWalletPortfolioStressSpec(
   pool: SolanaPool | null,
-  initialPortfolioUsd: number
+  initialPortfolioUsd: number,
+  isVi = false,
 ): GenUiAppSpec {
   const sym = pool?.baseSymbol ?? "SOL";
   const maxUsd = Math.max(250_000, Math.round(initialPortfolioUsd * 2.5));
   const stepUsd = initialPortfolioUsd >= 100_000 ? 5_000 : 500;
   return {
     version: "1.0",
-    badge: "Wallet Portfolio Stress",
-    subtitle: `Live Solana wallet ${sym} drawdown stress-test, LP fee carry & USDC/PAXG hedge allocator`,
+    badge: isVi ? "Stress-Test Danh mục Ví" : "Wallet Portfolio Stress",
+    subtitle: isVi
+      ? `Mô phỏng cú sập ${sym} trên ví Solana thực, phí CLMM LP & khiên phòng vệ USDC/PAXG`
+      : `Live Solana wallet ${sym} drawdown stress-test, LP fee carry & USDC/PAXG hedge allocator`,
     inputs: [
       {
         key: "portfolioUsd",
-        label: "Wallet Value",
+        label: isVi ? "Tổng giá trị ví ($)" : "Wallet Value",
         kind: "slider",
         min: 500,
         max: maxUsd,
@@ -276,7 +281,7 @@ export function buildWalletPortfolioStressSpec(
       },
       {
         key: "lpAllocPct",
-        label: "CLMM LP Allocation",
+        label: isVi ? "Tỷ trọng CLMM LP (%)" : "CLMM LP Allocation",
         kind: "slider",
         min: 0,
         max: 80,
@@ -286,7 +291,7 @@ export function buildWalletPortfolioStressSpec(
       },
       {
         key: "hedgeAllocPct",
-        label: "USDC + PAXG Shield",
+        label: isVi ? "Khiên USDC + PAXG (%)" : "USDC + PAXG Shield",
         kind: "slider",
         min: 0,
         max: 70,
@@ -296,7 +301,7 @@ export function buildWalletPortfolioStressSpec(
       },
       {
         key: "solShockPct",
-        label: "SOL Shock Scenario",
+        label: isVi ? "Kịch bản biến động SOL" : "SOL Shock Scenario",
         kind: "slider",
         min: -50,
         max: 80,
@@ -306,13 +311,13 @@ export function buildWalletPortfolioStressSpec(
       },
       {
         key: "horizonDays",
-        label: "Horizon",
+        label: isVi ? "Kỳ hạn mô phỏng" : "Horizon",
         kind: "slider",
         min: 14,
         max: 180,
-        step: 7,
+        step: 1,
         defaultValue: 90,
-        unit: "d",
+        unit: isVi ? "ngày" : "d",
       },
     ],
     computed: [
@@ -323,7 +328,7 @@ export function buildWalletPortfolioStressSpec(
       {
         key: "lpFeesUsd",
         formula:
-          "portfolioUsd * (lpAllocPct / 100) * (max(baseApr, 18) * 1.8 / 100) * (horizonDays / 365) * if(abs(solShockPct) > 35, 0.45, 1)",
+          "portfolioUsd * (lpAllocPct / 100) * (min(clamp(safeDiv(baseApr, 4), 10, 55) * 1.8, 120) / 100) * (horizonDays / 365) * if(abs(solShockPct) > 35, 0.45, 1)",
       },
       {
         key: "lpValueUsd",
@@ -344,81 +349,343 @@ export function buildWalletPortfolioStressSpec(
     widgets: [
       {
         type: "kpi-grid",
-        title: "Wallet Stress & Yield Projection",
+        title: isVi ? "Dự phóng Lãi/Lỗ & Phòng vệ Ví" : "Wallet Stress & Yield Projection",
         items: [
-          { label: "Hedged Net PnL", formula: "netPnlUsd", format: "usd_signed", positiveWhen: "gt0" },
-          { label: "Net PnL (VND)", formula: "netPnlVnd", format: "vnd", positiveWhen: "gt0" },
-          { label: "Drawdown Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed", positiveWhen: "gt0" },
-          { label: "LP Fee Yield", formula: "lpFeesUsd", format: "usd", positiveWhen: "gt0" },
+          { label: isVi ? "Lãi/Lỗ ròng có phòng vệ" : "Hedged Net PnL", formula: "netPnlUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: isVi ? "Lãi/Lỗ ròng (VND)" : "Net PnL (VND)", formula: "netPnlVnd", format: "vnd", positiveWhen: "gt0" },
+          { label: isVi ? "Giảm lỗ so với giữ Spot" : "Drawdown Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: isVi ? "Phí LP dự kiến" : "LP Fee Yield", formula: "lpFeesUsd", format: "usd", positiveWhen: "gt0" },
         ],
       },
       {
         type: "alert",
         conditionFormula: "drawdownPct <= -20",
         severity: "danger",
-        title: "Deep Portfolio Drawdown",
-        message:
-          "Wallet drawdown exceeds -20% under this SOL shock — increase USDC/PAXG shield allocation.",
+        title: isVi ? "Cảnh báo sụt giảm sâu" : "Deep Portfolio Drawdown",
+        message: isVi
+          ? "Mức sụt giảm danh mục vượt -20% ở kịch bản này — nên tăng tỷ trọng khiên USDC/PAXG."
+          : "Wallet drawdown exceeds -20% under this SOL shock — increase USDC/PAXG shield allocation.",
         metricFormula: "drawdownPct",
         metricFormat: "pct_signed",
       },
       {
         type: "gauge",
-        label: "Hedged Drawdown Severity",
+        label: isVi ? "Mức độ sụt giảm danh mục" : "Hedged Drawdown Severity",
         valueFormula: "max(-drawdownPct, 0)",
         min: 0,
         max: 60,
         warnAt: 12,
         dangerAt: 25,
         format: "pct",
-        caption: "Lower drawdown indicates stronger defensive shield during SOL selloffs",
+        caption: isVi
+          ? "Drawdown càng thấp chứng tỏ khiên phòng vệ càng hiệu quả khi SOL giảm mạnh"
+          : "Lower drawdown indicates stronger defensive shield during SOL selloffs",
       },
       {
         type: "chart",
-        title: "Hedged + LP Portfolio vs Unhedged Spot",
+        title: isVi ? "Danh mục có LP + Phòng vệ vs Giữ Spot" : "Hedged + LP Portfolio vs Unhedged Spot",
         chartType: "area",
         xVar: "solShockPct",
         xMin: -50,
         xMax: 80,
         steps: 27,
-        xLabel: "SOL Shock",
+        xLabel: isVi ? "Biến động SOL" : "SOL Shock",
         xFormat: "pct_signed",
         yFormat: "usd_signed",
         referenceXFormula: "solShockPct",
-        referenceXLabel: "Shock",
+        referenceXLabel: isVi ? "Kịch bản" : "Shock",
         zeroLine: true,
         series: [
-          { key: "hedgedPnl", label: "Hedged + LP PnL", formula: "netPnlUsd", color: "emerald" },
-          { key: "spotPnl", label: "Unhedged Spot PnL", formula: "unhedgedValueUsd - portfolioUsd", color: "rose" },
+          { key: "hedgedPnl", label: isVi ? "LP + Phòng vệ" : "Hedged + LP PnL", formula: "netPnlUsd", color: "emerald" },
+          { key: "spotPnl", label: isVi ? "Chỉ giữ Spot" : "Unhedged Spot PnL", formula: "unhedgedValueUsd - portfolioUsd", color: "rose" },
         ],
       },
       {
         type: "scenario-table",
-        title: "SOL Shock Matrix (USD & VND)",
+        title: isVi ? "Ma trận sốc giá SOL (USD & VND)" : "SOL Shock Matrix (USD & VND)",
         rowVar: "solShockPct",
         rowValues: [-50, -30, -15, 0, 30, 80],
-        rowLabel: "SOL Shock",
+        rowLabel: isVi ? "Biến động SOL" : "SOL Shock",
         rowLabelFormat: "pct_signed",
         columns: [
-          { label: "SOL Price", formula: "simPrice", format: "price" },
-          { label: "Hedged PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
-          { label: "PnL (VND)", formula: "netPnlVnd", format: "vnd", highlightNegative: true },
-          { label: "Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed" },
+          { label: isVi ? "Giá SOL" : "SOL Price", formula: "simPrice", format: "price" },
+          { label: isVi ? "Lãi/Lỗ có phòng vệ" : "Hedged PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
+          { label: isVi ? "Lãi/Lỗ (VND)" : "PnL (VND)", formula: "netPnlVnd", format: "vnd", highlightNegative: true },
+          { label: isVi ? "Tiết kiệm vs Spot" : "Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed" },
         ],
       },
       {
         type: "breakdown",
-        title: "Projected Wallet Allocation",
+        title: isVi ? "Phân bổ danh mục dự phóng" : "Projected Wallet Allocation",
         items: [
-          { label: "Spot Exposure", formula: "spotValueUsd", format: "usd", color: "sky" },
-          { label: "CLMM LP + Fees", formula: "lpValueUsd", format: "usd", color: "emerald" },
-          { label: "USDC + PAXG Shield", formula: "hedgeValueUsd", format: "usd", color: "amber" },
+          { label: isVi ? "Phần giữ Spot" : "Spot Exposure", formula: "spotValueUsd", format: "usd", color: "sky" },
+          { label: isVi ? "CLMM LP + Phí" : "CLMM LP + Fees", formula: "lpValueUsd", format: "usd", color: "emerald" },
+          { label: isVi ? "Khiên USDC + PAXG" : "USDC + PAXG Shield", formula: "hedgeValueUsd", format: "usd", color: "amber" },
         ],
       },
     ],
-    notes:
-      "Simulates real wallet USD equity split across Spot, concentrated LP carry, and low-beta USDC/PAXG defensive reserve.",
+    notes: isVi
+      ? "Mô phỏng phân bổ vốn ví thực giữa Spot, phí CLMM LP hiệu chỉnh theo biến động và quỹ phòng thủ USDC/PAXG."
+      : "Simulates real wallet USD equity split across Spot, concentrated LP carry, and low-beta USDC/PAXG defensive reserve.",
   };
+}
+
+export interface BuildClmmLpVsHodlOptions {
+  pool: SolanaPool | null;
+  capitalUsd?: number;
+  rangePct?: number;
+  horizonDays?: number;
+  isVi?: boolean;
+  repaired?: boolean;
+}
+
+export function buildClmmLpVsHodlSpec(
+  options: BuildClmmLpVsHodlOptions,
+): GenUiAppSpec {
+  const { pool, capitalUsd, rangePct, horizonDays, isVi = true, repaired = false } = options;
+  const sym = pool?.baseSymbol ?? "SOL";
+  const quoteSym = pool?.quoteSymbol ?? "USDC";
+
+  const rawCap =
+    capitalUsd !== undefined && Number.isFinite(capitalUsd) && capitalUsd >= 500
+      ? Math.round(capitalUsd)
+      : 5_000;
+  const maxCap = Math.max(50_000, Math.ceil((rawCap * 4) / 500) * 500);
+  const capDefault = Math.round(clamp(rawCap, 500, maxCap) / 500) * 500;
+
+  const rawRange =
+    rangePct !== undefined && Number.isFinite(rangePct)
+      ? Math.round(clamp(Math.abs(rangePct), 5, 50) / 5) * 5
+      : 15;
+  const rangeDefault = clamp(rawRange, 5, 50);
+
+  const daysDefault =
+    horizonDays !== undefined && Number.isFinite(horizonDays)
+      ? Math.round(clamp(horizonDays, 7, 180))
+      : 30;
+
+  const spec: GenUiAppSpec = {
+    version: "1.0",
+    badge: isVi ? `CLMM LP vs HODL · ${sym}/${quoteSym}` : `CLMM LP vs HODL · ${sym}/${quoteSym}`,
+    subtitle: isVi
+      ? `Mô phỏng thanh khoản tập trung ${sym}/${quoteSym}: Impermanent Loss chính xác, phí LP & so sánh HODL`
+      : `Concentrated ${sym}/${quoteSym} liquidity model: exact Uniswap V3/Orca IL, LP fee yield & HODL comparison`,
+    inputs: [
+      {
+        key: "capitalUsd",
+        label: isVi ? "Vốn cung cấp LP ($)" : "LP Capital ($)",
+        kind: "slider",
+        min: 500,
+        max: maxCap,
+        step: 500,
+        defaultValue: capDefault,
+        unit: "$",
+      },
+      {
+        key: "rangePct",
+        label: isVi ? "Biên độ giá ± (%)" : "Price Range ± (%)",
+        kind: "slider",
+        min: 5,
+        max: 50,
+        step: 5,
+        defaultValue: rangeDefault,
+        unit: "%",
+      },
+      {
+        key: "horizonDays",
+        label: isVi ? "Thời gian giữ (ngày)" : "Holding Horizon (days)",
+        kind: "slider",
+        min: 7,
+        max: 180,
+        step: 1,
+        defaultValue: daysDefault,
+        unit: isVi ? "ngày" : "d",
+      },
+      {
+        key: "shockPct",
+        label: isVi ? "Biến động giá (%)" : "Price Shock (%)",
+        kind: "slider",
+        min: -50,
+        max: 100,
+        step: 5,
+        defaultValue: 0,
+        unit: "%",
+      },
+    ],
+    computed: [
+      { key: "pa", formula: "spotPrice * max(1 - rangePct / 100, 0.05)" },
+      { key: "pb", formula: "spotPrice * (1 + rangePct / 100)" },
+      { key: "sqrtP0", formula: "sqrt(max(spotPrice, 0.000001))" },
+      { key: "sqrtPa", formula: "sqrt(max(pa, 0.000001))" },
+      { key: "sqrtPb", formula: "sqrt(max(pb, 0.000001))" },
+      {
+        key: "unitVal0",
+        formula: "(sqrtP0 - sqrtPa) + spotPrice * (safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb))",
+      },
+      { key: "L", formula: "safeDiv(capitalUsd, max(unitVal0, 0.000001))" },
+      { key: "x0", formula: "L * (safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb))" },
+      { key: "y0", formula: "L * (sqrtP0 - sqrtPa)" },
+      { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
+      { key: "hodlValueUsd", formula: "x0 * simPrice + y0" },
+      {
+        key: "lpPosUsd",
+        formula:
+          "if(simPrice <= pa, L * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, L * (sqrtPb - sqrtPa), L * (2 * sqrt(simPrice) - sqrtPa - safeDiv(simPrice, sqrtPb))))",
+      },
+      {
+        key: "ilUsd",
+        formula: "if(abs(shockPct) < 0.0001, 0, min(lpPosUsd - hodlValueUsd, 0))",
+      },
+      { key: "ilPct", formula: "pct(ilUsd, max(hodlValueUsd, 1))" },
+      { key: "fullRangeAprPct", formula: "clamp(safeDiv(baseApr, 4), 10, 55)" },
+      {
+        key: "capEfficiency",
+        formula:
+          "clamp(safeDiv(1, max(1 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))), 0.08)), 1, 5)",
+      },
+      { key: "effAprPct", formula: "min(fullRangeAprPct * capEfficiency, 180)" },
+      { key: "inRange", formula: "if(simPrice > pa && simPrice < pb, 1, 0)" },
+      {
+        key: "lpFeesUsd",
+        formula: "capitalUsd * (effAprPct / 100) * (horizonDays / 365) * if(inRange == 1, 1, 0.35)",
+      },
+      { key: "lpTotalUsd", formula: "lpPosUsd + lpFeesUsd" },
+      { key: "lpNetPnlUsd", formula: "lpTotalUsd - capitalUsd" },
+      { key: "hodlNetPnlUsd", formula: "hodlValueUsd - capitalUsd" },
+      { key: "lpVsHodlUsd", formula: "lpTotalUsd - hodlValueUsd" },
+    ],
+    widgets: [
+      {
+        type: "alert",
+        conditionFormula: "inRange == 0",
+        severity: "warning",
+        title: isVi
+          ? "Ngoài vùng thanh khoản — Ngừng tích phí LP"
+          : "Out of Range — LP Fees Paused",
+        message: isVi
+          ? "Giá mô phỏng đã vượt khỏi biên độ tập trung: vị thế chuyển thành 100% một loại tài sản và phí tích lũy giảm mạnh."
+          : "Simulated price breached your concentrated range: inventory converted 100% to one asset and fee accrual dropped sharply.",
+        metricFormula: "ilPct",
+        metricFormat: "pct_signed",
+      },
+      {
+        type: "kpi-grid",
+        title: isVi ? "Hiệu suất CLMM LP so với HODL" : "CLMM LP vs HODL Performance",
+        items: [
+          {
+            label: isVi ? "Lãi/Lỗ ròng LP" : "LP Net PnL",
+            formula: "lpNetPnlUsd",
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "Phí LP dự kiến" : "Est. LP Fees",
+            formula: "lpFeesUsd",
+            format: "usd",
+            positiveWhen: "gt0",
+          },
+          {
+            label: "Impermanent Loss (%)",
+            formula: "ilPct",
+            format: "pct_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: "Impermanent Loss ($)",
+            formula: "ilUsd",
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "LP so với HODL" : "LP vs HODL",
+            formula: "lpVsHodlUsd",
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "APR hiệu dụng (ước tính)" : "Effective APR (Est.)",
+            formula: "effAprPct",
+            format: "pct",
+            positiveWhen: "gt0",
+          },
+        ],
+      },
+      {
+        type: "chart",
+        title: isVi ? "Đường cong Lãi/Lỗ: LP + Phí vs HODL" : "Payoff Curve: LP + Fees vs HODL",
+        chartType: "area",
+        xVar: "shockPct",
+        xMin: -50,
+        xMax: 100,
+        steps: 31,
+        xLabel: isVi ? "Biến động giá" : "Price Shock",
+        xFormat: "pct_signed",
+        yFormat: "usd_signed",
+        referenceXFormula: "shockPct",
+        referenceXLabel: isVi ? "Mức sốc" : "Shock",
+        zeroLine: true,
+        series: [
+          {
+            key: "lpNet",
+            label: isVi ? "LP + Phí" : "LP + Fees",
+            formula: "lpNetPnlUsd",
+            color: "emerald",
+          },
+          {
+            key: "hodlNet",
+            label: "HODL",
+            formula: "hodlNetPnlUsd",
+            color: "sky",
+          },
+        ],
+      },
+      {
+        type: "scenario-table",
+        title: isVi
+          ? `Kịch bản biến động giá ${sym}/${quoteSym}`
+          : `${sym}/${quoteSym} Price Shock Scenarios`,
+        rowVar: "shockPct",
+        rowValues: [-30, -15, -5, 0, 15, 30],
+        rowLabel: isVi ? "Biến động giá" : "Price Shock",
+        rowLabelFormat: "pct_signed",
+        columns: [
+          {
+            label: isVi ? `Giá ${sym}` : `${sym} Price`,
+            formula: "simPrice",
+            format: "price",
+          },
+          {
+            label: "Impermanent Loss",
+            formula: "ilPct",
+            format: "pct_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "Phí LP" : "LP Fees",
+            formula: "lpFeesUsd",
+            format: "usd",
+          },
+          {
+            label: isVi ? "Lãi/Lỗ LP" : "LP Net PnL",
+            formula: "lpNetPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: "LP vs HODL",
+            formula: "lpVsHodlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+        ],
+      },
+    ],
+    notes: isVi
+      ? "Công thức thanh khoản tập trung Uniswap V3 / Orca Whirlpool không đòn bẩy; APR hiệu dụng đã khử hiệu ứng đếm kép và giới hạn thực tế ≤180%."
+      : "Unleveraged closed-form Uniswap V3 / Orca Whirlpool concentrated liquidity model; effective APR calibrated without double-counting and capped at <=180%.",
+  };
+
+  return verifyAndAttachMathAudit(spec, pool, repaired);
 }
 
 function parseCoinGeckoAuthorityFlag(val: string | null | undefined): boolean | null {
@@ -460,6 +727,7 @@ export function buildVerdictChecklistFromEvidence(
 
   return evaluatePreTradeVerdict({
     baseMint: risk?.mint ?? resolvedPool?.baseMint ?? null,
+    baseSymbol: resolvedPool?.baseSymbol ?? risk?.symbol ?? null,
     mintAuthorityActive,
     freezeAuthorityActive,
     isToken2022: risk?.onChain.tokenProgram === "token-2022",
@@ -495,7 +763,7 @@ export function buildQuickVerdictGenUiSpec(
   const entryDefault = clamp(rawEntry, 100, maxEntry);
   const entryStep = entryDefault % 100 === 0 ? 100 : entryDefault % 50 === 0 ? 50 : 10;
 
-  const verdict = buildVerdictChecklistFromEvidence(evidence, resolvedPool, entryDefault, 15);
+  const verdict = buildVerdictChecklistFromEvidence(evidence, resolvedPool, entryDefault, 20);
   const tvlUsd = resolvedPool?.reserveUsd ?? 0;
 
   // ALWAYS honor real Jupiter slippage when present (e.g. 99.99% rug slippage -> $1,999.80 on $2k!)
@@ -572,7 +840,7 @@ export function buildQuickVerdictGenUiSpec(
         min: 2,
         max: 50,
         step: 1,
-        defaultValue: 15,
+        defaultValue: 20,
         unit: "%",
       },
       {
@@ -726,6 +994,7 @@ export function detectBespokeGenUiFallback(
     )
   ) {
     const overrides = extractParamOverrides(prompt);
+    const isVi = isVietnamesePrompt(prompt);
     const totalMatch = prompt.match(/tổng giá trị\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
     const parsedTotal = totalMatch
       ? Number(totalMatch[1].replace(/,/g, ""))
@@ -735,9 +1004,12 @@ export function detectBespokeGenUiFallback(
         ? parsedTotal
         : 25_000;
     return {
-      spec: verifyAndAttachMathAudit(buildWalletPortfolioStressSpec(pool, initialUsd), pool),
-      title: `Solana Wallet Stress & Yield App`,
-      edgeLabel: "Wallet Stress",
+      spec: verifyAndAttachMathAudit(
+        buildWalletPortfolioStressSpec(pool, initialUsd, isVi),
+        pool,
+      ),
+      title: isVi ? "Stress-Test Danh mục Ví Solana" : "Solana Wallet Stress & Yield App",
+      edgeLabel: isVi ? "Danh mục Ví" : "Wallet Stress",
     };
   }
 
@@ -807,7 +1079,29 @@ export function detectBespokeGenUiFallback(
     };
   }
 
-  // 3. Short Pre-Trade Verdict / Entry-Safety Prompt ("Vào $2k con này an toàn không?", "Is $2k safe?")
+  // 3. Unleveraged Concentrated CLMM LP vs HODL / Impermanent Loss Simulation
+  if (isUnleveragedLpVsHodlPrompt(prompt)) {
+    const overrides = extractParamOverrides(prompt);
+    const isVi = isVietnamesePrompt(prompt);
+    const rangePct =
+      overrides.rangeMaxPct ??
+      (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
+      15;
+    const spec = buildClmmLpVsHodlSpec({
+      pool,
+      capitalUsd: overrides.capitalUsd,
+      rangePct,
+      horizonDays: overrides.horizonDays,
+      isVi,
+    });
+    return {
+      spec,
+      title: isVi ? `Mô phỏng CLMM LP vs HODL · ${sym}` : `${sym} CLMM LP vs HODL Lab`,
+      edgeLabel: "CLMM LP",
+    };
+  }
+
+  // 4. Short Pre-Trade Verdict / Entry-Safety Prompt ("Vào $2k con này an toàn không?", "Is $2k safe?")
   if (isQuickVerdictPrompt(prompt)) {
     const overrides = extractParamOverrides(prompt);
     const isVi = isVietnamesePrompt(prompt);
@@ -863,6 +1157,52 @@ export function resolveNodeGenUiApp(
       }
     }
 
+    if (isUnleveragedLpVsHodlPrompt(prompt)) {
+      const hasLeverageInputs = normalized.inputs.some((inp) =>
+        /leverage|borrow|ltv/i.test(inp.key),
+      );
+      const hasIlVar = (normalized.computed ?? []).some((c) =>
+        /^(?:il|impermanent[_-]?loss)/i.test(c.key),
+      );
+      const hasHodlVar = (normalized.computed ?? []).some((c) => /hodl/i.test(c.key));
+      const lpAudited = verifyAndAttachMathAudit(
+        normalized,
+        pool,
+        repaired || Boolean(normalized.mathAudit?.repaired),
+      );
+      const lpEval = evaluateGenUiApp(
+        lpAudited,
+        undefined,
+        buildGenUiMarketContext(pool),
+      );
+      const hasAbsurdApr = Object.entries(lpEval.computed).some(
+        ([k, v]) => /(?:apr|apy)/i.test(k) && Number.isFinite(v) && v > 250,
+      );
+
+      if (
+        hasLeverageInputs ||
+        !hasIlVar ||
+        !hasHodlVar ||
+        !lpAudited.mathAudit?.verified ||
+        hasAbsurdApr
+      ) {
+        const overrides = extractParamOverrides(prompt);
+        const rangePct =
+          overrides.rangeMaxPct ??
+          (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
+          15;
+        return buildClmmLpVsHodlSpec({
+          pool,
+          capitalUsd: overrides.capitalUsd,
+          rangePct,
+          horizonDays: overrides.horizonDays,
+          isVi: isVietnamesePrompt(prompt),
+          repaired: true,
+        });
+      }
+      return lpAudited;
+    }
+
     const audited = verifyAndAttachMathAudit(
       normalized,
       pool,
@@ -873,10 +1213,24 @@ export function resolveNodeGenUiApp(
     }
   }
   const fallback = detectBespokeGenUiFallback(prompt, pool, evidence);
-  return (
-    fallback?.spec ??
-    verifyAndAttachMathAudit(buildLeverageLpCashflowFallbackSpec(pool), pool, repaired)
-  );
+  if (fallback) {
+    return fallback.spec;
+  }
+  if (isUnleveragedLpVsHodlPrompt(prompt)) {
+    const overrides = extractParamOverrides(prompt);
+    const rangePct =
+      overrides.rangeMaxPct ??
+      (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
+      15;
+    return buildClmmLpVsHodlSpec({
+      pool,
+      capitalUsd: overrides.capitalUsd,
+      rangePct,
+      horizonDays: overrides.horizonDays,
+      isVi: isVietnamesePrompt(prompt),
+    });
+  }
+  return verifyAndAttachMathAudit(buildLeverageLpCashflowFallbackSpec(pool), pool, repaired);
 }
 
 export function validatePlanGenUiApps(

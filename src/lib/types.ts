@@ -26,6 +26,7 @@ export interface SolanaPool {
   isSolPaired: boolean;
   geckoTerminalUrl: string;
   jupiterSwapUrl: string;
+  suspiciousFlags?: string[];
 }
 
 export interface OhlcvCandle {

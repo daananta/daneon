@@ -819,75 +819,111 @@ export function RightAiChatPane({
                     </p>
 
                     {/* Collapsible 5-Criteria Verdict Summary (zero essay clutter when closed) */}
-                    {turn.role === "assistant" && verdict && (
-                      <details
-                        data-testid="chat-criteria-summary"
-                        className="daneon-disclosure mt-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px]"
-                      >
-                        <summary className="font-medium text-zinc-200">
-                          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
-                            <span className="text-up">
-                              {t(
-                                `✓ Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`,
-                                `✓ Passed ${verdict.passedCount}/${verdict.totalCount}`
-                              )}
-                            </span>
-                            {verdict.failedCount > 0 && (
-                              <>
-                                <span aria-hidden="true" className="text-zinc-500">
-                                  ·
-                                </span>
-                                <span
-                                  className={
-                                    verdict.level === "danger"
-                                      ? "text-down"
-                                      : "text-amber-300"
-                                  }
-                                >
+                    {turn.role === "assistant" && verdict && (() => {
+                      const warnCount =
+                        typeof verdict.warnCount === "number"
+                          ? verdict.warnCount
+                          : verdict.checks.filter((c) => c.status === "warn").length;
+                      const failCount = verdict.failedCount;
+                      return (
+                        <details
+                          data-testid="chat-criteria-summary"
+                          className="daneon-disclosure mt-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <summary className="font-medium text-zinc-200">
+                            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
+                              {failCount === 0 && warnCount === 0 ? (
+                                <span className="text-up">
                                   {t(
-                                    `✗ Không đạt ${verdict.failedCount}`,
-                                    `✗ Failed ${verdict.failedCount}`
+                                    `✓ Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`,
+                                    `✓ Passed ${verdict.passedCount}/${verdict.totalCount}`
                                   )}
                                 </span>
-                              </>
-                            )}
-                          </span>
-                        </summary>
-                        <ul className="mt-2 space-y-1.5 border-t border-border pt-2">
-                          {verdict.checks.map((item: PreTradeCheckItem) => {
-                            const isPass = item.status === "pass";
-                            const isWarn = item.status === "warn";
-                            return (
-                              <li
-                                key={item.id}
-                                className="flex items-start gap-1.5 text-[11px] leading-snug"
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className={
-                                    isPass
-                                      ? "shrink-0 font-semibold text-up"
-                                      : isWarn
-                                        ? "shrink-0 font-semibold text-amber-300"
-                                        : "shrink-0 font-semibold text-down"
-                                  }
-                                >
-                                  {isPass ? "✓" : isWarn ? "⚠" : "✗"}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <span className="font-medium text-zinc-200">
-                                    {locale === "vi" ? item.labelVi : item.labelEn}:
-                                  </span>{" "}
-                                  <span className="text-zinc-400">
-                                    {locale === "vi" ? item.detailVi : item.detailEn}
+                              ) : failCount > 0 ? (
+                                <>
+                                  <span className="text-up">
+                                    {t(
+                                      `✓ Đạt ${verdict.passedCount}/${verdict.totalCount}`,
+                                      `✓ Passed ${verdict.passedCount}/${verdict.totalCount}`
+                                    )}
                                   </span>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </details>
-                    )}
+                                  <span aria-hidden="true" className="text-zinc-500">
+                                    ·
+                                  </span>
+                                  <span className="text-down">
+                                    {t(
+                                      `✗ Không đạt ${failCount}`,
+                                      `✗ Failed ${failCount}`
+                                    )}
+                                  </span>
+                                  {warnCount > 0 && (
+                                    <>
+                                      <span aria-hidden="true" className="text-zinc-500">
+                                        ·
+                                      </span>
+                                      <span className="text-amber-300">
+                                        ⚠ {warnCount}
+                                      </span>
+                                    </>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <span className="text-up">
+                                    {t(
+                                      `✓ Đạt ${verdict.passedCount}/${verdict.totalCount}`,
+                                      `✓ Passed ${verdict.passedCount}/${verdict.totalCount}`
+                                    )}
+                                  </span>
+                                  <span aria-hidden="true" className="text-zinc-500">
+                                    ·
+                                  </span>
+                                  <span className="text-amber-300">
+                                    {t(
+                                      `⚠ Lưu ý ${warnCount}`,
+                                      `⚠ ${warnCount} warning${warnCount > 1 ? "s" : ""}`
+                                    )}
+                                  </span>
+                                </>
+                              )}
+                            </span>
+                          </summary>
+                          <ul className="mt-2 space-y-1.5 border-t border-border pt-2">
+                            {verdict.checks.map((item: PreTradeCheckItem) => {
+                              const isPass = item.status === "pass";
+                              const isWarn = item.status === "warn";
+                              return (
+                                <li
+                                  key={item.id}
+                                  className="flex items-start gap-1.5 text-[11px] leading-snug"
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className={
+                                      isPass
+                                        ? "shrink-0 font-semibold text-up"
+                                        : isWarn
+                                          ? "shrink-0 font-semibold text-amber-300"
+                                          : "shrink-0 font-semibold text-down"
+                                    }
+                                  >
+                                    {isPass ? "✓" : isWarn ? "⚠" : "✗"}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <span className="font-medium text-zinc-200">
+                                      {locale === "vi" ? item.labelVi : item.labelEn}:
+                                    </span>{" "}
+                                    <span className="text-zinc-400">
+                                      {locale === "vi" ? item.detailVi : item.detailEn}
+                                    </span>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </details>
+                      );
+                    })()}
 
                     {/* Compact Collapsible Math & Audit Disclosure (replaces noisy bottom tool chips) */}
                     {turn.role === "assistant" && showAuditDisclosure && (

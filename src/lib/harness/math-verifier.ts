@@ -19,6 +19,10 @@ const PCT_INPUT_NAME_RE =
 const PCT_TARGET_NAME_RE =
   /(?:apr|apy|pct|percent|ltv|roi|bps)$/i;
 const HEALTH_FACTOR_RE = /health[\s_-]*factor|^hf$/i;
+const IL_VAR_RE = /^(?:il|impermanent[_-]?loss)(?:[_-]?(?:usd|pct|percent|ratio))?$/i;
+const IL_LABEL_RE = /impermanent\s*loss|\bil\b/i;
+const SWEEP_INPUT_RE =
+  /^(?:shock|price[_-]?shock|price[_-]?change|sol[_-]?shock|sim[_-]?price|target[_-]?price|future[_-]?price|end[_-]?price|price[_-]?ratio)/i;
 
 interface FormulaRecord {
   label: string;
@@ -372,6 +376,173 @@ function sanitizeMixedBreakdownWidgets(spec: GenUiAppSpec): {
   return sanitized ? { spec: { ...spec, widgets: nextWidgets }, sanitized: true } : { spec, sanitized: false };
 }
 
+function evalComputedAtSweep(
+  spec: GenUiAppSpec,
+  marketCtx: Record<string, number>,
+  sweepVar: string,
+  sweepVal: number,
+): Record<string, number> {
+  const scope: Record<string, number> = { ...marketCtx };
+  for (const inp of spec.inputs) {
+    scope[inp.key] = inp.defaultValue;
+  }
+  scope[sweepVar] = sweepVal;
+
+  const computed: Record<string, number> = {};
+  for (const c of spec.computed ?? []) {
+    if (c.key === sweepVar) {
+      computed[c.key] = sweepVal;
+      continue;
+    }
+    const res = evaluateSafeFormula(c.formula, scope);
+    const val = res.ok && Number.isFinite(res.value) ? res.value : 0;
+    scope[c.key] = val;
+    computed[c.key] = val;
+  }
+  return computed;
+}
+
+function resolvePriceShockSweepVar(
+  spec: GenUiAppSpec,
+): { key: string; mode: "price" | "ratio" | "pct" } | null {
+  let candidateKey: string | null = null;
+  let formatHint: GenUiValueFormat | undefined;
+
+  for (const inp of spec.inputs) {
+    if (SWEEP_INPUT_RE.test(inp.key)) {
+      candidateKey = inp.key;
+      if (inp.unit === "$") formatHint = "price";
+      else if (inp.unit === "%") formatHint = "pct";
+      break;
+    }
+  }
+
+  if (!candidateKey) {
+    for (const w of spec.widgets) {
+      if (w.type === "scenario-table" && /price|shock|change|ratio|move|delta/i.test(w.rowVar)) {
+        candidateKey = w.rowVar;
+        formatHint = w.rowLabelFormat;
+        break;
+      }
+      if (w.type === "chart" && /price|shock|change|ratio|move|delta/i.test(w.xVar)) {
+        candidateKey = w.xVar;
+        formatHint = w.xFormat;
+        break;
+      }
+    }
+  }
+
+  if (!candidateKey) {
+    for (const w of spec.widgets) {
+      if (w.type === "scenario-table") {
+        candidateKey = w.rowVar;
+        formatHint = w.rowLabelFormat;
+        break;
+      }
+      if (w.type === "chart") {
+        candidateKey = w.xVar;
+        formatHint = w.xFormat;
+        break;
+      }
+    }
+  }
+
+  if (!candidateKey) return null;
+
+  if (/ratio/i.test(candidateKey)) {
+    return { key: candidateKey, mode: "ratio" };
+  }
+  if (
+    formatHint === "price" ||
+    (/price/i.test(candidateKey) && !/pct|percent|shock|change/i.test(candidateKey))
+  ) {
+    return { key: candidateKey, mode: "price" };
+  }
+  return { key: candidateKey, mode: "pct" };
+}
+
+function detectImpermanentLossInvariantIssues(
+  spec: GenUiAppSpec,
+  marketCtx: Record<string, number>,
+  defaultEval: EvaluatedGenUiApp,
+): string[] {
+  const issues: string[] = [];
+  const ilKeys = (spec.computed ?? [])
+    .map((c) => c.key)
+    .filter((k) => IL_VAR_RE.test(k));
+
+  const sweep = resolvePriceShockSweepVar(spec);
+  if (ilKeys.length > 0 && sweep) {
+    const spot = marketCtx.spotPrice > 0 ? marketCtx.spotPrice : 100;
+    const testShocks = [-30, -15, 0, 15, 30] as const;
+    const snapshots = testShocks.map((shockPct) => {
+      const sweepVal =
+        sweep.mode === "price"
+          ? spot * (1 + shockPct / 100)
+          : sweep.mode === "ratio"
+            ? 1 + shockPct / 100
+            : shockPct;
+      return {
+        shockPct,
+        computed: evalComputedAtSweep(spec, marketCtx, sweep.key, sweepVal),
+      };
+    });
+
+    for (const ilKey of ilKeys) {
+      let positiveViolation: { shockPct: number; val: number } | null = null;
+      const byShock = new Map<number, number>();
+
+      for (const snap of snapshots) {
+        const v = snap.computed[ilKey];
+        if (!Number.isFinite(v)) continue;
+        byShock.set(snap.shockPct, v);
+        if (v > 0.05 && positiveViolation === null) {
+          positiveViolation = { shockPct: snap.shockPct, val: v };
+        }
+      }
+
+      if (positiveViolation) {
+        issues.push(
+          `Impermanent Loss invariant violated in computed.${ilKey} at ${positiveViolation.shockPct}% shock: IL must be <= 0 vs initial-inventory HODL, got +${positiveViolation.val.toFixed(2)}`,
+        );
+        continue;
+      }
+
+      const vNeg30 = byShock.get(-30) ?? 0;
+      const vZero = byShock.get(0) ?? 0;
+      const vPos30 = byShock.get(30) ?? 0;
+      const bothZeroAt30 = Math.abs(vNeg30) < 0.01 && Math.abs(vPos30) < 0.01;
+      const crashZeroWhenEntryZero = Math.abs(vZero) < 0.01 && Math.abs(vNeg30) < 0.01;
+
+      if (bothZeroAt30 || crashZeroWhenEntryZero) {
+        issues.push(
+          `Impermanent Loss invariant violated in computed.${ilKey}: IL cannot be 0% during a ±30% price shock (got ${vNeg30.toFixed(2)} at -30%, ${vPos30.toFixed(2)} at +30%)`,
+        );
+      }
+    }
+  }
+
+  // Also check evaluated scenario-table IL columns directly in case an LLM wrote inline IL formulas
+  for (const w of defaultEval.widgets) {
+    if (w.type !== "scenario-table") continue;
+    for (let colIdx = 0; colIdx < w.columns.length; colIdx += 1) {
+      const col = w.columns[colIdx];
+      if (!IL_LABEL_RE.test(col.label)) continue;
+      for (const row of w.rows) {
+        const cell = row.cells[colIdx];
+        if (cell && Number.isFinite(cell.value) && cell.value > 0.05) {
+          issues.push(
+            `Impermanent Loss invariant violated in table '${w.title}.${col.label}' at ${row.rowLabelFormatted}: IL must be <= 0, got +${cell.value.toFixed(2)}`,
+          );
+          break;
+        }
+      }
+    }
+  }
+
+  return issues;
+}
+
 export function verifyGenUiSpecMath(
   spec: GenUiAppSpec,
   pool?: SolanaPool | null,
@@ -502,7 +673,7 @@ export function verifyGenUiSpecMath(
     }
   }
 
-  // Check 5: Financial Sanity Bounds (Health Factor > 0, Scenario Table row variance)
+  // Check 5: Financial Sanity Bounds (Health Factor > 0, Scenario Table row variance, IL <= 0 invariant)
   for (const [k, v] of Object.entries(defaultEval.computed)) {
     if (HEALTH_FACTOR_RE.test(k) && v <= 0) {
       failedChecks.add(5);
@@ -536,6 +707,12 @@ export function verifyGenUiSpecMath(
         }
       }
     }
+  }
+
+  const ilIssues = detectImpermanentLossInvariantIssues(spec, marketCtx, defaultEval);
+  if (ilIssues.length > 0) {
+    failedChecks.add(5);
+    issues.push(...ilIssues.slice(0, 4));
   }
 
   const dedupedIssues = Array.from(new Set(issues)).slice(0, 10);

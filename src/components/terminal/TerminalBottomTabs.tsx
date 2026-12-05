@@ -614,8 +614,8 @@ export function TerminalBottomTabs({
                     type="text"
                     value={walletFilter}
                     onChange={(e) => setWalletFilter(e.target.value)}
-                    placeholder={t("Lọc ví...", "Filter wallet...")}
-                    className="nodrag nopan h-6 w-32 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none sm:w-36"
+                    placeholder={t("Lọc ví...", "Filter wallet")}
+                    className="nodrag nopan h-6 w-36 rounded-[var(--radius-control)] border border-border bg-surface-1 pl-6 pr-5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none sm:w-44"
                   />
                   {walletFilter && (
                     <button
@@ -1140,19 +1140,38 @@ export function TerminalBottomTabs({
                             {p.txns24h.toLocaleString("en-US")}
                           </td>
                           <td className="whitespace-nowrap px-2.5 py-1.5 text-right font-sans">
-                            {isActive ? (
-                              <span className="inline-flex items-center rounded-[var(--radius-control)] border border-border-focus bg-accent/12 px-2 py-0.5 text-[11px] font-medium text-accent">
-                                {t("Đang mở", "Active")}
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => onSelectPoolAddress(p.address)}
-                                className="nodrag nopan rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {isActive ? (
+                                <span className="inline-flex items-center rounded-[var(--radius-control)] border border-border-focus bg-accent/12 px-2 py-0.5 text-[11px] font-medium text-accent">
+                                  {t("Đang mở", "Active")}
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectPoolAddress(p.address)}
+                                  className="nodrag nopan rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                                >
+                                  {t("Chọn", "Open")}
+                                </button>
+                              )}
+                              <a
+                                href={`https://www.geckoterminal.com/solana/pools/${p.address}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                aria-label={t(
+                                  `Xem pool ${p.name} trên GeckoTerminal`,
+                                  `View ${p.name} pool on GeckoTerminal`
+                                )}
+                                title="GeckoTerminal"
+                                className="nodrag nopan inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition-colors hover:bg-surface-2 hover:text-accent"
                               >
-                                {t("Chọn", "Open")}
-                              </button>
-                            )}
+                                <ExternalLink
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              </a>
+                            </div>
                           </td>
                         </tr>
                       );

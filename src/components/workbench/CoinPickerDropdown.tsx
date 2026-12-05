@@ -24,6 +24,7 @@ import {
 } from "@/lib/commands";
 import type { SavedWorkspaceRecord } from "@/store/workbenchStore";
 import { formatSignedPct, formatTokenPrice, formatUsdCompact } from "@/lib/format";
+import { useLiveMintTick } from "@/lib/live-tick-hub";
 import { useLanguage } from "@/lib/i18n";
 import { PanelState } from "@/components/ui/PanelState";
 
@@ -575,6 +576,14 @@ export function CoinPickerDropdown({
     return sortDir === "asc" ? "ascending" : "descending";
   };
 
+  const liveTick = useLiveMintTick(
+    activePool?.baseMint ?? null,
+    activePool?.address ?? null
+  );
+  const displayPriceUsd =
+    typeof liveTick.priceUsd === "number" && liveTick.priceUsd > 0
+      ? liveTick.priceUsd
+      : (activePool?.priceUsd ?? 0);
   const activeChange = activePool?.priceChange24h ?? 0;
 
   return (
@@ -621,7 +630,7 @@ export function CoinPickerDropdown({
                 </span>
               </span>
               <span className="hidden shrink-0 font-mono text-xs font-medium tabular-nums text-zinc-200 sm:inline">
-                {formatTokenPrice(activePool.priceUsd)}
+                {formatTokenPrice(displayPriceUsd)}
               </span>
               <span
                 className={`hidden shrink-0 font-mono text-[11px] font-medium tabular-nums md:inline ${
@@ -935,6 +944,13 @@ export function CoinPickerDropdown({
                           const isSelected = activePool?.address === pool.address;
                           const isWatched = watchlistSet.has(pool.address);
                           const isUp = pool.priceChange24h >= 0;
+                          const isSuspicious =
+                            Array.isArray(pool.suspiciousFlags) &&
+                            pool.suspiciousFlags.length > 0;
+                          const rowPriceUsd =
+                            isSelected && displayPriceUsd > 0
+                              ? displayPriceUsd
+                              : pool.priceUsd;
 
                           return (
                             <tr
@@ -976,11 +992,21 @@ export function CoinPickerDropdown({
                                     size={22}
                                   />
                                   <div className="min-w-0">
-                                    <div className="truncate text-xs font-semibold text-zinc-100">
-                                      {pool.baseSymbol}
-                                      <span className="font-normal text-zinc-400">
-                                        /{pool.quoteSymbol}
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <span className="truncate text-xs font-semibold text-zinc-100">
+                                        {pool.baseSymbol}
+                                        <span className="font-normal text-zinc-400">
+                                          /{pool.quoteSymbol}
+                                        </span>
                                       </span>
+                                      {isSuspicious && (
+                                        <span
+                                          data-testid="pool-spoof-badge"
+                                          className="shrink-0 rounded border border-down/40 bg-down/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none text-down"
+                                        >
+                                          {t("⚠ GIẢ MẠO", "⚠ SPOOF")}
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="truncate text-[11px] text-zinc-400">
                                       {shortenDex(pool.dexName)}
@@ -989,7 +1015,7 @@ export function CoinPickerDropdown({
                                 </div>
                               </td>
                               <td className="px-2 py-2 text-right text-xs text-zinc-100">
-                                {formatTokenPrice(pool.priceUsd)}
+                                {formatTokenPrice(rowPriceUsd)}
                               </td>
                               <td
                                 className={`px-2 py-2 text-right text-xs font-medium ${

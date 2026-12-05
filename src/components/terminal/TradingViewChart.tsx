@@ -440,7 +440,8 @@ export function TradingViewChart({
 
   // Centralized 1-second live tick subscription shared across all widgets on the page
   const liveTick = useLiveMintTick(
-    liveEnabled && poolAddress && effectiveMint ? effectiveMint : null
+    liveEnabled && poolAddress && effectiveMint ? effectiveMint : null,
+    poolAddress
   );
 
   const indicators = useMemo(() => computeProIndicators(candles), [candles]);
@@ -1396,6 +1397,7 @@ export function TradingViewChart({
                 <button
                   key={tf.value}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     setActiveRange(null);
                     setTimeframe(tf.value);
@@ -1752,12 +1754,14 @@ export function TradingViewChart({
                 >
                   ({formatSignedPct(candleDeltaPct)})
                 </span>
-                <span className="shrink-0 text-zinc-500">
-                  V{" "}
-                  <span className="text-zinc-300">
-                    {formatUsdCompact(displayedCandle.volume)}
+                {displayedCandle.volume > 0 && (
+                  <span className="shrink-0 text-zinc-500">
+                    V{" "}
+                    <span className="text-zinc-300">
+                      {formatUsdCompact(displayedCandle.volume)}
+                    </span>
                   </span>
-                </span>
+                )}
                 {showMa7 && activeMa7 !== undefined && (
                   <span className="shrink-0 text-amber-400/90">
                     MA7 {formatAdaptivePrice(activeMa7, pricePrecision)}
@@ -1888,7 +1892,7 @@ export function TradingViewChart({
 
           {/* Stale / Live-Tick Error Banner */}
           {(isStale || liveTick.error) && candles.length > 0 && (
-            <div className="pointer-events-auto absolute right-3 bottom-3 z-20 max-w-xs">
+            <div className="pointer-events-auto absolute right-[76px] bottom-8 z-20 max-w-[calc(100%-96px)]">
               <PanelState
                 status="stale"
                 compact

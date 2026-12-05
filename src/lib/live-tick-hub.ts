@@ -15,14 +15,18 @@ type TickListener = (state: LiveMintTickState) => void;
 
 interface MintTickChannel {
   mint: string;
+  poolAddress: string | null;
   state: LiveMintTickState;
   listeners: Set<TickListener>;
   timer: ReturnType<typeof setInterval> | null;
   inFlight: boolean;
   abortController: AbortController | null;
+  consecutiveErrors: number;
+  nextRetryAt: number;
 }
 
 const POLL_INTERVAL_MS = 1_000;
+const ERROR_BACKOFF_SCHEDULE_MS = [2_000, 5_000, 15_000, 30_000] as const;
 
 export const EMPTY_TICK_STATE: LiveMintTickState = Object.freeze({
   priceUsd: null,
@@ -47,14 +51,19 @@ function notifyChannel(channel: MintTickChannel): void {
 
 async function pollChannel(channel: MintTickChannel): Promise<void> {
   if (channel.inFlight || channel.listeners.size === 0 || !isTabVisible()) return;
+  if (channel.nextRetryAt > Date.now()) return;
+
   channel.inFlight = true;
   const controller = new AbortController();
   channel.abortController = controller;
 
   try {
+    const poolQuery = channel.poolAddress
+      ? `&pool=${encodeURIComponent(channel.poolAddress)}`
+      : "";
     const res = await fetch(
-      `/api/terminal/tick?mint=${encodeURIComponent(channel.mint)}`,
-      { cache: "no-store", signal: controller.signal },
+      `/api/terminal/tick?mint=${encodeURIComponent(channel.mint)}${poolQuery}`,
+      { cache: "no-store", signal: controller.signal }
     );
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
@@ -68,7 +77,9 @@ async function pollChannel(channel: MintTickChannel): Promise<void> {
     };
 
     const price =
-      typeof data.priceUsd === "number" && Number.isFinite(data.priceUsd) && data.priceUsd > 0
+      typeof data.priceUsd === "number" &&
+      Number.isFinite(data.priceUsd) &&
+      data.priceUsd > 0
         ? data.priceUsd
         : null;
     if (price === null) {
@@ -79,16 +90,23 @@ async function pollChannel(channel: MintTickChannel): Promise<void> {
       typeof data.timestampMs === "number" && Number.isFinite(data.timestampMs)
         ? data.timestampMs
         : Date.now();
-    const source = typeof data.source === "string" && data.source.trim() ? data.source : null;
+    const source =
+      typeof data.source === "string" && data.source.trim()
+        ? data.source
+        : null;
     const prevPriceUsd =
       typeof data.prevPriceUsd === "number" && Number.isFinite(data.prevPriceUsd)
         ? data.prevPriceUsd
         : channel.state.priceUsd;
     const direction =
-      data.direction === "up" || data.direction === "down" || data.direction === "flat"
+      data.direction === "up" ||
+      data.direction === "down" ||
+      data.direction === "flat"
         ? data.direction
         : "flat";
 
+    channel.consecutiveErrors = 0;
+    channel.nextRetryAt = 0;
     channel.state = {
       priceUsd: price,
       updatedAt,
@@ -100,6 +118,13 @@ async function pollChannel(channel: MintTickChannel): Promise<void> {
     notifyChannel(channel);
   } catch (err) {
     if (controller.signal.aborted) return;
+    channel.consecutiveErrors += 1;
+    const backoffIdx = Math.min(
+      channel.consecutiveErrors - 1,
+      ERROR_BACKOFF_SCHEDULE_MS.length - 1
+    );
+    channel.nextRetryAt = Date.now() + ERROR_BACKOFF_SCHEDULE_MS[backoffIdx];
+
     const message = err instanceof Error ? err.message : "Tick fetch failed";
     if (channel.state.error !== message) {
       channel.state = {
@@ -144,7 +169,10 @@ function ensureVisibilityListener(): void {
   document.addEventListener("visibilitychange", () => {
     if (isTabVisible()) {
       for (const ch of channels.values()) {
-        if (ch.listeners.size > 0) startChannelTimer(ch);
+        if (ch.listeners.size > 0) {
+          ch.nextRetryAt = 0;
+          startChannelTimer(ch);
+        }
       }
     } else {
       for (const ch of channels.values()) {
@@ -158,6 +186,12 @@ function normalizeMint(mint?: string | null): string {
   return typeof mint === "string" ? mint.trim() : "";
 }
 
+function normalizePool(poolAddress?: string | null): string | null {
+  if (typeof poolAddress !== "string") return null;
+  const trimmed = poolAddress.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export function getMintTickSnapshot(mint?: string | null): LiveMintTickState {
   const key = normalizeMint(mint);
   if (!key) return EMPTY_TICK_STATE;
@@ -167,25 +201,35 @@ export function getMintTickSnapshot(mint?: string | null): LiveMintTickState {
 export function subscribeMintTick(
   mint: string,
   listener: TickListener,
+  poolAddress?: string | null
 ): () => void {
   const key = normalizeMint(mint);
   if (!key || typeof window === "undefined") {
     return () => {};
   }
 
+  const cleanPool = normalizePool(poolAddress);
   ensureVisibilityListener();
 
   let channel = channels.get(key);
   if (!channel) {
     channel = {
       mint: key,
+      poolAddress: cleanPool,
       state: EMPTY_TICK_STATE,
       listeners: new Set(),
       timer: null,
       inFlight: false,
       abortController: null,
+      consecutiveErrors: 0,
+      nextRetryAt: 0,
     };
     channels.set(key, channel);
+  } else if (cleanPool && channel.poolAddress !== cleanPool) {
+    channel.poolAddress = cleanPool;
+    // Clear error backoff so CoinGecko pool fallback can succeed immediately
+    channel.consecutiveErrors = 0;
+    channel.nextRetryAt = 0;
   }
 
   channel.listeners.add(listener);
@@ -202,22 +246,30 @@ export function subscribeMintTick(
   };
 }
 
-export function useLiveMintTick(mint?: string | null): LiveMintTickState {
+export function useLiveMintTick(
+  mint?: string | null,
+  poolAddress?: string | null
+): LiveMintTickState {
   const normalized = normalizeMint(mint);
+  const normalizedPool = normalizePool(poolAddress);
 
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       if (!normalized) return () => {};
-      return subscribeMintTick(normalized, () => {
-        onStoreChange();
-      });
+      return subscribeMintTick(
+        normalized,
+        () => {
+          onStoreChange();
+        },
+        normalizedPool
+      );
     },
-    [normalized],
+    [normalized, normalizedPool]
   );
 
   const getSnapshot = useCallback(
     () => getMintTickSnapshot(normalized),
-    [normalized],
+    [normalized]
   );
 
   const getServerSnapshot = useCallback(() => EMPTY_TICK_STATE, []);
