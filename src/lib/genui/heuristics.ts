@@ -1,3 +1,4 @@
+import { isMultiStepExecutionPrompt } from "@/lib/execution-flow";
 import { formatUsdCompact } from "@/lib/format";
 import { evaluateGenUiApp } from "@/lib/genui-engine";
 import type { SolanaPool } from "@/lib/types";
@@ -18,6 +19,7 @@ import {
 import { materializeActionPlan } from "./materialize";
 import {
   buildEvidenceMarketContext,
+  buildQuickVerdictGenUiSpec,
   detectBespokeGenUiFallback,
   detectCustomCalcFromPrompt,
 } from "./presets";
@@ -101,7 +103,25 @@ export async function runDataFirstLocalFallback(params: {
     );
   const rawBranchIntent = explicitForkIntent || /so sánh|\bcompare\b/i.test(lower);
 
-  // 1. Ensure live pool data is fetched first
+  // 1. Ensure live pool data is fetched first (and prefer primary mentionedToken over secondary hedge pools like PAXG)
+  if (
+    mentionedToken &&
+    runner.evidence.primaryPool &&
+    runner.evidence.primaryPool.baseSymbol.toUpperCase() !== mentionedToken.toUpperCase()
+  ) {
+    const cachedPrimary = runner.evidence.pools.find(
+      (p) => p.baseSymbol.toUpperCase() === mentionedToken.toUpperCase(),
+    );
+    if (cachedPrimary) {
+      runner.evidence.primaryPool = cachedPrimary;
+    } else if (isSwitchingToken || isEmptyOrNewAnalysis) {
+      await runner.searchCoinGeckoPools({
+        query: mentionedToken,
+        preset: isRwaTokenSymbol(mentionedToken) ? "rwa" : "top-solana",
+      });
+    }
+  }
+
   if (!runner.evidence.primaryPool) {
     if (matchedExistingBoardPool) {
       runner.evidence.primaryPool = matchedExistingBoardPool;
@@ -124,9 +144,11 @@ export async function runDataFirstLocalFallback(params: {
 
   const pool = runner.evidence.primaryPool;
   const earlyBespokeMatch = detectBespokeGenUiFallback(prompt, pool, runner.evidence);
+  const isMultiStepFlow = isMultiStepExecutionPrompt(prompt);
   const isBranchIntent =
     rawBranchIntent &&
     !isUnleveragedLpVsHodlPrompt(prompt) &&
+    !isMultiStepFlow &&
     (explicitForkIntent || earlyBespokeMatch === null);
 
   // 2. Branch comparison
@@ -258,7 +280,22 @@ export async function runDataFirstLocalFallback(params: {
       });
     }
 
-    const bespokeGenUi = detectBespokeGenUiFallback(prompt, pool);
+    const bespokeGenUi =
+      detectBespokeGenUiFallback(prompt, pool, runner.evidence) ??
+      (isMultiStepFlow
+        ? {
+            spec: buildQuickVerdictGenUiSpec({
+              pool,
+              evidence: runner.evidence,
+              capitalUsd,
+              isVi,
+            }),
+            title: isVi
+              ? `Chiến lược ${pool?.baseSymbol ?? "SOL"}`
+              : `${pool?.baseSymbol ?? "SOL"} Strategy Model`,
+            edgeLabel: isVi ? "Chiến lược" : "Strategy",
+          }
+        : null);
     if (bespokeGenUi) {
       if (pool && !runner.evidence.volatility) {
         await runner.analyzeOhlcvVolatility90d({
@@ -275,8 +312,8 @@ export async function runDataFirstLocalFallback(params: {
       const genUiPlan: LlmActionPlan = {
         action: "tail_chain",
         reply: isVi
-          ? `Đã tổng hợp AI Micro-App "${bespokeGenUi.title}" nối vào đuôi sơ đồ từ dữ liệu thực của ${pool?.baseSymbol ?? "SOL"} (${pillSummary}). Bạn có thể kéo các thanh trượt trực tiếp hoặc bấm Mở rộng để xem đầy đủ bảng kịch bản và biểu đồ.`
-          : `Synthesized dynamic AI Micro-App "${bespokeGenUi.title}" tail-chained onto ${pool?.baseSymbol ?? "SOL"} (${pillSummary}). Adjust controls inline or expand for the full stress matrix & chart.`,
+          ? `Đã tổng hợp AI Micro-App "${bespokeGenUi.title}"${isMultiStepFlow ? " kèm tab Luồng thực thi on-chain" : ""} từ dữ liệu thực của ${pool?.baseSymbol ?? "SOL"} (${pillSummary}).`
+          : `Synthesized dynamic AI Micro-App "${bespokeGenUi.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow tab" : ""} using real ${pool?.baseSymbol ?? "SOL"} telemetry (${pillSummary}).`,
         newNodes: [
           {
             kind: "genui-app",
@@ -287,6 +324,19 @@ export async function runDataFirstLocalFallback(params: {
             params: { capitalUsd },
             genUiApp: bespokeGenUi.spec,
           },
+          ...(isMultiStepFlow
+            ? [
+                {
+                  kind: "execution-flow" as const,
+                  title: isVi
+                    ? `Luồng thực thi ${pool?.baseSymbol ?? "SOL"}`
+                    : `${pool?.baseSymbol ?? "SOL"} Execution Flow`,
+                  edgeLabel: isVi ? "Thực thi" : "Execute",
+                  poolAddress: pool?.address || currentRootAddress,
+                  params: { capitalUsd },
+                },
+              ]
+            : []),
         ],
       };
 
@@ -455,7 +505,20 @@ export async function runDataFirstLocalFallback(params: {
   const vol = runner.evidence.volatility;
   const sym = pool?.baseSymbol || mentionedToken || "SOL";
 
-  const emptyBespokeGenUi = detectBespokeGenUiFallback(prompt, pool);
+  const emptyBespokeGenUi =
+    detectBespokeGenUiFallback(prompt, pool, runner.evidence) ??
+    (isMultiStepFlow
+      ? {
+          spec: buildQuickVerdictGenUiSpec({
+            pool,
+            evidence: runner.evidence,
+            capitalUsd,
+            isVi,
+          }),
+          title: isVi ? `Chiến lược ${sym}` : `${sym} Strategy Model`,
+          edgeLabel: isVi ? "Chiến lược" : "Strategy",
+        }
+      : null);
   if (emptyBespokeGenUi) {
     const marketCtx = buildEvidenceMarketContext(runner.evidence, pool);
     const evaluated = evaluateGenUiApp(emptyBespokeGenUi.spec, undefined, marketCtx);
@@ -466,8 +529,8 @@ export async function runDataFirstLocalFallback(params: {
       plan: {
         action: "replace",
         reply: isVi
-          ? `Đã đọc dữ liệu thực của ${sym} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, giá $${pool?.priceUsd.toLocaleString("en-US") ?? "0"}) và tổng hợp AI Micro-App "${emptyBespokeGenUi.title}" (${pillSummary}) với ${emptyBespokeGenUi.spec.inputs.length} thanh trượt, bảng kịch bản và biểu đồ trực quan.`
-          : `Inspected live ${sym} pool data (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}) and synthesized dynamic AI Micro-App "${emptyBespokeGenUi.title}" (${pillSummary}) with ${emptyBespokeGenUi.spec.inputs.length} interactive controls, stress matrix & chart.`,
+          ? `Đã đọc dữ liệu thực của ${sym} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, giá $${pool?.priceUsd.toLocaleString("en-US") ?? "0"}) và tổng hợp AI Micro-App "${emptyBespokeGenUi.title}"${isMultiStepFlow ? " kèm tab Luồng thực thi on-chain" : ""} (${pillSummary}).`
+          : `Inspected live ${sym} pool data (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}) and synthesized dynamic AI Micro-App "${emptyBespokeGenUi.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow tab" : ""} (${pillSummary}).`,
         newNodes: [
           {
             kind: "pool-root",
@@ -485,6 +548,17 @@ export async function runDataFirstLocalFallback(params: {
             params: { capitalUsd },
             genUiApp: emptyBespokeGenUi.spec,
           },
+          ...(isMultiStepFlow
+            ? [
+                {
+                  kind: "execution-flow" as const,
+                  title: isVi ? `Luồng thực thi ${sym}` : `${sym} Execution Flow`,
+                  edgeLabel: isVi ? "Thực thi" : "Execute",
+                  poolAddress: pool?.address,
+                  params: { capitalUsd },
+                },
+              ]
+            : []),
         ],
       },
       currentGraph,

@@ -118,6 +118,7 @@ export const NodeKindSchema = z.enum([
   "genui-app",
   "whale-catalyst",
   "multi-compare",
+  "execution-flow",
 ]);
 
 export const MultiCompareNodeConfigSchema = z.object({

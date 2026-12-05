@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { Sparkles } from "lucide-react";
+import { Sparkles, Workflow } from "lucide-react";
 import {
   DynamicGenUiRenderer,
   MathVerifiedPopoverBadge,
@@ -31,6 +31,7 @@ export interface GenUiPanelProps {
   onChangeValue: (key: string, value: number) => void;
   onResetValues?: () => void;
   onEvolveGenUi?: () => void;
+  onOpenExecutionFlow?: () => void;
   headerActions?: React.ReactNode;
 }
 
@@ -43,6 +44,7 @@ export function GenUiPanel({
   onChangeValue,
   onResetValues,
   onEvolveGenUi,
+  onOpenExecutionFlow,
   headerActions,
 }: GenUiPanelProps) {
   const { t } = useLanguage();
@@ -123,6 +125,22 @@ export function GenUiPanel({
         </div>
 
         <div className="nodrag nopan flex shrink-0 items-center gap-1.5">
+          {onOpenExecutionFlow && (
+            <button
+              type="button"
+              data-testid="genui-open-flow-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenExecutionFlow();
+              }}
+              className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/45 bg-accent/10 px-2 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/15 hover:text-zinc-50"
+            >
+              <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="whitespace-nowrap">
+                {t("Mô phỏng luồng", "Simulate Flow")}
+              </span>
+            </button>
+          )}
           <MathVerifiedPopoverBadge
             spec={effectiveSpec}
             evaluatedComputed={evaluatedComputed}

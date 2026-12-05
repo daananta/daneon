@@ -150,15 +150,22 @@ const onChainCache = new Map<string, CacheEntry<SolanaMintOnChainIntel>>();
 const jupiterRawQuoteCache = new Map<string, CacheEntry<RawJupiterQuoteResponse>>();
 const jupiterBundleCache = new Map<string, CacheEntry<JupiterLiveQuoteBundle>>();
 
-const KNOWN_MINT_DECIMALS: Record<string, number> = {
+export const KNOWN_MINT_DECIMALS: Readonly<Record<string, number>> = {
   [USDC_MINT]: 6,
   Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6, // USDT
   [SOL_MINT]: 9,
+  J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: 9, // JitoSOL
+  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 9, // mSOL
+  cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij: 8, // cbBTC
+  "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs": 8, // WETH
   JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 6, // JUP
   "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": 6, // PYUSD
   EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: 6, // WIF
   DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: 5, // BONK
   Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: 8, // NVDAx
+  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW": 6, // PAXG (Token-2022, 6 decimals on-chain)
+  C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe: 8, // PAXG Wormhole
+  "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": 6, // JLP
 };
 
 function getSolanaRpcUrl(): string {

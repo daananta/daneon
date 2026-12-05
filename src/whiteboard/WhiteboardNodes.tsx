@@ -28,6 +28,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Workflow,
   X,
 } from "lucide-react";
 import type { CrossTabIntelResponse } from "@/app/api/terminal/cross-intel/route";
@@ -174,6 +175,8 @@ function NodeKindIcon({
       return <BarChart3 className={className} aria-hidden="true" />;
     case "new-tab":
       return <Sparkles className={className} aria-hidden="true" />;
+    case "execution-flow":
+      return <Workflow className={className} aria-hidden="true" />;
   }
 }
 
@@ -1157,11 +1160,48 @@ function CompactPreviewCard({
           );
         })()}
 
-      {/* 5. ALL 6 QUANT / CUSTOM-CALC CARDS: 3–4 Computed KPI Cells + Concise Summary Note */}
+      {/* 5. EXECUTION-FLOW: Compact Multi-Protocol Solana Step Preview */}
+      {item.kind === "execution-flow" && (
+        <div className="flex flex-col gap-1.5">
+          {item.executionFlowConfig && item.executionFlowConfig.steps.length > 0 ? (
+            item.executionFlowConfig.steps.slice(0, 3).map((step) => (
+              <div
+                key={step.id}
+                className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5 text-[11px]"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-border-focus bg-accent/15 font-mono text-[11px] font-semibold text-accent">
+                    {step.stepNumber}
+                  </span>
+                  <span className="truncate font-medium text-zinc-200">
+                    {locale === "vi" ? step.titleVi : step.titleEn}
+                  </span>
+                </span>
+                <span className="shrink-0 font-mono tabular-nums text-zinc-300">
+                  {step.protocol === "solana-audit"
+                    ? "RPC"
+                    : formatUsdCompact(step.amountUsd)}
+                </span>
+              </div>
+            ))
+          ) : (
+            <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2 text-[11px] text-zinc-400">
+              {t(
+                "Luồng mô phỏng đa giao thức Solana Mainnet",
+                "Multi-protocol Solana Mainnet execution pipeline"
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 6. ALL 6 QUANT / CUSTOM-CALC CARDS: 3–4 Computed KPI Cells + Concise Summary Note */}
       {item.kind !== "pool-root" &&
         item.kind !== "whale-catalyst" &&
         item.kind !== "multi-compare" &&
-        item.kind !== "genui-app" && (
+        item.kind !== "genui-app" &&
+        item.kind !== "execution-flow" &&
+        item.kind !== "new-tab" && (
           <>
             <div
               className={`grid gap-1.5 ${

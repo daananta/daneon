@@ -143,20 +143,34 @@ export const KNOWN_STOPWORDS = new Set([
   "GT",
 ]);
 
+const HEDGE_OR_STABLE_SYMBOLS = new Set(["PAXG", "PYUSD", "USDC", "USDT"]);
+
+function normalizeKnownSymbol(sym: string): string {
+  if (/^nvdax$/i.test(sym)) return "NVDAx";
+  if (/^aaplx$/i.test(sym)) return "AAPLx";
+  if (/^tslax$/i.test(sym)) return "TSLAx";
+  if (/^spyx$/i.test(sym)) return "SPYx";
+  if (/^cbbtc$/i.test(sym)) return "cbBTC";
+  return sym.toUpperCase();
+}
+
 /**
  * Extracts an explicit Solana token symbol mentioned in the prompt (e.g. SOL, FIGHT, NVDAx, PAXG, JUP, WIF).
+ * When both a primary asset (e.g. NVDAx, SOL) and a hedge/stable (e.g. PAXG, PYUSD) appear,
+ * always prioritizes the primary non-hedge asset.
  */
 export function extractTargetTokenSymbol(prompt: string): string | null {
-  const known = prompt.match(
-    /\b(NVDAx|AAPLx|TSLAx|SPYx|PAXG|FIGHT|SOL|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|PYUSD)\b/i
-  );
-  if (known) {
-    const sym = known[1];
-    if (/^nvdax$/i.test(sym)) return "NVDAx";
-    if (/^aaplx$/i.test(sym)) return "AAPLx";
-    if (/^tslax$/i.test(sym)) return "TSLAx";
-    if (/^spyx$/i.test(sym)) return "SPYx";
-    return sym.toUpperCase();
+  const knownMatches = Array.from(
+    prompt.matchAll(
+      /\b(NVDAx|AAPLx|TSLAx|SPYx|PAXG|FIGHT|SOL|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|PYUSD|WETH|cbBTC|WBTC)\b/gi,
+    ),
+  ).map((m) => normalizeKnownSymbol(m[1]));
+
+  if (knownMatches.length > 0) {
+    const primaryNonHedge = knownMatches.find(
+      (sym) => !HEDGE_OR_STABLE_SYMBOLS.has(sym.toUpperCase()),
+    );
+    return primaryNonHedge ?? knownMatches[0];
   }
 
   const phraseMatch = prompt.match(

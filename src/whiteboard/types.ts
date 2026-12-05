@@ -1,3 +1,4 @@
+import type { ExecutionFlowConfig } from "@/lib/execution-flow";
 import type { GenUiAppSpec } from "@/lib/genui-engine";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
@@ -13,7 +14,8 @@ export type WhiteboardNodeKind =
   | "genui-app"
   | "whale-catalyst"
   | "multi-compare"
-  | "new-tab";
+  | "new-tab"
+  | "execution-flow";
 
 export interface MultiCompareNodeConfig {
   symbols?: string[];
@@ -79,6 +81,7 @@ export interface WhiteboardNodeItem {
   genUiValues?: Record<string, number>;
   compareConfig?: MultiCompareNodeConfig;
   whaleConfig?: WhaleCatalystNodeConfig;
+  executionFlowConfig?: ExecutionFlowConfig;
   position?: { x: number; y: number };
   width?: number;
   height?: number;

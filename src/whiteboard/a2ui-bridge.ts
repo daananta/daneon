@@ -21,6 +21,7 @@ const KIND_TO_A2UI_COMPONENT: Record<WhiteboardNodeKind, string> = {
   "whale-catalyst": "WhiteboardWhaleCatalystNode",
   "multi-compare": "WhiteboardMultiCompareNode",
   "new-tab": "NewTabLauncher",
+  "execution-flow": "ExecutionFlowPipeline",
 };
 
 function buildSafeIdMap(graph: WhiteboardGraphState): Map<string, string> {
@@ -113,6 +114,11 @@ function buildNodeComponentDefinition(
       };
     case "new-tab":
       return baseDef;
+    case "execution-flow":
+      return {
+        ...baseDef,
+        executionFlowConfig: { "@path": `${basePath}/executionFlowConfig` },
+      };
   }
 }
 
@@ -176,6 +182,9 @@ export function buildA2uiGraphMessages(
       ...(node.genUiValues ? { genUiValues: node.genUiValues } : {}),
       ...(node.compareConfig ? { compareConfig: node.compareConfig } : {}),
       ...(node.whaleConfig ? { whaleConfig: node.whaleConfig } : {}),
+      ...(node.executionFlowConfig
+        ? { executionFlowConfig: node.executionFlowConfig }
+        : {}),
       incomingEdges,
       outgoingEdges,
     };

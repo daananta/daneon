@@ -18,11 +18,8 @@ import {
   ExternalLink,
   Loader2,
   Monitor,
-  Radar,
-  Scale,
   Sparkles,
   X,
-  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
@@ -32,6 +29,7 @@ import {
   parseSlashCommand,
   type ParsedSlashCommand,
 } from "@/lib/commands";
+import { buildExecutionFlowFromGenUi } from "@/lib/execution-flow";
 import {
   DOCK_LAYOUT_STORAGE_KEY,
   GRAPH_STORAGE_KEY,
@@ -239,10 +237,6 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const inspectWalletSeqRef = useRef(0);
 
   const [quickAskInput, setQuickAskInput] = useState("");
-  const [quickAskFocused, setQuickAskFocused] = useState(false);
-  const quickAskWrapRef = useRef<HTMLDivElement | null>(null);
-  const quickAskInputRef = useRef<HTMLInputElement | null>(null);
-
   const [resolvingCoinSymbol, setResolvingCoinSymbol] = useState<string | null>(
     null
   );
@@ -265,21 +259,6 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const dockHandleRef = useRef<DockviewWorkspaceHandle | null>(null);
   const hasBootstrappedRootRef = useRef(false);
   const poolsErrorToastedRef = useRef(false);
-
-  // Dismiss Top Bar Quick-Ask shortcut bar on outside pointerdown
-  useEffect(() => {
-    if (!quickAskFocused) return;
-    const handleCapturePointerDown = (e: PointerEvent) => {
-      const target = e.target;
-      if (!(target instanceof Node)) return;
-      if (quickAskWrapRef.current?.contains(target)) return;
-      setQuickAskFocused(false);
-    };
-    document.addEventListener("pointerdown", handleCapturePointerDown, true);
-    return () => {
-      document.removeEventListener("pointerdown", handleCapturePointerDown, true);
-    };
-  }, [quickAskFocused]);
 
   // Hydrate Zustand store once after mount (SSR-safe)
   useEffect(() => {
@@ -1214,7 +1193,6 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       const trimmed = quickAskInput.trim();
       if (!trimmed || aiRunning) return;
       setQuickAskInput("");
-      setQuickAskFocused(false);
 
       const slashCmd = parseSlashCommand(trimmed);
       if (slashCmd) {
@@ -1227,18 +1205,81 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     [quickAskInput, aiRunning, handleRunSlashCommand, handleRunPrompt]
   );
 
-  const handleOpenAiMicroAppStarter = useCallback(() => {
-    setQuickAskFocused(false);
-    setRightOpen(true);
-    prefillPromptSeqRef.current += 1;
-    setPrefillPrompt({
-      id: prefillPromptSeqRef.current,
-      text: t(
-        "Mô phỏng chiến lược LP $5,000 biên độ ±15% trong 30 ngày, tính IL & so sánh HODL",
-        "Simulate a $5,000 ±15% 30d CLMM LP strategy with IL vs HODL"
-      ),
-    });
-  }, [setRightOpen, t]);
+  // Open or focus a linked Multi-Step On-Chain Execution Flow tab from any GenUI Micro-App
+  const handleOpenExecutionFlowForNode = useCallback(
+    (genUiNodeId: string) => {
+      const curGraph = useWorkbenchStore.getState().graph;
+      const existingFlow = curGraph.nodes.find(
+        (n) =>
+          n.kind === "execution-flow" &&
+          n.executionFlowConfig?.sourceGenUiNodeId === genUiNodeId
+      );
+      if (existingFlow) {
+        requestFocusNode(existingFlow.id);
+        return;
+      }
+
+      const genUiNode =
+        curGraph.nodes.find((n) => n.id === genUiNodeId) ?? null;
+      const resolvedPool =
+        (genUiNode?.poolAddress
+          ? poolsByAddress.get(genUiNode.poolAddress)
+          : null) ??
+        activePool ??
+        null;
+      const isVi = locale === "vi";
+      const rawFlowConfig = buildExecutionFlowFromGenUi({
+        genUiNode,
+        pool: resolvedPool,
+        isVi,
+      });
+      const flowConfig = {
+        ...rawFlowConfig,
+        sourceGenUiNodeId: rawFlowConfig.sourceGenUiNodeId ?? genUiNode?.id,
+      };
+
+      const flowId = createUniqueNodeId(
+        "node_flow",
+        curGraph.nodes.map((n) => n.id)
+      );
+      const edgeId = createUniqueNodeId(
+        "edge_flow",
+        curGraph.edges.map((e) => e.id)
+      );
+
+      const flowNode: WhiteboardNodeItem = {
+        id: flowId,
+        kind: "execution-flow",
+        title: isVi ? flowConfig.titleVi : flowConfig.titleEn,
+        poolAddress:
+          flowConfig.poolAddress ||
+          genUiNode?.poolAddress ||
+          activePool?.address ||
+          "",
+        collapsed: false,
+        expanded: true,
+        params: { ...DEFAULT_NODE_PARAMS },
+        executionFlowConfig: flowConfig,
+      };
+
+      setGraph((prev) => ({
+        nodes: [...prev.nodes, flowNode],
+        edges: genUiNode
+          ? [
+              ...prev.edges,
+              {
+                id: edgeId,
+                source: genUiNode.id,
+                target: flowId,
+                label: isVi ? "Thực thi" : "Execute",
+              },
+            ]
+          : prev.edges,
+      }));
+      requestFocusNode(flowId);
+    },
+    [poolsByAddress, activePool, locale, setGraph, requestFocusNode]
+  );
 
   const handleEvolveGenUi = useCallback(
     (nodeId: string) => {
@@ -1279,7 +1320,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       const newlyAddedSet = new Set(newlyAddedIds);
       const newlyAddedNodes = hydratedNodes.filter((n) => newlyAddedSet.has(n.id));
       const primaryNew =
-        [...newlyAddedNodes].reverse().find((n) => n.kind !== "pool-root") ??
+        newlyAddedNodes.find((n) => n.kind === "genui-app") ??
+        newlyAddedNodes.find((n) => n.kind !== "pool-root") ??
         newlyAddedNodes[newlyAddedNodes.length - 1] ??
         null;
 
@@ -1293,6 +1335,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       let finalNodes: WhiteboardNodeItem[] = hydratedNodes;
       let finalEdges = result.nextGraph.edges;
       let focusTargetId: string | null =
+        primaryNew?.id ??
         newlyAddedIds[newlyAddedIds.length - 1] ??
         hydratedNodes[hydratedNodes.length - 1]?.id ??
         null;
@@ -1301,9 +1344,21 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         const oldPrimaryId = primaryNew.id;
         const remappedFromResult = hydratedNodes
           .filter((n) => !(n.id === targetNewTabId && n.kind === "new-tab"))
-          .map((n) =>
-            n.id === oldPrimaryId ? { ...n, id: targetNewTabId } : n
-          );
+          .map((n) => {
+            if (n.id === oldPrimaryId) {
+              return { ...n, id: targetNewTabId };
+            }
+            if (n.executionFlowConfig?.sourceGenUiNodeId === oldPrimaryId) {
+              return {
+                ...n,
+                executionFlowConfig: {
+                  ...n.executionFlowConfig,
+                  sourceGenUiNodeId: targetNewTabId,
+                },
+              };
+            }
+            return n;
+          });
         const remappedIdSet = new Set(remappedFromResult.map((n) => n.id));
 
         if (result.action !== "replace") {
@@ -1405,131 +1460,48 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           )}
         </div>
 
-        {/* Zone 2 (Center HERO): Inline Quick-Ask / Generative UI Command Bar + Focus 4-Chip Bar */}
+        {/* Zone 2 (Center HERO): Inline Quick-Ask / Generative UI Command Bar */}
         <div className="flex min-w-0 flex-1 justify-center">
-          <div ref={quickAskWrapRef} className="relative w-full max-w-[540px]">
-            <form
-              data-testid="topbar-quick-ask"
-              onSubmit={handleQuickAskSubmit}
-              className="flex h-8 w-full items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 pl-2.5 pr-1 transition focus-within:border-border-focus"
+          <form
+            data-testid="topbar-quick-ask"
+            onSubmit={handleQuickAskSubmit}
+            className="flex h-8 w-full max-w-[540px] items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 pl-2.5 pr-1 transition focus-within:border-border-focus"
+          >
+            <Sparkles
+              className="h-3.5 w-3.5 shrink-0 text-accent"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              data-testid="topbar-quick-ask-input"
+              value={quickAskInput}
+              onChange={(e) => setQuickAskInput(e.target.value)}
+              disabled={aiRunning}
+              placeholder={t(
+                'Hỏi nhanh: "Vào $2k con này an toàn không?" hoặc /compare, /whale...',
+                'Quick ask: "Is $2k into this safe?" or /compare, /whale...'
+              )}
+              aria-label={t(
+                "Hỏi nhanh AI hoặc chạy lệnh Generative UI",
+                "Quick ask AI or run Generative UI command"
+              )}
+              className="h-full min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
+            />
+            <button
+              type="submit"
+              data-testid="topbar-quick-ask-submit"
+              disabled={!quickAskInput.trim() || aiRunning}
+              title={t("Gửi (Enter)", "Submit (Enter)")}
+              aria-label={t("Gửi câu hỏi nhanh", "Submit quick ask")}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent text-zinc-950 transition hover:bg-sky-300 disabled:bg-surface-3 disabled:text-zinc-500"
             >
-              <Sparkles
-                className="h-3.5 w-3.5 shrink-0 text-accent"
-                aria-hidden="true"
-              />
-              <input
-                ref={quickAskInputRef}
-                type="text"
-                data-testid="topbar-quick-ask-input"
-                value={quickAskInput}
-                onFocus={() => setQuickAskFocused(true)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setQuickAskFocused(false);
-                    quickAskInputRef.current?.blur();
-                  }
-                }}
-                onChange={(e) => setQuickAskInput(e.target.value)}
-                disabled={aiRunning}
-                placeholder={t(
-                  'Hỏi nhanh: "Vào $2k con này an toàn không?" hoặc /compare, /whale...',
-                  'Quick ask: "Is $2k into this safe?" or /compare, /whale...'
-                )}
-                aria-label={t(
-                  "Hỏi nhanh AI hoặc chạy lệnh Generative UI",
-                  "Quick ask AI or run Generative UI command"
-                )}
-                className="h-full min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
-              />
-              <button
-                type="submit"
-                data-testid="topbar-quick-ask-submit"
-                disabled={!quickAskInput.trim() || aiRunning}
-                title={t("Gửi (Enter)", "Submit (Enter)")}
-                aria-label={t("Gửi câu hỏi nhanh", "Submit quick ask")}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent text-zinc-950 transition hover:bg-sky-300 disabled:bg-surface-3 disabled:text-zinc-500"
-              >
-                {aiRunning ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-              </button>
-            </form>
-
-            {quickAskFocused && !aiRunning && (
-              <div
-                data-testid="topbar-quick-ask-chips"
-                className="absolute left-0 right-0 top-full z-50 mt-1.5 rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2 shadow-2xl"
-              >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="topbar-chip-verdict"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setQuickAskFocused(false);
-                      handleRunPrompt(
-                        t(
-                          "Vào $2,000 con này an toàn không?",
-                          "Is $2,000 into this safe?"
-                        )
-                      );
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
-                  >
-                    <Zap className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-                    <span>{t("Phán quyết nhanh", "Quick Verdict")}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="topbar-chip-compare"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setQuickAskFocused(false);
-                      handleRunSlashCommand({
-                        kind: "compare",
-                        symbols: ["SOL", "ETH", "JUP"],
-                      });
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
-                  >
-                    <Scale className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-                    <span>{t("So sánh 3 coin", "Compare 3 Coins")}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="topbar-chip-whale"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setQuickAskFocused(false);
-                      handleRunSlashCommand({
-                        kind: "whale",
-                        symbol: activePool?.baseSymbol || "SOL",
-                      });
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
-                  >
-                    <Radar className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-                    <span>{t("Cá voi & Nến đột biến", "Whales & Spikes")}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="topbar-chip-microapp"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={handleOpenAiMicroAppStarter}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
-                  >
-                    <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-                    <span>{t("Tạo Micro-App bằng AI", "Build AI Micro-App")}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+              {aiRunning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          </form>
         </div>
 
         {/* Zone 3 (Right): VI | EN | Wallet | ✨ AI Toggle */}
@@ -1634,7 +1606,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </div>
       )}
 
-      {/* Primary Dockview Pro Terminal Stage + Non-Squishing Overlay DaNeon AI Drawer */}
+      {/* Primary Dockview Pro Terminal Stage + Side-by-Side Docked DaNeon AI Sidebar */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <WorkbenchErrorBoundary
           resetLabel={t("Đặt lại bố cục", "Reset Layout")}
@@ -1660,6 +1632,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               onTransformNewTabToPool={handleTransformNewTabToPool}
               onTransformNewTabWithSlash={handleTransformNewTabWithSlash}
               onTransformNewTabWithPrompt={handleTransformNewTabWithPrompt}
+              onOpenExecutionFlowForNode={handleOpenExecutionFlowForNode}
               pendingAiNodeId={pendingAiNodeId}
               aiRunning={aiRunning}
               onRunSlashCommand={(cmd) => {

@@ -133,6 +133,7 @@ export interface DockviewWorkspaceProps {
   onTransformNewTabToPool: (nodeId: string, pool: SolanaPool) => void;
   onTransformNewTabWithSlash: (nodeId: string, cmd: ParsedSlashCommand) => void;
   onTransformNewTabWithPrompt: (nodeId: string, prompt: string) => void;
+  onOpenExecutionFlowForNode?: (genUiNodeId: string) => void;
   pendingAiNodeId?: string | null;
   aiRunning?: boolean;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
@@ -222,6 +223,15 @@ function localizeNodeTitle(
       node.title.split("·").pop()?.trim() ||
       "SOL";
     return `${isVi ? "Cá voi & Nến đột biến" : "Whales & Catalysts"} · ${sym}`;
+  }
+
+  if (node.kind === "execution-flow") {
+    if (node.executionFlowConfig) {
+      return isVi
+        ? node.executionFlowConfig.titleVi
+        : node.executionFlowConfig.titleEn;
+    }
+    return node.title || (isVi ? "Luồng thực thi" : "Execution Flow");
   }
 
   return node.title;
@@ -423,6 +433,7 @@ export function DockviewWorkspace({
   onTransformNewTabToPool,
   onTransformNewTabWithSlash,
   onTransformNewTabWithPrompt,
+  onOpenExecutionFlowForNode,
   pendingAiNodeId = null,
   aiRunning = false,
   onUpdateNode,
@@ -566,7 +577,7 @@ export function DockviewWorkspace({
         ?.group.api.setConstraints({ minimumWidth: 320, minimumHeight: 42 });
       api
         .getPanel(CORE_STATS_ID)
-        ?.group.api.setConstraints({ minimumWidth: 280 });
+        ?.group.api.setConstraints({ minimumWidth: 260 });
     } catch {
       // Ignore constraint errors on disposed groups
     }
@@ -640,7 +651,7 @@ export function DockviewWorkspace({
         const { statsTitle, tradesTitle } = getUtilityTitles();
         const totalW = Math.max(containerRef.current?.clientWidth ?? 1120, 900);
         const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 620);
-        const statsW = Math.min(440, Math.max(330, Math.round(totalW * 0.34)));
+        const statsW = Math.min(340, Math.max(280, Math.round(totalW * 0.27)));
         const tradesH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
 
         const currentNodes = graphNodesRef.current;
@@ -668,7 +679,7 @@ export function DockviewWorkspace({
             title: statsTitle,
             position: { referencePanel: firstPanel, direction: "right" },
             initialWidth: statsW,
-            minimumWidth: 280,
+            minimumWidth: 260,
           });
 
           tradesPanel = api.addPanel({
@@ -718,7 +729,7 @@ export function DockviewWorkspace({
             title: statsTitle,
             position: { referencePanel: tradesPanel, direction: "right" },
             initialWidth: statsW,
-            minimumWidth: 280,
+            minimumWidth: 260,
           });
         }
 
@@ -1348,11 +1359,16 @@ export function DockviewWorkspace({
             node={node}
             pool={resolvedPool}
             allPools={pools}
+            allNodes={graph.nodes}
             mode="dock"
             onUpdateNode={onUpdateNode}
             onRemoveNode={onRemoveNode}
             onBranchNode={onBranchNode}
             onEvolveGenUi={onEvolveGenUi}
+            onFocusNode={(nid) =>
+              apiRef.current?.getPanel(dynamicPanelId(nid))?.api.setActive()
+            }
+            onOpenExecutionFlow={onOpenExecutionFlowForNode}
             onRunPrompt={onRunPrompt}
             walletAddress={walletAddress}
             walletProvider={walletProvider}

@@ -1,3 +1,10 @@
+import {
+  buildExecutionFlowFromGenUi,
+  isMultiStepExecutionPrompt,
+  resolveLiveStepMetrics,
+  type ExecutionFlowConfig,
+  type ExecutionStepSpec,
+} from "@/lib/execution-flow";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
 import {
   getOrCreateHarnessSession,
@@ -40,16 +47,21 @@ export type {
   AgentGenUiRequest,
   AgentGenUiResponse,
   ConversationTurn,
+  ExecutionFlowConfig,
+  ExecutionStepSpec,
   GenUiMathAudit,
   PreTradeCheckItem,
   PreTradeVerdictSummary,
 };
 export {
+  buildExecutionFlowFromGenUi,
   evaluatePreTradeVerdict,
   extractParamOverrides,
   extractTargetTokenSymbol,
   isGenUiModificationPrompt,
+  isMultiStepExecutionPrompt,
   isQuickVerdictPrompt,
+  resolveLiveStepMetrics,
   shouldRouteToGenUiUpdate,
 };
 
@@ -321,7 +333,15 @@ export async function runAgentGenUi(
     (llmRes.plan!.action === "branch" ||
       !llmRes.plan!.newNodes.some((n) => n.kind === "genui-app"));
 
-  if (llmRes.plan && !lpMisroutedWithoutGenUi) {
+  const multiStepMisrouted =
+    Boolean(llmRes.plan) &&
+    isMultiStepExecutionPrompt(prompt) &&
+    (llmRes.plan!.action === "branch" ||
+      !llmRes.plan!.newNodes.some(
+        (n) => n.kind === "genui-app" || n.kind === "execution-flow",
+      ));
+
+  if (llmRes.plan && !lpMisroutedWithoutGenUi && !multiStepMisrouted) {
     if (!runner.evidence.primaryPool && activePoolMeta) {
       runner.evidence.primaryPool = activePoolMeta;
       if (runner.evidence.pools.length === 0) {

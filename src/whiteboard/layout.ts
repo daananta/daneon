@@ -55,12 +55,13 @@ export function getBoardPanelDimensions(
       node.kind === "pool-root" ||
       node.kind === "genui-app" ||
       node.kind === "whale-catalyst" ||
-      node.kind === "multi-compare";
+      node.kind === "multi-compare" ||
+      node.kind === "execution-flow";
     const defaultW = isWideCompact ? POOL_ROOT_WIDTH : NODE_WIDTH;
     const defaultH =
       node.kind === "pool-root"
         ? 246
-        : node.kind === "genui-app"
+        : node.kind === "genui-app" || node.kind === "execution-flow"
           ? 254
           : node.kind === "whale-catalyst"
             ? 234
@@ -88,7 +89,8 @@ export function getBoardPanelDimensions(
       ? { width: EXPANDED_POOL_WIDTH, height: EXPANDED_POOL_HEIGHT }
       : node.kind === "genui-app" ||
           node.kind === "whale-catalyst" ||
-          node.kind === "multi-compare"
+          node.kind === "multi-compare" ||
+          node.kind === "execution-flow"
         ? { width: EXPANDED_GENUI_WIDTH, height: EXPANDED_GENUI_HEIGHT }
         : { width: 500, height: 400 };
 
@@ -140,7 +142,7 @@ export function getNodeDimensions(
         height: customH ?? EXPANDED_POOL_HEIGHT,
       };
     }
-    if (node.kind === "genui-app") {
+    if (node.kind === "genui-app" || node.kind === "execution-flow") {
       return {
         width: customW ?? EXPANDED_GENUI_WIDTH,
         height: customH ?? EXPANDED_GENUI_HEIGHT,
@@ -153,7 +155,7 @@ export function getNodeDimensions(
   }
 
   const defaultWidth =
-    node.kind === "genui-app"
+    node.kind === "genui-app" || node.kind === "execution-flow"
       ? GENUI_APP_WIDTH
       : node.kind === "whale-catalyst" || node.kind === "multi-compare"
         ? COMPACT_INTEL_WIDTH
@@ -295,6 +297,13 @@ export const NODE_KIND_META: Record<
     idPrefix: "node_newtab",
     accent: "sky",
     description: "Arc/Raycast minimalist launcher for Solana charts, slash commands & AI Micro-Apps",
+  },
+  "execution-flow": {
+    shortLabel: "Execution Flow",
+    defaultTitle: "Luồng thực thi",
+    idPrefix: "node_flow",
+    accent: "emerald",
+    description: "Multi-protocol Solana Mainnet simulation & execution pipeline (Jupiter, Orca, Raydium, Meteora, Kamino, Jito)",
   },
 };
 

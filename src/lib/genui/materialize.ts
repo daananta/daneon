@@ -1,3 +1,7 @@
+import {
+  buildExecutionFlowFromGenUi,
+  isMultiStepExecutionPrompt,
+} from "@/lib/execution-flow";
 import { formatUsdCompact } from "@/lib/format";
 import {
   buildLeverageLpCashflowFallbackSpec,
@@ -138,6 +142,10 @@ export function buildReasoningForKind(
     case "multi-compare": {
       return "Live Multi-Compare: 3 charts · RSI-14 · Vol/TVL · Top-10 holders";
     }
+    case "execution-flow": {
+      const sym = pool?.baseSymbol ?? "SOL";
+      return `On-Chain Execution Flow: ${sym} multi-step Mainnet simulation`;
+    }
     case "new-tab": {
       return "New Tab Launcher";
     }
@@ -153,8 +161,21 @@ function buildNodeItemFromSpec(args: {
   prompt: string;
   branchLabel?: string;
   mathAuditRepaired?: boolean;
+  linkedGenUiNode?: WhiteboardNodeItem | null;
+  isVi?: boolean;
 }): WhiteboardNodeItem {
-  const { id, spec, nodeParams, resolvedPool, evidence, prompt, branchLabel, mathAuditRepaired } = args;
+  const {
+    id,
+    spec,
+    nodeParams,
+    resolvedPool,
+    evidence,
+    prompt,
+    branchLabel,
+    mathAuditRepaired,
+    linkedGenUiNode = null,
+    isVi = true,
+  } = args;
   const resolvedCalc = resolveNodeCustomCalc(spec, prompt, evidence.primaryPool);
   const resolvedGenUi = resolveNodeGenUiApp(
     spec,
@@ -168,13 +189,30 @@ function buildNodeItemFromSpec(args: {
     : undefined;
   const resolvedCompare = resolveNodeCompareConfig(spec, prompt);
   const resolvedWhale = resolveNodeWhaleConfig(spec, evidence, resolvedPool);
-  const isExpandedByDefault = spec.kind === "whale-catalyst" || spec.kind === "multi-compare";
+  const resolvedExecutionFlow =
+    spec.kind === "execution-flow"
+      ? buildExecutionFlowFromGenUi({
+          genUiNode: linkedGenUiNode,
+          pool: evidence.primaryPool,
+          prompt,
+          isVi,
+        })
+      : undefined;
+  const isExpandedByDefault =
+    spec.kind === "whale-catalyst" ||
+    spec.kind === "multi-compare" ||
+    spec.kind === "execution-flow";
   const effectiveBranch = branchLabel ?? spec.branchLabel;
+  const fallbackTitle = resolvedExecutionFlow
+    ? isVi
+      ? resolvedExecutionFlow.titleVi
+      : resolvedExecutionFlow.titleEn
+    : NODE_KIND_META[spec.kind].defaultTitle;
 
   return {
     id,
     kind: spec.kind,
-    title: spec.title || NODE_KIND_META[spec.kind].defaultTitle,
+    title: spec.title || fallbackTitle,
     ...(effectiveBranch ? { branchLabel: effectiveBranch } : {}),
     agentReasoning:
       spec.agentReasoning?.trim() ||
@@ -187,7 +225,78 @@ function buildNodeItemFromSpec(args: {
     ...(resolvedGenUi ? { genUiApp: resolvedGenUi, genUiValues: resolvedGenUiValues } : {}),
     ...(resolvedCompare ? { compareConfig: resolvedCompare } : {}),
     ...(resolvedWhale ? { whaleConfig: resolvedWhale } : {}),
+    ...(resolvedExecutionFlow ? { executionFlowConfig: resolvedExecutionFlow } : {}),
   };
+}
+
+function attachCompanionExecutionFlowIfNeeded(args: {
+  nodes: WhiteboardNodeItem[];
+  edges: WhiteboardEdgeItem[];
+  usedNodeIds: Set<string>;
+  usedEdgeIds: Set<string>;
+  newlyAddedNodeIds: string[];
+  baseParams: WhiteboardNodeParams;
+  resolvedPoolAddress: string;
+  evidence: GatheredEvidence;
+  prompt: string;
+  isVi: boolean;
+}): void {
+  const {
+    nodes,
+    edges,
+    usedNodeIds,
+    usedEdgeIds,
+    newlyAddedNodeIds,
+    baseParams,
+    resolvedPoolAddress,
+    evidence,
+    prompt,
+    isVi,
+  } = args;
+
+  if (!isMultiStepExecutionPrompt(prompt)) return;
+
+  const addedSet = new Set(newlyAddedNodeIds);
+  const hasAddedFlow = nodes.some(
+    (n) => addedSet.has(n.id) && n.kind === "execution-flow",
+  );
+  if (hasAddedFlow) return;
+
+  const linkedGenUi = [...nodes]
+    .reverse()
+    .find((n) => addedSet.has(n.id) && n.kind === "genui-app");
+  if (!linkedGenUi) return;
+
+  const flowConfig = buildExecutionFlowFromGenUi({
+    genUiNode: linkedGenUi,
+    pool: evidence.primaryPool,
+    prompt,
+    isVi,
+  });
+  const flowId = createUniqueNodeId("node_flow", usedNodeIds);
+  usedNodeIds.add(flowId);
+  newlyAddedNodeIds.push(flowId);
+
+  nodes.push({
+    id: flowId,
+    kind: "execution-flow",
+    title: isVi ? flowConfig.titleVi : flowConfig.titleEn,
+    agentReasoning: buildReasoningForKind("execution-flow", evidence, baseParams),
+    poolAddress: linkedGenUi.poolAddress || resolvedPoolAddress,
+    collapsed: false,
+    expanded: true,
+    params: { ...baseParams },
+    executionFlowConfig: flowConfig,
+  });
+
+  const edgeId = createUniqueNodeId(`edge_${linkedGenUi.id}_${flowId}`, usedEdgeIds);
+  usedEdgeIds.add(edgeId);
+  edges.push({
+    id: edgeId,
+    source: linkedGenUi.id,
+    target: flowId,
+    label: isVi ? "Thực thi" : "Execute",
+  });
 }
 
 function extractPrimaryMathAudit(
@@ -724,6 +833,8 @@ export function materializeActionPlan(params: {
 
     let anchorId = tailLeaf?.id ?? nodes[nodes.length - 1].id;
     const anchorPool = tailLeaf?.poolAddress || resolvedPoolAddress;
+    let latestGenUiNode: WhiteboardNodeItem | null =
+      [...nodes].reverse().find((n) => n.kind === "genui-app") ?? null;
 
     for (const spec of specsToAppend) {
       const newId = createUniqueNodeId(NODE_KIND_META[spec.kind].idPrefix, usedNodeIds);
@@ -737,17 +848,21 @@ export function materializeActionPlan(params: {
       });
       const resolvedPool = spec.poolAddress || anchorPool;
 
-      nodes.push(
-        buildNodeItemFromSpec({
-          id: newId,
-          spec,
-          nodeParams,
-          resolvedPool,
-          evidence,
-          prompt,
-          mathAuditRepaired,
-        })
-      );
+      const builtNode = buildNodeItemFromSpec({
+        id: newId,
+        spec,
+        nodeParams,
+        resolvedPool,
+        evidence,
+        prompt,
+        mathAuditRepaired,
+        linkedGenUiNode: spec.kind === "execution-flow" ? latestGenUiNode : null,
+        isVi,
+      });
+      if (builtNode.kind === "genui-app") {
+        latestGenUiNode = builtNode;
+      }
+      nodes.push(builtNode);
 
       const edgeId = createUniqueNodeId(`edge_${anchorId}_${newId}`, usedEdgeIds);
       usedEdgeIds.add(edgeId);
@@ -760,6 +875,19 @@ export function materializeActionPlan(params: {
 
       anchorId = newId;
     }
+
+    attachCompanionExecutionFlowIfNeeded({
+      nodes,
+      edges,
+      usedNodeIds,
+      usedEdgeIds,
+      newlyAddedNodeIds,
+      baseParams,
+      resolvedPoolAddress: anchorPool,
+      evidence,
+      prompt,
+      isVi,
+    });
 
     const nextGraph = applyDagreLayout({ nodes, edges }, "LR");
     const followUpPrompts =
@@ -830,6 +958,8 @@ export function materializeActionPlan(params: {
   const usedEdgeIds = new Set<string>();
   const newlyAddedNodeIds: string[] = [];
 
+  let latestReplaceGenUiNode: WhiteboardNodeItem | null = null;
+
   for (let i = 0; i < specs.length; i += 1) {
     const spec = specs[i];
     const idPrefix = i === 0 ? "node_pool_root" : NODE_KIND_META[spec.kind].idPrefix;
@@ -847,17 +977,21 @@ export function materializeActionPlan(params: {
     });
     const resolvedPool = spec.poolAddress || resolvedPoolAddress;
 
-    nodes.push(
-      buildNodeItemFromSpec({
-        id: newId,
-        spec,
-        nodeParams,
-        resolvedPool,
-        evidence,
-        prompt,
-        mathAuditRepaired,
-      })
-    );
+    const builtNode = buildNodeItemFromSpec({
+      id: newId,
+      spec,
+      nodeParams,
+      resolvedPool,
+      evidence,
+      prompt,
+      mathAuditRepaired,
+      linkedGenUiNode: spec.kind === "execution-flow" ? latestReplaceGenUiNode : null,
+      isVi,
+    });
+    if (builtNode.kind === "genui-app") {
+      latestReplaceGenUiNode = builtNode;
+    }
+    nodes.push(builtNode);
 
     if (i > 0) {
       const prevId = nodes[i - 1].id;
@@ -871,6 +1005,19 @@ export function materializeActionPlan(params: {
       });
     }
   }
+
+  attachCompanionExecutionFlowIfNeeded({
+    nodes,
+    edges,
+    usedNodeIds,
+    usedEdgeIds,
+    newlyAddedNodeIds,
+    baseParams,
+    resolvedPoolAddress,
+    evidence,
+    prompt,
+    isVi,
+  });
 
   const nextGraph = applyDagreLayout({ nodes, edges }, "LR");
   const followUpPrompts =

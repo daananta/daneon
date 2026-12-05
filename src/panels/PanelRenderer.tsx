@@ -5,6 +5,7 @@ import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardNodeItem } from "@/whiteboard/types";
 import { ComparePanel } from "./compare/ComparePanel";
+import { ExecutionFlowPanel } from "./execution/ExecutionFlowPanel";
 import { GenUiPanel } from "./genui/GenUiPanel";
 import { QuantPanel } from "./quant/QuantPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
@@ -14,6 +15,7 @@ export interface PanelRendererProps {
   node: WhiteboardNodeItem;
   pool: SolanaPool;
   allPools: SolanaPool[];
+  allNodes?: WhiteboardNodeItem[];
   mode: "dock" | "board";
   onUpdateNode: (
     nodeId: string,
@@ -22,6 +24,8 @@ export interface PanelRendererProps {
   onRemoveNode?: (nodeId: string) => void;
   onBranchNode?: (nodeId: string) => void;
   onEvolveGenUi?: (nodeId: string) => void;
+  onFocusNode?: (nodeId: string) => void;
+  onOpenExecutionFlow?: (nodeId: string) => void;
   onRunPrompt?: (prompt: string) => void;
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;
@@ -41,9 +45,12 @@ export function PanelRenderer({
   node,
   pool,
   allPools,
+  allNodes,
   mode,
   onUpdateNode,
   onEvolveGenUi,
+  onFocusNode,
+  onOpenExecutionFlow,
   walletAddress,
   walletProvider,
   onOpenWalletConnect,
@@ -128,7 +135,24 @@ export function PanelRenderer({
           onEvolveGenUi={
             onEvolveGenUi ? () => onEvolveGenUi(node.id) : undefined
           }
+          onOpenExecutionFlow={
+            onOpenExecutionFlow ? () => onOpenExecutionFlow(node.id) : undefined
+          }
           headerActions={headerActions}
+        />
+      );
+
+    case "execution-flow":
+      return (
+        <ExecutionFlowPanel
+          node={node}
+          pool={resolvedPool}
+          allNodes={allNodes ?? []}
+          allPools={allPools}
+          walletAddress={walletAddress}
+          walletProvider={walletProvider}
+          onOpenWalletConnect={onOpenWalletConnect}
+          onFocusNode={onFocusNode}
         />
       );
 

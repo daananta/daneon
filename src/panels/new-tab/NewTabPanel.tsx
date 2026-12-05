@@ -5,13 +5,10 @@ import {
   ArrowRight,
   CornerDownLeft,
   Loader2,
-  Radar,
-  Scale,
   Search,
   Sparkles,
   Terminal,
   X,
-  Zap,
 } from "lucide-react";
 import {
   SLASH_COMMAND_CATALOG,
@@ -71,7 +68,6 @@ function isSuspiciousPool(pool: SolanaPool): boolean {
 export function NewTabPanel({
   nodeId,
   pools,
-  activePool,
   aiRunning = false,
   isPendingAiTarget = false,
   onSelectCoin,
@@ -301,8 +297,6 @@ export function NewTabPanel({
       </div>
     );
   }
-
-  const activeSym = activePool?.baseSymbol || "SOL";
 
   return (
     <div
@@ -565,158 +559,58 @@ export function NewTabPanel({
           )}
         </div>
 
-        {/* Curated Top 8 Verified Solana Coins + 3 Quick Analysis Tool Cards (Empty Query) */}
-        {trimmed.length === 0 && (
-          <>
-            {curatedTopCoins.length > 0 && (
-              <section className="space-y-2">
-                <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-                  <span>{t("Coin Solana nổi bật", "Top Verified Coins")}</span>
-                  <span className="font-mono text-zinc-500">CoinGecko Pro</span>
-                </div>
-                <div
-                  data-testid="new-tab-top-coins"
-                  className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+        {/* Curated Top 8 Verified Solana Coins (Empty Query — Arc/Raycast Minimalist) */}
+        {trimmed.length === 0 && curatedTopCoins.length > 0 && (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+              <span>{t("Coin Solana nổi bật", "Top Verified Coins")}</span>
+              <span className="font-mono text-zinc-500">CoinGecko Pro</span>
+            </div>
+            <div
+              data-testid="new-tab-top-coins"
+              className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+            >
+              {curatedTopCoins.map((pool) => (
+                <button
+                  key={pool.address}
+                  type="button"
+                  onClick={() => onSelectCoin(pool)}
+                  className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-2 text-left transition-colors hover:border-border-focus hover:bg-surface-3"
                 >
-                  {curatedTopCoins.map((pool) => (
-                    <button
-                      key={pool.address}
-                      type="button"
-                      onClick={() => onSelectCoin(pool)}
-                      className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-2 text-left transition-colors hover:border-border-focus hover:bg-surface-3"
+                  <div className="flex items-center gap-1.5">
+                    {pool.baseImageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={pool.baseImageUrl}
+                        alt={pool.baseSymbol}
+                        referrerPolicy="no-referrer"
+                        className="h-5 w-5 shrink-0 rounded-full border border-border bg-surface-0 object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border bg-surface-1 font-mono text-[11px] font-semibold text-zinc-300">
+                        {pool.baseSymbol.slice(0, 2)}
+                      </span>
+                    )}
+                    <span className="truncate text-xs font-semibold text-zinc-100">
+                      {pool.baseSymbol}/{pool.quoteSymbol}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-1 font-mono tabular-nums">
+                    <span className="truncate text-xs font-medium text-zinc-200">
+                      {formatTokenPrice(pool.priceUsd)}
+                    </span>
+                    <span
+                      className={`shrink-0 text-[11px] font-medium ${
+                        pool.priceChange24h >= 0 ? "text-up" : "text-down"
+                      }`}
                     >
-                      <div className="flex items-center gap-1.5">
-                        {pool.baseImageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={pool.baseImageUrl}
-                            alt={pool.baseSymbol}
-                            referrerPolicy="no-referrer"
-                            className="h-5 w-5 shrink-0 rounded-full border border-border bg-surface-0 object-cover"
-                          />
-                        ) : (
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border bg-surface-1 font-mono text-[11px] font-semibold text-zinc-300">
-                            {pool.baseSymbol.slice(0, 2)}
-                          </span>
-                        )}
-                        <span className="truncate text-xs font-semibold text-zinc-100">
-                          {pool.baseSymbol}/{pool.quoteSymbol}
-                        </span>
-                      </div>
-                      <div className="flex items-baseline justify-between gap-1 font-mono tabular-nums">
-                        <span className="truncate text-xs font-medium text-zinc-200">
-                          {formatTokenPrice(pool.priceUsd)}
-                        </span>
-                        <span
-                          className={`shrink-0 text-[11px] font-medium ${
-                            pool.priceChange24h >= 0 ? "text-up" : "text-down"
-                          }`}
-                        >
-                          {formatSignedPct(pool.priceChange24h)}
-                        </span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            <section className="space-y-2">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-                {t("Công cụ phân tích nhanh", "Quick Analysis Tools")}
-              </div>
-              <div
-                data-testid="new-tab-quick-tools"
-                className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
-              >
-                <button
-                  type="button"
-                  data-testid="new-tab-tool-verdict"
-                  onClick={() =>
-                    onRunPrompt(
-                      t(
-                        "Vào $2,000 con này an toàn không?",
-                        "Is $2,000 into this safe?"
-                      )
-                    )
-                  }
-                  className="flex flex-col gap-1 rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-left transition-colors hover:border-border-focus hover:bg-surface-3"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-                    <Zap
-                      className="h-3.5 w-3.5 shrink-0 text-accent"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {t("Phán quyết nhanh ($2K)", "Quick Verdict ($2K)")}
+                      {formatSignedPct(pool.priceChange24h)}
                     </span>
                   </div>
-                  <p className="text-[11px] leading-snug text-zinc-400">
-                    {t(
-                      "Kiểm toán on-chain & trượt giá thật",
-                      "On-chain audit & live slippage"
-                    )}
-                  </p>
                 </button>
-
-                <button
-                  type="button"
-                  data-testid="new-tab-tool-whale"
-                  onClick={() =>
-                    onRunSlashCommand({
-                      kind: "whale",
-                      symbol: activeSym,
-                    })
-                  }
-                  className="flex flex-col gap-1 rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-left transition-colors hover:border-border-focus hover:bg-surface-3"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-                    <Radar
-                      className="h-3.5 w-3.5 shrink-0 text-accent"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {t("Cá voi & Nến đột biến", "Whales & Spikes")}
-                    </span>
-                  </div>
-                  <p className="text-[11px] leading-snug text-zinc-400">
-                    {t(
-                      `Ví gom ròng & đột biến ${activeSym}`,
-                      `Net accumulators & ${activeSym} spikes`
-                    )}
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="new-tab-tool-compare"
-                  onClick={() =>
-                    onRunSlashCommand({
-                      kind: "compare",
-                      symbols: ["SOL", "ETH", "JUP"],
-                    })
-                  }
-                  className="flex flex-col gap-1 rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-left transition-colors hover:border-border-focus hover:bg-surface-3"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-                    <Scale
-                      className="h-3.5 w-3.5 shrink-0 text-accent"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {t("So sánh 3 coin", "Compare 3 Coins")}
-                    </span>
-                  </div>
-                  <p className="text-[11px] leading-snug text-zinc-400">
-                    {t(
-                      "SOL · ETH · JUP song song trực tiếp",
-                      "SOL · ETH · JUP live side-by-side"
-                    )}
-                  </p>
-                </button>
-              </div>
-            </section>
-          </>
+              ))}
+            </div>
+          </section>
         )}
       </div>
     </div>

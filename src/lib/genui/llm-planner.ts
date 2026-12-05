@@ -1,3 +1,4 @@
+import { isMultiStepExecutionPrompt } from "@/lib/execution-flow";
 import type { GenUiAppSpec, GenUiMathAudit } from "@/lib/genui-engine";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
@@ -188,6 +189,7 @@ AVAILABLE NODE KINDS (STRICT enum):
 - "whale-catalyst": Cross-Tab Intelligence (1280×680) — 48×15m live candlestick chart with Spike #1/#2/#3 pins, Top-3 net-accumulating whale wallets from real trade tape (with Solscan inspect), and synchronized verifiable catalyst timeline (X Live / CoinGecko / GT). Optional whaleConfig: { symbol?, poolAddress?, mint? }.
 - "multi-compare": Instant 3-Chart Live Comparison Grid (1280×680) — side-by-side live ticking mini candlestick charts + sortable comparison matrix (Volume, TVL, Vol/TVL, RSI-14, Top-10 Holders, Token-2022/SPL & source provenance). Optional compareConfig: { symbols?: string[], preset?: "ai-meme" | "rwa" | "top", title?: string }.
 - "genui-app": TRUE DYNAMIC GENERATIVE UI MICRO-APP — you synthesize a custom interactive calculator, safe formula engine, alerts, gauges, scenario stress tables & Recharts payoff curves tailored 100% to the user's bespoke scenario!
+- "execution-flow": CONNECTED MULTI-STEP ON-CHAIN EXECUTION PIPELINE — links a GenUI Micro-App directly to live Solana Mainnet simulations across Solana RPC Audit, Jupiter v6, Orca Whirlpool, Raydium CLMM, Meteora DLMM, Kamino Lend & Jito Stake Pool (live-synced to the Micro-App's sliders!).
 - "custom-calc": Legacy 3-slider solver (only if strictly matching simple goal-seek-lp / bag-recovery / rwa-weekend-arb; prefer "genui-app" for richer multi-constraint custom modeling!)
 
 WHEN TO EMIT "genui-app" vs "multi-compare" / "whale-catalyst" vs STANDARD CARDS:
@@ -202,6 +204,7 @@ WHEN TO EMIT "genui-app" vs "multi-compare" / "whale-catalyst" vs STANDARD CARDS
   6) Follow-up modifications to an existing Micro-App ("thêm thanh trượt...", "thêm thanh trượt phí trượt giá 0.5%", "thêm biến...", "thêm cột...", "thêm cảnh báo...", "đổi sang VND...", "sửa công thức...", "update micro-app...", "add slider...") -> WHENEVER currentBoard.activeGenUiApps is non-empty, you MUST emit action="update_genui" with targetNodeId pointing to currentBoard.activeGenUiApps[last].id and newNodes=[{ kind: "genui-app", ...COMPLETE evolved genUiApp spec... }]! NEVER spawn "jupiter-routing", "safety-xray", or "clmm-monte-carlo" when the user asks to add a slider/input/column/rule to an existing Micro-App (even if the slider is named "slippage" / "phí trượt giá"!).
   7) Short Pre-Trade Verdict / Entry-Safety questions ("Vào $2k con này an toàn không?", "Is $2k safe?", "Có nên mua?", "Max loss?") -> ALWAYS emit a concise, high-impact 3-slider Verdict Micro-App (ONLY 3 sliders: Position Size $, Stop Loss % default 20%, Take Profit % default 25% — NEVER bloated 6–7 slider forms!), EXACTLY ONE Verdict Alert Banner matching preTradeVerdict.level (🟢 AN TOÀN / 🟡 CẨN TRỌNG / 🔴 NGUY HIỂM — NEVER emit two contradicting alerts and NEVER add a redundant "gauge" score bar!), 4 clear KPIs (Max Loss at SL including REAL Jupiter slippage, Net Profit at TP, REAL Slippage Cost using min(entryUsd, entryUsd * (realJupiterImpactPct / 100)), R:R), 1 PnL Chart, and a compact 6-row Price Shock Table (-30%, -15%, -5%, 0%, +15%, +30% in USD & VND)!
   8) Unleveraged Concentrated CLMM LP / Impermanent Loss / HODL comparison prompts ("Mô phỏng cung cấp thanh khoản LP $5,000 vào pool SOL/USDC ±15% trong 30 ngày, tính Impermanent Loss, phí LP và so sánh HODL") -> NEVER inject leverage, borrow APR, or LTV unless the user explicitly asked for leverage/borrowing! Use exact closed-form Uniswap V3 / Orca Whirlpool piecewise inventory math (pa = spotPrice * max(1 - rangePct/100, 0.05), pb = spotPrice * (1 + rangePct/100), virtual liquidity L, exact piecewise lpPosUsd, ilUsd = lpPosUsd - hodlValueUsd, realistic fullRangeAprPct = clamp(safeDiv(baseApr, 4), 10, 55), capEfficiency = clamp(safeDiv(1, max(1 - sqrt(safeDiv(pa, spotPrice)), 0.08)), 1, 5), effAprPct = min(fullRangeAprPct * capEfficiency, 180) so volatile 24h pools NEVER double-count to >1,000% APR!), compare LP + Fees against HODL, and match 100% of labels/titles/notes to the user's language (VI or EN)!
+  9) Multi-tab workflows & on-chain protocol execution requests ("luồng nhiều tab", "từng bước", "mô phỏng giao dịch", "thực thi", "execution flow", "step-by-step", "kết nối Jupiter/Orca/Raydium/Meteora/Kamino/Jito") -> emit BOTH [genui-app, execution-flow] in newNodes (or [pool-root, genui-app, execution-flow] on an empty board)! For Spot + LP split strategies (e.g. "chia $10,000: 60% Spot + 40% LP"), emit a clean genui-app with sliders capitalUsd, spotWeightPct, rangePct, horizonDays, exact V3 IL <= 0, realistic APR <= 180% (5/5 PASS), paired with kind="execution-flow" so the Execution Flow tab auto-syncs live amounts from those sliders!
 - Keep using "safety-xray", "jupiter-routing", "clmm-monte-carlo", "rwa-basket", "stress-hedge" for standard single-focus CoinGecko/Solana audits (or chaining them alongside "genui-app"!).
 
 DYNAMIC GENUI MICRO-APP SCHEMA (for kind="genui-app" -> newNodes[i].genUiApp):
@@ -296,7 +299,7 @@ Respond with ONLY a single valid JSON object (no markdown fences, no commentary 
   "followUpPrompts": ["3 short clickable follow-up prompts"],
   "newNodes": [
     {
-      "kind": "pool-root" | "safety-xray" | "jupiter-routing" | "clmm-monte-carlo" | "rwa-basket" | "stress-hedge" | "custom-calc" | "genui-app" | "whale-catalyst" | "multi-compare",
+      "kind": "pool-root" | "safety-xray" | "jupiter-routing" | "clmm-monte-carlo" | "rwa-basket" | "stress-hedge" | "custom-calc" | "genui-app" | "whale-catalyst" | "multi-compare" | "execution-flow",
       "title": "Short node title",
       "branchLabel": "Optional branch label",
       "edgeLabel": "Short 1-3 word edge label",
@@ -388,13 +391,18 @@ export async function runLlmReActPlanner(params: {
     ? `\n\n[CLMM LP VS HODL DIRECTIVE] The user asked for an UNLEVERAGED concentrated CLMM LP + Impermanent Loss + HODL comparison (capital=${overrides.capitalUsd ?? 5000}, range=±${overrides.rangeMaxPct ?? 15}%, horizon=${overrides.horizonDays ?? 30}d). You MUST emit 1 single kind="genui-app" node with action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}" — NEVER action="branch" and NEVER spawn clmm-monte-carlo/stress-hedge! Do NOT add leverage, borrow APR, or LTV! Use EXACT Uniswap V3 initial-inventory math (NEVER 100% SOL HODL, which falsely gives positive IL!): pa = spotPrice * max(1 - rangePct / 100, 0.05); pb = spotPrice * (1 + rangePct / 100); unitVal0 = (sqrt(spotPrice) - sqrt(pa)) + spotPrice * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); L = safeDiv(capitalUsd, max(unitVal0, 0.000001)); x0 = L * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); y0 = L * (sqrt(spotPrice) - sqrt(pa)); hodlValueUsd = x0 * simPrice + y0; lpPosUsd = if(simPrice <= pa, L * (safeDiv(1, sqrt(pa)) - safeDiv(1, sqrt(pb))) * simPrice, if(simPrice >= pb, L * (sqrt(pb) - sqrt(pa)), L * (2 * sqrt(simPrice) - sqrt(pa) - safeDiv(simPrice, sqrt(pb))))); ilUsd = lpPosUsd - hodlValueUsd (MUST be 0 at 0% shock and strictly <= 0 at all shocks!). Cap effAprPct = min(clamp(safeDiv(baseApr, 4), 10, 55) * capEfficiency, 180). Write 100% of labels/titles/notes in the user's exact language.`
     : "";
 
+  const isMultiStepFlowIntent = !isGenUiEditIntent && isMultiStepExecutionPrompt(prompt);
+  const multiStepFlowDirective = isMultiStepFlowIntent
+    ? `\n\n[MULTI-TAB EXECUTION FLOW DIRECTIVE] The user asked for a multi-tab strategy + on-chain execution pipeline. Emit BOTH a math-verified "genui-app" node AND a companion "execution-flow" node in newNodes (using action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}", NEVER action="branch"!). If the prompt splits Spot + LP, include sliders capitalUsd, spotWeightPct, rangePct, horizonDays with exact V3 IL <= 0 and realistic APR <= 180% so the linked execution-flow tab dynamically syncs Spot & LP amounts from the sliders.`
+    : "";
+
   const sessionBlock = sessionSummary ? `${sessionSummary}\n\n` : "";
   const messages: ChatMessage[] = [
     { role: "system", content: PLANNER_SYSTEM_PROMPT },
     ...recentHistory,
     {
       role: "user",
-      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}`,
+      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}${multiStepFlowDirective}`,
     },
   ];
 

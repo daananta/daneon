@@ -1,0 +1,1150 @@
+import { NextRequest, NextResponse } from "next/server";
+import { fetchTokenSafetyAndTrades } from "@/lib/coingecko";
+import {
+  extractInvokedProgramsFromLogs,
+  MAX_SIMULATION_LOG_LINES,
+  PUBLIC_DRY_RUN_SIGNER,
+  resolveSolanaRpcCandidates,
+  sanitizeRpcEndpointLabel,
+  summarizeSimulationError,
+} from "@/lib/jupiter-simulate";
+import {
+  buildProtocolDeepLink,
+  computeClmmDepositPreview,
+  JITOSOL_MINT,
+  KNOWN_PROTOCOL_OWNER_LABELS,
+  PROTOCOL_LABELS,
+  PROTOCOL_PROGRAM_IDS,
+  ProtocolSimulateRequestSchema,
+  resolveEffectiveMints,
+  type ProtocolSimulateResponse,
+} from "@/lib/protocol-simulate";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  evaluatePreTradeVerdict,
+  fetchJupiterLiveQuote,
+  fetchSolanaMintOnChainIntel,
+  KNOWN_MINT_DECIMALS,
+  normalizeJupiterPriceImpactPct,
+  parseCoinGeckoAuthorityFlag,
+  SOL_MINT,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  USDC_MINT,
+} from "@/lib/solana-onchain";
+
+export type { ProtocolSimulateResponse };
+
+const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
+const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
+const JUPITER_TIMEOUT_MS = 8_000;
+const RPC_TIMEOUT_MS = 7_500;
+const POOL_META_TIMEOUT_MS = 4_500;
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store",
+} as const;
+
+const CORE_IMMUTABLE_DECIMALS: Readonly<Record<string, number>> = {
+  [USDC_MINT]: 6,
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6, // USDT
+  [SOL_MINT]: 9,
+  [JITOSOL_MINT]: 9,
+  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 9, // mSOL
+};
+
+const liveDecimalsCache = new Map<string, number>();
+
+const KNOWN_MINT_SYMBOLS: Readonly<Record<string, string>> = {
+  [USDC_MINT]: "USDC",
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: "USDT",
+  [SOL_MINT]: "SOL",
+  [JITOSOL_MINT]: "JitoSOL",
+  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: "mSOL",
+  cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij: "cbBTC",
+  "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs": "WETH",
+  JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: "JUP",
+  DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: "BONK",
+  EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: "WIF",
+  Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: "NVDAx",
+  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW": "PAXG",
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "PYUSD",
+};
+
+interface RawJupiterQuote {
+  outAmount?: string;
+  priceImpactPct?: string | number;
+  routePlan?: Array<{
+    swapInfo?: {
+      label?: string;
+    };
+  }>;
+  error?: string;
+}
+
+interface RawJupiterSwapResponse {
+  swapTransaction?: string;
+  error?: string;
+}
+
+interface RawRpcSimulateResponse {
+  result?: {
+    context?: {
+      slot?: number;
+    };
+    value?: {
+      err?: unknown;
+      logs?: string[] | null;
+      unitsConsumed?: number | null;
+    };
+  };
+  error?: {
+    code?: number;
+    message?: string;
+  };
+}
+
+interface AccountVerifyResult {
+  exists: boolean;
+  executable: boolean;
+  owner: string | null;
+  ownerLabel: string | null;
+  slot: number | null;
+  rpcEndpointLabel: string;
+  error: string | null;
+}
+
+interface JupiterMainnetSimResult {
+  ok: boolean;
+  slot: number | null;
+  unitsConsumed: number | null;
+  outAmountUi: number | null;
+  priceImpactPct: number | null;
+  routeLabels: string[];
+  programsInvoked: string[];
+  logs: string[];
+  errSummary: string | null;
+  rpcEndpointLabel: string;
+  impliedSpotPriceUsd: number | null;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+      cache: "no-store",
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveMintDecimals(mint: string): Promise<number> {
+  const immutable = CORE_IMMUTABLE_DECIMALS[mint];
+  if (typeof immutable === "number") return immutable;
+  const cached = liveDecimalsCache.get(mint);
+  if (typeof cached === "number") return cached;
+  try {
+    const intel = await fetchSolanaMintOnChainIntel(mint);
+    if (
+      intel.ok &&
+      typeof intel.decimals === "number" &&
+      intel.decimals >= 0 &&
+      intel.decimals <= 18
+    ) {
+      liveDecimalsCache.set(mint, intel.decimals);
+      return intel.decimals;
+    }
+  } catch {
+    // Fall back cleanly to static registry if RPC is unavailable
+  }
+  const fallback = KNOWN_MINT_DECIMALS[mint];
+  return typeof fallback === "number" ? fallback : 6;
+}
+
+async function verifySolanaAccountOnChain(
+  address: string
+): Promise<AccountVerifyResult> {
+  const candidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
+  let lastError = "Unable to verify account on Solana Mainnet RPC";
+  let lastLabel =
+    candidates.length > 0 ? sanitizeRpcEndpointLabel(candidates[0]) : "solana-rpc";
+
+  for (const rpcUrl of candidates) {
+    const rpcLabel = sanitizeRpcEndpointLabel(rpcUrl);
+    lastLabel = rpcLabel;
+    try {
+      const res = await fetchWithTimeout(
+        rpcUrl,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "getAccountInfo",
+            params: [address, { encoding: "base64", commitment: "processed" }],
+          }),
+        },
+        RPC_TIMEOUT_MS
+      );
+      if (res.status === 429 || res.status >= 500 || !res.ok) {
+        lastError = `${rpcLabel} returned HTTP ${res.status}`;
+        continue;
+      }
+
+      const json = (await res.json()) as {
+        result?: {
+          context?: { slot?: number };
+          value?: {
+            executable?: boolean;
+            owner?: string;
+            lamports?: number;
+          } | null;
+        };
+        error?: { message?: string };
+      };
+      if (json.error && !json.result) {
+        lastError = json.error.message || `${rpcLabel} RPC error`;
+        continue;
+      }
+
+      const slot =
+        typeof json.result?.context?.slot === "number"
+          ? json.result.context.slot
+          : null;
+      const val = json.result?.value ?? null;
+      const owner = typeof val?.owner === "string" ? val.owner : null;
+      const ownerLabel = owner
+        ? KNOWN_PROTOCOL_OWNER_LABELS[owner] ??
+          `${owner.slice(0, 4)}…${owner.slice(-4)}`
+        : null;
+
+      return {
+        exists: val !== null,
+        executable: Boolean(val?.executable),
+        owner,
+        ownerLabel,
+        slot,
+        rpcEndpointLabel: rpcLabel,
+        error: val === null ? "Account not found on Solana Mainnet" : null,
+      };
+    } catch (err) {
+      lastError =
+        err instanceof Error
+          ? `${rpcLabel}: ${err.message}`
+          : `${rpcLabel}: RPC request failed`;
+    }
+  }
+
+  return {
+    exists: false,
+    executable: false,
+    owner: null,
+    ownerLabel: null,
+    slot: null,
+    rpcEndpointLabel: lastLabel,
+    error: lastError,
+  };
+}
+
+async function fetchPoolLiveTvlAndPrice(
+  poolAddress?: string
+): Promise<{ tvlUsd: number | null; priceUsd: number | null }> {
+  if (!poolAddress) return { tvlUsd: null, priceUsd: null };
+  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
+  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
+  const usePro = Boolean(apiKey && (tier === "pro" || tier === "auto"));
+  const path = `/networks/solana/pools/${encodeURIComponent(poolAddress)}`;
+
+  const urls: Array<{ url: string; headers: Record<string, string> }> = [];
+  if (usePro) {
+    urls.push({
+      url: `https://pro-api.coingecko.com/api/v3/onchain${path}`,
+      headers: { Accept: "application/json", "x-cg-pro-api-key": apiKey },
+    });
+  }
+  urls.push({
+    url: `https://api.geckoterminal.com/api/v2${path}`,
+    headers: { Accept: "application/json;version=20230302" },
+  });
+
+  for (const target of urls) {
+    try {
+      const res = await fetchWithTimeout(
+        target.url,
+        { method: "GET", headers: target.headers },
+        POOL_META_TIMEOUT_MS
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        data?: {
+          attributes?: {
+            reserve_in_usd?: string | number | null;
+            base_token_price_usd?: string | number | null;
+          };
+        };
+      };
+      const tvl = Number(json.data?.attributes?.reserve_in_usd);
+      const price = Number(json.data?.attributes?.base_token_price_usd);
+      return {
+        tvlUsd: Number.isFinite(tvl) && tvl > 0 ? tvl : null,
+        priceUsd: Number.isFinite(price) && price > 0 ? price : null,
+      };
+    } catch {
+      // Try next endpoint cleanly
+    }
+  }
+
+  return { tvlUsd: null, priceUsd: null };
+}
+
+async function runRealJupiterMainnetSimulation(params: {
+  inputMint: string;
+  outputMint: string;
+  amountUsd: number;
+  slippageBps: number;
+  simulatedSigner: string;
+  isPublicDryRun?: boolean;
+}): Promise<JupiterMainnetSimResult> {
+  const {
+    inputMint,
+    outputMint,
+    amountUsd,
+    slippageBps,
+    simulatedSigner,
+    isPublicDryRun = false,
+  } = params;
+
+  // Compute raw input atoms for the FULL requested order size (exact quote, outAmountUi & priceImpactPct)
+  const inDecimals = KNOWN_MINT_DECIMALS[inputMint] ?? 6;
+  const toRawAmount = (usd: number) =>
+    String(Math.max(1_000_000, Math.round(usd * 10 ** Math.min(inDecimals, 6))));
+
+  const fullAmountRaw = toRawAmount(amountUsd);
+  // In public-dry-run mode with large order sizes (> $50), cap the unsigned dry-run TX leg at $50
+  // so it fits the public vault's live USDC balance in a single /swap/v1/swap call (avoiding 6024 & 429 bursts)
+  // while STILL returning exact full-size outAmountUi, priceImpactPct & routeLabels from the full quote!
+  const needsSeparateDryRunQuote =
+    isPublicDryRun &&
+    simulatedSigner === PUBLIC_DRY_RUN_SIGNER &&
+    amountUsd > 50;
+
+  const [outDecimals, quoteRes, dryRunQuoteRes] = await Promise.all([
+    resolveMintDecimals(outputMint),
+    fetchWithTimeout(
+      `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
+        inputMint
+      )}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(
+        fullAmountRaw
+      )}&slippageBps=${slippageBps}`,
+      { method: "GET", headers: { Accept: "application/json" } },
+      JUPITER_TIMEOUT_MS
+    ),
+    needsSeparateDryRunQuote
+      ? fetchWithTimeout(
+          `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
+            inputMint
+          )}&outputMint=${encodeURIComponent(
+            outputMint
+          )}&amount=${encodeURIComponent(toRawAmount(50))}&slippageBps=${slippageBps}`,
+          { method: "GET", headers: { Accept: "application/json" } },
+          JUPITER_TIMEOUT_MS
+        ).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const quoteJson = (await quoteRes.json()) as RawJupiterQuote;
+  if (!quoteRes.ok || !quoteJson?.outAmount) {
+    return {
+      ok: false,
+      slot: null,
+      unitsConsumed: null,
+      outAmountUi: null,
+      priceImpactPct: null,
+      routeLabels: [],
+      programsInvoked: [],
+      logs: [],
+      errSummary:
+        quoteJson?.error || `Jupiter quote unavailable (HTTP ${quoteRes.status})`,
+      rpcEndpointLabel: "lite-api.jup.ag",
+      impliedSpotPriceUsd: null,
+    };
+  }
+
+  let txQuoteJson: RawJupiterQuote = quoteJson;
+  if (dryRunQuoteRes && dryRunQuoteRes.ok) {
+    try {
+      const parsedDry = (await dryRunQuoteRes.json()) as RawJupiterQuote;
+      if (parsedDry?.outAmount) {
+        txQuoteJson = parsedDry;
+      }
+    } catch {
+      // Fallback to full quote
+    }
+  }
+
+  const outRawNum = Number(quoteJson.outAmount);
+  const outAmountUi =
+    Number.isFinite(outRawNum) && outRawNum > 0
+      ? Number((outRawNum / 10 ** outDecimals).toFixed(outDecimals >= 8 ? 6 : 4))
+      : null;
+  const priceImpactPct = normalizeJupiterPriceImpactPct(
+    quoteJson.priceImpactPct
+  );
+  const routeLabels = Array.from(
+    new Set(
+      (quoteJson.routePlan ?? [])
+        .map((hop) => hop?.swapInfo?.label?.trim())
+        .filter((label): label is string => Boolean(label))
+    )
+  );
+  const impliedSpotPriceUsd =
+    inputMint === USDC_MINT && outAmountUi !== null && outAmountUi > 0
+      ? amountUsd / outAmountUi
+      : null;
+
+  // Build real unsigned VersionedTransaction via Jupiter Swap v1 (1 quick retry on transient 429/5xx burst)
+  const swapBody = JSON.stringify({
+    quoteResponse: txQuoteJson,
+    userPublicKey: simulatedSigner,
+    wrapAndUnwrapSol: true,
+    dynamicComputeUnitLimit: true,
+    prioritizationFeeLamports: "auto",
+  });
+  let swapRes = await fetchWithTimeout(
+    JUPITER_SWAP_URL,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: swapBody,
+    },
+    JUPITER_TIMEOUT_MS
+  );
+  if (swapRes.status === 429 || swapRes.status >= 500) {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    swapRes = await fetchWithTimeout(
+      JUPITER_SWAP_URL,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: swapBody,
+      },
+      JUPITER_TIMEOUT_MS
+    );
+  }
+
+  const swapJson = (await swapRes.json()) as RawJupiterSwapResponse;
+  if (!swapRes.ok || typeof swapJson?.swapTransaction !== "string") {
+    return {
+      ok: false,
+      slot: null,
+      unitsConsumed: null,
+      outAmountUi,
+      priceImpactPct,
+      routeLabels,
+      programsInvoked: [],
+      logs: [],
+      errSummary:
+        swapJson?.error ||
+        `Jupiter swap transaction build failed (HTTP ${swapRes.status})`,
+      rpcEndpointLabel: "lite-api.jup.ag",
+      impliedSpotPriceUsd,
+    };
+  }
+
+  // Simulate unsigned VersionedTransaction on live Solana Mainnet RPC (with 1 quick 350ms retry pass on transient burst failure)
+  const rpcCandidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
+  let lastRpcError = "All Solana Mainnet RPC endpoints failed to simulate";
+  let lastRpcLabel =
+    rpcCandidates.length > 0
+      ? sanitizeRpcEndpointLabel(rpcCandidates[0])
+      : "solana-rpc";
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+
+    for (const rpcUrl of rpcCandidates) {
+      const rpcLabel = sanitizeRpcEndpointLabel(rpcUrl);
+      lastRpcLabel = rpcLabel;
+
+      try {
+        const rpcRes = await fetchWithTimeout(
+          rpcUrl,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "simulateTransaction",
+              params: [
+                swapJson.swapTransaction,
+                {
+                  encoding: "base64",
+                  sigVerify: false,
+                  replaceRecentBlockhash: true,
+                  commitment: "processed",
+                },
+              ],
+            }),
+          },
+          RPC_TIMEOUT_MS
+        );
+
+        if (rpcRes.status === 429 || rpcRes.status >= 500 || !rpcRes.ok) {
+          lastRpcError = `${rpcLabel} returned HTTP ${rpcRes.status}`;
+          continue;
+        }
+
+        const rpcJson = (await rpcRes.json()) as RawRpcSimulateResponse;
+        if (rpcJson.error && !rpcJson.result?.value) {
+          lastRpcError =
+            rpcJson.error.message ||
+            `${rpcLabel} RPC error (${rpcJson.error.code ?? "unknown"})`;
+          continue;
+        }
+
+        const value = rpcJson.result?.value;
+        if (!value) {
+          lastRpcError = `${rpcLabel} returned an empty simulation payload`;
+          continue;
+        }
+
+        const fullLogs = Array.isArray(value.logs)
+          ? value.logs.filter((line): line is string => typeof line === "string")
+          : [];
+        const logs = fullLogs.slice(0, MAX_SIMULATION_LOG_LINES);
+        const programsInvoked = extractInvokedProgramsFromLogs(fullLogs);
+        const rpcErr = value.err ?? null;
+        const errSummary = summarizeSimulationError(rpcErr, fullLogs);
+        const slot =
+          typeof rpcJson.result?.context?.slot === "number"
+            ? rpcJson.result.context.slot
+            : null;
+        const unitsConsumed =
+          typeof value.unitsConsumed === "number" ? value.unitsConsumed : null;
+
+        return {
+          ok: rpcErr === null,
+          slot,
+          unitsConsumed,
+          outAmountUi,
+          priceImpactPct,
+          routeLabels,
+          programsInvoked,
+          logs,
+          errSummary,
+          rpcEndpointLabel: rpcLabel,
+          impliedSpotPriceUsd,
+        };
+      } catch (err) {
+        lastRpcError =
+          err instanceof Error
+            ? `${rpcLabel}: ${err.message}`
+            : `${rpcLabel}: RPC request failed`;
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    slot: null,
+    unitsConsumed: null,
+    outAmountUi,
+    priceImpactPct,
+    routeLabels,
+    programsInvoked: [],
+    logs: [],
+    errSummary: lastRpcError,
+    rpcEndpointLabel: lastRpcLabel,
+    impliedSpotPriceUsd,
+  };
+}
+
+function buildHighImpactWarning(
+  priceImpactPct: number | null
+): { warningVi: string | null; warningEn: string | null } {
+  if (priceImpactPct !== null && priceImpactPct >= 10) {
+    const pct = priceImpactPct.toFixed(2);
+    return {
+      warningVi: `Cảnh báo trượt giá cực lớn (${pct}%): lệnh thực thi trên Mainnet nhưng mất ~${pct}% giá trị do thanh khoản mỏng.`,
+      warningEn: `Extreme slippage warning (${pct}%): transaction executes on Mainnet but loses ~${pct}% of value due to thin liquidity.`,
+    };
+  }
+  return { warningVi: null, warningEn: null };
+}
+
+export async function POST(request: NextRequest) {
+  const startedAt = Date.now();
+
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`protocol-simulate:${clientIp}`, {
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many simulation requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          ...NO_STORE_HEADERS,
+          "Retry-After": String(rl.retryAfterSec),
+        },
+      }
+    );
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON request body" },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  const parsed = ProtocolSimulateRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        error: "Invalid protocol simulation parameters",
+        details: parsed.error.issues.map((issue) => issue.message),
+      },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  const data = parsed.data;
+  const { protocol, amountUsd, rangePct, slippageBps, poolAddress, userPublicKey } =
+    data;
+  const { inputMint, outputMint } = resolveEffectiveMints(data);
+  const outSymbol =
+    data.outputSymbol ||
+    KNOWN_MINT_SYMBOLS[outputMint] ||
+    (protocol === "jito" ? "JitoSOL" : "TOKEN");
+  const protocolLabel = PROTOCOL_LABELS[protocol];
+  const deepLink = buildProtocolDeepLink(protocol, {
+    inputMint,
+    outputMint,
+    poolAddress,
+    outputSymbol: outSymbol,
+  });
+
+  const simulationMode: ProtocolSimulateResponse["simulationMode"] =
+    protocol === "solana-audit"
+      ? "rpc-verify"
+      : userPublicKey
+        ? "connected-wallet"
+        : "public-dry-run";
+  const simulatedSigner = userPublicKey ?? PUBLIC_DRY_RUN_SIGNER;
+
+  try {
+    // 1. SOLANA RPC PRE-TRADE AUDIT
+    if (protocol === "solana-audit") {
+      const [onChain, cgSafety, poolMeta, jupRes] = await Promise.all([
+        fetchSolanaMintOnChainIntel(outputMint),
+        fetchTokenSafetyAndTrades(outputMint, poolAddress || "", outSymbol),
+        fetchPoolLiveTvlAndPrice(poolAddress),
+        outputMint !== USDC_MINT
+          ? fetchJupiterLiveQuote({
+              outputMint,
+              amountUsd,
+              poolReserveUsd: 1_000_000,
+              feeBps: 25,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const mintAuthorityActive = onChain.ok
+        ? Boolean(onChain.mintAuthority)
+        : parseCoinGeckoAuthorityFlag(cgSafety.mintAuthority);
+      const freezeAuthorityActive = onChain.ok
+        ? Boolean(onChain.freezeAuthority)
+        : parseCoinGeckoAuthorityFlag(cgSafety.freezeAuthority);
+      const isToken2022 = onChain.tokenProgram === "token-2022";
+      const hasPermanentDelegate = Boolean(
+        onChain.extensions.permanentDelegate ?? onChain.permanentDelegate
+      );
+      const transferFeeBps =
+        onChain.transferFeeBps ??
+        onChain.transferFeeBasisPoints ??
+        onChain.extensions.transferFeeConfig?.transferFeeBasisPoints ??
+        0;
+      const top10Pct = onChain.top10SupplyPct ?? cgSafety.top10HolderPct ?? null;
+      const jupiterImpactPct =
+        typeof jupRes?.quote?.priceImpactPct === "number"
+          ? jupRes.quote.priceImpactPct
+          : null;
+
+      const auditVerdict = evaluatePreTradeVerdict({
+        baseMint: outputMint,
+        baseSymbol: outSymbol,
+        mintAuthorityActive,
+        freezeAuthorityActive,
+        isToken2022,
+        hasPermanentDelegate,
+        transferFeeBps,
+        top10Pct,
+        tvlUsd: poolMeta.tvlUsd,
+        jupiterImpactPct,
+        tradeAmountUsd: amountUsd,
+        stopLossPct: 20,
+      });
+
+      const verifiedProgramId =
+        onChain.programOwner ||
+        (isToken2022 ? TOKEN_2022_PROGRAM_ID : TOKEN_PROGRAM_ID);
+      const verifiedProgramName =
+        KNOWN_PROTOCOL_OWNER_LABELS[verifiedProgramId] ??
+        (isToken2022 ? "Token-2022" : "SPL Token");
+
+      const ok = auditVerdict.level !== "danger";
+      const warningVi =
+        auditVerdict.level === "danger"
+          ? `Rủi ro cao (${auditVerdict.score}/100): Không đạt ${auditVerdict.failedCount}/${auditVerdict.totalCount} tiêu chí bảo mật on-chain.`
+          : auditVerdict.level === "caution"
+            ? `Cần lưu ý (${auditVerdict.score}/100): Có ${auditVerdict.warnCount + auditVerdict.failedCount} mục cảnh báo trước khi vào lệnh.`
+            : null;
+      const warningEn =
+        auditVerdict.level === "danger"
+          ? `High risk (${auditVerdict.score}/100): Failed ${auditVerdict.failedCount}/${auditVerdict.totalCount} on-chain security checks.`
+          : auditVerdict.level === "caution"
+            ? `Caution (${auditVerdict.score}/100): ${auditVerdict.warnCount + auditVerdict.failedCount} warning(s) flagged before entry.`
+            : null;
+
+      const payload: ProtocolSimulateResponse = {
+        ok,
+        protocol,
+        protocolLabel,
+        slot: onChain.slot,
+        unitsConsumed: null,
+        priceImpactPct: jupiterImpactPct,
+        outAmountUi: jupRes?.quote?.outAmountUi ?? null,
+        outSymbol,
+        routeLabels: jupRes?.quote?.dexLabels ?? [],
+        programsInvoked: [verifiedProgramName],
+        logs: [],
+        verifiedProgramId,
+        verifiedProgramName,
+        summaryVi: `Kiểm toán on-chain ${outSymbol}: ${auditVerdict.score}/100 · Đạt ${auditVerdict.passedCount}/${auditVerdict.totalCount} tiêu chí.`,
+        summaryEn: `On-chain audit for ${outSymbol}: ${auditVerdict.score}/100 · Passed ${auditVerdict.passedCount}/${auditVerdict.totalCount} checks.`,
+        warningVi,
+        warningEn,
+        deepLinkUrl: deepLink.url,
+        deepLinkLabel: deepLink.label,
+        solscanUrl: `https://solscan.io/token/${encodeURIComponent(outputMint)}`,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        simulationMode: "rpc-verify",
+        simulatedSigner,
+        rpcEndpointLabel: onChain.rpcHost || "api.mainnet-beta.solana.com",
+        auditVerdict,
+        lpDepositSplit: null,
+      };
+
+      return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
+    }
+
+    // 2. JUPITER V6 LIVE MAINNET SWAP SIMULATION
+    if (protocol === "jupiter") {
+      if (inputMint === outputMint) {
+        return NextResponse.json(
+          { error: "inputMint and outputMint must differ for Jupiter swap" },
+          { status: 400, headers: NO_STORE_HEADERS }
+        );
+      }
+
+      const sim = await runRealJupiterMainnetSimulation({
+        inputMint,
+        outputMint,
+        amountUsd,
+        slippageBps,
+        simulatedSigner,
+        isPublicDryRun: simulationMode === "public-dry-run",
+      });
+
+      const impactWarn = buildHighImpactWarning(sim.priceImpactPct);
+      const warningVi =
+        impactWarn.warningVi ??
+        (!sim.ok && sim.errSummary ? `Lỗi mô phỏng on-chain: ${sim.errSummary}` : null);
+      const warningEn =
+        impactWarn.warningEn ??
+        (!sim.ok && sim.errSummary ? `On-chain simulation error: ${sim.errSummary}` : null);
+
+      const outText =
+        sim.outAmountUi !== null
+          ? `${sim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol}`
+          : outSymbol;
+
+      const payload: ProtocolSimulateResponse = {
+        ok: sim.ok,
+        protocol,
+        protocolLabel,
+        slot: sim.slot,
+        unitsConsumed: sim.unitsConsumed,
+        priceImpactPct: sim.priceImpactPct,
+        outAmountUi: sim.outAmountUi,
+        outSymbol,
+        routeLabels: sim.routeLabels,
+        programsInvoked: sim.programsInvoked,
+        logs: sim.logs,
+        verifiedProgramId: PROTOCOL_PROGRAM_IDS.jupiter.programId,
+        verifiedProgramName: PROTOCOL_PROGRAM_IDS.jupiter.label,
+        summaryVi: sim.ok
+          ? `Mô phỏng Jupiter Mainnet thành công: $${Math.round(amountUsd).toLocaleString("en-US")} USDC → ~${outText}.`
+          : `Mô phỏng Jupiter gặp cảnh báo/lỗi trên Solana Mainnet.`,
+        summaryEn: sim.ok
+          ? `Jupiter Mainnet simulation succeeded: $${Math.round(amountUsd).toLocaleString("en-US")} USDC → ~${outText}.`
+          : `Jupiter simulation flagged an on-chain error or warning.`,
+        warningVi,
+        warningEn,
+        deepLinkUrl: deepLink.url,
+        deepLinkLabel: deepLink.label,
+        solscanUrl: `https://solscan.io/account/${encodeURIComponent(simulatedSigner)}`,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        simulationMode,
+        simulatedSigner,
+        rpcEndpointLabel: sim.rpcEndpointLabel,
+        auditVerdict: null,
+        lpDepositSplit: null,
+      };
+
+      return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
+    }
+
+    // 3. ORCA / RAYDIUM / METEORA CONCENTRATED LP SIMULATION
+    if (protocol === "orca" || protocol === "raydium" || protocol === "meteora") {
+      const targetAccount = poolAddress || PROTOCOL_PROGRAM_IDS[protocol].programId;
+      const halfAmountUsd = Math.max(1, amountUsd * 0.5);
+      const effectiveRangePct = rangePct ?? 15;
+
+      const [accountCheck, poolMeta, baseLegSim] = await Promise.all([
+        verifySolanaAccountOnChain(targetAccount),
+        fetchPoolLiveTvlAndPrice(poolAddress),
+        outputMint !== USDC_MINT
+          ? runRealJupiterMainnetSimulation({
+              inputMint: USDC_MINT,
+              outputMint,
+              amountUsd: halfAmountUsd,
+              slippageBps,
+              simulatedSigner,
+              isPublicDryRun: simulationMode === "public-dry-run",
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const liveSpotPrice =
+        poolMeta.priceUsd ??
+        baseLegSim?.impliedSpotPriceUsd ??
+        (outputMint === USDC_MINT ? 1 : 0);
+
+      const poolVerifiedOnChain = accountCheck.exists;
+      const verifiedProgramId = poolAddress
+        ? accountCheck.owner || PROTOCOL_PROGRAM_IDS[protocol].programId
+        : PROTOCOL_PROGRAM_IDS[protocol].programId;
+      const verifiedProgramName = poolAddress
+        ? accountCheck.ownerLabel || PROTOCOL_PROGRAM_IDS[protocol].label
+        : PROTOCOL_PROGRAM_IDS[protocol].label;
+
+      const lpDepositSplit =
+        liveSpotPrice > 0
+          ? computeClmmDepositPreview(
+              amountUsd,
+              liveSpotPrice,
+              effectiveRangePct,
+              outSymbol,
+              {
+                poolVerifiedOnChain,
+                poolOwnerProgram: verifiedProgramName,
+              }
+            )
+          : null;
+
+      const impactWarn = buildHighImpactWarning(
+        baseLegSim?.priceImpactPct ?? null
+      );
+      const ok =
+        poolVerifiedOnChain &&
+        (baseLegSim === null ? true : baseLegSim.ok);
+
+      const warningVi =
+        impactWarn.warningVi ??
+        (!poolVerifiedOnChain
+          ? `Không xác minh được tài khoản pool/program ${protocolLabel} trên Mainnet RPC.`
+          : baseLegSim && !baseLegSim.ok && baseLegSim.errSummary
+            ? `Nhánh mua ${outSymbol} chuẩn bị nạp LP gặp cảnh báo: ${baseLegSim.errSummary}`
+            : null);
+      const warningEn =
+        impactWarn.warningEn ??
+        (!poolVerifiedOnChain
+          ? `Could not verify ${protocolLabel} pool/program account on Mainnet RPC.`
+          : baseLegSim && !baseLegSim.ok && baseLegSim.errSummary
+            ? `Base-leg ${outSymbol} prep swap warning: ${baseLegSim.errSummary}`
+            : null);
+
+      const payload: ProtocolSimulateResponse = {
+        ok,
+        protocol,
+        protocolLabel,
+        slot: baseLegSim?.slot ?? accountCheck.slot,
+        unitsConsumed: baseLegSim?.unitsConsumed ?? null,
+        priceImpactPct: baseLegSim?.priceImpactPct ?? null,
+        outAmountUi: baseLegSim?.outAmountUi ?? null,
+        outSymbol,
+        routeLabels: baseLegSim?.routeLabels ?? [],
+        programsInvoked: Array.from(
+          new Set([
+            ...(baseLegSim?.programsInvoked ?? []),
+            verifiedProgramName,
+          ])
+        ),
+        logs: baseLegSim?.logs ?? [],
+        verifiedProgramId,
+        verifiedProgramName,
+        summaryVi: lpDepositSplit
+          ? `Xác minh ${verifiedProgramName} on-chain: nạp ${lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} + $${lpDepositSplit.quoteUsdAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC cho vùng ±${effectiveRangePct}%.`
+          : `Đã xác minh ${verifiedProgramName} trên Solana Mainnet cho lệnh LP $${Math.round(amountUsd).toLocaleString("en-US")}.`,
+        summaryEn: lpDepositSplit
+          ? `Verified ${verifiedProgramName} on-chain: deposit ${lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} + $${lpDepositSplit.quoteUsdAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC for ±${effectiveRangePct}% range.`
+          : `Verified ${verifiedProgramName} on Solana Mainnet for $${Math.round(amountUsd).toLocaleString("en-US")} LP deposit.`,
+        warningVi,
+        warningEn,
+        deepLinkUrl: deepLink.url,
+        deepLinkLabel: deepLink.label,
+        solscanUrl: `https://solscan.io/account/${encodeURIComponent(
+          poolAddress || PROTOCOL_PROGRAM_IDS[protocol].programId
+        )}`,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        simulationMode: baseLegSim === null ? "rpc-verify" : simulationMode,
+        simulatedSigner,
+        rpcEndpointLabel:
+          baseLegSim?.rpcEndpointLabel ?? accountCheck.rpcEndpointLabel,
+        auditVerdict: null,
+        lpDepositSplit,
+      };
+
+      return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
+    }
+
+    // 4. JITO LIQUID STAKING (Stake Pool Program Verify + Live USDC -> JitoSOL Mainnet Simulation)
+    if (protocol === "jito") {
+      const targetOutputMint = data.outputMint ?? JITOSOL_MINT;
+      const targetSymbol = data.outputSymbol || "JitoSOL";
+
+      const [programCheck, sim] = await Promise.all([
+        verifySolanaAccountOnChain(PROTOCOL_PROGRAM_IDS.jito.programId),
+        runRealJupiterMainnetSimulation({
+          inputMint,
+          outputMint: targetOutputMint,
+          amountUsd,
+          slippageBps,
+          simulatedSigner,
+          isPublicDryRun: simulationMode === "public-dry-run",
+        }),
+      ]);
+
+      const impactWarn = buildHighImpactWarning(sim.priceImpactPct);
+      const ok = programCheck.exists && programCheck.executable && sim.ok;
+      const warningVi =
+        impactWarn.warningVi ??
+        (!programCheck.executable
+          ? "Không xác minh được Jito Stake Pool program trên Mainnet."
+          : !sim.ok && sim.errSummary
+            ? `Lỗi mô phỏng đổi ${targetSymbol}: ${sim.errSummary}`
+            : null);
+      const warningEn =
+        impactWarn.warningEn ??
+        (!programCheck.executable
+          ? "Could not verify Jito Stake Pool executable program on Mainnet."
+          : !sim.ok && sim.errSummary
+            ? `${targetSymbol} swap simulation warning: ${sim.errSummary}`
+            : null);
+
+      const outText =
+        sim.outAmountUi !== null
+          ? `${sim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${targetSymbol}`
+          : targetSymbol;
+
+      const payload: ProtocolSimulateResponse = {
+        ok,
+        protocol,
+        protocolLabel,
+        slot: sim.slot ?? programCheck.slot,
+        unitsConsumed: sim.unitsConsumed,
+        priceImpactPct: sim.priceImpactPct,
+        outAmountUi: sim.outAmountUi,
+        outSymbol: targetSymbol,
+        routeLabels: sim.routeLabels,
+        programsInvoked: Array.from(
+          new Set([...sim.programsInvoked, PROTOCOL_PROGRAM_IDS.jito.label])
+        ),
+        logs: sim.logs,
+        verifiedProgramId: PROTOCOL_PROGRAM_IDS.jito.programId,
+        verifiedProgramName: PROTOCOL_PROGRAM_IDS.jito.label,
+        summaryVi: `Xác minh Jito Stake Pool & mô phỏng Mainnet: $${Math.round(amountUsd).toLocaleString("en-US")} USDC → ~${outText}.`,
+        summaryEn: `Verified Jito Stake Pool & Mainnet dry-run: $${Math.round(amountUsd).toLocaleString("en-US")} USDC → ~${outText}.`,
+        warningVi,
+        warningEn,
+        deepLinkUrl: deepLink.url,
+        deepLinkLabel: deepLink.label,
+        solscanUrl: `https://solscan.io/account/${encodeURIComponent(
+          PROTOCOL_PROGRAM_IDS.jito.programId
+        )}`,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        simulationMode,
+        simulatedSigner,
+        rpcEndpointLabel: sim.rpcEndpointLabel || programCheck.rpcEndpointLabel,
+        auditVerdict: null,
+        lpDepositSplit: null,
+      };
+
+      return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
+    }
+
+    // 5. KAMINO LEND (KLend Program Executable Verify + Collateral Leg Mainnet Simulation)
+    const [kaminoCheck, collateralSim] = await Promise.all([
+      verifySolanaAccountOnChain(PROTOCOL_PROGRAM_IDS.kamino.programId),
+      outputMint !== USDC_MINT
+        ? runRealJupiterMainnetSimulation({
+            inputMint: USDC_MINT,
+            outputMint,
+            amountUsd,
+            slippageBps,
+            simulatedSigner,
+            isPublicDryRun: simulationMode === "public-dry-run",
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const impactWarn = buildHighImpactWarning(
+      collateralSim?.priceImpactPct ?? null
+    );
+    const ok =
+      kaminoCheck.exists &&
+      kaminoCheck.executable &&
+      (collateralSim === null ? true : collateralSim.ok);
+
+    const warningVi =
+      impactWarn.warningVi ??
+      (!kaminoCheck.executable
+        ? "Không xác minh được Kamino Lend program (KLend2…) trên Mainnet."
+        : collateralSim && !collateralSim.ok && collateralSim.errSummary
+          ? `Nhánh mua tài sản thế chấp ${outSymbol} báo cảnh báo: ${collateralSim.errSummary}`
+          : null);
+    const warningEn =
+      impactWarn.warningEn ??
+      (!kaminoCheck.executable
+        ? "Could not verify Kamino Lend executable program (KLend2…) on Mainnet."
+        : collateralSim && !collateralSim.ok && collateralSim.errSummary
+          ? `Collateral leg ${outSymbol} simulation warning: ${collateralSim.errSummary}`
+          : null);
+
+    const outText =
+      collateralSim?.outAmountUi !== null &&
+      collateralSim?.outAmountUi !== undefined
+        ? `${collateralSim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol}`
+        : `$${Math.round(amountUsd).toLocaleString("en-US")} ${outSymbol}`;
+
+    const payload: ProtocolSimulateResponse = {
+      ok,
+      protocol: "kamino",
+      protocolLabel,
+      slot: collateralSim?.slot ?? kaminoCheck.slot,
+      unitsConsumed: collateralSim?.unitsConsumed ?? null,
+      priceImpactPct: collateralSim?.priceImpactPct ?? null,
+      outAmountUi: collateralSim?.outAmountUi ?? null,
+      outSymbol,
+      routeLabels: collateralSim?.routeLabels ?? [],
+      programsInvoked: Array.from(
+        new Set([
+          ...(collateralSim?.programsInvoked ?? []),
+          PROTOCOL_PROGRAM_IDS.kamino.label,
+        ])
+      ),
+      logs: collateralSim?.logs ?? [],
+      verifiedProgramId: PROTOCOL_PROGRAM_IDS.kamino.programId,
+      verifiedProgramName: PROTOCOL_PROGRAM_IDS.kamino.label,
+      summaryVi: `Xác minh Kamino Lend (KLend2… executable) & nhánh thế chấp ~${outText} trên Mainnet.`,
+      summaryEn: `Verified Kamino Lend (KLend2… executable) & collateral leg ~${outText} on Mainnet.`,
+      warningVi,
+      warningEn,
+      deepLinkUrl: deepLink.url,
+      deepLinkLabel: deepLink.label,
+      solscanUrl: `https://solscan.io/account/${encodeURIComponent(
+        PROTOCOL_PROGRAM_IDS.kamino.programId
+      )}`,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+      simulationMode: collateralSim === null ? "rpc-verify" : simulationMode,
+      simulatedSigner,
+      rpcEndpointLabel:
+        collateralSim?.rpcEndpointLabel ?? kaminoCheck.rpcEndpointLabel,
+      auditVerdict: null,
+      lpDepositSplit: null,
+    };
+
+    return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
+  } catch (err) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : "Protocol simulation request failed";
+    const failurePayload: ProtocolSimulateResponse = {
+      ok: false,
+      protocol,
+      protocolLabel,
+      slot: null,
+      unitsConsumed: null,
+      priceImpactPct: null,
+      outAmountUi: null,
+      outSymbol,
+      routeLabels: [],
+      programsInvoked: [],
+      logs: [],
+      verifiedProgramId:
+        protocol === "solana-audit"
+          ? null
+          : PROTOCOL_PROGRAM_IDS[protocol].programId,
+      verifiedProgramName: protocolLabel,
+      summaryVi: `Mô phỏng ${protocolLabel} thất bại trên RPC.`,
+      summaryEn: `${protocolLabel} RPC simulation failed.`,
+      warningVi: errMsg,
+      warningEn: errMsg,
+      deepLinkUrl: deepLink.url,
+      deepLinkLabel: deepLink.label,
+      solscanUrl: `https://solscan.io/account/${encodeURIComponent(simulatedSigner)}`,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+      simulationMode,
+      simulatedSigner,
+      rpcEndpointLabel: "solana-rpc",
+      auditVerdict: null,
+      lpDepositSplit: null,
+    };
+    return NextResponse.json(failurePayload, {
+      status: 502,
+      headers: NO_STORE_HEADERS,
+    });
+  }
+}
