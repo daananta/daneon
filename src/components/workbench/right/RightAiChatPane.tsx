@@ -841,79 +841,54 @@ export function RightAiChatPane({
                         : (turn.textEn ?? turn.text)}
                     </p>
 
-                    {/* Collapsible 5-Criteria Verdict Summary (zero essay clutter when closed) */}
+                    {/* Collapsible Unsafe Risk Conditions (rendered ONLY when unsafe/warning checks exist) */}
                     {turn.role === "assistant" && verdict && (() => {
-                      const warnCount =
-                        typeof verdict.warnCount === "number"
-                          ? verdict.warnCount
-                          : verdict.checks.filter((c) => c.status === "warn").length;
-                      const failCount = verdict.failedCount;
+                      const unsafeChecks = verdict.checks.filter(
+                        (c) => c.status !== "pass"
+                      );
+                      if (unsafeChecks.length === 0) return null;
+                      const failCount = unsafeChecks.filter(
+                        (c) => c.status === "fail"
+                      ).length;
+                      const warnCount = unsafeChecks.filter(
+                        (c) => c.status === "warn"
+                      ).length;
                       return (
                         <details
                           data-testid="chat-criteria-summary"
-                          className="daneon-disclosure mt-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px]"
+                          className={`daneon-disclosure mt-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
+                            failCount > 0
+                              ? "border-down/35 bg-down/[0.06]"
+                              : "border-amber-400/35 bg-amber-400/[0.06]"
+                          }`}
                         >
                           <summary className="font-medium text-zinc-200">
                             <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
-                              {failCount === 0 && warnCount === 0 ? (
-                                <span className="text-up">
+                              {failCount > 0 && (
+                                <span className="font-semibold text-down">
                                   {t(
-                                    `✓ Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`,
-                                    `✓ Passed ${verdict.passedCount}/${verdict.totalCount}`
+                                    `✗ ${failCount} rủi ro không an toàn`,
+                                    `✗ ${failCount} unsafe condition${failCount > 1 ? "s" : ""}`
                                   )}
                                 </span>
-                              ) : failCount > 0 ? (
-                                <>
-                                  <span className="text-up">
-                                    {t(
-                                      `✓ Đạt ${verdict.passedCount}/${verdict.totalCount}`,
-                                      `✓ Passed ${verdict.passedCount}/${verdict.totalCount}`
-                                    )}
-                                  </span>
-                                  <span aria-hidden="true" className="text-zinc-500">
-                                    ·
-                                  </span>
-                                  <span className="text-down">
-                                    {t(
-                                      `✗ Không đạt ${failCount}`,
-                                      `✗ Failed ${failCount}`
-                                    )}
-                                  </span>
-                                  {warnCount > 0 && (
-                                    <>
-                                      <span aria-hidden="true" className="text-zinc-500">
-                                        ·
-                                      </span>
-                                      <span className="text-amber-300">
-                                        ⚠ {warnCount}
-                                      </span>
-                                    </>
+                              )}
+                              {failCount > 0 && warnCount > 0 && (
+                                <span aria-hidden="true" className="text-zinc-500">
+                                  ·
+                                </span>
+                              )}
+                              {warnCount > 0 && (
+                                <span className="font-semibold text-amber-300">
+                                  {t(
+                                    `⚠ ${warnCount} lưu ý`,
+                                    `⚠ ${warnCount} warning${warnCount > 1 ? "s" : ""}`
                                   )}
-                                </>
-                              ) : (
-                                <>
-                                  <span className="text-up">
-                                    {t(
-                                      `✓ Đạt ${verdict.passedCount}/${verdict.totalCount}`,
-                                      `✓ Passed ${verdict.passedCount}/${verdict.totalCount}`
-                                    )}
-                                  </span>
-                                  <span aria-hidden="true" className="text-zinc-500">
-                                    ·
-                                  </span>
-                                  <span className="text-amber-300">
-                                    {t(
-                                      `⚠ Lưu ý ${warnCount}`,
-                                      `⚠ ${warnCount} warning${warnCount > 1 ? "s" : ""}`
-                                    )}
-                                  </span>
-                                </>
+                                </span>
                               )}
                             </span>
                           </summary>
                           <ul className="mt-2 space-y-1.5 border-t border-border pt-2">
-                            {verdict.checks.map((item: PreTradeCheckItem) => {
-                              const isPass = item.status === "pass";
+                            {unsafeChecks.map((item: PreTradeCheckItem) => {
                               const isWarn = item.status === "warn";
                               return (
                                 <li
@@ -923,20 +898,22 @@ export function RightAiChatPane({
                                   <span
                                     aria-hidden="true"
                                     className={
-                                      isPass
-                                        ? "shrink-0 font-semibold text-up"
-                                        : isWarn
-                                          ? "shrink-0 font-semibold text-amber-300"
-                                          : "shrink-0 font-semibold text-down"
+                                      isWarn
+                                        ? "shrink-0 font-semibold text-amber-300"
+                                        : "shrink-0 font-semibold text-down"
                                     }
                                   >
-                                    {isPass ? "✓" : isWarn ? "⚠" : "✗"}
+                                    {isWarn ? "⚠" : "✗"}
                                   </span>
                                   <div className="min-w-0 flex-1">
                                     <span className="font-medium text-zinc-200">
                                       {locale === "vi" ? item.labelVi : item.labelEn}:
                                     </span>{" "}
-                                    <span className="text-zinc-400">
+                                    <span
+                                      className={
+                                        isWarn ? "text-amber-300" : "text-down"
+                                      }
+                                    >
                                       {locale === "vi" ? item.detailVi : item.detailEn}
                                     </span>
                                   </div>

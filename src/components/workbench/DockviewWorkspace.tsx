@@ -636,7 +636,7 @@ export function DockviewWorkspace({
   const getUtilityTitles = useCallback(() => {
     const isVi = localeRef.current === "vi";
     return {
-      statsTitle: isVi ? "Phán quyết & Swap" : "Verdict & Swap",
+      statsTitle: isVi ? "Hoán đổi" : "Swap",
       tradesTitle: isVi ? "Giao dịch & Ví" : "Trades & Holders",
     };
   }, []);

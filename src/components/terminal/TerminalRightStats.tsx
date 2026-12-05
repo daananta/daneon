@@ -15,7 +15,6 @@ import {
   RotateCcw,
   Route,
   ShieldAlert,
-  ShieldCheck,
   Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -736,7 +735,10 @@ export function TerminalRightStats({
   );
 
   const verdictTier = verdict.level;
-  const warnCount = verdict.warnCount ?? 0;
+  const unsafeChecks = verdict.checks.filter((c) => c.status !== "pass");
+  const unsafeFailCount = unsafeChecks.filter((c) => c.status === "fail").length;
+  const unsafeWarnCount = unsafeChecks.filter((c) => c.status === "warn").length;
+  const hasRiskWarnings = unsafeChecks.length > 0;
   const maxLossUsd = Math.round(verdict.maxLossUsd);
   const dangerConfirmKey = `${baseMint}:${swapAmountInput}`;
   const awaitingDangerConfirm =
@@ -1027,24 +1029,22 @@ export function TerminalRightStats({
     );
   }
 
-  const verdictBadgeClass =
-    verdictTier === "safe"
-      ? "border-up/35 bg-up/15 text-up"
-      : verdictTier === "caution"
-        ? "border-amber-400/35 bg-amber-400/15 text-amber-300"
-        : "border-down/35 bg-down/15 text-down";
-  const verdictLabel =
-    verdictTier === "safe"
-      ? t("AN TOÀN", "SAFE")
-      : verdictTier === "caution"
-        ? t("CẨN TRỌNG", "CAUTION")
-        : t("NGUY HIỂM", "HIGH RISK");
+  const isHighRisk = verdictTier === "danger" || unsafeFailCount > 0;
+  const riskBadgeClass = isHighRisk
+    ? "border-down/35 bg-down/15 text-down"
+    : "border-amber-400/35 bg-amber-400/15 text-amber-300";
+  const riskCardClass = isHighRisk
+    ? "border-down/35 bg-down/[0.04]"
+    : "border-amber-400/35 bg-amber-400/[0.04]";
+  const riskLabel = isHighRisk
+    ? t("NGUY HIỂM", "HIGH RISK")
+    : t("CẨN TRỌNG", "CAUTION");
 
   return (
     <aside
       aria-label={t(
-        "Phán quyết nhanh trước giao dịch và Hoán đổi Jupiter",
-        "Pre-Trade Verdict and Jupiter Swap"
+        "Hoán đổi Jupiter và cảnh báo rủi ro",
+        "Jupiter Swap and risk warnings"
       )}
       className={`${open ? "flex" : "hidden"} h-full ${
         className ?? "w-[348px]"
@@ -1060,217 +1060,166 @@ export function TerminalRightStats({
         />
       )}
 
-      {/* CARD 1: PHÁN QUYẾT NHANH (0 LLM calls — unified 5-criteria truth engine) */}
-      <section
-        data-testid="pretrade-verdict-card"
-        className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5"
-      >
-        {/* Verdict Header + Score + Single Provenance Popover */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-xs font-bold tracking-wide ${verdictBadgeClass}`}
-            >
-              {verdictTier === "safe" ? (
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              ) : verdictTier === "caution" ? (
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              ) : (
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              )}
-              <span>{verdictLabel}</span>
-            </span>
-            <span
-              className={`font-mono text-xs font-semibold tabular-nums ${
-                verdictTier === "danger"
-                  ? "text-down"
-                  : verdictTier === "caution"
-                    ? "text-amber-300"
-                    : "text-zinc-200"
-              }`}
-            >
-              {verdict.score}/100
-            </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            {(detailLoading || intelLoading) && (
-              <Loader2
-                className="h-3.5 w-3.5 animate-spin text-accent"
-                aria-hidden="true"
-              />
-            )}
-            <ProvenancePopover
-              sources={provenanceSources}
-              updatedAt={effectiveUpdatedAt}
-              isStale={isStale}
-            />
-          </div>
-        </div>
-
-        {/* Sleek Collapsible 5-Criteria Pass/Fail Summary */}
-        <details
-          data-testid="verdict-criteria-toggle"
-          className="daneon-disclosure nodrag nopan mt-2.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5"
+      {/* RISK GUARD ALERT — rendered ONLY when unsafe or warning conditions are detected */}
+      {hasRiskWarnings && (
+        <section
+          data-testid="pretrade-verdict-card"
+          className={`rounded-[var(--radius-panel)] border p-2.5 ${riskCardClass}`}
         >
-          <summary className="text-[11px] font-medium text-zinc-200 hover:text-white">
-            {verdict.failedCount === 0 && warnCount === 0 ? (
-              <span className="font-semibold text-up">
-                ✓{" "}
-                {t(
-                  `Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`,
-                  `Passed ${verdict.passedCount}/${verdict.totalCount} checks`
+          {/* Risk Header + Score + Single Provenance Popover */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-xs font-bold tracking-wide ${riskBadgeClass}`}
+              >
+                {isHighRisk ? (
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 )}
+                <span>{riskLabel}</span>
               </span>
-            ) : verdict.failedCount > 0 ? (
-              <span className="inline-flex flex-wrap items-center gap-1.5">
-                <span className="font-semibold text-up">
-                  ✓{" "}
-                  {t(
-                    `Đạt ${verdict.passedCount}/${verdict.totalCount}`,
-                    `Passed ${verdict.passedCount}/${verdict.totalCount}`
-                  )}
-                </span>
-                <span className="text-zinc-600" aria-hidden="true">
-                  ·
-                </span>
-                <span className="font-semibold text-down">
-                  ✗{" "}
-                  {t(
-                    `Không đạt ${verdict.failedCount}`,
-                    `Failed ${verdict.failedCount}`
-                  )}
-                </span>
-                {warnCount > 0 && (
-                  <>
-                    <span className="text-zinc-600" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="font-semibold text-amber-300">
-                      ⚠ {t(`${warnCount} lưu ý`, `${warnCount} warn`)}
-                    </span>
-                  </>
-                )}
+              <span
+                className={`font-mono text-xs font-semibold tabular-nums ${
+                  isHighRisk ? "text-down" : "text-amber-300"
+                }`}
+              >
+                {verdict.score}/100
               </span>
-            ) : (
-              <span className="inline-flex flex-wrap items-center gap-1.5">
-                <span className="font-semibold text-up">
-                  ✓{" "}
-                  {t(
-                    `Đạt ${verdict.passedCount}/${verdict.totalCount}`,
-                    `Passed ${verdict.passedCount}/${verdict.totalCount}`
-                  )}
-                </span>
-                <span className="text-zinc-600" aria-hidden="true">
-                  ·
-                </span>
-                <span className="font-semibold text-amber-300">
-                  ⚠{" "}
-                  {t(
-                    `Lưu ý ${warnCount}`,
-                    `${warnCount} warning${warnCount > 1 ? "s" : ""}`
-                  )}
-                </span>
-              </span>
-            )}
-          </summary>
+            </div>
 
-          <div className="mt-2 space-y-1.5 border-t border-border pt-2 text-[11px]">
-            {verdict.checks.map((check) => {
-              const glyph =
-                check.status === "pass"
-                  ? "✓"
-                  : check.status === "warn"
-                    ? "⚠"
-                    : "✗";
-              const toneClass =
-                check.status === "pass"
-                  ? "text-up"
-                  : check.status === "warn"
-                    ? "text-amber-300"
-                    : "text-down";
-              return (
-                <div
-                  key={check.id}
-                  className="flex items-start gap-1.5 leading-snug"
-                >
-                  <span
-                    className={`shrink-0 font-mono font-bold ${toneClass}`}
-                    aria-hidden="true"
-                  >
-                    {glyph}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {(detailLoading || intelLoading) && (
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin text-accent"
+                  aria-hidden="true"
+                />
+              )}
+              <ProvenancePopover
+                sources={provenanceSources}
+                updatedAt={effectiveUpdatedAt}
+                isStale={isStale}
+              />
+            </div>
+          </div>
+
+          {/* Collapsible Unsafe Conditions Summary (ONLY fail/warn checks) */}
+          <details
+            data-testid="verdict-criteria-toggle"
+            className="daneon-disclosure nodrag nopan mt-2.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5"
+          >
+            <summary className="text-[11px] font-medium text-zinc-200 hover:text-white">
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                {unsafeFailCount > 0 && (
+                  <span className="font-semibold text-down">
+                    ✗{" "}
+                    {t(
+                      `${unsafeFailCount} rủi ro không an toàn`,
+                      `${unsafeFailCount} unsafe condition${unsafeFailCount > 1 ? "s" : ""}`
+                    )}
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium text-zinc-200">
-                      {isVi ? check.labelVi : check.labelEn}
-                    </div>
-                    <div
-                      className={`text-[11px] ${
-                        check.status === "pass" ? "text-zinc-400" : toneClass
-                      }`}
+                )}
+                {unsafeFailCount > 0 && unsafeWarnCount > 0 && (
+                  <span className="text-zinc-600" aria-hidden="true">
+                    ·
+                  </span>
+                )}
+                {unsafeWarnCount > 0 && (
+                  <span className="font-semibold text-amber-300">
+                    ⚠{" "}
+                    {t(
+                      `${unsafeWarnCount} lưu ý`,
+                      `${unsafeWarnCount} warning${unsafeWarnCount > 1 ? "s" : ""}`
+                    )}
+                  </span>
+                )}
+              </span>
+            </summary>
+
+            <div className="mt-2 space-y-1.5 border-t border-border pt-2 text-[11px]">
+              {unsafeChecks.map((check) => {
+                const isWarn = check.status === "warn";
+                const glyph = isWarn ? "⚠" : "✗";
+                const toneClass = isWarn ? "text-amber-300" : "text-down";
+                return (
+                  <div
+                    key={check.id}
+                    className="flex items-start gap-1.5 leading-snug"
+                  >
+                    <span
+                      className={`shrink-0 font-mono font-bold ${toneClass}`}
+                      aria-hidden="true"
                     >
-                      {isVi ? check.detailVi : check.detailEn}
+                      {glyph}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-zinc-200">
+                        {isVi ? check.labelVi : check.labelEn}
+                      </div>
+                      <div className={`text-[11px] ${toneClass}`}>
+                        {isVi ? check.detailVi : check.detailEn}
+                      </div>
                     </div>
                   </div>
+                );
+              })}
+
+              {intelError && (
+                <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-amber-300">
+                  <span className="truncate">
+                    {t("RPC chậm — thử tải lại", "RPC delayed — retry audit")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void intelQuery.refetch()}
+                    className="nodrag nopan inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-medium text-zinc-200 hover:bg-surface-3"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>{t("Thử lại", "Retry")}</span>
+                  </button>
                 </div>
-              );
-            })}
+              )}
+            </div>
+          </details>
 
-            {intelError && (
-              <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-amber-300">
-                <span className="truncate">
-                  {t("RPC chậm — thử tải lại", "RPC delayed — retry audit")}
+          {/* Live Risk Estimate Synced to Selected Order Size & Real Jupiter Slippage */}
+          <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+            <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+              <div className="truncate font-sans text-[11px] text-zinc-400">
+                {t("Lỗ -20%", "Max -20%")}{" "}
+                <span className="font-mono text-zinc-500">
+                  (${Math.round(parsedSwapAmount).toLocaleString("en-US")})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void intelQuery.refetch()}
-                  className="nodrag nopan inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-medium text-zinc-200 hover:bg-surface-3"
-                >
-                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                  <span>{t("Thử lại", "Retry")}</span>
-                </button>
               </div>
-            )}
-          </div>
-        </details>
-
-        {/* Live Risk Estimate Synced to Selected Order Size & Real Jupiter Slippage */}
-        <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="truncate font-sans text-[11px] text-zinc-400">
-              {t("Lỗ -20%", "Max -20%")}{" "}
-              <span className="font-mono text-zinc-500">
-                (${Math.round(parsedSwapAmount).toLocaleString("en-US")})
-              </span>
+              <div className="mt-0.5 text-sm font-semibold text-down">
+                -${maxLossUsd.toLocaleString("en-US")}
+              </div>
             </div>
-            <div className="mt-0.5 text-sm font-semibold text-down">
-              -${maxLossUsd.toLocaleString("en-US")}
-            </div>
-          </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="font-sans text-[11px] text-zinc-400">
-              {t("Trượt giá thật", "Live Impact")}
-            </div>
-            <div
-              className={`mt-0.5 text-sm font-semibold ${
-                typeof jupiterQuote?.priceImpactPct !== "number"
-                  ? "text-zinc-400"
-                  : jupiterQuote.priceImpactPct >= 10
-                    ? "font-bold text-down"
-                    : jupiterQuote.priceImpactPct >= 2
-                      ? "text-amber-300"
-                      : jupiterQuote.priceImpactPct < 0.5
-                        ? "text-up"
-                        : "text-zinc-200"
-              }`}
-            >
-              {typeof jupiterQuote?.priceImpactPct === "number"
-                ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
-                : "—"}
+            <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+              <div className="font-sans text-[11px] text-zinc-400">
+                {t("Trượt giá thật", "Live Impact")}
+              </div>
+              <div
+                className={`mt-0.5 text-sm font-semibold ${
+                  typeof jupiterQuote?.priceImpactPct !== "number"
+                    ? "text-zinc-400"
+                    : jupiterQuote.priceImpactPct >= 10
+                      ? "font-bold text-down"
+                      : jupiterQuote.priceImpactPct >= 2
+                        ? "text-amber-300"
+                        : jupiterQuote.priceImpactPct < 0.5
+                          ? "text-up"
+                          : "text-zinc-200"
+                }`}
+              >
+                {typeof jupiterQuote?.priceImpactPct === "number"
+                  ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
+                  : "—"}
+              </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* CARD 2: HOÁN ĐỔI JUPITER (CHẾ ĐỘ DEMO / VÍ THẬT) */}
       <section className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5">
@@ -1278,7 +1227,8 @@ export function TerminalRightStats({
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             <Route className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
             <span>{t("Hoán đổi Jupiter", "Jupiter Swap")}</span>
-            {jupiterLoading && (
+            {(jupiterLoading ||
+              (!hasRiskWarnings && (detailLoading || intelLoading))) && (
               <Loader2
                 className="h-3 w-3 animate-spin text-accent"
                 aria-hidden="true"
@@ -1286,14 +1236,23 @@ export function TerminalRightStats({
             )}
           </div>
 
-          {swapMode === "demo" && (
-            <span
-              data-testid="swap-demo-tag"
-              className="rounded-[var(--radius-control)] border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent"
-            >
-              Demo
-            </span>
-          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {swapMode === "demo" && (
+              <span
+                data-testid="swap-demo-tag"
+                className="rounded-[var(--radius-control)] border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent"
+              >
+                Demo
+              </span>
+            )}
+            {!hasRiskWarnings && (
+              <ProvenancePopover
+                sources={provenanceSources}
+                updatedAt={effectiveUpdatedAt}
+                isStale={isStale}
+              />
+            )}
+          </div>
         </div>
 
         {/* Clean Exchange-Grade Buy / Sell Tabs in Demo Mode */}
