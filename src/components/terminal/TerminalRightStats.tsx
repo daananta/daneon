@@ -1341,7 +1341,7 @@ export function TerminalRightStats({
 
         {/* Amount Input Box: Buy (USDC) OR Paper Sell (Token) */}
         {swapMode === "demo" && paperSide === "sell" ? (
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 p-2">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 p-2 transition-colors focus-within:border-border-focus">
             <div className="flex items-center justify-between gap-2">
               <span className="font-mono text-[11px] text-zinc-400">
                 {t(`BÁN (${baseSymbol})`, `SELL (${baseSymbol})`)}
@@ -1395,7 +1395,7 @@ export function TerminalRightStats({
           </div>
         ) : (
           <div
-            className={`rounded-[var(--radius-control)] border bg-surface-1 p-2 transition-all ${
+            className={`rounded-[var(--radius-control)] border bg-surface-1 p-2 transition-all focus-within:border-border-focus ${
               prefillFlash
                 ? "border-accent ring-1 ring-accent/50"
                 : "border-border"

@@ -75,10 +75,12 @@ body {
   background-position: 0 0, 8px 8px;
 }
 
-/* Consistent Keyboard Focus Ring */
-:is(button, a, input, select, textarea, [role="tab"], [role="button"], [tabindex]):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+/* Consistent Keyboard Focus Ring (inside @layer base so Tailwind focus:outline-none on composite inputs works cleanly) */
+@layer base {
+  :is(button, a, input, select, textarea, [role="tab"], [role="button"], [tabindex]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 .daneon-scroll {
