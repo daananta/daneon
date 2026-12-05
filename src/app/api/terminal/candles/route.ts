@@ -91,39 +91,45 @@ async function fetchOnchainJson(path: string): Promise<{
 function buildOhlcvPath(
   pool: string,
   tf: ChartTimeframe,
-  limit: number
+  limit: number,
+  beforeTimestamp?: number
 ): { path: string; ttlMs: number } {
   const encodedPool = encodeURIComponent(pool);
+  const beforeQs =
+    beforeTimestamp && Number.isFinite(beforeTimestamp) && beforeTimestamp > 0
+      ? `&before_timestamp=${Math.floor(beforeTimestamp)}`
+      : "";
+  const historicalTtl = beforeQs ? 300_000 : null;
   switch (tf) {
     case "1m":
       return {
-        path: `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=1&limit=${limit}&currency=usd`,
-        ttlMs: 20_000,
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=1&limit=${limit}&currency=usd${beforeQs}`,
+        ttlMs: historicalTtl ?? 20_000,
       };
     case "5m":
       return {
-        path: `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=5&limit=${limit}&currency=usd`,
-        ttlMs: 20_000,
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=5&limit=${limit}&currency=usd${beforeQs}`,
+        ttlMs: historicalTtl ?? 20_000,
       };
     case "15m":
       return {
-        path: `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=15&limit=${limit}&currency=usd`,
-        ttlMs: 20_000,
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=15&limit=${limit}&currency=usd${beforeQs}`,
+        ttlMs: historicalTtl ?? 20_000,
       };
     case "1h":
       return {
-        path: `/networks/solana/pools/${encodedPool}/ohlcv/hour?aggregate=1&limit=${limit}&currency=usd`,
-        ttlMs: 60_000,
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/hour?aggregate=1&limit=${limit}&currency=usd${beforeQs}`,
+        ttlMs: historicalTtl ?? 60_000,
       };
     case "4h":
       return {
-        path: `/networks/solana/pools/${encodedPool}/ohlcv/hour?aggregate=4&limit=${limit}&currency=usd`,
-        ttlMs: 60_000,
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/hour?aggregate=4&limit=${limit}&currency=usd${beforeQs}`,
+        ttlMs: historicalTtl ?? 60_000,
       };
     case "1d":
       return {
-        path: `/networks/solana/pools/${encodedPool}/ohlcv/day?aggregate=1&limit=${Math.min(limit, 365)}&currency=usd`,
-        ttlMs: 60_000,
+        path: `/networks/solana/pools/${encodedPool}/ohlcv/day?aggregate=1&limit=${Math.min(limit, 365)}&currency=usd${beforeQs}`,
+        ttlMs: historicalTtl ?? 60_000,
       };
   }
 }
@@ -195,8 +201,17 @@ export async function GET(request: NextRequest) {
     ? Math.min(1000, Math.max(10, Math.round(rawLimit)))
     : 300;
 
-  const { path, ttlMs } = buildOhlcvPath(pool, tf, limit);
-  const cacheKey = `${pool}::${tf}::${limit}`;
+  const rawBefore = sp.get("before") || sp.get("before_timestamp");
+  const parsedBefore = rawBefore ? Number(rawBefore) : NaN;
+  const beforeTimestamp =
+    Number.isFinite(parsedBefore) && parsedBefore > 1_000_000_000
+      ? Math.floor(
+          parsedBefore > 1_000_000_000_000 ? parsedBefore / 1000 : parsedBefore
+        )
+      : undefined;
+
+  const { path, ttlMs } = buildOhlcvPath(pool, tf, limit, beforeTimestamp);
+  const cacheKey = `${pool}::${tf}::${limit}::${beforeTimestamp ?? "latest"}`;
   const cached = candlesCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return NextResponse.json(
@@ -217,7 +232,11 @@ export async function GET(request: NextRequest) {
       json as { data?: { attributes?: { ohlcv_list?: unknown[] } } }
     )?.data?.attributes?.ohlcv_list;
 
-    const candles = normalizeOhlcvList(rawList);
+    const normalized = normalizeOhlcvList(rawList);
+    const candles =
+      beforeTimestamp !== undefined
+        ? normalized.filter((c) => c.time < beforeTimestamp)
+        : normalized;
 
     if (candles.length > 0) {
       candlesCache.set(cacheKey, {

@@ -378,6 +378,7 @@ export function TradingViewChart({
   const [utcClockLabel, setUtcClockLabel] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [fetchedAtMs, setFetchedAtMs] = useState<number | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -394,6 +395,17 @@ export function TradingViewChart({
   const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
 
   const lastBarRef = useRef<TerminalCandle | null>(null);
+  const candlesRef = useRef<TerminalCandle[]>(candles);
+  const poolAddressRef = useRef(poolAddress);
+  const timeframeRef = useRef<LocalTimeframe>(timeframe);
+  const loadingOlderRef = useRef(false);
+  const hasMoreHistoryRef = useRef(true);
+  const shouldResetViewportRef = useRef(true);
+  const prependRestoreRef = useRef<{
+    addedCount: number;
+    from: number;
+    to: number;
+  } | null>(null);
   const chartStyleRef = useRef<ChartStyle>(chartStyle);
   const showVolumeRef = useRef<boolean>(showVolume);
   const onLivePriceTickRef = useRef(onLivePriceTick);
@@ -403,6 +415,18 @@ export function TradingViewChart({
   const pendingVisibleBarsRef = useRef<number | null>(null);
   const lastProcessedTickAtRef = useRef<number | null>(null);
   const manualRefreshRef = useRef(false);
+
+  useEffect(() => {
+    candlesRef.current = candles;
+  }, [candles]);
+
+  useEffect(() => {
+    poolAddressRef.current = poolAddress;
+  }, [poolAddress]);
+
+  useEffect(() => {
+    timeframeRef.current = timeframe;
+  }, [timeframe]);
 
   useEffect(() => {
     chartStyleRef.current = chartStyle;
@@ -505,6 +529,11 @@ export function TradingViewChart({
 
     const load = async () => {
       setLoading(true);
+      setLoadingOlder(false);
+      loadingOlderRef.current = false;
+      hasMoreHistoryRef.current = timeframe !== "1s";
+      prependRestoreRef.current = null;
+      shouldResetViewportRef.current = true;
       setFetchError(null);
       lastBarRef.current = null;
       lastProcessedTickAtRef.current = null;
@@ -512,7 +541,7 @@ export function TradingViewChart({
       setLiveDirection("flat");
       try {
         const apiTf: ChartTimeframe = timeframe === "1s" ? "1m" : timeframe;
-        const apiLimit = timeframe === "1s" ? 30 : timeframe === "1d" ? 365 : 300;
+        const apiLimit = timeframe === "1s" ? 30 : timeframe === "1d" ? 365 : 500;
         const res = await fetch(
           `/api/terminal/candles?pool=${encodeURIComponent(poolAddress)}&tf=${apiTf}&limit=${apiLimit}`,
           { signal: controller.signal }
@@ -563,6 +592,80 @@ export function TradingViewChart({
     return () => controller.abort();
   }, [poolAddress, timeframe, refreshTick, t]);
 
+  // Infinite historical scrollback: fetch older OHLCV pages when user pans near oldest loaded bar
+  const loadOlderCandles = useCallback(async () => {
+    const activePool = poolAddressRef.current;
+    const activeTf = timeframeRef.current;
+    const current = candlesRef.current;
+    if (
+      !activePool ||
+      activeTf === "1s" ||
+      loadingOlderRef.current ||
+      !hasMoreHistoryRef.current ||
+      current.length < 15
+    ) {
+      return;
+    }
+
+    const oldestTime = current[0]?.time;
+    if (!oldestTime || !Number.isFinite(oldestTime)) return;
+
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const apiTf: ChartTimeframe = activeTf;
+      const limit = apiTf === "1d" ? 365 : 500;
+      const res = await fetch(
+        `/api/terminal/candles?pool=${encodeURIComponent(activePool)}&tf=${apiTf}&limit=${limit}&before=${oldestTime}`
+      );
+      if (!res.ok) return;
+      const json = (await res.json()) as { candles?: TerminalCandle[] };
+      // Abort merge if user switched pool or timeframe while loading
+      if (
+        poolAddressRef.current !== activePool ||
+        timeframeRef.current !== activeTf
+      ) {
+        return;
+      }
+
+      const incoming = normalizeCandles(json.candles ?? []).filter(
+        (c) => c.time < oldestTime
+      );
+      if (incoming.length === 0) {
+        hasMoreHistoryRef.current = false;
+        return;
+      }
+
+      const curRange = chartRef.current?.timeScale().getVisibleLogicalRange();
+      if (curRange) {
+        prependRestoreRef.current = {
+          addedCount: incoming.length,
+          from: curRange.from,
+          to: curRange.to,
+        };
+      }
+
+      setCandles((prev) => {
+        const merged = normalizeCandles([
+          ...incoming,
+          ...prev,
+          ...(lastBarRef.current ? [lastBarRef.current] : []),
+        ]);
+        return merged;
+      });
+    } catch {
+      // Non-fatal: user can pan again to retry
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  }, []);
+
+  const loadOlderCandlesRef = useRef(loadOlderCandles);
+  useEffect(() => {
+    loadOlderCandlesRef.current = loadOlderCandles;
+  }, [loadOlderCandles]);
+
   // Initialize TradingView lightweight-charts v5 instance once on mount
   useEffect(() => {
     const container = containerRef.current;
@@ -606,15 +709,15 @@ export function TradingViewChart({
         borderColor: CHART_TOKENS.border,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 5,
+        rightOffset: 6,
         barSpacing: 7,
-        fixLeftEdge: true,
+        fixLeftEdge: false,
         tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
           formatCompactTickMark(time, tickMarkType, localeRef.current),
       },
-      // Drag pans horizontally; mouse-wheel & pinch zoom timeScale when enabled
+      // Drag & 2-finger trackpad horizontal swipe pan smoothly; vertical wheel/pinch zoom when enabled
       handleScroll: {
-        mouseWheel: false,
+        mouseWheel: enableWheelZoomRef.current,
         pressedMouseMove: true,
         horzTouchDrag: true,
         vertTouchDrag: false,
@@ -650,7 +753,19 @@ export function TradingViewChart({
     };
 
     let rafId: number | null = null;
-    const bumpDrawingSync = () => {
+    const handleVisibleLogicalRangeChange = (
+      range: { from: number; to: number } | null
+    ) => {
+      if (
+        !disposed &&
+        range &&
+        range.from < 35 &&
+        !loadingOlderRef.current &&
+        hasMoreHistoryRef.current &&
+        candlesRef.current.length >= 15
+      ) {
+        void loadOlderCandlesRef.current();
+      }
       if (rafId !== null || disposed) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
@@ -661,7 +776,9 @@ export function TradingViewChart({
     };
 
     chart.subscribeCrosshairMove(handleCrosshair);
-    chart.timeScale().subscribeVisibleLogicalRangeChange(bumpDrawingSync);
+    chart
+      .timeScale()
+      .subscribeVisibleLogicalRangeChange(handleVisibleLogicalRangeChange);
 
     chartRef.current = chart;
     volumeSeriesRef.current = volSeries;
@@ -685,7 +802,7 @@ export function TradingViewChart({
         if (disposed || !chartRef.current) return;
         chartRef.current.applyOptions({ width: w, height: h });
         setStageWidth(w);
-        bumpDrawingSync();
+        handleVisibleLogicalRangeChange(null);
       });
     });
     ro.observe(container);
@@ -696,7 +813,9 @@ export function TradingViewChart({
       if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
       ro.disconnect();
       chart.unsubscribeCrosshairMove(handleCrosshair);
-      chart.timeScale().unsubscribeVisibleLogicalRangeChange(bumpDrawingSync);
+      chart
+        .timeScale()
+        .unsubscribeVisibleLogicalRangeChange(handleVisibleLogicalRangeChange);
       chart.remove();
       chartRef.current = null;
       mainSeriesRef.current = null;
@@ -744,11 +863,14 @@ export function TradingViewChart({
     });
   }, [locale]);
 
-  // Update wheel/pinch zoom options reactively
+  // Update wheel/pinch zoom & horizontal trackpad swipe options reactively
   const effectiveWheelZoom = enableWheelZoom || isFullscreen;
   useEffect(() => {
     enableWheelZoomRef.current = effectiveWheelZoom;
     chartRef.current?.applyOptions({
+      handleScroll: {
+        mouseWheel: effectiveWheelZoom,
+      },
       handleScale: {
         mouseWheel: effectiveWheelZoom,
         pinch: effectiveWheelZoom,
@@ -1032,20 +1154,34 @@ export function TradingViewChart({
     }
 
     if (candles.length > 0) {
+      const prependRestore = prependRestoreRef.current;
       const requestedBars = pendingVisibleBarsRef.current;
+      prependRestoreRef.current = null;
       pendingVisibleBarsRef.current = null;
-      if (requestedBars !== null && candles.length > requestedBars) {
+
+      if (prependRestore) {
+        // Preserve exact candle position when prepending older history (zero viewport jump!)
+        chart.timeScale().setVisibleLogicalRange({
+          from: prependRestore.from + prependRestore.addedCount,
+          to: prependRestore.to + prependRestore.addedCount,
+        });
+      } else if (requestedBars !== null && candles.length > requestedBars) {
+        shouldResetViewportRef.current = false;
         chart.timeScale().setVisibleLogicalRange({
           from: Math.max(0, candles.length - requestedBars),
-          to: candles.length + 4,
+          to: candles.length + 6,
         });
-      } else if (timeframe === "1d" && candles.length > 140) {
-        chart.timeScale().setVisibleLogicalRange({
-          from: Math.max(0, candles.length - 140),
-          to: candles.length + 4,
-        });
-      } else {
-        chart.timeScale().fitContent();
+      } else if (shouldResetViewportRef.current) {
+        shouldResetViewportRef.current = false;
+        const defaultWindow = timeframe === "1s" ? 30 : 140;
+        if (candles.length > defaultWindow) {
+          chart.timeScale().setVisibleLogicalRange({
+            from: Math.max(0, candles.length - defaultWindow),
+            to: candles.length + 6,
+          });
+        } else {
+          chart.timeScale().fitContent();
+        }
       }
     }
 
@@ -1845,6 +1981,16 @@ export function TradingViewChart({
               </span>
             )}
           </div>
+
+          {loadingOlder && (
+            <div
+              data-testid="chart-loading-older"
+              className="pointer-events-none absolute top-9 left-3 z-10 inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2/95 px-2 py-0.5 text-[11px] text-zinc-300 shadow"
+            >
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+              <span>{t("Đang tải lịch sử cũ hơn...", "Loading older history...")}</span>
+            </div>
+          )}
 
           {/* TradingView Lightweight-Charts Canvas Container */}
           <div
