@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Sparkles, Trash2, X } from "lucide-react";
+import { Plus, Sparkles, X } from "lucide-react";
 import type { WhiteboardGraphState } from "@/whiteboard/types";
 import type { ParsedSlashCommand } from "@/lib/commands";
 import type { RightSidebarTab } from "@/store/workbenchStore";
@@ -60,14 +60,16 @@ export function RightSidebar({
       aria-hidden={!open}
       className={
         open
-          ? "relative z-20 flex h-full w-[336px] max-w-[42vw] shrink-0 flex-col overflow-hidden border-l border-border bg-surface-1 xl:w-[356px]"
+          ? "relative z-20 flex h-full w-[348px] max-w-[42vw] shrink-0 flex-col overflow-hidden border-l border-border bg-surface-0 xl:w-[372px]"
           : "hidden"
       }
     >
-      {/* Dedicated DaNeon AI Header */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-3">
+      {/* Clean Minimal DaNeon AI Header */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0/95 px-3.5 backdrop-blur-sm">
         <div className="flex min-w-0 items-center gap-2">
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accent/15 text-accent ring-1 ring-accent/30">
+            <Sparkles className="h-3 w-3" aria-hidden="true" />
+          </span>
           <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">
             DaNeon AI
           </span>
@@ -79,11 +81,11 @@ export function RightSidebar({
             data-testid="ai-sidebar-clear-btn"
             disabled={turnsCount === 0}
             onClick={() => setClearRequestSeq((prev) => prev + 1)}
-            title={t("Xóa hội thoại & đặt lại phiên", "Clear chat & reset session")}
-            aria-label={t("Xóa hội thoại & đặt lại phiên", "Clear chat & reset session")}
+            title={t("Cuộc trò chuyện mới", "New conversation")}
+            aria-label={t("Cuộc trò chuyện mới", "New conversation")}
             className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition hover:bg-surface-2 hover:text-zinc-100 disabled:pointer-events-none disabled:opacity-35"
           >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <Plus className="h-4 w-4" aria-hidden="true" />
           </button>
 
           <button

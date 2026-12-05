@@ -1,12 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   ArrowUp,
+  ArrowUpRight,
   CheckCircle2,
   ExternalLink,
   Loader2,
+  Scale,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -23,6 +27,7 @@ import {
   type ParsedSlashCommand,
 } from "@/lib/commands";
 import { useLanguage } from "@/lib/i18n";
+import { useWorkbenchStore } from "@/store/workbenchStore";
 import { PanelState } from "@/components/ui/PanelState";
 import { UiTooltip } from "@/components/ui/Tooltip";
 
@@ -184,6 +189,7 @@ export function RightAiChatPane({
   onRunningChange,
 }: RightAiChatPaneProps) {
   const { locale, t } = useLanguage();
+  const pools = useWorkbenchStore((s) => s.pools);
   const [input, setInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -677,6 +683,52 @@ export function RightAiChatPane({
     };
   }, [prefillPrompt]);
 
+  const activePool = useMemo(() => {
+    if (!activePoolAddress) return pools[0] ?? null;
+    return pools.find((p) => p.address === activePoolAddress) ?? pools[0] ?? null;
+  }, [pools, activePoolAddress]);
+
+  const activePairLabel = activePool
+    ? `${activePool.baseSymbol}/${activePool.quoteSymbol}`
+    : "SOL/USDC";
+  const activeBaseSymbol = activePool?.baseSymbol || "SOL";
+
+  const starterCards = useMemo(
+    () => [
+      {
+        id: "spot-lp",
+        icon: SlidersHorizontal,
+        title: t("Spot + LP ±15%", "Spot + LP ±15%"),
+        prompt: t(
+          `Tôi có $5,000, chia 60% mua ${activeBaseSymbol} và 40% rải LP ${activePairLabel} ±15% trên Orca 30 ngày, tạo luồng nhiều tab và mô phỏng giao dịch qua Jupiter`,
+          `Split $5,000 into 60% ${activeBaseSymbol} Spot and 40% ${activePairLabel} ±15% Orca CLMM LP for 30 days with a linked Jupiter execution flow`
+        ),
+      },
+      {
+        id: "audit",
+        icon: ShieldCheck,
+        title: t("Kiểm tra an toàn", "Safety Audit"),
+        prompt: t(
+          `Vào $2,000 ${activeBaseSymbol} lúc này an toàn không?`,
+          `Is entering $2,000 into ${activeBaseSymbol} safe right now?`
+        ),
+      },
+      {
+        id: "compare",
+        icon: Scale,
+        title: t("So sánh cặp coin", "Compare Pairs"),
+        prompt: "/compare",
+      },
+      {
+        id: "whale",
+        icon: Activity,
+        title: t("Cá voi & Đột biến", "Whale Activity"),
+        prompt: `/whale ${activeBaseSymbol}`,
+      },
+    ],
+    [activeBaseSymbol, activePairLabel, t]
+  );
+
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -685,30 +737,57 @@ export function RightAiChatPane({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-1">
+    <div className="daneon-ai-dotgrid flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Conversation Feed */}
       <div
-        className={`daneon-scroll min-h-0 flex-1 overflow-y-auto p-3 ${
+        className={`daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-4 ${
           turns.length === 0 && !submitting ? "flex flex-col" : "space-y-3"
         }`}
       >
         {turns.length === 0 && !submitting ? (
-          <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
-            <div className="w-full max-w-[292px] space-y-3">
-              <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full border border-border bg-surface-2">
-                <Sparkles className="h-4 w-4 text-accent" aria-hidden="true" />
-              </div>
-              <div className="space-y-1.5">
-                <h2 className="text-sm font-semibold tracking-tight text-zinc-100">
-                  {t("Trợ lý Generative UI DaNeon", "DaNeon Generative UI")}
-                </h2>
-                <p className="text-xs leading-relaxed text-zinc-400">
-                  {t(
-                    "Mô tả chiến lược Solana bất kỳ — DaNeon dựng Micro-App kiểm chứng toán và luồng mô phỏng giao dịch Jupiter/Orca trực tiếp.",
-                    "Describe any Solana strategy — DaNeon builds a math-verified Micro-App and live Jupiter/Orca execution flow."
-                  )}
-                </p>
-              </div>
+          <div className="flex flex-1 flex-col justify-start pt-4">
+            {/* Glowing Emblem */}
+            <div className="mb-4 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-[0_6px_24px_rgba(56,189,248,0.28)] ring-1 ring-white/20">
+              <Sparkles className="h-5 w-5" aria-hidden="true" />
+            </div>
+
+            {/* Crisp Hero Copy */}
+            <h2 className="text-[18px] font-bold leading-snug tracking-tight text-zinc-50">
+              {t("Bạn muốn phân tích gì?", "What do you want to analyze?")}
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+              {t(
+                "Dựng Micro-App định lượng, kiểm tra rủi ro on-chain hoặc mô phỏng luồng giao dịch Solana.",
+                "Build math-verified Micro-Apps, audit on-chain token risk, or simulate multi-protocol Solana flows."
+              )}
+            </p>
+
+            {/* Sleek 2x2 Glass Action Cards */}
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              {starterCards.map((card) => {
+                const Icon = card.icon;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    data-testid={`ai-starter-${card.id}`}
+                    onClick={() => void submitPrompt(card.prompt)}
+                    className="group flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-surface-1/85 px-2.5 py-2.5 text-left backdrop-blur-sm transition hover:border-accent/40 hover:bg-surface-2/90"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent transition group-hover:border-accent/45 group-hover:bg-accent/20">
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                      <span className="line-clamp-2 text-xs font-medium leading-tight text-zinc-100">
+                        {card.title}
+                      </span>
+                    </div>
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/[0.08] bg-surface-0/70 text-zinc-400 transition group-hover:border-accent/40 group-hover:text-accent">
+                      <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         ) : (
@@ -724,7 +803,7 @@ export function RightAiChatPane({
                 >
                   <span
                     data-testid="harness-session-pill"
-                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400"
+                    className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-surface-1/85 px-2 py-0.5 font-mono text-[11px] text-zinc-400 backdrop-blur-sm"
                   >
                     <span>Session</span>
                     <span className="text-zinc-300">{sessionId.slice(0, 8)}</span>
@@ -750,10 +829,10 @@ export function RightAiChatPane({
                   }`}
                 >
                   <div
-                    className={`max-w-[94%] rounded-[var(--radius-panel)] px-3 py-2 text-xs leading-relaxed ${
+                    className={`max-w-[94%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed backdrop-blur-sm ${
                       turn.role === "user"
-                        ? "border border-border-focus/40 bg-accent/10 text-zinc-100"
-                        : "border border-border bg-surface-2 text-zinc-200"
+                        ? "rounded-br-md border border-accent/35 bg-accent/12 text-zinc-100"
+                        : "rounded-bl-md border border-white/[0.08] bg-surface-1/90 text-zinc-200 shadow-sm"
                     }`}
                   >
                     <p className="whitespace-pre-wrap break-words">
@@ -965,7 +1044,7 @@ export function RightAiChatPane({
 
             {/* Live Streaming Tool Trace */}
             {submitting && (
-              <div className="rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2.5 text-xs">
+              <div className="rounded-2xl border border-white/[0.08] bg-surface-1/90 p-3 text-xs backdrop-blur-sm">
                 <div className="flex items-center gap-2 text-zinc-200">
                   <Loader2
                     className="h-3.5 w-3.5 animate-spin text-accent"
@@ -1017,15 +1096,15 @@ export function RightAiChatPane({
         </div>
       )}
 
-      {/* Composer + Discreet CoinGecko API Attribution */}
+      {/* Floating Rounded Composer Card over Dot-Matrix Canvas */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void submitPrompt(input);
         }}
-        className="shrink-0 border-t border-border bg-surface-1 p-2.5"
+        className="shrink-0 bg-gradient-to-t from-surface-0 via-surface-0/90 to-transparent px-3 pb-3 pt-1.5"
       >
-        <div className="flex items-end gap-2 rounded-[var(--radius-panel)] border border-border bg-surface-2 p-2 focus-within:border-border-focus">
+        <div className="rounded-2xl border border-white/[0.1] bg-surface-1/95 p-3 shadow-[0_8px_28px_rgba(0,0,0,0.45)] backdrop-blur-md transition focus-within:border-accent/50">
           <textarea
             ref={inputRef}
             rows={2}
@@ -1034,43 +1113,51 @@ export function RightAiChatPane({
             onKeyDown={handleComposerKeyDown}
             disabled={submitting}
             placeholder={t(
-              "Hỏi chiến lược Solana hoặc gõ /compare, /whale...",
-              "Ask a Solana quant question or type /compare, /whale..."
+              "Bạn muốn mình phân tích gì nào?",
+              "What would you like me to analyze?"
             )}
             aria-label={t("Nhập câu hỏi hoặc lệnh AI", "Enter AI prompt or slash command")}
-            className="min-h-[42px] max-h-28 min-w-0 flex-1 resize-none bg-transparent text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
+            className="min-h-[40px] max-h-28 w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
           />
-          <button
-            type="submit"
-            disabled={submitting || input.trim().length === 0}
-            title={t("Gửi (Enter)", "Send (Enter)")}
-            aria-label={t("Gửi", "Send")}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent text-zinc-950 transition hover:bg-sky-300 disabled:bg-surface-3 disabled:text-zinc-500"
-          >
-            {submitting ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <ArrowUp className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
-        </div>
 
-        <div className="mt-2 flex items-center justify-between gap-2 px-0.5 text-[11px] text-zinc-500">
-          <a
-            href="https://www.coingecko.com/en/api"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="coingecko-attribution-link"
-            className="inline-flex min-w-0 items-center gap-1 truncate text-zinc-400 transition hover:text-zinc-200"
-          >
-            <span className="truncate">
-              {t("Dữ liệu thị trường bởi CoinGecko API", "Market data by CoinGecko API")}
-            </span>
-            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-          </a>
-          <span className="shrink-0 font-mono text-[11px] text-zinc-500">
-            Solana RPC
-          </span>
+          <div className="mt-2 flex items-center justify-between gap-2 pt-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-surface-2/90 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-up" aria-hidden="true" />
+                <span className="truncate">{activePairLabel}</span>
+              </span>
+              <a
+                href="https://www.coingecko.com/en/api"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="coingecko-attribution-link"
+                title={t("Dữ liệu thị trường bởi CoinGecko API", "Market data by CoinGecko API")}
+                className="inline-flex items-center gap-1 rounded-full border border-white/[0.06] bg-surface-0/60 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:border-border-focus hover:text-zinc-200"
+              >
+                <span className="truncate">CoinGecko</span>
+                <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="hidden font-mono text-[11px] text-zinc-500 sm:inline">
+                Quant AST
+              </span>
+              <button
+                type="submit"
+                disabled={submitting || input.trim().length === 0}
+                title={t("Gửi (Enter)", "Send (Enter)")}
+                aria-label={t("Gửi", "Send")}
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-zinc-950 transition hover:bg-sky-300 disabled:bg-surface-3 disabled:text-zinc-500"
+              >
+                {submitting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       </form>
     </div>
