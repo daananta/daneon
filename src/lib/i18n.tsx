@@ -13,11 +13,48 @@ export type Locale = "vi" | "en";
 
 export const LOCALE_STORAGE_KEY = "daneon_locale_v1";
 
+export const I18N_STRINGS = {
+  viewTiling: { vi: "Lưới", en: "Grid" },
+  viewBoard: { vi: "Bảng", en: "Board" },
+  builtinLayouts: { vi: "Bố cục có sẵn", en: "Built-in Layouts" },
+  dataSources: { vi: "Nguồn dữ liệu", en: "Data Sources" },
+  updatedSecondsAgo: { vi: "Cập nhật {s}s trước", en: "Updated {s}s ago" },
+  verifySource: { vi: "Kiểm chứng", en: "Verify" },
+  retry: { vi: "Thử lại", en: "Retry" },
+  loadingData: { vi: "Đang tải dữ liệu...", en: "Loading data..." },
+  dataStale: { vi: "Dữ liệu có thể đã cũ", en: "Data may be stale" },
+  noData: { vi: "Chưa có dữ liệu", en: "No data available" },
+  desktopRecommended: {
+    vi: "Khuyên dùng màn hình ≥1280px để hiển thị tối ưu.",
+    en: "Desktop ≥1280px recommended for optimal layout.",
+  },
+  workspaceSaved: { vi: "Đã lưu workspace", en: "Workspace saved" },
+  workspaceLoaded: { vi: "Đã tải workspace", en: "Workspace loaded" },
+  apiError: { vi: "Lỗi tải dữ liệu", en: "Data fetch error" },
+  addPanel: { vi: "Thêm panel", en: "Add panel" },
+  openInBoard: { vi: "Xem trên Bảng", en: "View on Board" },
+} as const;
+
+export type I18nKey = keyof typeof I18N_STRINGS;
+
+export function formatI18nString(
+  locale: Locale,
+  key: I18nKey,
+  vars?: Record<string, string | number>,
+): string {
+  const template: string = I18N_STRINGS[key][locale];
+  if (!vars) return template;
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k: string) =>
+    Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : `{${k}}`,
+  );
+}
+
 export interface LanguageContextValue {
   locale: Locale;
   setLocale: (next: Locale) => void;
   toggleLocale: () => void;
   t: (vi: string, en: string) => string;
+  tk: (key: I18nKey, vars?: Record<string, string | number>) => string;
 }
 
 export const NODE_KIND_LABELS_I18N: Record<string, { vi: string; en: string }> = {
@@ -38,6 +75,7 @@ const DEFAULT_CONTEXT: LanguageContextValue = {
   setLocale: () => {},
   toggleLocale: () => {},
   t: (vi) => vi,
+  tk: (key, vars) => formatI18nString("vi", key, vars),
 };
 
 const LanguageContext = createContext<LanguageContextValue>(DEFAULT_CONTEXT);
@@ -105,9 +143,15 @@ export function LanguageProvider({
     [locale],
   );
 
+  const tk = useCallback(
+    (key: I18nKey, vars?: Record<string, string | number>): string =>
+      formatI18nString(locale, key, vars),
+    [locale],
+  );
+
   const value = useMemo<LanguageContextValue>(
-    () => ({ locale, setLocale, toggleLocale, t }),
-    [locale, setLocale, toggleLocale, t],
+    () => ({ locale, setLocale, toggleLocale, t, tk }),
+    [locale, setLocale, toggleLocale, t, tk],
   );
 
   return (

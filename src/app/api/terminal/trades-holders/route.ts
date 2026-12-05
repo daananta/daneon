@@ -516,11 +516,14 @@ export async function GET(request: NextRequest) {
         ? "solana-rpc"
         : "fallback";
 
-  return NextResponse.json({
-    trades,
-    holders,
-    relatedPools,
-    source,
-    fetchedAt: new Date().toISOString(),
-  });
+  return NextResponse.json(
+    {
+      trades,
+      holders,
+      relatedPools,
+      source,
+      fetchedAt: new Date().toISOString(),
+    },
+    { headers: { "Cache-Control": "public, s-maxage=10, stale-while-revalidate=20" } }
+  );
 }

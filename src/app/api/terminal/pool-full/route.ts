@@ -24,6 +24,7 @@ const coinDetailCache = new Map<string, CacheEntry<RawCoinGeckoCoin>>();
 
 const POOL_FULL_TTL_MS = 30_000;
 const COIN_DETAIL_TTL_MS = 60_000;
+const POOL_FULL_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=30";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -392,12 +393,15 @@ export async function GET(request: NextRequest) {
 
   const cached = poolFullCache.get(pool);
   if (cached && cached.expiresAt > Date.now()) {
-    return NextResponse.json({
-      poolDetail: cached.data.poolDetail,
-      coinOverview: cached.data.coinOverview,
-      source: cached.source,
-      fetchedAt: new Date().toISOString(),
-    });
+    return NextResponse.json(
+      {
+        poolDetail: cached.data.poolDetail,
+        coinOverview: cached.data.coinOverview,
+        source: cached.source,
+        fetchedAt: new Date().toISOString(),
+      },
+      { headers: { "Cache-Control": POOL_FULL_CACHE_CONTROL } }
+    );
   }
 
   try {
@@ -636,20 +640,26 @@ export async function GET(request: NextRequest) {
       expiresAt: Date.now() + POOL_FULL_TTL_MS,
     });
 
-    return NextResponse.json({
-      poolDetail,
-      coinOverview,
-      source: poolRes.source,
-      fetchedAt: new Date().toISOString(),
-    });
+    return NextResponse.json(
+      {
+        poolDetail,
+        coinOverview,
+        source: poolRes.source,
+        fetchedAt: new Date().toISOString(),
+      },
+      { headers: { "Cache-Control": POOL_FULL_CACHE_CONTROL } }
+    );
   } catch (err) {
     if (cached) {
-      return NextResponse.json({
-        poolDetail: cached.data.poolDetail,
-        coinOverview: cached.data.coinOverview,
-        source: cached.source,
-        fetchedAt: new Date().toISOString(),
-      });
+      return NextResponse.json(
+        {
+          poolDetail: cached.data.poolDetail,
+          coinOverview: cached.data.coinOverview,
+          source: cached.source,
+          fetchedAt: new Date().toISOString(),
+        },
+        { headers: { "Cache-Control": POOL_FULL_CACHE_CONTROL } }
+      );
     }
     return NextResponse.json(
       {

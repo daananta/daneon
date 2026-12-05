@@ -1,35 +1,74 @@
 @import "tailwindcss";
 @import "@xyflow/react/dist/style.css";
+@import "dockview/dist/styles/dockview.css";
 
 :root {
   color-scheme: dark;
-  --background: #090a0f;
-  --surface: #0b0c10;
-  --surface-elevated: #13151d;
-  --foreground: #f4f4f5;
-  --border-hairline: rgba(255, 255, 255, 0.07);
-  --brand-neon: #38bdf8;
-  --brand-emerald: #34d399;
-  --brand-coral: #fb7185;
-  --scrollbar-track: #090a0f;
-  --scrollbar-thumb: #232735;
 
-  accent-color: var(--brand-neon);
+  /* Core 4-step Matte Obsidian Surface Scale */
+  --surface-0: #090b10;
+  --surface-1: #0f131c;
+  --surface-2: #151b27;
+  --surface-3: #1d2536;
+
+  /* Structural Borders */
+  --border: rgba(255, 255, 255, 0.08);
+  --border-focus: rgba(56, 189, 248, 0.5);
+
+  /* Brand & Semantic Price Tokens */
+  --accent: #38bdf8;
+  --up: #22c55e;
+  --down: #ef4444;
+
+  /* Radii */
+  --radius-panel: 10px;
+  --radius-control: 6px;
+
+  /* Foreground & Legacy Aliases */
+  --foreground: #f4f4f5;
+  --background: var(--surface-0);
+  --surface: var(--surface-1);
+  --surface-elevated: var(--surface-2);
+  --border-hairline: var(--border);
+  --brand-neon: var(--accent);
+  --brand-emerald: var(--up);
+  --brand-coral: var(--down);
+  --scrollbar-track: var(--surface-0);
+  --scrollbar-thumb: var(--surface-3);
+
+  accent-color: var(--accent);
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 @theme inline {
-  --color-background: var(--background);
+  --color-background: var(--surface-0);
   --color-foreground: var(--foreground);
+  --color-surface-0: var(--surface-0);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border: var(--border);
+  --color-border-focus: var(--border-focus);
+  --color-accent: var(--accent);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --radius-panel: var(--radius-panel);
+  --radius-control: var(--radius-control);
   --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 body {
-  background: var(--background);
+  background: var(--surface-0);
   color: var(--foreground);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+/* Consistent Keyboard Focus Ring */
+:is(button, a, input, select, textarea, [role="tab"], [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .daneon-scroll {
@@ -57,17 +96,17 @@ body {
 
 /* Brand-consistent native range sliders with @supports not fallback */
 input[type="range"].daneon-slider {
-  accent-color: var(--brand-neon);
+  accent-color: var(--accent);
   cursor: pointer;
 }
 
 input[type="range"].daneon-slider-emerald {
-  accent-color: var(--brand-emerald);
+  accent-color: var(--up);
   cursor: pointer;
 }
 
 input[type="range"].daneon-slider-coral {
-  accent-color: var(--brand-coral);
+  accent-color: var(--down);
   cursor: pointer;
 }
 
@@ -85,7 +124,7 @@ input[type="range"].daneon-slider-coral {
   input[type="range"].daneon-slider-coral::-webkit-slider-runnable-track {
     height: 5px;
     border-radius: 9999px;
-    background: #1e293b;
+    background: var(--surface-3);
   }
 
   input[type="range"].daneon-slider::-webkit-slider-thumb {
@@ -93,7 +132,7 @@ input[type="range"].daneon-slider-coral {
     height: 14px;
     width: 14px;
     border-radius: 50%;
-    background: var(--brand-neon);
+    background: var(--accent);
     margin-top: -4.5px;
   }
 
@@ -102,7 +141,7 @@ input[type="range"].daneon-slider-coral {
     height: 14px;
     width: 14px;
     border-radius: 50%;
-    background: var(--brand-emerald);
+    background: var(--up);
     margin-top: -4.5px;
   }
 
@@ -111,7 +150,7 @@ input[type="range"].daneon-slider-coral {
     height: 14px;
     width: 14px;
     border-radius: 50%;
-    background: var(--brand-coral);
+    background: var(--down);
     margin-top: -4.5px;
   }
 }
@@ -188,43 +227,109 @@ dialog.daneon-dialog::backdrop {
   backdrop-filter: blur(4px);
 }
 
-/* Dark Matte React Flow Overrides (Antigravity IDE obsidian surfaces) */
+/* Dockview Pro Tiling Theme — Matte Obsidian Surfaces, 32px Tabs, 1px Splitters, Zero Neon Glow */
+.dockview-theme-daneon {
+  color-scheme: dark;
+  font-variant-numeric: tabular-nums;
+  --dv-paneview-active-outline-color: var(--accent);
+  --dv-tabs-and-actions-container-font-size: 12px;
+  --dv-tabs-and-actions-container-height: 32px;
+  --dv-group-view-background-color: var(--surface-1);
+  --dv-tabs-and-actions-container-background-color: var(--surface-0);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--surface-2);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--surface-0);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--surface-1);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--surface-0);
+  --dv-tab-divider-color: var(--border);
+  --dv-activegroup-visiblepanel-tab-color: var(--foreground);
+  --dv-activegroup-hiddenpanel-tab-color: #94a3b8;
+  --dv-inactivegroup-visiblepanel-tab-color: #cbd5e1;
+  --dv-inactivegroup-hiddenpanel-tab-color: #64748b;
+  --dv-separator-border: var(--border);
+  --dv-paneview-header-border-color: var(--border);
+  --dv-drag-over-background-color: rgba(56, 189, 248, 0.12);
+  --dv-drag-over-border-color: var(--accent);
+  --dv-drag-over-border: 1px solid var(--border-focus);
+  --dv-edge-dock-indicator-color: var(--accent);
+  --dv-edge-drop-strip-size: 6px;
+  --dv-tabs-container-scrollbar-color: var(--surface-3);
+  --dv-icon-hover-background-color: var(--surface-3);
+  --dv-floating-box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --dv-floating-border: 1px solid var(--border);
+  --dv-overlay-z-index: 90;
+  --dv-tab-font-size: 12px;
+  --dv-border-radius: 0px;
+  --dv-tab-margin: 0;
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--accent);
+  --dv-active-sash-transition-duration: 0.12s;
+  --dv-active-sash-transition-delay: 0.08s;
+  --dv-spacing-padding: 0px;
+  --dv-tab-border-radius: 0px;
+  --dv-sash-border-radius: 0px;
+  --dv-dropdown-border-radius: var(--radius-control);
+  --dv-tab-close-icon-size: 12px;
+  --dv-floating-group-border: 1px solid var(--border);
+  --dv-floating-group-dragging-opacity: 0.6;
+  --dv-floating-titlebar-height: 28px;
+  --dv-floating-titlebar-background-color: var(--surface-0);
+  --dv-floating-titlebar-border-bottom: 1px solid var(--border);
+  background: var(--surface-0);
+}
+
+.dockview-theme-daneon .dv-tabs-and-actions-container {
+  border-bottom: 1px solid var(--border);
+}
+
+.dockview-theme-daneon .dv-tab.dv-active-tab {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+
+.dockview-theme-daneon .dv-groupview.dv-active-group {
+  outline: none;
+}
+
+.dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash {
+  transition: background-color 120ms ease;
+}
+
+/* Dark Matte React Flow Overrides (Unified Surface & Border Tokens) */
 .react-flow {
-  --xy-background-color-default: #090a0f;
+  --xy-background-color-default: var(--surface-0);
   --xy-edge-stroke-default: rgba(148, 163, 184, 0.35);
-  --xy-edge-stroke-selected-default: #38bdf8;
-  --xy-connectionline-stroke-default: #38bdf8;
-  --xy-handle-background-color-default: #1c202e;
-  --xy-handle-border-color-default: rgba(255, 255, 255, 0.24);
-  --xy-controls-button-background-color-default: #0c0d12;
-  --xy-controls-button-background-color-hover-default: #161924;
+  --xy-edge-stroke-selected-default: var(--accent);
+  --xy-connectionline-stroke-default: var(--accent);
+  --xy-handle-background-color-default: var(--surface-3);
+  --xy-handle-border-color-default: var(--border);
+  --xy-controls-button-background-color-default: var(--surface-1);
+  --xy-controls-button-background-color-hover-default: var(--surface-2);
   --xy-controls-button-color-default: #a1a1aa;
-  --xy-controls-button-color-hover-default: #f4f4f5;
-  --xy-controls-button-border-color-default: rgba(255, 255, 255, 0.08);
-  --xy-minimap-background-color-default: #0c0d12;
-  --xy-attribution-background-color-default: rgba(12, 13, 18, 0.72);
-  background-color: #090a0f;
+  --xy-controls-button-color-hover-default: var(--foreground);
+  --xy-controls-button-border-color-default: var(--border);
+  --xy-minimap-background-color-default: var(--surface-1);
+  --xy-attribution-background-color-default: var(--surface-1);
+  background-color: var(--surface-0);
 }
 
 .react-flow__controls {
-  background: #0c0d12;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 0.625rem;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
   overflow: hidden;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 .react-flow__controls-button {
-  background: #0c0d12;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border);
   color: #a1a1aa;
   width: 26px;
   height: 26px;
 }
 
 .react-flow__controls-button:hover {
-  background: #161924;
-  color: #f4f4f5;
+  background: var(--surface-2);
+  color: var(--foreground);
 }
 
 .react-flow__controls-button:last-child {
@@ -238,11 +343,11 @@ dialog.daneon-dialog::backdrop {
 }
 
 .react-flow__attribution {
-  background: rgba(12, 13, 18, 0.75) !important;
+  background: var(--surface-1) !important;
   color: #52525b !important;
   font-size: 10px !important;
   padding: 2px 6px !important;
-  border-top-left-radius: 6px;
+  border-top-left-radius: var(--radius-control);
 }
 
 .react-flow__attribution a {
@@ -250,26 +355,26 @@ dialog.daneon-dialog::backdrop {
 }
 
 .react-flow__edge-textbg {
-  fill: #0c0d12;
-  stroke: rgba(255, 255, 255, 0.08);
+  fill: var(--surface-1);
+  stroke: var(--border);
   stroke-width: 1px;
 }
 
 .react-flow__edge-text {
   fill: #a1a1aa;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .react-flow__handle {
   width: 8px;
   height: 8px;
-  background: #1a1e2b;
+  background: var(--surface-3);
   border: 1.5px solid rgba(148, 163, 184, 0.55);
 }
 
 .react-flow__handle:hover {
-  border-color: #38bdf8;
-  background: #38bdf8;
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 /* Responsive data table with sticky headers & container-query stacking */
@@ -290,7 +395,7 @@ dialog.daneon-dialog::backdrop {
   position: sticky;
   inset-block-start: 0;
   z-index: 2;
-  background: #0b0c10;
+  background: var(--surface-1);
 }
 
 @container (width < 560px) {
@@ -309,10 +414,10 @@ dialog.daneon-dialog::backdrop {
 
   .pool-table tbody tr {
     margin-block-end: 0.65rem;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-panel);
     padding: 0.65rem;
-    background: #0c0d12;
+    background: var(--surface-1);
   }
 
   .pool-table tbody td {

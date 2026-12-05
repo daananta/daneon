@@ -282,6 +282,8 @@ function pickBestPoolForSymbol(
   return scored[0] ?? null;
 }
 
+const MARKETS_CACHE_CONTROL = "public, s-maxage=20, stale-while-revalidate=40";
+
 export async function GET(request: NextRequest) {
   const resolveSymbol = request.nextUrl.searchParams.get("resolveSymbol")?.trim() || "";
 
@@ -289,11 +291,14 @@ export async function GET(request: NextRequest) {
   if (resolveSymbol) {
     const { pools, source } = await fetchSolanaPools(resolveSymbol, "top-solana");
     const resolvedPool = pickBestPoolForSymbol(pools, resolveSymbol);
-    return NextResponse.json({
-      resolvedPool: resolvedPool ?? null,
-      source,
-      fetchedAt: new Date().toISOString(),
-    });
+    return NextResponse.json(
+      {
+        resolvedPool: resolvedPool ?? null,
+        source,
+        fetchedAt: new Date().toISOString(),
+      },
+      { headers: { "Cache-Control": MARKETS_CACHE_CONTROL } }
+    );
   }
 
   // Mode B: CoinGecko Category Market Screener (with 60s TTL cache + optional search filter)
@@ -309,10 +314,13 @@ export async function GET(request: NextRequest) {
       )
     : coins;
 
-  return NextResponse.json({
-    coins: filteredCoins,
-    category,
-    source,
-    fetchedAt: new Date().toISOString(),
-  });
+  return NextResponse.json(
+    {
+      coins: filteredCoins,
+      category,
+      source,
+      fetchedAt: new Date().toISOString(),
+    },
+    { headers: { "Cache-Control": MARKETS_CACHE_CONTROL } }
+  );
 }

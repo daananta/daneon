@@ -6,7 +6,8 @@ const SOL_MINT = "So11111111111111111111111111111111111111112";
 
 const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 const DEFAULT_SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com";
-const TICK_CACHE_TTL_MS = 850;
+const TICK_CACHE_TTL_MS = 900;
+const TICK_CACHE_CONTROL = "public, s-maxage=1, stale-while-revalidate=2";
 const JUPITER_TIMEOUT_MS = 2_800;
 const RPC_DECIMALS_TIMEOUT_MS = 2_000;
 const COINGECKO_TIMEOUT_MS = 3_500;
@@ -310,18 +311,20 @@ export async function GET(request: NextRequest) {
   const cached = tickCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return NextResponse.json(cached.data, {
-      headers: { "Cache-Control": "no-store" },
+      headers: { "Cache-Control": TICK_CACHE_CONTROL },
     });
   }
 
   let pending = inFlightTicks.get(cacheKey);
   if (!pending) {
     pending = (async (): Promise<TerminalTickPayload | null> => {
+      let result: TerminalTickPayload | null = null;
+
       // Primary: ~180ms real-time Solana DEX slot quote via Jupiter
       if (resolvedMint) {
         const jup = await fetchJupiterSlotPrice(resolvedMint);
         if (jup) {
-          return buildTickPayload(
+          result = buildTickPayload(
             cacheKey,
             jup.priceUsd,
             "Jupiter · Solana",
@@ -331,19 +334,26 @@ export async function GET(request: NextRequest) {
       }
 
       // Fallback / pool-to-mint discovery via CoinGecko Pro Onchain
-      if (pool) {
+      if (!result && pool) {
         const cg = await fetchCoinGeckoPoolPrice(pool);
         if (cg) {
-          return buildTickPayload(cacheKey, cg.priceUsd, "CoinGecko Pro");
+          result = buildTickPayload(cacheKey, cg.priceUsd, "CoinGecko Pro");
         }
       }
 
       // USDC identity safeguard if baseMint is USDC without pool
-      if (resolvedMint === USDC_MINT) {
-        return buildTickPayload(cacheKey, 1.0, "CoinGecko Pro");
+      if (!result && resolvedMint === USDC_MINT) {
+        result = buildTickPayload(cacheKey, 1.0, "CoinGecko Pro");
       }
 
-      return null;
+      if (result) {
+        tickCache.set(cacheKey, {
+          data: result,
+          expiresAt: Date.now() + TICK_CACHE_TTL_MS,
+        });
+      }
+
+      return result;
     })();
 
     inFlightTicks.set(cacheKey, pending);
@@ -360,12 +370,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  tickCache.set(cacheKey, {
-    data: payload,
-    expiresAt: Date.now() + TICK_CACHE_TTL_MS,
-  });
-
   return NextResponse.json(payload, {
-    headers: { "Cache-Control": "no-store" },
+    headers: { "Cache-Control": TICK_CACHE_CONTROL },
   });
 }

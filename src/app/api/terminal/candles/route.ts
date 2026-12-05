@@ -175,6 +175,8 @@ function normalizeOhlcvList(rawList: unknown): TerminalCandle[] {
   return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
 }
 
+const CANDLES_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=30";
+
 export async function GET(request: NextRequest) {
   const sp = request.nextUrl.searchParams;
   const pool = (sp.get("pool") || "").trim();
@@ -197,13 +199,16 @@ export async function GET(request: NextRequest) {
   const cacheKey = `${pool}::${tf}::${limit}`;
   const cached = candlesCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    return NextResponse.json({
-      pool,
-      tf,
-      candles: cached.data,
-      source: cached.source,
-      fetchedAt: new Date().toISOString(),
-    });
+    return NextResponse.json(
+      {
+        pool,
+        tf,
+        candles: cached.data,
+        source: cached.source,
+        fetchedAt: new Date().toISOString(),
+      },
+      { headers: { "Cache-Control": CANDLES_CACHE_CONTROL } }
+    );
   }
 
   try {
@@ -222,22 +227,28 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    return NextResponse.json({
-      pool,
-      tf,
-      candles,
-      source,
-      fetchedAt: new Date().toISOString(),
-    });
-  } catch (err) {
-    if (cached && cached.data.length > 0) {
-      return NextResponse.json({
+    return NextResponse.json(
+      {
         pool,
         tf,
-        candles: cached.data,
-        source: cached.source,
+        candles,
+        source,
         fetchedAt: new Date().toISOString(),
-      });
+      },
+      { headers: { "Cache-Control": CANDLES_CACHE_CONTROL } }
+    );
+  } catch (err) {
+    if (cached && cached.data.length > 0) {
+      return NextResponse.json(
+        {
+          pool,
+          tf,
+          candles: cached.data,
+          source: cached.source,
+          fetchedAt: new Date().toISOString(),
+        },
+        { headers: { "Cache-Control": CANDLES_CACHE_CONTROL } }
+      );
     }
     return NextResponse.json(
       {
@@ -249,7 +260,7 @@ export async function GET(request: NextRequest) {
           err instanceof Error ? err.message : "Failed to fetch pool candles",
         fetchedAt: new Date().toISOString(),
       },
-      { status: 200 }
+      { status: 200, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

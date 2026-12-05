@@ -1105,7 +1105,7 @@ export async function GET(request: NextRequest) {
   const cached = crossIntelCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return NextResponse.json(cached.data, {
-      headers: { "Cache-Control": "public, max-age=15, stale-while-revalidate=30" },
+      headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" },
     });
   }
 
@@ -1122,7 +1122,7 @@ export async function GET(request: NextRequest) {
       expiresAt: Date.now() + CACHE_TTL_MS,
     });
     return NextResponse.json(data, {
-      headers: { "Cache-Control": "public, max-age=15, stale-while-revalidate=30" },
+      headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" },
     });
   } catch (err) {
     const message =

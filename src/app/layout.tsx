@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { Providers } from "@/components/Providers";
 import { LanguageProvider } from "@/lib/i18n";
 import "./globals.css";
 
@@ -47,8 +48,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="vi" className="h-full antialiased">
-      <body className="min-h-full flex flex-col bg-[#080b10] text-slate-100 selection:bg-cyan-400/30 selection:text-cyan-100">
-        <LanguageProvider>{children}</LanguageProvider>
+      <body className="min-h-full flex flex-col bg-[var(--surface-0)] text-slate-100 selection:bg-sky-400/30 selection:text-sky-100">
+        <LanguageProvider>
+          <Providers>{children}</Providers>
+        </LanguageProvider>
       </body>
     </html>
   );

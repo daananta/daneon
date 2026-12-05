@@ -1,0 +1,203 @@
+export interface RateLimitOptions {
+  limit: number;
+  windowMs: number;
+  nowMs?: number;
+}
+
+export interface RateLimitResult {
+  ok: boolean;
+  remaining: number;
+  retryAfterSec: number;
+  resetAtMs: number;
+}
+
+export type PromptGuardResult =
+  | { ok: true; value: string }
+  | { ok: false; error: string; status: 400; length: number };
+
+interface BucketEntry {
+  timestamps: number[];
+  lastSeenMs: number;
+  windowMs: number;
+}
+
+const MAX_BUCKETS = 2_000;
+const PRUNE_EVERY_CALLS = 64;
+
+const buckets = new Map<string, BucketEntry>();
+let checksSincePrune = 0;
+
+function pruneBuckets(nowMs: number, force = false): void {
+  if (!force && checksSincePrune < PRUNE_EVERY_CALLS && buckets.size <= MAX_BUCKETS) {
+    return;
+  }
+  checksSincePrune = 0;
+
+  for (const [key, entry] of buckets) {
+    const cutoff = nowMs - entry.windowMs;
+    if (entry.lastSeenMs <= cutoff) {
+      buckets.delete(key);
+    }
+  }
+
+  if (buckets.size > MAX_BUCKETS) {
+    // Evict oldest-seen entries to keep memory strictly bounded
+    const entries = Array.from(buckets.entries()).sort(
+      (a, b) => a[1].lastSeenMs - b[1].lastSeenMs
+    );
+    const excess = buckets.size - MAX_BUCKETS;
+    for (let i = 0; i < excess; i += 1) {
+      buckets.delete(entries[i][0]);
+    }
+  }
+}
+
+/**
+ * Sliding-window in-memory rate limiter with bounded map pruning.
+ */
+export function checkRateLimit(
+  key: string,
+  options: RateLimitOptions
+): RateLimitResult {
+  const limit = Math.max(1, Math.floor(options.limit));
+  const windowMs = Math.max(1_000, Math.floor(options.windowMs));
+  const nowMs = options.nowMs ?? Date.now();
+  const safeKey = key.trim() || "default";
+
+  checksSincePrune += 1;
+  pruneBuckets(nowMs);
+
+  const cutoff = nowMs - windowMs;
+  const existing = buckets.get(safeKey);
+  const activeTimestamps = existing
+    ? existing.timestamps.filter((ts) => ts > cutoff)
+    : [];
+
+  if (activeTimestamps.length >= limit) {
+    const oldest = activeTimestamps[0] ?? nowMs;
+    const resetAtMs = oldest + windowMs;
+    const retryAfterSec = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000));
+    buckets.set(safeKey, {
+      timestamps: activeTimestamps,
+      lastSeenMs: nowMs,
+      windowMs,
+    });
+    return {
+      ok: false,
+      remaining: 0,
+      retryAfterSec,
+      resetAtMs,
+    };
+  }
+
+  activeTimestamps.push(nowMs);
+  buckets.set(safeKey, {
+    timestamps: activeTimestamps,
+    lastSeenMs: nowMs,
+    windowMs,
+  });
+
+  if (buckets.size > MAX_BUCKETS) {
+    pruneBuckets(nowMs, true);
+  }
+
+  const oldest = activeTimestamps[0] ?? nowMs;
+  return {
+    ok: true,
+    remaining: Math.max(0, limit - activeTimestamps.length),
+    retryAfterSec: 0,
+    resetAtMs: oldest + windowMs,
+  };
+}
+
+/**
+ * Clears the in-memory sliding-window buckets (intended for tests).
+ */
+export function resetRateLimitStore(): void {
+  buckets.clear();
+  checksSincePrune = 0;
+}
+
+/**
+ * Exposes current active bucket count (intended for bounded-memory tests).
+ */
+export function getRateLimitBucketCount(): number {
+  return buckets.size;
+}
+
+function sanitizeIpCandidate(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^"|"$/g, "");
+  if (!cleaned || cleaned.length > 64) return null;
+  if (/[\r\n\t\s]/.test(cleaned)) return null;
+
+  // Strip IPv4 :port suffix (e.g. "203.0.113.5:54321" -> "203.0.113.5")
+  const ipv4Port = cleaned.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+  if (ipv4Port) return ipv4Port[1];
+
+  // Strip bracketed IPv6 :port suffix (e.g. "[2001:db8::1]:443" -> "2001:db8::1")
+  const ipv6Bracket = cleaned.match(/^\[([0-9a-fA-F:]+)\](?::\d+)?$/);
+  if (ipv6Bracket) return ipv6Bracket[1];
+
+  // Accept valid-looking IPv4 / IPv6 / hex-colon tokens only
+  if (/^[0-9a-fA-F:.]+$/.test(cleaned)) {
+    return cleaned;
+  }
+  return null;
+}
+
+/**
+ * Safely extracts the client IP from standard reverse-proxy headers.
+ */
+export function getClientIp(req: Pick<Request, "headers">): string {
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) {
+    for (const part of xff.split(",")) {
+      const candidate = sanitizeIpCandidate(part);
+      if (candidate) return candidate;
+    }
+  }
+
+  const realIp = req.headers.get("x-real-ip");
+  if (realIp) {
+    const candidate = sanitizeIpCandidate(realIp);
+    if (candidate) return candidate;
+  }
+
+  const cfIp = req.headers.get("cf-connecting-ip");
+  if (cfIp) {
+    const candidate = sanitizeIpCandidate(cfIp);
+    if (candidate) return candidate;
+  }
+
+  return "unknown";
+}
+
+/**
+ * Guards user prompt inputs before hitting expensive LLM or RPC handlers.
+ */
+export function validatePromptLength(
+  raw: unknown,
+  maxLength = 2_000
+): PromptGuardResult {
+  const trimmed = typeof raw === "string" ? raw.trim() : String(raw ?? "").trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: "Prompt is required",
+      status: 400,
+      length: 0,
+    };
+  }
+  if (trimmed.length > maxLength) {
+    return {
+      ok: false,
+      error: `Prompt exceeds maximum length of ${maxLength} characters`,
+      status: 400,
+      length: trimmed.length,
+    };
+  }
+  return {
+    ok: true,
+    value: trimmed,
+  };
+}

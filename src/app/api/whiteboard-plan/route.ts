@@ -6,6 +6,11 @@ import {
 } from "@/lib/agent-genui";
 import { parseAndNormalizeGenUiAppSpec } from "@/lib/genui-engine";
 import {
+  checkRateLimit,
+  getClientIp,
+  validatePromptLength,
+} from "@/lib/rate-limit";
+import {
   DEFAULT_NODE_PARAMS,
   normalizeNodeParams,
   sanitizeNodeId,
@@ -169,16 +174,44 @@ function parseConversationHistory(raw: unknown): ConversationTurn[] {
   return turns;
 }
 
+const PLAN_RATE_LIMIT = 24;
+const PLAN_RATE_WINDOW_MS = 60_000;
+const MAX_PROMPT_LENGTH = 2_000;
+
 export async function POST(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rateLimit = checkRateLimit(`whiteboard-plan:${clientIp}`, {
+    limit: PLAN_RATE_LIMIT,
+    windowMs: PLAN_RATE_WINDOW_MS,
+  });
+
+  if (!rateLimit.ok) {
+    return NextResponse.json(
+      {
+        error: "Rate limit exceeded. Please wait before sending more AI requests.",
+        retryAfterSec: rateLimit.retryAfterSec,
+      },
+      {
+        status: 429,
+        headers: {
+          "Retry-After": String(rateLimit.retryAfterSec),
+          "X-RateLimit-Remaining": "0",
+          "Cache-Control": "no-store",
+        },
+      }
+    );
+  }
+
   try {
     const body = await request.json();
-    const prompt = String(body?.prompt || "").trim();
-    if (!prompt) {
+    const guarded = validatePromptLength(body?.prompt, MAX_PROMPT_LENGTH);
+    if (!guarded.ok) {
       return NextResponse.json(
-        { error: "Prompt is required" },
-        { status: 400 }
+        { error: guarded.error },
+        { status: guarded.status, headers: { "Cache-Control": "no-store" } }
       );
     }
+    const prompt = guarded.value;
 
     const activePoolAddress =
       typeof body?.activePoolAddress === "string"

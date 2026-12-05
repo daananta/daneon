@@ -11,11 +11,14 @@ export async function GET(request: NextRequest) {
   const { pools, source } = await fetchSolanaPools(query, preset);
   const apiMode = getCoinGeckoModeLabel();
 
-  return NextResponse.json({
-    pools,
-    preset,
-    source,
-    apiMode,
-    fetchedAt: new Date().toISOString(),
-  });
+  return NextResponse.json(
+    {
+      pools,
+      preset,
+      source,
+      apiMode,
+      fetchedAt: new Date().toISOString(),
+    },
+    { headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" } }
+  );
 }

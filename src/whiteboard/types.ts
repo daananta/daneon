@@ -78,6 +78,8 @@ export interface WhiteboardNodeItem {
   compareConfig?: MultiCompareNodeConfig;
   whaleConfig?: WhaleCatalystNodeConfig;
   position?: { x: number; y: number };
+  width?: number;
+  height?: number;
 }
 
 export interface WhiteboardEdgeItem {
