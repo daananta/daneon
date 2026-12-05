@@ -16,6 +16,7 @@ import {
   sanitizeNodeId,
 } from "@/whiteboard/layout";
 import type { ExecutionFlowConfig } from "@/lib/execution-flow";
+import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
 import type {
   AgentToolStep,
   WhiteboardGraphState,
@@ -127,6 +128,35 @@ const ConversationTurnSchema = z.object({
   role: z.enum(["user", "assistant"]),
   content: z.string().max(1200),
 });
+
+const DemoHoldingSchema = z.object({
+  mint: z.string().min(1).max(64),
+  symbol: z.string().min(1).max(24),
+  name: z.string().min(1).max(64),
+  decimals: z.number().int().min(0).max(18),
+  amount: z.number().finite().min(0),
+  priceUsd: z.number().finite().min(0),
+  valueUsd: z.number().finite().min(0),
+  tokenProgram: z.enum(["native-sol", "spl-token", "token-2022"]).default("spl-token"),
+});
+
+const DemoPortfolioSchema = z.object({
+  address: z.string().min(1).max(64),
+  rpcSource: z.string().max(48).default("demo-paper-wallet"),
+  fetchedAt: z.string().max(48).default(() => new Date().toISOString()),
+  solBalance: z.number().finite().min(0).default(0),
+  solPriceUsd: z.number().finite().min(0).default(0),
+  totalValueUsd: z.number().finite().min(0),
+  tokenCount: z.number().int().min(0),
+  token2022Count: z.number().int().min(0).default(0),
+  holdings: z.array(DemoHoldingSchema).max(20),
+});
+
+function parseDemoPortfolio(raw: unknown): SolanaWalletPortfolio | null {
+  if (!raw || typeof raw !== "object") return null;
+  const parsed = DemoPortfolioSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
 
 function parseIncomingGraph(
   rawGraph: unknown,
@@ -246,6 +276,11 @@ export async function POST(request: NextRequest) {
     const conversationHistory = parseConversationHistory(
       body?.conversationHistory
     );
+    const walletAddress =
+      typeof body?.walletAddress === "string" && body.walletAddress.trim().length >= 32
+        ? body.walletAddress.trim().slice(0, 64)
+        : null;
+    const demoPortfolio = parseDemoPortfolio(body?.demoPortfolio);
     const wantsStream = body?.stream === true;
 
     if (wantsStream) {
@@ -263,6 +298,8 @@ export async function POST(request: NextRequest) {
               activePoolAddress,
               sessionId,
               conversationHistory,
+              walletAddress,
+              demoPortfolio,
               onTrace: (step: AgentToolStep) => {
                 emit({ type: "trace", step });
               },
@@ -296,6 +333,8 @@ export async function POST(request: NextRequest) {
       activePoolAddress,
       sessionId,
       conversationHistory,
+      walletAddress,
+      demoPortfolio,
     });
 
     return NextResponse.json(result);

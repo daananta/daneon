@@ -1784,6 +1784,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             onClose={() => setRightOpen(false)}
             graph={graph}
             activePoolAddress={activePool?.address ?? activePoolAddress}
+            walletAddress={wallet?.address ?? null}
             externalPromptRequest={externalPromptRequest}
             prefillPrompt={prefillPrompt}
             onPlanApplied={handlePlanApplied}

@@ -1512,6 +1512,7 @@ export function DockviewWorkspace({
             nodeId={node.id}
             pools={pools}
             activePool={activePool}
+            walletAddress={walletAddress}
             aiRunning={aiRunning}
             isPendingAiTarget={pendingAiNodeId === node.id}
             onSelectCoin={(p) => onTransformNewTabToPool(node.id, p)}

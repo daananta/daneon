@@ -1,3 +1,6 @@
+import type { PaperWalletState } from "@/lib/paper-wallet";
+import type { SolanaPool } from "@/lib/types";
+
 export interface SolanaWalletHolding {
   mint: string;
   symbol: string;
@@ -197,4 +200,83 @@ export function buildWalletGenUiPrompt(
       : "";
 
   return `Phân tích danh mục ví Solana ${shortAddr} tổng giá trị ${totalUsdText}${t22Note} gồm: ${holdingsText}. Tạo AI Micro-App mô phỏng Stress-Test sập giá SOL (-50% đến +80%), tính lợi nhuận rải LP + tỷ trọng phòng vệ USDC/Vàng PAXG, ma trận kịch bản lãi/lỗ (USD & VND) và biểu đồ drawdown.`;
+}
+
+export function buildWalletSurgeryPrompt(
+  address: string,
+  label: string,
+  locale: "vi" | "en" = "vi",
+): string {
+  const cleanAddr = address.trim();
+  const displayLabel = label.trim() || shortenSolanaAddress(cleanAddr);
+  if (locale === "en") {
+    return `Run Wallet Surgery on ${displayLabel} (${cleanAddr}): audit Token-2022 bytecode flags, live Jupiter exit slippage, and build a Before → After rebalance simulator with PAXG Gold + USDC.`;
+  }
+  return `Phẫu thuật ví thật ${displayLabel} (${cleanAddr}): kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC.`;
+}
+
+export function buildDemoWalletPortfolioSnapshot(
+  paperWallet: PaperWalletState,
+  pools: SolanaPool[],
+): SolanaWalletPortfolio {
+  const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const SOL_MINT = "So11111111111111111111111111111111111111112";
+  const priceByMint = new Map<string, number>();
+  for (const p of pools) {
+    if (p.baseMint && p.priceUsd > 0 && !priceByMint.has(p.baseMint)) {
+      priceByMint.set(p.baseMint, p.priceUsd);
+    }
+  }
+
+  const holdings: SolanaWalletHolding[] = [];
+  let solBalance = 0;
+  const solPriceUsd = priceByMint.get(SOL_MINT) ?? 0;
+
+  if (paperWallet.usdcBalance > 0.01) {
+    holdings.push({
+      mint: USDC_MINT,
+      symbol: "USDC",
+      name: "USD Coin",
+      decimals: 6,
+      amount: Number(paperWallet.usdcBalance.toFixed(4)),
+      priceUsd: 1,
+      valueUsd: Number(paperWallet.usdcBalance.toFixed(2)),
+      tokenProgram: "spl-token",
+    });
+  }
+
+  for (const pos of Object.values(paperWallet.positions)) {
+    if (!pos || pos.amount <= 1e-8) continue;
+    const livePrice = priceByMint.get(pos.mint) ?? pos.lastPriceUsd ?? pos.avgEntryPriceUsd;
+    const valueUsd = Number((pos.amount * livePrice).toFixed(2));
+    if (valueUsd <= 0.01) continue;
+    if (pos.mint === SOL_MINT) solBalance = pos.amount;
+    holdings.push({
+      mint: pos.mint,
+      symbol: pos.symbol,
+      name: pos.symbol,
+      decimals: pos.decimals || 6,
+      amount: Number(pos.amount.toFixed(6)),
+      priceUsd: livePrice,
+      valueUsd,
+      tokenProgram: pos.mint === SOL_MINT ? "native-sol" : "spl-token",
+    });
+  }
+
+  holdings.sort((a, b) => b.valueUsd - a.valueUsd);
+  const totalValueUsd = Number(
+    holdings.reduce((acc, h) => acc + h.valueUsd, 0).toFixed(2),
+  );
+
+  return {
+    address: "DemoWallet1111111111111111111111111111111111",
+    rpcSource: "demo-paper-wallet",
+    fetchedAt: new Date().toISOString(),
+    solBalance,
+    solPriceUsd,
+    totalValueUsd,
+    tokenCount: holdings.length,
+    token2022Count: 0,
+    holdings,
+  };
 }

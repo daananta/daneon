@@ -97,8 +97,12 @@ export function GenUiPanel({
         return val;
       }
     }
+    const computedShift = evaluatedComputed.shiftUsd;
+    if (typeof computedShift === "number" && Number.isFinite(computedShift) && computedShift >= 1) {
+      return Math.round(computedShift);
+    }
     return null;
-  }, [effectiveSpec.inputs, values]);
+  }, [effectiveSpec.inputs, values, evaluatedComputed.shiftUsd]);
 
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
     const list: ProvenancePopoverSource[] = [
@@ -242,6 +246,8 @@ export function GenUiPanel({
           mode="expanded"
           onChangeValue={onChangeValue}
           onResetValues={onResetValues}
+          onApplyAmountToSwap={onApplyAmountToSwap}
+          onOpenExecutionFlow={onOpenExecutionFlow}
         />
       </div>
     </div>

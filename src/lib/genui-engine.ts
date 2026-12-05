@@ -1,5 +1,17 @@
 import { z } from "zod";
+import {
+  evaluateHistoricalBacktest,
+  type EvaluatedHistoricalBacktestWidget,
+  type HistoricalCandlePoint,
+  type HistoricalGoldPoint,
+} from "@/lib/genui/historical-backtest";
 import type { SolanaPool } from "@/lib/types";
+
+export type {
+  EvaluatedHistoricalBacktestWidget,
+  HistoricalCandlePoint,
+  HistoricalGoldPoint,
+};
 
 // 1. Safe Recursive-Descent Formula Evaluator (zero eval / zero new Function)
 
@@ -357,6 +369,75 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
       color: GenUiColorSchema.optional(),
     })).min(1).max(8),
   }),
+  z.object({
+    type: z.literal("historical-backtest"),
+    title: z.string().min(1).max(80),
+    strategy: z.enum(["clmm-lp", "spot-lp-hedge", "dca", "wallet-rebalance"]),
+    symbol: z.string().min(1).max(16),
+    source: z.string().max(48).optional(),
+    capitalVar: z.string().max(40).optional(),
+    rangeVar: z.string().max(40).optional(),
+    lowerRangeVar: z.string().max(40).optional(),
+    upperRangeVar: z.string().max(40).optional(),
+    baseAprVar: z.string().max(40).optional(),
+    hedgeWeightVar: z.string().max(40).optional(),
+    lpWeightVar: z.string().max(40).optional(),
+    goldShareVar: z.string().max(40).optional(),
+    goldShareOfHedge: z.number().min(0).max(1).optional(),
+    riskyBeforeUsd: z.number().finite().min(0).optional(),
+    goldBeforeUsd: z.number().finite().min(0).optional(),
+    stableBeforeUsd: z.number().finite().min(0).optional(),
+    strategyLabel: z.string().max(60).optional(),
+    benchmarkLabel: z.string().max(60).optional(),
+    candles: z.array(z.object({
+      t: z.number().finite(),
+      d: z.string().max(20),
+      c: z.number().finite().positive(),
+      h: z.number().finite().positive().optional(),
+      l: z.number().finite().positive().optional(),
+    })).min(3).max(120),
+    goldCandles: z.array(z.object({
+      t: z.number().finite(),
+      c: z.number().finite().positive(),
+    })).max(120).optional(),
+  }),
+  z.object({
+    type: z.literal("strategy-cards"),
+    title: z.string().min(1).max(80),
+    options: z.array(z.object({
+      id: z.string().min(1).max(32),
+      tier: z.enum(["safe", "balanced", "yield"]),
+      name: z.string().min(1).max(48),
+      tagline: z.string().min(1).max(110),
+      poolsSummary: z.string().min(1).max(120),
+      allocationFormula: z.string().max(300).optional(),
+      lpWeightFormula: z.string().min(1).max(300),
+      goldWeightFormula: z.string().min(1).max(300),
+      usdcWeightFormula: z.string().min(1).max(300),
+      expectedYieldUsdFormula: z.string().min(1).max(300),
+      effectiveAprFormula: z.string().min(1).max(300),
+      crashLossUsdFormula: z.string().min(1).max(300),
+      withinBudgetFormula: z.string().min(1).max(300),
+      swapAmountUsdFormula: z.string().min(1).max(300),
+      targetPoolAddress: z.string().max(80).optional(),
+    })).min(2).max(4),
+  }),
+  z.object({
+    type: z.literal("holdings-audit"),
+    title: z.string().min(1).max(80),
+    walletLabel: z.string().max(60).optional(),
+    items: z.array(z.object({
+      symbol: z.string().min(1).max(20),
+      mint: z.string().max(64).optional(),
+      valueUsd: z.number().finite().min(0),
+      weightPct: z.number().finite().min(0).max(100),
+      bucket: z.enum(["risky", "gold", "stable"]),
+      tokenProgram: z.enum(["native-sol", "spl-token", "token-2022"]),
+      exitSlippagePct: z.number().finite().nullable(),
+      riskLevel: z.enum(["danger", "warning", "ok"]),
+      flags: z.array(z.string().max(60)).max(5),
+    })).min(1).max(10),
+  }),
 ]);
 export type GenUiWidgetSpec = z.infer<typeof GenUiWidgetSpecSchema>;
 
@@ -538,6 +619,173 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
       return [{ label: label.slice(0, 60), formula: formula.slice(0, 500), format: normFmt(it.format), color: normColor(it.color) }];
     }).slice(0, 8);
     return title && items.length ? { type: "breakdown", title: title.slice(0, 80), items } : null;
+  }
+  if (type === "historical-backtest" && Array.isArray(raw.candles)) {
+    const title = str(raw.title);
+    const symbol = str(raw.symbol, "SOL").slice(0, 16);
+    const stratRaw = str(raw.strategy);
+    const strategy =
+      stratRaw === "spot-lp-hedge" ||
+      stratRaw === "dca" ||
+      stratRaw === "wallet-rebalance"
+        ? stratRaw
+        : "clmm-lp";
+    const candles = raw.candles
+      .filter(isRec)
+      .flatMap((c) => {
+        const t = num(c.t, NaN);
+        const close = num(c.c, NaN);
+        const d = str(c.d);
+        if (!Number.isFinite(t) || !Number.isFinite(close) || close <= 0 || !d) return [];
+        const h = optNum(c.h);
+        const l = optNum(c.l);
+        return [{
+          t,
+          d: d.slice(0, 20),
+          c: close,
+          ...(h !== undefined && h > 0 ? { h } : {}),
+          ...(l !== undefined && l > 0 ? { l } : {}),
+        }];
+      })
+      .slice(0, 120);
+    if (!title || candles.length < 3) return null;
+    const goldCandles = Array.isArray(raw.goldCandles)
+      ? raw.goldCandles
+          .filter(isRec)
+          .flatMap((g) => {
+            const t = num(g.t, NaN);
+            const close = num(g.c, NaN);
+            return Number.isFinite(t) && Number.isFinite(close) && close > 0
+              ? [{ t, c: close }]
+              : [];
+          })
+          .slice(0, 120)
+      : undefined;
+    const goldShare = optNum(raw.goldShareOfHedge);
+    return {
+      type: "historical-backtest",
+      title: title.slice(0, 80),
+      strategy,
+      symbol,
+      source: str(raw.source).slice(0, 48) || undefined,
+      capitalVar: sanitizeKey(raw.capitalVar, "") || undefined,
+      rangeVar: sanitizeKey(raw.rangeVar, "") || undefined,
+      lowerRangeVar: sanitizeKey(raw.lowerRangeVar, "") || undefined,
+      upperRangeVar: sanitizeKey(raw.upperRangeVar, "") || undefined,
+      baseAprVar: sanitizeKey(raw.baseAprVar, "") || undefined,
+      hedgeWeightVar: sanitizeKey(raw.hedgeWeightVar, "") || undefined,
+      lpWeightVar: sanitizeKey(raw.lpWeightVar, "") || undefined,
+      goldShareVar: sanitizeKey(raw.goldShareVar, "") || undefined,
+      goldShareOfHedge:
+        goldShare !== undefined ? Math.min(1, Math.max(0, goldShare)) : undefined,
+      riskyBeforeUsd: optNum(raw.riskyBeforeUsd),
+      goldBeforeUsd: optNum(raw.goldBeforeUsd),
+      stableBeforeUsd: optNum(raw.stableBeforeUsd),
+      strategyLabel: str(raw.strategyLabel).slice(0, 60) || undefined,
+      benchmarkLabel: str(raw.benchmarkLabel).slice(0, 60) || undefined,
+      candles,
+      ...(goldCandles && goldCandles.length >= 2 ? { goldCandles } : {}),
+    };
+  }
+  if (type === "strategy-cards" && Array.isArray(raw.options)) {
+    const title = str(raw.title);
+    const options = raw.options
+      .filter(isRec)
+      .flatMap((o, idx) => {
+        const name = str(o.name);
+        const tagline = str(o.tagline, name);
+        const poolsSummary = str(o.poolsSummary);
+        const lpWeightFormula = str(o.lpWeightFormula);
+        const goldWeightFormula = str(o.goldWeightFormula);
+        const usdcWeightFormula = str(o.usdcWeightFormula);
+        const expectedYieldUsdFormula = str(o.expectedYieldUsdFormula);
+        const effectiveAprFormula = str(o.effectiveAprFormula);
+        const crashLossUsdFormula = str(o.crashLossUsdFormula);
+        const withinBudgetFormula = str(o.withinBudgetFormula);
+        const swapAmountUsdFormula = str(o.swapAmountUsdFormula);
+        if (
+          !name ||
+          !poolsSummary ||
+          !lpWeightFormula ||
+          !goldWeightFormula ||
+          !usdcWeightFormula ||
+          !expectedYieldUsdFormula ||
+          !effectiveAprFormula ||
+          !crashLossUsdFormula ||
+          !withinBudgetFormula ||
+          !swapAmountUsdFormula
+        ) {
+          return [];
+        }
+        const tr = str(o.tier);
+        const tier: "safe" | "balanced" | "yield" =
+          tr === "safe" || tr === "yield" ? tr : "balanced";
+        return [{
+          id: sanitizeKey(o.id, `opt_${idx}`),
+          tier,
+          name: name.slice(0, 48),
+          tagline: tagline.slice(0, 110),
+          poolsSummary: poolsSummary.slice(0, 120),
+          allocationFormula: str(o.allocationFormula).slice(0, 300) || undefined,
+          lpWeightFormula: lpWeightFormula.slice(0, 300),
+          goldWeightFormula: goldWeightFormula.slice(0, 300),
+          usdcWeightFormula: usdcWeightFormula.slice(0, 300),
+          expectedYieldUsdFormula: expectedYieldUsdFormula.slice(0, 300),
+          effectiveAprFormula: effectiveAprFormula.slice(0, 300),
+          crashLossUsdFormula: crashLossUsdFormula.slice(0, 300),
+          withinBudgetFormula: withinBudgetFormula.slice(0, 300),
+          swapAmountUsdFormula: swapAmountUsdFormula.slice(0, 300),
+          targetPoolAddress: str(o.targetPoolAddress).slice(0, 80) || undefined,
+        }];
+      })
+      .slice(0, 4);
+    return title && options.length >= 2
+      ? { type: "strategy-cards", title: title.slice(0, 80), options }
+      : null;
+  }
+  if (type === "holdings-audit" && Array.isArray(raw.items)) {
+    const title = str(raw.title);
+    const items = raw.items
+      .filter(isRec)
+      .flatMap((it) => {
+        const symbol = str(it.symbol);
+        if (!symbol) return [];
+        const bucketRaw = str(it.bucket);
+        const bucket: "risky" | "gold" | "stable" =
+          bucketRaw === "gold" || bucketRaw === "stable" ? bucketRaw : "risky";
+        const progRaw = str(it.tokenProgram);
+        const tokenProgram: "native-sol" | "spl-token" | "token-2022" =
+          progRaw === "native-sol" || progRaw === "token-2022"
+            ? progRaw
+            : "spl-token";
+        const rlRaw = str(it.riskLevel);
+        const riskLevel: "danger" | "warning" | "ok" =
+          rlRaw === "danger" || rlRaw === "warning" ? rlRaw : "ok";
+        const slip = it.exitSlippagePct === null ? null : optNum(it.exitSlippagePct) ?? null;
+        const flags = Array.isArray(it.flags)
+          ? it.flags.map((f) => str(f).slice(0, 60)).filter(Boolean).slice(0, 5)
+          : [];
+        return [{
+          symbol: symbol.slice(0, 20),
+          mint: str(it.mint).slice(0, 64) || undefined,
+          valueUsd: Math.max(0, num(it.valueUsd, 0)),
+          weightPct: Math.min(100, Math.max(0, num(it.weightPct, 0))),
+          bucket,
+          tokenProgram,
+          exitSlippagePct: slip,
+          riskLevel,
+          flags,
+        }];
+      })
+      .slice(0, 10);
+    return title && items.length > 0
+      ? {
+          type: "holdings-audit",
+          title: title.slice(0, 80),
+          walletLabel: str(raw.walletLabel).slice(0, 60) || undefined,
+          items,
+        }
+      : null;
   }
   return null;
 }
@@ -764,9 +1012,51 @@ export interface EvaluatedBreakdownWidget {
   type: "breakdown"; title: string; totalAbs: number;
   items: Array<{ label: string; value: number; formatted: string; format: GenUiValueFormat; sharePct: number; color: GenUiColor }>;
 }
+export interface EvaluatedStrategyCardOption {
+  id: string;
+  tier: "safe" | "balanced" | "yield";
+  name: string;
+  tagline: string;
+  poolsSummary: string;
+  lpWeightPct: number;
+  goldWeightPct: number;
+  usdcWeightPct: number;
+  expectedYieldUsd: number;
+  expectedYieldFormatted: string;
+  effectiveAprPct: number;
+  effectiveAprFormatted: string;
+  crashLossUsd: number;
+  crashLossFormatted: string;
+  withinBudget: boolean;
+  swapAmountUsd: number;
+  targetPoolAddress?: string;
+}
+export interface EvaluatedStrategyCardsWidget {
+  type: "strategy-cards";
+  title: string;
+  options: EvaluatedStrategyCardOption[];
+}
+export interface EvaluatedHoldingsAuditWidget {
+  type: "holdings-audit";
+  title: string;
+  walletLabel?: string;
+  items: Array<{
+    symbol: string;
+    mint?: string;
+    valueUsd: number;
+    valueFormatted: string;
+    weightPct: number;
+    bucket: "risky" | "gold" | "stable";
+    tokenProgram: "native-sol" | "spl-token" | "token-2022";
+    exitSlippagePct: number | null;
+    riskLevel: "danger" | "warning" | "ok";
+    flags: string[];
+  }>;
+}
 export type EvaluatedGenUiWidget =
   | EvaluatedKpiGridWidget | EvaluatedAlertWidget | EvaluatedGaugeWidget
-  | EvaluatedScenarioTableWidget | EvaluatedChartWidget | EvaluatedBreakdownWidget;
+  | EvaluatedScenarioTableWidget | EvaluatedChartWidget | EvaluatedBreakdownWidget
+  | EvaluatedHistoricalBacktestWidget | EvaluatedStrategyCardsWidget | EvaluatedHoldingsAuditWidget;
 
 export interface EvaluatedGenUiApp {
   values: Record<string, number>;
@@ -912,6 +1202,49 @@ export function evaluateGenUiApp(
       widgets.push({
         type: "breakdown", title: w.title, totalAbs,
         items: raw.map((it) => ({ ...it, formatted: formatGenUiValue(it.value, it.format), sharePct: totalAbs > 0 ? (Math.abs(it.value) / totalAbs) * 100 : 0 })),
+      });
+    } else if (w.type === "historical-backtest") {
+      widgets.push(evaluateHistoricalBacktest(w, scope));
+    } else if (w.type === "strategy-cards") {
+      const options = w.options.map((o) => {
+        const lpWeightPct = Math.min(100, Math.max(0, ev(`strategy.${o.id}.lp`, o.lpWeightFormula, scope)));
+        const goldWeightPct = Math.min(100, Math.max(0, ev(`strategy.${o.id}.gold`, o.goldWeightFormula, scope)));
+        const usdcWeightPct = Math.min(100, Math.max(0, ev(`strategy.${o.id}.usdc`, o.usdcWeightFormula, scope)));
+        const expectedYieldUsd = ev(`strategy.${o.id}.yield`, o.expectedYieldUsdFormula, scope);
+        const effectiveAprPct = ev(`strategy.${o.id}.apr`, o.effectiveAprFormula, scope);
+        const crashLossUsd = ev(`strategy.${o.id}.loss`, o.crashLossUsdFormula, scope);
+        const withinBudget = ev(`strategy.${o.id}.budget`, o.withinBudgetFormula, scope) !== 0;
+        const swapAmountUsd = Math.max(0, ev(`strategy.${o.id}.swap`, o.swapAmountUsdFormula, scope));
+        return {
+          id: o.id,
+          tier: o.tier,
+          name: o.name,
+          tagline: o.tagline,
+          poolsSummary: o.poolsSummary,
+          lpWeightPct,
+          goldWeightPct,
+          usdcWeightPct,
+          expectedYieldUsd,
+          expectedYieldFormatted: formatGenUiValue(expectedYieldUsd, "usd_signed"),
+          effectiveAprPct,
+          effectiveAprFormatted: formatGenUiValue(effectiveAprPct, "pct"),
+          crashLossUsd,
+          crashLossFormatted: formatGenUiValue(crashLossUsd, "usd_signed"),
+          withinBudget,
+          swapAmountUsd,
+          targetPoolAddress: o.targetPoolAddress,
+        };
+      });
+      widgets.push({ type: "strategy-cards", title: w.title, options });
+    } else if (w.type === "holdings-audit") {
+      widgets.push({
+        type: "holdings-audit",
+        title: w.title,
+        walletLabel: w.walletLabel,
+        items: w.items.map((it) => ({
+          ...it,
+          valueFormatted: formatGenUiValue(it.valueUsd, "usd"),
+        })),
       });
     }
   }

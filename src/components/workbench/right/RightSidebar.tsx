@@ -18,6 +18,7 @@ export interface RightSidebarProps {
   onClose: () => void;
   graph: WhiteboardGraphState;
   activePoolAddress: string;
+  walletAddress?: string | null;
   externalPromptRequest?: { text: string; seq: number } | null;
   externalPrompt?: { id: number; text: string } | null;
   prefillPrompt?: { id: number; text: string } | null;
@@ -31,6 +32,7 @@ export function RightSidebar({
   onClose,
   graph,
   activePoolAddress,
+  walletAddress = null,
   externalPromptRequest,
   externalPrompt,
   prefillPrompt,
@@ -106,6 +108,7 @@ export function RightSidebar({
         visible={open}
         graph={graph}
         activePoolAddress={activePoolAddress}
+        walletAddress={walletAddress}
         externalPromptRequest={externalPromptRequest}
         externalPrompt={externalPrompt}
         prefillPrompt={prefillPrompt}

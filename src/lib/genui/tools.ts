@@ -17,15 +17,20 @@ import {
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
 import {
+  computeClmmSmoothEffectiveApr,
   computeQuantMath,
   type QuantMathInput,
   type QuantMathMode,
 } from "@/lib/harness/quant-calculator";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
 import { recordSessionCalculation } from "@/lib/harness/session-store";
+import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
+import { runWalletSurgeryAudit } from "@/lib/solana-wallet-surgery";
 import { clamp, isRwaTokenSymbol } from "./intent";
 import type {
   GatheredEvidence,
+  MultiPoolScanCandidate,
+  MultiPoolScanEvidence,
   OpenAiToolCall,
   VolatilityAnalysis,
 } from "./types";
@@ -479,6 +484,14 @@ export class AgentToolRunner {
     const analysis = computeVolatilityFromCandles(args.poolAddress, spot, candles, source);
 
     this.evidence.volatility = analysis;
+    this.evidence.ohlcvCandles = candles.map((c) => ({
+      t: c.timestamp,
+      d: c.dateLabel,
+      c: c.close,
+      h: c.high,
+      l: c.low,
+    }));
+    this.evidence.ohlcvSource = source;
 
     this.finishStep(
       step,
@@ -489,6 +502,247 @@ export class AgentToolRunner {
       ...analysis,
       capitalUsd: args.capitalUsd ?? 5000,
     };
+  }
+
+  async scanMultiPoolStrategies(args: {
+    capitalUsd?: number;
+    maxLossUsd?: number;
+    horizonDays?: number;
+  }): Promise<MultiPoolScanEvidence> {
+    const capitalUsd = Math.max(250, Math.round(args.capitalUsd ?? 3_000));
+    const step = this.startStep(
+      "scan_multi_pool_strategies",
+      "CoinGecko Pro + Jupiter: Scanning Crypto & RWA Solana pools with 90d OHLCV"
+    );
+
+    const [topRes, rwaRes] = await Promise.all([
+      fetchSolanaPools("", "top-solana"),
+      fetchSolanaPools("", "rwa"),
+    ]);
+
+    const allRaw = [...topRes.pools, ...rwaRes.pools];
+    const cleanTop = topRes.pools.filter(
+      (p) =>
+        !(p.suspiciousFlags && p.suspiciousFlags.length > 0) &&
+        p.reserveUsd >= 350_000 &&
+        p.healthScore >= 60,
+    );
+    const cleanRwa = rwaRes.pools.filter(
+      (p) =>
+        !(p.suspiciousFlags && p.suspiciousFlags.length > 0) &&
+        p.reserveUsd >= 150_000,
+    );
+    const filteredOutCount = Math.max(
+      0,
+      allRaw.length - (cleanTop.length + cleanRwa.length),
+    );
+
+    cachePools([...cleanTop, ...cleanRwa]);
+
+    const solPool =
+      cleanTop.find(
+        (p) =>
+          p.baseSymbol.toUpperCase() === "SOL" &&
+          ["USDC", "USDT", "PYUSD"].includes(p.quoteSymbol.toUpperCase()),
+      ) ??
+      cleanTop[0] ??
+      topRes.pools[0];
+
+    const secondaryPool =
+      cleanTop.find(
+        (p) =>
+          p.address !== solPool.address &&
+          !["SOL", "WSOL", "USDC", "USDT", "PYUSD"].includes(
+            p.baseSymbol.toUpperCase(),
+          ) &&
+          ["USDC", "SOL", "USDT"].includes(p.quoteSymbol.toUpperCase()),
+      ) ?? null;
+
+    const goldPool =
+      cleanRwa.find((p) => p.baseSymbol.toUpperCase() === "PAXG") ?? null;
+    const equityPool =
+      cleanRwa.find((p) => p.baseSymbol.toUpperCase() === "NVDAX") ?? null;
+
+    const [solOhlcv, secOhlcv, goldOhlcv, jupBundle] = await Promise.all([
+      fetchPoolOhlcv90d(solPool.address, solPool.priceUsd),
+      secondaryPool
+        ? fetchPoolOhlcv90d(secondaryPool.address, secondaryPool.priceUsd)
+        : Promise.resolve({ candles: [], source: "fallback" as const }),
+      goldPool
+        ? fetchPoolOhlcv90d(goldPool.address, goldPool.priceUsd)
+        : Promise.resolve({ candles: [], source: "fallback" as const }),
+      fetchJupiterLiveQuote({
+        outputMint: solPool.baseMint,
+        amountUsd: capitalUsd,
+        poolReserveUsd: solPool.reserveUsd,
+        feeBps: solPool.feeTierBps,
+      }),
+    ]);
+
+    const buildCandidate = (
+      pool: SolanaPool,
+      category: MultiPoolScanCandidate["category"],
+      candles: Array<{ close: number }>,
+      source: string,
+    ): MultiPoolScanCandidate => {
+      const vol = computeVolatilityFromCandles(
+        pool.address,
+        pool.priceUsd,
+        candles,
+        source,
+      );
+      const baseApr = Math.max(12, Math.min(pool.estimatedBaseApr || 45, 450));
+      const wide = computeClmmSmoothEffectiveApr({
+        spotPrice: pool.priceUsd,
+        lowerPrice: pool.priceUsd * 0.65,
+        upperPrice: pool.priceUsd * 1.35,
+        baseAprPct: baseApr,
+      }).effectiveAprPct;
+      const mid = computeClmmSmoothEffectiveApr({
+        spotPrice: pool.priceUsd,
+        lowerPrice: pool.priceUsd * 0.78,
+        upperPrice: pool.priceUsd * 1.22,
+        baseAprPct: baseApr,
+      }).effectiveAprPct;
+      const tight = computeClmmSmoothEffectiveApr({
+        spotPrice: pool.priceUsd,
+        lowerPrice: pool.priceUsd * 0.88,
+        upperPrice: pool.priceUsd * 1.12,
+        baseAprPct: baseApr,
+      }).effectiveAprPct;
+
+      return {
+        pool,
+        category,
+        sigmaAnnualPct: vol.sigmaAnnualPct,
+        maxDrawdown90dPct: vol.maxDrawdown90dPct,
+        smoothAprWidePct: Number(wide.toFixed(1)),
+        smoothAprMidPct: Number(mid.toFixed(1)),
+        smoothAprTightPct: Number(tight.toFixed(1)),
+      };
+    };
+
+    const primaryCrypto = buildCandidate(
+      solPool,
+      "crypto-major",
+      solOhlcv.candles,
+      solOhlcv.source,
+    );
+    const secondaryCrypto = secondaryPool
+      ? buildCandidate(
+          secondaryPool,
+          "crypto-eco",
+          secOhlcv.candles,
+          secOhlcv.source,
+        )
+      : null;
+    const goldRwa = goldPool
+      ? buildCandidate(goldPool, "rwa-gold", goldOhlcv.candles, goldOhlcv.source)
+      : null;
+    const equityRwa = equityPool
+      ? buildCandidate(equityPool, "rwa-equity", [], "fallback")
+      : null;
+
+    const solCandles90d = solOhlcv.candles.map((c) => ({
+      t: c.timestamp,
+      d: c.dateLabel,
+      c: c.close,
+      h: c.high,
+      l: c.low,
+    }));
+    const goldCandles90d = goldOhlcv.candles.map((c) => ({
+      t: c.timestamp,
+      c: c.close,
+    }));
+
+    const scan: MultiPoolScanEvidence = {
+      primaryCrypto,
+      secondaryCrypto,
+      goldRwa,
+      equityRwa,
+      scannedCount: allRaw.length,
+      filteredOutCount,
+      jupiterSlippagePct: Number(
+        (jupBundle.quote.jupiterPriceImpactPct ?? 0).toFixed(3),
+      ),
+      solCandles90d,
+      goldCandles90d,
+      ohlcvSource: solOhlcv.source,
+    };
+
+    this.evidence.primaryPool = solPool;
+    this.evidence.pools = cleanTop.length > 0 ? cleanTop : topRes.pools;
+    this.evidence.volatility = computeVolatilityFromCandles(
+      solPool.address,
+      solPool.priceUsd,
+      solOhlcv.candles,
+      solOhlcv.source,
+    );
+    this.evidence.ohlcvCandles = solCandles90d;
+    this.evidence.ohlcvSource = solOhlcv.source;
+    this.evidence.goldOhlcvCandles = goldCandles90d;
+    this.evidence.jupiter = { ...jupBundle, recommendedSplits: 1 };
+    this.evidence.multiPoolScan = scan;
+
+    const scannedLabels = [
+      `${primaryCrypto.pool.baseSymbol}/${primaryCrypto.pool.quoteSymbol}`,
+      secondaryCrypto
+        ? `${secondaryCrypto.pool.baseSymbol}/${secondaryCrypto.pool.quoteSymbol}`
+        : null,
+      goldRwa ? "PAXG Gold" : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    this.finishStep(
+      step,
+      `Scanned ${allRaw.length} pools (filtered ${filteredOutCount} risky) → ${scannedLabels} · 90d σ=${primaryCrypto.sigmaAnnualPct}% · Jupiter ${scan.jupiterSlippagePct}%`,
+    );
+
+    return scan;
+  }
+
+  async auditWalletSurgery(args: {
+    address?: string;
+    label?: string;
+    portfolioOverride?: SolanaWalletPortfolio | null;
+  }) {
+    const targetLabel =
+      args.label ||
+      (args.portfolioOverride
+        ? "Ví Demo $1K"
+        : args.address === "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY"
+          ? "toly.sol"
+          : args.address
+            ? `${args.address.slice(0, 4)}…${args.address.slice(-4)}`
+            : "toly.sol");
+
+    const step = this.startStep(
+      "audit_wallet_surgery",
+      `Solana RPC + CoinGecko Pro + Jupiter: Auditing ${targetLabel} holdings, Token-2022 & exit slippage`,
+    );
+
+    const report = await runWalletSurgeryAudit({
+      address: args.address,
+      label: targetLabel,
+      portfolioOverride: args.portfolioOverride,
+    });
+
+    this.evidence.walletSurgery = report;
+    if (report.solCandles90d.length >= 3) {
+      this.evidence.ohlcvCandles = report.solCandles90d;
+      this.evidence.ohlcvSource = "coingecko-pro";
+    }
+    if (report.goldCandles90d.length >= 2) {
+      this.evidence.goldOhlcvCandles = report.goldCandles90d;
+    }
+
+    this.finishStep(
+      step,
+      `${report.label}: ${formatUsdCompact(report.totalValueUsd)} across ${report.tokenCount} tokens · Risky ${report.riskySharePct.toFixed(0)}% · ${report.token2022Count} Token-2022 · ${report.redFlagCount} alerts`,
+    );
+
+    return report;
   }
 
   runQuantMath(args: QuantMathInput): Record<string, unknown> {
@@ -688,6 +942,44 @@ export const AGENT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "scan_multi_pool_strategies",
+      description:
+        "Scan live CoinGecko Pro top-solana and RWA (PAXG Gold, NVDAx) pools in parallel, filter out risky/spoof tokens, fetch 90-day OHLCV candles and live Jupiter slippage, and return calibrated metrics for 3 loss-budget strategies (Safe / Balanced / Yield).",
+      parameters: {
+        type: "object",
+        properties: {
+          capitalUsd: {
+            type: "number",
+            description: "Total user capital in USD (e.g. 3000).",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "audit_wallet_surgery",
+      description:
+        "Audit a real Solana wallet (or Demo wallet) via Solana Mainnet RPC + CoinGecko Pro + Jupiter v1: inspect holdings, Token-2022 bytecode flags (PermanentDelegate, Mint/Freeze Authority, TransferFee), live exit slippage, and 90d historical candles for Before->After rebalance.",
+      parameters: {
+        type: "object",
+        properties: {
+          address: {
+            type: "string",
+            description: "Solana wallet public key address (defaults to toly.sol if omitted).",
+          },
+          label: {
+            type: "string",
+            description: "Human-readable label for the wallet (e.g. toly.sol).",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "verify_formula_spec",
       description:
         "Run the 5-stage AST boundary & %-scale verifier on a draft GenUiAppSpec JSON before emitting your final answer. Catches missing '/ 100' scaling, divide-by-zero at min bounds, NaN/Infinity, and constant/dead KPIs.",
@@ -791,6 +1083,63 @@ export async function executeToolCall(
           goldWeightPct: numOpt("goldWeightPct"),
           usdcWeightPct: numOpt("usdcWeightPct"),
         });
+      }
+
+      case "scan_multi_pool_strategies": {
+        const scan = await runner.scanMultiPoolStrategies({
+          capitalUsd:
+            typeof args.capitalUsd === "number" && Number.isFinite(args.capitalUsd)
+              ? args.capitalUsd
+              : 3_000,
+        });
+        return {
+          scannedCount: scan.scannedCount,
+          filteredOutCount: scan.filteredOutCount,
+          jupiterSlippagePct: scan.jupiterSlippagePct,
+          primaryCrypto: {
+            symbol: scan.primaryCrypto.pool.baseSymbol,
+            priceUsd: scan.primaryCrypto.pool.priceUsd,
+            tvlUsd: scan.primaryCrypto.pool.reserveUsd,
+            sigmaAnnualPct: scan.primaryCrypto.sigmaAnnualPct,
+            smoothAprWidePct: scan.primaryCrypto.smoothAprWidePct,
+            smoothAprMidPct: scan.primaryCrypto.smoothAprMidPct,
+            smoothAprTightPct: scan.primaryCrypto.smoothAprTightPct,
+          },
+          secondaryCrypto: scan.secondaryCrypto
+            ? {
+                symbol: scan.secondaryCrypto.pool.baseSymbol,
+                priceUsd: scan.secondaryCrypto.pool.priceUsd,
+                tvlUsd: scan.secondaryCrypto.pool.reserveUsd,
+                smoothAprMidPct: scan.secondaryCrypto.smoothAprMidPct,
+              }
+            : null,
+          goldRwa: scan.goldRwa
+            ? {
+                symbol: scan.goldRwa.pool.baseSymbol,
+                priceUsd: scan.goldRwa.pool.priceUsd,
+                tvlUsd: scan.goldRwa.pool.reserveUsd,
+              }
+            : null,
+          candlesCount: scan.solCandles90d.length,
+        };
+      }
+
+      case "audit_wallet_surgery": {
+        const report = await runner.auditWalletSurgery({
+          address: typeof args.address === "string" ? args.address : undefined,
+          label: typeof args.label === "string" ? args.label : undefined,
+        });
+        return {
+          label: report.label,
+          address: report.address,
+          totalValueUsd: report.totalValueUsd,
+          riskySharePct: report.riskySharePct,
+          tokenCount: report.tokenCount,
+          token2022Count: report.token2022Count,
+          redFlagCount: report.redFlagCount,
+          topRiskSymbol: report.topRiskSymbol,
+          maxExitSlippagePct: report.maxExitSlippagePct,
+        };
       }
 
       case "verify_formula_spec": {

@@ -119,6 +119,19 @@ function collectSpecFormulas(spec: GenUiAppSpec): FormulaRecord[] {
           targetIsPct: it.format === "pct" || it.format === "pct_signed",
         });
       }
+    } else if (w.type === "strategy-cards") {
+      for (const opt of w.options) {
+        out.push(
+          { label: `strategy.${opt.id}.lpWeight`, formula: opt.lpWeightFormula, targetIsPct: true },
+          { label: `strategy.${opt.id}.goldWeight`, formula: opt.goldWeightFormula, targetIsPct: true },
+          { label: `strategy.${opt.id}.usdcWeight`, formula: opt.usdcWeightFormula, targetIsPct: true },
+          { label: `strategy.${opt.id}.expectedYieldUsd`, formula: opt.expectedYieldUsdFormula, targetIsPct: false },
+          { label: `strategy.${opt.id}.effectiveApr`, formula: opt.effectiveAprFormula, targetIsPct: true },
+          { label: `strategy.${opt.id}.crashLossUsd`, formula: opt.crashLossUsdFormula, targetIsPct: false },
+          { label: `strategy.${opt.id}.withinBudget`, formula: opt.withinBudgetFormula, targetIsPct: false },
+          { label: `strategy.${opt.id}.swapAmountUsd`, formula: opt.swapAmountUsdFormula, targetIsPct: false },
+        );
+      }
     }
   }
   return out;
@@ -1045,6 +1058,36 @@ export function verifyGenUiSpecMath(
               break;
             }
           }
+        }
+      } else if (w.type === "strategy-cards") {
+        for (const opt of w.options) {
+          const vals = [
+            opt.lpWeightPct,
+            opt.goldWeightPct,
+            opt.usdcWeightPct,
+            opt.expectedYieldUsd,
+            opt.effectiveAprPct,
+            opt.crashLossUsd,
+            opt.swapAmountUsd,
+          ];
+          kpiVals.push(opt.expectedYieldUsd, opt.crashLossUsd);
+          if (vals.some((v) => !Number.isFinite(v) || Math.abs(v) > MAX_ABS_VALUE)) {
+            failedChecks.add(5);
+            issues.push(`Sanity bound exceeded in strategy card '${opt.name}' at [${vec.name}]`);
+          }
+        }
+      } else if (w.type === "historical-backtest") {
+        if (
+          !Number.isFinite(w.netReturnUsd) ||
+          !Number.isFinite(w.maxDrawdownPct) ||
+          w.inRangePct < 0 ||
+          w.inRangePct > 100.01 ||
+          w.maxDrawdownPct > 0.01
+        ) {
+          failedChecks.add(5);
+          issues.push(
+            `Historical backtest '${w.title}' invariant violated at [${vec.name}] (inRange=${w.inRangePct}%, maxDD=${w.maxDrawdownPct}%)`,
+          );
         }
       }
     }

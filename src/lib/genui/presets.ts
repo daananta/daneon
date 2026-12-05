@@ -8,6 +8,8 @@ import {
   type GenUiAppSpec,
   type GenUiMarketExtras,
   type GenUiMathAudit,
+  type HistoricalCandlePoint,
+  type HistoricalGoldPoint,
 } from "@/lib/genui-engine";
 import {
   verifyAndAttachMathAudit,
@@ -17,21 +19,26 @@ import {
   evaluatePreTradeVerdict,
   type PreTradeVerdictSummary,
 } from "@/lib/solana-onchain";
+import type { WalletSurgeryReport } from "@/lib/solana-wallet-surgery";
 import type { SolanaPool } from "@/lib/types";
 import { createDefaultCustomCalcConfig } from "@/whiteboard/layout";
 import type { CustomCalcConfig, WhiteboardGraphState } from "@/whiteboard/types";
 import {
   clamp,
   extractParamOverrides,
+  isHistoricalBacktestPrompt,
+  isMultiPoolStrategyPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
+  isWalletSurgeryPrompt,
 } from "./intent";
 import type {
   BespokeGenUiFallbackMatch,
   DeclarativeNodeSpec,
   GatheredEvidence,
   LlmActionPlan,
+  MultiPoolScanEvidence,
 } from "./types";
 
 export function buildDynamicFollowUpPrompts(
@@ -439,6 +446,8 @@ export interface BuildClmmLpVsHodlOptions {
   horizonDays?: number;
   isVi?: boolean;
   repaired?: boolean;
+  candles90d?: HistoricalCandlePoint[];
+  ohlcvSource?: string;
 }
 
 export function buildClmmLpVsHodlSpec(
@@ -453,6 +462,8 @@ export function buildClmmLpVsHodlSpec(
     horizonDays,
     isVi = true,
     repaired = false,
+    candles90d,
+    ohlcvSource,
   } = options;
   const sym = pool?.baseSymbol ?? "SOL";
   const quoteSym = pool?.quoteSymbol ?? "USDC";
@@ -707,6 +718,33 @@ export function buildClmmLpVsHodlSpec(
           },
         ],
       },
+      ...(candles90d && candles90d.length >= 3
+        ? [
+            {
+              type: "historical-backtest" as const,
+              title: isVi
+                ? `Backtest nến thật 90 ngày (${sym}/${quoteSym})`
+                : `Real 90-Day OHLCV Backtest (${sym}/${quoteSym})`,
+              strategy: "clmm-lp" as const,
+              symbol: sym,
+              source:
+                ohlcvSource === "coingecko-pro"
+                  ? "CoinGecko Pro 90d OHLCV"
+                  : "CoinGecko 90d OHLCV",
+              capitalVar: "capitalUsd",
+              ...(hasAsymmetricRange
+                ? {
+                    lowerRangeVar: "lowerRangePct",
+                    upperRangeVar: "upperRangePct",
+                  }
+                : { rangeVar: "rangePct" }),
+              baseAprVar: "baseAprPct",
+              strategyLabel: isVi ? "Chiến lược LP + Phí" : "LP + Fees Strategy",
+              benchmarkLabel: isVi ? `Giữ nguyên Spot ${sym}` : `Hold Spot ${sym} (HODL)`,
+              candles: candles90d,
+            },
+          ]
+        : []),
       {
         type: "scenario-table",
         title: isVi
@@ -726,12 +764,6 @@ export function buildClmmLpVsHodlSpec(
             label: "IL (%)",
             formula: "ilPct",
             format: "pct_signed",
-            highlightNegative: true,
-          },
-          {
-            label: "IL ($)",
-            formula: "ilUsd",
-            format: "usd_signed",
             highlightNegative: true,
           },
           {
@@ -1116,6 +1148,834 @@ export function buildQuickVerdictGenUiSpec(
   });
 }
 
+export interface BuildMultiPoolLossBudgetOptions {
+  scan: MultiPoolScanEvidence;
+  capitalUsd?: number;
+  maxLossUsd?: number;
+  horizonDays?: number;
+  isVi?: boolean;
+}
+
+export function buildMultiPoolLossBudgetSpec(
+  options: BuildMultiPoolLossBudgetOptions,
+): GenUiAppSpec {
+  const { scan, capitalUsd, maxLossUsd, horizonDays, isVi = true } = options;
+  const primary = scan.primaryCrypto;
+  const secondary = scan.secondaryCrypto;
+  const gold = scan.goldRwa;
+
+  const primarySym = primary.pool.baseSymbol;
+  const quoteSym = primary.pool.quoteSymbol || "USDC";
+  const secSym = secondary?.pool.baseSymbol ?? null;
+  const goldSym = gold?.pool.baseSymbol ?? "PAXG";
+
+  const rawCap =
+    capitalUsd !== undefined && Number.isFinite(capitalUsd) && capitalUsd >= 500
+      ? Math.round(capitalUsd)
+      : 3_000;
+  const maxCap = Math.max(50_000, Math.ceil((rawCap * 4) / 500) * 500);
+  const capDefault = Math.round(clamp(rawCap, 500, maxCap) / 500) * 500;
+
+  const rawLossBudget =
+    maxLossUsd !== undefined && Number.isFinite(maxLossUsd) && maxLossUsd >= 50
+      ? Math.round(maxLossUsd)
+      : Math.round(capDefault * 0.1);
+  const maxBudget = Math.max(
+    5_000,
+    Math.ceil((Math.max(rawLossBudget * 3, capDefault * 0.5)) / 50) * 50,
+  );
+  const lossBudgetDefault = Math.round(clamp(rawLossBudget, 50, maxBudget) / 50) * 50;
+
+  const daysDefault =
+    horizonDays !== undefined && Number.isFinite(horizonDays)
+      ? Math.round(clamp(horizonDays, 7, 180))
+      : 30;
+
+  // Smooth monotonic APRs directly from CoinGecko Pro live pools (strictly < 260%, zero flat clamp)
+  const safeApr = Number(clamp(primary.smoothAprWidePct, 8, 220).toFixed(1));
+  const balApr = Number(
+    clamp(
+      secondary
+        ? primary.smoothAprMidPct * 0.7 + secondary.smoothAprMidPct * 0.3
+        : primary.smoothAprMidPct,
+      10,
+      235,
+    ).toFixed(1),
+  );
+  const aggApr = Number(
+    clamp(
+      secondary
+        ? primary.smoothAprTightPct * 0.55 + secondary.smoothAprTightPct * 0.45
+        : primary.smoothAprTightPct,
+      12,
+      250,
+    ).toFixed(1),
+  );
+
+  const safePoolsLabel = `${primarySym}/${quoteSym} (±35%) + ${goldSym} + USDC`;
+  const balPoolsLabel = secSym
+    ? `${primarySym}/${quoteSym} + ${secSym}/${quoteSym} (±22%) + ${goldSym} + USDC`
+    : `${primarySym}/${quoteSym} (±22%) + ${goldSym} + USDC`;
+  const aggPoolsLabel = secSym
+    ? `${primarySym}/${quoteSym} + ${secSym}/${quoteSym} (±12%) + ${goldSym}`
+    : `${primarySym}/${quoteSym} (±12%) + ${goldSym} + USDC`;
+
+  const spec: GenUiAppSpec = {
+    version: "1.0",
+    badge: isVi ? "Bàn 3 Chiến Lược · Ngân Sách Lỗ" : "3-Strategy Loss-Budget Desk",
+    subtitle: isVi
+      ? `Quét ${scan.scannedCount} pool Solana & RWA (lọc ${scan.filteredOutCount} pool rủi ro) · Tự cân tỷ trọng LP + Vàng ${goldSym} + USDC theo trần chịu lỗ`
+      : `Scanned ${scan.scannedCount} Solana & RWA pools (filtered ${scan.filteredOutCount} risky) · Auto-sizes LP + ${goldSym} Gold + USDC to fit max loss budget`,
+    inputs: [
+      {
+        key: "capitalUsd",
+        label: isVi ? "Tổng vốn ($)" : "Total Capital ($)",
+        kind: "slider",
+        min: 500,
+        max: maxCap,
+        step: 500,
+        defaultValue: capDefault,
+        unit: "$",
+      },
+      {
+        key: "maxLossBudgetUsd",
+        label: isVi ? "Ngưỡng lỗ tối đa (-30%)" : "Max Loss Budget (-30%)",
+        kind: "slider",
+        min: 50,
+        max: maxBudget,
+        step: 50,
+        defaultValue: lossBudgetDefault,
+        unit: "$",
+      },
+      {
+        key: "horizonDays",
+        label: isVi ? "Kỳ hạn dòng tiền" : "Cashflow Horizon",
+        kind: "slider",
+        min: 7,
+        max: 180,
+        step: 1,
+        defaultValue: daysDefault,
+        unit: isVi ? "ngày" : "d",
+      },
+      {
+        key: "goldShareOfHedgePct",
+        label: isVi ? `Tỷ trọng ${goldSym} (%)` : `${goldSym} Share (%)`,
+        kind: "slider",
+        min: 0,
+        max: 80,
+        step: 5,
+        defaultValue: 40,
+        unit: "%",
+      },
+    ],
+    computed: [
+      { key: "hedgeLossRate", formula: "(goldShareOfHedgePct / 100) * 0.03" },
+      { key: "budgetRatio", formula: "clamp(safeDiv(maxLossBudgetUsd, max(capitalUsd, 1)), 0.02, 0.45)" },
+      // Tier 1: An toàn (Safe) — target <= 62% of loss budget
+      {
+        key: "safeLpWeightPct",
+        formula: "clamp(round(safeDiv(max(budgetRatio * 0.62 - hedgeLossRate, 0.01), max(0.20 - hedgeLossRate, 0.05)) * 100), 5, 45)",
+      },
+      {
+        key: "safeGoldWeightPct",
+        formula: "round((100 - safeLpWeightPct) * (goldShareOfHedgePct / 100))",
+      },
+      {
+        key: "safeUsdcWeightPct",
+        formula: "max(0, 100 - safeLpWeightPct - safeGoldWeightPct)",
+      },
+      {
+        key: "safeCrashLossUsd",
+        formula: "-(capitalUsd * (safeLpWeightPct / 100) * 0.20 + capitalUsd * (safeGoldWeightPct / 100) * 0.03)",
+      },
+      {
+        key: "safeExpectedYieldUsd",
+        formula: `capitalUsd * (safeLpWeightPct / 100) * (${safeApr} / 100) * (horizonDays / 365) + capitalUsd * (safeUsdcWeightPct / 100) * 0.045 * (horizonDays / 365)`,
+      },
+      // Tier 2: Cân bằng (Balanced — Recommended) — target <= 94% of loss budget
+      {
+        key: "balLpWeightPct",
+        formula: "clamp(round(safeDiv(max(budgetRatio * 0.94 - hedgeLossRate, 0.02), max(0.24 - hedgeLossRate, 0.05)) * 100), 10, 72)",
+      },
+      { key: "balHedgeWeightPct", formula: "100 - balLpWeightPct" },
+      {
+        key: "balGoldWeightPct",
+        formula: "round(balHedgeWeightPct * (goldShareOfHedgePct / 100))",
+      },
+      {
+        key: "balUsdcWeightPct",
+        formula: "max(0, 100 - balLpWeightPct - balGoldWeightPct)",
+      },
+      {
+        key: "balCrashLossUsd",
+        formula: "-(capitalUsd * (balLpWeightPct / 100) * 0.24 + capitalUsd * (balGoldWeightPct / 100) * 0.03)",
+      },
+      {
+        key: "balExpectedYieldUsd",
+        formula: `capitalUsd * (balLpWeightPct / 100) * (${balApr} / 100) * (horizonDays / 365) + capitalUsd * (balUsdcWeightPct / 100) * 0.045 * (horizonDays / 365)`,
+      },
+      // Tier 3: Tối ưu phí (Max Fee / Aggressive)
+      {
+        key: "aggLpWeightPct",
+        formula: "clamp(max(balLpWeightPct + 22, 55), 25, 90)",
+      },
+      {
+        key: "aggGoldWeightPct",
+        formula: "round((100 - aggLpWeightPct) * (goldShareOfHedgePct / 100))",
+      },
+      {
+        key: "aggUsdcWeightPct",
+        formula: "max(0, 100 - aggLpWeightPct - aggGoldWeightPct)",
+      },
+      {
+        key: "aggCrashLossUsd",
+        formula: "-(capitalUsd * (aggLpWeightPct / 100) * 0.28 + capitalUsd * (aggGoldWeightPct / 100) * 0.03)",
+      },
+      {
+        key: "aggExpectedYieldUsd",
+        formula: `capitalUsd * (aggLpWeightPct / 100) * (${aggApr} / 100) * (horizonDays / 365) + capitalUsd * (aggUsdcWeightPct / 100) * 0.045 * (horizonDays / 365)`,
+      },
+      // Balanced USD breakdown (3 mutually exclusive buckets, sum = capitalUsd)
+      { key: "balLpCapitalUsd", formula: "capitalUsd * (balLpWeightPct / 100)" },
+      { key: "balGoldCapitalUsd", formula: "capitalUsd * (balGoldWeightPct / 100)" },
+      { key: "balUsdcCapitalUsd", formula: "capitalUsd * (balUsdcWeightPct / 100)" },
+      { key: "balWithinBudget", formula: "if(abs(balCrashLossUsd) <= maxLossBudgetUsd + 1, 1, 0)" },
+      // Multi-shock stress evaluation across all 3 tiers
+      { key: "shockPct", formula: "-30" },
+      {
+        key: "safeShockPnlUsd",
+        formula: "capitalUsd * (safeLpWeightPct / 100) * if(shockPct < 0, (shockPct / 100) * 0.667, (shockPct / 100) * 0.42) + capitalUsd * (safeGoldWeightPct / 100) * (shockPct / 100) * 0.10 + safeExpectedYieldUsd * if(abs(shockPct) <= 35, 1, 0.45)",
+      },
+      {
+        key: "balShockPnlUsd",
+        formula: "capitalUsd * (balLpWeightPct / 100) * if(shockPct < 0, (shockPct / 100) * 0.80, (shockPct / 100) * 0.38) + capitalUsd * (balGoldWeightPct / 100) * (shockPct / 100) * 0.10 + balExpectedYieldUsd * if(abs(shockPct) <= 22, 1, 0.40)",
+      },
+      {
+        key: "aggShockPnlUsd",
+        formula: "capitalUsd * (aggLpWeightPct / 100) * if(shockPct < 0, (shockPct / 100) * 0.933, (shockPct / 100) * 0.30) + capitalUsd * (aggGoldWeightPct / 100) * (shockPct / 100) * 0.10 + aggExpectedYieldUsd * if(abs(shockPct) <= 12, 1, 0.35)",
+      },
+    ],
+    widgets: [
+      {
+        type: "alert",
+        conditionFormula: "balWithinBudget == 0",
+        severity: "warning",
+        title: isVi
+          ? "Ngưỡng lỗ rất chặt so với quy mô vốn"
+          : "Very Tight Loss Budget vs Capital",
+        message: isVi
+          ? "Trần lỗ hiện tại thấp hơn mức sàn phòng thủ tối thiểu — hệ thống đã tự hạ tỷ trọng LP xuống mức tối thiểu để giữ an toàn vốn."
+          : "Current loss budget is below the minimum defensive floor — LP allocation has been automatically reduced to protect principal.",
+        metricFormula: "balCrashLossUsd",
+        metricFormat: "usd_signed",
+      },
+      {
+        type: "kpi-grid",
+        title: isVi ? "Tóm tắt Phương án Cân bằng (Khuyên dùng)" : "Balanced Option Summary (Recommended)",
+        items: [
+          {
+            label: isVi ? "Dòng tiền dự kiến" : "Est. Cashflow",
+            formula: "balExpectedYieldUsd",
+            format: "usd",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "Lỗ kịch bản sập -30%" : "Stress Loss (-30%)",
+            formula: "balCrashLossUsd",
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "Vốn đưa vào LP" : "LP Capital",
+            formula: "balLpCapitalUsd",
+            format: "usd",
+            positiveWhen: "neutral",
+          },
+          {
+            label: isVi ? "Khiên phòng thủ" : "Defensive Shield",
+            formula: "balGoldCapitalUsd + balUsdcCapitalUsd",
+            format: "usd",
+            positiveWhen: "neutral",
+          },
+        ],
+      },
+      {
+        type: "strategy-cards",
+        title: isVi
+          ? "So sánh 3 Phương án theo Ngân sách chịu lỗ"
+          : "3-Option Loss-Budget Comparison",
+        options: [
+          {
+            id: "safe",
+            tier: "safe",
+            name: isVi ? "An toàn" : "Conservative",
+            tagline: isVi
+              ? "Khung rộng ±35%, giữ lỗ sập -30% dưới 62% ngân sách"
+              : "Wide ±35% band, caps -30% crash loss under 62% of budget",
+            poolsSummary: safePoolsLabel,
+            lpWeightFormula: "safeLpWeightPct",
+            goldWeightFormula: "safeGoldWeightPct",
+            usdcWeightFormula: "safeUsdcWeightPct",
+            expectedYieldUsdFormula: "safeExpectedYieldUsd",
+            effectiveAprFormula: "pct(safeExpectedYieldUsd * safeDiv(365, max(horizonDays, 1)), max(capitalUsd, 1))",
+            crashLossUsdFormula: "safeCrashLossUsd",
+            withinBudgetFormula: "if(abs(safeCrashLossUsd) <= maxLossBudgetUsd + 1, 1, 0)",
+            swapAmountUsdFormula: "round(capitalUsd * (safeLpWeightPct / 100))",
+            targetPoolAddress: primary.pool.address,
+          },
+          {
+            id: "balanced",
+            tier: "balanced",
+            name: isVi ? "Cân bằng" : "Balanced",
+            tagline: isVi
+              ? "Tối ưu dòng tiền LP ±22% ngay sát trần lỗ cho phép"
+              : "Maximizes ±22% LP cashflow right inside your loss cap",
+            poolsSummary: balPoolsLabel,
+            lpWeightFormula: "balLpWeightPct",
+            goldWeightFormula: "balGoldWeightPct",
+            usdcWeightFormula: "balUsdcWeightPct",
+            expectedYieldUsdFormula: "balExpectedYieldUsd",
+            effectiveAprFormula: "pct(balExpectedYieldUsd * safeDiv(365, max(horizonDays, 1)), max(capitalUsd, 1))",
+            crashLossUsdFormula: "balCrashLossUsd",
+            withinBudgetFormula: "balWithinBudget",
+            swapAmountUsdFormula: "round(balLpCapitalUsd)",
+            targetPoolAddress: primary.pool.address,
+          },
+          {
+            id: "yield",
+            tier: "yield",
+            name: isVi ? "Tối ưu phí" : "Max Fee Yield",
+            tagline: isVi
+              ? "Tập trung khung ±12% lấy phí cao nhất, rủi ro vượt trần lỗ"
+              : "Concentrated ±12% band for max fees, higher crash drawdown",
+            poolsSummary: aggPoolsLabel,
+            lpWeightFormula: "aggLpWeightPct",
+            goldWeightFormula: "aggGoldWeightPct",
+            usdcWeightFormula: "aggUsdcWeightPct",
+            expectedYieldUsdFormula: "aggExpectedYieldUsd",
+            effectiveAprFormula: "pct(aggExpectedYieldUsd * safeDiv(365, max(horizonDays, 1)), max(capitalUsd, 1))",
+            crashLossUsdFormula: "aggCrashLossUsd",
+            withinBudgetFormula: "if(abs(aggCrashLossUsd) <= maxLossBudgetUsd + 1, 1, 0)",
+            swapAmountUsdFormula: "round(capitalUsd * (aggLpWeightPct / 100))",
+            targetPoolAddress: primary.pool.address,
+          },
+        ],
+      },
+      ...(scan.solCandles90d.length >= 3
+        ? [
+            {
+              type: "historical-backtest" as const,
+              title: isVi
+                ? `Backtest 90 ngày: Cân bằng vs HODL ${primarySym}`
+                : `90d Backtest: Balanced vs ${primarySym} HODL`,
+              strategy: "spot-lp-hedge" as const,
+              symbol: primarySym,
+              source:
+                scan.ohlcvSource === "coingecko-pro"
+                  ? "CoinGecko Pro 90d OHLCV"
+                  : "CoinGecko 90d OHLCV",
+              capitalVar: "capitalUsd",
+              lpWeightVar: "balLpWeightPct",
+              hedgeWeightVar: "balHedgeWeightPct",
+              goldShareVar: "goldShareOfHedgePct",
+              strategyLabel: isVi ? `Cân bằng (LP + ${goldSym} + USDC)` : `Balanced (LP + ${goldSym} + USDC)`,
+              benchmarkLabel: isVi ? `Giữ 100% Spot ${primarySym}` : `100% Spot ${primarySym} (HODL)`,
+              candles: scan.solCandles90d,
+              ...(scan.goldCandles90d.length >= 2
+                ? { goldCandles: scan.goldCandles90d }
+                : {}),
+            },
+          ]
+        : []),
+      {
+        type: "scenario-table",
+        title: isVi
+          ? "So sánh Lãi/Lỗ ròng 3 Phương án theo cú sốc thị trường"
+          : "3-Option Net PnL Across Market Shocks",
+        rowVar: "shockPct",
+        rowValues: [-40, -30, -15, 0, 25],
+        rowLabel: isVi ? "Sốc giá" : "Shock",
+        rowLabelFormat: "pct_signed",
+        columns: [
+          {
+            label: isVi ? "An toàn ($)" : "Safe ($)",
+            formula: "safeShockPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "Cân bằng ($)" : "Balanced ($)",
+            formula: "balShockPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "Tối ưu phí ($)" : "Max Fee ($)",
+            formula: "aggShockPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+        ],
+      },
+      {
+        type: "breakdown",
+        title: isVi
+          ? `Phân bổ vốn Phương án Cân bằng (${primarySym} LP + ${goldSym} + USDC)`
+          : `Balanced Capital Split (${primarySym} LP + ${goldSym} + USDC)`,
+        items: [
+          {
+            label: isVi ? `CLMM LP (${primarySym}/${quoteSym})` : `CLMM LP (${primarySym}/${quoteSym})`,
+            formula: "balLpCapitalUsd",
+            format: "usd",
+            color: "emerald",
+          },
+          {
+            label: isVi ? `Vàng RWA (${goldSym})` : `RWA Gold (${goldSym})`,
+            formula: "balGoldCapitalUsd",
+            format: "usd",
+            color: "amber",
+          },
+          {
+            label: isVi ? "USDC dự phòng" : "USDC Reserve",
+            formula: "balUsdcCapitalUsd",
+            format: "usd",
+            color: "sky",
+          },
+        ],
+      },
+    ],
+    notes: isVi
+      ? `Dữ liệu live CoinGecko Pro (${scan.scannedCount} pool quét, loại ${scan.filteredOutCount} pool rủi ro, σ=${primary.sigmaAnnualPct}%/năm, trượt giá Jupiter ${scan.jupiterSlippagePct}%). Kéo thanh trượt để tái phân bổ tức thì.`
+      : `Live CoinGecko Pro scan (${scan.scannedCount} pools, ${scan.filteredOutCount} risky filtered, σ=${primary.sigmaAnnualPct}%/yr, Jupiter slippage ${scan.jupiterSlippagePct}%). Drag sliders to rebalance instantly.`,
+  };
+
+  return verifyAndAttachMathAudit(spec, primary.pool);
+}
+
+export interface BuildWalletSurgeryOptions {
+  report: WalletSurgeryReport;
+  pool?: SolanaPool | null;
+  isVi?: boolean;
+}
+
+export function buildWalletSurgerySpec(
+  options: BuildWalletSurgeryOptions,
+): GenUiAppSpec {
+  const { report, pool = null, isVi = true } = options;
+  const total0 = Math.max(1, Number(report.totalValueUsd.toFixed(2)));
+  const r0 = Math.max(0, Number(report.riskyBeforeUsd.toFixed(2)));
+  const g0 = Math.max(0, Number(report.goldBeforeUsd.toFixed(2)));
+  const s0 = Math.max(0, Number(report.stableBeforeUsd.toFixed(2)));
+
+  // If wallet is >= 98% stablecoins (e.g., fresh Demo $1,000 USDC), switch slider to Safe Deployment Mode
+  const isStableTreasury = r0 < total0 * 0.02;
+
+  const defaultShiftPct = isStableTreasury
+    ? 35
+    : report.riskySharePct >= 75
+      ? 35
+      : report.riskySharePct >= 45
+        ? 25
+        : 20;
+
+  const auditItems = (
+    report.auditedHoldings.length > 0
+      ? report.auditedHoldings
+      : [
+          {
+            symbol: "USDC",
+            mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            valueUsd: total0,
+            weightPct: 100,
+            bucket: "stable" as const,
+            tokenProgram: "spl-token" as const,
+            exitSlippagePct: 0,
+            riskLevel: "ok" as const,
+            flagsVi: [],
+            flagsEn: [],
+          },
+        ]
+  )
+    .slice(0, 8)
+    .map((h) => ({
+      symbol: h.symbol,
+      mint: h.mint,
+      valueUsd: h.valueUsd,
+      weightPct: h.weightPct,
+      bucket: h.bucket,
+      tokenProgram: h.tokenProgram,
+      exitSlippagePct: h.exitSlippagePct,
+      riskLevel: h.riskLevel,
+      flags: (isVi ? h.flagsVi : h.flagsEn).slice(0, 4),
+    }));
+
+  const showRiskAlert =
+    !isStableTreasury && (report.redFlagCount > 0 || report.riskySharePct >= 65);
+
+  const alertSeverity: "danger" | "warning" =
+    report.auditedHoldings.some((h) => h.riskLevel === "danger") ||
+    report.riskySharePct >= 85
+      ? "danger"
+      : "warning";
+
+  const alertTitle = isVi
+    ? report.redFlagCount > 0
+      ? `Phát hiện ${report.redFlagCount} cảnh báo on-chain · Rủi ro ${report.riskySharePct.toFixed(0)}%`
+      : `Tập trung rủi ro cao (${report.riskySharePct.toFixed(0)}% tài sản biến động)`
+    : report.redFlagCount > 0
+      ? `${report.redFlagCount} On-Chain Alert(s) · ${report.riskySharePct.toFixed(0)}% Volatile Exposure`
+      : `High Risk Concentration (${report.riskySharePct.toFixed(0)}% Volatile Exposure)`;
+
+  const alertMsg = isVi
+    ? `Tài sản lớn nhất ${report.topRiskSymbol} (${report.topRiskSharePct.toFixed(0)}%) · ${report.token2022Count} Token-2022 · Trượt giá thoát lệnh tối đa ${report.maxExitSlippagePct.toFixed(2)}%. Kéo thanh tái cân bằng để giảm lỗ khi thị trường sập.`
+    : `Top exposure ${report.topRiskSymbol} (${report.topRiskSharePct.toFixed(0)}%) · ${report.token2022Count} Token-2022 · Max exit slippage ${report.maxExitSlippagePct.toFixed(2)}%. Drag the rebalance slider to protect downside.`;
+
+  const computedVars: GenUiAppSpec["computed"] = isStableTreasury
+    ? [
+        { key: "shiftUsd", formula: `${s0} * (rebalanceShiftPct / 100)` },
+        { key: "goldAfterUsd", formula: `${g0} + shiftUsd * (goldSharePct / 100)` },
+        { key: "riskyAfterUsd", formula: `${r0} + shiftUsd * (1 - goldSharePct / 100)` },
+        { key: "stableAfterUsd", formula: `max(${s0} - shiftUsd, 0)` },
+        { key: "shockMult", formula: "max(1 + shockPct / 100, 0.05)" },
+        { key: "goldShockMult", formula: "1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25)" },
+        { key: "beforeValueUsd", formula: `${r0} * shockMult + ${g0} * goldShockMult + ${s0}` },
+        { key: "afterValueUsd", formula: "riskyAfterUsd * shockMult + goldAfterUsd * goldShockMult + stableAfterUsd" },
+        { key: "beforePnlUsd", formula: `beforeValueUsd - ${total0}` },
+        { key: "afterPnlUsd", formula: `afterValueUsd - ${total0}` },
+        { key: "drawdownSavedUsd", formula: "afterValueUsd - beforeValueUsd" },
+        { key: "beforeCrash30LossUsd", formula: `-(${r0} * 0.30 + ${g0} * 0.03)` },
+        { key: "afterCrash30LossUsd", formula: "-(riskyAfterUsd * 0.30 + goldAfterUsd * 0.03)" },
+        { key: "crash30SavedUsd", formula: "afterCrash30LossUsd - beforeCrash30LossUsd" },
+      ]
+    : [
+        { key: "shiftUsd", formula: `${r0} * (rebalanceShiftPct / 100)` },
+        { key: "riskyAfterUsd", formula: `max(${r0} - shiftUsd, 0)` },
+        { key: "goldAfterUsd", formula: `${g0} + shiftUsd * (goldSharePct / 100)` },
+        { key: "stableAfterUsd", formula: `${s0} + shiftUsd * (1 - goldSharePct / 100)` },
+        { key: "shockMult", formula: "max(1 + shockPct / 100, 0.05)" },
+        { key: "goldShockMult", formula: "1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25)" },
+        { key: "beforeValueUsd", formula: `${r0} * shockMult + ${g0} * goldShockMult + ${s0}` },
+        { key: "afterValueUsd", formula: "riskyAfterUsd * shockMult + goldAfterUsd * goldShockMult + stableAfterUsd" },
+        { key: "beforePnlUsd", formula: `beforeValueUsd - ${total0}` },
+        { key: "afterPnlUsd", formula: `afterValueUsd - ${total0}` },
+        { key: "drawdownSavedUsd", formula: "afterValueUsd - beforeValueUsd" },
+        { key: "beforeCrash30LossUsd", formula: `-(${r0} * 0.30 + ${g0} * 0.03)` },
+        { key: "afterCrash30LossUsd", formula: "-(riskyAfterUsd * 0.30 + goldAfterUsd * 0.03)" },
+        { key: "crash30SavedUsd", formula: "afterCrash30LossUsd - beforeCrash30LossUsd" },
+      ];
+
+  const spec: GenUiAppSpec = {
+    version: "1.0",
+    badge: isVi ? `Phẫu thuật Ví · ${report.label}` : `Wallet Surgery · ${report.label}`,
+    subtitle: isVi
+      ? `Chẩn đoán ${report.tokenCount} token (${formatUsdCompact(total0)}) qua Solana RPC Token-2022 & Jupiter v1 · Mô phỏng tái cân bằng Trước → Sau`
+      : `Audited ${report.tokenCount} holdings (${formatUsdCompact(total0)}) via Solana RPC Token-2022 & Jupiter v1 · Before → After Rebalance`,
+    inputs: [
+      {
+        key: "rebalanceShiftPct",
+        label: isStableTreasury
+          ? isVi
+            ? "Phân bổ sang SOL+PAXG"
+            : "Deploy to SOL+PAXG"
+          : isVi
+            ? "Chuyển sang phòng thủ"
+            : "Shift to Defense",
+        kind: "slider",
+        min: 0,
+        max: 80,
+        step: 5,
+        defaultValue: defaultShiftPct,
+        unit: "%",
+      },
+      {
+        key: "goldSharePct",
+        label: isVi ? "Tỷ trọng PAXG (%)" : "PAXG Share (%)",
+        kind: "slider",
+        min: 0,
+        max: 80,
+        step: 5,
+        defaultValue: 40,
+        unit: "%",
+      },
+      {
+        key: "shockPct",
+        label: isVi ? "Kịch bản sốc giá" : "Market Shock",
+        kind: "slider",
+        min: -50,
+        max: 40,
+        step: 5,
+        defaultValue: -30,
+        unit: "%",
+      },
+    ],
+    computed: computedVars,
+    widgets: [
+      ...(showRiskAlert
+        ? [
+            {
+              type: "alert" as const,
+              conditionFormula: "rebalanceShiftPct <= 80",
+              severity: alertSeverity,
+              title: alertTitle,
+              message: alertMsg,
+              metricFormula: "beforeCrash30LossUsd",
+              metricFormat: "usd_signed" as const,
+            },
+          ]
+        : []),
+      {
+        type: "kpi-grid",
+        title: isVi ? "Hiệu quả Tái cân bằng (Trước → Sau)" : "Rebalance Impact (Before → After)",
+        items: [
+          {
+            label: isVi ? "PnL kịch bản Trước" : "Scenario PnL Before",
+            formula: "beforePnlUsd",
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "PnL kịch bản Sau" : "Scenario PnL After",
+            formula: "afterPnlUsd",
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isStableTreasury
+              ? isVi
+                ? "Chênh lệch kịch bản"
+                : "Scenario Delta"
+              : isVi
+                ? "Tiền cứu được (vs ví cũ)"
+                : "Saved vs Original",
+            formula: "drawdownSavedUsd",
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "Lệnh Swap tái cân bằng" : "Rebalance Swap Size",
+            formula: "shiftUsd",
+            format: "usd",
+            positiveWhen: "neutral",
+          },
+        ],
+      },
+      {
+        type: "holdings-audit",
+        title: isVi
+          ? `Chẩn đoán On-Chain & Trượt giá thoát (${report.label})`
+          : `On-Chain & Exit Slippage Audit (${report.label})`,
+        walletLabel: report.label,
+        items: auditItems,
+      },
+      ...(report.solCandles90d.length >= 3 && !isStableTreasury
+        ? [
+            {
+              type: "historical-backtest" as const,
+              title: isVi
+                ? "Backtest 90 ngày: Sau vs Trước tái cân bằng"
+                : "90d Backtest: Rebalanced vs Original Wallet",
+              strategy: "wallet-rebalance" as const,
+              symbol: report.topRiskSymbol || "SOL",
+              source: "CoinGecko Pro 90d OHLCV",
+              hedgeWeightVar: "rebalanceShiftPct",
+              goldShareVar: "goldSharePct",
+              riskyBeforeUsd: r0,
+              goldBeforeUsd: g0,
+              stableBeforeUsd: s0,
+              strategyLabel: isVi ? "Sau tái cân bằng (PAXG + USDC)" : "After Rebalance (PAXG + USDC)",
+              benchmarkLabel: isVi ? "Giữ nguyên ví ban đầu" : "Original Wallet",
+              candles: report.solCandles90d,
+              ...(report.goldCandles90d.length >= 2
+                ? { goldCandles: report.goldCandles90d }
+                : {}),
+            },
+          ]
+        : []),
+      {
+        type: "scenario-table",
+        title: isVi
+          ? "So sánh Trước vs Sau Tái cân bằng theo kịch bản thị trường"
+          : "Before vs After Rebalance Across Market Shocks",
+        rowVar: "shockPct",
+        rowValues: [-40, -30, -15, 0, 20, 40],
+        rowLabel: isVi ? "Sốc giá" : "Shock",
+        rowLabelFormat: "pct_signed",
+        columns: [
+          {
+            label: isVi ? "PnL Trước ($)" : "Before PnL ($)",
+            formula: "beforePnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "PnL Sau ($)" : "After PnL ($)",
+            formula: "afterPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "Chênh lệch ($)" : "Saved / Diff ($)",
+            formula: "drawdownSavedUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+        ],
+      },
+      {
+        type: "chart",
+        title: isVi ? "Đường cong Lời/Lỗ: Sau vs Trước Tái cân bằng" : "Payoff Curve: After vs Before Rebalance",
+        chartType: "area",
+        xVar: "shockPct",
+        xMin: -50,
+        xMax: 40,
+        steps: 19,
+        xLabel: isVi ? "Sốc thị trường" : "Market Shock",
+        xFormat: "pct_signed",
+        yFormat: "usd_signed",
+        referenceXFormula: "shockPct",
+        referenceXLabel: isVi ? "Kịch bản" : "Shock",
+        zeroLine: true,
+        series: [
+          {
+            key: "afterPnl",
+            label: isVi ? "Sau tái cân bằng" : "After Rebalance",
+            formula: "afterPnlUsd",
+            color: "emerald",
+          },
+          {
+            key: "beforePnl",
+            label: isVi ? "Trước tái cân bằng" : "Before Rebalance",
+            formula: "beforePnlUsd",
+            color: "rose",
+          },
+        ],
+      },
+      {
+        type: "breakdown",
+        title: isVi
+          ? "Cơ cấu ví Sau tái cân bằng (Crypto + Vàng PAXG + USDC)"
+          : "Post-Rebalance Wallet Split (Crypto + PAXG Gold + USDC)",
+        items: [
+          {
+            label: isVi ? "Nhóm tài sản biến động" : "Volatile Crypto",
+            formula: "riskyAfterUsd",
+            format: "usd",
+            color: "sky",
+          },
+          {
+            label: isVi ? "Vàng RWA (PAXG)" : "RWA Gold (PAXG)",
+            formula: "goldAfterUsd",
+            format: "usd",
+            color: "amber",
+          },
+          {
+            label: isVi ? "USDC / Stablecoin" : "USDC / Stablecoins",
+            formula: "stableAfterUsd",
+            format: "usd",
+            color: "emerald",
+          },
+        ],
+      },
+    ],
+    notes: isVi
+      ? `Nguồn thật: ${report.source === "demo-wallet" ? "Ví Demo $1K" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter v1. Bấm nút Swap trên thanh tiêu đề để đẩy đúng lệnh tái cân bằng hiện tại sang khung Hoán đổi.`
+      : `Live sources: ${report.source === "demo-wallet" ? "Demo $1K Wallet" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter v1. Click Swap on header to push the live rebalance order.`,
+  };
+
+  return verifyAndAttachMathAudit(spec, pool);
+}
+
+export function attachHistoricalBacktestIfAvailable(
+  spec: GenUiAppSpec,
+  evidence?: GatheredEvidence,
+  pool?: SolanaPool | null,
+  isVi = true,
+): GenUiAppSpec {
+  const candles = evidence?.ohlcvCandles;
+  if (!candles || candles.length < 3) return spec;
+  if (spec.widgets.some((w) => w.type === "historical-backtest")) return spec;
+  if (spec.widgets.length >= 12) return spec;
+
+  const sym = pool?.baseSymbol ?? evidence?.primaryPool?.baseSymbol ?? "SOL";
+  const quoteSym = pool?.quoteSymbol ?? evidence?.primaryPool?.quoteSymbol ?? "USDC";
+  const inputKeys = new Set(spec.inputs.map((i) => i.key));
+
+  const hasRange =
+    inputKeys.has("rangePct") ||
+    (inputKeys.has("lowerRangePct") && inputKeys.has("upperRangePct"));
+  const isDca = inputKeys.has("totalBudgetUsd") || /dca|ladder/i.test(spec.badge);
+  const isHedge =
+    inputKeys.has("lpAllocPct") ||
+    inputKeys.has("hedgeAllocPct") ||
+    /hedge|phòng vệ|stress/i.test(spec.badge);
+
+  if (!hasRange && !isDca && !isHedge) return spec;
+
+  const strategy = isDca ? "dca" : isHedge && !hasRange ? "spot-lp-hedge" : "clmm-lp";
+  const capitalVar = inputKeys.has("capitalUsd")
+    ? "capitalUsd"
+    : inputKeys.has("portfolioUsd")
+      ? "portfolioUsd"
+      : inputKeys.has("totalBudgetUsd")
+        ? "totalBudgetUsd"
+        : inputKeys.has("equityUsd")
+          ? "equityUsd"
+          : undefined;
+
+  const backtestWidget: GenUiAppSpec["widgets"][number] = {
+    type: "historical-backtest",
+    title: isVi
+      ? `Backtest nến thật 90 ngày (${sym}/${quoteSym})`
+      : `Real 90-Day OHLCV Backtest (${sym}/${quoteSym})`,
+    strategy,
+    symbol: sym,
+    source:
+      evidence?.ohlcvSource === "coingecko-pro"
+        ? "CoinGecko Pro 90d OHLCV"
+        : "CoinGecko 90d OHLCV",
+    ...(capitalVar ? { capitalVar } : {}),
+    ...(inputKeys.has("lowerRangePct") && inputKeys.has("upperRangePct")
+      ? { lowerRangeVar: "lowerRangePct", upperRangeVar: "upperRangePct" }
+      : inputKeys.has("rangePct")
+        ? { rangeVar: "rangePct" }
+        : {}),
+    ...(inputKeys.has("baseAprPct") ? { baseAprVar: "baseAprPct" } : {}),
+    ...(inputKeys.has("lpAllocPct") ? { lpWeightVar: "lpAllocPct" } : {}),
+    ...(inputKeys.has("hedgeAllocPct") ? { hedgeWeightVar: "hedgeAllocPct" } : {}),
+    strategyLabel:
+      strategy === "dca"
+        ? isVi
+          ? "DCA hàng ngày"
+          : "Daily DCA"
+        : strategy === "spot-lp-hedge"
+          ? isVi
+            ? "LP + Phòng vệ"
+            : "LP + Hedge"
+          : isVi
+            ? "Chiến lược LP + Phí"
+            : "LP + Fees Strategy",
+    benchmarkLabel: isVi ? `Giữ nguyên Spot ${sym}` : `Hold Spot ${sym} (HODL)`,
+    candles,
+    ...(evidence?.goldOhlcvCandles && evidence.goldOhlcvCandles.length >= 2
+      ? { goldCandles: evidence.goldOhlcvCandles as HistoricalGoldPoint[] }
+      : {}),
+  };
+
+  // Insert right after kpi-grid so the real 90d chart sits near the top
+  const kpiIdx = spec.widgets.findIndex((w) => w.type === "kpi-grid");
+  const nextWidgets = [...spec.widgets];
+  nextWidgets.splice(kpiIdx >= 0 ? kpiIdx + 1 : 0, 0, backtestWidget);
+
+  return verifyAndAttachMathAudit(
+    {
+      ...spec,
+      widgets: nextWidgets,
+    },
+    pool ?? evidence?.primaryPool ?? null,
+    Boolean(spec.mathAudit?.repaired),
+  );
+}
+
 export function detectBespokeGenUiFallback(
   prompt: string,
   pool: SolanaPool | null,
@@ -1123,6 +1983,41 @@ export function detectBespokeGenUiFallback(
 ): BespokeGenUiFallbackMatch | null {
   const lower = prompt.toLowerCase();
   const sym = pool?.baseSymbol ?? "SOL";
+
+  // -2. Multi-Pool Loss-Budget 3-Option Comparison Desk (when multiPoolScan evidence is available)
+  if (isMultiPoolStrategyPrompt(prompt) && evidence?.multiPoolScan) {
+    const overrides = extractParamOverrides(prompt);
+    const isVi = isVietnamesePrompt(prompt);
+    return {
+      spec: buildMultiPoolLossBudgetSpec({
+        scan: evidence.multiPoolScan,
+        capitalUsd: overrides.capitalUsd,
+        maxLossUsd: overrides.maxLossUsd,
+        horizonDays: overrides.horizonDays,
+        isVi,
+      }),
+      title: isVi
+        ? "Bàn So Sánh 3 Chiến Lược (Crypto + RWA)"
+        : "3-Strategy Loss-Budget Comparison Desk",
+      edgeLabel: isVi ? "3 Phương án" : "3 Options",
+    };
+  }
+
+  // -1. Real Wallet Surgery & Before -> After Rebalance (when walletSurgery evidence is available)
+  if (isWalletSurgeryPrompt(prompt) && evidence?.walletSurgery) {
+    const isVi = isVietnamesePrompt(prompt);
+    return {
+      spec: buildWalletSurgerySpec({
+        report: evidence.walletSurgery,
+        pool,
+        isVi,
+      }),
+      title: isVi
+        ? `Phẫu thuật Ví ${evidence.walletSurgery.label}`
+        : `Wallet Surgery · ${evidence.walletSurgery.label}`,
+      edgeLabel: isVi ? "Phẫu thuật Ví" : "Wallet Surgery",
+    };
+  }
 
   // 0. Connected / Watch Solana Wallet Portfolio Stress-Test & Yield Allocation
   if (
@@ -1216,8 +2111,8 @@ export function detectBespokeGenUiFallback(
     };
   }
 
-  // 3. Unleveraged Concentrated CLMM LP vs HODL / Impermanent Loss Simulation
-  if (isUnleveragedLpVsHodlPrompt(prompt)) {
+  // 3. Unleveraged Concentrated CLMM LP vs HODL / Impermanent Loss / 90d Backtest Simulation
+  if (isUnleveragedLpVsHodlPrompt(prompt) || isHistoricalBacktestPrompt(prompt)) {
     const overrides = extractParamOverrides(prompt);
     const isVi = isVietnamesePrompt(prompt);
     const rangePct =
@@ -1232,11 +2127,19 @@ export function detectBespokeGenUiFallback(
       rangeMaxPct: overrides.rangeMaxPct,
       horizonDays: overrides.horizonDays,
       isVi,
+      candles90d: evidence?.ohlcvCandles,
+      ohlcvSource: evidence?.ohlcvSource,
     });
     return {
       spec,
-      title: isVi ? `LP ${sym}/${pool?.quoteSymbol ?? "USDC"} vs Spot — IL Lab` : `${sym}/${pool?.quoteSymbol ?? "USDC"} CLMM LP vs Spot Lab`,
-      edgeLabel: "CLMM LP",
+      title: isHistoricalBacktestPrompt(prompt)
+        ? isVi
+          ? `Backtest 90 ngày · LP ${sym}/${pool?.quoteSymbol ?? "USDC"} vs HODL`
+          : `90d Backtest · ${sym}/${pool?.quoteSymbol ?? "USDC"} LP vs HODL`
+        : isVi
+          ? `LP ${sym}/${pool?.quoteSymbol ?? "USDC"} vs Spot — IL Lab`
+          : `${sym}/${pool?.quoteSymbol ?? "USDC"} CLMM LP vs Spot Lab`,
+      edgeLabel: isHistoricalBacktestPrompt(prompt) ? "Backtest 90d" : "CLMM LP",
     };
   }
 
@@ -1350,9 +2253,16 @@ export function resolveNodeGenUiApp(
           horizonDays: overrides.horizonDays,
           isVi: isVietnamesePrompt(prompt),
           repaired: true,
+          candles90d: evidence?.ohlcvCandles,
+          ohlcvSource: evidence?.ohlcvSource,
         });
       }
-      return lpAudited;
+      return attachHistoricalBacktestIfAvailable(
+        lpAudited,
+        evidence,
+        pool,
+        isVietnamesePrompt(prompt),
+      );
     }
 
     const audited = verifyAndAttachMathAudit(
@@ -1361,14 +2271,24 @@ export function resolveNodeGenUiApp(
       repaired || Boolean(normalized.mathAudit?.repaired),
     );
     if (audited.mathAudit?.verified) {
-      return audited;
+      return attachHistoricalBacktestIfAvailable(
+        audited,
+        evidence,
+        pool,
+        isVietnamesePrompt(prompt),
+      );
     }
   }
   const fallback = detectBespokeGenUiFallback(prompt, pool, evidence);
   if (fallback) {
-    return fallback.spec;
+    return attachHistoricalBacktestIfAvailable(
+      fallback.spec,
+      evidence,
+      pool,
+      isVietnamesePrompt(prompt),
+    );
   }
-  if (isUnleveragedLpVsHodlPrompt(prompt)) {
+  if (isUnleveragedLpVsHodlPrompt(prompt) || isHistoricalBacktestPrompt(prompt)) {
     const overrides = extractParamOverrides(prompt);
     const rangePct =
       overrides.rangeMaxPct ??
@@ -1382,6 +2302,8 @@ export function resolveNodeGenUiApp(
       rangeMaxPct: overrides.rangeMaxPct,
       horizonDays: overrides.horizonDays,
       isVi: isVietnamesePrompt(prompt),
+      candles90d: evidence?.ohlcvCandles,
+      ohlcvSource: evidence?.ohlcvSource,
     });
   }
   return verifyAndAttachMathAudit(buildLeverageLpCashflowFallbackSpec(pool), pool, repaired);

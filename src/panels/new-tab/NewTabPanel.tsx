@@ -4,10 +4,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   CornerDownLeft,
+  Layers,
   Loader2,
   Search,
   Sparkles,
   Terminal,
+  TrendingUp,
+  Wallet,
   X,
 } from "lucide-react";
 import {
@@ -22,12 +25,14 @@ import {
 } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
+import { shortenSolanaAddress } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
 
 export interface NewTabPanelProps {
   nodeId: string;
   pools: SolanaPool[];
   activePool: SolanaPool | null;
+  walletAddress?: string | null;
   aiRunning?: boolean;
   isPendingAiTarget?: boolean;
   onSelectCoin: (pool: SolanaPool) => void;
@@ -70,6 +75,7 @@ export function NewTabPanel({
   nodeId,
   pools,
   activePool,
+  walletAddress = null,
   aiRunning = false,
   isPendingAiTarget = false,
   onSelectCoin,
@@ -577,6 +583,109 @@ export function NewTabPanel({
             </div>
           )}
         </div>
+
+        {/* 3 Flagship 1-Click AI Starters (Empty Query) */}
+        {trimmed.length === 0 && (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+              <span>{t("Khởi chạy nhanh AI Micro-App", "1-Click AI Micro-Apps")}</span>
+              <span className="font-mono text-zinc-500">Live · AST Verified</span>
+            </div>
+            <div
+              data-testid="new-tab-ai-starters"
+              className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+            >
+              {[
+                {
+                  id: "multi-pool-3k",
+                  icon: Layers,
+                  title: t(
+                    "Tìm 3 chiến lược $3K (lỗ tối đa $300)",
+                    "3 $3K Strategies ($300 Max Loss)"
+                  ),
+                  subtitle: t(
+                    "Quét SOL/JUP + PAXG + USDC",
+                    "Scan Crypto + PAXG + USDC"
+                  ),
+                  prompt: t(
+                    "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool uy tín đề xuất 3 phương án giúp tôi",
+                    "I have $3,000 for 30-day cashflow on Solana with a $300 max loss budget on a crash — scan trusted Crypto + RWA pools and propose 3 strategy options"
+                  ),
+                },
+                {
+                  id: "backtest-90d",
+                  icon: TrendingUp,
+                  title: t(
+                    "Backtest 90 ngày thật: LP SOL vs HODL",
+                    "Real 90d Backtest: SOL LP vs HODL"
+                  ),
+                  subtitle: t(
+                    "90 nến ngày CoinGecko Pro",
+                    "90 real CoinGecko Pro candles"
+                  ),
+                  prompt: t(
+                    "Backtest 90 ngày lịch sử thật CoinGecko Pro cho chiến lược LP SOL/USDC ±15% vốn $5,000 so với giữ Spot HODL",
+                    "Run a real 90-day CoinGecko Pro historical backtest comparing $5,000 SOL/USDC ±15% CLMM LP vs Spot HODL"
+                  ),
+                },
+                {
+                  id: "wallet-surgery",
+                  icon: Wallet,
+                  title: walletAddress
+                    ? t(
+                        `Phẫu thuật ví (${shortenSolanaAddress(walletAddress)})`,
+                        `Wallet Surgery (${shortenSolanaAddress(walletAddress)})`
+                      )
+                    : t(
+                        "Phẫu thuật & tái cân bằng ví (toly.sol / Ví đang nối)",
+                        "Wallet Surgery (toly.sol / Connected)"
+                      ),
+                  subtitle: t(
+                    "Token-2022 · Trượt giá · Trước → Sau",
+                    "Token-2022 · Slippage · Before → After"
+                  ),
+                  prompt: walletAddress
+                    ? t(
+                        `Phẫu thuật ví thật ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC`,
+                        `Run Wallet Surgery on ${walletAddress}: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC`
+                      )
+                    : t(
+                        "Phẫu thuật ví thật toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC",
+                        "Run Wallet Surgery on toly.sol: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC"
+                      ),
+                },
+              ].map((starter) => {
+                const Icon = starter.icon;
+                return (
+                  <button
+                    key={starter.id}
+                    type="button"
+                    data-testid={`newtab-starter-${starter.id}`}
+                    disabled={aiRunning}
+                    onClick={() => onRunPrompt(starter.prompt)}
+                    className="group flex flex-col justify-between gap-2 rounded-[var(--radius-panel)] border border-border bg-surface-2 px-3 py-2.5 text-left transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-50"
+                  >
+                    <div className="flex items-start gap-2">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent">
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                      <span className="line-clamp-2 text-xs font-semibold leading-snug text-zinc-100">
+                        {starter.title}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-400">
+                      <span className="truncate">{starter.subtitle}</span>
+                      <ArrowRight
+                        className="h-3 w-3 shrink-0 text-zinc-500 transition-transform group-hover:translate-x-0.5 group-hover:text-accent"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Curated Top 8 Verified Solana Coins (Empty Query — Arc/Raycast Minimalist) */}
         {trimmed.length === 0 && curatedTopCoins.length > 0 && (

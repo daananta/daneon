@@ -2,16 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   ArrowUp,
   ArrowUpRight,
   CheckCircle2,
   ExternalLink,
+  Layers,
   Loader2,
-  Scale,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
+  TrendingUp,
+  Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PoolPreset } from "@/lib/types";
@@ -20,6 +20,10 @@ import type {
   PreTradeCheckItem,
   PreTradeVerdictSummary,
 } from "@/lib/solana-onchain";
+import {
+  buildDemoWalletPortfolioSnapshot,
+  shortenSolanaAddress,
+} from "@/lib/solana-wallet-client";
 import type { AgentToolStep, WhiteboardGraphState } from "@/whiteboard/types";
 import {
   detectInstantCommandFromNaturalPrompt,
@@ -119,6 +123,15 @@ function extractMathAuditFromPayload(
 function formatToolPillLabel(step: AgentToolStep): string {
   const tool = (step.tool || "").toLowerCase();
   const label = (step.label || "").trim();
+  if (tool.includes("scan_multi_pool")) {
+    return "Multi-Pool Scan";
+  }
+  if (tool.includes("audit_wallet_surgery")) {
+    return "Wallet Surgery";
+  }
+  if (tool.includes("ohlcv")) {
+    return "90d OHLCV";
+  }
   if (tool.includes("compute_quant_math") || tool.includes("quant")) {
     return "Quant Math";
   }
@@ -154,6 +167,7 @@ export interface RightAiChatPaneProps {
   visible: boolean;
   graph: WhiteboardGraphState;
   activePoolAddress: string;
+  walletAddress?: string | null;
   externalPromptRequest?: { text: string; seq: number } | null;
   externalPrompt?: { id: number; text: string } | null;
   prefillPrompt?: { id: number; text: string } | null;
@@ -179,6 +193,7 @@ export function RightAiChatPane({
   visible,
   graph,
   activePoolAddress,
+  walletAddress = null,
   externalPromptRequest,
   externalPrompt,
   prefillPrompt,
@@ -209,6 +224,7 @@ export function RightAiChatPane({
   // Latest-prop refs so submitPrompt stays referentially stable
   const graphRef = useRef(graph);
   const activePoolRef = useRef(activePoolAddress);
+  const walletAddressRef = useRef(walletAddress);
   const turnsRef = useRef(turns);
   const localeRef = useRef(locale);
   const sessionIdRef = useRef(sessionId);
@@ -220,6 +236,7 @@ export function RightAiChatPane({
   useEffect(() => {
     graphRef.current = graph;
     activePoolRef.current = activePoolAddress;
+    walletAddressRef.current = walletAddress;
     turnsRef.current = turns;
     localeRef.current = locale;
     sessionIdRef.current = sessionId;
@@ -393,6 +410,12 @@ export function RightAiChatPane({
         ),
       };
 
+      const storeSnap = useWorkbenchStore.getState();
+      const demoPortfolio = buildDemoWalletPortfolioSnapshot(
+        storeSnap.paperWallet,
+        storeSnap.pools
+      );
+
       const res = await fetch("/api/whiteboard-plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -402,6 +425,8 @@ export function RightAiChatPane({
           activePoolAddress: activePoolRef.current || undefined,
           conversationHistory,
           sessionId: sessionIdRef.current || undefined,
+          walletAddress: walletAddressRef.current || undefined,
+          demoPortfolio,
           stream: true,
         }),
       });
@@ -693,40 +718,72 @@ export function RightAiChatPane({
     : "SOL/USDC";
   const activeBaseSymbol = activePool?.baseSymbol || "SOL";
 
+  const walletShortLabel = walletAddress
+    ? shortenSolanaAddress(walletAddress)
+    : "toly.sol";
+
   const starterCards = useMemo(
     () => [
       {
-        id: "spot-lp",
-        icon: SlidersHorizontal,
-        title: t("Spot + LP ±15%", "Spot + LP ±15%"),
+        id: "multi-pool-3k",
+        icon: Layers,
+        title: t(
+          "Tìm 3 chiến lược $3K (lỗ tối đa $300)",
+          "Find 3 $3K Strategies (Max $300 Loss)"
+        ),
+        subtitle: t(
+          "Quét SOL/JUP + Vàng PAXG + USDC theo trần chịu lỗ",
+          "Scan Solana + PAXG Gold + USDC fitted to loss cap"
+        ),
         prompt: t(
-          `Tôi có $5,000, chia 60% mua ${activeBaseSymbol} và 40% rải LP ${activePairLabel} ±15% trên Orca 30 ngày, tạo luồng nhiều tab và mô phỏng giao dịch qua Jupiter`,
-          `Split $5,000 into 60% ${activeBaseSymbol} Spot and 40% ${activePairLabel} ±15% Orca CLMM LP for 30 days with a linked Jupiter execution flow`
+          "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool uy tín đề xuất 3 phương án giúp tôi",
+          "I have $3,000 for 30-day cashflow on Solana with a $300 max loss budget on a crash — scan trusted Crypto + RWA pools and propose 3 strategy options"
         ),
       },
       {
-        id: "audit",
-        icon: ShieldCheck,
-        title: t("An toàn token", "Token Safety"),
+        id: "backtest-90d",
+        icon: TrendingUp,
+        title: t(
+          `Backtest 90 ngày thật: LP ${activeBaseSymbol} vs HODL`,
+          `Real 90d Backtest: ${activeBaseSymbol} LP vs HODL`
+        ),
+        subtitle: t(
+          "Chạy lại 90 nến ngày thật CoinGecko Pro từng ngày",
+          "Replay 90 real CoinGecko Pro daily candles live"
+        ),
         prompt: t(
-          `Vào $2,000 ${activeBaseSymbol} lúc này an toàn không?`,
-          `Is entering $2,000 into ${activeBaseSymbol} safe right now?`
+          `Backtest 90 ngày lịch sử thật CoinGecko Pro cho chiến lược LP ${activePairLabel} ±15% vốn $5,000 so với giữ Spot HODL`,
+          `Run a real 90-day CoinGecko Pro historical backtest comparing $5,000 ${activePairLabel} ±15% CLMM LP vs Spot HODL`
         ),
       },
       {
-        id: "compare",
-        icon: Scale,
-        title: t("So sánh coin", "Compare Coins"),
-        prompt: "/compare",
-      },
-      {
-        id: "whale",
-        icon: Activity,
-        title: t("Cá voi Solana", "Whale Activity"),
-        prompt: `/whale ${activeBaseSymbol}`,
+        id: "wallet-surgery",
+        icon: Wallet,
+        title: walletAddress
+          ? t(
+              `Phẫu thuật & tái cân bằng ví (${walletShortLabel})`,
+              `Wallet Surgery & Rebalance (${walletShortLabel})`
+            )
+          : t(
+              "Phẫu thuật & tái cân bằng ví (toly.sol / Ví đang nối)",
+              "Wallet Surgery & Rebalance (toly.sol / Connected)"
+            ),
+        subtitle: t(
+          "Soi Token-2022, trượt giá thoát Jupiter & Trước → Sau",
+          "Audit Token-2022, Jupiter exit slippage & Before → After"
+        ),
+        prompt: walletAddress
+          ? t(
+              `Phẫu thuật ví thật ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC`,
+              `Run Wallet Surgery on ${walletAddress}: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC`
+            )
+          : t(
+              "Phẫu thuật ví thật toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC",
+              "Run Wallet Surgery on toly.sol: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC"
+            ),
       },
     ],
-    [activeBaseSymbol, activePairLabel, t]
+    [activeBaseSymbol, activePairLabel, walletAddress, walletShortLabel, t]
   );
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -762,8 +819,8 @@ export function RightAiChatPane({
               )}
             </p>
 
-            {/* Sleek 2x2 Glass Action Cards */}
-            <div className="mt-5 grid grid-cols-2 gap-2">
+            {/* 3 Flagship 1-Click AI Starter Cards */}
+            <div className="mt-5 flex flex-col gap-2">
               {starterCards.map((card) => {
                 const Icon = card.icon;
                 return (
@@ -772,15 +829,20 @@ export function RightAiChatPane({
                     type="button"
                     data-testid={`ai-starter-${card.id}`}
                     onClick={() => void submitPrompt(card.prompt)}
-                    className="group flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-surface-1/85 px-2.5 py-2.5 text-left backdrop-blur-sm transition hover:border-accent/40 hover:bg-surface-2/90"
+                    className="group flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-surface-1/85 px-3 py-2.5 text-left backdrop-blur-sm transition hover:border-accent/45 hover:bg-surface-2/95"
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent transition group-hover:border-accent/45 group-hover:bg-accent/20">
-                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent transition group-hover:border-accent/45 group-hover:bg-accent/20">
+                        <Icon className="h-4 w-4" aria-hidden="true" />
                       </span>
-                      <span className="line-clamp-2 text-xs font-medium leading-tight text-zinc-100">
-                        {card.title}
-                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold leading-snug text-zinc-100">
+                          {card.title}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-zinc-400">
+                          {card.subtitle}
+                        </div>
+                      </div>
                     </div>
                     <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/[0.08] bg-surface-0/70 text-zinc-400 transition group-hover:border-accent/40 group-hover:text-accent">
                       <ArrowUpRight className="h-3 w-3" aria-hidden="true" />

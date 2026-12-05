@@ -23,18 +23,25 @@ import {
   extractTargetTokenSymbol,
   runDataFirstLocalFallback,
 } from "./genui/heuristics";
+import { formatUsdCompact } from "@/lib/format";
 import {
   isGenUiModificationPrompt,
+  isHistoricalBacktestPrompt,
+  isMultiPoolStrategyPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
+  isWalletSurgeryPrompt,
   shouldRouteToGenUiUpdate,
 } from "./genui/intent";
 import { runLlmReActPlanner } from "./genui/llm-planner";
 import { materializeActionPlan } from "./genui/materialize";
 import {
+  buildClmmLpVsHodlSpec,
+  buildMultiPoolLossBudgetSpec,
   buildQuickVerdictGenUiSpec,
   buildVerdictChecklistFromEvidence,
+  buildWalletSurgerySpec,
 } from "./genui/presets";
 import { AgentToolRunner, resolvePoolByAddress } from "./genui/tools";
 import type {
@@ -59,11 +66,16 @@ export {
   extractParamOverrides,
   extractTargetTokenSymbol,
   isGenUiModificationPrompt,
+  isHistoricalBacktestPrompt,
+  isMultiPoolStrategyPrompt,
   isMultiStepExecutionPrompt,
   isQuickVerdictPrompt,
+  isWalletSurgeryPrompt,
   resolveLiveStepMetrics,
   shouldRouteToGenUiUpdate,
 };
+
+const TOLY_WALLET_ADDRESS = "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY";
 
 export async function runAgentGenUi(
   req: AgentGenUiRequest
@@ -74,6 +86,8 @@ export async function runAgentGenUi(
     activePoolAddress,
     sessionId: incomingSessionId,
     conversationHistory = [],
+    walletAddress: connectedWalletAddress,
+    demoPortfolio,
     onTrace,
   } = req;
   const session = getOrCreateHarnessSession(incomingSessionId);
@@ -148,6 +162,240 @@ export async function runAgentGenUi(
   };
 
   const isGenUiEdit = shouldRouteToGenUiUpdate(prompt, currentGraph);
+
+  // Flagship Route 1: AI Multi-Pool Investigator (Crypto + RWA) & 3-Strategy Loss-Budget Comparison
+  if (!isGenUiEdit && isMultiPoolStrategyPrompt(prompt)) {
+    const isVi = isVietnamesePrompt(prompt);
+    const capitalUsd = overrides.capitalUsd ?? 3_000;
+    const maxLossUsd = overrides.maxLossUsd ?? Math.round(capitalUsd * 0.1);
+    const horizonDays = overrides.horizonDays ?? 30;
+    const scan = await runner.scanMultiPoolStrategies({ capitalUsd });
+    const spec = buildMultiPoolLossBudgetSpec({
+      scan,
+      capitalUsd,
+      maxLossUsd,
+      horizonDays,
+      isVi,
+    });
+    const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
+    const poolAddr = scan.primaryCrypto.pool.address || effectivePoolAddr;
+    const materialized = materializeActionPlan({
+      plan: {
+        action,
+        reply: isVi
+          ? `Đã quét ${scan.scannedCount} pool Solana & RWA (lọc ${scan.filteredOutCount} pool rủi ro, σ 90d = ${scan.primaryCrypto.sigmaAnnualPct}%). Mở Bàn 3 Phương án tự cân tỷ trọng LP + PAXG + USDC giữ lỗ -30% trong ngân sách ${formatUsdCompact(maxLossUsd)}.`
+          : `Scanned ${scan.scannedCount} Solana & RWA pools (filtered ${scan.filteredOutCount} risky, 90d σ=${scan.primaryCrypto.sigmaAnnualPct}%). Built the 3-Option Desk auto-sizing LP + PAXG + USDC to keep -30% crash loss within ${formatUsdCompact(maxLossUsd)}.`,
+        newNodes: [
+          ...(action === "replace"
+            ? [
+                {
+                  kind: "pool-root" as const,
+                  title: `${scan.primaryCrypto.pool.baseSymbol}/${scan.primaryCrypto.pool.quoteSymbol} Chart`,
+                  poolAddress: poolAddr,
+                  params: { capitalUsd, horizonDays },
+                },
+              ]
+            : []),
+          {
+            kind: "genui-app" as const,
+            title: isVi ? "Bàn 3 Chiến Lược" : "3-Strategy Desk",
+            edgeLabel: isVi ? "3 Phương án" : "3 Options",
+            poolAddress: poolAddr,
+            params: { capitalUsd, horizonDays },
+            genUiApp: spec,
+          },
+        ],
+      },
+      currentGraph,
+      activePoolAddress: effectivePoolAddr,
+      evidence: runner.evidence,
+      prompt,
+      overrides,
+      plannerSource: "local",
+      toolTrace: runner.trace,
+    });
+    return finalize(materialized, 0);
+  }
+
+  // Flagship Route 2: Real Wallet Surgery (Token-2022 + Jupiter Exit Slippage + Before->After Rebalance)
+  if (!isGenUiEdit && isWalletSurgeryPrompt(prompt)) {
+    const isVi = isVietnamesePrompt(prompt);
+    const wantsDemo =
+      /\b(?:ví\s*demo|demo\s*wallet|paper\s*(?:wallet|mode)|ví\s*giả\s*lập)\b/i.test(
+        prompt,
+      );
+    const useDemoPortfolio = Boolean(
+      wantsDemo && demoPortfolio && demoPortfolio.holdings.length > 0,
+    );
+
+    const targetAddress = useDemoPortfolio
+      ? undefined
+      : overrides.walletAddress ||
+        (connectedWalletAddress && connectedWalletAddress.trim().length >= 32
+          ? connectedWalletAddress.trim()
+          : TOLY_WALLET_ADDRESS);
+
+    const targetLabel = useDemoPortfolio
+      ? isVi
+        ? "Ví Demo $1K"
+        : "Demo $1K Wallet"
+      : targetAddress === TOLY_WALLET_ADDRESS
+        ? "toly.sol"
+        : targetAddress === "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+          ? "Binance Vault"
+          : targetAddress
+            ? `${targetAddress.slice(0, 4)}…${targetAddress.slice(-4)}`
+            : "toly.sol";
+
+    const report = await runner.auditWalletSurgery({
+      address: targetAddress,
+      label: targetLabel,
+      portfolioOverride: useDemoPortfolio ? demoPortfolio : null,
+    });
+
+    if (!runner.evidence.primaryPool && activePoolMeta) {
+      runner.evidence.primaryPool = activePoolMeta;
+      if (runner.evidence.pools.length === 0) {
+        runner.evidence.pools = [activePoolMeta];
+      }
+    }
+
+    const spec = buildWalletSurgerySpec({
+      report,
+      pool: activePoolMeta,
+      isVi,
+    });
+
+    const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
+    const poolAddr = activePoolMeta?.address || effectivePoolAddr;
+    const materialized = materializeActionPlan({
+      plan: {
+        action,
+        reply: isVi
+          ? `Đã phẫu thuật ví ${report.label} (${formatUsdCompact(report.totalValueUsd)} · ${report.tokenCount} token · ${report.riskySharePct.toFixed(0)}% tài sản rủi ro · ${report.token2022Count} Token-2022 · ${report.redFlagCount} cảnh báo). Kéo thanh tái cân bằng để xem lỗ Trước → Sau và đẩy lệnh sang Swap.`
+          : `Audited ${report.label} (${formatUsdCompact(report.totalValueUsd)} · ${report.tokenCount} holdings · ${report.riskySharePct.toFixed(0)}% volatile · ${report.token2022Count} Token-2022 · ${report.redFlagCount} alert(s)). Drag the rebalance slider to inspect Before → After impact and push to Swap.`,
+        newNodes: [
+          ...(action === "replace"
+            ? [
+                {
+                  kind: "pool-root" as const,
+                  title: `${activePoolMeta?.baseSymbol ?? "SOL"}/${activePoolMeta?.quoteSymbol ?? "USDC"} Chart`,
+                  poolAddress: poolAddr,
+                  params: { capitalUsd: Math.round(report.totalValueUsd) },
+                },
+              ]
+            : []),
+          {
+            kind: "genui-app" as const,
+            title: isVi
+              ? `Phẫu thuật ${report.label}`
+              : `Surgery · ${report.label}`,
+            edgeLabel: isVi ? "Phẫu thuật Ví" : "Wallet Surgery",
+            poolAddress: poolAddr,
+            params: { capitalUsd: Math.round(report.totalValueUsd) },
+            genUiApp: spec,
+          },
+        ],
+      },
+      currentGraph,
+      activePoolAddress: effectivePoolAddr,
+      evidence: runner.evidence,
+      prompt,
+      overrides,
+      plannerSource: "local",
+      toolTrace: runner.trace,
+    });
+    return finalize(materialized, 0);
+  }
+
+  // Flagship Route 3: Real 90-Day Historical OHLCV Backtest (CLMM LP vs HODL)
+  if (!isGenUiEdit && isHistoricalBacktestPrompt(prompt)) {
+    const isVi = isVietnamesePrompt(prompt);
+    const mentioned = extractTargetTokenSymbol(prompt);
+    let pool: SolanaPool | null = activePoolMeta;
+    if (mentioned && (!pool || pool.baseSymbol.toUpperCase() !== mentioned.toUpperCase())) {
+      await runner.searchCoinGeckoPools({ query: mentioned });
+      pool = runner.evidence.primaryPool ?? pool;
+    } else if (!pool) {
+      await runner.searchCoinGeckoPools({ query: "SOL" });
+      pool = runner.evidence.primaryPool ?? null;
+    }
+    if (pool && !runner.evidence.primaryPool) {
+      runner.evidence.primaryPool = pool;
+      if (runner.evidence.pools.length === 0) {
+        runner.evidence.pools = [pool];
+      }
+    }
+
+    const capitalUsd = overrides.capitalUsd ?? 5_000;
+    if (pool) {
+      await runner.analyzeOhlcvVolatility90d({
+        poolAddress: pool.address,
+        spotPrice: pool.priceUsd,
+        capitalUsd,
+      });
+    }
+
+    const sym = pool?.baseSymbol ?? mentioned ?? "SOL";
+    const quoteSym = pool?.quoteSymbol ?? "USDC";
+    const rangePct =
+      overrides.rangeMaxPct ??
+      (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
+      15;
+    const spec = buildClmmLpVsHodlSpec({
+      pool,
+      capitalUsd,
+      rangePct,
+      rangeMinPct: overrides.rangeMinPct,
+      rangeMaxPct: overrides.rangeMaxPct,
+      horizonDays: overrides.horizonDays ?? 90,
+      isVi,
+      candles90d: runner.evidence.ohlcvCandles,
+      ohlcvSource: runner.evidence.ohlcvSource,
+    });
+    const vol = runner.evidence.volatility;
+    const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
+    const poolAddr = pool?.address || effectivePoolAddr;
+    const materialized = materializeActionPlan({
+      plan: {
+        action,
+        reply: isVi
+          ? `Đã tải ${runner.evidence.ohlcvCandles?.length ?? 0} nến ngày thật CoinGecko Pro cho ${sym}/${quoteSym}${vol ? ` (σ=${vol.sigmaAnnualPct}%/năm, Max DD ${vol.maxDrawdown90dPct}%)` : ""}. Kéo thanh trượt biên khung giá hoặc vốn để backtest 90 ngày tức thì ngay trên trình duyệt.`
+          : `Loaded ${runner.evidence.ohlcvCandles?.length ?? 0} real CoinGecko Pro daily candles for ${sym}/${quoteSym}${vol ? ` (σ=${vol.sigmaAnnualPct}%/yr, Max DD ${vol.maxDrawdown90dPct}%)` : ""}. Drag range or capital sliders for instant browser-side 90d backtest replay.`,
+        newNodes: [
+          ...(action === "replace"
+            ? [
+                {
+                  kind: "pool-root" as const,
+                  title: `${sym}/${quoteSym} Chart`,
+                  poolAddress: poolAddr,
+                  params: { capitalUsd },
+                },
+              ]
+            : []),
+          {
+            kind: "genui-app" as const,
+            title: isVi
+              ? `Backtest 90d · ${sym}`
+              : `90d Backtest · ${sym}`,
+            edgeLabel: "Backtest 90d",
+            poolAddress: poolAddr,
+            params: { capitalUsd },
+            genUiApp: spec,
+          },
+        ],
+      },
+      currentGraph,
+      activePoolAddress: effectivePoolAddr,
+      evidence: runner.evidence,
+      prompt,
+      overrides,
+      plannerSource: "local",
+      toolTrace: runner.trace,
+    });
+    return finalize(materialized, 0);
+  }
+
   const runLocalFallbackOrGenUiUpdate = async (llmCallsUsed: number) => {
     if (isGenUiEdit) {
       const targetGenUi = [...currentGraph.nodes]
@@ -347,6 +595,20 @@ export async function runAgentGenUi(
       if (runner.evidence.pools.length === 0) {
         runner.evidence.pools = [activePoolMeta];
       }
+    }
+    // Enrich any LP / hedge / DCA GenUI response with real 90d CoinGecko Pro candles if not yet fetched
+    const poolForOhlcv = runner.evidence.primaryPool ?? activePoolMeta;
+    if (
+      poolForOhlcv &&
+      (!runner.evidence.ohlcvCandles || runner.evidence.ohlcvCandles.length < 3) &&
+      (isUnleveragedLpVsHodlPrompt(prompt) ||
+        llmRes.plan.newNodes.some((n) => n.kind === "genui-app"))
+    ) {
+      await runner.analyzeOhlcvVolatility90d({
+        poolAddress: poolForOhlcv.address,
+        spotPrice: poolForOhlcv.priceUsd,
+        capitalUsd: overrides.capitalUsd,
+      });
     }
     const materialized = materializeActionPlan({
       plan: llmRes.plan,

@@ -18,6 +18,7 @@ import {
 } from "recharts";
 import {
   AlertTriangle,
+  ArrowRightLeft,
   CheckCircle2,
   Code2,
   Info,
@@ -27,6 +28,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  TrendingUp,
+  Workflow,
   X,
 } from "lucide-react";
 import {
@@ -42,7 +45,10 @@ import {
   type EvaluatedBreakdownWidget,
   type EvaluatedChartWidget,
   type EvaluatedGaugeWidget,
+  type EvaluatedHistoricalBacktestWidget,
+  type EvaluatedHoldingsAuditWidget,
   type EvaluatedScenarioTableWidget,
+  type EvaluatedStrategyCardsWidget,
   type GenUiAppSpec,
   type GenUiColor,
   type GenUiInputSpec,
@@ -60,6 +66,8 @@ export interface DynamicGenUiRendererProps {
   onChangeValue: (key: string, value: number) => void;
   onResetValues?: () => void;
   onExpand?: () => void;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
+  onOpenExecutionFlow?: () => void;
 }
 
 // Aligned strictly with DaNeon token palette
@@ -793,6 +801,495 @@ function BreakdownWidgetView({
   );
 }
 
+function HistoricalBacktestWidgetView({
+  backtest,
+}: {
+  backtest: EvaluatedHistoricalBacktestWidget;
+}) {
+  const { t } = useLanguage();
+  const safeId = backtest.title.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 20) || "bt";
+  const inRangeLabel =
+    backtest.strategy === "wallet-rebalance"
+      ? t("Ngày bảo vệ tốt hơn", "Protected Days")
+      : backtest.strategy === "dca"
+        ? t("Ngày vượt Lump-Sum", "Days Above Spot")
+        : t("Thời gian trong khung", "In-Range Time");
+
+  const netTone =
+    backtest.netReturnUsd > 0
+      ? "text-up"
+      : backtest.netReturnUsd < 0
+        ? "text-down"
+        : "text-zinc-100";
+  const alphaTone =
+    backtest.alphaVsHodlUsd > 0
+      ? "text-up"
+      : backtest.alphaVsHodlUsd < 0
+        ? "text-down"
+        : "text-zinc-100";
+
+  const tooltipContentStyle = {
+    backgroundColor: "#151b27",
+    border: "1px solid rgba(255,255,255,0.12)",
+    borderRadius: 8,
+    fontSize: 11,
+  };
+
+  return (
+    <div
+      data-testid="genui-historical-backtest"
+      className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3"
+    >
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <TrendingUp className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+          <span className="truncate text-xs font-semibold text-zinc-100">
+            {backtest.title}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="inline-flex items-center gap-1 text-zinc-300">
+            <span className="h-2 w-2 rounded-full bg-up" />
+            {backtest.strategyLabel}
+          </span>
+          <span className="inline-flex items-center gap-1 text-zinc-400">
+            <span className="h-2 w-2 rounded-full bg-accent" />
+            {backtest.benchmarkLabel}
+          </span>
+          <span className="rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-300">
+            {backtest.source} · {backtest.daysCount}d
+          </span>
+        </div>
+      </div>
+
+      {/* 4 Real 90-Day Historical Metrics */}
+      <div className="mb-3 grid grid-cols-2 gap-2 @xl:grid-cols-4">
+        <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+          <div className="truncate text-[10.5px] text-zinc-400">{inRangeLabel}</div>
+          <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-accent">
+            {backtest.inRangePct.toFixed(1)}%
+          </div>
+          <div className="text-[10.5px] font-mono tabular-nums text-zinc-500">
+            {backtest.inRangeDays}/{backtest.daysCount} {t("ngày", "days")}
+          </div>
+        </div>
+
+        <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+          <div className="truncate text-[10.5px] text-zinc-400">
+            {t("Lợi nhuận ròng 90d thật", "Real 90d Net Return")}
+          </div>
+          <div className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${netTone}`}>
+            {formatGenUiValue(backtest.netReturnUsd, "usd_signed")}
+          </div>
+          <div className="text-[10.5px] font-mono tabular-nums text-zinc-500">
+            {formatGenUiValue(backtest.netReturnPct, "pct_signed")}
+          </div>
+        </div>
+
+        <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+          <div className="truncate text-[10.5px] text-zinc-400">
+            {t("Max Drawdown lịch sử", "Historical Max DD")}
+          </div>
+          <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-down">
+            {formatGenUiValue(backtest.maxDrawdownPct, "pct_signed")}
+          </div>
+          <div className="text-[10.5px] font-mono tabular-nums text-zinc-500">
+            vs {formatGenUiValue(backtest.benchmarkMaxDrawdownPct, "pct_signed")}
+          </div>
+        </div>
+
+        <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+          <div className="truncate text-[10.5px] text-zinc-400">
+            {backtest.strategy === "wallet-rebalance"
+              ? t("Hơn ví cũ (+/- $)", "vs Original (+/- $)")
+              : t("So với HODL (+/- $)", "vs HODL (+/- $)")}
+          </div>
+          <div className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${alphaTone}`}>
+            {formatGenUiValue(backtest.alphaVsHodlUsd, "usd_signed")}
+          </div>
+          <div className="text-[10.5px] font-mono tabular-nums text-zinc-500">
+            {t("Cuối kỳ:", "End:")} {formatGenUiValue(backtest.finalStrategyUsd, "usd")}
+          </div>
+        </div>
+      </div>
+
+      {/* Real Daily Equity Comparison Chart */}
+      <div className="h-[195px] w-full min-w-0">
+        <ResponsiveContainer width="100%" height={195} minWidth={1}>
+          <AreaChart
+            data={backtest.points}
+            margin={{ top: 6, right: 12, left: 4, bottom: 2 }}
+          >
+            <defs>
+              <linearGradient id={`bt_strat_${safeId}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%" stopColor="#22c55e" stopOpacity={0.26} />
+                <stop offset="95%" stopColor="#22c55e" stopOpacity={0.02} />
+              </linearGradient>
+              <linearGradient id={`bt_bench_${safeId}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.14} />
+                <stop offset="95%" stopColor="#38bdf8" stopOpacity={0.01} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid stroke="rgba(255,255,255,0.06)" strokeDasharray="3 3" />
+            <XAxis
+              dataKey="d"
+              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              axisLine={{ stroke: "rgba(255,255,255,0.08)" }}
+              tickLine={false}
+              minTickGap={24}
+            />
+            <YAxis
+              tick={{ fill: "#94a3b8", fontSize: 11 }}
+              axisLine={{ stroke: "rgba(255,255,255,0.08)" }}
+              tickLine={false}
+              width={66}
+              domain={["auto", "auto"]}
+              tickFormatter={(v: number) => formatGenUiValue(v, "usd")}
+            />
+            <Tooltip
+              contentStyle={tooltipContentStyle}
+              formatter={(value: unknown, name: unknown): [string, string] => {
+                const n = typeof value === "number" ? value : Number(value ?? 0);
+                const lbl =
+                  name === "strategyUsd"
+                    ? backtest.strategyLabel
+                    : backtest.benchmarkLabel;
+                return [formatGenUiValue(n, "usd"), lbl];
+              }}
+              labelFormatter={(label: unknown, payload) => {
+                const pt = payload?.[0]?.payload as
+                  | { price?: number; diffUsd?: number }
+                  | undefined;
+                const pxStr =
+                  pt?.price !== undefined
+                    ? ` · ${backtest.symbol} $${pt.price.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
+                    : "";
+                return `${String(label ?? "")}${pxStr}`;
+              }}
+            />
+            <Area
+              type="monotone"
+              dataKey="benchmarkUsd"
+              name="benchmarkUsd"
+              stroke="#38bdf8"
+              strokeWidth={1.6}
+              strokeDasharray="4 3"
+              fill={`url(#bt_bench_${safeId})`}
+              isAnimationActive={false}
+            />
+            <Area
+              type="monotone"
+              dataKey="strategyUsd"
+              name="strategyUsd"
+              stroke="#22c55e"
+              strokeWidth={2}
+              fill={`url(#bt_strat_${safeId})`}
+              isAnimationActive={false}
+            />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+function StrategyCardsWidgetView({
+  widget,
+  onApplyAmountToSwap,
+  onOpenExecutionFlow,
+}: {
+  widget: EvaluatedStrategyCardsWidget;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
+  onOpenExecutionFlow?: () => void;
+}) {
+  const { t } = useLanguage();
+  const [selectedId, setSelectedId] = useState<string>("balanced");
+
+  return (
+    <div
+      data-testid="genui-strategy-cards"
+      className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3"
+    >
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-zinc-100">{widget.title}</span>
+        <span className="text-[11px] text-zinc-400">
+          {t(
+            "Tỷ trọng tự động tính lại theo ngưỡng chịu lỗ",
+            "Weights auto-recalibrate to your max loss budget"
+          )}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2.5 @2xl:grid-cols-3">
+        {widget.options.map((opt) => {
+          const isSelected = selectedId === opt.id;
+          const isBalanced = opt.tier === "balanced";
+          const totalW = Math.max(
+            1,
+            opt.lpWeightPct + opt.goldWeightPct + opt.usdcWeightPct
+          );
+          const lpPct = (opt.lpWeightPct / totalW) * 100;
+          const goldPct = (opt.goldWeightPct / totalW) * 100;
+          const usdcPct = (opt.usdcWeightPct / totalW) * 100;
+
+          return (
+            <div
+              key={opt.id}
+              data-testid={`strategy-card-${opt.id}`}
+              onClick={() => setSelectedId(opt.id)}
+              className={`flex cursor-pointer flex-col justify-between gap-2.5 rounded-[var(--radius-panel)] border p-3 transition-colors ${
+                isSelected
+                  ? "border-accent/60 bg-accent/[0.06]"
+                  : isBalanced
+                    ? "border-border-focus/50 bg-surface-1 hover:border-accent/50"
+                    : "border-border bg-surface-1 hover:border-border-focus"
+              }`}
+            >
+              <div className="space-y-2">
+                <div className="flex items-start justify-between gap-1.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-xs font-semibold text-zinc-100">
+                        {opt.name}
+                      </span>
+                      {isBalanced && (
+                        <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                          {t("Khuyên dùng", "Recommended")}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
+                      {opt.tagline}
+                    </p>
+                  </div>
+                  <span
+                    data-testid={`strategy-budget-badge-${opt.id}`}
+                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                      opt.withinBudget
+                        ? "border-up/35 bg-up/10 text-up"
+                        : "border-amber-400/35 bg-amber-400/10 text-amber-300"
+                    }`}
+                  >
+                    {opt.withinBudget
+                      ? t("✓ Đạt trần lỗ", "✓ In Budget")
+                      : t("⚠ Vượt trần", "⚠ Over Cap")}
+                  </span>
+                </div>
+
+                {/* Allocation Bar */}
+                <div>
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-3">
+                    <div className="h-full bg-up" style={{ width: `${lpPct}%` }} />
+                    <div className="h-full bg-amber-400" style={{ width: `${goldPct}%` }} />
+                    <div className="h-full bg-accent" style={{ width: `${usdcPct}%` }} />
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-[10.5px] tabular-nums text-zinc-300">
+                    <span>
+                      <span className="text-up">LP</span> {Math.round(opt.lpWeightPct)}%
+                    </span>
+                    <span>
+                      <span className="text-amber-400">PAXG</span>{" "}
+                      {Math.round(opt.goldWeightPct)}%
+                    </span>
+                    <span>
+                      <span className="text-accent">USDC</span>{" "}
+                      {Math.round(opt.usdcWeightPct)}%
+                    </span>
+                  </div>
+                  <div className="mt-1 truncate text-[10.5px] text-zinc-500">
+                    {opt.poolsSummary}
+                  </div>
+                </div>
+
+                {/* Core Metrics */}
+                <div className="grid grid-cols-2 gap-1.5 border-t border-border pt-2 font-mono text-[11px] tabular-nums">
+                  <div>
+                    <div className="font-sans text-[10px] text-zinc-400">
+                      {t("Dòng tiền dự kiến", "Est. Cashflow")}
+                    </div>
+                    <div className="font-semibold text-up">
+                      {opt.expectedYieldFormatted}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-sans text-[10px] text-zinc-400">
+                      {t("Lỗ sập -30%", "-30% Stress Loss")}
+                    </div>
+                    <div className="font-semibold text-down">
+                      {opt.crashLossFormatted}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-sans text-[10px] text-zinc-400">
+                      {t("APR danh mục", "Portfolio APR")}
+                    </div>
+                    <div className="text-zinc-200">{opt.effectiveAprFormatted}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-sans text-[10px] text-zinc-400">
+                      {t("Vốn đẩy vào LP", "LP Allocation")}
+                    </div>
+                    <div className="text-accent">
+                      {formatGenUiValue(opt.swapAmountUsd, "usd")}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Direct Execution Actions */}
+              <div className="nodrag nopan flex items-center gap-1.5 pt-1">
+                {onApplyAmountToSwap && (
+                  <button
+                    type="button"
+                    data-testid={`strategy-apply-swap-${opt.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedId(opt.id);
+                      onApplyAmountToSwap(
+                        Math.max(1, Math.round(opt.swapAmountUsd)),
+                        opt.targetPoolAddress
+                      );
+                    }}
+                    className={`inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-semibold transition-colors ${
+                      isSelected
+                        ? "border-accent bg-accent text-zinc-950 hover:bg-sky-300"
+                        : "border-border bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
+                    }`}
+                  >
+                    <ArrowRightLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate font-mono tabular-nums">
+                      {`Swap ${formatGenUiValue(opt.swapAmountUsd, "usd")}`}
+                    </span>
+                  </button>
+                )}
+                {onOpenExecutionFlow && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedId(opt.id);
+                      onOpenExecutionFlow();
+                    }}
+                    title={t("Mở luồng thực thi nhiều bước", "Open multi-step execution flow")}
+                    className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-accent/50 hover:text-accent"
+                  >
+                    <Workflow className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t("Luồng", "Flow")}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function HoldingsAuditWidgetView({
+  widget,
+}: {
+  widget: EvaluatedHoldingsAuditWidget;
+}) {
+  const { t } = useLanguage();
+
+  return (
+    <div
+      data-testid="genui-holdings-audit"
+      className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0 text-[11px]"
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
+        <span className="text-xs font-semibold text-zinc-100">{widget.title}</span>
+        {widget.walletLabel && (
+          <span className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-300">
+            {widget.walletLabel}
+          </span>
+        )}
+      </div>
+      <div className="overflow-x-auto daneon-scroll">
+        <table className="w-full border-collapse text-left font-mono tabular-nums">
+          <thead className="bg-surface-1 font-sans text-[10.5px] uppercase text-zinc-400">
+            <tr className="border-b border-border">
+              <th scope="col" className="px-2.5 py-1.5 font-medium">
+                {t("Token & Chẩn đoán On-Chain", "Token & On-Chain Audit")}
+              </th>
+              <th scope="col" className="whitespace-nowrap px-2 py-1.5 text-right font-medium">
+                {t("Giá trị", "Value")}
+              </th>
+              <th scope="col" className="whitespace-nowrap px-2 py-1.5 text-right font-medium">
+                {t("Tỷ trọng", "Wt")}
+              </th>
+              <th scope="col" className="whitespace-nowrap px-2.5 py-1.5 text-right font-medium">
+                {t("Trượt xả", "Exit Slip.")}
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {widget.items.map((item, idx) => {
+              const slipClass =
+                item.exitSlippagePct === null
+                  ? "text-zinc-500"
+                  : item.exitSlippagePct >= 3
+                    ? "font-semibold text-down"
+                    : item.exitSlippagePct >= 0.8
+                      ? "text-amber-300"
+                      : "text-zinc-200";
+              return (
+                <tr
+                  key={`${item.symbol}_${idx}`}
+                  className="align-top transition-colors hover:bg-surface-2/50"
+                >
+                  <td className="px-2.5 py-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-zinc-100">{item.symbol}</span>
+                      {item.tokenProgram === "token-2022" ? (
+                        <span className="rounded border border-amber-400/35 bg-amber-400/10 px-1 py-0.2 text-[9.5px] font-semibold text-amber-300">
+                          T22
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-normal text-zinc-500">
+                          {item.tokenProgram === "native-sol" ? "Native" : "SPL"}
+                        </span>
+                      )}
+                    </div>
+                    {item.flags.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1 font-sans">
+                        {item.flags.map((flag) => (
+                          <span
+                            key={flag}
+                            className={`rounded border px-1.5 py-0.5 text-[10px] leading-tight font-medium ${
+                              item.riskLevel === "danger"
+                                ? "border-down/35 bg-down/10 text-down"
+                                : "border-amber-400/35 bg-amber-400/10 text-amber-300"
+                            }`}
+                          >
+                            {flag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
+                    {item.valueFormatted}
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-300">
+                    {`${item.weightPct.toFixed(1)}%`}
+                  </td>
+                  <td className={`whitespace-nowrap px-2.5 py-1.5 text-right ${slipClass}`}>
+                    {item.exitSlippagePct === null
+                      ? "—"
+                      : `${item.exitSlippagePct.toFixed(2)}%`}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export interface MathVerifiedPopoverBadgeProps {
   spec: GenUiAppSpec;
   evaluatedComputed?: Record<string, number>;
@@ -1011,6 +1508,8 @@ export function DynamicGenUiRenderer({
   mode,
   onChangeValue,
   onResetValues,
+  onApplyAmountToSwap,
+  onOpenExecutionFlow,
 }: DynamicGenUiRendererProps) {
   const { t } = useLanguage();
   const [formulaAuditOpen, setFormulaAuditOpen] = useState(false);
@@ -1153,7 +1652,12 @@ export function DynamicGenUiRenderer({
   const gaugeWidgets = nonAlertWidgets.filter((w) => w.type === "gauge");
   const dataWidgets = nonAlertWidgets.filter(
     (w) =>
-      w.type === "chart" || w.type === "scenario-table" || w.type === "breakdown"
+      w.type === "chart" ||
+      w.type === "scenario-table" ||
+      w.type === "breakdown" ||
+      w.type === "historical-backtest" ||
+      w.type === "strategy-cards" ||
+      w.type === "holdings-audit"
   );
 
   const renderWidget = (
@@ -1247,6 +1751,35 @@ export function DynamicGenUiRenderer({
           key={`${keyPrefix}_breakdown_${idx}`}
           breakdown={widget}
           compact
+        />
+      );
+    }
+
+    if (widget.type === "historical-backtest") {
+      return (
+        <HistoricalBacktestWidgetView
+          key={`${keyPrefix}_backtest_${idx}`}
+          backtest={widget}
+        />
+      );
+    }
+
+    if (widget.type === "strategy-cards") {
+      return (
+        <StrategyCardsWidgetView
+          key={`${keyPrefix}_strategies_${idx}`}
+          widget={widget}
+          onApplyAmountToSwap={onApplyAmountToSwap}
+          onOpenExecutionFlow={onOpenExecutionFlow}
+        />
+      );
+    }
+
+    if (widget.type === "holdings-audit") {
+      return (
+        <HoldingsAuditWidgetView
+          key={`${keyPrefix}_holdings_${idx}`}
+          widget={widget}
         />
       );
     }
@@ -1426,10 +1959,15 @@ export function DynamicGenUiRenderer({
           {gaugeWidgets.map((widget, idx) => renderWidget(widget, "gauge", idx))}
 
           {dataWidgets.length > 0 && (() => {
-            // Wide scenario tables (>=3 data cols, i.e. >=4 total cols) ALWAYS span full width so zero columns ever clip
+            // Wide scenario tables (>=3 data cols) & flagship widgets ALWAYS span full width so zero columns ever clip
             const fullSpanIdx = new Set<number>();
             dataWidgets.forEach((w, i) => {
-              if (w.type === "scenario-table" && w.columns.length >= 3) {
+              if (
+                (w.type === "scenario-table" && w.columns.length >= 3) ||
+                w.type === "historical-backtest" ||
+                w.type === "strategy-cards" ||
+                w.type === "holdings-audit"
+              ) {
                 fullSpanIdx.add(i);
               }
             });
@@ -1479,23 +2017,23 @@ export function DynamicGenUiRenderer({
       {formulaAuditOpen && (
         <div
           onClick={() => setFormulaAuditOpen(false)}
-          className="hidden @[520px]:absolute @[520px]:inset-0 @[520px]:z-30 @[520px]:flex @[520px]:items-center @[520px]:justify-center @[520px]:rounded-[var(--radius-panel)] @[520px]:bg-surface-0/85 @[520px]:p-4 @[520px]:backdrop-blur-sm"
+          className="hidden @[520px]:absolute @[520px]:inset-0 @[520px]:z-30 @[520px]:flex @[520px]:items-center @[520px]:justify-center @[520px]:rounded-[var(--radius-panel)] @[520px]:bg-surface-0/85 @[520px]:p-3 @[520px]:backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-[var(--radius-panel)] border border-border bg-surface-1 p-4 shadow-2xl"
+            className="flex max-h-[88%] w-full max-w-2xl flex-col overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-1 shadow-2xl"
           >
-            <div className="mb-3 flex items-center justify-between gap-2 border-b border-border pb-2.5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
-                <Code2 className="h-4 w-4 text-accent" aria-hidden="true" />
-                <span>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-1 px-4 py-2.5">
+              <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-zinc-100">
+                <Code2 className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                <span className="truncate">
                   {t(
                     "Soi công thức toán & biến thị trường sống",
                     "Live Formula Audit & Market Context"
                   )}
                 </span>
                 <span
-                  className={`rounded-[var(--radius-control)] px-2 py-0.5 font-mono text-[11px] ${
+                  className={`shrink-0 rounded-[var(--radius-control)] px-2 py-0.5 font-mono text-[11px] ${
                     evaluated.formulaErrors.length === 0
                       ? "bg-up/15 text-up"
                       : "bg-amber-400/15 text-amber-300"
@@ -1508,14 +2046,17 @@ export function DynamicGenUiRenderer({
               </div>
               <button
                 type="button"
+                data-testid="formula-audit-close-btn"
                 onClick={() => setFormulaAuditOpen(false)}
-                className="nodrag nopan flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-400 hover:border-border-focus hover:text-zinc-100"
+                className="nodrag nopan flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-400 hover:border-border-focus hover:text-zinc-100"
                 aria-label={t("Đóng", "Close")}
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
-            {formulaAuditContent}
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 daneon-scroll">
+              {formulaAuditContent}
+            </div>
           </div>
         </div>
       )}

@@ -1,11 +1,18 @@
 import { z } from "zod";
-import type { GenUiAppSpec, GenUiMathAudit } from "@/lib/genui-engine";
+import type {
+  GenUiAppSpec,
+  GenUiMathAudit,
+  HistoricalCandlePoint,
+  HistoricalGoldPoint,
+} from "@/lib/genui-engine";
 import type {
   JupiterLiveQuoteBundle,
   PreTradeVerdictSummary,
   SolanaMintOnChainIntel,
   UnifiedSolanaRiskSummary,
 } from "@/lib/solana-onchain";
+import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
+import type { WalletSurgeryReport } from "@/lib/solana-wallet-surgery";
 import type { PoolPreset, SolanaPool, TokenSafetyIntel } from "@/lib/types";
 import type { AgentToolStep, WhiteboardGraphState } from "@/whiteboard/types";
 
@@ -20,6 +27,8 @@ export interface AgentGenUiRequest {
   activePoolAddress: string;
   sessionId?: string;
   conversationHistory?: ConversationTurn[];
+  walletAddress?: string | null;
+  demoPortfolio?: SolanaWalletPortfolio | null;
   onTrace?: (step: AgentToolStep) => void;
 }
 
@@ -66,16 +75,46 @@ export interface RiskInspectionResult {
   effectiveTop10Pct: number | null;
 }
 
+export interface MultiPoolScanCandidate {
+  pool: SolanaPool;
+  category: "crypto-major" | "crypto-eco" | "rwa-gold" | "rwa-equity";
+  sigmaAnnualPct: number;
+  maxDrawdown90dPct: number;
+  smoothAprWidePct: number;
+  smoothAprMidPct: number;
+  smoothAprTightPct: number;
+}
+
+export interface MultiPoolScanEvidence {
+  primaryCrypto: MultiPoolScanCandidate;
+  secondaryCrypto: MultiPoolScanCandidate | null;
+  goldRwa: MultiPoolScanCandidate | null;
+  equityRwa: MultiPoolScanCandidate | null;
+  scannedCount: number;
+  filteredOutCount: number;
+  jupiterSlippagePct: number;
+  solCandles90d: HistoricalCandlePoint[];
+  goldCandles90d: HistoricalGoldPoint[];
+  ohlcvSource: string;
+}
+
 export interface GatheredEvidence {
   pools: SolanaPool[];
   primaryPool: SolanaPool | null;
   risk: RiskInspectionResult | null;
   jupiter: (JupiterLiveQuoteBundle & { recommendedSplits: number }) | null;
   volatility: VolatilityAnalysis | null;
+  ohlcvCandles?: HistoricalCandlePoint[];
+  ohlcvSource?: string;
+  goldOhlcvCandles?: HistoricalGoldPoint[];
+  multiPoolScan?: MultiPoolScanEvidence | null;
+  walletSurgery?: WalletSurgeryReport | null;
 }
 
 export interface ExtractedOverrides {
   capitalUsd?: number;
+  maxLossUsd?: number;
+  walletAddress?: string;
   shockPct?: number;
   rangeMinPct?: number;
   rangeMaxPct?: number;

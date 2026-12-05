@@ -37,6 +37,26 @@ export function extractParamOverrides(prompt: string): ExtractedOverrides {
     }
   }
 
+  const maxLossMatch = prompt.match(
+    /(?:không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)|lỗ\s*tối\s*đa|ngưỡng\s*lỗ(?:\s*tối\s*đa)?|chịu\s*lỗ\s*(?:tối\s*đa|quá)?|max\s*(?:loss|drawdown)(?:\s*budget)?|loss\s*budget|lose\s*(?:no\s*)?more\s*than)\s*(?:là|<=|<|:|=)?\s*\$?\s*([\d,]+(?:\.\d+)?)\s*(k)?\b/i
+  );
+  if (maxLossMatch) {
+    const rawStr = (maxLossMatch[1] || "").replace(/,/g, "");
+    const parsed = Number(rawStr) * (maxLossMatch[2] ? 1000 : 1);
+    if (Number.isFinite(parsed) && parsed >= 20) {
+      overrides.maxLossUsd = Math.round(Math.min(parsed, 500_000));
+    }
+  }
+
+  const pubkeyMatch = prompt.match(/\b([1-9A-HJ-NP-Za-km-z]{32,44})\b/);
+  if (pubkeyMatch) {
+    overrides.walletAddress = pubkeyMatch[1];
+  } else if (/\btoly\.sol\b/i.test(prompt)) {
+    overrides.walletAddress = "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY";
+  } else if (/binance\s*(?:solana\s*)?vault/i.test(prompt)) {
+    overrides.walletAddress = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+  }
+
   const rangeMatch = prompt.match(
     /(-\d{1,2})\s*%?\s*(?:đến|to|\/|~|-|–|,)\s*\+?(\d{1,3})\s*%/i
   );
@@ -312,8 +332,36 @@ export function isGenUiModificationPrompt(prompt: string): boolean {
   );
 }
 
-export function isQuickVerdictPrompt(prompt: string): boolean {
+export function isMultiPoolStrategyPrompt(prompt: string): boolean {
   if (isGenUiModificationPrompt(prompt)) return false;
+  return /(?:3\s*(?:phương\s*án|chiến\s*lược|option|strateg)|bàn\s*so\s*sánh|tự\s*quét\s*(?:các\s*)?pool|quét\s*(?:các\s*)?pool\s*uy\s*tín|ngân\s*sách\s*chịu\s*lỗ|không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)\s*\$?\s*\d|lỗ\s*tối\s*đa\s*\$?\s*\d|max\s*loss\s*(?:budget\s*)?\$?\s*\d|loss\s*budget|scan\s*(?:trusted\s*)?pools|propose\s*3\s*(?:strategies|options))/i.test(
+    prompt,
+  );
+}
+
+export function isWalletSurgeryPrompt(prompt: string): boolean {
+  if (isGenUiModificationPrompt(prompt)) return false;
+  return /(?:phẫu\s*thuật|tái\s*cân\s*bằng\s*(?:ví|danh\s*mục)|wallet\s*surgery|rebalance\s*(?:my\s*)?wallet|quét\s*toàn\s*bộ\s*(?:token|ví)|danh\s*mục\s*ví|ví\s*solana|ví\s*demo|toly\.sol|binance\s*solana\s*vault|wallet.*portfolio|wallet.*holdings|connected\s*wallet|stress[\s-]?test.*ví|mô\s*phỏng.*ví)/i.test(
+    prompt,
+  );
+}
+
+export function isHistoricalBacktestPrompt(prompt: string): boolean {
+  if (isGenUiModificationPrompt(prompt)) return false;
+  return /(?:backtest\s*(?:lịch\s*sử\s*)?90|lịch\s*sử\s*90\s*ngày|90\s*(?:ngày|d|day)\s*(?:thật|lịch\s*sử|historical|backtest)|nến\s*thật\s*90|historical[\s-]?backtest)/i.test(
+    prompt,
+  );
+}
+
+export function isQuickVerdictPrompt(prompt: string): boolean {
+  if (
+    isGenUiModificationPrompt(prompt) ||
+    isMultiPoolStrategyPrompt(prompt) ||
+    isWalletSurgeryPrompt(prompt) ||
+    isUnleveragedLpVsHodlPrompt(prompt)
+  ) {
+    return false;
+  }
   return /(?:vào\s+\$?\s*[\d,]+|vào\s+(?:lệnh|con\s+này|kèo\s+này)|an\s+toàn\s*(?:không|ko|chưa|k\b|\?)|ổn\s*(?:không|ko|chưa|\?)|có\s+nên\s+(?:vào|mua|xuống\s+tiền)|rủi\s+ro\s*(?:không|ko|cao\s+không|\?)|lỗ\s+tối\s+đa|phán\s+quyết(?:\s+nhanh)?|\bis\s+(?:it|this|\$?\s*[\d,]+(?:\.\d+)?k?\b[^?.!]{0,24})\s+safe\b|\bsafe\s+to\s+(?:buy|enter|ape)\b|\bshould\s+i\s+(?:buy|enter)\b|\bmax\s+loss\b|\bverdict\b|\bcheck\s+risk\b)/i.test(
     prompt,
   );

@@ -18,7 +18,7 @@ import {
 import { toast } from "sonner";
 import {
   DEMO_WATCH_WALLETS,
-  buildWalletGenUiPrompt,
+  buildWalletSurgeryPrompt,
   detectInjectedSolanaWallets,
   isValidSolanaPubkey,
   shortenSolanaAddress,
@@ -248,8 +248,17 @@ export function WalletConnectPopover({
   };
 
   const handleSimulateClick = () => {
-    if (!wallet?.portfolio) return;
-    const prompt = buildWalletGenUiPrompt(wallet.portfolio, locale);
+    if (!wallet?.address) return;
+    const prompt = buildWalletSurgeryPrompt(wallet.address, wallet.walletName, locale);
+    onOpenChange(false);
+    onSimulateWallet(prompt);
+  };
+
+  const handleAuditDemoWalletClick = () => {
+    const prompt =
+      locale === "en"
+        ? "Run Wallet Surgery on Demo Wallet ($1K): audit holdings, Token-2022 flags, Jupiter exit slippage, and Before → After rebalance with PAXG Gold + USDC."
+        : "Phẫu thuật Ví Demo ($1K): kiểm tra các vị thế đang giữ, Token-2022, trượt giá Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC.";
     onOpenChange(false);
     onSimulateWallet(prompt);
   };
@@ -323,45 +332,56 @@ export function WalletConnectPopover({
 
           <div className="daneon-scroll max-h-[75vh] space-y-3 overflow-y-auto p-3 text-xs">
             {/* Quick Demo Account Row */}
-            <section className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      tradingMode === "demo" ? "bg-up" : "bg-zinc-500"
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span>{t("Chế độ Demo", "Demo Mode")}</span>
+            <section className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        tradingMode === "demo" ? "bg-up" : "bg-zinc-500"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{t("Chế độ Demo", "Demo Mode")}</span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-400">
+                    {t(
+                      `Số dư khả dụng: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
+                      `Available: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
+                    )}
+                  </div>
                 </div>
-                <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-400">
-                  {t(
-                    `Số dư khả dụng: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
-                    `Available: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = tradingMode === "demo" ? "real" : "demo";
+                    setTradingMode(next);
+                    if (next === "demo") {
+                      onOpenChange(false);
+                      toast.success(
+                        t("Đã bật chế độ Demo", "Demo Mode enabled")
+                      );
+                    }
+                  }}
+                  className={`shrink-0 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] font-semibold transition ${
+                    tradingMode === "demo"
+                      ? "border-accent/40 bg-accent/15 text-accent hover:bg-accent/20"
+                      : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:text-white"
+                  }`}
+                >
+                  {tradingMode === "demo"
+                    ? t("Đang bật", "Active")
+                    : t("Dùng Demo", "Use Demo")}
+                </button>
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  const next = tradingMode === "demo" ? "real" : "demo";
-                  setTradingMode(next);
-                  if (next === "demo") {
-                    onOpenChange(false);
-                    toast.success(
-                      t("Đã bật chế độ Demo", "Demo Mode enabled")
-                    );
-                  }
-                }}
-                className={`shrink-0 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] font-semibold transition ${
-                  tradingMode === "demo"
-                    ? "border-accent/40 bg-accent/15 text-accent hover:bg-accent/20"
-                    : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:text-white"
-                }`}
+                data-testid="wallet-surgery-demo-btn"
+                onClick={handleAuditDemoWalletClick}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-accent/50 hover:bg-surface-3 hover:text-accent"
               >
-                {tradingMode === "demo"
-                  ? t("Đang bật", "Active")
-                  : t("Dùng Demo", "Use Demo")}
+                <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                <span>{t("Phẫu thuật & tái cân bằng Ví Demo", "Audit & Rebalance Demo Wallet")}</span>
               </button>
             </section>
 
@@ -593,17 +613,18 @@ export function WalletConnectPopover({
                   </div>
                 )}
 
-                {/* Single Brand Accent AI Simulation CTA */}
+                {/* Single Brand Accent AI Wallet Surgery CTA */}
                 <button
                   type="button"
+                  data-testid="wallet-surgery-live-btn"
                   onClick={handleSimulateClick}
                   className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-sky-300"
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
                     {t(
-                      "Mô phỏng danh mục ví bằng AI Micro-App",
-                      "Simulate Holdings in AI Micro-App"
+                      "Phẫu thuật & tái cân bằng ví bằng AI",
+                      "Run AI Wallet Surgery & Rebalance"
                     )}
                   </span>
                 </button>
