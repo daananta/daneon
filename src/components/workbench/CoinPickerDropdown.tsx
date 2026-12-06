@@ -615,7 +615,7 @@ export function CoinPickerDropdown({
             "Chọn cặp coin (⌘K) hoặc chạy lệnh (/)",
             "Switch coin (⌘K) or run slash command (/)"
           )}
-          className={`inline-flex h-8 max-w-[340px] shrink-0 items-center gap-2 rounded-[var(--radius-control)] border px-2.5 text-left transition ${
+          className={`inline-flex h-7 max-w-[320px] shrink-0 items-center gap-2 rounded-[var(--radius-control)] border px-2.5 text-left transition ${
             open
               ? "border-border-focus bg-surface-3 text-white"
               : "border-border bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"

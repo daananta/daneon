@@ -104,7 +104,7 @@ export function DemoAccountButton({
           "Bật chế độ Demo với $1,000 USDC cấp sẵn",
           "Switch to Demo Mode with $1,000 virtual USDC"
         )}
-        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 text-xs font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11.5px] font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-zinc-500" aria-hidden="true" />
         <span>Demo</span>
@@ -121,7 +121,7 @@ export function DemoAccountButton({
           data-testid="topbar-demo-toggle"
           aria-expanded={open}
           aria-haspopup="dialog"
-          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/40 bg-accent/10 px-2.5 text-xs font-medium text-zinc-100 transition hover:bg-accent/15"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11.5px] font-medium text-zinc-100 transition hover:border-border-focus hover:bg-surface-3"
         >
           <span className="h-1.5 w-1.5 rounded-full bg-up" aria-hidden="true" />
           <span className="font-semibold text-accent">Demo</span>
@@ -208,7 +208,7 @@ export function DemoAccountButton({
                 setOpen(false);
                 onOpenPortfolioTab();
               }}
-              className="mt-3 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-sky-300"
+              className="mt-3 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-2.5 text-xs font-semibold text-white transition hover:brightness-110"
             >
               <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("Mở tab Danh mục", "Open Portfolio Tab")}</span>

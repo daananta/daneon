@@ -576,7 +576,7 @@ export function PortfolioPanel({
             data-testid="portfolio-ai-surgery-btn"
             disabled={showLiveEmptyState}
             onClick={handleRunAiSurgery}
-            className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 text-[11px] font-semibold text-zinc-950 transition-colors hover:bg-sky-300 disabled:opacity-45"
+            className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-2.5 text-[11px] font-semibold text-white transition-colors hover:brightness-110 disabled:opacity-45"
           >
             <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden @2xl:inline">
@@ -614,7 +614,7 @@ export function PortfolioPanel({
               <button
                 type="button"
                 onClick={onOpenWalletConnect}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3.5 text-xs font-semibold text-zinc-950 transition hover:bg-sky-300"
+                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-3.5 text-xs font-semibold text-white transition hover:brightness-110"
               >
                 <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("Kết nối / Soi ví Solana", "Connect / Watch Wallet")}</span>
@@ -791,9 +791,9 @@ export function PortfolioPanel({
                           </Pie>
                           <Tooltip
                             contentStyle={{
-                              backgroundColor: "#151b27",
-                              border: "1px solid rgba(255,255,255,0.12)",
-                              borderRadius: 8,
+                              backgroundColor: "#1b171e",
+                              border: "1px solid #2b232d",
+                              borderRadius: 4,
                               fontSize: 11,
                             }}
                             formatter={(value: unknown, _name: unknown, item) => {

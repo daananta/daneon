@@ -312,7 +312,7 @@ export function WalletConnectPopover({
           type="button"
           aria-expanded={open}
           aria-haspopup="dialog"
-          className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium transition ${
+          className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[11.5px] font-medium transition ${
             wallet
               ? "border-border-focus bg-accent/10 text-zinc-100 hover:bg-accent/15"
               : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
@@ -506,7 +506,7 @@ export function WalletConnectPopover({
                 <button
                   type="submit"
                   disabled={loading || addressInput.trim().length === 0}
-                  className="h-8 shrink-0 rounded-[var(--radius-control)] bg-accent px-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-sky-300 disabled:bg-surface-3 disabled:text-zinc-500"
+                  className="h-8 shrink-0 rounded-[var(--radius-control)] bg-accent-solid px-2.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:bg-surface-3 disabled:text-zinc-500"
                 >
                   {t("Soi ví", "Inspect")}
                 </button>
@@ -674,7 +674,7 @@ export function WalletConnectPopover({
                   type="button"
                   data-testid="wallet-surgery-live-btn"
                   onClick={handleSimulateClick}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-sky-300"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-3 py-2 text-xs font-semibold text-white transition hover:brightness-110"
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>

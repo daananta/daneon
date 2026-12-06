@@ -1022,8 +1022,8 @@ export function TerminalRightStats({
         className ?? "w-[348px]"
       } max-w-full shrink-0 flex-col overflow-hidden bg-surface-1`}
     >
-      {/* Full-bleed 36px Header Bar — aligns pixel-for-pixel with Dockview tab strip & AI sidebar */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-0/80 px-2.5">
+      {/* Full-bleed 36px Header Bar — flat hairline top matching Dockview tab strip */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-0 px-3">
         <div className="flex min-w-0 items-center gap-1.5">
           <Route className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
           <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">
@@ -1089,16 +1089,18 @@ export function TerminalRightStats({
         </div>
       </div>
 
-      {/* Scrollable Body — flat, unboxed terminal density */}
-      <div className="daneon-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
+      {/* Scrollable Body — flat edge-to-edge hairline bands (Mẫu 1 Pro Execution Rail) */}
+      <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto">
         {error && (
-          <PanelState
-            status="error"
-            compact
-            description={error}
-            updatedAt={effectiveUpdatedAt}
-            onRetry={onRetry}
-          />
+          <div className="border-b border-border p-2.5">
+            <PanelState
+              status="error"
+              compact
+              description={error}
+              updatedAt={effectiveUpdatedAt}
+              onRetry={onRetry}
+            />
+          </div>
         )}
 
         <VerdictChecklistCard
@@ -1110,7 +1112,7 @@ export function TerminalRightStats({
           onRetryIntel={() => void intelQuery.refetch()}
         />
 
-        <section className="space-y-2">
+        <section className="space-y-2.5 border-b border-border px-3 py-3">
           <JupiterSwapForm
             swapMode={swapMode}
             isBuySide={isBuySide}
@@ -1195,7 +1197,9 @@ export function TerminalRightStats({
             onPrepareAndSignSwap={(bypass) => void handlePrepareAndSignSwap(bypass)}
             onOpenWalletConnect={onOpenWalletConnect}
           />
+        </section>
 
+        <div className="px-3 py-2.5 space-y-2.5">
           {swapMode === "demo" && (
             <DemoPortfolioMini
               paperStats={paperStats}
@@ -1249,7 +1253,7 @@ export function TerminalRightStats({
             coingeckoUrl={coingeckoUrl}
             geckoTerminalUrl={geckoTerminalUrl}
           />
-        </section>
+        </div>
       </div>
     </aside>
   );

@@ -638,7 +638,7 @@ export function DockviewWorkspace({
         });
       api
         .getPanel(CORE_STATS_ID)
-        ?.group.api.setConstraints({ minimumWidth: 292 });
+        ?.group.api.setConstraints({ minimumWidth: 292, maximumWidth: 420 });
     } catch {
       // Ignore constraint errors on disposed groups
     }

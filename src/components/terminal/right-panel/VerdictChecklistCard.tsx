@@ -31,7 +31,6 @@ export function VerdictChecklistCard({
   const verdictTier = verdict.level;
   const unsafeChecks = verdict.checks.filter((c) => c.status !== "pass");
   const unsafeFailCount = unsafeChecks.filter((c) => c.status === "fail").length;
-  const unsafeWarnCount = unsafeChecks.filter((c) => c.status === "warn").length;
   const hasRiskWarnings = unsafeChecks.length > 0;
   const rawMaxLossUsd = Number.isFinite(verdict.maxLossUsd)
     ? Math.max(0, verdict.maxLossUsd)
@@ -47,16 +46,16 @@ export function VerdictChecklistCard({
 
   const isHighRisk = verdictTier === "danger" || unsafeFailCount > 0;
   const isSafeVerdict = verdictTier === "safe" && !hasRiskWarnings;
-  const riskBadgeClass = isHighRisk
-    ? "border-down/35 bg-down/15 text-down"
+  const riskStripClass = isHighRisk
+    ? "bg-down/[0.07]"
     : isSafeVerdict
-      ? "border-up/35 bg-up/15 text-up"
-      : "border-amber-400/35 bg-amber-400/15 text-amber-300";
-  const riskCardClass = isHighRisk
-    ? "border-down/35 bg-down/[0.04]"
+      ? "bg-up/[0.06]"
+      : "bg-amber-400/[0.06]";
+  const riskToneText = isHighRisk
+    ? "text-down"
     : isSafeVerdict
-      ? "border-up/30 bg-up/[0.04]"
-      : "border-amber-400/35 bg-amber-400/[0.04]";
+      ? "text-up"
+      : "text-amber-300";
   const riskLabel = isHighRisk
     ? t("NGUY HIỂM", "HIGH RISK")
     : isSafeVerdict
@@ -71,87 +70,40 @@ export function VerdictChecklistCard({
     <section
       data-testid="pretrade-verdict-card"
       data-verdict-tier={verdictTier}
-      className={`rounded-[var(--radius-panel)] border p-2.5 ${riskCardClass}`}
+      className={`border-b border-border px-3 py-2 ${riskStripClass}`}
     >
-      {/* Checklist Verdict Header (no arbitrary /100 score) */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-xs font-bold tracking-wide ${riskBadgeClass}`}
-          >
-            {isHighRisk ? (
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            ) : isSafeVerdict ? (
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            ) : (
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            )}
-            <span>{riskLabel}</span>
-          </span>
-          <span
-            data-testid="pretrade-verdict-summary"
-            className={`truncate text-xs font-medium ${
-              isHighRisk
-                ? "text-down"
-                : isSafeVerdict
-                  ? "text-up"
-                  : "text-amber-300"
-            }`}
-          >
-            {formatPreTradeVerdictSummary(verdict, isVi)}
-          </span>
-        </div>
-      </div>
-
-      {/* Collapsible 6-Criteria Safety Audit Summary */}
+      {/* Flat 2-Line Hairline Verdict Strip (Mẫu 1): Tier + Expandable 6-Check Summary */}
       <details
         data-testid="verdict-criteria-toggle"
-        className="daneon-disclosure nodrag nopan mt-2.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5"
+        className="daneon-disclosure nodrag nopan"
       >
-        <summary className="text-[11px] font-medium text-zinc-200 hover:text-white">
-          <span className="inline-flex flex-wrap items-center gap-1.5">
-            {isSafeVerdict ? (
-              <span className="font-semibold text-up">
-                ✓{" "}
-                {t(
-                  `Đạt ${verdict.passedCount}/${verdict.totalCount} kiểm tra an toàn`,
-                  `${verdict.passedCount}/${verdict.totalCount} safety checks passed`,
-                )}
-              </span>
-            ) : (
-              <>
-                {unsafeFailCount > 0 && (
-                  <span className="font-semibold text-down">
-                    ✗{" "}
-                    {t(
-                      `${unsafeFailCount} rủi ro không an toàn`,
-                      `${unsafeFailCount} unsafe condition${unsafeFailCount > 1 ? "s" : ""}`,
-                    )}
-                  </span>
-                )}
-                {unsafeFailCount > 0 && unsafeWarnCount > 0 && (
-                  <span className="text-zinc-600" aria-hidden="true">
-                    ·
-                  </span>
-                )}
-                {unsafeWarnCount > 0 && (
-                  <span className="font-semibold text-amber-300">
-                    ⚠{" "}
-                    {t(
-                      `${unsafeWarnCount} lưu ý`,
-                      `${unsafeWarnCount} warning${unsafeWarnCount > 1 ? "s" : ""}`,
-                    )}
-                  </span>
-                )}
-                <span className="text-zinc-500">
-                  ({verdict.passedCount}/{verdict.totalCount})
-                </span>
-              </>
-            )}
+        <summary className="text-[11.5px] leading-snug">
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <span
+              className={`inline-flex shrink-0 items-center gap-1 font-semibold tracking-wide ${riskToneText}`}
+            >
+              {isHighRisk ? (
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : isSafeVerdict ? (
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{riskLabel}</span>
+            </span>
+            <span className="text-zinc-600" aria-hidden="true">
+              ·
+            </span>
+            <span
+              data-testid="pretrade-verdict-summary"
+              className={`truncate font-medium ${riskToneText}`}
+            >
+              {formatPreTradeVerdictSummary(verdict, isVi)}
+            </span>
           </span>
         </summary>
 
-        <div className="mt-2 space-y-1.5 border-t border-border pt-2 text-[11px]">
+        <div className="mt-2 space-y-1.5 border-t border-border/80 pt-2 text-[11px]">
           {orderedVerdictChecks.map((check) => {
             const isPass = check.status === "pass";
             const isWarn = check.status === "warn";
@@ -194,7 +146,7 @@ export function VerdictChecklistCard({
               <button
                 type="button"
                 onClick={onRetryIntel}
-                className="nodrag nopan inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-medium text-zinc-200 hover:bg-surface-3"
+                className="nodrag nopan inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-medium text-zinc-200 hover:bg-surface-3"
               >
                 <RefreshCw className="h-3 w-3" aria-hidden="true" />
                 <span>{t("Thử lại", "Retry")}</span>
@@ -204,8 +156,8 @@ export function VerdictChecklistCard({
         </div>
       </details>
 
-      {/* Live Risk Estimate Synced to Selected Order Size & Real Jupiter Slippage */}
-      <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+      {/* Inline 1-Row Risk Readout synced to Order Size & Live Jupiter Impact */}
+      <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
         <UiTooltip
           content={t(
             `Ước tính mức lỗ nếu giá giảm 20% với lệnh $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")}`,
@@ -213,25 +165,21 @@ export function VerdictChecklistCard({
           )}
           side="top"
         >
-          <div className="cursor-help rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-            <div className="font-sans text-[11px] text-zinc-400">
-              {t("Nếu giảm 20%", "On -20% drop")}
-            </div>
-            <div
-              className={`mt-0.5 text-sm font-semibold ${
+          <span className="cursor-help text-[var(--ink-muted)]">
+            {t("Nếu giảm 20%:", "-20% drop:")}{" "}
+            <span
+              className={`font-semibold ${
                 hasValidOrderAmount ? "text-down" : "text-zinc-400"
               }`}
             >
               {formattedMaxLoss}
-            </div>
-          </div>
+            </span>
+          </span>
         </UiTooltip>
-        <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-          <div className="font-sans text-[11px] text-zinc-400">
-            {t("Trượt giá thật", "Live Impact")}
-          </div>
-          <div
-            className={`mt-0.5 text-sm font-semibold ${
+        <span className="text-[var(--ink-muted)]">
+          {t("Trượt giá thật:", "Live Slippage:")}{" "}
+          <span
+            className={`font-semibold ${
               liveImpactPct === null
                 ? "text-zinc-400"
                 : liveImpactPct >= 10
@@ -244,8 +192,8 @@ export function VerdictChecklistCard({
             }`}
           >
             {liveImpactPct !== null ? `${liveImpactPct.toFixed(2)}%` : "—"}
-          </div>
-        </div>
+          </span>
+        </span>
       </div>
     </section>
   );

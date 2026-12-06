@@ -4,27 +4,31 @@
 :root {
   color-scheme: dark;
 
-  /* Core 4-step Matte Obsidian Surface Scale */
-  --surface-0: #090b10;
-  --surface-1: #0f131c;
-  --surface-2: #151b27;
-  --surface-3: #1d2536;
+  /* Core 4-step Flat Obsidian & Plum-Charcoal Surface Scale (DaNeon Mẫu 1 System) */
+  --surface-0: #0b090e;
+  --surface-1: #100d14;
+  --surface-2: #1b171e;
+  --surface-3: #241e27;
+  --surface-status: #17131a;
 
-  /* Structural Borders */
-  --border: rgba(255, 255, 255, 0.08);
-  --border-focus: rgba(56, 189, 248, 0.5);
+  /* Crisp 1px Structural Hairlines */
+  --border: #2b232d;
+  --border-focus: rgba(109, 92, 231, 0.62);
 
   /* Brand & Semantic Price Tokens */
-  --accent: #38bdf8;
-  --up: #22c55e;
-  --down: #ef4444;
+  --accent: #8b7cf6;
+  --accent-solid: #6d5ce7;
+  --up: #34d399;
+  --down: #f87171;
 
-  /* Radii */
-  --radius-panel: 10px;
-  --radius-control: 6px;
+  /* Sharp Pro Terminal Radii */
+  --radius-panel: 4px;
+  --radius-control: 4px;
 
-  /* Foreground & Legacy Aliases */
-  --foreground: #f4f4f5;
+  /* Foreground & Semantic Aliases */
+  --foreground: #f5f4f7;
+  --ink-secondary: #c9c4cc;
+  --ink-muted: #8b828d;
   --background: var(--surface-0);
   --surface: var(--surface-1);
   --surface-elevated: var(--surface-2);
@@ -33,9 +37,9 @@
   --brand-emerald: var(--up);
   --brand-coral: var(--down);
   --scrollbar-track: var(--surface-0);
-  --scrollbar-thumb: var(--surface-3);
+  --scrollbar-thumb: #2b232d;
 
-  accent-color: var(--accent);
+  accent-color: var(--accent-solid);
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
@@ -46,15 +50,17 @@
   --color-surface-1: var(--surface-1);
   --color-surface-2: var(--surface-2);
   --color-surface-3: var(--surface-3);
+  --color-surface-status: var(--surface-status);
   --color-border: var(--border);
   --color-border-focus: var(--border-focus);
   --color-accent: var(--accent);
+  --color-accent-solid: var(--accent-solid);
   --color-up: var(--up);
   --color-down: var(--down);
   --radius-panel: var(--radius-panel);
   --radius-control: var(--radius-control);
-  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
 }
 
 body {
@@ -68,8 +74,8 @@ body {
 .daneon-ai-dotgrid {
   background-color: var(--surface-0);
   background-image:
-    radial-gradient(ellipse 72% 38% at 18% 8%, rgba(56, 189, 248, 0.11), transparent 72%),
-    radial-gradient(circle, rgba(255, 255, 255, 0.085) 1px, transparent 1px);
+    radial-gradient(ellipse 72% 38% at 18% 8%, rgba(109, 92, 231, 0.14), transparent 72%),
+    radial-gradient(circle, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
   background-size: 100% 100%, 16px 16px;
   background-position: 0 0, 8px 8px;
 }
@@ -105,65 +111,105 @@ body {
   }
 }
 
-/* Brand-consistent native range sliders with @supports not fallback */
-input[type="range"].daneon-slider {
-  accent-color: var(--accent);
+/* Custom Ultra-Slim Pro Sliders (Modern Web Guidance compliant: native <input type="range">, separate WebKit/Moz blocks) */
+input[type="range"].daneon-slider,
+input[type="range"].daneon-slider-emerald,
+input[type="range"].daneon-slider-coral {
+  --slider-track-size: 4px;
+  --slider-thumb-size: 12px;
+  --slider-track-color: #241e27;
+  --slider-fill-color: var(--accent-solid);
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   cursor: pointer;
 }
 
 input[type="range"].daneon-slider-emerald {
-  accent-color: var(--up);
-  cursor: pointer;
+  --slider-fill-color: var(--up);
 }
 
 input[type="range"].daneon-slider-coral {
-  accent-color: var(--down);
-  cursor: pointer;
+  --slider-fill-color: var(--down);
 }
 
-@supports not (accent-color: auto) {
-  input[type="range"].daneon-slider,
-  input[type="range"].daneon-slider-emerald,
-  input[type="range"].daneon-slider-coral {
-    -webkit-appearance: none;
-    appearance: none;
-    background: transparent;
-  }
+input[type="range"].daneon-slider:focus-visible,
+input[type="range"].daneon-slider-emerald:focus-visible,
+input[type="range"].daneon-slider-coral:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
 
-  input[type="range"].daneon-slider::-webkit-slider-runnable-track,
-  input[type="range"].daneon-slider-emerald::-webkit-slider-runnable-track,
-  input[type="range"].daneon-slider-coral::-webkit-slider-runnable-track {
-    height: 5px;
-    border-radius: 9999px;
-    background: var(--surface-3);
-  }
+/* WebKit / Blink track & thumb */
+input[type="range"].daneon-slider::-webkit-slider-runnable-track,
+input[type="range"].daneon-slider-emerald::-webkit-slider-runnable-track,
+input[type="range"].daneon-slider-coral::-webkit-slider-runnable-track {
+  height: var(--slider-track-size);
+  border: 0;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--slider-fill-color) var(--slider-pct, 0%),
+    var(--slider-track-color) var(--slider-pct, 0%)
+  );
+}
 
-  input[type="range"].daneon-slider::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    height: 14px;
-    width: 14px;
-    border-radius: 50%;
-    background: var(--accent);
-    margin-top: -4.5px;
-  }
+input[type="range"].daneon-slider::-webkit-slider-thumb,
+input[type="range"].daneon-slider-emerald::-webkit-slider-thumb,
+input[type="range"].daneon-slider-coral::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--slider-thumb-size);
+  height: var(--slider-thumb-size);
+  margin-top: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border-radius: 9999px;
+  background: #f5f4f7;
+  border: 2px solid var(--slider-fill-color);
+  box-shadow: 0 0 0 1px rgba(11, 9, 14, 0.55);
+  transition: transform 110ms ease, box-shadow 110ms ease;
+}
 
-  input[type="range"].daneon-slider-emerald::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    height: 14px;
-    width: 14px;
-    border-radius: 50%;
-    background: var(--up);
-    margin-top: -4.5px;
-  }
+input[type="range"].daneon-slider:hover::-webkit-slider-thumb,
+input[type="range"].daneon-slider-emerald:hover::-webkit-slider-thumb,
+input[type="range"].daneon-slider-coral:hover::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 3px rgba(109, 92, 231, 0.25);
+}
 
-  input[type="range"].daneon-slider-coral::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    height: 14px;
-    width: 14px;
-    border-radius: 50%;
-    background: var(--down);
-    margin-top: -4.5px;
-  }
+/* Firefox track, progress & thumb (strictly separate rule blocks) */
+input[type="range"].daneon-slider::-moz-range-track,
+input[type="range"].daneon-slider-emerald::-moz-range-track,
+input[type="range"].daneon-slider-coral::-moz-range-track {
+  height: var(--slider-track-size);
+  border: 0;
+  border-radius: 2px;
+  background: var(--slider-track-color);
+}
+
+input[type="range"].daneon-slider::-moz-range-progress,
+input[type="range"].daneon-slider-emerald::-moz-range-progress,
+input[type="range"].daneon-slider-coral::-moz-range-progress {
+  height: var(--slider-track-size);
+  border-radius: 2px;
+  background: var(--slider-fill-color);
+}
+
+input[type="range"].daneon-slider::-moz-range-thumb,
+input[type="range"].daneon-slider-emerald::-moz-range-thumb,
+input[type="range"].daneon-slider-coral::-moz-range-thumb {
+  width: var(--slider-thumb-size);
+  height: var(--slider-thumb-size);
+  box-sizing: border-box;
+  border-radius: 9999px;
+  background: #f5f4f7;
+  border: 2px solid var(--slider-fill-color);
+  box-shadow: 0 0 0 1px rgba(11, 9, 14, 0.55);
 }
 
 /* Progressive disclosure (<details>) with animated marker and intrinsic sizing */
@@ -239,25 +285,25 @@ details.daneon-disclosure:not([open])::details-content {
   --dv-inactivegroup-hiddenpanel-tab-color: #64748b;
   --dv-separator-border: var(--border);
   --dv-paneview-header-border-color: var(--border);
-  --dv-drag-over-background-color: rgba(56, 189, 248, 0.12);
-  --dv-drag-over-border-color: var(--accent);
+  --dv-drag-over-background-color: rgba(109, 92, 231, 0.14);
+  --dv-drag-over-border-color: var(--accent-solid);
   --dv-drag-over-border: 1px solid var(--border-focus);
-  --dv-edge-dock-indicator-color: var(--accent);
+  --dv-edge-dock-indicator-color: var(--accent-solid);
   --dv-edge-drop-strip-size: 6px;
   --dv-tabs-container-scrollbar-color: var(--surface-3);
   --dv-icon-hover-background-color: var(--surface-3);
-  --dv-floating-box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --dv-floating-box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
   --dv-floating-border: 1px solid var(--border);
   --dv-overlay-z-index: 90;
   --dv-tab-font-size: 12px;
   --dv-border-radius: 0px;
   --dv-tab-margin: 0;
   --dv-sash-color: var(--surface-0);
-  --dv-active-sash-color: rgba(56, 189, 248, 0.18);
+  --dv-active-sash-color: rgba(109, 92, 231, 0.22);
   --dv-active-sash-transition-duration: 0.12s;
   --dv-active-sash-transition-delay: 0s;
   --dv-spacing-padding: 0px;
-  --dv-tab-border-radius: 6px;
+  --dv-tab-border-radius: 4px;
   --dv-sash-border-radius: 0px;
   --dv-dropdown-border-radius: var(--radius-control);
   --dv-tab-close-icon-size: 12px;
@@ -284,7 +330,7 @@ details.daneon-disclosure:not([open])::details-content {
   max-width: 176px;
   border: 1px solid transparent;
   border-bottom: none;
-  border-radius: 6px 6px 0 0;
+  border-radius: 4px 4px 0 0;
   margin: 4px 2px 0 0;
   height: calc(100% - 4px);
   padding: 0 9px;
@@ -312,8 +358,8 @@ details.daneon-disclosure:not([open])::details-content {
 .dockview-theme-daneon .dv-tabs-container .dv-tab.dv-active-tab {
   background-color: var(--surface-1);
   border-color: var(--border);
-  box-shadow: inset 0 2px 0 0 var(--accent);
-  color: #f8fafc;
+  box-shadow: inset 0 2px 0 0 var(--accent-solid);
+  color: #f5f4f7;
   font-weight: 600;
 }
 
@@ -461,7 +507,7 @@ details.daneon-disclosure:not([open])::details-content {
 .dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash:not(.dv-disabled):hover,
 .dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash:not(.dv-disabled):active,
 .dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash.dv-active {
-  background-color: rgba(56, 189, 248, 0.16);
+  background-color: rgba(109, 92, 231, 0.18);
   border-color: var(--border-focus);
 }
 

@@ -36,10 +36,10 @@ export function DemoPortfolioMini({
   return (
     <div
       data-testid="paper-portfolio-card"
-      className="space-y-2 border-t border-border pt-2.5"
+      className="space-y-2"
     >
       <div className="flex items-center justify-between gap-1.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
           {t("Tài sản", "Holdings")}
         </span>
         <div className="flex items-center gap-1">
@@ -49,7 +49,7 @@ export function DemoPortfolioMini({
               data-testid="sidebar-open-portfolio-btn"
               onClick={onOpenPortfolioTab}
               title={t("Mở tab Danh mục đầy đủ", "Open full Portfolio tab")}
-              className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/35 bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/20"
+              className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent-solid/40 bg-accent-solid/15 px-1.5 py-0.5 text-[11px] font-medium text-accent transition-colors hover:border-accent-solid hover:bg-accent-solid/25 hover:text-zinc-50"
             >
               <PieChart className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="whitespace-nowrap">{t("Mở tab", "Full View")}</span>
@@ -68,108 +68,102 @@ export function DemoPortfolioMini({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-        <div className="rounded border border-border bg-surface-2 px-2 py-1.5">
-          <div className="truncate font-sans text-[11px] text-zinc-500">
-            {t("Tổng vốn", "Equity")}
+      {/* Flat Hairline Key-Value Holdings Rows (Mẫu 1 — zero nested cards) */}
+      <div className="divide-y divide-border/70 border-y border-border/70 font-mono text-[11.5px] tabular-nums">
+        <div className="flex items-center justify-between gap-2 py-1.5">
+          <span className="font-sans text-[var(--ink-muted)]">
+            {t("Tổng vốn", "Total Equity")}
+          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-zinc-50">
+              $
+              {paperStats.totalEquityUsd.toLocaleString("en-US", {
+                minimumFractionDigits:
+                  Math.abs(
+                    paperStats.totalEquityUsd - Math.round(paperStats.totalEquityUsd),
+                  ) < 0.005
+                    ? 0
+                    : 2,
+                maximumFractionDigits: 2,
+              })}
+            </span>
+            <span
+              className={`text-[11px] font-semibold ${
+                paperStats.totalPnlUsd > 0
+                  ? "text-up"
+                  : paperStats.totalPnlUsd < 0
+                    ? "text-down"
+                    : "text-zinc-400"
+              }`}
+            >
+              {formatSignedUsd(paperStats.totalPnlUsd)}
+            </span>
           </div>
-          <div className="truncate text-xs font-semibold text-zinc-100">
+        </div>
+
+        <div className="flex items-center justify-between gap-2 py-1.5">
+          <span className="font-sans text-[var(--ink-muted)]">
+            {t("USDC khả dụng", "Available USDC")}
+          </span>
+          <span className="font-semibold text-zinc-200">
             $
-            {paperStats.totalEquityUsd.toLocaleString("en-US", {
+            {paperStats.usdcBalance.toLocaleString("en-US", {
               minimumFractionDigits:
-                Math.abs(
-                  paperStats.totalEquityUsd - Math.round(paperStats.totalEquityUsd),
-                ) < 0.005
+                Math.abs(paperStats.usdcBalance - Math.round(paperStats.usdcBalance)) <
+                0.005
                   ? 0
                   : 2,
               maximumFractionDigits: 2,
             })}
-          </div>
+          </span>
         </div>
-        <div className="rounded border border-border bg-surface-2 px-2 py-1.5">
-          <div className="truncate font-sans text-[11px] text-zinc-500">PnL</div>
+
+        {paperStats.positions.map((pos) => (
           <div
-            className={`truncate text-xs font-semibold ${
-              paperStats.totalPnlUsd > 0
-                ? "text-up"
-                : paperStats.totalPnlUsd < 0
-                  ? "text-down"
-                  : "text-zinc-200"
-            }`}
+            key={pos.mint}
+            className="flex items-center justify-between gap-2 py-1.5"
           >
-            {formatSignedUsd(paperStats.totalPnlUsd)}
-          </div>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between rounded border border-border bg-surface-2/60 px-2 py-1 font-mono text-[11px] tabular-nums">
-        <span className="font-sans text-zinc-500">
-          {t("USDC khả dụng", "Available USDC")}
-        </span>
-        <span className="font-semibold text-zinc-200">
-          $
-          {paperStats.usdcBalance.toLocaleString("en-US", {
-            minimumFractionDigits:
-              Math.abs(paperStats.usdcBalance - Math.round(paperStats.usdcBalance)) <
-              0.005
-                ? 0
-                : 2,
-            maximumFractionDigits: 2,
-          })}
-        </span>
-      </div>
-
-      {paperStats.positions.length > 0 && (
-        <div className="space-y-1 border-t border-border pt-1.5 font-mono text-[11px] tabular-nums">
-          {paperStats.positions.map((pos) => (
-            <div
-              key={pos.mint}
-              className="flex items-center justify-between gap-1.5 rounded bg-surface-2 px-2 py-1"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="font-semibold text-zinc-100">{pos.symbol}</span>
-                  <span className="truncate text-zinc-400">
-                    {pos.amount.toLocaleString("en-US", {
-                      maximumFractionDigits: 4,
-                    })}
-                  </span>
-                </div>
-                <div className="text-[11px] text-zinc-500">
-                  {formatTokenPrice(pos.livePriceUsd)} ·{" "}
-                  <span
-                    className={
-                      pos.unrealizedPnlUsd >= 0 ? "text-up" : "text-down"
-                    }
-                  >
-                    {formatSignedUsd(pos.unrealizedPnlUsd)} (
-                    {formatSignedPct(pos.unrealizedPnlPct)})
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1.5">
-                <span className="font-semibold text-zinc-100">
-                  $
-                  {pos.marketValueUsd.toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-zinc-100">{pos.symbol}</span>
+                <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                  ({pos.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })})
                 </span>
-                {pos.mint === baseMint && (
-                  <button
-                    type="button"
-                    onClick={() => onQuickSellPosition(pos.amount)}
-                    className="nodrag nopan rounded border border-down/35 bg-down/10 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-down hover:bg-down/20"
-                  >
-                    {t("Bán", "Sell")}
-                  </button>
-                )}
+              </div>
+              <div className="text-[10.5px] text-[var(--ink-muted)]">
+                {formatTokenPrice(pos.livePriceUsd)} ·{" "}
+                <span
+                  className={
+                    pos.unrealizedPnlUsd >= 0 ? "text-up" : "text-down"
+                  }
+                >
+                  {formatSignedUsd(pos.unrealizedPnlUsd)} (
+                  {formatSignedPct(pos.unrealizedPnlPct)})
+                </span>
               </div>
             </div>
-          ))}
-        </div>
-      )}
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="font-semibold text-zinc-100">
+                $
+                {pos.marketValueUsd.toLocaleString("en-US", {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}
+              </span>
+              {pos.mint === baseMint && (
+                <button
+                  type="button"
+                  onClick={() => onQuickSellPosition(pos.amount)}
+                  className="nodrag nopan rounded-[3px] border border-down/40 bg-down/10 px-1.5 py-0.5 font-sans text-[10.5px] font-semibold text-down hover:bg-down/20"
+                >
+                  {t("Bán", "Sell")}
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
 
       <details
         data-testid="paper-history-toggle"

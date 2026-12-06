@@ -72,11 +72,7 @@ export function SwapAmountInputCard({
 
   if (!isBuySide) {
     return (
-      <div
-        className={`rounded-[var(--radius-control)] border bg-surface-2/60 p-2.5 transition-colors ${
-          isSellOverBalance ? "border-amber-400/60" : "border-border"
-        }`}
-      >
+      <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 text-[11px]">
           <span className="font-mono font-medium text-zinc-400">
             {sellInputUnit === "usd"
@@ -269,12 +265,8 @@ export function SwapAmountInputCard({
 
   return (
     <div
-      className={`rounded-[var(--radius-control)] border bg-surface-2/60 p-2.5 transition-all ${
-        isBuyOverBalance
-          ? "border-amber-400/60"
-          : prefillFlash
-            ? "border-accent ring-1 ring-accent/50"
-            : "border-border"
+      className={`space-y-1.5 transition-all ${
+        prefillFlash ? "ring-1 ring-accent-solid/60 rounded-[var(--radius-control)]" : ""
       }`}
     >
       <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -333,12 +325,12 @@ export function SwapAmountInputCard({
       </div>
 
       <div
-        className={`mt-1.5 flex items-center gap-2 rounded-[var(--radius-control)] border bg-surface-0 px-2.5 py-2 transition-colors ${
+        className={`mt-1 flex items-center gap-2 rounded-[var(--radius-control)] border bg-surface-0 px-2.5 py-2 transition-colors ${
           isBuyNegativeInput
             ? "border-down/75 ring-1 ring-down/25"
             : isBuyOverBalance
               ? "border-amber-400/75 ring-1 ring-amber-400/25"
-              : "border-zinc-700/85 hover:border-zinc-500/80 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30"
+              : "border-border hover:border-zinc-600 focus-within:border-border-focus focus-within:ring-1 focus-within:ring-accent-solid/30"
         }`}
       >
         {activeQuoteAsset === "USDC" && (
@@ -400,8 +392,8 @@ export function SwapAmountInputCard({
                 onClick={() => onChangeBuyInput(String(amt))}
                 className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
                   active
-                    ? "border-accent/40 bg-accent/15 font-semibold text-accent"
-                    : "border-border/70 bg-surface-1 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
+                    ? "border-accent-solid bg-accent-solid/20 font-semibold text-zinc-50"
+                    : "border-border bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
                 }`}
               >
                 {amt} SOL
@@ -419,8 +411,8 @@ export function SwapAmountInputCard({
                   onClick={() => onChangeBuyInput(String(amt))}
                   className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
                     active
-                      ? "border-accent/40 bg-accent/15 font-semibold text-accent"
-                      : "border-border/70 bg-surface-1 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
+                      ? "border-accent-solid bg-accent-solid/20 font-semibold text-zinc-50"
+                      : "border-border bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
                   }`}
                 >
                   ${amt}
@@ -438,7 +430,7 @@ export function SwapAmountInputCard({
                 onChangeBuyInput(formatEditableQuantity(maxUsdc, 2));
               }}
               disabled={demoUsdcBalance <= 0}
-              className="nodrag nopan rounded-[var(--radius-control)] border border-border/70 bg-surface-1 py-1 font-mono text-[11px] text-zinc-300 transition-colors hover:bg-surface-3 hover:text-accent disabled:opacity-40"
+              className="nodrag nopan rounded-[var(--radius-control)] border border-border bg-surface-2 py-1 font-mono text-[11px] text-zinc-300 transition-colors hover:bg-surface-3 hover:text-zinc-50 disabled:opacity-40"
             >
               Max
             </button>
@@ -453,8 +445,8 @@ export function SwapAmountInputCard({
                 onClick={() => onChangeBuyInput(String(amt))}
                 className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
                   active
-                    ? "border-accent/40 bg-accent/15 font-semibold text-accent"
-                    : "border-border/70 bg-surface-1 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
+                    ? "border-accent-solid bg-accent-solid/20 font-semibold text-zinc-50"
+                    : "border-border bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
                 }`}
               >
                 ${amt >= 1000 ? `${amt / 1000}K` : amt}

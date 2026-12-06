@@ -182,15 +182,17 @@ export function JupiterSwapForm({
 
   return (
     <>
-      {/* Unified 2-Way Buy / Sell Tabs in BOTH Demo & Real Wallet Modes */}
+      {/* Unified 2-Way Buy / Sell Tabs (Mẫu 1 Indigo Buy / Coral Sell) */}
       <div className="nodrag nopan grid grid-cols-2 gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-xs font-semibold">
         <button
           type="button"
           data-testid="paper-side-buy"
           aria-pressed={isBuySide}
           onClick={() => onSelectSide("buy")}
-          className={`rounded py-1 transition-colors ${
-            isBuySide ? "bg-up/15 text-up" : "text-zinc-400 hover:text-zinc-100"
+          className={`rounded-[3px] py-1.5 transition-colors ${
+            isBuySide
+              ? "bg-accent-solid text-white"
+              : "text-zinc-400 hover:text-zinc-100"
           }`}
         >
           {t("Mua", "Buy")}
@@ -200,9 +202,9 @@ export function JupiterSwapForm({
           data-testid="paper-side-sell"
           aria-pressed={!isBuySide}
           onClick={() => onSelectSide("sell")}
-          className={`rounded py-1 transition-colors ${
+          className={`rounded-[3px] py-1.5 transition-colors ${
             !isBuySide
-              ? "bg-down/15 text-down"
+              ? "bg-down text-[#0b090e]"
               : "text-zinc-400 hover:text-zinc-100"
           }`}
         >
@@ -593,8 +595,8 @@ export function JupiterSwapForm({
                 onClick={() => onExecutePaperTrade(false)}
                 className={`nodrag nopan inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   isBuySide
-                    ? "bg-up text-zinc-950 hover:bg-up/90"
-                    : "bg-down text-zinc-50 hover:bg-down/90"
+                    ? "bg-up text-[#0b090e] hover:brightness-105"
+                    : "bg-down text-[#0b090e] hover:brightness-105"
                 }`}
               >
                 {paperExecuting ? (

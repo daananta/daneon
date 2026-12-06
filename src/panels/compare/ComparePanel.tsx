@@ -271,7 +271,7 @@ function CompareMiniChartCard({
           >
             <path
               d={geom.areaPath}
-              fill={geom.isPositive ? "#22c55e" : "#ef4444"}
+              fill={geom.isPositive ? "#34d399" : "#f87171"}
               fillOpacity="0.1"
             />
             {geom.bars.map((b) => (
@@ -281,7 +281,7 @@ function CompareMiniChartCard({
                   x2={b.cx}
                   y1={b.wickTop}
                   y2={b.wickBot}
-                  stroke={b.up ? "#22c55e" : "#ef4444"}
+                  stroke={b.up ? "#34d399" : "#f87171"}
                   strokeWidth="1.15"
                 />
                 <rect
@@ -290,7 +290,7 @@ function CompareMiniChartCard({
                   width={b.bodyW}
                   height={b.bodyH}
                   rx={1}
-                  fill={b.up ? "#22c55e" : "#ef4444"}
+                  fill={b.up ? "#34d399" : "#f87171"}
                 />
               </g>
             ))}

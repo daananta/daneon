@@ -263,7 +263,7 @@ function SpikeCandlestickChart({
                 y={b.volY}
                 width={b.bodyW}
                 height={b.volH}
-                fill={b.up ? "#22c55e" : "#ef4444"}
+                fill={b.up ? "#34d399" : "#f87171"}
                 fillOpacity="0.22"
               />
             ))}
@@ -275,7 +275,7 @@ function SpikeCandlestickChart({
                   x2={b.cx}
                   y1={b.wickTop}
                   y2={b.wickBot}
-                  stroke={b.up ? "#22c55e" : "#ef4444"}
+                  stroke={b.up ? "#34d399" : "#f87171"}
                   strokeWidth="1.2"
                 />
                 <rect
@@ -284,7 +284,7 @@ function SpikeCandlestickChart({
                   width={b.bodyW}
                   height={b.bodyH}
                   rx={1}
-                  fill={b.up ? "#22c55e" : "#ef4444"}
+                  fill={b.up ? "#34d399" : "#f87171"}
                 />
               </g>
             ))}
@@ -292,7 +292,7 @@ function SpikeCandlestickChart({
             {geom.spikePins.map(({ spike, x, y, barY }) => {
               const active = selectedSpikeId === spike.id;
               const isUp = spike.direction === "up";
-              const pinColor = isUp ? "#22c55e" : "#ef4444";
+              const pinColor = isUp ? "#34d399" : "#f87171";
               return (
                 <g
                   key={`pin_${spike.id}`}
@@ -307,7 +307,7 @@ function SpikeCandlestickChart({
                     x2={x}
                     y1={y + 8}
                     y2={barY}
-                    stroke={active ? "#38bdf8" : pinColor}
+                    stroke={active ? "#8b7cf6" : pinColor}
                     strokeWidth={active ? 1.8 : 1.1}
                     strokeDasharray="2 2"
                   />
@@ -315,7 +315,7 @@ function SpikeCandlestickChart({
                     cx={x}
                     cy={y}
                     r={active ? 10 : 8.5}
-                    fill={active ? "#38bdf8" : "#151b27"}
+                    fill={active ? "#6d5ce7" : "#1b171e"}
                     stroke={active ? "#f4f4f5" : pinColor}
                     strokeWidth={active ? 1.8 : 1.4}
                   />
@@ -325,7 +325,7 @@ function SpikeCandlestickChart({
                     textAnchor="middle"
                     fontSize="9.5"
                     fontWeight="700"
-                    fill={active ? "#090b10" : "#f4f4f5"}
+                    fill={active ? "#ffffff" : "#f5f4f7"}
                   >
                     {spike.id}
                   </text>

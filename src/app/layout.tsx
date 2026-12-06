@@ -41,7 +41,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   colorScheme: "dark",
-  themeColor: "#080b10",
+  themeColor: "#0b090e",
 };
 
 export default function RootLayout({
@@ -51,7 +51,16 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="vi" className="h-full antialiased">
-      <body className="min-h-full flex flex-col bg-[var(--surface-0)] text-slate-100 selection:bg-sky-400/30 selection:text-sky-100">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+        />
+      </head>
+      <body className="min-h-full flex flex-col bg-[var(--surface-0)] text-[var(--foreground)] selection:bg-[#6d5ce7]/35 selection:text-zinc-50">
         <LanguageProvider>
           <Providers>{children}</Providers>
         </LanguageProvider>

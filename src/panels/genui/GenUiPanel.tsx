@@ -154,31 +154,58 @@ export function GenUiPanel({
       data-panel-mode={mode}
       className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
     >
-      {/* Clean Compact Header Bar */}
+      {/* Crisp 38px Flat Hairline Sub-Header (Hearted Design #2 — AI Lab) */}
       <div
-        className={`flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2/80 px-3 ${
+        className={`flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-3 ${
           mode === "board" ? "cursor-grab active:cursor-grabbing" : ""
         }`}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-3 text-accent">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-accent-solid/35 bg-accent-solid/15 text-accent">
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           </span>
-          <h3 className="hidden min-w-0 truncate text-sm font-semibold tracking-tight text-zinc-100 @[520px]:block">
+          <h3 className="hidden min-w-0 truncate text-xs font-semibold tracking-tight text-zinc-50 @[480px]:block">
             {localizedTitle}
           </h3>
-          <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @4xl:inline-block">
-            {effectiveSpec.badge}
-          </span>
+          {effectiveSpec.badge &&
+            effectiveSpec.badge.trim().toLowerCase() !==
+              localizedTitle.trim().toLowerCase() && (
+              <span className="hidden shrink-0 rounded-[3px] border border-accent-solid/30 bg-accent-solid/12 px-1.5 py-0.5 text-[10.5px] font-medium text-accent @3xl:inline-block">
+                {effectiveSpec.badge}
+              </span>
+            )}
           {livePool && (
-            <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @5xl:inline-block">
+            <span className="hidden shrink-0 rounded-[3px] border border-border bg-surface-2 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @5xl:inline-block">
               {livePool.baseSymbol}/{livePool.quoteSymbol}{" "}
               {formatTokenPrice(livePool.priceUsd)}
             </span>
           )}
         </div>
 
-        <div className="nodrag nopan flex min-w-0 shrink-0 items-center gap-1">
+        <div className="nodrag nopan flex min-w-0 shrink-0 items-center gap-1.5">
+          <MathVerifiedPopoverBadge
+            spec={effectiveSpec}
+            evaluatedComputed={evaluatedComputed}
+          />
+          {onOpenExecutionFlow && (
+            <button
+              type="button"
+              data-testid="genui-open-flow-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenExecutionFlow();
+              }}
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-3 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50"
+            >
+              <Workflow className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+              <span className="hidden whitespace-nowrap @[520px]:inline">
+                {t("Mô phỏng luồng", "Simulate Flow")}
+              </span>
+              <span className="hidden whitespace-nowrap @[440px]:inline @[520px]:hidden">
+                {t("Luồng", "Flow")}
+              </span>
+            </button>
+          )}
           {onApplyAmountToSwap && primaryCapitalUsd !== null && (
             <UiTooltip
               content={t(
@@ -197,47 +224,24 @@ export function GenUiPanel({
                     swapTargetSymbol
                   );
                 }}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent @[420px]:px-2"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] bg-up px-2 text-[11px] font-semibold text-[#0b090e] transition-colors hover:brightness-105"
               >
                 <ArrowRightLeft
-                  className="h-3 w-3 shrink-0 text-accent"
+                  className="h-3 w-3 shrink-0"
                   aria-hidden="true"
                 />
                 <span className="whitespace-nowrap font-mono tabular-nums">
                   <span className="hidden @[480px]:inline">
-                    {t("Đổi ", "Swap ")}
+                    {t("Đổi ", "Push ")}
                   </span>
                   {`$${Math.round(primaryCapitalUsd).toLocaleString("en-US")}`}
                   {swapTargetSymbol && (
-                    <span className="hidden @[560px]:inline">{` ${swapTargetSymbol}`}</span>
+                    <span className="hidden @[580px]:inline">{` ${swapTargetSymbol}`}</span>
                   )}
                 </span>
               </button>
             </UiTooltip>
           )}
-          {onOpenExecutionFlow && (
-            <button
-              type="button"
-              data-testid="genui-open-flow-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenExecutionFlow();
-              }}
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-accent/45 bg-accent/10 px-1.5 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/15 hover:text-zinc-50 @[420px]:px-2"
-            >
-              <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden whitespace-nowrap @[520px]:inline">
-                {t("Mô phỏng luồng", "Simulate Flow")}
-              </span>
-              <span className="hidden whitespace-nowrap @[440px]:inline @[520px]:hidden">
-                {t("Luồng", "Flow")}
-              </span>
-            </button>
-          )}
-          <MathVerifiedPopoverBadge
-            spec={effectiveSpec}
-            evaluatedComputed={evaluatedComputed}
-          />
           <ProvenancePopover
             sources={provenanceSources}
             updatedAt={liveTick.updatedAt}
@@ -251,7 +255,7 @@ export function GenUiPanel({
                   e.stopPropagation();
                   onEvolveGenUi();
                 }}
-                className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-accent transition-colors hover:border-border-focus hover:bg-surface-3"
+                className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-accent transition-colors hover:border-border-focus hover:bg-surface-3"
               >
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -261,8 +265,8 @@ export function GenUiPanel({
         </div>
       </div>
 
-      {/* Micro-App Body — always vertically scrollable so tall bento tables/Shock Matrices never clip on wide screens */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-3 daneon-scroll">
+      {/* Edge-to-Edge Full-Bleed Hairline Micro-App Workspace */}
+      <div className="min-h-0 flex-1 overflow-y-auto daneon-scroll @[520px]:overflow-hidden">
         <DynamicGenUiRenderer
           spec={effectiveSpec}
           values={values}
