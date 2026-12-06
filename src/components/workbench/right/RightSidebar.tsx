@@ -56,16 +56,16 @@ export function RightSidebar({
 
   return (
     <aside
+      id="daneon-ai-sidebar"
       data-testid="right-ai-sidebar"
+      data-state={open ? "open" : "closed"}
       aria-label={t("Trợ lý DaNeon AI", "DaNeon AI Copilot")}
       aria-hidden={!open}
-      className={
-        open
-          ? "relative z-20 flex h-full w-[316px] max-w-[38vw] shrink-0 flex-col overflow-hidden border-l border-border bg-surface-0 xl:w-[348px]"
-          : "hidden"
-      }
+      inert={!open}
+      className="daneon-ai-drawer"
     >
-      {/* Clean Minimal DaNeon AI Header — 36px height aligned with Dockview tabs & Swap header */}
+      <div className="daneon-ai-drawer-inner">
+        {/* Clean Minimal DaNeon AI Header — 36px height aligned with Dockview tabs & Swap header */}
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0/95 px-3 backdrop-blur-sm">
         <div className="flex min-w-0 items-center gap-2">
           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accent/15 text-accent ring-1 ring-accent/30">
@@ -117,6 +117,7 @@ export function RightSidebar({
         onRunSlashCommand={onRunSlashCommand}
         onRunningChange={onRunningChange}
       />
+      </div>
     </aside>
   );
 }

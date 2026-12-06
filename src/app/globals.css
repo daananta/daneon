@@ -528,3 +528,150 @@ details.daneon-disclosure:not([open])::details-content {
     0 -5px 0 var(--accent),
     0 5px 0 var(--accent);
 }
+
+/* DaNeon AI Right Slide-Out / Retract Sidebar
+ * - Desktop (>=1280px): smooth docked push-out / retract from right edge (never clips Swap panel)
+ * - Compact (<1280px): GPU-composited slide-over drawer from right edge
+ */
+.daneon-ai-drawer {
+  --ai-drawer-w: min(348px, 34vw);
+  position: relative;
+  z-index: 25;
+  flex-shrink: 0;
+  height: 100%;
+  overflow: hidden;
+  border-left: 1px solid transparent;
+  background-color: var(--surface-0);
+}
+
+.daneon-ai-drawer-inner {
+  display: flex;
+  flex-direction: column;
+  width: var(--ai-drawer-w);
+  height: 100%;
+  will-change: transform, opacity;
+}
+
+.daneon-ai-drawer[data-state="open"] {
+  width: var(--ai-drawer-w);
+  border-left-color: var(--border);
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease-out,
+    visibility 0ms linear 0ms;
+}
+
+.daneon-ai-drawer[data-state="open"] .daneon-ai-drawer-inner {
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    translate 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 240ms ease-out;
+}
+
+@starting-style {
+  .daneon-ai-drawer[data-state="open"] {
+    width: 0;
+    border-left-color: transparent;
+  }
+
+  .daneon-ai-drawer[data-state="open"] .daneon-ai-drawer-inner {
+    opacity: 0;
+    translate: 24px 0;
+  }
+}
+
+.daneon-ai-drawer[data-state="closed"] {
+  width: 0;
+  border-left-color: transparent;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    width 280ms cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 180ms ease-in,
+    visibility 0ms linear 280ms;
+}
+
+.daneon-ai-drawer[data-state="closed"] .daneon-ai-drawer-inner {
+  opacity: 0;
+  translate: 24px 0;
+  transition:
+    translate 260ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 180ms ease-in;
+}
+
+@media (max-width: 1279px) {
+  .daneon-ai-drawer {
+    --ai-drawer-w: min(360px, 92vw);
+    position: absolute;
+    inset-block: 0;
+    right: 0;
+    z-index: 30;
+    width: var(--ai-drawer-w);
+    border-left: 1px solid rgba(109, 92, 231, 0.35);
+    box-shadow: -20px 0 48px rgba(0, 0, 0, 0.6);
+  }
+
+  .daneon-ai-drawer[data-state="open"] {
+    width: var(--ai-drawer-w);
+    opacity: 1;
+    translate: 0 0;
+    transition:
+      translate 320ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 240ms ease-out,
+      visibility 0ms linear 0ms;
+  }
+
+  @starting-style {
+    .daneon-ai-drawer[data-state="open"] {
+      width: var(--ai-drawer-w);
+      opacity: 0;
+      translate: 100% 0;
+    }
+  }
+
+  .daneon-ai-drawer[data-state="closed"] {
+    width: var(--ai-drawer-w);
+    opacity: 0;
+    translate: 100% 0;
+    transition:
+      translate 260ms cubic-bezier(0.4, 0, 0.2, 1),
+      opacity 200ms ease-in,
+      visibility 0ms linear 260ms;
+  }
+
+  .daneon-ai-drawer[data-state="closed"] .daneon-ai-drawer-inner,
+  .daneon-ai-drawer[data-state="open"] .daneon-ai-drawer-inner {
+    translate: none;
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .daneon-ai-drawer[data-state="open"],
+  .daneon-ai-drawer[data-state="closed"] {
+    translate: none;
+    transition:
+      opacity 120ms ease-out,
+      visibility 0ms linear 120ms;
+  }
+
+  .daneon-ai-drawer[data-state="open"] {
+    transition-delay: 0ms, 0ms;
+  }
+
+  .daneon-ai-drawer[data-state="open"] .daneon-ai-drawer-inner,
+  .daneon-ai-drawer[data-state="closed"] .daneon-ai-drawer-inner {
+    translate: none;
+    transition: opacity 120ms ease-out;
+  }
+
+  @starting-style {
+    .daneon-ai-drawer[data-state="open"],
+    .daneon-ai-drawer[data-state="open"] .daneon-ai-drawer-inner {
+      translate: none;
+    }
+  }
+}

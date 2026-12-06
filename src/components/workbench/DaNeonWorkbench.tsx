@@ -2235,7 +2235,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               type="button"
               data-testid="toggle-ai-sidebar"
               onClick={() => setRightOpen(!rightOpen)}
-              aria-pressed={rightOpen}
+              aria-expanded={rightOpen}
+              aria-controls="daneon-ai-sidebar"
               aria-label={t("Bật/tắt Trợ lý DaNeon AI", "Toggle DaNeon AI Copilot")}
               className={`relative inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[11.5px] font-medium transition ${
                 rightOpen
