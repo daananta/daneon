@@ -124,6 +124,18 @@ export const ProtocolSimulateRequestSchema = z.object({
     .min(1, "rangePct must be at least 1")
     .max(95, "rangePct must not exceed 95")
     .optional(),
+  lowerRangePct: z.coerce
+    .number()
+    .finite()
+    .min(1, "lowerRangePct must be at least 1")
+    .max(95, "lowerRangePct must not exceed 95")
+    .optional(),
+  upperRangePct: z.coerce
+    .number()
+    .finite()
+    .min(1, "upperRangePct must be at least 1")
+    .max(200, "upperRangePct must not exceed 200")
+    .optional(),
   slippageBps: z.coerce
     .number()
     .int()
@@ -162,6 +174,7 @@ export interface ProtocolSimulateResponse {
   slot: number | null;
   unitsConsumed: number | null;
   priceImpactPct: number | null;
+  inAmountUi?: number | null;
   outAmountUi: number | null;
   outSymbol: string | null;
   routeLabels: string[];
@@ -201,6 +214,8 @@ export function computeClmmDepositPreview(
   rangePct: number,
   baseSymbol: string,
   options?: {
+    lowerRangePct?: number;
+    upperRangePct?: number;
     poolVerifiedOnChain?: boolean;
     poolOwnerProgram?: string | null;
   }
@@ -211,10 +226,17 @@ export function computeClmmDepositPreview(
   const clampedRangePct = Number.isFinite(rangePct)
     ? Math.min(95, Math.max(1, rangePct))
     : 15;
-  const r = clampedRangePct / 100;
+  const lowerPct =
+    typeof options?.lowerRangePct === "number" && Number.isFinite(options.lowerRangePct)
+      ? Math.min(95, Math.max(1, Math.abs(options.lowerRangePct)))
+      : clampedRangePct;
+  const upperPct =
+    typeof options?.upperRangePct === "number" && Number.isFinite(options.upperRangePct)
+      ? Math.min(200, Math.max(1, Math.abs(options.upperRangePct)))
+      : clampedRangePct;
 
-  const pa = safeSpot * (1 - r);
-  const pb = safeSpot * (1 + r);
+  const pa = safeSpot * (1 - lowerPct / 100);
+  const pb = safeSpot * (1 + upperPct / 100);
   const sqrtP0 = Math.sqrt(safeSpot);
   const sqrtPa = Math.sqrt(pa);
   const sqrtPb = Math.sqrt(pb);

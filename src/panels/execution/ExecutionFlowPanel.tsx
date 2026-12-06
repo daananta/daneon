@@ -28,18 +28,21 @@ import {
 import { toast } from "sonner";
 import {
   buildExecutionFlowFromGenUi,
+  computePipelineTotalUsdcRequired,
   resolveLiveStepMetrics,
   type ExecutionFlowConfig,
   type ExecutionStepSpec,
 } from "@/lib/execution-flow";
 import { formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
-import { executePaperBuy } from "@/lib/paper-wallet";
+import { executePaperBuy, executePaperSell } from "@/lib/paper-wallet";
 import type {
   ExecutionProtocol,
   ProtocolSimulateResponse,
 } from "@/lib/protocol-simulate";
+import { KNOWN_MINT_DECIMALS, USDC_MINT } from "@/lib/solana-onchain";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
+import { uiAmountToRawString } from "@/lib/swap-utils";
 import {
   buildInitialStrategyRun,
   createStrategyRunId,
@@ -60,7 +63,11 @@ export interface ExecutionPipelineRunnerProps {
   walletProvider?: SolanaInjectedProvider | null;
   onOpenWalletConnect?: () => void;
   onFocusNode?: (nodeId: string) => void;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
+  onApplyAmountToSwap?: (
+    amountUsd: number,
+    poolAddress?: string,
+    symbol?: string
+  ) => void;
   onOpenPortfolio?: () => void;
   onPopOutTab?: () => void;
   /** When embedded inside GenUiPanel Stage 2, omit duplicate outer title bar. */
@@ -76,7 +83,11 @@ export interface ExecutionFlowPanelProps {
   walletProvider?: SolanaInjectedProvider | null;
   onOpenWalletConnect?: () => void;
   onFocusNode?: (nodeId: string) => void;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
+  onApplyAmountToSwap?: (
+    amountUsd: number,
+    poolAddress?: string,
+    symbol?: string
+  ) => void;
   onOpenPortfolio?: () => void;
 }
 
@@ -111,8 +122,6 @@ const PROTOCOL_DISPLAY_LABELS: Record<ExecutionProtocol, string> = {
   kamino: "Kamino Lend",
   jito: "Jito Stake",
 };
-
-const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
 function shortenProgramId(id: string): string {
   if (!id || id.length <= 12) return id;
@@ -243,15 +252,13 @@ export function ExecutionPipelineRunner({
   const isDemoMode = tradingMode === "demo";
 
   const totalSwapUsdcNeeded = useMemo(() => {
-    return resolvedSteps.reduce((sum, { step, live }) => {
-      if (
-        isSwapSpendProtocol(step.protocol) &&
-        stepStates[step.id]?.status !== "executed"
-      ) {
-        return sum + Math.max(0, live.amountUsd);
-      }
-      return sum;
-    }, 0);
+    return computePipelineTotalUsdcRequired(
+      resolvedSteps.map(({ step, live }) => ({
+        step,
+        live,
+        alreadyExecuted: stepStates[step.id]?.status === "executed",
+      }))
+    );
   }, [resolvedSteps, stepStates]);
 
   const demoShortfallUsd = isDemoMode
@@ -283,14 +290,30 @@ export function ExecutionPipelineRunner({
         summaryVi?: string;
         summaryEn?: string;
       },
-      modeForRun: StrategyRunMode
+      modeForRun: StrategyRunMode,
+      scaleFactor = 1
     ) => {
       const nowIso = new Date().toISOString();
-      const resolvedMap: Record<string, { amountUsd: number; rangePct?: number }> = {};
+      const resolvedMap: Record<
+        string,
+        {
+          amountUsd: number;
+          rangePct?: number;
+          lowerRangePct?: number;
+          upperRangePct?: number;
+        }
+      > = {};
       for (const entry of resolvedSteps) {
+        const baseAmt = entry.live.amountUsd;
+        const scaledAmt =
+          scaleFactor < 1 && baseAmt >= 1
+            ? Math.round(baseAmt * scaleFactor * 100) / 100
+            : baseAmt;
         resolvedMap[entry.step.id] = {
-          amountUsd: entry.live.amountUsd,
+          amountUsd: scaledAmt,
           rangePct: entry.live.rangePct,
+          lowerRangePct: entry.live.lowerRangePct,
+          upperRangePct: entry.live.upperRangePct,
         };
       }
 
@@ -355,13 +378,30 @@ export function ExecutionPipelineRunner({
   const simulateSingleStep = useCallback(
     async (
       step: ExecutionStepSpec,
-      live: { amountUsd: number; rangePct?: number },
+      live: {
+        amountUsd: number;
+        rangePct?: number;
+        lowerRangePct?: number;
+        upperRangePct?: number;
+      },
       options?: { overrideAmountUsd?: number }
     ): Promise<{ status: StepRunStatus; response?: ProtocolSimulateResponse }> => {
-      const effectiveAmountUsd = Math.max(
-        1,
-        Math.round((options?.overrideAmountUsd ?? live.amountUsd) * 100) / 100
-      );
+      const rawAmountUsd =
+        Math.round((options?.overrideAmountUsd ?? live.amountUsd) * 100) / 100;
+      if (rawAmountUsd < 1) {
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: {
+            ...(prev[step.id] ?? { status: "ok" }),
+            status: "ok",
+            error: undefined,
+            executedSummaryVi: "Bỏ qua kiểm tra vì phân bổ $0 theo thanh trượt",
+            executedSummaryEn: "Skipped dry-run because slider allocation is $0",
+          },
+        }));
+        return { status: "ok" };
+      }
+      const effectiveAmountUsd = rawAmountUsd;
 
       setStepStates((prev) => ({
         ...prev,
@@ -388,6 +428,8 @@ export function ExecutionPipelineRunner({
               step.poolAddress || config.poolAddress || resolvedPool.address,
             amountUsd: effectiveAmountUsd,
             rangePct: live.rangePct ?? step.rangePct,
+            lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,
+            upperRangePct: live.upperRangePct ?? step.upperRangePct,
             slippageBps: step.slippageBps ?? 50,
             userPublicKey: effectiveSimWallet,
           }),
@@ -496,18 +538,78 @@ export function ExecutionPipelineRunner({
       }));
 
       try {
-        const amountRaw = String(
-          Math.max(1_000_000, Math.round(amountUsd * 1_000_000))
-        );
+        const inputMint = step.inputMint || USDC_MINT;
+        const outputMint = step.outputMint || config.baseMint;
+        const isSell =
+          step.actionKind === "sell" ||
+          (outputMint === USDC_MINT && inputMint !== USDC_MINT);
+
+        let amountRaw = "";
+        let inAmountUiForLog = amountUsd;
+
+        if (inputMint === USDC_MINT) {
+          amountRaw = uiAmountToRawString(amountUsd, 6);
+        } else {
+          // Non-USDC input leg (e.g. Wallet Surgery SOL -> USDC sell):
+          // Convert USD notional into exact raw input-token units using live Jupiter quote or pool spot price.
+          const inDecimals = KNOWN_MINT_DECIMALS[inputMint] ?? 6;
+          const priorSim = stepStates[step.id]?.response;
+          if (
+            typeof priorSim?.inAmountUi === "number" &&
+            Number.isFinite(priorSim.inAmountUi) &&
+            priorSim.inAmountUi > 0
+          ) {
+            inAmountUiForLog = priorSim.inAmountUi;
+            amountRaw = uiAmountToRawString(priorSim.inAmountUi, inDecimals);
+          } else {
+            const usdcRaw = uiAmountToRawString(amountUsd, 6);
+            const priceRes = await fetch(
+              `/api/jupiter-quote?inputMint=${encodeURIComponent(
+                USDC_MINT
+              )}&outputMint=${encodeURIComponent(
+                inputMint
+              )}&amountRaw=${encodeURIComponent(usdcRaw)}&slippageBps=50`
+            );
+            const priceJson = (await priceRes.json().catch(() => ({}))) as {
+              outAmount?: string;
+            };
+            if (
+              priceRes.ok &&
+              typeof priceJson.outAmount === "string" &&
+              /^\d+$/.test(priceJson.outAmount) &&
+              BigInt(priceJson.outAmount) > BigInt(0)
+            ) {
+              amountRaw = priceJson.outAmount;
+              inAmountUiForLog = Number(priceJson.outAmount) / 10 ** inDecimals;
+            } else if (
+              inputMint === resolvedPool.baseMint &&
+              resolvedPool.priceUsd > 0
+            ) {
+              inAmountUiForLog = amountUsd / resolvedPool.priceUsd;
+              amountRaw = uiAmountToRawString(inAmountUiForLog, inDecimals);
+            }
+          }
+        }
+
+        if (!amountRaw || amountRaw === "0") {
+          throw new Error(
+            t(
+              "Không quy đổi được số lượng token đầu vào chính xác theo tỷ giá trực tiếp.",
+              "Unable to resolve exact input token raw amount from live quote."
+            )
+          );
+        }
+
         const res = await fetch("/api/jupiter-swap", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            inputMint: step.inputMint || USDC_MINT,
-            outputMint: step.outputMint || config.baseMint,
+            inputMint,
+            outputMint,
             amountRaw,
             slippageBps: step.slippageBps ?? 50,
             userPublicKey: walletAddress,
+            riskOverrideConfirmed: allowDangerOverride,
           }),
         });
         const data = (await res.json()) as {
@@ -540,10 +642,12 @@ export function ExecutionPipelineRunner({
           recordLiveTrade({
             id: `live_${Date.now().toString(36)}`,
             walletAddress,
-            side: "buy",
-            mint: step.outputMint || config.baseMint,
-            symbol: step.outputSymbol || config.baseSymbol,
-            inAmountUi: amountUsd,
+            side: isSell ? "sell" : "buy",
+            mint: isSell ? inputMint : outputMint,
+            symbol: isSell
+              ? step.inputSymbol || config.baseSymbol
+              : step.outputSymbol || config.baseSymbol,
+            inAmountUi: inAmountUiForLog,
             inSymbol: step.inputSymbol || "USDC",
             outAmountUi: priorRes?.outAmountUi ?? 0,
             outSymbol: step.outputSymbol || config.baseSymbol,
@@ -592,10 +696,13 @@ export function ExecutionPipelineRunner({
       }
     },
     [
+      allowDangerOverride,
       walletAddress,
       walletProvider,
       config.baseMint,
       config.baseSymbol,
+      resolvedPool.baseMint,
+      resolvedPool.priceUsd,
       stepStates,
       recordLiveTrade,
       t,
@@ -615,11 +722,17 @@ export function ExecutionPipelineRunner({
   const executeSingleStep = useCallback(
     async (
       step: ExecutionStepSpec,
-      live: { amountUsd: number; rangePct?: number },
+      live: {
+        amountUsd: number;
+        rangePct?: number;
+        lowerRangePct?: number;
+        upperRangePct?: number;
+      },
       options?: {
         overrideAmountUsd?: number;
         modeForRun?: StrategyRunMode;
         forceOverrideDanger?: boolean;
+        scaleFactor?: number;
       }
     ): Promise<{
       ok: boolean;
@@ -629,10 +742,41 @@ export function ExecutionPipelineRunner({
       error?: string;
     }> => {
       const modeUsed = options?.modeForRun ?? execMode;
-      const effectiveUsd = Math.max(
-        1,
-        Math.round((options?.overrideAmountUsd ?? live.amountUsd) * 100) / 100
-      );
+      const runScaleFactor = options?.scaleFactor ?? 1;
+      const rawTargetUsd =
+        Math.round((options?.overrideAmountUsd ?? live.amountUsd) * 100) / 100;
+
+      // Never fabricate a $1 order when slider allocation intentionally reduces a step to $0
+      if (rawTargetUsd < 1) {
+        const skipVi = "Bỏ qua bước này ($0 phân bổ theo thanh trượt hiện tại)";
+        const skipEn = "Skipped step ($0 allocation under current slider settings)";
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: {
+            ...(prev[step.id] ?? { status: "executed" }),
+            status: "executed",
+            executing: false,
+            error: undefined,
+            executedAmountUsd: 0,
+            executedSummaryVi: skipVi,
+            executedSummaryEn: skipEn,
+          },
+        }));
+        persistStepUpdateToRun(
+          step.id,
+          {
+            status: "executed",
+            amountUsd: 0,
+            summaryVi: skipVi,
+            summaryEn: skipEn,
+          },
+          modeUsed,
+          runScaleFactor
+        );
+        return { ok: true, status: "executed" };
+      }
+
+      const effectiveUsd = rawTargetUsd;
 
       setStepStates((prev) => ({
         ...prev,
@@ -659,7 +803,8 @@ export function ExecutionPipelineRunner({
         persistStepUpdateToRun(
           step.id,
           { status: "error", amountUsd: effectiveUsd },
-          modeUsed
+          modeUsed,
+          runScaleFactor
         );
         return {
           ok: false,
@@ -696,7 +841,8 @@ export function ExecutionPipelineRunner({
               summaryVi: reason,
               summaryEn: reason,
             },
-            modeUsed
+            modeUsed,
+            runScaleFactor
           );
           return {
             ok: false,
@@ -736,15 +882,131 @@ export function ExecutionPipelineRunner({
             summaryVi,
             summaryEn,
           },
-          modeUsed
+          modeUsed,
+          runScaleFactor
         );
         return { ok: true, status: "executed", response: sim.response };
       }
 
-      // Protocol B: Jupiter Swap or Jito Stake (token acquisition leg)
+      // Protocol B: Jupiter Swap or Jito Stake (buy OR sell leg)
       if (isSwapSpendProtocol(step.protocol)) {
+        const stepInputMint = step.inputMint || USDC_MINT;
+        const stepOutputMint = step.outputMint || config.baseMint;
+        const isSellLeg =
+          step.actionKind === "sell" ||
+          (stepOutputMint === USDC_MINT && stepInputMint !== USDC_MINT);
+
         if (isDemoMode) {
           const latestWallet = useWorkbenchStore.getState().paperWallet;
+
+          // Sell leg in Demo (e.g. Wallet Surgery SOL -> USDC or PAXG -> USDC)
+          if (isSellLeg) {
+            const heldPos = latestWallet.positions[stepInputMint];
+            if (!heldPos || heldPos.amount <= 1e-8) {
+              const noteVi = `Đã kiểm tra thanh khoản bán $${effectiveUsd.toLocaleString("en-US")} ${step.inputSymbol} trên Mainnet (ví Demo hiện không nắm giữ ${step.inputSymbol})`;
+              const noteEn = `Verified $${effectiveUsd.toLocaleString("en-US")} ${step.inputSymbol} sell route on Mainnet (not held in Demo wallet)`;
+              setStepStates((prev) => ({
+                ...prev,
+                [step.id]: {
+                  ...(prev[step.id] ?? { status: "executed" }),
+                  status: "executed",
+                  executing: false,
+                  error: undefined,
+                  executedAmountUsd: 0,
+                  executedSummaryVi: noteVi,
+                  executedSummaryEn: noteEn,
+                },
+              }));
+              persistStepUpdateToRun(
+                step.id,
+                {
+                  status: "executed",
+                  amountUsd: 0,
+                  response: sim.response,
+                  summaryVi: noteVi,
+                  summaryEn: noteEn,
+                },
+                modeUsed,
+                runScaleFactor
+              );
+              return { ok: true, status: "executed", response: sim.response };
+            }
+
+            const simInQty =
+              typeof sim.response.inAmountUi === "number" &&
+              sim.response.inAmountUi > 0
+                ? sim.response.inAmountUi
+                : heldPos.avgEntryPriceUsd > 0
+                  ? effectiveUsd / heldPos.avgEntryPriceUsd
+                  : 0;
+            const simOutUsdc =
+              typeof sim.response.outAmountUi === "number" &&
+              sim.response.outAmountUi > 0
+                ? sim.response.outAmountUi
+                : effectiveUsd;
+            const sellQty = Math.min(heldPos.amount, simInQty);
+            const impliedUnitPrice =
+              simInQty > 0 ? simOutUsdc / simInQty : heldPos.avgEntryPriceUsd;
+            const usdcProceeds = Number((sellQty * impliedUnitPrice).toFixed(2));
+
+            const sellFill = executePaperSell(latestWallet, {
+              mint: stepInputMint,
+              tokenSold: sellQty,
+              usdcReceived: usdcProceeds,
+              priceImpactPct: sim.response.priceImpactPct ?? 0,
+              routeLabels: sim.response.programsInvoked,
+              mainnetSlot: sim.response.slot,
+              unitsConsumed: sim.response.unitsConsumed,
+            });
+            if (!sellFill.ok) {
+              setStepStates((prev) => ({
+                ...prev,
+                [step.id]: {
+                  ...(prev[step.id] ?? { status: "error" }),
+                  status: "error",
+                  executing: false,
+                  error: sellFill.error,
+                },
+              }));
+              return {
+                ok: false,
+                status: "error",
+                response: sim.response,
+                error: sellFill.error,
+              };
+            }
+
+            setPaperWallet(sellFill.state);
+            const summaryVi = `Đã bán Demo: -${sellFill.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sellFill.trade.inSymbol} → +$${sellFill.trade.outAmountUi.toLocaleString("en-US")} USDC`;
+            const summaryEn = `Demo Sold: -${sellFill.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sellFill.trade.inSymbol} → +$${sellFill.trade.outAmountUi.toLocaleString("en-US")} USDC`;
+
+            setStepStates((prev) => ({
+              ...prev,
+              [step.id]: {
+                ...(prev[step.id] ?? { status: "executed" }),
+                status: "executed",
+                executing: false,
+                error: undefined,
+                executedAmountUsd: usdcProceeds,
+                executedSummaryVi: summaryVi,
+                executedSummaryEn: summaryEn,
+              },
+            }));
+            persistStepUpdateToRun(
+              step.id,
+              {
+                status: "executed",
+                amountUsd: usdcProceeds,
+                response: sim.response,
+                summaryVi,
+                summaryEn,
+              },
+              modeUsed,
+              runScaleFactor
+            );
+            return { ok: true, status: "executed", response: sim.response };
+          }
+
           if (effectiveUsd > latestWallet.usdcBalance + 0.01) {
             const msg = t(
               `Ví Demo chỉ còn $${latestWallet.usdcBalance.toFixed(2)} USDC (bước này cần $${effectiveUsd.toLocaleString("en-US")}). Hãy nạp thêm quỹ Demo hoặc chạy theo số dư khả dụng.`,
@@ -764,7 +1026,7 @@ export function ExecutionPipelineRunner({
 
           // Use real Jupiter output amount from live Mainnet simulation
           const fallbackPx =
-            step.outputMint === resolvedPool.baseMint && resolvedPool.priceUsd > 0
+            stepOutputMint === resolvedPool.baseMint && resolvedPool.priceUsd > 0
               ? resolvedPool.priceUsd
               : 0;
           const outQty =
@@ -791,9 +1053,11 @@ export function ExecutionPipelineRunner({
             return { ok: false, status: "error", response: sim.response, error: msg };
           }
 
+          const resolvedDecimals = KNOWN_MINT_DECIMALS[stepOutputMint] ?? 6;
           const fill = executePaperBuy(latestWallet, {
-            mint: step.outputMint || config.baseMint,
+            mint: stepOutputMint,
             symbol: step.outputSymbol || config.baseSymbol,
+            decimals: resolvedDecimals,
             poolAddress:
               step.poolAddress || config.poolAddress || resolvedPool.address,
             usdcSpent: effectiveUsd,
@@ -823,8 +1087,8 @@ export function ExecutionPipelineRunner({
           }
 
           setPaperWallet(fill.state);
-          const summaryVi = `Đã khớp Demo: -$${fill.trade.inAmountUi.toLocaleString("en-US")} USDC → +${fill.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${fill.trade.outSymbol}`;
-          const summaryEn = `Demo Filled: -$${fill.trade.inAmountUi.toLocaleString("en-US")} USDC → +${fill.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${fill.trade.outSymbol}`;
+          const summaryVi = `Đã khớp Demo: -$${fill.trade.inAmountUi.toLocaleString("en-US")} USDC → +${fill.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 6 })} ${fill.trade.outSymbol}`;
+          const summaryEn = `Demo Filled: -$${fill.trade.inAmountUi.toLocaleString("en-US")} USDC → +${fill.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 6 })} ${fill.trade.outSymbol}`;
 
           setStepStates((prev) => ({
             ...prev,
@@ -847,7 +1111,8 @@ export function ExecutionPipelineRunner({
               summaryVi,
               summaryEn,
             },
-            modeUsed
+            modeUsed,
+            runScaleFactor
           );
           return { ok: true, status: "executed", response: sim.response };
         }
@@ -873,7 +1138,8 @@ export function ExecutionPipelineRunner({
                 summaryVi: `Đã gửi Swap $${Math.round(effectiveUsd).toLocaleString("en-US")} lên Mainnet`,
                 summaryEn: `Submitted $${Math.round(effectiveUsd).toLocaleString("en-US")} swap on Mainnet`,
               },
-              modeUsed
+              modeUsed,
+              runScaleFactor
             );
             return { ok: true, status: "executed", response: sim.response };
           }
@@ -941,7 +1207,8 @@ export function ExecutionPipelineRunner({
           summaryVi,
           summaryEn,
         },
-        modeUsed
+        modeUsed,
+        runScaleFactor
       );
       return { ok: true, status: "executed", response: sim.response };
     },
@@ -1056,13 +1323,16 @@ export function ExecutionPipelineRunner({
       try {
         for (const { step, live } of resolvedSteps) {
           const scaledUsd =
-            scaleFactor < 1
-              ? Math.max(1, Math.round(live.amountUsd * scaleFactor * 100) / 100)
-              : live.amountUsd;
+            live.amountUsd < 1
+              ? 0
+              : scaleFactor < 1
+                ? Math.round(live.amountUsd * scaleFactor * 100) / 100
+                : live.amountUsd;
 
           const res = await executeSingleStep(step, live, {
             overrideAmountUsd: scaledUsd,
             modeForRun: "batch",
+            scaleFactor,
           });
 
           if (res.response?.unitsConsumed) {
@@ -1399,8 +1669,8 @@ export function ExecutionPipelineRunner({
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
             <span>
               {t(
-                `Nhánh Swap cần $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Ví Demo hiện có $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`,
-                `Swap legs require $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Demo wallet has $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`
+                `Quy trình cần $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Ví Demo hiện có $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`,
+                `Pipeline requires $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Demo wallet has $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`
               )}
             </span>
           </div>
@@ -1559,6 +1829,9 @@ export function ExecutionPipelineRunner({
                     : t("✗ Lỗi mô phỏng", "✗ Error");
 
           const stepExecButtonLabel = (() => {
+            if (live.amountUsd < 1) {
+              return t("Bỏ qua ($0)", "Skip ($0)");
+            }
             if (state.status === "executed") {
               if (step.protocol === "solana-audit") {
                 return t("Kiểm toán lại", "Re-run Audit");
@@ -1575,6 +1848,12 @@ export function ExecutionPipelineRunner({
             }
             if (isSwapSpendProtocol(step.protocol)) {
               if (isDemoMode) {
+                if (step.actionKind === "sell") {
+                  return t(
+                    `Bán Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
+                    `Sell Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`
+                  );
+                }
                 return t(
                   `Khớp Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
                   `Execute Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`
@@ -1629,11 +1908,30 @@ export function ExecutionPipelineRunner({
                       <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-accent">
                         {PROTOCOL_DISPLAY_LABELS[step.protocol]}
                       </span>
-                      {live.rangePct !== undefined && (
+                      {(live.lowerRangePct !== undefined ||
+                        live.upperRangePct !== undefined ||
+                        live.rangePct !== undefined) && (
                         <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-zinc-200">
-                          ±{live.rangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%
+                          {live.lowerRangePct !== undefined &&
+                          live.upperRangePct !== undefined &&
+                          Math.abs(live.lowerRangePct - live.upperRangePct) > 0.05
+                            ? `-${live.lowerRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}% / +${live.upperRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`
+                            : `±${(live.rangePct ?? live.lowerRangePct ?? 0).toLocaleString("en-US", { maximumFractionDigits: 1 })}%`}
                         </span>
                       )}
+                      {step.feedsLpStepId && (() => {
+                        const pairedLp = resolvedSteps.find(
+                          (e) => e.step.id === step.feedsLpStepId
+                        );
+                        const lpUsd = pairedLp?.live.amountUsd ?? 0;
+                        if (lpUsd <= 0 || live.amountUsd <= 0) return null;
+                        const sharePct = Math.round((live.amountUsd / lpUsd) * 1000) / 10;
+                        return (
+                          <span className="rounded-[3px] border border-up/25 bg-up/10 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-up">
+                            {t(`V3: ${sharePct}% vốn LP`, `V3: ${sharePct}% of LP`)}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
                       {isVi ? step.subtitleVi : step.subtitleEn}
@@ -1717,19 +2015,27 @@ export function ExecutionPipelineRunner({
                 </button>
 
                 {/* Optional quick push exact step amount to right Swap panel */}
-                {step.protocol === "jupiter" && onApplyAmountToSwap && (
-                  <button
-                    type="button"
-                    data-testid={`exec-push-swap-${step.stepNumber}`}
-                    onClick={() =>
-                      onApplyAmountToSwap(live.amountUsd, resolvedPool.address)
-                    }
-                    className="nodrag nopan inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-50"
-                  >
-                    <ArrowRightLeft className="h-3 w-3 text-accent" aria-hidden="true" />
-                    <span>{t("Đẩy sang khung Swap", "Send to Swap Box")}</span>
-                  </button>
-                )}
+                {step.protocol === "jupiter" &&
+                  onApplyAmountToSwap &&
+                  live.amountUsd >= 1 && (
+                    <button
+                      type="button"
+                      data-testid={`exec-push-swap-${step.stepNumber}`}
+                      onClick={() =>
+                        onApplyAmountToSwap(
+                          live.amountUsd,
+                          step.poolAddress || resolvedPool.address,
+                          step.actionKind === "sell"
+                            ? step.inputSymbol
+                            : step.outputSymbol
+                        )
+                      }
+                      className="nodrag nopan inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-50"
+                    >
+                      <ArrowRightLeft className="h-3 w-3 text-accent" aria-hidden="true" />
+                      <span>{t("Đẩy sang khung Swap", "Send to Swap Box")}</span>
+                    </button>
+                  )}
 
                 <a
                   href={res?.deepLinkUrl || step.deepLinkUrl}

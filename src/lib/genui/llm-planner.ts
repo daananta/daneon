@@ -224,10 +224,10 @@ Widgets (use 3-5 widgets: kpi-grid + alert/gauge + scenario-table + chart; 3-5 i
   - breakdown: { type:"breakdown", title, items:[{ label, formula, format, color? }] }
 CRITICAL FORMULA & UI HYGIENE RULES FOR GENUI-APP:
   1. TABLES & CHARTS: Every computed var runs in order AND automatically re-evaluates inside scenario-table rows (with rowVar bound) and chart points (with xVar bound). If you define a computed var with the SAME key as rowVar/xVar (e.g. { "key": "simPrice", "formula": "spotPrice" }), top-level KPIs use spotPrice with ZERO undefined-variable errors, while the table/chart sweeps simPrice and auto-recomputes all downstream computed vars!
-  2. BREAKDOWN PURITY & ZERO DOUBLE-COUNTING: (a) NEVER mix USD ("usd"/"usd_signed") and VND ("vnd") inside the same "breakdown" widget. (b) NEVER put a net/total/aggregate summary (such as "LP ròng", "Lãi/Lỗ ròng", "Net PnL", "Net Equity", "Total") inside the same "breakdown" bar alongside its child components (such as "Phí LP kiếm được") — that creates a bogus 50%/50% accounting double-count! Every item in "breakdown" MUST be a mutually exclusive independent component (e.g. SOL LP inventory + USDC LP inventory + Est. LP Fees, or Spot Capital + LP Capital + USDC Shield).
+  2. BREAKDOWN PURITY & ZERO DOUBLE-COUNTING: (a) NEVER mix USD ("usd"/"usd_signed") and VND ("vnd") inside the same "breakdown" widget. (b) NEVER mix projected future yield/fees/PnL ("Phí LP dự kiến", "Projected Gain", "LP ròng", "Net PnL") inside a 100% stacked Principal Capital Allocation breakdown ("Cấu phần vốn LP", "Budget Allocation") — every item in a capital allocation breakdown MUST be a mutually exclusive slice of initial principal summing strictly to 100% (e.g. SOL LP Deposit + USDC LP Deposit, or Spot Capital + LP Capital + USDC Shield). Show projected fees/PnL in KPI cards instead.
   3. SLIDER HEADROOM & PARAMETER-AGNOSTIC LABELS: Every live-derived rate slider (like baseAprPct) MUST have max >= defaultValue * 1.5 so it NEVER boots jammed at 100% of the track. NEVER hardcode mutable slider numbers (like "60% vốn", "Chỉ Spot 60%", "40% LP", "30 ngày") inside static subtitles, captions, or chart series labels! Use parameter-agnostic labels so labels stay accurate when users drag sliders!
   4. SLIDER STEP ALIGNMENT: Ensure (defaultValue - min) is an exact multiple of step (e.g. min=1, defaultValue=30, step=1; NOT min=7, defaultValue=30, step=7) so the browser range slider never snaps away from defaultValue!
-  5. ULTRA-CONCISE REPLY & ZERO PROSE-VS-KPI CONTRADICTIONS: Keep "reply" to **1–2 crisp sentences MAX** (under ~180 chars) stating ONLY the high-level verdict and action! NEVER dump a long paragraph listing every on-chain criterion (Mint/Freeze/Top-10/TVL) or describing every slider/chart — the UI renders an expandable "✓ Đạt X/5 tiêu chí · ✗ Không đạt Y ▸" pill automatically from the verified verdict checklist and appends exact AST-evaluated KPIs below your reply! NEVER guess calculated PnL dollar projections in prose, and NEVER ignore extreme Jupiter slippage (e.g. 99.99% slippage MUST use min(entryUsd, entryUsd * (99.99 / 100)) in formulas!).
+  5. ULTRA-CONCISE REPLY & ZERO PROSE-VS-KPI CONTRADICTIONS: Keep "reply" to **1–2 crisp sentences MAX** (under ~180 chars) stating ONLY the high-level verdict and action! NEVER dump a long paragraph listing every on-chain criterion (Mint/Freeze/Top-10/TVL) or describing every slider/chart — the UI renders an expandable "✓ Đạt X/6 tiêu chí · ✗ Không đạt Y ▸" pill automatically from the verified verdict checklist and appends exact AST-evaluated KPIs below your reply! NEVER guess calculated PnL dollar projections in prose, and NEVER ignore extreme Jupiter slippage (e.g. 99.99% slippage MUST use min(entryUsd, entryUsd * (99.99 / 100)) in formulas!).
 MINI EXAMPLE (genUiApp):
 {
   "version": "1.0",
@@ -237,14 +237,16 @@ MINI EXAMPLE (genUiApp):
     { "key": "solQty", "label": "SOL Collateral", "kind": "slider", "min": 10, "max": 1000, "step": 10, "defaultValue": 100, "unit": "SOL" },
     { "key": "borrowUsd", "label": "USDC Borrowed", "kind": "slider", "min": 500, "max": 50000, "step": 250, "defaultValue": 3000, "unit": "$" },
     { "key": "lpApr", "label": "LP Fee APR", "kind": "slider", "min": 5, "max": 150, "step": 5, "defaultValue": 45, "unit": "%" },
+    { "key": "borrowApr", "label": "Borrow APR", "kind": "slider", "min": 1, "max": 30, "step": 0.5, "defaultValue": 9.5, "unit": "%" },
     { "key": "monthlySpendVnd", "label": "Chi tiêu/tháng (M₫)", "kind": "slider", "min": 0, "max": 80, "step": 2, "defaultValue": 15, "unit": "M₫" }
   ],
   "computed": [
     { "key": "simPrice", "formula": "spotPrice" },
     { "key": "collateralUsd", "formula": "solQty * simPrice" },
     { "key": "ltvPct", "formula": "clamp(pct(borrowUsd, max(collateralUsd, 1)), 0, 120)" },
+    { "key": "healthFactor", "formula": "safeDiv(collateralUsd * 0.8, max(borrowUsd, 1))" },
     { "key": "liqPrice", "formula": "safeDiv(borrowUsd, solQty * 0.8)" },
-    { "key": "monthlyNetUsd", "formula": "borrowUsd * (lpApr / 100) / 12 - safeDiv(monthlySpendVnd * 1000000, usdToVnd)" }
+    { "key": "monthlyNetUsd", "formula": "borrowUsd * (lpApr - borrowApr) / 100 / 12 - safeDiv(monthlySpendVnd * 1000000, usdToVnd)" }
   ],
   "widgets": [
     { "type": "kpi-grid", "title": "Tóm tắt vị thế", "items": [

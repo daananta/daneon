@@ -403,7 +403,7 @@ export function ComparePanel({
       if (sortKey === "symbol") {
         return a.pool.baseSymbol.localeCompare(b.pool.baseSymbol) * dir;
       }
-      const getVal = (it: MultiCompareItem): number => {
+      const getVal = (it: MultiCompareItem): number | null => {
         switch (sortKey) {
           case "priceUsd":
             return (
@@ -419,12 +419,17 @@ export function ComparePanel({
           case "volToTvl":
             return it.volToTvl;
           case "rsi14":
-            return it.rsi14 ?? -1;
+            return it.rsi14;
           case "top10HolderPct":
-            return it.top10HolderPct ?? 999;
+            return it.top10HolderPct;
         }
       };
-      return (getVal(a) - getVal(b)) * dir;
+      const va = getVal(a);
+      const vb = getVal(b);
+      if (va === null && vb === null) return 0;
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      return (va - vb) * dir;
     });
     return list;
   }, [rawItems, liveTicksByMint, sortKey, sortDir]);

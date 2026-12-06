@@ -70,20 +70,34 @@ function shortProtocolStepTag(
   outputSymbol: string,
   amountUsd: number,
   rangePct: number | undefined,
+  lowerRangePct: number | undefined,
+  upperRangePct: number | undefined,
+  actionKind: string | undefined,
+  inputSymbol: string,
   isVi: boolean
 ): string {
   const amt = `$${Math.round(amountUsd).toLocaleString("en-US")}`;
+  const rangeTag =
+    lowerRangePct !== undefined &&
+    upperRangePct !== undefined &&
+    Math.abs(lowerRangePct - upperRangePct) > 0.05
+      ? `-${Math.round(lowerRangePct)}%/+${Math.round(upperRangePct)}%`
+      : rangePct
+        ? `±${Math.round(rangePct)}%`
+        : amt;
   switch (protocol) {
     case "solana-audit":
       return isVi ? `Audit ${outputSymbol}` : `Audit ${outputSymbol}`;
     case "jupiter":
-      return `Swap ${amt} ${outputSymbol}`;
+      return actionKind === "sell"
+        ? `${isVi ? "Bán" : "Sell"} ${amt} ${inputSymbol}`
+        : `Swap ${amt} ${outputSymbol}`;
     case "orca":
-      return `LP Orca ${rangePct ? `±${Math.round(rangePct)}%` : amt}`;
+      return `LP Orca ${rangeTag}`;
     case "raydium":
-      return `LP Raydium ${rangePct ? `±${Math.round(rangePct)}%` : amt}`;
+      return `LP Raydium ${rangeTag}`;
     case "meteora":
-      return `LP Meteora ${rangePct ? `±${Math.round(rangePct)}%` : amt}`;
+      return `LP Meteora ${rangeTag}`;
     case "kamino":
       return `Kamino ${amt}`;
     case "jito":
@@ -265,6 +279,10 @@ export function GenUiPanel({
                     step.outputSymbol,
                     live.amountUsd,
                     live.rangePct,
+                    live.lowerRangePct,
+                    live.upperRangePct,
+                    step.actionKind,
+                    step.inputSymbol,
                     isVi
                   )}
                 </span>

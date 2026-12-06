@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchTokenSafetyAndTrades } from "@/lib/coingecko";
+import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import {
   extractInvokedProgramsFromLogs,
   MAX_SIMULATION_LOG_LINES,
@@ -128,6 +129,7 @@ interface JupiterMainnetSimResult {
   ok: boolean;
   slot: number | null;
   unitsConsumed: number | null;
+  inAmountUi: number | null;
   outAmountUi: number | null;
   priceImpactPct: number | null;
   routeLabels: string[];
@@ -424,6 +426,7 @@ async function runRealJupiterMainnetSimulation(params: {
       ok: false,
       slot: null,
       unitsConsumed: null,
+      inAmountUi: null,
       outAmountUi: null,
       priceImpactPct: null,
       routeLabels: [],
@@ -435,6 +438,16 @@ async function runRealJupiterMainnetSimulation(params: {
       impliedSpotPriceUsd: null,
     };
   }
+
+  const inRawNum = Number(resolvedInput.amountRaw);
+  const inAmountUi =
+    Number.isFinite(inRawNum) && inRawNum > 0
+      ? Number(
+          (inRawNum / 10 ** resolvedInput.inDecimals).toFixed(
+            resolvedInput.inDecimals >= 8 ? 6 : 4
+          )
+        )
+      : null;
 
   // Always quote & simulate the FULL requested order size (no silent $50 downscaling!)
   const quoteRes = await fetchWithTimeout(
@@ -453,6 +466,7 @@ async function runRealJupiterMainnetSimulation(params: {
       ok: false,
       slot: null,
       unitsConsumed: null,
+      inAmountUi,
       outAmountUi: null,
       priceImpactPct: null,
       routeLabels: [],
@@ -527,6 +541,7 @@ async function runRealJupiterMainnetSimulation(params: {
       ok: false,
       slot: null,
       unitsConsumed: null,
+      inAmountUi,
       outAmountUi,
       priceImpactPct,
       routeLabels,
@@ -621,6 +636,7 @@ async function runRealJupiterMainnetSimulation(params: {
           ok: rpcErr === null,
           slot,
           unitsConsumed,
+          inAmountUi,
           outAmountUi,
           priceImpactPct,
           routeLabels,
@@ -643,6 +659,7 @@ async function runRealJupiterMainnetSimulation(params: {
     ok: false,
     slot: null,
     unitsConsumed: null,
+    inAmountUi,
     outAmountUi,
     priceImpactPct,
     routeLabels,
@@ -710,8 +727,16 @@ export async function POST(request: NextRequest) {
   }
 
   const data = parsed.data;
-  const { protocol, amountUsd, rangePct, slippageBps, poolAddress, userPublicKey } =
-    data;
+  const {
+    protocol,
+    amountUsd,
+    rangePct,
+    lowerRangePct,
+    upperRangePct,
+    slippageBps,
+    poolAddress,
+    userPublicKey,
+  } = data;
   const { inputMint, outputMint } = resolveEffectiveMints(data);
   const outSymbol =
     data.outputSymbol ||
@@ -780,8 +805,13 @@ export async function POST(request: NextRequest) {
         transferFeeBps === 0 && onChain.extensions.transferFeeConfig?.configAuthority
       );
       const top10Pct = onChain.top10SupplyPct ?? cgSafety.top10HolderPct ?? null;
+      const jupUnroutable =
+        jupRes?.quote?.source === "amm-fallback" &&
+        Number(jupRes.quote.outAmount ?? "0") <= 0;
       const jupiterImpactPct =
-        typeof jupRes?.quote?.priceImpactPct === "number"
+        !jupUnroutable &&
+        jupRes?.quote?.source === "jupiter-live" &&
+        typeof jupRes.quote.priceImpactPct === "number"
           ? jupRes.quote.priceImpactPct
           : null;
 
@@ -805,6 +835,7 @@ export async function POST(request: NextRequest) {
         txns24h: poolMeta.txns24h,
         jupiterImpactPct,
         isHoneypot: cgSafety.isHoneypot,
+        noSellLiquidity: jupUnroutable,
         tradeAmountUsd: amountUsd,
         stopLossPct: 20,
       });
@@ -911,6 +942,7 @@ export async function POST(request: NextRequest) {
         slot: sim.slot,
         unitsConsumed: sim.unitsConsumed,
         priceImpactPct: sim.priceImpactPct,
+        inAmountUi: sim.inAmountUi,
         outAmountUi: sim.outAmountUi,
         outSymbol,
         routeLabels: sim.routeLabels,
@@ -941,11 +973,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     }
 
-    // 3. ORCA / RAYDIUM / METEORA CONCENTRATED LP (Pool Account Verify + Optional Prep Swap Dry-Run + V3 Split Math)
+    // 3. ORCA / RAYDIUM / METEORA CONCENTRATED LP (Pool Account Verify + Exact V3 Prep Leg Sim + V3 Split Math)
     if (protocol === "orca" || protocol === "raydium" || protocol === "meteora") {
       const targetAccount = poolAddress || PROTOCOL_PROGRAM_IDS[protocol].programId;
-      const halfAmountUsd = Math.max(1, amountUsd * 0.5);
       const effectiveRangePct = rangePct ?? 15;
+      const effectiveLowerPct = lowerRangePct ?? effectiveRangePct;
+      const effectiveUpperPct = upperRangePct ?? effectiveRangePct;
+      // Exact scale-invariant Uniswap V3 / Orca initial base-asset fraction (NOT hardcoded 50%!)
+      const exactBaseWeight = computeClmmBaseWeight(
+        effectiveLowerPct,
+        effectiveUpperPct
+      );
+      const exactBaseLegUsd = Math.max(1, amountUsd * exactBaseWeight);
 
       const [accountCheck, poolMeta, baseLegSim] = await Promise.all([
         verifySolanaAccountOnChain(targetAccount),
@@ -954,7 +993,7 @@ export async function POST(request: NextRequest) {
           ? runRealJupiterMainnetSimulation({
               inputMint: USDC_MINT,
               outputMint,
-              amountUsd: halfAmountUsd,
+              amountUsd: exactBaseLegUsd,
               slippageBps,
               simulatedSigner,
             })
@@ -982,6 +1021,8 @@ export async function POST(request: NextRequest) {
               effectiveRangePct,
               outSymbol,
               {
+                lowerRangePct: effectiveLowerPct,
+                upperRangePct: effectiveUpperPct,
                 poolVerifiedOnChain,
                 poolOwnerProgram: verifiedProgramName,
               }
@@ -1145,10 +1186,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     }
 
-    // 5. KAMINO LEND (KLend Program Executable Verify + Collateral Acquisition Swap Simulation)
+    // 5. KAMINO LEND (KLend Program Executable Verify + Optional Collateral Swap Sim only when swapping from USDC)
+    const shouldSimCollateralSwap = inputMint === USDC_MINT && outputMint !== USDC_MINT;
     const [kaminoCheck, collateralSim] = await Promise.all([
       verifySolanaAccountOnChain(PROTOCOL_PROGRAM_IDS.kamino.programId),
-      outputMint !== USDC_MINT
+      shouldSimCollateralSwap
         ? runRealJupiterMainnetSimulation({
             inputMint: USDC_MINT,
             outputMint,
@@ -1213,8 +1255,12 @@ export async function POST(request: NextRequest) {
       logs: collateralSim?.logs ?? [],
       verifiedProgramId: PROTOCOL_PROGRAM_IDS.kamino.programId,
       verifiedProgramName: PROTOCOL_PROGRAM_IDS.kamino.label,
-      summaryVi: `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) + mô phỏng swap nhánh thế chấp ~${outText} (chưa gọi CPI deposit/borrow trực tiếp).`,
-      summaryEn: `Verified Kamino Lend program (getAccountInfo: KLend2… executable) + collateral swap dry-run ~${outText} (deposit/borrow CPI not executed).`,
+      summaryVi: shouldSimCollateralSwap
+        ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) + mô phỏng swap nhánh thế chấp ~${outText} (chưa gọi CPI deposit/borrow trực tiếp).`
+        : `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho nhánh nạp thế chấp ~${outText} (sẵn sàng mở Kamino Lend).`,
+      summaryEn: shouldSimCollateralSwap
+        ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) + collateral swap dry-run ~${outText} (deposit/borrow CPI not executed).`
+        : `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ~${outText} collateral deposit leg (ready on Kamino Lend).`,
       warningVi,
       warningEn,
       deepLinkUrl: deepLink.url,

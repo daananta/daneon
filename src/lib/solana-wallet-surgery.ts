@@ -5,8 +5,11 @@ import type {
 } from "@/lib/genui/historical-backtest";
 import {
   KNOWN_MINT_DECIMALS,
+  MAJOR_ECOSYSTEM_MINTS,
+  REGULATED_CUSTODY_FREEZE_MINTS,
   REGULATED_STABLE_AND_RWA_MINTS,
   SOL_MINT,
+  TRUSTED_BRIDGED_AND_LST_MINTS,
   USDC_MINT,
   fetchJupiterDirectSwapQuote,
   fetchSolanaMintOnChainIntel,
@@ -23,9 +26,23 @@ const STABLE_MINTS = new Set<string>([
   "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
   "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
   "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", // USDS
+  "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH", // USDG
+  "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr", // EURC
+  "9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u", // FDUSD
+  "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6", // USDY (Ondo Treasury RWA)
 ]);
 
-const STABLE_SYMBOLS = new Set<string>(["USDC", "USDT", "PYUSD", "USDS", "DAI"]);
+const STABLE_SYMBOLS = new Set<string>([
+  "USDC",
+  "USDT",
+  "PYUSD",
+  "USDS",
+  "DAI",
+  "USDG",
+  "EURC",
+  "FDUSD",
+  "USDY",
+]);
 const GOLD_MINTS = new Set<string>([
   "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
   "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG (Wormhole)
@@ -158,16 +175,14 @@ export async function runWalletSurgeryAudit(params: {
     .filter((h) => Number.isFinite(h.valueUsd) && h.valueUsd > 0.01)
     .sort((a, b) => b.valueUsd - a.valueUsd);
 
-  const totalValueUsd = Math.max(
-    1,
-    r2(
-      valuedHoldings.reduce((acc, h) => acc + h.valueUsd, 0) ||
-        portfolio.totalValueUsd,
-    ),
+  const rawHoldingsSum = valuedHoldings.reduce((acc, h) => acc + h.valueUsd, 0);
+  const totalValueUsd = r2(
+    rawHoldingsSum > 0 ? rawHoldingsSum : Math.max(0, portfolio.totalValueUsd),
   );
+  const weightDenom = Math.max(totalValueUsd, 0.01);
 
-  // Audit top 5 non-stable positions via Solana Mainnet RPC + Jupiter v1 in parallel, plus 90d OHLCV
-  const topToAudit = valuedHoldings.slice(0, 6);
+  // Audit top 10 valued positions via Solana Mainnet RPC + Jupiter v1 in parallel, plus 90d OHLCV
+  const topToAudit = valuedHoldings.slice(0, 10);
 
   const [auditedTop, ohlcvBundle] = await Promise.all([
     Promise.all(
@@ -179,7 +194,7 @@ export async function runWalletSurgeryAudit(params: {
           : gold
             ? "gold"
             : "risky";
-        const weightPct = r2((h.valueUsd / totalValueUsd) * 100);
+        const weightPct = r2((h.valueUsd / weightDenom) * 100);
 
         const flagsVi: string[] = [];
         const flagsEn: string[] = [];
@@ -263,9 +278,22 @@ export async function runWalletSurgeryAudit(params: {
                 exitSlippagePct = r2(imp);
               }
             } else if (q.source === "amm-fallback") {
-              noExitLiquidity = true;
-              exitSlippagePct = 99.99;
+              // Never falsely flag canonical major/bridged/regulated mints as "No Exit Liquidity"
+              // during transient Jupiter rate-limit / timeout blips.
+              const isCanonicalLiquid =
+                isNativeSol ||
+                MAJOR_ECOSYSTEM_MINTS.has(h.mint) ||
+                TRUSTED_BRIDGED_AND_LST_MINTS.has(h.mint) ||
+                REGULATED_STABLE_AND_RWA_MINTS.has(h.mint);
+              if (!isCanonicalLiquid) {
+                noExitLiquidity = true;
+                exitSlippagePct = 99.99;
+              }
             }
+          }
+          if (h.valueUsd > 50_000 && exitSlippagePct !== null && !noExitLiquidity) {
+            flagsVi.push("Trượt giá đo ở ngưỡng $50K");
+            flagsEn.push("Exit probe capped at $50K");
           }
         }
 
@@ -315,12 +343,14 @@ export async function runWalletSurgeryAudit(params: {
           flagsEn.push(`Concentration risk (${weightPct.toFixed(0)}%)`);
         }
 
-        const isRegulatedRwa = REGULATED_STABLE_AND_RWA_MINTS.has(h.mint);
+        const isRegulatedRwaOrCustody =
+          REGULATED_STABLE_AND_RWA_MINTS.has(h.mint) ||
+          REGULATED_CUSTODY_FREEZE_MINTS.has(h.mint);
         const isDanger =
           isPaused ||
           defaultAccountStateFrozen ||
           noExitLiquidity ||
-          (!isRegulatedRwa &&
+          (!isRegulatedRwaOrCustody &&
             (hasPermanentDelegate ||
               hasTransferHook ||
               (mintAuthorityActive && freezeAuthorityActive))) ||

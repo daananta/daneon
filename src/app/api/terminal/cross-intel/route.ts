@@ -475,21 +475,12 @@ function aggregateTopWhales(trades: NormalizedTrade[]): {
     }
   }
 
-  const allBuyers = Array.from(byMaker.values()).filter((m) => m.buyUsd > 0);
-  const netPositive = allBuyers
-    .filter((m) => m.buyUsd - m.sellUsd > 0)
-    .sort((a, b) => b.buyUsd - b.sellUsd - (a.buyUsd - a.sellUsd));
-
-  const selected: MakerAgg[] = [...netPositive.slice(0, 3)];
-  if (selected.length < 3) {
-    const byGrossBuy = allBuyers
-      .filter((m) => !selected.some((s) => s.address === m.address))
-      .sort((a, b) => b.buyUsd - a.buyUsd);
-    for (const extra of byGrossBuy) {
-      if (selected.length >= 3) break;
-      selected.push(extra);
-    }
-  }
+  // Strictly include true net accumulators (buyUsd > sellUsd).
+  // Never backfill net sellers into "Top Whale Buyers" to avoid contradictory "net buy -$X" labels.
+  const selected: MakerAgg[] = Array.from(byMaker.values())
+    .filter((m) => m.buyUsd > 0 && m.buyUsd - m.sellUsd > 0)
+    .sort((a, b) => b.buyUsd - b.sellUsd - (a.buyUsd - a.sellUsd))
+    .slice(0, 3);
 
   const topWhaleBuyers: WhaleBuyerItem[] = selected.map((m, idx) => {
     const netUsd = Number((m.buyUsd - m.sellUsd).toFixed(2));

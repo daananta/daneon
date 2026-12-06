@@ -18,8 +18,9 @@ import type {
 } from "@/lib/solana-onchain";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import type { PriorityFeeTier } from "@/lib/swap-utils";
-import type { LiveTradeRecord } from "@/store/workbenchStore";
+import { useWorkbenchStore, type LiveTradeRecord } from "@/store/workbenchStore";
 import {
+  formatSwapOutputAmount,
   MIN_DEMO_BUY_USD,
   MIN_DEMO_SELL_USD,
   normalizeSimulateReceipt,
@@ -708,7 +709,8 @@ export function useSwapExecution({
 
       if (isBuySide) {
         const tokenReceived = rawAmountToUi(receipt.outAmount, tokenDecimals);
-        const exec = executePaperBuy(paperWallet, {
+        const latestPaper = useWorkbenchStore.getState().paperWallet;
+        const exec = executePaperBuy(latestPaper, {
           mint: baseMint,
           symbol: baseSymbol,
           poolAddress,
@@ -728,8 +730,8 @@ export function useSwapExecution({
         setPaperDangerConfirmScope(null);
         toast.success(
           t(
-            `Đã mua ${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`,
-            `Bought ${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`,
+            `Đã mua ${formatSwapOutputAmount(exec.trade.outAmountUi, false)} ${baseSymbol}`,
+            `Bought ${formatSwapOutputAmount(exec.trade.outAmountUi, false)} ${baseSymbol}`,
           ),
           {
             description: `$${exec.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC · ${slotText}`,
@@ -737,7 +739,8 @@ export function useSwapExecution({
         );
       } else {
         const usdcReceived = rawAmountToUi(receipt.outAmount, 6);
-        const exec = executePaperSell(paperWallet, {
+        const latestPaper = useWorkbenchStore.getState().paperWallet;
+        const exec = executePaperSell(latestPaper, {
           mint: baseMint,
           symbol: baseSymbol,
           tokenSold: parsedSellAmount,

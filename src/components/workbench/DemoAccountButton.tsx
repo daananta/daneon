@@ -45,7 +45,7 @@ export function DemoAccountButton({
   const livePricesByMint = useMemo(() => {
     const map: Record<string, number> = {};
     for (const p of pools) {
-      if (p.baseMint && Number.isFinite(p.priceUsd) && p.priceUsd > 0) {
+      if (p.baseMint && Number.isFinite(p.priceUsd) && p.priceUsd > 0 && !map[p.baseMint]) {
         map[p.baseMint] = p.priceUsd;
       }
     }

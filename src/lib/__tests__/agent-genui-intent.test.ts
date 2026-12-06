@@ -421,18 +421,24 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
 
     const evaluated = evaluateGenUiApp(spec, undefined, marketCtx);
     expect(evaluated.formulaErrors).toEqual([]);
-    // At $2,000 with 0.25% pool fee ($5 slippage) and 20% SL (aligned with Right Panel): -(5 + 1995 * 0.20) = -$404
-    expect(evaluated.computed.slippageCostUsd).toBeCloseTo(5, 2);
-    expect(evaluated.computed.maxLossUsd).toBeCloseTo(-404, 2);
-    expect(evaluated.computed.targetProfitUsd).toBeCloseTo(493.75, 2);
-    expect(evaluated.computed.rrRatio).toBeCloseTo(493.75 / 404, 3);
+    // Offline fallback uses constant-product single-pool impact (0.25% fee + AMM depth impact on TVL):
+    // $2,000 * ~0.2698% ≈ $5.40; maxLoss = -(slippage + (2000 - slippage) * 0.20)
+    const slip = evaluated.computed.slippageCostUsd;
+    expect(slip).toBeGreaterThanOrEqual(5);
+    expect(slip).toBeLessThan(6);
+    expect(evaluated.computed.maxLossUsd).toBeCloseTo(-(slip + (2_000 - slip) * 0.2), 2);
+    expect(evaluated.computed.targetProfitUsd).toBeCloseTo((2_000 - slip) * 0.25 - slip, 2);
+    expect(evaluated.computed.rrRatio).toBeCloseTo(
+      evaluated.computed.targetProfitUsd / Math.abs(evaluated.computed.maxLossUsd),
+      3,
+    );
 
     const kpiWidget = evaluated.widgets.find((w) => w.type === "kpi-grid");
     expect(kpiWidget?.type === "kpi-grid").toBe(true);
     if (kpiWidget?.type === "kpi-grid") {
       expect(kpiWidget.items).toHaveLength(4);
-      expect(kpiWidget.items[0].formatted).toBe("-$404");
-      expect(kpiWidget.items[1].formatted).toBe("+$493.75");
+      expect(kpiWidget.items[0].value).toBeCloseTo(evaluated.computed.maxLossUsd, 2);
+      expect(kpiWidget.items[1].value).toBeCloseTo(evaluated.computed.targetProfitUsd, 2);
     }
 
     const shockTable = evaluated.widgets.find((w) => w.type === "scenario-table");
@@ -461,7 +467,7 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
       toolTrace: [],
     });
     expect(materialized.reply).toContain("Lỗ tối đa tại SL: -$404");
-    expect(materialized.reply).toContain("Lãi ròng tại TP: +$493.75");
+    expect(materialized.reply).toContain("Lãi ròng tại TP: +$493");
     expect(materialized.reply).toContain("Tỷ lệ R:R:");
     expect(materialized.verdictChecklist).not.toBeNull();
   });

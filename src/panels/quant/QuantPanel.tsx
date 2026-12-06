@@ -345,10 +345,12 @@ export function QuantPanel({
       }
 
       case "rwa-basket": {
-        const activeWeight = Math.max(
-          0,
-          100 - params.goldWeightPct - params.usdcWeightPct
+        const effGoldWeight = Math.min(100, Math.max(0, params.goldWeightPct));
+        const effUsdcWeight = Math.min(
+          Math.max(0, 100 - effGoldWeight),
+          Math.max(0, params.usdcWeightPct)
         );
+        const activeWeight = Math.max(0, 100 - effGoldWeight - effUsdcWeight);
         const candles = buildDeterministicCandles(
           effectivePool,
           params.horizonDays
@@ -356,14 +358,14 @@ export function QuantPanel({
         const basket = computeBasketBacktest({
           candles,
           activeWeightPct: activeWeight,
-          goldWeightPct: params.goldWeightPct,
-          usdcWeightPct: params.usdcWeightPct,
+          goldWeightPct: effGoldWeight,
+          usdcWeightPct: effUsdcWeight,
         });
         return {
           kpis: [
             {
               label: t("Tỷ trọng Lõi/Vàng/USD", "Core/Au/USD"),
-              value: `${activeWeight}/${params.goldWeightPct}/${params.usdcWeightPct}%`,
+              value: `${activeWeight}/${effGoldWeight}/${effUsdcWeight}%`,
               tone: "info" as QuantKpiTone,
             },
             {
@@ -386,7 +388,7 @@ export function QuantPanel({
               tone: "neutral" as QuantKpiTone,
             },
           ],
-          detail: `${t("Kỳ hạn mô phỏng", "Horizon")}: ${params.horizonDays}d · ${effectivePool.baseSymbol} ${activeWeight}% + PAXG ${params.goldWeightPct}% + USDC ${params.usdcWeightPct}%`,
+          detail: `${t("Kỳ hạn mô phỏng", "Horizon")}: ${params.horizonDays}d · ${effectivePool.baseSymbol} ${activeWeight}% + PAXG ${effGoldWeight}% + USDC ${effUsdcWeight}%`,
         };
       }
 
@@ -424,10 +426,12 @@ export function QuantPanel({
             },
             {
               label: t("Cứu lỗ", "Drawdown Saved"),
-              value: `+${formatUsdCompact(shock.drawdownSavedUsd)}`,
+              value: formatSignedUsd(shock.drawdownSavedUsd),
               tone: (shock.drawdownSavedUsd > 0
                 ? "positive"
-                : "neutral") as QuantKpiTone,
+                : shock.drawdownSavedUsd < 0
+                  ? "negative"
+                  : "neutral") as QuantKpiTone,
             },
           ],
           detail: `${t("Chuyển phòng thủ", "Hedge shift")}: ${params.hedgeShiftPct}% · ${t("Vốn", "Capital")}: ${formatUsdCompact(params.capitalUsd)}`,
@@ -705,7 +709,18 @@ export function QuantPanel({
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           e.stopPropagation();
-                          updateParam("goldWeightPct", Number(e.target.value));
+                          const nextGold = Number(e.target.value);
+                          onUpdateNode(node.id, (prev) => ({
+                            ...prev,
+                            params: {
+                              ...prev.params,
+                              goldWeightPct: nextGold,
+                              usdcWeightPct: Math.min(
+                                prev.params.usdcWeightPct,
+                                Math.max(0, 100 - nextGold)
+                              ),
+                            },
+                          }));
                         }}
                         className="daneon-slider h-1.5 w-full"
                       />
@@ -714,7 +729,11 @@ export function QuantPanel({
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="text-zinc-400">{t("Tỷ trọng USDC", "USDC Weight")}</span>
                         <span className="font-mono font-semibold tabular-nums text-zinc-100">
-                          {node.params.usdcWeightPct}%
+                          {Math.min(
+                            node.params.usdcWeightPct,
+                            Math.max(0, 100 - node.params.goldWeightPct)
+                          )}
+                          %
                         </span>
                       </div>
                       <input
@@ -722,11 +741,25 @@ export function QuantPanel({
                         min={0}
                         max={60}
                         step={5}
-                        value={node.params.usdcWeightPct}
+                        value={Math.min(
+                          node.params.usdcWeightPct,
+                          Math.max(0, 100 - node.params.goldWeightPct)
+                        )}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           e.stopPropagation();
-                          updateParam("usdcWeightPct", Number(e.target.value));
+                          const nextUsdc = Number(e.target.value);
+                          onUpdateNode(node.id, (prev) => ({
+                            ...prev,
+                            params: {
+                              ...prev.params,
+                              usdcWeightPct: nextUsdc,
+                              goldWeightPct: Math.min(
+                                prev.params.goldWeightPct,
+                                Math.max(0, 100 - nextUsdc)
+                              ),
+                            },
+                          }));
                         }}
                         className="daneon-slider h-1.5 w-full"
                       />

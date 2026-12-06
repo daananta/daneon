@@ -149,16 +149,21 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       isVi: true,
     });
     expect(spotLpFlow.sourceGenUiNodeId).toBe("node_genui_spotlp");
+    // Spot + LP now includes exact V3 LP base-token prep swap (feedsLpStepId) without double-counting capital
     expect(spotLpFlow.steps.map((s) => s.protocol)).toEqual([
       "solana-audit",
+      "jupiter",
       "jupiter",
       "orca",
     ]);
     expect(spotLpFlow.steps[1].amountUsd).toBe(3_000);
-    expect(spotLpFlow.steps[2].amountUsd).toBe(2_000);
-    expect(spotLpFlow.steps[2].rangePct).toBe(15);
+    // Exact V3 base weight for ±15% on $2,000 LP ≈ 46.38% = $927.51
+    expect(spotLpFlow.steps[2].feedsLpStepId).toBe(spotLpFlow.steps[3].id);
+    expect(spotLpFlow.steps[2].amountUsd).toBeCloseTo(927.51, 0);
+    expect(spotLpFlow.steps[3].amountUsd).toBe(2_000);
+    expect(spotLpFlow.steps[3].rangePct).toBe(15);
 
-    // 2. Pure CLMM LP on Raydium pool -> Audit + Jupiter 50% prep + Raydium CLMM
+    // 2. Pure CLMM LP on Raydium pool -> Audit + Jupiter exact V3 base prep (~46.38%) + Raydium CLMM
     const raydiumSolPool: SolanaPool = {
       ...MOCK_ORCA_SOL_POOL,
       dexId: "raydium-clmm",
@@ -182,7 +187,9 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       "jupiter",
       "raydium",
     ]);
-    expect(clmmFlow.steps[1].amountUsd).toBe(2_500);
+    // Exact V3 base leg for ±15% on $5,000 = 5000 * computeClmmBaseWeight(15, 15) ≈ $2,318.77 (NOT hardcoded 50% $2,500!)
+    expect(clmmFlow.steps[1].amountUsd).toBeCloseTo(2_318.77, 0);
+    expect(clmmFlow.steps[1].feedsLpStepId).toBe(clmmFlow.steps[2].id);
     expect(clmmFlow.steps[2].amountUsd).toBe(5_000);
 
     // 3. RWA + PAXG Gold Hedge (NVDAx -> Audit + Jupiter NVDAx + Jupiter PAXG)
@@ -271,11 +278,21 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       isVi: true,
     });
 
-    // Initial slider state: $5,000 @ 60% Spot / 40% LP -> Step 2 = $3,000, Step 3 = $2,000 (±15%)
+    // Initial slider state: $5,000 @ 60% Spot / 40% LP (±15%)
+    // Step 2 = $3,000 Spot, Step 3 = $927.51 V3 LP base prep, Step 4 = $2,000 LP (±15%)
     const step2Before = resolveLiveStepMetrics(flow.steps[1], initialNode, MOCK_ORCA_SOL_POOL);
-    const step3Before = resolveLiveStepMetrics(flow.steps[2], initialNode, MOCK_ORCA_SOL_POOL);
+    const step3PrepBefore = resolveLiveStepMetrics(flow.steps[2], initialNode, MOCK_ORCA_SOL_POOL);
+    const step4LpBefore = resolveLiveStepMetrics(flow.steps[3], initialNode, MOCK_ORCA_SOL_POOL);
     expect(step2Before).toEqual({ amountUsd: 3_000, syncedFromGenUi: true });
-    expect(step3Before).toEqual({ amountUsd: 2_000, rangePct: 15, syncedFromGenUi: true });
+    expect(step3PrepBefore.syncedFromGenUi).toBe(true);
+    expect(step3PrepBefore.amountUsd).toBeCloseTo(927.51, 0);
+    expect(step4LpBefore).toEqual({
+      amountUsd: 2_000,
+      rangePct: 15,
+      lowerRangePct: 15,
+      upperRangePct: 15,
+      syncedFromGenUi: true,
+    });
 
     // Drag sliders: capitalUsd 5000 -> 10000, spotWeightPct 60 -> 40, rangePct 15 -> 25
     const updatedNode: WhiteboardNodeItem = {
@@ -283,9 +300,18 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       genUiValues: { capitalUsd: 10_000, spotWeightPct: 40, rangePct: 25 },
     };
     const step2After = resolveLiveStepMetrics(flow.steps[1], updatedNode, MOCK_ORCA_SOL_POOL);
-    const step3After = resolveLiveStepMetrics(flow.steps[2], updatedNode, MOCK_ORCA_SOL_POOL);
+    const step3PrepAfter = resolveLiveStepMetrics(flow.steps[2], updatedNode, MOCK_ORCA_SOL_POOL);
+    const step4LpAfter = resolveLiveStepMetrics(flow.steps[3], updatedNode, MOCK_ORCA_SOL_POOL);
     expect(step2After).toEqual({ amountUsd: 4_000, syncedFromGenUi: true });
-    expect(step3After).toEqual({ amountUsd: 6_000, rangePct: 25, syncedFromGenUi: true });
+    // At ±25% on $6,000 LP, V3 base weight ≈ 44.08% = $2,644.63
+    expect(step3PrepAfter.amountUsd).toBeCloseTo(2_644.63, 0);
+    expect(step4LpAfter).toEqual({
+      amountUsd: 6_000,
+      rangePct: 25,
+      lowerRangePct: 25,
+      upperRangePct: 25,
+      syncedFromGenUi: true,
+    });
 
     // Graceful fallback when linked GenUI node is closed/missing
     const unlinked = resolveLiveStepMetrics(flow.steps[1], null, MOCK_ORCA_SOL_POOL);
@@ -340,6 +366,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     expect(flowNode?.executionFlowConfig?.sourceGenUiNodeId).toBe(genUiNode?.id);
     expect(flowNode?.executionFlowConfig?.steps.map((s) => s.protocol)).toEqual([
       "solana-audit",
+      "jupiter",
       "jupiter",
       "orca",
     ]);

@@ -414,6 +414,7 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
     isSyntheticFallback: z.boolean().optional(),
     capitalVar: z.string().max(40).optional(),
     rangeVar: z.string().max(40).optional(),
+    defaultRangePct: z.number().finite().positive().optional(),
     lowerRangeVar: z.string().max(40).optional(),
     upperRangeVar: z.string().max(40).optional(),
     baseAprVar: z.string().max(40).optional(),
@@ -424,6 +425,9 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
     riskyBeforeUsd: z.number().finite().min(0).optional(),
     goldBeforeUsd: z.number().finite().min(0).optional(),
     stableBeforeUsd: z.number().finite().min(0).optional(),
+    rebalanceDirection: z
+      .enum(["derisk-to-defense", "deploy-from-stable", "deploy-from-gold"])
+      .optional(),
     strategyLabel: z.string().max(60).optional(),
     benchmarkLabel: z.string().max(60).optional(),
     candles: z.array(z.object({
@@ -1307,13 +1311,13 @@ export function buildLeverageLpCashflowFallbackSpec(pool: SolanaPool | null): Ge
   const pair = pool ? `${pool.baseSymbol}/${pool.quoteSymbol}` : "SOL/USDC";
   return {
     version: "1.0",
-    badge: "Leveraged LP Cashflow",
-    subtitle: `${pair} concentrated LP carry, borrow interest & liquidation stress simulator`,
+    badge: "Leveraged CLMM LP & Kamino",
+    subtitle: `${pair} exact V3 CLMM carry, borrow interest, Health Factor & liquidation simulator`,
     inputs: [
       { key: "equityUsd", label: "Own Equity", kind: "slider", min: 500, max: 100_000, step: 500, defaultValue: 5_000, unit: "$" },
       { key: "leverage", label: "Leverage", kind: "slider", min: 1, max: 5, step: 0.25, defaultValue: 2, unit: "x" },
+      { key: "rangePct", label: "CLMM Range ±%", kind: "slider", min: 5, max: 60, step: 5, defaultValue: 20, unit: "%" },
       { key: "borrowAprPct", label: "Borrow APR", kind: "slider", min: 0, max: 40, step: 0.5, defaultValue: 9.5, unit: "%" },
-      { key: "concentrationMult", label: "Fee Boost", kind: "slider", min: 1, max: 8, step: 0.5, defaultValue: 2.5, unit: "x" },
       { key: "priceMovePct", label: "Price Shock", kind: "slider", min: -60, max: 100, step: 5, defaultValue: 0, unit: "%" },
       { key: "holdDays", label: "Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: 30, unit: "d" },
     ],
@@ -1322,43 +1326,59 @@ export function buildLeverageLpCashflowFallbackSpec(pool: SolanaPool | null): Ge
       { key: "debtUsd", formula: "max(totalPositionUsd - equityUsd, 0)" },
       { key: "priceRatio", formula: "max(1 + priceMovePct / 100, 0.05)" },
       { key: "simPrice", formula: "spotPrice * priceRatio" },
-      { key: "rawEffApr", formula: "max(baseApr, 12) * concentrationMult" },
-      { key: "effectiveFeeApr", formula: "safeDiv(260 * rawEffApr, 260 + rawEffApr) * if(abs(priceMovePct) > 35, 0.35, 1)" },
+      // Exact Uniswap V3 / Orca CLMM piecewise valuation over [pa, pb]
+      { key: "pa", formula: "spotPrice * max(1 - rangePct / 100, 0.05)" },
+      { key: "pb", formula: "spotPrice * (1 + rangePct / 100)" },
+      { key: "sqrtP0", formula: "sqrt(max(spotPrice, 0.000001))" },
+      { key: "sqrtPa", formula: "sqrt(max(pa, 0.000001))" },
+      { key: "sqrtPb", formula: "sqrt(max(pb, 0.000001))" },
+      { key: "unitVal0", formula: "max((sqrtP0 - sqrtPa) + spotPrice * (safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb)), 0.000001)" },
+      { key: "liqL", formula: "safeDiv(totalPositionUsd, unitVal0)" },
+      { key: "lpAssetValueUsd", formula: "if(simPrice <= pa, liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, liqL * (sqrtPb - sqrtPa), liqL * (2 * sqrt(max(simPrice, 0.000001)) - sqrtPa - safeDiv(simPrice, sqrtPb))))" },
+      { key: "rawConc", formula: "safeDiv(2, max(2 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))) - sqrt(safeDiv(spotPrice, max(pb, 0.000001))), 0.04))" },
+      { key: "rawEffApr", formula: "max(baseApr, 12) * safeDiv(rawConc, 10.378726)" },
+      { key: "inRangeFlag", formula: "if(simPrice > pa, if(simPrice < pb, 1, 0), 0)" },
+      { key: "effectiveFeeApr", formula: "safeDiv(260 * rawEffApr, 260 + rawEffApr) * if(inRangeFlag > 0, 1, 0)" },
       { key: "grossFeesUsd", formula: "totalPositionUsd * (effectiveFeeApr / 100) * (holdDays / 365)" },
       { key: "borrowCostUsd", formula: "debtUsd * (borrowAprPct / 100) * (holdDays / 365)" },
-      { key: "lpAssetValueUsd", formula: "totalPositionUsd * sqrt(priceRatio)" },
-      { key: "netEquityUsd", formula: "lpAssetValueUsd + grossFeesUsd - debtUsd - borrowCostUsd" },
+      { key: "totalDebtUsd", formula: "debtUsd + borrowCostUsd" },
+      // Strict Kamino/DeFi collateral LTV & Health Factor (NEVER pad collateral with unearned future fees!)
+      { key: "ltvPct", formula: "clamp(pct(totalDebtUsd, max(lpAssetValueUsd, 1)), 0, 150)" },
+      { key: "healthFactor", formula: "if(totalDebtUsd > 0.01, safeDiv(lpAssetValueUsd * 0.82, totalDebtUsd), 99)" },
+      // Exact base-asset liquidation price below range (where LP is 100% base asset = liqL*(1/sqrtPa - 1/sqrtPb))
+      { key: "baseAtPa", formula: "max(liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)), 0.000001)" },
+      { key: "liquidationPrice", formula: "if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, baseAtPa * 0.82), 0)" },
+      { key: "netEquityUsd", formula: "lpAssetValueUsd + grossFeesUsd - totalDebtUsd" },
       { key: "netPnlUsd", formula: "netEquityUsd - equityUsd" },
       { key: "netRoiPct", formula: "pct(netPnlUsd, equityUsd)" },
       { key: "monthlyCashflowUsd", formula: "(grossFeesUsd - borrowCostUsd) * safeDiv(30, holdDays)" },
       { key: "monthlyCashflowVnd", formula: "monthlyCashflowUsd * usdToVnd" },
-      { key: "ltvPct", formula: "clamp(pct(debtUsd + borrowCostUsd, max(lpAssetValueUsd + grossFeesUsd, 1)), 0, 120)" },
     ],
     widgets: [
       {
-        type: "kpi-grid", title: "Projected Carry & Equity",
+        type: "kpi-grid", title: "Projected Carry, Health Factor & Equity",
         items: [
           { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed", positiveWhen: "gt0" },
-          { label: "Monthly Cashflow", formula: "monthlyCashflowUsd", format: "usd_signed", positiveWhen: "gt0" },
-          { label: "Monthly (VND)", formula: "monthlyCashflowVnd", format: "vnd", positiveWhen: "gt0" },
-          { label: "Net ROI", formula: "netRoiPct", format: "pct_signed", positiveWhen: "gt0" },
-          { label: "Effective APR", formula: "effectiveFeeApr", format: "pct" },
-          { label: "Net Equity", formula: "netEquityUsd", format: "usd" },
+          { label: "Health Factor", formula: "healthFactor", format: "number", positiveWhen: "gt0" },
+          { label: "Liq. Price", formula: "liquidationPrice", format: "price", positiveWhen: "neutral" },
+          { label: "Monthly Carry", formula: "monthlyCashflowUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: "Effective APR", formula: "effectiveFeeApr", format: "pct", positiveWhen: "gt0" },
+          { label: "Net Equity", formula: "netEquityUsd", format: "usd", positiveWhen: "gt0" },
         ],
       },
       {
-        type: "alert", conditionFormula: "ltvPct >= 82 || netEquityUsd <= 0", severity: "danger",
-        title: "Liquidation Risk", message: "LTV breached 82% maintenance threshold under this shock.",
-        metricFormula: "ltvPct", metricFormat: "pct",
+        type: "alert", conditionFormula: "healthFactor < 1 || ltvPct >= 82 || netEquityUsd <= 0", severity: "danger",
+        title: "Liquidation Alert (HF < 1.0)", message: "Collateral Health Factor dropped below 1.0 (LTV >= 82%) under this shock — position gets liquidated.",
+        metricFormula: "healthFactor", metricFormat: "number",
       },
       {
         type: "alert", conditionFormula: "borrowCostUsd > grossFeesUsd", severity: "warning",
-        title: "Negative Fee Carry", message: "Borrow interest exceeds projected LP fee revenue.",
+        title: "Negative Fee Carry", message: "Accrued borrow interest exceeds LP fee revenue.",
         metricFormula: "grossFeesUsd - borrowCostUsd", metricFormat: "usd_signed",
       },
       {
-        type: "gauge", label: "Position LTV Ratio", valueFormula: "ltvPct", min: 0, max: 100,
-        warnAt: 65, dangerAt: 82, format: "pct", caption: "Liquidation typically triggers around 82-85% LTV",
+        type: "gauge", label: "Collateral LTV Ratio (82% Liq. Threshold)", valueFormula: "ltvPct", min: 0, max: 100,
+        warnAt: 65, dangerAt: 82, format: "pct", caption: "Computed strictly against live CLMM collateral (excluding uncollected fees)",
       },
       {
         type: "chart", title: "Net PnL & Carry vs Price Shock", chartType: "area", xVar: "priceMovePct",
@@ -1370,26 +1390,24 @@ export function buildLeverageLpCashflowFallbackSpec(pool: SolanaPool | null): Ge
         ],
       },
       {
-        type: "scenario-table", title: "Price Shock Stress Matrix", rowVar: "priceMovePct",
+        type: "scenario-table", title: "Price Shock & Liquidation Matrix", rowVar: "priceMovePct",
         rowValues: [-50, -30, -15, 0, 20, 50], rowLabel: "Shock", rowLabelFormat: "pct_signed",
         columns: [
           { label: "Price", formula: "simPrice", format: "price" },
-          { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
-          { label: "ROI", formula: "netRoiPct", format: "pct_signed", highlightNegative: true },
+          { label: "Health Factor", formula: "healthFactor", format: "number" },
           { label: "LTV", formula: "ltvPct", format: "pct" },
+          { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
         ],
       },
       {
-        type: "breakdown", title: "Capital & Cashflow Breakdown",
+        type: "breakdown", title: "Position Capital Structure (100%)",
         items: [
           { label: "Own Equity", formula: "equityUsd", format: "usd", color: "sky" },
           { label: "Borrowed Debt", formula: "debtUsd", format: "usd", color: "amber" },
-          { label: "Gross LP Fees", formula: "grossFeesUsd", format: "usd", color: "emerald" },
-          { label: "Borrow Cost", formula: "-borrowCostUsd", format: "usd_signed", color: "rose" },
         ],
       },
     ],
-    notes: "Approximates 50/50 concentrated LP value via sqrt(P1/P0) with out-of-range fee decay beyond +-35%.",
+    notes: "Uses exact piecewise Uniswap V3 / Orca CLMM collateral valuation over [Pa, Pb] with 0% fees outside range, 82% liquidation threshold, and accrued borrow interest.",
   };
 }
 
@@ -1465,11 +1483,10 @@ export function buildDcaLadderFallbackSpec(pool: SolanaPool | null): GenUiAppSpe
         ],
       },
       {
-        type: "breakdown", title: "Budget Allocation",
+        type: "breakdown", title: "Budget Allocation (100%)",
         items: [
           { label: "Deployed Capital", formula: "deployedUsd", format: "usd", color: "sky" },
-          { label: "Dry Powder", formula: "cashReserveUsd", format: "usd", color: "amber" },
-          { label: "Projected Gain", formula: "max(netProfitUsd, 0)", format: "usd", color: "emerald" },
+          { label: "Dry Powder (USDC)", formula: "cashReserveUsd", format: "usd", color: "amber" },
         ],
       },
     ],

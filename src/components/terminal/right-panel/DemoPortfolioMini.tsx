@@ -12,6 +12,7 @@ import type {
   PaperPortfolioStats,
   PaperTradeRecord,
 } from "@/lib/paper-wallet";
+import { formatSwapOutputAmount } from "./helpers";
 
 export interface DemoPortfolioMiniProps {
   paperStats: PaperPortfolioStats;
@@ -127,7 +128,7 @@ export function DemoPortfolioMini({
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-zinc-100">{pos.symbol}</span>
                 <span className="truncate text-[11px] text-[var(--ink-muted)]">
-                  ({pos.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })})
+                  ({formatSwapOutputAmount(pos.amount, false)})
                 </span>
               </div>
               <div className="text-[10.5px] text-[var(--ink-muted)]">

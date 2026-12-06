@@ -11,6 +11,7 @@ import {
   type HistoricalCandlePoint,
   type HistoricalGoldPoint,
 } from "@/lib/genui-engine";
+import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import {
   verifyAndAttachMathAudit,
   verifyGenUiSpecMath,
@@ -331,21 +332,25 @@ export function buildWalletPortfolioStressSpec(
     computed: [
       { key: "shockRatio", formula: "max(1 + solShockPct / 100, 0.05)" },
       { key: "simPrice", formula: "spotPrice * shockRatio" },
-      { key: "spotWeightPct", formula: "max(100 - lpAllocPct - hedgeAllocPct, 0)" },
+      // Strict capital conservation: effLpAllocPct + effHedgeAllocPct + spotWeightPct === 100%
+      { key: "effLpAllocPct", formula: "clamp(lpAllocPct, 0, 100)" },
+      { key: "effHedgeAllocPct", formula: "min(hedgeAllocPct, max(100 - effLpAllocPct, 0))" },
+      { key: "spotWeightPct", formula: "max(100 - effLpAllocPct - effHedgeAllocPct, 0)" },
       { key: "unhedgedValueUsd", formula: "portfolioUsd * shockRatio" },
       {
         key: "lpFeesUsd",
         formula:
-          "portfolioUsd * (lpAllocPct / 100) * (safeDiv(160 * max(baseApr, 12), 160 + max(baseApr, 12)) / 100) * (horizonDays / 365) * if(abs(solShockPct) > 35, 0.45, 1)",
+          "portfolioUsd * (effLpAllocPct / 100) * (safeDiv(160 * max(baseApr, 12), 160 + max(baseApr, 12)) / 100) * (horizonDays / 365) * if(abs(solShockPct) > 35, 0.45, 1)",
       },
       {
         key: "lpValueUsd",
-        formula: "portfolioUsd * (lpAllocPct / 100) * sqrt(shockRatio) + lpFeesUsd",
+        formula: "portfolioUsd * (effLpAllocPct / 100) * sqrt(shockRatio) + lpFeesUsd",
       },
+      // Defensive shield: 50% USDC (0% shock) + 50% PAXG (unified +0.10 crash beta, +0.25 rally beta, 0% at 0% shock)
       {
         key: "hedgeValueUsd",
         formula:
-          "portfolioUsd * (hedgeAllocPct / 100) * (1 + if(solShockPct < 0, abs(solShockPct) * 0.0005, 0.005))",
+          "portfolioUsd * (effHedgeAllocPct / 100) * (0.5 + 0.5 * (1 + (solShockPct / 100) * if(solShockPct < 0, 0.10, 0.25)))",
       },
       { key: "spotValueUsd", formula: "portfolioUsd * (spotWeightPct / 100) * shockRatio" },
       { key: "hedgedValueUsd", formula: "spotValueUsd + lpValueUsd + hedgeValueUsd" },
@@ -627,6 +632,9 @@ export function buildClmmLpVsHodlSpec(
       { key: "L", formula: "safeDiv(capitalUsd, max(unitVal0, 0.000001))" },
       { key: "x0", formula: "L * (safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb))" },
       { key: "y0", formula: "L * (sqrtP0 - sqrtPa)" },
+      // Exact V3 initial deposit leg values at entry spotPrice (baseEntryUsd + quoteEntryUsd === capitalUsd)
+      { key: "baseEntryUsd", formula: "x0 * spotPrice" },
+      { key: "quoteEntryUsd", formula: "y0" },
       { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
       { key: "hodlValueUsd", formula: "x0 * simPrice + y0" },
       { key: "spot100Usd", formula: "capitalUsd * safeDiv(simPrice, max(spotPrice, 0.000001))" },
@@ -833,26 +841,20 @@ export function buildClmmLpVsHodlSpec(
       {
         type: "breakdown",
         title: isVi
-          ? `Cơ cấu giá trị LP (${sym} + ${quoteSym} + Phí)`
-          : `LP Value Composition (${sym} + ${quoteSym} + Fees)`,
+          ? `Tỷ lệ nạp vốn LP V3 (${sym} + ${quoteSym})`
+          : `V3 LP Capital Split (${sym} + ${quoteSym})`,
         items: [
           {
-            label: isVi ? `Tài sản ${sym} trong LP` : `${sym} LP Inventory`,
-            formula: "lpBaseValUsd",
+            label: isVi ? `Phần ${sym} nạp LP` : `${sym} LP Deposit`,
+            formula: "baseEntryUsd",
             format: "usd",
             color: "sky",
           },
           {
-            label: isVi ? `Tài sản ${quoteSym} trong LP` : `${quoteSym} LP Inventory`,
-            formula: "lpQuoteValUsd",
+            label: isVi ? `Phần ${quoteSym} nạp LP` : `${quoteSym} LP Deposit`,
+            formula: "quoteEntryUsd",
             format: "usd",
             color: "amber",
-          },
-          {
-            label: isVi ? "Phí LP dự kiến" : "Est. LP Fees",
-            formula: "lpFeesUsd",
-            format: "usd",
-            color: "emerald",
           },
         ],
       },
@@ -912,8 +914,13 @@ export function buildVerdictChecklistFromEvidence(
       : parseCoinGeckoAuthorityFlag(risk.coingecko.freezeAuthority)
     : null;
 
+  const jupUnroutable =
+    jup !== null &&
+    jup.source === "amm-fallback" &&
+    Number(jup.outAmount ?? "0") <= 0;
+
   const jupiterImpactPct =
-    jup !== null
+    jup !== null && !jupUnroutable
       ? Number.isFinite(jup.jupiterPriceImpactPct)
         ? jup.jupiterPriceImpactPct
         : jup.priceImpactPct
@@ -959,6 +966,7 @@ export function buildVerdictChecklistFromEvidence(
     txns24h: poolTxns24h,
     jupiterImpactPct,
     isHoneypot: risk?.coingecko.isHoneypot ?? null,
+    noSellLiquidity: jupUnroutable,
     tradeAmountUsd: tradeAmountUsd ?? jup?.amountUsd ?? 2_000,
     stopLossPct,
   });
@@ -989,17 +997,39 @@ export function buildQuickVerdictGenUiSpec(
   const verdict = buildVerdictChecklistFromEvidence(evidence, resolvedPool, entryDefault, 20);
   const tvlUsd = resolvedPool?.reserveUsd ?? 0;
 
-  // ALWAYS honor real Jupiter slippage when present (e.g. 99.99% rug slippage -> $1,999.80 on $2k!)
+  // Resolve target-mint-isolated Jupiter quote & Token-2022 transfer fee consistently with checklist
+  const targetMint = resolvedPool?.baseMint ?? evidence?.risk?.mint ?? "";
+  const matchedRisk =
+    (targetMint ? evidence?.risksByMint?.[targetMint] : undefined) ??
+    (evidence?.risk && (!targetMint || evidence.risk.mint === targetMint)
+      ? evidence.risk
+      : null);
+  const transferFeeBps =
+    matchedRisk?.onChain.transferFeeBps ??
+    matchedRisk?.onChain.extensions.transferFeeConfig?.transferFeeBasisPoints ??
+    0;
+  const transferFeePct = Number((Math.max(0, transferFeeBps) / 100).toFixed(4));
+
+  const targetJupQuote =
+    (targetMint ? evidence?.jupiterByMint?.[targetMint]?.quote : undefined) ??
+    (evidence?.jupiter?.quote &&
+    (!targetMint || evidence.jupiter.quote.outputMint === targetMint)
+      ? evidence.jupiter.quote
+      : null);
   const hasLiveJupiterImpact =
-    evidence?.jupiter?.quote !== undefined &&
+    targetJupQuote !== null &&
+    targetJupQuote.source === "jupiter-live" &&
     Number.isFinite(
-      evidence.jupiter.quote.jupiterPriceImpactPct ?? evidence.jupiter.quote.priceImpactPct,
+      targetJupQuote.jupiterPriceImpactPct ?? targetJupQuote.priceImpactPct,
     );
   const poolFeePct = (resolvedPool?.feeTierBps ?? 25) / 100;
   const rawSlippagePct = hasLiveJupiterImpact
     ? verdict.effectiveSlippagePct
-    : Math.max(0.05, poolFeePct);
+    : Math.max(verdict.effectiveSlippagePct, poolFeePct);
   const effectiveSlippagePct = Number(clamp(rawSlippagePct, 0, 99.99).toFixed(4));
+  const totalFrictionPct = Number(
+    clamp(effectiveSlippagePct + transferFeePct, 0, 100).toFixed(4),
+  );
 
   const severity: "danger" | "warning" | "ok" =
     verdict.level === "danger"
@@ -1071,7 +1101,7 @@ export function buildQuickVerdictGenUiSpec(
       { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
       {
         key: "slippageCostUsd",
-        formula: `min(entryUsd, entryUsd * (${effectiveSlippagePct} / 100))`,
+        formula: `min(entryUsd, entryUsd * (${totalFrictionPct} / 100))`,
       },
       { key: "effectiveEntryUsd", formula: "max(entryUsd - slippageCostUsd, 0)" },
       {
@@ -1192,8 +1222,8 @@ export function buildQuickVerdictGenUiSpec(
       },
     ],
     notes: isVi
-      ? "Phán quyết 5 tiêu chí từ CoinGecko Pro, Solana RPC và trượt giá thực Jupiter (quy đổi tham khảo 1 USD ≈ 25,500 VND)."
-      : "5-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter slippage.",
+      ? "Phán quyết 6 tiêu chí từ CoinGecko Pro, Solana RPC và trượt giá thực Jupiter (quy đổi tham khảo 1 USD ≈ 25,400 VND)."
+      : "6-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter slippage.",
   };
 
   return verifyAndAttachMathAudit(spec, resolvedPool, false, {
@@ -1323,7 +1353,7 @@ export function buildMultiPoolLossBudgetSpec(
     ],
     computed: [
       { key: "hedgeLossRate", formula: "(goldShareOfHedgePct / 100) * 0.03" },
-      { key: "budgetRatio", formula: "clamp(safeDiv(maxLossBudgetUsd, max(capitalUsd, 1)), 0.002, 0.45)" },
+      { key: "budgetRatio", formula: "clamp(safeDiv(maxLossBudgetUsd, max(capitalUsd, 1)), 0, 0.45)" },
       // Tier 1: An toàn (Safe) — target <= 62% of loss budget (allows LP down to 0% when loss cap is ultra-tight)
       {
         key: "safeLpWeightPct",
@@ -1393,19 +1423,37 @@ export function buildMultiPoolLossBudgetSpec(
       { key: "balGoldCapitalUsd", formula: "capitalUsd * (balGoldWeightPct / 100)" },
       { key: "balUsdcCapitalUsd", formula: "capitalUsd * (balUsdcWeightPct / 100)" },
       { key: "balWithinBudget", formula: "if(abs(balCrashLossUsd) <= maxLossBudgetUsd + 1, 1, 0)" },
-      // Multi-shock stress evaluation across all 3 tiers
+      // Multi-shock stress evaluation across all 3 tiers using EXACT piecewise Uniswap V3 CLMM payoff
+      // (strictly capped above upper bound Pb, 100% base-asset slope below Pa)
       { key: "shockPct", formula: "-30" },
+      { key: "shockRatio", formula: "max(1 + shockPct / 100, 0.05)" },
+      ...([
+        { key: "safeV3Ret", r: 0.35 },
+        { key: "balV3Ret", r: 0.22 },
+        { key: "aggV3Ret", r: 0.12 },
+      ].map(({ key, r }) => {
+        const sqA = Math.sqrt(1 - r);
+        const sqB = Math.sqrt(1 + r);
+        const u0 = (1 - sqA) + (1 - 1 / sqB);
+        const belowSlope = (1 / sqA - 1 / sqB) / u0;
+        const aboveVal = (sqB - sqA) / u0;
+        const invU0 = 1 / u0;
+        return {
+          key,
+          formula: `if(shockRatio <= ${(1 - r).toFixed(2)}, ${belowSlope.toFixed(6)} * shockRatio - 1, if(shockRatio >= ${(1 + r).toFixed(2)}, ${(aboveVal - 1).toFixed(6)}, ${invU0.toFixed(6)} * (2 * sqrt(shockRatio) - ${sqA.toFixed(6)} - shockRatio / ${sqB.toFixed(6)}) - 1))`,
+        };
+      })),
       {
         key: "safeShockPnlUsd",
-        formula: "capitalUsd * (safeLpWeightPct / 100) * if(shockPct < 0, (shockPct / 100) * 0.667, (shockPct / 100) * 0.42) + capitalUsd * (safeGoldWeightPct / 100) * (shockPct / 100) * 0.10 + safeExpectedYieldUsd * if(abs(shockPct) <= 35, 1, 0.45)",
+        formula: "capitalUsd * (safeLpWeightPct / 100) * safeV3Ret + capitalUsd * (safeGoldWeightPct / 100) * (shockPct / 100) * if(shockPct < 0, 0.10, 0.25) + safeExpectedYieldUsd * if(abs(shockPct) <= 35, 1, 0.35)",
       },
       {
         key: "balShockPnlUsd",
-        formula: "capitalUsd * (balLpWeightPct / 100) * if(shockPct < 0, (shockPct / 100) * 0.80, (shockPct / 100) * 0.38) + capitalUsd * (balGoldWeightPct / 100) * (shockPct / 100) * 0.10 + balExpectedYieldUsd * if(abs(shockPct) <= 22, 1, 0.40)",
+        formula: "capitalUsd * (balLpWeightPct / 100) * balV3Ret + capitalUsd * (balGoldWeightPct / 100) * (shockPct / 100) * if(shockPct < 0, 0.10, 0.25) + balExpectedYieldUsd * if(abs(shockPct) <= 22, 1, 0.35)",
       },
       {
         key: "aggShockPnlUsd",
-        formula: "capitalUsd * (aggLpWeightPct / 100) * if(shockPct < 0, (shockPct / 100) * 0.933, (shockPct / 100) * 0.30) + capitalUsd * (aggGoldWeightPct / 100) * (shockPct / 100) * 0.10 + aggExpectedYieldUsd * if(abs(shockPct) <= 12, 1, 0.35)",
+        formula: "capitalUsd * (aggLpWeightPct / 100) * aggV3Ret + capitalUsd * (aggGoldWeightPct / 100) * (shockPct / 100) * if(shockPct < 0, 0.10, 0.25) + aggExpectedYieldUsd * if(abs(shockPct) <= 12, 1, 0.35)",
       },
     ],
     widgets: [
@@ -1473,7 +1521,7 @@ export function buildMultiPoolLossBudgetSpec(
             effectiveAprFormula: "pct(safeExpectedYieldUsd * safeDiv(365, max(horizonDays, 1)), max(capitalUsd, 1))",
             crashLossUsdFormula: "safeCrashLossUsd",
             withinBudgetFormula: "if(abs(safeCrashLossUsd) <= maxLossBudgetUsd + 1, 1, 0)",
-            swapAmountUsdFormula: "round(capitalUsd * (safeLpWeightPct / 100))",
+            swapAmountUsdFormula: `round(capitalUsd * (safeLpWeightPct / 100) * ${computeClmmBaseWeight(35, 35).toFixed(4)})`,
             targetPoolAddress: primary.pool.address,
           },
           {
@@ -1491,7 +1539,7 @@ export function buildMultiPoolLossBudgetSpec(
             effectiveAprFormula: "pct(balExpectedYieldUsd * safeDiv(365, max(horizonDays, 1)), max(capitalUsd, 1))",
             crashLossUsdFormula: "balCrashLossUsd",
             withinBudgetFormula: "balWithinBudget",
-            swapAmountUsdFormula: "round(balLpCapitalUsd)",
+            swapAmountUsdFormula: `round(balLpCapitalUsd * ${computeClmmBaseWeight(22, 22).toFixed(4)})`,
             targetPoolAddress: primary.pool.address,
           },
           {
@@ -1509,7 +1557,7 @@ export function buildMultiPoolLossBudgetSpec(
             effectiveAprFormula: "pct(aggExpectedYieldUsd * safeDiv(365, max(horizonDays, 1)), max(capitalUsd, 1))",
             crashLossUsdFormula: "aggCrashLossUsd",
             withinBudgetFormula: "if(abs(aggCrashLossUsd) <= maxLossBudgetUsd + 1, 1, 0)",
-            swapAmountUsdFormula: "round(capitalUsd * (aggLpWeightPct / 100))",
+            swapAmountUsdFormula: `round(capitalUsd * (aggLpWeightPct / 100) * ${computeClmmBaseWeight(12, 12).toFixed(4)})`,
             targetPoolAddress: primary.pool.address,
           },
         ],
@@ -1533,6 +1581,7 @@ export function buildMultiPoolLossBudgetSpec(
                     : "CoinGecko 90d OHLCV",
               ...(scan.ohlcvSource === "fallback" ? { isSyntheticFallback: true } : {}),
               capitalVar: "capitalUsd",
+              defaultRangePct: 22,
               lpWeightVar: "balLpWeightPct",
               hedgeWeightVar: "balHedgeWeightPct",
               goldShareVar: "goldShareOfHedgePct",
@@ -1621,21 +1670,32 @@ export function buildWalletSurgerySpec(
   options: BuildWalletSurgeryOptions,
 ): GenUiAppSpec {
   const { report, pool = null, rebalanceTargetPool = null, isVi = true } = options;
-  const total0 = Math.max(1, Number(report.totalValueUsd.toFixed(2)));
   const r0 = Math.max(0, Number(report.riskyBeforeUsd.toFixed(2)));
   const g0 = Math.max(0, Number(report.goldBeforeUsd.toFixed(2)));
-  const s0 = Math.max(0, Number(report.stableBeforeUsd.toFixed(2)));
+  const rawS0 = Math.max(0, Number(report.stableBeforeUsd.toFixed(2)));
+  // Strict capital conservation: total0 === r0 + g0 + s0 (zero dust phantom loss or penny drift!)
+  const total0 = Number((r0 + g0 + rawS0).toFixed(2));
+  const s0 = rawS0;
 
-  // If wallet is >= 98% stablecoins (e.g., fresh Demo $1,000 USDC), switch slider to Safe Deployment Mode
-  const isStableTreasury = r0 < total0 * 0.02;
+  // Distinguish 3 wallet treasury states accurately (never treat 100% PAXG as 100% USDC!)
+  const isStableTreasury = total0 > 0 && r0 < total0 * 0.02 && s0 >= total0 * 0.5;
+  const isGoldTreasury =
+    !isStableTreasury && total0 > 0 && r0 < total0 * 0.02 && g0 >= total0 * 0.5;
+  const rebalanceDirection: "deploy-from-stable" | "deploy-from-gold" | "derisk-to-defense" =
+    isStableTreasury
+      ? "deploy-from-stable"
+      : isGoldTreasury
+        ? "deploy-from-gold"
+        : "derisk-to-defense";
 
-  const defaultShiftPct = isStableTreasury
-    ? 35
-    : report.riskySharePct >= 75
+  const defaultShiftPct =
+    isStableTreasury || isGoldTreasury
       ? 35
-      : report.riskySharePct >= 45
-        ? 25
-        : 20;
+      : report.riskySharePct >= 75
+        ? 35
+        : report.riskySharePct >= 45
+          ? 25
+          : 20;
 
   const auditItems = (
     report.auditedHoldings.length > 0
@@ -1669,7 +1729,9 @@ export function buildWalletSurgerySpec(
     }));
 
   const showRiskAlert =
-    !isStableTreasury && (report.redFlagCount > 0 || report.riskySharePct >= 65);
+    !isStableTreasury &&
+    !isGoldTreasury &&
+    (report.redFlagCount > 0 || report.riskySharePct >= 65);
 
   const alertSeverity: "danger" | "warning" =
     report.auditedHoldings.some((h) => h.riskLevel === "danger") ||
@@ -1706,22 +1768,39 @@ export function buildWalletSurgerySpec(
         { key: "afterCrash30LossUsd", formula: "-(riskyAfterUsd * 0.30 + goldAfterUsd * 0.03)" },
         { key: "crash30SavedUsd", formula: "afterCrash30LossUsd - beforeCrash30LossUsd" },
       ]
-    : [
-        { key: "shiftUsd", formula: `${r0} * (rebalanceShiftPct / 100)` },
-        { key: "riskyAfterUsd", formula: `max(${r0} - shiftUsd, 0)` },
-        { key: "goldAfterUsd", formula: `${g0} + shiftUsd * (goldSharePct / 100)` },
-        { key: "stableAfterUsd", formula: `${s0} + shiftUsd * (1 - goldSharePct / 100)` },
-        { key: "shockMult", formula: "max(1 + shockPct / 100, 0.05)" },
-        { key: "goldShockMult", formula: "1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25)" },
-        { key: "beforeValueUsd", formula: `${r0} * shockMult + ${g0} * goldShockMult + ${s0}` },
-        { key: "afterValueUsd", formula: "riskyAfterUsd * shockMult + goldAfterUsd * goldShockMult + stableAfterUsd" },
-        { key: "beforePnlUsd", formula: `beforeValueUsd - ${total0}` },
-        { key: "afterPnlUsd", formula: `afterValueUsd - ${total0}` },
-        { key: "drawdownSavedUsd", formula: "afterValueUsd - beforeValueUsd" },
-        { key: "beforeCrash30LossUsd", formula: `-(${r0} * 0.30 + ${g0} * 0.03)` },
-        { key: "afterCrash30LossUsd", formula: "-(riskyAfterUsd * 0.30 + goldAfterUsd * 0.03)" },
-        { key: "crash30SavedUsd", formula: "afterCrash30LossUsd - beforeCrash30LossUsd" },
-      ];
+    : isGoldTreasury
+      ? [
+          { key: "shiftUsd", formula: `${g0} * (rebalanceShiftPct / 100)` },
+          { key: "goldAfterUsd", formula: `max(${g0} - shiftUsd, 0)` },
+          { key: "stableAfterUsd", formula: `${s0} + shiftUsd * (goldSharePct / 100)` },
+          { key: "riskyAfterUsd", formula: `${r0} + shiftUsd * (1 - goldSharePct / 100)` },
+          { key: "shockMult", formula: "max(1 + shockPct / 100, 0.05)" },
+          { key: "goldShockMult", formula: "1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25)" },
+          { key: "beforeValueUsd", formula: `${r0} * shockMult + ${g0} * goldShockMult + ${s0}` },
+          { key: "afterValueUsd", formula: "riskyAfterUsd * shockMult + goldAfterUsd * goldShockMult + stableAfterUsd" },
+          { key: "beforePnlUsd", formula: `beforeValueUsd - ${total0}` },
+          { key: "afterPnlUsd", formula: `afterValueUsd - ${total0}` },
+          { key: "drawdownSavedUsd", formula: "afterValueUsd - beforeValueUsd" },
+          { key: "beforeCrash30LossUsd", formula: `-(${r0} * 0.30 + ${g0} * 0.03)` },
+          { key: "afterCrash30LossUsd", formula: "-(riskyAfterUsd * 0.30 + goldAfterUsd * 0.03)" },
+          { key: "crash30SavedUsd", formula: "afterCrash30LossUsd - beforeCrash30LossUsd" },
+        ]
+      : [
+          { key: "shiftUsd", formula: `${r0} * (rebalanceShiftPct / 100)` },
+          { key: "riskyAfterUsd", formula: `max(${r0} - shiftUsd, 0)` },
+          { key: "goldAfterUsd", formula: `${g0} + shiftUsd * (goldSharePct / 100)` },
+          { key: "stableAfterUsd", formula: `${s0} + shiftUsd * (1 - goldSharePct / 100)` },
+          { key: "shockMult", formula: "max(1 + shockPct / 100, 0.05)" },
+          { key: "goldShockMult", formula: "1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25)" },
+          { key: "beforeValueUsd", formula: `${r0} * shockMult + ${g0} * goldShockMult + ${s0}` },
+          { key: "afterValueUsd", formula: "riskyAfterUsd * shockMult + goldAfterUsd * goldShockMult + stableAfterUsd" },
+          { key: "beforePnlUsd", formula: `beforeValueUsd - ${total0}` },
+          { key: "afterPnlUsd", formula: `afterValueUsd - ${total0}` },
+          { key: "drawdownSavedUsd", formula: "afterValueUsd - beforeValueUsd" },
+          { key: "beforeCrash30LossUsd", formula: `-(${r0} * 0.30 + ${g0} * 0.03)` },
+          { key: "afterCrash30LossUsd", formula: "-(riskyAfterUsd * 0.30 + goldAfterUsd * 0.03)" },
+          { key: "crash30SavedUsd", formula: "afterCrash30LossUsd - beforeCrash30LossUsd" },
+        ];
 
   const swapTargetSym =
     rebalanceTargetPool?.baseSymbol || (isStableTreasury ? "SOL" : "PAXG");
@@ -1742,9 +1821,13 @@ export function buildWalletSurgerySpec(
           ? isVi
             ? "Phân bổ sang SOL+PAXG"
             : "Deploy to SOL+PAXG"
-          : isVi
-            ? "Chuyển sang phòng thủ"
-            : "Shift to Defense",
+          : isGoldTreasury
+            ? isVi
+              ? "Đa dạng hóa sang SOL+USDC"
+              : "Diversify to SOL+USDC"
+            : isVi
+              ? "Chuyển sang phòng thủ"
+              : "Shift to Defense",
         kind: "slider",
         min: 0,
         max: 80,
@@ -1754,7 +1837,13 @@ export function buildWalletSurgerySpec(
       },
       {
         key: "goldSharePct",
-        label: isVi ? "Tỷ trọng PAXG (%)" : "PAXG Share (%)",
+        label: isGoldTreasury
+          ? isVi
+            ? "Tỷ trọng USDC (%)"
+            : "USDC Share (%)"
+          : isVi
+            ? "Tỷ trọng PAXG (%)"
+            : "PAXG Share (%)",
         kind: "slider",
         min: 0,
         max: 80,
@@ -1832,7 +1921,7 @@ export function buildWalletSurgerySpec(
         walletLabel: report.label,
         items: auditItems,
       },
-      ...(report.solCandles90d.length >= 3 && !isStableTreasury
+      ...(report.solCandles90d.length >= 3
         ? [
             {
               type: "historical-backtest" as const,
@@ -1840,7 +1929,7 @@ export function buildWalletSurgerySpec(
                 ? "Backtest 90 ngày: Sau vs Trước tái cân bằng"
                 : "90d Backtest: Rebalanced vs Original Wallet",
               strategy: "wallet-rebalance" as const,
-              symbol: report.topRiskSymbol || "SOL",
+              symbol: report.topRiskSymbol === "USDC" || report.topRiskSymbol === "PAXG" ? "SOL" : report.topRiskSymbol || "SOL",
               source:
                 report.ohlcvSource === "fallback"
                   ? isVi
@@ -1852,6 +1941,7 @@ export function buildWalletSurgerySpec(
               ...(report.ohlcvSource === "fallback" ? { isSyntheticFallback: true } : {}),
               hedgeWeightVar: "rebalanceShiftPct",
               goldShareVar: "goldSharePct",
+              rebalanceDirection,
               riskyBeforeUsd: r0,
               goldBeforeUsd: g0,
               stableBeforeUsd: s0,
@@ -1951,8 +2041,8 @@ export function buildWalletSurgerySpec(
       },
     ],
     notes: isVi
-      ? `Nguồn thật: ${report.source === "demo-wallet" ? "Ví Demo $1K" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter. Bấm nút Swap ${swapTargetSym} trên thanh tiêu đề để đẩy đúng lệnh tái cân bằng sang khung Hoán đổi.`
-      : `Live sources: ${report.source === "demo-wallet" ? "Demo $1K Wallet" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter. Click Swap ${swapTargetSym} on the header to push this exact rebalance leg to Jupiter Swap.`,
+      ? `Nguồn thật: ${report.source === "demo-wallet" ? "Ví Demo" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter. Chuyển sang mục "2. Quy trình" để chạy từng bước hoặc chạy trọn gói lệnh tái cân bằng.`
+      : `Live sources: ${report.source === "demo-wallet" ? "Demo Wallet" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter. Switch to "2. Pipeline" to execute the linked rebalance steps one-by-one or in 1 click.`,
   };
 
   return verifyAndAttachMathAudit(spec, pool);
@@ -2027,7 +2117,14 @@ export function attachHistoricalBacktestIfAvailable(
           : isVi
             ? "Chiến lược LP + Phí"
             : "LP + Fees Strategy",
-    benchmarkLabel: isVi ? `Giữ nguyên Spot ${sym}` : `Hold Spot ${sym} (HODL)`,
+    benchmarkLabel:
+      strategy === "clmm-lp"
+        ? isVi
+          ? `HODL rổ LP đầu kỳ (${sym}+${quoteSym})`
+          : `Initial LP Inventory HODL (${sym}+${quoteSym})`
+        : isVi
+          ? `Giữ nguyên Spot ${sym}`
+          : `Hold Spot ${sym} (HODL)`,
     candles,
     ...(evidence?.goldOhlcvCandles && evidence.goldOhlcvCandles.length >= 2
       ? { goldCandles: evidence.goldOhlcvCandles as HistoricalGoldPoint[] }

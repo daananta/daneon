@@ -681,7 +681,8 @@ export function runMonteCarloSimulation(
   const rng = mulberry32(seed);
   const blockSize = 3;
   const gbmSigma = clamp(sigmaLogRet, 0.002, 0.35);
-  const gbmDrift = clamp(meanLogRet, -0.05, 0.05) - 0.5 * gbmSigma * gbmSigma;
+  // meanLogRet is ALREADY the empirical mean of log(P_t / P_{t-1}) = mu - 0.5*sigma^2; do NOT double-subtract Itô drift!
+  const gbmDrift = clamp(meanLogRet, -0.05, 0.05);
 
   // Pre-compute CLMM entry reserves & virtual liquidity L once
   const entryPosition = computeClmmPositionValue({
@@ -776,7 +777,8 @@ export function runMonteCarloSimulation(
 
     if (touchedLower) touchLowerCount += 1;
     if (touchedUpper) touchUpperCount += 1;
-    if (price >= minPrice && price <= maxPrice) stayInRangeCount += 1;
+    // True barrier survival: stayed strictly inside [minPrice, maxPrice] without breaching either bound
+    if (!touchedLower && !touchedUpper) stayInRangeCount += 1;
     totalInRangeDays += inRangeDays;
 
     // Terminal exact CLMM position valuation

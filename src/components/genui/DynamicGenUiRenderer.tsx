@@ -1377,7 +1377,7 @@ function StrategyCardsWidgetView({
                   </div>
                   <div className="text-right">
                     <div className="font-sans text-[10px] text-zinc-400">
-                      {t("Vốn đẩy vào LP", "LP Allocation")}
+                      {t("Đổi nhánh cơ sở (LP)", "Base Swap Leg (LP)")}
                     </div>
                     <div className="text-accent">
                       {formatGenUiValue(opt.swapAmountUsd, "usd")}
@@ -1392,15 +1392,17 @@ function StrategyCardsWidgetView({
                   <button
                     type="button"
                     data-testid={`strategy-apply-swap-${opt.id}`}
+                    disabled={opt.swapAmountUsd < 1}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (opt.swapAmountUsd < 1) return;
                       setSelectedId(opt.id);
                       onApplyAmountToSwap(
-                        Math.max(1, Math.round(opt.swapAmountUsd)),
+                        Math.round(opt.swapAmountUsd),
                         opt.targetPoolAddress
                       );
                     }}
-                    className={`inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-semibold transition-colors ${
+                    className={`inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                       isSelected
                         ? "border-up bg-up text-[#0b090e] hover:brightness-105"
                         : "border-border bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
@@ -1408,7 +1410,9 @@ function StrategyCardsWidgetView({
                   >
                     <ArrowRightLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span className="truncate font-mono tabular-nums">
-                      {`Swap ${formatGenUiValue(opt.swapAmountUsd, "usd")}`}
+                      {opt.swapAmountUsd < 1
+                        ? t("Giữ $0 Swap", "$0 Swap")
+                        : `Swap ${formatGenUiValue(opt.swapAmountUsd, "usd")}`}
                     </span>
                   </button>
                 )}
@@ -1964,12 +1968,34 @@ export function DynamicGenUiRenderer({
       inp.unit === "%" &&
       marketCtx.spotPrice > 0
     ) {
+      if (/lower|min/i.test(inp.key)) {
+        const low = marketCtx.spotPrice * Math.max(0.05, 1 - Math.abs(val) / 100);
+        return `Pa = ${formatGenUiValue(low, "price")}`;
+      }
+      if (/upper|max/i.test(inp.key)) {
+        const high = marketCtx.spotPrice * (1 + Math.abs(val) / 100);
+        return `Pb = ${formatGenUiValue(high, "price")}`;
+      }
       const low = marketCtx.spotPrice * Math.max(0.05, 1 - Math.abs(val) / 100);
       const high = marketCtx.spotPrice * (1 + Math.abs(val) / 100);
       return `${formatGenUiValue(low, "price")} – ${formatGenUiValue(high, "price")}`;
     }
     if (
+      /goldShareOfHedge|paxgShareOfHedge/i.test(inp.key) &&
+      inp.unit === "%"
+    ) {
+      const paxgTarget =
+        evaluated.computed.paxgTargetUsd ??
+        evaluated.computed.goldAfterUsd ??
+        null;
+      if (typeof paxgTarget === "number" && Number.isFinite(paxgTarget)) {
+        return `≈ ${formatGenUiValue(paxgTarget, "usd")}`;
+      }
+      return null;
+    }
+    if (
       /(?:usdc|cushion|hedge|shield|gold|paxg)/i.test(inp.key) &&
+      !/share/i.test(inp.key) &&
       inp.unit === "%" &&
       activeCapitalVal !== null &&
       activeCapitalVal > 0

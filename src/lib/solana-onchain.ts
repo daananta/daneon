@@ -155,16 +155,37 @@ const jupiterBundleCache = new Map<string, CacheEntry<JupiterLiveQuoteBundle>>()
 export const KNOWN_MINT_DECIMALS: Readonly<Record<string, number>> = {
   [USDC_MINT]: 6,
   Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6, // USDT
+  USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA: 6, // USDS
+  "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH": 6, // USDG
+  HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr: 6, // EURC
+  "9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u": 6, // FDUSD
+  A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6: 6, // USDY (Ondo)
   [SOL_MINT]: 9,
   J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: 9, // JitoSOL
   mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 9, // mSOL
+  bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: 9, // bSOL
   cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij: 8, // cbBTC
+  "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh": 8, // WBTC (Wormhole)
   "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs": 8, // WETH
   JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 6, // JUP
+  "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": 6, // RAY
+  orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE: 6, // ORCA
+  jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL: 9, // JTO
+  HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: 6, // PYTH
+  KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS: 6, // KMNO
+  DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7: 6, // DRIFT
+  rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof: 8, // RENDER
   "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": 6, // PYUSD
   EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: 6, // WIF
   DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: 5, // BONK
+  "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr": 9, // POPCAT
+  MEW1gQWJ3nEXg2qgERiKu7FAFj79PHvQVREQUzScPP5: 5, // MEW
   Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: 8, // NVDAx
+  XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB: 8, // TSLAx
+  XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp: 8, // AAPLx
+  XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN: 8, // GOOGLx
+  XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W: 8, // SPYx
+  XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ: 8, // MSTRx
   "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW": 6, // PAXG (Token-2022, 6 decimals on-chain)
   C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe: 8, // PAXG Wormhole
   "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": 6, // JLP
@@ -668,10 +689,15 @@ export function computeSinglePoolImpactPct(
   feeBps: number
 ): number {
   const safeSize = Math.max(0, orderSizeUsd);
-  const effectiveDepth = Math.max(poolReserveUsd * 0.42, 2_500);
+  if (safeSize <= 0) return 0;
+  // Dead / zero-liquidity pool has no executable depth -> extreme impact
+  if (!Number.isFinite(poolReserveUsd) || poolReserveUsd <= 0) {
+    return 99.99;
+  }
+  const effectiveDepth = poolReserveUsd * 0.42;
   const feePct = Math.max(0, feeBps) / 100;
   const priceImpactPct = (safeSize / (effectiveDepth + safeSize)) * 100;
-  return Number(Math.min(65, priceImpactPct + feePct).toFixed(4));
+  return Number(Math.min(99.99, priceImpactPct + feePct).toFixed(4));
 }
 
 /**
@@ -793,10 +819,22 @@ export async function fetchJupiterDirectSwapQuote(params: {
     0,
     Number.isFinite(params.feeBps ?? NaN) ? Number(params.feeBps) : 25
   );
-  const inputDecimals =
-    resolveKnownDecimals(inputMint, params.inputDecimals) ?? 6;
-  const outputDecimals =
-    resolveKnownDecimals(outputMint, params.outputDecimals) ?? 6;
+  let resolvedInDec = resolveKnownDecimals(inputMint, params.inputDecimals);
+  let resolvedOutDec = resolveKnownDecimals(outputMint, params.outputDecimals);
+  if (resolvedInDec === null && inputMint.length >= 32) {
+    const intel = await fetchSolanaMintOnChainIntel(inputMint).catch(() => null);
+    if (intel?.decimals !== null && intel?.decimals !== undefined) {
+      resolvedInDec = intel.decimals;
+    }
+  }
+  if (resolvedOutDec === null && outputMint.length >= 32) {
+    const intel = await fetchSolanaMintOnChainIntel(outputMint).catch(() => null);
+    if (intel?.decimals !== null && intel?.decimals !== undefined) {
+      resolvedOutDec = intel.decimals;
+    }
+  }
+  const inputDecimals = resolvedInDec ?? 6;
+  const outputDecimals = resolvedOutDec ?? 6;
   const fetchedAt = new Date().toISOString();
 
   const inAmountUiFallback = rawAmountToUi(amountRaw, inputDecimals) ?? 0;
@@ -1006,6 +1044,15 @@ function resolveKnownDecimals(
   outputMint: string,
   explicitDecimals?: number
 ): number | null {
+  // Authoritative sources (cached Solana RPC mint account -> canonical registry)
+  // take precedence over client-supplied fallback guesses so a stale 6 never overrides 9/8/5.
+  const cachedOnChain = onChainCache.get(outputMint);
+  if (cachedOnChain?.data.decimals !== null && cachedOnChain?.data.decimals !== undefined) {
+    return cachedOnChain.data.decimals;
+  }
+  if (KNOWN_MINT_DECIMALS[outputMint] !== undefined) {
+    return KNOWN_MINT_DECIMALS[outputMint];
+  }
   if (
     explicitDecimals !== undefined &&
     Number.isFinite(explicitDecimals) &&
@@ -1014,11 +1061,7 @@ function resolveKnownDecimals(
   ) {
     return Math.round(explicitDecimals);
   }
-  const cachedOnChain = onChainCache.get(outputMint);
-  if (cachedOnChain?.data.decimals !== null && cachedOnChain?.data.decimals !== undefined) {
-    return cachedOnChain.data.decimals;
-  }
-  return KNOWN_MINT_DECIMALS[outputMint] ?? null;
+  return null;
 }
 
 export async function fetchJupiterLiveQuote(params: {
@@ -1579,15 +1622,21 @@ export const REGULATED_RWA_MINTS: ReadonlySet<string> = new Set([
   "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
   "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG (Wormhole)
   "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
+  "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6", // USDY (Ondo Treasury RWA)
   "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", // TSLAx
   "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", // AAPLx
+  "XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN", // GOOGLx
   "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", // SPYx
+  "XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ", // MSTRx
 ]);
 
 export const REGULATED_STABLE_AND_RWA_MINTS: ReadonlySet<string> = new Set([
   USDC_MINT,
   "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
   "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", // USDS
+  "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH", // USDG (Paxos)
+  "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr", // EURC (Circle)
+  "9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u", // FDUSD (First Digital)
   ...REGULATED_RWA_MINTS,
 ]);
 
@@ -1806,21 +1855,36 @@ export function evaluatePreTradeVerdict(input: {
   const impersonation = detectTokenImpersonation(input.baseSymbol, cleanMint);
   const hasImpersonation = impersonation.isHomograph || impersonation.isFakeCanonical;
 
-  const effectiveSlippagePct = Math.max(
-    0,
-    Math.min(
-      99.99,
-      Number.isFinite(input.jupiterImpactPct ?? NaN)
-        ? Number(input.jupiterImpactPct)
-        : 0,
-    ),
-  );
   const tvl =
     input.tvlUsd !== null &&
     input.tvlUsd !== undefined &&
     Number.isFinite(input.tvlUsd)
       ? Math.max(0, Number(input.tvlUsd))
       : null;
+  const tradeAmountForSlippage = Math.max(
+    1,
+    Number.isFinite(input.tradeAmountUsd ?? NaN) ? Number(input.tradeAmountUsd) : 1_000,
+  );
+  const hasExplicitJupiterImpact =
+    input.jupiterImpactPct !== null &&
+    input.jupiterImpactPct !== undefined &&
+    Number.isFinite(input.jupiterImpactPct);
+  const estimatedImpactFromTvl =
+    !hasExplicitJupiterImpact && tvl !== null
+      ? computeSinglePoolImpactPct(tradeAmountForSlippage, tvl, 25)
+      : null;
+  const hasVerifiableImpact = hasExplicitJupiterImpact || estimatedImpactFromTvl !== null;
+  const effectiveSlippagePct = Math.max(
+    0,
+    Math.min(
+      99.99,
+      hasExplicitJupiterImpact
+        ? Number(input.jupiterImpactPct)
+        : estimatedImpactFromTvl !== null
+          ? estimatedImpactFromTvl
+          : 0,
+    ),
+  );
   const txns24h =
     input.txns24h !== null &&
     input.txns24h !== undefined &&
@@ -2240,6 +2304,15 @@ export function evaluatePreTradeVerdict(input: {
               ? `Spoofed token (${slipText}) — unsafe execution route`
               : `Extreme Jupiter price impact (${slipText} ≥ 10%)`,
     });
+  } else if (!hasVerifiableImpact) {
+    checks.push({
+      id: "slippage",
+      status: "warn",
+      labelVi: "Trượt giá thật Jupiter",
+      labelEn: "Live Jupiter Slippage",
+      detailVi: "Chưa lấy được báo giá Jupiter — trượt giá thực chưa xác minh",
+      detailEn: "Jupiter quote unavailable — live price impact unverified",
+    });
   } else if (effectiveSlippagePct >= 1.5) {
     checks.push({
       id: "slippage",
@@ -2399,9 +2472,13 @@ export function evaluateUnifiedSolanaRisk(
     if (ext.transferHook) {
       if (ext.transferHook.programId) {
         alerts.push({
-          level: "danger",
-          title: "Active Token-2022 Transfer Hook",
-          detail: `Custom hook program ${shortAddress(ext.transferHook.programId)} executes on every transfer — can enforce whitelists or block sells.`,
+          level: isRegulatedStableOrRwa ? "warn" : "danger",
+          title: isRegulatedStableOrRwa
+            ? "Regulated RWA Transfer Hook"
+            : "Active Token-2022 Transfer Hook",
+          detail: isRegulatedStableOrRwa
+            ? `Regulated issuer compliance hook ${shortAddress(ext.transferHook.programId)} executes on transfer (standard for regulated RWA/stablecoins).`
+            : `Custom hook program ${shortAddress(ext.transferHook.programId)} executes on every transfer — can enforce whitelists or block sells.`,
         });
       } else if (ext.transferHook.authority) {
         alerts.push({

@@ -1,3 +1,5 @@
+import { KNOWN_MINT_DECIMALS, USDC_MINT } from "@/lib/solana-onchain";
+
 export const PAPER_WALLET_STORAGE_KEY = "daneon_paper_wallet_v1";
 export const INITIAL_PAPER_USDC = 1_000;
 
@@ -85,6 +87,7 @@ export interface PaperPositionWithLive extends PaperPosition {
 export interface PaperPortfolioStats {
   totalEquityUsd: number;
   usdcBalance: number;
+  depositedUsdc: number;
   positionsValueUsd: number;
   totalPnlUsd: number;
   totalPnlPct: number;
@@ -274,6 +277,9 @@ export function executePaperBuy(
   if (!mint) {
     return { ok: false, error: "Invalid token mint", state };
   }
+  if (mint === USDC_MINT) {
+    return { ok: false, error: "Cannot buy USDC with USDC (self-swap)", state };
+  }
   if (!Number.isFinite(params.usdcSpent) || params.usdcSpent <= 0) {
     return { ok: false, error: "USDC spend amount must be positive", state };
   }
@@ -291,6 +297,13 @@ export function executePaperBuy(
   const actualSpent = Math.min(params.usdcSpent, state.usdcBalance);
   const spendScale = params.usdcSpent > 0 ? actualSpent / params.usdcSpent : 1;
   const tokenQty = roundQty(params.tokenReceived * spendScale);
+  if (tokenQty < DUST_AMOUNT_EPSILON) {
+    return {
+      ok: false,
+      error: "Received token quantity is below minimum precision",
+      state,
+    };
+  }
   const effectivePriceUsd = tokenQty > 0 ? actualSpent / tokenQty : 0;
   const timestamp = params.timestamp || new Date().toISOString();
 
@@ -300,14 +313,20 @@ export function executePaperBuy(
   const nextAvgEntryPriceUsd =
     nextAmount > 0 ? nextCostBasisUsd / nextAmount : effectivePriceUsd;
 
+  const knownDecimals = KNOWN_MINT_DECIMALS[mint];
+  const resolvedDecimals =
+    typeof params.decimals === "number" &&
+    Number.isInteger(params.decimals) &&
+    params.decimals >= 0 &&
+    params.decimals <= 18
+      ? params.decimals
+      : knownDecimals ?? existing?.decimals ?? 6;
+
   const nextPosition: PaperPosition = {
     mint,
     symbol,
     poolAddress: params.poolAddress?.trim() || existing?.poolAddress || "",
-    decimals:
-      typeof params.decimals === "number" && Number.isInteger(params.decimals)
-        ? params.decimals
-        : existing?.decimals ?? 6,
+    decimals: resolvedDecimals,
     amount: nextAmount,
     avgEntryPriceUsd: nextAvgEntryPriceUsd,
     costBasisUsd: nextCostBasisUsd,
@@ -530,6 +549,7 @@ export function computePaperPortfolioStats(
   return {
     totalEquityUsd,
     usdcBalance,
+    depositedUsdc: baseDeposit,
     positionsValueUsd: roundedPositionsValue,
     totalPnlUsd,
     totalPnlPct,

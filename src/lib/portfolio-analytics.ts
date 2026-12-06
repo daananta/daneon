@@ -200,6 +200,8 @@ export interface PortfolioAnalyticsSnapshot {
   mode: "demo" | "live";
   totalEquityUsd: number;
   stableUsd: number;
+  availableUsdcUsd: number;
+  baselineUsdc: number | null;
   stablePct: number;
   positionsValueUsd: number;
   totalPnlUsd: number | null;
@@ -221,6 +223,8 @@ export interface PortfolioAnalyticsSnapshot {
 function finalizeSnapshot(params: {
   mode: "demo" | "live";
   rawRows: Omit<PortfolioPositionRow, "weightPct" | "color">[];
+  availableUsdcUsd: number;
+  baselineUsdc: number | null;
   totalPnlUsd: number | null;
   totalPnlPct: number | null;
   realizedPnlUsd: number | null;
@@ -275,23 +279,28 @@ function finalizeSnapshot(params: {
   const positionsValueUsd = Number(
     Math.max(0, totalEquityUsd - stableUsd).toFixed(2),
   );
-  const riskySharePct = Number(Math.max(0, 100 - stablePct).toFixed(1));
+  const riskySharePct =
+    totalEquityUsd > 0 ? Number(Math.max(0, 100 - stablePct).toFixed(1)) : 0;
 
   const topAsset = rows[0] ?? null;
   const topVolatile = rows.find((r) => r.group !== "stable") ?? null;
   const topVolatileSharePct = topVolatile?.weightPct ?? 0;
 
   let riskLevel: PortfolioRiskLevel = "low";
-  if (cryptoPct >= 75 || topVolatileSharePct >= 60) {
-    riskLevel = "high";
-  } else if (cryptoPct >= 35 || topVolatileSharePct >= 30 || riskySharePct >= 50) {
-    riskLevel = "medium";
+  if (totalEquityUsd > 0) {
+    if (cryptoPct >= 75 || topVolatileSharePct >= 60) {
+      riskLevel = "high";
+    } else if (cryptoPct >= 35 || topVolatileSharePct >= 30 || riskySharePct >= 50) {
+      riskLevel = "medium";
+    }
   }
 
   return {
     mode: params.mode,
     totalEquityUsd,
     stableUsd,
+    availableUsdcUsd: Number(Math.max(0, params.availableUsdcUsd).toFixed(2)),
+    baselineUsdc: params.baselineUsdc,
     stablePct,
     positionsValueUsd,
     totalPnlUsd: params.totalPnlUsd,
@@ -367,6 +376,8 @@ export function buildDemoPortfolioAnalytics(
   return finalizeSnapshot({
     mode: "demo",
     rawRows,
+    availableUsdcUsd: stats.usdcBalance,
+    baselineUsdc: stats.depositedUsdc,
     totalPnlUsd: stats.totalPnlUsd,
     totalPnlPct: stats.totalPnlPct,
     realizedPnlUsd: stats.realizedPnlUsd,
@@ -384,6 +395,8 @@ export function buildLivePortfolioAnalytics(
     return finalizeSnapshot({
       mode: "live",
       rawRows: [],
+      availableUsdcUsd: 0,
+      baselineUsdc: null,
       totalPnlUsd: null,
       totalPnlPct: null,
       realizedPnlUsd: null,
@@ -429,9 +442,15 @@ export function buildLivePortfolioAnalytics(
         };
       });
 
+  const liveUsdcUsd = rawRows
+    .filter((r) => r.mint === PORTFOLIO_USDC_MINT)
+    .reduce((sum, r) => sum + r.valueUsd, 0);
+
   return finalizeSnapshot({
     mode: "live",
     rawRows,
+    availableUsdcUsd: liveUsdcUsd,
+    baselineUsdc: null,
     totalPnlUsd: null,
     totalPnlPct: null,
     realizedPnlUsd: null,

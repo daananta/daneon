@@ -1,3 +1,4 @@
+import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
 import type {
   BasketBacktestResult,
   ExecutionQualityResult,
@@ -27,11 +28,21 @@ export function computeLpSimulation(params: {
   const minPrice = Math.max(spotPrice * (1 + rangeMinPct / 100), spotPrice * 0.05);
   const maxPrice = Math.max(spotPrice * (1 + rangeMaxPct / 100), minPrice * 1.04);
 
-  const sqrtRatio = Math.sqrt(minPrice / maxPrice);
-  const rawEfficiency = 1 / Math.max(1 - sqrtRatio, 0.08);
-  const capitalEfficiency = clamp(Number(rawEfficiency.toFixed(2)), 1, 12);
+  // Exact two-sided Uniswap V3 / Orca CLMM efficiency & smooth strictly monotonic APR
+  const feeRate = pool.feeTierBps / 10_000;
+  const tvl = Math.max(pool.reserveUsd, 10_000);
+  const dailyPoolFeeYield = (pool.volume24hUsd * feeRate) / tvl;
+  const baseAprPct = clamp(dailyPoolFeeYield * 365 * 100, 1, 250);
 
-  // Measure real historical In-Range % from CoinGecko / GeckoTerminal 30d OHLCV candles
+  const clmmEff = computeClmmSmoothEffectiveApr({
+    spotPrice,
+    lowerPrice: minPrice,
+    upperPrice: maxPrice,
+    baseAprPct,
+  });
+  const capitalEfficiency = Number(clmmEff.rawConcentration.toFixed(2));
+
+  // Measure real historical In-Range % from 30d OHLCV candles, or smooth range-dependent probability when candles are absent
   let inRangeCount = 0;
   if (candles.length > 0) {
     for (const c of candles) {
@@ -43,22 +54,15 @@ export function computeLpSimulation(params: {
       }
     }
   }
+  const halfWidthPct = Math.max(1, (Math.abs(rangeMinPct) + Math.abs(rangeMaxPct)) / 2);
+  const fallbackRangeProb = clamp(Math.round(100 * (1 - Math.exp(-halfWidthPct / 18))), 12, 98);
   const inRangePct =
     candles.length > 0
       ? clamp(Math.round((inRangeCount / candles.length) * 100), 5, 100)
-      : 72;
+      : fallbackRangeProb;
 
-  // Base fee APR derived from real 24h Volume / TVL * fee tier
-  const feeRate = pool.feeTierBps / 10_000;
-  const tvl = Math.max(pool.reserveUsd, 10_000);
-  const dailyPoolFeeYield = (pool.volume24hUsd * feeRate) / tvl;
-  const baseAprPct = clamp(dailyPoolFeeYield * 365 * 100, 1, 250);
-
-  // Concentrated effective APR weighted by real In-Range time and efficiency cap
-  const effectiveMultiplier = Math.min(capitalEfficiency, 6.5);
-  const estFeeApr = Number(
-    clamp(baseAprPct * effectiveMultiplier * (inRangePct / 100), 0.5, 450).toFixed(1)
-  );
+  // Active in-range APR strictly decreases as bounds widen (exact 30/365 fee convention)
+  const estFeeApr = Number(clamp(clmmEff.effectiveAprPct, 0.1, 260).toFixed(1));
   const estFees30dUsd = Number(((capitalUsd * (estFeeApr / 100) * 30) / 365).toFixed(2));
 
   // Helper: Exact Uniswap V3 / CLMM value at target price P vs initial-inventory HODL (x0*P + y0).
@@ -253,8 +257,8 @@ export function computeShockwave(params: {
       ? Number((0.58 * baseMovePct).toFixed(1))
       : Number((0.75 * baseMovePct).toFixed(1));
 
-  const outOfRangeTriggered = shockPct < rangeMinPct || shockPct > rangeMaxPct;
-  const outOfRangePenaltyPct = outOfRangeTriggered && shockPct < 0 ? -3.2 : 0;
+  const outOfRangeTriggered = baseMovePct < rangeMinPct || baseMovePct > rangeMaxPct;
+  const outOfRangePenaltyPct = outOfRangeTriggered && baseMovePct < 0 ? -3.2 : 0;
 
   const unhedgedImpactPct = Number(
     clamp(lpExposurePct + outOfRangePenaltyPct, -92, 120).toFixed(1)

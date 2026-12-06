@@ -4,6 +4,7 @@ import {
   fetchJupiterLiveQuote,
   USDC_MINT,
 } from "@/lib/solana-onchain";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
 function parseNumericParam(
   raw: string | null,
@@ -32,6 +33,18 @@ export async function GET(request: NextRequest) {
   if (!outputMint) {
     return NextResponse.json(
       { error: "outputMint query parameter is required" },
+      { status: 400 }
+    );
+  }
+  if (!isValidSolanaPubkey(inputMint) || !isValidSolanaPubkey(outputMint)) {
+    return NextResponse.json(
+      { error: "inputMint and outputMint must be valid Solana addresses" },
+      { status: 400 }
+    );
+  }
+  if (inputMint === outputMint) {
+    return NextResponse.json(
+      { error: "inputMint and outputMint must differ (self-swap not allowed)" },
       { status: 400 }
     );
   }

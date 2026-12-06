@@ -399,27 +399,36 @@ export function TerminalRightStats({
   const realQuoteBalance =
     activeQuoteAsset === "SOL" ? realSolBalance : realUsdcBalance;
 
-  const realBaseHolding = useMemo(() => {
+  const realBaseHolding = useMemo<{ amount: number; decimals: number | null } | null>(() => {
     if (!walletPortfolio || !baseMint) return null;
-    const found = walletPortfolio.holdings.find((h) => h.mint === baseMint);
-    if (found) return { amount: found.amount, decimals: found.decimals };
+    const matches = walletPortfolio.holdings.filter((h) => h.mint === baseMint);
+    if (matches.length > 0) {
+      const totalAmount = matches.reduce((sum, h) => sum + h.amount, 0);
+      return { amount: totalAmount, decimals: matches[0].decimals };
+    }
     if (baseMint === SOL_MINT) {
       return { amount: walletPortfolio.solBalance, decimals: 9 };
     }
-    return { amount: 0, decimals: KNOWN_MINT_DECIMALS[baseMint] ?? 6 };
+    // If wallet holds more tokens than the top-12 RPC slice, do NOT falsely claim balance = 0
+    if (walletPortfolio.tokenCount > walletPortfolio.holdings.length) {
+      return null;
+    }
+    return { amount: 0, decimals: null };
   }, [walletPortfolio, baseMint]);
 
-  const resolvedBaseDecimals =
-    heldActivePosition?.decimals ??
-    realBaseHolding?.decimals ??
+  // Authoritative decimals precedence: live Solana RPC mint account -> canonical registry -> held token -> null
+  const authoritativeBaseDecimals: number | null =
     solanaIntel?.onChain?.decimals ??
     KNOWN_MINT_DECIMALS[baseMint] ??
-    6;
+    realBaseHolding?.decimals ??
+    heldActivePosition?.decimals ??
+    null;
+  const resolvedBaseDecimals = authoritativeBaseDecimals ?? 6;
 
   const parsedBuyAmount = parsePositiveDecimal(swapAmountInput, 1_000_000);
   const parsedSellRawInput = parsePositiveDecimal(
     sellAmountInput,
-    sellInputUnit === "usd" ? 1_000_000 : 1_000_000_000,
+    sellInputUnit === "usd" ? 1_000_000 : 1_000_000_000_000_000,
   );
   const parsedSellAmount =
     sellInputUnit === "usd"
@@ -535,12 +544,12 @@ export function TerminalRightStats({
       ? activeQuoteAsset === "SOL"
         ? solPriceUsd > 0
           ? parsedBuyAmount * solPriceUsd
-          : parsedBuyAmount * 100
+          : 0
         : parsedBuyAmount
-      : 200
+      : 0
     : parsedSellAmount > 0 && activeLivePriceUsd > 0
       ? parsedSellAmount * activeLivePriceUsd
-      : 200;
+      : 0;
 
   const simScopeKey = `${poolAddress}:${baseMint}:${quoteMint}:${tradeSide}:${activeAmountRaw}:${slippageBps}:${priorityFeeTier}:${jitoMev ? "jito" : "std"}:${walletAddress ?? "public"}`;
 
@@ -567,12 +576,17 @@ export function TerminalRightStats({
         inputMint: activeInputMint,
         outputMint: activeOutputMint,
         amountRaw: targetAmountRaw,
-        inputDecimals: String(activeInputDecimals),
-        outputDecimals: String(activeOutputDecimals),
         slippageBps: String(targetSlippageBps),
         poolReserveUsd: String(Math.round(reserveUsd)),
         feeBps: String(feeTierBps),
       });
+      // Only pass explicit decimals when authoritatively known (let server fetch RPC decimals otherwise)
+      if (isBuySide || authoritativeBaseDecimals !== null) {
+        qs.set("inputDecimals", String(activeInputDecimals));
+      }
+      if (!isBuySide || authoritativeBaseDecimals !== null) {
+        qs.set("outputDecimals", String(activeOutputDecimals));
+      }
 
       fetch(`/api/jupiter-quote?${qs.toString()}`, { signal: controller.signal })
         .then(async (res) => {
@@ -622,6 +636,8 @@ export function TerminalRightStats({
     activeAmountRaw,
     activeInputDecimals,
     activeOutputDecimals,
+    authoritativeBaseDecimals,
+    isBuySide,
     slippageBps,
     reserveUsd,
     feeTierBps,
@@ -645,18 +661,17 @@ export function TerminalRightStats({
     }
   };
 
+  const isSelfSwapPair = Boolean(baseMint && baseMint === quoteMint);
+
+  // Pure wallet signer availability — never flips to "Connect Wallet" when amount is 0 or on USDC/SOL pairs
   const canSignWithWallet = Boolean(
-    walletAddress &&
-      walletProvider?.signAndSendTransaction &&
-      baseMint &&
-      baseMint !== USDC_MINT &&
-      activeInputAmountUi > 0 &&
-      activeAmountRaw !== "0",
+    walletAddress && walletProvider?.signAndSendTransaction,
   );
 
   const canSimulateSwap = Boolean(
     baseMint &&
-      baseMint !== quoteMint &&
+      !isSelfSwapPair &&
+      authoritativeBaseDecimals !== null &&
       activeInputAmountUi > 0 &&
       activeAmountRaw !== "0",
   );
@@ -718,8 +733,15 @@ export function TerminalRightStats({
     : pool && (pool.buys24h > 0 || pool.sells24h > 0)
       ? pool.buys24h + pool.sells24h
       : null;
+  const isUnroutableQuote = Boolean(
+    quoteIsFreshForAmount &&
+      jupiterQuote?.source === "amm-fallback" &&
+      Number(jupiterQuote.outAmount ?? "0") <= 0,
+  );
   const liveJupiterImpactPct =
-    typeof jupiterQuote?.priceImpactPct === "number"
+    quoteIsFreshForAmount &&
+    jupiterQuote?.source === "jupiter-live" &&
+    typeof jupiterQuote.priceImpactPct === "number"
       ? jupiterQuote.priceImpactPct
       : null;
 
@@ -745,7 +767,8 @@ export function TerminalRightStats({
         txns24h: liveTxns24h,
         jupiterImpactPct: liveJupiterImpactPct,
         isHoneypot: cgSafety?.isHoneypot ?? null,
-        tradeAmountUsd: effectiveRiskAmountUsd,
+        noSellLiquidity: isUnroutableQuote,
+        tradeAmountUsd: effectiveRiskAmountUsd > 0 ? effectiveRiskAmountUsd : 200,
         stopLossPct: 20,
       }),
     [
@@ -768,6 +791,7 @@ export function TerminalRightStats({
       liveTxns24h,
       liveJupiterImpactPct,
       cgSafety?.isHoneypot,
+      isUnroutableQuote,
       effectiveRiskAmountUsd,
     ],
   );
@@ -977,7 +1001,7 @@ export function TerminalRightStats({
     if (sellAmountInput && activeLivePriceUsd > 0) {
       const anchor = sellToggleAnchorRef.current;
       if (nextUnit === "usd") {
-        const tokenQty = parsePositiveDecimal(sellAmountInput, 1_000_000_000);
+        const tokenQty = parsePositiveDecimal(sellAmountInput, 1_000_000_000_000_000);
         if (tokenQty > 0) {
           const usdStr = formatEditableQuantity(tokenQty * activeLivePriceUsd, 2);
           sellToggleAnchorRef.current = {
@@ -1000,7 +1024,7 @@ export function TerminalRightStats({
           setSellAmountInput(
             formatEditableQuantity(
               usdVal / activeLivePriceUsd,
-              Math.min(6, resolvedBaseDecimals),
+              Math.min(8, resolvedBaseDecimals),
             ),
           );
         }
@@ -1106,13 +1130,27 @@ export function TerminalRightStats({
         <VerdictChecklistCard
           verdict={verdict}
           effectiveRiskAmountUsd={effectiveRiskAmountUsd}
-          hasValidOrderAmount={activeInputAmountUi > 0}
+          hasValidOrderAmount={effectiveRiskAmountUsd > 0}
+          isBuySide={isBuySide}
+          quoteSymbol={quoteSymbol}
           liveImpactPct={liveJupiterImpactPct}
           intelError={Boolean(intelError)}
           onRetryIntel={() => void intelQuery.refetch()}
         />
 
         <section className="space-y-2.5 border-b border-border px-3 py-3">
+          {isSelfSwapPair && (
+            <div
+              role="alert"
+              data-testid="self-swap-blocked-alert"
+              className="rounded-[var(--radius-control)] border border-amber-400/40 bg-amber-400/10 px-2.5 py-2 text-[11px] text-amber-200"
+            >
+              {t(
+                `Không thể hoán đổi cùng một đồng (${baseSymbol} → ${quoteSymbol}). Hãy chọn cặp khác hoặc chuyển đơn vị thanh toán sang SOL.`,
+                `Cannot swap identical tokens (${baseSymbol} → ${quoteSymbol}). Select another pair or switch counter-asset to SOL.`,
+              )}
+            </div>
+          )}
           <JupiterSwapForm
             swapMode={swapMode}
             isBuySide={isBuySide}
@@ -1211,7 +1249,7 @@ export function TerminalRightStats({
                 setTradeSide("sell");
                 setSellInputUnit("token");
                 setSellAmountInput(
-                  formatEditableQuantity(amount, Math.min(6, resolvedBaseDecimals)),
+                  formatEditableQuantity(amount, Math.min(8, resolvedBaseDecimals)),
                 );
               }}
             />

@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  SOL_MINT,
+  USDC_MINT,
   detectTokenImpersonation,
+  evaluatePreTradeVerdict,
+  fetchSolanaMintOnChainIntel,
   normalizeJupiterPriceImpactPct,
 } from "@/lib/solana-onchain";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
@@ -158,6 +162,60 @@ export async function POST(request: NextRequest) {
         },
         { status: 502 }
       );
+    }
+
+    // 1b. Server-side Pre-Swap Danger Gate when acquiring non-USDC/non-SOL tokens
+    // (Never blocks selling back into USDC or SOL so users can always exit positions!)
+    const isSafeExitTarget = outputMint === USDC_MINT || outputMint === SOL_MINT;
+    if (!riskOverrideConfirmed && !isSafeExitTarget) {
+      const impactPct = normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct);
+      const onChain = await fetchSolanaMintOnChainIntel(outputMint).catch(() => null);
+      const verdict = evaluatePreTradeVerdict({
+        baseMint: outputMint,
+        baseSymbol: outputSymbol,
+        mintAuthorityActive: onChain?.ok ? Boolean(onChain.mintAuthority) : null,
+        freezeAuthorityActive: onChain?.ok ? Boolean(onChain.freezeAuthority) : null,
+        isToken2022: onChain?.tokenProgram === "token-2022",
+        hasPermanentDelegate: Boolean(
+          onChain?.extensions.permanentDelegate ?? onChain?.permanentDelegate
+        ),
+        transferFeeBps:
+          onChain?.transferFeeBps ??
+          onChain?.transferFeeBasisPoints ??
+          onChain?.extensions.transferFeeConfig?.transferFeeBasisPoints ??
+          0,
+        hasTransferHook: Boolean(onChain?.extensions.transferHook?.programId),
+        hasTransferHookAuthority: Boolean(
+          !onChain?.extensions.transferHook?.programId &&
+            onChain?.extensions.transferHook?.authority
+        ),
+        isPaused: Boolean(onChain?.extensions.pausableConfig?.paused),
+        defaultAccountStateFrozen:
+          onChain?.extensions.defaultAccountState?.toLowerCase() === "frozen",
+        hasMintCloseAuthority: Boolean(
+          onChain?.extensions.mintCloseAuthority ?? onChain?.mintCloseAuthority
+        ),
+        top10Pct: onChain?.top10SupplyPct ?? null,
+        jupiterImpactPct: impactPct,
+      });
+      if (impactPct >= 10 || verdict.level === "danger") {
+        const failedLabels = verdict.checks
+          .filter((c) => c.status === "fail")
+          .map((c) => c.detailEn)
+          .slice(0, 2)
+          .join("; ");
+        return NextResponse.json(
+          {
+            error:
+              failedLabels ||
+              `Blocked high-risk swap (${impactPct.toFixed(2)}% price impact). Pass riskOverrideConfirmed: true to override.`,
+            code: "DANGER_RISK_CONFIRM_REQUIRED",
+            priceImpactPct: impactPct,
+            verdict,
+          },
+          { status: 422 }
+        );
+      }
     }
 
     // 2. Build unsigned VersionedTransaction via Jupiter Swap API (never touches private keys)

@@ -115,7 +115,8 @@ describe("Strategy Workflow Pipeline & Honest Demo Accounting", () => {
     // Step 2 matches exact solInventoryUsd (~$3,220.83, ~43%) instead of hardcoded 50% ($3,750)!
     expect(flow.steps[1].amountFormula).toBe("solInventoryUsd");
     expect(flow.steps[1].amountUsd).toBeCloseTo(3_220.83, 1);
-    expect(flow.steps[1].titleVi).toContain("43%");
+    expect(flow.steps[1].feedsLpStepId).toBe(flow.steps[2].id);
+    expect(flow.steps[1].titleVi).toContain("V3");
     expect(flow.steps[2].amountUsd).toBe(7_500);
     expect(flow.steps[2].rangePct).toBe(30);
 

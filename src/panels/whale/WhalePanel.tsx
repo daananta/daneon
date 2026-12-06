@@ -637,7 +637,7 @@ export function WhalePanel({
   const displayPrice =
     liveTick.priceUsd ?? data?.priceUsd ?? fallbackPool?.priceUsd ?? 0;
   const displayChange24h =
-    fallbackPool?.priceChange24h ?? data?.priceChange24h ?? 0;
+    data?.priceChange24h ?? fallbackPool?.priceChange24h ?? 0;
   const displayAvatar = data?.imageUrl ?? fallbackPool?.baseImageUrl ?? null;
 
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {

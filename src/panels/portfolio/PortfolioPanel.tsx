@@ -32,10 +32,13 @@ import {
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintPrices } from "@/lib/live-tick-hub";
 import {
+  INITIAL_PAPER_USDC,
   executePaperSell,
   rawAmountToUi,
   type PaperTradeRecord,
 } from "@/lib/paper-wallet";
+import { KNOWN_MINT_DECIMALS } from "@/lib/solana-onchain";
+import { uiAmountToRawString } from "@/lib/swap-utils";
 import {
   PORTFOLIO_SOL_MINT,
   PORTFOLIO_USDC_MINT,
@@ -70,6 +73,14 @@ function formatUsdExact(val: number): string {
     minimumFractionDigits: whole ? 0 : 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function formatQtyAdaptive(amount: number): string {
+  if (!Number.isFinite(amount)) return "0";
+  const abs = Math.abs(amount);
+  const maxFrac =
+    abs >= 100 ? 2 : abs >= 0.01 ? 4 : abs >= 0.0001 ? 6 : 8;
+  return amount.toLocaleString("en-US", { maximumFractionDigits: maxFrac });
 }
 
 function formatPositionPrice(val: number): string {
@@ -330,9 +341,10 @@ export function PortfolioPanel({
       .slice(0, 5)
       .map((r) => `${r.symbol} ${r.weightPct.toFixed(1)}%`)
       .join(", ");
+    const baselineLabel = formatUsdCompact(snapshot.baselineUsdc ?? INITIAL_PAPER_USDC);
     const prompt = isVi
-      ? `Phẫu thuật Ví Demo ($1K): tổng tài sản ${formatUsdExact(snapshot.totalEquityUsd)} (${breakdownText}). Kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng cú sập -30% cùng thanh trượt tái cân bằng Trước → Sau với Vàng PAXG + USDC.`
-      : `Run Wallet Surgery on Demo Wallet ($1K): total equity ${formatUsdExact(snapshot.totalEquityUsd)} (${breakdownText}). Audit Token-2022 flags, live Jupiter exit slippage, and simulate a -30% crash with Before → After PAXG Gold + USDC rebalance sliders.`;
+      ? `Phẫu thuật Ví Demo (${baselineLabel}): tổng tài sản ${formatUsdExact(snapshot.totalEquityUsd)} (${breakdownText}). Kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng cú sập -30% cùng thanh trượt tái cân bằng Trước → Sau với Vàng PAXG + USDC.`
+      : `Run Wallet Surgery on Demo Wallet (${baselineLabel}): total equity ${formatUsdExact(snapshot.totalEquityUsd)} (${breakdownText}). Audit Token-2022 flags, live Jupiter exit slippage, and simulate a -30% crash with Before → After PAXG Gold + USDC rebalance sliders.`;
     onRunAiPrompt(prompt);
   };
 
@@ -340,8 +352,19 @@ export function PortfolioPanel({
     if (!row.canSellDemo || sellingMint) return;
     setSellingMint(row.mint);
     try {
-      const decimals = Number.isInteger(row.decimals) ? row.decimals : 6;
-      const amountRaw = String(Math.max(1, Math.round(row.amount * 10 ** decimals)));
+      const knownDec = KNOWN_MINT_DECIMALS[row.mint];
+      const decimals =
+        knownDec !== undefined
+          ? knownDec
+          : Number.isInteger(row.decimals)
+            ? row.decimals
+            : 6;
+      const amountRaw = uiAmountToRawString(row.amount, decimals);
+      if (amountRaw === "0") {
+        throw new Error(
+          t("Số lượng vị thế quá nhỏ để bán", "Position quantity is too small to sell")
+        );
+      }
 
       const res = await fetch("/api/jupiter-simulate", {
         method: "POST",
@@ -547,7 +570,10 @@ export function PortfolioPanel({
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              {t("Ví Demo ($1K)", "Demo ($1K)")}
+              {t(
+                `Ví Demo (${formatUsdCompact(paperWallet.depositedUsdc ?? 1_000)})`,
+                `Demo (${formatUsdCompact(paperWallet.depositedUsdc ?? 1_000)})`
+              )}
             </button>
             <button
               type="button"
@@ -692,7 +718,8 @@ export function PortfolioPanel({
                       </span>
                     </div>
                     <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-500">
-                      {t("Vốn gốc:", "Baseline:")} $1,000 ·{" "}
+                      {t("Vốn gốc:", "Baseline:")}{" "}
+                      {formatUsdExact(snapshot.baselineUsdc ?? INITIAL_PAPER_USDC)} ·{" "}
                       {t("Đã chốt:", "Realized:")}{" "}
                       {formatSignedUsd(snapshot.realizedPnlUsd ?? 0)}
                     </div>
@@ -713,22 +740,41 @@ export function PortfolioPanel({
                 )}
               </div>
 
-              {/* KPI 3: Available Stablecoin / USDC */}
+              {/* KPI 3: Available USDC (Demo) or Total Stablecoins (Live) */}
               <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
                 <div className="text-[11px] font-medium text-zinc-400">
-                  {t("USDC khả dụng", "Available USDC")}
+                  {sourceMode === "demo"
+                    ? t("USDC khả dụng", "Available USDC")
+                    : t("Stablecoins", "Stablecoins")}
                 </div>
                 <div
                   data-testid="portfolio-kpi-usdc"
                   className="mt-1 flex items-baseline gap-1.5 font-mono text-base font-semibold tabular-nums text-accent"
                 >
-                  <span>{formatUsdExact(snapshot.stableUsd)}</span>
+                  <span>
+                    {formatUsdExact(
+                      sourceMode === "demo"
+                        ? snapshot.availableUsdcUsd
+                        : snapshot.stableUsd
+                    )}
+                  </span>
                   <span className="text-xs font-medium text-zinc-400">
-                    ({snapshot.stablePct.toFixed(1)}%)
+                    (
+                    {(sourceMode === "demo" && snapshot.totalEquityUsd > 0
+                      ? (snapshot.availableUsdcUsd / snapshot.totalEquityUsd) * 100
+                      : snapshot.stablePct
+                    ).toFixed(1)}
+                    %)
                   </span>
                 </div>
                 <div className="mt-0.5 text-[11px] text-zinc-500">
-                  {t("Đệm thanh khoản & phòng thủ", "Dry powder & cash buffer")}
+                  {sourceMode === "demo" &&
+                  snapshot.stableUsd - snapshot.availableUsdcUsd > 0.01
+                    ? t(
+                        `Tổng stable: ${formatUsdExact(snapshot.stableUsd)}`,
+                        `Total stables: ${formatUsdExact(snapshot.stableUsd)}`
+                      )
+                    : t("Đệm thanh khoản & phòng thủ", "Dry powder & cash buffer")}
                 </div>
               </div>
 
@@ -741,16 +787,18 @@ export function PortfolioPanel({
                   <span
                     className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] font-semibold ${riskBadgeMeta.pill}`}
                   >
-                    {riskBadgeMeta.label}
+                    {snapshot.rows.length === 0 ? t("Trống", "Empty") : riskBadgeMeta.label}
                   </span>
                 </div>
                 <div
                   data-testid="portfolio-kpi-risk"
                   className={`mt-1 truncate font-mono text-base font-semibold tabular-nums ${riskBadgeMeta.tone}`}
                 >
-                  {snapshot.topVolatileSymbol
-                    ? `${snapshot.topVolatileSymbol} ${snapshot.topVolatileSharePct.toFixed(1)}%`
-                    : t("100% Tiền mặt", "100% Cash")}
+                  {snapshot.rows.length === 0
+                    ? t("Ví trống ($0)", "Empty Wallet ($0)")
+                    : snapshot.topVolatileSymbol
+                      ? `${snapshot.topVolatileSymbol} ${snapshot.topVolatileSharePct.toFixed(1)}%`
+                      : t("100% Tiền mặt", "100% Cash")}
                 </div>
                 <div className="mt-0.5 text-[11px] text-zinc-500">
                   {`Crypto ${pureCryptoSharePct.toFixed(1)}% · RWA ${snapshot.rwaSharePct.toFixed(1)}%`}
@@ -799,7 +847,14 @@ export function PortfolioPanel({
                             isAnimationActive={false}
                           >
                             {donutRows.map((entry) => (
-                              <Cell key={entry.mint} fill={entry.color} />
+                              <Cell
+                                key={
+                                  "tokenProgram" in entry && entry.tokenProgram
+                                    ? `${entry.mint}:${entry.tokenProgram}`
+                                    : entry.mint
+                                }
+                                fill={entry.color}
+                              />
                             ))}
                           </Pie>
                           <Tooltip
@@ -838,7 +893,11 @@ export function PortfolioPanel({
                     >
                       {donutRows.map((row) => (
                         <div
-                          key={row.mint}
+                          key={
+                            "tokenProgram" in row && row.tokenProgram
+                              ? `${row.mint}:${row.tokenProgram}`
+                              : row.mint
+                          }
                           className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-1 px-2 py-1.5 text-xs"
                         >
                           <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
@@ -1037,7 +1096,11 @@ export function PortfolioPanel({
 
                       return (
                         <tr
-                          key={row.mint}
+                          key={
+                            "tokenProgram" in row && row.tokenProgram
+                              ? `${row.mint}:${row.tokenProgram}`
+                              : row.mint
+                          }
                           data-testid={`portfolio-pos-row-${row.symbol}`}
                           className="transition-colors hover:bg-surface-2/50"
                         >
@@ -1062,9 +1125,7 @@ export function PortfolioPanel({
                             </div>
                           </td>
                           <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-200">
-                            {row.amount.toLocaleString("en-US", {
-                              maximumFractionDigits: row.amount >= 100 ? 2 : 4,
-                            })}
+                            {formatQtyAdaptive(row.amount)}
                           </td>
                           <td className="hidden whitespace-nowrap px-2 py-2 text-right text-zinc-400 @[860px]:table-cell">
                             {row.avgEntryPriceUsd !== null
@@ -1073,7 +1134,7 @@ export function PortfolioPanel({
                           </td>
                           <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
                             <div>{formatPositionPrice(row.livePriceUsd)}</div>
-                            {row.avgEntryPriceUsd !== null && row.group !== "stable" && (
+                            {row.avgEntryPriceUsd !== null && row.mint !== PORTFOLIO_USDC_MINT && (
                               <div className="text-[10px] text-zinc-500 @[860px]:hidden">
                                 {t("Vốn", "Avg")} {formatPositionPrice(row.avgEntryPriceUsd)}
                               </div>
@@ -1089,7 +1150,7 @@ export function PortfolioPanel({
                             {row.weightPct.toFixed(1)}%
                           </td>
                           <td className={`whitespace-nowrap px-2 py-2 text-right font-medium ${pnlTone}`}>
-                            {pnlVal !== null && row.group !== "stable" ? (
+                            {pnlVal !== null && row.mint !== PORTFOLIO_USDC_MINT ? (
                               <div>
                                 <div>{formatSignedUsd(pnlVal)}</div>
                                 <div className="text-[10px] opacity-85">
@@ -1102,7 +1163,7 @@ export function PortfolioPanel({
                           </td>
                           <td className="whitespace-nowrap px-2.5 py-2 text-right font-sans">
                             <div className="inline-flex items-center justify-end gap-1">
-                              {row.group !== "stable" && (
+                              {row.mint !== PORTFOLIO_USDC_MINT && (
                                 <button
                                   type="button"
                                   data-testid={`portfolio-open-chart-${row.symbol}`}

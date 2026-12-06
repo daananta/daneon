@@ -65,10 +65,23 @@ export function rawAmountToUi(rawAmount: string, decimals: number): number {
   return Number.isFinite(num) ? num : 0;
 }
 
-export function formatEditableQuantity(amount: number, maxDecimals = 6): string {
+/**
+ * Formats a token quantity for an input box by strictly TRUNCATING (flooring) at
+ * `maxDecimals` (up to 8) so clicking "Max" never rounds UP above wallet balance
+ * and never drops small residual dust on 8-decimal tokens like cbBTC.
+ */
+export function formatEditableQuantity(amount: number, maxDecimals = 8): string {
   if (!Number.isFinite(amount) || amount <= 0) return "";
-  const safeDec = Math.min(8, Math.max(0, maxDecimals));
-  return amount.toFixed(safeDec).replace(/\.?0+$/, "");
+  const safeDec = Math.min(8, Math.max(0, Math.round(maxDecimals)));
+  const guardDec = Math.min(18, safeDec + 4);
+  const raw = amount.toFixed(guardDec);
+  if (/e/i.test(raw)) {
+    return amount.toFixed(safeDec).replace(/\.?0+$/, "");
+  }
+  const [intPart, fracRaw = ""] = raw.split(".");
+  if (safeDec === 0) return intPart;
+  const fracPart = fracRaw.slice(0, safeDec).replace(/0+$/, "");
+  return fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
 }
 
 export function formatSwapOutputAmount(amount: number, isUsdc: boolean): string {
@@ -85,7 +98,23 @@ export function formatSwapOutputAmount(amount: number, isUsdc: boolean): string 
       maximumFractionDigits: 2,
     });
   }
-  const maxDigits = amount >= 1000 ? 2 : amount >= 1 ? 4 : 6;
+  if (amount < 0.0001) {
+    // Preserve significant digits for micro SOL-paired rates (e.g. BONK/SOL = 1e-7) & small cbBTC amounts
+    const exp = amount.toExponential(3);
+    const [mantissaRaw, expRaw] = exp.split("e-");
+    const zeros = expRaw ? Math.max(0, Number(expRaw) - 1) : 0;
+    const sig = (mantissaRaw ?? "").replace(".", "").replace(/0+$/, "") || "0";
+    if (zeros >= 4 && zeros <= 12) {
+      const sub = ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉"];
+      const subStr = String(zeros)
+        .split("")
+        .map((ch) => sub[Number(ch)] ?? ch)
+        .join("");
+      return `0.0${subStr}${sig.slice(0, 4)}`;
+    }
+    return amount.toPrecision(4).replace(/\.?0+$/, "");
+  }
+  const maxDigits = amount >= 1000 ? 2 : amount >= 1 ? 4 : amount >= 0.01 ? 6 : 8;
   return amount.toLocaleString("en-US", {
     maximumFractionDigits: maxDigits,
   });

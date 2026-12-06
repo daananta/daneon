@@ -10,6 +10,7 @@ import {
   fetchJupiterLiveQuote,
   fetchSolanaMintOnChainIntel,
   formatPreTradeVerdictHeadline,
+  parseCoinGeckoAuthorityFlag,
 } from "@/lib/solana-onchain";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import type { AgentToolStep } from "@/whiteboard/types";
@@ -518,11 +519,15 @@ export class AgentToolRunner {
     const preTradeVerdict = evaluatePreTradeVerdict({
       baseMint: args.outputMint,
       baseSymbol: matchedRisk?.symbol ?? jupPool?.baseSymbol ?? null,
-      mintAuthorityActive: matchedRisk?.onChain.ok
-        ? Boolean(matchedRisk.onChain.mintAuthority)
+      mintAuthorityActive: matchedRisk
+        ? matchedRisk.onChain.ok
+          ? Boolean(matchedRisk.onChain.mintAuthority)
+          : parseCoinGeckoAuthorityFlag(matchedRisk.coingecko.mintAuthority)
         : null,
-      freezeAuthorityActive: matchedRisk?.onChain.ok
-        ? Boolean(matchedRisk.onChain.freezeAuthority)
+      freezeAuthorityActive: matchedRisk
+        ? matchedRisk.onChain.ok
+          ? Boolean(matchedRisk.onChain.freezeAuthority)
+          : parseCoinGeckoAuthorityFlag(matchedRisk.coingecko.freezeAuthority)
         : null,
       isToken2022: matchedRisk?.onChain.tokenProgram === "token-2022",
       hasPermanentDelegate: Boolean(
@@ -546,7 +551,14 @@ export class AgentToolRunner {
       tvlUsd: poolReserveUsd,
       volume24hUsd: jupPool && jupPool.volume24hUsd > 0 ? jupPool.volume24hUsd : null,
       txns24h: jupPoolTxns24h,
-      jupiterImpactPct: jupImpact,
+      jupiterImpactPct:
+        bundle.quote.source === "amm-fallback" &&
+        Number(bundle.quote.outAmount ?? "0") <= 0
+          ? null
+          : jupImpact,
+      noSellLiquidity:
+        bundle.quote.source === "amm-fallback" &&
+        Number(bundle.quote.outAmount ?? "0") <= 0,
       isHoneypot: matchedRisk?.coingecko.isHoneypot ?? null,
       tradeAmountUsd: amountUsd,
     });

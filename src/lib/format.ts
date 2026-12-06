@@ -1,7 +1,8 @@
 export function formatUsdCompact(value: number): string {
   if (!Number.isFinite(value)) return "$0";
-  const abs = Math.abs(value);
-  const sign = value < 0 ? "-" : "";
+  const clean = Math.abs(value) < 0.005 ? 0 : value;
+  const abs = Math.abs(clean);
+  const sign = clean < 0 ? "-" : "";
   if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
   if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
   if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;

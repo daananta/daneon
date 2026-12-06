@@ -400,7 +400,7 @@ export function JupiterSwapForm({
                 onChangeSellInput(
                   formatEditableQuantity(
                     availableSellBalance,
-                    Math.min(6, resolvedBaseDecimals),
+                    Math.min(8, resolvedBaseDecimals),
                   ),
                 );
               }}

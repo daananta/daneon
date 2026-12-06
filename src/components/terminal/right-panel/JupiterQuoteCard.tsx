@@ -259,7 +259,15 @@ export function JupiterQuoteCard({
                           {isVi
                             ? activePriorityTierMeta.labelVi
                             : activePriorityTierMeta.labelEn}{" "}
-                          ({activePriorityTierMeta.estSol})
+                          (
+                          {jitoMev
+                            ? priorityFeeTier === "turbo"
+                              ? "~0.001 SOL tip"
+                              : priorityFeeTier === "fast"
+                                ? "~0.0003 SOL tip"
+                                : "~0.0001 SOL tip"
+                            : activePriorityTierMeta.estSol}
+                          )
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
@@ -309,6 +317,8 @@ export function JupiterQuoteCard({
                 1 {baseSymbol} ≈{" "}
                 {activeQuoteAsset === "SOL" &&
                 quoteIsFreshForAmount &&
+                typeof jupiterQuote?.outAmountUi === "number" &&
+                jupiterQuote.outAmountUi > 0 &&
                 rawQuoteRate > 0
                   ? `${formatSwapOutputAmount(rawQuoteRate, false)} SOL`
                   : effectiveQuoteRateUsd > 0

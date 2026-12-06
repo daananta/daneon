@@ -6,6 +6,7 @@ import { useLanguage } from "@/lib/i18n";
 import type { TradingMode } from "@/store/workbenchStore";
 import {
   formatEditableQuantity,
+  formatSwapOutputAmount,
   PAPER_BUY_PRESETS,
   sanitizePositiveSwapInput,
   SELL_PCT_PRESETS,
@@ -95,7 +96,7 @@ export function SwapAmountInputCard({
                 onChangeSellInput(
                   formatEditableQuantity(
                     availableSellBalance,
-                    Math.min(6, resolvedBaseDecimals),
+                    Math.min(8, resolvedBaseDecimals),
                   ),
                 );
               }}
@@ -104,9 +105,7 @@ export function SwapAmountInputCard({
             >
               {t("Đang giữ:", "Held:")}{" "}
               <span className="font-medium text-zinc-200">
-                {availableSellBalance.toLocaleString("en-US", {
-                  maximumFractionDigits: 4,
-                })}{" "}
+                {formatSwapOutputAmount(availableSellBalance, false)}{" "}
                 {baseSymbol}
               </span>
             </button>
@@ -239,7 +238,7 @@ export function SwapAmountInputCard({
                     onChangeSellInput(
                       formatEditableQuantity(
                         targetQty,
-                        Math.min(6, resolvedBaseDecimals),
+                        Math.min(8, resolvedBaseDecimals),
                       ),
                     );
                   } else {

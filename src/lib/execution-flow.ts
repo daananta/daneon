@@ -4,6 +4,7 @@ import {
   evaluateSafeFormula,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
+import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import type { ExecutionProtocol } from "@/lib/protocol-simulate";
 import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
@@ -42,10 +43,23 @@ function resolveExplicitNonPaxgPrimary(
   return null;
 }
 
+export type ExecutionStepActionKind =
+  | "audit"
+  | "buy"
+  | "sell"
+  | "lp-deposit"
+  | "kamino-collateral"
+  | "stake";
+
 export interface ExecutionStepSpec {
   id: string;
   stepNumber: number;
   protocol: ExecutionProtocol;
+  actionKind?: ExecutionStepActionKind;
+  /** When set, this swap step prepares the base-token leg of a subsequent CLMM LP step (prevents capital double-counting). */
+  feedsLpStepId?: string;
+  /** When true, this swap is funded from proceeds of an earlier sell step in the same pipeline. */
+  fundedByPriorSell?: boolean;
   titleVi: string;
   titleEn: string;
   subtitleVi: string;
@@ -59,6 +73,10 @@ export interface ExecutionStepSpec {
   poolAddress?: string;
   rangePct?: number;
   rangeFormula?: string;
+  lowerRangePct?: number;
+  upperRangePct?: number;
+  lowerRangeFormula?: string;
+  upperRangeFormula?: string;
   slippageBps?: number;
   deepLinkUrl: string;
   deepLinkLabel: string;
@@ -121,6 +139,7 @@ function buildStepDeepLink(
   protocol: ExecutionProtocol,
   outputMint: string,
   poolAddress?: string,
+  inputMint = USDC_MINT,
 ): { deepLinkUrl: string; deepLinkLabel: string } {
   const { deepLinkLabel } = getProtocolDisplay(protocol);
   switch (protocol) {
@@ -131,7 +150,7 @@ function buildStepDeepLink(
       };
     case "jupiter":
       return {
-        deepLinkUrl: `https://jup.ag/swap/USDC-${encodeURIComponent(outputMint)}`,
+        deepLinkUrl: `https://jup.ag/swap/${encodeURIComponent(inputMint)}-${encodeURIComponent(outputMint)}`,
         deepLinkLabel,
       };
     case "orca":
@@ -176,17 +195,33 @@ function parsePromptCapitalUsd(prompt?: string): number | null {
   return Number.isFinite(val) && val >= 50 ? Math.round(val) : null;
 }
 
-function parsePromptRangePct(prompt?: string): number | null {
+function parsePromptBoundsPct(
+  prompt?: string,
+): { lowerPct: number; upperPct: number } | null {
   if (!prompt) return null;
+  const pairMatch = prompt.match(
+    /(-\d{1,2})\s*%?\s*(?:đến|to|\/|~|-|–)\s*\+?(\d{1,3})\s*%/i,
+  );
+  if (pairMatch) {
+    const low = Math.abs(Number(pairMatch[1]));
+    const up = Math.abs(Number(pairMatch[2]));
+    if (
+      Number.isFinite(low) &&
+      Number.isFinite(up) &&
+      low >= 1 &&
+      low <= 95 &&
+      up >= 1 &&
+      up <= 200
+    ) {
+      return { lowerPct: low, upperPct: up };
+    }
+  }
   const symMatch = prompt.match(/(?:±|\+\/-)\s*(\d{1,2})\s*%/);
   if (symMatch) {
     const v = Number(symMatch[1]);
-    if (Number.isFinite(v) && v >= 1 && v <= 95) return v;
-  }
-  const pairMatch = prompt.match(/(-\d{1,2})\s*%?\s*(?:đến|to|\/|~|-|–)\s*\+?(\d{1,2})\s*%/i);
-  if (pairMatch) {
-    const v = Math.round((Math.abs(Number(pairMatch[1])) + Math.abs(Number(pairMatch[2]))) / 2);
-    if (Number.isFinite(v) && v >= 1 && v <= 95) return v;
+    if (Number.isFinite(v) && v >= 1 && v <= 95) {
+      return { lowerPct: v, upperPct: v };
+    }
   }
   return null;
 }
@@ -207,6 +242,42 @@ function evalInScope(
     return roundUsd(res.value, fallback);
   }
   return fallback;
+}
+
+/**
+ * Builds an exact, live-slider-synced Uniswap V3 / Orca CLMM initial base-asset
+ * swap formula: `lpCapital * w_base(lowerPct, upperPct)`.
+ */
+function buildExactClmmBaseLegFormula(params: {
+  lpCapitalFormula?: string;
+  explicitBaseVar?: string;
+  lowerRangeVar?: string;
+  upperRangeVar?: string;
+  symRangeVar?: string;
+  fallbackLowerPct: number;
+  fallbackUpperPct: number;
+}): string | undefined {
+  const {
+    lpCapitalFormula,
+    explicitBaseVar,
+    lowerRangeVar,
+    upperRangeVar,
+    symRangeVar,
+    fallbackLowerPct,
+    fallbackUpperPct,
+  } = params;
+
+  if (explicitBaseVar) return explicitBaseVar;
+  if (!lpCapitalFormula) return undefined;
+
+  if (lowerRangeVar && upperRangeVar) {
+    return `(${lpCapitalFormula}) * safeDiv(1 - safeDiv(1, sqrt(1 + abs(${upperRangeVar}) / 100)), max((1 - safeDiv(1, sqrt(1 + abs(${upperRangeVar}) / 100))) + (1 - sqrt(max(1 - abs(${lowerRangeVar}) / 100, 0.05))), 0.0001))`;
+  }
+  if (symRangeVar) {
+    return `(${lpCapitalFormula}) * safeDiv(1 - safeDiv(1, sqrt(1 + abs(${symRangeVar}) / 100)), max((1 - safeDiv(1, sqrt(1 + abs(${symRangeVar}) / 100))) + (1 - sqrt(max(1 - abs(${symRangeVar}) / 100, 0.05))), 0.0001))`;
+  }
+  const w = computeClmmBaseWeight(fallbackLowerPct, fallbackUpperPct);
+  return `(${lpCapitalFormula}) * ${w.toFixed(6)}`;
 }
 
 export function buildExecutionFlowFromGenUi(params: {
@@ -257,6 +328,7 @@ export function buildExecutionFlowFromGenUi(params: {
     "totalCapital",
     "totalCapitalUsd",
     "totalBudgetUsd",
+    "collateralUsd",
     "entryUsd",
     "portfolioUsd",
     "equityUsd",
@@ -270,6 +342,8 @@ export function buildExecutionFlowFromGenUi(params: {
     parsePromptCapitalUsd(prompt) ?? genUiNode?.params?.capitalUsd ?? 2_000,
   );
 
+  const lowerRangeVar = pickVar(["lowerRangePct", "rangeMinPct"]);
+  const upperRangeVar = pickVar(["upperRangePct", "rangeMaxPct"]);
   const rangeVar = pickVar([
     "rangePct",
     "bandPct",
@@ -277,65 +351,98 @@ export function buildExecutionFlowFromGenUi(params: {
     "halfRangePct",
     "lpRangePct",
   ]);
-  const defaultRangePct = Math.max(
+  const parsedBounds = parsePromptBoundsPct(prompt);
+  const defaultLowerPct = Math.max(
     1,
     Math.min(
       95,
       Math.round(
-        evalInScope(rangeVar, scope, parsePromptRangePct(prompt) ?? 15),
+        evalInScope(
+          lowerRangeVar ?? rangeVar,
+          scope,
+          parsedBounds?.lowerPct ?? 15,
+        ),
       ),
     ),
   );
+  const defaultUpperPct = Math.max(
+    1,
+    Math.min(
+      200,
+      Math.round(
+        evalInScope(
+          upperRangeVar ?? rangeVar,
+          scope,
+          parsedBounds?.upperPct ?? defaultLowerPct,
+        ),
+      ),
+    ),
+  );
+  const defaultRangePct = Math.round((defaultLowerPct + defaultUpperPct) / 2);
 
   const steps: ExecutionStepSpec[] = [];
 
-  // Step 1: Always On-Chain Pre-Trade 5-Criteria Audit via Solana RPC
-  const auditLink = buildStepDeepLink("solana-audit", baseMint, poolAddress);
-  steps.push({
-    id: "step_1_audit",
-    stepNumber: 1,
-    protocol: "solana-audit",
-    titleVi: `Kiểm toán an toàn on-chain ${baseSymbol}`,
-    titleEn: `On-Chain Safety Audit (${baseSymbol})`,
-    subtitleVi:
-      "Xác minh 6 tiêu chí Solana RPC: Mint/Freeze, Token-2022, Top-10, thanh khoản & trượt giá thực Jupiter",
-    subtitleEn:
-      "6-criteria Solana RPC check: Mint/Freeze, Token-2022, Top-10 concentration, liquidity & live Jupiter impact",
-    inputMint: USDC_MINT,
-    inputSymbol: "USDC",
-    outputMint: baseMint,
-    outputSymbol: baseSymbol,
-    amountUsd: defaultCapitalUsd,
-    ...(capitalVar ? { amountFormula: capitalVar } : {}),
-    ...(poolAddress ? { poolAddress } : {}),
-    slippageBps: 50,
-    ...auditLink,
-  });
+  // Detect strategy archetype cleanly in strict semantic priority order
+  const isWalletSurgery =
+    hasVar("rebalanceShiftPct") &&
+    hasVar("shiftUsd") &&
+    hasVar("riskyAfterUsd") &&
+    hasVar("goldAfterUsd") &&
+    hasVar("stableAfterUsd");
 
-  const isKaminoStrategy =
-    /\bkamino\b|\bmarginfi\b|\bdrift\b|\bborrow\b|vay\s|đòn\s*bẩy|\bleverage\b|health\s*factor|\bltv\b/i.test(
+  const hasBalancedMultiPoolVars =
+    hasVar("balLpCapitalUsd") && hasVar("balGoldCapitalUsd");
+
+  const explicitKaminoPrompt =
+    /\bkamino\b|\bmarginfi\b|\bdrift\b|\bborrow\b|vay\s|health\s*factor|\bltv\b/i.test(
       signalText,
     ) ||
     hasVar("equityUsd") ||
     hasVar("borrowUsd") ||
     hasVar("leverage");
 
+  // Prioritize Jito when user explicitly asks for JitoSOL liquid staking (even when comparing against leverage!)
+  const wantsJitoOverBorrow =
+    /(?:thay\s*vì|instead\s*of|không\s*vay|no\s*borrow|0\s*rủi\s*ro\s*thanh\s*lý|zero\s*liquidation)/i.test(
+      signalText,
+    );
   const isJitoStrategy =
-    /\bjito\b|jitosol|liquid\s*stak/i.test(signalText) ||
-    baseSymbol.toUpperCase() === "JITOSOL";
+    !isWalletSurgery &&
+    !hasBalancedMultiPoolVars &&
+    (/\bjito(?:sol)?\b|liquid\s*stak/i.test(signalText) ||
+      baseSymbol.toUpperCase() === "JITOSOL") &&
+    (wantsJitoOverBorrow ||
+      (!hasVar("debtUsd") &&
+        !hasVar("borrowUsd") &&
+        !hasVar("leverage") &&
+        !/\bkamino\b|\bmarginfi\b|\bdrift\b|\bborrow\b|vay\s/i.test(signalText)));
+
+  const isKaminoStrategy =
+    !isWalletSurgery &&
+    !hasBalancedMultiPoolVars &&
+    !isJitoStrategy &&
+    (explicitKaminoPrompt || /đòn\s*bẩy|\bleverage\b/i.test(signalText));
 
   const isRwaGoldStrategy =
-    /\bpaxg\b|vàng|\bgold\b|khiên|\brwa\b|\bbasket\b|rổ\s*phòng\s*thủ/i.test(
+    !isWalletSurgery &&
+    !hasBalancedMultiPoolVars &&
+    !isKaminoStrategy &&
+    !isJitoStrategy &&
+    (/\bpaxg\b|vàng|\bgold\b|khiên|\brwa\b|\bbasket\b|rổ\s*phòng\s*thủ/i.test(
       signalText,
     ) ||
-    hasVar("goldWeightPct") ||
-    hasVar("hedgeAllocPct") ||
-    (!rangeVar &&
-      (baseSymbol.toUpperCase() === "NVDAX" || baseSymbol.toUpperCase() === "PAXG"));
+      hasVar("goldWeightPct") ||
+      hasVar("hedgeAllocPct") ||
+      (!rangeVar &&
+        !lowerRangeVar &&
+        (baseSymbol.toUpperCase() === "NVDAX" ||
+          baseSymbol.toUpperCase() === "PAXG")));
 
   const spotWeightVar = pickVar(["spotWeightPct", "spotPct", "spotAllocPct"]);
   const lpWeightVar = pickVar(["lpWeightPct", "lpPct", "lpAllocPct"]);
   const isSpotLpSplit =
+    !isWalletSurgery &&
+    !hasBalancedMultiPoolVars &&
     !isKaminoStrategy &&
     !isJitoStrategy &&
     !isRwaGoldStrategy &&
@@ -348,21 +455,333 @@ export function buildExecutionFlowFromGenUi(params: {
       ));
 
   const isPureClmmLp =
+    !isWalletSurgery &&
+    !hasBalancedMultiPoolVars &&
     !isKaminoStrategy &&
     !isJitoStrategy &&
     !isRwaGoldStrategy &&
     !isSpotLpSplit &&
     (Boolean(rangeVar) ||
+      Boolean(lowerRangeVar) ||
       /\bclmm\b|impermanent\s*loss|cung\s+cấp\s+thanh\s+khoản|rải\s+lp|phí\s+lp|\blp\b[^?.!]{0,20}hodl/i.test(
         signalText,
       ));
 
+  // Step 1: Always On-Chain Pre-Trade 6-Criteria Audit via Solana RPC
+  const auditMint = isWalletSurgery ? PAXG_SOLANA_MINT : baseMint;
+  const auditSymbol = isWalletSurgery ? "PAXG" : baseSymbol;
+  const auditCapitalUsd = isWalletSurgery
+    ? evalInScope("shiftUsd", scope, defaultCapitalUsd)
+    : defaultCapitalUsd;
+  const auditLink = buildStepDeepLink("solana-audit", auditMint, poolAddress);
+  steps.push({
+    id: "step_1_audit",
+    stepNumber: 1,
+    protocol: "solana-audit",
+    actionKind: "audit",
+    titleVi: `Kiểm toán an toàn on-chain ${auditSymbol}`,
+    titleEn: `On-Chain Safety Audit (${auditSymbol})`,
+    subtitleVi:
+      "Xác minh 6 tiêu chí Solana RPC: Mint/Freeze, Token-2022, Top-10, thanh khoản & trượt giá thực Jupiter",
+    subtitleEn:
+      "6-criteria Solana RPC check: Mint/Freeze, Token-2022, Top-10 concentration, liquidity & live Jupiter impact",
+    inputMint: USDC_MINT,
+    inputSymbol: "USDC",
+    outputMint: auditMint,
+    outputSymbol: auditSymbol,
+    amountUsd: auditCapitalUsd,
+    ...(isWalletSurgery
+      ? { amountFormula: "shiftUsd" }
+      : capitalVar
+        ? { amountFormula: capitalVar }
+        : {}),
+    ...(poolAddress && auditMint === baseMint ? { poolAddress } : {}),
+    slippageBps: 50,
+    ...auditLink,
+  });
+
   let titleVi = `Luồng thực thi ${baseSymbol} · Jupiter v6`;
   let titleEn = `${baseSymbol} Execution Flow · Jupiter v6`;
 
-  if (isKaminoStrategy) {
+  if (isWalletSurgery) {
+    // Dedicated Wallet Surgery Rebalance Pipeline: respects exact treasury direction & live sliders!
+    const shiftUsd = evalInScope("shiftUsd", scope, 350);
+    const goldShare = evalInScope("goldSharePct", scope, 40);
+    const rAfter = evalInScope("riskyAfterUsd", scope, 0);
+    const sAfter = evalInScope("stableAfterUsd", scope, 0);
+    const gAfter = evalInScope("goldAfterUsd", scope, 0);
+
+    // Infer direction from widget or spec formulas
+    const backtestWidget = spec?.widgets.find(
+      (w) => w.type === "historical-backtest",
+    );
+    const btDir =
+      backtestWidget && "rebalanceDirection" in backtestWidget
+        ? backtestWidget.rebalanceDirection
+        : undefined;
+    const isStableDeploy =
+      btDir === "deploy-from-stable" ||
+      (btDir === undefined && rAfter > 0 && sAfter < shiftUsd + sAfter && evalInScope("beforeCrash30LossUsd", scope, -1) === 0);
+    const isGoldDiversify = btDir === "deploy-from-gold";
+
+    const goldLegFormula = "shiftUsd * (goldSharePct / 100)";
+    const complementLegFormula = "shiftUsd * (1 - goldSharePct / 100)";
+    const goldLegUsd = roundUsd(shiftUsd * (goldShare / 100), 0);
+    const complementLegUsd = roundUsd(shiftUsd * (1 - goldShare / 100), 0);
+
+    if (isStableDeploy) {
+      titleVi = "Luồng phân bổ Ví Tiền mặt · SOL + PAXG";
+      titleEn = "Stable Treasury Deploy Flow · SOL + PAXG";
+      const solLink = buildStepDeepLink("jupiter", SOL_MINT, undefined, USDC_MINT);
+      const paxgLink = buildStepDeepLink("jupiter", PAXG_SOLANA_MINT, undefined, USDC_MINT);
+
+      steps.push(
+        {
+          id: "step_2_surgery_buy_sol",
+          stepNumber: 2,
+          protocol: "jupiter",
+          actionKind: "buy",
+          titleVi: "Phân bổ USDC → SOL qua Jupiter v6",
+          titleEn: "Deploy USDC → SOL via Jupiter v6",
+          subtitleVi: "Mua nhánh tăng trưởng SOL theo tỷ trọng tái cân bằng đã chỉnh",
+          subtitleEn: "Acquire SOL growth sleeve synced to your rebalance sliders",
+          inputMint: USDC_MINT,
+          inputSymbol: "USDC",
+          outputMint: SOL_MINT,
+          outputSymbol: "SOL",
+          amountUsd: complementLegUsd,
+          amountFormula: complementLegFormula,
+          slippageBps: 50,
+          ...solLink,
+        },
+        {
+          id: "step_3_surgery_buy_paxg",
+          stepNumber: 3,
+          protocol: "jupiter",
+          actionKind: "buy",
+          titleVi: "Phân bổ USDC → Vàng PAXG qua Jupiter v6",
+          titleEn: "Deploy USDC → PAXG Gold via Jupiter v6",
+          subtitleVi: "Mua khiên vàng tokenized PAXG (giữ lại phần USDC còn lại làm đệm)",
+          subtitleEn: "Acquire tokenized PAXG Gold shield (remaining USDC stays as cash buffer)",
+          inputMint: USDC_MINT,
+          inputSymbol: "USDC",
+          outputMint: PAXG_SOLANA_MINT,
+          outputSymbol: "PAXG",
+          amountUsd: goldLegUsd,
+          amountFormula: goldLegFormula,
+          slippageBps: 50,
+          ...paxgLink,
+        },
+      );
+    } else if (isGoldDiversify) {
+      titleVi = "Luồng đa dạng hóa Vàng PAXG · SOL + USDC";
+      titleEn = "Gold Treasury Diversification · SOL + USDC";
+      const toUsdcLink = buildStepDeepLink("jupiter", USDC_MINT, undefined, PAXG_SOLANA_MINT);
+      const toSolLink = buildStepDeepLink("jupiter", SOL_MINT, undefined, USDC_MINT);
+
+      steps.push(
+        {
+          id: "step_2_surgery_sell_paxg",
+          stepNumber: 2,
+          protocol: "jupiter",
+          actionKind: "sell",
+          titleVi: "Bán phần PAXG tái cân bằng → USDC",
+          titleEn: "Sell Rebalanced PAXG → USDC",
+          subtitleVi: `Chốt một phần PAXG về USDC (giữ lại $${Math.round(gAfter).toLocaleString("en-US")} PAXG)`,
+          subtitleEn: `Convert rebalanced PAXG slice to USDC (keeping $${Math.round(gAfter).toLocaleString("en-US")} PAXG)`,
+          inputMint: PAXG_SOLANA_MINT,
+          inputSymbol: "PAXG",
+          outputMint: USDC_MINT,
+          outputSymbol: "USDC",
+          amountUsd: shiftUsd,
+          amountFormula: "shiftUsd",
+          slippageBps: 50,
+          ...toUsdcLink,
+        },
+        {
+          id: "step_3_surgery_buy_sol",
+          stepNumber: 3,
+          protocol: "jupiter",
+          actionKind: "buy",
+          fundedByPriorSell: true,
+          titleVi: "Mua nhánh tăng trưởng SOL từ tiền bán PAXG",
+          titleEn: "Buy SOL Growth Sleeve from PAXG Proceeds",
+          subtitleVi: "Phần USDC còn lại giữ làm đệm thanh khoản",
+          subtitleEn: "Remaining USDC stays as liquid stablecoin buffer",
+          inputMint: USDC_MINT,
+          inputSymbol: "USDC",
+          outputMint: SOL_MINT,
+          outputSymbol: "SOL",
+          amountUsd: complementLegUsd,
+          amountFormula: complementLegFormula,
+          slippageBps: 50,
+          ...toSolLink,
+        },
+      );
+    } else {
+      // De-risk volatile holdings: SELL risky asset -> USDC, then allocate gold slice -> PAXG
+      const sellMint =
+        baseMint === PAXG_SOLANA_MINT || baseMint === USDC_MINT
+          ? SOL_MINT
+          : baseMint;
+      const sellSym =
+        baseMint === PAXG_SOLANA_MINT || baseMint === USDC_MINT
+          ? "SOL"
+          : baseSymbol;
+      const sellLink = buildStepDeepLink("jupiter", USDC_MINT, undefined, sellMint);
+      const paxgLink = buildStepDeepLink("jupiter", PAXG_SOLANA_MINT, undefined, USDC_MINT);
+
+      titleVi = `Luồng tái cân bằng giảm rủi ro · ${sellSym} → PAXG + USDC`;
+      titleEn = `De-Risk Rebalance Flow · ${sellSym} → PAXG + USDC`;
+
+      steps.push(
+        {
+          id: "step_2_surgery_sell_risky",
+          stepNumber: 2,
+          protocol: "jupiter",
+          actionKind: "sell",
+          titleVi: `Bán phần tài sản biến động (${sellSym} → USDC)`,
+          titleEn: `Trim Volatile Exposure (${sellSym} → USDC)`,
+          subtitleVi: "Hạ tỷ trọng tài sản rủi ro đúng theo thanh trượt tái cân bằng (không mua thêm tài sản rủi ro)",
+          subtitleEn: "Reduce volatile exposure strictly synced to rebalance slider (never adds more volatile risk)",
+          inputMint: sellMint,
+          inputSymbol: sellSym,
+          outputMint: USDC_MINT,
+          outputSymbol: "USDC",
+          amountUsd: shiftUsd,
+          amountFormula: "shiftUsd",
+          slippageBps: 50,
+          ...sellLink,
+        },
+        {
+          id: "step_3_surgery_buy_paxg",
+          stepNumber: 3,
+          protocol: "jupiter",
+          actionKind: "buy",
+          fundedByPriorSell: true,
+          titleVi: "Chuyển nhánh vàng sang khiên PAXG qua Jupiter v6",
+          titleEn: "Allocate Defensive Gold Shield (USDC → PAXG)",
+          subtitleVi: "Dùng phần tỷ trọng Vàng từ tiền vừa bán để mua PAXG; phần còn lại giữ nguyên USDC phòng thủ",
+          subtitleEn: "Route gold share of sale proceeds into PAXG; keep the remainder in defensive USDC",
+          inputMint: USDC_MINT,
+          inputSymbol: "USDC",
+          outputMint: PAXG_SOLANA_MINT,
+          outputSymbol: "PAXG",
+          amountUsd: goldLegUsd,
+          amountFormula: goldLegFormula,
+          slippageBps: 50,
+          ...paxgLink,
+        },
+      );
+    }
+  } else if (hasBalancedMultiPoolVars) {
+    // Dedicated Balanced Multi-Pool Loss-Budget Desk: exact V3 LP base leg + CLMM LP (±22%) + PAXG Shield + USDC Reserve
+    const lpProtocol = inferLpProtocol(signalText, pool);
+    const lpProtoDisplay = getProtocolDisplay(lpProtocol);
+    const w22 = computeClmmBaseWeight(22, 22);
+    const lpUsd = evalInScope("balLpCapitalUsd", scope, 0);
+    const lpBaseFormula = `balLpCapitalUsd * ${w22.toFixed(6)}`;
+    const lpBaseUsd = roundUsd(lpUsd * w22, 0);
+    const goldUsd = evalInScope("balGoldCapitalUsd", scope, 0);
+    const jupBaseLink = buildStepDeepLink("jupiter", baseMint, poolAddress);
+    const lpLink = buildStepDeepLink(lpProtocol, baseMint, poolAddress);
+    const paxgLink = buildStepDeepLink("jupiter", PAXG_SOLANA_MINT);
+
+    titleVi = `Luồng Cân bằng · CLMM LP ±22% + Vàng PAXG + USDC`;
+    titleEn = `Balanced Desk Flow · ±22% CLMM LP + PAXG + USDC`;
+
+    steps.push(
+      {
+        id: "step_2_bal_lp_base_swap",
+        stepNumber: 2,
+        protocol: "jupiter",
+        actionKind: "buy",
+        feedsLpStepId: "step_3_bal_clmm_lp",
+        titleVi: `Đổi phần ${baseSymbol} chuẩn bị nạp LP ±22% (~${Math.round(w22 * 100)}%)`,
+        titleEn: `Swap ${baseSymbol} Base Leg for ±22% LP (~${Math.round(w22 * 100)}%)`,
+        subtitleVi: `Chỉ đổi đúng phần ${baseSymbol} theo toán V3; giữ phần USDC còn lại ghép cặp LP`,
+        subtitleEn: `Swap exact V3 ${baseSymbol} inventory leg only; keep paired USDC for LP deposit`,
+        inputMint: USDC_MINT,
+        inputSymbol: "USDC",
+        outputMint: baseMint,
+        outputSymbol: baseSymbol,
+        amountUsd: lpBaseUsd,
+        amountFormula: lpBaseFormula,
+        ...(poolAddress ? { poolAddress } : {}),
+        slippageBps: 50,
+        ...jupBaseLink,
+      },
+      {
+        id: "step_3_bal_clmm_lp",
+        stepNumber: 3,
+        protocol: lpProtocol,
+        actionKind: "lp-deposit",
+        titleVi: `Mở vị thế CLMM LP ${baseSymbol}/USDC (±22%) trên ${lpProtoDisplay.label}`,
+        titleEn: `Open ${baseSymbol}/USDC (±22%) CLMM LP on ${lpProtoDisplay.label}`,
+        subtitleVi: "Ghép cặp SOL + USDC theo tỷ lệ V3 trong khung ±22%",
+        subtitleEn: "Pair SOL + USDC at exact V3 ratio inside ±22% range",
+        inputMint: USDC_MINT,
+        inputSymbol: "USDC",
+        outputMint: baseMint,
+        outputSymbol: baseSymbol,
+        amountUsd: lpUsd,
+        amountFormula: "balLpCapitalUsd",
+        ...(poolAddress ? { poolAddress } : {}),
+        rangePct: 22,
+        lowerRangePct: 22,
+        upperRangePct: 22,
+        slippageBps: 50,
+        ...lpLink,
+      },
+      {
+        id: "step_4_bal_paxg_shield",
+        stepNumber: 4,
+        protocol: "jupiter",
+        actionKind: "buy",
+        titleVi: "Mua khiên phòng vệ Vàng PAXG qua Jupiter v6",
+        titleEn: "Acquire PAXG Gold Shield via Jupiter v6",
+        subtitleVi: "Phần vốn còn lại tự động giữ nguyên bằng USDC đệm thanh khoản",
+        subtitleEn: "Remaining capital stays untouched as defensive USDC buffer",
+        inputMint: USDC_MINT,
+        inputSymbol: "USDC",
+        outputMint: PAXG_SOLANA_MINT,
+        outputSymbol: "PAXG",
+        amountUsd: goldUsd,
+        amountFormula: "balGoldCapitalUsd",
+        slippageBps: 50,
+        ...paxgLink,
+      },
+    );
+  } else if (isJitoStrategy) {
+    const jitoLink = buildStepDeepLink("jito", JITOSOL_SOLANA_MINT, poolAddress);
+    titleVi = "Luồng Liquid Staking · JitoSOL";
+    titleEn = "Jito Liquid Staking Flow · JitoSOL";
+
+    steps.push({
+      id: "step_2_jito_stake",
+      stepNumber: 2,
+      protocol: "jito",
+      actionKind: "stake",
+      titleVi: "Swap / Stake USDC → JitoSOL qua Jito Stake Pool",
+      titleEn: "Swap / Stake USDC → JitoSOL via Jito Stake Pool",
+      subtitleVi:
+        "Xác minh Jito Stake Pool trên Solana Mainnet và mô phỏng tuyến đổi USDC → JitoSOL",
+      subtitleEn:
+        "Verify Jito Stake Pool Mainnet program and simulate live USDC → JitoSOL conversion",
+      inputMint: USDC_MINT,
+      inputSymbol: "USDC",
+      outputMint: JITOSOL_SOLANA_MINT,
+      outputSymbol: "JitoSOL",
+      amountUsd: defaultCapitalUsd,
+      ...(capitalVar ? { amountFormula: capitalVar } : {}),
+      ...(poolAddress ? { poolAddress } : {}),
+      slippageBps: 50,
+      ...jitoLink,
+    });
+  } else if (isKaminoStrategy) {
     const collateralVar =
-      pickVar(["collateralUsd", "equityUsd", "capitalUsd", "totalCapital"]) ?? capitalVar;
+      pickVar(["collateralUsd", "equityUsd", "capitalUsd", "totalCapital"]) ??
+      capitalVar;
     const collateralUsd = evalInScope(collateralVar, scope, defaultCapitalUsd);
     const jupLink = buildStepDeepLink("jupiter", baseMint, poolAddress);
     const kaminoLink = buildStepDeepLink("kamino", baseMint, poolAddress);
@@ -375,6 +794,7 @@ export function buildExecutionFlowFromGenUi(params: {
         id: "step_2_jupiter_collateral",
         stepNumber: 2,
         protocol: "jupiter",
+        actionKind: "buy",
         titleVi: `Mua tài sản thế chấp ${baseSymbol} qua Jupiter v6`,
         titleEn: `Acquire ${baseSymbol} Collateral via Jupiter v6`,
         subtitleVi: `Mô phỏng swap USDC → ${baseSymbol} trên Solana Mainnet cho phần vốn thế chấp`,
@@ -393,12 +813,13 @@ export function buildExecutionFlowFromGenUi(params: {
         id: "step_3_kamino_lend",
         stepNumber: 3,
         protocol: "kamino",
-        titleVi: `Nạp thế chấp & kiểm tra Health Factor trên Kamino`,
-        titleEn: `Kamino Lend Collateral & Health Factor Pre-Flight`,
-        subtitleVi: `Xác minh program KLend trên Mainnet và kiểm tra rủi ro thanh lý cho vị thế ${baseSymbol}`,
-        subtitleEn: `Verify Kamino KLend Mainnet program and pre-flight ${baseSymbol} collateral leg`,
-        inputMint: USDC_MINT,
-        inputSymbol: "USDC",
+        actionKind: "kamino-collateral",
+        titleVi: `Nạp thế chấp ${baseSymbol} & kiểm tra Health Factor trên Kamino`,
+        titleEn: `Deposit ${baseSymbol} Collateral & Pre-Flight Health Factor on Kamino`,
+        subtitleVi: `Xác minh program KLend trên Mainnet cho khoản thế chấp ${baseSymbol} (không chạy lại lệnh Swap)`,
+        subtitleEn: `Verify Kamino KLend Mainnet program for ${baseSymbol} collateral leg (no duplicate swap)`,
+        inputMint: baseMint,
+        inputSymbol: baseSymbol,
         outputMint: baseMint,
         outputSymbol: baseSymbol,
         amountUsd: collateralUsd,
@@ -408,39 +829,18 @@ export function buildExecutionFlowFromGenUi(params: {
         ...kaminoLink,
       },
     );
-  } else if (isJitoStrategy) {
-    const jitoLink = buildStepDeepLink("jito", JITOSOL_SOLANA_MINT, poolAddress);
-    titleVi = `Luồng Liquid Staking · JitoSOL`;
-    titleEn = `Jito Liquid Staking Flow · JitoSOL`;
-
-    steps.push({
-      id: "step_2_jito_stake",
-      stepNumber: 2,
-      protocol: "jito",
-      titleVi: "Swap / Stake USDC → JitoSOL qua Jito Stake Pool",
-      titleEn: "Swap / Stake USDC → JitoSOL via Jito Stake Pool",
-      subtitleVi:
-        "Xác minh Jito Stake Pool trên Solana Mainnet và mô phỏng tuyến đổi USDC → JitoSOL",
-      subtitleEn:
-        "Verify Jito Stake Pool Mainnet program and simulate live USDC → JitoSOL conversion",
-      inputMint: USDC_MINT,
-      inputSymbol: "USDC",
-      outputMint: JITOSOL_SOLANA_MINT,
-      outputSymbol: "JitoSOL",
-      amountUsd: defaultCapitalUsd,
-      ...(capitalVar ? { amountFormula: capitalVar } : {}),
-      ...(poolAddress ? { poolAddress } : {}),
-      slippageBps: 50,
-      ...jitoLink,
-    });
   } else if (isRwaGoldStrategy) {
-    const hasBalancedMultiPoolVars =
-      hasVar("balLpCapitalUsd") && hasVar("balGoldCapitalUsd");
     const goldWeightVar = pickVar([
       "balGoldWeightPct",
       "goldWeightPct",
+      "effHedgeAllocPct",
       "hedgeAllocPct",
       "paxgWeightPct",
+    ]);
+    const usdcWeightVar = pickVar([
+      "usdcWeightPct",
+      "cashWeightPct",
+      "stableWeightPct",
     ]);
     const mainWeightVar = pickVar([
       "balLpWeightPct",
@@ -448,31 +848,45 @@ export function buildExecutionFlowFromGenUi(params: {
       "rwaWeightPct",
       "mainWeightPct",
       "equityWeightPct",
+      "solWeightPct",
+      "cryptoWeightPct",
+      "activeWeightPct",
     ]);
-    const paxgPctMatch = prompt.match(/(\d{1,2})\s*%\s*(?:vàng\s*)?(?:paxg|gold|vàng)/i);
+    const isPurePaxgOnly =
+      baseMint === PAXG_SOLANA_MINT || baseSymbol.toUpperCase() === "PAXG";
+    const paxgPctMatch = prompt.match(
+      /(\d{1,2})\s*%\s*(?:vàng\s*)?(?:paxg|gold|vàng)/i,
+    );
+    // When user explicitly specifies X% PAXG -> honor X%; when pure PAXG prompt omits %, default 70% PAXG / 30% SOL
     const parsedPaxgFrac = paxgPctMatch
       ? Math.max(0.05, Math.min(0.95, Number(paxgPctMatch[1]) / 100))
-      : 0.3;
+      : isPurePaxgOnly
+        ? 0.7
+        : 0.3;
     const parsedMainFrac = Number((1 - parsedPaxgFrac).toFixed(4));
 
-    const mainFormula = hasBalancedMultiPoolVars
-      ? "balLpCapitalUsd"
-      : capitalVar && mainWeightVar
-        ? `${capitalVar} * (${mainWeightVar} / 100)`
-        : capitalVar && goldWeightVar
-          ? `${capitalVar} * (max(100 - ${goldWeightVar}, 0) / 100)`
-          : capitalVar
-            ? `${capitalVar} * ${parsedMainFrac}`
-            : undefined;
-    const paxgFormula = hasBalancedMultiPoolVars
-      ? "balGoldCapitalUsd"
-      : capitalVar && goldWeightVar
-        ? `${capitalVar} * (${goldWeightVar} / 100)`
-        : capitalVar && mainWeightVar
-          ? `${capitalVar} * (max(100 - ${mainWeightVar}, 0) / 100)`
-          : capitalVar
-            ? `${capitalVar} * ${parsedPaxgFrac}`
-            : undefined;
+    const mainFormula =
+      capitalVar && mainWeightVar
+        ? `${capitalVar} * (clamp(${mainWeightVar}, 0, 100) / 100)`
+        : capitalVar && goldWeightVar && usdcWeightVar
+          ? `${capitalVar} * (max(100 - ${goldWeightVar} - ${usdcWeightVar}, 0) / 100)`
+          : capitalVar && goldWeightVar
+            ? `${capitalVar} * (max(100 - ${goldWeightVar}, 0) / 100)`
+            : capitalVar
+              ? `${capitalVar} * ${parsedMainFrac}`
+              : undefined;
+    const paxgFormula =
+      capitalVar && goldWeightVar
+        ? mainWeightVar
+          ? `${capitalVar} * (min(clamp(${goldWeightVar}, 0, 100), max(100 - clamp(${mainWeightVar}, 0, 100), 0)) / 100)`
+          : `${capitalVar} * (clamp(${goldWeightVar}, 0, 100) / 100)`
+        : capitalVar && mainWeightVar && usdcWeightVar
+          ? `${capitalVar} * (max(100 - ${mainWeightVar} - ${usdcWeightVar}, 0) / 100)`
+          : capitalVar && mainWeightVar
+            ? `${capitalVar} * (max(100 - ${mainWeightVar}, 0) / 100)`
+            : capitalVar
+              ? `${capitalVar} * ${parsedPaxgFrac}`
+              : undefined;
 
     const mainUsd = evalInScope(
       mainFormula,
@@ -485,11 +899,8 @@ export function buildExecutionFlowFromGenUi(params: {
       roundUsd(defaultCapitalUsd * parsedPaxgFrac, 600),
     );
 
-    const isPurePaxgOnly =
-      baseMint === PAXG_SOLANA_MINT || baseSymbol.toUpperCase() === "PAXG";
-
     if (isPurePaxgOnly) {
-      // Never create duplicate PAXG + PAXG steps: pair PAXG with SOL growth leg when no other asset is named
+      // Strictly wire paxgUsd/paxgFormula -> PAXG step, mainUsd/mainFormula -> SOL complement step!
       const paxgLink = buildStepDeepLink("jupiter", PAXG_SOLANA_MINT, poolAddress);
       const solLink = buildStepDeepLink("jupiter", SOL_MINT);
 
@@ -501,16 +912,17 @@ export function buildExecutionFlowFromGenUi(params: {
           id: "step_2_jupiter_paxg_core",
           stepNumber: 2,
           protocol: "jupiter",
+          actionKind: "buy",
           titleVi: "Mua Vàng PAXG qua Jupiter v6",
           titleEn: "Swap USDC → PAXG Gold via Jupiter v6",
-          subtitleVi: "Mô phỏng nhánh tài sản vàng tokenized PAXG trên Solana Mainnet",
-          subtitleEn: "Simulate tokenized PAXG Gold allocation swap on Solana Mainnet",
+          subtitleVi: "Nhánh tài sản vàng tokenized PAXG trên Solana Mainnet",
+          subtitleEn: "Tokenized PAXG Gold allocation swap on Solana Mainnet",
           inputMint: USDC_MINT,
           inputSymbol: "USDC",
           outputMint: PAXG_SOLANA_MINT,
           outputSymbol: "PAXG",
-          amountUsd: mainUsd,
-          ...(mainFormula ? { amountFormula: mainFormula } : {}),
+          amountUsd: paxgUsd,
+          ...(paxgFormula ? { amountFormula: paxgFormula } : {}),
           ...(poolAddress ? { poolAddress } : {}),
           slippageBps: 50,
           ...paxgLink,
@@ -519,6 +931,7 @@ export function buildExecutionFlowFromGenUi(params: {
           id: "step_3_jupiter_sol_complement",
           stepNumber: 3,
           protocol: "jupiter",
+          actionKind: "buy",
           titleVi: "Phân bổ nhánh tăng trưởng SOL qua Jupiter v6",
           titleEn: "Swap USDC → SOL Growth Leg via Jupiter v6",
           subtitleVi: "Kết hợp SOL bổ trợ thanh khoản cạnh tài sản phòng thủ PAXG",
@@ -527,8 +940,8 @@ export function buildExecutionFlowFromGenUi(params: {
           inputSymbol: "USDC",
           outputMint: SOL_MINT,
           outputSymbol: "SOL",
-          amountUsd: paxgUsd,
-          ...(paxgFormula ? { amountFormula: paxgFormula } : {}),
+          amountUsd: mainUsd,
+          ...(mainFormula ? { amountFormula: mainFormula } : {}),
           slippageBps: 50,
           ...solLink,
         },
@@ -545,10 +958,11 @@ export function buildExecutionFlowFromGenUi(params: {
           id: "step_2_jupiter_rwa",
           stepNumber: 2,
           protocol: "jupiter",
+          actionKind: "buy",
           titleVi: `Mua ${baseSymbol} qua Jupiter v6`,
           titleEn: `Swap USDC → ${baseSymbol} via Jupiter v6`,
-          subtitleVi: `Mô phỏng nhánh tài sản chính ${baseSymbol} trên Solana Mainnet`,
-          subtitleEn: `Simulate core ${baseSymbol} allocation swap on Solana Mainnet`,
+          subtitleVi: `Nhánh tài sản chính ${baseSymbol} trên Solana Mainnet`,
+          subtitleEn: `Core ${baseSymbol} allocation swap on Solana Mainnet`,
           inputMint: USDC_MINT,
           inputSymbol: "USDC",
           outputMint: baseMint,
@@ -563,6 +977,7 @@ export function buildExecutionFlowFromGenUi(params: {
           id: "step_3_jupiter_paxg",
           stepNumber: 3,
           protocol: "jupiter",
+          actionKind: "buy",
           titleVi: "Mua khiên phòng vệ Vàng PAXG qua Jupiter v6",
           titleEn: "Swap USDC → PAXG Gold Shield via Jupiter v6",
           subtitleVi: "Phân bổ nhánh vàng tokenized PAXG phòng vệ biến động thị trường",
@@ -584,9 +999,9 @@ export function buildExecutionFlowFromGenUi(params: {
     const spotFormula = hasVar("spotCapitalUsd")
       ? "spotCapitalUsd"
       : capitalVar && spotWeightVar
-        ? `${capitalVar} * (${spotWeightVar} / 100)`
+        ? `${capitalVar} * (clamp(${spotWeightVar}, 0, 100) / 100)`
         : capitalVar && lpWeightVar
-          ? `${capitalVar} * (max(100 - ${lpWeightVar}, 0) / 100)`
+          ? `${capitalVar} * (max(100 - clamp(${lpWeightVar}, 0, 100), 0) / 100)`
           : capitalVar
             ? `${capitalVar} * 0.6`
             : undefined;
@@ -594,15 +1009,30 @@ export function buildExecutionFlowFromGenUi(params: {
     const lpFormula = hasVar("lpCapitalUsd")
       ? "lpCapitalUsd"
       : capitalVar && lpWeightVar
-        ? `${capitalVar} * (${lpWeightVar} / 100)`
+        ? `${capitalVar} * (clamp(${lpWeightVar}, 0, 100) / 100)`
         : capitalVar && spotWeightVar
-          ? `${capitalVar} * (max(100 - ${spotWeightVar}, 0) / 100)`
+          ? `${capitalVar} * (max(100 - clamp(${spotWeightVar}, 0, 100), 0) / 100)`
           : capitalVar
             ? `${capitalVar} * 0.4`
             : undefined;
 
     const spotUsd = evalInScope(spotFormula, scope, roundUsd(defaultCapitalUsd * 0.6, 3_000));
     const lpUsd = evalInScope(lpFormula, scope, roundUsd(defaultCapitalUsd * 0.4, 2_000));
+    const lpBaseFormula = buildExactClmmBaseLegFormula({
+      lpCapitalFormula: lpFormula,
+      lowerRangeVar,
+      upperRangeVar,
+      symRangeVar: rangeVar,
+      fallbackLowerPct: defaultLowerPct,
+      fallbackUpperPct: defaultUpperPct,
+    });
+    const lpBaseWeight = computeClmmBaseWeight(defaultLowerPct, defaultUpperPct);
+    const lpBaseUsd = evalInScope(
+      lpBaseFormula,
+      scope,
+      roundUsd(lpUsd * lpBaseWeight, roundUsd(lpUsd * 0.5, 1_000)),
+    );
+
     const jupLink = buildStepDeepLink("jupiter", baseMint, poolAddress);
     const lpLink = buildStepDeepLink(lpProtocol, baseMint, poolAddress);
 
@@ -614,10 +1044,11 @@ export function buildExecutionFlowFromGenUi(params: {
         id: "step_2_jupiter_spot",
         stepNumber: 2,
         protocol: "jupiter",
+        actionKind: "buy",
         titleVi: `Mua Spot ${baseSymbol} qua Jupiter v6`,
         titleEn: `Swap Spot ${baseSymbol} via Jupiter v6`,
-        subtitleVi: `Mô phỏng nhánh giữ Spot USDC → ${baseSymbol} đồng bộ theo thanh trượt tỷ trọng`,
-        subtitleEn: `Simulate live Mainnet USDC → ${baseSymbol} Spot leg synced to Micro-App sliders`,
+        subtitleVi: `Nhánh giữ Spot USDC → ${baseSymbol} đồng bộ theo thanh trượt tỷ trọng`,
+        subtitleEn: `Spot USDC → ${baseSymbol} leg synced to Micro-App weight sliders`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
@@ -629,13 +1060,34 @@ export function buildExecutionFlowFromGenUi(params: {
         ...jupLink,
       },
       {
-        id: "step_3_clmm_lp",
+        id: "step_3_jupiter_lp_base",
         stepNumber: 3,
+        protocol: "jupiter",
+        actionKind: "buy",
+        feedsLpStepId: "step_4_clmm_lp",
+        titleVi: `Đổi phần ${baseSymbol} chuẩn bị nạp LP V3`,
+        titleEn: `Swap ${baseSymbol} Base Leg for V3 LP`,
+        subtitleVi: `Đổi đúng lượng ${baseSymbol} theo tỷ lệ V3 [Pa, Pb]; phần USDC còn lại ghép cặp vào LP`,
+        subtitleEn: `Acquire exact V3 ${baseSymbol} leg for [Pa, Pb]; keep paired USDC for LP deposit`,
+        inputMint: USDC_MINT,
+        inputSymbol: "USDC",
+        outputMint: baseMint,
+        outputSymbol: baseSymbol,
+        amountUsd: lpBaseUsd,
+        ...(lpBaseFormula ? { amountFormula: lpBaseFormula } : {}),
+        ...(poolAddress ? { poolAddress } : {}),
+        slippageBps: 50,
+        ...jupLink,
+      },
+      {
+        id: "step_4_clmm_lp",
+        stepNumber: 4,
         protocol: lpProtocol,
+        actionKind: "lp-deposit",
         titleVi: `Mở vị thế CLMM LP ${baseSymbol}/USDC trên ${lpProtoDisplay.label}`,
         titleEn: `Open ${baseSymbol}/USDC CLMM LP on ${lpProtoDisplay.label}`,
-        subtitleVi: `Xác minh pool on-chain và tính tỷ lệ nạp cặp V3 trong biên độ ±${defaultRangePct}%`,
-        subtitleEn: `Verify pool on-chain and compute exact V3 token deposit split for ±${defaultRangePct}% range`,
+        subtitleVi: `Xác minh pool on-chain và nạp cặp ${baseSymbol} + USDC theo tỷ lệ V3`,
+        subtitleEn: `Verify pool on-chain and deposit paired ${baseSymbol} + USDC at exact V3 ratio`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
@@ -645,6 +1097,10 @@ export function buildExecutionFlowFromGenUi(params: {
         ...(poolAddress ? { poolAddress } : {}),
         rangePct: defaultRangePct,
         ...(rangeVar ? { rangeFormula: rangeVar } : {}),
+        lowerRangePct: defaultLowerPct,
+        upperRangePct: defaultUpperPct,
+        ...(lowerRangeVar ? { lowerRangeFormula: lowerRangeVar } : {}),
+        ...(upperRangeVar ? { upperRangeFormula: upperRangeVar } : {}),
         slippageBps: 50,
         ...lpLink,
       },
@@ -653,6 +1109,7 @@ export function buildExecutionFlowFromGenUi(params: {
     const lpProtocol = inferLpProtocol(signalText, pool);
     const lpProtoDisplay = getProtocolDisplay(lpProtocol);
     const explicitBasePrepVar = pickVar([
+      "baseEntryUsd",
       "solInventoryUsd",
       "baseInventoryUsd",
       "baseAllocUsd",
@@ -667,18 +1124,25 @@ export function buildExecutionFlowFromGenUi(params: {
       Boolean(explicitBasePrepVar) &&
       explicitBaseUsd > 0 &&
       explicitBaseUsd <= defaultCapitalUsd * 1.001;
-    const prepFormula = useExplicitBase
-      ? explicitBasePrepVar
-      : capitalVar
-        ? `${capitalVar} * 0.5`
-        : undefined;
+
+    const prepFormula = buildExactClmmBaseLegFormula({
+      lpCapitalFormula: capitalVar,
+      explicitBaseVar: useExplicitBase ? explicitBasePrepVar : undefined,
+      lowerRangeVar,
+      upperRangeVar,
+      symRangeVar: rangeVar,
+      fallbackLowerPct: defaultLowerPct,
+      fallbackUpperPct: defaultUpperPct,
+    });
+    const exactBaseWeight = computeClmmBaseWeight(defaultLowerPct, defaultUpperPct);
     const prepUsd = useExplicitBase
       ? explicitBaseUsd
-      : evalInScope(prepFormula, scope, roundUsd(defaultCapitalUsd * 0.5, 2_500));
-    const prepPct =
-      defaultCapitalUsd > 0
-        ? Math.round((prepUsd / defaultCapitalUsd) * 100)
-        : 50;
+      : evalInScope(
+          prepFormula,
+          scope,
+          roundUsd(defaultCapitalUsd * exactBaseWeight, 2_319),
+        );
+
     const jupLink = buildStepDeepLink("jupiter", baseMint, poolAddress);
     const lpLink = buildStepDeepLink(lpProtocol, baseMint, poolAddress);
 
@@ -690,10 +1154,12 @@ export function buildExecutionFlowFromGenUi(params: {
         id: "step_2_jupiter_prep",
         stepNumber: 2,
         protocol: "jupiter",
-        titleVi: `Đổi ${prepPct}% USDC → ${baseSymbol} chuẩn bị nạp LP`,
-        titleEn: `Swap ${prepPct}% USDC → ${baseSymbol} for LP Base Leg`,
-        subtitleVi: `Đổi đúng phần tài sản cơ sở trên Jupiter v6 (giữ lại phần USDC còn lại để ghép cặp LP)`,
-        subtitleEn: `Acquire exact base-asset leg on Jupiter v6 (keep remaining USDC to pair in LP)`,
+        actionKind: "buy",
+        feedsLpStepId: "step_3_clmm_deposit",
+        titleVi: `Đổi phần ${baseSymbol} chuẩn bị nạp LP (tỷ lệ V3)`,
+        titleEn: `Swap ${baseSymbol} Base Leg for LP (Exact V3 Split)`,
+        subtitleVi: `Đổi đúng tỷ lệ ${baseSymbol} theo biên độ [Pa, Pb] trên Jupiter v6 (giữ lại phần USDC ghép cặp)`,
+        subtitleEn: `Acquire exact V3 ${baseSymbol} share for [Pa, Pb] on Jupiter v6 (keep paired USDC)`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
@@ -708,10 +1174,11 @@ export function buildExecutionFlowFromGenUi(params: {
         id: "step_3_clmm_deposit",
         stepNumber: 3,
         protocol: lpProtocol,
+        actionKind: "lp-deposit",
         titleVi: `Nạp thanh khoản tập trung trên ${lpProtoDisplay.label}`,
         titleEn: `Deposit Concentrated Liquidity on ${lpProtoDisplay.label}`,
-        subtitleVi: `Xác minh pool on-chain và tính lượng ${baseSymbol} + USDC nạp trong vùng ±${defaultRangePct}%`,
-        subtitleEn: `Verify pool on-chain and compute exact ${baseSymbol} + USDC V3 deposit split for ±${defaultRangePct}%`,
+        subtitleVi: `Xác minh pool on-chain và nạp cặp ${baseSymbol} + USDC theo đúng khung giá V3`,
+        subtitleEn: `Verify pool on-chain and deposit ${baseSymbol} + USDC at exact V3 price bounds`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
@@ -721,31 +1188,45 @@ export function buildExecutionFlowFromGenUi(params: {
         ...(poolAddress ? { poolAddress } : {}),
         rangePct: defaultRangePct,
         ...(rangeVar ? { rangeFormula: rangeVar } : {}),
+        lowerRangePct: defaultLowerPct,
+        upperRangePct: defaultUpperPct,
+        ...(lowerRangeVar ? { lowerRangeFormula: lowerRangeVar } : {}),
+        ...(upperRangeVar ? { upperRangeFormula: upperRangeVar } : {}),
         slippageBps: 50,
         ...lpLink,
       },
     );
   } else {
+    // Default Swap or DCA Ladder (respect deployedUsd so dry-powder USDC reserve isn't spent!)
+    const effectiveSwapVar = hasVar("deployedUsd") ? "deployedUsd" : capitalVar;
+    const effectiveSwapUsd = evalInScope(
+      effectiveSwapVar,
+      scope,
+      defaultCapitalUsd,
+    );
     const jupLink = buildStepDeepLink("jupiter", baseMint, poolAddress);
-    titleVi = `Luồng mô phỏng giao dịch ${baseSymbol} · Jupiter v6`;
-    titleEn = `${baseSymbol} Swap Simulation Flow · Jupiter v6`;
+    titleVi = `Luồng thực thi giao dịch ${baseSymbol} · Jupiter v6`;
+    titleEn = `${baseSymbol} Swap Execution Flow · Jupiter v6`;
 
     steps.push({
       id: "step_2_jupiter_swap",
       stepNumber: 2,
       protocol: "jupiter",
-      titleVi: `Mô phỏng lệnh Swap USDC → ${baseSymbol} trên Jupiter v6`,
-      titleEn: `Simulate USDC → ${baseSymbol} Swap on Jupiter v6`,
-      subtitleVi:
-        "Chạy simulateTransaction thực trên Solana Mainnet (Slot, CU, CPI, nhật ký BPF — 0 phí gas)",
-      subtitleEn:
-        "Run real Solana Mainnet simulateTransaction dry-run (Slot, CU, CPI programs & BPF logs — 0 gas)",
+      actionKind: "buy",
+      titleVi: `Lệnh Swap USDC → ${baseSymbol} trên Jupiter v6`,
+      titleEn: `Swap USDC → ${baseSymbol} on Jupiter v6`,
+      subtitleVi: hasVar("deployedUsd")
+        ? "Chỉ khớp đúng phần vốn đã giải ngân theo bậc DCA (giữ nguyên phần USDC dự phòng)"
+        : "Chạy xác minh Solana Mainnet (Slot, CU, CPI, nhật ký BPF) và khớp lệnh",
+      subtitleEn: hasVar("deployedUsd")
+        ? "Deploy strictly the filled DCA tranche (preserving dry-powder USDC reserve)"
+        : "Verify on Solana Mainnet (Slot, CU, CPI & BPF logs) and execute",
       inputMint: USDC_MINT,
       inputSymbol: "USDC",
       outputMint: baseMint,
       outputSymbol: baseSymbol,
-      amountUsd: defaultCapitalUsd,
-      ...(capitalVar ? { amountFormula: capitalVar } : {}),
+      amountUsd: effectiveSwapUsd,
+      ...(effectiveSwapVar ? { amountFormula: effectiveSwapVar } : {}),
       ...(poolAddress ? { poolAddress } : {}),
       slippageBps: 50,
       ...jupLink,
@@ -767,12 +1248,20 @@ export function resolveLiveStepMetrics(
   step: ExecutionStepSpec,
   linkedGenUiNode: WhiteboardNodeItem | null,
   pool: SolanaPool | null,
-): { amountUsd: number; rangePct?: number; syncedFromGenUi: boolean } {
+): {
+  amountUsd: number;
+  rangePct?: number;
+  lowerRangePct?: number;
+  upperRangePct?: number;
+  syncedFromGenUi: boolean;
+} {
   const spec = linkedGenUiNode?.genUiApp;
   if (!spec) {
     return {
       amountUsd: step.amountUsd,
       ...(step.rangePct !== undefined ? { rangePct: step.rangePct } : {}),
+      ...(step.lowerRangePct !== undefined ? { lowerRangePct: step.lowerRangePct } : {}),
+      ...(step.upperRangePct !== undefined ? { upperRangePct: step.upperRangePct } : {}),
       syncedFromGenUi: false,
     };
   }
@@ -783,6 +1272,8 @@ export function resolveLiveStepMetrics(
 
   let amountUsd = step.amountUsd;
   let rangePct = step.rangePct;
+  let lowerRangePct = step.lowerRangePct;
+  let upperRangePct = step.upperRangePct;
   let syncedFromGenUi = false;
 
   if (step.amountFormula) {
@@ -797,15 +1288,78 @@ export function resolveLiveStepMetrics(
     const res = evaluateSafeFormula(step.rangeFormula, scope);
     if (res.ok && Number.isFinite(res.value) && res.value > 0) {
       rangePct = Math.round(res.value * 100) / 100;
+      lowerRangePct = rangePct;
+      upperRangePct = rangePct;
       syncedFromGenUi = true;
     }
+  }
+
+  if (step.lowerRangeFormula) {
+    const res = evaluateSafeFormula(step.lowerRangeFormula, scope);
+    if (res.ok && Number.isFinite(res.value) && res.value > 0) {
+      lowerRangePct = Math.round(res.value * 100) / 100;
+      syncedFromGenUi = true;
+    }
+  }
+  if (step.upperRangeFormula) {
+    const res = evaluateSafeFormula(step.upperRangeFormula, scope);
+    if (res.ok && Number.isFinite(res.value) && res.value > 0) {
+      upperRangePct = Math.round(res.value * 100) / 100;
+      syncedFromGenUi = true;
+    }
+  }
+  if (lowerRangePct !== undefined && upperRangePct !== undefined && !step.rangeFormula) {
+    rangePct = Math.round(((lowerRangePct + upperRangePct) / 2) * 100) / 100;
   }
 
   return {
     amountUsd,
     ...(rangePct !== undefined ? { rangePct } : {}),
+    ...(lowerRangePct !== undefined ? { lowerRangePct } : {}),
+    ...(upperRangePct !== undefined ? { upperRangePct } : {}),
     syncedFromGenUi,
   };
+}
+
+/**
+ * Computes exact total remaining USDC required to fund a pipeline without
+ * double-counting LP base-prep swaps (`feedsLpStepId`) or swaps funded by
+ * prior sells (`fundedByPriorSell`).
+ * When a `feedsLpStepId` prep swap has already been executed, its USDC cost
+ * has already been converted to the base token, so only the remaining quote
+ * USDC leg of the paired LP step is still required.
+ */
+export function computePipelineTotalUsdcRequired(
+  stepsWithLive: Array<{
+    step: ExecutionStepSpec;
+    live: { amountUsd: number };
+    alreadyExecuted?: boolean;
+  }>,
+): number {
+  const executedPrepByLpId = new Map<string, number>();
+  for (const { step, live, alreadyExecuted } of stepsWithLive) {
+    if (alreadyExecuted && step.feedsLpStepId) {
+      executedPrepByLpId.set(
+        step.feedsLpStepId,
+        (executedPrepByLpId.get(step.feedsLpStepId) ?? 0) + Math.max(0, live.amountUsd),
+      );
+    }
+  }
+
+  let total = 0;
+  for (const { step, live, alreadyExecuted } of stepsWithLive) {
+    if (alreadyExecuted) continue;
+    const amt = Math.max(0, live.amountUsd);
+    if (amt < 1) continue;
+    if (step.protocol === "solana-audit" || step.actionKind === "audit") continue;
+    if (step.actionKind === "sell") continue;
+    if (step.fundedByPriorSell) continue;
+    if (step.feedsLpStepId) continue; // Already counted in full inside the paired LP step
+    if (step.protocol === "kamino" && step.inputMint !== USDC_MINT) continue; // Collateral already acquired in Step 2
+    const alreadyPrepped = executedPrepByLpId.get(step.id) ?? 0;
+    total += Math.max(0, amt - alreadyPrepped);
+  }
+  return Math.round(total * 100) / 100;
 }
 
 export interface ContextualDrillDownAction {
@@ -852,11 +1406,18 @@ export function buildContextualDrillDowns(params: {
 
   const capText = `$${Math.round(capitalUsd).toLocaleString("en-US")}`;
   const rangeText = rangePct !== null ? ` ±${rangePct}%` : "";
-  const daysText = horizonDays !== null ? (isVi ? ` trong ${horizonDays} ngày` : ` over ${horizonDays}d`) : "";
+  const daysText =
+    horizonDays !== null
+      ? isVi
+        ? ` trong ${horizonDays} ngày`
+        : ` over ${horizonDays}d`
+      : "";
   const protocols = new Set(flowConfig.steps.map((s) => s.protocol));
   const hasLp =
     protocols.has("orca") || protocols.has("raydium") || protocols.has("meteora");
-  const hasPaxg = flowConfig.steps.some((s) => s.outputSymbol.toUpperCase() === "PAXG");
+  const hasPaxg = flowConfig.steps.some(
+    (s) => s.outputSymbol.toUpperCase() === "PAXG",
+  );
   const hasKamino = protocols.has("kamino");
 
   const actions: ContextualDrillDownAction[] = [];
@@ -900,10 +1461,10 @@ export function buildContextualDrillDowns(params: {
   } else {
     actions.push({
       id: "drill-jito-stake",
-      label: isVi ? "+ So sánh JitoSOL Stake" : "+ Compare JitoSOL Stake",
+      label: isVi ? "+ Chuyển sang JitoSOL Stake" : "+ Switch to JitoSOL Stake",
       prompt: isVi
-        ? `So sánh dùng ${capText} staking JitoSOL an toàn với chiến lược đòn bẩy hiện tại và dựng quy trình thực thi.`
-        : `Compare ${capText} JitoSOL liquid staking against this leveraged setup with a step-by-step execution flow.`,
+        ? `Mô phỏng dùng ${capText} liquid staking JitoSOL an toàn (0 rủi ro thanh lý) và dựng quy trình thực thi từng bước.`
+        : `Model ${capText} JitoSOL liquid staking with zero liquidation risk and build a step-by-step execution flow.`,
     });
   }
 

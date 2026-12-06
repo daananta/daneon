@@ -1,4 +1,7 @@
-import type { ExecutionFlowConfig } from "@/lib/execution-flow";
+import {
+  computePipelineTotalUsdcRequired,
+  type ExecutionFlowConfig,
+} from "@/lib/execution-flow";
 import type { ExecutionProtocol } from "@/lib/protocol-simulate";
 
 export const STRATEGY_RUNS_STORAGE_KEY = "daneon_strategy_runs_v1";
@@ -139,7 +142,15 @@ export function createStrategyRunId(prefix = "run"): string {
 export function buildInitialStrategyRun(params: {
   id?: string;
   config: ExecutionFlowConfig;
-  resolvedAmounts: Record<string, { amountUsd: number; rangePct?: number }>;
+  resolvedAmounts: Record<
+    string,
+    {
+      amountUsd: number;
+      rangePct?: number;
+      lowerRangePct?: number;
+      upperRangePct?: number;
+    }
+  >;
   executionMode: StrategyRunMode;
   tradingMode: "demo" | "real";
   entryPriceUsd: number;
@@ -172,23 +183,39 @@ export function buildInitialStrategyRun(params: {
     };
   });
 
-  const rangeStep = steps.find(
-    (s) => typeof s.rangePct === "number" && s.rangePct > 0
-  );
-  const rangePct = rangeStep?.rangePct;
+  const rangeStepSpec = config.steps.find((s) => {
+    const live = resolvedAmounts[s.id];
+    return (
+      (typeof (live?.rangePct ?? s.rangePct) === "number" &&
+        (live?.rangePct ?? s.rangePct ?? 0) > 0) ||
+      (typeof (live?.lowerRangePct ?? s.lowerRangePct) === "number" &&
+        (live?.lowerRangePct ?? s.lowerRangePct ?? 0) > 0)
+    );
+  });
+  const rangeLive = rangeStepSpec ? resolvedAmounts[rangeStepSpec.id] : undefined;
+  const rangePct = rangeLive?.rangePct ?? rangeStepSpec?.rangePct;
+  const lowerPct = rangeLive?.lowerRangePct ?? rangeStepSpec?.lowerRangePct ?? rangePct;
+  const upperPct = rangeLive?.upperRangePct ?? rangeStepSpec?.upperRangePct ?? rangePct;
+
   const lowerPriceUsd =
-    rangePct && entryPriceUsd > 0
-      ? Number((entryPriceUsd * Math.max(0.01, 1 - rangePct / 100)).toFixed(6))
+    lowerPct && entryPriceUsd > 0
+      ? Number((entryPriceUsd * Math.max(0.01, 1 - lowerPct / 100)).toFixed(6))
       : undefined;
   const upperPriceUsd =
-    rangePct && entryPriceUsd > 0
-      ? Number((entryPriceUsd * (1 + rangePct / 100)).toFixed(6))
+    upperPct && entryPriceUsd > 0
+      ? Number((entryPriceUsd * (1 + upperPct / 100)).toFixed(6))
       : undefined;
 
-  const capitalUsd = Math.max(
-    ...steps.map((s) => s.amountUsd),
-    steps[0]?.amountUsd ?? 0
+  const pipelineCapital = computePipelineTotalUsdcRequired(
+    config.steps.map((step) => ({
+      step,
+      live: { amountUsd: resolvedAmounts[step.id]?.amountUsd ?? step.amountUsd },
+    }))
   );
+  const capitalUsd =
+    pipelineCapital > 0
+      ? pipelineCapital
+      : Math.max(...steps.map((s) => s.amountUsd), steps[0]?.amountUsd ?? 0);
 
   return {
     id,

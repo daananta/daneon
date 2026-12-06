@@ -80,6 +80,25 @@ const fin = (v: number | undefined, fallback: number): number =>
 export const CLMM_REF_CONC_20PCT = 2 / (2 - Math.sqrt(0.8) - Math.sqrt(1 / 1.2));
 export const CLMM_APR_SMOOTH_CAP = 260;
 
+/**
+ * Exact scale-invariant Uniswap V3 / Orca Whirlpool / Raydium CLMM initial base-token
+ * capital share w_base(d, u) for range [P0*(1 - lowerPct/100), P0*(1 + upperPct/100)]:
+ *   w_base = (1 - 1/sqrt(1 + u)) / ((1 - 1/sqrt(1 + u)) + (1 - sqrt(1 - d)))
+ * Even for symmetric +-30%, w_base = 42.94% (NOT 50%).
+ */
+export function computeClmmBaseWeight(
+  lowerPct: number,
+  upperPct: number,
+): number {
+  const d = Math.min(0.95, Math.max(0.005, Math.abs(lowerPct) / 100));
+  const u = Math.min(5.0, Math.max(0.005, Math.abs(upperPct) / 100));
+  const baseUnit = 1 - 1 / Math.sqrt(1 + u);
+  const quoteUnit = 1 - Math.sqrt(1 - d);
+  const total = baseUnit + quoteUnit;
+  if (!Number.isFinite(total) || total <= 1e-12) return 0.5;
+  return baseUnit / total;
+}
+
 export function computeClmmSmoothEffectiveApr(params: {
   spotPrice: number;
   lowerPrice: number;
@@ -234,29 +253,50 @@ function computeBorrowLiquidation(input: QuantMathInput): QuantMathResult {
   const usdToVnd = pos(input.usdToVnd, 25_400);
 
   const collateralUsd = collateralQty * price;
+  const borrowCostUsd = debtUsd * (borrowAprPct / 100) * (horizonDays / 365);
+  const horizonDebtUsd = debtUsd + borrowCostUsd;
   const ltvPct = collateralUsd > 0 ? (debtUsd / collateralUsd) * 100 : 0;
+  const horizonLtvPct = collateralUsd > 0 ? (horizonDebtUsd / collateralUsd) * 100 : 0;
   const healthFactor = debtUsd > 0 ? (collateralUsd * liqThreshold) / debtUsd : 999;
+  const horizonHealthFactor =
+    horizonDebtUsd > 0 ? (collateralUsd * liqThreshold) / horizonDebtUsd : 999;
   const liquidationPriceUsd =
     collateralQty > 0 && liqThreshold > 0 ? debtUsd / (collateralQty * liqThreshold) : 0;
+  const horizonLiquidationPriceUsd =
+    collateralQty > 0 && liqThreshold > 0
+      ? horizonDebtUsd / (collateralQty * liqThreshold)
+      : 0;
   const safetyDropBufferPct =
     price > 0 ? ((price - liquidationPriceUsd) / price) * 100 : 0;
-  const borrowCostUsd = debtUsd * (borrowAprPct / 100) * (horizonDays / 365);
-  const yieldEarnedUsd = debtUsd * (yieldAprPct / 100) * (horizonDays / 365);
+  const horizonSafetyDropBufferPct =
+    price > 0 ? ((price - horizonLiquidationPriceUsd) / price) * 100 : 0;
+  const isLiquidated = healthFactor < 1 || horizonHealthFactor < 1;
   const livingWithdrawalsUsd = monthlyWithdrawalUsd * (horizonDays / 30);
+  const yieldEarnedUsd = debtUsd * (yieldAprPct / 100) * (horizonDays / 365);
   const netCarryUsd = yieldEarnedUsd - borrowCostUsd - livingWithdrawalsUsd;
   const netCarryVnd = netCarryUsd * usdToVnd;
+  const bufferSummary =
+    horizonSafetyDropBufferPct >= 0
+      ? `-${r2(horizonSafetyDropBufferPct)}% drop buffer`
+      : `LIQUIDATION WARNING (${r2(Math.abs(horizonSafetyDropBufferPct))}% underwater)`;
 
   return {
     mode: "borrow_liquidation",
-    summary: `Collateral $${r2(collateralUsd)} vs Debt $${r2(debtUsd)}: HF ${r2(healthFactor)}, Liq Price $${r2(liquidationPriceUsd)} (-${r2(safetyDropBufferPct)}% buffer), ${horizonDays}d net carry $${r2(netCarryUsd)}.`,
+    summary: `Collateral $${r2(collateralUsd)} vs Debt $${r2(debtUsd)} (${horizonDays}d w/ interest $${r2(horizonDebtUsd)}): Spot HF ${r2(healthFactor)}, ${horizonDays}d HF ${r2(horizonHealthFactor)}, Liq Price $${r2(horizonLiquidationPriceUsd)} (${bufferSummary}), ${horizonDays}d net carry $${r2(netCarryUsd)}.`,
     metrics: {
       collateralUsd: r2(collateralUsd),
       debtUsd: r2(debtUsd),
+      horizonDebtUsd: r2(horizonDebtUsd),
       ltvPct: r2(ltvPct),
+      horizonLtvPct: r2(horizonLtvPct),
       liquidationThresholdPct: r2(liqThreshold * 100),
       healthFactor: r4(healthFactor),
+      horizonHealthFactor: r4(horizonHealthFactor),
       liquidationPriceUsd: r4(liquidationPriceUsd),
+      horizonLiquidationPriceUsd: r4(horizonLiquidationPriceUsd),
       safetyDropBufferPct: r2(safetyDropBufferPct),
+      horizonSafetyDropBufferPct: r2(horizonSafetyDropBufferPct),
+      isLiquidated: isLiquidated ? 1 : 0,
       borrowCostUsd: r2(borrowCostUsd),
       yieldEarnedUsd: r2(yieldEarnedUsd),
       livingWithdrawalsUsd: r2(livingWithdrawalsUsd),
@@ -264,9 +304,11 @@ function computeBorrowLiquidation(input: QuantMathInput): QuantMathResult {
       netCarryVnd: Math.round(netCarryVnd),
     },
     formulasUsed: [
-      "healthFactor = (collateralUsd * liqThreshold) / debtUsd",
-      "liquidationPrice = debtUsd / (collateralQty * liqThreshold)",
+      "horizonDebt = debtUsd + debtUsd * (borrowAprPct / 100) * (horizonDays / 365)",
+      "horizonHealthFactor = (collateralUsd * liqThreshold) / horizonDebt",
+      "horizonLiquidationPrice = horizonDebt / (collateralQty * liqThreshold)",
       "safetyDropBufferPct = (spotPrice - liquidationPrice) / spotPrice * 100",
+      "horizonSafetyDropBufferPct = (spotPrice - horizonLiquidationPrice) / spotPrice * 100",
       "netCarry = yieldEarned - borrowCost - livingWithdrawals",
     ],
   };
@@ -367,12 +409,57 @@ function computeSpotLpSplit(input: QuantMathInput): QuantMathResult {
   const slRatio = slPrice / spotPrice;
 
   const spotTpValueUsd = spotCapitalUsd * tpRatio;
-  const lpTpValueUsd = lpCapitalUsd * Math.sqrt(tpRatio) + lpFeesUsd;
+  const spotSlValueUsd = spotCapitalUsd * slRatio;
+
+  // Use exact piecewise CLMM V3 valuation when LP range bounds are specified; V2 sqrt(ratio) only for full-range
+  const hasClmmBounds =
+    input.rangeMinPct !== undefined ||
+    input.rangeMaxPct !== undefined ||
+    input.lowerPrice !== undefined ||
+    input.upperPrice !== undefined;
+
+  let lpTpPrincipalUsd: number;
+  let lpSlPrincipalUsd: number;
+  let lpTpInRange = true;
+  let lpSlInRange = true;
+
+  if (hasClmmBounds && lpCapitalUsd > 0) {
+    const pa = pos(
+      input.lowerPrice,
+      spotPrice * Math.max(1 + fin(input.rangeMinPct, -20) / 100, 0.05),
+    );
+    const pb = pos(
+      input.upperPrice,
+      spotPrice * Math.max(1 + fin(input.rangeMaxPct, 20) / 100, 1.05),
+    );
+    const lower = Math.min(pa, spotPrice * 0.99);
+    const upper = Math.max(pb, spotPrice * 1.01);
+    const sqrtP0 = Math.sqrt(spotPrice);
+    const sqrtPa = Math.sqrt(lower);
+    const sqrtPb = Math.sqrt(upper);
+    const L =
+      lpCapitalUsd /
+      Math.max(sqrtP0 - sqrtPa + spotPrice * (1 / sqrtP0 - 1 / sqrtPb), 1e-9);
+    const valV3 = (p: number) =>
+      p <= lower
+        ? L * (1 / sqrtPa - 1 / sqrtPb) * p
+        : p >= upper
+          ? L * (sqrtPb - sqrtPa)
+          : L * (2 * Math.sqrt(p) - sqrtPa - p / sqrtPb);
+    lpTpPrincipalUsd = valV3(tpPrice);
+    lpSlPrincipalUsd = valV3(slPrice);
+    lpTpInRange = tpPrice > lower && tpPrice < upper;
+    lpSlInRange = slPrice > lower && slPrice < upper;
+  } else {
+    lpTpPrincipalUsd = lpCapitalUsd * Math.sqrt(tpRatio);
+    lpSlPrincipalUsd = lpCapitalUsd * Math.sqrt(slRatio);
+  }
+
+  const lpTpValueUsd = lpTpPrincipalUsd + (lpTpInRange ? lpFeesUsd : lpFeesUsd * 0.35);
   const combinedTpValueUsd = spotTpValueUsd + lpTpValueUsd;
   const combinedTpPnlUsd = combinedTpValueUsd - totalCapitalUsd;
 
-  const spotSlValueUsd = spotCapitalUsd * slRatio;
-  const lpSlValueUsd = lpCapitalUsd * Math.sqrt(slRatio) + lpFeesUsd * 0.5;
+  const lpSlValueUsd = lpSlPrincipalUsd + (lpSlInRange ? lpFeesUsd : lpFeesUsd * 0.35);
   const combinedSlValueUsd = spotSlValueUsd + lpSlValueUsd;
   const combinedSlPnlUsd = combinedSlValueUsd - totalCapitalUsd;
 

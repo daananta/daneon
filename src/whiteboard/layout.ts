@@ -1,5 +1,6 @@
 import { graphlib, layout as dagreLayout } from "@dagrejs/dagre";
 import { computeExecutionQuality } from "@/lib/quant";
+import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
 import type { SolanaPool } from "@/lib/types";
 import type {
   CustomCalcConfig,
@@ -565,10 +566,14 @@ export function evaluateCustomCalc(
   const optimalHalfRangePct = Math.round(clampNum(10 + (60 - maxOorRiskPct) * 0.42, 8, 42));
   const minRatio = Math.max(1 - optimalHalfRangePct / 100, 0.25);
   const maxRatio = 1 + optimalHalfRangePct / 100;
-  const sqrtRatio = Math.sqrt(minRatio / maxRatio);
-  const efficiency = clampNum(1 / Math.max(1 - sqrtRatio, 0.1), 1, 6.2);
+  const clmmSmooth = computeClmmSmoothEffectiveApr({
+    spotPrice: 1,
+    lowerPrice: minRatio,
+    upperPrice: maxRatio,
+    baseAprPct,
+  });
   const inRangeFraction = clampNum(1 - maxOorRiskPct / 100, 0.35, 0.95);
-  const effectiveFeeAprPct = clampNum(baseAprPct * efficiency * inRangeFraction, 6, 360);
+  const effectiveFeeAprPct = clampNum(clmmSmooth.effectiveAprPct * inRangeFraction, 2, 260);
 
   const requiredCapitalUsd = Math.round(
     (targetMonthlyFee * 12) / (effectiveFeeAprPct / 100)
@@ -600,7 +605,7 @@ export function evaluateCustomCalc(
         tone: "positive",
       },
     ],
-    detailLine: `Goal $${targetMonthlyFee.toLocaleString("en-US")}/mo at ≤${maxOorRiskPct}% OOR risk (Base APR ${baseAprPct.toFixed(1)}%, ${efficiency.toFixed(1)}x eff)`,
+    detailLine: `Goal $${targetMonthlyFee.toLocaleString("en-US")}/mo at ≤${maxOorRiskPct}% OOR risk (Base APR ${baseAprPct.toFixed(1)}%, ${clmmSmooth.rawConcentration.toFixed(1)}x eff)`,
   };
 }
 

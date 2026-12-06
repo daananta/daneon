@@ -12,6 +12,8 @@ export interface VerdictChecklistCardProps {
   verdict: PreTradeVerdictSummary;
   effectiveRiskAmountUsd: number;
   hasValidOrderAmount: boolean;
+  isBuySide?: boolean;
+  quoteSymbol?: string;
   liveImpactPct: number | null;
   intelError: boolean;
   onRetryIntel: () => void;
@@ -21,6 +23,8 @@ export function VerdictChecklistCard({
   verdict,
   effectiveRiskAmountUsd,
   hasValidOrderAmount,
+  isBuySide = true,
+  quoteSymbol = "USDC",
   liveImpactPct,
   intelError,
   onRetryIntel,
@@ -158,26 +162,42 @@ export function VerdictChecklistCard({
 
       {/* Inline 1-Row Risk Readout synced to Order Size & Live Jupiter Impact */}
       <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-        <UiTooltip
-          content={t(
-            `Ước tính mức lỗ nếu giá giảm 20% với lệnh $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")}`,
-            `Estimated loss if price drops 20% on a $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")} order`,
-          )}
-          side="top"
-        >
-          <span className="cursor-help text-[var(--ink-muted)]">
-            {t("Nếu giảm 20%:", "-20% drop:")}{" "}
-            <span
-              className={`font-semibold ${
-                hasValidOrderAmount ? "text-down" : "text-zinc-400"
-              }`}
-            >
-              {formattedMaxLoss}
+        {!isBuySide && quoteSymbol === "USDC" ? (
+          <span className="text-[var(--ink-muted)]">
+            {t("Thoát về USDC:", "Exiting to USDC:")}{" "}
+            <span className="font-semibold text-up">
+              {t("Chốt tiền mặt", "Cash exit")}
             </span>
           </span>
-        </UiTooltip>
+        ) : (
+          <UiTooltip
+            content={
+              hasValidOrderAmount
+                ? t(
+                    `Ước tính mức lỗ nếu giá giảm 20% với lệnh $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")}`,
+                    `Estimated loss if price drops 20% on a $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")} order`,
+                  )
+                : t(
+                    "Nhập số tiền lệnh để tính mức lỗ khi giảm 20%",
+                    "Enter an order amount to estimate -20% downside loss",
+                  )
+            }
+            side="top"
+          >
+            <span className="cursor-help text-[var(--ink-muted)]">
+              {t("Nếu giảm 20%:", "-20% drop:")}{" "}
+              <span
+                className={`font-semibold ${
+                  hasValidOrderAmount ? "text-down" : "text-zinc-400"
+                }`}
+              >
+                {formattedMaxLoss}
+              </span>
+            </span>
+          </UiTooltip>
+        )}
         <span className="text-[var(--ink-muted)]">
-          {t("Trượt giá thật:", "Live Slippage:")}{" "}
+          {t("Ảnh hưởng giá:", "Price Impact:")}{" "}
           <span
             className={`font-semibold ${
               liveImpactPct === null

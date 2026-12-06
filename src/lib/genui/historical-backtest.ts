@@ -27,6 +27,7 @@ export interface HistoricalBacktestWidgetInput {
   source?: string;
   capitalVar?: string;
   rangeVar?: string;
+  defaultRangePct?: number;
   lowerRangeVar?: string;
   upperRangeVar?: string;
   baseAprVar?: string;
@@ -34,6 +35,7 @@ export interface HistoricalBacktestWidgetInput {
   lpWeightVar?: string;
   goldShareVar?: string;
   goldShareOfHedge?: number;
+  rebalanceDirection?: "derisk-to-defense" | "deploy-from-stable" | "deploy-from-gold";
   riskyBeforeUsd?: number;
   goldBeforeUsd?: number;
   stableBeforeUsd?: number;
@@ -267,8 +269,12 @@ export function evaluateHistoricalBacktest(
           ),
   );
 
+  const defaultBand =
+    typeof widget.defaultRangePct === "number" && Number.isFinite(widget.defaultRangePct)
+      ? widget.defaultRangePct
+      : finiteOr(scope.rangePct, 15);
   const symRange = clamp(
-    Math.abs(readVar(widget.rangeVar, finiteOr(scope.rangePct, 15))),
+    Math.abs(readVar(widget.rangeVar, defaultBand)),
     5,
     80,
   );
@@ -451,10 +457,33 @@ export function evaluateHistoricalBacktest(
       ? clamp(readVar(widget.goldShareVar, 40) / 100, 0, 1)
       : clamp(widget.goldShareOfHedge ?? 0.4, 0, 1);
 
-    const shiftUsd = r0 * (shiftPct / 100);
-    const rAfter = r0 - shiftUsd;
-    const gAfter = g0 + shiftUsd * goldShare;
-    const sAfter = s0 + shiftUsd * (1 - goldShare);
+    const direction =
+      widget.rebalanceDirection ??
+      (r0 < baseTotal * 0.02 && s0 >= baseTotal * 0.5
+        ? "deploy-from-stable"
+        : r0 < baseTotal * 0.02 && g0 >= baseTotal * 0.5
+          ? "deploy-from-gold"
+          : "derisk-to-defense");
+
+    let rAfter = r0;
+    let gAfter = g0;
+    let sAfter = s0;
+    if (direction === "deploy-from-stable") {
+      const shiftUsd = s0 * (shiftPct / 100);
+      sAfter = s0 - shiftUsd;
+      gAfter = g0 + shiftUsd * goldShare;
+      rAfter = r0 + shiftUsd * (1 - goldShare);
+    } else if (direction === "deploy-from-gold") {
+      const shiftUsd = g0 * (shiftPct / 100);
+      gAfter = g0 - shiftUsd;
+      rAfter = r0 + shiftUsd * (1 - goldShare);
+      sAfter = s0 + shiftUsd * goldShare;
+    } else {
+      const shiftUsd = r0 * (shiftPct / 100);
+      rAfter = r0 - shiftUsd;
+      gAfter = g0 + shiftUsd * goldShare;
+      sAfter = s0 + shiftUsd * (1 - goldShare);
+    }
 
     for (let i = 0; i < daysCount; i += 1) {
       const bar = cleanCandles[i];

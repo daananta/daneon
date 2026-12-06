@@ -316,11 +316,12 @@ export async function runAgentGenUi(
 
     const targetLabel = useDemoPortfolio
       ? isVi
-        ? "Ví Demo $1K"
-        : "Demo $1K Wallet"
+        ? "Ví Demo"
+        : "Demo Wallet"
       : targetAddress === TOLY_WALLET_ADDRESS
         ? "toly.sol"
-        : targetAddress === "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+        : targetAddress === "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM" ||
+            targetAddress === "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
           ? "Binance Vault"
           : targetAddress
             ? `${targetAddress.slice(0, 4)}…${targetAddress.slice(-4)}`
@@ -336,7 +337,9 @@ export async function runAgentGenUi(
       fetchSolanaPools("", "top-solana").catch(() => ({ pools: [] as SolanaPool[] })),
     ]);
 
-    const isStableTreasury = report.riskyBeforeUsd < report.totalValueUsd * 0.02;
+    const isStableTreasury =
+      report.riskyBeforeUsd < report.totalValueUsd * 0.02 &&
+      report.stableBeforeUsd >= report.totalValueUsd * 0.5;
     const paxgPool =
       rwaPoolsRes.pools.find(
         (p) =>
