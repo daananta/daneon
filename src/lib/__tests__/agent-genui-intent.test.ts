@@ -16,15 +16,19 @@ import {
   runDataFirstLocalFallback,
 } from "@/lib/genui/heuristics";
 import {
+  classifyOutOfScopeOrInvalidPrompt,
   isGenUiModificationPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
   shouldRouteToGenUiUpdate,
 } from "@/lib/genui/intent";
+import { runAgentGenUi } from "@/lib/agent-genui";
+import { localizeGenUiSpecForLocale } from "@/lib/genui/localize-spec";
 import { extractJsonObject } from "@/lib/genui/llm-planner";
 import { materializeActionPlan } from "@/lib/genui/materialize";
 import {
   buildClmmLpVsHodlSpec,
+  buildMultiPoolLossBudgetSpec,
   buildQuickVerdictGenUiSpec,
   buildWalletPortfolioStressSpec,
   detectBespokeGenUiFallback,
@@ -710,5 +714,149 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
     });
     expect(extractJsonObject("not json at all")).toBeNull();
     expect(extractJsonObject("   ")).toBeNull();
+  });
+
+  it("classifies EVM addresses, invalid mints, and off-topic chatter without false positives", () => {
+    expect(
+      classifyOutOfScopeOrInvalidPrompt("0x1234567890abcdef1234567890abcdef12345678")
+    ).toBe("evm-address");
+    expect(
+      classifyOutOfScopeOrInvalidPrompt("kiểm tra ví 0x1234567890abcdef1234567890abcdef12345678")
+    ).toBe("evm-address");
+    expect(classifyOutOfScopeOrInvalidPrompt("NOT_A_VALID_MINT_12345!!!")).toBe(
+      "invalid-address"
+    );
+    expect(
+      classifyOutOfScopeOrInvalidPrompt("check mint NOT_A_VALID_MINT_12345!!!")
+    ).toBe("invalid-address");
+    expect(
+      classifyOutOfScopeOrInvalidPrompt("Hôm nay trời mưa ăn phở bò hay bún chả ngon hơn? 🍜🚀")
+    ).toBe("off-topic");
+    expect(
+      classifyOutOfScopeOrInvalidPrompt("What is the weather in Tokyo today?")
+    ).toBe("off-topic");
+
+    // In-scope trading / Solana prompts must NEVER trigger the guardrail
+    expect(
+      classifyOutOfScopeOrInvalidPrompt("Vào $500 SOL ngay lúc này có an toàn không?")
+    ).toBeNull();
+    expect(
+      classifyOutOfScopeOrInvalidPrompt("So11111111111111111111111111111111111111112")
+    ).toBeNull();
+    expect(classifyOutOfScopeOrInvalidPrompt("Phẫu thuật ví toly.sol")).toBeNull();
+    expect(classifyOutOfScopeOrInvalidPrompt("Compare general market mood")).toBeNull();
+    expect(classifyOutOfScopeOrInvalidPrompt("Thêm thanh trượt slippage", true)).toBeNull();
+  });
+
+  it("handles adversarial off-topic, invalid mint, and EVM prompts without spawning tabs or borrowing mathAudit", async () => {
+    const existingSpec = buildQuickVerdictGenUiSpec({
+      pool: MOCK_SOL_POOL,
+      evidence: EMPTY_EVIDENCE,
+      capitalUsd: 500,
+      isVi: true,
+    });
+    const existingGraph: WhiteboardGraphState = {
+      nodes: [
+        {
+          id: "node_pool_root",
+          kind: "pool-root",
+          title: "SOL / USDC",
+          poolAddress: MOCK_SOL_POOL.address,
+          params: { ...DEFAULT_NODE_PARAMS },
+        },
+        {
+          id: "node_genui_1",
+          kind: "genui-app",
+          title: "Phán quyết nhanh SOL",
+          poolAddress: MOCK_SOL_POOL.address,
+          params: { ...DEFAULT_NODE_PARAMS },
+          genUiApp: existingSpec,
+        },
+      ],
+      edges: [{ id: "e1", source: "node_pool_root", target: "node_genui_1" }],
+    };
+
+    for (const badPrompt of [
+      "Hôm nay trời mưa ăn phở bò hay bún chả ngon hơn? 🍜🚀",
+      "NOT_A_VALID_MINT_12345!!!",
+      "0x1234567890abcdef1234567890abcdef12345678",
+    ]) {
+      const res = await runAgentGenUi({
+        prompt: badPrompt,
+        currentGraph: existingGraph,
+        activePoolAddress: MOCK_SOL_POOL.address,
+        locale: "vi",
+      });
+      expect(res.newlyAddedNodeIds).toEqual([]);
+      expect(res.nextGraph.nodes).toHaveLength(existingGraph.nodes.length);
+      expect(res.mathAudit).toBeNull();
+      expect(res.verdictChecklist).toBeNull();
+      expect(res.reply).not.toContain("Verified default KPIs");
+      expect(res.reply.length).toBeGreaterThan(20);
+    }
+  });
+
+  it("bidirectionally localizes the 3-Strategy Loss-Budget Desk without leaving untranslated Vietnamese in EN mode", () => {
+    const viSpec = buildMultiPoolLossBudgetSpec({
+      scan: {
+        scannedCount: 18,
+        filteredOutCount: 3,
+        jupiterSlippagePct: 0.12,
+        ohlcvSource: "coingecko-pro",
+        solCandles90d: [
+          { t: 1700000000, d: "D1", c: 152, h: 155, l: 148 },
+          { t: 1700086400, d: "D2", c: 158, h: 160, l: 150 },
+          { t: 1700172800, d: "D3", c: 162, h: 165, l: 155 },
+        ],
+        goldCandles90d: [],
+        primaryCrypto: {
+          pool: MOCK_SOL_POOL,
+          category: "crypto-major",
+          sigmaAnnualPct: 72,
+          maxDrawdown90dPct: -24,
+          smoothAprWidePct: 32,
+          smoothAprMidPct: 54,
+          smoothAprTightPct: 86,
+        },
+        secondaryCrypto: null,
+        equityRwa: null,
+        goldRwa: {
+          pool: {
+            ...MOCK_SOL_POOL,
+            address: "pool_paxg_test",
+            name: "PAXG / USDC",
+            baseSymbol: "PAXG",
+          },
+          category: "rwa-gold",
+          sigmaAnnualPct: 14,
+          maxDrawdown90dPct: -6,
+          smoothAprWidePct: 5,
+          smoothAprMidPct: 8,
+          smoothAprTightPct: 12,
+        },
+      },
+      capitalUsd: 3000,
+      maxLossUsd: 300,
+      horizonDays: 30,
+      isVi: true,
+    });
+
+    const enSpec = localizeGenUiSpecForLocale(viSpec, "en");
+    const serializedEn = JSON.stringify({
+      badge: enSpec.badge,
+      subtitle: enSpec.subtitle,
+      notes: enSpec.notes,
+      inputs: enSpec.inputs.map((i) => ({ label: i.label, unit: i.unit })),
+      widgets: enSpec.widgets,
+    });
+    expect(serializedEn).not.toMatch(/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i);
+    expect(enSpec.badge).toBe("3-Strategy Loss-Budget Desk");
+    expect(serializedEn).toContain("Crash Price Loss (-30%, ex-fees)");
+    expect(serializedEn).toContain("3-Option Net PnL Across Shocks (incl. LP fees)");
+    expect(enSpec.notes).toContain("Live CoinGecko Pro scan");
+
+    const backToVi = localizeGenUiSpecForLocale(enSpec, "vi");
+    expect(backToVi.badge).toBe("Bàn 3 Chiến Lược · Ngân Sách Lỗ");
+    expect(backToVi.notes).toContain("Dữ liệu live CoinGecko Pro");
   });
 });

@@ -41,6 +41,8 @@ import {
   formatEditableQuantity,
   formatUtcShortDate,
   KNOWN_MINT_DECIMALS,
+  MIN_DEMO_BUY_USD,
+  MIN_DEMO_SELL_USD,
   QUOTE_REFRESH_INTERVAL_SEC,
   SOL_MINT,
   USDC_MINT,
@@ -116,6 +118,11 @@ export function TerminalRightStats({
     value: string;
   }>({ mint: "", value: "" });
   const [sellInputUnit, setSellInputUnit] = useState<"token" | "usd">("token");
+  const sellToggleAnchorRef = useRef<{
+    mint: string;
+    tokenInput: string;
+    usdInput: string;
+  } | null>(null);
   const [slippageBps, setSlippageBps] = useState<number>(
     DEFAULT_SWAP_SETTINGS.slippageBps,
   );
@@ -450,6 +457,20 @@ export function TerminalRightStats({
     isBuySide &&
     activeQuoteAsset === "USDC" &&
     parsedBuyAmount > paperWallet.usdcBalance + 1e-4;
+  const isDemoDustBuy =
+    swapMode === "demo" &&
+    isBuySide &&
+    activeQuoteAsset === "USDC" &&
+    parsedBuyAmount > 0 &&
+    parsedBuyAmount < MIN_DEMO_BUY_USD;
+  const isDemoDustSell =
+    swapMode === "demo" &&
+    !isBuySide &&
+    Boolean(heldActivePosition && heldActivePosition.amount > 0) &&
+    parsedSellAmount > 0 &&
+    parsedSellAmount < (heldActivePosition?.amount ?? 0) - 1e-6 &&
+    activeLivePriceUsd > 0 &&
+    parsedSellAmount * activeLivePriceUsd < MIN_DEMO_SELL_USD;
   const isRealBuyOverBalance =
     swapMode === "real" &&
     isBuySide &&
@@ -954,14 +975,28 @@ export function TerminalRightStats({
     const nextUnit: "token" | "usd" = sellInputUnit === "token" ? "usd" : "token";
     setSellInputUnit(nextUnit);
     if (sellAmountInput && activeLivePriceUsd > 0) {
+      const anchor = sellToggleAnchorRef.current;
       if (nextUnit === "usd") {
         const tokenQty = parsePositiveDecimal(sellAmountInput, 1_000_000_000);
         if (tokenQty > 0) {
-          setSellAmountInput(formatEditableQuantity(tokenQty * activeLivePriceUsd, 2));
+          const usdStr = formatEditableQuantity(tokenQty * activeLivePriceUsd, 2);
+          sellToggleAnchorRef.current = {
+            mint: baseMint,
+            tokenInput: sellAmountInput,
+            usdInput: usdStr,
+          };
+          setSellAmountInput(usdStr);
         }
+      } else if (
+        anchor &&
+        anchor.mint === baseMint &&
+        anchor.usdInput === sellAmountInput
+      ) {
+        setSellAmountInput(anchor.tokenInput);
       } else {
         const usdVal = parsePositiveDecimal(sellAmountInput, 1_000_000);
         if (usdVal > 0) {
+          sellToggleAnchorRef.current = null;
           setSellAmountInput(
             formatEditableQuantity(
               usdVal / activeLivePriceUsd,
@@ -1069,6 +1104,7 @@ export function TerminalRightStats({
         <VerdictChecklistCard
           verdict={verdict}
           effectiveRiskAmountUsd={effectiveRiskAmountUsd}
+          hasValidOrderAmount={activeInputAmountUi > 0}
           liveImpactPct={liveJupiterImpactPct}
           intelError={Boolean(intelError)}
           onRetryIntel={() => void intelQuery.refetch()}
@@ -1099,6 +1135,7 @@ export function TerminalRightStats({
             isBuyNegativeInput={isBuyNegativeInput}
             isBuyOverBalance={isBuyOverBalance}
             isDemoBuyOverBalance={isDemoBuyOverBalance}
+            isDemoDustBuy={isDemoDustBuy}
             isRealBuyOverBalance={isRealBuyOverBalance}
             effectiveBuyBalance={effectiveBuyBalance}
             demoUsdcBalance={paperWallet.usdcBalance}
@@ -1113,6 +1150,7 @@ export function TerminalRightStats({
             isSellNegativeInput={isSellNegativeInput}
             isSellOverBalance={isSellOverBalance}
             isDemoSellOverBalance={isDemoSellOverBalance}
+            isDemoDustSell={isDemoDustSell}
             isRealSellOverBalance={isRealSellOverBalance}
             isDemoZeroSellBalance={isDemoZeroSellBalance}
             hasHeldDemoPosition={Boolean(heldActivePosition)}

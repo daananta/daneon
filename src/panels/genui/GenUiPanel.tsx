@@ -178,7 +178,7 @@ export function GenUiPanel({
           )}
         </div>
 
-        <div className="nodrag nopan flex shrink-0 items-center gap-1">
+        <div className="nodrag nopan flex min-w-0 shrink-0 items-center gap-1">
           {onApplyAmountToSwap && primaryCapitalUsd !== null && (
             <UiTooltip
               content={t(
@@ -197,16 +197,19 @@ export function GenUiPanel({
                     swapTargetSymbol
                   );
                 }}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent @[420px]:px-2"
               >
                 <ArrowRightLeft
                   className="h-3 w-3 shrink-0 text-accent"
                   aria-hidden="true"
                 />
                 <span className="whitespace-nowrap font-mono tabular-nums">
-                  {t(
-                    `Đổi $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}${swapTargetSymbol ? ` ${swapTargetSymbol}` : ""}`,
-                    `Swap $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}${swapTargetSymbol ? ` ${swapTargetSymbol}` : ""}`
+                  <span className="hidden @[480px]:inline">
+                    {t("Đổi ", "Swap ")}
+                  </span>
+                  {`$${Math.round(primaryCapitalUsd).toLocaleString("en-US")}`}
+                  {swapTargetSymbol && (
+                    <span className="hidden @[560px]:inline">{` ${swapTargetSymbol}`}</span>
                   )}
                 </span>
               </button>
@@ -220,13 +223,13 @@ export function GenUiPanel({
                 e.stopPropagation();
                 onOpenExecutionFlow();
               }}
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-accent/45 bg-accent/10 px-2 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/15 hover:text-zinc-50"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-accent/45 bg-accent/10 px-1.5 text-[11px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/15 hover:text-zinc-50 @[420px]:px-2"
             >
               <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden whitespace-nowrap @[460px]:inline">
+              <span className="hidden whitespace-nowrap @[520px]:inline">
                 {t("Mô phỏng luồng", "Simulate Flow")}
               </span>
-              <span className="whitespace-nowrap @[460px]:hidden">
+              <span className="hidden whitespace-nowrap @[440px]:inline @[520px]:hidden">
                 {t("Luồng", "Flow")}
               </span>
             </button>

@@ -10,10 +10,10 @@ import {
   MIN_SLIPPAGE_BPS,
   parsePositiveDecimal,
   PRIORITY_FEE_TIERS,
-  sanitizeDecimalInput,
   SLIPPAGE_PRESETS_BPS,
   type PriorityFeeTier,
 } from "@/lib/swap-utils";
+import { sanitizePositiveSwapInput } from "./helpers";
 
 export interface SwapSettingsPopoverProps {
   open: boolean;
@@ -51,6 +51,20 @@ export function SwapSettingsPopover({
   const slippageLabel = formatSlippageBpsLabel(slippageBps);
   const isHighSlippage = slippageBps >= 500;
   const isLowSlippage = slippageBps < 10;
+  const trimmedCustom = customSlippageInput.trim();
+  const isNegativeCustom = trimmedCustom.startsWith("-");
+  const parsedCustomNum = trimmedCustom !== "" && !isNegativeCustom ? Number(trimmedCustom) : NaN;
+  const isZeroCustom =
+    trimmedCustom !== "" &&
+    !isNegativeCustom &&
+    Number.isFinite(parsedCustomNum) &&
+    parsedCustomNum === 0;
+  const isBelowMinCustom =
+    trimmedCustom !== "" &&
+    !isNegativeCustom &&
+    Number.isFinite(parsedCustomNum) &&
+    parsedCustomNum > 0 &&
+    parsedCustomNum < MIN_SLIPPAGE_BPS / 100;
   const activePriorityTierMeta =
     PRIORITY_FEE_TIERS.find((tier) => tier.id === priorityFeeTier) ??
     PRIORITY_FEE_TIERS[0];
@@ -146,7 +160,13 @@ export function SwapSettingsPopover({
             >
               {t("Tự nhập (0.05% – 50%)", "Custom (0.05% – 50%)")}
             </label>
-            <div className="mt-1 flex items-center gap-1.5 rounded-[var(--radius-control)] border border-zinc-700/85 bg-surface-0 px-2 py-1.5 transition-colors hover:border-zinc-500 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30">
+            <div
+              className={`mt-1 flex items-center gap-1.5 rounded-[var(--radius-control)] border bg-surface-0 px-2 py-1.5 transition-colors ${
+                isNegativeCustom || isZeroCustom
+                  ? "border-down/75 ring-1 ring-down/25"
+                  : "border-zinc-700/85 hover:border-zinc-500 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30"
+              }`}
+            >
               <input
                 id="daneon-custom-slippage"
                 type="text"
@@ -157,7 +177,16 @@ export function SwapSettingsPopover({
                 value={customSlippageInput}
                 placeholder={String(slippageBps / 100)}
                 onChange={(e) => {
-                  const clean = sanitizeDecimalInput(e.target.value);
+                  const clean = sanitizePositiveSwapInput(e.target.value);
+                  if (clean.startsWith("-")) {
+                    onChangeCustomSlippage(clean, null);
+                    return;
+                  }
+                  const rawNum = clean !== "" ? Number(clean) : NaN;
+                  if (Number.isFinite(rawNum) && rawNum > MAX_SLIPPAGE_BPS / 100) {
+                    onChangeCustomSlippage("50", MAX_SLIPPAGE_BPS);
+                    return;
+                  }
                   const pct = parsePositiveDecimal(clean, 50);
                   const nextBps =
                     pct > 0
@@ -168,8 +197,22 @@ export function SwapSettingsPopover({
                       : null;
                   onChangeCustomSlippage(clean, nextBps);
                 }}
+                onBlur={() => {
+                  if (isNegativeCustom || isZeroCustom) {
+                    onChangeCustomSlippage("", null);
+                  } else if (isBelowMinCustom) {
+                    onChangeCustomSlippage("0.05", MIN_SLIPPAGE_BPS);
+                  }
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") onOpenChange(false);
+                  if (e.key === "Enter") {
+                    if (isNegativeCustom || isZeroCustom) {
+                      onChangeCustomSlippage("", null);
+                    } else if (isBelowMinCustom) {
+                      onChangeCustomSlippage("0.05", MIN_SLIPPAGE_BPS);
+                    }
+                    onOpenChange(false);
+                  }
                 }}
                 className="nodrag nopan min-w-0 flex-1 bg-transparent font-mono text-xs font-semibold tabular-nums text-white placeholder:text-zinc-500 outline-none focus:outline-none focus-visible:outline-none"
               />
@@ -177,6 +220,29 @@ export function SwapSettingsPopover({
                 %
               </span>
             </div>
+            {(isNegativeCustom || isZeroCustom) && (
+              <p
+                role="alert"
+                data-testid="slippage-custom-error"
+                className="mt-1.5 rounded border border-down/35 bg-down/10 px-2 py-1 text-[11px] leading-snug text-red-200"
+              >
+                {t(
+                  "Trượt giá hợp lệ phải từ 0.05% đến 50% (không chấp nhận 0% hoặc số âm).",
+                  "Slippage must be between 0.05% and 50% (0% and negative values rejected).",
+                )}
+              </p>
+            )}
+            {isBelowMinCustom && (
+              <p
+                data-testid="slippage-clamped-notice"
+                className="mt-1.5 rounded border border-amber-400/25 bg-amber-400/10 px-2 py-1 text-[11px] leading-snug text-amber-200"
+              >
+                {t(
+                  "Đã tự giới hạn ở mức tối thiểu 0.05%.",
+                  "Automatically clamped to minimum 0.05%.",
+                )}
+              </p>
+            )}
           </div>
 
           {isLowSlippage && (

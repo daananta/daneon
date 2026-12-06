@@ -1433,7 +1433,7 @@ export function buildMultiPoolLossBudgetSpec(
             positiveWhen: "gt0",
           },
           {
-            label: isVi ? "Lỗ kịch bản sập -30%" : "Stress Loss (-30%)",
+            label: isVi ? "Lỗ giá khi sập -30% (chưa phí)" : "Crash Price Loss (-30%, ex-fees)",
             formula: "balCrashLossUsd",
             format: "usd_signed",
             positiveWhen: "gt0",
@@ -1548,8 +1548,8 @@ export function buildMultiPoolLossBudgetSpec(
       {
         type: "scenario-table",
         title: isVi
-          ? "So sánh Lãi/Lỗ ròng 3 Phương án theo cú sốc thị trường"
-          : "3-Option Net PnL Across Market Shocks",
+          ? "So sánh Lãi/Lỗ ròng 3 Phương án (đã gồm phí LP)"
+          : "3-Option Net PnL Across Shocks (incl. LP fees)",
         rowVar: "shockPct",
         rowValues: [-40, -30, -15, 0, 25],
         rowLabel: isVi ? "Sốc giá" : "Shock",

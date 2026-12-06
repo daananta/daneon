@@ -389,6 +389,92 @@ export function shouldRouteToGenUiUpdate(
   );
 }
 
+export type OutOfScopeOrInvalidReason = "evm-address" | "invalid-address" | "off-topic";
+
+const SOLANA_DOMAIN_SIGNAL_RE =
+  /(?:^|[\s,.;:!?()[\]{}"'\/\-])(?:solana|crypto|defi|token|coin|memecoin|meme|altcoin|stablecoin|pool|dex|amm|clmm|lp|swap|jupiter|raydium|orca|meteora|kamino|marginfi|drift|jito|phantom|solflare|coingecko|geckoterminal|birdeye|dexscreener|axiom|mint|burn|rug|honeypot|freeze|authority|token-?2022|slippage|liquidity|tvl|volume|vol|apr|apy|yield|fee|fees|ohlcv|candle|chart|backtest|monte\s*carlo|dca|hodl|spot|long|short|perp|leverage|borrow|ltv|liquidation|stop[\s-]?loss|take[\s-]?profit|pnl|roi|drawdown|volatility|sigma|beta|hedge|shield|rwa|gold|stock|stocks|equity|wallet|portfolio|balance|holdings|rebalance|whale|catalyst|spike|verdict|risk|safe|safety|audit|scan|strategy|strategies|option|options|micro[\s-]?app|slider|formula|calculator|vnd|usd|usdc|usdt|btc|eth|sol|market|price|buy|sell|trade|trading|order|capital|profit|loss|crash|shock|pump|dump|moonbag|dip|depeg|arb|arbitrage|compare|branch|fork|reset|workspace|tab|daneon|rsi|holders|tranche|ladder|twap|split|route|routing|x-?ray|nến|biểu\s*đồ|trượt\s*giá|thanh\s*khoản|phí|đòn\s*bẩy|vay|thanh\s*lý|cắt\s*lỗ|chốt\s*lời|phòng\s*vệ|phòng\s*thủ|khiên|vàng|cổ\s*phiếu|ví|danh\s*mục|số\s*dư|tái\s*cân\s*bằng|cá\s*voi|cá\s*mập|phán\s*quyết|rủi\s*ro|an\s*toàn|kiểm\s*tra|quét|chiến\s*lược|phương\s*án|thanh\s*trượt|công\s*thức|bảng\s*tính|thị\s*trường|giá|mua|bán|giao\s*dịch|lệnh|vốn|lỗ|lãi|sập|sốc|bắt\s*đáy|đu\s*đỉnh|về\s*bờ|kẹp\s*hàng|gỡ\s*lỗ|so\s*sánh|nhánh|rải|rổ|đồng|kèo|vào\s+tiền|xuống\s+tiền|dòng\s+tiền|lọt\s+khung|văng\s+khung|chi\s+tiêu|sinh\s+hoạt|tiền\s+mặt|biến\s+động|lệch\s+giá|chênh\s+lệch|lịch\s+sử|đột\s+biến|tích\s+lũy|gom|xả|phẫu\s+thuật|phân\s+tích)(?:$|[\s,.;:!?()[\]{}"'\/\-])/i;
+
+/**
+ * Guards the AI chat against EVM 0x addresses, malformed/garbage mint strings,
+ * and completely off-topic non-financial chatter so the agent replies politely
+ * without spawning unrelated quant tabs or fabricating math audits.
+ */
+export function classifyOutOfScopeOrInvalidPrompt(
+  prompt: string,
+  isGenUiEdit = false,
+): OutOfScopeOrInvalidReason | null {
+  if (isGenUiEdit) return null;
+  const trimmed = prompt.trim();
+  if (!trimmed || trimmed.startsWith("/")) return null;
+
+  // 1. EVM hex address (0x + 40 hex chars, or truncated 0x hex token) without a valid Solana pubkey/ticker
+  const strippedEvm = trimmed.replace(/\b0x[a-fA-F0-9]{10,64}\b/g, " ");
+  const hasValidSolanaPubkey = /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(strippedEvm);
+  const hasValidSolDomain = /\b[a-z0-9-]{2,}\.sol\b/i.test(strippedEvm);
+  if (
+    /\b0x[a-fA-F0-9]{40}\b/.test(trimmed) &&
+    !hasValidSolanaPubkey &&
+    !hasValidSolDomain &&
+    !extractTargetTokenSymbol(strippedEvm)
+  ) {
+    return "evm-address";
+  }
+
+  // 2. Malformed / invalid mint or wallet address pasted directly or with a short check prefix
+  const singleToken = !/\s/.test(trimmed) ? trimmed : null;
+  const prefixedCandidate = trimmed.match(
+    /^(?:(?:kiểm\s*tra|check|inspect|audit|soi|tìm|phân\s*tích|xem|tra|scan)\s+)?(?:(?:mint|token|coin|pool|địa\s*chỉ|address|ví|wallet)\s*[:=]?\s*)?([^\s]{10,})$/i,
+  )?.[1];
+  const candidateToken = singleToken ?? prefixedCandidate ?? null;
+  if (
+    candidateToken &&
+    !hasValidSolanaPubkey &&
+    !hasValidSolDomain &&
+    !/^https?:\/\//i.test(candidateToken) &&
+    !extractTargetTokenSymbol(candidateToken)
+  ) {
+    if (/^0x[a-fA-F0-9]{6,}$/i.test(candidateToken)) {
+      return "evm-address";
+    }
+    const hasInvalidAddrChars = /[^1-9A-HJ-NP-Za-km-z]/.test(candidateToken);
+    const looksLikeMalformedIdentifier =
+      /(?:not_?a_?valid|invalid|fake|bad).*(?:mint|addr|address|wallet|token|pool)/i.test(
+        candidateToken,
+      ) ||
+      (candidateToken.length >= 12 &&
+        /[0-9_!@#$%^&*+=~`|\\<>?]/.test(candidateToken) &&
+        hasInvalidAddrChars) ||
+      (singleToken !== null &&
+        candidateToken.length >= 16 &&
+        /^[A-Za-z0-9_!@#$%^&*.-]+$/.test(candidateToken));
+    if (looksLikeMalformedIdentifier) {
+      return "invalid-address";
+    }
+  }
+
+  // 3. Completely off-topic / non-financial chatter (no Solana/DeFi/trading/quant/numeric signals)
+  if (
+    isMultiPoolStrategyPrompt(trimmed) ||
+    isWalletSurgeryPrompt(trimmed) ||
+    isHistoricalBacktestPrompt(trimmed) ||
+    isQuickVerdictPrompt(trimmed) ||
+    isUnleveragedLpVsHodlPrompt(trimmed) ||
+    isGenUiModificationPrompt(trimmed) ||
+    hasValidSolanaPubkey ||
+    hasValidSolDomain ||
+    extractTargetTokenSymbol(trimmed) !== null ||
+    extractCompareSymbolsFromPrompt(trimmed).length > 0 ||
+    /\$\s*\d/.test(trimmed) ||
+    /\d\s*%/.test(trimmed) ||
+    /\b\d+k\b/i.test(trimmed) ||
+    SOLANA_DOMAIN_SIGNAL_RE.test(trimmed)
+  ) {
+    return null;
+  }
+
+  return "off-topic";
+}
+
 export function customCalcTitleForMode(mode: CustomCalcConfig["mode"]): string {
   if (mode === "bag-recovery") return "Bag Recovery vs DCA Solver";
   if (mode === "rwa-weekend-arb") return "RWA TradFi Spread Solver";

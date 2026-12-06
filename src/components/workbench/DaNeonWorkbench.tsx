@@ -1986,7 +1986,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   return (
     <div className="flex h-dvh w-screen flex-col overflow-hidden bg-surface-0 text-zinc-100">
       {/* Ultra-Clean 3-Zone Top Bar (44px) */}
-      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-1 px-2.5">
+      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-1 px-2 min-[900px]:gap-2 min-[900px]:px-2.5">
         {/* Zone 1 (Left): Brand + Coin Picker (⌘K) */}
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex shrink-0 items-center gap-1.5">
@@ -2025,12 +2025,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         {/* Zone 2 (Center HERO): Inline Quick-Ask / Generative UI Command Bar + Slash Autocomplete */}
         <div
           ref={quickAskWrapRef}
-          className="relative flex min-w-0 flex-1 justify-center"
+          className="relative hidden min-w-0 flex-1 justify-center min-[900px]:flex"
         >
           <form
             data-testid="topbar-quick-ask"
             onSubmit={handleQuickAskSubmit}
-            className="flex h-8 w-full max-w-[560px] items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 pl-2.5 pr-1 transition focus-within:border-border-focus"
+            className="flex h-8 w-full min-w-0 max-w-[560px] items-center gap-2 overflow-hidden rounded-[var(--radius-control)] border border-border bg-surface-2 pl-2.5 pr-1 transition focus-within:border-border-focus"
           >
             <Sparkles
               className="h-3.5 w-3.5 shrink-0 text-accent"
@@ -2150,7 +2150,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </div>
 
         {/* Zone 3 (Right): VI | EN | Wallet | ✨ AI Toggle */}
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 min-[900px]:gap-2">
           <div
             role="group"
             aria-label={t("Chọn ngôn ngữ", "Select language")}

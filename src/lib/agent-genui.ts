@@ -27,6 +27,7 @@ import {
 import { formatUsdCompact } from "@/lib/format";
 import { fetchSolanaPools } from "@/lib/coingecko";
 import {
+  classifyOutOfScopeOrInvalidPrompt,
   isGenUiModificationPrompt,
   isHistoricalBacktestPrompt,
   isMultiPoolStrategyPrompt,
@@ -64,6 +65,7 @@ export type {
 };
 export {
   buildExecutionFlowFromGenUi,
+  classifyOutOfScopeOrInvalidPrompt,
   evaluatePreTradeVerdict,
   extractParamOverrides,
   extractTargetTokenSymbol,
@@ -189,6 +191,51 @@ export async function runAgentGenUi(
 
   const isGenUiEdit = shouldRouteToGenUiUpdate(prompt, currentGraph);
 
+  // Input Guardrail: reject EVM 0x addresses, malformed mint strings, and off-topic chatter
+  // politely in the user's active locale without spawning tabs or attaching stale math audits.
+  const outOfScopeReason = classifyOutOfScopeOrInvalidPrompt(prompt, isGenUiEdit);
+  if (outOfScopeReason) {
+    const isVi = resolvedIsVi;
+    const reply =
+      outOfScopeReason === "evm-address"
+        ? isVi
+          ? "Địa chỉ bắt đầu bằng `0x...` thuộc mạng EVM (Ethereum/Base/Arbitrum), không phải địa chỉ Solana. DaNeon chỉ hỗ trợ token mint, pool và ví chuẩn Solana Base58 (32–44 ký tự) hoặc tên miền `.sol` (ví dụ `toly.sol`)."
+          : "Addresses starting with `0x...` belong to EVM networks (Ethereum/Base/Arbitrum), not Solana. DaNeon only supports Solana Base58 mints, pools, and wallets (32–44 characters) or `.sol` domains (e.g. `toly.sol`)."
+        : outOfScopeReason === "invalid-address"
+          ? isVi
+            ? "Chuỗi bạn vừa nhập không phải địa chỉ mint, pool hay ví Solana Base58 hợp lệ (địa chỉ Solana dài 32–44 ký tự Base58, không chứa ký tự đặc biệt hay `0/O/I/l`). Hãy dán đúng địa chỉ Solana hoặc nhập mã token như `SOL`, `JUP`, `PAXG`, `NVDAx`."
+            : "That input is not a valid Solana Base58 mint, pool, or wallet address (Solana addresses are 32–44 Base58 characters without special symbols or `0/O/I/l`). Paste a valid Solana address or try a ticker such as `SOL`, `JUP`, `PAXG`, or `NVDAx`."
+          : isVi
+            ? "Mình là trợ lý giao dịch & phân tích định lượng Solana (DaNeon), nên không hỗ trợ các câu hỏi ngoài chủ đề tài chính/crypto. Bạn có thể nhờ mình kiểm tra an toàn token Solana, so sánh 3 chiến lược LP + RWA, backtest 90 ngày, hoặc phẫu thuật Ví Demo nhé!"
+            : "I'm DaNeon, a Solana trading and quantitative DeFi assistant, so I can't answer off-topic questions. Ask me to run a pre-trade safety verdict on a Solana token, compare 3 LP + RWA strategies, run a 90-day backtest, or audit your Demo wallet!";
+
+    const followUpPrompts = isVi
+      ? [
+          "Vào $500 SOL ngay lúc này có an toàn không?",
+          "Tôi có $3,000, không muốn lỗ quá $300 nếu thị trường sập -30% — đề xuất 3 phương án",
+          "Phẫu thuật Ví Demo của tôi và tái cân bằng sang PAXG",
+        ]
+      : [
+          "Is entering $500 SOL right now safe?",
+          "I have $3,000 and max loss $300 on a -30% crash — propose 3 options",
+          "Audit my Demo Wallet and rebalance into PAXG",
+        ];
+
+    return {
+      action: "mutate_params",
+      reply,
+      toolTrace: [],
+      followUpPrompts,
+      newlyAddedNodeIds: [],
+      nextGraph: currentGraph,
+      plannerSource: "local",
+      sessionId: session.sessionId,
+      llmCallsUsed: 0,
+      mathAudit: null,
+      verdictChecklist: null,
+    };
+  }
+
   // Flagship Route 1: AI Multi-Pool Investigator (Crypto + RWA) & 3-Strategy Loss-Budget Comparison
   if (!isGenUiEdit && isMultiPoolStrategyPrompt(prompt)) {
     const isVi = resolvedIsVi;
@@ -244,6 +291,7 @@ export async function runAgentGenUi(
       overrides,
       plannerSource: "local",
       toolTrace: runner.trace,
+      isVi,
     });
     return finalize(materialized, 0);
   }
@@ -374,6 +422,7 @@ export async function runAgentGenUi(
       overrides,
       plannerSource: "local",
       toolTrace: runner.trace,
+      isVi,
     });
     return finalize(materialized, 0);
   }
@@ -462,6 +511,7 @@ export async function runAgentGenUi(
       overrides,
       plannerSource: "local",
       toolTrace: runner.trace,
+      isVi,
     });
     return finalize(materialized, 0);
   }
@@ -478,7 +528,7 @@ export async function runAgentGenUi(
             runner.evidence.pools = [activePoolMeta];
           }
         }
-        const isVi = isVietnamesePrompt(prompt);
+        const isVi = resolvedIsVi;
         const materialized = materializeActionPlan({
           plan: {
             action: "update_genui",
@@ -504,6 +554,7 @@ export async function runAgentGenUi(
           overrides,
           plannerSource: "local",
           toolTrace: runner.trace,
+          isVi,
         });
         return finalize(materialized, llmCallsUsed);
       }
@@ -611,6 +662,7 @@ export async function runAgentGenUi(
         overrides,
         plannerSource: "local",
         toolTrace: runner.trace,
+        isVi,
       });
       return finalize(materialized, llmCallsUsed);
     }
@@ -621,6 +673,7 @@ export async function runAgentGenUi(
       activePoolAddress: effectivePoolAddr,
       runner,
       overrides,
+      isVi: resolvedIsVi,
     });
     return finalize(localResp, llmCallsUsed);
   };
@@ -691,6 +744,7 @@ export async function runAgentGenUi(
       plannerSource: "llm",
       toolTrace: runner.trace,
       mathAuditRepaired: llmRes.repaired,
+      isVi: resolvedIsVi,
     });
     return finalize(materialized, llmRes.llmCallsUsed);
   }

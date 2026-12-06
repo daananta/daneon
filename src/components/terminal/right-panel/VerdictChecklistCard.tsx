@@ -11,6 +11,7 @@ import {
 export interface VerdictChecklistCardProps {
   verdict: PreTradeVerdictSummary;
   effectiveRiskAmountUsd: number;
+  hasValidOrderAmount: boolean;
   liveImpactPct: number | null;
   intelError: boolean;
   onRetryIntel: () => void;
@@ -19,6 +20,7 @@ export interface VerdictChecklistCardProps {
 export function VerdictChecklistCard({
   verdict,
   effectiveRiskAmountUsd,
+  hasValidOrderAmount,
   liveImpactPct,
   intelError,
   onRetryIntel,
@@ -31,7 +33,17 @@ export function VerdictChecklistCard({
   const unsafeFailCount = unsafeChecks.filter((c) => c.status === "fail").length;
   const unsafeWarnCount = unsafeChecks.filter((c) => c.status === "warn").length;
   const hasRiskWarnings = unsafeChecks.length > 0;
-  const maxLossUsd = Math.round(verdict.maxLossUsd);
+  const rawMaxLossUsd = Number.isFinite(verdict.maxLossUsd)
+    ? Math.max(0, verdict.maxLossUsd)
+    : 0;
+  const maxLossUsd = Math.round(rawMaxLossUsd);
+  const formattedMaxLoss = !hasValidOrderAmount
+    ? "—"
+    : rawMaxLossUsd === 0
+      ? "$0"
+      : maxLossUsd === 0
+        ? "<$1"
+        : `-$${maxLossUsd.toLocaleString("en-US")}`;
 
   const isHighRisk = verdictTier === "danger" || unsafeFailCount > 0;
   const isSafeVerdict = verdictTier === "safe" && !hasRiskWarnings;
@@ -205,8 +217,12 @@ export function VerdictChecklistCard({
             <div className="font-sans text-[11px] text-zinc-400">
               {t("Nếu giảm 20%", "On -20% drop")}
             </div>
-            <div className="mt-0.5 text-sm font-semibold text-down">
-              -${maxLossUsd.toLocaleString("en-US")}
+            <div
+              className={`mt-0.5 text-sm font-semibold ${
+                hasValidOrderAmount ? "text-down" : "text-zinc-400"
+              }`}
+            >
+              {formattedMaxLoss}
             </div>
           </div>
         </UiTooltip>

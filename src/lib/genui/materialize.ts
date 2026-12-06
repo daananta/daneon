@@ -305,10 +305,11 @@ function extractPrimaryMathAudit(
   nodes: WhiteboardNodeItem[],
   newlyAddedNodeIds: string[],
 ): GenUiMathAudit | null {
+  if (newlyAddedNodeIds.length === 0) return null;
   const idSet = new Set(newlyAddedNodeIds);
   for (let i = nodes.length - 1; i >= 0; i -= 1) {
     const n = nodes[i];
-    if (n.kind === "genui-app" && n.genUiApp?.mathAudit && (idSet.size === 0 || idSet.has(n.id))) {
+    if (n.kind === "genui-app" && n.genUiApp?.mathAudit && idSet.has(n.id)) {
       return n.genUiApp.mathAudit;
     }
   }
@@ -338,10 +339,11 @@ function appendVerifiedKpiSummary(
   isQuickVerdict = false,
 ): string {
   const conciseReply = condenseReplyIfBloated(reply, isQuickVerdict);
+  if (newlyAddedNodeIds.length === 0) return conciseReply;
   const idSet = new Set(newlyAddedNodeIds);
   const genUiNode = [...nodes]
     .reverse()
-    .find((n) => n.kind === "genui-app" && n.genUiApp && (idSet.size === 0 || idSet.has(n.id)));
+    .find((n) => n.kind === "genui-app" && n.genUiApp && idSet.has(n.id));
   if (!genUiNode?.genUiApp) return conciseReply;
   const marketCtx = buildEvidenceMarketContext(evidence, evidence.primaryPool);
   const evaluated = evaluateGenUiApp(genUiNode.genUiApp, genUiNode.genUiValues, marketCtx);
@@ -368,6 +370,7 @@ export function materializeActionPlan(params: {
   plannerSource: "llm" | "local";
   toolTrace: AgentToolStep[];
   mathAuditRepaired?: boolean;
+  isVi?: boolean;
 }): AgentGenUiResponse {
   const {
     plan,
@@ -381,7 +384,7 @@ export function materializeActionPlan(params: {
     mathAuditRepaired = false,
   } = params;
 
-  const isVi = isVietnamesePrompt(prompt);
+  const isVi = params.isVi ?? isVietnamesePrompt(prompt);
   const resolvedPoolAddress =
     evidence.primaryPool?.address ||
     activePoolAddress ||
@@ -800,6 +803,29 @@ export function materializeActionPlan(params: {
 
     let specsToAppend = effectiveNewNodes.filter((s) => s.kind !== "pool-root").slice(0, 2);
     if (specsToAppend.length === 0) {
+      if (
+        plannerSource === "llm" &&
+        !promptGenUiFallback &&
+        !promptCustomCalc &&
+        !asksNewAnalyticalAngle &&
+        plan.reply.trim().length > 0
+      ) {
+        const followUpPrompts =
+          plan.followUpPrompts && plan.followUpPrompts.length >= 2
+            ? plan.followUpPrompts.slice(0, 3)
+            : buildDynamicFollowUpPrompts(currentGraph, resolvedSymbol, baseParams.capitalUsd, isVi);
+        return {
+          action: "mutate_params",
+          reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt),
+          toolTrace,
+          followUpPrompts,
+          newlyAddedNodeIds: [],
+          nextGraph: currentGraph,
+          plannerSource,
+          mathAudit: null,
+          verdictChecklist: null,
+        };
+      }
       if (promptGenUiFallback) {
         specsToAppend = [
           {

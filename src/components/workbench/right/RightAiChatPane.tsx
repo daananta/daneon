@@ -101,16 +101,34 @@ function isHarnessMathAudit(val: unknown): val is HarnessMathAudit {
   );
 }
 
+function createUniqueTurnId(prefix: "u" | "a", seq: number): string {
+  return `${prefix}-${Date.now().toString(36)}-${seq}`;
+}
+
 function extractMathAuditFromPayload(
   payload: Partial<WhiteboardPlanResponse>
 ): HarnessMathAudit | null {
+  if (payload.mathAudit === null) {
+    return null;
+  }
   if (isHarnessMathAudit(payload.mathAudit)) {
     return payload.mathAudit;
   }
+  const newlyAdded = Array.isArray(payload.newlyAddedNodeIds)
+    ? payload.newlyAddedNodeIds.filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0
+      )
+    : [];
+  if (newlyAdded.length === 0) {
+    return null;
+  }
+  const idSet = new Set(newlyAdded);
   const nodes = payload.nextGraph?.nodes;
   if (Array.isArray(nodes)) {
     for (let i = nodes.length - 1; i >= 0; i--) {
-      const app = nodes[i]?.genUiApp as
+      const node = nodes[i];
+      if (!node || !idSet.has(node.id)) continue;
+      const app = node.genUiApp as
         | (Record<string, unknown> & { mathAudit?: unknown })
         | undefined;
       if (app && isHarnessMathAudit(app.mathAudit)) {
@@ -290,9 +308,22 @@ export function RightAiChatPane({
                 typeof item.text === "string" &&
                 typeof item.timestamp === "string"
             );
-            if (validTurns.length > 0) {
-              turnSeqRef.current = validTurns.length + 10;
-              setTurns(validTurns.slice(-16));
+            const seenTurnIds = new Set<string>();
+            const dedupedTurns: PlannerTurn[] = [];
+            let maxSeq = 0;
+            for (const item of validTurns) {
+              if (seenTurnIds.has(item.id)) continue;
+              seenTurnIds.add(item.id);
+              dedupedTurns.push(item);
+              const tailMatch = item.id.match(/(\d+)$/);
+              if (tailMatch) {
+                const n = Number(tailMatch[1]);
+                if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+              }
+            }
+            if (dedupedTurns.length > 0) {
+              turnSeqRef.current = Math.max(maxSeq, dedupedTurns.length) + 10;
+              setTurns(dedupedTurns.slice(-16));
             }
           }
         }
@@ -378,7 +409,7 @@ export function RightAiChatPane({
       );
       turnSeqRef.current += 1;
       const uTurn: PlannerTurn = {
-        id: `u-${turnSeqRef.current}`,
+        id: createUniqueTurnId("u", turnSeqRef.current),
         role: "user",
         text: prompt,
         timestamp: nowTime,
@@ -417,7 +448,7 @@ export function RightAiChatPane({
 
       turnSeqRef.current += 1;
       const aTurn: PlannerTurn = {
-        id: `a-${turnSeqRef.current}`,
+        id: createUniqueTurnId("a", turnSeqRef.current),
         role: "assistant",
         text: typeof outcome === "string" && outcome.trim() ? outcome : fallbackReply,
         textVi: replyVi,
@@ -443,7 +474,7 @@ export function RightAiChatPane({
 
     turnSeqRef.current += 1;
     const userTurn: PlannerTurn = {
-      id: `u-${turnSeqRef.current}`,
+      id: createUniqueTurnId("u", turnSeqRef.current),
       role: "user",
       text: prompt,
       timestamp: new Date().toLocaleTimeString(
@@ -669,7 +700,7 @@ export function RightAiChatPane({
 
       turnSeqRef.current += 1;
       const aiTurn: PlannerTurn = {
-        id: `a-${turnSeqRef.current}`,
+        id: createUniqueTurnId("a", turnSeqRef.current),
         role: "assistant",
         text: result.reply,
         toolTrace: mergedTrace,

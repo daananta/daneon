@@ -16,6 +16,8 @@ export const SOL_SWAP_PRESETS = [0.5, 1, 5, 10] as const;
 export const PAPER_BUY_PRESETS = [100, 200, 500] as const;
 export const SELL_PCT_PRESETS = [25, 50, 75, 100] as const;
 export const QUOTE_REFRESH_INTERVAL_SEC = 15;
+export const MIN_DEMO_BUY_USD = 1;
+export const MIN_DEMO_SELL_USD = 0.01;
 
 export interface SolanaIntelPayload {
   coingecko?: TokenSafetyIntel | null;

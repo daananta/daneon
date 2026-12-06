@@ -12,7 +12,12 @@ import { useLanguage } from "@/lib/i18n";
 import type { JupiterLiveQuote } from "@/lib/solana-onchain";
 import type { PriorityFeeTier } from "@/lib/swap-utils";
 import type { TradingMode } from "@/store/workbenchStore";
-import { formatEditableQuantity, type SwapStatusNotice } from "./helpers";
+import {
+  formatEditableQuantity,
+  MIN_DEMO_BUY_USD,
+  MIN_DEMO_SELL_USD,
+  type SwapStatusNotice,
+} from "./helpers";
 import { JupiterQuoteCard } from "./JupiterQuoteCard";
 import { SwapAmountInputCard } from "./SwapAmountInputCard";
 
@@ -36,6 +41,7 @@ export interface JupiterSwapFormProps {
   isBuyNegativeInput: boolean;
   isBuyOverBalance: boolean;
   isDemoBuyOverBalance: boolean;
+  isDemoDustBuy: boolean;
   isRealBuyOverBalance: boolean;
   effectiveBuyBalance: number | null;
   demoUsdcBalance: number;
@@ -52,6 +58,7 @@ export interface JupiterSwapFormProps {
   isSellNegativeInput: boolean;
   isSellOverBalance: boolean;
   isDemoSellOverBalance: boolean;
+  isDemoDustSell: boolean;
   isRealSellOverBalance: boolean;
   isDemoZeroSellBalance: boolean;
   hasHeldDemoPosition: boolean;
@@ -115,6 +122,7 @@ export function JupiterSwapForm({
   isBuyNegativeInput,
   isBuyOverBalance,
   isDemoBuyOverBalance,
+  isDemoDustBuy,
   isRealBuyOverBalance,
   effectiveBuyBalance,
   demoUsdcBalance,
@@ -129,6 +137,7 @@ export function JupiterSwapForm({
   isSellNegativeInput,
   isSellOverBalance,
   isDemoSellOverBalance,
+  isDemoDustSell,
   isRealSellOverBalance,
   isDemoZeroSellBalance,
   hasHeldDemoPosition,
@@ -276,6 +285,27 @@ export function JupiterSwapForm({
               "Số lượng phải lớn hơn 0 (không chấp nhận số âm)",
               "Amount must be greater than 0 (negative values rejected)",
             )}
+          </span>
+        </div>
+      )}
+
+      {/* Inline dust-order guard in Demo Mode (prevents phantom 0-balance rows) */}
+      {((isBuySide && isDemoDustBuy) || (!isBuySide && isDemoDustSell)) && (
+        <div
+          role="alert"
+          data-testid="swap-dust-order-error"
+          className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-amber-400/40 bg-amber-400/12 px-2.5 py-1.5 text-[11px] text-amber-200"
+        >
+          <span className="leading-snug">
+            {isBuySide
+              ? t(
+                  `Lệnh Demo tối thiểu $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
+                  `Minimum Demo buy is $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
+                )
+              : t(
+                  `Giá trị bán tối thiểu $${MIN_DEMO_SELL_USD.toFixed(2)} (hoặc chọn Max để bán hết)`,
+                  `Minimum sell value is $${MIN_DEMO_SELL_USD.toFixed(2)} (or click Max to sell all)`,
+                )}
           </span>
         </div>
       )}
@@ -552,11 +582,13 @@ export function JupiterSwapForm({
                 disabled={
                   !canSimulateSwap ||
                   paperExecuting ||
-                  (isBuySide && (parsedBuyAmount <= 0 || isDemoBuyOverBalance)) ||
+                  (isBuySide &&
+                    (parsedBuyAmount <= 0 || isDemoBuyOverBalance || isDemoDustBuy)) ||
                   (!isBuySide &&
                     (!hasHeldDemoPosition ||
                       parsedSellAmount <= 0 ||
-                      isDemoSellOverBalance))
+                      isDemoSellOverBalance ||
+                      isDemoDustSell))
                 }
                 onClick={() => onExecutePaperTrade(false)}
                 className={`nodrag nopan inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -578,9 +610,14 @@ export function JupiterSwapForm({
                     {isBuySide
                       ? isDemoBuyOverBalance
                         ? t("Không đủ USDC", "Insufficient USDC")
-                        : parsedBuyAmount <= 0
-                          ? t("Nhập số tiền USDC", "Enter USDC amount")
-                          : t(`Mua ${baseSymbol}`, `Buy ${baseSymbol}`)
+                        : isDemoDustBuy
+                          ? t(
+                              `Tối thiểu $${MIN_DEMO_BUY_USD.toFixed(0)} USDC`,
+                              `Min $${MIN_DEMO_BUY_USD.toFixed(0)} USDC`,
+                            )
+                          : parsedBuyAmount <= 0
+                            ? t("Nhập số tiền USDC", "Enter USDC amount")
+                            : t(`Mua ${baseSymbol}`, `Buy ${baseSymbol}`)
                       : isDemoZeroSellBalance
                         ? t(`Chưa có ${baseSymbol}`, `No ${baseSymbol} held`)
                         : isDemoSellOverBalance

@@ -51,10 +51,11 @@ export async function runDataFirstLocalFallback(params: {
   activePoolAddress: string;
   runner: AgentToolRunner;
   overrides: ExtractedOverrides;
+  isVi?: boolean;
 }): Promise<AgentGenUiResponse> {
   const { prompt, currentGraph, activePoolAddress, runner, overrides } = params;
   const lower = prompt.toLowerCase();
-  const isVi = isVietnamesePrompt(prompt);
+  const isVi = params.isVi ?? isVietnamesePrompt(prompt);
   const capitalUsd =
     overrides.capitalUsd ??
     currentGraph.nodes[0]?.params.capitalUsd ??
@@ -251,6 +252,7 @@ export async function runDataFirstLocalFallback(params: {
       overrides,
       plannerSource: "local",
       toolTrace: runner.trace,
+      isVi,
     });
   }
 
@@ -277,6 +279,7 @@ export async function runDataFirstLocalFallback(params: {
         overrides,
         plannerSource: "local",
         toolTrace: runner.trace,
+        isVi,
       });
     }
 
@@ -349,6 +352,7 @@ export async function runDataFirstLocalFallback(params: {
         overrides,
         plannerSource: "local",
         toolTrace: runner.trace,
+        isVi,
       });
     }
 
@@ -395,6 +399,7 @@ export async function runDataFirstLocalFallback(params: {
         overrides,
         plannerSource: "local",
         toolTrace: runner.trace,
+        isVi,
       });
     }
 
@@ -469,6 +474,7 @@ export async function runDataFirstLocalFallback(params: {
       overrides,
       plannerSource: "local",
       toolTrace: runner.trace,
+      isVi,
     });
   }
 
@@ -568,6 +574,7 @@ export async function runDataFirstLocalFallback(params: {
       overrides,
       plannerSource: "local",
       toolTrace: runner.trace,
+      isVi,
     });
   }
 
@@ -612,6 +619,7 @@ export async function runDataFirstLocalFallback(params: {
       overrides,
       plannerSource: "local",
       toolTrace: runner.trace,
+      isVi,
     });
   }
 
@@ -655,6 +663,7 @@ export async function runDataFirstLocalFallback(params: {
       overrides,
       plannerSource: "local",
       toolTrace: runner.trace,
+      isVi,
     });
   }
 
@@ -790,5 +799,6 @@ export async function runDataFirstLocalFallback(params: {
     overrides,
     plannerSource: "local",
     toolTrace: runner.trace,
+    isVi,
   });
 }

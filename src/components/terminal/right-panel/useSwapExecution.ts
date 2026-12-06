@@ -20,6 +20,8 @@ import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import type { PriorityFeeTier } from "@/lib/swap-utils";
 import type { LiveTradeRecord } from "@/store/workbenchStore";
 import {
+  MIN_DEMO_BUY_USD,
+  MIN_DEMO_SELL_USD,
   normalizeSimulateReceipt,
   rawAmountToUi,
   SOL_MINT,
@@ -573,6 +575,15 @@ export function useSwapExecution({
         );
         return;
       }
+      if (parsedBuyAmount < MIN_DEMO_BUY_USD) {
+        toast.error(
+          t(
+            `Lệnh Demo tối thiểu $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
+            `Minimum Demo buy is $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
+          ),
+        );
+        return;
+      }
       if (parsedBuyAmount > paperWallet.usdcBalance + 1e-4) {
         toast.error(
           t(
@@ -608,6 +619,22 @@ export function useSwapExecution({
           t(
             `Nhập số lượng bán hợp lệ (tối đa ${heldActivePosition.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol})`,
             `Enter a valid sell quantity (max ${heldActivePosition.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol})`,
+          ),
+        );
+        return;
+      }
+      const isFullClose =
+        heldActivePosition.amount > 0 &&
+        Math.abs(parsedSellAmount - heldActivePosition.amount) <= 1e-6;
+      if (
+        !isFullClose &&
+        activeLivePriceUsd > 0 &&
+        parsedSellAmount * activeLivePriceUsd < MIN_DEMO_SELL_USD
+      ) {
+        toast.error(
+          t(
+            `Giá trị bán tối thiểu $${MIN_DEMO_SELL_USD.toFixed(2)} (hoặc chọn Max để đóng hết vị thế)`,
+            `Minimum sell value is $${MIN_DEMO_SELL_USD.toFixed(2)} (or click Max to close position)`,
           ),
         );
         return;
