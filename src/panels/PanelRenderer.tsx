@@ -28,6 +28,7 @@ export interface PanelRendererProps {
   onOpenExecutionFlow?: (nodeId: string) => void;
   onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
   onRunPrompt?: (prompt: string) => void;
+  onOpenPortfolio?: () => void;
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;
   onOpenWalletConnect?: () => void;
@@ -53,6 +54,8 @@ export function PanelRenderer({
   onFocusNode,
   onOpenExecutionFlow,
   onApplyAmountToSwap,
+  onRunPrompt,
+  onOpenPortfolio,
   walletAddress,
   walletProvider,
   onOpenWalletConnect,
@@ -114,6 +117,7 @@ export function PanelRenderer({
     case "genui-app":
       return (
         <GenUiPanel
+          node={node}
           title={node.title}
           spec={node.genUiApp}
           values={node.genUiValues ?? {}}
@@ -141,6 +145,11 @@ export function PanelRenderer({
             onOpenExecutionFlow ? () => onOpenExecutionFlow(node.id) : undefined
           }
           onApplyAmountToSwap={onApplyAmountToSwap}
+          onRunPrompt={onRunPrompt}
+          onOpenPortfolio={onOpenPortfolio}
+          walletAddress={walletAddress}
+          walletProvider={walletProvider}
+          onOpenWalletConnect={onOpenWalletConnect}
           headerActions={headerActions}
         />
       );
@@ -157,6 +166,7 @@ export function PanelRenderer({
           onOpenWalletConnect={onOpenWalletConnect}
           onFocusNode={onFocusNode}
           onApplyAmountToSwap={onApplyAmountToSwap}
+          onOpenPortfolio={onOpenPortfolio}
         />
       );
 

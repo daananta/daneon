@@ -227,7 +227,6 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const pools = useWorkbenchStore((s) => s.pools);
   const setPools = useWorkbenchStore((s) => s.setPools);
   const activePoolAddress = useWorkbenchStore((s) => s.activePoolAddress);
-  const selectedNodeId = useWorkbenchStore((s) => s.selectedNodeId);
   const setActivePoolAddress = useWorkbenchStore((s) => s.setActivePoolAddress);
   const watchlist = useWorkbenchStore((s) => s.watchlist);
   const toggleWatchlistAddr = useWorkbenchStore((s) => s.toggleWatchlist);
@@ -1984,60 +1983,11 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     [setGraph, requestFocusNode, poolsByAddress, registerExtraPools]
   );
 
-  // Active topbar workspace mode derived from the focused Dockview tab
-  const activeTopMode = useMemo<"trade" | "ai-lab" | "portfolio">(() => {
-    const selected =
-      (selectedNodeId
-        ? graph.nodes.find((n) => n.id === selectedNodeId)
-        : null) ?? graph.nodes[0] ?? null;
-    if (!selected) return "trade";
-    if (selected.kind === "portfolio") return "portfolio";
-    if (selected.kind !== "pool-root" && selected.kind !== "new-tab") {
-      return "ai-lab";
-    }
-    return "trade";
-  }, [graph.nodes, selectedNodeId]);
-
-  const handleSwitchToTradeMode = useCallback(() => {
-    const curState = useWorkbenchStore.getState();
-    const matchingRoot =
-      curState.graph.nodes.find(
-        (n) =>
-          n.kind === "pool-root" &&
-          n.poolAddress === (activePool?.address ?? curState.activePoolAddress)
-      ) ?? curState.graph.nodes.find((n) => n.kind === "pool-root");
-    if (matchingRoot) {
-      requestFocusNode(matchingRoot.id);
-      return;
-    }
-    if (activePool) {
-      handleSelectPrimaryPool(activePool);
-    }
-  }, [activePool, requestFocusNode, handleSelectPrimaryPool]);
-
-  const handleSwitchToAiLabMode = useCallback(() => {
-    const curState = useWorkbenchStore.getState();
-    const latestGenUi = [...curState.graph.nodes]
-      .reverse()
-      .find(
-        (n) =>
-          n.kind === "genui-app" ||
-          n.kind === "execution-flow" ||
-          n.kind === "multi-compare" ||
-          n.kind === "whale-catalyst"
-      );
-    if (latestGenUi) {
-      requestFocusNode(latestGenUi.id);
-      return;
-    }
-    setRightOpen(true);
-  }, [requestFocusNode, setRightOpen]);
-
   return (
     <div className="flex h-dvh w-screen flex-col overflow-hidden bg-surface-0 text-[var(--foreground)]">
-      {/* Crisp 44px Pro Top Bar (DaNeon Mẫu 1 System) */}
+      {/* Crisp 44px Pro Top Bar */}
       <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-2.5 min-[900px]:px-3">
-        {/* Zone 1 (Left): Brand + 3-Mode Switcher (Trade | AI Lab | Portfolio) + Coin Picker (⌘K) */}
+        {/* Zone 1 (Left): Brand + Coin Picker (⌘K) */}
         <div className="flex min-w-0 shrink-0 items-center gap-2">
           <div className="flex shrink-0 items-center gap-1.5">
             <div className="flex h-6 items-center gap-0.5 rounded-[var(--radius-control)] border border-accent-solid/45 bg-accent-solid/20 px-1.5 font-mono leading-none">
@@ -2050,52 +2000,6 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               DaNeon
             </span>
           </div>
-
-          <nav
-            aria-label={t("Chuyển không gian làm việc", "Workspace mode switcher")}
-            data-testid="topbar-mode-switcher"
-            className="hidden h-7 shrink-0 items-center rounded-[var(--radius-control)] border border-border bg-surface-3 p-0.5 text-[11px] font-medium min-[860px]:inline-flex"
-          >
-            <button
-              type="button"
-              data-testid="mode-tab-trade"
-              aria-current={activeTopMode === "trade" ? "page" : undefined}
-              onClick={handleSwitchToTradeMode}
-              className={`inline-flex h-full items-center rounded-[3px] px-2.5 transition-colors ${
-                activeTopMode === "trade"
-                  ? "bg-accent-solid font-semibold text-white"
-                  : "text-zinc-400 hover:text-zinc-100"
-              }`}
-            >
-              {t("Giao dịch", "Trade")}
-            </button>
-            <button
-              type="button"
-              data-testid="mode-tab-ai-lab"
-              aria-current={activeTopMode === "ai-lab" ? "page" : undefined}
-              onClick={handleSwitchToAiLabMode}
-              className={`inline-flex h-full items-center rounded-[3px] px-2.5 transition-colors ${
-                activeTopMode === "ai-lab"
-                  ? "bg-accent-solid font-semibold text-white"
-                  : "text-zinc-400 hover:text-zinc-100"
-              }`}
-            >
-              {t("AI Lab", "AI Lab")}
-            </button>
-            <button
-              type="button"
-              data-testid="mode-tab-portfolio"
-              aria-current={activeTopMode === "portfolio" ? "page" : undefined}
-              onClick={handleOpenPortfolioTab}
-              className={`inline-flex h-full items-center rounded-[3px] px-2.5 transition-colors ${
-                activeTopMode === "portfolio"
-                  ? "bg-accent-solid font-semibold text-white"
-                  : "text-zinc-400 hover:text-zinc-100"
-              }`}
-            >
-              {t("Danh mục", "Portfolio")}
-            </button>
-          </nav>
 
           <CoinPickerDropdown
             activePool={activePool}

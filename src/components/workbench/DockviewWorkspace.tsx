@@ -1638,6 +1638,7 @@ export function DockviewWorkspace({
             onOpenExecutionFlow={onOpenExecutionFlowForNode}
             onApplyAmountToSwap={onApplyAmountToSwap}
             onRunPrompt={onRunPrompt}
+            onOpenPortfolio={onOpenPortfolioTab}
             walletAddress={walletAddress}
             walletProvider={walletProvider}
             onOpenWalletConnect={onOpenWalletConnect}

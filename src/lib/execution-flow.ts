@@ -652,8 +652,33 @@ export function buildExecutionFlowFromGenUi(params: {
   } else if (isPureClmmLp) {
     const lpProtocol = inferLpProtocol(signalText, pool);
     const lpProtoDisplay = getProtocolDisplay(lpProtocol);
-    const halfFormula = capitalVar ? `${capitalVar} * 0.5` : undefined;
-    const halfUsd = evalInScope(halfFormula, scope, roundUsd(defaultCapitalUsd * 0.5, 2_500));
+    const explicitBasePrepVar = pickVar([
+      "solInventoryUsd",
+      "baseInventoryUsd",
+      "baseAllocUsd",
+      "tokenInventoryUsd",
+      "solLegUsd",
+      "baseLegUsd",
+    ]);
+    const explicitBaseUsd = explicitBasePrepVar
+      ? evalInScope(explicitBasePrepVar, scope, 0)
+      : 0;
+    const useExplicitBase =
+      Boolean(explicitBasePrepVar) &&
+      explicitBaseUsd > 0 &&
+      explicitBaseUsd <= defaultCapitalUsd * 1.001;
+    const prepFormula = useExplicitBase
+      ? explicitBasePrepVar
+      : capitalVar
+        ? `${capitalVar} * 0.5`
+        : undefined;
+    const prepUsd = useExplicitBase
+      ? explicitBaseUsd
+      : evalInScope(prepFormula, scope, roundUsd(defaultCapitalUsd * 0.5, 2_500));
+    const prepPct =
+      defaultCapitalUsd > 0
+        ? Math.round((prepUsd / defaultCapitalUsd) * 100)
+        : 50;
     const jupLink = buildStepDeepLink("jupiter", baseMint, poolAddress);
     const lpLink = buildStepDeepLink(lpProtocol, baseMint, poolAddress);
 
@@ -665,16 +690,16 @@ export function buildExecutionFlowFromGenUi(params: {
         id: "step_2_jupiter_prep",
         stepNumber: 2,
         protocol: "jupiter",
-        titleVi: `Đổi 50% USDC → ${baseSymbol} chuẩn bị nạp LP`,
-        titleEn: `Swap 50% USDC → ${baseSymbol} for LP Base Leg`,
-        subtitleVi: `Mô phỏng nhánh swap chuẩn bị tài sản cơ sở trên Jupiter v6`,
-        subtitleEn: `Simulate base-asset acquisition leg on Jupiter v6 before depositing LP`,
+        titleVi: `Đổi ${prepPct}% USDC → ${baseSymbol} chuẩn bị nạp LP`,
+        titleEn: `Swap ${prepPct}% USDC → ${baseSymbol} for LP Base Leg`,
+        subtitleVi: `Đổi đúng phần tài sản cơ sở trên Jupiter v6 (giữ lại phần USDC còn lại để ghép cặp LP)`,
+        subtitleEn: `Acquire exact base-asset leg on Jupiter v6 (keep remaining USDC to pair in LP)`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
         outputSymbol: baseSymbol,
-        amountUsd: halfUsd,
-        ...(halfFormula ? { amountFormula: halfFormula } : {}),
+        amountUsd: prepUsd,
+        ...(prepFormula ? { amountFormula: prepFormula } : {}),
         ...(poolAddress ? { poolAddress } : {}),
         slippageBps: 50,
         ...jupLink,
@@ -781,4 +806,106 @@ export function resolveLiveStepMetrics(
     ...(rangePct !== undefined ? { rangePct } : {}),
     syncedFromGenUi,
   };
+}
+
+export interface ContextualDrillDownAction {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+/**
+ * Generates contextual follow-up chains that carry the trader's current tuned
+ * parameters into a deeper connected GenUI strategy / workflow.
+ */
+export function buildContextualDrillDowns(params: {
+  spec?: GenUiAppSpec;
+  values?: Record<string, number>;
+  pool: SolanaPool | null;
+  flowConfig: ExecutionFlowConfig;
+  isVi: boolean;
+}): ContextualDrillDownAction[] {
+  const { spec, values = {}, pool, flowConfig, isVi } = params;
+  const sym = flowConfig.baseSymbol || pool?.baseSymbol || "SOL";
+
+  let capitalUsd = flowConfig.steps[0]?.amountUsd ?? 5_000;
+  let rangePct: number | null = null;
+  let horizonDays: number | null = null;
+
+  if (spec) {
+    for (const inp of spec.inputs) {
+      const val = values[inp.key] ?? inp.defaultValue;
+      if (!Number.isFinite(val)) continue;
+      if (
+        /capital|budget|entry|equity|portfolio|amount/i.test(inp.key) ||
+        inp.unit === "$" ||
+        inp.unit?.toUpperCase() === "USD"
+      ) {
+        if (val >= 50) capitalUsd = Math.round(val);
+      } else if (/range|band/i.test(inp.key)) {
+        if (val >= 1 && val <= 95) rangePct = Math.round(val);
+      } else if (/day|horizon/i.test(inp.key)) {
+        if (val >= 1) horizonDays = Math.round(val);
+      }
+    }
+  }
+
+  const capText = `$${Math.round(capitalUsd).toLocaleString("en-US")}`;
+  const rangeText = rangePct !== null ? ` ±${rangePct}%` : "";
+  const daysText = horizonDays !== null ? (isVi ? ` trong ${horizonDays} ngày` : ` over ${horizonDays}d`) : "";
+  const protocols = new Set(flowConfig.steps.map((s) => s.protocol));
+  const hasLp =
+    protocols.has("orca") || protocols.has("raydium") || protocols.has("meteora");
+  const hasPaxg = flowConfig.steps.some((s) => s.outputSymbol.toUpperCase() === "PAXG");
+  const hasKamino = protocols.has("kamino");
+
+  const actions: ContextualDrillDownAction[] = [];
+
+  if (!hasPaxg) {
+    actions.push({
+      id: "drill-paxg-hedge",
+      label: isVi ? "+ Phòng vệ Vàng PAXG" : "+ Add PAXG Gold Shield",
+      prompt: isVi
+        ? `Từ kế hoạch ${capText} ${sym}${rangeText}${daysText}, chia thêm 25% sang khiên phòng vệ vàng PAXG và xây chuỗi thực thi nhiều bước.`
+        : `Extend this ${capText} ${sym}${rangeText}${daysText} plan by adding a 25% PAXG gold defensive shield with a multi-step execution pipeline.`,
+    });
+  }
+
+  if (hasLp && flowConfig.steps.length <= 3) {
+    actions.push({
+      id: "drill-spot-lp",
+      label: isVi ? "+ Chia Spot + LP" : "+ Split Spot + LP",
+      prompt: isVi
+        ? `Chia ${capText}: 60% giữ Spot ${sym} + 40% nạp CLMM LP${rangeText}${daysText} để giảm Impermanent Loss, kèm luồng thực thi từng bước.`
+        : `Split ${capText} into 60% Spot ${sym} + 40% CLMM LP${rangeText}${daysText} to cap Impermanent Loss, with a step-by-step execution flow.`,
+    });
+  } else if (!hasLp) {
+    actions.push({
+      id: "drill-clmm-lp",
+      label: isVi ? "+ Mô phỏng CLMM LP" : "+ Model CLMM LP",
+      prompt: isVi
+        ? `Mô phỏng nạp LP ${sym}/USDC vốn ${capText} biên ±15% so với giữ Spot và tạo chuỗi thực thi từng bước.`
+        : `Model ${capText} ${sym}/USDC CLMM LP at ±15% range vs holding Spot with a connected execution pipeline.`,
+    });
+  }
+
+  if (!hasKamino) {
+    actions.push({
+      id: "drill-kamino-stress",
+      label: isVi ? "+ Kiểm tra vay Kamino" : "+ Kamino Leverage Check",
+      prompt: isVi
+        ? `Kiểm tra kịch bản dùng ${capText} ${sym} thế chấp vay trên Kamino Lend, tính giá thanh lý Health Factor và tạo luồng thực thi.`
+        : `Model ${capText} ${sym} collateral borrowing on Kamino Lend with liquidation price, Health Factor, and execution flow.`,
+    });
+  } else {
+    actions.push({
+      id: "drill-jito-stake",
+      label: isVi ? "+ So sánh JitoSOL Stake" : "+ Compare JitoSOL Stake",
+      prompt: isVi
+        ? `So sánh dùng ${capText} staking JitoSOL an toàn với chiến lược đòn bẩy hiện tại và dựng quy trình thực thi.`
+        : `Compare ${capText} JitoSOL liquid staking against this leveraged setup with a step-by-step execution flow.`,
+    });
+  }
+
+  return actions.slice(0, 3);
 }

@@ -19,6 +19,8 @@ import {
   ShieldAlert,
   Sparkles,
   Wallet,
+  Workflow,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -47,6 +49,7 @@ import {
   shortenSolanaAddress,
   type SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
+import { computeStrategyRunLiveStatus } from "@/lib/strategy-runs";
 import type { SolanaPool } from "@/lib/types";
 import { useWorkbenchStore, type LiveTradeRecord } from "@/store/workbenchStore";
 
@@ -110,6 +113,11 @@ export function PortfolioPanel({
   const tradingMode = useWorkbenchStore((s) => s.tradingMode);
   const paperWallet = useWorkbenchStore((s) => s.paperWallet);
   const liveTrades = useWorkbenchStore((s) => s.liveTrades);
+  const strategyRuns = useWorkbenchStore((s) => s.strategyRuns);
+  const graphNodes = useWorkbenchStore((s) => s.graph.nodes);
+  const requestFocusNode = useWorkbenchStore((s) => s.requestFocusNode);
+  const closeStrategyRun = useWorkbenchStore((s) => s.closeStrategyRun);
+  const removeStrategyRun = useWorkbenchStore((s) => s.removeStrategyRun);
   const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
   const resetPaperWalletState = useWorkbenchStore((s) => s.resetPaperWalletState);
 
@@ -144,6 +152,11 @@ export function PortfolioPanel({
     // Strictly scope live trade history to the active wallet address (never leak another wallet's swaps)
     return liveTrades.filter((tr) => tr.walletAddress === walletAddress);
   }, [liveTrades, walletAddress]);
+
+  const filteredStrategyRuns = useMemo(() => {
+    const targetMode = sourceMode === "live" ? "real" : "demo";
+    return strategyRuns.filter((r) => r.tradingMode === targetMode);
+  }, [strategyRuns, sourceMode]);
 
   const handleExportLiveOrdersCsv = () => {
     if (filteredLiveTrades.length === 0) return;
@@ -1128,6 +1141,180 @@ export function PortfolioPanel({
                 </table>
               </div>
             </div>
+
+            {/* Row 3.5: Active Multi-Step Strategy Workflows */}
+            {filteredStrategyRuns.length > 0 && (
+              <div
+                data-testid="portfolio-strategy-workflows"
+                className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
+                  <div className="flex items-center gap-1.5">
+                    <Workflow className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {t(
+                        `Quy trình & Chiến lược đang theo dõi (${filteredStrategyRuns.length})`,
+                        `Tracked Strategy Workflows (${filteredStrategyRuns.length})`
+                      )}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[10.5px] text-zinc-400">
+                    {sourceMode === "demo"
+                      ? t("Đồng bộ ví Demo", "Synced with Demo Wallet")
+                      : t("Đồng bộ Mainnet", "Mainnet Linked")}
+                  </span>
+                </div>
+
+                <div className="divide-y divide-border">
+                  {filteredStrategyRuns.map((run) => {
+                    const livePrice = livePricesByMint[run.baseMint] ?? run.entryPriceUsd;
+                    const liveStatus = computeStrategyRunLiveStatus(run, livePrice);
+                    const linkedNodeExists = Boolean(
+                      run.sourceGenUiNodeId &&
+                        graphNodes.some((n) => n.id === run.sourceGenUiNodeId)
+                    );
+                    const statusBadgeClass =
+                      run.status === "completed"
+                        ? "border-up/35 bg-up/12 text-up"
+                        : run.status === "halted_risk"
+                          ? "border-down/35 bg-down/10 text-down"
+                          : run.status === "closed"
+                            ? "border-border bg-surface-2 text-zinc-400"
+                            : "border-accent-solid/35 bg-accent-solid/12 text-accent";
+                    const statusLabel =
+                      run.status === "completed"
+                        ? t(
+                            `✓ Hoàn tất ${liveStatus.completedSteps}/${liveStatus.totalSteps}`,
+                            `✓ Completed ${liveStatus.completedSteps}/${liveStatus.totalSteps}`
+                          )
+                        : run.status === "halted_risk"
+                          ? t("✗ Dừng an toàn", "✗ Safety Halted")
+                          : run.status === "closed"
+                            ? t("Đã đóng", "Closed")
+                            : t(
+                                `Đang chạy ${liveStatus.completedSteps}/${liveStatus.totalSteps}`,
+                                `In Progress ${liveStatus.completedSteps}/${liveStatus.totalSteps}`
+                              );
+
+                    return (
+                      <div
+                        key={run.id}
+                        data-testid={`portfolio-workflow-run-${run.id}`}
+                        className="flex flex-col gap-2 px-3 py-2.5 text-[11px]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <span className="truncate font-semibold text-zinc-100">
+                              {isVi ? run.titleVi : run.titleEn}
+                            </span>
+                            <span
+                              className={`rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${statusBadgeClass}`}
+                            >
+                              {statusLabel}
+                            </span>
+                            <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                              {run.executionMode === "batch"
+                                ? t("Chạy 1 lần", "1-Click Batch")
+                                : t("Từng bước", "Step-by-Step")}
+                            </span>
+                            {liveStatus.rangeState !== "none" && (
+                              <span
+                                className={`rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  liveStatus.rangeState === "in_range"
+                                    ? "border-up/35 bg-up/10 text-up"
+                                    : "border-amber-400/35 bg-amber-400/10 text-amber-300"
+                                }`}
+                              >
+                                {liveStatus.rangeState === "in_range"
+                                  ? t("Trong khung", "In-Range")
+                                  : t("Ngoài khung", "Out-of-Range")}
+                                {run.lowerPriceUsd && run.upperPriceUsd
+                                  ? ` [${formatTokenPrice(run.lowerPriceUsd)}–${formatTokenPrice(run.upperPriceUsd)}]`
+                                  : ""}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span className="font-mono tabular-nums text-zinc-300">
+                              {formatUsdExact(run.capitalUsd)} · {run.baseSymbol}{" "}
+                              {formatTokenPrice(liveStatus.livePriceUsd)} (
+                              <span
+                                className={
+                                  liveStatus.priceChangePct >= 0
+                                    ? "text-up"
+                                    : "text-down"
+                                }
+                              >
+                                {formatSignedPct(liveStatus.priceChangePct)}
+                              </span>
+                              )
+                            </span>
+                            {linkedNodeExists && run.sourceGenUiNodeId && (
+                              <button
+                                type="button"
+                                onClick={() => requestFocusNode(run.sourceGenUiNodeId!)}
+                                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[10.5px] font-medium text-zinc-200 hover:border-border-focus hover:text-zinc-50"
+                              >
+                                <span>{t("Mở Micro-App", "Open App")}</span>
+                              </button>
+                            )}
+                            {run.status !== "closed" ? (
+                              <button
+                                type="button"
+                                onClick={() => closeStrategyRun(run.id)}
+                                className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[10.5px] font-medium text-zinc-400 hover:border-border-focus hover:text-zinc-100"
+                              >
+                                {t("Đóng", "Close")}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-label={t("Xóa lịch sử quy trình", "Remove workflow")}
+                                onClick={() => removeStrategyRun(run.id)}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-zinc-500 hover:border-border-focus hover:text-zinc-200"
+                              >
+                                <X className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {run.steps.map((st) => {
+                            const pillClass =
+                              st.state === "executed"
+                                ? "border-up/30 bg-up/10 text-up"
+                                : st.state === "blocked" || st.state === "error"
+                                  ? "border-down/30 bg-down/10 text-down"
+                                  : st.state === "simulated"
+                                    ? "border-accent-solid/30 bg-accent-solid/10 text-accent"
+                                    : "border-border bg-surface-2 text-zinc-400";
+                            return (
+                              <span
+                                key={st.stepId}
+                                className={`inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] ${pillClass}`}
+                              >
+                                <span>
+                                  {st.state === "executed"
+                                    ? "✓"
+                                    : st.state === "blocked"
+                                      ? "✗"
+                                      : "•"}
+                                </span>
+                                <span>
+                                  {st.stepNumber}. {isVi ? st.titleVi : st.titleEn}
+                                </span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Row 4: Recent Order History */}
             <div

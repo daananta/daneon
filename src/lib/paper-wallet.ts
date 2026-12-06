@@ -40,6 +40,8 @@ export interface PaperWalletState {
   positions: Record<string, PaperPosition>;
   trades: PaperTradeRecord[];
   cumulativeRealizedPnlUsd?: number;
+  /** Total sandbox USDC deposited (defaults to INITIAL_PAPER_USDC so top-ups never inflate PnL). */
+  depositedUsdc?: number;
   createdAt: string;
 }
 
@@ -207,11 +209,19 @@ export function loadPaperWallet(): PaperWalletState {
         ? roundUsd(parsed.cumulativeRealizedPnlUsd)
         : fallbackRealized;
 
+    const depositedUsdc =
+      typeof parsed.depositedUsdc === "number" &&
+      Number.isFinite(parsed.depositedUsdc) &&
+      parsed.depositedUsdc >= INITIAL_PAPER_USDC
+        ? roundUsd(parsed.depositedUsdc)
+        : INITIAL_PAPER_USDC;
+
     return {
       usdcBalance,
       positions,
       trades,
       cumulativeRealizedPnlUsd,
+      ...(depositedUsdc !== INITIAL_PAPER_USDC ? { depositedUsdc } : {}),
       createdAt:
         typeof parsed.createdAt === "string"
           ? parsed.createdAt
@@ -430,6 +440,35 @@ export function executePaperSell(
   return { ok: true, state: nextState, trade };
 }
 
+export function depositPaperUsdc(
+  state: PaperWalletState,
+  addAmountUsd: number
+): PaperWalletState {
+  if (!Number.isFinite(addAmountUsd) || addAmountUsd <= 0) return state;
+  const clampedAdd = Math.min(1_000_000, roundUsd(addAmountUsd));
+  const prevDeposited =
+    typeof state.depositedUsdc === "number" &&
+    Number.isFinite(state.depositedUsdc) &&
+    state.depositedUsdc > 0
+      ? state.depositedUsdc
+      : INITIAL_PAPER_USDC;
+  return {
+    ...state,
+    usdcBalance: roundUsd(state.usdcBalance + clampedAdd),
+    depositedUsdc: roundUsd(prevDeposited + clampedAdd),
+  };
+}
+
+export function topUpPaperUsdcTo(
+  state: PaperWalletState,
+  targetUsdc: number
+): PaperWalletState {
+  if (!Number.isFinite(targetUsdc) || targetUsdc <= state.usdcBalance) {
+    return state;
+  }
+  return depositPaperUsdc(state, targetUsdc - state.usdcBalance);
+}
+
 export function computePaperPortfolioStats(
   state: PaperWalletState,
   livePricesByMint: Record<string, number> = {}
@@ -474,14 +513,19 @@ export function computePaperPortfolioStats(
       : roundUsd(
           state.trades.reduce((sum, trade) => sum + (trade.realizedPnlUsd ?? 0), 0)
         );
+  const baseDeposit =
+    typeof state.depositedUsdc === "number" &&
+    Number.isFinite(state.depositedUsdc) &&
+    state.depositedUsdc > 0
+      ? roundUsd(state.depositedUsdc)
+      : INITIAL_PAPER_USDC;
   const usdcBalance = roundUsd(state.usdcBalance);
   const roundedPositionsValue = roundUsd(positionsValueUsd);
   const roundedUnrealized = roundUsd(unrealizedPnlUsd);
   const totalEquityUsd = roundUsd(usdcBalance + roundedPositionsValue);
-  const totalPnlUsd = roundUsd(totalEquityUsd - INITIAL_PAPER_USDC);
-  const totalPnlPct = Number(
-    ((totalPnlUsd / INITIAL_PAPER_USDC) * 100).toFixed(2)
-  );
+  const totalPnlUsd = roundUsd(totalEquityUsd - baseDeposit);
+  const totalPnlPct =
+    baseDeposit > 0 ? Number(((totalPnlUsd / baseDeposit) * 100).toFixed(2)) : 0;
 
   return {
     totalEquityUsd,

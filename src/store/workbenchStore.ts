@@ -6,8 +6,14 @@ import {
   loadPaperWallet,
   resetPaperWallet,
   savePaperWallet,
+  topUpPaperUsdcTo,
   type PaperWalletState,
 } from "@/lib/paper-wallet";
+import {
+  loadStrategyRuns,
+  saveStrategyRuns,
+  type StrategyRunRecord,
+} from "@/lib/strategy-runs";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
 
@@ -80,6 +86,7 @@ export interface WorkbenchStoreState {
   tradingMode: TradingMode;
   paperWallet: PaperWalletState;
   liveTrades: LiveTradeRecord[];
+  strategyRuns: StrategyRunRecord[];
   coingeckoModeLabel: "CoinGecko Pro" | "CoinGecko API";
   walletRefreshSeq: number;
   hydrated: boolean;
@@ -102,8 +109,12 @@ export interface WorkbenchStoreState {
   requestSwapAmountPrefill: (amountUsd: number) => void;
   setTradingMode: (mode: TradingMode) => void;
   setPaperWallet: (next: PaperWalletState) => void;
+  topUpPaperWalletUsdc: (targetUsdc: number) => void;
   resetPaperWalletState: () => void;
   recordLiveTrade: (trade: LiveTradeRecord) => void;
+  upsertStrategyRun: (run: StrategyRunRecord) => void;
+  closeStrategyRun: (runId: string) => void;
+  removeStrategyRun: (runId: string) => void;
   setCoingeckoModeLabel: (label: "CoinGecko Pro" | "CoinGecko API") => void;
   requestWalletRefresh: () => void;
   setSavedWorkspaces: (workspaces: SavedWorkspaceRecord[]) => void;
@@ -179,6 +190,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   tradingMode: "demo",
   paperWallet: createInitialPaperWallet(),
   liveTrades: [],
+  strategyRuns: [],
   coingeckoModeLabel: "CoinGecko API",
   walletRefreshSeq: 0,
   hydrated: false,
@@ -319,15 +331,48 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     set({ paperWallet: next });
   },
 
+  topUpPaperWalletUsdc: (targetUsdc) => {
+    const next = topUpPaperUsdcTo(get().paperWallet, targetUsdc);
+    savePaperWallet(next);
+    set({ paperWallet: next });
+  },
+
   resetPaperWalletState: () => {
     const fresh = resetPaperWallet();
-    set({ paperWallet: fresh });
+    const remainingRuns = get().strategyRuns.filter((r) => r.tradingMode !== "demo");
+    saveStrategyRuns(remainingRuns);
+    set({ paperWallet: fresh, strategyRuns: remainingRuns });
   },
 
   recordLiveTrade: (trade) => {
     const next = [trade, ...get().liveTrades].slice(0, 100);
     set({ liveTrades: next });
     writeStorageJson(LIVE_TRADES_STORAGE_KEY, next);
+  },
+
+  upsertStrategyRun: (run) => {
+    const prev = get().strategyRuns;
+    const exists = prev.some((r) => r.id === run.id);
+    const next = exists
+      ? prev.map((r) => (r.id === run.id ? run : r))
+      : [run, ...prev].slice(0, 40);
+    saveStrategyRuns(next);
+    set({ strategyRuns: next });
+  },
+
+  closeStrategyRun: (runId) => {
+    const now = new Date().toISOString();
+    const next = get().strategyRuns.map((r) =>
+      r.id === runId ? { ...r, status: "closed" as const, updatedAt: now } : r
+    );
+    saveStrategyRuns(next);
+    set({ strategyRuns: next });
+  },
+
+  removeStrategyRun: (runId) => {
+    const next = get().strategyRuns.filter((r) => r.id !== runId);
+    saveStrategyRuns(next);
+    set({ strategyRuns: next });
   },
 
   setCoingeckoModeLabel: (label) => set({ coingeckoModeLabel: label }),
@@ -381,6 +426,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     }
 
     patch.paperWallet = loadPaperWallet();
+    patch.strategyRuns = loadStrategyRuns();
 
     const savedLiveTrades = readStorageJson(LIVE_TRADES_STORAGE_KEY);
     if (Array.isArray(savedLiveTrades)) {

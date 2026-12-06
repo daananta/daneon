@@ -69,6 +69,10 @@ export interface DynamicGenUiRendererProps {
   onExpand?: () => void;
   onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
   onOpenExecutionFlow?: () => void;
+  /** Optional replacement for the right analysis canvas (e.g. embedded Stage 2 Execution Pipeline). */
+  rightContentOverride?: React.ReactNode;
+  /** Optional docked footer pinned cleanly below the scrollable right analysis canvas. */
+  rightFooter?: React.ReactNode;
 }
 
 // Strictly aligned with DaNeon Mẫu 1 Obsidian + Violet/Emerald/Coral palette
@@ -1774,6 +1778,8 @@ export function DynamicGenUiRenderer({
   onResetValues,
   onApplyAmountToSwap,
   onOpenExecutionFlow,
+  rightContentOverride,
+  rightFooter,
 }: DynamicGenUiRendererProps) {
   const { t } = useLanguage();
   const [formulaAuditOpen, setFormulaAuditOpen] = useState(false);
@@ -2290,82 +2296,91 @@ export function DynamicGenUiRenderer({
           )}
         </aside>
 
-        {/* RIGHT QUANT CANVAS: 3 Clean Hairline Bands (Alert -> Balanced KPIs -> Hero Chart + Split -> Pro Shock Table) */}
-        <div className="@container order-1 flex min-w-0 flex-1 flex-col @[520px]:order-2 @[520px]:min-h-0 @[520px]:overflow-y-auto daneon-scroll">
-          {activeAlerts.length > 0 && (
-            <div className="flex flex-col">
-              {activeAlerts.slice(0, 1).map((alert) => (
-                <AlertBanner key={alert.title} alert={alert} compact={false} />
+        {/* RIGHT QUANT CANVAS (Stage 1 Analysis + optional Docked Footer, OR Stage 2 Embedded Workflow Runner) */}
+        {rightContentOverride ? (
+          <div className="@container order-1 flex min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:min-h-0">
+            {rightContentOverride}
+          </div>
+        ) : (
+          <div className="order-1 flex min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:min-h-0">
+            <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto daneon-scroll">
+              {activeAlerts.length > 0 && (
+                <div className="flex flex-col">
+                  {activeAlerts.slice(0, 1).map((alert) => (
+                    <AlertBanner key={alert.title} alert={alert} compact={false} />
+                  ))}
+                </div>
+              )}
+
+              {/* Band 1: Balanced Full-Width Hairline KPI Strip */}
+              {kpiWidgets.map((widget, idx) => renderWidget(widget, "kpi", idx))}
+
+              {gaugeWidgets.map((widget, idx) => renderWidget(widget, "gauge", idx))}
+
+              {/* Interactive Flagship Cards (3-Strategy Cards / Holdings Audit) */}
+              {topCardWidgets.map((widget, idx) =>
+                renderWidget(widget, "topcard", idx)
+              )}
+
+              {/* Band 2: Hero Visual Row — Payoff Chart (65%) paired with Capital Split (35%) */}
+              {primaryHeroChart && pairedBreakdown ? (
+                <div className="grid grid-cols-1 divide-y divide-border border-b border-border @[580px]:grid-cols-[minmax(0,1.75fr)_minmax(215px,1fr)] @[580px]:divide-x @[580px]:divide-y-0">
+                  <div className="min-w-0">
+                    {renderWidget(primaryHeroChart, "hero_chart", 0)}
+                  </div>
+                  <div className="min-w-0">
+                    {renderWidget(pairedBreakdown, "hero_split", 0)}
+                  </div>
+                </div>
+              ) : primaryHeroChart ? (
+                <div className="border-b border-border">
+                  {renderWidget(primaryHeroChart, "hero_chart", 0)}
+                </div>
+              ) : null}
+
+              {remainingCharts.map((widget, idx) => (
+                <div key={`chart_extra_${idx}`} className="border-b border-border">
+                  {renderWidget(widget, "chart_extra", idx)}
+                </div>
               ))}
-            </div>
-          )}
 
-          {/* Band 1: Balanced Full-Width Hairline KPI Strip */}
-          {kpiWidgets.map((widget, idx) => renderWidget(widget, "kpi", idx))}
-
-          {gaugeWidgets.map((widget, idx) => renderWidget(widget, "gauge", idx))}
-
-          {/* Interactive Flagship Cards (3-Strategy Cards / Holdings Audit) */}
-          {topCardWidgets.map((widget, idx) =>
-            renderWidget(widget, "topcard", idx)
-          )}
-
-          {/* Band 2: Hero Visual Row — Payoff Chart (65%) paired with Capital Split (35%) */}
-          {primaryHeroChart && pairedBreakdown ? (
-            <div className="grid grid-cols-1 divide-y divide-border border-b border-border @[580px]:grid-cols-[minmax(0,1.75fr)_minmax(215px,1fr)] @[580px]:divide-x @[580px]:divide-y-0">
-              <div className="min-w-0">
-                {renderWidget(primaryHeroChart, "hero_chart", 0)}
-              </div>
-              <div className="min-w-0">
-                {renderWidget(pairedBreakdown, "hero_split", 0)}
-              </div>
-            </div>
-          ) : primaryHeroChart ? (
-            <div className="border-b border-border">
-              {renderWidget(primaryHeroChart, "hero_chart", 0)}
-            </div>
-          ) : null}
-
-          {remainingCharts.map((widget, idx) => (
-            <div key={`chart_extra_${idx}`} className="border-b border-border">
-              {renderWidget(widget, "chart_extra", idx)}
-            </div>
-          ))}
-
-          {/* When a Hero Payoff Chart exists, put Pro Shock Matrix Table immediately below (Band 3), then 90d Backtest; otherwise show 90d Backtest before Table */}
-          {primaryHeroChart ? (
-            <>
-              {tableWidgets.map((widget, idx) =>
-                renderWidget(widget, "table", idx)
+              {/* When a Hero Payoff Chart exists, put Pro Shock Matrix Table immediately below (Band 3), then 90d Backtest; otherwise show 90d Backtest before Table */}
+              {primaryHeroChart ? (
+                <>
+                  {tableWidgets.map((widget, idx) =>
+                    renderWidget(widget, "table", idx)
+                  )}
+                  {backtestWidgets.map((widget, idx) =>
+                    renderWidget(widget, "backtest", idx)
+                  )}
+                </>
+              ) : (
+                <>
+                  {backtestWidgets.map((widget, idx) =>
+                    renderWidget(widget, "backtest", idx)
+                  )}
+                  {tableWidgets.map((widget, idx) =>
+                    renderWidget(widget, "table", idx)
+                  )}
+                </>
               )}
-              {backtestWidgets.map((widget, idx) =>
-                renderWidget(widget, "backtest", idx)
-              )}
-            </>
-          ) : (
-            <>
-              {backtestWidgets.map((widget, idx) =>
-                renderWidget(widget, "backtest", idx)
-              )}
-              {tableWidgets.map((widget, idx) =>
-                renderWidget(widget, "table", idx)
-              )}
-            </>
-          )}
 
-          {/* Any Remaining Capital Breakdowns */}
-          {remainingBreakdowns.map((widget, idx) => (
-            <div key={`split_extra_${idx}`} className="border-b border-border">
-              {renderWidget(widget, "split_extra", idx)}
-            </div>
-          ))}
+              {/* Any Remaining Capital Breakdowns */}
+              {remainingBreakdowns.map((widget, idx) => (
+                <div key={`split_extra_${idx}`} className="border-b border-border">
+                  {renderWidget(widget, "split_extra", idx)}
+                </div>
+              ))}
 
-          {spec.notes && (
-            <div className="bg-surface-0/50 px-3.5 py-2.5 text-[11px] leading-snug text-[var(--ink-muted)]">
-              <p className="line-clamp-4">{spec.notes}</p>
+              {spec.notes && (
+                <div className="bg-surface-0/50 px-3.5 py-2.5 text-[11px] leading-snug text-[var(--ink-muted)]">
+                  <p className="line-clamp-4">{spec.notes}</p>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+            {rightFooter}
+          </div>
+        )}
       </div>
 
       {/* Inline Formula Audit Overlay (@[520px]+) */}
