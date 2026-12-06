@@ -1,22 +1,130 @@
+import { createHash } from "crypto";
+import { PublicKey } from "@solana/web3.js";
 import { NextRequest, NextResponse } from "next/server";
-import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
+import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
+import {
+  isValidSolDomain,
+  isValidSolanaPubkey,
+  KNOWN_SOL_DOMAINS,
+} from "@/lib/solana-wallet-client";
 import { fetchSolanaWalletPortfolio } from "@/lib/solana-wallet-rpc";
 
 export const maxDuration = 60;
 
-export async function GET(request: NextRequest) {
-  const address = (request.nextUrl.searchParams.get("address") || "").trim();
+const SNS_HASH_PREFIX = "SPL Name Service";
+const SNS_NAME_PROGRAM_ID = new PublicKey("namesLPneVptA9Z5rqUDD9tMTWEJwofgaYwp8cawRkX");
+const SNS_SOL_TLD_AUTHORITY = new PublicKey("58PwtjSDuFHuUkYjH9BYnnQKHfwo9reZhC2zMJv9JPkx");
+const SNS_RPC_TIMEOUT_MS = 4_500;
 
-  if (!address || !isValidSolanaPubkey(address)) {
+/**
+ * Trustless on-chain SPL Name Service (.sol) resolution directly via Solana Mainnet RPC
+ * (`getAccountInfo` on the derived NameRegistry PDA; bytes 32..64 store the domain owner pubkey).
+ */
+async function resolveSolDomainOnChain(domain: string): Promise<string | null> {
+  const clean = domain.trim().toLowerCase();
+  if (KNOWN_SOL_DOMAINS[clean]) {
+    return KNOWN_SOL_DOMAINS[clean];
+  }
+  const label = clean.replace(/\.sol$/, "");
+  if (!label) return null;
+
+  const hashed = createHash("sha256")
+    .update(`${SNS_HASH_PREFIX}${label}`)
+    .digest();
+  const [domainPda] = await PublicKey.findProgramAddress(
+    [hashed, Buffer.alloc(32), SNS_SOL_TLD_AUTHORITY.toBytes()],
+    SNS_NAME_PROGRAM_ID
+  );
+  const pdaAddress = domainPda.toBase58();
+
+  const rpcCandidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
+  for (const rpcUrl of rpcCandidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SNS_RPC_TIMEOUT_MS);
+    try {
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getAccountInfo",
+          params: [pdaAddress, { encoding: "base64" }],
+        }),
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (res.status === 429 || res.status >= 500 || !res.ok) {
+        continue;
+      }
+      const json = (await res.json()) as {
+        result?: {
+          value?: {
+            data?: [string, string] | string;
+          } | null;
+        };
+        error?: { message?: string };
+      };
+      if (json.error && !json.result) {
+        continue;
+      }
+      const value = json.result?.value;
+      if (!value) {
+        // Account definitively does not exist on-chain
+        return null;
+      }
+      const b64 = Array.isArray(value.data) ? value.data[0] : value.data;
+      if (typeof b64 !== "string" || !b64) return null;
+      const raw = Buffer.from(b64, "base64");
+      if (raw.length < 64) return null;
+      const ownerPubkey = new PublicKey(raw.subarray(32, 64)).toBase58();
+      return isValidSolanaPubkey(ownerPubkey) ? ownerPubkey : null;
+    } catch {
+      // Try next RPC candidate
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+export async function GET(request: NextRequest) {
+  const rawInput = (request.nextUrl.searchParams.get("address") || "").trim();
+
+  if (!rawInput) {
     return NextResponse.json(
-      { error: "Valid base58 Solana wallet address is required" },
+      { error: "Valid base58 Solana wallet address or .sol domain is required" },
       { status: 400 }
     );
   }
 
+  let resolvedAddress = rawInput;
+  let snsDomain: string | undefined;
+
+  if (!isValidSolanaPubkey(rawInput)) {
+    if (isValidSolDomain(rawInput)) {
+      const resolved = await resolveSolDomainOnChain(rawInput);
+      if (!resolved) {
+        return NextResponse.json(
+          { error: `Could not resolve Solana domain "${rawInput}"` },
+          { status: 404 }
+        );
+      }
+      resolvedAddress = resolved;
+      snsDomain = rawInput.toLowerCase();
+    } else {
+      return NextResponse.json(
+        { error: "Valid base58 Solana wallet address or .sol domain is required" },
+        { status: 400 }
+      );
+    }
+  }
+
   try {
-    const portfolio = await fetchSolanaWalletPortfolio(address);
-    return NextResponse.json(portfolio);
+    const portfolio = await fetchSolanaWalletPortfolio(resolvedAddress);
+    return NextResponse.json(
+      snsDomain ? { ...portfolio, snsDomain } : portfolio
+    );
   } catch (err) {
     return NextResponse.json(
       {

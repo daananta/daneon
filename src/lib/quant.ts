@@ -59,38 +59,59 @@ export function computeLpSimulation(params: {
   const estFeeApr = Number(
     clamp(baseAprPct * effectiveMultiplier * (inRangePct / 100), 0.5, 450).toFixed(1)
   );
-  const estFees30dUsd = Number(((capitalUsd * (estFeeApr / 100)) / 12).toFixed(2));
+  const estFees30dUsd = Number(((capitalUsd * (estFeeApr / 100) * 30) / 365).toFixed(2));
 
-  // Helper: CLMM value at target price P given initial spot P0 inside [Pa, Pb]
+  // Helper: Exact Uniswap V3 / CLMM value at target price P vs initial-inventory HODL (x0*P + y0).
+  // By concavity (Jensen's Inequality), IL = (lpValue - hodlValue) / hodlValue is strictly <= 0 for ALL ranges!
   const computeClmmValue = (targetPrice: number) => {
     const p0 = spotPrice;
     const pa = minPrice;
     const pb = maxPrice;
+    const safeTarget = Math.max(targetPrice, 1e-9);
     const sqrtP0 = Math.sqrt(p0);
     const sqrtPa = Math.sqrt(pa);
     const sqrtPb = Math.sqrt(pb);
 
-    // Virtual liquidity L for initial capitalUsd at P0
-    const denom = 2 * sqrtP0 - sqrtPa - p0 / sqrtPb;
-    const L = denom > 1e-9 ? capitalUsd / denom : capitalUsd / (2 * sqrtP0);
+    let L: number;
+    let x0: number;
+    let y0: number;
+
+    if (p0 <= pa) {
+      x0 = capitalUsd / p0;
+      y0 = 0;
+      const invDiff = 1 / sqrtPa - 1 / sqrtPb;
+      L = invDiff > 1e-12 ? x0 / invDiff : 0;
+    } else if (p0 >= pb) {
+      x0 = 0;
+      y0 = capitalUsd;
+      const diff = sqrtPb - sqrtPa;
+      L = diff > 1e-12 ? y0 / diff : 0;
+    } else {
+      const unitX0 = 1 / sqrtP0 - 1 / sqrtPb;
+      const unitY0 = sqrtP0 - sqrtPa;
+      const denom = unitX0 * p0 + unitY0;
+      L = denom > 1e-12 ? capitalUsd / denom : 0;
+      x0 = L * unitX0;
+      y0 = L * unitY0;
+    }
 
     let lpValue: number;
-    if (targetPrice <= pa) {
+    if (safeTarget <= pa) {
       const xAll = L * (1 / sqrtPa - 1 / sqrtPb);
-      lpValue = xAll * targetPrice;
-    } else if (targetPrice >= pb) {
+      lpValue = xAll * safeTarget;
+    } else if (safeTarget >= pb) {
       const yAll = L * (sqrtPb - sqrtPa);
       lpValue = yAll;
     } else {
-      const sqrtP = Math.sqrt(targetPrice);
+      const sqrtP = Math.sqrt(safeTarget);
       const x = L * (1 / sqrtP - 1 / sqrtPb);
       const y = L * (sqrtP - sqrtPa);
-      lpValue = x * targetPrice + y;
+      lpValue = x * safeTarget + y;
     }
 
-    // 50/50 HODL benchmark for same initial capital
-    const hodlValue = capitalUsd * (0.5 * (targetPrice / p0) + 0.5);
-    const ilPct = hodlValue > 0 ? ((lpValue - hodlValue) / hodlValue) * 100 : 0;
+    const hodlValue = x0 * safeTarget + y0;
+    const rawIlPct = hodlValue > 0 ? ((lpValue - hodlValue) / hodlValue) * 100 : 0;
+    const ilPct = Math.abs(rawIlPct) < 1e-9 ? 0 : Math.min(0, rawIlPct);
 
     return { lpValue, hodlValue, ilPct };
   };
@@ -240,8 +261,11 @@ export function computeShockwave(params: {
   );
   const unhedgedPnlUsd = Number(((capitalUsd * unhedgedImpactPct) / 100).toFixed(2));
 
-  // Hedge bucket: 50% USDC (0% move) + 50% Tokenized Gold PAXG (mild inverse beta in crash)
-  const goldSafeMovePct = shockPct < 0 ? Number((Math.abs(shockPct) * 0.08).toFixed(1)) : 0.4;
+  // Hedge bucket: 50% USDC (0% move) + 50% Tokenized Gold PAXG (conservative +0.10 crash beta = -3% at -30% crash, matching GenUI desks)
+  const goldSafeMovePct =
+    shockPct < 0
+      ? Number((shockPct * 0.1).toFixed(1))
+      : Number((shockPct * 0.25).toFixed(1));
   const hedgeBucketMovePct = 0.5 * goldSafeMovePct;
 
   const activeWeight = (100 - hedgeShiftPct) / 100;
@@ -310,11 +334,12 @@ export function computeShockwave(params: {
  */
 export function computeBasketBacktest(params: {
   candles: OhlcvCandle[];
+  goldCandles?: OhlcvCandle[];
   activeWeightPct: number;
   goldWeightPct: number;
   usdcWeightPct: number;
 }): BasketBacktestResult {
-  const { candles, activeWeightPct, goldWeightPct, usdcWeightPct } = params;
+  const { candles, goldCandles, activeWeightPct, goldWeightPct, usdcWeightPct } = params;
   if (candles.length < 2) {
     return {
       basketReturnPct: 0,
@@ -332,16 +357,46 @@ export function computeBasketBacktest(params: {
   const wUsdc = usdcWeightPct / totalW;
 
   const firstClose = candles[0].close || 1;
-  const goldPeriodDrift = (candles.length / 30) * 2.4;
+  const sortedGold =
+    Array.isArray(goldCandles) && goldCandles.length >= 2
+      ? goldCandles
+          .filter((g) => Number.isFinite(g.timestamp) && Number.isFinite(g.close) && g.close > 0)
+          .slice()
+          .sort((a, b) => a.timestamp - b.timestamp)
+      : [];
+
+  const lookupGoldClose = (ts: number): number | null => {
+    if (sortedGold.length < 2) return null;
+    if (ts <= sortedGold[0].timestamp) return sortedGold[0].close;
+    const lastG = sortedGold[sortedGold.length - 1];
+    if (ts >= lastG.timestamp) return lastG.close;
+    let lo = 0;
+    let hi = sortedGold.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (sortedGold[mid].timestamp <= ts) lo = mid;
+      else hi = mid - 1;
+    }
+    return sortedGold[lo].close;
+  };
+  const goldBaseClose = lookupGoldClose(candles[0].timestamp);
+
+  // Use real timestamp-aligned gold candles when provided; otherwise hold gold flat (100) — NEVER fabricate sine-wave drift!
+  const getGoldIndex = (ts: number): number => {
+    if (goldBaseClose && goldBaseClose > 0) {
+      const gc = lookupGoldClose(ts);
+      if (gc && gc > 0) return (gc / goldBaseClose) * 100;
+    }
+    return 100;
+  };
+
   let peak = 100;
   let maxDd = 0;
   const dailyReturns: number[] = [];
 
   const series = candles.map((c, idx) => {
     const assetIdx = (c.close / firstClose) * 100;
-    // Tokenized gold calm low-vol drift scaled to candle horizon
-    const goldIdx =
-      100 + (idx / Math.max(candles.length - 1, 1)) * goldPeriodDrift + Math.sin(idx * 0.32) * 0.7;
+    const goldIdx = getGoldIndex(c.timestamp);
     const usdcIdx = 100;
 
     const basketIndex = Number(
@@ -355,10 +410,7 @@ export function computeBasketBacktest(params: {
 
     if (idx > 0) {
       const prevAssetIdx = (candles[idx - 1].close / firstClose) * 100;
-      const prevGoldIdx =
-        100 +
-        ((idx - 1) / Math.max(candles.length - 1, 1)) * goldPeriodDrift +
-        Math.sin((idx - 1) * 0.32) * 0.7;
+      const prevGoldIdx = getGoldIndex(candles[idx - 1].timestamp);
       const prevBasket = wActive * prevAssetIdx + wGold * prevGoldIdx + wUsdc * 100;
       if (prevBasket > 0) {
         dailyReturns.push((basketIndex - prevBasket) / prevBasket);

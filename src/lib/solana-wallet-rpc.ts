@@ -103,6 +103,13 @@ const KNOWN_SOLANA_TOKENS: Record<string, KnownTokenMeta> = {
     logoUrl:
       "https://coin-images.coingecko.com/coins/images/33566/small/dogwifhat.jpg",
   },
+  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW": {
+    symbol: "PAXG",
+    name: "PAX Gold (Token-2022)",
+    decimals: 6,
+    logoUrl:
+      "https://coin-images.coingecko.com/coins/images/9519/small/paxgold.png",
+  },
   C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe: {
     symbol: "PAXG",
     name: "PAX Gold (Solana)",

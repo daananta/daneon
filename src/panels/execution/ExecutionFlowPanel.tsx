@@ -169,6 +169,11 @@ export function ExecutionFlowPanel({
         },
       }));
 
+      const effectiveSimWallet =
+        tradingMode === "demo" && !walletProvider
+          ? undefined
+          : (walletAddress ?? undefined);
+
       try {
         const res = await fetch("/api/protocol-simulate", {
           method: "POST",
@@ -182,7 +187,7 @@ export function ExecutionFlowPanel({
             amountUsd: Math.max(1, Math.round(live.amountUsd * 100) / 100),
             rangePct: live.rangePct ?? step.rangePct,
             slippageBps: step.slippageBps ?? 50,
-            userPublicKey: walletAddress ?? undefined,
+            userPublicKey: effectiveSimWallet,
           }),
         });
 
@@ -248,7 +253,16 @@ export function ExecutionFlowPanel({
         return { status: "error" };
       }
     },
-    [config.baseMint, config.baseSymbol, config.poolAddress, resolvedPool.address, walletAddress, t]
+    [
+      config.baseMint,
+      config.baseSymbol,
+      config.poolAddress,
+      resolvedPool.address,
+      tradingMode,
+      walletAddress,
+      walletProvider,
+      t,
+    ]
   );
 
   const handleSimulateAll = useCallback(async () => {
@@ -419,6 +433,24 @@ export function ExecutionFlowPanel({
           <h2 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
             {isVi ? config.titleVi : config.titleEn}
           </h2>
+          <span
+            data-testid="exec-sim-signer-badge"
+            className={`inline-flex shrink-0 items-center rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[10.5px] font-medium ${
+              tradingMode === "demo" && !walletProvider
+                ? "border-accent/30 bg-accent/10 text-accent"
+                : walletProvider
+                  ? "border-up/30 bg-up/10 text-up"
+                  : "border-border bg-surface-1 text-zinc-300"
+            }`}
+          >
+            {tradingMode === "demo" && !walletProvider
+              ? t("Chế độ Demo (Dry-Run)", "Demo Dry-Run")
+              : walletProvider
+                ? t("Ví thật đã kết nối", "Connected Wallet")
+                : walletAddress
+                  ? t("Xem ví (Chỉ đọc)", "Watch-Only")
+                  : t("Dry-Run công khai", "Public Dry-Run")}
+          </span>
           {anySyncedFromGenUi && (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-up/25 bg-up/10 px-2 py-0.5 text-[11px] font-medium text-up">
               <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -646,7 +678,7 @@ export function ExecutionFlowPanel({
                       <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
                       <span className="font-mono tabular-nums">
                         {t(
-                          `Swap $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
+                          `Đổi $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
                           `Swap $${Math.round(live.amountUsd).toLocaleString("en-US")}`
                         )}
                       </span>
@@ -964,37 +996,42 @@ export function ExecutionFlowPanel({
                     );
                   })()}
 
-                  {/* Verified Program + CPI Chips + Solscan Link */}
+                  {/* Verified Accounts (RPC) + Executed CPI Programs + Solscan Link */}
                   {res && (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-zinc-400">
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         {res.verifiedProgramId && (
                           <span
                             title={res.verifiedProgramId}
-                            className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-zinc-200"
+                            className="rounded border border-up/30 bg-up/10 px-1.5 py-0.5 font-mono text-up"
                           >
+                            {t("RPC xác thực:", "RPC verified:")}{" "}
                             {res.verifiedProgramName || PROTOCOL_DISPLAY_LABELS[res.protocol]}{" "}
                             ({shortenProgramId(res.verifiedProgramId)})
                           </span>
                         )}
+                        {res.verifiedAccounts
+                          ?.filter((acc) => acc.address !== res.verifiedProgramId)
+                          .slice(0, 2)
+                          .map((acc) => (
+                            <span
+                              key={acc.address}
+                              title={acc.address}
+                              className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-zinc-300"
+                            >
+                              {acc.label} ({shortenProgramId(acc.address)})
+                            </span>
+                          ))}
                         {res.programsInvoked
-                          .filter((prog) => {
-                            const primary = (
-                              res.verifiedProgramName ||
-                              PROTOCOL_DISPLAY_LABELS[res.protocol] ||
-                              ""
-                            ).toLowerCase();
-                            return !res.verifiedProgramId || prog.toLowerCase() !== primary;
-                          })
                           .slice(0, 4)
                           .map((prog) => (
-                          <span
-                            key={prog}
-                            className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-zinc-300"
-                          >
-                            {prog}
-                          </span>
-                        ))}
+                            <span
+                              key={prog}
+                              className="rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-accent"
+                            >
+                              CPI: {prog}
+                            </span>
+                          ))}
                       </div>
                       <a
                         href={res.solscanUrl}

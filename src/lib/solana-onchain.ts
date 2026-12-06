@@ -1462,13 +1462,78 @@ const HOMOGLYPH_MAP: Readonly<Record<string, string>> = {
   Ꮩ: "V",
   Ꮃ: "W",
   Ꮓ: "Z",
+  // Additional Cyrillic / Latin lookalikes & small-caps
+  ӏ: "I",
+  Ӏ: "I",
+  ı: "I",
+  ſ: "S",
+  г: "R",
+  п: "N",
+  ᴀ: "A",
+  ᴄ: "C",
+  ᴅ: "D",
+  ᴇ: "E",
+  ɢ: "G",
+  ʜ: "H",
+  ɪ: "I",
+  ᴊ: "J",
+  ᴋ: "K",
+  ʟ: "L",
+  ᴍ: "M",
+  ɴ: "N",
+  ᴏ: "O",
+  ᴘ: "P",
+  ʀ: "R",
+  ꜱ: "S",
+  ᴛ: "T",
+  ᴜ: "U",
+  ᴠ: "V",
+  ᴡ: "W",
+  ʏ: "Y",
+  ᴢ: "Z",
+  // Lisu lookalikes (e.g. ꓢOL / ꓴSDT)
+  ꓐ: "B",
+  ꓒ: "P",
+  ꓓ: "D",
+  ꓔ: "T",
+  ꓖ: "G",
+  ꓗ: "K",
+  ꓙ: "J",
+  ꓚ: "C",
+  ꓜ: "Z",
+  ꓝ: "F",
+  ꓟ: "M",
+  ꓠ: "N",
+  ꓡ: "L",
+  ꓢ: "S",
+  ꓣ: "R",
+  ꓤ: "R",
+  ꓥ: "V",
+  ꓦ: "H",
+  ꓧ: "H",
+  ꓨ: "G",
+  ꓪ: "W",
+  ꓫ: "X",
+  ꓬ: "Y",
+  ꓮ: "A",
+  ꓰ: "E",
+  ꓲ: "I",
+  ꓳ: "O",
+  ꓴ: "U",
 };
+
+const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
+const COMBINING_DIACRITICS_RE = /[\u0300-\u036f]/g;
+// Confusable non-Latin scripts commonly abused to spoof ASCII tickers (Greek, Cyrillic, Armenian, Cherokee, Lisu)
+const CONFUSABLE_SCRIPT_RE = /[\u0370-\u058F\u13A0-\u13FF\uA4D0-\uA4FF]/;
 
 export function normalizeConfusableSymbol(raw: string): string {
   if (typeof raw !== "string") return "";
-  const nfkc = raw.normalize("NFKC");
+  const stripped = raw.replace(ZERO_WIDTH_RE, "");
+  // NFKC collapses fullwidth/compatibility forms; NFD decomposes accented Latin (e.g. Ú -> U + combining acute)
+  const decomposed = stripped.normalize("NFKC").normalize("NFD").replace(COMBINING_DIACRITICS_RE, "");
   let mapped = "";
-  for (const ch of nfkc) {
+  for (const ch of decomposed) {
     mapped += HOMOGLYPH_MAP[ch] ?? ch;
   }
   return mapped.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -1555,35 +1620,6 @@ export const REGULATED_CUSTODY_FREEZE_MINTS: ReadonlySet<string> = new Set([
   "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", // WBTC (BitGo / Wormhole institutional custody)
 ]);
 
-const REGULATED_STABLE_OR_RWA_SYMBOLS: ReadonlySet<string> = new Set([
-  "USDC",
-  "USDT",
-  "PYUSD",
-  "USDS",
-  "PAXG",
-  "NVDAX",
-  "TSLAX",
-  "AAPLX",
-  "SPYX",
-]);
-
-const REGULATED_CUSTODY_FREEZE_SYMBOLS: ReadonlySet<string> = new Set([
-  ...REGULATED_STABLE_OR_RWA_SYMBOLS,
-  "CBBTC",
-  "WBTC",
-]);
-
-const TRUSTED_BRIDGED_OR_LST_SYMBOLS: ReadonlySet<string> = new Set([
-  "ZEC",
-  "CBBTC",
-  "WETH",
-  "WBTC",
-  "MSOL",
-  "JITOSOL",
-  "BSOL",
-  "JLP",
-]);
-
 export interface TokenImpersonationResult {
   isHomograph: boolean;
   isFakeCanonical: boolean;
@@ -1604,11 +1640,21 @@ export function detectTokenImpersonation(
   const normalizedSymbol = normalizeConfusableSymbol(raw);
 
   const nfkc = raw.normalize("NFKC");
-  let hasConfusableChar = false;
-  for (const ch of nfkc) {
-    if (Object.prototype.hasOwnProperty.call(HOMOGLYPH_MAP, ch)) {
-      hasConfusableChar = true;
-      break;
+  const nfd = nfkc.normalize("NFD");
+  let hasConfusableChar =
+    ZERO_WIDTH_RE.test(raw) ||
+    COMBINING_DIACRITICS_RE.test(nfd) ||
+    nfkc !== raw ||
+    CONFUSABLE_SCRIPT_RE.test(nfkc);
+  // Reset stateful global regex lastIndex after .test()
+  ZERO_WIDTH_RE.lastIndex = 0;
+  COMBINING_DIACRITICS_RE.lastIndex = 0;
+  if (!hasConfusableChar) {
+    for (const ch of nfkc) {
+      if (Object.prototype.hasOwnProperty.call(HOMOGLYPH_MAP, ch)) {
+        hasConfusableChar = true;
+        break;
+      }
     }
   }
   const isHomograph = hasConfusableChar && normalizedSymbol.length > 0;
@@ -1738,6 +1784,12 @@ export function evaluatePreTradeVerdict(input: {
   isToken2022?: boolean;
   hasPermanentDelegate?: boolean;
   transferFeeBps?: number;
+  hasTransferHook?: boolean;
+  hasTransferHookAuthority?: boolean;
+  isPaused?: boolean;
+  defaultAccountStateFrozen?: boolean;
+  hasMintCloseAuthority?: boolean;
+  hasConfigurableTransferFeeAuthority?: boolean;
   top10Pct?: number | null;
   tvlUsd?: number | null;
   volume24hUsd?: number | null;
@@ -1749,10 +1801,10 @@ export function evaluatePreTradeVerdict(input: {
   stopLossPct?: number; // default 20
 }): PreTradeVerdictSummary {
   const cleanMint = input.baseMint?.trim() ?? "";
+  const looksLikeRealMint = cleanMint.length >= 32;
   const isNativeSol = cleanMint === SOL_MINT;
   const impersonation = detectTokenImpersonation(input.baseSymbol, cleanMint);
   const hasImpersonation = impersonation.isHomograph || impersonation.isFakeCanonical;
-  const normalizedSym = impersonation.normalizedSymbol;
 
   const effectiveSlippagePct = Math.max(
     0,
@@ -1769,12 +1821,6 @@ export function evaluatePreTradeVerdict(input: {
     Number.isFinite(input.tvlUsd)
       ? Math.max(0, Number(input.tvlUsd))
       : null;
-  const vol24h =
-    input.volume24hUsd !== null &&
-    input.volume24hUsd !== undefined &&
-    Number.isFinite(input.volume24hUsd)
-      ? Math.max(0, Number(input.volume24hUsd))
-      : null;
   const txns24h =
     input.txns24h !== null &&
     input.txns24h !== undefined &&
@@ -1782,43 +1828,36 @@ export function evaluatePreTradeVerdict(input: {
       ? Math.max(0, Math.round(Number(input.txns24h)))
       : null;
 
-  // Ecosystem-accurate classification (never grants institutional trust to impersonators or honeypots)
+  // Strict mint-verified classification: never trust ticker string alone when mint is missing/invalid,
+  // and NEVER downgrade active Mint Authority or >=80% Top-10 based on spoofable TVL/volume thresholds.
   const isRegulatedStableOrRwa =
     !hasImpersonation &&
     input.isHoneypot !== true &&
-    ((cleanMint.length > 0 && REGULATED_STABLE_AND_RWA_MINTS.has(cleanMint)) ||
-      (normalizedSym.length > 0 && REGULATED_STABLE_OR_RWA_SYMBOLS.has(normalizedSym)));
+    looksLikeRealMint &&
+    REGULATED_STABLE_AND_RWA_MINTS.has(cleanMint);
 
   const isRegulatedCustodyFreeze =
     !hasImpersonation &&
     input.isHoneypot !== true &&
-    ((cleanMint.length > 0 && REGULATED_CUSTODY_FREEZE_MINTS.has(cleanMint)) ||
-      (normalizedSym.length > 0 && REGULATED_CUSTODY_FREEZE_SYMBOLS.has(normalizedSym)));
+    looksLikeRealMint &&
+    REGULATED_CUSTODY_FREEZE_MINTS.has(cleanMint);
 
   const isTrustedBridgedOrLst =
     !hasImpersonation &&
     input.isHoneypot !== true &&
-    ((cleanMint.length > 0 && TRUSTED_BRIDGED_AND_LST_MINTS.has(cleanMint)) ||
-      (normalizedSym.length > 0 && TRUSTED_BRIDGED_OR_LST_SYMBOLS.has(normalizedSym)));
-
-  const isDeepVerifiedMarket =
-    !hasImpersonation &&
-    input.isHoneypot !== true &&
-    tvl !== null &&
-    tvl >= 500_000 &&
-    vol24h !== null &&
-    vol24h >= 1_000_000 &&
-    effectiveSlippagePct < 1.5;
+    looksLikeRealMint &&
+    TRUSTED_BRIDGED_AND_LST_MINTS.has(cleanMint);
 
   const isInstitutionalOrBridged =
-    isRegulatedStableOrRwa || isTrustedBridgedOrLst || isDeepVerifiedMarket;
+    isRegulatedStableOrRwa || isTrustedBridgedOrLst;
 
   const isMajorEcosystemOrInstitutional =
     !hasImpersonation &&
     input.isHoneypot !== true &&
+    looksLikeRealMint &&
     (isNativeSol ||
       isInstitutionalOrBridged ||
-      (cleanMint.length > 0 && MAJOR_ECOSYSTEM_MINTS.has(cleanMint)));
+      MAJOR_ECOSYSTEM_MINTS.has(cleanMint));
 
   const checks: PreTradeCheckItem[] = [];
 
@@ -1912,7 +1951,7 @@ export function evaluatePreTradeVerdict(input: {
     });
   }
 
-  // 3. Token-2022 Extensions (PermanentDelegate / TransferFee) & Canonical Authenticity
+  // 3. Token-2022 Extensions (Paused / DefaultFrozen / TransferHook / PermanentDelegate / TransferFee / CloseAuth) & Canonical Authenticity
   const feeBps = Math.max(
     0,
     Number.isFinite(input.transferFeeBps ?? NaN) ? Number(input.transferFeeBps) : 0,
@@ -1931,6 +1970,36 @@ export function evaluatePreTradeVerdict(input: {
       detailEn:
         impersonation.reasonEn ??
         `Impersonates canonical ${impersonation.normalizedSymbol} with a non-canonical mint`,
+    });
+  } else if (input.isPaused === true) {
+    checks.push({
+      id: "token2022",
+      status: "fail",
+      critical: true,
+      labelVi: "Hợp đồng Token-2022",
+      labelEn: "Token-2022 Contract",
+      detailVi: "Token-2022 đang bị tạm dừng giao dịch (PausableConfig paused) — không thể chuyển/bán",
+      detailEn: "Token-2022 transfers are paused (PausableConfig.paused) — exits are blocked",
+    });
+  } else if (input.defaultAccountStateFrozen === true) {
+    checks.push({
+      id: "token2022",
+      status: "fail",
+      critical: true,
+      labelVi: "Hợp đồng Token-2022",
+      labelEn: "Token-2022 Contract",
+      detailVi: "DefaultAccountState = Frozen — tài khoản mới tự động bị đóng băng",
+      detailEn: "DefaultAccountState is Frozen — new holder accounts start frozen",
+    });
+  } else if (input.hasTransferHook === true && !isRegulatedStableOrRwa) {
+    checks.push({
+      id: "token2022",
+      status: "fail",
+      critical: true,
+      labelVi: "Hợp đồng Token-2022",
+      labelEn: "Token-2022 Contract",
+      detailVi: "Token-2022 gắn TransferHook tùy biến — có thể chặn lệnh bán hoặc áp điều kiện ẩn",
+      detailEn: "Active Token-2022 TransferHook program — can block sells or enforce hidden rules",
     });
   } else if (feeBps >= 500) {
     checks.push({
@@ -1969,6 +2038,15 @@ export function evaluatePreTradeVerdict(input: {
         detailEn: "Unverified token has PermanentDelegate active — issuer can claw back tokens",
       });
     }
+  } else if (input.hasTransferHook === true && isRegulatedStableOrRwa) {
+    checks.push({
+      id: "token2022",
+      status: "warn",
+      labelVi: "Hợp đồng Token-2022",
+      labelEn: "Token-2022 Contract",
+      detailVi: "Token-2022 RWA có TransferHook tuân thủ pháp lý — lưu ý kiểm soát chuyển khoản của tổ chức phát hành",
+      detailEn: "Regulated RWA Token-2022 compliance TransferHook — issuer transfer rules apply",
+    });
   } else if (feeBps > 0) {
     checks.push({
       id: "token2022",
@@ -1978,6 +2056,23 @@ export function evaluatePreTradeVerdict(input: {
       detailVi: `Phí chuyển Token-2022 ${feePctStr}% (< 5% — tính thêm vào chi phí vào/ra lệnh)`,
       detailEn: `Token-2022 transfer fee ${feePctStr}% (< 5% — factor into entry/exit cost)`,
     });
+  } else if (
+    input.hasTransferHookAuthority ||
+    input.hasMintCloseAuthority ||
+    input.hasConfigurableTransferFeeAuthority
+  ) {
+    const extFlags: string[] = [];
+    if (input.hasTransferHookAuthority) extFlags.push("TransferHookAuthority");
+    if (input.hasMintCloseAuthority) extFlags.push("MintCloseAuthority");
+    if (input.hasConfigurableTransferFeeAuthority) extFlags.push("TransferFeeConfigAuthority");
+    checks.push({
+      id: "token2022",
+      status: "warn",
+      labelVi: "Hợp đồng Token-2022",
+      labelEn: "Token-2022 Contract",
+      detailVi: `Token-2022 còn quyền mở rộng (${extFlags.join(", ")}) — tổ chức phát hành có thể thay đổi cấu hình sau này`,
+      detailEn: `Token-2022 retains mutable authority (${extFlags.join(", ")}) — issuer can modify transfer rules later`,
+    });
   } else {
     checks.push({
       id: "token2022",
@@ -1985,10 +2080,10 @@ export function evaluatePreTradeVerdict(input: {
       labelVi: "Hợp đồng Token-2022",
       labelEn: "Token-2022 Contract",
       detailVi: input.isToken2022
-        ? "Token-2022 sạch — không PermanentDelegate hay phí chuyển"
+        ? "Token-2022 sạch — không PermanentDelegate, hook hay phí chuyển"
         : "SPL chuẩn — không extension rủi ro",
       detailEn: input.isToken2022
-        ? "Clean Token-2022 — no PermanentDelegate or transfer fee"
+        ? "Clean Token-2022 — no PermanentDelegate, hook, or transfer fee"
         : "Standard SPL — no risky extensions",
     });
   }
@@ -2184,9 +2279,11 @@ export function evaluatePreTradeVerdict(input: {
     ),
   );
   const slipFrac = Math.min(1, effectiveSlippagePct / 100);
+  const transferFeeFrac = Math.min(1, feeBps / 10_000);
+  const frictionFrac = Math.min(1, slipFrac + transferFeeFrac);
   const slFrac = stopLossPct / 100;
   const maxLossUsd = Number(
-    (tradeAmountUsd * Math.min(1, slipFrac + (1 - slipFrac) * slFrac)).toFixed(2),
+    (tradeAmountUsd * Math.min(1, frictionFrac + (1 - frictionFrac) * slFrac)).toFixed(2),
   );
 
   return {
@@ -2208,33 +2305,34 @@ export function evaluateUnifiedSolanaRisk(
 ): UnifiedSolanaRiskSummary {
   const alerts: SolanaCriticalAlert[] = [];
   const cleanMint = (onChain.mint || coingecko.mint || "").trim();
+  const looksLikeRealMint = cleanMint.length >= 32;
   const isNativeSolMint = cleanMint === SOL_MINT;
   const impersonation = detectTokenImpersonation(coingecko.symbol, cleanMint);
   const hasImpersonation = impersonation.isHomograph || impersonation.isFakeCanonical;
-  const normalizedSym = impersonation.normalizedSymbol;
 
   const isRegulatedStableOrRwa =
     !hasImpersonation &&
     coingecko.isHoneypot !== true &&
-    ((cleanMint.length > 0 && REGULATED_STABLE_AND_RWA_MINTS.has(cleanMint)) ||
-      (normalizedSym.length > 0 && REGULATED_STABLE_OR_RWA_SYMBOLS.has(normalizedSym)));
+    looksLikeRealMint &&
+    REGULATED_STABLE_AND_RWA_MINTS.has(cleanMint);
   const isRegulatedCustodyFreeze =
     !hasImpersonation &&
     coingecko.isHoneypot !== true &&
-    ((cleanMint.length > 0 && REGULATED_CUSTODY_FREEZE_MINTS.has(cleanMint)) ||
-      (normalizedSym.length > 0 && REGULATED_CUSTODY_FREEZE_SYMBOLS.has(normalizedSym)));
+    looksLikeRealMint &&
+    REGULATED_CUSTODY_FREEZE_MINTS.has(cleanMint);
   const isTrustedBridgedOrLst =
     !hasImpersonation &&
     coingecko.isHoneypot !== true &&
-    ((cleanMint.length > 0 && TRUSTED_BRIDGED_AND_LST_MINTS.has(cleanMint)) ||
-      (normalizedSym.length > 0 && TRUSTED_BRIDGED_OR_LST_SYMBOLS.has(normalizedSym)));
+    looksLikeRealMint &&
+    TRUSTED_BRIDGED_AND_LST_MINTS.has(cleanMint);
   const isInstitutionalOrBridged = isRegulatedStableOrRwa || isTrustedBridgedOrLst;
   const isMajorEcosystemOrInstitutional =
     !hasImpersonation &&
     coingecko.isHoneypot !== true &&
+    looksLikeRealMint &&
     (isNativeSolMint ||
       isInstitutionalOrBridged ||
-      (cleanMint.length > 0 && MAJOR_ECOSYSTEM_MINTS.has(cleanMint)));
+      MAJOR_ECOSYSTEM_MINTS.has(cleanMint));
 
   if (hasImpersonation) {
     alerts.push({

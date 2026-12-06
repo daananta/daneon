@@ -10,10 +10,7 @@ import {
   type JupiterSimulateResponse,
   type JupiterSimulationMode,
 } from "@/lib/jupiter-simulate";
-import {
-  normalizeJupiterPriceImpactPct,
-  USDC_MINT,
-} from "@/lib/solana-onchain";
+import { normalizeJupiterPriceImpactPct } from "@/lib/solana-onchain";
 
 export type { JupiterSimulateResponse };
 export const maxDuration = 60;
@@ -78,6 +75,42 @@ async function fetchWithTimeout(
   }
 }
 
+function isPublicDryRunSignerBalanceError(
+  rpcErr: unknown,
+  logs: ReadonlyArray<string>,
+  errSummary: string | null
+): boolean {
+  if (!rpcErr) return false;
+  if (typeof rpcErr === "string" && /InsufficientFunds|AccountNotFound/i.test(rpcErr)) {
+    return true;
+  }
+  if (typeof rpcErr === "object" && rpcErr !== null) {
+    const rec = rpcErr as Record<string, unknown>;
+    if (Array.isArray(rec.InstructionError)) {
+      const detail = rec.InstructionError[1];
+      if (typeof detail === "string" && /InsufficientFunds|AccountNotFound/i.test(detail)) {
+        return true;
+      }
+      if (typeof detail === "object" && detail !== null) {
+        const custom = (detail as Record<string, unknown>).Custom;
+        // SPL Token InsufficientFunds (1), Anchor AccountNotInitialized (3012), Jupiter/SPL balance shortage (6024/6025)
+        if (custom === 1 || custom === 3012 || custom === 6024) {
+          return true;
+        }
+      }
+    }
+  }
+  if (
+    errSummary &&
+    /InsufficientFunds|AccountNotFound|AccountNotInitialized|0x1\b|6024|3012/i.test(errSummary)
+  ) {
+    return true;
+  }
+  return logs.some((line) =>
+    /insufficient\s+(funds|lamports)|account\s+not\s+found|AccountNotInitialized/i.test(line)
+  );
+}
+
 export async function POST(request: NextRequest) {
   const startedAt = Date.now();
 
@@ -102,8 +135,15 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { inputMint, outputMint, amountRaw, slippageBps, userPublicKey } =
-    parsed.data;
+  const {
+    inputMint,
+    outputMint,
+    amountRaw,
+    slippageBps,
+    priorityFeeTier,
+    jitoMev,
+    userPublicKey,
+  } = parsed.data;
 
   const simulationMode: JupiterSimulationMode = userPublicKey
     ? "connected-wallet"
@@ -115,42 +155,22 @@ export async function POST(request: NextRequest) {
   let routeLabels: string[] = [];
 
   try {
-    // Step 1a: Fetch live unsigned quote from Jupiter v1 for the FULL requested order size
+    // Step 1a: Fetch live unsigned quote from Jupiter v1 for the EXACT full requested order size
+    // (never silently downscale large orders to $50 — full-size route, CU & slippage must be simulated honestly)
     const quoteUrl = `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
       inputMint
     )}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(
       amountRaw
     )}&slippageBps=${slippageBps}`;
 
-    const needsVaultSafeDryRunQuote =
-      simulationMode === "public-dry-run" &&
-      inputMint === USDC_MINT &&
-      BigInt(amountRaw) > BigInt(50_000_000);
-
-    const [quoteRes, dryRunQuoteRes] = await Promise.all([
-      fetchWithTimeout(
-        quoteUrl,
-        {
-          method: "GET",
-          headers: { Accept: "application/json" },
-        },
-        JUPITER_TIMEOUT_MS
-      ),
-      needsVaultSafeDryRunQuote
-        ? fetchWithTimeout(
-            `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
-              inputMint
-            )}&outputMint=${encodeURIComponent(
-              outputMint
-            )}&amount=50000000&slippageBps=${slippageBps}`,
-            {
-              method: "GET",
-              headers: { Accept: "application/json" },
-            },
-            JUPITER_TIMEOUT_MS
-          ).catch(() => null)
-        : Promise.resolve(null),
-    ]);
+    const quoteRes = await fetchWithTimeout(
+      quoteUrl,
+      {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      },
+      JUPITER_TIMEOUT_MS
+    );
 
     const quoteJson = (await quoteRes.json()) as RawJupiterQuote;
     if (!quoteRes.ok || !quoteJson?.outAmount) {
@@ -170,6 +190,8 @@ export async function POST(request: NextRequest) {
         routeLabels: [],
         simulationMode,
         simulatedSigner,
+        simulatedAmountRaw: amountRaw,
+        isDownscaledDryRun: false,
         rpcEndpointLabel: "lite-api.jup.ag",
         latencyMs: Math.max(1, Date.now() - startedAt),
         error: errMsg,
@@ -178,18 +200,6 @@ export async function POST(request: NextRequest) {
         status: 502,
         headers: NO_STORE_HEADERS,
       });
-    }
-
-    let txQuoteJson: RawJupiterQuote = quoteJson;
-    if (dryRunQuoteRes && dryRunQuoteRes.ok) {
-      try {
-        const parsedDry = (await dryRunQuoteRes.json()) as RawJupiterQuote;
-        if (parsedDry?.outAmount) {
-          txQuoteJson = parsedDry;
-        }
-      } catch {
-        // Fallback to full quote
-      }
     }
 
     outAmount = String(quoteJson.outAmount);
@@ -202,7 +212,34 @@ export async function POST(request: NextRequest) {
       )
     );
 
-    // Step 1b: Build real unsigned VersionedTransaction via Jupiter Swap v1
+    // Step 1b: Build real unsigned VersionedTransaction via Jupiter Swap v1 for the exact full quote
+    const prioritizationFeeLamports = jitoMev
+      ? {
+          jitoTipLamports:
+            priorityFeeTier === "turbo"
+              ? 1_000_000
+              : priorityFeeTier === "fast"
+                ? 300_000
+                : 100_000,
+        }
+      : priorityFeeTier === "turbo"
+        ? {
+            priorityLevelWithMaxLamports: {
+              maxLamports: 2_000_000,
+              priorityLevel: "veryHigh",
+              global: false,
+            },
+          }
+        : priorityFeeTier === "fast"
+          ? {
+              priorityLevelWithMaxLamports: {
+                maxLamports: 500_000,
+                priorityLevel: "high",
+                global: false,
+              },
+            }
+          : "auto";
+
     const swapRes = await fetchWithTimeout(
       JUPITER_SWAP_URL,
       {
@@ -212,11 +249,11 @@ export async function POST(request: NextRequest) {
           Accept: "application/json",
         },
         body: JSON.stringify({
-          quoteResponse: txQuoteJson,
+          quoteResponse: quoteJson,
           userPublicKey: simulatedSigner,
           wrapAndUnwrapSol: true,
           dynamicComputeUnitLimit: true,
-          prioritizationFeeLamports: "auto",
+          prioritizationFeeLamports,
         }),
       },
       JUPITER_TIMEOUT_MS
@@ -328,6 +365,11 @@ export async function POST(request: NextRequest) {
         const unitsConsumed =
           typeof value.unitsConsumed === "number" ? value.unitsConsumed : null;
 
+        const signerBalanceLimited =
+          rpcErr !== null &&
+          simulationMode === "public-dry-run" &&
+          isPublicDryRunSignerBalanceError(rpcErr, fullLogs, errSummary);
+
         const payload: JupiterSimulateResponse = {
           ok: rpcErr === null,
           rpcErr,
@@ -341,6 +383,9 @@ export async function POST(request: NextRequest) {
           routeLabels,
           simulationMode,
           simulatedSigner,
+          simulatedAmountRaw: amountRaw,
+          isDownscaledDryRun: false,
+          signerBalanceLimited,
           rpcEndpointLabel: rpcLabel,
           latencyMs: Math.max(1, Date.now() - startedAt),
         };

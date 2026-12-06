@@ -4,11 +4,14 @@ import type {
   HistoricalGoldPoint,
 } from "@/lib/genui/historical-backtest";
 import {
+  KNOWN_MINT_DECIMALS,
+  REGULATED_STABLE_AND_RWA_MINTS,
   SOL_MINT,
   USDC_MINT,
-  fetchJupiterLiveQuote,
+  fetchJupiterDirectSwapQuote,
   fetchSolanaMintOnChainIntel,
 } from "@/lib/solana-onchain";
+import { uiAmountToRawString } from "@/lib/swap-utils";
 import type {
   SolanaWalletHolding,
   SolanaWalletPortfolio,
@@ -24,7 +27,8 @@ const STABLE_MINTS = new Set<string>([
 
 const STABLE_SYMBOLS = new Set<string>(["USDC", "USDT", "PYUSD", "USDS", "DAI"]);
 const GOLD_MINTS = new Set<string>([
-  "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG
+  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
+  "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG (Wormhole)
 ]);
 const GOLD_SYMBOLS = new Set<string>(["PAXG", "XAUT"]);
 
@@ -66,6 +70,7 @@ export interface WalletSurgeryReport {
   auditedHoldings: AuditedWalletHolding[];
   solCandles90d: HistoricalCandlePoint[];
   goldCandles90d: HistoricalGoldPoint[];
+  ohlcvSource?: "coingecko-pro" | "geckoterminal-public" | "fallback";
   fetchedAt: string;
 }
 
@@ -89,6 +94,7 @@ function r2(n: number): number {
 async function fetchSolAndGoldOhlcv90d(): Promise<{
   solCandles90d: HistoricalCandlePoint[];
   goldCandles90d: HistoricalGoldPoint[];
+  ohlcvSource: "coingecko-pro" | "geckoterminal-public" | "fallback";
 }> {
   try {
     const [topRes, rwaRes] = await Promise.all([
@@ -129,9 +135,10 @@ async function fetchSolAndGoldOhlcv90d(): Promise<{
         t: c.timestamp,
         c: c.close,
       })),
+      ohlcvSource: solOhlcv.source,
     };
   } catch {
-    return { solCandles90d: [], goldCandles90d: [] };
+    return { solCandles90d: [], goldCandles90d: [], ohlcvSource: "fallback" };
   }
 }
 
@@ -178,6 +185,10 @@ export async function runWalletSurgeryAudit(params: {
         const flagsEn: string[] = [];
 
         let hasPermanentDelegate = false;
+        let hasTransferHook = false;
+        let isPaused = false;
+        let defaultAccountStateFrozen = false;
+        let noExitLiquidity = false;
         let mintAuthorityActive = false;
         let freezeAuthorityActive = false;
         let transferFeeBps = 0;
@@ -187,32 +198,73 @@ export async function runWalletSurgeryAudit(params: {
         if (!stable) {
           const isNativeSol = h.mint === SOL_MINT || h.tokenProgram === "native-sol";
           const quoteProbeUsd = Math.min(Math.max(Math.round(h.valueUsd), 100), 50_000);
+          const inputDecimals =
+            Number.isInteger(h.decimals) && h.decimals >= 0 && h.decimals <= 18
+              ? h.decimals
+              : (KNOWN_MINT_DECIMALS[h.mint] ?? 6);
+          const impliedPrice =
+            h.priceUsd > 0
+              ? h.priceUsd
+              : h.amount > 0 && h.valueUsd > 0
+                ? h.valueUsd / h.amount
+                : 0;
+          // Probe EXIT direction (Token -> USDC) using actual held quantity (capped at $50k equivalent)
+          const probeTokenQty =
+            h.amount > 0
+              ? h.valueUsd > 50_000 && impliedPrice > 0
+                ? quoteProbeUsd / impliedPrice
+                : h.amount
+              : impliedPrice > 0
+                ? quoteProbeUsd / impliedPrice
+                : 0;
+          const exitAmountRaw =
+            probeTokenQty > 0
+              ? uiAmountToRawString(probeTokenQty, inputDecimals)
+              : "0";
 
           const [onChainRes, jupRes] = await Promise.allSettled([
             isNativeSol
               ? Promise.resolve(null)
               : fetchSolanaMintOnChainIntel(h.mint),
-            fetchJupiterLiveQuote({
-              outputMint: h.mint,
-              amountUsd: quoteProbeUsd,
-              poolReserveUsd: isNativeSol ? 15_000_000 : 1_000_000,
-              feeBps: 25,
-            }),
+            exitAmountRaw !== "0"
+              ? fetchJupiterDirectSwapQuote({
+                  inputMint: h.mint,
+                  outputMint: USDC_MINT,
+                  amountRaw: exitAmountRaw,
+                  inputDecimals,
+                  outputDecimals: 6,
+                  poolReserveUsd: isNativeSol ? 15_000_000 : 1_000_000,
+                  feeBps: 25,
+                })
+              : Promise.resolve(null),
           ]);
 
           if (onChainRes.status === "fulfilled" && onChainRes.value?.ok) {
             const oc = onChainRes.value;
             if (oc.tokenProgram === "token-2022") tokenProgram = "token-2022";
-            hasPermanentDelegate = Boolean(oc.permanentDelegate);
+            hasPermanentDelegate = Boolean(oc.extensions.permanentDelegate ?? oc.permanentDelegate);
+            hasTransferHook = Boolean(oc.extensions.transferHook?.programId);
+            isPaused = Boolean(oc.extensions.pausableConfig?.paused);
+            defaultAccountStateFrozen =
+              oc.extensions.defaultAccountState?.toLowerCase() === "frozen";
             mintAuthorityActive = Boolean(oc.mintAuthority);
             freezeAuthorityActive = Boolean(oc.freezeAuthority);
-            transferFeeBps = oc.transferFeeBps ?? 0;
+            transferFeeBps =
+              oc.transferFeeBps ??
+              oc.extensions.transferFeeConfig?.transferFeeBasisPoints ??
+              0;
           }
 
           if (jupRes.status === "fulfilled" && jupRes.value?.quote) {
-            const imp = jupRes.value.quote.jupiterPriceImpactPct;
-            if (Number.isFinite(imp)) {
-              exitSlippagePct = r2(imp);
+            const q = jupRes.value.quote;
+            if (q.source === "jupiter-live" && q.outAmount !== "0") {
+              const imp = q.jupiterPriceImpactPct;
+              if (Number.isFinite(imp)) {
+                exitSlippagePct = r2(imp);
+              }
+            } else if (q.source === "amm-fallback") {
+              noExitLiquidity = true;
+              exitSlippagePct = 99.99;
             }
           }
         }
@@ -223,6 +275,18 @@ export async function runWalletSurgeryAudit(params: {
         } else if (tokenProgram === "token-2022") {
           flagsVi.push("Token-2022");
           flagsEn.push("Token-2022");
+        }
+        if (hasTransferHook) {
+          flagsVi.push("Token-2022 TransferHook");
+          flagsEn.push("Token-2022 TransferHook");
+        }
+        if (isPaused) {
+          flagsVi.push("Chuyển khoản bị tạm dừng (Paused)");
+          flagsEn.push("Transfers Paused");
+        }
+        if (defaultAccountStateFrozen) {
+          flagsVi.push("Tài khoản mặc định đóng băng");
+          flagsEn.push("DefaultAccountState Frozen");
         }
         if (mintAuthorityActive) {
           flagsVi.push("Mint Authority bật");
@@ -236,7 +300,10 @@ export async function runWalletSurgeryAudit(params: {
           flagsVi.push(`Phí chuyển ${(transferFeeBps / 100).toFixed(2)}%`);
           flagsEn.push(`TransferFee ${(transferFeeBps / 100).toFixed(2)}%`);
         }
-        if (exitSlippagePct !== null && exitSlippagePct >= 3) {
+        if (noExitLiquidity) {
+          flagsVi.push("Không có thanh khoản bán trên Jupiter");
+          flagsEn.push("No Jupiter exit liquidity");
+        } else if (exitSlippagePct !== null && exitSlippagePct >= 3) {
           flagsVi.push(`Trượt giá xả cao ${exitSlippagePct.toFixed(1)}%`);
           flagsEn.push(`High exit slippage ${exitSlippagePct.toFixed(1)}%`);
         } else if (exitSlippagePct !== null && exitSlippagePct >= 0.8) {
@@ -248,13 +315,21 @@ export async function runWalletSurgeryAudit(params: {
           flagsEn.push(`Concentration risk (${weightPct.toFixed(0)}%)`);
         }
 
+        const isRegulatedRwa = REGULATED_STABLE_AND_RWA_MINTS.has(h.mint);
         const isDanger =
-          hasPermanentDelegate ||
-          (mintAuthorityActive && freezeAuthorityActive) ||
+          isPaused ||
+          defaultAccountStateFrozen ||
+          noExitLiquidity ||
+          (!isRegulatedRwa &&
+            (hasPermanentDelegate ||
+              hasTransferHook ||
+              (mintAuthorityActive && freezeAuthorityActive))) ||
           (exitSlippagePct !== null && exitSlippagePct >= 5);
         const isWarn =
           !isDanger &&
-          (mintAuthorityActive ||
+          (hasPermanentDelegate ||
+            hasTransferHook ||
+            mintAuthorityActive ||
             freezeAuthorityActive ||
             tokenProgram === "token-2022" ||
             (exitSlippagePct !== null && exitSlippagePct >= 0.8) ||
@@ -341,6 +416,7 @@ export async function runWalletSurgeryAudit(params: {
     auditedHoldings: auditedTop,
     solCandles90d: ohlcvBundle.solCandles90d,
     goldCandles90d: ohlcvBundle.goldCandles90d,
+    ohlcvSource: ohlcvBundle.ohlcvSource,
     fetchedAt: portfolio.fetchedAt,
   };
 }

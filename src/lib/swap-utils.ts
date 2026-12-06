@@ -26,7 +26,7 @@ export const PRIORITY_FEE_TIERS: ReadonlyArray<{
   estSol: string;
   maxLamports: number;
 }> = [
-  { id: "auto", labelVi: "Tự động", labelEn: "Auto", estSol: "~0.00005 SOL", maxLamports: 100_000 },
+  { id: "auto", labelVi: "Tự động", labelEn: "Auto", estSol: "~0.0001 SOL", maxLamports: 100_000 },
   { id: "fast", labelVi: "Nhanh", labelEn: "Fast", estSol: "~0.0005 SOL", maxLamports: 500_000 },
   { id: "turbo", labelVi: "Turbo", labelEn: "Turbo", estSol: "~0.002 SOL", maxLamports: 2_000_000 },
 ];

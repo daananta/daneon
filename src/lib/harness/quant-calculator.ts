@@ -415,14 +415,15 @@ function computeRwaYield(input: QuantMathInput): QuantMathResult {
   const rwaApyPct = Math.max(0, fin(input.rwaApyPct, 5.2));
   const goldApyPct = Math.max(0, fin(input.goldApyPct, 0));
   const usdcApyPct = Math.max(0, fin(input.usdcApyPct, 4.5));
-  const equityShockPct = fin(input.equityShockPct, -25);
-  const goldBeta = fin(input.goldBetaDuringCrash, 0.15);
+  const equityShockPct = fin(input.equityShockPct, -30);
+  // Unified conservative PAXG crash beta (+0.10 = -3.0% at -30% crash, matching quant.ts & GenUI desks)
+  const goldBeta = fin(input.goldBetaDuringCrash, 0.1);
 
   const blendedApyPct = wRwa * rwaApyPct + wGold * goldApyPct + wUsdc * usdcApyPct;
   const annualYieldUsd = capitalUsd * (blendedApyPct / 100);
   const monthlyYieldUsd = annualYieldUsd / 12;
 
-  const goldShockPct = equityShockPct < 0 ? Math.abs(equityShockPct) * goldBeta : equityShockPct * 0.25;
+  const goldShockPct = equityShockPct < 0 ? equityShockPct * goldBeta : equityShockPct * 0.25;
   const stressReturnPct = wRwa * equityShockPct + wGold * goldShockPct;
   const stressPortfolioPnlUsd = capitalUsd * (stressReturnPct / 100);
   const unhedgedRwaPnlUsd = capitalUsd * (equityShockPct / 100);

@@ -20,6 +20,7 @@ import {
   type ProtocolSimulateResponse,
 } from "@/lib/protocol-simulate";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { uiAmountToRawString } from "@/lib/swap-utils";
 import {
   evaluatePreTradeVerdict,
   fetchJupiterLiveQuote,
@@ -33,6 +34,13 @@ import {
   TOKEN_PROGRAM_ID,
   USDC_MINT,
 } from "@/lib/solana-onchain";
+
+const USD_PEGGED_INPUT_MINTS = new Set<string>([
+  USDC_MINT,
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
+  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", // USDS
+]);
 
 export type { ProtocolSimulateResponse };
 export const maxDuration = 60;
@@ -260,10 +268,17 @@ async function verifySolanaAccountOnChain(
   };
 }
 
-async function fetchPoolLiveTvlAndPrice(
+async function fetchPoolLiveMeta(
   poolAddress?: string
-): Promise<{ tvlUsd: number | null; priceUsd: number | null }> {
-  if (!poolAddress) return { tvlUsd: null, priceUsd: null };
+): Promise<{
+  tvlUsd: number | null;
+  priceUsd: number | null;
+  volume24hUsd: number | null;
+  txns24h: number | null;
+}> {
+  if (!poolAddress) {
+    return { tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
+  }
   const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
   const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
   const usePro = Boolean(apiKey && (tier === "pro" || tier === "auto"));
@@ -294,21 +309,94 @@ async function fetchPoolLiveTvlAndPrice(
           attributes?: {
             reserve_in_usd?: string | number | null;
             base_token_price_usd?: string | number | null;
+            volume_usd?: { h24?: string | number | null } | null;
+            transactions?: {
+              h24?: { buys?: number | null; sells?: number | null } | null;
+            } | null;
           };
         };
       };
-      const tvl = Number(json.data?.attributes?.reserve_in_usd);
-      const price = Number(json.data?.attributes?.base_token_price_usd);
+      const attrs = json.data?.attributes;
+      const tvl = Number(attrs?.reserve_in_usd);
+      const price = Number(attrs?.base_token_price_usd);
+      const vol24h = Number(attrs?.volume_usd?.h24);
+      const buys24h = Number(attrs?.transactions?.h24?.buys ?? NaN);
+      const sells24h = Number(attrs?.transactions?.h24?.sells ?? NaN);
+      const txns24h =
+        Number.isFinite(buys24h) || Number.isFinite(sells24h)
+          ? Math.max(0, (Number.isFinite(buys24h) ? buys24h : 0) + (Number.isFinite(sells24h) ? sells24h : 0))
+          : null;
       return {
         tvlUsd: Number.isFinite(tvl) && tvl > 0 ? tvl : null,
         priceUsd: Number.isFinite(price) && price > 0 ? price : null,
+        volume24hUsd: Number.isFinite(vol24h) && vol24h > 0 ? vol24h : null,
+        txns24h,
       };
     } catch {
       // Try next endpoint cleanly
     }
   }
 
-  return { tvlUsd: null, priceUsd: null };
+  return { tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
+}
+
+/**
+ * Converts a USD notional into exact raw integer atoms for ANY Solana `inputMint`
+ * (using 1:1 USD for stablecoins, and a live USDC -> inputMint Jupiter quote for volatile inputs like SOL).
+ */
+async function resolveInputRawAmountForUsd(
+  inputMint: string,
+  amountUsd: number,
+  slippageBps: number
+): Promise<{ amountRaw: string; inDecimals: number; error: string | null }> {
+  const inDecimals = await resolveMintDecimals(inputMint);
+  if (USD_PEGGED_INPUT_MINTS.has(inputMint)) {
+    const raw = uiAmountToRawString(Math.max(0.01, amountUsd), inDecimals);
+    return { amountRaw: raw === "0" ? "1" : raw, inDecimals, error: null };
+  }
+
+  // Non-stablecoin inputMint: convert USD notional to inputMint raw atoms via Jupiter quote (USDC -> inputMint)
+  try {
+    const usdcAtoms = uiAmountToRawString(Math.max(1, amountUsd), 6);
+    const priceQuoteRes = await fetchWithTimeout(
+      `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
+        USDC_MINT
+      )}&outputMint=${encodeURIComponent(inputMint)}&amount=${encodeURIComponent(
+        usdcAtoms
+      )}&slippageBps=${slippageBps}`,
+      { method: "GET", headers: { Accept: "application/json" } },
+      JUPITER_TIMEOUT_MS
+    );
+    const priceQuoteJson = (await priceQuoteRes.json()) as RawJupiterQuote;
+    if (
+      priceQuoteRes.ok &&
+      typeof priceQuoteJson?.outAmount === "string" &&
+      /^\d+$/.test(priceQuoteJson.outAmount) &&
+      BigInt(priceQuoteJson.outAmount) > BigInt(0)
+    ) {
+      return {
+        amountRaw: priceQuoteJson.outAmount,
+        inDecimals,
+        error: null,
+      };
+    }
+    return {
+      amountRaw: "0",
+      inDecimals,
+      error:
+        priceQuoteJson?.error ||
+        `Unable to price non-USDC inputMint (${inputMint.slice(0, 6)}…) via Jupiter`,
+    };
+  } catch (err) {
+    return {
+      amountRaw: "0",
+      inDecimals,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to convert USD notional to non-USDC inputMint raw amount",
+    };
+  }
 }
 
 async function runRealJupiterMainnetSimulation(params: {
@@ -317,7 +405,6 @@ async function runRealJupiterMainnetSimulation(params: {
   amountUsd: number;
   slippageBps: number;
   simulatedSigner: string;
-  isPublicDryRun?: boolean;
 }): Promise<JupiterMainnetSimResult> {
   const {
     inputMint,
@@ -325,46 +412,40 @@ async function runRealJupiterMainnetSimulation(params: {
     amountUsd,
     slippageBps,
     simulatedSigner,
-    isPublicDryRun = false,
   } = params;
 
-  // Compute raw input atoms for the FULL requested order size (exact quote, outAmountUi & priceImpactPct)
-  const inDecimals = KNOWN_MINT_DECIMALS[inputMint] ?? 6;
-  const toRawAmount = (usd: number) =>
-    String(Math.max(1_000_000, Math.round(usd * 10 ** Math.min(inDecimals, 6))));
-
-  const fullAmountRaw = toRawAmount(amountUsd);
-  // In public-dry-run mode with large order sizes (> $50), cap the unsigned dry-run TX leg at $50
-  // so it fits the public vault's live USDC balance in a single /swap/v1/swap call (avoiding 6024 & 429 bursts)
-  // while STILL returning exact full-size outAmountUi, priceImpactPct & routeLabels from the full quote!
-  const needsSeparateDryRunQuote =
-    isPublicDryRun &&
-    simulatedSigner === PUBLIC_DRY_RUN_SIGNER &&
-    amountUsd > 50;
-
-  const [outDecimals, quoteRes, dryRunQuoteRes] = await Promise.all([
+  const [resolvedInput, outDecimals] = await Promise.all([
+    resolveInputRawAmountForUsd(inputMint, amountUsd, slippageBps),
     resolveMintDecimals(outputMint),
-    fetchWithTimeout(
-      `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
-        inputMint
-      )}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(
-        fullAmountRaw
-      )}&slippageBps=${slippageBps}`,
-      { method: "GET", headers: { Accept: "application/json" } },
-      JUPITER_TIMEOUT_MS
-    ),
-    needsSeparateDryRunQuote
-      ? fetchWithTimeout(
-          `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
-            inputMint
-          )}&outputMint=${encodeURIComponent(
-            outputMint
-          )}&amount=${encodeURIComponent(toRawAmount(50))}&slippageBps=${slippageBps}`,
-          { method: "GET", headers: { Accept: "application/json" } },
-          JUPITER_TIMEOUT_MS
-        ).catch(() => null)
-      : Promise.resolve(null),
   ]);
+
+  if (resolvedInput.error || resolvedInput.amountRaw === "0") {
+    return {
+      ok: false,
+      slot: null,
+      unitsConsumed: null,
+      outAmountUi: null,
+      priceImpactPct: null,
+      routeLabels: [],
+      programsInvoked: [],
+      logs: [],
+      errSummary:
+        resolvedInput.error || "Unable to compute valid raw input amount for swap",
+      rpcEndpointLabel: "lite-api.jup.ag",
+      impliedSpotPriceUsd: null,
+    };
+  }
+
+  // Always quote & simulate the FULL requested order size (no silent $50 downscaling!)
+  const quoteRes = await fetchWithTimeout(
+    `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
+      inputMint
+    )}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(
+      resolvedInput.amountRaw
+    )}&slippageBps=${slippageBps}`,
+    { method: "GET", headers: { Accept: "application/json" } },
+    JUPITER_TIMEOUT_MS
+  );
 
   const quoteJson = (await quoteRes.json()) as RawJupiterQuote;
   if (!quoteRes.ok || !quoteJson?.outAmount) {
@@ -384,18 +465,6 @@ async function runRealJupiterMainnetSimulation(params: {
     };
   }
 
-  let txQuoteJson: RawJupiterQuote = quoteJson;
-  if (dryRunQuoteRes && dryRunQuoteRes.ok) {
-    try {
-      const parsedDry = (await dryRunQuoteRes.json()) as RawJupiterQuote;
-      if (parsedDry?.outAmount) {
-        txQuoteJson = parsedDry;
-      }
-    } catch {
-      // Fallback to full quote
-    }
-  }
-
   const outRawNum = Number(quoteJson.outAmount);
   const outAmountUi =
     Number.isFinite(outRawNum) && outRawNum > 0
@@ -412,13 +481,13 @@ async function runRealJupiterMainnetSimulation(params: {
     )
   );
   const impliedSpotPriceUsd =
-    inputMint === USDC_MINT && outAmountUi !== null && outAmountUi > 0
+    USD_PEGGED_INPUT_MINTS.has(inputMint) && outAmountUi !== null && outAmountUi > 0
       ? amountUsd / outAmountUi
       : null;
 
-  // Build real unsigned VersionedTransaction via Jupiter Swap v1 (1 quick retry on transient 429/5xx burst)
+  // Build real unsigned VersionedTransaction via Jupiter Swap v1 for the exact full quote
   const swapBody = JSON.stringify({
-    quoteResponse: txQuoteJson,
+    quoteResponse: quoteJson,
     userPublicKey: simulatedSigner,
     wrapAndUnwrapSol: true,
     dynamicComputeUnitLimit: true,
@@ -667,19 +736,20 @@ export async function POST(request: NextRequest) {
   try {
     // 1. SOLANA RPC PRE-TRADE AUDIT
     if (protocol === "solana-audit") {
-      const [onChain, cgSafety, poolMeta, jupRes] = await Promise.all([
+      const [onChain, cgSafety, poolMeta] = await Promise.all([
         fetchSolanaMintOnChainIntel(outputMint),
         fetchTokenSafetyAndTrades(outputMint, poolAddress || "", outSymbol),
-        fetchPoolLiveTvlAndPrice(poolAddress),
+        fetchPoolLiveMeta(poolAddress),
+      ]);
+      const jupRes =
         outputMint !== USDC_MINT
-          ? fetchJupiterLiveQuote({
+          ? await fetchJupiterLiveQuote({
               outputMint,
               amountUsd,
-              poolReserveUsd: 1_000_000,
+              poolReserveUsd: poolMeta.tvlUsd ?? 1_000_000,
               feeBps: 25,
             }).catch(() => null)
-          : Promise.resolve(null),
-      ]);
+          : null;
 
       const mintAuthorityActive = onChain.ok
         ? Boolean(onChain.mintAuthority)
@@ -696,6 +766,19 @@ export async function POST(request: NextRequest) {
         onChain.transferFeeBasisPoints ??
         onChain.extensions.transferFeeConfig?.transferFeeBasisPoints ??
         0;
+      const hasTransferHook = Boolean(onChain.extensions.transferHook?.programId);
+      const hasTransferHookAuthority = Boolean(
+        !hasTransferHook && onChain.extensions.transferHook?.authority
+      );
+      const isPaused = Boolean(onChain.extensions.pausableConfig?.paused);
+      const defaultAccountStateFrozen =
+        onChain.extensions.defaultAccountState?.toLowerCase() === "frozen";
+      const hasMintCloseAuthority = Boolean(
+        onChain.extensions.mintCloseAuthority ?? onChain.mintCloseAuthority
+      );
+      const hasConfigurableTransferFeeAuthority = Boolean(
+        transferFeeBps === 0 && onChain.extensions.transferFeeConfig?.configAuthority
+      );
       const top10Pct = onChain.top10SupplyPct ?? cgSafety.top10HolderPct ?? null;
       const jupiterImpactPct =
         typeof jupRes?.quote?.priceImpactPct === "number"
@@ -710,8 +793,16 @@ export async function POST(request: NextRequest) {
         isToken2022,
         hasPermanentDelegate,
         transferFeeBps,
+        hasTransferHook,
+        hasTransferHookAuthority,
+        isPaused,
+        defaultAccountStateFrozen,
+        hasMintCloseAuthority,
+        hasConfigurableTransferFeeAuthority,
         top10Pct,
         tvlUsd: poolMeta.tvlUsd,
+        volume24hUsd: poolMeta.volume24hUsd,
+        txns24h: poolMeta.txns24h,
         jupiterImpactPct,
         isHoneypot: cgSafety.isHoneypot,
         tradeAmountUsd: amountUsd,
@@ -751,7 +842,16 @@ export async function POST(request: NextRequest) {
         outAmountUi: jupRes?.quote?.outAmountUi ?? null,
         outSymbol,
         routeLabels: jupRes?.quote?.dexLabels ?? [],
-        programsInvoked: [verifiedProgramName],
+        programsInvoked: [],
+        verifiedAccounts: [
+          {
+            address: outputMint,
+            label: verifiedProgramName,
+            executable: false,
+            owner: verifiedProgramId,
+          },
+        ],
+        verificationScope: "onchain-audit",
         logs: [],
         verifiedProgramId,
         verifiedProgramName,
@@ -788,7 +888,6 @@ export async function POST(request: NextRequest) {
         amountUsd,
         slippageBps,
         simulatedSigner,
-        isPublicDryRun: simulationMode === "public-dry-run",
       });
 
       const impactWarn = buildHighImpactWarning(sim.priceImpactPct);
@@ -803,6 +902,7 @@ export async function POST(request: NextRequest) {
         sim.outAmountUi !== null
           ? `${sim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol}`
           : outSymbol;
+      const inSymbol = KNOWN_MINT_SYMBOLS[inputMint] ?? "TOKEN";
 
       const payload: ProtocolSimulateResponse = {
         ok: sim.ok,
@@ -815,14 +915,15 @@ export async function POST(request: NextRequest) {
         outSymbol,
         routeLabels: sim.routeLabels,
         programsInvoked: sim.programsInvoked,
+        verificationScope: "bpf-tx-simulation",
         logs: sim.logs,
         verifiedProgramId: PROTOCOL_PROGRAM_IDS.jupiter.programId,
         verifiedProgramName: PROTOCOL_PROGRAM_IDS.jupiter.label,
         summaryVi: sim.ok
-          ? `Mô phỏng Jupiter Mainnet thành công: $${Math.round(amountUsd).toLocaleString("en-US")} USDC → ~${outText}.`
+          ? `Mô phỏng Jupiter Mainnet thành công: $${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}.`
           : `Mô phỏng Jupiter gặp cảnh báo/lỗi trên Solana Mainnet.`,
         summaryEn: sim.ok
-          ? `Jupiter Mainnet simulation succeeded: $${Math.round(amountUsd).toLocaleString("en-US")} USDC → ~${outText}.`
+          ? `Jupiter Mainnet simulation succeeded: $${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}.`
           : `Jupiter simulation flagged an on-chain error or warning.`,
         warningVi,
         warningEn,
@@ -840,7 +941,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     }
 
-    // 3. ORCA / RAYDIUM / METEORA CONCENTRATED LP SIMULATION
+    // 3. ORCA / RAYDIUM / METEORA CONCENTRATED LP (Pool Account Verify + Optional Prep Swap Dry-Run + V3 Split Math)
     if (protocol === "orca" || protocol === "raydium" || protocol === "meteora") {
       const targetAccount = poolAddress || PROTOCOL_PROGRAM_IDS[protocol].programId;
       const halfAmountUsd = Math.max(1, amountUsd * 0.5);
@@ -848,7 +949,7 @@ export async function POST(request: NextRequest) {
 
       const [accountCheck, poolMeta, baseLegSim] = await Promise.all([
         verifySolanaAccountOnChain(targetAccount),
-        fetchPoolLiveTvlAndPrice(poolAddress),
+        fetchPoolLiveMeta(poolAddress),
         outputMint !== USDC_MINT
           ? runRealJupiterMainnetSimulation({
               inputMint: USDC_MINT,
@@ -856,7 +957,6 @@ export async function POST(request: NextRequest) {
               amountUsd: halfAmountUsd,
               slippageBps,
               simulatedSigner,
-              isPublicDryRun: simulationMode === "public-dry-run",
             })
           : Promise.resolve(null),
       ]);
@@ -910,6 +1010,9 @@ export async function POST(request: NextRequest) {
             ? `Base-leg ${outSymbol} prep swap warning: ${baseLegSim.errSummary}`
             : null);
 
+      // Strictly report ONLY BPF CPI programs actually invoked by simulateTransaction (never inject unexecuted LP CPIs!)
+      const actualProgramsInvoked = baseLegSim?.programsInvoked ?? [];
+
       const payload: ProtocolSimulateResponse = {
         ok,
         protocol,
@@ -920,21 +1023,26 @@ export async function POST(request: NextRequest) {
         outAmountUi: baseLegSim?.outAmountUi ?? null,
         outSymbol,
         routeLabels: baseLegSim?.routeLabels ?? [],
-        programsInvoked: Array.from(
-          new Set([
-            ...(baseLegSim?.programsInvoked ?? []),
-            verifiedProgramName,
-          ])
-        ),
+        programsInvoked: actualProgramsInvoked,
+        verifiedAccounts: [
+          {
+            address: targetAccount,
+            label: verifiedProgramName,
+            executable: accountCheck.executable,
+            owner: accountCheck.owner,
+          },
+        ],
+        verificationScope:
+          baseLegSim === null ? "account-verify-only" : "account-verify-plus-swap-sim",
         logs: baseLegSim?.logs ?? [],
         verifiedProgramId,
         verifiedProgramName,
         summaryVi: lpDepositSplit
-          ? `Xác minh ${verifiedProgramName} on-chain: nạp ${lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} + $${lpDepositSplit.quoteUsdAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC cho vùng ±${effectiveRangePct}%.`
-          : `Đã xác minh ${verifiedProgramName} trên Solana Mainnet cho lệnh LP $${Math.round(amountUsd).toLocaleString("en-US")}.`,
+          ? `Xác minh tài khoản ${verifiedProgramName} (getAccountInfo) + mô phỏng swap nhánh cơ sở: tỷ lệ nạp V3 ${lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} + $${lpDepositSplit.quoteUsdAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC cho vùng ±${effectiveRangePct}% (không gọi CPI openPosition trực tiếp).`
+          : `Đã xác minh tài khoản ${verifiedProgramName} (getAccountInfo) trên Solana Mainnet cho kế hoạch LP $${Math.round(amountUsd).toLocaleString("en-US")}.`,
         summaryEn: lpDepositSplit
-          ? `Verified ${verifiedProgramName} on-chain: deposit ${lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} + $${lpDepositSplit.quoteUsdAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC for ±${effectiveRangePct}% range.`
-          : `Verified ${verifiedProgramName} on Solana Mainnet for $${Math.round(amountUsd).toLocaleString("en-US")} LP deposit.`,
+          ? `Verified ${verifiedProgramName} account (getAccountInfo) + base-leg swap dry-run: V3 split ${lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} + $${lpDepositSplit.quoteUsdAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC for ±${effectiveRangePct}% (LP deposit CPI not executed).`
+          : `Verified ${verifiedProgramName} account (getAccountInfo) on Solana Mainnet for $${Math.round(amountUsd).toLocaleString("en-US")} LP plan.`,
         warningVi,
         warningEn,
         deepLinkUrl: deepLink.url,
@@ -954,7 +1062,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     }
 
-    // 4. JITO LIQUID STAKING (Stake Pool Program Verify + Live USDC -> JitoSOL Mainnet Simulation)
+    // 4. JITO LIQUID STAKING (Stake Pool Program Executable Verify + Live Jupiter Conversion Simulation)
     if (protocol === "jito") {
       const targetOutputMint = data.outputMint ?? JITOSOL_MINT;
       const targetSymbol = data.outputSymbol || "JitoSOL";
@@ -967,7 +1075,6 @@ export async function POST(request: NextRequest) {
           amountUsd,
           slippageBps,
           simulatedSigner,
-          isPublicDryRun: simulationMode === "public-dry-run",
         }),
       ]);
 
@@ -992,6 +1099,7 @@ export async function POST(request: NextRequest) {
         sim.outAmountUi !== null
           ? `${sim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${targetSymbol}`
           : targetSymbol;
+      const inSymbol = KNOWN_MINT_SYMBOLS[inputMint] ?? "USDC";
 
       const payload: ProtocolSimulateResponse = {
         ok,
@@ -1003,14 +1111,22 @@ export async function POST(request: NextRequest) {
         outAmountUi: sim.outAmountUi,
         outSymbol: targetSymbol,
         routeLabels: sim.routeLabels,
-        programsInvoked: Array.from(
-          new Set([...sim.programsInvoked, PROTOCOL_PROGRAM_IDS.jito.label])
-        ),
+        // Strictly report ONLY BPF CPI programs actually invoked inside simulateTransaction
+        programsInvoked: sim.programsInvoked,
+        verifiedAccounts: [
+          {
+            address: PROTOCOL_PROGRAM_IDS.jito.programId,
+            label: PROTOCOL_PROGRAM_IDS.jito.label,
+            executable: programCheck.executable,
+            owner: programCheck.owner,
+          },
+        ],
+        verificationScope: "account-verify-plus-swap-sim",
         logs: sim.logs,
         verifiedProgramId: PROTOCOL_PROGRAM_IDS.jito.programId,
         verifiedProgramName: PROTOCOL_PROGRAM_IDS.jito.label,
-        summaryVi: `Xác minh Jito Stake Pool & mô phỏng Mainnet: $${Math.round(amountUsd).toLocaleString("en-US")} USDC → ~${outText}.`,
-        summaryEn: `Verified Jito Stake Pool & Mainnet dry-run: $${Math.round(amountUsd).toLocaleString("en-US")} USDC → ~${outText}.`,
+        summaryVi: `Xác minh program Jito Stake Pool (getAccountInfo) + mô phỏng swap Jupiter Mainnet: $${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}.`,
+        summaryEn: `Verified Jito Stake Pool program (getAccountInfo) + Jupiter swap dry-run: $${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}.`,
         warningVi,
         warningEn,
         deepLinkUrl: deepLink.url,
@@ -1029,7 +1145,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     }
 
-    // 5. KAMINO LEND (KLend Program Executable Verify + Collateral Leg Mainnet Simulation)
+    // 5. KAMINO LEND (KLend Program Executable Verify + Collateral Acquisition Swap Simulation)
     const [kaminoCheck, collateralSim] = await Promise.all([
       verifySolanaAccountOnChain(PROTOCOL_PROGRAM_IDS.kamino.programId),
       outputMint !== USDC_MINT
@@ -1039,7 +1155,6 @@ export async function POST(request: NextRequest) {
             amountUsd,
             slippageBps,
             simulatedSigner,
-            isPublicDryRun: simulationMode === "public-dry-run",
           })
         : Promise.resolve(null),
     ]);
@@ -1083,17 +1198,23 @@ export async function POST(request: NextRequest) {
       outAmountUi: collateralSim?.outAmountUi ?? null,
       outSymbol,
       routeLabels: collateralSim?.routeLabels ?? [],
-      programsInvoked: Array.from(
-        new Set([
-          ...(collateralSim?.programsInvoked ?? []),
-          PROTOCOL_PROGRAM_IDS.kamino.label,
-        ])
-      ),
+      // Strictly report ONLY BPF CPI programs actually invoked inside simulateTransaction (never inject unexecuted KLend CPI!)
+      programsInvoked: collateralSim?.programsInvoked ?? [],
+      verifiedAccounts: [
+        {
+          address: PROTOCOL_PROGRAM_IDS.kamino.programId,
+          label: PROTOCOL_PROGRAM_IDS.kamino.label,
+          executable: kaminoCheck.executable,
+          owner: kaminoCheck.owner,
+        },
+      ],
+      verificationScope:
+        collateralSim === null ? "account-verify-only" : "account-verify-plus-swap-sim",
       logs: collateralSim?.logs ?? [],
       verifiedProgramId: PROTOCOL_PROGRAM_IDS.kamino.programId,
       verifiedProgramName: PROTOCOL_PROGRAM_IDS.kamino.label,
-      summaryVi: `Xác minh Kamino Lend (KLend2… executable) & nhánh thế chấp ~${outText} trên Mainnet.`,
-      summaryEn: `Verified Kamino Lend (KLend2… executable) & collateral leg ~${outText} on Mainnet.`,
+      summaryVi: `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) + mô phỏng swap nhánh thế chấp ~${outText} (chưa gọi CPI deposit/borrow trực tiếp).`,
+      summaryEn: `Verified Kamino Lend program (getAccountInfo: KLend2… executable) + collateral swap dry-run ~${outText} (deposit/borrow CPI not executed).`,
       warningVi,
       warningEn,
       deepLinkUrl: deepLink.url,

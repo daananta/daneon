@@ -102,8 +102,11 @@ export interface MultiPoolScanEvidence {
 export interface GatheredEvidence {
   pools: SolanaPool[];
   primaryPool: SolanaPool | null;
+  poolsByMint?: Record<string, SolanaPool>;
   risk: RiskInspectionResult | null;
+  risksByMint?: Record<string, RiskInspectionResult>;
   jupiter: (JupiterLiveQuoteBundle & { recommendedSplits: number }) | null;
+  jupiterByMint?: Record<string, JupiterLiveQuoteBundle & { recommendedSplits: number }>;
   volatility: VolatilityAnalysis | null;
   ohlcvCandles?: HistoricalCandlePoint[];
   ohlcvSource?: string;

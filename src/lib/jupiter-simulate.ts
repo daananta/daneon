@@ -31,6 +31,9 @@ export interface JupiterSimulateResponse {
   routeLabels: string[];
   simulationMode: JupiterSimulationMode;
   simulatedSigner: string;
+  simulatedAmountRaw?: string;
+  isDownscaledDryRun?: boolean;
+  signerBalanceLimited?: boolean;
   rpcEndpointLabel: string;
   latencyMs: number;
   error?: string;
@@ -102,6 +105,8 @@ export const JupiterSimulateRequestSchema = z
         }
       }, "amountRaw must be greater than zero"),
     slippageBps: z.coerce.number().int().min(1).max(5000).optional().default(50),
+    priorityFeeTier: z.enum(["auto", "fast", "turbo"]).optional().default("auto"),
+    jitoMev: z.boolean().optional().default(false),
     userPublicKey: OptionalUserPublicKeySchema,
   })
   .refine((data) => data.inputMint !== data.outputMint, {

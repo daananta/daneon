@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem next dev",
+    "dev": "next dev",
+    "dev:mac-ca": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

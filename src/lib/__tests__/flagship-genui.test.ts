@@ -213,6 +213,31 @@ describe("Flagship 1: AI Multi-Pool 3-Strategy Loss-Budget Desk", () => {
     expect(bal600.expectedYieldUsd).toBeGreaterThan(bal300.expectedYieldUsd);
     expect(Math.abs(bal600.crashLossUsd)).toBeLessThanOrEqual(601);
   });
+
+  it("respects tight $50 loss budget on $3,000 capital (allows 0% LP weight & caps gold weight)", () => {
+    const tightSpec = buildMultiPoolLossBudgetSpec({
+      scan,
+      capitalUsd: 3_000,
+      maxLossUsd: 50,
+      horizonDays: 30,
+      isVi: true,
+    });
+    const ctx = buildGenUiMarketContext(solPool);
+    const evTight = evaluateGenUiApp(
+      tightSpec,
+      { capitalUsd: 3_000, maxLossBudgetUsd: 50, horizonDays: 30, goldShareOfHedgePct: 40 },
+      ctx,
+    );
+    const cardsTight = evTight.widgets.find(
+      (w): w is EvaluatedStrategyCardsWidget => w.type === "strategy-cards",
+    )!;
+    const safeTight = cardsTight.options.find((o) => o.id === "safe")!;
+    const balTight = cardsTight.options.find((o) => o.id === "balanced")!;
+    expect(Math.abs(safeTight.crashLossUsd)).toBeLessThanOrEqual(50.5);
+    expect(Math.abs(balTight.crashLossUsd)).toBeLessThanOrEqual(50.5);
+    expect(safeTight.lpWeightPct + safeTight.goldWeightPct + safeTight.usdcWeightPct).toBeCloseTo(100, 1);
+    expect(balTight.lpWeightPct + balTight.goldWeightPct + balTight.usdcWeightPct).toBeCloseTo(100, 1);
+  });
 });
 
 describe("Flagship 2: Real 90-Day Historical OHLCV Backtest Engine", () => {
@@ -433,5 +458,51 @@ describe("Flagship 3: Real Wallet Surgery & Before -> After Rebalance", () => {
     const audit = verifyGenUiSpecMath(spec, solPool);
     expect(audit.verified, audit.issues.join("; ")).toBe(true);
     expect(audit.checksPassed).toBe(5);
+  });
+
+  it("enforces CLMM initial-inventory HODL benchmark (IL <= 0 at 0% fees), intraday wick overlap & synthetic fallback flag", () => {
+    const startTs = 1_700_000_000;
+    const flatWickCandles = Array.from({ length: 10 }, (_, idx) => ({
+      t: startTs + idx * 86_400,
+      d: `D${idx + 1}`,
+      c: idx === 0 ? 100 : 100 * (1 + (idx % 2 === 0 ? 0.08 : -0.08)),
+      h: 130, // intraday wick well above ±10% range
+      l: 70, // intraday wick well below ±10% range
+    }));
+
+    // 1. At 0% pool fees, CLMM strategy value can NEVER exceed its own initial-inventory HODL benchmark (x0*p + y0)
+    const zeroFeeBt = evaluateHistoricalBacktest(
+      {
+        type: "historical-backtest",
+        title: "Zero-Fee CLMM Check",
+        strategy: "clmm-lp",
+        symbol: "SOL",
+        baseAprVar: "baseAprPct",
+        candles: flatWickCandles,
+      },
+      { capitalUsd: 5_000, rangePct: 10, baseAprPct: 0 },
+    );
+    for (const pt of zeroFeeBt.points) {
+      expect(pt.strategyUsd).toBeLessThanOrEqual(pt.benchmarkUsd + 0.05);
+    }
+    // Intraday h=130 / l=70 wicks outside [90, 110] mean fraction in range < 100% even though closes are inside!
+    expect(zeroFeeBt.inRangePct).toBeLessThan(100);
+
+    // 2. Fallback OHLCV source propagates isSyntheticFallback: true
+    const fallbackSpec = buildClmmLpVsHodlSpec({
+      pool: solPool,
+      capitalUsd: 5_000,
+      rangePct: 15,
+      horizonDays: 90,
+      isVi: true,
+      candles90d: flatWickCandles,
+      ohlcvSource: "fallback",
+    });
+    const fallbackBtWidget = fallbackSpec.widgets.find(
+      (w) => w.type === "historical-backtest",
+    );
+    expect(
+      fallbackBtWidget?.type === "historical-backtest" && fallbackBtWidget.isSyntheticFallback,
+    ).toBe(true);
   });
 });

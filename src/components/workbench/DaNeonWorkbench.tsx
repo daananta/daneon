@@ -167,7 +167,17 @@ async function fetchPoolsPreset(
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
-  const data = (await res.json()) as { pools?: SolanaPool[] };
+  const data = (await res.json()) as {
+    pools?: SolanaPool[];
+    apiMode?: { hasKey?: boolean; label?: string };
+  };
+  if (data.apiMode) {
+    useWorkbenchStore
+      .getState()
+      .setCoingeckoModeLabel(
+        data.apiMode.hasKey ? "CoinGecko Pro" : "CoinGecko API"
+      );
+  }
   return Array.isArray(data.pools) ? data.pools : [];
 }
 

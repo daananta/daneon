@@ -142,4 +142,59 @@ describe("portfolio-analytics", () => {
     expect(snap.totalPnlUsd).toBeNull();
     expect(snap.rows.reduce((a, r) => a + r.weightPct, 0)).toBeCloseTo(100, 1);
   });
+
+  it("recognizes Token-2022 PAXG as RWA, stops misclassifying BONKX memecoins as RWA, tracks Demo Token-2022 count, and does not mask stablecoin depeg to $1", () => {
+    const PAXG_T2022_MINT = "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW";
+    expect(classifyPortfolioAssetGroup("PAXG", PAXG_T2022_MINT)).toBe("rwa");
+    expect(classifyPortfolioAssetGroup("GOLD22", PAXG_T2022_MINT)).toBe("rwa");
+    expect(classifyPortfolioAssetGroup("BONKX", "FakeBonkxMint11111111111111111111111111111")).toBe("crypto");
+
+    // Demo portfolio holding Token-2022 NVDAx + Token-2022 PAXG reports token2022Count === 2
+    let demo = createInitialPaperWallet();
+    demo = executePaperBuy(demo, {
+      mint: NVDAX_MINT,
+      symbol: "NVDAx",
+      usdcSpent: 200,
+      tokenReceived: 1,
+    }).state;
+    demo = executePaperBuy(demo, {
+      mint: PAXG_T2022_MINT,
+      symbol: "PAXG",
+      usdcSpent: 300,
+      tokenReceived: 0.1,
+    }).state;
+    const demoSnap = buildDemoPortfolioAnalytics(demo, {
+      [NVDAX_MINT]: 200,
+      [PAXG_T2022_MINT]: 3000,
+    });
+    expect(demoSnap.token2022Count).toBe(2);
+    expect(demoSnap.rows.find((r) => r.mint === PAXG_T2022_MINT)?.tokenProgram).toBe("token-2022");
+
+    // Depegged USDC trading at $0.92 MUST value at $0.92 (NOT hardcoded $1.00!)
+    const depegPortfolio: SolanaWalletPortfolio = {
+      address: "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY",
+      solBalance: 0,
+      solPriceUsd: 100,
+      totalValueUsd: 920,
+      tokenCount: 1,
+      token2022Count: 0,
+      rpcSource: "mainnet-beta",
+      fetchedAt: "2026-12-06T00:00:00Z",
+      holdings: [
+        {
+          mint: PORTFOLIO_USDC_MINT,
+          symbol: "USDC",
+          name: "USD Coin",
+          amount: 1_000,
+          decimals: 6,
+          priceUsd: 0.92,
+          valueUsd: 920,
+          tokenProgram: "spl-token",
+        },
+      ],
+    };
+    const depegSnap = buildLivePortfolioAnalytics(depegPortfolio, {}, {});
+    expect(depegSnap.totalEquityUsd).toBeCloseTo(920, 1);
+    expect(depegSnap.rows[0].livePriceUsd).toBeCloseTo(0.92, 2);
+  });
 });

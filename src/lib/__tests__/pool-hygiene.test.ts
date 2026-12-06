@@ -259,4 +259,92 @@ describe("classifyPoolHygiene", () => {
     expect(res2.flags).toContain("spam-ticker");
     expect(res2.flags).toContain("wash-trade");
   });
+
+  it("catches NFD diacritic homographs (ÚSDT), Lisu (ꓢOL), zero-width spoofers, $49M spoofed TVL & high-churn wash trades without false positives on quiet new pools", () => {
+    // 1. NFD diacritic "ÚSDT" normalizes cleanly to "USDT" and triggers homograph + fake-canonical
+    expect(normalizeConfusableSymbol("ÚSDT")).toBe("USDT");
+    const diacriticUsdt = detectTokenImpersonation(
+      "ÚSDT",
+      "FakeDiacriticUsdt11111111111111111111111111",
+    );
+    expect(diacriticUsdt.isHomograph).toBe(true);
+    expect(diacriticUsdt.isFakeCanonical).toBe(true);
+    expect(diacriticUsdt.normalizedSymbol).toBe("USDT");
+
+    // 2. Lisu "ꓢOL" and zero-width char "U\u200bSDT"
+    const lisuSol = detectTokenImpersonation(
+      "ꓢOL",
+      "FakeLisuSolMint1111111111111111111111111111",
+    );
+    expect(lisuSol.isHomograph).toBe(true);
+    expect(lisuSol.isFakeCanonical).toBe(true);
+    expect(lisuSol.normalizedSymbol).toBe("SOL");
+
+    const zwUsdt = detectTokenImpersonation(
+      "U\u200bSDT",
+      "FakeZwUsdtMint11111111111111111111111111111",
+    );
+    expect(zwUsdt.isHomograph).toBe(true);
+    expect(zwUsdt.isFakeCanonical).toBe(true);
+
+    // 3. $49M spoofed TVL with $1,500 volume (closed previous $50M bypass)
+    const spoofed49m = makeBasePool({
+      name: "FAKE49M / USDC",
+      baseSymbol: "FAKE49M",
+      baseMint: "Fake49mMint11111111111111111111111111111111",
+      reserveUsd: 49_000_000,
+      volume24hUsd: 1_500,
+      buys24h: 12,
+      sells24h: 8,
+    });
+    const spoofRes = classifyPoolHygiene(spoofed49m);
+    expect(spoofRes.suspicious).toBe(true);
+    expect(spoofRes.flags).toContain("spoofed-tvl");
+
+    // 4. $400k TVL with $50M churn (>100x vol/TVL) -> wash-trade
+    const highChurn = makeBasePool({
+      name: "CHURN / USDC",
+      baseSymbol: "CHURN",
+      baseMint: "ChurnTokenMint11111111111111111111111111111",
+      reserveUsd: 400_000,
+      volume24hUsd: 50_000_000,
+      buys24h: 500,
+      sells24h: 500,
+    });
+    expect(classifyPoolHygiene(highChurn).flags).toContain("wash-trade");
+
+    // 5. Quiet new pool ($200k TVL, $500 volume, 3 txns) should NOT be false-flagged as wash-trade
+    const quietNew = makeBasePool({
+      name: "NEWDAO / USDC",
+      baseSymbol: "NEWDAO",
+      baseMint: "NewDaoMint111111111111111111111111111111111",
+      reserveUsd: 200_000,
+      volume24hUsd: 500,
+      buys24h: 2,
+      sells24h: 1,
+    });
+    expect(classifyPoolHygiene(quietNew).flags).not.toContain("wash-trade");
+
+    // 6. Fullwidth compatibility homograph "ＵＳＤＴ" IS caught, while harmless emoji memecoin "PEPE🐸" is NOT false-flagged as homograph
+    const fullwidthUsdt = detectTokenImpersonation(
+      "ＵＳＤＴ",
+      "FakeFullwidthUsdt11111111111111111111111111",
+    );
+    expect(fullwidthUsdt.isHomograph).toBe(true);
+    expect(fullwidthUsdt.isFakeCanonical).toBe(true);
+
+    const emojiMeme = detectTokenImpersonation(
+      "PEPE🐸",
+      "LegitPepeEmojiMint1111111111111111111111111",
+    );
+    expect(emojiMeme.isHomograph).toBe(false);
+    expect(emojiMeme.isFakeCanonical).toBe(false);
+
+    // Emoji appended to canonical ticker with fake mint still triggers fake-canonical
+    const fakeEmojiUsdt = detectTokenImpersonation(
+      "USDT🐸",
+      "FakeEmojiUsdtMint11111111111111111111111111",
+    );
+    expect(fakeEmojiUsdt.isFakeCanonical).toBe(true);
+  });
 });

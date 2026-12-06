@@ -148,6 +148,13 @@ export interface LpDepositSplitPreview {
   poolOwnerProgram: string | null;
 }
 
+export interface VerifiedProtocolAccount {
+  address: string;
+  label: string;
+  executable: boolean;
+  owner: string | null;
+}
+
 export interface ProtocolSimulateResponse {
   ok: boolean;
   protocol: ExecutionProtocol;
@@ -159,6 +166,12 @@ export interface ProtocolSimulateResponse {
   outSymbol: string | null;
   routeLabels: string[];
   programsInvoked: string[];
+  verifiedAccounts?: VerifiedProtocolAccount[];
+  verificationScope?:
+    | "bpf-tx-simulation"
+    | "account-verify-plus-swap-sim"
+    | "account-verify-only"
+    | "onchain-audit";
   logs: string[];
   verifiedProgramId: string | null;
   verifiedProgramName: string | null;

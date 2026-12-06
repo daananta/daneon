@@ -542,8 +542,10 @@ function detectDoubleCountingBreakdownIssues(
 function sanitizeMixedBreakdownWidgets(spec: GenUiAppSpec): {
   spec: GenUiAppSpec;
   sanitized: boolean;
+  repairs: string[];
 } {
   let sanitized = false;
+  const repairs: string[] = [];
   const depMap = buildComputedDependencyMap(spec);
   const nonBreakdownCount = spec.widgets.filter((w) => w.type !== "breakdown").length;
   const nextWidgets: GenUiWidgetSpec[] = [];
@@ -564,6 +566,7 @@ function sanitizeMixedBreakdownWidgets(spec: GenUiAppSpec): {
     );
     if (vndItems.length > 0 && (usdItems.length > 0 || otherItems.length > 0)) {
       sanitized = true;
+      repairs.push(`Normalized mixed-currency breakdown '${w.title}' to primary unit`);
       if (usdItems.length > 0 && usdItems.length >= vndItems.length) {
         items = usdItems;
       } else if (vndItems.length > usdItems.length && vndItems.length >= otherItems.length) {
@@ -597,11 +600,14 @@ function sanitizeMixedBreakdownWidgets(spec: GenUiAppSpec): {
     if (independentItems.length !== items.length) {
       sanitized = true;
       if (independentItems.length >= 2) {
+        repairs.push(`Removed double-counted aggregate item(s) from breakdown '${w.title}'`);
         nextWidgets.push({ ...w, items: independentItems });
       } else if (nonBreakdownCount === 0 && independentItems.length >= 1) {
+        repairs.push(`Pruned double-counted item(s) in breakdown '${w.title}'`);
         nextWidgets.push({ ...w, items: independentItems });
+      } else {
+        repairs.push(`Dropped degenerate double-counted breakdown widget '${w.title}'`);
       }
-      // Drop degenerate <2-item breakdown if other widgets exist so no broken 100% single-slice bar renders
       continue;
     }
 
@@ -609,8 +615,8 @@ function sanitizeMixedBreakdownWidgets(spec: GenUiAppSpec): {
   }
 
   return sanitized
-    ? { spec: { ...spec, widgets: nextWidgets }, sanitized: true }
-    : { spec, sanitized: false };
+    ? { spec: { ...spec, widgets: nextWidgets }, sanitized: true, repairs }
+    : { spec, sanitized: false, repairs: [] };
 }
 
 function detectSlippageConsistencyIssues(
@@ -1002,7 +1008,7 @@ export function verifyGenUiSpecMath(
       issues.push(`Boundary [${vec.name}] formula error: ${evalRes.formulaErrors[0]}`);
     }
 
-    // Check raw divisors & domain overflows on top-level formulas
+    // Check raw divisors, domain overflows & strict AST math errors on ALL top-level formulas
     for (const rec of formulas) {
       if (rec.sweepVar) continue;
       for (const divisor of extractRawDivisors(rec.formula)) {
@@ -1019,6 +1025,84 @@ export function verifyGenUiSpecMath(
       if (domainErr) {
         failedChecks.add(2);
         issues.push(`Boundary [${vec.name}] in ${rec.label}: ${domainErr}`);
+      } else {
+        const strictRes = evaluateSafeFormula(rec.formula, evalRes.scope, { strict: true });
+        if (!strictRes.ok) {
+          failedChecks.add(2);
+          issues.push(`Boundary [${vec.name}] strict math error in ${rec.label}: ${strictRes.error}`);
+        }
+      }
+    }
+
+    // Strict check on swept formulas (scenario-table rows & chart endpoints) across ALL boundary vectors
+    // so /0, sqrt(<0), log(<=0) cannot hide in sweeps or at min/max slider corners
+    for (const w of spec.widgets) {
+      if (w.type === "scenario-table") {
+        for (const rv of w.rowValues) {
+          const rowScope: Record<string, number> = { ...evalRes.scope, [w.rowVar]: rv };
+          let computedSweepFailed = false;
+          for (const c of spec.computed ?? []) {
+            const cr = evaluateSafeFormula(c.formula, rowScope, { strict: true });
+            if (cr.ok) {
+              rowScope[c.key] = cr.value;
+            } else {
+              failedChecks.add(2);
+              issues.push(
+                `Boundary [${vec.name}] sweep [${w.rowVar}=${rv}] strict math error in computed.${c.key}: ${cr.error}`,
+              );
+              computedSweepFailed = true;
+              break;
+            }
+          }
+          if (computedSweepFailed) break;
+          for (const col of w.columns) {
+            const strictCol = evaluateSafeFormula(col.formula, rowScope, { strict: true });
+            if (!strictCol.ok) {
+              failedChecks.add(2);
+              issues.push(
+                `Boundary [${vec.name}] sweep [${w.rowVar}=${rv}] strict math error in table '${w.title}.${col.label}': ${strictCol.error}`,
+              );
+              break;
+            }
+          }
+        }
+      } else if (w.type === "chart") {
+        const xMinRes = w.xMinFormula
+          ? evaluateSafeFormula(w.xMinFormula, evalRes.scope)
+          : { ok: true, value: w.xMin ?? 0 };
+        const xMaxRes = w.xMaxFormula
+          ? evaluateSafeFormula(w.xMaxFormula, evalRes.scope)
+          : { ok: true, value: w.xMax ?? 100 };
+        const lo = xMinRes.ok ? xMinRes.value : 0;
+        const hi = xMaxRes.ok ? xMaxRes.value : 100;
+        for (const xv of [lo, (lo + hi) / 2, hi]) {
+          const ptScope: Record<string, number> = { ...evalRes.scope, [w.xVar]: xv };
+          let computedSweepFailed = false;
+          for (const c of spec.computed ?? []) {
+            const cr = evaluateSafeFormula(c.formula, ptScope, { strict: true });
+            if (cr.ok) {
+              ptScope[c.key] = cr.value;
+            } else {
+              failedChecks.add(2);
+              issues.push(
+                `Boundary [${vec.name}] sweep [${w.xVar}=${xv}] strict math error in computed.${c.key}: ${cr.error}`,
+              );
+              computedSweepFailed = true;
+              break;
+            }
+          }
+          if (computedSweepFailed) break;
+          for (const s of w.series) {
+            const strictSer = evaluateSafeFormula(s.formula, ptScope, { strict: true });
+            if (!strictSer.ok) {
+              failedChecks.add(2);
+              issues.push(
+                `Boundary [${vec.name}] sweep [${w.xVar}=${xv}] strict math error in chart '${w.title}.${s.key}': ${strictSer.error}`,
+              );
+              break;
+            }
+          }
+        }
       }
     }
 
@@ -1074,6 +1158,18 @@ export function verifyGenUiSpecMath(
           if (vals.some((v) => !Number.isFinite(v) || Math.abs(v) > MAX_ABS_VALUE)) {
             failedChecks.add(5);
             issues.push(`Sanity bound exceeded in strategy card '${opt.name}' at [${vec.name}]`);
+          }
+          const weightSum = opt.lpWeightPct + opt.goldWeightPct + opt.usdcWeightPct;
+          if (
+            opt.lpWeightPct < -0.01 ||
+            opt.goldWeightPct < -0.01 ||
+            opt.usdcWeightPct < -0.01 ||
+            Math.abs(weightSum - 100) > 0.5
+          ) {
+            failedChecks.add(5);
+            issues.push(
+              `Strategy card '${opt.name}' weights must be >= 0 and sum to 100% at [${vec.name}] (got ${weightSum.toFixed(1)}%)`,
+            );
           }
         }
       } else if (w.type === "historical-backtest") {
@@ -1216,10 +1312,10 @@ export function verifyAndAttachMathAudit(
   repaired = false,
   options?: VerifyMathOptions,
 ): GenUiAppSpec {
-  const { spec: cleanSpec, sanitized } = sanitizeMixedBreakdownWidgets(spec);
+  const { spec: cleanSpec, sanitized, repairs } = sanitizeMixedBreakdownWidgets(spec);
   const mathAudit = verifyGenUiSpecMath(cleanSpec, pool, repaired || sanitized, options);
   return {
     ...cleanSpec,
-    mathAudit,
+    mathAudit: repairs.length > 0 ? { ...mathAudit, repairs } : mathAudit,
   };
 }

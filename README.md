@@ -14,11 +14,11 @@ Most DeFi dashboards force traders to jump between noisy charts, unverified DEX 
    - Replaces opaque numeric scores with a transparent 3-tier on-chain checklist inspired by Jupiter Shield & Phantom:
      - **`🟢 SAFE` (`AN TOÀN`)** — passes `6/6` on-chain checks (canonical `SOL/USDC`, `JUP/USDC`, etc.).
      - **`🟡 CAUTION` (`CẨN TRỌNG`)** — `0` critical fails with explicit custody notices (`X lưu ý cần biết`), cleanly distinguishing **bridged tokens** (`ZEC`, `cbBTC`) and **regulated Token-2022 RWAs** (`NVDAx`, `PAXG` with compliance `Mint`/`Freeze`/`PermanentDelegate`) from rug pulls.
-     - **`🔴 DANGER` (`NGUY HIỂM`)** — `>= 1` hard fail (unverified rug Mint/Freeze, homograph impersonators like `ՍЅᎠТ/ՍЅᎠТ`, spoofed TVL, zero route, or extreme slippage), guarded by an explicit pre-swap confirmation.
+     - **`🔴 HIGH RISK` (`NGUY HIỂM`)** — `>= 1` hard fail (unverified rug Mint/Freeze, Token-2022 `TransferHook`/`Paused`/`DefaultAccountState=frozen`, homograph impersonators like `ՍЅᎠТ`/`ÚSDT`, spoofed TVL, zero route, or extreme slippage), guarded by a 2-click pre-swap confirmation in both Demo and Live Wallet modes plus a server-side impersonation guard on `/api/jupiter-swap`.
 2. **Pro DEX Swap, `$1,000` Demo Mode & Dedicated `Portfolio` (`Danh mục`) Tab:**
-   - **Exchange-Grade Swap Controls:** Clear decimal inputs (`Mua`/`Bán` with `Token ⇄ USD` toggle), customizable **Slippage** (`0.1% / 0.5% / 1% / 3%` + custom `%`), **Priority Fee** (`Auto / Fast / Turbo`), **Jito MEV Shield**, and clickable multi-hop Jupiter route breakdowns.
-   - **Mainnet-Verified Execution:** Every Demo (`$1,000 USDC`) and Live Wallet (`Phantom`, `Solflare`, `Backpack` via `VersionedTransaction.deserialize`) trade quotes live Jupiter routes and runs **`POST /api/jupiter-simulate`** on Solana Mainnet — logging real **Mainnet Slot** & **Compute Units** in Order History.
-   - **Dedicated `Danh mục` (`Portfolio`) Tab:** Auto-collapses the bottom trade tape for full breathing room, displaying 4 live-ticking KPI cards, a Recharts **Donut & Asset-Class Allocation** view (`Stablecoin` · `Crypto` · `RWA`), live-ticking **Positions**, **Order History** with `Sim Slot` + **CSV export**, and seamless switching between **Demo `$1K`** and **Live / Watch-Only Mainnet Wallets** (e.g. `toly.sol`).
+   - **Exchange-Grade Swap Controls:** Clear positive-only decimal inputs (`Mua`/`Bán` with `Token ⇄ USD` toggle and native `USDC | SOL` counter-asset selector on `/SOL` pools), auto-refreshing 15s quote countdown, customizable **Slippage** (`0.1% / 0.5% / 1% / 3%` + custom `%`), **Priority Fee** (`Auto / Fast / Turbo`), **Jito MEV Shield**, and clickable multi-hop Jupiter route breakdowns.
+   - **Mainnet-Verified Execution:** Every Demo (`$1,000 USDC`) and Live Wallet (`Phantom`, `Solflare`, `Backpack` via `VersionedTransaction.deserialize`) trade quotes live Jupiter routes, runs full-size **`POST /api/jupiter-simulate`** on Solana Mainnet (zero `$50` downscaling), polls **`GET /api/solana-confirm`** for on-chain finality, and logs **Mainnet Slot**, **Compute Units**, and **TX Signature** in Order History.
+   - **Dedicated `Danh mục` (`Portfolio`) Tab:** Auto-collapses the bottom trade tape for full breathing room, displaying 4 live-ticking KPI cards, a Recharts **Donut & Asset-Class Allocation** view (`Stablecoin` · `Crypto` · `RWA`), live-ticking **Positions**, **Demo & Live Order History** with `Sim Slot` / Solscan proof + **CSV export**, and automatic topbar sync between **Demo `$1K`** and **Live / Watch-Only Mainnet Wallets** (with direct `.sol` SNS domain resolution like `toly.sol`).
 3. **3 Flagship Math-Verified AI Capabilities + 7-Protocol Execution Flow:**
    - **3-Strategy Loss-Budget Desk (`Bàn 3 Chiến Lược`):** Scans live Solana & RWA pools via CoinGecko Pro, filters risky/spoofed pools, and dynamically balances **Crypto CLMM LP + Gold RWA (`PAXG`) + `USDC` Defense Shield** across 3 tiers (`An toàn` / `Cân bằng` / `Tối ưu phí`) so `-30%` crash drawdown stays inside the user's **Max Loss Budget ($)**.
    - **Real 90-Day CoinGecko Pro OHLCV Backtest (`Backtest 90d`):** Replays **90 real daily CoinGecko Pro candles** on closed-form Uniswap V3 / Orca CLMM math (`IL ≤ 0` enforced via Jensen's Inequality), showing real historical **Time in Range**, **Max Drawdown vs Spot**, and **LP vs HODL** curves right inside the browser.
@@ -94,10 +94,10 @@ All CoinGecko and RPC calls execute **server-side** through Next.js 16 Route Han
 | `GET /api/terminal/compare` & `cross-intel` | Multi-token Wilder RSI-14 comparison (`/compare`, `/ai-meme`) and whale accumulation / spike radar (`/whale`) |
 | `GET /api/terminal/tick` | Coalesced 1s Jupiter slot ticks with 15s CoinGecko fallback cache |
 | `GET /api/solana-intel` | Mainnet `getAccountInfo` (`SPL` vs `Token-2022` extensions), `getTokenLargestAccounts`, and 6-check `evaluatePreTradeVerdict` |
-| `GET /api/solana-wallet` | Live SPL + Token-2022 balance fetch (`getTokenAccountsByOwner`) + batch CoinGecko USD valuation for Demo, Connected & Watch-Only wallets |
-| `GET /api/jupiter-quote` & `POST /api/jupiter-swap` | Live multi-hop Jupiter quotes with custom `slippageBps`, Priority Fee, Jito tip, and unsigned `VersionedTransaction` builder |
-| `POST /api/jupiter-simulate` & `/api/protocol-simulate` | Live Solana Mainnet `simulateTransaction` returning Slot, Compute Units, CPI programs & BPF logs across 7 protocols |
-| `POST /api/whiteboard-plan` & `GET /api/quant` | Agentic GenUI planner (3-Strategy Desk, 90d Backtest, Wallet Surgery, Execution Flow) + 5-Stage AST Math Verifier (`24 req/min` rate limit) |
+| `GET /api/solana-wallet` | Live SPL + Token-2022 balance fetch (`getTokenAccountsByOwner`), `.sol` SNS domain resolution (`toly.sol`), and batch CoinGecko USD valuation for Connected & Watch-Only wallets |
+| `GET /api/jupiter-quote` & `POST /api/jupiter-swap` | Live multi-hop Jupiter quotes with custom `slippageBps`, Priority Fee, Jito tip, server-side impersonation guard, and unsigned `VersionedTransaction` builder |
+| `POST /api/jupiter-simulate`, `POST /api/protocol-simulate` & `GET /api/solana-confirm` | Full-size Solana Mainnet `simulateTransaction` (Slot, CU, CPI logs), on-chain protocol account verification across 7 protocols, and `getSignatureStatuses` finality polling |
+| `POST /api/whiteboard-plan` & `POST /api/quant` | Agentic GenUI planner (3-Strategy Desk, 90d Backtest, Wallet Surgery, Execution Flow) + deterministic Quant & 5-Stage AST Math Verifier (`24 req/min` rate limit) |
 
 ---
 
@@ -167,14 +167,14 @@ Configure `COINGECKO_API_KEY`, `SOLANA_RPC_URL`, and optional `LLM_*` via Cloud 
 ```bash
 pnpm exec tsc --noEmit # Strict TypeScript type-check (0 errors)
 pnpm run lint          # ESLint across the full codebase (0 errors, 0 warnings)
-pnpm test              # Vitest unit suite: 18 suites, 152/152 deterministic tests
+pnpm test              # Vitest unit suite: 20 suites, 175/175 deterministic tests
 pnpm run build         # Production Next.js 16 build (set NEXT_OUTPUT_STANDALONE=1 for Docker)
 ```
 
-Test coverage spans **18 deterministic suites (`152/152` tests, zero live network calls)**:
-- **Risk & Pool Hygiene:** `pretrade-verdict.test.ts` (6-check 3-tier verdict for SPL, Bridged, Token-2022 RWA & rugs), `pool-hygiene.test.ts` (homographs, spoofed TVL, wash trades).
-- **Execution, Swap & Portfolio:** `swap-utils.test.ts`, `paper-wallet.test.ts`, `portfolio-analytics.test.ts`, `jupiter-simulate.test.ts`, `protocol-simulate.test.ts`, `execution-flow.test.ts`.
-- **Quant, Backtest & Math-Verified GenUI:** `flagship-genui.test.ts` (3-Strategy Loss-Budget Desk, 90d OHLCV Backtest, Wallet Surgery), `harness-math-verifier.test.ts`, `genui-engine.test.ts`, `quant-pro.test.ts`, `agent-genui-intent.test.ts`, `a2ui-bridge.test.ts`.
+Test coverage spans **20 deterministic suites (`175/175` tests, zero live network calls)**:
+- **Risk & Pool Hygiene:** `pretrade-verdict.test.ts` (6-check 3-tier verdict for SPL, Bridged, Token-2022 RWA/hooks/pausable & multi-token isolation), `pool-hygiene.test.ts` (Unicode/NFD/Lisu homographs, spoofed TVL, wash trades).
+- **Execution, Swap & Portfolio:** `swap-utils.test.ts`, `paper-wallet.test.ts`, `portfolio-analytics.test.ts`, `jupiter-simulate.test.ts` (full-size dry-run, swap guard, finality confirm, `.sol` SNS), `protocol-simulate.test.ts`, `execution-flow.test.ts`, `solana-wallet-surgery.test.ts`.
+- **Quant, Backtest & Math-Verified GenUI:** `quant.test.ts` (CLMM `IL <= 0`, unified PAXG shockwave, timestamp-aligned basket backtest), `flagship-genui.test.ts` (3-Strategy Loss-Budget Desk, 90d OHLCV Backtest, Wallet Surgery), `harness-math-verifier.test.ts`, `genui-engine.test.ts`, `quant-pro.test.ts`, `agent-genui-intent.test.ts`, `a2ui-bridge.test.ts`.
 - **Charting, Commands & Hardening:** `chart-indicators.test.ts`, `commands.test.ts`, `rate-limit.test.ts`, `ux-audit-invariants.test.ts`.
 
 ---

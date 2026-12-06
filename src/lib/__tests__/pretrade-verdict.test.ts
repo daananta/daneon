@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { buildGenUiMarketContext, evaluateGenUiApp } from "@/lib/genui-engine";
 import { materializeActionPlan } from "@/lib/genui/materialize";
-import { buildQuickVerdictGenUiSpec, resolveNodeGenUiApp } from "@/lib/genui/presets";
+import {
+  buildQuickVerdictGenUiSpec,
+  buildVerdictChecklistFromEvidence,
+  resolveNodeGenUiApp,
+} from "@/lib/genui/presets";
 import type { GatheredEvidence } from "@/lib/genui/types";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
 import {
@@ -548,5 +552,282 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     expect(updatedAlert?.type === "alert" && updatedAlert.title).toBe(
       formatPreTradeVerdictHeadline(updatedMat.verdictChecklist!, true),
     );
+  });
+
+  it("closes isDeepVerifiedMarket laundering, symbol-only RWA bypass, and catches Token-2022 transferHook/paused/defaultAccountStateFrozen", () => {
+    // 1. Unverified token with huge $5M TVL + $10M vol + 0.05% slippage CANNOT launder active Mint Authority or 92% Top-10!
+    const deepLaunderMint = evaluatePreTradeVerdict({
+      baseMint: "DeepLaunderMint1111111111111111111111111111",
+      baseSymbol: "WHALETRAP",
+      mintAuthorityActive: true,
+      freezeAuthorityActive: false,
+      isToken2022: false,
+      hasPermanentDelegate: false,
+      transferFeeBps: 0,
+      top10Pct: 92,
+      tvlUsd: 5_000_000,
+      volume24hUsd: 10_000_000,
+      txns24h: 12_000,
+      jupiterImpactPct: 0.05,
+      tradeAmountUsd: 1_000,
+    });
+    expect(deepLaunderMint.level).toBe("danger");
+    expect(deepLaunderMint.checks.find((c) => c.id === "mint")?.status).toBe("fail");
+    expect(deepLaunderMint.checks.find((c) => c.id === "top10")?.status).toBe("fail");
+
+    // 2. Empty/invalid mint claiming ticker "NVDAx" MUST NOT get regulated RWA exception!
+    const symbolOnlyBypass = evaluatePreTradeVerdict({
+      baseMint: "",
+      baseSymbol: "NVDAx",
+      mintAuthorityActive: true,
+      freezeAuthorityActive: true,
+      isToken2022: true,
+      hasPermanentDelegate: true,
+      transferFeeBps: 0,
+      top10Pct: 50,
+      tvlUsd: 2_000_000,
+      volume24hUsd: 3_000_000,
+      txns24h: 500,
+      jupiterImpactPct: 0.1,
+      tradeAmountUsd: 1_000,
+    });
+    expect(symbolOnlyBypass.level).toBe("danger");
+    expect(symbolOnlyBypass.checks.find((c) => c.id === "mint")?.status).toBe("fail");
+    expect(symbolOnlyBypass.checks.find((c) => c.id === "token2022")?.status).toBe("fail");
+
+    // 3. Token-2022 paused, defaultAccountStateFrozen, and non-RWA transferHook all trigger fail (danger); mintCloseAuthority triggers warn
+    const pausedToken = evaluatePreTradeVerdict({
+      baseMint: "PausedToken22Mint11111111111111111111111111",
+      baseSymbol: "PAUSEX",
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      isToken2022: true,
+      hasPermanentDelegate: false,
+      transferFeeBps: 500, // 5% fee must also enter maxLossUsd!
+      isPaused: true,
+      top10Pct: 20,
+      tvlUsd: 1_000_000,
+      volume24hUsd: 500_000,
+      txns24h: 400,
+      jupiterImpactPct: 0.1,
+      tradeAmountUsd: 1_000,
+      stopLossPct: 20,
+    });
+    expect(pausedToken.level).toBe("danger");
+    expect(pausedToken.checks.find((c) => c.id === "token2022")?.status).toBe("fail");
+    // 5% transfer fee + 0.1% slippage + 20% SL on remainder -> ~240.8 > 200.8
+    expect(pausedToken.maxLossUsd).toBeGreaterThan(235);
+
+    const frozenDefault = evaluatePreTradeVerdict({
+      baseMint: "FrozenDefaultMint11111111111111111111111111",
+      baseSymbol: "FROZ",
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      isToken2022: true,
+      hasPermanentDelegate: false,
+      defaultAccountStateFrozen: true,
+      top10Pct: 20,
+      tvlUsd: 1_000_000,
+      volume24hUsd: 500_000,
+      txns24h: 400,
+      jupiterImpactPct: 0.1,
+    });
+    expect(frozenDefault.level).toBe("danger");
+    expect(frozenDefault.checks.find((c) => c.id === "token2022")?.status).toBe("fail");
+
+    const transferHookMeme = evaluatePreTradeVerdict({
+      baseMint: "HookMemeMint1111111111111111111111111111111",
+      baseSymbol: "HOOKY",
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      isToken2022: true,
+      hasPermanentDelegate: false,
+      hasTransferHook: true,
+      top10Pct: 20,
+      tvlUsd: 1_000_000,
+      volume24hUsd: 500_000,
+      txns24h: 400,
+      jupiterImpactPct: 0.1,
+    });
+    expect(transferHookMeme.level).toBe("danger");
+    expect(transferHookMeme.checks.find((c) => c.id === "token2022")?.status).toBe("fail");
+
+    const closeAuthOnly = evaluatePreTradeVerdict({
+      baseMint: "CloseAuthMint111111111111111111111111111111",
+      baseSymbol: "CLOSER",
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      isToken2022: true,
+      hasPermanentDelegate: false,
+      hasMintCloseAuthority: true,
+      top10Pct: 20,
+      tvlUsd: 1_000_000,
+      volume24hUsd: 500_000,
+      txns24h: 400,
+      jupiterImpactPct: 0.1,
+    });
+    expect(closeAuthOnly.level).toBe("caution");
+    expect(closeAuthOnly.checks.find((c) => c.id === "token2022")?.status).toBe("warn");
+  });
+
+  it("never cross-contaminates multi-token GenUI verdicts (SOL primaryPool + NVDAx secondary risk must stay SAFE 6/6, never 'Impersonates canonical SOL')", () => {
+    const solPool: SolanaPool = {
+      ...FAKE_USDT_POOL,
+      address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+      name: "SOL / USDC",
+      baseSymbol: "SOL",
+      quoteSymbol: "USDC",
+      baseMint: SOL_MINT,
+      quoteMint: USDC_MINT,
+      priceUsd: 95,
+      volume24hUsd: 180_000_000,
+      reserveUsd: 15_000_000,
+      buys24h: 25_000,
+      sells24h: 24_000,
+    };
+    const nvdaxMint = "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh";
+    const nvdaxOnChain: SolanaMintOnChainIntel = {
+      ...makeRugOnChainIntel(),
+      mint: nvdaxMint,
+      tokenProgram: "token-2022",
+      mintAuthority: "Auth111111111111111111111111111111111111111",
+      freezeAuthority: "Auth111111111111111111111111111111111111111",
+      top10SupplyPct: 65,
+    };
+    const nvdaxCg: TokenSafetyIntel = {
+      ...makeRugCoinGeckoSafety(),
+      mint: nvdaxMint,
+      symbol: "NVDAx",
+      top10HolderPct: 65,
+    };
+    const solOnChain: SolanaMintOnChainIntel = {
+      ...makeRugOnChainIntel(),
+      mint: SOL_MINT,
+      mintAuthority: null,
+      freezeAuthority: null,
+      top10SupplyPct: 58,
+    };
+    const solCg: TokenSafetyIntel = {
+      ...makeRugCoinGeckoSafety(),
+      mint: SOL_MINT,
+      symbol: "SOL",
+      top10HolderPct: 58,
+    };
+
+    // Simulate multi-token comparison where evidence.risk holds NVDAx (secondary token) while primaryPool is SOL!
+    const multiEvidence: GatheredEvidence = {
+      pools: [solPool],
+      primaryPool: solPool,
+      poolsByMint: { [SOL_MINT]: solPool },
+      risk: {
+        mint: nvdaxMint,
+        poolAddress: "nvdax_pool",
+        symbol: "NVDAx",
+        coingecko: nvdaxCg,
+        onChain: nvdaxOnChain,
+        unified: evaluateUnifiedSolanaRisk(nvdaxOnChain, nvdaxCg),
+        effectiveTop10Pct: 65,
+      },
+      risksByMint: {
+        [SOL_MINT]: {
+          mint: SOL_MINT,
+          poolAddress: solPool.address,
+          symbol: "SOL",
+          coingecko: solCg,
+          onChain: solOnChain,
+          unified: evaluateUnifiedSolanaRisk(solOnChain, solCg),
+          effectiveTop10Pct: 58,
+        },
+        [nvdaxMint]: {
+          mint: nvdaxMint,
+          poolAddress: "nvdax_pool",
+          symbol: "NVDAx",
+          coingecko: nvdaxCg,
+          onChain: nvdaxOnChain,
+          unified: evaluateUnifiedSolanaRisk(nvdaxOnChain, nvdaxCg),
+          effectiveTop10Pct: 65,
+        },
+      },
+      jupiter: null,
+      volatility: null,
+    };
+
+    const solVerdict = buildVerdictChecklistFromEvidence(multiEvidence, solPool, 1_000);
+    expect(solVerdict.level).toBe("safe");
+    expect(solVerdict.passedCount).toBe(6);
+    expect(solVerdict.failedCount).toBe(0);
+    expect(
+      solVerdict.checks.some((c) => c.detailEn.toLowerCase().includes("impersonat")),
+    ).toBe(false);
+
+    // Also verify jupiterByMint isolates SOL's Jupiter slippage from a secondary token's high slippage
+    const multiJupEvidence: GatheredEvidence = {
+      ...multiEvidence,
+      jupiter: {
+        quote: {
+          inputMint: USDC_MINT,
+          outputMint: nvdaxMint,
+          inAmount: "1000000000",
+          outAmount: "700000000",
+          inAmountUi: 1000,
+          outAmountUi: 7,
+          outputDecimals: 8,
+          amountUsd: 1000,
+          swapUsdValue: 1000,
+          effectivePriceUsd: 142.85,
+          priceImpactPct: 12.5,
+          jupiterPriceImpactPct: 12.5,
+          singlePoolImpactPct: 12.5,
+          slippageSavingsPct: 0,
+          slippageSavingsUsd: 0,
+          slippageBps: 50,
+          routePlan: [],
+          dexLabels: ["Orca"],
+          verdict: "Thin Global Liquidity",
+          verdictDetail: "High NVDAx impact",
+          source: "jupiter-live",
+          contextSlot: 480_000_000,
+          timeTakenMs: 20,
+        },
+        comparisonCurve: [],
+        fetchedAt: "2026-12-06T00:00:00Z",
+        recommendedSplits: 4,
+      },
+      jupiterByMint: {
+        [SOL_MINT]: {
+          quote: {
+            inputMint: USDC_MINT,
+            outputMint: SOL_MINT,
+            inAmount: "1000000000",
+            outAmount: "16000000000",
+            inAmountUi: 1000,
+            outAmountUi: 16,
+            outputDecimals: 9,
+            amountUsd: 1000,
+            swapUsdValue: 1000,
+            effectivePriceUsd: 62.5,
+            priceImpactPct: 0.02,
+            jupiterPriceImpactPct: 0.02,
+            singlePoolImpactPct: 0.03,
+            slippageSavingsPct: 0.01,
+            slippageSavingsUsd: 0.1,
+            slippageBps: 50,
+            routePlan: [],
+            dexLabels: ["Orca"],
+            verdict: "Clean Direct Fill",
+            verdictDetail: "SOL live quote",
+            source: "jupiter-live",
+            contextSlot: 480_000_000,
+            timeTakenMs: 15,
+          },
+          comparisonCurve: [],
+          fetchedAt: "2026-12-06T00:00:00Z",
+          recommendedSplits: 1,
+        },
+      },
+    };
+    const isolatedSolVerdict = buildVerdictChecklistFromEvidence(multiJupEvidence, solPool, 1_000);
+    expect(isolatedSolVerdict.level).toBe("safe");
+    expect(isolatedSolVerdict.effectiveSlippagePct).toBeCloseTo(0.02, 2);
   });
 });

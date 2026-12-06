@@ -323,12 +323,16 @@ export function classifyPoolHygiene(pool: SolanaPool): {
   const volume24hUsd = Number.isFinite(pool.volume24hUsd) ? pool.volume24hUsd : 0;
   const change24h = Number.isFinite(pool.priceChange24h) ? pool.priceChange24h : 0;
 
+  const isCanonical = isCanonicalMintMatch(pool);
   const isSpoofedTvl =
     reserveUsd > 20_000_000_000 ||
     (reserveUsd > 20_000_000 && volume24hUsd < 1_000) ||
+    (reserveUsd >= 10_000_000 &&
+      volume24hUsd / Math.max(reserveUsd, 1) < 0.002 &&
+      !isCanonical) ||
     (reserveUsd >= 50_000_000 &&
       volume24hUsd / Math.max(reserveUsd, 1) < 0.01 &&
-      !isCanonicalMintMatch(pool)) ||
+      !isCanonical) ||
     (reserveUsd > 1_000_000 &&
       totalTx <= 15 &&
       volume24hUsd < 500_000 &&
@@ -346,11 +350,15 @@ export function classifyPoolHygiene(pool: SolanaPool): {
   const isWashTrade =
     (totalTx <= 10 && volume24hUsd >= 500_000) ||
     (totalTx <= 30 && volume24hUsd / Math.max(totalTx, 1) >= 250_000) ||
-    (totalTx < 5 && reserveUsd < 10_000_000) ||
+    (totalTx < 5 && reserveUsd < 10_000_000 && (volume24hUsd >= 50_000 || reserveUsd < 100_000)) ||
     (reserveUsd > 0 &&
       reserveUsd < 350_000 &&
       volume24hUsd / reserveUsd > 50 &&
-      !isCanonicalMintMatch(pool));
+      !isCanonical) ||
+    (reserveUsd >= 350_000 &&
+      reserveUsd < 2_000_000 &&
+      volume24hUsd / reserveUsd > 100 &&
+      !isCanonical);
   if (isWashTrade) {
     flags.push("wash-trade");
   }

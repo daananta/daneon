@@ -4,6 +4,7 @@ import {
   computeQuoteRateUsd,
   formatSlippageBpsLabel,
   parsePositiveDecimal,
+  PRIORITY_FEE_TIERS,
   sanitizeDecimalInput,
   SLIPPAGE_PRESETS_BPS,
   uiAmountToRawString,
@@ -95,5 +96,11 @@ describe("swap-utils", () => {
     expect(formatSlippageBpsLabel(100)).toBe("1%");
     expect(formatSlippageBpsLabel(300)).toBe("3%");
     expect(formatSlippageBpsLabel(125)).toBe("1.25%");
+  });
+
+  it("matches PRIORITY_FEE_TIERS estimated SOL labels to exact lamport values", () => {
+    const autoTier = PRIORITY_FEE_TIERS.find((tier) => tier.id === "auto")!;
+    expect(autoTier.maxLamports).toBe(100_000);
+    expect(autoTier.estSol).toBe("~0.0001 SOL");
   });
 });

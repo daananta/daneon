@@ -28,6 +28,7 @@ import { useLanguage } from "@/lib/i18n";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
 import { shortenSolanaAddress } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
+import { useWorkbenchStore } from "@/store/workbenchStore";
 
 export interface NewTabPanelProps {
   nodeId: string;
@@ -87,6 +88,7 @@ export function NewTabPanel({
 }: NewTabPanelProps) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
+  const coingeckoModeLabel = useWorkbenchStore((s) => s.coingeckoModeLabel);
   const activeLiveTick = useLiveMintTick(
     activePool?.baseMint ?? null,
     activePool?.address ?? null
@@ -707,7 +709,7 @@ export function NewTabPanel({
           <section className="space-y-2">
             <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
               <span>{t("Coin Solana nổi bật", "Top Verified Coins")}</span>
-              <span className="font-mono text-zinc-500">CoinGecko Pro</span>
+              <span className="font-mono text-zinc-500">{coingeckoModeLabel}</span>
             </div>
             <div
               data-testid="new-tab-top-coins"

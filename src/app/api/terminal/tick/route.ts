@@ -35,7 +35,8 @@ const mintDecimalsCache = new Map<string, number>([
   ["DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", 5], // BONK
   ["EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", 6], // WIF
   ["Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", 8], // NVDAx
-  ["C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", 8], // PAXG
+  ["5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", 6], // PAXG (Token-2022)
+  ["C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", 8], // PAXG (Wormhole)
   ["2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", 6], // PYUSD
   ["27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4", 6], // JLP
   ["mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", 9], // mSOL

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { normalizeJupiterPriceImpactPct } from "@/lib/solana-onchain";
+import {
+  detectTokenImpersonation,
+  normalizeJupiterPriceImpactPct,
+} from "@/lib/solana-onchain";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
 const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
@@ -26,6 +29,8 @@ const JupiterSwapRequestSchema = z.object({
     .string()
     .trim()
     .refine(isValidSolanaPubkey, "Invalid userPublicKey"),
+  outputSymbol: z.string().trim().max(32).optional(),
+  riskOverrideConfirmed: z.boolean().optional().default(false),
 });
 
 interface RawJupiterQuote {
@@ -92,6 +97,8 @@ export async function POST(request: NextRequest) {
     priorityFeeTier,
     jitoMev,
     userPublicKey,
+    outputSymbol,
+    riskOverrideConfirmed,
   } = parsed.data;
 
   if (inputMint === outputMint) {
@@ -99,6 +106,22 @@ export async function POST(request: NextRequest) {
       { error: "inputMint and outputMint must differ" },
       { status: 400 }
     );
+  }
+
+  // Server-side Pre-Swap Danger Gate for impersonator / homograph tokens unless explicitly confirmed
+  if (outputSymbol && !riskOverrideConfirmed) {
+    const imp = detectTokenImpersonation(outputSymbol, outputMint);
+    if (imp.isHomograph || imp.isFakeCanonical) {
+      return NextResponse.json(
+        {
+          error:
+            imp.reasonEn ||
+            `Blocked high-risk token impersonating ${imp.normalizedSymbol}. Pass riskOverrideConfirmed: true to override.`,
+          code: "DANGER_RISK_CONFIRM_REQUIRED",
+        },
+        { status: 403 }
+      );
+    }
   }
 
   try {

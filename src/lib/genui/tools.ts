@@ -156,8 +156,11 @@ export class AgentToolRunner {
   public readonly evidence: GatheredEvidence = {
     pools: [],
     primaryPool: null,
+    poolsByMint: {},
     risk: null,
+    risksByMint: {},
     jupiter: null,
+    jupiterByMint: {},
     volatility: null,
   };
   private stepSeq = 0;
@@ -254,6 +257,12 @@ export class AgentToolRunner {
     cachePools(pools);
     if (pools.length > 0) {
       this.evidence.pools = pools;
+      if (!this.evidence.poolsByMint) this.evidence.poolsByMint = {};
+      for (const p of pools) {
+        if (p.baseMint && !this.evidence.poolsByMint[p.baseMint]) {
+          this.evidence.poolsByMint[p.baseMint] = p;
+        }
+      }
       if (!this.evidence.primaryPool) {
         this.evidence.primaryPool = pools[0];
       }
@@ -294,7 +303,13 @@ export class AgentToolRunner {
     poolAddress: string;
     symbol?: string;
   }): Promise<Record<string, unknown>> {
-    const symbol = (args.symbol || this.evidence.primaryPool?.baseSymbol || "TOKEN").trim();
+    const matchedPool =
+      (args.poolAddress ? poolMetadataCache.get(args.poolAddress) : undefined) ??
+      this.evidence.poolsByMint?.[args.mint] ??
+      (this.evidence.primaryPool?.baseMint === args.mint
+        ? this.evidence.primaryPool
+        : null);
+    const symbol = (args.symbol || matchedPool?.baseSymbol || "TOKEN").trim();
     const step = this.startStep(
       "inspect_token_and_onchain_risk",
       this.isVi
@@ -307,12 +322,16 @@ export class AgentToolRunner {
       fetchSolanaMintOnChainIntel(args.mint),
     ]);
 
+    const matchingJupImpact =
+      this.evidence.jupiter?.quote.outputMint === args.mint
+        ? this.evidence.jupiter.quote.jupiterPriceImpactPct
+        : null;
     const unified = evaluateUnifiedSolanaRisk(onChain, coingecko, {
-      jupiterImpactPct: this.evidence.jupiter?.quote.jupiterPriceImpactPct ?? null,
+      jupiterImpactPct: matchingJupImpact,
     });
     const effectiveTop10Pct = onChain.top10SupplyPct ?? coingecko.top10HolderPct ?? null;
 
-    this.evidence.risk = {
+    const riskRecord = {
       mint: args.mint,
       poolAddress: args.poolAddress,
       symbol: coingecko.symbol || symbol,
@@ -321,6 +340,16 @@ export class AgentToolRunner {
       unified,
       effectiveTop10Pct,
     };
+    if (!this.evidence.risksByMint) this.evidence.risksByMint = {};
+    this.evidence.risksByMint[args.mint] = riskRecord;
+
+    // Never attach a secondary token's risk to primaryPool during multi-token comparisons
+    if (
+      !this.evidence.primaryPool ||
+      this.evidence.primaryPool.baseMint === args.mint
+    ) {
+      this.evidence.risk = riskRecord;
+    }
 
     const cgAuthActive = (val: string | null | undefined): boolean | null => {
       if (!val) return null;
@@ -337,30 +366,42 @@ export class AgentToolRunner {
       ? Boolean(onChain.freezeAuthority)
       : cgAuthActive(coingecko.freezeAuthority);
 
-    const primaryPool =
-      this.evidence.primaryPool ??
-      (args.poolAddress ? poolMetadataCache.get(args.poolAddress) : undefined) ??
-      null;
     const poolTxns24h =
-      primaryPool && (primaryPool.buys24h > 0 || primaryPool.sells24h > 0)
-        ? primaryPool.buys24h + primaryPool.sells24h
+      matchedPool && (matchedPool.buys24h > 0 || matchedPool.sells24h > 0)
+        ? matchedPool.buys24h + matchedPool.sells24h
         : null;
+    const transferFeeBps =
+      onChain.transferFeeBps ??
+      onChain.extensions.transferFeeConfig?.transferFeeBasisPoints ??
+      0;
+    const hasTransferHook = Boolean(onChain.extensions.transferHook?.programId);
 
     const preTradeVerdict = evaluatePreTradeVerdict({
       baseMint: args.mint,
-      baseSymbol: coingecko.symbol || symbol || primaryPool?.baseSymbol || null,
+      baseSymbol: coingecko.symbol || symbol || matchedPool?.baseSymbol || null,
       mintAuthorityActive,
       freezeAuthorityActive,
       isToken2022: onChain.tokenProgram === "token-2022",
-      hasPermanentDelegate: Boolean(onChain.permanentDelegate),
-      transferFeeBps: onChain.transferFeeBps ?? 0,
+      hasPermanentDelegate: Boolean(onChain.extensions.permanentDelegate ?? onChain.permanentDelegate),
+      transferFeeBps,
+      hasTransferHook,
+      hasTransferHookAuthority: Boolean(!hasTransferHook && onChain.extensions.transferHook?.authority),
+      isPaused: Boolean(onChain.extensions.pausableConfig?.paused),
+      defaultAccountStateFrozen: onChain.extensions.defaultAccountState?.toLowerCase() === "frozen",
+      hasMintCloseAuthority: Boolean(onChain.extensions.mintCloseAuthority ?? onChain.mintCloseAuthority),
+      hasConfigurableTransferFeeAuthority: Boolean(
+        transferFeeBps === 0 && onChain.extensions.transferFeeConfig?.configAuthority
+      ),
       top10Pct: effectiveTop10Pct,
-      tvlUsd: primaryPool?.reserveUsd ?? null,
-      volume24hUsd: primaryPool && primaryPool.volume24hUsd > 0 ? primaryPool.volume24hUsd : null,
+      tvlUsd: matchedPool?.reserveUsd ?? null,
+      volume24hUsd: matchedPool && matchedPool.volume24hUsd > 0 ? matchedPool.volume24hUsd : null,
       txns24h: poolTxns24h,
-      jupiterImpactPct: this.evidence.jupiter?.quote.jupiterPriceImpactPct ?? null,
+      jupiterImpactPct: matchingJupImpact,
       isHoneypot: coingecko.isHoneypot,
-      tradeAmountUsd: this.evidence.jupiter?.quote.amountUsd ?? 2_000,
+      tradeAmountUsd:
+        this.evidence.jupiter?.quote.outputMint === args.mint
+          ? this.evidence.jupiter.quote.amountUsd
+          : 2_000,
     });
 
     const programTag =
@@ -410,12 +451,17 @@ export class AgentToolRunner {
     poolReserveUsd: number;
     feeBps?: number;
   }): Promise<Record<string, unknown>> {
+    const jupPool =
+      this.evidence.poolsByMint?.[args.outputMint] ??
+      (this.evidence.primaryPool?.baseMint === args.outputMint
+        ? this.evidence.primaryPool
+        : null);
     const amountUsd = Math.max(50, Math.round(args.amountUsd || 5000));
     const poolReserveUsd = Math.max(
       1000,
-      args.poolReserveUsd || this.evidence.primaryPool?.reserveUsd || 250_000
+      args.poolReserveUsd || jupPool?.reserveUsd || this.evidence.primaryPool?.reserveUsd || 250_000
     );
-    const feeBps = args.feeBps ?? this.evidence.primaryPool?.feeTierBps ?? 25;
+    const feeBps = args.feeBps ?? jupPool?.feeTierBps ?? this.evidence.primaryPool?.feeTierBps ?? 25;
 
     const step = this.startStep(
       "check_jupiter_execution",
@@ -440,38 +486,68 @@ export class AgentToolRunner {
           ? clamp(Math.ceil(jupImpact / 0.35), 2, 6)
           : 1;
 
-    this.evidence.jupiter = { ...bundle, recommendedSplits };
-    if (this.evidence.risk) {
-      this.evidence.risk.unified = evaluateUnifiedSolanaRisk(
-        this.evidence.risk.onChain,
-        this.evidence.risk.coingecko,
+    const jupRecord = { ...bundle, recommendedSplits };
+    if (!this.evidence.jupiterByMint) this.evidence.jupiterByMint = {};
+    this.evidence.jupiterByMint[args.outputMint] = jupRecord;
+    if (
+      !this.evidence.primaryPool ||
+      this.evidence.primaryPool.baseMint === args.outputMint
+    ) {
+      this.evidence.jupiter = jupRecord;
+    }
+    const matchedRisk =
+      this.evidence.risksByMint?.[args.outputMint] ??
+      (this.evidence.risk?.mint === args.outputMint ? this.evidence.risk : null);
+    if (matchedRisk) {
+      matchedRisk.unified = evaluateUnifiedSolanaRisk(
+        matchedRisk.onChain,
+        matchedRisk.coingecko,
         { jupiterImpactPct: jupImpact },
       );
     }
 
-    const jupPool = this.evidence.primaryPool;
     const jupPoolTxns24h =
       jupPool && (jupPool.buys24h > 0 || jupPool.sells24h > 0)
         ? jupPool.buys24h + jupPool.sells24h
         : null;
+    const jupFeeBps =
+      matchedRisk?.onChain.transferFeeBps ??
+      matchedRisk?.onChain.extensions.transferFeeConfig?.transferFeeBasisPoints ??
+      0;
+    const jupHasHook = Boolean(matchedRisk?.onChain.extensions.transferHook?.programId);
     const preTradeVerdict = evaluatePreTradeVerdict({
       baseMint: args.outputMint,
-      baseSymbol: this.evidence.risk?.symbol ?? jupPool?.baseSymbol ?? null,
-      mintAuthorityActive: this.evidence.risk?.onChain.ok
-        ? Boolean(this.evidence.risk.onChain.mintAuthority)
+      baseSymbol: matchedRisk?.symbol ?? jupPool?.baseSymbol ?? null,
+      mintAuthorityActive: matchedRisk?.onChain.ok
+        ? Boolean(matchedRisk.onChain.mintAuthority)
         : null,
-      freezeAuthorityActive: this.evidence.risk?.onChain.ok
-        ? Boolean(this.evidence.risk.onChain.freezeAuthority)
+      freezeAuthorityActive: matchedRisk?.onChain.ok
+        ? Boolean(matchedRisk.onChain.freezeAuthority)
         : null,
-      isToken2022: this.evidence.risk?.onChain.tokenProgram === "token-2022",
-      hasPermanentDelegate: Boolean(this.evidence.risk?.onChain.permanentDelegate),
-      transferFeeBps: this.evidence.risk?.onChain.transferFeeBps ?? 0,
-      top10Pct: this.evidence.risk?.effectiveTop10Pct ?? null,
+      isToken2022: matchedRisk?.onChain.tokenProgram === "token-2022",
+      hasPermanentDelegate: Boolean(
+        matchedRisk?.onChain.extensions.permanentDelegate ?? matchedRisk?.onChain.permanentDelegate
+      ),
+      transferFeeBps: jupFeeBps,
+      hasTransferHook: jupHasHook,
+      hasTransferHookAuthority: Boolean(
+        !jupHasHook && matchedRisk?.onChain.extensions.transferHook?.authority
+      ),
+      isPaused: Boolean(matchedRisk?.onChain.extensions.pausableConfig?.paused),
+      defaultAccountStateFrozen:
+        matchedRisk?.onChain.extensions.defaultAccountState?.toLowerCase() === "frozen",
+      hasMintCloseAuthority: Boolean(
+        matchedRisk?.onChain.extensions.mintCloseAuthority ?? matchedRisk?.onChain.mintCloseAuthority
+      ),
+      hasConfigurableTransferFeeAuthority: Boolean(
+        jupFeeBps === 0 && matchedRisk?.onChain.extensions.transferFeeConfig?.configAuthority
+      ),
+      top10Pct: matchedRisk?.effectiveTop10Pct ?? null,
       tvlUsd: poolReserveUsd,
       volume24hUsd: jupPool && jupPool.volume24hUsd > 0 ? jupPool.volume24hUsd : null,
       txns24h: jupPoolTxns24h,
       jupiterImpactPct: jupImpact,
-      isHoneypot: this.evidence.risk?.coingecko.isHoneypot ?? null,
+      isHoneypot: matchedRisk?.coingecko.isHoneypot ?? null,
       tradeAmountUsd: amountUsd,
     });
 

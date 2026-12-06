@@ -298,9 +298,9 @@ export function buildExecutionFlowFromGenUi(params: {
     titleVi: `Kiểm toán an toàn on-chain ${baseSymbol}`,
     titleEn: `On-Chain Safety Audit (${baseSymbol})`,
     subtitleVi:
-      "Xác minh 5 tiêu chí Solana RPC: Mint/Freeze, Token-2022, Top-10 & trượt giá thực Jupiter",
+      "Xác minh 6 tiêu chí Solana RPC: Mint/Freeze, Token-2022, Top-10, thanh khoản & trượt giá thực Jupiter",
     subtitleEn:
-      "5-criteria Solana RPC check: Mint/Freeze, Token-2022, Top-10 concentration & live Jupiter impact",
+      "6-criteria Solana RPC check: Mint/Freeze, Token-2022, Top-10 concentration, liquidity & live Jupiter impact",
     inputMint: USDC_MINT,
     inputSymbol: "USDC",
     outputMint: baseMint,

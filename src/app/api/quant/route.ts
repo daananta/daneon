@@ -297,6 +297,8 @@ export async function POST(request: NextRequest) {
     seed: input.seed,
   });
 
+  const isSyntheticFallback = primaryOhlcv.source === "fallback";
+
   return NextResponse.json({
     monteCarlo,
     portfolio,
@@ -305,6 +307,10 @@ export async function POST(request: NextRequest) {
     alignedDays: aligned.dates.length,
     feeAprUsedPct: feeAprPct,
     source: primaryOhlcv.source,
+    isSyntheticFallback,
+    warning: isSyntheticFallback
+      ? "Upstream 90d OHLCV unavailable; metrics were computed from a synthetic fallback series and should not be treated as historical performance."
+      : null,
     assetSources,
     computedAt: new Date().toISOString(),
   });

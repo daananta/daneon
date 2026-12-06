@@ -34,6 +34,26 @@ export interface SwapAmountPrefill {
   seq: number;
 }
 
+export interface LiveTradeRecord {
+  id: string;
+  walletAddress: string;
+  side: "buy" | "sell";
+  mint: string;
+  symbol: string;
+  inAmountUi: number;
+  inSymbol: string;
+  outAmountUi: number;
+  outSymbol: string;
+  notionalUsd: number;
+  priceImpactPct: number;
+  routeLabels: string[];
+  signature: string;
+  mainnetSlot: number | null;
+  unitsConsumed: number | null;
+  confirmationStatus: "finalized" | "confirmed" | "processed" | "submitted" | "failed";
+  timestamp: string;
+}
+
 export const VIEW_MODE_STORAGE_KEY = "daneon_view_mode_v1";
 export const DOCK_LAYOUT_STORAGE_KEY = "daneon_dock_layout_v1";
 export const GRAPH_STORAGE_KEY = "daneon_whiteboard_graph_v2";
@@ -44,6 +64,7 @@ export const ACTIVE_POOL_STORAGE_KEY = "daneon_active_pool_v1";
 export const SELECTED_NODE_STORAGE_KEY = "daneon_selected_node_v1";
 export const KNOWN_POOLS_STORAGE_KEY = "daneon_known_pools_v1";
 export const WATCH_WALLET_STORAGE_KEY = "daneon_watch_wallet_v1";
+export const LIVE_TRADES_STORAGE_KEY = "daneon_live_trades_v1";
 
 const EMPTY_GRAPH: WhiteboardGraphState = { nodes: [], edges: [] };
 
@@ -63,6 +84,9 @@ export interface WorkbenchStoreState {
   swapAmountPrefill: SwapAmountPrefill | null;
   tradingMode: TradingMode;
   paperWallet: PaperWalletState;
+  liveTrades: LiveTradeRecord[];
+  coingeckoModeLabel: "CoinGecko Pro" | "CoinGecko API";
+  walletRefreshSeq: number;
   hydrated: boolean;
 
   setViewMode: (mode: ViewMode) => void;
@@ -87,6 +111,9 @@ export interface WorkbenchStoreState {
   setTradingMode: (mode: TradingMode) => void;
   setPaperWallet: (next: PaperWalletState) => void;
   resetPaperWalletState: () => void;
+  recordLiveTrade: (trade: LiveTradeRecord) => void;
+  setCoingeckoModeLabel: (label: "CoinGecko Pro" | "CoinGecko API") => void;
+  requestWalletRefresh: () => void;
   setSavedWorkspaces: (workspaces: SavedWorkspaceRecord[]) => void;
   setActiveWorkspaceName: (name: string) => void;
   hydrateFromStorage: () => void;
@@ -161,6 +188,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   swapAmountPrefill: null,
   tradingMode: "demo",
   paperWallet: createInitialPaperWallet(),
+  liveTrades: [],
+  coingeckoModeLabel: "CoinGecko API",
+  walletRefreshSeq: 0,
   hydrated: false,
 
   setViewMode: (mode) => {
@@ -325,6 +355,16 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     set({ paperWallet: fresh });
   },
 
+  recordLiveTrade: (trade) => {
+    const next = [trade, ...get().liveTrades].slice(0, 100);
+    set({ liveTrades: next });
+    writeStorageJson(LIVE_TRADES_STORAGE_KEY, next);
+  },
+
+  setCoingeckoModeLabel: (label) => set({ coingeckoModeLabel: label }),
+
+  requestWalletRefresh: () => set((s) => ({ walletRefreshSeq: s.walletRefreshSeq + 1 })),
+
   setSavedWorkspaces: (workspaces) => {
     set({ savedWorkspaces: workspaces });
     writeStorageJson(WORKSPACES_STORAGE_KEY, workspaces);
@@ -376,6 +416,21 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     }
 
     patch.paperWallet = loadPaperWallet();
+
+    const savedLiveTrades = readStorageJson(LIVE_TRADES_STORAGE_KEY);
+    if (Array.isArray(savedLiveTrades)) {
+      patch.liveTrades = savedLiveTrades
+        .filter(
+          (t): t is LiveTradeRecord =>
+            isPlainRecord(t) &&
+            typeof t.id === "string" &&
+            typeof t.walletAddress === "string" &&
+            (t.side === "buy" || t.side === "sell") &&
+            typeof t.signature === "string" &&
+            typeof t.timestamp === "string"
+        )
+        .slice(0, 100);
+    }
 
     const savedDock = readStorageJson(DOCK_LAYOUT_STORAGE_KEY);
     if (isPlainRecord(savedDock)) {

@@ -121,26 +121,30 @@ function extractMathAuditFromPayload(
   return null;
 }
 
-function formatToolPillLabel(step: AgentToolStep): string {
+function formatToolPillLabel(
+  step: AgentToolStep,
+  isVi: boolean,
+  coingeckoModeLabel: string
+): string {
   const tool = (step.tool || "").toLowerCase();
   const label = (step.label || "").trim();
   if (tool.includes("scan_multi_pool")) {
-    return "Multi-Pool Scan";
+    return isVi ? "Quét đa Pool" : "Multi-Pool Scan";
   }
   if (tool.includes("audit_wallet_surgery")) {
-    return "Wallet Surgery";
+    return isVi ? "Phẫu thuật Ví" : "Wallet Surgery";
   }
   if (tool.includes("ohlcv")) {
-    return "90d OHLCV";
+    return isVi ? "Nến 90 ngày" : "90d OHLCV";
   }
   if (tool.includes("compute_quant_math") || tool.includes("quant")) {
-    return "Quant Math";
+    return isVi ? "Toán lượng tử" : "Quant Math";
   }
   if (tool.includes("verify_formula") || tool.includes("math_verifier")) {
-    return "AST Verifier";
+    return isVi ? "Kiểm toán AST" : "AST Verifier";
   }
   if (tool.includes("coingecko") || tool.includes("pool") || tool.includes("market")) {
-    return "CoinGecko Pro";
+    return coingeckoModeLabel;
   }
   if (tool.includes("solana") || tool.includes("token") || tool.includes("wallet")) {
     return "Solana RPC";
@@ -151,11 +155,15 @@ function formatToolPillLabel(step: AgentToolStep): string {
   return label || step.tool;
 }
 
-function getUniqueToolPills(steps: AgentToolStep[]): string[] {
+function getUniqueToolPills(
+  steps: AgentToolStep[],
+  isVi: boolean,
+  coingeckoModeLabel: string
+): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const step of steps) {
-    const label = formatToolPillLabel(step);
+    const label = formatToolPillLabel(step, isVi, coingeckoModeLabel);
     if (label && !seen.has(label)) {
       seen.add(label);
       out.push(label);
@@ -206,6 +214,7 @@ export function RightAiChatPane({
 }: RightAiChatPaneProps) {
   const { locale, t } = useLanguage();
   const pools = useWorkbenchStore((s) => s.pools);
+  const coingeckoModeLabel = useWorkbenchStore((s) => s.coingeckoModeLabel);
   const [input, setInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -360,10 +369,13 @@ export function RightAiChatPane({
       if (instantCmd.kind === "reset") {
         persistSessionId("");
       }
-      const nowTime = new Date().toLocaleTimeString("en-US", {
-        hour: "2-digit",
-        minute: "2-digit",
-      });
+      const nowTime = new Date().toLocaleTimeString(
+        localeRef.current === "vi" ? "vi-VN" : "en-US",
+        {
+          hour: "2-digit",
+          minute: "2-digit",
+        }
+      );
       turnSeqRef.current += 1;
       const uTurn: PlannerTurn = {
         id: `u-${turnSeqRef.current}`,
@@ -434,10 +446,13 @@ export function RightAiChatPane({
       id: `u-${turnSeqRef.current}`,
       role: "user",
       text: prompt,
-      timestamp: new Date().toLocaleTimeString("en-US", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
+      timestamp: new Date().toLocaleTimeString(
+        localeRef.current === "vi" ? "vi-VN" : "en-US",
+        {
+          hour: "2-digit",
+          minute: "2-digit",
+        }
+      ),
     };
     setTurns((prev) => [...prev.slice(-15), userTurn]);
 
@@ -664,10 +679,13 @@ export function RightAiChatPane({
         llmCallsUsed,
         mathAudit,
         verdictChecklist,
-        timestamp: new Date().toLocaleTimeString("en-US", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
+        timestamp: new Date().toLocaleTimeString(
+          localeRef.current === "vi" ? "vi-VN" : "en-US",
+          {
+            hour: "2-digit",
+            minute: "2-digit",
+          }
+        ),
       };
       setTurns((prev) => [...prev.slice(-15), aiTurn]);
     } catch (err) {
@@ -920,7 +938,7 @@ export function RightAiChatPane({
                     data-testid="harness-session-pill"
                     className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-surface-1/85 px-2 py-0.5 font-mono text-[11px] text-zinc-400 backdrop-blur-sm"
                   >
-                    <span>Session</span>
+                    <span>{t("Phiên", "Session")}</span>
                     <span className="text-zinc-300">{sessionId.slice(0, 8)}</span>
                   </span>
                 </UiTooltip>
@@ -930,7 +948,11 @@ export function RightAiChatPane({
             {turns.map((turn) => {
               const toolPills =
                 turn.toolTrace && turn.toolTrace.length > 0
-                  ? getUniqueToolPills(turn.toolTrace)
+                  ? getUniqueToolPills(
+                      turn.toolTrace,
+                      locale === "vi",
+                      coingeckoModeLabel
+                    )
                   : [];
               const verdict = turn.verdictChecklist ?? null;
               const showAuditDisclosure =
@@ -1106,7 +1128,7 @@ export function RightAiChatPane({
                           )}
                           {turn.sessionId && (
                             <div className="font-mono text-[11px] tabular-nums text-zinc-500">
-                              Session {turn.sessionId.slice(0, 8)}
+                              {t("Phiên", "Session")} {turn.sessionId.slice(0, 8)}
                               {typeof turn.llmCallsUsed === "number" &&
                               turn.llmCallsUsed > 0
                                 ? ` · ${turn.llmCallsUsed} LLM`
@@ -1121,7 +1143,9 @@ export function RightAiChatPane({
                       <span className="font-mono tabular-nums">{turn.timestamp}</span>
                       {turn.role === "assistant" && turn.plannerSource && (
                         <span className="font-mono text-[11px] text-zinc-400">
-                          {turn.plannerSource === "llm" ? "AI" : "Instant"}
+                          {turn.plannerSource === "llm"
+                            ? "AI"
+                            : t("Tức thì", "Instant")}
                           {typeof turn.newlyAddedCount === "number" &&
                           turn.newlyAddedCount > 0
                             ? ` · +${turn.newlyAddedCount}`

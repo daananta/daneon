@@ -856,13 +856,38 @@ function HistoricalBacktestWidgetView({
             <span className="h-2 w-2 rounded-full bg-accent" />
             {backtest.benchmarkLabel}
           </span>
-          <span className="rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-300">
+          <span
+            className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[10.5px] ${
+              backtest.isSyntheticFallback
+                ? "border-amber-400/40 bg-amber-400/15 text-amber-200"
+                : "border-border bg-surface-2 text-zinc-300"
+            }`}
+          >
             {backtest.source} · {backtest.daysCount}d
           </span>
         </div>
       </div>
 
-      {/* 4 Real 90-Day Historical Metrics */}
+      {backtest.isSyntheticFallback && (
+        <div
+          role="alert"
+          data-testid="backtest-synthetic-warning"
+          className="mb-2.5 flex items-start gap-1.5 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/10 px-2.5 py-1.5 text-[11px] leading-snug text-amber-200"
+        >
+          <AlertTriangle
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300"
+            aria-hidden="true"
+          />
+          <span>
+            {t(
+              "Dữ liệu OHLCV 90 ngày trực tiếp tạm thời không khả dụng — đường cong bên dưới là chuỗi nến tổng hợp minh họa, không phải lợi nhuận lịch sử thật.",
+              "Live 90-day OHLCV data was temporarily unavailable — the equity curve below uses illustrative synthetic candles, not historical returns."
+            )}
+          </span>
+        </div>
+      )}
+
+      {/* 4 90-Day Historical (or Synthetic Fallback) Metrics */}
       <div className="mb-3 grid grid-cols-2 gap-2 @xl:grid-cols-4">
         <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
           <div className="truncate text-[10.5px] text-zinc-400">{inRangeLabel}</div>
@@ -876,7 +901,9 @@ function HistoricalBacktestWidgetView({
 
         <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
           <div className="truncate text-[10.5px] text-zinc-400">
-            {t("Lợi nhuận ròng 90d thật", "Real 90d Net Return")}
+            {backtest.isSyntheticFallback
+              ? t("Lợi nhuận 90d (mô phỏng)", "90d Net Return (Synthetic)")
+              : t("Lợi nhuận ròng 90d thật", "Real 90d Net Return")}
           </div>
           <div className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${netTone}`}>
             {formatGenUiValue(backtest.netReturnUsd, "usd_signed")}
@@ -1438,6 +1465,24 @@ export function MathVerifiedPopoverBadge({
                   <span className="font-mono text-zinc-300">{audit.engine}</span>
                 </div>
               </div>
+
+              {audit.repairs && audit.repairs.length > 0 && (
+                <div
+                  data-testid="math-audit-repairs"
+                  className="mt-2 rounded-[var(--radius-control)] border border-accent/30 bg-accent/10 p-2 text-[11px] text-sky-200"
+                >
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-accent">
+                    {t("Điều chỉnh tự động bởi Harness", "Harness Auto-Repairs")}
+                  </div>
+                  <ul className="space-y-1">
+                    {audit.repairs.slice(0, 4).map((rep, idx) => (
+                      <li key={idx} className="leading-snug">
+                        • {rep}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {audit.issues.length > 0 && (
                 <div className="mt-2 rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/10 p-2 text-[11px] text-amber-200">

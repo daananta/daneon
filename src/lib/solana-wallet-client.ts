@@ -62,11 +62,21 @@ export const DEMO_WATCH_WALLETS: ReadonlyArray<{
   },
 ];
 
+export const KNOWN_SOL_DOMAINS: Readonly<Record<string, string>> = {
+  "toly.sol": "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY",
+};
+
 const BASE58_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const SOL_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sol$/i;
 
 export function isValidSolanaPubkey(addr: string): boolean {
   if (typeof addr !== "string") return false;
   return BASE58_PUBKEY_RE.test(addr.trim());
+}
+
+export function isValidSolDomain(domain: string): boolean {
+  if (typeof domain !== "string") return false;
+  return SOL_DOMAIN_RE.test(domain.trim());
 }
 
 export function shortenSolanaAddress(addr: string): string {
@@ -135,7 +145,7 @@ export function detectInjectedSolanaWallets(): DetectedSolanaWallet[] {
   return detected;
 }
 
-function formatHoldingAmount(amount: number): string {
+export function formatHoldingAmount(amount: number): string {
   if (amount >= 1_000_000_000_000) {
     return `${(amount / 1_000_000_000_000).toLocaleString("en-US", {
       maximumFractionDigits: 2,

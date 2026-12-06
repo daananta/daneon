@@ -124,7 +124,7 @@ export async function runAgentGenUi(
   const baseUrl = (
     process.env.LLM_BASE_URL?.trim() || "https://api.deepseek.com/v1"
   ).replace(/\/+$/, "");
-  const model = process.env.LLM_MODEL?.trim() || "deepseek-flash";
+  const model = process.env.LLM_MODEL?.trim() || "deepseek-chat";
   const isThinkingDisabled =
     process.env.LLM_THINKING?.toLowerCase() === "disabled" ||
     baseUrl.includes("deepseek.com");

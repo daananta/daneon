@@ -35,6 +35,7 @@ import {
   type PaperTradeRecord,
 } from "@/lib/paper-wallet";
 import {
+  PORTFOLIO_SOL_MINT,
   PORTFOLIO_USDC_MINT,
   buildDemoPortfolioAnalytics,
   buildLivePortfolioAnalytics,
@@ -47,7 +48,7 @@ import {
   type SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
-import { useWorkbenchStore } from "@/store/workbenchStore";
+import { useWorkbenchStore, type LiveTradeRecord } from "@/store/workbenchStore";
 
 export interface PortfolioPanelProps {
   pools: SolanaPool[];
@@ -73,10 +74,10 @@ function formatPositionPrice(val: number): string {
   return formatTokenPrice(val);
 }
 
-function formatOrderTime(iso: string): string {
+function formatOrderTime(iso: string, locale: "vi" | "en"): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleTimeString("vi-VN", {
+  return d.toLocaleTimeString(locale === "vi" ? "vi-VN" : "en-US", {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
@@ -108,14 +109,90 @@ export function PortfolioPanel({
   const isVi = locale === "vi";
   const tradingMode = useWorkbenchStore((s) => s.tradingMode);
   const paperWallet = useWorkbenchStore((s) => s.paperWallet);
+  const liveTrades = useWorkbenchStore((s) => s.liveTrades);
   const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
   const resetPaperWalletState = useWorkbenchStore((s) => s.resetPaperWalletState);
 
-  const [sourceMode, setSourceMode] = useState<"demo" | "live">(() =>
-    tradingMode === "real" && Boolean(walletPortfolio) ? "live" : "demo"
-  );
+  const [manualSourceOverride, setManualSourceOverride] = useState<{
+    mode: "demo" | "live";
+    forTradingMode: "demo" | "real";
+    hasWallet: boolean;
+  } | null>(null);
   const [sellingMint, setSellingMint] = useState<string | null>(null);
   const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null);
+
+  // Derive Portfolio source directly from global Topbar mode & wallet state, with manual tab toggle override
+  const hasWalletPortfolio = Boolean(walletPortfolio);
+  const sourceMode: "demo" | "live" =
+    manualSourceOverride &&
+    manualSourceOverride.forTradingMode === tradingMode &&
+    manualSourceOverride.hasWallet === hasWalletPortfolio
+      ? manualSourceOverride.mode
+      : tradingMode === "real" && hasWalletPortfolio
+        ? "live"
+        : "demo";
+  const setSourceMode = (mode: "demo" | "live") => {
+    setManualSourceOverride({
+      mode,
+      forTradingMode: tradingMode,
+      hasWallet: hasWalletPortfolio,
+    });
+  };
+
+  const filteredLiveTrades = useMemo(() => {
+    if (!walletAddress) return liveTrades;
+    // Strictly scope live trade history to the active wallet address (never leak another wallet's swaps)
+    return liveTrades.filter((tr) => tr.walletAddress === walletAddress);
+  }, [liveTrades, walletAddress]);
+
+  const handleExportLiveOrdersCsv = () => {
+    if (filteredLiveTrades.length === 0) return;
+    const header = [
+      "Timestamp",
+      "Wallet",
+      "Side",
+      "InAmount",
+      "InSymbol",
+      "OutAmount",
+      "OutSymbol",
+      "NotionalUSD",
+      "PriceImpactPct",
+      "Route",
+      "ConfirmationStatus",
+      "Slot",
+      "ComputeUnits",
+      "Signature",
+    ];
+    const rows = filteredLiveTrades.map((tr) => [
+      tr.timestamp,
+      tr.walletAddress,
+      tr.side.toUpperCase(),
+      String(tr.inAmountUi),
+      tr.inSymbol,
+      String(tr.outAmountUi),
+      tr.outSymbol,
+      tr.notionalUsd.toFixed(2),
+      tr.priceImpactPct.toFixed(4),
+      `"${(tr.routeLabels.join(" -> ") || "Jupiter Direct").replace(/"/g, '""')}"`,
+      tr.confirmationStatus,
+      tr.mainnetSlot !== null ? String(tr.mainnetSlot) : "",
+      tr.unitsConsumed !== null ? String(tr.unitsConsumed) : "",
+      tr.signature,
+    ]);
+    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `daneon-live-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success(
+      t("Đã xuất lịch sử lệnh ví thật ra tệp CSV", "Exported live order history to CSV")
+    );
+  };
 
   const handleExportOrdersCsv = () => {
     if (paperWallet.trades.length === 0) return;
@@ -272,6 +349,7 @@ export function PortfolioPanel({
         unitsConsumed?: number | null;
         errSummary?: string | null;
         simulationMode?: string;
+        signerBalanceLimited?: boolean;
         error?: string;
       };
 
@@ -279,13 +357,15 @@ export function PortfolioPanel({
         throw new Error(data.error || `HTTP ${res.status}`);
       }
 
-      // In public dry-run mode (Binance Vault signer), selling a Token-2022 or token not held by
-      // the vault hits ATA/balance errors (e.g. Custom 6025 / 3012 / InsufficientFunds) even though
-      // Jupiter v1 already returned a live Mainnet outAmount + route and Solana RPC simulated at a live slot.
+      // Accept strictly passing Mainnet simulations; only allow public-dry-run signer-balance fallback
+      // on non-SOL/non-USDC altcoins when the read-only vault lacks that specific token ATA/balance.
       const accepted =
         Boolean(data.outAmount && /^\d+$/.test(data.outAmount) && Number(data.outAmount) > 0) &&
         (Boolean(data.ok) ||
-          (data.simulationMode === "public-dry-run" &&
+          (row.mint !== PORTFOLIO_SOL_MINT &&
+            row.mint !== PORTFOLIO_USDC_MINT &&
+            data.simulationMode === "public-dry-run" &&
+            data.signerBalanceLimited === true &&
             typeof data.slot === "number"));
 
       if (!accepted || !data.outAmount) {
@@ -1057,7 +1137,11 @@ export function PortfolioPanel({
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
                 <span className="text-xs font-semibold text-zinc-100">
                   {t("Lịch sử giao dịch gần đây", "Recent Order History")}
-                  {sourceMode === "demo" ? ` (${paperWallet.trades.length})` : ""}
+                  {sourceMode === "demo"
+                    ? ` (${paperWallet.trades.length})`
+                    : filteredLiveTrades.length > 0
+                      ? ` (${filteredLiveTrades.length})`
+                      : ""}
                 </span>
                 {sourceMode === "demo" ? (
                   <div className="flex items-center gap-2">
@@ -1080,39 +1164,164 @@ export function PortfolioPanel({
                     )}
                   </div>
                 ) : (
-                  walletAddress && (
-                    <a
-                      href={`https://solscan.io/account/${walletAddress}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
-                    >
-                      <span>{t("Xem trên Solscan", "View on Solscan")}</span>
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
-                  )
+                  <div className="flex items-center gap-2">
+                    {filteredLiveTrades.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="portfolio-export-live-csv-btn"
+                        onClick={handleExportLiveOrdersCsv}
+                        className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+                      >
+                        <Download className="h-3 w-3" aria-hidden="true" />
+                        <span>CSV</span>
+                      </button>
+                    )}
+                    {walletAddress && (
+                      <a
+                        href={`https://solscan.io/account/${walletAddress}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                      >
+                        <span>{t("Xem trên Solscan", "View on Solscan")}</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
                 )}
               </div>
 
               {sourceMode === "live" ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-4 text-xs text-zinc-400">
-                  <span>
-                    {t(
-                      "Lịch sử giao dịch on-chain của ví thật được tra cứu trực tiếp trên Solscan để đảm bảo đầy đủ chữ ký giao dịch.",
-                      "Full live-wallet transaction signatures are indexed directly on Solscan."
-                    )}
-                  </span>
-                  {walletAddress && (
-                    <a
-                      href={`https://solscan.io/account/${walletAddress}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-border-focus hover:text-accent"
+                <div className="divide-y divide-border">
+                  {filteredLiveTrades.length > 0 && (
+                    <div
+                      tabIndex={0}
+                      role="region"
+                      aria-label={t(
+                        "Bảng lịch sử lệnh ví thật",
+                        "Live wallet order history table"
+                      )}
+                      data-testid="live-order-history-table"
+                      className="overflow-x-auto daneon-scroll"
                     >
-                      <span>Solscan ({shortenSolanaAddress(walletAddress)})</span>
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
+                      <table className="w-full border-collapse text-left font-mono text-[11px] tabular-nums">
+                        <thead className="bg-surface-1 font-sans text-[10.5px] uppercase text-zinc-400">
+                          <tr className="border-b border-border">
+                            <th scope="col" className="whitespace-nowrap px-2.5 py-2 font-medium">
+                              {t("Thời gian", "Time")}
+                            </th>
+                            <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
+                              {t("Loại", "Side")}
+                            </th>
+                            <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
+                              {t("Cặp & Số lượng", "Pair & Fill")}
+                            </th>
+                            <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
+                              {t("Giá trị", "Notional")}
+                            </th>
+                            <th scope="col" className="hidden whitespace-nowrap px-2 py-2 font-medium @[720px]:table-cell">
+                              {t("Trạng thái", "Status")}
+                            </th>
+                            <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                              {t("Giao dịch", "Tx Proof")}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {filteredLiveTrades.slice(0, 20).map((tr: LiveTradeRecord) => {
+                            const statusTone =
+                              tr.confirmationStatus === "finalized" ||
+                              tr.confirmationStatus === "confirmed"
+                                ? "border-up/35 bg-up/10 text-up"
+                                : tr.confirmationStatus === "failed"
+                                  ? "border-down/35 bg-down/10 text-down"
+                                  : "border-amber-400/35 bg-amber-400/10 text-amber-300";
+                            return (
+                              <tr key={tr.id} className="transition-colors hover:bg-surface-2/60">
+                                <td className="whitespace-nowrap px-2.5 py-2 text-zinc-400">
+                                  {formatOrderTime(tr.timestamp, locale)}
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-2 font-sans">
+                                  <span
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      tr.side === "buy"
+                                        ? "border-up/35 bg-up/10 text-up"
+                                        : "border-down/35 bg-down/10 text-down"
+                                    }`}
+                                  >
+                                    {tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-2 text-zinc-200">
+                                  {tr.inAmountUi.toLocaleString("en-US", {
+                                    maximumFractionDigits: tr.inSymbol === "USDC" ? 2 : 4,
+                                  })}{" "}
+                                  {tr.inSymbol} →{" "}
+                                  <strong className="text-zinc-50">
+                                    {tr.outAmountUi.toLocaleString("en-US", {
+                                      maximumFractionDigits: tr.outSymbol === "USDC" ? 2 : 4,
+                                    })}{" "}
+                                    {tr.outSymbol}
+                                  </strong>
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
+                                  {formatUsdExact(tr.notionalUsd)}
+                                </td>
+                                <td className="hidden whitespace-nowrap px-2 py-2 font-sans @[720px]:table-cell">
+                                  <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${statusTone}`}>
+                                    {tr.confirmationStatus.toUpperCase()}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-2.5 py-2 text-right">
+                                  <a
+                                    href={`https://solscan.io/tx/${tr.signature}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 font-mono text-accent hover:underline"
+                                  >
+                                    <span>{shortenSolanaAddress(tr.signature)}</span>
+                                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                  </a>
+                                  {tr.mainnetSlot !== null && (
+                                    <div className="text-[10px] text-zinc-500">
+                                      #{tr.mainnetSlot.toLocaleString("en-US")}
+                                      {tr.unitsConsumed !== null
+                                        ? ` · ${tr.unitsConsumed.toLocaleString("en-US")} CU`
+                                        : ""}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 text-xs text-zinc-400">
+                    <span>
+                      {filteredLiveTrades.length > 0
+                        ? t(
+                            "Các lệnh ký qua DaNeon được lưu cùng chữ ký & Mainnet Slot ở trên; xem toàn bộ lịch sử ví trên Solscan.",
+                            "Orders signed via DaNeon are logged with signatures & Mainnet Slots above; full historical ledger is indexed on Solscan."
+                          )
+                        : t(
+                            "Chưa có lệnh ví thật ký trong phiên này. Tra cứu lịch sử on-chain đầy đủ trực tiếp trên Solscan.",
+                            "No live swaps signed in this session yet. Full on-chain wallet signatures are indexed directly on Solscan."
+                          )}
+                    </span>
+                    {walletAddress && (
+                      <a
+                        href={`https://solscan.io/account/${walletAddress}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-border-focus hover:text-accent"
+                      >
+                        <span>Solscan ({shortenSolanaAddress(walletAddress)})</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
                 </div>
               ) : paperWallet.trades.length === 0 ? (
                 <div className="px-3 py-5 text-center text-xs text-zinc-500">
@@ -1174,7 +1383,7 @@ export function PortfolioPanel({
                             className="cursor-pointer transition-colors hover:bg-surface-2/60"
                           >
                             <td className="whitespace-nowrap px-2.5 py-2 text-zinc-400">
-                              <div>{formatOrderTime(tr.timestamp)}</div>
+                              <div>{formatOrderTime(tr.timestamp, locale)}</div>
                               {isExpanded && (
                                 <div className="mt-0.5 text-[10px] text-zinc-500">
                                   {t("Lệnh Demo (ảo)", "Paper fill")}

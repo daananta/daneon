@@ -555,7 +555,7 @@ export function CoinPickerDropdown({
 
   const tabs: Array<{ key: CoinPickerTabKey; label: string; count?: number }> = [
     { key: "all", label: t("Tất cả", "All") },
-    { key: "top-solana", label: t("Top Pools", "Top Pools") },
+    { key: "top-solana", label: t("Pool nổi bật", "Top Pools") },
     { key: "rwa", label: t("RWA & Vàng", "RWA & Gold") },
     { key: "meme", label: t("Xu hướng", "Trending") },
     {
@@ -1074,7 +1074,7 @@ export function CoinPickerDropdown({
                 <kbd className="rounded border border-border bg-surface-2 px-1 py-0.5 font-mono text-[11px] text-zinc-300">
                   ⌘K
                 </kbd>{" "}
-                {t("Coin", "Coins")} ·{" "}
+                {t("Token", "Coins")} ·{" "}
                 <kbd className="rounded border border-border bg-surface-2 px-1 py-0.5 font-mono text-[11px] text-zinc-300">
                   /
                 </kbd>{" "}

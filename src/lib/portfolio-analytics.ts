@@ -29,7 +29,8 @@ const STABLE_SYMBOLS = new Set<string>([
 ]);
 
 const RWA_MINTS = new Set<string>([
-  "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG
+  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
+  "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG (Wormhole)
   "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", // NVDAx
   "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", // TSLAx
   "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", // AAPLx
@@ -37,6 +38,17 @@ const RWA_MINTS = new Set<string>([
   "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", // SPYx
   "XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ", // MSTRx
   "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6", // USDY
+]);
+
+const KNOWN_TOKEN_2022_MINTS = new Set<string>([
+  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
+  "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", // NVDAx
+  "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", // TSLAx
+  "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", // AAPLx
+  "XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN", // GOOGLx
+  "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", // SPYx
+  "XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ", // MSTRx
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
 ]);
 
 const RWA_SYMBOLS = new Set<string>([
@@ -109,8 +121,7 @@ export function classifyPortfolioAssetGroup(
   }
   if (
     (mint && RWA_MINTS.has(mint)) ||
-    RWA_SYMBOLS.has(cleanSym) ||
-    (/^[A-Z]{2,5}X$/.test(cleanSym) && cleanSym !== "SOLX")
+    RWA_SYMBOLS.has(cleanSym)
   ) {
     return "rwa";
   }
@@ -326,7 +337,15 @@ export function buildDemoPortfolioAnalytics(
     });
   }
 
+  let demoToken2022Count = 0;
   for (const pos of stats.positions) {
+    const tokenProgram: PortfolioPositionRow["tokenProgram"] =
+      pos.mint === PORTFOLIO_SOL_MINT
+        ? "native-sol"
+        : KNOWN_TOKEN_2022_MINTS.has(pos.mint)
+          ? "token-2022"
+          : "spl-token";
+    if (tokenProgram === "token-2022") demoToken2022Count += 1;
     rawRows.push({
       mint: pos.mint,
       symbol: pos.symbol,
@@ -340,7 +359,7 @@ export function buildDemoPortfolioAnalytics(
       unrealizedPnlPct: pos.unrealizedPnlPct,
       poolAddress: pos.poolAddress,
       decimals: pos.decimals,
-      tokenProgram: pos.mint === PORTFOLIO_SOL_MINT ? "native-sol" : "spl-token",
+      tokenProgram,
       canSellDemo: true,
     });
   }
@@ -352,7 +371,7 @@ export function buildDemoPortfolioAnalytics(
     totalPnlPct: stats.totalPnlPct,
     realizedPnlUsd: stats.realizedPnlUsd,
     unrealizedPnlUsd: stats.unrealizedPnlUsd,
-    token2022Count: 0,
+    token2022Count: demoToken2022Count,
   });
 }
 
@@ -380,13 +399,15 @@ export function buildLivePortfolioAnalytics(
         const group = classifyPortfolioAssetGroup(h.symbol, h.mint);
         const tickPrice = livePricesByMint[h.mint];
         const livePriceUsd =
-          group === "stable"
-            ? 1
-            : typeof tickPrice === "number" &&
-                Number.isFinite(tickPrice) &&
-                tickPrice > 0
-              ? tickPrice
-              : h.priceUsd;
+          typeof tickPrice === "number" &&
+          Number.isFinite(tickPrice) &&
+          tickPrice > 0
+            ? tickPrice
+            : Number.isFinite(h.priceUsd) && h.priceUsd > 0
+              ? h.priceUsd
+              : group === "stable"
+                ? 1
+                : 0;
         const valueUsd = Number(
           (livePriceUsd > 0 ? h.amount * livePriceUsd : h.valueUsd).toFixed(2),
         );

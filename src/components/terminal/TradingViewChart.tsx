@@ -416,6 +416,7 @@ export function TradingViewChart({
   const enableWheelZoomRef = useRef(enableWheelZoom || isFullscreen);
   const localeRef = useRef(locale);
   const pendingVisibleBarsRef = useRef<number | null>(null);
+  const loadedCandlesScopeRef = useRef<string>("");
   const lastProcessedTickAtRef = useRef<number | null>(null);
   const manualRefreshRef = useRef(false);
 
@@ -544,6 +545,7 @@ export function TradingViewChart({
       loadingOlderRef.current = false;
       hasMoreHistoryRef.current = timeframe !== "1s";
       prependRestoreRef.current = null;
+      loadedCandlesScopeRef.current = "";
       shouldResetViewportRef.current = true;
       setFetchError(null);
       lastBarRef.current = null;
@@ -571,6 +573,7 @@ export function TradingViewChart({
             ? buildOneSecondBaseline(rawClean, spotPriceRef.current)
             : rawClean;
 
+        loadedCandlesScopeRef.current = `${poolAddress}:${timeframe}`;
         setCandles(finalCandles);
         allowScrollbackAfterMsRef.current = Date.now() + 900;
         lastBarRef.current =
@@ -1185,7 +1188,10 @@ export function TradingViewChart({
       autoScale: autoScaleActiveRef.current,
     });
 
-    if (candles.length > 0) {
+    const candlesMatchActiveScope =
+      loadedCandlesScopeRef.current === `${poolAddress}:${timeframe}`;
+
+    if (candles.length > 0 && candlesMatchActiveScope) {
       const prependRestore = prependRestoreRef.current;
       const requestedBars = pendingVisibleBarsRef.current;
       prependRestoreRef.current = null;
@@ -1228,6 +1234,7 @@ export function TradingViewChart({
       cancelled = true;
     };
   }, [
+    poolAddress,
     candles,
     timeframe,
     chartStyle,

@@ -20,6 +20,8 @@ import {
   DEMO_WATCH_WALLETS,
   buildWalletSurgeryPrompt,
   detectInjectedSolanaWallets,
+  formatHoldingAmount,
+  isValidSolDomain,
   isValidSolanaPubkey,
   shortenSolanaAddress,
   type DetectedSolanaWallet,
@@ -59,6 +61,8 @@ export function WalletConnectPopover({
   const tradingMode = useWorkbenchStore((s) => s.tradingMode);
   const setTradingMode = useWorkbenchStore((s) => s.setTradingMode);
   const paperWallet = useWorkbenchStore((s) => s.paperWallet);
+  const coingeckoModeLabel = useWorkbenchStore((s) => s.coingeckoModeLabel);
+  const walletRefreshSeq = useWorkbenchStore((s) => s.walletRefreshSeq);
   const [detectedWallets, setDetectedWallets] = useState<DetectedSolanaWallet[]>([]);
   const [addressInput, setAddressInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -68,6 +72,7 @@ export function WalletConnectPopover({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const lastExternalSeqRef = useRef(0);
+  const lastRefreshSeqRef = useRef(walletRefreshSeq);
 
   // Detect browser Solana wallets asynchronously when popover opens
   useEffect(() => {
@@ -109,11 +114,12 @@ export function WalletConnectPopover({
       }
     ) => {
       const clean = address.trim();
-      if (!isValidSolanaPubkey(clean)) {
+      const isSolDomain = isValidSolDomain(clean);
+      if (!isValidSolanaPubkey(clean) && !isSolDomain) {
         const msg =
           locale === "vi"
-            ? "Địa chỉ ví Solana (base58) không hợp lệ."
-            : "Invalid Solana base58 public key.";
+            ? "Địa chỉ ví Solana (base58) hoặc tên miền .sol không hợp lệ."
+            : "Invalid Solana base58 public key or .sol domain.";
         setErrorMsg(msg);
         toast.error(msg);
         return;
@@ -136,17 +142,22 @@ export function WalletConnectPopover({
           );
         }
         const portfolio = data as SolanaWalletPortfolio;
+        const resolvedAddress =
+          portfolio.address && isValidSolanaPubkey(portfolio.address)
+            ? portfolio.address
+            : clean;
+        const displayName = isSolDomain ? clean.toLowerCase() : opts.walletName;
         onWalletChange({
-          address: clean,
+          address: resolvedAddress,
           mode: opts.mode,
-          walletName: opts.walletName,
+          walletName: displayName,
           provider: opts.provider,
           portfolio,
         });
         toast.success(
           locale === "vi"
-            ? `Đã tải ví ${shortenSolanaAddress(clean)} (${formatUsdCompact(portfolio.totalValueUsd)})`
-            : `Loaded wallet ${shortenSolanaAddress(clean)} (${formatUsdCompact(portfolio.totalValueUsd)})`
+            ? `Đã tải ví ${isSolDomain ? clean.toLowerCase() : shortenSolanaAddress(resolvedAddress)} (${formatUsdCompact(portfolio.totalValueUsd)})`
+            : `Loaded wallet ${isSolDomain ? clean.toLowerCase() : shortenSolanaAddress(resolvedAddress)} (${formatUsdCompact(portfolio.totalValueUsd)})`
         );
       } catch (err) {
         const msg =
@@ -187,6 +198,34 @@ export function WalletConnectPopover({
       cancelled = true;
     };
   }, [externalInspectAddress, onOpenChange, fetchWalletPortfolio]);
+
+  // Auto-refresh live wallet balances after a confirmed on-chain swap
+  useEffect(() => {
+    if (walletRefreshSeq === lastRefreshSeqRef.current) return;
+    lastRefreshSeqRef.current = walletRefreshSeq;
+    if (!wallet?.address) return;
+
+    let cancelled = false;
+    fetch(`/api/solana-wallet?address=${encodeURIComponent(wallet.address)}`)
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as SolanaWalletPortfolio;
+      })
+      .then((fresh) => {
+        if (!cancelled && fresh) {
+          onWalletChange({
+            ...wallet,
+            portfolio: fresh,
+          });
+        }
+      })
+      .catch(() => {
+        // Silent background balance refresh failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [walletRefreshSeq, wallet, onWalletChange]);
 
   const handleConnectBrowserWallet = async (detected: DetectedSolanaWallet) => {
     setLoading(true);
@@ -453,8 +492,14 @@ export function WalletConnectPopover({
                     type="text"
                     value={addressInput}
                     onChange={(e) => setAddressInput(e.target.value)}
-                    placeholder={t("Dán địa chỉ ví Solana...", "Paste Solana pubkey...")}
-                    aria-label={t("Địa chỉ ví Solana cần soi", "Solana public key to inspect")}
+                    placeholder={t(
+                      "Dán địa chỉ ví hoặc tên miền .sol (vd: toly.sol)...",
+                      "Paste Solana pubkey or .sol domain (e.g. toly.sol)..."
+                    )}
+                    aria-label={t(
+                      "Địa chỉ ví Solana hoặc tên miền .sol cần soi",
+                      "Solana public key or .sol domain to inspect"
+                    )}
                     className="w-full rounded-[var(--radius-control)] border border-border bg-surface-1 py-1.5 pl-8 pr-2 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none"
                   />
                 </div>
@@ -499,8 +544,8 @@ export function WalletConnectPopover({
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
                 <span>
                   {t(
-                    "Đang đọc Solana Mainnet RPC & giá CoinGecko Pro...",
-                    "Reading Solana Mainnet RPC + CoinGecko Pro prices..."
+                    `Đang đọc Solana Mainnet RPC & giá ${coingeckoModeLabel}...`,
+                    `Reading Solana Mainnet RPC + ${coingeckoModeLabel} prices...`
                   )}
                 </span>
               </div>
@@ -606,9 +651,7 @@ export function WalletConnectPopover({
                             </span>
                           )}
                           <span className="truncate text-zinc-400">
-                            {h.amount.toLocaleString("en-US", {
-                              maximumFractionDigits: h.amount >= 100 ? 1 : 4,
-                            })}
+                            {formatHoldingAmount(h.amount)}
                           </span>
                         </div>
                         <div className="shrink-0 text-right">

@@ -9,6 +9,9 @@ import {
   summarizeSimulationError,
 } from "@/lib/jupiter-simulate";
 import { POST } from "@/app/api/jupiter-simulate/route";
+import { POST as swapPost } from "@/app/api/jupiter-swap/route";
+import { GET as confirmGet } from "@/app/api/solana-confirm/route";
+import { GET as walletGet } from "@/app/api/solana-wallet/route";
 
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -254,6 +257,340 @@ describe("POST /api/jupiter-simulate invalid input guards (zero network)", () =>
       expect(badAmountRes.status).toBe(400);
 
       expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("simulates exact full $500 USDC order with ZERO $50 downscaling, forwards priorityFeeTier/jitoMev, and flags signerBalanceLimited accurately", async () => {
+    const quoteUrls: string[] = [];
+    const swapBodies: Array<Record<string, unknown>> = [];
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/swap/v1/quote")) {
+          quoteUrls.push(url);
+          return new Response(
+            JSON.stringify({
+              outAmount: "5000000000",
+              priceImpactPct: "0.002",
+              routePlan: [{ swapInfo: { label: "Orca Whirlpool" } }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/swap/v1/swap")) {
+          if (typeof init?.body === "string") {
+            swapBodies.push(JSON.parse(init.body));
+          }
+          return new Response(
+            JSON.stringify({ swapTransaction: "AQAAAA==" }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              context: { slot: 480_300_000 },
+              value: {
+                err: null,
+                unitsConsumed: 142_000,
+                logs: [
+                  "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+                  "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 invoke [1]",
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      });
+
+    try {
+      const req = new NextRequest("http://localhost:3000/api/jupiter-simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inputMint: USDC_MINT,
+          outputMint: SOL_MINT,
+          amountRaw: "500000000", // $500 USDC — previously silently downscaled to $50 (50000000)!
+          slippageBps: 50,
+          priorityFeeTier: "turbo",
+          jitoMev: true,
+        }),
+      });
+      const res = await POST(req);
+      const json = await res.json();
+      expect(res.status).toBe(200);
+      expect(json.ok).toBe(true);
+      expect(json.isDownscaledDryRun).toBe(false);
+      expect(json.simulatedAmountRaw).toBe("500000000");
+      expect(json.signerBalanceLimited).toBe(false);
+      expect(quoteUrls).toHaveLength(1);
+      expect(quoteUrls[0]).toContain("amount=500000000");
+      expect(quoteUrls[0]).not.toContain("amount=50000000&");
+      expect(swapBodies[0]?.prioritizationFeeLamports).toEqual({
+        jitoTipLamports: 1_000_000,
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("distinguishes public-dry-run signerBalanceLimited (SPL 0x1) from real slippage failure (6001)", async () => {
+    let customCode = 1;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/swap/v1/quote")) {
+          return new Response(
+            JSON.stringify({ outAmount: "1000000", priceImpactPct: "0.01", routePlan: [] }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/swap/v1/swap")) {
+          return new Response(JSON.stringify({ swapTransaction: "AQAAAA==" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              context: { slot: 480_300_010 },
+              value: {
+                err: { InstructionError: [2, { Custom: customCode }] },
+                unitsConsumed: 50_000,
+                logs: [],
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      });
+
+    try {
+      customCode = 1;
+      const r1 = await POST(
+        new NextRequest("http://localhost:3000/api/jupiter-simulate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inputMint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+            outputMint: USDC_MINT,
+            amountRaw: "10000000",
+          }),
+        })
+      );
+      const j1 = await r1.json();
+      expect(j1.ok).toBe(false);
+      expect(j1.signerBalanceLimited).toBe(true);
+
+      customCode = 6001;
+      const r2 = await POST(
+        new NextRequest("http://localhost:3000/api/jupiter-simulate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inputMint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+            outputMint: USDC_MINT,
+            amountRaw: "10000000",
+          }),
+        })
+      );
+      const j2 = await r2.json();
+      expect(j2.ok).toBe(false);
+      expect(j2.signerBalanceLimited).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe("Live Wallet safety routes: /api/jupiter-swap guard, /api/solana-confirm & .sol SNS resolution", () => {
+  it("blocks impersonator token swaps on POST /api/jupiter-swap with HTTP 403 unless riskOverrideConfirmed is true", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const blocked = await swapPost(
+        new NextRequest("http://localhost:3000/api/jupiter-swap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inputMint: USDC_MINT,
+            outputMint: "FakeUsdtScamMint111111111111111111111111111",
+            outputSymbol: "USDT",
+            amountRaw: "100000000",
+            userPublicKey: PUBLIC_DRY_RUN_SIGNER,
+          }),
+        })
+      );
+      expect(blocked.status).toBe(403);
+      const body = await blocked.json();
+      expect(body.code).toBe("DANGER_RISK_CONFIRM_REQUIRED");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("validates signatures and returns live confirmation status on GET /api/solana-confirm", async () => {
+    const badRes = await confirmGet(
+      new NextRequest("http://localhost:3000/api/solana-confirm?signature=bad")
+    );
+    expect(badRes.status).toBe(400);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            context: { slot: 480_400_000 },
+            value: [
+              {
+                slot: 480_399_998,
+                confirmations: 2,
+                err: null,
+                confirmationStatus: "confirmed",
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    try {
+      const validSig = "5".repeat(88);
+      const okRes = await confirmGet(
+        new NextRequest(
+          `http://localhost:3000/api/solana-confirm?signature=${validSig}`
+        )
+      );
+      expect(okRes.status).toBe(200);
+      const json = await okRes.json();
+      expect(json.status).toBe("confirmed");
+      expect(json.confirmationStatus).toBe("confirmed");
+      expect(json.slot).toBe(480_399_998);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("resolves .sol SNS domain (toly.sol) on GET /api/solana-wallet without rejecting as invalid base58", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const bodyText = typeof init?.body === "string" ? init.body : "";
+        if (bodyText.includes("getBalance")) {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: 1_500_000_000 } }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (bodyText.includes("getTokenAccountsByOwner")) {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("coingecko") || url.includes("geckoterminal") || url.includes("jup.ag")) {
+          return new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      });
+
+    try {
+      const res = await walletGet(
+        new NextRequest("http://localhost:3000/api/solana-wallet?address=toly.sol")
+      );
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.address).toBe("86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY");
+      expect(json.snsDomain).toBe("toly.sol");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("resolves arbitrary .sol domains (e.g. bonfida.sol) directly on-chain via Solana RPC NameRegistry PDA and returns 404 when unregistered", async () => {
+    const { PublicKey } = await import("@solana/web3.js");
+    const expectedOwner = "Fw1ETanDZafof7xEULsnq9UY6o71Tpds89tNwPkWLb1v";
+    const registryBuf = Buffer.alloc(96);
+    Buffer.from(new PublicKey(expectedOwner).toBytes()).copy(registryBuf, 32);
+    const registryB64 = registryBuf.toString("base64");
+
+    let returnNullAccount = false;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const bodyText = typeof init?.body === "string" ? init.body : "";
+        if (bodyText.includes("getAccountInfo")) {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                context: { slot: 480_500_000 },
+                value: returnNullAccount
+                  ? null
+                  : {
+                      data: [registryB64, "base64"],
+                      executable: false,
+                      lamports: 1_500_000,
+                      owner: "namesLPneVptA9Z5rqUDD9tMTWEJwofgaYwp8cawRkX",
+                    },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (bodyText.includes("getBalance")) {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: 2_000_000_000 } }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (bodyText.includes("getTokenAccountsByOwner")) {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("coingecko") || url.includes("geckoterminal") || url.includes("jup.ag")) {
+          return new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      });
+
+    try {
+      const okRes = await walletGet(
+        new NextRequest("http://localhost:3000/api/solana-wallet?address=bonfida.sol")
+      );
+      expect(okRes.status).toBe(200);
+      const okJson = await okRes.json();
+      expect(okJson.address).toBe(expectedOwner);
+      expect(okJson.snsDomain).toBe("bonfida.sol");
+
+      returnNullAccount = true;
+      const missRes = await walletGet(
+        new NextRequest("http://localhost:3000/api/solana-wallet?address=nonexistent99999.sol")
+      );
+      expect(missRes.status).toBe(404);
     } finally {
       fetchSpy.mockRestore();
     }

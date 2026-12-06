@@ -192,4 +192,60 @@ describe("paper-wallet engine ($1,000 Mainnet-Verified Demo Portfolio)", () => {
     expect(Object.keys(reset.positions)).toHaveLength(0);
     expect(reset.trades).toHaveLength(0);
   });
+
+  it("preserves exact totalPnlUsd === realizedPnlUsd + unrealizedPnlUsd after >100 trades (beyond UI trade slice)", () => {
+    let state = createInitialPaperWallet();
+    // Execute 60 full buy+sell round trips (= 120 trades > 100 UI slice), earning +$1 realized profit each!
+    for (let i = 0; i < 60; i += 1) {
+      const b = executePaperBuy(state, {
+        mint: SOL_MINT,
+        symbol: "SOL",
+        usdcSpent: 100,
+        tokenReceived: 1,
+      });
+      expect(b.ok).toBe(true);
+      state = b.state;
+
+      const s = executePaperSell(state, {
+        mint: SOL_MINT,
+        tokenSold: 1,
+        usdcReceived: 101,
+      });
+      expect(s.ok).toBe(true);
+      state = s.state;
+    }
+
+    // Trade history slice is capped at 100, yet cumulativeRealizedPnlUsd preserves ALL 60 round-trips (+$60)!
+    expect(state.trades).toHaveLength(100);
+    expect(state.cumulativeRealizedPnlUsd).toBeCloseTo(60, 2);
+
+    const stats = computePaperPortfolioStats(state, {});
+    expect(stats.totalEquityUsd).toBeCloseTo(1_060, 2);
+    expect(stats.realizedPnlUsd).toBeCloseTo(60, 2);
+    expect(stats.unrealizedPnlUsd).toBe(0);
+    expect(stats.totalPnlUsd).toBeCloseTo(stats.realizedPnlUsd + stats.unrealizedPnlUsd, 2);
+  });
+
+  it("scales sell proceeds proportionally when requested sell quantity clamps within floating-point tolerance", () => {
+    const bought = executePaperBuy(createInitialPaperWallet(), {
+      mint: SOL_MINT,
+      symbol: "SOL",
+      usdcSpent: 100,
+      tokenReceived: 1,
+    });
+    expect(bought.ok).toBe(true);
+    if (!bought.ok) return;
+
+    // Request 1.0000005 SOL (within 1e-6 tolerance) with $100.00005 proceeds -> clamps cleanly to 1.0 SOL and scales proceeds
+    const sold = executePaperSell(bought.state, {
+      mint: SOL_MINT,
+      tokenSold: 1.0000005,
+      usdcReceived: 100.00005,
+    });
+    expect(sold.ok).toBe(true);
+    if (!sold.ok) return;
+    expect(sold.trade.inAmountUi).toBeCloseTo(1, 6);
+    expect(sold.trade.outAmountUi).toBeCloseTo(100, 2);
+    expect(sold.trade.realizedPnlUsd).toBeCloseTo(0, 2);
+  });
 });

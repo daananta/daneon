@@ -39,6 +39,7 @@ export interface HistoricalBacktestWidgetInput {
   stableBeforeUsd?: number;
   strategyLabel?: string;
   benchmarkLabel?: string;
+  isSyntheticFallback?: boolean;
   candles: HistoricalCandlePoint[];
   goldCandles?: HistoricalGoldPoint[];
 }
@@ -62,6 +63,7 @@ export interface EvaluatedHistoricalBacktestWidget {
   daysCount: number;
   strategyLabel: string;
   benchmarkLabel: string;
+  isSyntheticFallback?: boolean;
   inRangePct: number;
   inRangeDays: number;
   netReturnUsd: number;
@@ -90,26 +92,85 @@ function r2(n: number): number {
   return Object.is(v, -0) ? 0 : v;
 }
 
-function resolveGoldMultiplier(
-  goldCandles: HistoricalGoldPoint[] | undefined,
-  dayIdx: number,
-  totalDays: number,
+function findGoldPriceAtTimestamp(
+  sortedGold: HistoricalGoldPoint[],
+  targetTs: number,
 ): number {
-  if (!goldCandles || goldCandles.length < 2) {
-    // Minimal flat anchor if gold candles unavailable
-    return 1;
+  if (sortedGold.length === 0) return 0;
+  if (targetTs <= sortedGold[0].t) return sortedGold[0].c;
+  const last = sortedGold[sortedGold.length - 1];
+  if (targetTs >= last.t) return last.c;
+  // Binary search for latest gold candle with t <= targetTs
+  let lo = 0;
+  let hi = sortedGold.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (sortedGold[mid].t <= targetTs) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
   }
-  const g0 = goldCandles[0].c;
-  if (!Number.isFinite(g0) || g0 <= 0) return 1;
-  const mappedIdx = Math.min(
-    goldCandles.length - 1,
-    Math.max(
-      0,
-      Math.round((dayIdx / Math.max(totalDays - 1, 1)) * (goldCandles.length - 1)),
-    ),
-  );
-  const gc = goldCandles[mappedIdx]?.c ?? g0;
-  return Number.isFinite(gc) && gc > 0 ? gc / g0 : 1;
+  return sortedGold[lo].c;
+}
+
+function buildGoldMultiplierLookup(
+  goldCandles: HistoricalGoldPoint[] | undefined,
+  startTs: number,
+): (targetTs: number) => number {
+  if (!goldCandles || goldCandles.length < 2) {
+    return () => 1;
+  }
+  const sortedGold = goldCandles
+    .filter((g) => Number.isFinite(g.t) && Number.isFinite(g.c) && g.c > 0)
+    .slice()
+    .sort((a, b) => a.t - b.t);
+  if (sortedGold.length < 2) {
+    return () => 1;
+  }
+  const g0 = findGoldPriceAtTimestamp(sortedGold, startTs);
+  if (!Number.isFinite(g0) || g0 <= 0) {
+    return () => 1;
+  }
+  return (targetTs: number) => {
+    const gc = findGoldPriceAtTimestamp(sortedGold, targetTs);
+    return Number.isFinite(gc) && gc > 0 ? gc / g0 : 1;
+  };
+}
+
+/**
+ * Computes intraday fraction of a daily candle inside [pa, pb] using high/low wicks when available,
+ * preventing daily-close-only distortion on volatile days that wick out of range.
+ */
+function computeDailyInRangeFraction(
+  bar: HistoricalCandlePoint,
+  pa: number,
+  pb: number,
+): { inRange: boolean; feeFraction: number } {
+  const p = bar.c;
+  const hasHL =
+    typeof bar.h === "number" &&
+    typeof bar.l === "number" &&
+    Number.isFinite(bar.h) &&
+    Number.isFinite(bar.l) &&
+    bar.l > 0 &&
+    bar.h >= bar.l;
+  if (!hasHL) {
+    const inside = p > pa && p < pb;
+    return { inRange: inside, feeFraction: inside ? 1 : 0 };
+  }
+  const low = bar.l!;
+  const high = bar.h!;
+  if (low >= pa && high <= pb) {
+    return { inRange: true, feeFraction: 1 };
+  }
+  if (high <= pa || low >= pb) {
+    return { inRange: false, feeFraction: 0 };
+  }
+  const span = Math.max(high - low, 1e-9);
+  const overlap = Math.max(0, Math.min(high, pb) - Math.max(low, pa));
+  const frac = clamp(overlap / span, 0, 1);
+  return { inRange: frac >= 0.5 && p > pa && p < pb, feeFraction: frac };
 }
 
 function computeV3LpPositionValue(
@@ -143,6 +204,9 @@ export function evaluateHistoricalBacktest(
   );
   const daysCount = cleanCandles.length;
   const fallbackSource = widget.source || "CoinGecko Pro 90d OHLCV";
+  const isSyntheticFallback =
+    widget.isSyntheticFallback === true ||
+    /fallback|synthetic|dự phòng/i.test(fallbackSource);
 
   if (daysCount < 2) {
     return {
@@ -151,6 +215,7 @@ export function evaluateHistoricalBacktest(
       strategy: widget.strategy,
       symbol: widget.symbol,
       source: fallbackSource,
+      ...(isSyntheticFallback ? { isSyntheticFallback: true } : {}),
       daysCount,
       strategyLabel: widget.strategyLabel || "Chiến lược",
       benchmarkLabel: widget.benchmarkLabel || "HODL Spot",
@@ -243,23 +308,33 @@ export function evaluateHistoricalBacktest(
   let benchMaxDrawdownPct = 0;
   let inRangeDays = 0;
 
+  const goldMultiplierAt = buildGoldMultiplierLookup(
+    widget.goldCandles,
+    cleanCandles[0].t,
+  );
+
   if (widget.strategy === "clmm-lp") {
-    const unitVal0 = sqrtP0 - sqrtPa + p0 * (1 / sqrtP0 - 1 / sqrtPb);
+    const unitBase0 = 1 / sqrtP0 - 1 / sqrtPb;
+    const unitQuote0 = sqrtP0 - sqrtPa;
+    const unitVal0 = unitQuote0 + p0 * unitBase0;
     const L = capital / Math.max(unitVal0, 1e-9);
+    // Exact initial V3 LP inventory (x0 base + y0 quote) so benchmark is true initial-inventory HODL (not 100% Spot!)
+    const x0 = L * unitBase0;
+    const y0 = L * unitQuote0;
     const dailyFeeUsd = (capital * (effectiveAprPct / 100)) / 365;
     let cumFees = 0;
 
     for (let i = 0; i < daysCount; i += 1) {
       const bar = cleanCandles[i];
       const p = bar.c;
-      const inRange = p > pa && p < pb;
+      const { inRange, feeFraction } = computeDailyInRangeFraction(bar, pa, pb);
       if (inRange) inRangeDays += 1;
-      if (i > 0 && inRange) {
-        cumFees += dailyFeeUsd;
+      if (i > 0 && feeFraction > 0) {
+        cumFees += dailyFeeUsd * feeFraction;
       }
       const lpPos = computeV3LpPositionValue(p, pa, pb, sqrtPa, sqrtPb, L);
       const strategyUsd = lpPos + cumFees;
-      const benchmarkUsd = capital * (p / p0);
+      const benchmarkUsd = x0 * p + y0;
 
       if (strategyUsd > peakStrategy) peakStrategy = strategyUsd;
       if (peakStrategy > 0) {
@@ -315,10 +390,10 @@ export function evaluateHistoricalBacktest(
     for (let i = 0; i < daysCount; i += 1) {
       const bar = cleanCandles[i];
       const p = bar.c;
-      const inRange = p > pa && p < pb;
+      const { inRange, feeFraction } = computeDailyInRangeFraction(bar, pa, pb);
       if (inRange) inRangeDays += 1;
-      if (i > 0 && inRange && lpCapital > 0) {
-        cumFees += dailyFeeUsd;
+      if (i > 0 && feeFraction > 0 && lpCapital > 0) {
+        cumFees += dailyFeeUsd * feeFraction;
       }
 
       const lpVal =
@@ -326,8 +401,7 @@ export function evaluateHistoricalBacktest(
           ? computeV3LpPositionValue(p, pa, pb, sqrtPa, sqrtPb, L) + cumFees
           : 0;
       const spotVal = spotCapital * (p / p0);
-      const goldVal =
-        goldCapital * resolveGoldMultiplier(widget.goldCandles, i, daysCount);
+      const goldVal = goldCapital * goldMultiplierAt(bar.t);
       const usdcVal = usdcCapital * (1 + (0.045 * i) / 365);
 
       const strategyUsd = lpVal + spotVal + goldVal + usdcVal;
@@ -386,7 +460,7 @@ export function evaluateHistoricalBacktest(
       const bar = cleanCandles[i];
       const p = bar.c;
       const ratio = p / p0;
-      const goldMult = resolveGoldMultiplier(widget.goldCandles, i, daysCount);
+      const goldMult = goldMultiplierAt(bar.t);
       const usdcYield = 1 + (0.045 * i) / 365;
 
       const beforeUsd = r0 * ratio + g0 * goldMult + s0 * usdcYield;
@@ -472,9 +546,14 @@ export function evaluateHistoricalBacktest(
     strategy: widget.strategy,
     symbol: widget.symbol,
     source: fallbackSource,
+    ...(isSyntheticFallback ? { isSyntheticFallback: true } : {}),
     daysCount,
     strategyLabel: widget.strategyLabel || "Chiến lược",
-    benchmarkLabel: widget.benchmarkLabel || "Giữ nguyên Spot (HODL)",
+    benchmarkLabel:
+      widget.benchmarkLabel ||
+      (widget.strategy === "clmm-lp"
+        ? "HODL rổ LP đầu kỳ (x0·p + y0)"
+        : "Giữ nguyên Spot (HODL)"),
     inRangePct,
     inRangeDays,
     netReturnUsd,

@@ -4,6 +4,7 @@ import {
   buildGenUiMarketContext,
   buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
+  evaluateSafeFormula,
   parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
@@ -215,7 +216,21 @@ describe("computeQuantMath deterministic financial models", () => {
     // Blended APY = 0.5*5.2 + 0.3*0 + 0.2*4.5 = 3.5% -> $700/yr
     expect(rwa.metrics.blendedApyPct).toBeCloseTo(3.5, 2);
     expect(rwa.metrics.annualYieldUsd).toBeCloseTo(700, 2);
-    expect(rwa.metrics.drawdownSavedUsd).toBeGreaterThan(2_500);
+    // Unified finance beta: gold drops -25 * 0.15 = -3.75% -> stressReturn = 0.5*(-25) + 0.3*(-3.75) = -13.625%
+    // stressPortfolioPnl = -$2,725 vs unhedged -$5,000 -> drawdownSavedUsd = +$2,275
+    expect(rwa.metrics.stressReturnPct).toBeCloseTo(-13.62, 2);
+    expect(rwa.metrics.drawdownSavedUsd).toBeCloseTo(2_275, 1);
+
+    // Default PAXG crash beta (+0.10) matches quant.ts & presets.ts (-3.0% at -30% crash)
+    const rwaDefault = computeQuantMath({
+      mode: "rwa_yield",
+      capitalUsd: 10_000,
+      rwaWeightPct: 0,
+      goldWeightPct: 100,
+      usdcWeightPct: 0,
+      equityShockPct: -30,
+    });
+    expect(rwaDefault.metrics.stressReturnPct).toBeCloseTo(-3.0, 2);
   });
 });
 
@@ -812,5 +827,132 @@ describe("harness session-store & strict LLM call budget guard", () => {
     expect(res.mathAudit?.verified).toBe(true);
     expect(res.mathAudit?.repaired).toBe(true);
     expect(runner.trace.some((step) => step.tool === "verify_formula_spec")).toBe(true);
+  });
+
+  it("rejects domain errors (/0, %0, sqrt(<0), log(<=0)) in strict AST mode, verifies strategy-cards weight sum === 100%, and logs explicit repairs[]", () => {
+    // 1. Strict AST evaluation rejects division by zero and invalid domain calls instead of silently returning 0
+    expect(evaluateSafeFormula("10 / 0", {}, { strict: true }).ok).toBe(false);
+    expect(evaluateSafeFormula("10 % 0", {}, { strict: true }).ok).toBe(false);
+    expect(evaluateSafeFormula("sqrt(-4)", {}, { strict: true }).ok).toBe(false);
+    expect(evaluateSafeFormula("log(0)", {}, { strict: true }).ok).toBe(false);
+    expect(evaluateSafeFormula("sqrt(16) + 10 / 2", {}, { strict: true })).toEqual({
+      value: 9,
+      ok: true,
+    });
+
+    // 2. verifyGenUiSpecMath catches division by zero inside swept scenario-table cells!
+    const divZeroSweepSpec = makeBaseSpec({
+      widgets: [
+        {
+          type: "scenario-table",
+          title: "Broken Sweep",
+          rowVar: "shock",
+          rowValues: [-20, 0, 20],
+          columns: [
+            { label: "Bad Ratio", formula: "capital / shock", format: "usd" },
+          ],
+        },
+      ],
+    });
+    const divZeroAudit = verifyGenUiSpecMath(divZeroSweepSpec, MOCK_SOL_POOL);
+    expect(divZeroAudit.verified).toBe(false);
+    expect(
+      divZeroAudit.issues.some(
+        (i) => i.includes("strict math error in table") && i.includes("shock=0"),
+      ),
+    ).toBe(true);
+
+    // 3. Strategy-cards weights that sum to 130% (not 100%) fail Check 5!
+    const badWeightsSpec = makeBaseSpec({
+      widgets: [
+        {
+          type: "strategy-cards",
+          title: "Broken Allocation",
+          options: [
+            {
+              id: "bad",
+              tier: "safe",
+              name: "Over 100%",
+              tagline: "Invalid weights",
+              poolsSummary: "SOL/USDC + PAXG",
+              lpWeightFormula: "60",
+              goldWeightFormula: "40",
+              usdcWeightFormula: "30",
+              expectedYieldUsdFormula: "capital * 0.05",
+              effectiveAprFormula: "12",
+              crashLossUsdFormula: "-capital * 0.05",
+              withinBudgetFormula: "1",
+              swapAmountUsdFormula: "capital * 0.6",
+            },
+            {
+              id: "ok",
+              tier: "balanced",
+              name: "Balanced",
+              tagline: "Valid weights",
+              poolsSummary: "SOL/USDC",
+              lpWeightFormula: "50",
+              goldWeightFormula: "20",
+              usdcWeightFormula: "30",
+              expectedYieldUsdFormula: "capital * 0.08",
+              effectiveAprFormula: "18",
+              crashLossUsdFormula: "-capital * 0.08",
+              withinBudgetFormula: "1",
+              swapAmountUsdFormula: "capital * 0.5",
+            },
+          ],
+        },
+      ],
+    });
+    const badWeightsAudit = verifyGenUiSpecMath(badWeightsSpec, MOCK_SOL_POOL);
+    expect(badWeightsAudit.verified).toBe(false);
+    expect(badWeightsAudit.issues.some((i) => i.includes("sum to 100%"))).toBe(true);
+
+    // 4. Sanitizing a broken double-counted breakdown records explicit audit.repairs[] (never silent!)
+    const doubleCountSpec = makeBaseSpec({
+      computed: [
+        { key: "lpFeesUsd", formula: "capital * (apy / 100)" },
+        { key: "lpNetPnlUsd", formula: "lpFeesUsd" },
+      ],
+      widgets: [
+        { type: "kpi-grid", items: [{ label: "Phí LP", formula: "lpFeesUsd", format: "usd" }] },
+        {
+          type: "breakdown",
+          title: "Phân rã PnL",
+          items: [
+            { label: "Phí LP kiếm được", formula: "lpFeesUsd", format: "usd" },
+            { label: "LP ròng", formula: "lpNetPnlUsd", format: "usd_signed" },
+          ],
+        },
+      ],
+    });
+    const attached = verifyAndAttachMathAudit(doubleCountSpec, MOCK_SOL_POOL);
+    expect(attached.mathAudit?.repaired).toBe(true);
+    expect(attached.mathAudit?.repairs && attached.mathAudit.repairs.length).toBeGreaterThan(0);
+
+    // 5. Boundary-dependent swept /0 inside scenario-table (safe at default bIdx===0, fails at slider min bIdx>0!)
+    const boundarySweepSpec = makeBaseSpec({
+      inputs: [
+        { key: "capital", label: "Capital", kind: "slider", min: 100, max: 10_000, step: 100, defaultValue: 1_000, unit: "$" },
+        { key: "rangePct", label: "Range", kind: "slider", min: 10, max: 50, step: 5, defaultValue: 20, unit: "%" },
+      ],
+      computed: [{ key: "annualYield", formula: "capital * 0.1" }],
+      widgets: [
+        { type: "kpi-grid", items: [{ label: "Yield", formula: "annualYield", format: "usd" }] },
+        {
+          type: "scenario-table",
+          title: "Boundary Sweep Trap",
+          rowVar: "shock",
+          rowValues: [-10, 0, 10],
+          rowLabel: "Shock",
+          columns: [
+            // At default rangePct=20, (rangePct + shock) is 10/20/30 (no /0); at min rangePct=10, shock=-10 hits /0!
+            { label: "Trap", formula: "capital / (rangePct + shock)", format: "usd" },
+          ],
+        },
+      ],
+    });
+    const boundarySweepAudit = verifyGenUiSpecMath(boundarySweepSpec, MOCK_SOL_POOL);
+    expect(boundarySweepAudit.verified).toBe(false);
+    expect(boundarySweepAudit.issues.some((i) => i.includes("Division by zero"))).toBe(true);
   });
 });

@@ -731,9 +731,14 @@ export function buildClmmLpVsHodlSpec(
               strategy: "clmm-lp" as const,
               symbol: sym,
               source:
-                ohlcvSource === "coingecko-pro"
-                  ? "CoinGecko Pro 90d OHLCV"
-                  : "CoinGecko 90d OHLCV",
+                ohlcvSource === "fallback"
+                  ? isVi
+                    ? "⚠ Chuỗi mô phỏng dự phòng (OHLCV không khả dụng)"
+                    : "⚠ Synthetic Fallback Series (OHLCV unavailable)"
+                  : ohlcvSource === "coingecko-pro"
+                    ? "CoinGecko Pro 90d OHLCV"
+                    : "CoinGecko 90d OHLCV",
+              ...(ohlcvSource === "fallback" ? { isSyntheticFallback: true } : {}),
               capitalVar: "capitalUsd",
               ...(hasAsymmetricRange
                 ? {
@@ -743,7 +748,9 @@ export function buildClmmLpVsHodlSpec(
                 : { rangeVar: "rangePct" }),
               baseAprVar: "baseAprPct",
               strategyLabel: isVi ? "Chiến lược LP + Phí" : "LP + Fees Strategy",
-              benchmarkLabel: isVi ? `Giữ nguyên Spot ${sym}` : `Hold Spot ${sym} (HODL)`,
+              benchmarkLabel: isVi
+                ? `HODL rổ LP đầu kỳ (${sym}+${quoteSym})`
+                : `Initial LP Inventory HODL (${sym}+${quoteSym})`,
               candles: candles90d,
             },
           ]
@@ -873,9 +880,26 @@ export function buildVerdictChecklistFromEvidence(
   tradeAmountUsd?: number,
   stopLossPct = 20,
 ): PreTradeVerdictSummary {
-  const resolvedPool = evidence?.primaryPool ?? pool ?? null;
-  const risk = evidence?.risk ?? null;
-  const jup = evidence?.jupiter?.quote ?? null;
+  const initialPool = evidence?.primaryPool ?? pool ?? null;
+  const targetMint = initialPool?.baseMint ?? evidence?.risk?.mint ?? null;
+
+  // Strictly match risk & pool by mint address so multi-token comparisons NEVER mix Token A's symbol with Token B's mint
+  const risk =
+    (targetMint ? evidence?.risksByMint?.[targetMint] : undefined) ??
+    (evidence?.risk && (!targetMint || evidence.risk.mint === targetMint)
+      ? evidence.risk
+      : null);
+  const resolvedPool =
+    initialPool ??
+    (risk?.mint ? evidence?.poolsByMint?.[risk.mint] : undefined) ??
+    null;
+
+  const rawJup =
+    (targetMint ? evidence?.jupiterByMint?.[targetMint]?.quote : undefined) ??
+    evidence?.jupiter?.quote ??
+    null;
+  const jup =
+    rawJup && (!targetMint || rawJup.outputMint === targetMint) ? rawJup : null;
 
   const mintAuthorityActive = risk
     ? risk.onChain.ok
@@ -900,14 +924,35 @@ export function buildVerdictChecklistFromEvidence(
       ? resolvedPool.buys24h + resolvedPool.sells24h
       : null;
 
+  const transferFeeBps =
+    risk?.onChain.transferFeeBps ??
+    risk?.onChain.extensions.transferFeeConfig?.transferFeeBasisPoints ??
+    0;
+  const hasTransferHook = Boolean(risk?.onChain.extensions.transferHook?.programId);
+
   return evaluatePreTradeVerdict({
-    baseMint: risk?.mint ?? resolvedPool?.baseMint ?? null,
+    baseMint: resolvedPool?.baseMint ?? risk?.mint ?? null,
     baseSymbol: resolvedPool?.baseSymbol ?? risk?.symbol ?? null,
     mintAuthorityActive,
     freezeAuthorityActive,
     isToken2022: risk?.onChain.tokenProgram === "token-2022",
-    hasPermanentDelegate: Boolean(risk?.onChain.permanentDelegate),
-    transferFeeBps: risk?.onChain.transferFeeBps ?? 0,
+    hasPermanentDelegate: Boolean(
+      risk?.onChain.extensions.permanentDelegate ?? risk?.onChain.permanentDelegate
+    ),
+    transferFeeBps,
+    hasTransferHook,
+    hasTransferHookAuthority: Boolean(
+      !hasTransferHook && risk?.onChain.extensions.transferHook?.authority
+    ),
+    isPaused: Boolean(risk?.onChain.extensions.pausableConfig?.paused),
+    defaultAccountStateFrozen:
+      risk?.onChain.extensions.defaultAccountState?.toLowerCase() === "frozen",
+    hasMintCloseAuthority: Boolean(
+      risk?.onChain.extensions.mintCloseAuthority ?? risk?.onChain.mintCloseAuthority
+    ),
+    hasConfigurableTransferFeeAuthority: Boolean(
+      transferFeeBps === 0 && risk?.onChain.extensions.transferFeeConfig?.configAuthority
+    ),
     top10Pct: risk?.effectiveTop10Pct ?? null,
     tvlUsd: resolvedPool?.reserveUsd ?? null,
     volume24hUsd: resolvedPool && resolvedPool.volume24hUsd > 0 ? resolvedPool.volume24hUsd : null,
@@ -1278,15 +1323,15 @@ export function buildMultiPoolLossBudgetSpec(
     ],
     computed: [
       { key: "hedgeLossRate", formula: "(goldShareOfHedgePct / 100) * 0.03" },
-      { key: "budgetRatio", formula: "clamp(safeDiv(maxLossBudgetUsd, max(capitalUsd, 1)), 0.02, 0.45)" },
-      // Tier 1: An toàn (Safe) — target <= 62% of loss budget
+      { key: "budgetRatio", formula: "clamp(safeDiv(maxLossBudgetUsd, max(capitalUsd, 1)), 0.002, 0.45)" },
+      // Tier 1: An toàn (Safe) — target <= 62% of loss budget (allows LP down to 0% when loss cap is ultra-tight)
       {
         key: "safeLpWeightPct",
-        formula: "clamp(round(safeDiv(max(budgetRatio * 0.62 - hedgeLossRate, 0.01), max(0.20 - hedgeLossRate, 0.05)) * 100), 5, 45)",
+        formula: "clamp(round(safeDiv(max(budgetRatio * 0.62 - hedgeLossRate, 0), max(0.20 - hedgeLossRate, 0.05)) * 100), 0, 45)",
       },
       {
         key: "safeGoldWeightPct",
-        formula: "round((100 - safeLpWeightPct) * (goldShareOfHedgePct / 100))",
+        formula: "min(round((100 - safeLpWeightPct) * (goldShareOfHedgePct / 100)), round(clamp(safeDiv(max(budgetRatio * 0.62 - (safeLpWeightPct / 100) * 0.20, 0), 0.03) * 100, 0, 100 - safeLpWeightPct)))",
       },
       {
         key: "safeUsdcWeightPct",
@@ -1300,15 +1345,15 @@ export function buildMultiPoolLossBudgetSpec(
         key: "safeExpectedYieldUsd",
         formula: `capitalUsd * (safeLpWeightPct / 100) * (${safeApr} / 100) * (horizonDays / 365) + capitalUsd * (safeUsdcWeightPct / 100) * 0.045 * (horizonDays / 365)`,
       },
-      // Tier 2: Cân bằng (Balanced — Recommended) — target <= 94% of loss budget
+      // Tier 2: Cân bằng (Balanced — Recommended) — target <= 94% of loss budget (never breaches budget via hard floor!)
       {
         key: "balLpWeightPct",
-        formula: "clamp(round(safeDiv(max(budgetRatio * 0.94 - hedgeLossRate, 0.02), max(0.24 - hedgeLossRate, 0.05)) * 100), 10, 72)",
+        formula: "clamp(round(safeDiv(max(budgetRatio * 0.94 - hedgeLossRate, 0), max(0.24 - hedgeLossRate, 0.05)) * 100), 0, 72)",
       },
       { key: "balHedgeWeightPct", formula: "100 - balLpWeightPct" },
       {
         key: "balGoldWeightPct",
-        formula: "round(balHedgeWeightPct * (goldShareOfHedgePct / 100))",
+        formula: "min(round(balHedgeWeightPct * (goldShareOfHedgePct / 100)), round(clamp(safeDiv(max(budgetRatio * 0.98 - (balLpWeightPct / 100) * 0.24, 0), 0.03) * 100, 0, balHedgeWeightPct)))",
       },
       {
         key: "balUsdcWeightPct",
@@ -1479,9 +1524,14 @@ export function buildMultiPoolLossBudgetSpec(
               strategy: "spot-lp-hedge" as const,
               symbol: primarySym,
               source:
-                scan.ohlcvSource === "coingecko-pro"
-                  ? "CoinGecko Pro 90d OHLCV"
-                  : "CoinGecko 90d OHLCV",
+                scan.ohlcvSource === "fallback"
+                  ? isVi
+                    ? "⚠ Chuỗi mô phỏng dự phòng (OHLCV không khả dụng)"
+                    : "⚠ Synthetic Fallback Series (OHLCV unavailable)"
+                  : scan.ohlcvSource === "coingecko-pro"
+                    ? "CoinGecko Pro 90d OHLCV"
+                    : "CoinGecko 90d OHLCV",
+              ...(scan.ohlcvSource === "fallback" ? { isSyntheticFallback: true } : {}),
               capitalVar: "capitalUsd",
               lpWeightVar: "balLpWeightPct",
               hedgeWeightVar: "balHedgeWeightPct",
@@ -1791,7 +1841,15 @@ export function buildWalletSurgerySpec(
                 : "90d Backtest: Rebalanced vs Original Wallet",
               strategy: "wallet-rebalance" as const,
               symbol: report.topRiskSymbol || "SOL",
-              source: "CoinGecko Pro 90d OHLCV",
+              source:
+                report.ohlcvSource === "fallback"
+                  ? isVi
+                    ? "⚠ Chuỗi mô phỏng dự phòng (OHLCV không khả dụng)"
+                    : "⚠ Synthetic Fallback Series (OHLCV unavailable)"
+                  : report.ohlcvSource === "geckoterminal-public"
+                    ? "CoinGecko 90d OHLCV"
+                    : "CoinGecko Pro 90d OHLCV",
+              ...(report.ohlcvSource === "fallback" ? { isSyntheticFallback: true } : {}),
               hedgeWeightVar: "rebalanceShiftPct",
               goldShareVar: "goldSharePct",
               riskyBeforeUsd: r0,

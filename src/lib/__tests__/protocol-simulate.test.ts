@@ -322,4 +322,180 @@ describe("POST /api/protocol-simulate invalid input guards (zero network)", () =
       fetchSpy.mockRestore();
     }
   });
+
+  it("never injects unexecuted protocol names into programsInvoked across orca/raydium/meteora/kamino/jito and reports honest verifiedAccounts", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/swap/v1/quote")) {
+          return new Response(
+            JSON.stringify({
+              outAmount: "5000000000",
+              priceImpactPct: "0.0012",
+              routePlan: [{ swapInfo: { label: "Jupiter Direct" } }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/swap/v1/swap")) {
+          return new Response(
+            JSON.stringify({ swapTransaction: "AQAAAA==" }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        const bodyText = typeof init?.body === "string" ? init.body : "";
+        if (bodyText.includes("simulateTransaction")) {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                context: { slot: 480_100_000 },
+                value: {
+                  err: null,
+                  unitsConsumed: 120_000,
+                  logs: [
+                    "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+                    "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 invoke [1]",
+                    "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 success",
+                  ],
+                },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        // getAccountInfo (executable program + pool account)
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              context: { slot: 480_100_000 },
+              value: {
+                executable: true,
+                owner: PROTOCOL_PROGRAM_IDS.orca.programId,
+                lamports: 1_000_000,
+                data: ["", "base64"],
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      });
+
+    try {
+      const cases = [
+        { protocol: "orca", forbidden: "Orca Whirlpool" },
+        { protocol: "raydium", forbidden: "Raydium CLMM" },
+        { protocol: "meteora", forbidden: "Meteora DLMM" },
+        { protocol: "kamino", forbidden: "Kamino Lend" },
+        { protocol: "jito", forbidden: "Jito Stake Pool" },
+      ] as const;
+
+      for (const tc of cases) {
+        const req = new NextRequest("http://localhost:3000/api/protocol-simulate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            protocol: tc.protocol,
+            poolAddress: SAMPLE_ORCA_POOL,
+            amountUsd: 1_000,
+            rangePct: 15,
+          }),
+        });
+        const res = await POST(req);
+        const json = await res.json();
+        expect(res.status, `protocol ${tc.protocol}`).toBe(200);
+        expect(json.ok).toBe(true);
+        // Must ONLY contain programs actually invoked in simulateTransaction BPF logs!
+        expect(json.programsInvoked).toContain("Jupiter v6");
+        expect(json.programsInvoked).not.toContain(tc.forbidden);
+        expect(Array.isArray(json.verifiedAccounts)).toBe(true);
+        expect(json.verifiedAccounts.length).toBeGreaterThanOrEqual(1);
+        expect(json.verificationScope).toBe("account-verify-plus-swap-sim");
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("converts non-USDC inputMint (SOL) using live Jupiter USD pricing instead of 10^6 USDC scaling", async () => {
+    const quoteUrls: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/swap/v1/quote")) {
+          quoteUrls.push(url);
+          // First quote: USDC (150_000_000) -> SOL = 1.5 SOL (1_500_000_000 lamports)
+          if (url.includes(`inputMint=${USDC_MINT}`) && url.includes(`outputMint=${SOL_MINT}`)) {
+            return new Response(
+              JSON.stringify({
+                outAmount: "1500000000",
+                priceImpactPct: "0.0005",
+                routePlan: [{ swapInfo: { label: "Orca" } }],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              outAmount: "150000000",
+              priceImpactPct: "0.001",
+              routePlan: [{ swapInfo: { label: "Orca" } }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/swap/v1/swap")) {
+          return new Response(
+            JSON.stringify({ swapTransaction: "AQAAAA==" }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              context: { slot: 480_200_000 },
+              value: {
+                err: null,
+                unitsConsumed: 95_000,
+                logs: ["Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 invoke [1]"],
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      });
+
+    try {
+      const req = new NextRequest("http://localhost:3000/api/protocol-simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          protocol: "jupiter",
+          inputMint: SOL_MINT,
+          outputMint: USDC_MINT,
+          outputSymbol: "USDC",
+          amountUsd: 150,
+        }),
+      });
+      const res = await POST(req);
+      const json = await res.json();
+      expect(res.status).toBe(200);
+      expect(json.ok).toBe(true);
+      // Final swap quote must send 1_500_000_000 lamports (1.5 SOL), NOT 150_000_000 (0.15 SOL)!
+      expect(
+        quoteUrls.some(
+          (u) => u.includes(`inputMint=${SOL_MINT}`) && u.includes("amount=1500000000")
+        )
+      ).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

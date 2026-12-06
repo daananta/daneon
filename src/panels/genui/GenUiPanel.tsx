@@ -204,7 +204,10 @@ export function GenUiPanel({
                   aria-hidden="true"
                 />
                 <span className="whitespace-nowrap font-mono tabular-nums">
-                  {`Swap $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}${swapTargetSymbol ? ` ${swapTargetSymbol}` : ""}`}
+                  {t(
+                    `Đổi $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}${swapTargetSymbol ? ` ${swapTargetSymbol}` : ""}`,
+                    `Swap $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}${swapTargetSymbol ? ` ${swapTargetSymbol}` : ""}`
+                  )}
                 </span>
               </button>
             </UiTooltip>
@@ -255,8 +258,8 @@ export function GenUiPanel({
         </div>
       </div>
 
-      {/* Micro-App Body (Scrolls smoothly on narrower dock/board widths, zero-scroll bento at @5xl) */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-3 daneon-scroll @5xl:overflow-hidden">
+      {/* Micro-App Body — always vertically scrollable so tall bento tables/Shock Matrices never clip on wide screens */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 daneon-scroll">
         <DynamicGenUiRenderer
           spec={effectiveSpec}
           values={values}

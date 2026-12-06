@@ -176,29 +176,46 @@ class Parser {
   }
 }
 
-function evalAst(n: Ast, scope: Record<string, number>): number {
-  if (n.k === "num") return finite(n.v);
+function evalAst(n: Ast, scope: Record<string, number>, strict = false): number {
+  const checked = (val: number, opLabel: string): number => {
+    if (!Number.isFinite(val)) {
+      if (strict) throw new Error(`Non-finite result in ${opLabel}`);
+      return 0;
+    }
+    return Object.is(val, -0) ? 0 : val;
+  };
+  if (n.k === "num") return checked(n.v, "number");
   if (n.k === "var") {
     if (!Object.prototype.hasOwnProperty.call(scope, n.name)) throw new Error(`Unknown identifier: ${n.name}`);
-    return finite(scope[n.name]);
+    return checked(scope[n.name], n.name);
   }
   if (n.k === "un") {
-    const v = evalAst(n.a, scope);
-    return n.op === "-" ? finite(-v) : n.op === "+" ? v : v === 0 ? 1 : 0;
+    const v = evalAst(n.a, scope, strict);
+    return n.op === "-" ? checked(-v, "unary-") : n.op === "+" ? v : v === 0 ? 1 : 0;
   }
-  if (n.k === "ter") return evalAst(n.c, scope) !== 0 ? evalAst(n.a, scope) : evalAst(n.b, scope);
+  if (n.k === "ter") return evalAst(n.c, scope, strict) !== 0 ? evalAst(n.a, scope, strict) : evalAst(n.b, scope, strict);
   if (n.k === "bin") {
-    if (n.op === "&&") return evalAst(n.l, scope) !== 0 && evalAst(n.r, scope) !== 0 ? 1 : 0;
-    if (n.op === "||") return evalAst(n.l, scope) !== 0 || evalAst(n.r, scope) !== 0 ? 1 : 0;
-    const l = evalAst(n.l, scope);
-    const r = evalAst(n.r, scope);
+    if (n.op === "&&") return evalAst(n.l, scope, strict) !== 0 && evalAst(n.r, scope, strict) !== 0 ? 1 : 0;
+    if (n.op === "||") return evalAst(n.l, scope, strict) !== 0 || evalAst(n.r, scope, strict) !== 0 ? 1 : 0;
+    const l = evalAst(n.l, scope, strict);
+    const r = evalAst(n.r, scope, strict);
     switch (n.op) {
-      case "+": return finite(l + r);
-      case "-": return finite(l - r);
-      case "*": return finite(l * r);
-      case "/": return r === 0 ? 0 : finite(l / r);
-      case "%": return r === 0 ? 0 : finite(l % r);
-      case "^": return finite(Math.pow(l, r));
+      case "+": return checked(l + r, "+");
+      case "-": return checked(l - r, "-");
+      case "*": return checked(l * r, "*");
+      case "/":
+        if (r === 0) {
+          if (strict) throw new Error("Division by zero");
+          return 0;
+        }
+        return checked(l / r, "/");
+      case "%":
+        if (r === 0) {
+          if (strict) throw new Error("Modulo by zero");
+          return 0;
+        }
+        return checked(l % r, "%");
+      case "^": return checked(Math.pow(l, r), "^");
       case "<": return l < r ? 1 : 0;
       case "<=": return l <= r ? 1 : 0;
       case ">": return l > r ? 1 : 0;
@@ -210,49 +227,68 @@ function evalAst(n: Ast, scope: Record<string, number>): number {
   }
   if (n.fn === "if") {
     if (n.args.length < 2) throw new Error("if() requires at least 2 arguments");
-    return evalAst(n.args[0], scope) !== 0
-      ? evalAst(n.args[1], scope)
-      : n.args.length >= 3 ? evalAst(n.args[2], scope) : 0;
+    return evalAst(n.args[0], scope, strict) !== 0
+      ? evalAst(n.args[1], scope, strict)
+      : n.args.length >= 3 ? evalAst(n.args[2], scope, strict) : 0;
   }
-  const a = n.args.map((x) => evalAst(x, scope));
+  const a = n.args.map((x) => evalAst(x, scope, strict));
   switch (n.fn) {
-    case "min": if (!a.length) throw new Error("min() requires >=1 arg"); return finite(Math.min(...a));
-    case "max": if (!a.length) throw new Error("max() requires >=1 arg"); return finite(Math.max(...a));
-    case "abs": return finite(Math.abs(a[0] ?? 0));
-    case "sqrt": return (a[0] ?? 0) <= 0 ? 0 : finite(Math.sqrt(a[0]));
-    case "pow": return finite(Math.pow(a[0] ?? 0, a[1] ?? 0));
+    case "min": if (!a.length) throw new Error("min() requires >=1 arg"); return checked(Math.min(...a), "min");
+    case "max": if (!a.length) throw new Error("max() requires >=1 arg"); return checked(Math.max(...a), "max");
+    case "abs": return checked(Math.abs(a[0] ?? 0), "abs");
+    case "sqrt": {
+      const arg = a[0] ?? 0;
+      if (arg < 0) {
+        if (strict) throw new Error(`sqrt() negative domain error (${arg})`);
+        return 0;
+      }
+      return arg === 0 ? 0 : checked(Math.sqrt(arg), "sqrt");
+    }
+    case "pow": return checked(Math.pow(a[0] ?? 0, a[1] ?? 0), "pow");
     case "round": {
       const x = a[0] ?? 0;
       if (a.length >= 2) {
         const p = Math.pow(10, Math.min(Math.max(Math.round(a[1]), 0), 10));
-        return finite(Math.round(x * p) / p);
+        return checked(Math.round(x * p) / p, "round");
       }
-      return finite(Math.round(x));
+      return checked(Math.round(x), "round");
     }
-    case "floor": return finite(Math.floor(a[0] ?? 0));
-    case "ceil": return finite(Math.ceil(a[0] ?? 0));
-    case "log": return (a[0] ?? 0) <= 0 ? 0 : finite(Math.log(a[0]));
-    case "exp": return finite(Math.exp(a[0] ?? 0));
+    case "floor": return checked(Math.floor(a[0] ?? 0), "floor");
+    case "ceil": return checked(Math.ceil(a[0] ?? 0), "ceil");
+    case "log": {
+      const arg = a[0] ?? 0;
+      if (arg <= 0) {
+        if (strict) throw new Error(`log() non-positive domain error (${arg})`);
+        return 0;
+      }
+      return checked(Math.log(arg), "log");
+    }
+    case "exp": return checked(Math.exp(a[0] ?? 0), "exp");
     case "clamp": {
       const lo = a[1] ?? 0;
       const hi = a[2] ?? lo;
-      return finite(Math.min(Math.max(a[0] ?? 0, Math.min(lo, hi)), Math.max(lo, hi)));
+      return checked(Math.min(Math.max(a[0] ?? 0, Math.min(lo, hi)), Math.max(lo, hi)), "clamp");
     }
-    case "pct": return (a[1] ?? 0) === 0 ? 0 : finite(((a[0] ?? 0) / a[1]) * 100);
-    case "safeDiv": return (a[1] ?? 0) === 0 ? finite(a[2] ?? 0) : finite((a[0] ?? 0) / a[1]);
+    case "pct": return (a[1] ?? 0) === 0 ? 0 : checked(((a[0] ?? 0) / a[1]) * 100, "pct");
+    case "safeDiv": return (a[1] ?? 0) === 0 ? checked(a[2] ?? 0, "safeDiv") : checked((a[0] ?? 0) / a[1], "safeDiv");
     default: throw new Error(`Unknown function: ${n.fn}`);
   }
 }
 
-export function evaluateSafeFormula(expr: string, scope: Record<string, number>): FormulaEvalResult {
+export function evaluateSafeFormula(
+  expr: string,
+  scope: Record<string, number>,
+  options?: { strict?: boolean },
+): FormulaEvalResult {
   if (typeof expr !== "string") return { value: 0, ok: false, error: "Formula must be a string" };
   const norm = normalizeExpr(expr);
   if (!norm) return { value: 0, ok: false, error: "Formula is empty" };
   const { tokens, error } = tokenize(norm);
   if (error) return { value: 0, ok: false, error };
   if (!tokens.length) return { value: 0, ok: false, error: "Formula is empty" };
+  const strict = Boolean(options?.strict);
   try {
-    return { value: finite(evalAst(new Parser(tokens).parse(), scope)), ok: true };
+    return { value: finite(evalAst(new Parser(tokens).parse(), scope, strict)), ok: true };
   } catch (err) {
     return { value: 0, ok: false, error: err instanceof Error ? err.message : "Formula error" };
   }
@@ -374,7 +410,8 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
     title: z.string().min(1).max(80),
     strategy: z.enum(["clmm-lp", "spot-lp-hedge", "dca", "wallet-rebalance"]),
     symbol: z.string().min(1).max(16),
-    source: z.string().max(48).optional(),
+    source: z.string().max(96).optional(),
+    isSyntheticFallback: z.boolean().optional(),
     capitalVar: z.string().max(40).optional(),
     rangeVar: z.string().max(40).optional(),
     lowerRangeVar: z.string().max(40).optional(),
@@ -448,6 +485,7 @@ export const GenUiMathAuditSchema = z.object({
   boundaryPointsTested: z.number().int().min(0),
   issues: z.array(z.string()),
   repaired: z.boolean(),
+  repairs: z.array(z.string()).optional(),
   engine: z.literal("ast-boundary-verifier-v1"),
   verifiedAt: z.number().finite(),
 });

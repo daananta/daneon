@@ -39,6 +39,7 @@ export interface PaperWalletState {
   usdcBalance: number;
   positions: Record<string, PaperPosition>;
   trades: PaperTradeRecord[];
+  cumulativeRealizedPnlUsd?: number;
   createdAt: string;
 }
 
@@ -109,6 +110,7 @@ export function createInitialPaperWallet(): PaperWalletState {
     usdcBalance: INITIAL_PAPER_USDC,
     positions: {},
     trades: [],
+    cumulativeRealizedPnlUsd: 0,
     createdAt: new Date().toISOString(),
   };
 }
@@ -196,10 +198,20 @@ export function loadPaperWallet(): PaperWalletState {
           .slice(0, MAX_TRADE_HISTORY)
       : [];
 
+    const fallbackRealized = roundUsd(
+      trades.reduce((sum, trade) => sum + (trade.realizedPnlUsd ?? 0), 0)
+    );
+    const cumulativeRealizedPnlUsd =
+      typeof parsed.cumulativeRealizedPnlUsd === "number" &&
+      Number.isFinite(parsed.cumulativeRealizedPnlUsd)
+        ? roundUsd(parsed.cumulativeRealizedPnlUsd)
+        : fallbackRealized;
+
     return {
       usdcBalance,
       positions,
       trades,
+      cumulativeRealizedPnlUsd,
       createdAt:
         typeof parsed.createdAt === "string"
           ? parsed.createdAt
@@ -267,8 +279,9 @@ export function executePaperBuy(
   }
 
   const actualSpent = Math.min(params.usdcSpent, state.usdcBalance);
-  const tokenQty = roundQty(params.tokenReceived);
-  const effectivePriceUsd = actualSpent / tokenQty;
+  const spendScale = params.usdcSpent > 0 ? actualSpent / params.usdcSpent : 1;
+  const tokenQty = roundQty(params.tokenReceived * spendScale);
+  const effectivePriceUsd = tokenQty > 0 ? actualSpent / tokenQty : 0;
   const timestamp = params.timestamp || new Date().toISOString();
 
   const existing = state.positions[mint];
@@ -354,9 +367,10 @@ export function executePaperSell(
   }
 
   const actualSold = Math.min(params.tokenSold, existing.amount);
+  const sellScale = params.tokenSold > 0 ? actualSold / params.tokenSold : 1;
   const soldFraction = existing.amount > 0 ? actualSold / existing.amount : 1;
   const soldCostBasis = existing.costBasisUsd * soldFraction;
-  const usdcReceived = roundUsd(params.usdcReceived);
+  const usdcReceived = roundUsd(params.usdcReceived * sellScale);
   const realizedPnlUsd = roundUsd(usdcReceived - soldCostBasis);
   const effectivePriceUsd = actualSold > 0 ? usdcReceived / actualSold : existing.lastPriceUsd;
   const timestamp = params.timestamp || new Date().toISOString();
@@ -399,11 +413,18 @@ export function executePaperSell(
     timestamp,
   };
 
+  const priorCumulativeRealized =
+    typeof state.cumulativeRealizedPnlUsd === "number" &&
+    Number.isFinite(state.cumulativeRealizedPnlUsd)
+      ? state.cumulativeRealizedPnlUsd
+      : state.trades.reduce((sum, tr) => sum + (tr.realizedPnlUsd ?? 0), 0);
+
   const nextState: PaperWalletState = {
     ...state,
     usdcBalance: roundUsd(state.usdcBalance + usdcReceived),
     positions: nextPositions,
     trades: [trade, ...state.trades].slice(0, MAX_TRADE_HISTORY),
+    cumulativeRealizedPnlUsd: roundUsd(priorCumulativeRealized + realizedPnlUsd),
   };
 
   return { ok: true, state: nextState, trade };
@@ -446,9 +467,13 @@ export function computePaperPortfolioStats(
     })
     .sort((a, b) => b.marketValueUsd - a.marketValueUsd);
 
-  const realizedPnlUsd = roundUsd(
-    state.trades.reduce((sum, trade) => sum + (trade.realizedPnlUsd ?? 0), 0)
-  );
+  const realizedPnlUsd =
+    typeof state.cumulativeRealizedPnlUsd === "number" &&
+    Number.isFinite(state.cumulativeRealizedPnlUsd)
+      ? roundUsd(state.cumulativeRealizedPnlUsd)
+      : roundUsd(
+          state.trades.reduce((sum, trade) => sum + (trade.realizedPnlUsd ?? 0), 0)
+        );
   const usdcBalance = roundUsd(state.usdcBalance);
   const roundedPositionsValue = roundUsd(positionsValueUsd);
   const roundedUnrealized = roundUsd(unrealizedPnlUsd);
