@@ -19,7 +19,7 @@ const JupiterSwapRequestSchema = z.object({
       z.number().int().positive(),
     ])
     .transform((v) => String(v)),
-  slippageBps: z.number().int().min(1).max(2500).optional().default(50),
+  slippageBps: z.number().int().min(1).max(5000).optional().default(50),
   userPublicKey: z
     .string()
     .trim()

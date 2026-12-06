@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fetchJupiterLiveQuote } from "@/lib/solana-onchain";
+import {
+  fetchJupiterDirectSwapQuote,
+  fetchJupiterLiveQuote,
+  USDC_MINT,
+} from "@/lib/solana-onchain";
 
 function parseNumericParam(
   raw: string | null,
@@ -13,8 +17,16 @@ function parseNumericParam(
   return Math.min(max, Math.max(min, num));
 }
 
+function parseOptionalDecimals(raw: string | null): number | undefined {
+  if (raw === null || raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 18) return undefined;
+  return Math.round(parsed);
+}
+
 export async function GET(request: NextRequest) {
   const sp = request.nextUrl.searchParams;
+  const inputMint = (sp.get("inputMint") || USDC_MINT).trim();
   const outputMint = (sp.get("outputMint") || sp.get("mint") || "").trim();
 
   if (!outputMint) {
@@ -24,7 +36,6 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const amountUsd = parseNumericParam(sp.get("amountUsd"), 2_000, 1, 10_000_000);
   const poolReserveUsd = parseNumericParam(
     sp.get("poolReserveUsd"),
     500_000,
@@ -32,19 +43,39 @@ export async function GET(request: NextRequest) {
     5_000_000_000
   );
   const feeBps = parseNumericParam(sp.get("feeBps"), 25, 0, 1_000);
+  const slippageBps = Math.round(
+    parseNumericParam(sp.get("slippageBps"), 50, 1, 5_000)
+  );
+  const inputDecimals = parseOptionalDecimals(sp.get("inputDecimals"));
+  const outputDecimals = parseOptionalDecimals(sp.get("outputDecimals"));
+  const amountRaw = (sp.get("amountRaw") || "").trim();
 
-  const rawDecimals = sp.get("outputDecimals");
-  const parsedDecimals =
-    rawDecimals !== null && rawDecimals.trim() !== ""
-      ? Number(rawDecimals)
-      : undefined;
-  const outputDecimals =
-    parsedDecimals !== undefined &&
-    Number.isFinite(parsedDecimals) &&
-    parsedDecimals >= 0 &&
-    parsedDecimals <= 18
-      ? Math.round(parsedDecimals)
-      : undefined;
+  // Fast 2-way exact quote mode (used by live Buy & Sell Swap UI for exact fractional amounts)
+  if (/^\d+$/.test(amountRaw) && BigInt(amountRaw) > BigInt(0)) {
+    const bundle = await fetchJupiterDirectSwapQuote({
+      inputMint,
+      outputMint,
+      amountRaw,
+      inputDecimals,
+      outputDecimals,
+      slippageBps,
+      poolReserveUsd,
+      feeBps,
+    });
+
+    return NextResponse.json({
+      quote: bundle.quote,
+      comparisonCurve: bundle.comparisonCurve,
+      fetchedAt: bundle.fetchedAt,
+    });
+  }
+
+  const amountUsd = parseNumericParam(
+    sp.get("amountUsd"),
+    2_000,
+    0.01,
+    10_000_000
+  );
 
   const bundle = await fetchJupiterLiveQuote({
     outputMint,
@@ -52,6 +83,7 @@ export async function GET(request: NextRequest) {
     amountUsd,
     poolReserveUsd,
     feeBps,
+    slippageBps,
   });
 
   return NextResponse.json({

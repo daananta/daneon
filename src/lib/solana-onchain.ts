@@ -110,8 +110,10 @@ export interface JupiterLiveQuote {
   outputMint: string;
   inAmount: string;
   outAmount: string;
+  otherAmountThreshold?: string | null;
   inAmountUi: number;
   outAmountUi: number | null;
+  minOutAmountUi?: number | null;
   outputDecimals: number | null;
   amountUsd: number;
   swapUsdValue: number | null;
@@ -646,6 +648,7 @@ interface RawJupiterQuoteResponse {
   inAmount?: string;
   outputMint?: string;
   outAmount?: string;
+  otherAmountThreshold?: string;
   slippageBps?: number;
   priceImpactPct?: string | number;
   swapUsdValue?: string | number;
@@ -702,21 +705,24 @@ function parseJupiterRoutePlan(raw: RawJupiterRoutePlanItem[] | undefined): Jupi
     .filter((hop): hop is JupiterRouteHop => hop !== null);
 }
 
-async function fetchRawJupiterQuote(
+async function fetchRawJupiterDirectQuote(
+  inputMint: string,
   outputMint: string,
-  amountUsd: number,
+  amountRaw: string,
   slippageBps = 50
 ): Promise<RawJupiterQuoteResponse | null> {
-  const amountAtoms = Math.max(1_000_000, Math.round(amountUsd * 1_000_000));
-  const cacheKey = `${outputMint}::${amountAtoms}::${slippageBps}`;
+  const safeSlip = Math.min(5000, Math.max(1, Math.round(slippageBps)));
+  const cacheKey = `${inputMint}::${outputMint}::${amountRaw}::${safeSlip}`;
   const cached = jupiterRawQuoteCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.data;
   }
 
-  const url = `${JUPITER_QUOTE_BASE_URL}?inputMint=${USDC_MINT}&outputMint=${encodeURIComponent(
-    outputMint
-  )}&amount=${amountAtoms}&slippageBps=${slippageBps}`;
+  const url = `${JUPITER_QUOTE_BASE_URL}?inputMint=${encodeURIComponent(
+    inputMint
+  )}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(
+    amountRaw
+  )}&slippageBps=${safeSlip}`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), JUPITER_TIMEOUT_MS);
@@ -739,6 +745,248 @@ async function fetchRawJupiterQuote(
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchRawJupiterQuote(
+  outputMint: string,
+  amountUsd: number,
+  slippageBps = 50
+): Promise<RawJupiterQuoteResponse | null> {
+  const amountAtoms = String(Math.max(1_000, Math.round(amountUsd * 1_000_000)));
+  return fetchRawJupiterDirectQuote(USDC_MINT, outputMint, amountAtoms, slippageBps);
+}
+
+/**
+ * Fast 1-shot Jupiter v1 quote supporting BOTH directions (USDC -> Token AND Token -> USDC)
+ * with exact fractional raw amount and user-configured slippageBps.
+ */
+export async function fetchJupiterDirectSwapQuote(params: {
+  inputMint: string;
+  outputMint: string;
+  amountRaw: string;
+  inputDecimals?: number;
+  outputDecimals?: number;
+  slippageBps?: number;
+  poolReserveUsd?: number;
+  feeBps?: number;
+}): Promise<JupiterLiveQuoteBundle> {
+  const inputMint = params.inputMint.trim();
+  const outputMint = params.outputMint.trim();
+  const amountRaw = params.amountRaw.trim();
+  const safeSlippageBps = Math.min(
+    5000,
+    Math.max(
+      1,
+      Number.isFinite(params.slippageBps ?? NaN)
+        ? Math.round(Number(params.slippageBps))
+        : 50
+    )
+  );
+  const poolReserveUsd = Math.max(
+    0,
+    Number.isFinite(params.poolReserveUsd ?? NaN)
+      ? Number(params.poolReserveUsd)
+      : 500_000
+  );
+  const feeBps = Math.max(
+    0,
+    Number.isFinite(params.feeBps ?? NaN) ? Number(params.feeBps) : 25
+  );
+  const inputDecimals =
+    resolveKnownDecimals(inputMint, params.inputDecimals) ?? 6;
+  const outputDecimals =
+    resolveKnownDecimals(outputMint, params.outputDecimals) ?? 6;
+  const fetchedAt = new Date().toISOString();
+
+  const inAmountUiFallback = rawAmountToUi(amountRaw, inputDecimals) ?? 0;
+
+  if (inputMint === outputMint) {
+    const outUi = Number(inAmountUiFallback.toPrecision(8));
+    return {
+      quote: {
+        inputMint,
+        outputMint,
+        inAmount: amountRaw,
+        outAmount: amountRaw,
+        otherAmountThreshold: amountRaw,
+        inAmountUi: outUi,
+        outAmountUi: outUi,
+        minOutAmountUi: outUi,
+        outputDecimals,
+        amountUsd: inputMint === USDC_MINT ? outUi : 0,
+        swapUsdValue: inputMint === USDC_MINT ? outUi : null,
+        effectivePriceUsd: 1,
+        priceImpactPct: 0,
+        jupiterPriceImpactPct: 0,
+        singlePoolImpactPct: 0,
+        slippageSavingsPct: 0,
+        slippageSavingsUsd: 0,
+        slippageBps: 0,
+        routePlan: [
+          {
+            dexLabel: "Direct Identity",
+            ammKey: inputMint,
+            percent: 100,
+            inputMint,
+            outputMint,
+          },
+        ],
+        dexLabels: ["Direct Identity"],
+        verdict: "Direct Identity",
+        verdictDetail: "Input and output mint are identical.",
+        source: "identity",
+        contextSlot: null,
+        timeTakenMs: 0,
+      },
+      comparisonCurve: [],
+      fetchedAt,
+    };
+  }
+
+  const raw = await fetchRawJupiterDirectQuote(
+    inputMint,
+    outputMint,
+    amountRaw,
+    safeSlippageBps
+  );
+
+  if (raw) {
+    const inAmount = String(raw.inAmount ?? amountRaw);
+    const outAmount = String(raw.outAmount ?? "0");
+    const otherAmountThreshold =
+      typeof raw.otherAmountThreshold === "string" && /^\d+$/.test(raw.otherAmountThreshold)
+        ? raw.otherAmountThreshold
+        : null;
+    const inAmountUi = rawAmountToUi(inAmount, inputDecimals) ?? inAmountUiFallback;
+    const outAmountUi = rawAmountToUi(outAmount, outputDecimals);
+    const thresholdUi = otherAmountThreshold
+      ? rawAmountToUi(otherAmountThreshold, outputDecimals)
+      : null;
+    const appliedSlippageBps =
+      toFiniteNumber(raw.slippageBps) !== null
+        ? Math.round(Number(raw.slippageBps))
+        : safeSlippageBps;
+    const minOutAmountUi =
+      thresholdUi !== null
+        ? Number(thresholdUi.toPrecision(8))
+        : outAmountUi !== null
+          ? Number((outAmountUi * (1 - appliedSlippageBps / 10_000)).toPrecision(8))
+          : null;
+
+    const swapUsdValue = toFiniteNumber(raw.swapUsdValue);
+    const isBuyFromUsdc = inputMint === USDC_MINT;
+    const isSellToUsdc = outputMint === USDC_MINT;
+    const effectivePriceUsd =
+      isBuyFromUsdc && outAmountUi && outAmountUi > 0
+        ? Number((inAmountUi / outAmountUi).toPrecision(6))
+        : isSellToUsdc && inAmountUi > 0 && outAmountUi !== null && outAmountUi > 0
+          ? Number((outAmountUi / inAmountUi).toPrecision(6))
+          : null;
+    const notionalUsd =
+      isBuyFromUsdc
+        ? inAmountUi
+        : isSellToUsdc && outAmountUi !== null
+          ? outAmountUi
+          : (swapUsdValue ?? 0);
+
+    const jupiterImpact = normalizeJupiterPriceImpactPct(raw.priceImpactPct);
+    const singlePoolImpact = computeSinglePoolImpactPct(
+      Math.max(1, notionalUsd),
+      poolReserveUsd,
+      feeBps
+    );
+    const routePlan = parseJupiterRoutePlan(raw.routePlan);
+    const dexLabels = Array.from(new Set(routePlan.map((h) => h.dexLabel)));
+    const slippageSavingsPct = Number(
+      (singlePoolImpact - jupiterImpact).toFixed(4)
+    );
+    const slippageSavingsUsd = Number(
+      ((notionalUsd * slippageSavingsPct) / 100).toFixed(2)
+    );
+
+    const verdict: JupiterLiveQuote["verdict"] =
+      jupiterImpact >= 1.5
+        ? "Thin Global Liquidity"
+        : slippageSavingsPct >= 0.15
+          ? "Aggregator Advantage"
+          : "Clean Direct Fill";
+
+    return {
+      quote: {
+        inputMint,
+        outputMint,
+        inAmount,
+        outAmount,
+        otherAmountThreshold,
+        inAmountUi: Number(inAmountUi.toPrecision(8)),
+        outAmountUi:
+          outAmountUi !== null ? Number(outAmountUi.toPrecision(8)) : null,
+        minOutAmountUi,
+        outputDecimals,
+        amountUsd: Number(notionalUsd.toFixed(2)),
+        swapUsdValue:
+          swapUsdValue !== null ? Number(swapUsdValue.toFixed(2)) : null,
+        effectivePriceUsd,
+        priceImpactPct: jupiterImpact,
+        jupiterPriceImpactPct: jupiterImpact,
+        singlePoolImpactPct: singlePoolImpact,
+        slippageSavingsPct,
+        slippageSavingsUsd,
+        slippageBps: appliedSlippageBps,
+        routePlan,
+        dexLabels,
+        verdict,
+        verdictDetail: `Jupiter routes across ${routePlan.length || 1} hop(s) at ${jupiterImpact.toFixed(3)}% impact (${(appliedSlippageBps / 100).toFixed(2)}% max slippage).`,
+        source: "jupiter-live",
+        contextSlot: toFiniteNumber(raw.contextSlot),
+        timeTakenMs:
+          toFiniteNumber(raw.timeTaken) !== null
+            ? Math.round(Number(raw.timeTaken) * 1000)
+            : null,
+      },
+      comparisonCurve: [],
+      fetchedAt,
+    };
+  }
+
+  const singlePoolImpact = computeSinglePoolImpactPct(
+    Math.max(1, inputMint === USDC_MINT ? inAmountUiFallback : 100),
+    poolReserveUsd,
+    feeBps
+  );
+
+  return {
+    quote: {
+      inputMint,
+      outputMint,
+      inAmount: amountRaw,
+      outAmount: "0",
+      otherAmountThreshold: null,
+      inAmountUi: Number(inAmountUiFallback.toPrecision(8)),
+      outAmountUi: null,
+      minOutAmountUi: null,
+      outputDecimals,
+      amountUsd: inputMint === USDC_MINT ? inAmountUiFallback : 0,
+      swapUsdValue: null,
+      effectivePriceUsd: null,
+      priceImpactPct: singlePoolImpact,
+      jupiterPriceImpactPct: singlePoolImpact,
+      singlePoolImpactPct: singlePoolImpact,
+      slippageSavingsPct: 0,
+      slippageSavingsUsd: 0,
+      slippageBps: safeSlippageBps,
+      routePlan: [],
+      dexLabels: [],
+      verdict:
+        singlePoolImpact >= 1.5 ? "Thin Global Liquidity" : "Clean Direct Fill",
+      verdictDetail: "Live Jupiter quote unavailable for this pair right now.",
+      source: "amm-fallback",
+      contextSlot: null,
+      timeTakenMs: null,
+    },
+    comparisonCurve: [],
+    fetchedAt,
+  };
 }
 
 function buildComparisonSizes(amountUsd: number): number[] {
@@ -778,10 +1026,11 @@ export async function fetchJupiterLiveQuote(params: {
   amountUsd: number;
   poolReserveUsd: number;
   feeBps: number;
+  slippageBps?: number;
 }): Promise<JupiterLiveQuoteBundle> {
   const outputMint = params.outputMint.trim();
   const amountUsd = Math.max(
-    1,
+    0.01,
     Number.isFinite(params.amountUsd) ? params.amountUsd : 2000
   );
   const poolReserveUsd = Math.max(
@@ -789,10 +1038,20 @@ export async function fetchJupiterLiveQuote(params: {
     Number.isFinite(params.poolReserveUsd) ? params.poolReserveUsd : 500_000
   );
   const feeBps = Math.max(0, Number.isFinite(params.feeBps) ? params.feeBps : 25);
+  const safeSlippageBps = Math.min(
+    5000,
+    Math.max(
+      1,
+      Number.isFinite(params.slippageBps ?? NaN)
+        ? Math.round(Number(params.slippageBps))
+        : 50
+    )
+  );
 
-  const bundleKey = `${outputMint}::${Math.round(amountUsd)}::${Math.round(
+  const amountKey = Math.round(amountUsd * 100);
+  const bundleKey = `${outputMint}::${amountKey}::${Math.round(
     poolReserveUsd
-  )}::${Math.round(feeBps)}::${params.outputDecimals ?? "auto"}`;
+  )}::${Math.round(feeBps)}::${safeSlippageBps}::${params.outputDecimals ?? "auto"}`;
   const cachedBundle = jupiterBundleCache.get(bundleKey);
   if (cachedBundle && cachedBundle.expiresAt > Date.now()) {
     return cachedBundle.data;
@@ -872,13 +1131,14 @@ export async function fetchJupiterLiveQuote(params: {
 
   // Fetch all 4 comparison sizes in parallel against Jupiter Lite API
   const rawResults = await Promise.all(
-    comparisonSizes.map((size) => fetchRawJupiterQuote(outputMint, size, 50))
+    comparisonSizes.map((size) => fetchRawJupiterQuote(outputMint, size, safeSlippageBps))
   );
 
-  const selectedIdx = comparisonSizes.indexOf(roundedSelected);
+  const isExactIntegerMatch = Math.abs(amountUsd - roundedSelected) < 1e-6;
+  const selectedIdx = isExactIntegerMatch ? comparisonSizes.indexOf(roundedSelected) : -1;
   const primaryRaw =
     (selectedIdx >= 0 ? rawResults[selectedIdx] : null) ??
-    (await fetchRawJupiterQuote(outputMint, amountUsd, 50));
+    (await fetchRawJupiterQuote(outputMint, amountUsd, safeSlippageBps));
 
   const outputDecimals = resolveKnownDecimals(outputMint, params.outputDecimals);
   const singlePoolAtSelected = computeSinglePoolImpactPct(
@@ -895,6 +1155,25 @@ export async function fetchJupiterLiveQuote(params: {
     const inAmountUi = rawAmountToUi(inAmount, 6) ?? amountUsd;
     const outAmountUi =
       outputDecimals !== null ? rawAmountToUi(outAmount, outputDecimals) : null;
+    const otherAmountThreshold =
+      typeof primaryRaw.otherAmountThreshold === "string" &&
+      /^\d+$/.test(primaryRaw.otherAmountThreshold)
+        ? primaryRaw.otherAmountThreshold
+        : null;
+    const appliedSlippageBps =
+      toFiniteNumber(primaryRaw.slippageBps) !== null
+        ? Math.round(Number(primaryRaw.slippageBps))
+        : safeSlippageBps;
+    const thresholdUi =
+      otherAmountThreshold && outputDecimals !== null
+        ? rawAmountToUi(otherAmountThreshold, outputDecimals)
+        : null;
+    const minOutAmountUi =
+      thresholdUi !== null
+        ? Number(thresholdUi.toPrecision(8))
+        : outAmountUi !== null
+          ? Number((outAmountUi * (1 - appliedSlippageBps / 10_000)).toPrecision(8))
+          : null;
     const swapUsdValue = toFiniteNumber(primaryRaw.swapUsdValue);
     const effectivePriceUsd =
       outAmountUi && outAmountUi > 0
@@ -968,9 +1247,11 @@ export async function fetchJupiterLiveQuote(params: {
         outputMint,
         inAmount,
         outAmount,
+        otherAmountThreshold,
         inAmountUi: Number(inAmountUi.toFixed(6)),
         outAmountUi:
           outAmountUi !== null ? Number(outAmountUi.toPrecision(8)) : null,
+        minOutAmountUi,
         outputDecimals,
         amountUsd,
         swapUsdValue:
@@ -981,7 +1262,7 @@ export async function fetchJupiterLiveQuote(params: {
         singlePoolImpactPct: singlePoolAtSelected,
         slippageSavingsPct,
         slippageSavingsUsd,
-        slippageBps: toFiniteNumber(primaryRaw.slippageBps) ?? 50,
+        slippageBps: appliedSlippageBps,
         routePlan,
         dexLabels,
         verdict,
@@ -1038,7 +1319,7 @@ export async function fetchJupiterLiveQuote(params: {
       singlePoolImpactPct: singlePoolAtSelected,
       slippageSavingsPct: 0,
       slippageSavingsUsd: 0,
-      slippageBps: 50,
+      slippageBps: safeSlippageBps,
       routePlan: [],
       dexLabels: [],
       verdict:

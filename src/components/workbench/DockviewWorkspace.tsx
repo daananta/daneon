@@ -1419,6 +1419,7 @@ export function DockviewWorkspace({
             coinOverview={coinOverview}
             detailLoading={detailLoading}
             walletAddress={walletAddress}
+            walletPortfolio={walletPortfolio}
             walletProvider={walletProvider}
             onOpenWalletConnect={onOpenWalletConnect}
             onOpenPortfolioTab={onOpenPortfolioTab}
