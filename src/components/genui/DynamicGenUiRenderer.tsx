@@ -66,7 +66,7 @@ export interface DynamicGenUiRendererProps {
   onChangeValue: (key: string, value: number) => void;
   onResetValues?: () => void;
   onExpand?: () => void;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
   onOpenExecutionFlow?: () => void;
 }
 

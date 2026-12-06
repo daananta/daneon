@@ -181,26 +181,32 @@ export function CoinPickerDropdown({
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  const searchRemoteQuery = useQuery<SolanaPool[]>({
+  const searchRemoteQuery = useQuery<{ pools: SolanaPool[]; source: string }>({
     queryKey: ["solana-pools-search", debouncedQuery],
     enabled: debouncedQuery.length > 0,
     staleTime: 20_000,
-    placeholderData: (prev) => prev,
     queryFn: async ({ signal }) => {
       const res = await fetch(
         `/api/pools?q=${encodeURIComponent(debouncedQuery)}&preset=top-solana`,
         { signal }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { pools?: SolanaPool[] };
-      return Array.isArray(data.pools) ? data.pools : [];
+      const data = (await res.json()) as { pools?: SolanaPool[]; source?: string };
+      return {
+        pools: Array.isArray(data.pools) ? data.pools : [],
+        source: typeof data.source === "string" ? data.source : "fallback",
+      };
     },
   });
 
-  // Notify parent registry when remote search yields extra pools
+  // Notify parent registry ONLY when live remote search yields genuine non-fallback pools
   useEffect(() => {
-    if (searchRemoteQuery.data && searchRemoteQuery.data.length > 0) {
-      onPoolsLoadedRef.current?.(searchRemoteQuery.data);
+    if (
+      searchRemoteQuery.data &&
+      searchRemoteQuery.data.source !== "fallback" &&
+      searchRemoteQuery.data.pools.length > 0
+    ) {
+      onPoolsLoadedRef.current?.(searchRemoteQuery.data.pools);
     }
   }, [searchRemoteQuery.data]);
 
@@ -364,8 +370,8 @@ export function CoinPickerDropdown({
           merged.push(p);
         }
       }
-      if (searchRemoteQuery.data) {
-        for (const p of searchRemoteQuery.data) {
+      if (searchRemoteQuery.data?.pools) {
+        for (const p of searchRemoteQuery.data.pools) {
           const hay =
             `${p.baseSymbol} ${p.quoteSymbol} ${p.name} ${p.dexName} ${p.address}`.toLowerCase();
           if (

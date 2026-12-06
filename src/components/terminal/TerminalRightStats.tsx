@@ -6,8 +6,10 @@ import { VersionedTransaction } from "@solana/web3.js";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   Check,
+  ChevronDown,
   Copy,
   ExternalLink,
   FlaskConical,
@@ -18,7 +20,9 @@ import {
   Route,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   Wallet,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PanelState } from "@/components/ui/PanelState";
@@ -55,13 +59,18 @@ import type {
 import {
   computeMinReceivedUi,
   computeQuoteRateUsd,
+  DEFAULT_SWAP_SETTINGS,
   formatSlippageBpsLabel,
+  loadSwapSettings,
   MAX_SLIPPAGE_BPS,
   MIN_SLIPPAGE_BPS,
   parsePositiveDecimal,
+  PRIORITY_FEE_TIERS,
   sanitizeDecimalInput,
+  saveSwapSettings,
   SLIPPAGE_PRESETS_BPS,
   uiAmountToRawString,
+  type PriorityFeeTier,
 } from "@/lib/swap-utils";
 import type { SolanaPool, TokenSafetyIntel } from "@/lib/types";
 import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
@@ -238,11 +247,57 @@ export function TerminalRightStats({
     mint: string;
     value: string;
   }>({ mint: "", value: "" });
-  const [slippageBps, setSlippageBps] = useState<number>(50);
+  const [sellInputUnit, setSellInputUnit] = useState<"token" | "usd">("token");
+  const [slippageBps, setSlippageBps] = useState<number>(
+    DEFAULT_SWAP_SETTINGS.slippageBps
+  );
+  const [priorityFeeTier, setPriorityFeeTier] = useState<PriorityFeeTier>(
+    DEFAULT_SWAP_SETTINGS.priorityFeeTier
+  );
+  const [jitoMev, setJitoMev] = useState<boolean>(DEFAULT_SWAP_SETTINGS.jitoMev);
   const [customSlippageInput, setCustomSlippageInput] = useState<string>("");
   const [slippageOpen, setSlippageOpen] = useState<boolean>(false);
+  const [routePopoverOpen, setRoutePopoverOpen] = useState<boolean>(false);
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const slippageTriggerRef = useRef<HTMLButtonElement | null>(null);
   const slippageContentRef = useRef<HTMLDivElement | null>(null);
+  const routeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const routeContentRef = useRef<HTMLDivElement | null>(null);
+
+  const persistSwapSettings = (
+    nextSlippageBps: number,
+    nextPriorityFeeTier: PriorityFeeTier,
+    nextJitoMev: boolean
+  ) => {
+    saveSwapSettings({
+      slippageBps: nextSlippageBps,
+      priorityFeeTier: nextPriorityFeeTier,
+      jitoMev: nextJitoMev,
+    });
+  };
+
+  // Hydrate persisted Slippage, Priority Fee & Jito MEV preferences safely after mount
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      const saved = loadSwapSettings();
+      setSlippageBps(saved.slippageBps);
+      setPriorityFeeTier(saved.priorityFeeTier);
+      setJitoMev(saved.jitoMev);
+      const isPreset = (SLIPPAGE_PRESETS_BPS as readonly number[]).includes(
+        saved.slippageBps
+      );
+      if (!isPreset) {
+        setCustomSlippageInput(
+          String(Number((saved.slippageBps / 100).toFixed(2)))
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!slippageOpen) return;
@@ -262,6 +317,25 @@ export function TerminalRightStats({
       document.removeEventListener("pointerdown", handlePointerDownCapture, true);
     };
   }, [slippageOpen]);
+
+  useEffect(() => {
+    if (!routePopoverOpen) return;
+    const handlePointerDownCapture = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (
+        routeTriggerRef.current?.contains(target) ||
+        routeContentRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setRoutePopoverOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDownCapture, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDownCapture, true);
+    };
+  }, [routePopoverOpen]);
 
   const [paperExecuting, setPaperExecuting] = useState(false);
   const [paperDangerConfirmScope, setPaperDangerConfirmScope] = useState<
@@ -432,7 +506,16 @@ export function TerminalRightStats({
     6;
 
   const parsedBuyAmount = parsePositiveDecimal(swapAmountInput, 1_000_000);
-  const parsedSellAmount = parsePositiveDecimal(sellAmountInput, 1_000_000_000);
+  const parsedSellRawInput = parsePositiveDecimal(
+    sellAmountInput,
+    sellInputUnit === "usd" ? 1_000_000 : 1_000_000_000
+  );
+  const parsedSellAmount =
+    sellInputUnit === "usd"
+      ? activeLivePriceUsd > 0
+        ? parsedSellRawInput / activeLivePriceUsd
+        : 0
+      : parsedSellRawInput;
   const activeInputAmountUi = isBuySide ? parsedBuyAmount : parsedSellAmount;
   const activeInputMint = isBuySide ? USDC_MINT : baseMint;
   const activeOutputMint = isBuySide ? baseMint : USDC_MINT;
@@ -461,6 +544,20 @@ export function TerminalRightStats({
     swapMode === "demo" &&
     isBuySide &&
     parsedBuyAmount > paperWallet.usdcBalance + 1e-4;
+  const isRealBuyOverBalance =
+    swapMode === "real" &&
+    isBuySide &&
+    realUsdcBalance !== null &&
+    parsedBuyAmount > realUsdcBalance + 1e-4;
+  const isRealSellOverBalance =
+    swapMode === "real" &&
+    !isBuySide &&
+    realBaseHolding !== null &&
+    parsedSellAmount > realBaseHolding.amount + 1e-6;
+  const isBuyOverBalance = isDemoBuyOverBalance || isRealBuyOverBalance;
+  const isSellOverBalance = isDemoSellOverBalance || isRealSellOverBalance;
+  const effectiveBuyBalance =
+    swapMode === "demo" ? paperWallet.usdcBalance : realUsdcBalance;
 
   const jupiterQuote =
     activeInputAmountUi > 0 && jupiterQuoteState?.key === quoteScopeKey
@@ -794,6 +891,8 @@ export function TerminalRightStats({
           outputMint: activeOutputMint,
           amountRaw: activeAmountRaw,
           slippageBps,
+          priorityFeeTier,
+          jitoMev,
           userPublicKey: walletAddress,
         }),
       });
@@ -1203,7 +1302,7 @@ export function TerminalRightStats({
         ),
       },
       {
-        label: "Jupiter v1",
+        label: "Jupiter Swap",
         href: jupiterSwapUrl,
         detail: t(
           "Báo giá định tuyến & mô phỏng Mainnet",
@@ -1251,12 +1350,39 @@ export function TerminalRightStats({
     fallbackSpotPriceUsd: activeLivePriceUsd,
   });
   const minReceivedUi = computeMinReceivedUi(
-    jupiterQuote?.outAmountUi,
+    quoteIsFreshForAmount ? jupiterQuote?.outAmountUi : null,
     slippageBps,
     quoteMatchesSlippage && quoteIsFreshForAmount
       ? jupiterQuote?.minOutAmountUi
       : undefined
   );
+
+  const activePriorityTierMeta =
+    PRIORITY_FEE_TIERS.find((tier) => tier.id === priorityFeeTier) ??
+    PRIORITY_FEE_TIERS[0];
+
+  const handleToggleSellUnit = () => {
+    const nextUnit: "token" | "usd" = sellInputUnit === "token" ? "usd" : "token";
+    setSellInputUnit(nextUnit);
+    if (sellAmountInput && activeLivePriceUsd > 0) {
+      if (nextUnit === "usd") {
+        const tokenQty = parsePositiveDecimal(sellAmountInput, 1_000_000_000);
+        if (tokenQty > 0) {
+          setSellAmountInput(formatEditableQuantity(tokenQty * activeLivePriceUsd, 2));
+        }
+      } else {
+        const usdVal = parsePositiveDecimal(sellAmountInput, 1_000_000);
+        if (usdVal > 0) {
+          setSellAmountInput(
+            formatEditableQuantity(
+              usdVal / activeLivePriceUsd,
+              Math.min(6, resolvedBaseDecimals)
+            )
+          );
+        }
+      }
+    }
+  };
 
   const stopEventPropagation = (e: React.SyntheticEvent) => {
     e.stopPropagation();
@@ -1268,7 +1394,7 @@ export function TerminalRightStats({
         "Hoán đổi Jupiter và cảnh báo rủi ro",
         "Jupiter Swap and risk warnings"
       )}
-      className={`${open ? "flex" : "hidden"} h-full ${
+      className={`@container ${open ? "flex" : "hidden"} h-full ${
         className ?? "w-[348px]"
       } max-w-full shrink-0 flex-col overflow-hidden bg-surface-1`}
     >
@@ -1277,7 +1403,10 @@ export function TerminalRightStats({
         <div className="flex min-w-0 items-center gap-1.5">
           <Route className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
           <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">
-            {t("Hoán đổi Jupiter", "Jupiter Swap")}
+            <span className="hidden @[315px]:inline">
+              {t("Hoán đổi Jupiter", "Jupiter Swap")}
+            </span>
+            <span className="@[315px]:hidden">{t("Hoán đổi", "Swap")}</span>
           </span>
           {(isQuoteFetching || detailLoading || intelLoading) && (
             <Loader2
@@ -1288,7 +1417,7 @@ export function TerminalRightStats({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {/* DEX Slippage Tolerance Selector Popover */}
+          {/* DEX Swap Settings Popover (Slippage + Priority Fee + Jito MEV) */}
           <Popover.Root open={slippageOpen} onOpenChange={setSlippageOpen}>
             <Popover.Trigger asChild>
               <button
@@ -1296,10 +1425,13 @@ export function TerminalRightStats({
                 type="button"
                 data-testid="swap-slippage-btn"
                 aria-label={t(
-                  `Mức trượt giá tối đa ${slippageLabel}`,
-                  `Max slippage tolerance ${slippageLabel}`
+                  `Cài đặt giao dịch: trượt giá ${slippageLabel}, phí ưu tiên ${activePriorityTierMeta.labelVi}${jitoMev ? ", bảo vệ MEV" : ""}`,
+                  `Swap settings: slippage ${slippageLabel}, priority fee ${activePriorityTierMeta.labelEn}${jitoMev ? ", Jito MEV on" : ""}`
                 )}
-                title={t("Chỉnh mức trượt giá tối đa", "Adjust max slippage tolerance")}
+                title={t(
+                  "Chỉnh trượt giá, phí ưu tiên & bảo vệ MEV",
+                  "Configure slippage, priority fee & Jito MEV"
+                )}
                 onClick={stopEventPropagation}
                 onPointerDown={stopEventPropagation}
                 className={`nodrag nopan inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border px-1.5 font-mono text-[11px] font-medium tabular-nums transition-colors ${
@@ -1312,6 +1444,18 @@ export function TerminalRightStats({
               >
                 <Settings2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>{slippageLabel}</span>
+                {priorityFeeTier !== "auto" && (
+                  <Zap
+                    className="h-2.5 w-2.5 shrink-0 text-amber-300"
+                    aria-hidden="true"
+                  />
+                )}
+                {jitoMev && (
+                  <ShieldCheck
+                    className="h-3 w-3 shrink-0 text-up"
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             </Popover.Trigger>
 
@@ -1325,7 +1469,7 @@ export function TerminalRightStats({
                 onClick={stopEventPropagation}
                 onPointerDown={stopEventPropagation}
                 data-testid="swap-slippage-popover"
-                className="nodrag nopan z-[120] w-64 rounded-[var(--radius-panel)] border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs text-zinc-200 shadow-2xl"
+                className="nodrag nopan z-[120] w-72 rounded-[var(--radius-panel)] border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs text-zinc-200 shadow-2xl"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-2">
                   <span className="text-xs font-semibold text-zinc-100">
@@ -1347,6 +1491,7 @@ export function TerminalRightStats({
                         onClick={() => {
                           setSlippageBps(presetBps);
                           setCustomSlippageInput("");
+                          persistSwapSettings(presetBps, priorityFeeTier, jitoMev);
                         }}
                         className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
                           active
@@ -1387,6 +1532,7 @@ export function TerminalRightStats({
                             Math.max(MIN_SLIPPAGE_BPS, Math.round(pct * 100))
                           );
                           setSlippageBps(nextBps);
+                          persistSwapSettings(nextBps, priorityFeeTier, jitoMev);
                         }
                       }}
                       onKeyDown={(e) => {
@@ -1418,10 +1564,95 @@ export function TerminalRightStats({
                   </p>
                 )}
 
-                <p className="mt-2 text-[11px] leading-snug text-zinc-500">
+                {/* Solana Priority Fee Tier */}
+                <div className="mt-3 border-t border-[var(--border)] pt-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-200">
+                      <Zap className="h-3 w-3 text-amber-300" aria-hidden="true" />
+                      {t("Phí ưu tiên Solana", "Solana Priority Fee")}
+                    </span>
+                    <span className="font-mono text-[10px] text-zinc-400">
+                      {activePriorityTierMeta.estSol}
+                    </span>
+                  </div>
+                  <div
+                    data-testid="swap-priority-fee-group"
+                    className="mt-1.5 grid grid-cols-3 gap-1"
+                  >
+                    {PRIORITY_FEE_TIERS.map((tier) => {
+                      const active = priorityFeeTier === tier.id;
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          data-testid={`priority-tier-${tier.id}`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            setPriorityFeeTier(tier.id);
+                            persistSwapSettings(slippageBps, tier.id, jitoMev);
+                          }}
+                          className={`nodrag nopan rounded-[var(--radius-control)] border px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                            active
+                              ? "border-accent/60 bg-accent/20 text-accent"
+                              : "border-border bg-surface-1 text-zinc-300 hover:border-zinc-500 hover:bg-surface-3 hover:text-white"
+                          }`}
+                        >
+                          {isVi ? tier.labelVi : tier.labelEn}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Jito MEV Protection Toggle */}
+                <div className="mt-2.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1 text-[11px] font-semibold text-zinc-100">
+                      <ShieldCheck
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          jitoMev ? "text-up" : "text-zinc-500"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{t("Chống MEV (Jito)", "Jito MEV Protection")}</span>
+                    </div>
+                    <p className="mt-0.5 text-[10px] leading-snug text-zinc-400">
+                      {t(
+                        "Ưu tiên tuyến Jito tip giảm nguy cơ kẹp giá",
+                        "Route with Jito tip to reduce sandwich attacks"
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={jitoMev}
+                    data-testid="swap-jito-mev-toggle"
+                    onClick={() => {
+                      const next = !jitoMev;
+                      setJitoMev(next);
+                      persistSwapSettings(slippageBps, priorityFeeTier, next);
+                    }}
+                    className={`nodrag nopan relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                      jitoMev
+                        ? "border-up/60 bg-up/25"
+                        : "border-border bg-surface-0"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+                        jitoMev
+                          ? "translate-x-4 bg-up"
+                          : "translate-x-0.5 bg-zinc-500"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <p className="mt-2 text-[10px] leading-snug text-zinc-500">
                   {t(
-                    "Áp dụng đồng bộ cho báo giá, mô phỏng Mainnet và lệnh hoán đổi Jupiter.",
-                    "Synced across live Jupiter quotes, Mainnet dry-run, and wallet swaps."
+                    "Tự động lưu cho phiên sau và áp dụng đồng bộ trên Jupiter Swap.",
+                    "Saved automatically across reloads and applied to Jupiter Swap."
                   )}
                 </p>
               </Popover.Content>
@@ -1566,17 +1797,22 @@ export function TerminalRightStats({
 
           {/* Live Risk Estimate Synced to Selected Order Size & Real Jupiter Slippage */}
           <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-              <div className="truncate font-sans text-[11px] text-zinc-400">
-                {t("Lỗ -20%", "Max -20%")}{" "}
-                <span className="font-mono text-zinc-500">
-                  (${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")})
-                </span>
+            <UiTooltip
+              content={t(
+                `Ước tính mức lỗ nếu giá giảm 20% với lệnh $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")}`,
+                `Estimated loss if price drops 20% on a $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")} order`
+              )}
+              side="top"
+            >
+              <div className="cursor-help rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+                <div className="font-sans text-[11px] text-zinc-400">
+                  {t("Nếu giảm 20%", "On -20% drop")}
+                </div>
+                <div className="mt-0.5 text-sm font-semibold text-down">
+                  -${maxLossUsd.toLocaleString("en-US")}
+                </div>
               </div>
-              <div className="mt-0.5 text-sm font-semibold text-down">
-                -${maxLossUsd.toLocaleString("en-US")}
-              </div>
-            </div>
+            </UiTooltip>
             <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
               <div className="font-sans text-[11px] text-zinc-400">
                 {t("Trượt giá thật", "Live Impact")}
@@ -1630,19 +1866,6 @@ export function TerminalRightStats({
             onClick={() => {
               setTradeSide("sell");
               setPaperDangerConfirmScope(null);
-              if (!sellAmountInput) {
-                const defaultQty =
-                  swapMode === "demo"
-                    ? heldActivePosition?.amount
-                    : realBaseHolding && realBaseHolding.amount > 0
-                      ? realBaseHolding.amount
-                      : 0;
-                if (defaultQty && defaultQty > 0) {
-                  setSellAmountInput(
-                    formatEditableQuantity(defaultQty, Math.min(6, resolvedBaseDecimals))
-                  );
-                }
-              }
             }}
             className={`rounded py-1 transition-colors ${
               !isBuySide
@@ -1654,12 +1877,18 @@ export function TerminalRightStats({
           </button>
         </div>
 
-        {/* Amount Input Card: Unmistakably Editable Input Box for BOTH Buy (USDC) & Sell (Token) */}
+        {/* Amount Input Card: Unmistakably Editable Input Box for BOTH Buy (USDC) & Sell (Token / USD) */}
         {!isBuySide ? (
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-2/60 p-2.5">
+          <div
+            className={`rounded-[var(--radius-control)] border bg-surface-2/60 p-2.5 transition-colors ${
+              isSellOverBalance ? "border-amber-400/60" : "border-border"
+            }`}
+          >
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="font-mono font-medium text-zinc-400">
-                {t(`BÁN (${baseSymbol})`, `SELL (${baseSymbol})`)}
+                {sellInputUnit === "usd"
+                  ? t(`BÁN (${baseSymbol} · USD)`, `SELL (${baseSymbol} · USD)`)
+                  : t(`BÁN (${baseSymbol})`, `SELL (${baseSymbol})`)}
               </span>
               {availableSellBalance !== null ? (
                 <button
@@ -1667,6 +1896,7 @@ export function TerminalRightStats({
                   disabled={availableSellBalance <= 0}
                   onClick={() => {
                     if (availableSellBalance <= 0) return;
+                    setSellInputUnit("token");
                     setSellAmountInput(
                       formatEditableQuantity(
                         availableSellBalance,
@@ -1692,23 +1922,75 @@ export function TerminalRightStats({
               )}
             </div>
 
-            <div className="mt-1.5 flex items-center gap-2 rounded-[var(--radius-control)] border border-zinc-700/85 bg-surface-0 px-2.5 py-2 transition-colors hover:border-zinc-500/80 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30">
+            <div
+              className={`mt-1.5 flex items-center gap-2 rounded-[var(--radius-control)] border bg-surface-0 px-2.5 py-2 transition-colors ${
+                isSellOverBalance
+                  ? "border-amber-400/75 ring-1 ring-amber-400/25"
+                  : "border-zinc-700/85 hover:border-zinc-500/80 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30"
+              }`}
+            >
+              {sellInputUnit === "usd" && (
+                <span
+                  className="select-none font-mono text-sm font-semibold text-zinc-400"
+                  aria-hidden="true"
+                >
+                  $
+                </span>
+              )}
               <input
                 type="text"
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
                 data-testid="swap-sell-input"
+                aria-invalid={isSellOverBalance || undefined}
+                aria-describedby={
+                  isSellOverBalance ? "swap-sell-balance-error" : undefined
+                }
                 value={sellAmountInput}
                 onChange={(e) => setSellAmountInput(sanitizeDecimalInput(e.target.value))}
-                aria-label={t(`Số lượng ${baseSymbol} muốn bán`, `${baseSymbol} sell amount`)}
+                aria-label={
+                  sellInputUnit === "usd"
+                    ? t(`Giá trị USD của ${baseSymbol} muốn bán`, `USD value of ${baseSymbol} to sell`)
+                    : t(`Số lượng ${baseSymbol} muốn bán`, `${baseSymbol} sell amount`)
+                }
                 placeholder="0.00"
                 className="nodrag nopan min-w-0 flex-1 bg-transparent font-mono text-[15px] font-semibold tabular-nums text-white placeholder:text-zinc-600 outline-none focus:outline-none focus-visible:outline-none"
               />
-              <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-300">
-                {baseSymbol}
-              </span>
+              <button
+                type="button"
+                data-testid="sell-unit-toggle"
+                disabled={activeLivePriceUsd <= 0}
+                onClick={handleToggleSellUnit}
+                title={t(
+                  `Chuyển đơn vị nhập giữa ${baseSymbol} và USD`,
+                  `Toggle input unit between ${baseSymbol} and USD`
+                )}
+                className="nodrag nopan inline-flex shrink-0 items-center gap-1 rounded border border-border/80 bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-200 transition-colors hover:border-accent/60 hover:bg-surface-3 hover:text-accent disabled:opacity-50"
+              >
+                <span>{sellInputUnit === "usd" ? "USD" : baseSymbol}</span>
+                <ArrowLeftRight className="h-2.5 w-2.5 text-zinc-400" aria-hidden="true" />
+              </button>
             </div>
+
+            {parsedSellAmount > 0 && activeLivePriceUsd > 0 && (
+              <div
+                data-testid="sell-unit-conversion"
+                className="mt-1 flex items-center justify-between font-mono text-[10px] tabular-nums text-zinc-500"
+              >
+                <span>
+                  {sellInputUnit === "usd"
+                    ? `≈ ${formatEditableQuantity(parsedSellAmount, Math.min(6, resolvedBaseDecimals))} ${baseSymbol}`
+                    : `≈ $${(parsedSellAmount * activeLivePriceUsd).toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}`}
+                </span>
+                <span>
+                  1 {baseSymbol} = {formatTokenPrice(activeLivePriceUsd)}
+                </span>
+              </div>
+            )}
 
             <div className="mt-2 grid grid-cols-4 gap-1">
               {SELL_PCT_PRESETS.map((pct) => {
@@ -1726,7 +2008,7 @@ export function TerminalRightStats({
                   canUsePct &&
                   parsedSellAmount > 0 &&
                   Math.abs(parsedSellAmount - targetQty) <=
-                    Math.max(1e-6, targetQty * 1e-4);
+                    Math.max(1e-6, targetQty * 1e-3);
 
                 return (
                   <button
@@ -1736,12 +2018,19 @@ export function TerminalRightStats({
                     disabled={!canUsePct}
                     onClick={() => {
                       if (!canUsePct) return;
-                      setSellAmountInput(
-                        formatEditableQuantity(
-                          targetQty,
-                          Math.min(6, resolvedBaseDecimals)
-                        )
-                      );
+                      if (pct === 100 || sellInputUnit === "token" || activeLivePriceUsd <= 0) {
+                        if (pct === 100) setSellInputUnit("token");
+                        setSellAmountInput(
+                          formatEditableQuantity(
+                            targetQty,
+                            Math.min(6, resolvedBaseDecimals)
+                          )
+                        );
+                      } else {
+                        setSellAmountInput(
+                          formatEditableQuantity(targetQty * activeLivePriceUsd, 2)
+                        );
+                      }
                     }}
                     className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                       active
@@ -1758,9 +2047,11 @@ export function TerminalRightStats({
         ) : (
           <div
             className={`rounded-[var(--radius-control)] border bg-surface-2/60 p-2.5 transition-all ${
-              prefillFlash
-                ? "border-accent ring-1 ring-accent/50"
-                : "border-border"
+              isBuyOverBalance
+                ? "border-amber-400/60"
+                : prefillFlash
+                  ? "border-accent ring-1 ring-accent/50"
+                  : "border-border"
             }`}
           >
             <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -1811,7 +2102,13 @@ export function TerminalRightStats({
               ) : null}
             </div>
 
-            <div className="mt-1.5 flex items-center gap-2 rounded-[var(--radius-control)] border border-zinc-700/85 bg-surface-0 px-2.5 py-2 transition-colors hover:border-zinc-500/80 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30">
+            <div
+              className={`mt-1.5 flex items-center gap-2 rounded-[var(--radius-control)] border bg-surface-0 px-2.5 py-2 transition-colors ${
+                isBuyOverBalance
+                  ? "border-amber-400/75 ring-1 ring-amber-400/25"
+                  : "border-zinc-700/85 hover:border-zinc-500/80 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30"
+              }`}
+            >
               <span
                 className="select-none font-mono text-sm font-semibold text-zinc-400"
                 aria-hidden="true"
@@ -1824,6 +2121,10 @@ export function TerminalRightStats({
                 autoComplete="off"
                 spellCheck={false}
                 data-testid="swap-buy-input"
+                aria-invalid={isBuyOverBalance || undefined}
+                aria-describedby={
+                  isBuyOverBalance ? "swap-buy-balance-error" : undefined
+                }
                 value={swapAmountInput}
                 onChange={(e) => {
                   setSwapAmountInput(sanitizeDecimalInput(e.target.value));
@@ -1901,6 +2202,75 @@ export function TerminalRightStats({
           </div>
         )}
 
+        {/* Inline balance guard placed directly below Buy input (above quote card) */}
+        {isBuyOverBalance && effectiveBuyBalance !== null && (
+          <div
+            id="swap-buy-balance-error"
+            role="alert"
+            data-testid="swap-buy-over-balance"
+            className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-amber-400/40 bg-amber-400/12 px-2.5 py-1.5 text-[11px] text-amber-200"
+          >
+            <span className="leading-snug">
+              {t(
+                `Không đủ USDC — khả dụng $${effectiveBuyBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}`,
+                `Insufficient USDC — $${effectiveBuyBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} available`
+              )}
+            </span>
+            {effectiveBuyBalance > 0 && (
+              <button
+                type="button"
+                data-testid="swap-buy-use-max-btn"
+                onClick={() => {
+                  const maxUsdc = Math.max(
+                    0,
+                    Math.floor(effectiveBuyBalance * 100) / 100
+                  );
+                  setSwapAmountInput(formatEditableQuantity(maxUsdc, 2));
+                  setPaperDangerConfirmScope(null);
+                }}
+                className="nodrag nopan shrink-0 rounded bg-amber-400/20 px-2 py-0.5 font-mono font-semibold text-amber-100 hover:bg-amber-400/30"
+              >
+                {t("Dùng Max", "Use Max")}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Inline balance guard placed directly below Sell input (above quote card) */}
+        {isSellOverBalance && availableSellBalance !== null && (
+          <div
+            id="swap-sell-balance-error"
+            role="alert"
+            data-testid="swap-sell-over-balance"
+            className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-amber-400/40 bg-amber-400/12 px-2.5 py-1.5 text-[11px] text-amber-200"
+          >
+            <span className="leading-snug">
+              {t(
+                `Vượt số dư đang giữ (${availableSellBalance.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol})`,
+                `Insufficient ${baseSymbol} — ${availableSellBalance.toLocaleString("en-US", { maximumFractionDigits: 4 })} held`
+              )}
+            </span>
+            {availableSellBalance > 0 && (
+              <button
+                type="button"
+                data-testid="swap-sell-use-max-btn"
+                onClick={() => {
+                  setSellInputUnit("token");
+                  setSellAmountInput(
+                    formatEditableQuantity(
+                      availableSellBalance,
+                      Math.min(6, resolvedBaseDecimals)
+                    )
+                  );
+                }}
+                className="nodrag nopan shrink-0 rounded bg-amber-400/20 px-2 py-0.5 font-mono font-semibold text-amber-100 hover:bg-amber-400/30"
+              >
+                {t("Dùng Max", "Use Max")}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Zero-Balance Guidance Notice when selling unheld token in Demo Mode */}
         {isDemoZeroSellBalance && (
           <div
@@ -1944,40 +2314,67 @@ export function TerminalRightStats({
                   isQuoteFetching && jupiterQuote ? "opacity-75" : ""
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-1.5">
                   <span
                     data-testid="jupiter-quote-out"
-                    className="truncate text-xs font-semibold text-zinc-100"
+                    className="min-w-0 truncate text-xs font-semibold text-zinc-100"
                   >
                     {t("Nhận", "Receive")}{" "}
-                    {typeof jupiterQuote?.outAmountUi === "number"
+                    {quoteIsFreshForAmount &&
+                    typeof jupiterQuote?.outAmountUi === "number"
                       ? `${formatSwapOutputAmount(jupiterQuote.outAmountUi, !isBuySide)} ${
                           isBuySide ? baseSymbol : "USDC"
                         }`
                       : "—"}
                   </span>
-                  <span
-                    data-testid="jupiter-quote-impact"
-                    className={`shrink-0 ${
-                      typeof jupiterQuote?.priceImpactPct !== "number"
-                        ? "text-zinc-500"
-                        : jupiterQuote.priceImpactPct < 0.5
-                          ? "text-zinc-300"
-                          : jupiterQuote.priceImpactPct < 2
-                            ? "text-amber-300"
-                            : "text-down"
-                    }`}
-                  >
-                    {isBuySide
-                      ? t("Trượt", "Impact")
-                      : t("Trượt bán", "Sell impact")}{" "}
-                    {typeof jupiterQuote?.priceImpactPct === "number"
-                      ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
-                      : "—"}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span
+                      data-testid="jupiter-quote-impact"
+                      className={`shrink-0 ${
+                        !quoteIsFreshForAmount ||
+                        typeof jupiterQuote?.priceImpactPct !== "number"
+                          ? "text-zinc-500"
+                          : jupiterQuote.priceImpactPct < 0.5
+                            ? "text-zinc-300"
+                            : jupiterQuote.priceImpactPct < 2
+                              ? "text-amber-300"
+                              : "text-down"
+                      }`}
+                    >
+                      <span className="hidden @[325px]:inline">
+                        {isBuySide
+                          ? t("Trượt", "Impact")
+                          : t("Trượt bán", "Sell impact")}
+                      </span>
+                      <span className="@[325px]:hidden">
+                        {t("Trượt", "Impact")}
+                      </span>{" "}
+                      {quoteIsFreshForAmount &&
+                      typeof jupiterQuote?.priceImpactPct === "number"
+                        ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
+                        : "—"}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="swap-quote-refresh-btn"
+                      disabled={isQuoteFetching || activeInputAmountUi <= 0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setQuoteRetryTick((v) => v + 1);
+                      }}
+                      aria-label={t("Làm mới báo giá Jupiter", "Refresh Jupiter quote")}
+                      title={t("Làm mới báo giá", "Refresh quote")}
+                      className="nodrag nopan inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border/70 bg-surface-1 text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100 disabled:opacity-40"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${isQuoteFetching ? "animate-spin text-accent" : ""}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
                 </div>
 
-                {/* Live DEX Route Pill with Tooltip */}
+                {/* Clickable DEX Route & Fee Breakdown Popover */}
                 <div className="flex min-w-0 items-center justify-between gap-1.5 overflow-hidden text-[11px] text-zinc-400">
                   <div className="flex min-w-0 items-center gap-1 overflow-hidden">
                     <span className="shrink-0 font-medium text-zinc-300">
@@ -1987,21 +2384,134 @@ export function TerminalRightStats({
                       className="h-3 w-3 shrink-0 text-zinc-500"
                       aria-hidden="true"
                     />
-                    <UiTooltip
-                      content={t(
-                        "Đường đổi tốt nhất do Jupiter chọn tự động · Giao dịch nguyên tử",
-                        "Best route auto-selected by Jupiter · Atomic transaction"
-                      )}
-                      side="top"
+                    <Popover.Root
+                      open={routePopoverOpen}
+                      onOpenChange={setRoutePopoverOpen}
                     >
-                      <span
-                        tabIndex={0}
-                        data-testid="jupiter-route-pill"
-                        className="cursor-help truncate rounded-full bg-accent/10 px-2 py-0.5 font-sans text-[11px] font-medium text-accent transition-colors hover:bg-accent/20"
-                      >
-                        {routeLabelText}
-                      </span>
-                    </UiTooltip>
+                      <Popover.Trigger asChild>
+                        <button
+                          ref={routeTriggerRef}
+                          type="button"
+                          data-testid="jupiter-route-pill"
+                          onClick={stopEventPropagation}
+                          onPointerDown={stopEventPropagation}
+                          title={t(
+                            "Xem chi tiết đường dẫn DEX và phí giao dịch",
+                            "Inspect DEX route hops and fee breakdown"
+                          )}
+                          className="nodrag nopan inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 truncate rounded-full bg-accent/10 px-2 py-0.5 font-sans text-[11px] font-medium text-accent transition-colors hover:bg-accent/20"
+                        >
+                          <span className="truncate">{routeLabelText}</span>
+                          <ChevronDown
+                            className="h-2.5 w-2.5 shrink-0 opacity-80"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </Popover.Trigger>
+
+                      <Popover.Portal>
+                        <Popover.Content
+                          ref={routeContentRef}
+                          side="top"
+                          align="start"
+                          sideOffset={6}
+                          collisionPadding={12}
+                          onClick={stopEventPropagation}
+                          onPointerDown={stopEventPropagation}
+                          data-testid="jupiter-route-popover"
+                          className="nodrag nopan z-[120] w-68 rounded-[var(--radius-panel)] border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs text-zinc-200 shadow-2xl"
+                        >
+                          <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-2">
+                            <span className="font-semibold text-zinc-100">
+                              {t("Chi tiết tuyến Jupiter", "Jupiter Route Breakdown")}
+                            </span>
+                            <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-accent">
+                              {jupiterQuote?.routePlan &&
+                              jupiterQuote.routePlan.length > 0
+                                ? `${jupiterQuote.routePlan.length} ${
+                                    jupiterQuote.routePlan.length > 1
+                                      ? t("chặng", "hops")
+                                      : t("chặng", "hop")
+                                  }`
+                                : t("Trực tiếp", "Direct")}
+                            </span>
+                          </div>
+
+                          <div className="mt-2 space-y-1">
+                            {jupiterQuote?.routePlan &&
+                            jupiterQuote.routePlan.length > 0 ? (
+                              jupiterQuote.routePlan.map((hop, idx) => (
+                                <div
+                                  key={`${hop.dexLabel}-${idx}`}
+                                  className="flex items-center justify-between gap-2 rounded border border-border/70 bg-surface-1 px-2 py-1 font-mono text-[11px]"
+                                >
+                                  <span className="truncate text-zinc-200">
+                                    #{idx + 1} {hop.dexLabel}
+                                  </span>
+                                  <span className="shrink-0 text-accent">
+                                    {hop.percent}%
+                                  </span>
+                                </div>
+                              ))
+                            ) : (
+                              <div className="rounded border border-border/70 bg-surface-1 px-2 py-1 font-mono text-[11px] text-zinc-300">
+                                {routeLabelText}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="mt-2.5 space-y-1 border-t border-[var(--border)] pt-2 font-mono text-[11px] tabular-nums">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-zinc-400">
+                                {t("Trượt giá dự kiến", "Price Impact")}
+                              </span>
+                              <span className="text-zinc-200">
+                                {typeof jupiterQuote?.priceImpactPct === "number"
+                                  ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
+                                  : "—"}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-zinc-400">
+                                {t("Trượt giá tối đa", "Max Slippage")}
+                              </span>
+                              <span className="text-zinc-200">{slippageLabel}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-zinc-400">
+                                {t("Phí ưu tiên", "Priority Fee")}
+                              </span>
+                              <span className="text-zinc-200">
+                                {isVi
+                                  ? activePriorityTierMeta.labelVi
+                                  : activePriorityTierMeta.labelEn}{" "}
+                                ({activePriorityTierMeta.estSol})
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-zinc-400">
+                                {t("Bảo vệ MEV (Jito)", "Jito MEV")}
+                              </span>
+                              <span
+                                className={
+                                  jitoMev ? "font-semibold text-up" : "text-zinc-400"
+                                }
+                              >
+                                {jitoMev
+                                  ? t("Đang bật", "Protected")
+                                  : t("Tắt", "Off")}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-zinc-400">
+                                {t("Phí nền tảng DaNeon", "Platform Fee")}
+                              </span>
+                              <span className="text-up">0%</span>
+                            </div>
+                          </div>
+                        </Popover.Content>
+                      </Popover.Portal>
+                    </Popover.Root>
                     <ArrowRight
                       className="h-3 w-3 shrink-0 text-zinc-500"
                       aria-hidden="true"
@@ -2049,58 +2559,6 @@ export function TerminalRightStats({
                 </div>
               </div>
             )}
-          </div>
-        )}
-
-        {/* Inline balance guard when Buy amount exceeds Demo USDC balance */}
-        {isDemoBuyOverBalance && (
-          <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[11px] text-amber-200">
-            <span>
-              {t(
-                `Vượt số dư ($${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })})`,
-                `Exceeds balance ($${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })})`
-              )}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                const maxUsdc = Math.max(
-                  0,
-                  Math.floor(paperWallet.usdcBalance * 100) / 100
-                );
-                setSwapAmountInput(formatEditableQuantity(maxUsdc, 2));
-                setPaperDangerConfirmScope(null);
-              }}
-              className="nodrag nopan shrink-0 rounded bg-amber-400/20 px-2 py-0.5 font-mono font-semibold text-amber-100 hover:bg-amber-400/30"
-            >
-              {t("Dùng Max", "Use Max")}
-            </button>
-          </div>
-        )}
-
-        {/* Inline balance guard when Sell quantity exceeds Demo held token balance */}
-        {isDemoSellOverBalance && heldActivePosition && (
-          <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[11px] text-amber-200">
-            <span>
-              {t(
-                `Vượt số lượng đang giữ (${heldActivePosition.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol})`,
-                `Exceeds held (${heldActivePosition.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol})`
-              )}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setSellAmountInput(
-                  formatEditableQuantity(
-                    heldActivePosition.amount,
-                    Math.min(6, resolvedBaseDecimals)
-                  )
-                );
-              }}
-              className="nodrag nopan shrink-0 rounded bg-amber-400/20 px-2 py-0.5 font-mono font-semibold text-amber-100 hover:bg-amber-400/30"
-            >
-              {t("Dùng Max", "Use Max")}
-            </button>
           </div>
         )}
 
@@ -2194,8 +2652,18 @@ export function TerminalRightStats({
                 ) : (
                   <span>
                     {isBuySide
-                      ? t(`Mua ${baseSymbol}`, `Buy ${baseSymbol}`)
-                      : t(`Bán ${baseSymbol}`, `Sell ${baseSymbol}`)}
+                      ? isDemoBuyOverBalance
+                        ? t("Không đủ USDC", "Insufficient USDC")
+                        : parsedBuyAmount <= 0
+                          ? t("Nhập số tiền USDC", "Enter USDC amount")
+                          : t(`Mua ${baseSymbol}`, `Buy ${baseSymbol}`)
+                      : isDemoZeroSellBalance
+                        ? t(`Chưa có ${baseSymbol}`, `No ${baseSymbol} held`)
+                        : isDemoSellOverBalance
+                          ? t(`Không đủ ${baseSymbol}`, `Insufficient ${baseSymbol}`)
+                          : parsedSellAmount <= 0
+                            ? t(`Nhập số lượng ${baseSymbol}`, `Enter ${baseSymbol} amount`)
+                            : t(`Bán ${baseSymbol}`, `Sell ${baseSymbol}`)}
                   </span>
                 )}
               </button>
@@ -2259,9 +2727,14 @@ export function TerminalRightStats({
               {canSignWithWallet ? (
                 <button
                   type="button"
-                  disabled={swapSigning || isQuoteFetching}
+                  disabled={
+                    swapSigning ||
+                    isQuoteFetching ||
+                    isRealBuyOverBalance ||
+                    isRealSellOverBalance
+                  }
                   onClick={() => void handlePrepareAndSignSwap()}
-                  className={`nodrag nopan inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                  className={`nodrag nopan inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
                     isBuySide
                       ? "bg-up text-zinc-950 hover:bg-up/90"
                       : "bg-down text-zinc-50 hover:bg-down/90"
@@ -2280,8 +2753,12 @@ export function TerminalRightStats({
                       <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
                         {isBuySide
-                          ? t(`Ký Mua ${baseSymbol}`, `Sign Buy ${baseSymbol}`)
-                          : t(`Ký Bán ${baseSymbol}`, `Sign Sell ${baseSymbol}`)}
+                          ? isRealBuyOverBalance
+                            ? t("Không đủ USDC", "Insufficient USDC")
+                            : t(`Ký Mua ${baseSymbol}`, `Sign Buy ${baseSymbol}`)
+                          : isRealSellOverBalance
+                            ? t(`Không đủ ${baseSymbol}`, `Insufficient ${baseSymbol}`)
+                            : t(`Ký Bán ${baseSymbol}`, `Sign Sell ${baseSymbol}`)}
                       </span>
                     </>
                   )}
@@ -2341,7 +2818,7 @@ export function TerminalRightStats({
           >
             <div className="flex items-center justify-between gap-1.5">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                {t("Tài sản", "Portfolio")}
+                {t("Tài sản", "Holdings")}
               </span>
               <div className="flex items-center gap-1">
                 {onOpenPortfolioTab && (
@@ -2354,7 +2831,7 @@ export function TerminalRightStats({
                   >
                     <PieChart className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span className="whitespace-nowrap">
-                      {t("Danh mục", "Portfolio")}
+                      {t("Mở tab", "Full View")}
                     </span>
                   </button>
                 )}
@@ -2462,6 +2939,7 @@ export function TerminalRightStats({
                           type="button"
                           onClick={() => {
                             setTradeSide("sell");
+                            setSellInputUnit("token");
                             setSellAmountInput(
                               formatEditableQuantity(
                                 pos.amount,
@@ -2498,48 +2976,116 @@ export function TerminalRightStats({
                   )}
                 </div>
               ) : (
-                <div className="daneon-scroll mt-1.5 max-h-40 space-y-1 overflow-y-auto pr-0.5 font-mono text-[11px] tabular-nums">
-                  {paperWallet.trades.slice(0, 10).map((tr) => (
-                    <div
-                      key={tr.id}
-                      className="rounded border border-border bg-surface-2 px-2 py-1"
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span
-                          className={`font-sans font-semibold ${
-                            tr.side === "buy" ? "text-up" : "text-down"
-                          }`}
+                <div className="daneon-scroll mt-1.5 max-h-48 space-y-1 overflow-y-auto pr-0.5 font-mono text-[11px] tabular-nums">
+                  {paperWallet.trades.slice(0, 10).map((tr) => {
+                    const isExpanded = expandedOrderId === tr.id;
+                    const inSym = tr.side === "buy" ? "USDC" : tr.symbol;
+                    const outSym = tr.side === "buy" ? tr.symbol : "USDC";
+                    return (
+                      <div
+                        key={tr.id}
+                        className="rounded border border-border bg-surface-2 transition-colors hover:border-border-focus"
+                      >
+                        <button
+                          type="button"
+                          data-testid={`sidebar-order-row-${tr.id}`}
+                          aria-expanded={isExpanded}
+                          onClick={() =>
+                            setExpandedOrderId((prev) =>
+                              prev === tr.id ? null : tr.id
+                            )
+                          }
+                          className="nodrag nopan w-full px-2 py-1 text-left"
                         >
-                          {tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}{" "}
-                          {tr.symbol}
-                        </span>
-                        <span className="text-zinc-100">
-                          ${tr.notionalUsd.toLocaleString("en-US", {
-                            maximumFractionDigits: 2,
-                          })}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center justify-between gap-1 text-[11px] text-zinc-400">
-                        <span>
-                          {tr.mainnetSlot !== null
-                            ? `Slot #${tr.mainnetSlot.toLocaleString("en-US")}`
-                            : "Mainnet"}
-                          {tr.unitsConsumed !== null
-                            ? ` · ${tr.unitsConsumed.toLocaleString("en-US")} CU`
-                            : ""}
-                        </span>
-                        {typeof tr.realizedPnlUsd === "number" && (
-                          <span
-                            className={
-                              tr.realizedPnlUsd >= 0 ? "text-up" : "text-down"
-                            }
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span
+                              className={`font-sans font-semibold ${
+                                tr.side === "buy" ? "text-up" : "text-down"
+                              }`}
+                            >
+                              {tr.side === "buy"
+                                ? t("MUA", "BUY")
+                                : t("BÁN", "SELL")}{" "}
+                              {tr.symbol}
+                            </span>
+                            <span className="text-zinc-100">
+                              ${tr.notionalUsd.toLocaleString("en-US", {
+                                maximumFractionDigits: 2,
+                              })}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-zinc-400">
+                            <span>
+                              {tr.mainnetSlot !== null
+                                ? `Sim Slot #${tr.mainnetSlot.toLocaleString("en-US")}`
+                                : t("Mô phỏng Mainnet", "Simulated")}
+                              {tr.unitsConsumed !== null
+                                ? ` · ${tr.unitsConsumed.toLocaleString("en-US")} CU`
+                                : ""}
+                            </span>
+                            {typeof tr.realizedPnlUsd === "number" && (
+                              <span
+                                className={
+                                  tr.realizedPnlUsd >= 0 ? "text-up" : "text-down"
+                                }
+                              >
+                                {formatSignedUsd(tr.realizedPnlUsd)}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                        {isExpanded && (
+                          <div
+                            data-testid="sidebar-order-receipt"
+                            className="space-y-1 border-t border-border/70 bg-surface-1/80 px-2 py-1.5 text-[10px] text-zinc-300"
                           >
-                            {formatSignedUsd(tr.realizedPnlUsd)}
-                          </span>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-zinc-500">
+                                {t("Chế độ", "Mode")}
+                              </span>
+                              <span className="font-sans text-accent">
+                                {t(
+                                  "Mô phỏng Mainnet (Dry-Run)",
+                                  "Simulated Mainnet Dry-Run"
+                                )}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-zinc-500">
+                                {t("Luồng lệnh", "Flow")}
+                              </span>
+                              <span className="truncate text-zinc-100">
+                                {tr.inAmountUi.toLocaleString("en-US", {
+                                  maximumFractionDigits: 4,
+                                })}{" "}
+                                {inSym} →{" "}
+                                {tr.outAmountUi.toLocaleString("en-US", {
+                                  maximumFractionDigits: 4,
+                                })}{" "}
+                                {outSym}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-zinc-500">
+                                {t("Tuyến DEX", "Route")}
+                              </span>
+                              <span className="truncate text-zinc-200">
+                                {tr.routeLabels.length > 0
+                                  ? tr.routeLabels.join(" → ")
+                                  : "Jupiter"}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-zinc-500">
+                                {t("Trượt giá", "Impact")}
+                              </span>
+                              <span>{tr.priceImpactPct.toFixed(2)}%</span>
+                            </div>
+                          </div>
                         )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </details>
@@ -2614,7 +3160,9 @@ export function TerminalRightStats({
                     <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-zinc-400">
                       <span>
                         {simResult.simulationMode === "connected-wallet"
-                          ? t("Ví đã kết nối", "Connected Wallet")
+                          ? walletProvider
+                            ? t("Ví đã kết nối", "Connected Wallet")
+                            : t("Xem ví (Chỉ đọc)", "Watch-Only (Read-Only)")
                           : t("Dry-Run · 0 phí", "Public Dry-Run")}
                       </span>
                       <span className="text-zinc-600" aria-hidden="true">

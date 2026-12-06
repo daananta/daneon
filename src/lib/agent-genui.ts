@@ -24,6 +24,7 @@ import {
   runDataFirstLocalFallback,
 } from "./genui/heuristics";
 import { formatUsdCompact } from "@/lib/format";
+import { fetchSolanaPools } from "@/lib/coingecko";
 import {
   isGenUiModificationPrompt,
   isHistoricalBacktestPrompt,
@@ -84,15 +85,39 @@ export async function runAgentGenUi(
     prompt,
     currentGraph,
     activePoolAddress,
+    locale,
     sessionId: incomingSessionId,
     conversationHistory = [],
     walletAddress: connectedWalletAddress,
     demoPortfolio,
     onTrace,
   } = req;
+  const resolvedIsVi =
+    locale === "vi"
+      ? true
+      : locale === "en"
+        ? false
+        : isVietnamesePrompt(prompt);
   const session = getOrCreateHarnessSession(incomingSessionId);
-  const runner = new AgentToolRunner(onTrace, session.sessionId);
+  const runner = new AgentToolRunner(
+    onTrace,
+    session.sessionId,
+    resolvedIsVi ? "vi" : "en",
+  );
   const overrides = extractParamOverrides(prompt);
+
+  // Deduplicate existing flagship preset tabs (same title or badge) before adding a refreshed one
+  const pruneDuplicatePresetGraph = (matchFn: (node: { kind: string; title: string; genUiApp?: { badge?: string } }) => boolean) => {
+    const kept = currentGraph.nodes.filter((n) => !matchFn(n));
+    if (kept.length === currentGraph.nodes.length) return currentGraph;
+    const keptIds = new Set(kept.map((n) => n.id));
+    return {
+      nodes: kept,
+      edges: currentGraph.edges.filter(
+        (e) => keptIds.has(e.source) && keptIds.has(e.target),
+      ),
+    };
+  };
 
   const apiKey = process.env.LLM_API_KEY?.trim();
   const baseUrl = (
@@ -165,7 +190,7 @@ export async function runAgentGenUi(
 
   // Flagship Route 1: AI Multi-Pool Investigator (Crypto + RWA) & 3-Strategy Loss-Budget Comparison
   if (!isGenUiEdit && isMultiPoolStrategyPrompt(prompt)) {
-    const isVi = isVietnamesePrompt(prompt);
+    const isVi = resolvedIsVi;
     const capitalUsd = overrides.capitalUsd ?? 3_000;
     const maxLossUsd = overrides.maxLossUsd ?? Math.round(capitalUsd * 0.1);
     const horizonDays = overrides.horizonDays ?? 30;
@@ -177,7 +202,12 @@ export async function runAgentGenUi(
       horizonDays,
       isVi,
     });
-    const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
+    const dedupedGraph = pruneDuplicatePresetGraph(
+      (n) =>
+        n.kind === "genui-app" &&
+        /^(?:Bàn 3 Chiến Lược|3-Strategy Desk)$/i.test(n.title.trim()),
+    );
+    const action = dedupedGraph.nodes.length > 0 ? "tail_chain" : "replace";
     const poolAddr = scan.primaryCrypto.pool.address || effectivePoolAddr;
     const materialized = materializeActionPlan({
       plan: {
@@ -206,7 +236,7 @@ export async function runAgentGenUi(
           },
         ],
       },
-      currentGraph,
+      currentGraph: dedupedGraph,
       activePoolAddress: effectivePoolAddr,
       evidence: runner.evidence,
       prompt,
@@ -219,7 +249,7 @@ export async function runAgentGenUi(
 
   // Flagship Route 2: Real Wallet Surgery (Token-2022 + Jupiter Exit Slippage + Before->After Rebalance)
   if (!isGenUiEdit && isWalletSurgeryPrompt(prompt)) {
-    const isVi = isVietnamesePrompt(prompt);
+    const isVi = resolvedIsVi;
     const wantsDemo =
       /\b(?:ví\s*demo|demo\s*wallet|paper\s*(?:wallet|mode)|ví\s*giả\s*lập)\b/i.test(
         prompt,
@@ -247,13 +277,41 @@ export async function runAgentGenUi(
             ? `${targetAddress.slice(0, 4)}…${targetAddress.slice(-4)}`
             : "toly.sol";
 
-    const report = await runner.auditWalletSurgery({
-      address: targetAddress,
-      label: targetLabel,
-      portfolioOverride: useDemoPortfolio ? demoPortfolio : null,
-    });
+    const [report, rwaPoolsRes, topPoolsRes] = await Promise.all([
+      runner.auditWalletSurgery({
+        address: targetAddress,
+        label: targetLabel,
+        portfolioOverride: useDemoPortfolio ? demoPortfolio : null,
+      }),
+      fetchSolanaPools("", "rwa").catch(() => ({ pools: [] as SolanaPool[] })),
+      fetchSolanaPools("", "top-solana").catch(() => ({ pools: [] as SolanaPool[] })),
+    ]);
 
-    if (!runner.evidence.primaryPool && activePoolMeta) {
+    const isStableTreasury = report.riskyBeforeUsd < report.totalValueUsd * 0.02;
+    const paxgPool =
+      rwaPoolsRes.pools.find(
+        (p) =>
+          p.baseSymbol.toUpperCase() === "PAXG" &&
+          !(p.suspiciousFlags && p.suspiciousFlags.length > 0),
+      ) ?? null;
+    const solPool =
+      topPoolsRes.pools.find(
+        (p) =>
+          p.baseSymbol.toUpperCase() === "SOL" &&
+          ["USDC", "USDT"].includes(p.quoteSymbol.toUpperCase()) &&
+          !(p.suspiciousFlags && p.suspiciousFlags.length > 0),
+      ) ?? null;
+    const rebalanceTargetPool = isStableTreasury
+      ? (solPool ?? activePoolMeta)
+      : (paxgPool ?? solPool ?? activePoolMeta);
+
+    if (rebalanceTargetPool) {
+      runner.evidence.primaryPool = rebalanceTargetPool;
+      runner.evidence.pools = [
+        rebalanceTargetPool,
+        ...runner.evidence.pools.filter((p) => p.address !== rebalanceTargetPool.address),
+      ];
+    } else if (!runner.evidence.primaryPool && activePoolMeta) {
       runner.evidence.primaryPool = activePoolMeta;
       if (runner.evidence.pools.length === 0) {
         runner.evidence.pools = [activePoolMeta];
@@ -262,24 +320,37 @@ export async function runAgentGenUi(
 
     const spec = buildWalletSurgerySpec({
       report,
-      pool: activePoolMeta,
+      pool: rebalanceTargetPool ?? activePoolMeta,
+      rebalanceTargetPool,
       isVi,
     });
 
-    const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
-    const poolAddr = activePoolMeta?.address || effectivePoolAddr;
+    const nodeTitle = isVi
+      ? `Phẫu thuật ${report.label}`
+      : `Surgery · ${report.label}`;
+    const dedupedGraph = pruneDuplicatePresetGraph(
+      (n) =>
+        n.kind === "genui-app" &&
+        (n.title.trim().toLowerCase() === nodeTitle.toLowerCase() ||
+          (useDemoPortfolio &&
+            /phẫu thuật ví demo|demo \$1k wallet surgery|surgery · demo/i.test(n.title))),
+    );
+    const action = dedupedGraph.nodes.length > 0 ? "tail_chain" : "replace";
+    const poolAddr = rebalanceTargetPool?.address || activePoolMeta?.address || effectivePoolAddr;
     const materialized = materializeActionPlan({
       plan: {
         action,
+        suggestedPreset: isStableTreasury ? "top-solana" : "rwa",
+        filterQuery: rebalanceTargetPool?.baseSymbol || (isStableTreasury ? "SOL" : "PAXG"),
         reply: isVi
-          ? `Đã phẫu thuật ví ${report.label} (${formatUsdCompact(report.totalValueUsd)} · ${report.tokenCount} token · ${report.riskySharePct.toFixed(0)}% tài sản rủi ro · ${report.token2022Count} Token-2022 · ${report.redFlagCount} cảnh báo). Kéo thanh tái cân bằng để xem lỗ Trước → Sau và đẩy lệnh sang Swap.`
-          : `Audited ${report.label} (${formatUsdCompact(report.totalValueUsd)} · ${report.tokenCount} holdings · ${report.riskySharePct.toFixed(0)}% volatile · ${report.token2022Count} Token-2022 · ${report.redFlagCount} alert(s)). Drag the rebalance slider to inspect Before → After impact and push to Swap.`,
+          ? `Đã phẫu thuật ví ${report.label} (${formatUsdCompact(report.totalValueUsd)} · ${report.tokenCount} token · ${report.riskySharePct.toFixed(0)}% tài sản rủi ro · ${report.token2022Count} Token-2022 · ${report.redFlagCount} cảnh báo). Kéo thanh tái cân bằng để xem lỗ Trước → Sau và đẩy lệnh mua ${rebalanceTargetPool?.baseSymbol ?? "PAXG"} sang Swap.`
+          : `Audited ${report.label} (${formatUsdCompact(report.totalValueUsd)} · ${report.tokenCount} holdings · ${report.riskySharePct.toFixed(0)}% volatile · ${report.token2022Count} Token-2022 · ${report.redFlagCount} alert(s)). Drag the rebalance slider to inspect Before → After impact and push the ${rebalanceTargetPool?.baseSymbol ?? "PAXG"} rebalance leg to Swap.`,
         newNodes: [
           ...(action === "replace"
             ? [
                 {
                   kind: "pool-root" as const,
-                  title: `${activePoolMeta?.baseSymbol ?? "SOL"}/${activePoolMeta?.quoteSymbol ?? "USDC"} Chart`,
+                  title: `${(rebalanceTargetPool ?? activePoolMeta)?.baseSymbol ?? "SOL"}/${(rebalanceTargetPool ?? activePoolMeta)?.quoteSymbol ?? "USDC"} Chart`,
                   poolAddress: poolAddr,
                   params: { capitalUsd: Math.round(report.totalValueUsd) },
                 },
@@ -287,9 +358,7 @@ export async function runAgentGenUi(
             : []),
           {
             kind: "genui-app" as const,
-            title: isVi
-              ? `Phẫu thuật ${report.label}`
-              : `Surgery · ${report.label}`,
+            title: nodeTitle,
             edgeLabel: isVi ? "Phẫu thuật Ví" : "Wallet Surgery",
             poolAddress: poolAddr,
             params: { capitalUsd: Math.round(report.totalValueUsd) },
@@ -297,7 +366,7 @@ export async function runAgentGenUi(
           },
         ],
       },
-      currentGraph,
+      currentGraph: dedupedGraph,
       activePoolAddress: effectivePoolAddr,
       evidence: runner.evidence,
       prompt,
@@ -310,7 +379,7 @@ export async function runAgentGenUi(
 
   // Flagship Route 3: Real 90-Day Historical OHLCV Backtest (CLMM LP vs HODL)
   if (!isGenUiEdit && isHistoricalBacktestPrompt(prompt)) {
-    const isVi = isVietnamesePrompt(prompt);
+    const isVi = resolvedIsVi;
     const mentioned = extractTargetTokenSymbol(prompt);
     let pool: SolanaPool | null = activePoolMeta;
     if (mentioned && (!pool || pool.baseSymbol.toUpperCase() !== mentioned.toUpperCase())) {
@@ -440,7 +509,7 @@ export async function runAgentGenUi(
     }
 
     if (isQuickVerdictPrompt(prompt)) {
-      const isVi = isVietnamesePrompt(prompt);
+      const isVi = resolvedIsVi;
       const mentioned = extractTargetTokenSymbol(prompt);
       let pool: SolanaPool | null = activePoolMeta;
       if (mentioned && (!pool || pool.baseSymbol.toUpperCase() !== mentioned.toUpperCase())) {
@@ -457,7 +526,19 @@ export async function runAgentGenUi(
         }
       }
 
-      const capitalUsd = overrides.capitalUsd ?? 2_000;
+      const demoUsdc =
+        demoPortfolio?.holdings.find((h) => h.symbol.toUpperCase() === "USDC")?.valueUsd ?? 0;
+      const balanceAwareDefault =
+        demoPortfolio && demoPortfolio.totalValueUsd > 0 && demoPortfolio.totalValueUsd <= 1_500
+          ? Math.max(
+              100,
+              Math.min(
+                500,
+                Math.round((Math.max(demoUsdc, 200) * 0.25) / 50) * 50 || 200,
+              ),
+            )
+          : 2_000;
+      const capitalUsd = overrides.capitalUsd ?? balanceAwareDefault;
       if (pool) {
         await Promise.all([
           runner.evidence.risk

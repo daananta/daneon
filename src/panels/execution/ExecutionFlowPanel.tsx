@@ -729,7 +729,9 @@ export function ExecutionFlowPanel({
                       <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-zinc-400">
                         <span>
                           {res.simulationMode === "connected-wallet"
-                            ? t("Ví đã kết nối", "Connected Wallet")
+                            ? walletProvider
+                              ? t("Ví đã kết nối", "Connected Wallet")
+                              : t("Xem ví (Chỉ đọc)", "Watch-Only")
                             : res.simulationMode === "rpc-verify"
                               ? "Mainnet RPC"
                               : t("Dry-Run · 0 phí", "Public Dry-Run")}

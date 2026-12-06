@@ -293,8 +293,9 @@ interface RawIncludedItem {
 
 function normalizeRelatedPools(
   payload: unknown,
-  targetMint: string
+  _targetMint: string
 ): TerminalRelatedPool[] {
+  void _targetMint;
   const root = payload as {
     data?: RawRelatedPoolItem[];
     included?: RawIncludedItem[];
@@ -335,10 +336,8 @@ function normalizeRelatedPools(
 
     const basePrice = toPositive(attr?.base_token_price_usd) ?? 0;
     const quotePrice = toPositive(attr?.quote_token_price_usd) ?? 0;
-    const priceUsd =
-      targetMint && quoteAddress === targetMint && baseAddress !== targetMint && quotePrice > 0
-        ? quotePrice
-        : basePrice;
+    // Always display the pool's own base token USD price (e.g. WETH/SOL shows WETH's USD price, not SOL's!)
+    const priceUsd = basePrice > 0 ? basePrice : quotePrice;
 
     const buys24h = toNum(attr?.transactions?.h24?.buys);
     const sells24h = toNum(attr?.transactions?.h24?.sells);

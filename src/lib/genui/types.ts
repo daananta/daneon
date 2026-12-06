@@ -25,6 +25,7 @@ export interface AgentGenUiRequest {
   prompt: string;
   currentGraph: WhiteboardGraphState;
   activePoolAddress: string;
+  locale?: "vi" | "en";
   sessionId?: string;
   conversationHistory?: ConversationTurn[];
   walletAddress?: string | null;

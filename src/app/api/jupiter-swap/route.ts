@@ -20,6 +20,8 @@ const JupiterSwapRequestSchema = z.object({
     ])
     .transform((v) => String(v)),
   slippageBps: z.number().int().min(1).max(5000).optional().default(50),
+  priorityFeeTier: z.enum(["auto", "fast", "turbo"]).optional().default("auto"),
+  jitoMev: z.boolean().optional().default(false),
   userPublicKey: z
     .string()
     .trim()
@@ -82,8 +84,15 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { inputMint, outputMint, amountRaw, slippageBps, userPublicKey } =
-    parsed.data;
+  const {
+    inputMint,
+    outputMint,
+    amountRaw,
+    slippageBps,
+    priorityFeeTier,
+    jitoMev,
+    userPublicKey,
+  } = parsed.data;
 
   if (inputMint === outputMint) {
     return NextResponse.json(
@@ -129,6 +138,33 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. Build unsigned VersionedTransaction via Jupiter Swap API (never touches private keys)
+    const prioritizationFeeLamports = jitoMev
+      ? {
+          jitoTipLamports:
+            priorityFeeTier === "turbo"
+              ? 1_000_000
+              : priorityFeeTier === "fast"
+                ? 300_000
+                : 100_000,
+        }
+      : priorityFeeTier === "turbo"
+        ? {
+            priorityLevelWithMaxLamports: {
+              maxLamports: 2_000_000,
+              priorityLevel: "veryHigh",
+              global: false,
+            },
+          }
+        : priorityFeeTier === "fast"
+          ? {
+              priorityLevelWithMaxLamports: {
+                maxLamports: 500_000,
+                priorityLevel: "high",
+                global: false,
+              },
+            }
+          : "auto";
+
     const swapRes = await fetchWithTimeout(JUPITER_SWAP_URL, {
       method: "POST",
       headers: {
@@ -140,7 +176,7 @@ export async function POST(request: NextRequest) {
         userPublicKey,
         wrapAndUnwrapSol: true,
         dynamicComputeUnitLimit: true,
-        prioritizationFeeLamports: "auto",
+        prioritizationFeeLamports,
       }),
     });
 

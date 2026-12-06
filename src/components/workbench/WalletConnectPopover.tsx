@@ -330,7 +330,7 @@ export function WalletConnectPopover({
             </button>
           </div>
 
-          <div className="daneon-scroll max-h-[75vh] space-y-3 overflow-y-auto p-3 text-xs">
+          <div className="daneon-scroll max-h-[min(70vh,510px)] space-y-2.5 overflow-y-auto p-3 text-xs">
             {/* Quick Demo Account Row */}
             <section className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
               <div className="flex items-center justify-between gap-2">
@@ -354,14 +354,27 @@ export function WalletConnectPopover({
                 <button
                   type="button"
                   onClick={() => {
-                    const next = tradingMode === "demo" ? "real" : "demo";
-                    setTradingMode(next);
-                    if (next === "demo") {
-                      onOpenChange(false);
-                      toast.success(
-                        t("Đã bật chế độ Demo", "Demo Mode enabled")
-                      );
+                    if (tradingMode === "demo") {
+                      if (wallet) {
+                        setTradingMode("real");
+                        toast.success(
+                          t("Đã chuyển sang chế độ Ví thật", "Switched to Live Wallet mode")
+                        );
+                      } else {
+                        toast.info(
+                          t(
+                            "Hãy kết nối ví trình duyệt hoặc chọn địa chỉ theo dõi bên dưới trước.",
+                            "Connect a browser wallet or inspect an address below first."
+                          )
+                        );
+                      }
+                      return;
                     }
+                    setTradingMode("demo");
+                    onOpenChange(false);
+                    toast.success(
+                      t("Đã bật chế độ Demo", "Demo Mode enabled")
+                    );
                   }}
                   className={`shrink-0 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] font-semibold transition ${
                     tradingMode === "demo"

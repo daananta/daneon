@@ -62,7 +62,7 @@ export function RightSidebar({
       aria-hidden={!open}
       className={
         open
-          ? "relative z-20 flex h-full w-[348px] max-w-[42vw] shrink-0 flex-col overflow-hidden border-l border-border bg-surface-0 xl:w-[372px]"
+          ? "relative z-20 flex h-full w-[316px] max-w-[38vw] shrink-0 flex-col overflow-hidden border-l border-border bg-surface-0 xl:w-[348px]"
           : "hidden"
       }
     >

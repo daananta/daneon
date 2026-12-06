@@ -40,6 +40,10 @@ export const GRAPH_STORAGE_KEY = "daneon_whiteboard_graph_v2";
 export const WATCHLIST_STORAGE_KEY = "daneon_watchlist_v1";
 export const WORKSPACES_STORAGE_KEY = "daneon_workspaces_v1";
 export const TRADING_MODE_STORAGE_KEY = "daneon_trading_mode_v1";
+export const ACTIVE_POOL_STORAGE_KEY = "daneon_active_pool_v1";
+export const SELECTED_NODE_STORAGE_KEY = "daneon_selected_node_v1";
+export const KNOWN_POOLS_STORAGE_KEY = "daneon_known_pools_v1";
+export const WATCH_WALLET_STORAGE_KEY = "daneon_watch_wallet_v1";
 
 const EMPTY_GRAPH: WhiteboardGraphState = { nodes: [], edges: [] };
 
@@ -221,11 +225,40 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     get().updateNode(nodeId, { width: clampedW, height: clampedH });
   },
 
-  setSelectedNodeId: (nodeId) => set({ selectedNodeId: nodeId }),
+  setSelectedNodeId: (nodeId) => {
+    set({ selectedNodeId: nodeId });
+    if (!get().hydrated) return;
+    const storage = getStorage();
+    if (storage) {
+      try {
+        if (nodeId) {
+          storage.setItem(SELECTED_NODE_STORAGE_KEY, nodeId);
+        } else {
+          storage.removeItem(SELECTED_NODE_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  },
 
   setPools: (pools) => set({ pools }),
 
-  setActivePoolAddress: (poolAddress) => set({ activePoolAddress: poolAddress }),
+  setActivePoolAddress: (poolAddress) => {
+    set({ activePoolAddress: poolAddress });
+    const storage = getStorage();
+    if (storage) {
+      try {
+        if (poolAddress && poolAddress.trim()) {
+          storage.setItem(ACTIVE_POOL_STORAGE_KEY, poolAddress.trim());
+        } else {
+          storage.removeItem(ACTIVE_POOL_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  },
 
   toggleWatchlist: (poolAddress) => {
     const clean = poolAddress.trim();
@@ -248,6 +281,17 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
       selectedNodeId: nodeId,
       focusNodeRequest: { nodeId, seq: prevSeq + 1 },
     });
+    if (!get().hydrated) return;
+    const storage = getStorage();
+    if (storage) {
+      try {
+        if (nodeId) {
+          storage.setItem(SELECTED_NODE_STORAGE_KEY, nodeId);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
   },
 
   requestSwapAmountPrefill: (amountUsd) => {
@@ -303,8 +347,32 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
       if (savedTradingMode === "demo" || savedTradingMode === "real") {
         patch.tradingMode = savedTradingMode;
       }
+      const savedActivePool = storage.getItem(ACTIVE_POOL_STORAGE_KEY);
+      if (savedActivePool && savedActivePool.trim().length > 0) {
+        patch.activePoolAddress = savedActivePool.trim();
+      }
+      const savedSelectedNode = storage.getItem(SELECTED_NODE_STORAGE_KEY);
+      if (savedSelectedNode && savedSelectedNode.trim().length > 0) {
+        patch.selectedNodeId = savedSelectedNode.trim();
+      }
     } catch {
       // Ignore storage read errors
+    }
+
+    const savedKnownPools = readStorageJson(KNOWN_POOLS_STORAGE_KEY);
+    if (Array.isArray(savedKnownPools)) {
+      const validPools = savedKnownPools.filter(
+        (p): p is SolanaPool =>
+          isPlainRecord(p) &&
+          typeof p.address === "string" &&
+          p.address.length > 0 &&
+          typeof p.baseSymbol === "string" &&
+          typeof p.quoteSymbol === "string" &&
+          typeof p.baseMint === "string",
+      );
+      if (validPools.length > 0) {
+        patch.pools = validPools;
+      }
     }
 
     patch.paperWallet = loadPaperWallet();

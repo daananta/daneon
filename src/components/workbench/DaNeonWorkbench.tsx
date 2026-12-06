@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import { useLanguage } from "@/lib/i18n";
 import {
+  SLASH_COMMAND_CATALOG,
   detectInstantCommandFromNaturalPrompt,
   parseSlashCommand,
   type ParsedSlashCommand,
@@ -33,6 +34,8 @@ import { buildExecutionFlowFromGenUi } from "@/lib/execution-flow";
 import {
   DOCK_LAYOUT_STORAGE_KEY,
   GRAPH_STORAGE_KEY,
+  KNOWN_POOLS_STORAGE_KEY,
+  WATCH_WALLET_STORAGE_KEY,
   useWorkbenchStore,
   type SavedWorkspaceRecord,
 } from "@/store/workbenchStore";
@@ -243,6 +246,9 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const inspectWalletSeqRef = useRef(0);
 
   const [quickAskInput, setQuickAskInput] = useState("");
+  const [quickAskSlashIdx, setQuickAskSlashIdx] = useState(0);
+  const [quickAskFocused, setQuickAskFocused] = useState(false);
+  const quickAskWrapRef = useRef<HTMLDivElement | null>(null);
   const [resolvingCoinSymbol, setResolvingCoinSymbol] = useState<string | null>(
     null
   );
@@ -250,6 +256,18 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const [pendingAiNodeId, setPendingAiNodeId] = useState<string | null>(null);
   const pendingAiNodeIdRef = useRef<string | null>(null);
   const [viewportBannerDismissed, setViewportBannerDismissed] = useState(false);
+  const [isNarrowViewport, setIsNarrowViewport] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 959px)");
+    const sync = () => setIsNarrowViewport(mq.matches);
+    void Promise.resolve().then(sync);
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
 
   const [externalPromptRequest, setExternalPromptRequest] = useState<{
     text: string;
@@ -311,19 +329,33 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     }
   }, [topPoolsQuery.isError, topPoolsQuery.isSuccess, queryClient, t, tk]);
 
-  // Merge deduplicated pool registry into Zustand store, preserving fresher pool-full 24h% overrides
+  // Merge deduplicated pool registry into Zustand store:
+  // Primary live CoinGecko queries (top/rwa/meme) ALWAYS win over stale extraPools/cached snapshots
+  // and never strip an existing baseImageUrl!
   const mergedPools = useMemo(() => {
     const byAddr = new Map<string, SolanaPool>();
+    const upsert = (pool: SolanaPool) => {
+      if (!pool?.address) return;
+      const existing = byAddr.get(pool.address);
+      if (!existing) {
+        byAddr.set(pool.address, pool);
+        return;
+      }
+      byAddr.set(pool.address, {
+        ...existing,
+        ...pool,
+        baseImageUrl: pool.baseImageUrl || existing.baseImageUrl,
+        coingeckoCoinId: pool.coingeckoCoinId || existing.coingeckoCoinId,
+      });
+    };
     for (const list of [
-      topPoolsQuery.data ?? [],
-      rwaPoolsQuery.data ?? [],
-      memePoolsQuery.data ?? [],
       extraPools,
+      memePoolsQuery.data ?? [],
+      rwaPoolsQuery.data ?? [],
+      topPoolsQuery.data ?? [],
     ]) {
       for (const pool of list) {
-        if (pool?.address) {
-          byAddr.set(pool.address, pool);
-        }
+        upsert(pool);
       }
     }
     return Array.from(byAddr.values());
@@ -331,30 +363,190 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
   useEffect(() => {
     if (mergedPools.length > 0) {
-      const prevByAddr = new Map(
-        useWorkbenchStore.getState().pools.map((p) => [p.address, p])
-      );
-      const next = mergedPools.map((p) => {
+      const storeState = useWorkbenchStore.getState();
+      const prevByAddr = new Map(storeState.pools.map((p) => [p.address, p]));
+      const mergedByAddr = new Map<string, SolanaPool>();
+      // Retain previously hydrated custom/searched pools (e.g. from localStorage knownPools)
+      // unless overwritten by fresher mergedPools entries
+      for (const prev of storeState.pools) {
+        if (prev?.address) mergedByAddr.set(prev.address, prev);
+      }
+      for (const p of mergedPools) {
         const prev = prevByAddr.get(p.address);
         if (
           prev &&
-          p.address === useWorkbenchStore.getState().activePoolAddress &&
+          p.address === storeState.activePoolAddress &&
           Number.isFinite(prev.priceChange24h) &&
           prev.priceChange24h !== p.priceChange24h
         ) {
-          return {
+          mergedByAddr.set(p.address, {
             ...p,
+            baseImageUrl: p.baseImageUrl || prev.baseImageUrl,
             priceUsd: prev.priceUsd > 0 ? prev.priceUsd : p.priceUsd,
             priceChange24h: prev.priceChange24h,
             volume24hUsd: prev.volume24hUsd > 0 ? prev.volume24hUsd : p.volume24hUsd,
             reserveUsd: prev.reserveUsd > 0 ? prev.reserveUsd : p.reserveUsd,
-          };
+          });
+        } else {
+          mergedByAddr.set(p.address, {
+            ...p,
+            baseImageUrl: p.baseImageUrl || prev?.baseImageUrl,
+          });
         }
-        return p;
-      });
-      setPools(next);
+      }
+      setPools(Array.from(mergedByAddr.values()));
     }
   }, [mergedPools, setPools]);
+
+  // Persist active/tabbed/watchlisted pools to localStorage so reloaded tabs (e.g. JUP/USDC) hydrate instantly
+  useEffect(() => {
+    if (!hydrated || pools.length === 0) return;
+    try {
+      const priorityAddrs = new Set<string>([
+        activePoolAddress,
+        ...watchlist,
+        ...graph.nodes.map((n) => n.poolAddress).filter(Boolean),
+        ...extraPools.map((p) => p.address),
+      ]);
+      const pinned = pools.filter((p) => priorityAddrs.has(p.address));
+      const rest = pools.filter((p) => !priorityAddrs.has(p.address)).slice(0, 18);
+      const toSave = [...pinned, ...rest].slice(0, 40);
+      window.localStorage.setItem(KNOWN_POOLS_STORAGE_KEY, JSON.stringify(toSave));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [hydrated, pools, activePoolAddress, watchlist, graph.nodes, extraPools]);
+
+  // Auto-hydrate any missing poolAddress referenced by activePoolAddress or open pool-root tabs after reload
+  const hydratingPoolsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!hydrated) return;
+    const needed = new Set<string>();
+    if (activePoolAddress && !pools.some((p) => p.address === activePoolAddress)) {
+      needed.add(activePoolAddress);
+    }
+    for (const node of graph.nodes) {
+      if (
+        node.kind === "pool-root" &&
+        node.poolAddress &&
+        !pools.some((p) => p.address === node.poolAddress)
+      ) {
+        needed.add(node.poolAddress);
+      }
+    }
+    for (const addr of needed) {
+      if (hydratingPoolsRef.current.has(addr)) continue;
+      hydratingPoolsRef.current.add(addr);
+      void fetch(`/api/terminal/pool-full?pool=${encodeURIComponent(addr)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          (data: {
+            poolDetail?: {
+              address: string;
+              name: string;
+              dexId: string;
+              dexName: string;
+              feeTierBps: number;
+              baseToken: {
+                address: string;
+                symbol: string;
+                imageUrl?: string | null;
+                coingeckoCoinId?: string | null;
+              };
+              quoteToken: { address: string; symbol: string };
+              priceUsd: number;
+              priceChangePct?: { h24?: number };
+              volumeUsd?: { h24?: number };
+              reserveUsd: number;
+              fdvUsd?: number | null;
+              transactions?: { h24?: { buys: number; sells: number } };
+              geckoTerminalUrl?: string;
+              jupiterSwapUrl?: string;
+            } | null;
+          } | null) => {
+            const d = data?.poolDetail;
+            if (!d?.address) return;
+            const hydratedPool: SolanaPool = {
+              address: d.address,
+              name: d.name || `${d.baseToken.symbol} / ${d.quoteToken.symbol}`,
+              baseSymbol: d.baseToken.symbol,
+              quoteSymbol: d.quoteToken.symbol,
+              baseMint: d.baseToken.address,
+              quoteMint: d.quoteToken.address,
+              baseImageUrl: d.baseToken.imageUrl ?? undefined,
+              coingeckoCoinId: d.baseToken.coingeckoCoinId ?? undefined,
+              dexId: d.dexId || "solana",
+              dexName: d.dexName || "Solana DEX",
+              feeTierBps: d.feeTierBps || 25,
+              priceUsd: d.priceUsd || 0,
+              priceChange24h: d.priceChangePct?.h24 ?? 0,
+              volume24hUsd: d.volumeUsd?.h24 ?? 0,
+              reserveUsd: d.reserveUsd || 0,
+              fdvUsd: d.fdvUsd ?? 0,
+              buys24h: d.transactions?.h24?.buys ?? 0,
+              sells24h: d.transactions?.h24?.sells ?? 0,
+              poolCreatedAt: null,
+              estimatedBaseApr: 0,
+              healthScore: 80,
+              healthLabel: "Strong",
+              isSolPaired: d.quoteToken.symbol.toUpperCase() === "SOL",
+              geckoTerminalUrl:
+                d.geckoTerminalUrl ||
+                `https://www.geckoterminal.com/solana/pools/${d.address}`,
+              jupiterSwapUrl:
+                d.jupiterSwapUrl || `https://jup.ag/swap/USDC-${d.baseToken.address}`,
+            };
+            setExtraPools((prev) => {
+              if (prev.some((p) => p.address === hydratedPool.address)) return prev;
+              return [...prev, hydratedPool];
+            });
+          }
+        )
+        .catch(() => {
+          hydratingPoolsRef.current.delete(addr);
+        });
+    }
+  }, [hydrated, activePoolAddress, graph.nodes, pools]);
+
+  // Restore persisted Watch-Only wallet (e.g. toly.sol) silently across reloads
+  const restoredWatchWalletRef = useRef(false);
+  useEffect(() => {
+    if (!hydrated || restoredWatchWalletRef.current) return;
+    restoredWatchWalletRef.current = true;
+    try {
+      const raw = window.localStorage.getItem(WATCH_WALLET_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as { address?: string; walletName?: string };
+      const cleanAddr = typeof saved?.address === "string" ? saved.address.trim() : "";
+      if (cleanAddr.length < 32) return;
+      const label =
+        typeof saved?.walletName === "string" && saved.walletName.trim()
+          ? saved.walletName.trim()
+          : "Watch Address";
+      void fetch(`/api/solana-wallet?address=${encodeURIComponent(cleanAddr)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((portfolio) => {
+          if (portfolio && typeof portfolio.totalValueUsd === "number") {
+            setWallet((prev) =>
+              prev
+                ? prev
+                : {
+                    address: cleanAddr,
+                    mode: "watch",
+                    walletName: label,
+                    provider: null,
+                    portfolio,
+                  }
+            );
+          }
+        })
+        .catch(() => {
+          // Non-fatal
+        });
+    } catch {
+      // Ignore storage read errors
+    }
+  }, [hydrated]);
 
   const poolsByAddress = useMemo(
     () => new Map(pools.map((p) => [p.address, p])),
@@ -366,11 +558,18 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     if (!hydrated) return;
     if (hasBootstrappedRootRef.current) return;
 
-    const currentGraph = useWorkbenchStore.getState().graph;
+    const storeSnap = useWorkbenchStore.getState();
+    const currentGraph = storeSnap.graph;
     if (currentGraph.nodes.length > 0) {
       hasBootstrappedRootRef.current = true;
+      const selectedNode = storeSnap.selectedNodeId
+        ? currentGraph.nodes.find((n) => n.id === storeSnap.selectedNodeId) ?? null
+        : null;
       const existingAddr =
-        useWorkbenchStore.getState().activePoolAddress ||
+        (selectedNode?.kind === "pool-root" && selectedNode.poolAddress) ||
+        storeSnap.activePoolAddress ||
+        currentGraph.nodes.find((n) => n.kind === "pool-root" && n.poolAddress)
+          ?.poolAddress ||
         currentGraph.nodes.find((n) => n.poolAddress)?.poolAddress ||
         "";
       if (existingAddr) {
@@ -1328,6 +1527,51 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     }
   }, []);
 
+  const quickAskTrimmed = quickAskInput.trim();
+  const isQuickAskSlash = quickAskTrimmed.startsWith("/");
+  const quickAskSlashItems = useMemo(() => {
+    if (!isQuickAskSlash) return [];
+    const q = quickAskTrimmed.toLowerCase();
+    return SLASH_COMMAND_CATALOG.filter((item) => {
+      const hay = `${item.command} ${item.example} ${item.labelVi} ${item.labelEn}`.toLowerCase();
+      return q === "/" || hay.includes(q) || q.startsWith(item.command.toLowerCase());
+    });
+  }, [isQuickAskSlash, quickAskTrimmed]);
+
+  useEffect(() => {
+    if (!quickAskFocused || !isQuickAskSlash) return;
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && quickAskWrapRef.current?.contains(target)) return;
+      setQuickAskFocused(false);
+    };
+    document.addEventListener("pointerdown", handleOutside, true);
+    return () => document.removeEventListener("pointerdown", handleOutside, true);
+  }, [quickAskFocused, isQuickAskSlash]);
+
+  const executeQuickAskSlashItem = useCallback(
+    (item: (typeof SLASH_COMMAND_CATALOG)[number]) => {
+      if (item.command === "/save") {
+        setQuickAskInput("/save ");
+        setQuickAskFocused(true);
+        return;
+      }
+      const raw =
+        item.command === "/compare"
+          ? item.example
+          : item.command === "/whale"
+            ? "/whale"
+            : item.command;
+      const parsed = parseSlashCommand(raw);
+      setQuickAskInput("");
+      setQuickAskFocused(false);
+      if (parsed) {
+        handleRunSlashCommand(parsed);
+      }
+    },
+    [handleRunSlashCommand]
+  );
+
   // Center Top Bar Quick-Ask submission: slash commands run instantly; natural prompts open AI Copilot & fire live
   const handleQuickAskSubmit = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
@@ -1335,6 +1579,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       const trimmed = quickAskInput.trim();
       if (!trimmed || aiRunning) return;
       setQuickAskInput("");
+      setQuickAskFocused(false);
 
       const slashCmd = parseSlashCommand(trimmed);
       if (slashCmd) {
@@ -1342,29 +1587,174 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         return;
       }
 
+      if (trimmed.startsWith("/") && quickAskSlashItems.length > 0) {
+        const picked =
+          quickAskSlashItems[
+            Math.min(quickAskSlashIdx, quickAskSlashItems.length - 1)
+          ];
+        if (picked) {
+          executeQuickAskSlashItem(picked);
+          return;
+        }
+      }
+
       handleRunPrompt(trimmed);
     },
-    [quickAskInput, aiRunning, handleRunSlashCommand, handleRunPrompt]
+    [
+      quickAskInput,
+      aiRunning,
+      quickAskSlashItems,
+      quickAskSlashIdx,
+      handleRunSlashCommand,
+      executeQuickAskSlashItem,
+      handleRunPrompt,
+    ]
   );
 
-  // Bridge live GenUI Micro-App capital slider straight into Jupiter Swap (Demo / Real)
+  // Bridge live GenUI Micro-App capital slider straight into Jupiter Swap (always matching target token/pool!)
   const handleApplyAmountToSwap = useCallback(
-    (amountUsd: number, poolAddress?: string) => {
+    (amountUsd: number, poolAddress?: string, symbol?: string) => {
       if (!Number.isFinite(amountUsd) || amountUsd <= 0) return;
-      const cleanPool = poolAddress?.trim() ?? "";
-      if (cleanPool && cleanPool !== activePoolAddress) {
-        setActivePoolAddress(cleanPool);
-      }
       const rounded = Math.min(1_000_000, Math.max(1, Math.round(amountUsd)));
-      requestSwapAmountPrefill(rounded);
-      toast.success(
-        t(
-          `Đã đẩy $${rounded.toLocaleString("en-US")} vào khung Hoán đổi Jupiter`,
-          `Applied $${rounded.toLocaleString("en-US")} to Jupiter Swap`
-        )
-      );
+      const cleanPool = poolAddress?.trim() ?? "";
+      const cleanSym = symbol?.trim().toUpperCase() ?? "";
+
+      const applyWithLabel = (resolvedSymbol?: string) => {
+        requestSwapAmountPrefill(rounded);
+        const symSuffix = resolvedSymbol ? ` (${resolvedSymbol})` : "";
+        toast.success(
+          t(
+            `Đã đẩy $${rounded.toLocaleString("en-US")}${symSuffix} vào khung Hoán đổi Jupiter`,
+            `Applied $${rounded.toLocaleString("en-US")}${symSuffix} to Jupiter Swap`
+          )
+        );
+      };
+
+      if (cleanPool) {
+        const known = poolsByAddress.get(cleanPool);
+        if (known) {
+          if (cleanPool !== activePoolAddress) {
+            setActivePoolAddress(cleanPool);
+          }
+          applyWithLabel(known.baseSymbol || cleanSym || undefined);
+          return;
+        }
+        // Pool not yet in local registry (e.g. PAXG/USDC from Wallet Surgery): hydrate & switch before prefill
+        void (async () => {
+          try {
+            const res = await fetch(
+              `/api/terminal/pool-full?pool=${encodeURIComponent(cleanPool)}`
+            );
+            if (res.ok) {
+              const json = (await res.json()) as {
+                poolDetail?: {
+                  address: string;
+                  name: string;
+                  dexId: string;
+                  dexName: string;
+                  feeTierBps: number;
+                  baseToken: {
+                    address: string;
+                    symbol: string;
+                    imageUrl?: string | null;
+                    coingeckoCoinId?: string | null;
+                  };
+                  quoteToken: { address: string; symbol: string };
+                  priceUsd: number;
+                  priceChangePct?: { h24?: number };
+                  volumeUsd?: { h24?: number };
+                  reserveUsd: number;
+                  fdvUsd?: number | null;
+                  transactions?: { h24?: { buys: number; sells: number } };
+                  geckoTerminalUrl?: string;
+                  jupiterSwapUrl?: string;
+                } | null;
+              };
+              const d = json.poolDetail;
+              if (d?.address) {
+                registerExtraPools([
+                  {
+                    address: d.address,
+                    name: d.name || `${d.baseToken.symbol} / ${d.quoteToken.symbol}`,
+                    baseSymbol: d.baseToken.symbol,
+                    quoteSymbol: d.quoteToken.symbol,
+                    baseMint: d.baseToken.address,
+                    quoteMint: d.quoteToken.address,
+                    baseImageUrl: d.baseToken.imageUrl ?? undefined,
+                    coingeckoCoinId: d.baseToken.coingeckoCoinId ?? undefined,
+                    dexId: d.dexId || "solana",
+                    dexName: d.dexName || "Solana DEX",
+                    feeTierBps: d.feeTierBps || 25,
+                    priceUsd: d.priceUsd || 0,
+                    priceChange24h: d.priceChangePct?.h24 ?? 0,
+                    volume24hUsd: d.volumeUsd?.h24 ?? 0,
+                    reserveUsd: d.reserveUsd || 0,
+                    fdvUsd: d.fdvUsd ?? 0,
+                    buys24h: d.transactions?.h24?.buys ?? 0,
+                    sells24h: d.transactions?.h24?.sells ?? 0,
+                    poolCreatedAt: null,
+                    estimatedBaseApr: 0,
+                    healthScore: 80,
+                    healthLabel: "Strong",
+                    isSolPaired: d.quoteToken.symbol.toUpperCase() === "SOL",
+                    geckoTerminalUrl:
+                      d.geckoTerminalUrl ||
+                      `https://www.geckoterminal.com/solana/pools/${d.address}`,
+                    jupiterSwapUrl:
+                      d.jupiterSwapUrl || `https://jup.ag/swap/USDC-${d.baseToken.address}`,
+                  },
+                ]);
+                setActivePoolAddress(d.address);
+                applyWithLabel(d.baseToken.symbol);
+                return;
+              }
+            }
+          } catch {
+            // Fall through to symbol lookup below
+          }
+          if (cleanSym) {
+            const symMatch = pools.find(
+              (p) =>
+                p.baseSymbol.toUpperCase() === cleanSym &&
+                !(p.suspiciousFlags && p.suspiciousFlags.length > 0)
+            );
+            if (symMatch) {
+              setActivePoolAddress(symMatch.address);
+              applyWithLabel(symMatch.baseSymbol);
+              return;
+            }
+          }
+          setActivePoolAddress(cleanPool);
+          applyWithLabel(cleanSym || undefined);
+        })();
+        return;
+      }
+
+      if (cleanSym) {
+        const symMatch = pools.find(
+          (p) =>
+            p.baseSymbol.toUpperCase() === cleanSym &&
+            !(p.suspiciousFlags && p.suspiciousFlags.length > 0)
+        );
+        if (symMatch) {
+          setActivePoolAddress(symMatch.address);
+          applyWithLabel(symMatch.baseSymbol);
+          return;
+        }
+      }
+
+      applyWithLabel(activePool?.baseSymbol);
     },
-    [activePoolAddress, setActivePoolAddress, requestSwapAmountPrefill, t]
+    [
+      poolsByAddress,
+      pools,
+      activePool,
+      activePoolAddress,
+      registerExtraPools,
+      setActivePoolAddress,
+      requestSwapAmountPrefill,
+      t,
+    ]
   );
 
   // Open or focus a linked Multi-Step On-Chain Execution Flow tab from any GenUI Micro-App
@@ -1586,7 +1976,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   return (
     <div className="flex h-dvh w-screen flex-col overflow-hidden bg-surface-0 text-zinc-100">
       {/* Ultra-Clean 3-Zone Top Bar (44px) */}
-      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface-1 px-3">
+      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-1 px-2.5">
         {/* Zone 1 (Left): Brand + Coin Picker (⌘K) */}
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex shrink-0 items-center gap-1.5">
@@ -1622,12 +2012,15 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           )}
         </div>
 
-        {/* Zone 2 (Center HERO): Inline Quick-Ask / Generative UI Command Bar */}
-        <div className="flex min-w-0 flex-1 justify-center">
+        {/* Zone 2 (Center HERO): Inline Quick-Ask / Generative UI Command Bar + Slash Autocomplete */}
+        <div
+          ref={quickAskWrapRef}
+          className="relative flex min-w-0 flex-1 justify-center"
+        >
           <form
             data-testid="topbar-quick-ask"
             onSubmit={handleQuickAskSubmit}
-            className="flex h-8 w-full max-w-[540px] items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 pl-2.5 pr-1 transition focus-within:border-border-focus"
+            className="flex h-8 w-full max-w-[560px] items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 pl-2.5 pr-1 transition focus-within:border-border-focus"
           >
             <Sparkles
               className="h-3.5 w-3.5 shrink-0 text-accent"
@@ -1637,11 +2030,35 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               type="text"
               data-testid="topbar-quick-ask-input"
               value={quickAskInput}
-              onChange={(e) => setQuickAskInput(e.target.value)}
+              onFocus={() => setQuickAskFocused(true)}
+              onChange={(e) => {
+                setQuickAskInput(e.target.value);
+                setQuickAskSlashIdx(0);
+                setQuickAskFocused(true);
+              }}
+              onKeyDown={(e) => {
+                if (!isQuickAskSlash || quickAskSlashItems.length === 0) return;
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setQuickAskSlashIdx(
+                    (i) => (i + 1) % quickAskSlashItems.length
+                  );
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setQuickAskSlashIdx(
+                    (i) =>
+                      (i - 1 + quickAskSlashItems.length) %
+                      quickAskSlashItems.length
+                  );
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setQuickAskFocused(false);
+                }
+              }}
               disabled={aiRunning}
               placeholder={t(
-                "Hỏi AI nhanh hoặc gõ /compare, /whale...",
-                "Quick ask AI or type /compare, /whale..."
+                "Hỏi AI hoặc /compare, /whale",
+                "Ask AI or /compare, /whale"
               )}
               aria-label={t(
                 "Hỏi nhanh AI hoặc chạy lệnh Generative UI",
@@ -1664,6 +2081,62 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               )}
             </button>
           </form>
+
+          {quickAskFocused && isQuickAskSlash && (
+            <div
+              data-testid="topbar-slash-menu"
+              role="listbox"
+              aria-label={t("Lệnh nhanh DaNeon", "DaNeon slash commands")}
+              className="absolute top-[calc(100%+6px)] left-1/2 z-[120] w-full max-w-[560px] -translate-x-1/2 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-1.5 shadow-2xl"
+            >
+              <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+                {t("Lệnh nhanh DaNeon (Enter để chạy)", "DaNeon Slash Commands (Enter to run)")}
+              </div>
+              {quickAskSlashItems.length === 0 ? (
+                <div className="px-2.5 py-2 text-xs text-zinc-400">
+                  {t(
+                    "Thử /compare $SOL $ETH $JUP, /whale $SOL, /save, /load hoặc /reset",
+                    "Try /compare $SOL $ETH $JUP, /whale $SOL, /save, /load, or /reset"
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  {quickAskSlashItems.map((item, idx) => {
+                    const selected = idx === quickAskSlashIdx;
+                    return (
+                      <button
+                        key={item.command}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onMouseDown={(ev) => {
+                          ev.preventDefault();
+                          executeQuickAskSlashItem(item);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs transition ${
+                          selected
+                            ? "bg-surface-3 text-white"
+                            : "text-zinc-300 hover:bg-surface-3/70 hover:text-white"
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="shrink-0 rounded border border-border-focus/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent">
+                            {item.command}
+                          </span>
+                          <span className="truncate">
+                            {locale === "vi" ? item.labelVi : item.labelEn}
+                          </span>
+                        </div>
+                        <span className="hidden shrink-0 font-mono text-[11px] text-zinc-500 sm:inline">
+                          {item.example}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Zone 3 (Right): VI | EN | Wallet | ✨ AI Toggle */}
@@ -1710,7 +2183,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           </div>
 
           <DemoAccountButton
-            hasConnectedWallet={wallet?.mode === "connected"}
+            hasConnectedWallet={Boolean(wallet?.address)}
             onSwitchToLiveWallet={() => setWalletOpen(true)}
             onOpenPortfolioTab={handleOpenPortfolioTab}
           />
@@ -1721,6 +2194,21 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             onOpenChange={setWalletOpen}
             onWalletChange={(next) => {
               setWallet(next);
+              try {
+                if (next?.mode === "watch" && next.address) {
+                  window.localStorage.setItem(
+                    WATCH_WALLET_STORAGE_KEY,
+                    JSON.stringify({
+                      address: next.address,
+                      walletName: next.walletName,
+                    })
+                  );
+                } else if (!next) {
+                  window.localStorage.removeItem(WATCH_WALLET_STORAGE_KEY);
+                }
+              } catch {
+                // Ignore storage errors
+              }
               if (next?.mode === "connected") {
                 setTradingMode("real");
               }
@@ -1758,11 +2246,11 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </div>
       </header>
 
-      {/* Dismissible <1024px Desktop-Recommended Banner */}
-      {!viewportBannerDismissed && (
+      {/* Dismissible <960px Desktop-Recommended Banner (never mounted at >=960px / 1280px / 1440px) */}
+      {isNarrowViewport && !viewportBannerDismissed && (
         <div
           role="status"
-          className="hidden max-[1023px]:flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5 text-[11px] text-zinc-200"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5 text-[11px] text-zinc-200"
         >
           <div className="flex min-w-0 items-center gap-2">
             <Monitor className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
@@ -1885,7 +2373,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           </a>
         </div>
         <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-zinc-500">
-          <span>Solana Mainnet · Jupiter v6</span>
+          <span>Solana Mainnet · Jupiter</span>
           <span aria-hidden="true" className="hidden text-zinc-700 md:inline">
             |
           </span>

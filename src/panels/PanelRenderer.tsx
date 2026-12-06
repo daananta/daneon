@@ -26,7 +26,7 @@ export interface PanelRendererProps {
   onEvolveGenUi?: (nodeId: string) => void;
   onFocusNode?: (nodeId: string) => void;
   onOpenExecutionFlow?: (nodeId: string) => void;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
   onRunPrompt?: (prompt: string) => void;
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;

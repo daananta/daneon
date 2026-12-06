@@ -358,6 +358,25 @@ dialog.daneon-dialog::backdrop {
   flex-shrink: 0;
 }
 
+.dockview-theme-daneon .dv-tabs-overflow-container {
+  max-width: 240px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background-color: var(--surface-2);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  z-index: 120;
+  transform: translateX(-140px);
+}
+
+.dockview-theme-daneon .dv-tabs-overflow-container .dv-tab {
+  max-width: 100%;
+  height: 30px;
+  margin: 0;
+  border-radius: 0;
+  border: none;
+  padding: 0 10px;
+}
+
 .dockview-theme-daneon .dv-groupview.dv-active-group {
   outline: none;
 }

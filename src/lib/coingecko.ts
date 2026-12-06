@@ -543,8 +543,17 @@ export async function fetchSolanaPools(
       });
       return { pools, source };
     }
+
+    // Explicit search queries with 0 matches must return an authentic empty result,
+    // NEVER unrelated stale fallback mock pools!
+    if (cleanQuery.length >= 2) {
+      return { pools: [], source };
+    }
   } catch {
-    // Fall through to resilient snapshot if upstream API is momentarily unreachable
+    if (cleanQuery.length >= 2) {
+      return { pools: [], source: "fallback" };
+    }
+    // Fall through to resilient snapshot if upstream API is momentarily unreachable on preset browse
   }
 
   return { pools: FALLBACK_SOLANA_POOLS, source: "fallback" };

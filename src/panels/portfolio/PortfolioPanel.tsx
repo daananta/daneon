@@ -11,6 +11,7 @@ import {
 import {
   ArrowUpRight,
   BarChart2,
+  Download,
   ExternalLink,
   Loader2,
   PieChart as PieChartIcon,
@@ -69,7 +70,6 @@ function formatUsdExact(val: number): string {
 
 function formatPositionPrice(val: number): string {
   if (!Number.isFinite(val) || val <= 0) return "—";
-  if (val < 0.0001) return "<$0.0001";
   return formatTokenPrice(val);
 }
 
@@ -115,6 +115,52 @@ export function PortfolioPanel({
     tradingMode === "real" && Boolean(walletPortfolio) ? "live" : "demo"
   );
   const [sellingMint, setSellingMint] = useState<string | null>(null);
+  const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null);
+
+  const handleExportOrdersCsv = () => {
+    if (paperWallet.trades.length === 0) return;
+    const header = [
+      "Timestamp",
+      "Side",
+      "InAmount",
+      "InSymbol",
+      "OutAmount",
+      "OutSymbol",
+      "NotionalUSD",
+      "RealizedPnLUSD",
+      "PriceImpactPct",
+      "Route",
+      "SimulatedSlot",
+      "ComputeUnits",
+    ];
+    const rows = paperWallet.trades.map((tr) => [
+      tr.timestamp,
+      tr.side.toUpperCase(),
+      String(tr.inAmountUi),
+      tr.inSymbol,
+      String(tr.outAmountUi),
+      tr.outSymbol,
+      tr.notionalUsd.toFixed(2),
+      typeof tr.realizedPnlUsd === "number" ? tr.realizedPnlUsd.toFixed(2) : "",
+      tr.priceImpactPct.toFixed(4),
+      `"${(tr.routeLabels.join(" -> ") || "Jupiter Direct").replace(/"/g, '""')}"`,
+      tr.mainnetSlot !== null ? String(tr.mainnetSlot) : "",
+      tr.unitsConsumed !== null ? String(tr.unitsConsumed) : "",
+    ]);
+    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `daneon-demo-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success(
+      t("Đã xuất lịch sử lệnh ra tệp CSV", "Exported order history to CSV")
+    );
+  };
 
   const poolAddressByMint = useMemo(() => {
     const map: Record<string, string> = {};
@@ -442,7 +488,7 @@ export function PortfolioPanel({
               className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
             >
               <RotateCcw className="h-3 w-3" aria-hidden="true" />
-              <span className="hidden @xl:inline">{t("Đặt lại $1K", "Reset $1K")}</span>
+              <span className="hidden @md:inline">{t("Đặt lại", "Reset")}</span>
             </button>
           )}
           <button
@@ -595,9 +641,9 @@ export function PortfolioPanel({
 
               {/* KPI 4: Concentration & Portfolio Risk */}
               <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
-                <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-zinc-400">
-                  <span className="truncate">
-                    {t("Rủi ro tập trung", "Risk Level")}
+                <div className="flex items-center justify-between gap-1.5 text-[11px] font-medium text-zinc-400">
+                  <span className="whitespace-nowrap">
+                    {t("Mức rủi ro", "Risk Level")}
                   </span>
                   <span
                     className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] font-semibold ${riskBadgeMeta.pill}`}
@@ -620,11 +666,11 @@ export function PortfolioPanel({
             </div>
 
             {/* Row 2: Visual Asset Allocation (Donut Chart + Group Stacked Bar) */}
-            <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+            <div className="grid grid-cols-1 gap-3 @4xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
               {/* Left: Asset Allocation Donut Chart + Exact % Legend */}
               <div
                 data-testid="portfolio-donut-card"
-                className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3"
+                className="@container/donut rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3"
               >
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-zinc-100">
@@ -643,9 +689,9 @@ export function PortfolioPanel({
                     {t("Chưa có tài sản nào.", "No holdings to display.")}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 items-center gap-3 @md:grid-cols-[176px_minmax(0,1fr)]">
-                    <div className="relative mx-auto h-[176px] w-[176px]">
-                      <ResponsiveContainer width="100%" height={176} minWidth={1}>
+                  <div className="grid grid-cols-1 items-center gap-3 @[420px]/donut:grid-cols-[164px_minmax(0,1fr)]">
+                    <div className="relative mx-auto h-[164px] w-[164px]">
+                      <ResponsiveContainer width="100%" height={164} minWidth={1}>
                         <PieChart>
                           <Pie
                             data={donutRows}
@@ -653,8 +699,8 @@ export function PortfolioPanel({
                             nameKey="symbol"
                             cx="50%"
                             cy="50%"
-                            innerRadius={52}
-                            outerRadius={78}
+                            innerRadius={48}
+                            outerRadius={74}
                             paddingAngle={donutRows.length > 1 ? 2 : 0}
                             stroke="none"
                             isAnimationActive={false}
@@ -692,26 +738,26 @@ export function PortfolioPanel({
                       </div>
                     </div>
 
-                    {/* Crisp Per-Asset Breakdown Legend */}
+                    {/* Crisp Per-Asset Breakdown Legend — zero overlap at every container width */}
                     <div
                       data-testid="portfolio-donut-legend"
-                      className="daneon-scroll max-h-[188px] space-y-1.5 overflow-y-auto pr-1"
+                      className="daneon-scroll min-w-0 max-h-[188px] space-y-1.5 overflow-y-auto pr-0.5"
                     >
                       {donutRows.map((row) => (
                         <div
                           key={row.mint}
-                          className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-1 px-2.5 py-1.5 text-xs"
+                          className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-1 px-2 py-1.5 text-xs"
                         >
-                          <div className="flex min-w-0 items-center gap-1.5">
+                          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
                             <span
                               className="h-2.5 w-2.5 shrink-0 rounded-full"
                               style={{ backgroundColor: row.color }}
                               aria-hidden="true"
                             />
-                            <span className="shrink-0 font-semibold text-zinc-100">
+                            <span className="truncate font-semibold text-zinc-100">
                               {row.symbol}
                             </span>
-                            <span className="hidden shrink-0 rounded bg-surface-2 px-1 py-0.2 text-[10px] text-zinc-400 @2xl:inline">
+                            <span className="hidden shrink-0 rounded bg-surface-2 px-1 py-0.2 text-[10px] text-zinc-400 @[520px]/donut:inline">
                               {groupShortTag(row.group)}
                             </span>
                           </div>
@@ -721,7 +767,7 @@ export function PortfolioPanel({
                                 ? formatUsdCompact(row.valueUsd)
                                 : formatUsdExact(row.valueUsd)}
                             </span>
-                            <span className="w-11 text-right font-semibold text-zinc-300">
+                            <span className="w-10 text-right font-semibold text-zinc-300">
                               {row.weightPct.toFixed(1)}%
                             </span>
                           </div>
@@ -847,26 +893,31 @@ export function PortfolioPanel({
                   {t("Giá cập nhật trực tiếp theo thị trường", "Live market prices synced")}
                 </span>
               </div>
-              <div className="overflow-x-auto daneon-scroll">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label={t("Bảng vị thế chi tiết", "Detailed positions table")}
+                className="overflow-x-auto daneon-scroll"
+              >
                 <table className="w-full border-collapse text-left font-mono text-[11px] tabular-nums">
                   <thead className="bg-surface-1 font-sans text-[10.5px] uppercase text-zinc-400">
                     <tr className="border-b border-border">
-                      <th scope="col" className="whitespace-nowrap px-3 py-2 font-medium">
+                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 font-medium">
                         {t("Tài sản", "Asset")}
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
+                      <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         {t("Số lượng", "Qty")}
                       </th>
-                      <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[680px]:table-cell">
-                        {t("Giá vốn TB", "Avg Entry")}
+                      <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[860px]:table-cell">
+                        {t("Giá vốn", "Avg Entry")}
                       </th>
                       <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
-                        {t("Giá hiện tại", "Price")}
+                        {t("Giá", "Price")}
                       </th>
                       <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
-                        {t("Giá trị ($)", "Value")}
+                        {t("Giá trị", "Value")}
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
+                      <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[760px]:table-cell">
                         {t("Tỷ trọng", "Weight")}
                       </th>
                       <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
@@ -897,8 +948,8 @@ export function PortfolioPanel({
                           data-testid={`portfolio-pos-row-${row.symbol}`}
                           className="transition-colors hover:bg-surface-2/50"
                         >
-                          <td className="whitespace-nowrap px-3 py-2">
-                            <div className="flex items-center gap-2">
+                          <td className="whitespace-nowrap px-2.5 py-2">
+                            <div className="flex items-center gap-1.5">
                               <span
                                 className="h-2.5 w-2.5 shrink-0 rounded-full"
                                 style={{ backgroundColor: row.color }}
@@ -907,7 +958,7 @@ export function PortfolioPanel({
                               <span className="font-semibold text-zinc-100">
                                 {row.symbol}
                               </span>
-                              <span className="rounded bg-surface-2 px-1 py-0.2 font-sans text-[10px] text-zinc-400">
+                              <span className="hidden rounded bg-surface-2 px-1 py-0.2 font-sans text-[10px] text-zinc-400 @[640px]:inline">
                                 {groupShortTag(row.group)}
                               </span>
                               {row.tokenProgram === "token-2022" && (
@@ -917,39 +968,47 @@ export function PortfolioPanel({
                               )}
                             </div>
                           </td>
-                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-200">
+                          <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-200">
                             {row.amount.toLocaleString("en-US", {
-                              maximumFractionDigits: row.amount >= 100 ? 2 : 5,
+                              maximumFractionDigits: row.amount >= 100 ? 2 : 4,
                             })}
                           </td>
-                          <td className="hidden whitespace-nowrap px-2 py-2 text-right text-zinc-400 @[680px]:table-cell">
+                          <td className="hidden whitespace-nowrap px-2 py-2 text-right text-zinc-400 @[860px]:table-cell">
                             {row.avgEntryPriceUsd !== null
                               ? formatPositionPrice(row.avgEntryPriceUsd)
                               : "—"}
                           </td>
                           <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
-                            {formatPositionPrice(row.livePriceUsd)}
+                            <div>{formatPositionPrice(row.livePriceUsd)}</div>
+                            {row.avgEntryPriceUsd !== null && row.group !== "stable" && (
+                              <div className="text-[10px] text-zinc-500 @[860px]:hidden">
+                                {t("Vốn", "Avg")} {formatPositionPrice(row.avgEntryPriceUsd)}
+                              </div>
+                            )}
                           </td>
                           <td className="whitespace-nowrap px-2 py-2 text-right font-semibold text-zinc-100">
-                            {formatUsdExact(row.valueUsd)}
+                            <div>{formatUsdExact(row.valueUsd)}</div>
+                            <div className="text-[10px] font-normal text-zinc-500 @[760px]:hidden">
+                              {row.weightPct.toFixed(1)}%
+                            </div>
                           </td>
-                          <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-300">
+                          <td className="hidden whitespace-nowrap px-2 py-2 text-right text-zinc-300 @[760px]:table-cell">
                             {row.weightPct.toFixed(1)}%
                           </td>
                           <td className={`whitespace-nowrap px-2 py-2 text-right font-medium ${pnlTone}`}>
                             {pnlVal !== null && row.group !== "stable" ? (
-                              <span>
-                                {formatSignedUsd(pnlVal)}{" "}
-                                <span className="text-[10.5px] opacity-85">
-                                  ({formatSignedPct(pnlPct ?? 0)})
-                                </span>
-                              </span>
+                              <div>
+                                <div>{formatSignedUsd(pnlVal)}</div>
+                                <div className="text-[10px] opacity-85">
+                                  {formatSignedPct(pnlPct ?? 0)}
+                                </div>
+                              </div>
                             ) : (
                               "—"
                             )}
                           </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-right font-sans">
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                          <td className="whitespace-nowrap px-2.5 py-2 text-right font-sans">
+                            <div className="inline-flex items-center justify-end gap-1">
                               {row.group !== "stable" && (
                                 <button
                                   type="button"
@@ -960,10 +1019,10 @@ export function PortfolioPanel({
                                       row.symbol
                                     )
                                   }
-                                  className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                                  className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
                                 >
-                                  <BarChart2 className="h-3 w-3" aria-hidden="true" />
-                                  <span>{t("Mở Chart", "Chart")}</span>
+                                  <BarChart2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>{t("Chart", "Chart")}</span>
                                 </button>
                               )}
                               {row.canSellDemo && (
@@ -972,7 +1031,7 @@ export function PortfolioPanel({
                                   data-testid={`portfolio-sell-${row.symbol}`}
                                   disabled={Boolean(sellingMint)}
                                   onClick={() => void handleQuickDemoSell(row)}
-                                  className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-down/40 bg-down/10 px-2 text-[11px] font-semibold text-down transition-colors hover:bg-down/20 disabled:opacity-50"
+                                  className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-down/40 bg-down/10 px-1.5 text-[11px] font-semibold text-down transition-colors hover:bg-down/20 disabled:opacity-50"
                                 >
                                   {isSelling && (
                                     <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -1001,9 +1060,25 @@ export function PortfolioPanel({
                   {sourceMode === "demo" ? ` (${paperWallet.trades.length})` : ""}
                 </span>
                 {sourceMode === "demo" ? (
-                  <span className="font-mono text-[10.5px] text-zinc-400">
-                    Jupiter v1 · Solana Mainnet Slot & CU
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="hidden font-mono text-[10.5px] text-zinc-400 @[560px]:inline">
+                      {t(
+                        "Jupiter · Mô phỏng Mainnet (Dry-Run)",
+                        "Jupiter · Simulated Mainnet Dry-Run"
+                      )}
+                    </span>
+                    {paperWallet.trades.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="portfolio-export-csv-btn"
+                        onClick={handleExportOrdersCsv}
+                        className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+                      >
+                        <Download className="h-3 w-3" aria-hidden="true" />
+                        <span>CSV</span>
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   walletAddress && (
                     <a
@@ -1047,7 +1122,12 @@ export function PortfolioPanel({
                   )}
                 </div>
               ) : (
-                <div className="overflow-x-auto daneon-scroll">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label={t("Bảng lịch sử giao dịch", "Recent order history table")}
+                  className="overflow-x-auto daneon-scroll"
+                >
                   <table className="w-full border-collapse text-left font-mono text-[11px] tabular-nums">
                     <thead className="bg-surface-1 font-sans text-[10.5px] uppercase text-zinc-400">
                       <tr className="border-b border-border">
@@ -1063,91 +1143,114 @@ export function PortfolioPanel({
                         <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
                           {t("Giá trị", "Notional")}
                         </th>
-                        <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
-                          {t("Tuyến Jupiter", "Route")}
+                        <th scope="col" className="hidden whitespace-nowrap px-2 py-2 font-medium @[720px]:table-cell">
+                          {t("Tuyến", "Route")}
                         </th>
-                        <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
+                        <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[820px]:table-cell">
                           {t("Trượt", "Impact")}
                         </th>
                         <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
-                          {t("Mainnet Slot", "Mainnet Slot")}
+                          {t("Mô phỏng Slot", "Sim Slot")}
                         </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
-                      {paperWallet.trades.slice(0, 20).map((tr: PaperTradeRecord) => (
-                        <tr
-                          key={tr.id}
-                          className="transition-colors hover:bg-surface-2/50"
-                        >
-                          <td className="whitespace-nowrap px-2.5 py-2 text-zinc-400">
-                            {formatOrderTime(tr.timestamp)}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2 font-sans">
-                            <span
-                              className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                                tr.side === "buy"
-                                  ? "border-up/35 bg-up/10 text-up"
-                                  : "border-down/35 bg-down/10 text-down"
-                              }`}
-                            >
-                              {tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2 text-zinc-200">
-                            <span>
-                              {tr.inAmountUi.toLocaleString("en-US", {
-                                maximumFractionDigits: tr.inSymbol === "USDC" ? 2 : 4,
-                              })}{" "}
-                              {tr.inSymbol} →{" "}
-                              <strong className="text-zinc-50">
-                                {tr.outAmountUi.toLocaleString("en-US", {
-                                  maximumFractionDigits: tr.outSymbol === "USDC" ? 2 : 4,
-                                })}{" "}
-                                {tr.outSymbol}
-                              </strong>
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
-                            <div>{formatUsdExact(tr.notionalUsd)}</div>
-                            {typeof tr.realizedPnlUsd === "number" && (
-                              <div
-                                className={`text-[10px] ${
-                                  tr.realizedPnlUsd >= 0 ? "text-up" : "text-down"
+                      {paperWallet.trades.slice(0, 20).map((tr: PaperTradeRecord) => {
+                        const isExpanded = expandedTradeId === tr.id;
+                        const routeStr =
+                          tr.routeLabels.length > 0
+                            ? tr.routeLabels.slice(0, 2).join(" → ")
+                            : "Jupiter Direct";
+                        return (
+                          <tr
+                            key={tr.id}
+                            onClick={() =>
+                              setExpandedTradeId((cur) => (cur === tr.id ? null : tr.id))
+                            }
+                            title={t(
+                              "Nhấn để xem chi tiết biên lai lệnh mô phỏng",
+                              "Click to toggle simulated order receipt details"
+                            )}
+                            className="cursor-pointer transition-colors hover:bg-surface-2/60"
+                          >
+                            <td className="whitespace-nowrap px-2.5 py-2 text-zinc-400">
+                              <div>{formatOrderTime(tr.timestamp)}</div>
+                              {isExpanded && (
+                                <div className="mt-0.5 text-[10px] text-zinc-500">
+                                  {t("Lệnh Demo (ảo)", "Paper fill")}
+                                </div>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2 font-sans">
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  tr.side === "buy"
+                                    ? "border-up/35 bg-up/10 text-up"
+                                    : "border-down/35 bg-down/10 text-down"
                                 }`}
                               >
-                                PnL {formatSignedUsd(tr.realizedPnlUsd)}
+                                {tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2 text-zinc-200">
+                              <div>
+                                {tr.inAmountUi.toLocaleString("en-US", {
+                                  maximumFractionDigits: tr.inSymbol === "USDC" ? 2 : 4,
+                                })}{" "}
+                                {tr.inSymbol} →{" "}
+                                <strong className="text-zinc-50">
+                                  {tr.outAmountUi.toLocaleString("en-US", {
+                                    maximumFractionDigits: tr.outSymbol === "USDC" ? 2 : 4,
+                                  })}{" "}
+                                  {tr.outSymbol}
+                                </strong>
                               </div>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2 font-sans text-zinc-300">
-                            {tr.routeLabels.length > 0
-                              ? tr.routeLabels.slice(0, 2).join(" → ")
-                              : "Jupiter Direct"}
-                          </td>
-                          <td
-                            className={`whitespace-nowrap px-2 py-2 text-right ${
-                              tr.priceImpactPct >= 1
-                                ? "text-amber-300"
-                                : "text-zinc-300"
-                            }`}
-                          >
-                            {tr.priceImpactPct.toFixed(2)}%
-                          </td>
-                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-300">
-                            <div>
-                              {tr.mainnetSlot !== null
-                                ? `#${tr.mainnetSlot.toLocaleString("en-US")}`
-                                : "Mainnet"}
-                            </div>
-                            {tr.unitsConsumed !== null && (
-                              <div className="text-[10px] text-accent">
-                                {tr.unitsConsumed.toLocaleString("en-US")} CU
+                              {isExpanded && (
+                                <div className="mt-0.5 font-sans text-[10px] text-zinc-400">
+                                  {routeStr} · {t("Trượt", "Impact")}{" "}
+                                  {tr.priceImpactPct.toFixed(2)}%
+                                </div>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
+                              <div>{formatUsdExact(tr.notionalUsd)}</div>
+                              {typeof tr.realizedPnlUsd === "number" && (
+                                <div
+                                  className={`text-[10px] ${
+                                    tr.realizedPnlUsd >= 0 ? "text-up" : "text-down"
+                                  }`}
+                                >
+                                  PnL {formatSignedUsd(tr.realizedPnlUsd)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="hidden max-w-[140px] truncate whitespace-nowrap px-2 py-2 font-sans text-zinc-300 @[720px]:table-cell">
+                              {routeStr}
+                            </td>
+                            <td
+                              className={`hidden whitespace-nowrap px-2 py-2 text-right @[820px]:table-cell ${
+                                tr.priceImpactPct >= 1
+                                  ? "text-amber-300"
+                                  : "text-zinc-300"
+                              }`}
+                            >
+                              {tr.priceImpactPct.toFixed(2)}%
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-300">
+                              <div>
+                                {tr.mainnetSlot !== null
+                                  ? `#${tr.mainnetSlot.toLocaleString("en-US")}`
+                                  : t("Mô phỏng", "Dry-Run")}
                               </div>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                              {tr.unitsConsumed !== null && (
+                                <div className="text-[10px] text-accent">
+                                  {tr.unitsConsumed.toLocaleString("en-US")} CU
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

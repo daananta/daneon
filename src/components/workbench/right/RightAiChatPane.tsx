@@ -31,11 +31,13 @@ import {
   type ParsedSlashCommand,
 } from "@/lib/commands";
 import { useLanguage } from "@/lib/i18n";
+import { getMintTickSnapshot } from "@/lib/live-tick-hub";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import { PanelState } from "@/components/ui/PanelState";
 import { UiTooltip } from "@/components/ui/Tooltip";
 
 const HARNESS_SESSION_STORAGE_KEY = "daneon_harness_session_v1";
+const AI_CHAT_TURNS_STORAGE_KEY = "daneon_ai_chat_turns_v1";
 
 const GENUI_MODIFICATION_PROMPT_RE =
   /thêm\s+(thanh\s+trượt|cột|biến|cảnh\s+báo|kịch\s+bản|biểu\s+đồ|chỉ\s+số|kpi|dòng|slider)|chỉnh\s+sửa|sửa\b|cập\s+nhật|đổi\s+(tỷ\s+lệ|công\s+thức|mặc\s+định|sang)|\b(add\s+(slider|input|column|alert|scenario|chart|kpi|variable)|update|modify|edit|evolve)\b/i;
@@ -145,7 +147,7 @@ function formatToolPillLabel(step: AgentToolStep): string {
     return "Solana RPC";
   }
   if (tool.includes("jupiter") || tool.includes("swap")) {
-    return "Jupiter v6";
+    return "Jupiter Swap";
   }
   return label || step.tool;
 }
@@ -250,7 +252,8 @@ export function RightAiChatPane({
     onTurnsCountChangeRef.current?.(turns.length);
   }, [turns.length]);
 
-  // Hydrate persistent Agent Harness sessionId from sessionStorage asynchronously (SSR-safe)
+  // Hydrate persistent Agent Harness sessionId & recent AI chat turns asynchronously (SSR-safe)
+  const hydratedChatRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve().then(() => {
@@ -265,11 +268,52 @@ export function RightAiChatPane({
       } catch {
         // Ignore sessionStorage restrictions
       }
+      try {
+        const rawTurns = window.localStorage.getItem(AI_CHAT_TURNS_STORAGE_KEY);
+        if (rawTurns) {
+          const parsed = JSON.parse(rawTurns);
+          if (Array.isArray(parsed)) {
+            const validTurns = parsed.filter(
+              (item): item is PlannerTurn =>
+                Boolean(item) &&
+                typeof item === "object" &&
+                typeof item.id === "string" &&
+                (item.role === "user" || item.role === "assistant") &&
+                typeof item.text === "string" &&
+                typeof item.timestamp === "string"
+            );
+            if (validTurns.length > 0) {
+              turnSeqRef.current = validTurns.length + 10;
+              setTurns(validTurns.slice(-16));
+            }
+          }
+        }
+      } catch {
+        // Ignore localStorage restrictions
+      }
+      hydratedChatRef.current = true;
     });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Persist AI chat turns to localStorage so reload never wipes active conversation
+  useEffect(() => {
+    if (!hydratedChatRef.current) return;
+    try {
+      if (turns.length === 0) {
+        window.localStorage.removeItem(AI_CHAT_TURNS_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          AI_CHAT_TURNS_STORAGE_KEY,
+          JSON.stringify(turns.slice(-16))
+        );
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [turns]);
 
   const persistSessionId = useCallback((nextId: string) => {
     const clean = nextId.trim();
@@ -411,9 +455,18 @@ export function RightAiChatPane({
       };
 
       const storeSnap = useWorkbenchStore.getState();
+      const livePriceMap: Record<string, number> = {};
+      for (const pos of Object.values(storeSnap.paperWallet.positions)) {
+        if (!pos?.mint) continue;
+        const tick = getMintTickSnapshot(pos.mint);
+        if (tick.priceUsd !== null && tick.priceUsd > 0) {
+          livePriceMap[pos.mint] = tick.priceUsd;
+        }
+      }
       const demoPortfolio = buildDemoWalletPortfolioSnapshot(
         storeSnap.paperWallet,
-        storeSnap.pools
+        storeSnap.pools,
+        livePriceMap
       );
 
       const res = await fetch("/api/whiteboard-plan", {
@@ -423,6 +476,7 @@ export function RightAiChatPane({
           prompt,
           currentGraph: sanitizedGraph,
           activePoolAddress: activePoolRef.current || undefined,
+          locale: localeRef.current,
           conversationHistory,
           sessionId: sessionIdRef.current || undefined,
           walletAddress: walletAddressRef.current || undefined,

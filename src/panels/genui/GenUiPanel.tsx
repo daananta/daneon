@@ -18,6 +18,10 @@ import {
   evaluateGenUiApp,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
+import {
+  localizeGenUiSpecForLocale,
+  localizeGenUiTitle,
+} from "@/lib/genui/localize-spec";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
 import type { SolanaPool } from "@/lib/types";
@@ -32,7 +36,7 @@ export interface GenUiPanelProps {
   onResetValues?: () => void;
   onEvolveGenUi?: () => void;
   onOpenExecutionFlow?: () => void;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
   headerActions?: React.ReactNode;
 }
 
@@ -58,10 +62,18 @@ export function GenUiPanel({
   onApplyAmountToSwap,
   headerActions,
 }: GenUiPanelProps) {
-  const { t } = useLanguage();
-  const effectiveSpec = useMemo(
+  const { locale, t } = useLanguage();
+  const baseSpec = useMemo(
     () => spec ?? buildLeverageLpCashflowFallbackSpec(pool),
     [spec, pool]
+  );
+  const effectiveSpec = useMemo(
+    () => localizeGenUiSpecForLocale(baseSpec, locale),
+    [baseSpec, locale]
+  );
+  const localizedTitle = useMemo(
+    () => localizeGenUiTitle(title, locale),
+    [title, locale]
   );
 
   const liveTick = useLiveMintTick(pool?.baseMint ?? null);
@@ -132,6 +144,11 @@ export function GenUiPanel({
     return list;
   }, [pool, t]);
 
+  const swapTargetSymbol =
+    effectiveSpec.swapTargetSymbol || livePool?.baseSymbol || undefined;
+  const swapTargetPoolAddress =
+    effectiveSpec.swapTargetPoolAddress || livePool?.address || undefined;
+
   return (
     <div
       data-panel-mode={mode}
@@ -148,7 +165,7 @@ export function GenUiPanel({
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           </span>
           <h3 className="hidden min-w-0 truncate text-sm font-semibold tracking-tight text-zinc-100 @[520px]:block">
-            {title}
+            {localizedTitle}
           </h3>
           <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @4xl:inline-block">
             {effectiveSpec.badge}
@@ -165,8 +182,8 @@ export function GenUiPanel({
           {onApplyAmountToSwap && primaryCapitalUsd !== null && (
             <UiTooltip
               content={t(
-                `Đẩy $${Math.round(primaryCapitalUsd).toLocaleString("en-US")} sang khung Hoán đổi Jupiter`,
-                `Push $${Math.round(primaryCapitalUsd).toLocaleString("en-US")} to Jupiter Swap`
+                `Đẩy $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}${swapTargetSymbol ? ` mua ${swapTargetSymbol}` : ""} sang khung Hoán đổi Jupiter`,
+                `Push $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}${swapTargetSymbol ? ` ${swapTargetSymbol} buy` : ""} to Jupiter Swap`
               )}
             >
               <button
@@ -174,7 +191,11 @@ export function GenUiPanel({
                 data-testid="genui-apply-swap-btn"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onApplyAmountToSwap(primaryCapitalUsd, livePool?.address);
+                  onApplyAmountToSwap(
+                    primaryCapitalUsd,
+                    swapTargetPoolAddress,
+                    swapTargetSymbol
+                  );
                 }}
                 className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
               >
@@ -183,10 +204,7 @@ export function GenUiPanel({
                   aria-hidden="true"
                 />
                 <span className="whitespace-nowrap font-mono tabular-nums">
-                  {t(
-                    `Swap $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}`,
-                    `Swap $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}`
-                  )}
+                  {`Swap $${Math.round(primaryCapitalUsd).toLocaleString("en-US")}${swapTargetSymbol ? ` ${swapTargetSymbol}` : ""}`}
                 </span>
               </button>
             </UiTooltip>

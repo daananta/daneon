@@ -281,6 +281,8 @@ export async function POST(request: NextRequest) {
         ? body.walletAddress.trim().slice(0, 64)
         : null;
     const demoPortfolio = parseDemoPortfolio(body?.demoPortfolio);
+    const locale: "vi" | "en" | undefined =
+      body?.locale === "en" ? "en" : body?.locale === "vi" ? "vi" : undefined;
     const wantsStream = body?.stream === true;
 
     if (wantsStream) {
@@ -296,6 +298,7 @@ export async function POST(request: NextRequest) {
               prompt,
               currentGraph,
               activePoolAddress,
+              locale,
               sessionId,
               conversationHistory,
               walletAddress,
@@ -331,6 +334,7 @@ export async function POST(request: NextRequest) {
       prompt,
       currentGraph,
       activePoolAddress,
+      locale,
       sessionId,
       conversationHistory,
       walletAddress,

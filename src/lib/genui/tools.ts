@@ -162,10 +162,16 @@ export class AgentToolRunner {
   private stepSeq = 0;
   private onTrace?: (step: AgentToolStep) => void;
   public readonly sessionId?: string;
+  private readonly isVi: boolean;
 
-  constructor(onTrace?: (step: AgentToolStep) => void, sessionId?: string) {
+  constructor(
+    onTrace?: (step: AgentToolStep) => void,
+    sessionId?: string,
+    locale: "vi" | "en" = "en",
+  ) {
     this.onTrace = onTrace;
     this.sessionId = sessionId;
+    this.isVi = locale === "vi";
   }
 
   private startStep(tool: string, label: string): AgentToolStep {
@@ -201,9 +207,13 @@ export class AgentToolRunner {
 
     const step = this.startStep(
       "search_coingecko_pools",
-      cleanQuery
-        ? `CoinGecko Pro: Searching Solana pools for ${cleanQuery}`
-        : `CoinGecko Pro: Scanning ${preset} Solana pools`
+      this.isVi
+        ? cleanQuery
+          ? `CoinGecko Pro: Đang tìm pool Solana cho ${cleanQuery}`
+          : `CoinGecko Pro: Đang quét nhóm pool ${preset}`
+        : cleanQuery
+          ? `CoinGecko Pro: Searching Solana pools for ${cleanQuery}`
+          : `CoinGecko Pro: Scanning ${preset} Solana pools`
     );
 
     let pools: SolanaPool[] = [];
@@ -286,7 +296,9 @@ export class AgentToolRunner {
     const symbol = (args.symbol || this.evidence.primaryPool?.baseSymbol || "TOKEN").trim();
     const step = this.startStep(
       "inspect_token_and_onchain_risk",
-      `Solana RPC + CoinGecko X-Ray: Auditing ${symbol} bytecode, Token-2022 & whale tape`
+      this.isVi
+        ? `Solana RPC + CoinGecko: Kiểm tra bytecode ${symbol}, Token-2022 & ví cá voi`
+        : `Solana RPC + CoinGecko X-Ray: Auditing ${symbol} bytecode, Token-2022 & whale tape`
     );
 
     const [coingecko, onChain] = await Promise.all([
@@ -394,7 +406,9 @@ export class AgentToolRunner {
 
     const step = this.startStep(
       "check_jupiter_execution",
-      `Jupiter v1 Live Quote: Simulating ${formatUsdCompact(amountUsd)} swap & AMM slippage`
+      this.isVi
+        ? `Báo giá Jupiter: Mô phỏng lệnh ${formatUsdCompact(amountUsd)} & trượt giá AMM`
+        : `Jupiter Live Quote: Simulating ${formatUsdCompact(amountUsd)} swap & AMM slippage`
     );
 
     const bundle = await fetchJupiterLiveQuote({
@@ -477,7 +491,9 @@ export class AgentToolRunner {
 
     const step = this.startStep(
       "analyze_ohlcv_volatility_90d",
-      "CoinGecko Pro OHLCV: Computing 90d volatility, VaR95 & calibrated CLMM range"
+      this.isVi
+        ? "CoinGecko Pro OHLCV: Tính biến động 90 ngày, VaR95 & biên khung CLMM"
+        : "CoinGecko Pro OHLCV: Computing 90d volatility, VaR95 & calibrated CLMM range"
     );
 
     const { candles, source } = await fetchPoolOhlcv90d(args.poolAddress, spot);
@@ -512,7 +528,9 @@ export class AgentToolRunner {
     const capitalUsd = Math.max(250, Math.round(args.capitalUsd ?? 3_000));
     const step = this.startStep(
       "scan_multi_pool_strategies",
-      "CoinGecko Pro + Jupiter: Scanning Crypto & RWA Solana pools with 90d OHLCV"
+      this.isVi
+        ? "CoinGecko Pro + Jupiter: Quét đa pool Crypto & RWA cùng nến 90 ngày"
+        : "CoinGecko Pro + Jupiter: Scanning Crypto & RWA Solana pools with 90d OHLCV"
     );
 
     const [topRes, rwaRes] = await Promise.all([
@@ -719,7 +737,9 @@ export class AgentToolRunner {
 
     const step = this.startStep(
       "audit_wallet_surgery",
-      `Solana RPC + CoinGecko Pro + Jupiter: Auditing ${targetLabel} holdings, Token-2022 & exit slippage`,
+      this.isVi
+        ? `Solana RPC + Jupiter: Phẫu thuật ${targetLabel}, Token-2022 & trượt giá thoát lệnh`
+        : `Solana RPC + CoinGecko Pro + Jupiter: Auditing ${targetLabel} holdings, Token-2022 & exit slippage`,
     );
 
     const report = await runWalletSurgeryAudit({
@@ -748,7 +768,9 @@ export class AgentToolRunner {
   runQuantMath(args: QuantMathInput): Record<string, unknown> {
     const step = this.startStep(
       "compute_quant_math",
-      `Quant Math Engine: Computing exact ${args.mode} financial formulas`,
+      this.isVi
+        ? `Bộ máy Toán Định lượng: Tính chính xác công thức ${args.mode}`
+        : `Quant Math Engine: Computing exact ${args.mode} financial formulas`,
     );
     const enriched: QuantMathInput = {
       ...args,
@@ -790,7 +812,9 @@ export class AgentToolRunner {
   } {
     const step = this.startStep(
       "verify_formula_spec",
-      "AST Math Verifier: Running 5-stage boundary & %-scale audit",
+      this.isVi
+        ? "Kiểm chứng AST Toán học: Quét 5 bước biên & tỷ lệ %"
+        : "AST Math Verifier: Running 5-stage boundary & %-scale audit",
     );
     const normalized = parseAndNormalizeGenUiAppSpec(rawSpec);
     if (!normalized) {

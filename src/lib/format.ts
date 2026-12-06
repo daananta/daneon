@@ -8,6 +8,15 @@ export function formatUsdCompact(value: number): string {
   return `${sign}$${abs.toFixed(2)}`;
 }
 
+const SUBSCRIPT_DIGITS = ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉"] as const;
+
+function toSubscriptNumber(n: number): string {
+  return String(n)
+    .split("")
+    .map((ch) => SUBSCRIPT_DIGITS[Number(ch)] ?? ch)
+    .join("");
+}
+
 export function formatTokenPrice(price: number): string {
   if (!Number.isFinite(price) || price <= 0) return "$0.00";
   if (price >= 1000) {
@@ -18,8 +27,16 @@ export function formatTokenPrice(price: number): string {
   }
   if (price >= 1) return `$${price.toFixed(2)}`;
   if (price >= 0.01) return `$${price.toFixed(4)}`;
-  if (price >= 0.00001) return `$${price.toFixed(6)}`;
-  return "<$0.00001";
+  if (price >= 0.0001) return `$${price.toFixed(6)}`;
+  // DexScreener / Birdeye subscript-zero formatting for micro-priced tokens (e.g. BONK: $0.0₅842)
+  const exp = price.toExponential(3); // e.g. "1.423e-5"
+  const [mantissaRaw, expRaw] = exp.split("e-");
+  const zeroCount = expRaw ? Math.max(0, Number(expRaw) - 1) : 0;
+  const sigDigits = (mantissaRaw ?? "").replace(".", "").replace(/0+$/, "") || "0";
+  if (zeroCount >= 4 && zeroCount <= 12) {
+    return `$0.0${toSubscriptNumber(zeroCount)}${sigDigits.slice(0, 4)}`;
+  }
+  return `$${price.toPrecision(4)}`;
 }
 
 export function formatSignedPct(value: number): string {

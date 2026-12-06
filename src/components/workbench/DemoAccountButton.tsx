@@ -94,7 +94,10 @@ export function DemoAccountButton({
         onClick={() => {
           setTradingMode("demo");
           toast.success(
-            t("Đã bật chế độ Demo ($1,000)", "Demo Mode enabled ($1,000)")
+            t(
+              `Đã bật chế độ Demo (${equityLabel})`,
+              `Demo Mode enabled (${equityLabel})`
+            )
           );
         }}
         title={t(
@@ -189,7 +192,7 @@ export function DemoAccountButton({
             <span>
               {t(
                 `${stats.positions.length} vị thế · ${paperWallet.trades.length} lệnh`,
-                `${stats.positions.length} positions · ${paperWallet.trades.length} orders`
+                `${stats.positions.length} ${stats.positions.length === 1 ? "position" : "positions"} · ${paperWallet.trades.length} ${paperWallet.trades.length === 1 ? "order" : "orders"}`
               )}
             </span>
             <span className="font-mono text-zinc-500">
@@ -232,9 +235,10 @@ export function DemoAccountButton({
               type="button"
               data-testid="topbar-switch-live"
               onClick={() => {
-                setTradingMode("real");
                 setOpen(false);
-                if (!hasConnectedWallet) {
+                if (hasConnectedWallet) {
+                  setTradingMode("real");
+                } else {
                   onSwitchToLiveWallet();
                 }
               }}

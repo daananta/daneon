@@ -401,6 +401,9 @@ export function TradingViewChart({
   const loadingOlderRef = useRef(false);
   const hasMoreHistoryRef = useRef(true);
   const shouldResetViewportRef = useRef(true);
+  const allowScrollbackAfterMsRef = useRef(0);
+  const scaleModeRef = useRef<ScaleMode>(scaleMode);
+  const autoScaleActiveRef = useRef<boolean>(autoScaleActive);
   const prependRestoreRef = useRef<{
     addedCount: number;
     from: number;
@@ -443,6 +446,14 @@ export function TradingViewChart({
   useEffect(() => {
     spotPriceRef.current = spotPrice;
   }, [spotPrice]);
+
+  useEffect(() => {
+    scaleModeRef.current = scaleMode;
+  }, [scaleMode]);
+
+  useEffect(() => {
+    autoScaleActiveRef.current = autoScaleActive;
+  }, [autoScaleActive]);
 
   // Escape exits fullscreen only when not drafting or editing a selected drawing
   useEffect(() => {
@@ -561,6 +572,7 @@ export function TradingViewChart({
             : rawClean;
 
         setCandles(finalCandles);
+        allowScrollbackAfterMsRef.current = Date.now() + 900;
         lastBarRef.current =
           finalCandles.length > 0 ? finalCandles[finalCandles.length - 1] : null;
         setFetchedAtMs(Date.now());
@@ -703,7 +715,7 @@ export function TradingViewChart({
       },
       rightPriceScale: {
         borderColor: CHART_TOKENS.border,
-        scaleMargins: { top: 0.16, bottom: 0.22 },
+        scaleMargins: { top: 0.21, bottom: 0.22 },
       },
       timeScale: {
         borderColor: CHART_TOKENS.border,
@@ -759,7 +771,9 @@ export function TradingViewChart({
       if (
         !disposed &&
         range &&
-        range.from < 35 &&
+        range.from < 20 &&
+        !shouldResetViewportRef.current &&
+        Date.now() >= allowScrollbackAfterMsRef.current &&
         !loadingOlderRef.current &&
         hasMoreHistoryRef.current &&
         candlesRef.current.length >= 15
@@ -1146,12 +1160,30 @@ export function TradingViewChart({
         axisLabelVisible: false,
         title: "",
       });
-      const rsiPane = chart.panes()[1];
-      if (rsiPane) {
-        rsiPane.setHeight(92);
+      const panes = chart.panes();
+      const mainPane = panes[0];
+      const rsiPane = panes[1];
+      if (mainPane && rsiPane) {
+        mainPane.setStretchFactor(3.4);
+        rsiPane.setStretchFactor(1);
+        const totalChartH = Math.max(containerRef.current?.clientHeight ?? 360, 220);
+        const targetRsiH = Math.max(68, Math.min(110, Math.round(totalChartH * 0.22)));
+        rsiPane.setHeight(targetRsiH);
       }
       rsiSeriesRef.current = rsiSeries;
     }
+
+    // Re-apply active price scale mode on Pane 0 after series rebuild so % / log never resets silently
+    const activeScaleMode =
+      scaleModeRef.current === "log"
+        ? PriceScaleMode.Logarithmic
+        : scaleModeRef.current === "percentage"
+          ? PriceScaleMode.Percentage
+          : PriceScaleMode.Normal;
+    chart.priceScale("right", 0).applyOptions({
+      mode: activeScaleMode,
+      autoScale: autoScaleActiveRef.current,
+    });
 
     if (candles.length > 0) {
       const prependRestore = prependRestoreRef.current;
@@ -1494,8 +1526,16 @@ export function TradingViewChart({
   const activeError = externalError || fetchError;
   const effectiveUpdatedAt = updatedAt ?? liveTick.updatedAt ?? fetchedAtMs;
   const showDrawingRail = isFullscreen || (!compact && rootWidth >= 480);
-  const isNarrowToolbar = !isFullscreen && rootWidth < 680;
-  const hideLiveCountdown = !isFullscreen && rootWidth < 520;
+  const isNarrowToolbar = !isFullscreen && rootWidth < 740;
+  const isCompactStyleMenu = !isFullscreen && rootWidth < 640;
+  const hideLiveCountdown = !isFullscreen && rootWidth < 680;
+  const isNarrowLegend = !isFullscreen && stageWidth < 520;
+
+  const cycleChartStyle = () => {
+    const order: ChartStyle[] = ["candles", "hollow", "line", "area"];
+    const nextIdx = (order.indexOf(chartStyle) + 1) % order.length;
+    setChartStyle(order[nextIdx]);
+  };
 
   const overlayToggles: Array<{
     key: string;
@@ -1565,8 +1605,8 @@ export function TradingViewChart({
       }
     >
       {/* Top Pro Chart Toolbar */}
-      <div className="flex h-8 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-border bg-surface-1 px-2.5">
-        <div className="nodrag nopan daneon-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+      <div className="flex h-8 shrink-0 items-center justify-between gap-1 overflow-hidden border-b border-border bg-surface-1 px-2">
+        <div className="nodrag nopan flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
           {/* Timeframes: 1s | 1m | 5m | 15m | 1H | 4H | 1D */}
           <div className="flex shrink-0 items-center gap-0.5">
             {TIMEFRAMES.map((tf) => {
@@ -1580,7 +1620,9 @@ export function TradingViewChart({
                     setActiveRange(null);
                     setTimeframe(tf.value);
                   }}
-                  className={`rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  className={`rounded-[var(--radius-control)] ${
+                    isCompactStyleMenu ? "px-1" : "px-1.5"
+                  } py-0.5 text-[11px] font-medium transition-colors ${
                     active
                       ? "bg-accent/15 text-accent"
                       : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
@@ -1594,65 +1636,91 @@ export function TradingViewChart({
 
           <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
 
-          {/* Chart Style Switcher: Candles | Hollow | Line | Area */}
-          <div className="flex shrink-0 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5">
-            <UiTooltip content={t("Nến đặc", "Candles")}>
+          {/* Chart Style Switcher: Compact cycle button when narrow (<640px), full 4-mode toggle when wide */}
+          {isCompactStyleMenu ? (
+            <UiTooltip
+              content={t(
+                "Đổi kiểu biểu đồ (Nến / Rỗng / Đường / Vùng)",
+                "Cycle chart style (Candles / Hollow / Line / Area)"
+              )}
+            >
               <button
                 type="button"
-                onClick={() => setChartStyle("candles")}
-                aria-label={t("Nến đặc", "Candles")}
-                className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
-                  chartStyle === "candles"
-                    ? "bg-surface-3 text-accent"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
+                onClick={cycleChartStyle}
+                aria-label={t("Đổi kiểu biểu đồ", "Cycle chart style")}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 text-accent transition-colors hover:border-border-focus hover:bg-surface-2"
               >
-                <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
+                {chartStyle === "candles" ? (
+                  <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : chartStyle === "hollow" ? (
+                  <HollowCandlesIcon className="h-3.5 w-3.5" />
+                ) : chartStyle === "line" ? (
+                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
               </button>
             </UiTooltip>
-            <UiTooltip content={t("Nến rỗng", "Hollow Candles")}>
-              <button
-                type="button"
-                onClick={() => setChartStyle("hollow")}
-                aria-label={t("Nến rỗng", "Hollow Candles")}
-                className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
-                  chartStyle === "hollow"
-                    ? "bg-surface-3 text-accent"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
-              >
-                <HollowCandlesIcon className="h-3.5 w-3.5" />
-              </button>
-            </UiTooltip>
-            <UiTooltip content={t("Biểu đồ đường", "Line")}>
-              <button
-                type="button"
-                onClick={() => setChartStyle("line")}
-                aria-label={t("Biểu đồ đường", "Line")}
-                className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
-                  chartStyle === "line"
-                    ? "bg-surface-3 text-accent"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
-              >
-                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </UiTooltip>
-            <UiTooltip content={t("Biểu đồ vùng", "Area")}>
-              <button
-                type="button"
-                onClick={() => setChartStyle("area")}
-                aria-label={t("Biểu đồ vùng", "Area")}
-                className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
-                  chartStyle === "area"
-                    ? "bg-surface-3 text-accent"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
-              >
-                <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </UiTooltip>
-          </div>
+          ) : (
+            <div className="flex shrink-0 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5">
+              <UiTooltip content={t("Nến đặc", "Candles")}>
+                <button
+                  type="button"
+                  onClick={() => setChartStyle("candles")}
+                  aria-label={t("Nến đặc", "Candles")}
+                  className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
+                    chartStyle === "candles"
+                      ? "bg-surface-3 text-accent"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </UiTooltip>
+              <UiTooltip content={t("Nến rỗng", "Hollow Candles")}>
+                <button
+                  type="button"
+                  onClick={() => setChartStyle("hollow")}
+                  aria-label={t("Nến rỗng", "Hollow Candles")}
+                  className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
+                    chartStyle === "hollow"
+                      ? "bg-surface-3 text-accent"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  <HollowCandlesIcon className="h-3.5 w-3.5" />
+                </button>
+              </UiTooltip>
+              <UiTooltip content={t("Biểu đồ đường", "Line")}>
+                <button
+                  type="button"
+                  onClick={() => setChartStyle("line")}
+                  aria-label={t("Biểu đồ đường", "Line")}
+                  className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
+                    chartStyle === "line"
+                      ? "bg-surface-3 text-accent"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </UiTooltip>
+              <UiTooltip content={t("Biểu đồ vùng", "Area")}>
+                <button
+                  type="button"
+                  onClick={() => setChartStyle("area")}
+                  aria-label={t("Biểu đồ vùng", "Area")}
+                  className={`flex h-5 w-6 items-center justify-center rounded transition-colors ${
+                    chartStyle === "area"
+                      ? "bg-surface-3 text-accent"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </UiTooltip>
+            </div>
+          )}
 
           <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
 
@@ -1889,97 +1957,114 @@ export function TradingViewChart({
         )}
 
         <div className="group relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          {/* Live Floating OHLCV & Active Indicator Legend — strictly single-line & stops before right price axis */}
-          <div className="pointer-events-none absolute top-2 left-3 right-[76px] z-10 flex flex-nowrap items-center gap-x-2 overflow-hidden whitespace-nowrap font-mono text-[11px] tabular-nums">
-            <span className="shrink-0 font-sans text-xs font-semibold text-zinc-100">
-              {symbolLabel}
-            </span>
-            {dexLabel && (
-              <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-2/90 px-1.5 py-0.5 font-sans text-[11px] text-zinc-400">
-                {dexLabel}
+          {/* Live Floating OHLCV & Active Indicator Legend — crisp 2-line translucent pill so candles & digits never collide */}
+          <div className="pointer-events-none absolute top-1.5 left-2.5 right-[78px] z-10 flex w-fit max-w-[calc(100%-88px)] flex-col gap-0.5 rounded-[var(--radius-control)] bg-surface-1/80 px-1.5 py-0.5 font-mono text-[11px] tabular-nums backdrop-blur-[2px]">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="shrink-0 font-sans text-xs font-semibold text-zinc-100">
+                {symbolLabel}
               </span>
-            )}
-            {displayedCandle ? (
-              <>
-                <span className="shrink-0 text-zinc-500">
-                  O{" "}
-                  <span className="text-zinc-200">
-                    {formatAdaptivePrice(displayedCandle.open, pricePrecision)}
-                  </span>
+              {dexLabel && (
+                <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-2/90 px-1.5 py-0.2 font-sans text-[10.5px] text-zinc-400">
+                  {dexLabel}
                 </span>
-                <span className="shrink-0 text-zinc-500">
-                  H{" "}
-                  <span className="text-zinc-200">
-                    {formatAdaptivePrice(displayedCandle.high, pricePrecision)}
-                  </span>
-                </span>
-                <span className="shrink-0 text-zinc-500">
-                  L{" "}
-                  <span className="text-zinc-200">
-                    {formatAdaptivePrice(displayedCandle.low, pricePrecision)}
-                  </span>
-                </span>
-                <span className="shrink-0 text-zinc-500">
-                  C{" "}
-                  <span
-                    className={candleDeltaPct >= 0 ? "text-up" : "text-down"}
-                  >
-                    {formatAdaptivePrice(displayedCandle.close, pricePrecision)}
-                  </span>
-                </span>
-                <span
-                  className={`shrink-0 ${candleDeltaPct >= 0 ? "text-up" : "text-down"}`}
-                >
-                  ({formatSignedPct(candleDeltaPct)})
-                </span>
-                {displayedCandle.volume > 0 && (
+              )}
+              {displayedCandle ? (
+                <>
+                  {!isNarrowLegend && (
+                    <>
+                      <span className="shrink-0 text-zinc-500">
+                        O{" "}
+                        <span className="text-zinc-200">
+                          {formatAdaptivePrice(displayedCandle.open, pricePrecision)}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-zinc-500">
+                        H{" "}
+                        <span className="text-zinc-200">
+                          {formatAdaptivePrice(displayedCandle.high, pricePrecision)}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-zinc-500">
+                        L{" "}
+                        <span className="text-zinc-200">
+                          {formatAdaptivePrice(displayedCandle.low, pricePrecision)}
+                        </span>
+                      </span>
+                    </>
+                  )}
                   <span className="shrink-0 text-zinc-500">
-                    V{" "}
-                    <span className="text-zinc-300">
-                      {formatUsdCompact(displayedCandle.volume)}
+                    C{" "}
+                    <span
+                      className={candleDeltaPct >= 0 ? "text-up" : "text-down"}
+                    >
+                      {formatAdaptivePrice(displayedCandle.close, pricePrecision)}
                     </span>
                   </span>
-                )}
-                {showMa7 && activeMa7 !== undefined && (
-                  <span className="shrink-0 text-amber-400/90">
-                    MA7 {formatAdaptivePrice(activeMa7, pricePrecision)}
+                  <span
+                    className={`shrink-0 ${candleDeltaPct >= 0 ? "text-up" : "text-down"}`}
+                  >
+                    ({formatSignedPct(candleDeltaPct)})
                   </span>
-                )}
-                {showMa25 && activeMa25 !== undefined && (
-                  <span className="shrink-0 text-zinc-400">
-                    MA25 {formatAdaptivePrice(activeMa25, pricePrecision)}
-                  </span>
-                )}
-                {showEma20 && activeEma20 !== undefined && (
-                  <span className="shrink-0 text-accent">
-                    EMA20 {formatAdaptivePrice(activeEma20, pricePrecision)}
-                  </span>
-                )}
-                {showEma50 && activeEma50 !== undefined && (
-                  <span className="shrink-0 text-teal-300">
-                    EMA50 {formatAdaptivePrice(activeEma50, pricePrecision)}
-                  </span>
-                )}
-                {showVwap && activeVwap !== undefined && (
-                  <span className="shrink-0 text-yellow-300">
-                    VWAP {formatAdaptivePrice(activeVwap, pricePrecision)}
-                  </span>
-                )}
-                {showRsi && activeRsi14 !== undefined && (
-                  <span className="shrink-0 text-violet-300">
-                    RSI {activeRsi14.toFixed(1)}
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className="truncate font-sans text-[11px] text-zinc-500">
-                {loading
-                  ? t("Đang đồng bộ nến...", "Syncing candles...")
-                  : activeError
-                    ? t("Không thể tải dữ liệu nến", "Unable to load live candles")
-                    : t("Chọn pool để xem", "Select a pool")}
-              </span>
-            )}
+                  {displayedCandle.volume > 0 && (
+                    <span className="shrink-0 text-zinc-500">
+                      V{" "}
+                      <span className="text-zinc-300">
+                        {formatUsdCompact(displayedCandle.volume)}
+                      </span>
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="truncate font-sans text-[11px] text-zinc-500">
+                  {loading
+                    ? t("Đang đồng bộ nến...", "Syncing candles...")
+                    : activeError
+                      ? t("Không thể tải dữ liệu nến", "Unable to load live candles")
+                      : t("Chọn pool để xem", "Select a pool")}
+                </span>
+              )}
+            </div>
+
+            {displayedCandle &&
+              ((showMa7 && activeMa7 !== undefined) ||
+                (showMa25 && activeMa25 !== undefined) ||
+                (showEma20 && activeEma20 !== undefined) ||
+                (showEma50 && activeEma50 !== undefined) ||
+                (showVwap && activeVwap !== undefined) ||
+                (showRsi && activeRsi14 !== undefined)) && (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px]">
+                  {showMa7 && activeMa7 !== undefined && (
+                    <span className="shrink-0 text-amber-400/90">
+                      MA7 {formatAdaptivePrice(activeMa7, pricePrecision)}
+                    </span>
+                  )}
+                  {showMa25 && activeMa25 !== undefined && (
+                    <span className="shrink-0 text-zinc-400">
+                      MA25 {formatAdaptivePrice(activeMa25, pricePrecision)}
+                    </span>
+                  )}
+                  {showEma20 && activeEma20 !== undefined && (
+                    <span className="shrink-0 text-accent">
+                      EMA20 {formatAdaptivePrice(activeEma20, pricePrecision)}
+                    </span>
+                  )}
+                  {showEma50 && activeEma50 !== undefined && (
+                    <span className="shrink-0 text-teal-300">
+                      EMA50 {formatAdaptivePrice(activeEma50, pricePrecision)}
+                    </span>
+                  )}
+                  {showVwap && activeVwap !== undefined && (
+                    <span className="shrink-0 text-yellow-300">
+                      VWAP {formatAdaptivePrice(activeVwap, pricePrecision)}
+                    </span>
+                  )}
+                  {showRsi && activeRsi14 !== undefined && (
+                    <span className="shrink-0 text-violet-300">
+                      RSI {activeRsi14.toFixed(1)}
+                    </span>
+                  )}
+                </div>
+              )}
           </div>
 
           {loadingOlder && (
@@ -2136,12 +2221,15 @@ export function TradingViewChart({
           <span className="h-3 w-px bg-border" />
           <button
             type="button"
-            onClick={() =>
+            data-testid="chart-scale-pct"
+            onClick={(e) => {
+              e.stopPropagation();
               setScaleMode((prev) =>
                 prev === "percentage" ? "normal" : "percentage"
-              )
-            }
+              );
+            }}
             aria-pressed={scaleMode === "percentage"}
+            title={t("Thang phần trăm (%)", "Percentage scale (%)")}
             className={`rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-[11px] font-medium transition-colors ${
               scaleMode === "percentage"
                 ? "bg-accent/15 text-accent"
@@ -2152,10 +2240,13 @@ export function TradingViewChart({
           </button>
           <button
             type="button"
-            onClick={() =>
-              setScaleMode((prev) => (prev === "log" ? "normal" : "log"))
-            }
+            data-testid="chart-scale-log"
+            onClick={(e) => {
+              e.stopPropagation();
+              setScaleMode((prev) => (prev === "log" ? "normal" : "log"));
+            }}
             aria-pressed={scaleMode === "log"}
+            title={t("Thang logarit", "Logarithmic scale")}
             className={`rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-[11px] font-medium transition-colors ${
               scaleMode === "log"
                 ? "bg-accent/15 text-accent"
@@ -2166,7 +2257,11 @@ export function TradingViewChart({
           </button>
           <button
             type="button"
-            onClick={handleAutoReset}
+            data-testid="chart-scale-auto"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleAutoReset();
+            }}
             className={`rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
               autoScaleActive && scaleMode === "normal"
                 ? "text-accent hover:bg-surface-2"

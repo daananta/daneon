@@ -25,6 +25,7 @@ import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types"
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import { useLanguage } from "@/lib/i18n";
+import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
 import { PanelState } from "@/components/ui/PanelState";
 import { TerminalHeaderStrip } from "@/components/terminal/TerminalHeaderStrip";
 import { TerminalRightStats } from "@/components/terminal/TerminalRightStats";
@@ -141,7 +142,7 @@ export interface DockviewWorkspaceProps {
   onTransformNewTabWithPrompt: (nodeId: string, prompt: string) => void;
   onOpenExecutionFlowForNode?: (genUiNodeId: string) => void;
   externalSwapAmount?: { amountUsd: number; seq: number } | null;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
   pendingAiNodeId?: string | null;
   aiRunning?: boolean;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
@@ -247,6 +248,10 @@ function localizeNodeTitle(
         : node.executionFlowConfig.titleEn;
     }
     return node.title || (isVi ? "Luồng thực thi" : "Execution Flow");
+  }
+
+  if (node.kind === "genui-app") {
+    return localizeGenUiTitle(node.title, locale);
   }
 
   return node.title;
@@ -503,6 +508,8 @@ export function DockviewWorkspace({
   const onHandleReadyRef = useRef(onHandleReady);
   const localeRef = useRef(locale);
   const graphNodesRef = useRef<WhiteboardNodeItem[]>(graph.nodes);
+  const hydrated = useWorkbenchStore((s) => s.hydrated);
+  const didRestoreSelectedAfterHydrationRef = useRef(false);
 
   const poolsByAddress = useMemo(
     () => new Map(pools.map((p) => [p.address, p])),
@@ -631,7 +638,7 @@ export function DockviewWorkspace({
         });
       api
         .getPanel(CORE_STATS_ID)
-        ?.group.api.setConstraints({ minimumWidth: 260 });
+        ?.group.api.setConstraints({ minimumWidth: 292 });
     } catch {
       // Ignore constraint errors on disposed groups
     }
@@ -797,7 +804,7 @@ export function DockviewWorkspace({
             title: statsTitle,
             position: { referencePanel: firstPanel, direction: "right" },
             initialWidth: statsW,
-            minimumWidth: 260,
+            minimumWidth: 292,
           });
 
           tradesPanel = api.addPanel({
@@ -847,7 +854,7 @@ export function DockviewWorkspace({
             title: statsTitle,
             position: { referencePanel: tradesPanel, direction: "right" },
             initialWidth: statsW,
-            minimumWidth: 260,
+            minimumWidth: 292,
           });
         }
 
@@ -1091,6 +1098,24 @@ export function DockviewWorkspace({
       } else {
         applyCoreConstraints(api);
         syncGroupHeaderState(api);
+        // Only sync active tab here once Zustand hydration has completed;
+        // otherwise wait for the post-hydration graph sync effect so we never clobber persisted selectedNodeId.
+        if (useWorkbenchStore.getState().hydrated) {
+          const storedSelected = useWorkbenchStore.getState().selectedNodeId;
+          const targetPanel = storedSelected
+            ? api.getPanel(dynamicPanelId(storedSelected))
+            : api.panels.find(
+                (p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX) && p.api.isActive
+              );
+          if (targetPanel) {
+            targetPanel.api.setActive();
+            const nid = extractNodeIdFromPanelId(targetPanel.id);
+            if (nid) {
+              onSelectNodeRef.current(nid);
+              syncTradesAutoCollapseForNode(api, nid);
+            }
+          }
+        }
       }
     };
 
@@ -1180,6 +1205,7 @@ export function DockviewWorkspace({
     // Activating a center panel selects that node cleanly & auto-collapses/restores bottom Trades pane
     const activeDisp = api.onDidActivePanelChange((ev) => {
       if (!ev?.panel) return;
+      if (!useWorkbenchStore.getState().hydrated) return;
       const curSelected = useWorkbenchStore.getState().selectedNodeId;
       const nodeId = extractNodeIdFromPanelId(ev.panel.id);
       if (nodeId) {
@@ -1187,6 +1213,19 @@ export function DockviewWorkspace({
           onSelectNodeRef.current(nodeId);
         }
         syncTradesAutoCollapseForNode(api, nodeId);
+        try {
+          const hasUtilities =
+            Boolean(api.getPanel(CORE_STATS_ID)) &&
+            Boolean(api.getPanel(CORE_TRADES_ID));
+          const hasCenter = api.panels.some((p) =>
+            p.id.startsWith(DYNAMIC_PANEL_PREFIX)
+          );
+          if (hasUtilities && hasCenter) {
+            writeDockLayoutV3(api.toJSON() as unknown as Record<string, unknown>);
+          }
+        } catch {
+          // Ignore transient serialization errors
+        }
       }
     });
 
@@ -1336,6 +1375,34 @@ export function DockviewWorkspace({
       suppressRemoveRef.current = false;
     }
 
+    // On the first post-hydration sync, restore the exact persisted selectedNodeId
+    // instead of blindly activating whichever node happened to be last in graph.nodes.
+    if (hydrated && !didRestoreSelectedAfterHydrationRef.current && graph.nodes.length > 0) {
+      didRestoreSelectedAfterHydrationRef.current = true;
+      const storedSelected = useWorkbenchStore.getState().selectedNodeId;
+      const preferredPanel =
+        (storedSelected ? api.getPanel(dynamicPanelId(storedSelected)) : null) ??
+        (lastAddedPanelId ? api.getPanel(lastAddedPanelId) : null) ??
+        api.panels.find((p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX) && p.api.isActive) ??
+        api.panels.find((p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX)) ??
+        null;
+
+      if (preferredPanel) {
+        preferredPanel.api.setActive();
+        const preferredNodeId = extractNodeIdFromPanelId(preferredPanel.id);
+        if (preferredNodeId) {
+          onSelectNodeRef.current(preferredNodeId);
+          applyCoreConstraints(api);
+          requestAnimationFrame(() => {
+            if (apiRef.current !== api) return;
+            syncTradesAutoCollapseForNode(api, preferredNodeId);
+            syncGroupHeaderState(api);
+          });
+        }
+      }
+      return;
+    }
+
     if (lastAddedPanelId) {
       const addedPanel = api.getPanel(lastAddedPanelId);
       addedPanel?.api.setActive();
@@ -1377,6 +1444,7 @@ export function DockviewWorkspace({
       }
     }
   }, [
+    hydrated,
     graph.nodes,
     locale,
     poolsByAddress,
@@ -1511,6 +1579,33 @@ export function DockviewWorkspace({
         );
       }
 
+      // Every coin chart tab in Dockview renders strictly ITS OWN pool — NEVER silently fall back to SOL/USDC
+      if (node.kind === "pool-root") {
+        const ownPool = node.poolAddress
+          ? poolsByAddress.get(node.poolAddress) ?? null
+          : activePool ?? pools[0] ?? null;
+        if (!ownPool) {
+          return (
+            <div className="h-full w-full p-3">
+              <PanelState
+                status="loading"
+                title={t(
+                  `Đang đồng bộ ${node.title}...`,
+                  `Syncing ${node.title}...`
+                )}
+              />
+            </div>
+          );
+        }
+        return (
+          <DockCoinChartPane
+            pool={ownPool}
+            isWatchlisted={isWatchlisted}
+            onToggleWatchlist={onToggleWatchlist}
+          />
+        );
+      }
+
       const resolvedPool =
         (node.poolAddress ? poolsByAddress.get(node.poolAddress) : null) ??
         activePool ??
@@ -1522,17 +1617,6 @@ export function DockviewWorkspace({
           <div className="h-full w-full p-3">
             <PanelState status="loading" />
           </div>
-        );
-      }
-
-      // Every coin chart tab in Dockview renders a crisp Chart pane (shared Right Verdict & Bottom Trades sync via activePool!)
-      if (node.kind === "pool-root") {
-        return (
-          <DockCoinChartPane
-            pool={resolvedPool}
-            isWatchlisted={isWatchlisted}
-            onToggleWatchlist={onToggleWatchlist}
-          />
         );
       }
 

@@ -218,6 +218,7 @@ export function buildWalletSurgeryPrompt(
 export function buildDemoWalletPortfolioSnapshot(
   paperWallet: PaperWalletState,
   pools: SolanaPool[],
+  livePricesByMint?: Record<string, number>,
 ): SolanaWalletPortfolio {
   const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
   const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -225,6 +226,13 @@ export function buildDemoWalletPortfolioSnapshot(
   for (const p of pools) {
     if (p.baseMint && p.priceUsd > 0 && !priceByMint.has(p.baseMint)) {
       priceByMint.set(p.baseMint, p.priceUsd);
+    }
+  }
+  if (livePricesByMint) {
+    for (const [mint, price] of Object.entries(livePricesByMint)) {
+      if (mint && Number.isFinite(price) && price > 0) {
+        priceByMint.set(mint, price);
+      }
     }
   }
 

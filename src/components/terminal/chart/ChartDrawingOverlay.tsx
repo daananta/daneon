@@ -78,13 +78,13 @@ export function ChartDrawingRail({
   ];
 
   const baseBtn =
-    "nodrag nopan inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] border transition-colors";
+    "nodrag nopan inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border transition-colors";
 
   return (
     <div
       role="toolbar"
       aria-label={t("Công cụ vẽ biểu đồ", "Chart drawing tools")}
-      className="flex w-9 shrink-0 flex-col items-center gap-1 border-r border-border bg-surface-1 py-1.5 select-none"
+      className="daneon-scroll flex w-9 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-border bg-surface-1 py-1 select-none"
     >
       {tools.map(({ id, label, Icon }) => {
         const isActive = activeTool === id;

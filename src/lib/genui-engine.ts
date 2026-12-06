@@ -461,6 +461,8 @@ export const GenUiAppSpecSchema = z.object({
   computed: z.array(GenUiComputedVarSchema).max(30).optional(),
   widgets: z.array(GenUiWidgetSpecSchema).min(1).max(12),
   notes: z.string().max(300).optional(),
+  swapTargetSymbol: z.string().min(1).max(20).optional(),
+  swapTargetPoolAddress: z.string().min(1).max(80).optional(),
   mathAudit: GenUiMathAuditSchema.optional(),
 });
 export type GenUiAppSpec = z.infer<typeof GenUiAppSpecSchema>;
@@ -899,6 +901,8 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     computed: computed?.length ? computed : undefined,
     widgets,
     notes: str(raw.notes).slice(0, 300) || undefined,
+    swapTargetSymbol: str(raw.swapTargetSymbol).slice(0, 20) || undefined,
+    swapTargetPoolAddress: str(raw.swapTargetPoolAddress).slice(0, 80) || undefined,
     ...(parsedAudit?.success ? { mathAudit: parsedAudit.data } : {}),
   });
   return parsed.success ? parsed.data : null;

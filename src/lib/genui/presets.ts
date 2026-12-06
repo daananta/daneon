@@ -359,7 +359,9 @@ export function buildWalletPortfolioStressSpec(
         title: isVi ? "Dự phóng Lãi/Lỗ & Phòng vệ Ví" : "Wallet Stress & Yield Projection",
         items: [
           { label: isVi ? "Lãi/Lỗ ròng có phòng vệ" : "Hedged Net PnL", formula: "netPnlUsd", format: "usd_signed", positiveWhen: "gt0" },
-          { label: isVi ? "Lãi/Lỗ ròng (VND)" : "Net PnL (VND)", formula: "netPnlVnd", format: "vnd", positiveWhen: "gt0" },
+          isVi
+            ? { label: "Lãi/Lỗ ròng (VND)", formula: "netPnlVnd", format: "vnd", positiveWhen: "gt0" }
+            : { label: "Hedged Return (%)", formula: "drawdownPct", format: "pct_signed", positiveWhen: "gt0" },
           { label: isVi ? "Giảm lỗ so với giữ Spot" : "Drawdown Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed", positiveWhen: "gt0" },
           { label: isVi ? "Phí LP dự kiến" : "LP Fee Yield", formula: "lpFeesUsd", format: "usd", positiveWhen: "gt0" },
         ],
@@ -1046,6 +1048,7 @@ export function buildQuickVerdictGenUiSpec(
         formula: "effectiveEntryUsd * (shockPct / 100) - slippageCostUsd",
       },
       { key: "shockPnlVnd", formula: "shockPnlUsd * usdToVnd" },
+      { key: "shockRoiPct", formula: "pct(shockPnlUsd, max(entryUsd, 1))" },
     ],
     widgets: [
       {
@@ -1112,7 +1115,7 @@ export function buildQuickVerdictGenUiSpec(
       },
       {
         type: "scenario-table",
-        title: isVi ? `Bảng sốc giá ${sym} (USD & VND)` : `${sym} Price Shock Matrix (USD & VND)`,
+        title: isVi ? `Bảng sốc giá ${sym} (USD & VND)` : `${sym} Price Shock Matrix`,
         rowVar: "shockPct",
         rowValues: [-30, -15, -5, 0, 15, 30],
         rowLabel: isVi ? "Biến động giá" : "Price Shock",
@@ -1129,18 +1132,25 @@ export function buildQuickVerdictGenUiSpec(
             format: "usd_signed",
             highlightNegative: true,
           },
-          {
-            label: isVi ? "Lời / Lỗ (VND)" : "Net PnL (VND)",
-            formula: "shockPnlVnd",
-            format: "vnd",
-            highlightNegative: true,
-          },
+          isVi
+            ? {
+                label: "Lời / Lỗ (VND)",
+                formula: "shockPnlVnd",
+                format: "vnd",
+                highlightNegative: true,
+              }
+            : {
+                label: "ROI (%)",
+                formula: "shockRoiPct",
+                format: "pct_signed",
+                highlightNegative: true,
+              },
         ],
       },
     ],
     notes: isVi
-      ? "Phán quyết 5 tiêu chí từ CoinGecko Pro, Solana RPC và trượt giá thực Jupiter v1."
-      : "5-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter v1 slippage.",
+      ? "Phán quyết 5 tiêu chí từ CoinGecko Pro, Solana RPC và trượt giá thực Jupiter (quy đổi tham khảo 1 USD ≈ 25,500 VND)."
+      : "5-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter slippage.",
   };
 
   return verifyAndAttachMathAudit(spec, resolvedPool, false, {
@@ -1555,13 +1565,14 @@ export function buildMultiPoolLossBudgetSpec(
 export interface BuildWalletSurgeryOptions {
   report: WalletSurgeryReport;
   pool?: SolanaPool | null;
+  rebalanceTargetPool?: SolanaPool | null;
   isVi?: boolean;
 }
 
 export function buildWalletSurgerySpec(
   options: BuildWalletSurgeryOptions,
 ): GenUiAppSpec {
-  const { report, pool = null, isVi = true } = options;
+  const { report, pool = null, rebalanceTargetPool = null, isVi = true } = options;
   const total0 = Math.max(1, Number(report.totalValueUsd.toFixed(2)));
   const r0 = Math.max(0, Number(report.riskyBeforeUsd.toFixed(2)));
   const g0 = Math.max(0, Number(report.goldBeforeUsd.toFixed(2)));
@@ -1664,12 +1675,18 @@ export function buildWalletSurgerySpec(
         { key: "crash30SavedUsd", formula: "afterCrash30LossUsd - beforeCrash30LossUsd" },
       ];
 
+  const swapTargetSym =
+    rebalanceTargetPool?.baseSymbol || (isStableTreasury ? "SOL" : "PAXG");
+  const swapTargetAddr = rebalanceTargetPool?.address || undefined;
+
   const spec: GenUiAppSpec = {
     version: "1.0",
     badge: isVi ? `Phẫu thuật Ví · ${report.label}` : `Wallet Surgery · ${report.label}`,
     subtitle: isVi
-      ? `Chẩn đoán ${report.tokenCount} token (${formatUsdCompact(total0)}) qua Solana RPC Token-2022 & Jupiter v1 · Mô phỏng tái cân bằng Trước → Sau`
-      : `Audited ${report.tokenCount} holdings (${formatUsdCompact(total0)}) via Solana RPC Token-2022 & Jupiter v1 · Before → After Rebalance`,
+      ? `Chẩn đoán ${report.tokenCount} token (${formatUsdCompact(total0)}) qua Solana RPC Token-2022 & Jupiter · Mô phỏng tái cân bằng Trước → Sau`
+      : `Audited ${report.tokenCount} holdings (${formatUsdCompact(total0)}) via Solana RPC Token-2022 & Jupiter · Before → After Rebalance`,
+    swapTargetSymbol: swapTargetSym,
+    ...(swapTargetAddr ? { swapTargetPoolAddress: swapTargetAddr } : {}),
     inputs: [
       {
         key: "rebalanceShiftPct",
@@ -1878,8 +1895,8 @@ export function buildWalletSurgerySpec(
       },
     ],
     notes: isVi
-      ? `Nguồn thật: ${report.source === "demo-wallet" ? "Ví Demo $1K" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter v1. Bấm nút Swap trên thanh tiêu đề để đẩy đúng lệnh tái cân bằng hiện tại sang khung Hoán đổi.`
-      : `Live sources: ${report.source === "demo-wallet" ? "Demo $1K Wallet" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter v1. Click Swap on header to push the live rebalance order.`,
+      ? `Nguồn thật: ${report.source === "demo-wallet" ? "Ví Demo $1K" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter. Bấm nút Swap ${swapTargetSym} trên thanh tiêu đề để đẩy đúng lệnh tái cân bằng sang khung Hoán đổi.`
+      : `Live sources: ${report.source === "demo-wallet" ? "Demo $1K Wallet" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter. Click Swap ${swapTargetSym} on the header to push this exact rebalance leg to Jupiter Swap.`,
   };
 
   return verifyAndAttachMathAudit(spec, pool);

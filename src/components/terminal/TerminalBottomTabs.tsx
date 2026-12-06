@@ -905,13 +905,7 @@ export function TerminalBottomTabs({
                             {formatCompactAmount(tokenAmount)}
                           </td>
                           <td className="relative whitespace-nowrap px-3 py-1.5 text-right">
-                            <div
-                              className={`pointer-events-none absolute inset-y-1 right-2 rounded-sm ${
-                                isBuy ? "bg-up/14" : "bg-down/14"
-                              }`}
-                              style={{ width: `calc(${barWidthPct}% - 12px)` }}
-                            />
-                            <span className="relative inline-flex items-center gap-1.5 pr-0.5 text-zinc-100">
+                            <span className="relative inline-flex items-center gap-1.5 text-zinc-100">
                               {trade.isWhale && (
                                 <span className="rounded bg-accent/15 px-1.5 py-0.5 font-sans text-[11px] font-medium text-accent">
                                   {t("Cá voi", "Whale")}
@@ -919,6 +913,13 @@ export function TerminalBottomTabs({
                               )}
                               {formatUsdCompact(trade.volumeUsd)}
                             </span>
+                            <div
+                              aria-hidden="true"
+                              className={`pointer-events-none absolute right-3 bottom-0.5 h-[2px] rounded-full ${
+                                isBuy ? "bg-up/55" : "bg-down/55"
+                              }`}
+                              style={{ width: `calc(${barWidthPct}% * 0.72)` }}
+                            />
                           </td>
                           <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
                             <div className="inline-flex items-center gap-1.5">
@@ -1096,8 +1097,13 @@ export function TerminalBottomTabs({
 
         {/* TAB 3: POOLS & MARKETS */}
         {activeTab === "pools" && (
-          <div className="flex h-full flex-col overflow-hidden">
-            <div className="daneon-scroll min-h-0 flex-1 overflow-auto">
+          <div className="@container/pools flex h-full flex-col overflow-hidden">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label={t("Bảng các pool DEX", "DEX pools table")}
+              className="daneon-scroll min-h-0 flex-1 overflow-auto"
+            >
               {visiblePools.length === 0 ? (
                 <div className="flex h-full items-center justify-center p-3">
                   <PanelState
@@ -1128,13 +1134,13 @@ export function TerminalBottomTabs({
                     <tr className="border-b border-border">
                       <th
                         scope="col"
-                        className="px-2.5 py-1.5 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                        className="px-2 py-1.5 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400"
                       >
                         {t("Cặp", "Pair")}
                       </th>
                       <th
                         scope="col"
-                        className="px-2 py-1.5 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                        className="hidden px-2 py-1.5 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400 @[640px]/pools:table-cell"
                       >
                         {t("Sàn", "DEX")}
                       </th>
@@ -1144,6 +1150,7 @@ export function TerminalBottomTabs({
                         direction={poolSort.dir}
                         onSort={() => togglePoolSort("feeTierBps")}
                         align="right"
+                        className="hidden @[760px]/pools:table-cell"
                       />
                       <SortableTh
                         label={t("Giá", "Price")}
@@ -1158,6 +1165,7 @@ export function TerminalBottomTabs({
                         direction={poolSort.dir}
                         onSort={() => togglePoolSort("priceChange24hPct")}
                         align="right"
+                        className="hidden @[580px]/pools:table-cell"
                       />
                       <SortableTh
                         label={t("KL 24h", "24h Vol")}
@@ -1179,10 +1187,11 @@ export function TerminalBottomTabs({
                         direction={poolSort.dir}
                         onSort={() => togglePoolSort("txns24h")}
                         align="right"
+                        className="hidden @[860px]/pools:table-cell"
                       />
                       <th
                         scope="col"
-                        className="px-2.5 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                        className="px-2 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
                       >
                         {t("Mở", "Action")}
                       </th>
@@ -1200,20 +1209,23 @@ export function TerminalBottomTabs({
                               : "hover:bg-surface-2/60"
                           }`}
                         >
-                          <td className="whitespace-nowrap px-2.5 py-1.5 font-sans font-medium text-zinc-100">
-                            {p.name}
+                          <td className="whitespace-nowrap px-2 py-1.5 font-sans font-medium text-zinc-100">
+                            <div className="leading-tight">{p.name}</div>
+                            <div className="text-[10px] font-normal text-zinc-500 @[640px]/pools:hidden">
+                              {p.dexName} · {(p.feeTierBps / 100).toFixed(2)}%
+                            </div>
                           </td>
-                          <td className="whitespace-nowrap px-2 py-1.5 font-sans text-zinc-400">
+                          <td className="hidden whitespace-nowrap px-2 py-1.5 font-sans text-zinc-400 @[640px]/pools:table-cell">
                             {p.dexName}
                           </td>
-                          <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-400">
+                          <td className="hidden whitespace-nowrap px-2 py-1.5 text-right text-zinc-400 @[760px]/pools:table-cell">
                             {(p.feeTierBps / 100).toFixed(2)}%
                           </td>
                           <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
                             {formatTokenPrice(p.priceUsd)}
                           </td>
                           <td
-                            className={`whitespace-nowrap px-2 py-1.5 text-right ${
+                            className={`hidden whitespace-nowrap px-2 py-1.5 text-right @[580px]/pools:table-cell ${
                               p.priceChange24hPct >= 0 ? "text-up" : "text-down"
                             }`}
                           >
@@ -1225,20 +1237,20 @@ export function TerminalBottomTabs({
                           <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
                             {formatUsdCompact(p.reserveUsd)}
                           </td>
-                          <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-400">
+                          <td className="hidden whitespace-nowrap px-2 py-1.5 text-right text-zinc-400 @[860px]/pools:table-cell">
                             {p.txns24h.toLocaleString("en-US")}
                           </td>
-                          <td className="whitespace-nowrap px-2.5 py-1.5 text-right font-sans">
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                          <td className="whitespace-nowrap px-2 py-1.5 text-right font-sans">
+                            <div className="inline-flex items-center justify-end gap-1">
                               {isActive ? (
-                                <span className="inline-flex items-center rounded-[var(--radius-control)] border border-border-focus bg-accent/12 px-2 py-0.5 text-[11px] font-medium text-accent">
+                                <span className="inline-flex items-center rounded-[var(--radius-control)] border border-border-focus bg-accent/12 px-1.5 py-0.5 text-[11px] font-medium text-accent">
                                   {t("Đang mở", "Active")}
                                 </span>
                               ) : (
                                 <button
                                   type="button"
                                   onClick={() => onSelectPoolAddress(p.address)}
-                                  className="nodrag nopan rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                                  className="nodrag nopan rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
                                 >
                                   {t("Chọn", "Open")}
                                 </button>
