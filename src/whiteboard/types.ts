@@ -1,7 +1,5 @@
 import type { ExecutionFlowConfig } from "@/lib/execution-flow";
 import type { GenUiAppSpec } from "@/lib/genui-engine";
-import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
-import type { SolanaPool } from "@/lib/types";
 
 export type WhiteboardNodeKind =
   | "pool-root"
@@ -98,37 +96,6 @@ export interface WhiteboardEdgeItem {
 export interface WhiteboardGraphState {
   nodes: WhiteboardNodeItem[];
   edges: WhiteboardEdgeItem[];
-}
-
-export type DemoFlowId = "genui-borrow" | "rwa-audit" | "multi-compare";
-
-export interface WhiteboardCanvasProps {
-  graph: WhiteboardGraphState;
-  pools: SolanaPool[];
-  selectedNodeId: string | null;
-  onSelectNode: (nodeId: string | null) => void;
-  onChangeGraph: (next: WhiteboardGraphState) => void;
-  onDropPool: (pool: SolanaPool, position?: { x: number; y: number }) => void;
-  onBranchFromNode: (nodeId: string) => void;
-  onRunPrompt?: (prompt: string) => void;
-  expandedChartNodeId?: string | null;
-  onExpandChartNode?: (nodeId: string) => void;
-  expandedGenUiNodeId?: string | null;
-  onExpandGenUiNode?: (nodeId: string) => void;
-  onLoadDemoFlow?: (flowId: DemoFlowId) => void;
-  onExportSnapshot?: () => void;
-  onToggleExpandNode?: (nodeId: string) => void;
-  focusNodeRequest?: { nodeId: string; seq: number } | null;
-  onEvolveGenUi?: (nodeId: string) => void;
-  walletAddress?: string | null;
-  walletProvider?: SolanaInjectedProvider | null;
-  onOpenWalletConnect?: () => void;
-  isWatchlisted?: (poolAddress: string) => boolean;
-  onToggleWatchlist?: (pool: SolanaPool) => void;
-  onSelectRelatedPool?: (poolAddress: string, name?: string) => void;
-  onSelectMarketCoin?: (symbol: string) => void;
-  onInspectWalletAddress?: (address: string) => void;
-  onOpenInGrid?: (nodeId: string) => void;
 }
 
 export {

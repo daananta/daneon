@@ -4,14 +4,13 @@ import { useEffect, useState } from "react";
 import { Plus, Sparkles, X } from "lucide-react";
 import type { WhiteboardGraphState } from "@/whiteboard/types";
 import type { ParsedSlashCommand } from "@/lib/commands";
-import type { RightSidebarTab } from "@/store/workbenchStore";
 import { useLanguage } from "@/lib/i18n";
 import {
   RightAiChatPane,
   type WhiteboardPlanResponse,
 } from "./RightAiChatPane";
 
-export type { RightSidebarTab, WhiteboardPlanResponse };
+export type { WhiteboardPlanResponse };
 
 export interface RightSidebarProps {
   open: boolean;

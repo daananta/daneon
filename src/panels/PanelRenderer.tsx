@@ -36,7 +36,7 @@ export interface PanelRendererProps {
   onSelectRelatedPool?: (poolAddress: string, name?: string) => void;
   onSelectMarketCoin?: (symbol: string) => void;
   onInspectWalletAddress?: (address: string) => void;
-  /** Optional Board-mode header actions injected by WhiteboardNodes */
+  /** Optional panel header actions */
   headerActions?: React.ReactNode;
   /** Optional Board-mode collapse handler for pool-root TerminalPanel */
   onCollapseToCompact?: () => void;

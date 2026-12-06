@@ -452,7 +452,7 @@ export function createDefaultCustomCalcConfig(
 }
 
 /**
- * Deterministic math solver for Bespoke `custom-calc` nodes (shared by WhiteboardNodes & RightInspector).
+ * Deterministic math solver for Bespoke `custom-calc` nodes.
  */
 export function evaluateCustomCalc(
   config: CustomCalcConfig,

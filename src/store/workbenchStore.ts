@@ -11,8 +11,6 @@ import {
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
 
-export type ViewMode = "tiling" | "board";
-export type RightSidebarTab = "chat" | "saved";
 export type TradingMode = "demo" | "real";
 
 export interface SavedWorkspaceRecord {
@@ -54,7 +52,6 @@ export interface LiveTradeRecord {
   timestamp: string;
 }
 
-export const VIEW_MODE_STORAGE_KEY = "daneon_view_mode_v1";
 export const DOCK_LAYOUT_STORAGE_KEY = "daneon_dock_layout_v1";
 export const GRAPH_STORAGE_KEY = "daneon_whiteboard_graph_v2";
 export const WATCHLIST_STORAGE_KEY = "daneon_watchlist_v1";
@@ -69,7 +66,6 @@ export const LIVE_TRADES_STORAGE_KEY = "daneon_live_trades_v1";
 const EMPTY_GRAPH: WhiteboardGraphState = { nodes: [], edges: [] };
 
 export interface WorkbenchStoreState {
-  viewMode: ViewMode;
   dockLayoutJson: Record<string, unknown> | null;
   graph: WhiteboardGraphState;
   selectedNodeId: string | null;
@@ -77,7 +73,6 @@ export interface WorkbenchStoreState {
   activePoolAddress: string;
   watchlist: string[];
   rightOpen: boolean;
-  rightTab: RightSidebarTab;
   savedWorkspaces: SavedWorkspaceRecord[];
   activeWorkspaceName: string;
   focusNodeRequest: FocusNodeRequest | null;
@@ -89,7 +84,6 @@ export interface WorkbenchStoreState {
   walletRefreshSeq: number;
   hydrated: boolean;
 
-  setViewMode: (mode: ViewMode) => void;
   setDockLayoutJson: (layout: Record<string, unknown> | null) => void;
   setGraph: (
     next: WhiteboardGraphState | ((prev: WhiteboardGraphState) => WhiteboardGraphState),
@@ -99,13 +93,11 @@ export interface WorkbenchStoreState {
     updater: Partial<WhiteboardNodeItem> | ((node: WhiteboardNodeItem) => WhiteboardNodeItem),
   ) => void;
   removeNode: (nodeId: string) => void;
-  resizeNode: (nodeId: string, width: number, height: number) => void;
   setSelectedNodeId: (nodeId: string | null) => void;
   setPools: (pools: SolanaPool[]) => void;
   setActivePoolAddress: (poolAddress: string) => void;
   toggleWatchlist: (poolAddress: string) => void;
   setRightOpen: (open: boolean) => void;
-  setRightTab: (tab: RightSidebarTab) => void;
   requestFocusNode: (nodeId: string) => void;
   requestSwapAmountPrefill: (amountUsd: number) => void;
   setTradingMode: (mode: TradingMode) => void;
@@ -173,7 +165,6 @@ function isValidWorkspaceRecord(v: unknown): v is SavedWorkspaceRecord {
 }
 
 export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
-  viewMode: "tiling",
   dockLayoutJson: null,
   graph: EMPTY_GRAPH,
   selectedNodeId: null,
@@ -181,7 +172,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   activePoolAddress: "",
   watchlist: [],
   rightOpen: false,
-  rightTab: "chat",
   savedWorkspaces: [],
   activeWorkspaceName: "",
   focusNodeRequest: null,
@@ -192,18 +182,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   coingeckoModeLabel: "CoinGecko API",
   walletRefreshSeq: 0,
   hydrated: false,
-
-  setViewMode: (mode) => {
-    set({ viewMode: mode });
-    const storage = getStorage();
-    if (storage) {
-      try {
-        storage.setItem(VIEW_MODE_STORAGE_KEY, mode);
-      } catch {
-        // Ignore storage write errors
-      }
-    }
-  },
 
   setDockLayoutJson: (layout) => {
     set({ dockLayoutJson: layout });
@@ -246,13 +224,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
       selectedNodeId: selectedNodeId === nodeId ? null : selectedNodeId,
     });
     writeStorageJson(GRAPH_STORAGE_KEY, nodes.length > 0 ? nextGraph : null);
-  },
-
-  resizeNode: (nodeId, width, height) => {
-    if (!Number.isFinite(width) || !Number.isFinite(height)) return;
-    const clampedW = Math.round(Math.min(2_400, Math.max(240, width)));
-    const clampedH = Math.round(Math.min(1_800, Math.max(120, height)));
-    get().updateNode(nodeId, { width: clampedW, height: clampedH });
   },
 
   setSelectedNodeId: (nodeId) => {
@@ -302,8 +273,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   },
 
   setRightOpen: (open) => set({ rightOpen: open }),
-
-  setRightTab: (tab) => set({ rightTab: tab }),
 
   requestFocusNode: (nodeId) => {
     const prevSeq = get().focusNodeRequest?.seq ?? 0;
@@ -379,10 +348,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     const patch: Partial<WorkbenchStoreState> = { hydrated: true };
 
     try {
-      const savedMode = storage.getItem(VIEW_MODE_STORAGE_KEY);
-      if (savedMode === "tiling" || savedMode === "board") {
-        patch.viewMode = savedMode;
-      }
       const savedTradingMode = storage.getItem(TRADING_MODE_STORAGE_KEY);
       if (savedTradingMode === "demo" || savedTradingMode === "real") {
         patch.tradingMode = savedTradingMode;

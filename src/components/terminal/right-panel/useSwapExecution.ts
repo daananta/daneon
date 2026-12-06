@@ -1,0 +1,768 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { VersionedTransaction } from "@solana/web3.js";
+import { toast } from "sonner";
+import { formatSignedUsd } from "@/lib/format";
+import { useLanguage } from "@/lib/i18n";
+import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
+import {
+  executePaperBuy,
+  executePaperSell,
+  type PaperPosition,
+  type PaperWalletState,
+} from "@/lib/paper-wallet";
+import type {
+  JupiterLiveQuote,
+  PreTradeVerdictSummary,
+} from "@/lib/solana-onchain";
+import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
+import type { PriorityFeeTier } from "@/lib/swap-utils";
+import type { LiveTradeRecord } from "@/store/workbenchStore";
+import {
+  normalizeSimulateReceipt,
+  rawAmountToUi,
+  SOL_MINT,
+  USDC_MINT,
+  type SwapStatusNotice,
+} from "./helpers";
+
+export interface UseSwapExecutionParams {
+  poolAddress: string;
+  baseMint: string;
+  baseSymbol: string;
+  quoteSymbol: string;
+  activeQuoteAsset: "USDC" | "SOL";
+  tradeSide: "buy" | "sell";
+  isBuySide: boolean;
+  quoteScopeKey: string;
+  simScopeKey: string;
+  activeInputMint: string;
+  activeOutputMint: string;
+  activeAmountRaw: string;
+  activeInputAmountUi: number;
+  activeOutputDecimals: number;
+  resolvedBaseDecimals: number;
+  parsedBuyAmount: number;
+  parsedSellAmount: number;
+  slippageBps: number;
+  priorityFeeTier: PriorityFeeTier;
+  jitoMev: boolean;
+  canSimulateSwap: boolean;
+  intelPendingForBuy: boolean;
+  verdictTier: PreTradeVerdictSummary["level"];
+  dangerConfirmKey: string;
+  paperDangerConfirmScope: string | null;
+  setPaperDangerConfirmScope: (scope: string | null) => void;
+  jupiterQuote: JupiterLiveQuote | null;
+  solPriceUsd: number;
+  activeLivePriceUsd: number;
+  walletAddress: string | null;
+  walletProvider: SolanaInjectedProvider | null;
+  paperWallet: PaperWalletState;
+  heldActivePosition: PaperPosition | null;
+  setPaperWallet: (next: PaperWalletState) => void;
+  recordLiveTrade: (trade: LiveTradeRecord) => void;
+  requestWalletRefresh: () => void;
+  onClearSellInput: () => void;
+}
+
+export function useSwapExecution({
+  poolAddress,
+  baseMint,
+  baseSymbol,
+  quoteSymbol,
+  activeQuoteAsset,
+  tradeSide,
+  isBuySide,
+  quoteScopeKey,
+  simScopeKey,
+  activeInputMint,
+  activeOutputMint,
+  activeAmountRaw,
+  activeInputAmountUi,
+  activeOutputDecimals,
+  resolvedBaseDecimals,
+  parsedBuyAmount,
+  parsedSellAmount,
+  slippageBps,
+  priorityFeeTier,
+  jitoMev,
+  canSimulateSwap,
+  intelPendingForBuy,
+  verdictTier,
+  dangerConfirmKey,
+  paperDangerConfirmScope,
+  setPaperDangerConfirmScope,
+  jupiterQuote,
+  solPriceUsd,
+  activeLivePriceUsd,
+  walletAddress,
+  walletProvider,
+  paperWallet,
+  heldActivePosition,
+  setPaperWallet,
+  recordLiveTrade,
+  requestWalletRefresh,
+  onClearSellInput,
+}: UseSwapExecutionParams) {
+  const { t } = useLanguage();
+
+  const [paperExecuting, setPaperExecuting] = useState(false);
+  const [swapSigning, setSwapSigning] = useState(false);
+  const [swapStatusState, setSwapStatusState] = useState<
+    ({ key: string } & SwapStatusNotice) | null
+  >(null);
+
+  const [simLoadingKey, setSimLoadingKey] = useState<string | null>(null);
+  const [simResultState, setSimResultState] = useState<{
+    key: string;
+    data: JupiterSimulateResponse;
+  } | null>(null);
+  const [simErrorState, setSimErrorState] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const simAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      simAbortRef.current?.abort();
+    };
+  }, [simScopeKey]);
+
+  const simLoading = simLoadingKey === simScopeKey;
+  const simResult =
+    simResultState?.key === simScopeKey ? simResultState.data : null;
+  const simError =
+    simErrorState?.key === simScopeKey ? simErrorState.message : null;
+  const swapStatus: SwapStatusNotice | null =
+    swapStatusState?.key === quoteScopeKey ? swapStatusState : null;
+
+  const handleSimulateSwap = async () => {
+    if (!canSimulateSwap) return;
+    simAbortRef.current?.abort();
+    const controller = new AbortController();
+    simAbortRef.current = controller;
+    const targetScope = simScopeKey;
+
+    setSimLoadingKey(targetScope);
+    setSimErrorState((prev) => (prev?.key === targetScope ? null : prev));
+
+    try {
+      const res = await fetch("/api/jupiter-simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          inputMint: activeInputMint,
+          outputMint: activeOutputMint,
+          amountRaw: activeAmountRaw,
+          slippageBps,
+          priorityFeeTier,
+          jitoMev,
+          ...(walletAddress ? { userPublicKey: walletAddress } : {}),
+        }),
+      });
+
+      const data = (await res.json()) as Partial<JupiterSimulateResponse> & {
+        error?: string;
+      };
+      if (controller.signal.aborted) return;
+
+      if (
+        typeof data.ok === "boolean" &&
+        typeof data.simulatedSigner === "string"
+      ) {
+        const receipt = normalizeSimulateReceipt(data);
+        setSimResultState({ key: targetScope, data: receipt });
+
+        if (receipt.ok) {
+          const cuText =
+            receipt.unitsConsumed !== null
+              ? `${receipt.unitsConsumed.toLocaleString("en-US")} CU`
+              : "—";
+          const slotText =
+            receipt.slot !== null
+              ? `Slot #${receipt.slot.toLocaleString("en-US")}`
+              : "Mainnet";
+          const simImpact =
+            receipt.priceImpactPct ?? jupiterQuote?.priceImpactPct ?? 0;
+          if (Number.isFinite(simImpact) && simImpact >= 10) {
+            toast.warning(
+              t(
+                `Mainnet OK · Trượt giá cực lớn (${simImpact.toFixed(1)}%)`,
+                `Mainnet OK · Extreme Impact (${simImpact.toFixed(1)}%)`,
+              ),
+              {
+                description: `${slotText} · ${cuText} · ${t(
+                  `Mất ~${simImpact.toFixed(1)}% giá trị khi hoán đổi`,
+                  `Swap loses ~${simImpact.toFixed(1)}% of value`,
+                )}`,
+              },
+            );
+          } else {
+            toast.success(
+              t("Mô phỏng Mainnet thành công", "Mainnet simulation succeeded"),
+              {
+                description: `${slotText} · ${cuText} · ${receipt.programsInvoked.length} CPI`,
+              },
+            );
+          }
+        } else if (
+          receipt.slot !== null ||
+          receipt.unitsConsumed !== null ||
+          receipt.logs.length > 0
+        ) {
+          toast.warning(
+            t(
+              "Mô phỏng phát hiện cảnh báo on-chain",
+              "Simulation flagged an on-chain warning",
+            ),
+            {
+              description:
+                receipt.errSummary ??
+                t("Kiểm tra số dư hoặc độ trượt giá", "Check balance or slippage"),
+            },
+          );
+        } else {
+          toast.error(
+            t("Mô phỏng Mainnet thất bại", "Mainnet simulation failed"),
+            {
+              description:
+                receipt.errSummary ?? data.error ?? `HTTP ${res.status}`,
+            },
+          );
+        }
+        return;
+      }
+
+      throw new Error(data.error || `Simulation returned HTTP ${res.status}`);
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") return;
+      const msg =
+        err instanceof Error
+          ? err.message
+          : t("Không thể gọi RPC mô phỏng Mainnet", "Mainnet RPC simulation failed");
+      setSimErrorState({ key: targetScope, message: msg });
+      toast.error(t("Mô phỏng Mainnet thất bại", "Mainnet simulation failed"), {
+        description: msg,
+      });
+    } finally {
+      if (!controller.signal.aborted) {
+        setSimLoadingKey((prev) => (prev === targetScope ? null : prev));
+      }
+    }
+  };
+
+  const handlePrepareAndSignSwap = async (bypassDangerGate = false) => {
+    if (
+      !walletAddress ||
+      !walletProvider?.signAndSendTransaction ||
+      !baseMint ||
+      activeAmountRaw === "0"
+    ) {
+      return;
+    }
+
+    if (intelPendingForBuy) {
+      toast.error(
+        t(
+          "Đang hoàn tất kiểm toán an toàn on-chain — vui lòng đợi trong giây lát",
+          "Completing on-chain safety audit — please wait a moment",
+        ),
+      );
+      return;
+    }
+
+    if (
+      isBuySide &&
+      verdictTier === "danger" &&
+      !bypassDangerGate &&
+      paperDangerConfirmScope !== dangerConfirmKey
+    ) {
+      setPaperDangerConfirmScope(dangerConfirmKey);
+      return;
+    }
+
+    setSwapSigning(true);
+    setSwapStatusState(null);
+    const targetScope = quoteScopeKey;
+    const targetSimScope = simScopeKey;
+    try {
+      const simRes = await fetch("/api/jupiter-simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inputMint: activeInputMint,
+          outputMint: activeOutputMint,
+          amountRaw: activeAmountRaw,
+          slippageBps,
+          priorityFeeTier,
+          jitoMev,
+          userPublicKey: walletAddress,
+        }),
+      });
+      const simData = (await simRes.json()) as Partial<JupiterSimulateResponse> & {
+        error?: string;
+      };
+      const preflightReceipt = normalizeSimulateReceipt(simData, {
+        simulationMode: "connected-wallet",
+        fallbackSigner: walletAddress,
+        fallbackAmountRaw: activeAmountRaw,
+        isDownscaledDryRun: false,
+      });
+      setSimResultState({ key: targetSimScope, data: preflightReceipt });
+
+      if (!simRes.ok || !preflightReceipt.ok) {
+        throw new Error(
+          preflightReceipt.errSummary ||
+            t(
+              "Mô phỏng tiền kiểm Mainnet thất bại — đã chặn ký giao dịch để bảo vệ ví",
+              "Pre-flight Mainnet simulation failed — signing blocked to protect wallet",
+            ),
+        );
+      }
+
+      const res = await fetch("/api/jupiter-swap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inputMint: activeInputMint,
+          outputMint: activeOutputMint,
+          amountRaw: activeAmountRaw,
+          slippageBps,
+          priorityFeeTier,
+          jitoMev,
+          userPublicKey: walletAddress,
+          outputSymbol: isBuySide ? baseSymbol : quoteSymbol,
+          riskOverrideConfirmed: Boolean(bypassDangerGate),
+        }),
+      });
+      const data = (await res.json()) as {
+        swapTransaction?: string;
+        outAmount?: string;
+        priceImpactPct?: number;
+        routeLabels?: string[];
+        error?: string;
+      };
+      if (!res.ok || !data.swapTransaction) {
+        throw new Error(data.error || `Swap builder returned HTTP ${res.status}`);
+      }
+
+      const binStr = atob(data.swapTransaction);
+      const txBytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i += 1) {
+        txBytes[i] = binStr.charCodeAt(i);
+      }
+
+      const versionedTx = VersionedTransaction.deserialize(txBytes);
+      const signed = await walletProvider.signAndSendTransaction(versionedTx);
+      const signature =
+        typeof signed === "string"
+          ? signed
+          : signed && typeof signed === "object" && "signature" in signed
+            ? String(signed.signature)
+            : "";
+
+      setPaperDangerConfirmScope(null);
+
+      let confirmationStatus:
+        | "finalized"
+        | "confirmed"
+        | "processed"
+        | "submitted"
+        | "failed" = "submitted";
+      let confirmedSlot: number | null = preflightReceipt.slot;
+      let confirmErrText: string | null = null;
+
+      if (signature) {
+        setSwapStatusState({
+          key: targetScope,
+          kind: "success",
+          message: t(
+            "Đã gửi giao dịch — đang chờ xác nhận Mainnet...",
+            "Submitted — awaiting Solana Mainnet confirmation...",
+          ),
+          signature,
+        });
+
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 1_800));
+          try {
+            const confRes = await fetch(
+              `/api/solana-confirm?signature=${encodeURIComponent(signature)}`,
+            );
+            if (!confRes.ok) continue;
+            const confJson = (await confRes.json()) as {
+              status?: "finalized" | "confirmed" | "processed" | "failed" | "pending";
+              slot?: number | null;
+              err?: unknown;
+            };
+            if (typeof confJson.slot === "number") {
+              confirmedSlot = confJson.slot;
+            }
+            if (
+              confJson.status === "finalized" ||
+              confJson.status === "confirmed"
+            ) {
+              confirmationStatus = confJson.status;
+              break;
+            }
+            if (confJson.status === "processed") {
+              confirmationStatus = "processed";
+            }
+            if (confJson.status === "failed") {
+              confirmationStatus = "failed";
+              confirmErrText =
+                typeof confJson.err === "string"
+                  ? confJson.err
+                  : "On-chain transaction reverted during confirmation";
+              break;
+            }
+          } catch {
+            // Continue polling until timeout
+          }
+        }
+      }
+
+      const rawOut = data.outAmount ?? preflightReceipt.outAmount ?? "0";
+      const outUi = rawAmountToUi(rawOut, activeOutputDecimals);
+      const notionalUsd = isBuySide
+        ? activeQuoteAsset === "SOL"
+          ? solPriceUsd > 0
+            ? activeInputAmountUi * solPriceUsd
+            : outUi > 0 && activeLivePriceUsd > 0
+              ? outUi * activeLivePriceUsd
+              : activeInputAmountUi
+          : activeInputAmountUi
+        : activeQuoteAsset === "SOL"
+          ? solPriceUsd > 0
+            ? outUi * solPriceUsd
+            : activeLivePriceUsd > 0
+              ? activeInputAmountUi * activeLivePriceUsd
+              : outUi
+          : outUi;
+
+      recordLiveTrade({
+        id: `live_${tradeSide}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        walletAddress,
+        side: tradeSide,
+        mint: baseMint,
+        symbol: baseSymbol,
+        inAmountUi: Number(activeInputAmountUi.toFixed(6)),
+        inSymbol: isBuySide ? quoteSymbol : baseSymbol,
+        outAmountUi: Number(outUi.toFixed(6)),
+        outSymbol: isBuySide ? baseSymbol : quoteSymbol,
+        notionalUsd: Number(notionalUsd.toFixed(2)),
+        priceImpactPct:
+          typeof data.priceImpactPct === "number"
+            ? data.priceImpactPct
+            : (preflightReceipt.priceImpactPct ?? 0),
+        routeLabels:
+          Array.isArray(data.routeLabels) && data.routeLabels.length > 0
+            ? data.routeLabels
+            : preflightReceipt.routeLabels,
+        signature,
+        mainnetSlot: confirmedSlot,
+        unitsConsumed: preflightReceipt.unitsConsumed,
+        confirmationStatus,
+        timestamp: new Date().toISOString(),
+      });
+
+      requestWalletRefresh();
+
+      if (confirmationStatus === "failed") {
+        const failMsg =
+          confirmErrText ||
+          t(
+            "Giao dịch bị lỗi khi xác nhận trên Solana Mainnet",
+            "Transaction failed during Solana Mainnet confirmation",
+          );
+        setSwapStatusState({
+          key: targetScope,
+          kind: "error",
+          message: failMsg,
+          signature: signature || undefined,
+        });
+        toast.error(t("Giao dịch on-chain thất bại", "On-chain swap failed"), {
+          description: failMsg,
+        });
+        return;
+      }
+
+      const slotSuffix =
+        confirmedSlot !== null
+          ? ` · Slot #${confirmedSlot.toLocaleString("en-US")}`
+          : "";
+      const cuSuffix =
+        preflightReceipt.unitsConsumed !== null
+          ? ` · ${preflightReceipt.unitsConsumed.toLocaleString("en-US")} CU`
+          : "";
+      const msg =
+        confirmationStatus === "finalized" || confirmationStatus === "confirmed"
+          ? t(
+              `Đã xác nhận trên Solana Mainnet${slotSuffix}`,
+              `Confirmed on Solana Mainnet${slotSuffix}`,
+            )
+          : signature
+            ? t(
+                `Đã gửi lên Solana Mainnet (đang xác nhận)${slotSuffix}`,
+                `Submitted to Solana Mainnet (confirming)${slotSuffix}`,
+              )
+            : t("Đã ký giao dịch trên ví", "Swap signed in wallet");
+
+      setSwapStatusState({
+        key: targetScope,
+        kind: "success",
+        message: msg,
+        signature: signature || undefined,
+      });
+      toast.success(msg, {
+        description: `${
+          isBuySide
+            ? `${activeInputAmountUi} ${quoteSymbol} → ${outUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`
+            : `${activeInputAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol} → ${outUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${quoteSymbol}`
+        }${cuSuffix}`,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : t(
+              "Đã hủy hoặc từ chối ký trên ví",
+              "Swap cancelled or rejected in wallet",
+            );
+      setSwapStatusState({ key: targetScope, kind: "error", message: msg });
+      toast.error(t("Hoán đổi Jupiter thất bại", "Jupiter swap failed"), {
+        description: msg,
+      });
+    } finally {
+      setSwapSigning(false);
+    }
+  };
+
+  const handleExecutePaperTrade = async (bypassDangerGate = false) => {
+    if (!baseMint || baseMint === USDC_MINT) {
+      toast.error(
+        t(
+          "Chọn token khác USDC để giao dịch Demo",
+          "Select a non-USDC token for Demo trading",
+        ),
+      );
+      return;
+    }
+
+    if (activeQuoteAsset === "SOL") {
+      toast.error(
+        t(
+          "Ví Demo khớp lệnh bằng USDC — hãy chuyển đồng đối ứng sang USDC hoặc dùng Ví thật",
+          "Demo Wallet settles in USDC — switch counter-asset to USDC or use Live Wallet",
+        ),
+      );
+      return;
+    }
+
+    if (isBuySide) {
+      if (parsedBuyAmount <= 0) {
+        toast.error(
+          t(
+            "Nhập số tiền USDC hợp lệ lớn hơn 0",
+            "Enter a valid USDC amount above 0",
+          ),
+        );
+        return;
+      }
+      if (parsedBuyAmount > paperWallet.usdcBalance + 1e-4) {
+        toast.error(
+          t(
+            `Số dư USDC Demo không đủ ($${paperWallet.usdcBalance.toFixed(2)} khả dụng)`,
+            `Insufficient Demo USDC ($${paperWallet.usdcBalance.toFixed(2)} available)`,
+          ),
+        );
+        return;
+      }
+      if (
+        verdictTier === "danger" &&
+        !bypassDangerGate &&
+        paperDangerConfirmScope !== dangerConfirmKey
+      ) {
+        setPaperDangerConfirmScope(dangerConfirmKey);
+        return;
+      }
+    } else {
+      if (!heldActivePosition || heldActivePosition.amount <= 0) {
+        toast.error(
+          t(
+            `Bạn chưa nắm giữ ${baseSymbol} trong Ví Demo`,
+            `No ${baseSymbol} position held in Demo Wallet`,
+          ),
+        );
+        return;
+      }
+      if (
+        parsedSellAmount <= 0 ||
+        parsedSellAmount > heldActivePosition.amount + 1e-6
+      ) {
+        toast.error(
+          t(
+            `Nhập số lượng bán hợp lệ (tối đa ${heldActivePosition.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol})`,
+            `Enter a valid sell quantity (max ${heldActivePosition.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol})`,
+          ),
+        );
+        return;
+      }
+    }
+
+    setPaperExecuting(true);
+    setSimErrorState(null);
+    const targetScope = simScopeKey;
+
+    try {
+      const tokenDecimals = resolvedBaseDecimals;
+      const amountRaw = activeAmountRaw;
+      if (amountRaw === "0") {
+        throw new Error(
+          t("Số lượng giao dịch quá nhỏ", "Order amount is too small"),
+        );
+      }
+
+      const res = await fetch("/api/jupiter-simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inputMint: activeInputMint,
+          outputMint: activeOutputMint,
+          amountRaw,
+          slippageBps,
+          priorityFeeTier,
+          jitoMev,
+        }),
+      });
+      const data = (await res.json()) as Partial<JupiterSimulateResponse> & {
+        error?: string;
+      };
+
+      if (!res.ok) {
+        throw new Error(data.error || `Simulation returned HTTP ${res.status}`);
+      }
+
+      const receipt = normalizeSimulateReceipt(data);
+      setSimResultState({ key: targetScope, data: receipt });
+
+      const canUsePublicVaultSellFallback =
+        !isBuySide &&
+        activeInputMint !== USDC_MINT &&
+        activeInputMint !== SOL_MINT &&
+        receipt.simulationMode === "public-dry-run" &&
+        receipt.signerBalanceLimited === true &&
+        receipt.slot !== null;
+      const acceptedByMainnet =
+        Boolean(
+          receipt.outAmount &&
+            /^\d+$/.test(receipt.outAmount) &&
+            Number(receipt.outAmount) > 0,
+        ) && (receipt.ok || canUsePublicVaultSellFallback);
+
+      if (!acceptedByMainnet || !receipt.outAmount) {
+        throw new Error(
+          receipt.errSummary ||
+            t(
+              "Mô phỏng Solana Mainnet không xác nhận được tuyến hoán đổi",
+              "Solana Mainnet simulation did not verify a valid swap route",
+            ),
+        );
+      }
+
+      const slotText =
+        receipt.slot !== null
+          ? `Slot #${receipt.slot.toLocaleString("en-US")}`
+          : "Mainnet";
+
+      if (isBuySide) {
+        const tokenReceived = rawAmountToUi(receipt.outAmount, tokenDecimals);
+        const exec = executePaperBuy(paperWallet, {
+          mint: baseMint,
+          symbol: baseSymbol,
+          poolAddress,
+          decimals: tokenDecimals,
+          usdcSpent: parsedBuyAmount,
+          tokenReceived,
+          priceImpactPct:
+            receipt.priceImpactPct ?? jupiterQuote?.priceImpactPct ?? 0,
+          routeLabels: receipt.routeLabels,
+          mainnetSlot: receipt.slot,
+          unitsConsumed: receipt.unitsConsumed,
+        });
+        if (!exec.ok) {
+          throw new Error(exec.error);
+        }
+        setPaperWallet(exec.state);
+        setPaperDangerConfirmScope(null);
+        toast.success(
+          t(
+            `Đã mua ${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`,
+            `Bought ${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`,
+          ),
+          {
+            description: `$${exec.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC · ${slotText}`,
+          },
+        );
+      } else {
+        const usdcReceived = rawAmountToUi(receipt.outAmount, 6);
+        const exec = executePaperSell(paperWallet, {
+          mint: baseMint,
+          symbol: baseSymbol,
+          tokenSold: parsedSellAmount,
+          usdcReceived,
+          priceImpactPct:
+            receipt.priceImpactPct ?? jupiterQuote?.priceImpactPct ?? 0,
+          routeLabels: receipt.routeLabels,
+          mainnetSlot: receipt.slot,
+          unitsConsumed: receipt.unitsConsumed,
+        });
+        if (!exec.ok) {
+          throw new Error(exec.error);
+        }
+        setPaperWallet(exec.state);
+        onClearSellInput();
+        const pnlStr =
+          typeof exec.trade.realizedPnlUsd === "number"
+            ? ` · PnL ${formatSignedUsd(exec.trade.realizedPnlUsd)}`
+            : "";
+        toast.success(
+          t(
+            `Đã bán ${baseSymbol} · +$${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
+            `Sold ${baseSymbol} · +$${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
+          ),
+          {
+            description: `${slotText}${pnlStr}`,
+          },
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : t("Lỗi thực thi lệnh Demo", "Paper trade execution failed");
+      setSimErrorState({ key: targetScope, message: msg });
+      toast.error(t("Lệnh Demo thất bại", "Paper trade failed"), {
+        description: msg,
+      });
+    } finally {
+      setPaperExecuting(false);
+    }
+  };
+
+  return {
+    paperExecuting,
+    swapSigning,
+    swapStatus,
+    simLoading,
+    simResult,
+    simError,
+    handleSimulateSwap,
+    handlePrepareAndSignSwap,
+    handleExecutePaperTrade,
+  };
+}
