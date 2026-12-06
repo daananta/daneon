@@ -917,9 +917,6 @@ export function ExecutionFlowPanel({
                                 </span>
                               </>
                             )}
-                            <span className="font-mono text-zinc-400">
-                              ({av.score}/100)
-                            </span>
                           </span>
                         </summary>
                         <div className="mt-2 space-y-1.5 border-t border-border pt-2">

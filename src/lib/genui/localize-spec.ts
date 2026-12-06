@@ -122,7 +122,13 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Backtest 90d\s*·\s*(.+)$/i, "90d Backtest · $1")
       .replace(/^Backtest nến thật 90 ngày\s*\((.+)\)$/i, "Real 90-Day OHLCV Backtest ($1)")
       .replace(/^Chẩn đoán On-Chain & Trượt giá thoát\s*\((.+)\)$/i, "On-Chain & Exit Slippage Audit ($1)")
-      .replace(/^Đạt (\d+\/\d+) tiêu chí/g, "Passed $1 checks")
+      .replace(/Đạt (\d+\/\d+) (?:tiêu chí|kiểm tra)/g, "Passed $1 checks")
+      .replace(/(\d+) lưu ý cần biết/g, (_, n: string) =>
+        `${n} ${Number(n) === 1 ? "warning" : "warnings"} to note`
+      )
+      .replace(/(\d+) rủi ro nghiêm trọng/g, (_, n: string) =>
+        `${n} critical ${Number(n) === 1 ? "risk" : "risks"}`
+      )
       .replace(/Trượt giá (\d+(?:\.\d+)?%)/g, "Slippage $1")
       .replace(/🟢 AN TOÀN/g, "🟢 SAFE")
       .replace(/🟡 CẨN TRỌNG/g, "🟡 CAUTION")
@@ -144,6 +150,9 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^90d Backtest\s*·\s*(.+)$/i, "Backtest 90d · $1")
     .replace(/^Real 90-Day OHLCV Backtest\s*\((.+)\)$/i, "Backtest nến thật 90 ngày ($1)")
     .replace(/^On-Chain & Exit Slippage Audit\s*\((.+)\)$/i, "Chẩn đoán On-Chain & Trượt giá thoát ($1)")
+    .replace(/Passed (\d+\/\d+) checks/g, "Đạt $1 kiểm tra")
+    .replace(/(\d+) warnings? to note/gi, "$1 lưu ý cần biết")
+    .replace(/(\d+) critical risks?/gi, "$1 rủi ro nghiêm trọng")
     .replace(/🟢 SAFE/g, "🟢 AN TOÀN")
     .replace(/🟡 CAUTION/g, "🟡 CẨN TRỌNG")
     .replace(/🔴 HIGH RISK/g, "🔴 NGUY HIỂM");

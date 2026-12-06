@@ -190,7 +190,6 @@ export function getSessionSummaryPrompt(session: HarnessSession): string {
     for (const f of facts.slice(-4)) {
       const extras = [
         f.sigmaAnnualPct !== undefined ? `σ90d=${f.sigmaAnnualPct}%` : null,
-        f.unifiedRiskScore !== undefined ? `risk=${f.unifiedRiskScore}/100` : null,
         f.tokenProgram ? `prog=${f.tokenProgram}` : null,
       ]
         .filter(Boolean)

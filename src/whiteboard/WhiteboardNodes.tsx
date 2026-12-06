@@ -531,11 +531,7 @@ function CompactPreviewCard({
   const sells24h = Math.max(0, pool?.sells24h ?? 0);
   const totalTrades = buys24h + sells24h;
   const buyPct = totalTrades > 0 ? Math.round((buys24h / totalTrades) * 100) : 50;
-  const securityScore =
-    typeof solanaIntelQuery.data?.riskScore === "number" &&
-    Number.isFinite(solanaIntelQuery.data.riskScore)
-      ? Math.round(solanaIntelQuery.data.riskScore)
-      : null;
+  const securityVerdict = solanaIntelQuery.data?.verdict ?? null;
 
   // GenUI evaluation
   const genUiEval = useMemo(() => {
@@ -570,14 +566,19 @@ function CompactPreviewCard({
         return {
           kpis: [
             {
-              label: t("Bảo mật", "Health"),
-              value: `${pool.healthScore}/100`,
+              label: t("Bảo mật", "Verdict"),
+              value:
+                securityVerdict === "Clean"
+                  ? t("An toàn", "Safe")
+                  : securityVerdict === "High Risk"
+                    ? t("Nguy hiểm", "High Risk")
+                    : t("Cẩn trọng", "Caution"),
               tone:
-                pool.healthScore >= 72
+                securityVerdict === "Clean"
                   ? "positive"
-                  : pool.healthScore >= 48
-                    ? "warning"
-                    : "negative",
+                  : securityVerdict === "High Risk"
+                    ? "negative"
+                    : "warning",
             },
             {
               label: t("Lực mua", "Buy Flow"),
@@ -740,7 +741,7 @@ function CompactPreviewCard({
       default:
         return { kpis: [], summary: "" };
     }
-  }, [item, pool, buyPct, t]);
+  }, [item, pool, buyPct, securityVerdict, t]);
 
   const compareItems: MultiCompareItem[] = (compareData?.items ?? []).slice(0, 4);
   const latestCatalyst = whaleData?.timeline[0] ?? null;
@@ -875,9 +876,15 @@ function CompactPreviewCard({
             </div>
             <div
               title={
-                securityScore !== null
-                  ? `${t("Bảo mật", "Security")}: ${securityScore}/100${solanaIntelQuery.data?.verdict ? ` · ${solanaIntelQuery.data.verdict}` : ""}`
-                  : t("Đang tải điểm bảo mật...", "Loading security score...")
+                securityVerdict
+                  ? `${t("Phán quyết on-chain", "On-chain Verdict")}: ${
+                      securityVerdict === "Clean"
+                        ? t("AN TOÀN", "SAFE")
+                        : securityVerdict === "Caution"
+                          ? t("CẨN TRỌNG", "CAUTION")
+                          : t("NGUY HIỂM", "HIGH RISK")
+                    }`
+                  : t("Đang kiểm tra on-chain...", "Running on-chain checks...")
               }
               className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1.5"
             >
@@ -885,17 +892,23 @@ function CompactPreviewCard({
                 {t("Bảo mật", "Security")}
               </div>
               <div
-                className={`mt-0.5 truncate font-mono text-xs font-semibold tabular-nums ${
-                  securityScore === null
+                className={`mt-0.5 truncate font-sans text-xs font-semibold ${
+                  securityVerdict === null
                     ? "text-zinc-400"
-                    : securityScore >= 75
+                    : securityVerdict === "Clean"
                       ? "text-up"
-                      : securityScore >= 50
-                        ? "text-amber-400"
+                      : securityVerdict === "Caution"
+                        ? "text-amber-300"
                         : "text-down"
                 }`}
               >
-                {securityScore !== null ? `${securityScore}/100` : "—"}
+                {securityVerdict === "Clean"
+                  ? t("An toàn", "Safe")
+                  : securityVerdict === "Caution"
+                    ? t("Cẩn trọng", "Caution")
+                    : securityVerdict === "High Risk"
+                      ? t("Nguy hiểm", "High Risk")
+                      : "—"}
               </div>
             </div>
           </div>

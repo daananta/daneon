@@ -669,7 +669,7 @@ export async function runDataFirstLocalFallback(params: {
     (jup?.quote.singlePoolImpactPct ?? 0) >= 1.0 ||
     (pool?.reserveUsd ?? 0) < 1_000_000 ||
     (risk?.coingecko.anomalousTradesCount ?? 0) > 0 ||
-    (risk?.unified.riskScore ?? 100) < 70 ||
+    risk?.unified.verdict === "High Risk" ||
     (vol?.sigmaAnnualPct ?? 0) > 120;
 
   let plan: LlmActionPlan;
@@ -677,7 +677,7 @@ export async function runDataFirstLocalFallback(params: {
   if (isToken2022OrRwa) {
     const delegateNote = risk?.onChain.permanentDelegate
       ? "Token-2022 PermanentDelegate ACTIVE"
-      : `Token-2022 · Risk ${risk?.unified.riskScore ?? 50}/100`;
+      : `Token-2022 · ${risk?.unified.verdict ?? "Caution"}`;
     const top10Note =
       risk?.effectiveTop10Pct !== null && risk?.effectiveTop10Pct !== undefined
         ? ` · Top-10 ${risk.effectiveTop10Pct.toFixed(1)}%`
@@ -729,7 +729,7 @@ export async function runDataFirstLocalFallback(params: {
         {
           kind: "pool-root",
           title: `${sym} Pool Anchor`,
-          agentReasoning: `Live CoinGecko: TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)} · Health ${pool?.healthScore ?? 45}/100`,
+          agentReasoning: `Live CoinGecko: TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)} · Vol ${formatUsdCompact(pool?.volume24hUsd ?? 0)}`,
           poolAddress: pool?.address,
           params: { capitalUsd },
         },
@@ -737,7 +737,7 @@ export async function runDataFirstLocalFallback(params: {
           kind: "safety-xray",
           title: `${sym} Safety & Whale X-Ray`,
           edgeLabel: "Risk X-Ray",
-          agentReasoning: `Auto-spawned: Risk ${risk?.unified.riskScore ?? 55}/100 · TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}`,
+          agentReasoning: `Auto-spawned: ${risk?.unified.verdict ?? "Caution"} · TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}`,
           poolAddress: pool?.address,
           params: { capitalUsd },
         },
@@ -759,8 +759,8 @@ export async function runDataFirstLocalFallback(params: {
       action: "replace",
       suggestedPreset: "top-solana",
       reply: isVi
-        ? `${sym}/${pool?.quoteSymbol ?? "USDC"} có thanh khoản sâu (${formatUsdCompact(pool?.reserveUsd ?? 0)}), SPL chuẩn sạch (Risk ${risk?.unified.riskScore ?? 88}/100) và trượt giá Jupiter chỉ ${jupPct.toFixed(2)}% cho $${capitalUsd.toLocaleString("en-US")}. Agent bỏ qua các bảng cảnh báo thừa và mở thẳng CLMM Monte Carlo hiệu chỉnh theo biến động 90 ngày (σ=${vol?.sigmaAnnualPct ?? 72}%/năm, khung [${minPct}%, +${maxPct}%]).`
-        : `${sym}/${pool?.quoteSymbol ?? "USDC"} has deep liquidity (${formatUsdCompact(pool?.reserveUsd ?? 0)}), clean SPL bytecode (Risk ${risk?.unified.riskScore ?? 88}/100), and negligible ${jupPct.toFixed(2)}% Jupiter impact on $${capitalUsd.toLocaleString("en-US")}. Skipped noisy safety/slippage alerts and spawned a 90d-vol calibrated CLMM Monte Carlo Lab ([${minPct}%, +${maxPct}%]).`,
+        ? `${sym}/${pool?.quoteSymbol ?? "USDC"} có thanh khoản sâu (${formatUsdCompact(pool?.reserveUsd ?? 0)}), SPL chuẩn sạch và trượt giá Jupiter chỉ ${jupPct.toFixed(2)}% cho $${capitalUsd.toLocaleString("en-US")}. Agent bỏ qua các bảng cảnh báo thừa và mở thẳng CLMM Monte Carlo hiệu chỉnh theo biến động 90 ngày (σ=${vol?.sigmaAnnualPct ?? 72}%/năm, khung [${minPct}%, +${maxPct}%]).`
+        : `${sym}/${pool?.quoteSymbol ?? "USDC"} has deep liquidity (${formatUsdCompact(pool?.reserveUsd ?? 0)}), clean SPL bytecode, and negligible ${jupPct.toFixed(2)}% Jupiter impact on $${capitalUsd.toLocaleString("en-US")}. Skipped noisy safety/slippage alerts and spawned a 90d-vol calibrated CLMM Monte Carlo Lab ([${minPct}%, +${maxPct}%]).`,
       newNodes: [
         {
           kind: "pool-root",

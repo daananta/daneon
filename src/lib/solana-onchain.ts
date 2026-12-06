@@ -168,6 +168,7 @@ export const KNOWN_MINT_DECIMALS: Readonly<Record<string, number>> = {
   "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW": 6, // PAXG (Token-2022, 6 decimals on-chain)
   C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe: 8, // PAXG Wormhole
   "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": 6, // JLP
+  A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS: 8, // ZEC (OmniBridge wrapped Zcash)
 };
 
 function getSolanaRpcUrl(): string {
@@ -1478,12 +1479,14 @@ export const CANONICAL_SOLANA_MINTS: Readonly<Record<string, ReadonlySet<string>
   WSOL: new Set([SOL_MINT]),
   USDC: new Set([USDC_MINT]),
   USDT: new Set(["Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]),
+  USDS: new Set(["USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA"]),
   CBBTC: new Set(["cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"]),
   WBTC: new Set([
     "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
     "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E",
   ]),
   WETH: new Set(["7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs"]),
+  ZEC: new Set(["A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS"]),
   JUP: new Set(["JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"]),
   PYUSD: new Set(["2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo"]),
   PAXG: new Set([
@@ -1491,6 +1494,9 @@ export const CANONICAL_SOLANA_MINTS: Readonly<Record<string, ReadonlySet<string>
     "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW",
   ]),
   NVDAX: new Set(["Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"]),
+  TSLAX: new Set(["XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB"]),
+  AAPLX: new Set(["XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp"]),
+  SPYX: new Set(["XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W"]),
   BONK: new Set(["DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"]),
   WIF: new Set(["EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"]),
   RAY: new Set(["4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R"]),
@@ -1499,6 +1505,7 @@ export const CANONICAL_SOLANA_MINTS: Readonly<Record<string, ReadonlySet<string>
   PYTH: new Set(["HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3"]),
   JITOSOL: new Set(["J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn"]),
   MSOL: new Set(["mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So"]),
+  BSOL: new Set(["bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1"]),
   JLP: new Set(["27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4"]),
 };
 
@@ -1508,6 +1515,73 @@ export const REGULATED_RWA_MINTS: ReadonlySet<string> = new Set([
   "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG (Wormhole)
   "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
   "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", // TSLAx
+  "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", // AAPLx
+  "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", // SPYx
+]);
+
+export const REGULATED_STABLE_AND_RWA_MINTS: ReadonlySet<string> = new Set([
+  USDC_MINT,
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
+  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", // USDS
+  ...REGULATED_RWA_MINTS,
+]);
+
+export const TRUSTED_BRIDGED_AND_LST_MINTS: ReadonlySet<string> = new Set([
+  "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS", // ZEC (OmniBridge)
+  "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", // cbBTC
+  "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", // WBTC (Wormhole)
+  "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E", // WBTC (Sollet)
+  "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs", // WETH (Wormhole)
+  "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", // mSOL
+  "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", // jitoSOL
+  "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1", // bSOL
+  "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4", // JLP
+]);
+
+export const MAJOR_ECOSYSTEM_MINTS: ReadonlySet<string> = new Set([
+  SOL_MINT,
+  "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", // JUP
+  "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R", // RAY
+  "orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE", // ORCA
+  "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL", // JTO
+  "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3", // PYTH
+  "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", // BONK
+  "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", // WIF
+]);
+
+export const REGULATED_CUSTODY_FREEZE_MINTS: ReadonlySet<string> = new Set([
+  ...REGULATED_STABLE_AND_RWA_MINTS,
+  "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", // cbBTC (Coinbase regulated institutional custody)
+  "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", // WBTC (BitGo / Wormhole institutional custody)
+]);
+
+const REGULATED_STABLE_OR_RWA_SYMBOLS: ReadonlySet<string> = new Set([
+  "USDC",
+  "USDT",
+  "PYUSD",
+  "USDS",
+  "PAXG",
+  "NVDAX",
+  "TSLAX",
+  "AAPLX",
+  "SPYX",
+]);
+
+const REGULATED_CUSTODY_FREEZE_SYMBOLS: ReadonlySet<string> = new Set([
+  ...REGULATED_STABLE_OR_RWA_SYMBOLS,
+  "CBBTC",
+  "WBTC",
+]);
+
+const TRUSTED_BRIDGED_OR_LST_SYMBOLS: ReadonlySet<string> = new Set([
+  "ZEC",
+  "CBBTC",
+  "WETH",
+  "WBTC",
+  "MSOL",
+  "JITOSOL",
+  "BSOL",
+  "JLP",
 ]);
 
 export interface TokenImpersonationResult {
@@ -1592,7 +1666,7 @@ export function detectTokenImpersonation(
 }
 
 export interface PreTradeCheckItem {
-  id: "mint" | "freeze" | "token2022" | "top10" | "slippage_tvl";
+  id: "mint" | "freeze" | "token2022" | "top10" | "liquidity" | "slippage";
   status: "pass" | "warn" | "fail";
   critical?: boolean;
   labelVi: string;
@@ -1603,14 +1677,50 @@ export interface PreTradeCheckItem {
 
 export interface PreTradeVerdictSummary {
   level: "safe" | "caution" | "danger";
-  score: number; // 0..100
   passedCount: number;
   warnCount: number; // strictly status === "warn"
   failedCount: number; // strictly status === "fail"
-  totalCount: number; // 5
+  totalCount: number; // 6
   checks: PreTradeCheckItem[];
   effectiveSlippagePct: number;
   maxLossUsd: number; // reflects BOTH price drop AND real slippage!
+}
+
+export function formatPreTradeVerdictBadge(
+  level: PreTradeVerdictSummary["level"],
+  isVi: boolean,
+): string {
+  if (level === "danger") return isVi ? "🔴 NGUY HIỂM" : "🔴 HIGH RISK";
+  if (level === "caution") return isVi ? "🟡 CẨN TRỌNG" : "🟡 CAUTION";
+  return isVi ? "🟢 AN TOÀN" : "🟢 SAFE";
+}
+
+export function formatPreTradeVerdictSummary(
+  verdict: Pick<PreTradeVerdictSummary, "level" | "passedCount" | "warnCount" | "failedCount" | "totalCount">,
+  isVi: boolean,
+): string {
+  if (verdict.level === "danger") {
+    const n = Math.max(1, verdict.failedCount);
+    return isVi
+      ? `${n} rủi ro nghiêm trọng`
+      : `${n} critical ${n === 1 ? "risk" : "risks"}`;
+  }
+  if (verdict.level === "caution") {
+    const n = Math.max(1, verdict.warnCount);
+    return isVi
+      ? `${n} lưu ý cần biết`
+      : `${n} ${n === 1 ? "warning" : "warnings"} to note`;
+  }
+  return isVi
+    ? `Đạt ${verdict.passedCount}/${verdict.totalCount} kiểm tra`
+    : `Passed ${verdict.passedCount}/${verdict.totalCount} checks`;
+}
+
+export function formatPreTradeVerdictHeadline(
+  verdict: Pick<PreTradeVerdictSummary, "level" | "passedCount" | "warnCount" | "failedCount" | "totalCount">,
+  isVi: boolean,
+): string {
+  return `${formatPreTradeVerdictBadge(verdict.level, isVi)} · ${formatPreTradeVerdictSummary(verdict, isVi)}`;
 }
 
 function formatCompactTvl(tvlUsd: number): string {
@@ -1630,40 +1740,122 @@ export function evaluatePreTradeVerdict(input: {
   transferFeeBps?: number;
   top10Pct?: number | null;
   tvlUsd?: number | null;
+  volume24hUsd?: number | null;
+  txns24h?: number | null;
   jupiterImpactPct?: number | null;
+  isHoneypot?: boolean | null;
+  noSellLiquidity?: boolean;
   tradeAmountUsd?: number;
   stopLossPct?: number; // default 20
 }): PreTradeVerdictSummary {
   const cleanMint = input.baseMint?.trim() ?? "";
   const isNativeSol = cleanMint === SOL_MINT;
-  const isRegulatedRwa = cleanMint.length > 0 && REGULATED_RWA_MINTS.has(cleanMint);
   const impersonation = detectTokenImpersonation(input.baseSymbol, cleanMint);
   const hasImpersonation = impersonation.isHomograph || impersonation.isFakeCanonical;
-  const checks: PreTradeCheckItem[] = [];
-  let rawScore = 100;
+  const normalizedSym = impersonation.normalizedSymbol;
 
-  // 1. Mint Authority
+  const effectiveSlippagePct = Math.max(
+    0,
+    Math.min(
+      99.99,
+      Number.isFinite(input.jupiterImpactPct ?? NaN)
+        ? Number(input.jupiterImpactPct)
+        : 0,
+    ),
+  );
+  const tvl =
+    input.tvlUsd !== null &&
+    input.tvlUsd !== undefined &&
+    Number.isFinite(input.tvlUsd)
+      ? Math.max(0, Number(input.tvlUsd))
+      : null;
+  const vol24h =
+    input.volume24hUsd !== null &&
+    input.volume24hUsd !== undefined &&
+    Number.isFinite(input.volume24hUsd)
+      ? Math.max(0, Number(input.volume24hUsd))
+      : null;
+  const txns24h =
+    input.txns24h !== null &&
+    input.txns24h !== undefined &&
+    Number.isFinite(input.txns24h)
+      ? Math.max(0, Math.round(Number(input.txns24h)))
+      : null;
+
+  // Ecosystem-accurate classification (never grants institutional trust to impersonators or honeypots)
+  const isRegulatedStableOrRwa =
+    !hasImpersonation &&
+    input.isHoneypot !== true &&
+    ((cleanMint.length > 0 && REGULATED_STABLE_AND_RWA_MINTS.has(cleanMint)) ||
+      (normalizedSym.length > 0 && REGULATED_STABLE_OR_RWA_SYMBOLS.has(normalizedSym)));
+
+  const isRegulatedCustodyFreeze =
+    !hasImpersonation &&
+    input.isHoneypot !== true &&
+    ((cleanMint.length > 0 && REGULATED_CUSTODY_FREEZE_MINTS.has(cleanMint)) ||
+      (normalizedSym.length > 0 && REGULATED_CUSTODY_FREEZE_SYMBOLS.has(normalizedSym)));
+
+  const isTrustedBridgedOrLst =
+    !hasImpersonation &&
+    input.isHoneypot !== true &&
+    ((cleanMint.length > 0 && TRUSTED_BRIDGED_AND_LST_MINTS.has(cleanMint)) ||
+      (normalizedSym.length > 0 && TRUSTED_BRIDGED_OR_LST_SYMBOLS.has(normalizedSym)));
+
+  const isDeepVerifiedMarket =
+    !hasImpersonation &&
+    input.isHoneypot !== true &&
+    tvl !== null &&
+    tvl >= 500_000 &&
+    vol24h !== null &&
+    vol24h >= 1_000_000 &&
+    effectiveSlippagePct < 1.5;
+
+  const isInstitutionalOrBridged =
+    isRegulatedStableOrRwa || isTrustedBridgedOrLst || isDeepVerifiedMarket;
+
+  const isMajorEcosystemOrInstitutional =
+    !hasImpersonation &&
+    input.isHoneypot !== true &&
+    (isNativeSol ||
+      isInstitutionalOrBridged ||
+      (cleanMint.length > 0 && MAJOR_ECOSYSTEM_MINTS.has(cleanMint)));
+
+  const checks: PreTradeCheckItem[] = [];
+
+  // 1. Mint Authority (Quyền phát hành)
   if (isNativeSol || input.mintAuthorityActive === false) {
     checks.push({
       id: "mint",
       status: "pass",
       labelVi: "Quyền phát hành (Mint)",
       labelEn: "Mint Authority",
-      detailVi: isNativeSol ? "SOL gốc (Native Wrapped SOL)" : "Đã hủy vĩnh viễn",
+      detailVi: isNativeSol ? "SOL gốc (Native Wrapped SOL)" : "Đã hủy vĩnh viễn (Revoked)",
       detailEn: isNativeSol ? "Native Wrapped SOL" : "Revoked on-chain",
     });
   } else if (input.mintAuthorityActive === true) {
-    rawScore -= 15;
-    checks.push({
-      id: "mint",
-      status: "fail",
-      labelVi: "Quyền phát hành (Mint)",
-      labelEn: "Mint Authority",
-      detailVi: "Đang bật — có thể in thêm nguồn cung",
-      detailEn: "Active — supply can be inflated",
-    });
+    if (isInstitutionalOrBridged) {
+      checks.push({
+        id: "mint",
+        status: "warn",
+        labelVi: "Quyền phát hành (Mint)",
+        labelEn: "Mint Authority",
+        detailVi:
+          "Đang bật — đặc trưng của token cầu nối/bảo chứng tổ chức (lưu ý rủi ro cầu nối/lưu ký, không phải rug thanh khoản)",
+        detailEn:
+          "Active — standard for bridged/institutional/RWA/LST assets (bridge/custody risk, not a liquidity rug)",
+      });
+    } else {
+      checks.push({
+        id: "mint",
+        status: "fail",
+        critical: true,
+        labelVi: "Quyền phát hành (Mint)",
+        labelEn: "Mint Authority",
+        detailVi: "Đang bật trên token chưa xác minh — nguy cơ in vô hạn xả rug",
+        detailEn: "Active on unverified token — unlimited supply mint & rug-pull risk",
+      });
+    }
   } else {
-    rawScore -= 6;
     checks.push({
       id: "mint",
       status: "warn",
@@ -1674,7 +1866,7 @@ export function evaluatePreTradeVerdict(input: {
     });
   }
 
-  // 2. Freeze Authority
+  // 2. Freeze Authority (Quyền đóng băng)
   if (isNativeSol || input.freezeAuthorityActive === false) {
     checks.push({
       id: "freeze",
@@ -1685,17 +1877,31 @@ export function evaluatePreTradeVerdict(input: {
       detailEn: isNativeSol ? "Native SOL (non-freezable)" : "Disabled — wallets cannot be frozen",
     });
   } else if (input.freezeAuthorityActive === true) {
-    rawScore -= 15;
-    checks.push({
-      id: "freeze",
-      status: "fail",
-      labelVi: "Quyền đóng băng (Freeze)",
-      labelEn: "Freeze Authority",
-      detailVi: "Đang bật — có thể khóa lệnh bán/rút",
-      detailEn: "Active — holder accounts can be frozen",
-    });
+    if (isRegulatedCustodyFreeze) {
+      checks.push({
+        id: "freeze",
+        status: "warn",
+        labelVi: "Quyền đóng băng (Freeze)",
+        labelEn: "Freeze Authority",
+        detailVi: isRegulatedStableOrRwa
+          ? "Đang bật — bắt buộc theo quy định pháp lý của Stablecoin/RWA (lưu ý rủi ro lưu ký tổ chức)"
+          : "Đang bật — đặc trưng lưu ký tổ chức của tài sản bảo chứng (vd cbBTC/WBTC — lưu ý rủi ro lưu ký, không phải rug)",
+        detailEn: isRegulatedStableOrRwa
+          ? "Active — regulatory compliance requirement for Stablecoin/RWA (institutional freeze control)"
+          : "Active — regulated institutional custody standard (e.g. cbBTC/WBTC — custody risk, not a rug)",
+      });
+    } else {
+      checks.push({
+        id: "freeze",
+        status: "fail",
+        critical: true,
+        labelVi: "Quyền đóng băng (Freeze)",
+        labelEn: "Freeze Authority",
+        detailVi: "Đang bật trên token lạ/chưa xác minh — nguy cơ khóa ví không cho bán",
+        detailEn: "Active on unverified token — wallets can be frozen to block sells",
+      });
+    }
   } else {
-    rawScore -= 6;
     checks.push({
       id: "freeze",
       status: "warn",
@@ -1706,20 +1912,19 @@ export function evaluatePreTradeVerdict(input: {
     });
   }
 
-  // 3. Token-2022 Extensions & Canonical Mint Authenticity
+  // 3. Token-2022 Extensions (PermanentDelegate / TransferFee) & Canonical Authenticity
   const feeBps = Math.max(
     0,
     Number.isFinite(input.transferFeeBps ?? NaN) ? Number(input.transferFeeBps) : 0,
   );
   const feePctStr = (feeBps / 100).toFixed(2);
   if (hasImpersonation) {
-    rawScore -= 60;
     checks.push({
       id: "token2022",
       status: "fail",
       critical: true,
-      labelVi: "Xác thực hợp đồng & Mint",
-      labelEn: "Contract & Mint Authenticity",
+      labelVi: "Xác thực hợp đồng & Token-2022",
+      labelEn: "Contract & Token-2022",
       detailVi:
         impersonation.reasonVi ??
         `Token giả mạo ký hiệu ${impersonation.normalizedSymbol} với mint không chính chủ`,
@@ -1727,36 +1932,51 @@ export function evaluatePreTradeVerdict(input: {
         impersonation.reasonEn ??
         `Impersonates canonical ${impersonation.normalizedSymbol} with a non-canonical mint`,
     });
-  } else if (input.hasPermanentDelegate || feeBps > 300) {
-    rawScore -= 45;
-    const reasonVi = input.hasPermanentDelegate
-      ? isRegulatedRwa
-        ? "Token-2022 RWA có PermanentDelegate (quyền thu hồi tuân thủ — rủi ro tập trung cao)"
-        : "Token-2022 có PermanentDelegate (có thể thu hồi token)"
-      : `Thuế chuyển Token-2022 rất cao (${feePctStr}%)`;
-    const reasonEn = input.hasPermanentDelegate
-      ? isRegulatedRwa
-        ? "Regulated RWA Token-2022 PermanentDelegate (compliance clawback — high custody risk)"
-        : "Token-2022 PermanentDelegate active (can claw back tokens)"
-      : `Excessive Token-2022 transfer tax (${feePctStr}%)`;
+  } else if (feeBps >= 500) {
     checks.push({
       id: "token2022",
       status: "fail",
       critical: true,
       labelVi: "Hợp đồng Token-2022",
       labelEn: "Token-2022 Contract",
-      detailVi: reasonVi,
-      detailEn: reasonEn,
+      detailVi: `Thuế chuyển ẩn quá cao (${feePctStr}% ≥ 5%)`,
+      detailEn: `Excessive hidden transfer tax (${feePctStr}% ≥ 5%)`,
     });
-  } else if (feeBps > 100) {
-    rawScore -= 12;
+  } else if (input.hasPermanentDelegate) {
+    if (isRegulatedStableOrRwa) {
+      checks.push({
+        id: "token2022",
+        status: "warn",
+        labelVi: "Hợp đồng Token-2022",
+        labelEn: "Token-2022 Contract",
+        detailVi:
+          feeBps > 0
+            ? `Token-2022 RWA có PermanentDelegate & phí chuyển ${feePctStr}% — cơ chế lưu ký tuân thủ pháp lý`
+            : "Token-2022 RWA có PermanentDelegate — cơ chế lưu ký tuân thủ pháp lý (lưu ý rủi ro lưu ký tổ chức)",
+        detailEn:
+          feeBps > 0
+            ? `Regulated RWA Token-2022 PermanentDelegate & ${feePctStr}% fee — legal compliance custody control`
+            : "Regulated RWA Token-2022 PermanentDelegate — legal compliance custody control (institutional custody risk)",
+      });
+    } else {
+      checks.push({
+        id: "token2022",
+        status: "fail",
+        critical: true,
+        labelVi: "Hợp đồng Token-2022",
+        labelEn: "Token-2022 Contract",
+        detailVi: "Token lạ bật PermanentDelegate — có thể tự ý thu hồi token khỏi ví",
+        detailEn: "Unverified token has PermanentDelegate active — issuer can claw back tokens",
+      });
+    }
+  } else if (feeBps > 0) {
     checks.push({
       id: "token2022",
       status: "warn",
       labelVi: "Hợp đồng Token-2022",
       labelEn: "Token-2022 Contract",
-      detailVi: `Phí chuyển Token-2022 ${feePctStr}%`,
-      detailEn: `Token-2022 transfer fee ${feePctStr}%`,
+      detailVi: `Phí chuyển Token-2022 ${feePctStr}% (< 5% — tính thêm vào chi phí vào/ra lệnh)`,
+      detailEn: `Token-2022 transfer fee ${feePctStr}% (< 5% — factor into entry/exit cost)`,
     });
   } else {
     checks.push({
@@ -1765,19 +1985,15 @@ export function evaluatePreTradeVerdict(input: {
       labelVi: "Hợp đồng Token-2022",
       labelEn: "Token-2022 Contract",
       detailVi: input.isToken2022
-        ? feeBps > 0
-          ? `Token-2022 phí thấp (${feePctStr}%), không PermanentDelegate`
-          : "Token-2022 sạch, không thuế/delegate"
+        ? "Token-2022 sạch — không PermanentDelegate hay phí chuyển"
         : "SPL chuẩn — không extension rủi ro",
       detailEn: input.isToken2022
-        ? feeBps > 0
-          ? `Token-2022 low fee (${feePctStr}%), no PermanentDelegate`
-          : "Clean Token-2022, no fee/delegate"
+        ? "Clean Token-2022 — no PermanentDelegate or transfer fee"
         : "Standard SPL — no risky extensions",
     });
   }
 
-  // 4. Top-10 Holder Concentration (exempt Native wSOL whose SPL accounts are DeFi protocol vaults)
+  // 4. Top-10 Holder Concentration (Tập trung Top 10 ví)
   const top10 =
     input.top10Pct !== null &&
     input.top10Pct !== undefined &&
@@ -1800,7 +2016,6 @@ export function evaluatePreTradeVerdict(input: {
           : "Native Wrapped SOL",
     });
   } else if (top10 === null) {
-    rawScore -= 8;
     checks.push({
       id: "top10",
       status: "warn",
@@ -1810,25 +2025,38 @@ export function evaluatePreTradeVerdict(input: {
       detailEn: "Top-10 holder share unavailable",
     });
   } else if (top10 >= 80) {
-    rawScore -= 45;
-    checks.push({
-      id: "top10",
-      status: "fail",
-      critical: true,
-      labelVi: "Tập trung Top 10 ví",
-      labelEn: "Top-10 Concentration",
-      detailVi: `Rủi ro xả cực cao — Top 10 nắm ${top10.toFixed(1)}% nguồn cung`,
-      detailEn: `Extreme concentration — Top 10 hold ${top10.toFixed(1)}% of supply`,
-    });
-  } else if (top10 >= 50) {
-    rawScore -= 12;
+    if (isMajorEcosystemOrInstitutional) {
+      checks.push({
+        id: "top10",
+        status: "warn",
+        labelVi: "Tập trung Top 10 ví",
+        labelEn: "Top-10 Concentration",
+        detailVi: `Top 10 nắm ${top10.toFixed(1)}% — phần lớn là ví sàn/cầu nối/vault tổ chức`,
+        detailEn: `Top 10 hold ${top10.toFixed(1)}% — primarily exchange/bridge/custody vaults`,
+      });
+    } else {
+      checks.push({
+        id: "top10",
+        status: "fail",
+        critical: true,
+        labelVi: "Tập trung Top 10 ví",
+        labelEn: "Top-10 Concentration",
+        detailVi: `Rủi ro xả cực cao — Top 10 nắm ${top10.toFixed(1)}% nguồn cung trên token nhỏ/chưa xác minh`,
+        detailEn: `Extreme dump risk — Top 10 hold ${top10.toFixed(1)}% of supply on unverified token`,
+      });
+    }
+  } else if (top10 >= 40) {
     checks.push({
       id: "top10",
       status: "warn",
       labelVi: "Tập trung Top 10 ví",
       labelEn: "Top-10 Concentration",
-      detailVi: `Tập trung cao (${top10.toFixed(1)}% nguồn cung)`,
-      detailEn: `Elevated concentration (${top10.toFixed(1)}% of supply)`,
+      detailVi: isMajorEcosystemOrInstitutional
+        ? `Top 10 nắm ${top10.toFixed(1)}% (bao gồm ví sàn/cầu nối/vault thanh khoản)`
+        : `Tập trung trung bình–cao (${top10.toFixed(1)}% nguồn cung)`,
+      detailEn: isMajorEcosystemOrInstitutional
+        ? `Top 10 hold ${top10.toFixed(1)}% (includes exchange/bridge/liquidity vaults)`
+        : `Moderate-to-high concentration (${top10.toFixed(1)}% of supply)`,
     });
   } else {
     checks.push({
@@ -1836,87 +2064,113 @@ export function evaluatePreTradeVerdict(input: {
       status: "pass",
       labelVi: "Tập trung Top 10 ví",
       labelEn: "Top-10 Concentration",
-      detailVi: `Phân tán tốt (${top10.toFixed(1)}% < 50%)`,
-      detailEn: `Well distributed (${top10.toFixed(1)}% < 50%)`,
+      detailVi: `Phân tán tốt (${top10.toFixed(1)}% < 40%)`,
+      detailEn: `Well distributed (${top10.toFixed(1)}% < 40%)`,
     });
   }
 
-  // 5. Slippage & Pool TVL
-  const effectiveSlippagePct = Math.max(
-    0,
-    Math.min(
-      99.99,
-      Number.isFinite(input.jupiterImpactPct ?? NaN)
-        ? Number(input.jupiterImpactPct)
-        : 0,
-    ),
-  );
-  const hasTvl =
-    input.tvlUsd !== null &&
-    input.tvlUsd !== undefined &&
-    Number.isFinite(input.tvlUsd);
-  const tvl = hasTvl ? Math.max(0, Number(input.tvlUsd)) : null;
-
-  if (effectiveSlippagePct >= 10 || (tvl !== null && tvl < 25_000)) {
-    rawScore -= 50;
-    const slipText = `${effectiveSlippagePct.toFixed(2)}%`;
+  // 5. Pool Liquidity & Wash-Trade (Thanh khoản TVL & Giao dịch 24h)
+  const isThinTvlFail = tvl !== null && tvl < 10_000;
+  const isWashTradeFail = txns24h !== null && txns24h < 30;
+  if (isThinTvlFail || isWashTradeFail) {
     const tvlText = tvl !== null ? formatCompactTvl(tvl) : "N/A";
     checks.push({
-      id: "slippage_tvl",
+      id: "liquidity",
       status: "fail",
       critical: true,
-      labelVi: "Trượt giá & Thanh khoản",
-      labelEn: "Slippage & Liquidity",
+      labelVi: "Thanh khoản & Wash-trade",
+      labelEn: "Liquidity & Activity",
+      detailVi: isThinTvlFail
+        ? `Thanh khoản quá mỏng (TVL ${tvlText} < $10K)${txns24h !== null ? ` · ${txns24h.toLocaleString("en-US")} GD/24h` : ""}`
+        : `Nghi vấn wash-trade / ít giao dịch thật (${txns24h} GD/24h < 30 · TVL ${tvlText})`,
+      detailEn: isThinTvlFail
+        ? `Critically thin liquidity (TVL ${tvlText} < $10K)${txns24h !== null ? ` · ${txns24h.toLocaleString("en-US")} txns/24h` : ""}`
+        : `Possible wash-trade / thin activity (${txns24h} txns/24h < 30 · TVL ${tvlText})`,
+    });
+  } else if (tvl === null || tvl < 100_000) {
+    const tvlText = tvl !== null ? formatCompactTvl(tvl) : "N/A";
+    checks.push({
+      id: "liquidity",
+      status: "warn",
+      labelVi: "Thanh khoản & Wash-trade",
+      labelEn: "Liquidity & Activity",
       detailVi:
-        effectiveSlippagePct >= 10
-          ? `Trượt giá Jupiter cực lớn (${slipText}) · TVL ${tvlText}`
-          : `Thanh khoản quá mỏng (TVL ${tvlText}) · trượt giá ${slipText}`,
+        tvl !== null
+          ? `Thanh khoản trung bình (TVL ${tvlText} trong vùng $10K–$100K)${txns24h !== null ? ` · ${txns24h.toLocaleString("en-US")} GD/24h` : ""}`
+          : "Chưa có dữ liệu thanh khoản (TVL) của pool",
       detailEn:
-        effectiveSlippagePct >= 10
-          ? `Extreme Jupiter slippage (${slipText}) · TVL ${tvlText}`
-          : `Critically thin liquidity (TVL ${tvlText}) · impact ${slipText}`,
-    });
-  } else if (effectiveSlippagePct >= 2 || tvl === null || tvl < 100_000) {
-    rawScore -= 15;
-    const slipText = `${effectiveSlippagePct.toFixed(2)}%`;
-    const tvlText = tvl !== null ? formatCompactTvl(tvl) : "N/A";
-    checks.push({
-      id: "slippage_tvl",
-      status: "warn",
-      labelVi: "Trượt giá & Thanh khoản",
-      labelEn: "Slippage & Liquidity",
-      detailVi: `Trượt giá ${slipText} · TVL ${tvlText}`,
-      detailEn: `Impact ${slipText} · TVL ${tvlText}`,
+        tvl !== null
+          ? `Moderate liquidity (TVL ${tvlText} in $10K–$100K range)${txns24h !== null ? ` · ${txns24h.toLocaleString("en-US")} txns/24h` : ""}`
+          : "Pool TVL data unavailable",
     });
   } else {
     checks.push({
-      id: "slippage_tvl",
+      id: "liquidity",
       status: "pass",
-      labelVi: "Trượt giá & Thanh khoản",
-      labelEn: "Slippage & Liquidity",
-      detailVi: `Trượt giá ${effectiveSlippagePct.toFixed(2)}% · TVL ${formatCompactTvl(tvl)}`,
-      detailEn: `Impact ${effectiveSlippagePct.toFixed(2)}% · TVL ${formatCompactTvl(tvl)}`,
+      labelVi: "Thanh khoản & Wash-trade",
+      labelEn: "Liquidity & Activity",
+      detailVi: `Thanh khoản sâu (TVL ${formatCompactTvl(tvl)}${txns24h !== null ? ` · ${txns24h.toLocaleString("en-US")} GD/24h` : ""})`,
+      detailEn: `Deep liquidity (TVL ${formatCompactTvl(tvl)}${txns24h !== null ? ` · ${txns24h.toLocaleString("en-US")} txns/24h` : ""})`,
     });
   }
 
-  const hasCriticalFail =
-    hasImpersonation || checks.some((c) => c.critical && c.status === "fail");
-  let score = Math.max(0, Math.min(100, Math.round(rawScore)));
-  if (hasImpersonation) {
-    score = Math.min(score, 15);
-  } else if (hasCriticalFail) {
-    score = Math.min(score, 25);
+  // 6. Live Jupiter Slippage & Sellability (Trượt giá thật Jupiter)
+  const slipText = `${effectiveSlippagePct.toFixed(2)}%`;
+  if (
+    input.isHoneypot === true ||
+    input.noSellLiquidity === true ||
+    hasImpersonation ||
+    effectiveSlippagePct >= 10
+  ) {
+    checks.push({
+      id: "slippage",
+      status: "fail",
+      critical: true,
+      labelVi: "Trượt giá thật Jupiter",
+      labelEn: "Live Jupiter Slippage",
+      detailVi:
+        input.isHoneypot === true
+          ? "Cảnh báo Honeypot — không thể bán thoát lệnh"
+          : input.noSellLiquidity === true
+            ? "Không có thanh khoản bán khả dụng trên Jupiter"
+            : hasImpersonation
+              ? `Token giả mạo (${slipText}) — từ chối định tuyến an toàn`
+              : `Trượt giá Jupiter cực lớn (${slipText} ≥ 10%)`,
+      detailEn:
+        input.isHoneypot === true
+          ? "Honeypot flagged — sell exits may fail"
+          : input.noSellLiquidity === true
+            ? "No executable sell liquidity on Jupiter"
+            : hasImpersonation
+              ? `Spoofed token (${slipText}) — unsafe execution route`
+              : `Extreme Jupiter price impact (${slipText} ≥ 10%)`,
+    });
+  } else if (effectiveSlippagePct >= 1.5) {
+    checks.push({
+      id: "slippage",
+      status: "warn",
+      labelVi: "Trượt giá thật Jupiter",
+      labelEn: "Live Jupiter Slippage",
+      detailVi: `Trượt giá đáng kể (${slipText} trong vùng 1.5%–9.9%)`,
+      detailEn: `Elevated price impact (${slipText} in 1.5%–9.9% range)`,
+    });
+  } else {
+    checks.push({
+      id: "slippage",
+      status: "pass",
+      labelVi: "Trượt giá thật Jupiter",
+      labelEn: "Live Jupiter Slippage",
+      detailVi: `Trượt giá thấp (${slipText} < 1.5%)`,
+      detailEn: `Low price impact (${slipText} < 1.5%)`,
+    });
   }
 
+  // Pure 3-tier checklist derivation — 100% transparent, zero arbitrary /100 scoring
   const passedCount = checks.filter((c) => c.status === "pass").length;
   const warnCount = checks.filter((c) => c.status === "warn").length;
   const failedCount = checks.filter((c) => c.status === "fail").length;
   const level: PreTradeVerdictSummary["level"] =
-    hasCriticalFail || score < 50
-      ? "danger"
-      : score >= 75 && failedCount === 0 && warnCount === 0
-        ? "safe"
-        : "caution";
+    failedCount > 0 ? "danger" : warnCount > 0 ? "caution" : "safe";
 
   const tradeAmountUsd = Math.max(
     0,
@@ -1937,7 +2191,6 @@ export function evaluatePreTradeVerdict(input: {
 
   return {
     level,
-    score,
     passedCount,
     warnCount,
     failedCount,
@@ -1953,8 +2206,45 @@ export function evaluateUnifiedSolanaRisk(
   coingecko: TokenSafetyIntel,
   options?: { jupiterImpactPct?: number | null },
 ): UnifiedSolanaRiskSummary {
-  let score = 100;
   const alerts: SolanaCriticalAlert[] = [];
+  const cleanMint = (onChain.mint || coingecko.mint || "").trim();
+  const isNativeSolMint = cleanMint === SOL_MINT;
+  const impersonation = detectTokenImpersonation(coingecko.symbol, cleanMint);
+  const hasImpersonation = impersonation.isHomograph || impersonation.isFakeCanonical;
+  const normalizedSym = impersonation.normalizedSymbol;
+
+  const isRegulatedStableOrRwa =
+    !hasImpersonation &&
+    coingecko.isHoneypot !== true &&
+    ((cleanMint.length > 0 && REGULATED_STABLE_AND_RWA_MINTS.has(cleanMint)) ||
+      (normalizedSym.length > 0 && REGULATED_STABLE_OR_RWA_SYMBOLS.has(normalizedSym)));
+  const isRegulatedCustodyFreeze =
+    !hasImpersonation &&
+    coingecko.isHoneypot !== true &&
+    ((cleanMint.length > 0 && REGULATED_CUSTODY_FREEZE_MINTS.has(cleanMint)) ||
+      (normalizedSym.length > 0 && REGULATED_CUSTODY_FREEZE_SYMBOLS.has(normalizedSym)));
+  const isTrustedBridgedOrLst =
+    !hasImpersonation &&
+    coingecko.isHoneypot !== true &&
+    ((cleanMint.length > 0 && TRUSTED_BRIDGED_AND_LST_MINTS.has(cleanMint)) ||
+      (normalizedSym.length > 0 && TRUSTED_BRIDGED_OR_LST_SYMBOLS.has(normalizedSym)));
+  const isInstitutionalOrBridged = isRegulatedStableOrRwa || isTrustedBridgedOrLst;
+  const isMajorEcosystemOrInstitutional =
+    !hasImpersonation &&
+    coingecko.isHoneypot !== true &&
+    (isNativeSolMint ||
+      isInstitutionalOrBridged ||
+      (cleanMint.length > 0 && MAJOR_ECOSYSTEM_MINTS.has(cleanMint)));
+
+  if (hasImpersonation) {
+    alerts.push({
+      level: "danger",
+      title: "Token Impersonation Detected",
+      detail:
+        impersonation.reasonEn ||
+        `Impersonates canonical ${impersonation.normalizedSymbol} with a non-canonical mint.`,
+    });
+  }
 
   // 1. Token program & Token-2022 extensions
   if (onChain.ok) {
@@ -1979,11 +2269,14 @@ export function evaluateUnifiedSolanaRisk(
 
     const ext = onChain.extensions;
     if (ext.permanentDelegate) {
-      score -= 24;
       alerts.push({
-        level: "danger",
-        title: "Token-2022 Permanent Delegate Active",
-        detail: `Delegate ${shortAddress(ext.permanentDelegate)} can transfer or burn tokens from any holder wallet without approval (common on regulated RWAs like NVDAx/PYUSD; high rug risk on untrusted tokens).`,
+        level: isRegulatedStableOrRwa ? "warn" : "danger",
+        title: isRegulatedStableOrRwa
+          ? "Regulated RWA Permanent Delegate"
+          : "Token-2022 Permanent Delegate Active",
+        detail: isRegulatedStableOrRwa
+          ? `Delegate ${shortAddress(ext.permanentDelegate)} is enabled for regulated RWA compliance custody (custody risk, not an unverified rug pull).`
+          : `Delegate ${shortAddress(ext.permanentDelegate)} can transfer or burn tokens from any holder wallet without approval.`,
       });
     }
 
@@ -1991,14 +2284,12 @@ export function evaluateUnifiedSolanaRisk(
       const feeBps = ext.transferFeeConfig.transferFeeBasisPoints;
       if (feeBps > 0) {
         const feePct = (feeBps / 100).toFixed(2);
-        score -= feeBps >= 500 ? 25 : 12;
         alerts.push({
           level: feeBps >= 500 ? "danger" : "warn",
           title: `Token-2022 Transfer Fee (${feePct}%)`,
           detail: `Every on-chain transfer/swap withholds ${feeBps} bps (max fee raw ${ext.transferFeeConfig.maximumFee}), adding hidden slippage and draining LP fee yield.`,
         });
       } else if (ext.transferFeeConfig.configAuthority) {
-        score -= 5;
         alerts.push({
           level: "warn",
           title: "Configurable Transfer Fee (0 bps currently)",
@@ -2009,14 +2300,12 @@ export function evaluateUnifiedSolanaRisk(
 
     if (ext.transferHook) {
       if (ext.transferHook.programId) {
-        score -= 18;
         alerts.push({
           level: "danger",
           title: "Active Token-2022 Transfer Hook",
           detail: `Custom hook program ${shortAddress(ext.transferHook.programId)} executes on every transfer — can enforce whitelists or block sells.`,
         });
       } else if (ext.transferHook.authority) {
-        score -= 6;
         alerts.push({
           level: "warn",
           title: "Transfer Hook Authority Retained",
@@ -2026,7 +2315,6 @@ export function evaluateUnifiedSolanaRisk(
     }
 
     if (ext.defaultAccountState?.toLowerCase() === "frozen") {
-      score -= 20;
       alerts.push({
         level: "danger",
         title: "Default Account State: Frozen",
@@ -2036,7 +2324,6 @@ export function evaluateUnifiedSolanaRisk(
     }
 
     if (ext.pausableConfig?.paused) {
-      score -= 25;
       alerts.push({
         level: "danger",
         title: "Token-2022 Transfers Paused",
@@ -2045,7 +2332,6 @@ export function evaluateUnifiedSolanaRisk(
     }
 
     if (ext.mintCloseAuthority) {
-      score -= 3;
       alerts.push({
         level: "warn",
         title: "Mint Close Authority Set",
@@ -2064,7 +2350,6 @@ export function evaluateUnifiedSolanaRisk(
 
   // 2. Honeypot check (CoinGecko scanner)
   if (coingecko.isHoneypot === true) {
-    score -= 45;
     alerts.push({
       level: "danger",
       title: "Honeypot Warning Triggered",
@@ -2080,12 +2365,15 @@ export function evaluateUnifiedSolanaRisk(
       ? coingecko.mintAuthority
       : null;
 
-  if (effectiveMintAuth) {
-    score -= 15;
+  if (effectiveMintAuth && !isNativeSolMint) {
     alerts.push({
-      level: "warn",
-      title: "Mint Authority Active",
-      detail: `Authority ${shortAddress(effectiveMintAuth)} can mint new token supply and dilute existing holders.`,
+      level: isInstitutionalOrBridged ? "warn" : "danger",
+      title: isInstitutionalOrBridged
+        ? "Mint Authority Active (Bridged / Institutional)"
+        : "Mint Authority Active",
+      detail: isInstitutionalOrBridged
+        ? `Authority ${shortAddress(effectiveMintAuth)} manages bridged/institutional mint & burn (custody/bridge risk, not a liquidity rug).`
+        : `Authority ${shortAddress(effectiveMintAuth)} can mint unlimited token supply and dilute holders.`,
     });
   } else {
     alerts.push({
@@ -2101,12 +2389,15 @@ export function evaluateUnifiedSolanaRisk(
       ? coingecko.freezeAuthority
       : null;
 
-  if (effectiveFreezeAuth) {
-    score -= 18;
+  if (effectiveFreezeAuth && !isNativeSolMint) {
     alerts.push({
-      level: "danger",
-      title: "Freeze Authority Active",
-      detail: `Authority ${shortAddress(effectiveFreezeAuth)} can freeze holder accounts and block exits or LP withdrawals.`,
+      level: isRegulatedCustodyFreeze ? "warn" : "danger",
+      title: isRegulatedCustodyFreeze
+        ? "Freeze Authority Active (Regulated Custody / Stablecoin / RWA)"
+        : "Freeze Authority Active",
+      detail: isRegulatedCustodyFreeze
+        ? `Authority ${shortAddress(effectiveFreezeAuth)} is required for regulated institutional custody (Stablecoin/RWA/cbBTC).`
+        : `Authority ${shortAddress(effectiveFreezeAuth)} can freeze holder accounts and block exits or LP withdrawals.`,
     });
   } else {
     alerts.push({
@@ -2117,15 +2408,12 @@ export function evaluateUnifiedSolanaRisk(
   }
 
   // 4. Top-10 Holder Concentration (prefer exact on-chain RPC, fallback to CoinGecko)
-  const isNativeSolMint = onChain.mint?.trim() === SOL_MINT;
   const top10Pct =
     onChain.top10SupplyPct !== null
       ? onChain.top10SupplyPct
       : coingecko.top10HolderPct;
   const top10Source =
     onChain.top10SupplyPct !== null ? "Solana RPC" : "CoinGecko";
-
-  let hardRiskCap = false;
 
   if (isNativeSolMint) {
     alerts.push({
@@ -2136,27 +2424,18 @@ export function evaluateUnifiedSolanaRisk(
     });
   } else if (top10Pct !== null) {
     if (top10Pct >= 80) {
-      score -= 45;
-      hardRiskCap = true;
       alerts.push({
-        level: "danger",
-        title: `Extreme Supply Concentration: Top-10 Hold ${top10Pct.toFixed(1)}%`,
-        detail: `Top 10 accounts control ${top10Pct.toFixed(1)}% of circulating supply (${top10Source}) — severe rug/dump risk.`,
-      });
-    } else if (top10Pct > 50) {
-      const severe = top10Pct >= 75;
-      score -= severe ? 22 : 14;
-      alerts.push({
-        level: severe ? "danger" : "warn",
+        level: isMajorEcosystemOrInstitutional ? "warn" : "danger",
         title: `Concentrated Supply: Top-10 Hold ${top10Pct.toFixed(1)}%`,
-        detail: `Top 10 accounts control ${top10Pct.toFixed(1)}% of circulating supply (${top10Source}), elevating whale dump & governance risk.`,
+        detail: isMajorEcosystemOrInstitutional
+          ? `Top 10 accounts hold ${top10Pct.toFixed(1)}% (${top10Source}) — primarily exchange, bridge, or custody vaults.`
+          : `Top 10 accounts control ${top10Pct.toFixed(1)}% of circulating supply (${top10Source}) — severe rug/dump risk.`,
       });
-    } else if (top10Pct >= 30) {
-      score -= 5;
+    } else if (top10Pct >= 40) {
       alerts.push({
         level: "warn",
-        title: `Moderate Concentration: Top-10 Hold ${top10Pct.toFixed(1)}%`,
-        detail: `Top 10 accounts hold ${top10Pct.toFixed(1)}% of total supply (${top10Source}).`,
+        title: `Elevated Concentration: Top-10 Hold ${top10Pct.toFixed(1)}%`,
+        detail: `Top 10 accounts hold ${top10Pct.toFixed(1)}% of circulating supply (${top10Source}).`,
       });
     } else {
       alerts.push({
@@ -2169,18 +2448,21 @@ export function evaluateUnifiedSolanaRisk(
 
   const jupImpact = options?.jupiterImpactPct;
   if (jupImpact !== null && jupImpact !== undefined && Number.isFinite(jupImpact) && jupImpact >= 10) {
-    score -= 50;
-    hardRiskCap = true;
     alerts.push({
       level: "danger",
       title: `Extreme Jupiter Slippage (${jupImpact.toFixed(2)}%)`,
       detail: `Live Jupiter swap quote indicates ${jupImpact.toFixed(2)}% price impact — severe liquidity trap or unroutable market.`,
     });
+  } else if (jupImpact !== null && jupImpact !== undefined && Number.isFinite(jupImpact) && jupImpact >= 1.5) {
+    alerts.push({
+      level: "warn",
+      title: `Elevated Jupiter Slippage (${jupImpact.toFixed(2)}%)`,
+      detail: `Live Jupiter swap quote indicates ${jupImpact.toFixed(2)}% price impact — consider splitting order size.`,
+    });
   }
 
-  // 5. Anomalous Trades & GeckoTerminal Score
+  // 5. Anomalous Trades
   if (coingecko.anomalousTradesCount > 0) {
-    score -= Math.min(15, coingecko.anomalousTradesCount * 5);
     alerts.push({
       level: "warn",
       title: `${coingecko.anomalousTradesCount} Anomalous Swap${coingecko.anomalousTradesCount === 1 ? "" : "s"} in Recent Tape`,
@@ -2189,26 +2471,6 @@ export function evaluateUnifiedSolanaRisk(
     });
   }
 
-  if (coingecko.gtScore !== null) {
-    if (coingecko.gtScore < 45) {
-      score -= 12;
-      alerts.push({
-        level: "warn",
-        title: `Low GeckoTerminal Score (${coingecko.gtScore}/100)`,
-        detail:
-          "Token liquidity, age, or metadata scored below institutional trust standards.",
-      });
-    } else if (coingecko.gtScore >= 75) {
-      alerts.push({
-        level: "ok",
-        title: `Strong GeckoTerminal Trust Score (${coingecko.gtScore}/100)`,
-        detail: "Verified pool activity, market depth, and metadata profile.",
-      });
-    }
-  }
-
-  const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
-  const riskScore = hardRiskCap ? Math.min(clampedScore, 25) : clampedScore;
   const severityRank: Record<SolanaCriticalAlert["level"], number> = {
     danger: 0,
     warn: 1,
@@ -2216,12 +2478,16 @@ export function evaluateUnifiedSolanaRisk(
   };
   alerts.sort((a, b) => severityRank[a.level] - severityRank[b.level]);
 
+  const dangerCount = alerts.filter((a) => a.level === "danger").length;
+  const warnCount = alerts.filter((a) => a.level === "warn").length;
   const verdict: UnifiedSolanaRiskSummary["verdict"] =
-    coingecko.isHoneypot === true || hardRiskCap || riskScore < 45
+    coingecko.isHoneypot === true || hasImpersonation || dangerCount > 0
       ? "High Risk"
-      : riskScore < 75
+      : warnCount > 0
         ? "Caution"
         : "Clean";
+  // Internal-only ordering hint derived strictly from verdict tier (never shown as /100 in UI)
+  const riskScore = verdict === "High Risk" ? 20 : verdict === "Caution" ? 65 : 100;
 
   return {
     riskScore,

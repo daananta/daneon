@@ -10,6 +10,7 @@ import {
   USDC_MINT,
   evaluatePreTradeVerdict,
   evaluateUnifiedSolanaRisk,
+  formatPreTradeVerdictHeadline,
   parseCoinGeckoAuthorityFlag,
   type SolanaMintOnChainIntel,
 } from "@/lib/solana-onchain";
@@ -159,61 +160,8 @@ function makeRugEvidence(): GatheredEvidence {
   };
 }
 
-describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
-  it("flags fake/rug USDT/USDT (Top-10 99.5%, Jupiter slippage 99.99%) as DANGER with score <= 25 and ~$2,000 max loss", () => {
-    // SPL rug with revoked mint/freeze + clean SPL + critical fails on Top-10 (99.5%) & Slippage (99.99%)
-    const splRug = evaluatePreTradeVerdict({
-      baseMint: FAKE_USDT_POOL.baseMint,
-      mintAuthorityActive: false,
-      freezeAuthorityActive: false,
-      isToken2022: false,
-      hasPermanentDelegate: false,
-      transferFeeBps: 0,
-      top10Pct: 99.5,
-      tvlUsd: 24_640_000,
-      jupiterImpactPct: 99.99,
-      tradeAmountUsd: 2_000,
-    });
-
-    expect(splRug.level).toBe("danger");
-    expect(splRug.score).toBeLessThanOrEqual(25);
-    expect(splRug.totalCount).toBe(5);
-    expect(splRug.passedCount).toBe(3);
-    expect(splRug.failedCount).toBe(2);
-    expect(splRug.maxLossUsd).toBeGreaterThanOrEqual(1_990);
-    expect(splRug.effectiveSlippagePct).toBeCloseTo(99.99, 2);
-    expect(splRug.checks.find((c) => c.id === "top10")?.critical).toBe(true);
-    expect(splRug.checks.find((c) => c.id === "slippage_tvl")?.critical).toBe(true);
-
-    // Token-2022 PermanentDelegate (or active freeze) rug hits 2 passed / 3 failed and stays capped <= 25
-    const t2022Rug = evaluatePreTradeVerdict({
-      baseMint: FAKE_USDT_POOL.baseMint,
-      mintAuthorityActive: false,
-      freezeAuthorityActive: false,
-      isToken2022: true,
-      hasPermanentDelegate: true,
-      transferFeeBps: 0,
-      top10Pct: 99.5,
-      tvlUsd: 24_640_000,
-      jupiterImpactPct: 99.99,
-      tradeAmountUsd: 2_000,
-    });
-
-    expect(t2022Rug.level).toBe("danger");
-    expect(t2022Rug.score).toBeLessThanOrEqual(25);
-    expect(t2022Rug.passedCount).toBe(2);
-    expect(t2022Rug.failedCount).toBe(3);
-    expect(t2022Rug.maxLossUsd).toBeGreaterThanOrEqual(1_990);
-
-    // evaluateUnifiedSolanaRisk also caps rug score <= 25 ("High Risk")
-    const unified = evaluateUnifiedSolanaRisk(makeRugOnChainIntel(), makeRugCoinGeckoSafety(), {
-      jupiterImpactPct: 99.99,
-    });
-    expect(unified.riskScore).toBeLessThanOrEqual(25);
-    expect(unified.verdict).toBe("High Risk");
-  });
-
-  it("scores clean native SOL/USDC (even with 59.2% wSOL DeFi vault Top-10) as SAFE 100/100 with 5/5 passed", () => {
+describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /100 scoring)", () => {
+  it("classifies clean native SOL/USDC (even with 59.2% wSOL DeFi vault Top-10) as 🟢 SAFE · 6/6 checks with no /100 score", () => {
     const cleanSol = evaluatePreTradeVerdict({
       baseMint: SOL_MINT,
       baseSymbol: "SOL",
@@ -224,23 +172,186 @@ describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
       transferFeeBps: 0,
       top10Pct: 59.2,
       tvlUsd: 13_800_000,
+      volume24hUsd: 210_000_000,
+      txns24h: 185_000,
       jupiterImpactPct: 0.02,
       tradeAmountUsd: 2_000,
     });
 
     expect(cleanSol.level).toBe("safe");
-    expect(cleanSol.score).toBe(100);
-    expect(cleanSol.passedCount).toBe(5);
+    expect("score" in cleanSol).toBe(false);
+    expect(cleanSol.totalCount).toBe(6);
+    expect(cleanSol.passedCount).toBe(6);
     expect(cleanSol.warnCount).toBe(0);
     expect(cleanSol.failedCount).toBe(0);
-    expect(cleanSol.totalCount).toBe(5);
     expect(cleanSol.maxLossUsd).toBeCloseTo(400.32, 1);
+
+    const headlineVi = formatPreTradeVerdictHeadline(cleanSol, true);
+    const headlineEn = formatPreTradeVerdictHeadline(cleanSol, false);
+    expect(headlineVi).toBe("🟢 AN TOÀN · Đạt 6/6 kiểm tra");
+    expect(headlineEn).toBe("🟢 SAFE · Passed 6/6 checks");
+    expect(headlineVi).not.toMatch(/\/100/);
+    expect(headlineEn).not.toMatch(/\/100/);
+
     const top10Check = cleanSol.checks.find((c) => c.id === "top10");
     expect(top10Check?.status).toBe("pass");
     expect(top10Check?.detailEn).toContain("59.2%");
   });
 
-  it("caps homograph ՍЅᎠТ/ՍЅᎠТ and fake non-canonical PAXG to DANGER <= 15", () => {
+  it("classifies bridged ZEC/SOL and institutional cbBTC/USDC with active Mint as 🟡 CAUTION (warn, NOT danger)", () => {
+    const zec = evaluatePreTradeVerdict({
+      baseMint: "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+      baseSymbol: "ZEC",
+      mintAuthorityActive: true,
+      freezeAuthorityActive: false,
+      isToken2022: false,
+      hasPermanentDelegate: false,
+      transferFeeBps: 0,
+      top10Pct: 68.4,
+      tvlUsd: 3_200_000,
+      volume24hUsd: 8_500_000,
+      txns24h: 2_400,
+      jupiterImpactPct: 0.14,
+      tradeAmountUsd: 1_000,
+    });
+
+    expect(zec.level).toBe("caution");
+    expect(zec.failedCount).toBe(0);
+    expect(zec.warnCount).toBe(2); // mint (bridged warn) + top10 (40-79% warn)
+    expect(zec.passedCount).toBe(4);
+    expect(zec.totalCount).toBe(6);
+    const zecMint = zec.checks.find((c) => c.id === "mint");
+    expect(zecMint?.status).toBe("warn");
+    expect(zecMint?.detailVi).toContain("cầu nối");
+    expect(formatPreTradeVerdictHeadline(zec, true)).toBe("🟡 CẨN TRỌNG · 2 lưu ý cần biết");
+    expect(formatPreTradeVerdictHeadline(zec, false)).toBe("🟡 CAUTION · 2 warnings to note");
+
+    const cbbtc = evaluatePreTradeVerdict({
+      baseMint: "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
+      baseSymbol: "cbBTC",
+      mintAuthorityActive: true,
+      freezeAuthorityActive: true, // real Coinbase cbBTC has Freeze Authority active on Solana Mainnet!
+      isToken2022: false,
+      hasPermanentDelegate: false,
+      transferFeeBps: 0,
+      top10Pct: 84.2, // institutional exchange/bridge vaults -> warn on major/bridged
+      tvlUsd: 22_000_000,
+      volume24hUsd: 48_000_000,
+      txns24h: 19_000,
+      jupiterImpactPct: 0.05,
+      tradeAmountUsd: 2_000,
+    });
+
+    expect(cbbtc.level).toBe("caution");
+    expect(cbbtc.failedCount).toBe(0);
+    expect(cbbtc.warnCount).toBe(3); // mint + freeze (Coinbase custody) + top10
+    expect(cbbtc.checks.find((c) => c.id === "mint")?.status).toBe("warn");
+    expect(cbbtc.checks.find((c) => c.id === "freeze")?.status).toBe("warn");
+    expect(cbbtc.checks.find((c) => c.id === "top10")?.status).toBe("warn");
+  });
+
+  it("classifies regulated RWA NVDAx (Mint + Freeze + PermanentDelegate + Top-10 64.3%) as 🟡 CAUTION with custody warnings (NOT rug DANGER)", () => {
+    const nvdax = evaluatePreTradeVerdict({
+      baseMint: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+      baseSymbol: "NVDAx",
+      mintAuthorityActive: true,
+      freezeAuthorityActive: true,
+      isToken2022: true,
+      hasPermanentDelegate: true,
+      transferFeeBps: 0,
+      top10Pct: 64.3,
+      tvlUsd: 4_200_000,
+      volume24hUsd: 6_100_000,
+      txns24h: 920,
+      jupiterImpactPct: 0.15,
+      tradeAmountUsd: 1_000,
+    });
+
+    expect(nvdax.level).toBe("caution");
+    expect(nvdax.failedCount).toBe(0);
+    expect(nvdax.warnCount).toBe(4); // mint, freeze, token2022 PermanentDelegate, top10
+    expect(nvdax.passedCount).toBe(2); // liquidity, slippage
+    expect(nvdax.totalCount).toBe(6);
+
+    const t2022 = nvdax.checks.find((c) => c.id === "token2022");
+    expect(t2022?.status).toBe("warn");
+    expect(t2022?.detailVi).toContain("RWA");
+    expect(t2022?.detailEn).toContain("Regulated RWA");
+    expect(nvdax.checks.find((c) => c.id === "freeze")?.status).toBe("warn");
+    expect(formatPreTradeVerdictHeadline(nvdax, true)).toBe("🟡 CẨN TRỌNG · 4 lưu ý cần biết");
+  });
+
+  it("classifies unverified memecoin with active Mint + thin TVL or wash-trade or >= 10% slippage as 🔴 DANGER", () => {
+    const memeRug = evaluatePreTradeVerdict({
+      baseMint: "MemeRugMint11111111111111111111111111111111",
+      baseSymbol: "RUGCAT",
+      mintAuthorityActive: true,
+      freezeAuthorityActive: true,
+      isToken2022: true,
+      hasPermanentDelegate: true,
+      transferFeeBps: 600, // 6% hidden tax >= 5%
+      top10Pct: 86.0,
+      tvlUsd: 6_500, // < $10K
+      volume24hUsd: 15_000,
+      txns24h: 14, // < 30 wash-trade
+      jupiterImpactPct: 14.5, // >= 10%
+      tradeAmountUsd: 500,
+    });
+
+    expect(memeRug.level).toBe("danger");
+    expect(memeRug.failedCount).toBe(6);
+    expect(memeRug.passedCount).toBe(0);
+    expect(memeRug.totalCount).toBe(6);
+    expect(formatPreTradeVerdictHeadline(memeRug, true)).toBe("🔴 NGUY HIỂM · 6 rủi ro nghiêm trọng");
+    expect(formatPreTradeVerdictHeadline(memeRug, false)).toBe("🔴 HIGH RISK · 6 critical risks");
+
+    // Even a single critical failure (e.g. >= 10% slippage or <30 wash-trade txns) triggers DANGER
+    const washMeme = evaluatePreTradeVerdict({
+      baseMint: "WashMemeMint1111111111111111111111111111111",
+      baseSymbol: "WASH",
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      isToken2022: false,
+      hasPermanentDelegate: false,
+      transferFeeBps: 0,
+      top10Pct: 28,
+      tvlUsd: 180_000,
+      txns24h: 12,
+      jupiterImpactPct: 0.4,
+      tradeAmountUsd: 500,
+    });
+    expect(washMeme.level).toBe("danger");
+    expect(washMeme.failedCount).toBe(1);
+    expect(washMeme.checks.find((c) => c.id === "liquidity")?.status).toBe("fail");
+  });
+
+  it("flags fake/rug USDT/USDT (Top-10 99.5%, Jupiter slippage 99.99%), homograph ՍЅᎠТ, and fake non-canonical PAXG as 🔴 DANGER", () => {
+    const splRug = evaluatePreTradeVerdict({
+      baseMint: FAKE_USDT_POOL.baseMint,
+      baseSymbol: "USDT",
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      isToken2022: false,
+      hasPermanentDelegate: false,
+      transferFeeBps: 0,
+      top10Pct: 99.5,
+      tvlUsd: 24_640_000,
+      txns24h: 130,
+      jupiterImpactPct: 99.99,
+      tradeAmountUsd: 2_000,
+    });
+
+    expect(splRug.level).toBe("danger");
+    expect(splRug.totalCount).toBe(6);
+    expect(splRug.failedCount).toBe(3); // impersonation token2022 + top10 + slippage
+    expect(splRug.maxLossUsd).toBeGreaterThanOrEqual(1_990);
+    expect(splRug.effectiveSlippagePct).toBeCloseTo(99.99, 2);
+
+    const unified = evaluateUnifiedSolanaRisk(makeRugOnChainIntel(), makeRugCoinGeckoSafety(), {
+      jupiterImpactPct: 99.99,
+    });
+    expect(unified.verdict).toBe("High Risk");
+
     const homographUsdt = evaluatePreTradeVerdict({
       baseMint: "FakeHomographUsdtMint1111111111111111111111",
       baseSymbol: "ՍЅᎠТ",
@@ -254,11 +365,8 @@ describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
       jupiterImpactPct: 99.99,
       tradeAmountUsd: 2_000,
     });
-
     expect(homographUsdt.level).toBe("danger");
-    expect(homographUsdt.score).toBeLessThanOrEqual(15);
     expect(homographUsdt.failedCount).toBeGreaterThanOrEqual(3);
-    expect(homographUsdt.maxLossUsd).toBeGreaterThanOrEqual(1_990);
 
     const fakePaxg = evaluatePreTradeVerdict({
       baseMint: "FakePaxgMint1111111111111111111111111111111",
@@ -273,39 +381,10 @@ describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
       jupiterImpactPct: 0.1,
       tradeAmountUsd: 1_000,
     });
-
     expect(fakePaxg.level).toBe("danger");
-    expect(fakePaxg.score).toBeLessThanOrEqual(15);
-    expect(fakePaxg.failedCount).toBeGreaterThanOrEqual(1);
+    expect(fakePaxg.failedCount).toBeGreaterThanOrEqual(2);
     expect(fakePaxg.checks.find((c) => c.id === "token2022")?.status).toBe("fail");
-  });
-
-  it("keeps regulated RWA NVDAx PermanentDelegate as DANGER <= 25 with RWA compliance context and separate warnCount vs failedCount", () => {
-    const nvdax = evaluatePreTradeVerdict({
-      baseMint: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
-      baseSymbol: "NVDAx",
-      mintAuthorityActive: true,
-      freezeAuthorityActive: true,
-      isToken2022: true,
-      hasPermanentDelegate: true,
-      transferFeeBps: 0,
-      top10Pct: 64.3,
-      tvlUsd: 4_200_000,
-      jupiterImpactPct: 0.15,
-      tradeAmountUsd: 1_000,
-    });
-
-    expect(nvdax.level).toBe("danger");
-    expect(nvdax.score).toBeLessThanOrEqual(25);
-    expect(nvdax.passedCount).toBe(1);
-    expect(nvdax.warnCount).toBe(1);
-    expect(nvdax.failedCount).toBe(3);
-    expect(nvdax.totalCount).toBe(5);
-    const t2022 = nvdax.checks.find((c) => c.id === "token2022");
-    expect(t2022?.status).toBe("fail");
-    expect(t2022?.critical).toBe(true);
-    expect(t2022?.detailVi).toContain("RWA");
-    expect(t2022?.detailEn).toContain("Regulated RWA");
+    expect(fakePaxg.checks.find((c) => c.id === "slippage")?.status).toBe("fail");
   });
 
   it("parses CoinGecko authority flags without treating 'no' or 'false' as active", () => {
@@ -324,7 +403,7 @@ describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
     expect(parseCoinGeckoAuthorityFlag("   ")).toBeNull();
   });
 
-  it("builds a 5/5 verified DANGER Quick Verdict Micro-App on rug USDT/USDT with >= $1,900 slippage cost (never $4.39) and no gauge", () => {
+  it("builds a 5/5 verified DANGER Quick Verdict Micro-App with ZERO /100 scores and strips legacy /100 from LLM specs & chat replies", () => {
     const rugEvidence = makeRugEvidence();
     const spec = buildQuickVerdictGenUiSpec({
       pool: FAKE_USDT_POOL,
@@ -338,13 +417,18 @@ describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
     expect(audit.checksPassed).toBe(5);
     expect(audit.checksTotal).toBe(5);
 
-    // Ultra-clean 4-widget layout: 1 alert (danger only) + 1 kpi-grid (4 items) + 1 chart + 1 scenario-table, ZERO gauge
+    // Zero gauge & zero /100 score anywhere in Quick Verdict Micro-App
     expect(spec.widgets.some((w) => w.type === "gauge")).toBe(false);
     const alerts = spec.widgets.filter((w) => w.type === "alert");
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].type === "alert" && alerts[0].severity).toBe("danger");
-    expect(spec.widgets.some((w) => w.type === "chart")).toBe(true);
-    expect(spec.widgets.some((w) => w.type === "scenario-table")).toBe(true);
+    const alert = alerts[0];
+    expect(alert.type === "alert" && alert.severity).toBe("danger");
+    if (alert.type === "alert") {
+      expect(alert.title).toContain("🔴 NGUY HIỂM");
+      expect(alert.title).toContain("rủi ro nghiêm trọng");
+      expect(alert.title).not.toMatch(/\/100/);
+      expect(alert.message).not.toMatch(/\/100/);
+    }
 
     const evaluated = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(FAKE_USDT_POOL));
     expect(evaluated.formulaErrors).toEqual([]);
@@ -352,7 +436,7 @@ describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
     expect(evaluated.computed.slippageCostUsd).toBeCloseTo(1_999.8, 1);
     expect(evaluated.computed.maxLossUsd).toBeLessThanOrEqual(-1_990);
 
-    // Truth guard overrides a hallucinated "safe / $4.39 slippage" LLM spec on the same rug evidence
+    // Truth guard overrides any LLM spec containing a legacy /100 score or conflicting verdict
     const hallucinatedSafeSpec = {
       ...spec,
       computed: spec.computed?.map((c) =>
@@ -379,15 +463,18 @@ describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
     )!;
     const guardedAlert = guarded.widgets.find((w) => w.type === "alert");
     expect(guardedAlert?.type === "alert" && guardedAlert.severity).toBe("danger");
+    if (guardedAlert?.type === "alert") {
+      expect(guardedAlert.title).not.toMatch(/\/100/);
+    }
     const guardedEval = evaluateGenUiApp(guarded, undefined, buildGenUiMarketContext(FAKE_USDT_POOL));
     expect(guardedEval.computed.slippageCostUsd).toBeGreaterThanOrEqual(1_900);
 
-    // materializeActionPlan attaches structured verdictChecklist and keeps reply concise
+    // materializeActionPlan attaches 6-check verdictChecklist & strips any LLM-generated "(5/100)" from reply
     const materialized = materializeActionPlan({
       plan: {
         action: "replace",
         reply:
-          "🔴 NGUY HIỂM (5/100) cho USDT: trượt giá Jupiter lên tới 99.99% và Top-10 nắm 99.5%. Không nên vào lệnh $2,000. Chi tiết thêm một đoạn văn dài lê thê lặp lại tất cả các thanh trượt và năm tiêu chí đã có trong danh sách mở rộng khiến khung chat bị rối và khó đọc trên màn hình nhỏ.",
+          "🔴 NGUY HIỂM (5/100) cho USDT: trượt giá Jupiter lên tới 99.99% và Top-10 nắm 99.5%. Không nên vào lệnh $2,000. Chi tiết thêm một đoạn văn dài lê thê lặp lại tất cả các thanh trượt và tiêu chí đã có trong danh sách mở rộng khiến khung chat bị rối và khó đọc trên màn hình nhỏ.",
         newNodes: [
           { kind: "pool-root", title: "USDT / USDT" },
           { kind: "genui-app", title: "Phán quyết USDT", genUiApp: spec },
@@ -404,10 +491,62 @@ describe("evaluatePreTradeVerdict 5-criteria truth engine", () => {
 
     expect(materialized.verdictChecklist).not.toBeNull();
     expect(materialized.verdictChecklist?.level).toBe("danger");
-    expect(materialized.verdictChecklist?.score).toBeLessThanOrEqual(25);
-    expect(materialized.verdictChecklist?.checks).toHaveLength(5);
-    // First prose line kept concise (<= 260 chars), verified KPIs on line 2
+    expect(materialized.verdictChecklist?.checks).toHaveLength(6);
+    expect(materialized.reply).not.toMatch(/\/100/);
     const [proseLine] = materialized.reply.split("\n");
     expect(proseLine.length).toBeLessThanOrEqual(260);
+
+    // update_genui path ALSO routes through Quick Verdict truth guard and syncs exact checklist count
+    const wrongCountSpec = {
+      ...spec,
+      widgets: spec.widgets.map((w) =>
+        w.type === "alert" ? { ...w, title: "🔴 NGUY HIỂM — 99 rủi ro nghiêm trọng" } : w,
+      ),
+    };
+    const updatedMat = materializeActionPlan({
+      plan: {
+        action: "update_genui",
+        targetNodeId: "node_verdict_1",
+        reply: "🔴 NGUY HIỂM cho USDT.",
+        newNodes: [{ kind: "genui-app", title: "Phán quyết USDT", genUiApp: wrongCountSpec }],
+      },
+      currentGraph: {
+        nodes: [
+          {
+            id: "node_verdict_1",
+            kind: "genui-app",
+            title: "Phán quyết USDT",
+            poolAddress: FAKE_USDT_POOL.address,
+            collapsed: false,
+            expanded: true,
+            params: {
+              capitalUsd: 2000,
+              rangeMinPct: -15,
+              rangeMaxPct: 15,
+              horizonDays: 30,
+              shockPct: -20,
+              hedgeShiftPct: 20,
+              goldWeightPct: 30,
+              usdcWeightPct: 20,
+            },
+            position: { x: 0, y: 0 },
+            genUiApp: spec,
+          },
+        ],
+        edges: [],
+      },
+      activePoolAddress: FAKE_USDT_POOL.address,
+      evidence: rugEvidence,
+      prompt: "Vào $2k con này an toàn không?",
+      overrides: { capitalUsd: 2_000 },
+      plannerSource: "llm",
+      toolTrace: [],
+    });
+    const updatedAlert = updatedMat.nextGraph.nodes[0]?.genUiApp?.widgets.find(
+      (w) => w.type === "alert",
+    );
+    expect(updatedAlert?.type === "alert" && updatedAlert.title).toBe(
+      formatPreTradeVerdictHeadline(updatedMat.verdictChecklist!, true),
+    );
   });
 });

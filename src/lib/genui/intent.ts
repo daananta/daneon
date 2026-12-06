@@ -182,7 +182,7 @@ function normalizeKnownSymbol(sym: string): string {
 export function extractTargetTokenSymbol(prompt: string): string | null {
   const knownMatches = Array.from(
     prompt.matchAll(
-      /\b(NVDAx|AAPLx|TSLAx|SPYx|PAXG|FIGHT|SOL|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|PYUSD|WETH|cbBTC|WBTC)\b/gi,
+      /\b(NVDAx|AAPLx|TSLAx|SPYx|PAXG|FIGHT|SOL|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|PYUSD|WETH|cbBTC|WBTC|ZEC|mSOL|jitoSOL|JLP)\b/gi,
     ),
   ).map((m) => normalizeKnownSymbol(m[1]));
 
@@ -227,7 +227,7 @@ export function isRwaTokenSymbol(symbol: string, categories: string[] = []): boo
 
 export function extractCompareSymbolsFromPrompt(prompt: string): string[] {
   const matches = prompt.match(
-    /(?:\$[A-Za-z][A-Za-z0-9]{1,10}\b|\b(?:SOL|ETH|WETH|BTC|cbBTC|WBTC|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|NVDAx|AAPLx|TSLAx|SPYx|PAXG|AI16Z|GOAT|PIPPIN|ZEREBRO|GRIFFAIN|ALCH|ACT)\b)/gi
+    /(?:\$[A-Za-z][A-Za-z0-9]{1,10}\b|\b(?:SOL|ETH|WETH|BTC|cbBTC|WBTC|ZEC|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|NVDAx|AAPLx|TSLAx|SPYx|PAXG|mSOL|jitoSOL|JLP|AI16Z|GOAT|PIPPIN|ZEREBRO|GRIFFAIN|ALCH|ACT)\b)/gi
   );
   if (!matches) return [];
   const dedup = new Set<string>();

@@ -14,6 +14,7 @@ import {
 } from "@/lib/harness/session-store";
 import {
   evaluatePreTradeVerdict,
+  formatPreTradeVerdictHeadline,
   type PreTradeCheckItem,
   type PreTradeVerdictSummary,
 } from "@/lib/solana-onchain";
@@ -574,25 +575,14 @@ export async function runAgentGenUi(
         capitalUsd,
         isVi,
       });
-      const verdictLabel =
-        verdict.level === "danger"
-          ? isVi
-            ? "🔴 NGUY HIỂM"
-            : "🔴 HIGH RISK"
-          : verdict.level === "caution"
-            ? isVi
-              ? "🟡 CẨN TRỌNG"
-              : "🟡 CAUTION"
-            : isVi
-              ? "🟢 AN TOÀN"
-              : "🟢 SAFE";
+      const verdictHeadline = formatPreTradeVerdictHeadline(verdict, isVi);
       const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
       const materialized = materializeActionPlan({
         plan: {
           action,
           reply: isVi
-            ? `${verdictLabel} (${verdict.score}/100) cho ${sym} — đã mở Micro-App đo trượt giá thật & lỗ tối đa.`
-            : `${verdictLabel} (${verdict.score}/100) for ${sym} — opened live slippage & max-loss Verdict Micro-App.`,
+            ? `${verdictHeadline} cho ${sym} — đã mở Micro-App đo trượt giá thật & lỗ tối đa.`
+            : `${verdictHeadline} for ${sym} — opened live slippage & max-loss Verdict Micro-App.`,
           newNodes: [
             ...(action === "replace"
               ? [

@@ -48,6 +48,7 @@ import {
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import {
   evaluatePreTradeVerdict,
+  formatPreTradeVerdictSummary,
   parseCoinGeckoAuthorityFlag,
   type JupiterLiveQuote,
   type SolanaMintOnChainIntel,
@@ -989,12 +990,18 @@ export function TerminalRightStats({
     0;
   const top10Pct = onChain?.top10SupplyPct ?? cgSafety?.top10HolderPct ?? null;
   const liveTvlUsd = poolDetail?.reserveUsd ?? pool?.reserveUsd ?? null;
+  const liveVolume24hUsd = vol24h > 0 ? vol24h : null;
+  const liveTxns24h = poolDetail?.transactions?.h24
+    ? poolDetail.transactions.h24.buys + poolDetail.transactions.h24.sells
+    : pool && (pool.buys24h > 0 || pool.sells24h > 0)
+      ? pool.buys24h + pool.sells24h
+      : null;
   const liveJupiterImpactPct =
     typeof jupiterQuote?.priceImpactPct === "number"
       ? jupiterQuote.priceImpactPct
       : null;
 
-  // Unified 5-criteria Pre-Trade Verdict (0 LLM calls — single source of truth)
+  // Unified 6-criteria Checklist Pre-Trade Verdict (0 LLM calls — single source of truth, zero /100 scoring)
   const verdict = useMemo(
     () =>
       evaluatePreTradeVerdict({
@@ -1007,7 +1014,10 @@ export function TerminalRightStats({
         transferFeeBps,
         top10Pct,
         tvlUsd: liveTvlUsd,
+        volume24hUsd: liveVolume24hUsd,
+        txns24h: liveTxns24h,
         jupiterImpactPct: liveJupiterImpactPct,
+        isHoneypot: cgSafety?.isHoneypot ?? null,
         tradeAmountUsd: effectiveRiskAmountUsd,
         stopLossPct: 20,
       }),
@@ -1021,7 +1031,10 @@ export function TerminalRightStats({
       transferFeeBps,
       top10Pct,
       liveTvlUsd,
+      liveVolume24hUsd,
+      liveTxns24h,
       liveJupiterImpactPct,
+      cgSafety?.isHoneypot,
       effectiveRiskAmountUsd,
     ]
   );
@@ -1693,11 +1706,11 @@ export function TerminalRightStats({
             data-testid="pretrade-verdict-card"
             className={`rounded-[var(--radius-panel)] border p-2.5 ${riskCardClass}`}
           >
-            {/* Risk Header + Score */}
+            {/* Checklist Verdict Header (no arbitrary /100 score) */}
             <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-xs font-bold tracking-wide ${riskBadgeClass}`}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 text-xs font-bold tracking-wide ${riskBadgeClass}`}
                 >
                   {isHighRisk ? (
                     <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -1707,11 +1720,12 @@ export function TerminalRightStats({
                   <span>{riskLabel}</span>
                 </span>
                 <span
-                  className={`font-mono text-xs font-semibold tabular-nums ${
+                  data-testid="pretrade-verdict-summary"
+                  className={`truncate text-xs font-medium ${
                     isHighRisk ? "text-down" : "text-amber-300"
                   }`}
                 >
-                  {verdict.score}/100
+                  {formatPreTradeVerdictSummary(verdict, isVi)}
                 </span>
               </div>
             </div>

@@ -84,7 +84,6 @@ function isPreTradeVerdictSummary(val: unknown): val is PreTradeVerdictSummary {
   const r = val as Record<string, unknown>;
   return (
     (r.level === "safe" || r.level === "caution" || r.level === "danger") &&
-    typeof r.score === "number" &&
     typeof r.passedCount === "number" &&
     typeof r.failedCount === "number" &&
     typeof r.totalCount === "number" &&
@@ -983,8 +982,8 @@ export function RightAiChatPane({
                               {failCount > 0 && (
                                 <span className="font-semibold text-down">
                                   {t(
-                                    `✗ ${failCount} rủi ro không an toàn`,
-                                    `✗ ${failCount} unsafe condition${failCount > 1 ? "s" : ""}`
+                                    `🔴 ${failCount} rủi ro nghiêm trọng`,
+                                    `🔴 ${failCount} critical ${failCount === 1 ? "risk" : "risks"}`
                                   )}
                                 </span>
                               )}
@@ -996,8 +995,8 @@ export function RightAiChatPane({
                               {warnCount > 0 && (
                                 <span className="font-semibold text-amber-300">
                                   {t(
-                                    `⚠ ${warnCount} lưu ý`,
-                                    `⚠ ${warnCount} warning${warnCount > 1 ? "s" : ""}`
+                                    `🟡 ${warnCount} lưu ý cần biết`,
+                                    `🟡 ${warnCount} ${warnCount === 1 ? "warning" : "warnings"} to note`
                                   )}
                                 </span>
                               )}
@@ -1197,7 +1196,7 @@ export function RightAiChatPane({
         }}
         className="shrink-0 bg-gradient-to-t from-surface-0 via-surface-0/90 to-transparent px-3 pb-3 pt-1.5"
       >
-        <div className="rounded-2xl border border-white/[0.1] bg-surface-1/95 p-3 shadow-[0_8px_28px_rgba(0,0,0,0.45)] backdrop-blur-md transition focus-within:border-accent/50">
+        <div className="@container rounded-2xl border border-white/[0.1] bg-surface-1/95 p-3 shadow-[0_8px_28px_rgba(0,0,0,0.45)] backdrop-blur-md transition focus-within:border-accent/50">
           <textarea
             ref={inputRef}
             rows={2}
@@ -1214,9 +1213,9 @@ export function RightAiChatPane({
           />
 
           <div className="mt-2 flex items-center justify-between gap-2 pt-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-surface-2/90 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-up" aria-hidden="true" />
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+              <span className="inline-flex min-w-0 max-w-[120px] items-center gap-1.5 rounded-full border border-white/[0.08] bg-surface-2/90 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-up" aria-hidden="true" />
                 <span className="truncate">{activePairLabel}</span>
               </span>
               <a
@@ -1225,15 +1224,15 @@ export function RightAiChatPane({
                 rel="noopener noreferrer"
                 data-testid="coingecko-attribution-link"
                 title={t("Dữ liệu thị trường bởi CoinGecko API", "Market data by CoinGecko API")}
-                className="inline-flex items-center gap-1 rounded-full border border-white/[0.06] bg-surface-0/60 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:border-border-focus hover:text-zinc-200"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/[0.06] bg-surface-0/60 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:border-border-focus hover:text-zinc-200"
               >
-                <span className="truncate">CoinGecko</span>
+                <span>CoinGecko</span>
                 <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               </a>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              <span className="hidden font-mono text-[11px] text-zinc-500 sm:inline">
+              <span className="hidden font-mono text-[11px] text-zinc-500 @[325px]:inline">
                 Quant AST
               </span>
               <button

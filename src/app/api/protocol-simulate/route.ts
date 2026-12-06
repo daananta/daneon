@@ -24,6 +24,7 @@ import {
   evaluatePreTradeVerdict,
   fetchJupiterLiveQuote,
   fetchSolanaMintOnChainIntel,
+  formatPreTradeVerdictHeadline,
   KNOWN_MINT_DECIMALS,
   normalizeJupiterPriceImpactPct,
   parseCoinGeckoAuthorityFlag,
@@ -712,6 +713,7 @@ export async function POST(request: NextRequest) {
         top10Pct,
         tvlUsd: poolMeta.tvlUsd,
         jupiterImpactPct,
+        isHoneypot: cgSafety.isHoneypot,
         tradeAmountUsd: amountUsd,
         stopLossPct: 20,
       });
@@ -724,17 +726,19 @@ export async function POST(request: NextRequest) {
         (isToken2022 ? "Token-2022" : "SPL Token");
 
       const ok = auditVerdict.level !== "danger";
+      const headlineVi = formatPreTradeVerdictHeadline(auditVerdict, true);
+      const headlineEn = formatPreTradeVerdictHeadline(auditVerdict, false);
       const warningVi =
         auditVerdict.level === "danger"
-          ? `Rủi ro cao (${auditVerdict.score}/100): Không đạt ${auditVerdict.failedCount}/${auditVerdict.totalCount} tiêu chí bảo mật on-chain.`
+          ? `${headlineVi}: Không đạt ${auditVerdict.failedCount}/${auditVerdict.totalCount} kiểm tra on-chain.`
           : auditVerdict.level === "caution"
-            ? `Cần lưu ý (${auditVerdict.score}/100): Có ${auditVerdict.warnCount + auditVerdict.failedCount} mục cảnh báo trước khi vào lệnh.`
+            ? `${headlineVi}: Cần cân nhắc trước khi vào lệnh.`
             : null;
       const warningEn =
         auditVerdict.level === "danger"
-          ? `High risk (${auditVerdict.score}/100): Failed ${auditVerdict.failedCount}/${auditVerdict.totalCount} on-chain security checks.`
+          ? `${headlineEn}: Failed ${auditVerdict.failedCount}/${auditVerdict.totalCount} on-chain checks.`
           : auditVerdict.level === "caution"
-            ? `Caution (${auditVerdict.score}/100): ${auditVerdict.warnCount + auditVerdict.failedCount} warning(s) flagged before entry.`
+            ? `${headlineEn}: Review warnings before entry.`
             : null;
 
       const payload: ProtocolSimulateResponse = {
@@ -751,8 +755,8 @@ export async function POST(request: NextRequest) {
         logs: [],
         verifiedProgramId,
         verifiedProgramName,
-        summaryVi: `Kiểm toán on-chain ${outSymbol}: ${auditVerdict.score}/100 · Đạt ${auditVerdict.passedCount}/${auditVerdict.totalCount} tiêu chí.`,
-        summaryEn: `On-chain audit for ${outSymbol}: ${auditVerdict.score}/100 · Passed ${auditVerdict.passedCount}/${auditVerdict.totalCount} checks.`,
+        summaryVi: `Kiểm toán on-chain ${outSymbol}: ${headlineVi}.`,
+        summaryEn: `On-chain audit for ${outSymbol}: ${headlineEn}.`,
         warningVi,
         warningEn,
         deepLinkUrl: deepLink.url,

@@ -17,6 +17,7 @@ import {
 } from "@/lib/harness/math-verifier";
 import {
   evaluatePreTradeVerdict,
+  formatPreTradeVerdictHeadline,
   type PreTradeVerdictSummary,
 } from "@/lib/solana-onchain";
 import type { WalletSurgeryReport } from "@/lib/solana-wallet-surgery";
@@ -894,6 +895,11 @@ export function buildVerdictChecklistFromEvidence(
         : jup.priceImpactPct
       : null;
 
+  const poolTxns24h =
+    resolvedPool && (resolvedPool.buys24h > 0 || resolvedPool.sells24h > 0)
+      ? resolvedPool.buys24h + resolvedPool.sells24h
+      : null;
+
   return evaluatePreTradeVerdict({
     baseMint: risk?.mint ?? resolvedPool?.baseMint ?? null,
     baseSymbol: resolvedPool?.baseSymbol ?? risk?.symbol ?? null,
@@ -904,7 +910,10 @@ export function buildVerdictChecklistFromEvidence(
     transferFeeBps: risk?.onChain.transferFeeBps ?? 0,
     top10Pct: risk?.effectiveTop10Pct ?? null,
     tvlUsd: resolvedPool?.reserveUsd ?? null,
+    volume24hUsd: resolvedPool && resolvedPool.volume24hUsd > 0 ? resolvedPool.volume24hUsd : null,
+    txns24h: poolTxns24h,
     jupiterImpactPct,
+    isHoneypot: risk?.coingecko.isHoneypot ?? null,
     tradeAmountUsd: tradeAmountUsd ?? jup?.amountUsd ?? 2_000,
     stopLossPct,
   });
@@ -954,18 +963,7 @@ export function buildQuickVerdictGenUiSpec(
         ? "warning"
         : "ok";
 
-  const verdictTitle =
-    verdict.level === "danger"
-      ? isVi
-        ? `🔴 NGUY HIỂM · ${verdict.score}/100`
-        : `🔴 HIGH RISK · ${verdict.score}/100`
-      : verdict.level === "caution"
-        ? isVi
-          ? `🟡 CẨN TRỌNG · ${verdict.score}/100`
-          : `🟡 CAUTION · ${verdict.score}/100`
-        : isVi
-          ? `🟢 AN TOÀN · ${verdict.score}/100`
-          : `🟢 SAFE · ${verdict.score}/100`;
+  const verdictTitle = formatPreTradeVerdictHeadline(verdict, isVi);
 
   const topFails = verdict.checks
     .filter((c) => c.status === "fail" || c.status === "warn")
@@ -974,7 +972,7 @@ export function buildQuickVerdictGenUiSpec(
 
   const summaryBits = [
     isVi
-      ? `Đạt ${verdict.passedCount}/${verdict.totalCount} tiêu chí`
+      ? `Đạt ${verdict.passedCount}/${verdict.totalCount} kiểm tra`
       : `Passed ${verdict.passedCount}/${verdict.totalCount} checks`,
     tvlUsd > 0 ? `TVL ${formatUsdCompact(tvlUsd)}` : null,
     isVi
@@ -2190,30 +2188,54 @@ export function resolveNodeGenUiApp(
   if (spec.kind !== "genui-app") return undefined;
   const normalized = parseAndNormalizeGenUiAppSpec(spec.genUiApp);
   if (normalized) {
-    // Hard truth guard: for Quick Verdict prompts on danger/high-slippage tokens (e.g. 99.99% rug),
-    // never ship an LLM spec that contradicts preTradeVerdict (wrong alert severity or missing real slippage!)
+    // Hard truth guard: for Quick Verdict prompts, NEVER ship an LLM spec whose alert contradicts
+    // the exact 6-check deterministic preTradeVerdict (level, count, or legacy /100 score)!
     if (isQuickVerdictPrompt(prompt) && evidence && (evidence.risk || evidence.jupiter)) {
+      const isVi = isVietnamesePrompt(prompt);
       const truthVerdict = buildVerdictChecklistFromEvidence(evidence, pool);
+      const expectedSeverity: "danger" | "warning" | "ok" =
+        truthVerdict.level === "danger"
+          ? "danger"
+          : truthVerdict.level === "caution"
+            ? "warning"
+            : "ok";
+      const canonicalHeadline = formatPreTradeVerdictHeadline(truthVerdict, isVi);
       const alertWidgets = normalized.widgets.filter((w) => w.type === "alert");
+      const hasLegacyOutOf100 = alertWidgets.some(
+        (w) =>
+          w.type === "alert" &&
+          (/\b\d{1,3}\s*\/\s*100\b/.test(w.title) || /\b\d{1,3}\s*\/\s*100\b/.test(w.message)),
+      );
       const hasConflictingAlerts =
-        alertWidgets.length > 1 ||
-        (truthVerdict.level === "danger" &&
-          !alertWidgets.some((w) => w.type === "alert" && w.severity === "danger"));
+        alertWidgets.length !== 1 ||
+        !alertWidgets.some((w) => w.type === "alert" && w.severity === expectedSeverity);
       const hasGauge = normalized.widgets.some((w) => w.type === "gauge");
       const realSlip = truthVerdict.effectiveSlippagePct;
       const specFormulaStr = JSON.stringify(normalized.computed ?? []) + JSON.stringify(normalized.widgets);
       const missesSevereSlippage =
         realSlip >= 10 && !specFormulaStr.includes(String(Math.floor(realSlip)));
 
-      if (hasConflictingAlerts || hasGauge || missesSevereSlippage) {
+      if (hasConflictingAlerts || hasGauge || missesSevereSlippage || hasLegacyOutOf100) {
         const overrides = extractParamOverrides(prompt);
         return buildQuickVerdictGenUiSpec({
           pool,
           evidence,
           capitalUsd: overrides.capitalUsd,
-          isVi: isVietnamesePrompt(prompt),
+          isVi,
         });
       }
+
+      // Sync the single alert widget's title verbatim to the exact 6-check checklist count
+      // so the Micro-App banner can NEVER disagree with the Swap Risk Guard or AI chat summary (e.g. 5 vs 4).
+      normalized.widgets = normalized.widgets.map((w) =>
+        w.type === "alert"
+          ? {
+              ...w,
+              severity: expectedSeverity,
+              title: canonicalHeadline,
+            }
+          : w,
+      );
     }
 
     if (isUnleveragedLpVsHodlPrompt(prompt)) {

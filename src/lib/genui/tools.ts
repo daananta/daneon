@@ -9,6 +9,7 @@ import {
   evaluateUnifiedSolanaRisk,
   fetchJupiterLiveQuote,
   fetchSolanaMintOnChainIntel,
+  formatPreTradeVerdictHeadline,
 } from "@/lib/solana-onchain";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import type { AgentToolStep } from "@/whiteboard/types";
@@ -260,7 +261,7 @@ export class AgentToolRunner {
 
     const topPool = pools[0];
     const summary = topPool
-      ? `${topPool.baseSymbol}/${topPool.quoteSymbol} (${topPool.dexName}) · TVL ${formatUsdCompact(topPool.reserveUsd)} · Vol ${formatUsdCompact(topPool.volume24hUsd)} · Health ${topPool.healthScore}/100`
+      ? `${topPool.baseSymbol}/${topPool.quoteSymbol} (${topPool.dexName}) · TVL ${formatUsdCompact(topPool.reserveUsd)} · Vol ${formatUsdCompact(topPool.volume24hUsd)}`
       : `No direct Solana pool found for "${cleanQuery || preset}"`;
     this.finishStep(step, summary);
 
@@ -336,16 +337,29 @@ export class AgentToolRunner {
       ? Boolean(onChain.freezeAuthority)
       : cgAuthActive(coingecko.freezeAuthority);
 
+    const primaryPool =
+      this.evidence.primaryPool ??
+      (args.poolAddress ? poolMetadataCache.get(args.poolAddress) : undefined) ??
+      null;
+    const poolTxns24h =
+      primaryPool && (primaryPool.buys24h > 0 || primaryPool.sells24h > 0)
+        ? primaryPool.buys24h + primaryPool.sells24h
+        : null;
+
     const preTradeVerdict = evaluatePreTradeVerdict({
       baseMint: args.mint,
+      baseSymbol: coingecko.symbol || symbol || primaryPool?.baseSymbol || null,
       mintAuthorityActive,
       freezeAuthorityActive,
       isToken2022: onChain.tokenProgram === "token-2022",
       hasPermanentDelegate: Boolean(onChain.permanentDelegate),
       transferFeeBps: onChain.transferFeeBps ?? 0,
       top10Pct: effectiveTop10Pct,
-      tvlUsd: this.evidence.primaryPool?.reserveUsd ?? null,
+      tvlUsd: primaryPool?.reserveUsd ?? null,
+      volume24hUsd: primaryPool && primaryPool.volume24hUsd > 0 ? primaryPool.volume24hUsd : null,
+      txns24h: poolTxns24h,
       jupiterImpactPct: this.evidence.jupiter?.quote.jupiterPriceImpactPct ?? null,
+      isHoneypot: coingecko.isHoneypot,
       tradeAmountUsd: this.evidence.jupiter?.quote.amountUsd ?? 2_000,
     });
 
@@ -357,11 +371,10 @@ export class AgentToolRunner {
           : "Unknown Prog";
     const delegateTag = onChain.permanentDelegate ? " · PermanentDelegate ACTIVE" : "";
     const top10Tag = effectiveTop10Pct !== null ? ` · Top-10 ${effectiveTop10Pct.toFixed(1)}%` : "";
-    const gtTag = coingecko.gtScore !== null ? ` · GT ${coingecko.gtScore.toFixed(0)}` : "";
 
     this.finishStep(
       step,
-      `${programTag}${delegateTag}${top10Tag}${gtTag} · Risk ${preTradeVerdict.score}/100 (${preTradeVerdict.level.toUpperCase()})`
+      `${programTag}${delegateTag}${top10Tag} · ${formatPreTradeVerdictHeadline(preTradeVerdict, this.isVi)}`
     );
 
     return {
@@ -436,8 +449,14 @@ export class AgentToolRunner {
       );
     }
 
+    const jupPool = this.evidence.primaryPool;
+    const jupPoolTxns24h =
+      jupPool && (jupPool.buys24h > 0 || jupPool.sells24h > 0)
+        ? jupPool.buys24h + jupPool.sells24h
+        : null;
     const preTradeVerdict = evaluatePreTradeVerdict({
       baseMint: args.outputMint,
+      baseSymbol: this.evidence.risk?.symbol ?? jupPool?.baseSymbol ?? null,
       mintAuthorityActive: this.evidence.risk?.onChain.ok
         ? Boolean(this.evidence.risk.onChain.mintAuthority)
         : null,
@@ -449,7 +468,10 @@ export class AgentToolRunner {
       transferFeeBps: this.evidence.risk?.onChain.transferFeeBps ?? 0,
       top10Pct: this.evidence.risk?.effectiveTop10Pct ?? null,
       tvlUsd: poolReserveUsd,
+      volume24hUsd: jupPool && jupPool.volume24hUsd > 0 ? jupPool.volume24hUsd : null,
+      txns24h: jupPoolTxns24h,
       jupiterImpactPct: jupImpact,
+      isHoneypot: this.evidence.risk?.coingecko.isHoneypot ?? null,
       tradeAmountUsd: amountUsd,
     });
 

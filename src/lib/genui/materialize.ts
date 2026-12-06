@@ -6,7 +6,6 @@ import { formatUsdCompact } from "@/lib/format";
 import {
   buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
-  parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
   type GenUiMathAudit,
 } from "@/lib/genui-engine";
@@ -78,7 +77,7 @@ export function buildReasoningForKind(
         const jupStr = jup
           ? ` · Impact ${jup.quote.jupiterPriceImpactPct.toFixed(2)}%`
           : "";
-        return `Live CoinGecko: TVL ${formatUsdCompact(pool.reserveUsd)} · Health ${pool.healthScore}/100${jupStr}`;
+        return `Live CoinGecko: TVL ${formatUsdCompact(pool.reserveUsd)} · Vol ${formatUsdCompact(pool.volume24hUsd)}${jupStr}`;
       }
       return `Live Solana Pool Anchor · Capital ${formatUsdCompact(params.capitalUsd)}`;
     }
@@ -94,7 +93,7 @@ export function buildReasoningForKind(
         if (risk.onChain.transferFeeBps && risk.onChain.transferFeeBps > 0) {
           return `Auto-spawned: Token-2022 TransferFee ${risk.onChain.transferFeeBps} bps`;
         }
-        return `Auto-spawned: Risk ${risk.unified.riskScore}/100 (${risk.unified.verdict}) · ${risk.coingecko.anomalousTradesCount} anomalies`;
+        return `Auto-spawned: ${risk.unified.verdict} · ${risk.coingecko.anomalousTradesCount} anomalies`;
       }
       return "Auto-spawned: Solana RPC Token-2022 & whale audit";
     }
@@ -317,7 +316,12 @@ function extractPrimaryMathAudit(
 }
 
 function condenseReplyIfBloated(reply: string, isQuickVerdict: boolean): string {
-  const cleaned = reply.replace(/\s+/g, " ").trim();
+  const stripped = isQuickVerdict
+    ? reply
+        .replace(/\s*\(\s*\d{1,3}\s*\/\s*100\s*\)/g, "")
+        .replace(/\s*[·\-–—]\s*\d{1,3}\s*\/\s*100\b/g, "")
+    : reply;
+  const cleaned = stripped.replace(/\s+/g, " ").trim();
   if (!isQuickVerdict || cleaned.length <= 240) return cleaned;
   const sentences = cleaned.split(/(?<=[.!?])\s+/).filter(Boolean);
   if (sentences.length <= 2) return cleaned.slice(0, 240).trim();
@@ -527,14 +531,20 @@ export function materializeActionPlan(params: {
     if (targetNode) {
       const incomingSpec =
         effectiveNewNodes.find((s) => s.kind === "genui-app") ?? effectiveNewNodes[0];
-      const parsedIncoming = incomingSpec
-        ? parseAndNormalizeGenUiAppSpec(incomingSpec.genUiApp)
-        : null;
-      const auditedIncoming = parsedIncoming
-        ? verifyAndAttachMathAudit(
-            parsedIncoming,
+      const resolvedIncoming = incomingSpec
+        ? resolveNodeGenUiApp(
+            { ...incomingSpec, kind: "genui-app" },
+            prompt,
             evidence.primaryPool,
-            mathAuditRepaired || Boolean(parsedIncoming.mathAudit?.repaired),
+            mathAuditRepaired,
+            evidence,
+          )
+        : null;
+      const auditedIncoming = resolvedIncoming
+        ? verifyAndAttachMathAudit(
+            resolvedIncoming,
+            evidence.primaryPool,
+            mathAuditRepaired || Boolean(resolvedIncoming.mathAudit?.repaired),
           )
         : null;
       const normalizedSpec =

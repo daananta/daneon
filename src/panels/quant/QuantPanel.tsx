@@ -232,18 +232,18 @@ export function QuantPanel({
         const buyShare =
           total > 0 ? Math.round((effectivePool.buys24h / total) * 100) : 50;
         const exec = computeExecutionQuality(effectivePool, params.capitalUsd);
-        const healthTone: QuantKpiTone =
-          effectivePool.healthScore >= 72
+        const liqTone: QuantKpiTone =
+          effectivePool.reserveUsd >= 100_000
             ? "positive"
-            : effectivePool.healthScore >= 48
+            : effectivePool.reserveUsd >= 10_000
               ? "warning"
               : "negative";
         return {
           kpis: [
             {
-              label: t("Điểm sức khỏe", "Health Score"),
-              value: `${effectivePool.healthScore}/100`,
-              tone: healthTone,
+              label: t("Thanh khoản (TVL)", "Pool Liquidity"),
+              value: formatUsdCompact(effectivePool.reserveUsd),
+              tone: liqTone,
             },
             {
               label: t("Lực mua 24h", "24h Buy Flow"),
