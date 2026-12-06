@@ -2062,28 +2062,66 @@ export function attachHistoricalBacktestIfAvailable(
   const sym = pool?.baseSymbol ?? evidence?.primaryPool?.baseSymbol ?? "SOL";
   const quoteSym = pool?.quoteSymbol ?? evidence?.primaryPool?.quoteSymbol ?? "USDC";
   const inputKeys = new Set(spec.inputs.map((i) => i.key));
+  const computedKeys = new Set((spec.computed ?? []).map((c) => c.key));
+  const hasAnyVar = (key: string) => inputKeys.has(key) || computedKeys.has(key);
+  const pickAnyVar = (candidates: string[]): string | undefined =>
+    candidates.find((k) => hasAnyVar(k));
 
-  const hasRange =
-    inputKeys.has("rangePct") ||
-    (inputKeys.has("lowerRangePct") && inputKeys.has("upperRangePct"));
+  const lowerRangeVar = pickAnyVar(["lowerRangePct", "rangeMinPct", "lowerPct"]);
+  const upperRangeVar = pickAnyVar(["upperRangePct", "rangeMaxPct", "upperPct"]);
+  const symRangeVar = pickAnyVar(["rangePct", "bandPct", "clmmRangePct", "lpRangePct"]);
+  const hasRange = Boolean(symRangeVar || (lowerRangeVar && upperRangeVar));
+
+  const lpWeightVar = pickAnyVar([
+    "lpWeightPct",
+    "lpPct",
+    "lpAllocPct",
+    "balLpWeightPct",
+    "clmmWeightPct",
+  ]);
+  const hedgeWeightVar = pickAnyVar([
+    "paxgWeightPct",
+    "goldWeightPct",
+    "hedgeWeightPct",
+    "hedgeAllocPct",
+    "balHedgeWeightPct",
+    "defensiveWeightPct",
+    "paxgPct",
+    "goldPct",
+    "hedgePct",
+  ]);
+  const baseAprVar = pickAnyVar(["baseAprPct", "poolAprPct", "lpAprPct", "baseApr"]);
+
   const isDca = inputKeys.has("totalBudgetUsd") || /dca|ladder/i.test(spec.badge);
-  const isHedge =
-    inputKeys.has("lpAllocPct") ||
-    inputKeys.has("hedgeAllocPct") ||
-    /hedge|phòng vệ|stress/i.test(spec.badge);
+  const isMultiLegSpotLpHedge =
+    Boolean(lpWeightVar || hedgeWeightVar) ||
+    /hedge|phòng vệ|phòng thủ|paxg|vàng|gold|stress|spot\s*\+\s*lp/i.test(
+      `${spec.badge} ${spec.subtitle}`,
+    );
 
-  if (!hasRange && !isDca && !isHedge) return spec;
+  if (!hasRange && !isDca && !isMultiLegSpotLpHedge) return spec;
 
-  const strategy = isDca ? "dca" : isHedge && !hasRange ? "spot-lp-hedge" : "clmm-lp";
-  const capitalVar = inputKeys.has("capitalUsd")
-    ? "capitalUsd"
-    : inputKeys.has("portfolioUsd")
-      ? "portfolioUsd"
-      : inputKeys.has("totalBudgetUsd")
-        ? "totalBudgetUsd"
-        : inputKeys.has("equityUsd")
-          ? "equityUsd"
-          : undefined;
+  const strategy = isDca
+    ? "dca"
+    : isMultiLegSpotLpHedge
+      ? "spot-lp-hedge"
+      : "clmm-lp";
+  const capitalVar = pickAnyVar([
+    "capitalUsd",
+    "totalCapitalUsd",
+    "totalCapital",
+    "portfolioUsd",
+    "totalBudgetUsd",
+    "equityUsd",
+    "entryUsd",
+    "budgetUsd",
+  ]);
+  const hedgeIsPureGold =
+    Boolean(hedgeWeightVar && /paxg|gold/i.test(hedgeWeightVar)) ||
+    (spec.executionSteps?.some(
+      (s) => s.outputSymbol.toUpperCase() === "PAXG" && s.action === "swap",
+    ) &&
+      !spec.executionSteps?.some((s) => s.protocol === "reserve" || s.action === "hold"));
 
   const backtestWidget: GenUiAppSpec["widgets"][number] = {
     type: "historical-backtest",
@@ -2097,14 +2135,17 @@ export function attachHistoricalBacktestIfAvailable(
         ? "CoinGecko Pro 90d OHLCV"
         : "CoinGecko 90d OHLCV",
     ...(capitalVar ? { capitalVar } : {}),
-    ...(inputKeys.has("lowerRangePct") && inputKeys.has("upperRangePct")
-      ? { lowerRangeVar: "lowerRangePct", upperRangeVar: "upperRangePct" }
-      : inputKeys.has("rangePct")
-        ? { rangeVar: "rangePct" }
+    ...(lowerRangeVar && upperRangeVar
+      ? { lowerRangeVar, upperRangeVar }
+      : symRangeVar
+        ? { rangeVar: symRangeVar }
         : {}),
-    ...(inputKeys.has("baseAprPct") ? { baseAprVar: "baseAprPct" } : {}),
-    ...(inputKeys.has("lpAllocPct") ? { lpWeightVar: "lpAllocPct" } : {}),
-    ...(inputKeys.has("hedgeAllocPct") ? { hedgeWeightVar: "hedgeAllocPct" } : {}),
+    ...(baseAprVar ? { baseAprVar } : {}),
+    ...(lpWeightVar ? { lpWeightVar } : {}),
+    ...(hedgeWeightVar ? { hedgeWeightVar } : {}),
+    ...(strategy === "spot-lp-hedge" && hedgeIsPureGold
+      ? { goldShareOfHedge: 1 }
+      : {}),
     strategyLabel:
       strategy === "dca"
         ? isVi
@@ -2112,8 +2153,8 @@ export function attachHistoricalBacktestIfAvailable(
           : "Daily DCA"
         : strategy === "spot-lp-hedge"
           ? isVi
-            ? "LP + Phòng vệ"
-            : "LP + Hedge"
+            ? "Danh mục kết hợp"
+            : "Blended Strategy"
           : isVi
             ? "Chiến lược LP + Phí"
             : "LP + Fees Strategy",
@@ -2465,6 +2506,28 @@ export function resolveNodeGenUiApp(
       repaired || Boolean(normalized.mathAudit?.repaired),
     );
     if (audited.mathAudit?.verified) {
+      return attachHistoricalBacktestIfAvailable(
+        audited,
+        evidence,
+        pool,
+        isVietnamesePrompt(prompt),
+      );
+    }
+    // Never discard a syntactically valid LLM spec (especially bespoke multi-branch strategies
+    // with AST executionSteps and zero runtime/NaN errors) for an unrelated 2x Kamino Leverage fallback!
+    const evalCheck = evaluateGenUiApp(
+      audited,
+      undefined,
+      buildGenUiMarketContext(pool),
+    );
+    const hasSevereExecBug = (audited.mathAudit?.issues ?? []).some((iss) =>
+      /2-asset CLMM LP violation|capital conservation|identical token/i.test(iss),
+    );
+    if (
+      evalCheck.formulaErrors.length === 0 &&
+      (audited.executionSteps?.length ?? 0) > 0 &&
+      !hasSevereExecBug
+    ) {
       return attachHistoricalBacktestIfAvailable(
         audited,
         evidence,

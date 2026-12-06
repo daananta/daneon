@@ -9,6 +9,7 @@ import {
   type GenUiValueFormat,
   type GenUiWidgetSpec,
 } from "@/lib/genui-engine";
+import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import type { SolanaPool } from "@/lib/types";
 
 export type { GenUiMathAudit };
@@ -132,6 +133,34 @@ function collectSpecFormulas(spec: GenUiAppSpec): FormulaRecord[] {
           { label: `strategy.${opt.id}.swapAmountUsd`, formula: opt.swapAmountUsdFormula, targetIsPct: false },
         );
       }
+    }
+  }
+  for (const step of spec.executionSteps ?? []) {
+    out.push({
+      label: `exec.${step.id}.amount`,
+      formula: step.amountFormula,
+      targetIsPct: false,
+    });
+    if (step.rangeLowFormula) {
+      out.push({
+        label: `exec.${step.id}.rangeLow`,
+        formula: step.rangeLowFormula,
+        targetIsPct: true,
+      });
+    }
+    if (step.rangeHighFormula) {
+      out.push({
+        label: `exec.${step.id}.rangeHigh`,
+        formula: step.rangeHighFormula,
+        targetIsPct: true,
+      });
+    }
+    if (step.conditionFormula) {
+      out.push({
+        label: `exec.${step.id}.condition`,
+        formula: step.conditionFormula,
+        targetIsPct: false,
+      });
     }
   }
   return out;
@@ -296,10 +325,44 @@ function detectPctScaleTraps(spec: GenUiAppSpec, formulas: FormulaRecord[]): str
 
   if (pctInputKeys.size === 0) return issues;
 
+  // Detect computed weight-sum denominators (e.g. `totalW = max(spotPct + lpPct + paxgPct, 1)`)
+  // Dividing by a sum of percentage weights (e.g. `capitalUsd * spotPct / totalW` or `safeDiv(spotPct, totalW)`)
+  // already normalizes the 0..100 scale cleanly without needing a literal `/ 100`.
+  const pctWeightSumDenomKeys = new Set<string>();
+  for (const c of spec.computed ?? []) {
+    let pctRefsInFormula = 0;
+    for (const pk of pctInputKeys) {
+      if (new RegExp(`\\b${pk}\\b`).test(c.formula)) {
+        pctRefsInFormula += 1;
+      }
+    }
+    const looksLikeWeightSumName =
+      /(?:sum|total|denom|norm)/i.test(c.key) ||
+      /(?:^wSum$|^totalW$|^weightSum$|^pctSum$|^totalPct$|^totalWeight$)/i.test(c.key);
+    if (
+      (pctRefsInFormula >= 2 || (pctRefsInFormula >= 1 && /\b100\b/.test(c.formula))) &&
+      looksLikeWeightSumName &&
+      !/\//.test(c.formula)
+    ) {
+      pctWeightSumDenomKeys.add(c.key);
+    }
+  }
+
   for (const rec of formulas) {
     const expr = rec.formula;
-    const hasPctScaling =
+    let hasPctScaling =
       /\/\s*(?:100|1200|36500|10000)\b|\*\s*0\.0(?:1|0\d*)\b/.test(expr);
+    if (!hasPctScaling && pctWeightSumDenomKeys.size > 0) {
+      for (const dk of pctWeightSumDenomKeys) {
+        if (
+          new RegExp(`\\/\\s*(?:max\\s*\\(\\s*)?${dk}\\b`).test(expr) ||
+          new RegExp(`safeDiv\\s*\\([^,]+,\\s*(?:max\\s*\\(\\s*)?${dk}\\b`).test(expr)
+        ) {
+          hasPctScaling = true;
+          break;
+        }
+      }
+    }
 
     for (const pctKey of pctInputKeys) {
       const idRe = new RegExp(`\\b${pctKey}\\b`);
@@ -316,7 +379,7 @@ function detectPctScaleTraps(spec: GenUiAppSpec, formulas: FormulaRecord[]): str
         continue;
       }
 
-      // Trap B: Direct multiplication with a non-percentage target without `/ 100`
+      // Trap B: Direct multiplication with a non-percentage target without `/ 100` or weight-sum normalization
       if (!rec.targetIsPct) {
         const mulTrapRe = new RegExp(
           `(?:\\*\\s*${pctKey}\\b|\\b${pctKey}\\s*\\*)`,
@@ -430,6 +493,20 @@ function isAggregateBreakdownItem(item: { label: string; formula: string }): boo
   );
 }
 
+function isComplementSubtractionOfPeer(
+  formula: string,
+  otherKey: string,
+  computedFormulaMap: Map<string, string>,
+): boolean {
+  const trimmed = formula.trim();
+  const bareMatch = /^[+-]?\s*([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(trimmed);
+  const expr = bareMatch ? (computedFormulaMap.get(bareMatch[1]) ?? trimmed) : trimmed;
+  const escaped = otherKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const subtractedRe = new RegExp(`-\\s*${escaped}\\b`);
+  const addedRe = new RegExp(`(?:^|[+(,]\\s*)${escaped}\\b`);
+  return subtractedRe.test(expr) && !addedRe.test(expr);
+}
+
 function detectDoubleCountingBreakdownIssues(
   spec: GenUiAppSpec,
   defaultEval: EvaluatedGenUiApp,
@@ -437,32 +514,53 @@ function detectDoubleCountingBreakdownIssues(
 ): string[] {
   const issues: string[] = [];
   const depMap = buildComputedDependencyMap(spec);
+  const computedFormulaMap = new Map(
+    (spec.computed ?? []).map((c) => [c.key, c.formula]),
+  );
 
-  // Build a perturbed evaluation (bump first capital/horizon/slider input by +20%) to confirm structural sum-of-parts
-  const perturbedValues: Record<string, number> = { ...defaultEval.values };
-  let didPerturb = false;
+  // Build perturbed evaluations across sliders (including non-capital weight/rate/range sliders)
+  // so legitimate 50/30/20 capital splits (which sum to 100% of capitalUsd) are NEVER confused
+  // with a structural sum-of-parts double-count (where item === sum(others) holds under ALL perturbations).
+  const perturbedEvals: EvaluatedGenUiApp[] = [];
   for (const inp of spec.inputs) {
-    if (inp.kind === "slider" && inp.max > inp.min && !SWEEP_INPUT_RE.test(inp.key)) {
-      const candidate = Math.min(
-        inp.max,
-        inp.defaultValue + Math.max(inp.step, (inp.max - inp.min) * 0.2),
+    if (inp.kind !== "slider" || inp.max <= inp.min || SWEEP_INPUT_RE.test(inp.key)) continue;
+    const up = Math.min(
+      inp.max,
+      inp.defaultValue + Math.max(inp.step, (inp.max - inp.min) * 0.2),
+    );
+    const down = Math.max(
+      inp.min,
+      inp.defaultValue - Math.max(inp.step, (inp.max - inp.min) * 0.2),
+    );
+    const candidate =
+      Math.abs(up - inp.defaultValue) > 1e-9 ? up : down;
+    if (Math.abs(candidate - inp.defaultValue) > 1e-9) {
+      perturbedEvals.push(
+        evaluateGenUiApp(spec, { ...defaultEval.values, [inp.key]: candidate }, marketCtx),
       );
-      if (Math.abs(candidate - inp.defaultValue) > 1e-9) {
-        perturbedValues[inp.key] = candidate;
-        didPerturb = true;
-        break;
-      }
+      if (perturbedEvals.length >= 4) break;
     }
   }
-  const perturbedEval = didPerturb
-    ? evaluateGenUiApp(spec, perturbedValues, marketCtx)
-    : null;
+  const capKeyForPartition = [
+    "capitalUsd",
+    "totalCapitalUsd",
+    "totalCapital",
+    "totalBudgetUsd",
+    "portfolioUsd",
+    "entryUsd",
+    "equityUsd",
+  ].find((k) => typeof defaultEval.scope[k] === "number" && defaultEval.scope[k] > 0);
+  const totalCapitalVal = capKeyForPartition ? defaultEval.scope[capKeyForPartition] : 0;
 
   let breakdownIdx = 0;
   for (const w of spec.widgets) {
     if (w.type !== "breakdown") continue;
     const evalW = defaultEval.widgets.filter((ew) => ew.type === "breakdown")[breakdownIdx];
-    const pertW = perturbedEval?.widgets.filter((ew) => ew.type === "breakdown")[breakdownIdx];
+    const pertWs = perturbedEvals
+      .map((pe) => pe.widgets.filter((ew) => ew.type === "breakdown")[breakdownIdx])
+      .filter((pw): pw is Extract<EvaluatedGenUiApp["widgets"][number], { type: "breakdown" }> =>
+        Boolean(pw && pw.type === "breakdown"),
+      );
     breakdownIdx += 1;
 
     if (w.items.length < 2) continue;
@@ -498,7 +596,11 @@ function detectDoubleCountingBreakdownIssues(
       for (let j = 0; j < w.items.length; j += 1) {
         if (i === j) continue;
         const otherKey = bareKeys[j];
-        if (otherKey && formulaDependsOnKey(it.formula, otherKey, depMap)) {
+        if (
+          otherKey &&
+          formulaDependsOnKey(it.formula, otherKey, depMap) &&
+          !isComplementSubtractionOfPeer(it.formula, otherKey, computedFormulaMap)
+        ) {
           issues.push(
             `Double-counting breakdown in '${w.title}': '${it.label}' (${it.formula}) depends on child component '${w.items[j].label}' (${otherKey})`,
           );
@@ -507,30 +609,40 @@ function detectDoubleCountingBreakdownIssues(
       }
     }
 
-    // 3. Structural sum-of-parts check (item value === sum of all other items at BOTH default & perturbed inputs)
-    if (evalW && evalW.type === "breakdown" && evalW.items.length >= 3 && pertW && pertW.type === "breakdown") {
-      for (let i = 0; i < evalW.items.length; i += 1) {
-        const val = evalW.items[i].value;
-        const sumOthers = evalW.items.reduce(
-          (acc, item, idx) => (idx === i ? acc : acc + item.value),
-          0,
-        );
-        const pVal = pertW.items[i]?.value ?? 0;
-        const pSumOthers = pertW.items.reduce(
-          (acc, item, idx) => (idx === i ? acc : acc + item.value),
-          0,
-        );
-        const tol = Math.max(0.05, Math.abs(sumOthers) * 1e-4);
-        const pTol = Math.max(0.05, Math.abs(pSumOthers) * 1e-4);
-        if (
-          Math.abs(val) > 1e-3 &&
-          Math.abs(val - sumOthers) <= tol &&
-          Math.abs(pVal - pSumOthers) <= pTol
-        ) {
-          issues.push(
-            `Double-counting breakdown in '${w.title}': '${evalW.items[i].label}' equals the sum of the remaining items (50/50 total double-count)`,
+    // 3. Structural sum-of-parts check (item value === sum of all other items across ALL perturbed sliders,
+    // excluding legitimate principal partitions like 50/30/20 whose total equals capitalUsd!)
+    if (evalW && evalW.type === "breakdown" && evalW.items.length >= 3 && pertWs.length > 0) {
+      const grandTotal = evalW.items.reduce((acc, item) => acc + item.value, 0);
+      const isExactCapitalPartition =
+        totalCapitalVal > 0 &&
+        Math.abs(grandTotal - totalCapitalVal) <= Math.max(1, totalCapitalVal * 0.01);
+
+      if (!isExactCapitalPartition) {
+        for (let i = 0; i < evalW.items.length; i += 1) {
+          const val = evalW.items[i].value;
+          const sumOthers = evalW.items.reduce(
+            (acc, item, idx) => (idx === i ? acc : acc + item.value),
+            0,
           );
-          break;
+          const tol = Math.max(0.05, Math.abs(sumOthers) * 1e-4);
+          if (Math.abs(val) <= 1e-3 || Math.abs(val - sumOthers) > tol) continue;
+
+          const holdsAcrossAllPerturbations = pertWs.every((pw) => {
+            const pVal = pw.items[i]?.value ?? 0;
+            const pSumOthers = pw.items.reduce(
+              (acc, item, idx) => (idx === i ? acc : acc + item.value),
+              0,
+            );
+            const pTol = Math.max(0.05, Math.abs(pSumOthers) * 1e-4);
+            return Math.abs(pVal - pSumOthers) <= pTol;
+          });
+
+          if (holdsAcrossAllPerturbations) {
+            issues.push(
+              `Double-counting breakdown in '${w.title}': '${evalW.items[i].label}' equals the sum of the remaining items (50/50 total double-count)`,
+            );
+            break;
+          }
         }
       }
     }
@@ -547,6 +659,9 @@ function sanitizeMixedBreakdownWidgets(spec: GenUiAppSpec): {
   let sanitized = false;
   const repairs: string[] = [];
   const depMap = buildComputedDependencyMap(spec);
+  const computedFormulaMap = new Map(
+    (spec.computed ?? []).map((c) => [c.key, c.formula]),
+  );
   const nonBreakdownCount = spec.widgets.filter((w) => w.type !== "breakdown").length;
   const nextWidgets: GenUiWidgetSpec[] = [];
 
@@ -590,7 +705,10 @@ function sanitizeMixedBreakdownWidgets(spec: GenUiAppSpec): {
       if (isAggregateBreakdownItem(it)) return false;
       const dependsOnPeer = bareKeys.some(
         (otherKey, j) =>
-          j !== idx && otherKey !== null && formulaDependsOnKey(it.formula, otherKey, depMap),
+          j !== idx &&
+          otherKey !== null &&
+          formulaDependsOnKey(it.formula, otherKey, depMap) &&
+          !isComplementSubtractionOfPeer(it.formula, otherKey, computedFormulaMap),
       );
       if (dependsOnPeer) return false;
       seenFormulas.add(norm);
@@ -971,6 +1089,151 @@ function detectImpermanentLossInvariantIssues(
   return issues;
 }
 
+function detectExecutionStepsInvariantIssues(
+  spec: GenUiAppSpec,
+  defaultEval: EvaluatedGenUiApp,
+  marketCtx: Record<string, number>,
+): string[] {
+  const steps = spec.executionSteps;
+  if (!steps || steps.length === 0) return [];
+  const issues: string[] = [];
+
+  // 1. Finite amountFormula across default + single-slider boundary vectors,
+  // and strictly non-negative at defaults (synthetic all-max of independent % sliders can exceed 100%
+  // on complement remainders, which evaluateGenUiApp/resolveLiveStepMetrics cleanly clamp to 0 & hide).
+  const checkVectors = buildBoundaryInputVectors(spec).slice(0, 12);
+  for (const vec of checkVectors) {
+    const ev =
+      vec.name === "defaults"
+        ? defaultEval
+        : evaluateGenUiApp(spec, vec.values, marketCtx);
+    for (const step of steps) {
+      const res = evaluateSafeFormula(step.amountFormula, ev.scope);
+      if (!res.ok || !Number.isFinite(res.value)) {
+        issues.push(
+          `Execution step '${step.id}' amountFormula is non-finite at ${vec.name}`,
+        );
+      } else if (vec.name === "defaults" && res.value < -0.01) {
+        issues.push(
+          `Execution step '${step.id}' amountFormula evaluates negative (${res.value.toFixed(2)}) at defaults — wrap remainder expressions with max(0, ...)`,
+        );
+      }
+    }
+  }
+
+  // 2. Self-swap & LP range validity checks at defaults
+  const evalById = new Map(defaultEval.executionSteps.map((s) => [s.id, s]));
+  for (const step of steps) {
+    const evStep = evalById.get(step.id);
+    if (!evStep) continue;
+    if (
+      step.action === "swap" &&
+      step.inputSymbol.trim().toUpperCase() === step.outputSymbol.trim().toUpperCase()
+    ) {
+      issues.push(
+        `Execution step '${step.id}' swaps identical token '${step.inputSymbol} → ${step.outputSymbol}' — use protocol:"reserve", action:"hold" for keeping USDC cash`,
+      );
+    }
+    if (step.action === "lp" && evStep.active) {
+      if (
+        evStep.rangeLowPct !== undefined &&
+        (evStep.rangeLowPct <= 0 || evStep.rangeLowPct >= 99)
+      ) {
+        issues.push(
+          `Execution step '${step.id}' rangeLowFormula must be in (0, 99)% (got ${evStep.rangeLowPct}%)`,
+        );
+      }
+      if (
+        evStep.rangeHighPct !== undefined &&
+        (evStep.rangeHighPct <= 0 || evStep.rangeHighPct > 500)
+      ) {
+        issues.push(
+          `Execution step '${step.id}' rangeHighFormula must be in (0, 500]% (got ${evStep.rangeHighPct}%)`,
+        );
+      }
+    }
+  }
+
+  // 3. 2-Asset CLMM LP Base-Prep Rule: NEVER swap 100% of LP capital into token A!
+  const lpSteps = defaultEval.executionSteps.filter(
+    (s) => s.action === "lp" && s.active && s.amountUsd >= 10,
+  );
+  for (const step of defaultEval.executionSteps) {
+    if (step.action !== "swap" || !step.active) continue;
+    let pairedLp = step.feedsLpStepId ? evalById.get(step.feedsLpStepId) : undefined;
+    if (!pairedLp && /lp|prep|orca|raydium|meteora|whirlpool/i.test(`${step.id} ${step.title}`)) {
+      pairedLp = lpSteps.find(
+        (lp) => lp.outputSymbol.toUpperCase() === step.outputSymbol.toUpperCase(),
+      );
+    }
+    if (pairedLp && pairedLp.action === "lp" && pairedLp.amountUsd >= 10) {
+      const ratio = step.amountUsd / pairedLp.amountUsd;
+      if (ratio >= 0.92) {
+        issues.push(
+          `2-asset CLMM LP violation on '${step.id}': swaps $${step.amountUsd.toFixed(0)} (${(ratio * 100).toFixed(0)}% of $${pairedLp.amountUsd.toFixed(0)} LP capital) into ${step.outputSymbol}. Only swap the exact V3 base-token fraction (~35–60%), leaving the USDC leg untouched.`,
+        );
+      } else if (
+        pairedLp.rangeLowPct !== undefined &&
+        pairedLp.rangeHighPct !== undefined &&
+        pairedLp.rangeLowPct > 0 &&
+        pairedLp.rangeHighPct > 0
+      ) {
+        const expectedW = computeClmmBaseWeight(
+          pairedLp.rangeLowPct,
+          pairedLp.rangeHighPct,
+        );
+        if (Math.abs(ratio - expectedW) > 0.14) {
+          issues.push(
+            `CLMM LP prep-swap '${step.id}' swaps ${(ratio * 100).toFixed(1)}% of LP capital, but exact V3 weight for [-${pairedLp.rangeLowPct}%, +${pairedLp.rangeHighPct}%] is ${(expectedW * 100).toFixed(1)}%`,
+          );
+        }
+      }
+    }
+  }
+
+  // 4. Capital Conservation: principal steps must not exceed total capital unless leveraged/borrowed
+  const hasLeverage =
+    spec.inputs.some((i) => /leverage|borrow|ltv/i.test(i.key)) ||
+    steps.some((s) => s.action === "borrow" || s.protocol === "kamino");
+
+  if (!hasLeverage) {
+    const capKey = [
+      "capitalUsd",
+      "totalCapitalUsd",
+      "totalCapital",
+      "totalBudgetUsd",
+      "portfolioUsd",
+      "entryUsd",
+      "equityUsd",
+      "capital",
+      "budgetUsd",
+      "amountUsd",
+    ].find((k) => typeof defaultEval.scope[k] === "number" && defaultEval.scope[k] > 0);
+    const totalCap = capKey ? defaultEval.scope[capKey] : 0;
+
+    if (totalCap > 0) {
+      const principalSum = defaultEval.executionSteps.reduce((acc, s) => {
+        if (!s.active) return acc;
+        if (s.feedsLpStepId) return acc; // Prep swap already budgeted inside paired LP step
+        if (s.fundedByPriorSell) return acc;
+        if (s.action === "borrow") return acc;
+        if (s.action === "swap" && s.outputSymbol.trim().toUpperCase() === "USDC") {
+          return acc; // Sell leg releasing USDC
+        }
+        return acc + s.amountUsd;
+      }, 0);
+
+      if (principalSum > totalCap * 1.02 + 1) {
+        issues.push(
+          `Execution steps violate capital conservation: principal legs sum to $${principalSum.toFixed(0)} (> total capital $${totalCap.toFixed(0)} without leverage). Ensure branch weights sum to <= 100% and mark LP prep swaps with feedsLpStepId.`,
+        );
+      }
+    }
+  }
+
+  return issues;
+}
+
 export function verifyGenUiSpecMath(
   spec: GenUiAppSpec,
   pool?: SolanaPool | null,
@@ -1288,6 +1551,12 @@ export function verifyGenUiSpecMath(
   if (ilIssues.length > 0) {
     failedChecks.add(5);
     issues.push(...ilIssues.slice(0, 4));
+  }
+
+  const execStepIssues = detectExecutionStepsInvariantIssues(spec, defaultEval, marketCtx);
+  if (execStepIssues.length > 0) {
+    failedChecks.add(5);
+    issues.push(...execStepIssues.slice(0, 4));
   }
 
   const dedupedIssues = Array.from(new Set(issues)).slice(0, 10);

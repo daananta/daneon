@@ -1,7 +1,4 @@
-import {
-  buildExecutionFlowFromGenUi,
-  isMultiStepExecutionPrompt,
-} from "@/lib/execution-flow";
+import { buildExecutionFlowFromGenUi } from "@/lib/execution-flow";
 import { formatUsdCompact } from "@/lib/format";
 import {
   buildLeverageLpCashflowFallbackSpec,
@@ -243,62 +240,14 @@ function attachCompanionExecutionFlowIfNeeded(args: {
   prompt: string;
   isVi: boolean;
 }): void {
-  const {
-    nodes,
-    edges,
-    usedNodeIds,
-    usedEdgeIds,
-    newlyAddedNodeIds,
-    baseParams,
-    resolvedPoolAddress,
-    evidence,
-    prompt,
-    isVi,
-  } = args;
-
-  if (!isMultiStepExecutionPrompt(prompt)) return;
-
+  const { nodes, newlyAddedNodeIds } = args;
   const addedSet = new Set(newlyAddedNodeIds);
-  const hasAddedFlow = nodes.some(
-    (n) => addedSet.has(n.id) && n.kind === "execution-flow",
+  // Single Source of Truth: Every GenUiPanel ALREADY embeds [1. Phân tích | 2. Quy trình]
+  // synced live to spec.executionSteps — NEVER spawn a duplicate companion "execution-flow" tab!
+  const hasAddedGenUi = nodes.some(
+    (n) => addedSet.has(n.id) && n.kind === "genui-app",
   );
-  if (hasAddedFlow) return;
-
-  const linkedGenUi = [...nodes]
-    .reverse()
-    .find((n) => addedSet.has(n.id) && n.kind === "genui-app");
-  if (!linkedGenUi) return;
-
-  const flowConfig = buildExecutionFlowFromGenUi({
-    genUiNode: linkedGenUi,
-    pool: evidence.primaryPool,
-    prompt,
-    isVi,
-  });
-  const flowId = createUniqueNodeId("node_flow", usedNodeIds);
-  usedNodeIds.add(flowId);
-  newlyAddedNodeIds.push(flowId);
-
-  nodes.push({
-    id: flowId,
-    kind: "execution-flow",
-    title: isVi ? flowConfig.titleVi : flowConfig.titleEn,
-    agentReasoning: buildReasoningForKind("execution-flow", evidence, baseParams),
-    poolAddress: linkedGenUi.poolAddress || resolvedPoolAddress,
-    collapsed: false,
-    expanded: true,
-    params: { ...baseParams },
-    executionFlowConfig: flowConfig,
-  });
-
-  const edgeId = createUniqueNodeId(`edge_${linkedGenUi.id}_${flowId}`, usedEdgeIds);
-  usedEdgeIds.add(edgeId);
-  edges.push({
-    id: edgeId,
-    source: linkedGenUi.id,
-    target: flowId,
-    label: isVi ? "Thực thi" : "Execute",
-  });
+  if (hasAddedGenUi) return;
 }
 
 function extractPrimaryMathAudit(
@@ -802,6 +751,10 @@ export function materializeActionPlan(params: {
     const newlyAddedNodeIds: string[] = [];
 
     let specsToAppend = effectiveNewNodes.filter((s) => s.kind !== "pool-root").slice(0, 2);
+    // Deduplicate: when a genui-app is already being added, drop redundant companion execution-flow tabs
+    if (specsToAppend.some((s) => s.kind === "genui-app")) {
+      specsToAppend = specsToAppend.filter((s) => s.kind !== "execution-flow");
+    }
     if (specsToAppend.length === 0) {
       if (
         plannerSource === "llm" &&
@@ -958,6 +911,9 @@ export function materializeActionPlan(params: {
 
   // Case 4: Fresh Data-First Board Spawn (`action === "replace"` or empty board)
   let specs = effectiveNewNodes.slice(0, 3);
+  if (specs.some((s) => s.kind === "genui-app")) {
+    specs = specs.filter((s) => s.kind !== "execution-flow");
+  }
   if (specs.length === 0) {
     specs = [
       {

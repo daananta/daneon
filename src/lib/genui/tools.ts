@@ -257,7 +257,16 @@ export class AgentToolRunner {
 
     cachePools(pools);
     if (pools.length > 0) {
-      this.evidence.pools = pools;
+      // Merge newly discovered pools into evidence without wiping earlier primary pools
+      const seenAddrs = new Set(this.evidence.pools.map((p) => p.address));
+      const merged = [...this.evidence.pools];
+      for (const p of pools) {
+        if (!seenAddrs.has(p.address)) {
+          seenAddrs.add(p.address);
+          merged.push(p);
+        }
+      }
+      this.evidence.pools = merged;
       if (!this.evidence.poolsByMint) this.evidence.poolsByMint = {};
       for (const p of pools) {
         if (p.baseMint && !this.evidence.poolsByMint[p.baseMint]) {

@@ -30,6 +30,7 @@ import {
   classifyOutOfScopeOrInvalidPrompt,
   isGenUiModificationPrompt,
   isHistoricalBacktestPrompt,
+  isMultiBranchAllocationPrompt,
   isMultiPoolStrategyPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
@@ -71,6 +72,7 @@ export {
   extractTargetTokenSymbol,
   isGenUiModificationPrompt,
   isHistoricalBacktestPrompt,
+  isMultiBranchAllocationPrompt,
   isMultiPoolStrategyPrompt,
   isMultiStepExecutionPrompt,
   isQuickVerdictPrompt,
@@ -685,6 +687,21 @@ export async function runAgentGenUi(
     return runLocalFallbackOrGenUiUpdate(0);
   }
 
+  // Seed runner.evidence.primaryPool with the active board pool when the prompt targets that
+  // same primary asset (prevents secondary hedge lookups like PAXG from hijacking primaryPool!).
+  const promptPrimarySym = extractTargetTokenSymbol(prompt);
+  if (
+    activePoolMeta &&
+    !runner.evidence.primaryPool &&
+    (!promptPrimarySym ||
+      activePoolMeta.baseSymbol.toUpperCase() === promptPrimarySym.toUpperCase())
+  ) {
+    runner.evidence.primaryPool = activePoolMeta;
+    if (!runner.evidence.pools.some((p) => p.address === activePoolMeta.address)) {
+      runner.evidence.pools = [activePoolMeta, ...runner.evidence.pools];
+    }
+  }
+
   const sessionSummary = getSessionSummaryPrompt(session);
   const llmRes = await runLlmReActPlanner({
     prompt,
@@ -708,6 +725,12 @@ export async function runAgentGenUi(
     (llmRes.plan!.action === "branch" ||
       !llmRes.plan!.newNodes.some((n) => n.kind === "genui-app"));
 
+  const multiBranchMisrouted =
+    Boolean(llmRes.plan) &&
+    isMultiBranchAllocationPrompt(prompt) &&
+    (llmRes.plan!.action === "branch" ||
+      !llmRes.plan!.newNodes.some((n) => n.kind === "genui-app"));
+
   const multiStepMisrouted =
     Boolean(llmRes.plan) &&
     isMultiStepExecutionPrompt(prompt) &&
@@ -716,7 +739,12 @@ export async function runAgentGenUi(
         (n) => n.kind === "genui-app" || n.kind === "execution-flow",
       ));
 
-  if (llmRes.plan && !lpMisroutedWithoutGenUi && !multiStepMisrouted) {
+  if (
+    llmRes.plan &&
+    !lpMisroutedWithoutGenUi &&
+    !multiBranchMisrouted &&
+    !multiStepMisrouted
+  ) {
     if (!runner.evidence.primaryPool && activePoolMeta) {
       runner.evidence.primaryPool = activePoolMeta;
       if (runner.evidence.pools.length === 0) {

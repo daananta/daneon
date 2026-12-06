@@ -60,7 +60,11 @@ describe("ProtocolSimulateRequestSchema validation", () => {
         const mints = resolveEffectiveMints(parsed.data);
         expect(mints.inputMint).toBe(USDC_MINT);
         expect(mints.outputMint).toBe(
-          protocol === "jito" ? JITOSOL_MINT : SOL_MINT
+          protocol === "jito"
+            ? JITOSOL_MINT
+            : protocol === "reserve"
+              ? USDC_MINT
+              : SOL_MINT
         );
       }
     }

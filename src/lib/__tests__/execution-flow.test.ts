@@ -283,8 +283,9 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     const step2Before = resolveLiveStepMetrics(flow.steps[1], initialNode, MOCK_ORCA_SOL_POOL);
     const step3PrepBefore = resolveLiveStepMetrics(flow.steps[2], initialNode, MOCK_ORCA_SOL_POOL);
     const step4LpBefore = resolveLiveStepMetrics(flow.steps[3], initialNode, MOCK_ORCA_SOL_POOL);
-    expect(step2Before).toEqual({ amountUsd: 3_000, syncedFromGenUi: true });
+    expect(step2Before).toEqual({ amountUsd: 3_000, syncedFromGenUi: true, active: true });
     expect(step3PrepBefore.syncedFromGenUi).toBe(true);
+    expect(step3PrepBefore.active).toBe(true);
     expect(step3PrepBefore.amountUsd).toBeCloseTo(927.51, 0);
     expect(step4LpBefore).toEqual({
       amountUsd: 2_000,
@@ -292,6 +293,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       lowerRangePct: 15,
       upperRangePct: 15,
       syncedFromGenUi: true,
+      active: true,
     });
 
     // Drag sliders: capitalUsd 5000 -> 10000, spotWeightPct 60 -> 40, rangePct 15 -> 25
@@ -302,7 +304,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     const step2After = resolveLiveStepMetrics(flow.steps[1], updatedNode, MOCK_ORCA_SOL_POOL);
     const step3PrepAfter = resolveLiveStepMetrics(flow.steps[2], updatedNode, MOCK_ORCA_SOL_POOL);
     const step4LpAfter = resolveLiveStepMetrics(flow.steps[3], updatedNode, MOCK_ORCA_SOL_POOL);
-    expect(step2After).toEqual({ amountUsd: 4_000, syncedFromGenUi: true });
+    expect(step2After).toEqual({ amountUsd: 4_000, syncedFromGenUi: true, active: true });
     // At ±25% on $6,000 LP, V3 base weight ≈ 44.08% = $2,644.63
     expect(step3PrepAfter.amountUsd).toBeCloseTo(2_644.63, 0);
     expect(step4LpAfter).toEqual({
@@ -311,14 +313,15 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       lowerRangePct: 25,
       upperRangePct: 25,
       syncedFromGenUi: true,
+      active: true,
     });
 
     // Graceful fallback when linked GenUI node is closed/missing
     const unlinked = resolveLiveStepMetrics(flow.steps[1], null, MOCK_ORCA_SOL_POOL);
-    expect(unlinked).toEqual({ amountUsd: 3_000, syncedFromGenUi: false });
+    expect(unlinked).toEqual({ amountUsd: 3_000, syncedFromGenUi: false, active: true });
   });
 
-  it("detects multi-step execution prompts and auto-attaches a linked execution-flow companion in materializeActionPlan", () => {
+  it("detects multi-step execution prompts and keeps a single unified genui-app tab without spawning a duplicate companion execution-flow tab", () => {
     expect(
       isMultiStepExecutionPrompt(
         "Tạo luồng nhiều tab chia $10,000: 60% Spot + 40% LP và kết nối Jupiter mô phỏng giao dịch từng bước",
@@ -348,6 +351,11 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
             title: "Spot + LP SOL/USDC",
             genUiApp: makeSpotLpGenUiSpec(),
           },
+          // Even if an LLM redundantly emits a companion execution-flow, materializeActionPlan strips it!
+          {
+            kind: "execution-flow",
+            title: "Duplicate Flow",
+          },
         ],
       },
       currentGraph: { nodes: [], edges: [] },
@@ -362,19 +370,20 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     const genUiNode = res.nextGraph.nodes.find((n) => n.kind === "genui-app");
     const flowNode = res.nextGraph.nodes.find((n) => n.kind === "execution-flow");
     expect(genUiNode).toBeDefined();
-    expect(flowNode).toBeDefined();
-    expect(flowNode?.executionFlowConfig?.sourceGenUiNodeId).toBe(genUiNode?.id);
-    expect(flowNode?.executionFlowConfig?.steps.map((s) => s.protocol)).toEqual([
+    expect(flowNode).toBeUndefined();
+
+    // Embedded Stage 2 builds the exact pipeline directly from the unified genui-app node
+    const embeddedFlow = buildExecutionFlowFromGenUi({
+      genUiNode,
+      pool: MOCK_ORCA_SOL_POOL,
+      isVi: true,
+    });
+    expect(embeddedFlow.steps.map((s) => s.protocol)).toEqual([
       "solana-audit",
       "jupiter",
       "jupiter",
       "orca",
     ]);
-    expect(
-      res.nextGraph.edges.some(
-        (e) => e.source === genUiNode?.id && e.target === flowNode?.id,
-      ),
-    ).toBe(true);
   });
 
   it("never creates duplicate PAXG + PAXG on NVDAx + PAXG prompts even if the incoming pool is PAXG/USDC", () => {

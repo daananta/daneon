@@ -16,6 +16,7 @@ export const EXECUTION_PROTOCOLS = [
   "meteora",
   "kamino",
   "jito",
+  "reserve",
 ] as const;
 
 export type ExecutionProtocol = (typeof EXECUTION_PROTOCOLS)[number];
@@ -23,7 +24,7 @@ export type ExecutionProtocol = (typeof EXECUTION_PROTOCOLS)[number];
 export const JITOSOL_MINT = "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn";
 
 export const PROTOCOL_PROGRAM_IDS: Record<
-  Exclude<ExecutionProtocol, "solana-audit">,
+  Exclude<ExecutionProtocol, "solana-audit" | "reserve">,
   { programId: string; label: string; appUrl: string }
 > = {
   jupiter: {
@@ -66,6 +67,7 @@ export const PROTOCOL_LABELS: Readonly<Record<ExecutionProtocol, string>> = {
   meteora: PROTOCOL_PROGRAM_IDS.meteora.label,
   kamino: PROTOCOL_PROGRAM_IDS.kamino.label,
   jito: PROTOCOL_PROGRAM_IDS.jito.label,
+  reserve: "USDC Reserve",
 };
 
 export const KNOWN_PROTOCOL_OWNER_LABELS: Readonly<Record<string, string>> = {
@@ -328,6 +330,11 @@ export function buildProtocolDeepLink(
         url: PROTOCOL_PROGRAM_IDS.jito.appUrl,
         label: "Jito",
       };
+    case "reserve":
+      return {
+        url: `https://solscan.io/token/${encodeURIComponent(USDC_MINT)}`,
+        label: "USDC",
+      };
   }
 }
 
@@ -336,6 +343,35 @@ export function resolveEffectiveMints(
 ): { inputMint: string; outputMint: string } {
   const inputMint = req.inputMint ?? USDC_MINT;
   const outputMint =
-    req.outputMint ?? (req.protocol === "jito" ? JITOSOL_MINT : SOL_MINT);
+    req.outputMint ??
+    (req.protocol === "jito"
+      ? JITOSOL_MINT
+      : req.protocol === "reserve"
+        ? USDC_MINT
+        : SOL_MINT);
   return { inputMint, outputMint };
+}
+
+const EXPECTED_PUBLIC_DRY_RUN_ERR_RE =
+  /(?:custom(?:\s+error)?\s*(?:6024|0x1788|6001|0x1771|1\b|0x1\b)|insufficient\s*funds|account\s*not\s*found|token\s*account|not\s*enough|balance|slippage\s*tolerance\s*exceeded|0x1788|0x1771)/i;
+
+/**
+ * Returns true when a public unfunded dry-run signer failed on-chain balance /
+ * ATA / slippage checks (e.g. Jupiter Custom 6024 / 0x1788) DESPITE returning
+ * a valid live Mainnet quote (`outAmountUi > 0`). In that case, the swap route
+ * itself is verified and must NOT dump a raw red Custom 6024 error in the UI.
+ */
+export function isExpectedPublicDryRunQuoteVerified(params: {
+  simulationMode: "connected-wallet" | "public-dry-run" | "rpc-verify";
+  ok: boolean;
+  outAmountUi: number | null;
+  errSummary: string | null;
+}): boolean {
+  if (params.ok) return false;
+  if (params.simulationMode !== "public-dry-run") return false;
+  if (params.outAmountUi === null || !Number.isFinite(params.outAmountUi) || params.outAmountUi <= 0) {
+    return false;
+  }
+  if (!params.errSummary) return true;
+  return EXPECTED_PUBLIC_DRY_RUN_ERR_RE.test(params.errSummary);
 }

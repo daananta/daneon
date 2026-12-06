@@ -315,7 +315,7 @@ export async function runDataFirstLocalFallback(params: {
       const genUiPlan: LlmActionPlan = {
         action: "tail_chain",
         reply: isVi
-          ? `Đã tổng hợp AI Micro-App "${bespokeGenUi.title}"${isMultiStepFlow ? " kèm tab Luồng thực thi on-chain" : ""} từ dữ liệu thực của ${pool?.baseSymbol ?? "SOL"} (${pillSummary}).`
+          ? `Đã tổng hợp AI Micro-App "${bespokeGenUi.title}"${isMultiStepFlow ? " kèm quy trình thực thi on-chain tích hợp" : ""} từ dữ liệu thực của ${pool?.baseSymbol ?? "SOL"} (${pillSummary}).`
           : `Synthesized dynamic AI Micro-App "${bespokeGenUi.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow tab" : ""} using real ${pool?.baseSymbol ?? "SOL"} telemetry (${pillSummary}).`,
         newNodes: [
           {
@@ -535,7 +535,7 @@ export async function runDataFirstLocalFallback(params: {
       plan: {
         action: "replace",
         reply: isVi
-          ? `Đã đọc dữ liệu thực của ${sym} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, giá $${pool?.priceUsd.toLocaleString("en-US") ?? "0"}) và tổng hợp AI Micro-App "${emptyBespokeGenUi.title}"${isMultiStepFlow ? " kèm tab Luồng thực thi on-chain" : ""} (${pillSummary}).`
+          ? `Đã đọc dữ liệu thực của ${sym} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, giá $${pool?.priceUsd.toLocaleString("en-US") ?? "0"}) và tổng hợp AI Micro-App "${emptyBespokeGenUi.title}"${isMultiStepFlow ? " kèm quy trình thực thi on-chain tích hợp" : ""} (${pillSummary}).`
           : `Inspected live ${sym} pool data (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}) and synthesized dynamic AI Micro-App "${emptyBespokeGenUi.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow tab" : ""} (${pillSummary}).`,
         newNodes: [
           {

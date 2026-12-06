@@ -102,6 +102,8 @@ function shortProtocolStepTag(
       return `Kamino ${amt}`;
     case "jito":
       return `Stake ${amt} JitoSOL`;
+    case "reserve":
+      return isVi ? `Giữ ${amt} ${outputSymbol}` : `Hold ${amt} ${outputSymbol}`;
   }
 }
 
@@ -131,6 +133,7 @@ export function GenUiPanel({
   );
 
   const strategyRuns = useWorkbenchStore((s) => s.strategyRuns);
+  const allPools = useWorkbenchStore((s) => s.pools);
 
   const baseSpec = useMemo(
     () => spec ?? buildLeverageLpCashflowFallbackSpec(pool),
@@ -180,17 +183,20 @@ export function GenUiPanel({
       buildExecutionFlowFromGenUi({
         genUiNode: liveLinkedNode,
         pool: livePool,
+        allPools,
         isVi,
       }),
-    [liveLinkedNode, livePool, isVi]
+    [liveLinkedNode, livePool, allPools, isVi]
   );
 
   const liveStepsPreview = useMemo(
     () =>
-      flowConfig.steps.map((step) => ({
-        step,
-        live: resolveLiveStepMetrics(step, liveLinkedNode, livePool),
-      })),
+      flowConfig.steps
+        .map((step) => ({
+          step,
+          live: resolveLiveStepMetrics(step, liveLinkedNode, livePool),
+        }))
+        .filter((entry) => entry.live.active),
     [flowConfig.steps, liveLinkedNode, livePool]
   );
 
@@ -211,10 +217,14 @@ export function GenUiPanel({
     if (!nodeId) return null;
     return (
       strategyRuns.find(
-        (r) => r.sourceGenUiNodeId === nodeId && r.status !== "closed"
+        (r) =>
+          r.sourceGenUiNodeId === nodeId &&
+          r.status !== "closed" &&
+          r.baseSymbol.toUpperCase() === flowConfig.baseSymbol.toUpperCase() &&
+          r.steps.length === liveStepsPreview.length
       ) ?? null
     );
-  }, [nodeId, strategyRuns]);
+  }, [nodeId, strategyRuns, flowConfig.baseSymbol, liveStepsPreview.length]);
 
   const latestRunDoneSteps = latestLinkedRun
     ? latestLinkedRun.steps.filter((s) => s.state === "executed").length
@@ -272,7 +282,7 @@ export function GenUiPanel({
                 />
               )}
               <span className="inline-flex items-center gap-1 rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-zinc-200">
-                <span className="text-accent">{step.stepNumber}.</span>
+                <span className="text-accent">{idx + 1}.</span>
                 <span>
                   {shortProtocolStepTag(
                     step.protocol,
@@ -299,8 +309,8 @@ export function GenUiPanel({
         >
           <span>
             {t(
-              `Chạy quy trình (${flowConfig.steps.length} bước)`,
-              `Run Pipeline (${flowConfig.steps.length} steps)`
+              `Chạy quy trình (${liveStepsPreview.length} bước)`,
+              `Run Pipeline (${liveStepsPreview.length} steps)`
             )}
           </span>
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -414,8 +424,8 @@ export function GenUiPanel({
               <Workflow className="h-3 w-3" aria-hidden="true" />
               <span>
                 {t(
-                  `2. Quy trình · ${flowConfig.steps.length} bước`,
-                  `2. Pipeline · ${flowConfig.steps.length} steps`
+                  `2. Quy trình · ${liveStepsPreview.length} bước`,
+                  `2. Pipeline · ${liveStepsPreview.length} steps`
                 )}
               </span>
               {latestLinkedRun && latestRunDoneSteps > 0 && (

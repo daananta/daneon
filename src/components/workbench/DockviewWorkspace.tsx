@@ -126,6 +126,7 @@ export interface DockviewWorkspaceHandle {
   applyLayoutJson: (layout: Record<string, unknown> | null) => void;
   resetLayout: () => void;
   activatePanelForNode: (nodeId: string) => void;
+  setSwapVisible: (visible: boolean) => void;
 }
 
 export interface DockviewWorkspaceProps {
@@ -167,6 +168,7 @@ export interface DockviewWorkspaceProps {
   onSelectRelatedPool: (poolAddress: string, name?: string) => void;
   onSelectMarketCoin: (symbol: string) => void;
   onInspectWalletAddress: (address: string) => void;
+  onSwapVisibilityChange?: (visible: boolean) => void;
   onHandleReady?: (handle: DockviewWorkspaceHandle | null) => void;
 }
 
@@ -475,6 +477,7 @@ export function DockviewWorkspace({
   onSelectRelatedPool,
   onSelectMarketCoin,
   onInspectWalletAddress,
+  onSwapVisibilityChange,
   onHandleReady,
 }: DockviewWorkspaceProps) {
   const { locale, t, tk } = useLanguage();
@@ -505,6 +508,7 @@ export function DockviewWorkspace({
   const onRemoveNodeRef = useRef(onRemoveNode);
   const onEnsureNewTabRef = useRef(onEnsureNewTab);
   const onSelectNodeRef = useRef(onSelectNode);
+  const onSwapVisibilityChangeRef = useRef(onSwapVisibilityChange);
   const onHandleReadyRef = useRef(onHandleReady);
   const localeRef = useRef(locale);
   const graphNodesRef = useRef<WhiteboardNodeItem[]>(graph.nodes);
@@ -522,6 +526,7 @@ export function DockviewWorkspace({
     onRemoveNodeRef.current = onRemoveNode;
     onEnsureNewTabRef.current = onEnsureNewTab;
     onSelectNodeRef.current = onSelectNode;
+    onSwapVisibilityChangeRef.current = onSwapVisibilityChange;
     onHandleReadyRef.current = onHandleReady;
     localeRef.current = locale;
     graphNodesRef.current = graph.nodes;
@@ -712,6 +717,27 @@ export function DockviewWorkspace({
     });
   }, []);
 
+  const applySwapVisibility = useCallback((api: DockviewApi, visible: boolean) => {
+    const statsPanel = api.getPanel(CORE_STATS_ID);
+    if (!statsPanel) return;
+    try {
+      const grpApi = statsPanel.group.api;
+      if (grpApi.isVisible !== visible) {
+        grpApi.setVisible(visible);
+      }
+      if (visible) {
+        const totalW = Math.max(containerRef.current?.clientWidth ?? 1120, 900);
+        const targetW = Math.min(340, Math.max(296, Math.round(totalW * 0.27)));
+        if (grpApi.width < 260) {
+          grpApi.setSize({ width: targetW });
+        }
+      }
+      onSwapVisibilityChangeRef.current?.(visible);
+    } catch {
+      // Ignore if group disposed
+    }
+  }, []);
+
   const syncTradesAutoCollapseForNode = useCallback(
     (api: DockviewApi, nodeId: string | null | undefined) => {
       if (!nodeId) return;
@@ -732,10 +758,12 @@ export function DockviewWorkspace({
         tradesPanel.group.api.height ||
         220;
 
-      // Only coin candlestick chart tabs ("pool-root") need Trades & Holders open by default;
-      // GenUI Micro-Apps, New Tab, Multi-Compare, Whale Radar & Execution Flows get full vertical canvas!
-      const shouldShowTrades = node.kind === "pool-root";
-      if (!shouldShowTrades) {
+      // Only coin candlestick chart tabs ("pool-root") need Trades & Jupiter Swap open by default;
+      // GenUI Micro-Apps (AI Lab / Quy trình), Portfolio, New Tab & analytical views get full canvas width!
+      const shouldShowChartUtilities = node.kind === "pool-root";
+      applySwapVisibility(api, shouldShowChartUtilities);
+
+      if (!shouldShowChartUtilities) {
         if (curH > 85) {
           lastExpandedTradesHeightRef.current = Math.min(
             Math.max(curH, 180),
@@ -765,7 +793,7 @@ export function DockviewWorkspace({
         }
       }
     },
-    [applyCoreConstraints]
+    [applyCoreConstraints, applySwapVisibility]
   );
 
   const buildDefaultLayout = useCallback(
@@ -1260,8 +1288,10 @@ export function DockviewWorkspace({
         restoreOrBuild(layout);
       },
       resetLayout: () => {
+        lastAutoTradesContextRef.current = "";
         writeDockLayoutV3(null);
         buildDefaultLayout(api);
+        onSwapVisibilityChangeRef.current?.(true);
         try {
           const json = api.toJSON() as unknown as Record<string, unknown>;
           writeDockLayoutV3(json);
@@ -1272,6 +1302,9 @@ export function DockviewWorkspace({
       },
       activatePanelForNode: (nodeId) => {
         api.getPanel(dynamicPanelId(nodeId))?.api.setActive();
+      },
+      setSwapVisible: (visible) => {
+        applySwapVisibility(api, visible);
       },
     };
     onHandleReadyRef.current?.(handle);
@@ -1301,6 +1334,7 @@ export function DockviewWorkspace({
   }, [
     buildDefaultLayout,
     applyCoreConstraints,
+    applySwapVisibility,
     syncGroupHeaderState,
     syncTradesAutoCollapseForNode,
   ]);

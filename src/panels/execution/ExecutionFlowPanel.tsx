@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import {
   Link2,
   ListChecks,
   Loader2,
+  MoreHorizontal,
   Play,
   PlusCircle,
   RotateCcw,
@@ -121,6 +122,7 @@ const PROTOCOL_DISPLAY_LABELS: Record<ExecutionProtocol, string> = {
   meteora: "Meteora DLMM",
   kamino: "Kamino Lend",
   jito: "Jito Stake",
+  reserve: "USDC Reserve",
 };
 
 function shortenProgramId(id: string): string {
@@ -230,10 +232,30 @@ export function ExecutionPipelineRunner({
   const [batchHaltedReason, setBatchHaltedReason] = useState<string | null>(null);
   const [allowDangerOverride, setAllowDangerOverride] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [openMenuStepId, setOpenMenuStepId] = useState<string | null>(null);
 
   const activeRunRef = useRef<StrategyRunRecord | null>(null);
 
-  const resolvedSteps = useMemo(
+  useEffect(() => {
+    if (!openMenuStepId) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target?.closest("[data-step-menu-root]")) {
+        setOpenMenuStepId(null);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setOpenMenuStepId(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuStepId]);
+
+  const allResolvedSteps = useMemo(
     () =>
       config.steps.map((step) => ({
         step,
@@ -241,6 +263,12 @@ export function ExecutionPipelineRunner({
       })),
     [config.steps, linkedGenUiNode, resolvedPool]
   );
+
+  const resolvedSteps = useMemo(
+    () => allResolvedSteps.filter((entry) => entry.live.active),
+    [allResolvedSteps]
+  );
+  const hiddenZeroStepsCount = allResolvedSteps.length - resolvedSteps.length;
 
   const anySyncedFromGenUi = resolvedSteps.some(
     (entry) => entry.live.syncedFromGenUi
@@ -322,7 +350,7 @@ export function ExecutionPipelineRunner({
         const nextId = activeRunId ?? createStrategyRunId("wf");
         current = buildInitialStrategyRun({
           id: nextId,
-          config,
+          config: { ...config, steps: resolvedSteps.map((r) => r.step) },
           resolvedAmounts: resolvedMap,
           executionMode: modeForRun,
           tradingMode: isDemoMode ? "demo" : "real",
@@ -402,6 +430,49 @@ export function ExecutionPipelineRunner({
         return { status: "ok" };
       }
       const effectiveAmountUsd = rawAmountUsd;
+
+      if (step.protocol === "reserve" || step.actionKind === "hold") {
+        const reserveResp: ProtocolSimulateResponse = {
+          ok: true,
+          protocol: "reserve",
+          protocolLabel: PROTOCOL_DISPLAY_LABELS.reserve,
+          slot: null,
+          unitsConsumed: 0,
+          priceImpactPct: 0,
+          inAmountUi: effectiveAmountUsd,
+          outAmountUi: effectiveAmountUsd,
+          outSymbol: step.outputSymbol || "USDC",
+          routeLabels: ["USDC Reserve"],
+          programsInvoked: [],
+          verificationScope: "account-verify-only",
+          logs: [],
+          verifiedProgramId: null,
+          verifiedProgramName: "USDC Cash Reserve",
+          summaryVi: `✓ Giữ dự phòng $${Math.round(effectiveAmountUsd).toLocaleString("en-US")} ${step.outputSymbol || "USDC"} trong ví (không hoán đổi)`,
+          summaryEn: `✓ Hold $${Math.round(effectiveAmountUsd).toLocaleString("en-US")} ${step.outputSymbol || "USDC"} cash reserve (no swap)`,
+          warningVi: null,
+          warningEn: null,
+          deepLinkUrl: step.deepLinkUrl,
+          deepLinkLabel: step.deepLinkLabel,
+          solscanUrl: `https://solscan.io/token/${encodeURIComponent(USDC_MINT)}`,
+          latencyMs: 1,
+          simulationMode: "rpc-verify",
+          simulatedSigner: walletAddress ?? "local-reserve",
+          rpcEndpointLabel: "local-reserve",
+          auditVerdict: null,
+          lpDepositSplit: null,
+        };
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: {
+            ...(prev[step.id] ?? { status: "ok" }),
+            status: "ok",
+            response: reserveResp,
+            error: undefined,
+          },
+        }));
+        return { status: "ok", response: reserveResp };
+      }
 
       setStepStates((prev) => ({
         ...prev,
@@ -777,6 +848,36 @@ export function ExecutionPipelineRunner({
       }
 
       const effectiveUsd = rawTargetUsd;
+
+      // Reserve / Cash Hold leg: zero-swap defensive cash buffer (never spends USDC!)
+      if (step.protocol === "reserve" || step.actionKind === "hold") {
+        const summaryVi = `✓ Đã giữ dự phòng $${Math.round(effectiveUsd).toLocaleString("en-US")} ${step.outputSymbol || "USDC"} trong ví`;
+        const summaryEn = `✓ Reserved $${Math.round(effectiveUsd).toLocaleString("en-US")} ${step.outputSymbol || "USDC"} cash buffer in wallet`;
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: {
+            ...(prev[step.id] ?? { status: "executed" }),
+            status: "executed",
+            executing: false,
+            error: undefined,
+            executedAmountUsd: effectiveUsd,
+            executedSummaryVi: summaryVi,
+            executedSummaryEn: summaryEn,
+          },
+        }));
+        persistStepUpdateToRun(
+          step.id,
+          {
+            status: "executed",
+            amountUsd: effectiveUsd,
+            summaryVi,
+            summaryEn,
+          },
+          modeUsed,
+          runScaleFactor
+        );
+        return { ok: true, status: "executed" };
+      }
 
       setStepStates((prev) => ({
         ...prev,
@@ -1645,7 +1746,7 @@ export function ExecutionPipelineRunner({
                 >
                   <StepStatusIcon status={st} className="h-3 w-3 shrink-0" />
                   <span className="font-mono text-[10.5px]">
-                    {step.stepNumber}. {PROTOCOL_DISPLAY_LABELS[step.protocol]}
+                    {idx + 1}. {PROTOCOL_DISPLAY_LABELS[step.protocol]}
                   </span>
                 </span>
               </div>
@@ -1787,9 +1888,10 @@ export function ExecutionPipelineRunner({
         </div>
       )}
 
-      {/* Scrollable Flat Hairline Step List */}
-      <div className="daneon-scroll min-h-0 flex-1 divide-y divide-border overflow-y-auto">
-        {resolvedSteps.map(({ step, live }) => {
+      {/* Scrollable Clean 1-Card-Per-Step Pipeline List */}
+      <div className="daneon-scroll min-h-0 flex-1 divide-y divide-border overflow-y-auto pb-20">
+        {resolvedSteps.map(({ step, live }, stepIdx) => {
+          const displayNum = stepIdx + 1;
           const state = stepStates[step.id] ?? { status: "idle" as StepRunStatus };
           const res = state.response;
           const isRunning =
@@ -1801,20 +1903,33 @@ export function ExecutionPipelineRunner({
             : null;
           const isHighImpact =
             typeof res?.priceImpactPct === "number" && res.priceImpactPct >= 10;
+          const isReserveStep =
+            step.protocol === "reserve" || step.actionKind === "hold";
 
           const receiptPillClass =
             state.status === "executed"
               ? "border-up/35 bg-up/12 text-up"
               : state.status === "ok"
-                ? "border-accent-solid/35 bg-accent-solid/12 text-accent"
+                ? "border-up/30 bg-up/10 text-up"
                 : state.status === "warn"
                   ? "border-amber-400/35 bg-amber-400/10 text-amber-300"
                   : "border-down/35 bg-down/10 text-down";
           const receiptPillLabel =
             state.status === "executed"
-              ? t("✓ Đã thực thi", "✓ Executed")
+              ? isReserveStep
+                ? t("✓ Đã giữ dự phòng", "✓ Reserved")
+                : t("✓ Đã thực thi", "✓ Executed")
               : state.status === "ok"
-                ? t("✓ Đã kiểm tra · Mainnet OK", "✓ Dry-Run OK")
+                ? step.protocol === "jupiter"
+                  ? t("✓ Đã xác thực tuyến Jupiter", "✓ Jupiter Route Verified")
+                  : step.protocol === "solana-audit" && res?.auditVerdict
+                    ? t(
+                        `✓ Đạt ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount} tiêu chí`,
+                        `✓ Passed ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount}`
+                      )
+                    : isReserveStep
+                      ? t("✓ Dự phòng USDC", "✓ USDC Reserve")
+                      : t("✓ Đã xác thực Mainnet", "✓ Mainnet Verified")
                 : state.status === "warn"
                   ? isHighImpact &&
                     res?.priceImpactPct !== null &&
@@ -1831,6 +1946,14 @@ export function ExecutionPipelineRunner({
           const stepExecButtonLabel = (() => {
             if (live.amountUsd < 1) {
               return t("Bỏ qua ($0)", "Skip ($0)");
+            }
+            if (isReserveStep) {
+              return state.status === "executed"
+                ? t("Đã giữ dự phòng", "Reserved")
+                : t(
+                    `Giữ dự phòng $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
+                    `Hold Reserve $${Math.round(live.amountUsd).toLocaleString("en-US")}`
+                  );
             }
             if (state.status === "executed") {
               if (step.protocol === "solana-audit") {
@@ -1865,20 +1988,32 @@ export function ExecutionPipelineRunner({
             }
             return isDemoMode
               ? t(
-                  `Kích hoạt vị thế (${PROTOCOL_DISPLAY_LABELS[step.protocol]})`,
-                  `Activate Position (${PROTOCOL_DISPLAY_LABELS[step.protocol]})`
+                  `Kích hoạt ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`,
+                  `Activate ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`
                 )
               : t(
-                  `Xác minh RPC ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`,
-                  `Verify ${PROTOCOL_DISPLAY_LABELS[step.protocol]} RPC`
+                  `Xác minh ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`,
+                  `Verify ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`
                 );
           })();
+
+          const hasTechnicalDetails = Boolean(
+            res &&
+              !isReserveStep &&
+              (res.slot !== null ||
+                res.unitsConsumed !== null ||
+                res.verifiedProgramId ||
+                res.programsInvoked.length > 0 ||
+                res.logs.length > 0 ||
+                res.auditVerdict)
+          );
+          const isMenuOpen = openMenuStepId === step.id;
 
           return (
             <section
               key={step.id}
-              data-testid={`exec-step-card-${step.stepNumber}`}
-              className={`px-3.5 py-3 transition-colors ${
+              data-testid={`exec-step-card-${displayNum}`}
+              className={`px-3.5 py-2.5 transition-colors ${
                 state.status === "executed"
                   ? "bg-up/[0.025]"
                   : state.status === "blocked"
@@ -1886,7 +2021,7 @@ export function ExecutionPipelineRunner({
                     : "bg-surface-1"
               }`}
             >
-              {/* Row Header */}
+              {/* Row 1: [Step #] Action & Protocol  |  Amount ($) + Est. Output & Slippage */}
               <div className="flex flex-wrap items-start justify-between gap-2.5">
                 <div className="flex min-w-0 flex-1 items-start gap-2.5">
                   <span
@@ -1898,20 +2033,20 @@ export function ExecutionPipelineRunner({
                           : "border-accent-solid/45 bg-accent-solid/15 text-accent"
                     }`}
                   >
-                    {state.status === "executed" ? "✓" : step.stepNumber}
+                    {state.status === "executed" ? "✓" : displayNum}
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <h3 className="text-[13px] font-semibold text-zinc-100">
                         {isVi ? step.titleVi : step.titleEn}
                       </h3>
-                      <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-accent">
+                      <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-accent">
                         {PROTOCOL_DISPLAY_LABELS[step.protocol]}
                       </span>
                       {(live.lowerRangePct !== undefined ||
                         live.upperRangePct !== undefined ||
                         live.rangePct !== undefined) && (
-                        <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-zinc-200">
+                        <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-200">
                           {live.lowerRangePct !== undefined &&
                           live.upperRangePct !== undefined &&
                           Math.abs(live.lowerRangePct - live.upperRangePct) > 0.05
@@ -1927,351 +2062,296 @@ export function ExecutionPipelineRunner({
                         if (lpUsd <= 0 || live.amountUsd <= 0) return null;
                         const sharePct = Math.round((live.amountUsd / lpUsd) * 1000) / 10;
                         return (
-                          <span className="rounded-[3px] border border-up/25 bg-up/10 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-up">
+                          <span className="rounded-[3px] border border-up/25 bg-up/10 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-up">
                             {t(`V3: ${sharePct}% vốn LP`, `V3: ${sharePct}% of LP`)}
                           </span>
                         );
                       })()}
                     </div>
-                    <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
-                      {isVi ? step.subtitleVi : step.subtitleEn}
-                    </p>
                   </div>
                 </div>
 
-                {/* Live Synced Amount */}
+                {/* Right Scan Metric: Amount ($) + Live Est. Output & Slippage */}
                 <div className="shrink-0 text-right font-mono tabular-nums">
                   <div className="text-xs font-semibold text-zinc-100">
                     ${Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
                     <span className="text-zinc-400">
-                      {step.inputSymbol} → {step.outputSymbol}
+                      {isReserveStep
+                        ? step.outputSymbol || "USDC"
+                        : `${step.inputSymbol} → ${step.outputSymbol}`}
                     </span>
                   </div>
-                  {live.syncedFromGenUi && (
-                    <div className="font-sans text-[10.5px] text-up">
-                      {t("Đồng bộ thanh trượt", "Live slider sync")}
-                    </div>
-                  )}
+                  <div className="mt-0.5 text-[10.5px] text-zinc-400">
+                    {res?.outAmountUi !== null &&
+                    res?.outAmountUi !== undefined &&
+                    !isReserveStep ? (
+                      <>
+                        <span className="text-zinc-200">
+                          ~{res.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })}{" "}
+                          {res.outSymbol ?? step.outputSymbol}
+                        </span>
+                        {res.priceImpactPct !== null && (
+                          <span
+                            className={`ml-1.5 ${
+                              res.priceImpactPct >= 10
+                                ? "text-down"
+                                : res.priceImpactPct >= 2
+                                  ? "text-amber-300"
+                                  : "text-up"
+                            }`}
+                          >
+                            · {t("Trượt", "Impact")} {res.priceImpactPct.toFixed(2)}%
+                          </span>
+                        )}
+                      </>
+                    ) : res?.auditVerdict ? (
+                      <span
+                        className={
+                          res.auditVerdict.level === "danger"
+                            ? "text-down"
+                            : res.auditVerdict.level === "caution"
+                              ? "text-amber-300"
+                              : "text-up"
+                        }
+                      >
+                        {t(
+                          `Đạt ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount} tiêu chí`,
+                          `Passed ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount}`
+                        )}
+                      </span>
+                    ) : isReserveStep ? (
+                      <span className="font-sans text-zinc-400">
+                        {t("Giữ tiền mặt · 0% trượt giá", "Cash reserve · 0% slippage")}
+                      </span>
+                    ) : live.syncedFromGenUi ? (
+                      <span className="font-sans text-up">
+                        {t("Đồng bộ thanh trượt", "Live slider sync")}
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
               </div>
 
-              {/* Action Row */}
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 pl-8">
-                {/* Primary Step Execute Button (Step-by-Step mode OR re-run single step) */}
-                <button
-                  type="button"
-                  data-testid={`exec-run-step-${step.stepNumber}`}
-                  disabled={isRunning || runAllBusy}
-                  onClick={() => {
-                    if (
-                      isSwapSpendProtocol(step.protocol) &&
-                      !isDemoMode &&
-                      !canSignSwap &&
-                      onOpenWalletConnect
-                    ) {
-                      onOpenWalletConnect();
-                      return;
-                    }
-                    void executeSingleStep(step, live, {
-                      modeForRun: execMode,
-                    });
-                  }}
-                  className={`nodrag nopan inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                    state.status === "executed"
-                      ? "border border-up/35 bg-up/12 text-up hover:bg-up/20"
-                      : "bg-up text-[#0b090e] hover:bg-up/90"
-                  }`}
-                >
-                  {isRunning ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      <span>{t("Đang chạy...", "Running...")}</span>
-                    </>
-                  ) : (
-                    <>
-                      {isSwapSpendProtocol(step.protocol) && !isDemoMode ? (
-                        <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                      )}
-                      <span>{stepExecButtonLabel}</span>
-                    </>
-                  )}
-                </button>
+              {/* Row 2: ONLY 1 Primary Button + Compact "⋯" Overflow Menu + Status Pill */}
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pl-8">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid={`exec-run-step-${displayNum}`}
+                    disabled={isRunning || runAllBusy}
+                    onClick={() => {
+                      if (
+                        isSwapSpendProtocol(step.protocol) &&
+                        !isDemoMode &&
+                        !canSignSwap &&
+                        onOpenWalletConnect
+                      ) {
+                        onOpenWalletConnect();
+                        return;
+                      }
+                      void executeSingleStep(step, live, {
+                        modeForRun: execMode,
+                      });
+                    }}
+                    className={`nodrag nopan inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      state.status === "executed"
+                        ? "border border-up/35 bg-up/12 text-up hover:bg-up/20"
+                        : "bg-up text-[#0b090e] hover:bg-up/90"
+                    }`}
+                  >
+                    {isRunning ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        <span>{t("Đang chạy...", "Running...")}</span>
+                      </>
+                    ) : (
+                      <>
+                        {isSwapSpendProtocol(step.protocol) && !isDemoMode ? (
+                          <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                        )}
+                        <span>{stepExecButtonLabel}</span>
+                      </>
+                    )}
+                  </button>
 
-                {/* Dry-Run Only Button */}
-                <button
-                  type="button"
-                  data-testid={`exec-sim-step-${step.stepNumber}`}
-                  disabled={isRunning || runAllBusy}
-                  onClick={() => void simulateSingleStep(step, live)}
-                  className="nodrag nopan inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <FlaskConical
-                    className="h-3 w-3 text-accent"
-                    aria-hidden="true"
-                  />
-                  <span>{t("Kiểm tra", "Dry-Run")}</span>
-                </button>
-
-                {/* Optional quick push exact step amount to right Swap panel */}
-                {step.protocol === "jupiter" &&
-                  onApplyAmountToSwap &&
-                  live.amountUsd >= 1 && (
+                  {/* Compact "⋯" Overflow Menu for Secondary Actions (Dry-Run, Push to Swap, External Link) */}
+                  <div className="relative" data-step-menu-root>
                     <button
                       type="button"
-                      data-testid={`exec-push-swap-${step.stepNumber}`}
+                      data-testid={`exec-step-menu-${displayNum}`}
+                      aria-haspopup="menu"
+                      aria-expanded={isMenuOpen}
+                      aria-label={t("Thêm tùy chọn bước", "More step actions")}
                       onClick={() =>
-                        onApplyAmountToSwap(
-                          live.amountUsd,
-                          step.poolAddress || resolvedPool.address,
-                          step.actionKind === "sell"
-                            ? step.inputSymbol
-                            : step.outputSymbol
-                        )
+                        setOpenMenuStepId((prev) => (prev === step.id ? null : step.id))
                       }
-                      className="nodrag nopan inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-50"
+                      className="nodrag nopan inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-100"
                     >
-                      <ArrowRightLeft className="h-3 w-3 text-accent" aria-hidden="true" />
-                      <span>{t("Đẩy sang khung Swap", "Send to Swap Box")}</span>
+                      <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
-                  )}
 
-                <a
-                  href={res?.deepLinkUrl || step.deepLinkUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="nodrag nopan inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-100"
-                >
-                  <span>
-                    {t(
-                      `Mở ${res?.deepLinkLabel || step.deepLinkLabel}`,
-                      `Open ${res?.deepLinkLabel || step.deepLinkLabel}`
+                    {isMenuOpen && (
+                      <div
+                        role="menu"
+                        className="absolute left-0 top-full z-30 mt-1 min-w-[184px] rounded-[var(--radius-control)] border border-border-focus bg-surface-0 py-1 shadow-xl"
+                      >
+                        {!isReserveStep && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid={`exec-sim-step-${displayNum}`}
+                            disabled={isRunning || runAllBusy}
+                            onClick={() => {
+                              setOpenMenuStepId(null);
+                              void simulateSingleStep(step, live);
+                            }}
+                            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 transition-colors hover:bg-surface-2 hover:text-white disabled:opacity-50"
+                          >
+                            <FlaskConical className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                            <span>{t("Kiểm tra tuyến (Dry-Run)", "Dry-Run Route")}</span>
+                          </button>
+                        )}
+                        {step.protocol === "jupiter" &&
+                          onApplyAmountToSwap &&
+                          live.amountUsd >= 1 && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              data-testid={`exec-push-swap-${displayNum}`}
+                              onClick={() => {
+                                setOpenMenuStepId(null);
+                                onApplyAmountToSwap(
+                                  live.amountUsd,
+                                  step.poolAddress || resolvedPool.address,
+                                  step.actionKind === "sell"
+                                    ? step.inputSymbol
+                                    : step.outputSymbol
+                                );
+                              }}
+                              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 transition-colors hover:bg-surface-2 hover:text-white"
+                            >
+                              <ArrowRightLeft className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                              <span>{t("Đẩy sang Swap", "Send to Swap")}</span>
+                            </button>
+                          )}
+                        <a
+                          role="menuitem"
+                          href={res?.deepLinkUrl || step.deepLinkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => setOpenMenuStepId(null)}
+                          className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] text-zinc-300 transition-colors hover:bg-surface-2 hover:text-white"
+                        >
+                          <span>
+                            {t(
+                              `Mở ${res?.deepLinkLabel || step.deepLinkLabel}`,
+                              `Open ${res?.deepLinkLabel || step.deepLinkLabel}`
+                            )}
+                          </span>
+                          <ExternalLink className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                        </a>
+                      </div>
                     )}
-                  </span>
-                  <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                </a>
-              </div>
+                  </div>
 
-              {/* Execution Confirmation / Error Banner */}
-              {(state.executedSummaryVi || state.txSignature || state.signError) && (
-                <div
-                  role={state.signError ? "alert" : "status"}
-                  className={`mt-2 ml-8 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
-                    state.signError || state.status === "blocked"
-                      ? "border-down/30 bg-down/10 text-red-200"
-                      : "border-up/30 bg-up/10 text-up"
-                  }`}
-                >
-                  <span className="min-w-0 flex-1">
-                    {state.signError ??
-                      (isVi ? state.executedSummaryVi : state.executedSummaryEn)}
-                  </span>
-                  {state.txSignature && (
-                    <a
-                      href={`https://solscan.io/tx/${state.txSignature}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
-                    >
-                      Solscan <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
-                  )}
-                </div>
-              )}
-
-              {/* Live Mainnet RPC / Simulation Telemetry Receipt */}
-              {(res || state.error) && (
-                <div
-                  data-testid={`exec-step-receipt-${step.stepNumber}`}
-                  className="mt-2.5 ml-8 space-y-2 border-l-2 border-border pl-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  {state.status !== "idle" && state.status !== "running" && (
                     <span
+                      data-testid={`exec-step-status-${displayNum}`}
                       className={`inline-flex items-center rounded-[3px] border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${receiptPillClass}`}
                     >
                       {receiptPillLabel}
                     </span>
-                    {res && (
-                      <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] tabular-nums text-zinc-400">
-                        <span>
-                          {res.simulationMode === "connected-wallet"
-                            ? walletProvider
-                              ? t("Ví thật", "Connected Wallet")
-                              : t("Chỉ đọc", "Watch-Only")
-                            : res.simulationMode === "rpc-verify"
-                              ? "Mainnet RPC"
-                              : t("Mainnet Dry-Run", "Mainnet Dry-Run")}
-                        </span>
-                        <span className="text-zinc-600" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="text-zinc-300">
-                          {res.latencyMs.toLocaleString("en-US")} ms
-                        </span>
-                      </span>
-                    )}
-                  </div>
-
-                  {state.error && (
-                    <div
-                      role="alert"
-                      className="rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[11px] leading-snug text-amber-200"
-                    >
-                      {state.error}
-                    </div>
                   )}
+                </div>
 
-                  {res && (
-                    <p className="text-[11px] leading-snug text-zinc-300">
-                      {isVi ? res.summaryVi : res.summaryEn}
-                    </p>
-                  )}
-
-                  {effectiveWarning && (
-                    <div
-                      role="alert"
-                      className="rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[11px] leading-snug text-amber-200"
-                    >
-                      {effectiveWarning}
-                    </div>
-                  )}
-
-                  {/* Flat Hairline Telemetry Strip */}
-                  {res && (
-                    <div className="grid grid-cols-2 divide-y divide-border border border-border bg-surface-0/70 font-mono text-[11px] tabular-nums sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-                      <div className="px-2.5 py-1.5">
-                        <div className="font-sans text-[10px] text-zinc-500">
-                          Slot
-                        </div>
-                        <div className="mt-0.5 whitespace-nowrap font-semibold text-zinc-100">
-                          {res.slot !== null
-                            ? `#${res.slot.toLocaleString("en-US")}`
-                            : "—"}
-                        </div>
-                      </div>
-                      <div className="px-2.5 py-1.5">
-                        <div className="font-sans text-[10px] text-zinc-500">
-                          Compute Units
-                        </div>
-                        <div className="mt-0.5 whitespace-nowrap font-semibold text-zinc-100">
+                {/* Collapsed-by-default Technical Disclosure Trigger */}
+                {hasTechnicalDetails && res && (
+                  <details
+                    data-testid={`exec-step-details-${displayNum}`}
+                    className="daneon-disclosure nodrag nopan w-full pt-1 text-[11px]"
+                  >
+                    <summary className="inline-flex cursor-pointer select-none items-center gap-1.5 text-[11px] font-medium text-zinc-400 hover:text-zinc-100">
+                      <span>{t("Chi tiết Mainnet", "Mainnet Details")}</span>
+                      {res.slot !== null && (
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          · Slot #{res.slot.toLocaleString("en-US")}
                           {res.unitsConsumed !== null
-                            ? `${res.unitsConsumed.toLocaleString("en-US")} CU`
-                            : "RPC"}
-                        </div>
-                      </div>
-                      <div className="px-2.5 py-1.5">
-                        <div className="font-sans text-[10px] text-zinc-500">
-                          {res.outAmountUi !== null
-                            ? t("Ước tính nhận", "Est. Output")
-                            : t("Trượt giá", "Impact")}
-                        </div>
-                        <div className="mt-0.5 truncate font-semibold text-zinc-100">
-                          {res.outAmountUi !== null
-                            ? `${res.outAmountUi.toLocaleString("en-US", {
-                                maximumFractionDigits: 4,
-                              })} ${res.outSymbol ?? step.outputSymbol}`
-                            : res.priceImpactPct !== null
-                              ? `${res.priceImpactPct.toFixed(2)}%`
-                              : "—"}
-                        </div>
-                      </div>
-                      <div className="px-2.5 py-1.5">
-                        <div className="font-sans text-[10px] text-zinc-500">
-                          {t("Trượt giá / Program", "Impact / Program")}
-                        </div>
-                        <div className="mt-0.5 truncate font-semibold text-zinc-100">
-                          {res.priceImpactPct !== null ? (
-                            <span
-                              className={
-                                res.priceImpactPct >= 10
-                                  ? "text-down"
-                                  : res.priceImpactPct >= 2
-                                    ? "text-amber-300"
-                                    : "text-up"
-                              }
-                            >
-                              {res.priceImpactPct.toFixed(2)}%
-                            </span>
-                          ) : res.verifiedProgramName ? (
-                            res.verifiedProgramName
-                          ) : (
-                            "—"
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                            ? ` · ${res.unitsConsumed.toLocaleString("en-US")} CU`
+                            : ""}
+                        </span>
+                      )}
+                    </summary>
 
-                  {/* CLMM V3 Deposit Split Preview */}
-                  {res?.lpDepositSplit && (
-                    <div className="border border-border bg-surface-0/60 px-2.5 py-2 text-[11px]">
-                      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-zinc-200">
-                          {t("Tỷ lệ nạp CLMM V3", "CLMM V3 Deposit Split")}{" "}
-                          <span className="font-mono text-zinc-400">
-                            [{formatTokenPrice(res.lpDepositSplit.lowerPriceUsd)} –{" "}
-                            {formatTokenPrice(res.lpDepositSplit.upperPriceUsd)}]
-                          </span>
-                        </span>
-                        {res.lpDepositSplit.poolVerifiedOnChain && (
-                          <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-up">
-                            <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                            {t("Pool xác thực on-chain", "Pool Verified On-Chain")}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums text-zinc-100">
-                        <span>
-                          <span className="text-zinc-400">
-                            {res.lpDepositSplit.baseSymbol}:{" "}
-                          </span>
-                          <strong>
-                            {res.lpDepositSplit.baseTokenAmount.toLocaleString(
-                              "en-US",
-                              { maximumFractionDigits: 4 }
+                    <div
+                      data-testid={`exec-step-receipt-${displayNum}`}
+                      className="mt-2 space-y-2 border-l-2 border-border pl-3"
+                    >
+                      {/* 4-Col Telemetry Grid */}
+                      <div className="grid grid-cols-2 divide-y divide-border border border-border bg-surface-0/70 font-mono text-[11px] tabular-nums sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+                        <div className="px-2.5 py-1.5">
+                          <div className="font-sans text-[10px] text-zinc-500">Slot</div>
+                          <div className="mt-0.5 whitespace-nowrap font-semibold text-zinc-100">
+                            {res.slot !== null ? `#${res.slot.toLocaleString("en-US")}` : "—"}
+                          </div>
+                        </div>
+                        <div className="px-2.5 py-1.5">
+                          <div className="font-sans text-[10px] text-zinc-500">
+                            Compute Units
+                          </div>
+                          <div className="mt-0.5 whitespace-nowrap font-semibold text-zinc-100">
+                            {res.unitsConsumed !== null
+                              ? `${res.unitsConsumed.toLocaleString("en-US")} CU`
+                              : "RPC"}
+                          </div>
+                        </div>
+                        <div className="px-2.5 py-1.5">
+                          <div className="font-sans text-[10px] text-zinc-500">
+                            {res.outAmountUi !== null
+                              ? t("Ước tính nhận", "Est. Output")
+                              : t("Trượt giá", "Impact")}
+                          </div>
+                          <div className="mt-0.5 truncate font-semibold text-zinc-100">
+                            {res.outAmountUi !== null
+                              ? `${res.outAmountUi.toLocaleString("en-US", {
+                                  maximumFractionDigits: 4,
+                                })} ${res.outSymbol ?? step.outputSymbol}`
+                              : res.priceImpactPct !== null
+                                ? `${res.priceImpactPct.toFixed(2)}%`
+                                : "—"}
+                          </div>
+                        </div>
+                        <div className="px-2.5 py-1.5">
+                          <div className="font-sans text-[10px] text-zinc-500">
+                            {t("Trượt giá / Program", "Impact / Program")}
+                          </div>
+                          <div className="mt-0.5 truncate font-semibold text-zinc-100">
+                            {res.priceImpactPct !== null ? (
+                              <span
+                                className={
+                                  res.priceImpactPct >= 10
+                                    ? "text-down"
+                                    : res.priceImpactPct >= 2
+                                      ? "text-amber-300"
+                                      : "text-up"
+                                }
+                              >
+                                {res.priceImpactPct.toFixed(2)}%
+                              </span>
+                            ) : res.verifiedProgramName ? (
+                              res.verifiedProgramName
+                            ) : (
+                              "—"
                             )}
-                          </strong>
-                        </span>
-                        <span>
-                          <span className="text-zinc-400">USDC: </span>
-                          <strong>
-                            {formatUsdCompact(res.lpDepositSplit.quoteUsdAmount)}
-                          </strong>
-                        </span>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  )}
 
-                  {/* Audit Verdict Collapsible Checklist */}
-                  {res?.auditVerdict && (() => {
-                    const av = res.auditVerdict;
-                    const wc = av.warnCount ?? 0;
-                    return (
-                      <details className="daneon-disclosure nodrag nopan border border-border bg-surface-0/60 px-2.5 py-1.5 text-[11px]">
-                        <summary className="font-medium text-zinc-200 hover:text-white">
-                          <span className="inline-flex flex-wrap items-center gap-1.5">
-                            <span className="font-semibold text-up">
-                              ✓{" "}
-                              {t(
-                                `Đạt ${av.passedCount}/${av.totalCount} tiêu chí`,
-                                `Passed ${av.passedCount}/${av.totalCount} checks`
-                              )}
-                            </span>
-                            {av.failedCount > 0 && (
-                              <span className="font-semibold text-down">
-                                · ✗ {t(`Không đạt ${av.failedCount}`, `Failed ${av.failedCount}`)}
-                              </span>
-                            )}
-                            {wc > 0 && (
-                              <span className="font-semibold text-amber-300">
-                                · ⚠ {t(`${wc} lưu ý`, `${wc} warn`)}
-                              </span>
-                            )}
-                          </span>
-                        </summary>
-                        <div className="mt-2 space-y-1 border-t border-border pt-2">
-                          {av.checks.map((chk) => {
+                      {/* 6-Criteria Audit Checklist inside Mainnet Details */}
+                      {res.auditVerdict && (
+                        <div className="space-y-1 border border-border bg-surface-0/60 px-2.5 py-2 text-[11px]">
+                          {res.auditVerdict.checks.map((chk) => {
                             const glyph =
                               chk.status === "pass"
                                 ? "✓"
@@ -2311,65 +2391,124 @@ export function ExecutionPipelineRunner({
                             );
                           })}
                         </div>
-                      </details>
-                    );
-                  })()}
+                      )}
 
-                  {/* Verified Program / CPI + Solscan Link */}
-                  {res && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-zinc-400">
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        {res.verifiedProgramId && (
-                          <span
-                            title={res.verifiedProgramId}
-                            className="rounded-[3px] border border-up/30 bg-up/10 px-1.5 py-0.5 font-mono text-up"
-                          >
-                            RPC:{" "}
-                            {res.verifiedProgramName ||
-                              PROTOCOL_DISPLAY_LABELS[res.protocol]}{" "}
-                            ({shortenProgramId(res.verifiedProgramId)})
+                      {/* Verified Program / CPI Badges + Solscan Link */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-zinc-400">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          {res.verifiedProgramId && (
+                            <span
+                              title={res.verifiedProgramId}
+                              className="rounded-[3px] border border-up/30 bg-up/10 px-1.5 py-0.5 font-mono text-up"
+                            >
+                              RPC:{" "}
+                              {res.verifiedProgramName ||
+                                PROTOCOL_DISPLAY_LABELS[res.protocol]}{" "}
+                              ({shortenProgramId(res.verifiedProgramId)})
+                            </span>
+                          )}
+                          {res.programsInvoked.slice(0, 3).map((prog) => (
+                            <span
+                              key={prog}
+                              className="rounded-[3px] border border-accent-solid/25 bg-accent-solid/10 px-1.5 py-0.5 font-mono text-accent"
+                            >
+                              CPI: {prog}
+                            </span>
+                          ))}
+                          <span className="font-mono text-zinc-500">
+                            {res.latencyMs.toLocaleString("en-US")} ms
                           </span>
-                        )}
-                        {res.programsInvoked.slice(0, 3).map((prog) => (
-                          <span
-                            key={prog}
-                            className="rounded-[3px] border border-accent-solid/25 bg-accent-solid/10 px-1.5 py-0.5 font-mono text-accent"
-                          >
-                            CPI: {prog}
-                          </span>
-                        ))}
+                        </div>
+                        <a
+                          href={res.solscanUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                        >
+                          <span>Solscan</span>
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
                       </div>
-                      <a
-                        href={res.solscanUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
-                      >
-                        <span>Solscan</span>
-                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      </a>
-                    </div>
-                  )}
 
-                  {/* Collapsible On-Chain BPF Logs */}
-                  {res && res.logs.length > 0 && (
-                    <details className="daneon-disclosure nodrag nopan">
-                      <summary className="text-[10.5px] font-medium text-zinc-400 hover:text-zinc-100">
-                        {t(
-                          `Nhật ký BPF On-Chain (${res.logs.length} dòng)`,
-                          `On-Chain BPF Logs (${res.logs.length} lines)`
-                        )}
-                      </summary>
-                      <pre className="daneon-scroll mt-1.5 max-h-40 overflow-y-auto border border-border bg-surface-0 p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-all text-zinc-300">
-                        {res.logs.join("\n")}
-                      </pre>
-                    </details>
+                      {/* BPF Execution Logs */}
+                      {res.logs.length > 0 && (
+                        <pre className="daneon-scroll max-h-40 overflow-y-auto border border-border bg-surface-0 p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-all text-zinc-300">
+                          {res.logs.join("\n")}
+                        </pre>
+                      )}
+                    </div>
+                  </details>
+                )}
+              </div>
+
+              {/* Concise LP V3 Deposit Split Line (when simulated/verified) */}
+              {res?.lpDepositSplit && (
+                <div className="mt-1.5 ml-8 flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-up" aria-hidden="true" />
+                  <span className="font-mono tabular-nums">
+                    {res.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", {
+                      maximumFractionDigits: 4,
+                    })}{" "}
+                    {res.lpDepositSplit.baseSymbol} +{" "}
+                    {formatUsdCompact(res.lpDepositSplit.quoteUsdAmount)} USDC
+                  </span>
+                  <span className="font-mono text-[10.5px] text-zinc-400">
+                    [{formatTokenPrice(res.lpDepositSplit.lowerPriceUsd)} –{" "}
+                    {formatTokenPrice(res.lpDepositSplit.upperPriceUsd)}]
+                  </span>
+                </div>
+              )}
+
+              {/* Concise Execution Confirmation / Actionable Error Banner */}
+              {(state.executedSummaryVi ||
+                state.txSignature ||
+                state.signError ||
+                state.error ||
+                effectiveWarning) && (
+                <div
+                  role={
+                    state.signError || state.error || effectiveWarning
+                      ? "alert"
+                      : "status"
+                  }
+                  className={`mt-1.5 ml-8 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] ${
+                    state.signError || state.status === "blocked"
+                      ? "border-down/30 bg-down/10 text-red-200"
+                      : state.error || effectiveWarning
+                        ? "border-amber-400/30 bg-amber-400/10 text-amber-200"
+                        : "border-up/30 bg-up/10 text-up"
+                  }`}
+                >
+                  <span className="min-w-0 flex-1">
+                    {state.signError ??
+                      state.error ??
+                      effectiveWarning ??
+                      (isVi ? state.executedSummaryVi : state.executedSummaryEn)}
+                  </span>
+                  {state.txSignature && (
+                    <a
+                      href={`https://solscan.io/tx/${state.txSignature}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                    >
+                      Solscan <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
                   )}
                 </div>
               )}
             </section>
           );
         })}
+
+        {hiddenZeroStepsCount > 0 && (
+          <div className="px-3.5 py-2 text-[11px] text-zinc-500">
+            {t(
+              `Đã tự động ẩn ${hiddenZeroStepsCount} bước có phân bổ 0% theo thanh trượt.`,
+              `Automatically hid ${hiddenZeroStepsCount} step${hiddenZeroStepsCount > 1 ? "s" : ""} with 0% slider allocation.`
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -2414,9 +2553,10 @@ export function ExecutionFlowPanel({
       buildExecutionFlowFromGenUi({
         genUiNode: linkedGenUiNode,
         pool: resolvedPool,
+        allPools,
         isVi,
       }),
-    [node.executionFlowConfig, linkedGenUiNode, resolvedPool, isVi]
+    [node.executionFlowConfig, linkedGenUiNode, resolvedPool, allPools, isVi]
   );
 
   return (

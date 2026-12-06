@@ -14,6 +14,86 @@ export const PAXG_SOLANA_MINT = "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW";
 export const JITOSOL_SOLANA_MINT = "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn";
 export const NVDAX_SOLANA_MINT = "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh";
 
+export const KNOWN_SYMBOL_MINTS: Readonly<Record<string, string>> = {
+  SOL: SOL_MINT,
+  WSOL: SOL_MINT,
+  USDC: USDC_MINT,
+  USDT: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+  PYUSD: "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
+  PAXG: PAXG_SOLANA_MINT,
+  JITOSOL: JITOSOL_SOLANA_MINT,
+  MSOL: "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+  NVDAX: NVDAX_SOLANA_MINT,
+  AAPLX: "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp",
+  TSLAX: "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+  SPYX: "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W",
+  GOOGLX: "XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN",
+  JUP: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+  WIF: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+  WETH: "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
+  ETH: "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
+  CBBTC: "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
+  WBTC: "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
+  BONK: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+  RAY: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+  ORCA: "orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE",
+  JTO: "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+  PYTH: "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
+  RENDER: "rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof",
+  KMNO: "KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS",
+  DRIFT: "DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7",
+  ZEC: "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+  JLP: "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
+  USDY: "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6",
+  TRUMP: "6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN",
+  PENGU: "2zMMhcVQEXDtdEjfvsFS7oBbD79t5uE83X9F9P3y9999",
+  POPCAT: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",
+};
+
+function resolveMintForSymbol(
+  symbol: string,
+  explicitMint?: string,
+  pool?: SolanaPool | null,
+  allPools?: SolanaPool[],
+): string {
+  const cleanExplicit = explicitMint?.trim();
+  if (cleanExplicit && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(cleanExplicit)) {
+    return cleanExplicit;
+  }
+  const upper = symbol.trim().toUpperCase();
+  if (!upper) return USDC_MINT;
+  if (pool?.baseSymbol.toUpperCase() === upper && pool.baseMint) {
+    return pool.baseMint;
+  }
+  if (allPools?.length) {
+    const matched = allPools.find(
+      (p) => p.baseSymbol.toUpperCase() === upper && p.baseMint,
+    );
+    if (matched) return matched.baseMint;
+  }
+  return KNOWN_SYMBOL_MINTS[upper] ?? SOL_MINT;
+}
+
+function resolvePoolAddressForSymbol(
+  symbol: string,
+  explicitPoolAddress?: string,
+  pool?: SolanaPool | null,
+  allPools?: SolanaPool[],
+): string | undefined {
+  const cleanExplicit = explicitPoolAddress?.trim();
+  if (cleanExplicit) return cleanExplicit;
+  const upper = symbol.trim().toUpperCase();
+  if (pool?.baseSymbol.toUpperCase() === upper && pool.address) {
+    return pool.address;
+  }
+  const matched = allPools?.find(
+    (p) => p.baseSymbol.toUpperCase() === upper && p.address,
+  );
+  return matched?.address;
+}
+
+const STABLE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY"]);
+
 const KNOWN_PRIMARY_ASSETS: ReadonlyArray<{
   re: RegExp;
   symbol: string;
@@ -49,7 +129,8 @@ export type ExecutionStepActionKind =
   | "sell"
   | "lp-deposit"
   | "kamino-collateral"
-  | "stake";
+  | "stake"
+  | "hold";
 
 export interface ExecutionStepSpec {
   id: string;
@@ -70,6 +151,8 @@ export interface ExecutionStepSpec {
   outputSymbol: string;
   amountUsd: number;
   amountFormula?: string;
+  /** Optional AST formula evaluating > 0 when this step is active (auto-hides step when branch slider hits 0%). */
+  conditionFormula?: string;
   poolAddress?: string;
   rangePct?: number;
   rangeFormula?: string;
@@ -132,6 +215,8 @@ function getProtocolDisplay(protocol: ExecutionProtocol): {
       return { label: "Kamino Lend", deepLinkLabel: "Kamino" };
     case "jito":
       return { label: "Jito Stake Pool", deepLinkLabel: "Jito" };
+    case "reserve":
+      return { label: "USDC Reserve", deepLinkLabel: "USDC" };
   }
 }
 
@@ -178,6 +263,11 @@ function buildStepDeepLink(
     case "jito":
       return {
         deepLinkUrl: "https://www.jito.network/staking/",
+        deepLinkLabel,
+      };
+    case "reserve":
+      return {
+        deepLinkUrl: `https://solscan.io/token/${encodeURIComponent(USDC_MINT)}`,
         deepLinkLabel,
       };
   }
@@ -283,13 +373,221 @@ function buildExactClmmBaseLegFormula(params: {
 export function buildExecutionFlowFromGenUi(params: {
   genUiNode?: WhiteboardNodeItem | null;
   pool: SolanaPool | null;
+  allPools?: SolanaPool[];
   prompt?: string;
   isVi?: boolean;
 }): ExecutionFlowConfig {
-  const { genUiNode = null, pool, prompt = "" } = params;
+  const { genUiNode = null, pool, allPools = [], prompt = "" } = params;
   const spec: GenUiAppSpec | undefined = genUiNode?.genUiApp;
   const signalText =
     `${prompt} ${genUiNode?.title ?? ""} ${spec?.badge ?? ""} ${spec?.subtitle ?? ""}`.toLowerCase();
+
+  // SINGLE SOURCE OF TRUTH: When GenUiAppSpec declares `executionSteps`, compile the
+  // pipeline directly from those AST formulas — NEVER override with legacy keyword if/else!
+  if (spec?.executionSteps && spec.executionSteps.length > 0) {
+    const evaluated = evaluateGenUiApp(
+      spec,
+      genUiNode?.genUiValues,
+      buildGenUiMarketContext(pool),
+    );
+    const evalById = new Map(evaluated.executionSteps.map((s) => [s.id, s]));
+    const lpStepByOutput = new Map<string, string>();
+    for (const s of spec.executionSteps) {
+      if (s.action === "lp") {
+        lpStepByOutput.set(s.outputSymbol.trim().toUpperCase(), s.id);
+      }
+    }
+
+    const firstVolatileStep = spec.executionSteps.find(
+      (s) =>
+        s.action !== "hold" &&
+        s.protocol !== "reserve" &&
+        !STABLE_SYMBOLS.has(s.outputSymbol.trim().toUpperCase()),
+    );
+    const primarySym =
+      firstVolatileStep?.outputSymbol ?? pool?.baseSymbol ?? "SOL";
+    const primaryMint = resolveMintForSymbol(
+      primarySym,
+      firstVolatileStep?.outputMint,
+      pool,
+      allPools,
+    );
+    const primaryPoolAddr =
+      resolvePoolAddressForSymbol(
+        primarySym,
+        firstVolatileStep?.poolAddress ?? genUiNode?.poolAddress,
+        pool,
+        allPools,
+      ) ??
+      pool?.address ??
+      "";
+
+    const capKey = [
+      "capitalUsd",
+      "totalCapitalUsd",
+      "totalCapital",
+      "totalBudgetUsd",
+      "portfolioUsd",
+      "entryUsd",
+      "equityUsd",
+      "capital",
+      "budgetUsd",
+      "amountUsd",
+    ].find((k) => typeof evaluated.scope[k] === "number" && evaluated.scope[k] > 0);
+    const totalCapUsd = capKey
+      ? roundUsd(evaluated.scope[capKey], 1_000)
+      : roundUsd(
+          evaluated.executionSteps.reduce(
+            (acc, s) => (s.feedsLpStepId ? acc : acc + s.amountUsd),
+            0,
+          ),
+          1_000,
+        );
+
+    const ssotSteps: ExecutionStepSpec[] = [];
+    let nextNum = 1;
+
+    // Prepend Step 1 Solana RPC Safety Gate for primary volatile asset
+    if (firstVolatileStep) {
+      const auditLink = buildStepDeepLink(
+        "solana-audit",
+        primaryMint,
+        primaryPoolAddr,
+      );
+      ssotSteps.push({
+        id: "step_1_audit",
+        stepNumber: nextNum++,
+        protocol: "solana-audit",
+        actionKind: "audit",
+        titleVi: `Kiểm toán an toàn on-chain ${primarySym}`,
+        titleEn: `On-Chain Safety Audit (${primarySym})`,
+        subtitleVi:
+          "Xác minh 6 tiêu chí Solana RPC: Mint/Freeze, Token-2022, Top-10, thanh khoản & trượt giá thực Jupiter",
+        subtitleEn:
+          "6-criteria Solana RPC check: Mint/Freeze, Token-2022, Top-10 concentration, liquidity & live Jupiter impact",
+        inputMint: USDC_MINT,
+        inputSymbol: "USDC",
+        outputMint: primaryMint,
+        outputSymbol: primarySym,
+        amountUsd: totalCapUsd,
+        ...(capKey ? { amountFormula: capKey } : {}),
+        ...(primaryPoolAddr ? { poolAddress: primaryPoolAddr } : {}),
+        slippageBps: 50,
+        ...auditLink,
+      });
+    }
+
+    for (const rawStep of spec.executionSteps) {
+      const evStep = evalById.get(rawStep.id);
+      const inSym = rawStep.inputSymbol.trim() || "USDC";
+      const outSym =
+        rawStep.outputSymbol.trim() ||
+        (rawStep.action === "hold" ? inSym : primarySym);
+      const inMint = resolveMintForSymbol(inSym, rawStep.inputMint, pool, allPools);
+      const outMint = resolveMintForSymbol(outSym, rawStep.outputMint, pool, allPools);
+      const stepPoolAddr = resolvePoolAddressForSymbol(
+        outSym,
+        rawStep.poolAddress,
+        pool,
+        allPools,
+      );
+
+      const actionKind: ExecutionStepActionKind =
+        rawStep.protocol === "reserve" || rawStep.action === "hold"
+          ? "hold"
+          : rawStep.action === "lp"
+            ? "lp-deposit"
+            : rawStep.action === "borrow"
+              ? "kamino-collateral"
+              : rawStep.action === "stake"
+                ? "stake"
+                : outMint === USDC_MINT && inMint !== USDC_MINT
+                  ? "sell"
+                  : "buy";
+
+      let feedsLpStepId = rawStep.feedsLpStepId;
+      if (
+        !feedsLpStepId &&
+        rawStep.action === "swap" &&
+        /lp|prep|orca|raydium|meteora|whirlpool|chuẩn\s*bị/i.test(
+          `${rawStep.id} ${rawStep.title} ${rawStep.subtitle ?? ""}`,
+        )
+      ) {
+        feedsLpStepId = lpStepByOutput.get(outSym.toUpperCase());
+      }
+
+      const lowerPct = evStep?.rangeLowPct;
+      const upperPct = evStep?.rangeHighPct;
+      const avgRangePct =
+        lowerPct !== undefined && upperPct !== undefined
+          ? Math.round(((lowerPct + upperPct) / 2) * 100) / 100
+          : lowerPct ?? upperPct;
+
+      const link = buildStepDeepLink(
+        rawStep.protocol,
+        outMint,
+        stepPoolAddr,
+        inMint,
+      );
+      const fallbackSubtitleVi =
+        actionKind === "hold"
+          ? `Giữ nguyên ${outSym} làm đệm thanh khoản phòng thủ (không hoán đổi)`
+          : actionKind === "lp-deposit"
+            ? `Nạp thanh khoản 2 tài sản ${outSym} + USDC theo đúng khung giá V3`
+            : `Đồng bộ trực tiếp theo thanh trượt Micro-App`;
+      const fallbackSubtitleEn =
+        actionKind === "hold"
+          ? `Hold ${outSym} as defensive cash buffer (no swap required)`
+          : actionKind === "lp-deposit"
+            ? `Deposit 2-asset ${outSym} + USDC liquidity at exact V3 bounds`
+            : `Live-synced directly from Micro-App sliders`;
+
+      ssotSteps.push({
+        id: rawStep.id,
+        stepNumber: nextNum++,
+        protocol: rawStep.protocol,
+        actionKind,
+        ...(feedsLpStepId ? { feedsLpStepId } : {}),
+        ...(rawStep.fundedByPriorSell ? { fundedByPriorSell: true } : {}),
+        titleVi: rawStep.title,
+        titleEn: rawStep.title,
+        subtitleVi: rawStep.subtitle || fallbackSubtitleVi,
+        subtitleEn: rawStep.subtitle || fallbackSubtitleEn,
+        inputMint: inMint,
+        inputSymbol: inSym,
+        outputMint: outMint,
+        outputSymbol: outSym,
+        amountUsd: evStep?.amountUsd ?? 0,
+        amountFormula: rawStep.amountFormula,
+        ...(rawStep.conditionFormula
+          ? { conditionFormula: rawStep.conditionFormula }
+          : {}),
+        ...(stepPoolAddr ? { poolAddress: stepPoolAddr } : {}),
+        ...(avgRangePct !== undefined ? { rangePct: avgRangePct } : {}),
+        ...(lowerPct !== undefined ? { lowerRangePct: lowerPct } : {}),
+        ...(upperPct !== undefined ? { upperRangePct: upperPct } : {}),
+        ...(rawStep.rangeLowFormula
+          ? { lowerRangeFormula: rawStep.rangeLowFormula }
+          : {}),
+        ...(rawStep.rangeHighFormula
+          ? { upperRangeFormula: rawStep.rangeHighFormula }
+          : {}),
+        slippageBps: rawStep.slippageBps ?? 50,
+        ...link,
+      });
+    }
+
+    const flowTitle = genUiNode?.title || spec.badge || `Quy trình ${primarySym}`;
+    return {
+      titleVi: flowTitle,
+      titleEn: flowTitle,
+      ...(genUiNode?.id ? { sourceGenUiNodeId: genUiNode.id } : {}),
+      baseSymbol: primarySym,
+      baseMint: primaryMint,
+      poolAddress: primaryPoolAddr,
+      steps: ssotSteps,
+    };
+  }
 
   let baseSymbol = pool?.baseSymbol ?? "SOL";
   let baseMint = pool?.baseMint ?? SOL_MINT;
@@ -1254,15 +1552,18 @@ export function resolveLiveStepMetrics(
   lowerRangePct?: number;
   upperRangePct?: number;
   syncedFromGenUi: boolean;
+  active: boolean;
 } {
   const spec = linkedGenUiNode?.genUiApp;
   if (!spec) {
+    const active = step.actionKind === "audit" ? true : step.amountUsd >= 1;
     return {
       amountUsd: step.amountUsd,
       ...(step.rangePct !== undefined ? { rangePct: step.rangePct } : {}),
       ...(step.lowerRangePct !== undefined ? { lowerRangePct: step.lowerRangePct } : {}),
       ...(step.upperRangePct !== undefined ? { upperRangePct: step.upperRangePct } : {}),
       syncedFromGenUi: false,
+      active,
     };
   }
 
@@ -1275,11 +1576,20 @@ export function resolveLiveStepMetrics(
   let lowerRangePct = step.lowerRangePct;
   let upperRangePct = step.upperRangePct;
   let syncedFromGenUi = false;
+  let conditionPassed = true;
 
   if (step.amountFormula) {
     const res = evaluateSafeFormula(step.amountFormula, scope);
-    if (res.ok && Number.isFinite(res.value) && res.value >= 0) {
-      amountUsd = Math.round(res.value * 100) / 100;
+    if (res.ok && Number.isFinite(res.value)) {
+      amountUsd = res.value >= 0 ? Math.round(res.value * 100) / 100 : 0;
+      syncedFromGenUi = true;
+    }
+  }
+
+  if (step.conditionFormula) {
+    const res = evaluateSafeFormula(step.conditionFormula, scope);
+    if (res.ok && Number.isFinite(res.value)) {
+      conditionPassed = res.value > 0;
       syncedFromGenUi = true;
     }
   }
@@ -1312,12 +1622,18 @@ export function resolveLiveStepMetrics(
     rangePct = Math.round(((lowerRangePct + upperRangePct) / 2) * 100) / 100;
   }
 
+  const active =
+    step.actionKind === "audit" || step.protocol === "solana-audit"
+      ? conditionPassed
+      : conditionPassed && amountUsd >= 1;
+
   return {
     amountUsd,
     ...(rangePct !== undefined ? { rangePct } : {}),
     ...(lowerRangePct !== undefined ? { lowerRangePct } : {}),
     ...(upperRangePct !== undefined ? { upperRangePct } : {}),
     syncedFromGenUi,
+    active,
   };
 }
 
@@ -1332,12 +1648,13 @@ export function resolveLiveStepMetrics(
 export function computePipelineTotalUsdcRequired(
   stepsWithLive: Array<{
     step: ExecutionStepSpec;
-    live: { amountUsd: number };
+    live: { amountUsd: number; active?: boolean };
     alreadyExecuted?: boolean;
   }>,
 ): number {
   const executedPrepByLpId = new Map<string, number>();
   for (const { step, live, alreadyExecuted } of stepsWithLive) {
+    if (live.active === false) continue;
     if (alreadyExecuted && step.feedsLpStepId) {
       executedPrepByLpId.set(
         step.feedsLpStepId,
@@ -1348,7 +1665,7 @@ export function computePipelineTotalUsdcRequired(
 
   let total = 0;
   for (const { step, live, alreadyExecuted } of stepsWithLive) {
-    if (alreadyExecuted) continue;
+    if (alreadyExecuted || live.active === false) continue;
     const amt = Math.max(0, live.amountUsd);
     if (amt < 1) continue;
     if (step.protocol === "solana-audit" || step.actionKind === "audit") continue;

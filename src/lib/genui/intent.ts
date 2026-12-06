@@ -346,11 +346,63 @@ export function isWalletSurgeryPrompt(prompt: string): boolean {
   );
 }
 
-export function isHistoricalBacktestPrompt(prompt: string): boolean {
+export function isMultiBranchAllocationPrompt(prompt: string): boolean {
+  if (
+    isGenUiModificationPrompt(prompt) ||
+    isMultiPoolStrategyPrompt(prompt) ||
+    isWalletSurgeryPrompt(prompt)
+  ) {
+    return false;
+  }
+
+  // Strip CLMM price-range bounds (e.g. "±15%", "-15% đến +25%", "-12%/+18%") before counting allocation weights
+  const withoutRanges = prompt
+    .replace(/(?:±|\+\/-)\s*\d+(?:\.\d+)?\s*%?/gi, " ")
+    .replace(
+      /(?:khung|range|biên|band)?\s*-\s*\d+(?:\.\d+)?\s*%?\s*(?:đến|tới|to|\/|~|-|–)\s*\+?\s*\d+(?:\.\d+)?\s*%/gi,
+      " ",
+    );
+
+  const allocPcts = withoutRanges.match(/\b\d{1,2}(?:\.\d+)?\s*%/g) ?? [];
+  if (allocPcts.length >= 2) {
+    return true;
+  }
+
+  const hasSplitVerb =
+    /\b(?:chia|phân\s*bổ|tỷ\s*trọng|split|allocate|allocation)\b/i.test(prompt);
+  if (!hasSplitVerb) return false;
+
+  const hasSpotAndLp =
+    /\bspot\b/i.test(prompt) && /\blp\b|thanh\s*khoản|whirlpool|orca|raydium|meteora/i.test(prompt);
+  const distinctSymbols = new Set(
+    Array.from(
+      prompt.matchAll(
+        /\b(SOL|USDC|USDT|PAXG|NVDAx|AAPLx|TSLAx|SPYx|JUP|WIF|BONK|RAY|ORCA|JTO|PYTH|WETH|cbBTC|WBTC|jitoSOL|mSOL|RENDER|KMNO|DRIFT|ZEC)\b/gi,
+      ),
+    ).map((m) => m[1].toUpperCase()),
+  );
+  // Exclude plain 2-token LP pair notation like "SOL/USDC" unless another asset or Spot+LP split is present
+  const nonQuoteCount = Array.from(distinctSymbols).filter((s) => s !== "USDC" && s !== "USDT").length;
+  const hasExplicitCashReserve =
+    /(?:tiền\s*mặt|giữ\s*(?:lại\s*)?(?:\d+%\s*)?usdc|dự\s*phòng|cash\s*reserve|stable\s*buffer)/i.test(
+      prompt,
+    );
+
+  return hasSpotAndLp || nonQuoteCount >= 2 || (nonQuoteCount >= 1 && hasExplicitCashReserve);
+}
+
+export function hasHistoricalBacktestRequest(prompt: string): boolean {
   if (isGenUiModificationPrompt(prompt)) return false;
   return /(?:backtest\s*(?:lịch\s*sử\s*)?90|lịch\s*sử\s*90\s*ngày|90\s*(?:ngày|d|day)\s*(?:thật|lịch\s*sử|historical|backtest)|nến\s*thật\s*90|historical[\s-]?backtest)/i.test(
     prompt,
   );
+}
+
+export function isHistoricalBacktestPrompt(prompt: string): boolean {
+  if (isGenUiModificationPrompt(prompt) || isMultiBranchAllocationPrompt(prompt)) {
+    return false;
+  }
+  return hasHistoricalBacktestRequest(prompt);
 }
 
 export function isQuickVerdictPrompt(prompt: string): boolean {
@@ -358,6 +410,7 @@ export function isQuickVerdictPrompt(prompt: string): boolean {
     isGenUiModificationPrompt(prompt) ||
     isMultiPoolStrategyPrompt(prompt) ||
     isWalletSurgeryPrompt(prompt) ||
+    isMultiBranchAllocationPrompt(prompt) ||
     isUnleveragedLpVsHodlPrompt(prompt)
   ) {
     return false;
@@ -368,7 +421,9 @@ export function isQuickVerdictPrompt(prompt: string): boolean {
 }
 
 export function isUnleveragedLpVsHodlPrompt(prompt: string): boolean {
-  if (isGenUiModificationPrompt(prompt)) return false;
+  if (isGenUiModificationPrompt(prompt) || isMultiBranchAllocationPrompt(prompt)) {
+    return false;
+  }
   const hasLeverageOrBorrow =
     /vay\s|borrow|đòn\s*bẩy|leverage|kamino|marginfi|\bdrift\b|thanh\s*lý|liquidation|chi\s*tiêu|sinh\s*hoạt|living\s*expense|\bltv\b|health\s*factor/i.test(
       prompt,
@@ -456,6 +511,7 @@ export function classifyOutOfScopeOrInvalidPrompt(
   if (
     isMultiPoolStrategyPrompt(trimmed) ||
     isWalletSurgeryPrompt(trimmed) ||
+    isMultiBranchAllocationPrompt(trimmed) ||
     isHistoricalBacktestPrompt(trimmed) ||
     isQuickVerdictPrompt(trimmed) ||
     isUnleveragedLpVsHodlPrompt(trimmed) ||

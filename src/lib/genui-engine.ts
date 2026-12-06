@@ -482,6 +482,53 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
 ]);
 export type GenUiWidgetSpec = z.infer<typeof GenUiWidgetSpecSchema>;
 
+export const GenUiExecutionStepProtocolSchema = z.enum([
+  "jupiter",
+  "orca",
+  "raydium",
+  "meteora",
+  "kamino",
+  "jito",
+  "reserve",
+]);
+export type GenUiExecutionStepProtocol = z.infer<
+  typeof GenUiExecutionStepProtocolSchema
+>;
+
+export const GenUiExecutionStepActionSchema = z.enum([
+  "swap",
+  "lp",
+  "borrow",
+  "stake",
+  "hold",
+]);
+export type GenUiExecutionStepAction = z.infer<
+  typeof GenUiExecutionStepActionSchema
+>;
+
+export const GenUiExecutionStepSpecSchema = z.object({
+  id: z.string().min(1).max(60),
+  protocol: GenUiExecutionStepProtocolSchema,
+  action: GenUiExecutionStepActionSchema,
+  title: z.string().min(1).max(96),
+  subtitle: z.string().max(220).optional(),
+  inputSymbol: z.string().min(1).max(20),
+  outputSymbol: z.string().min(1).max(20),
+  amountFormula: z.string().min(1).max(500),
+  rangeLowFormula: z.string().max(300).optional(),
+  rangeHighFormula: z.string().max(300).optional(),
+  conditionFormula: z.string().max(300).optional(),
+  feedsLpStepId: z.string().max(60).optional(),
+  fundedByPriorSell: z.boolean().optional(),
+  inputMint: z.string().max(64).optional(),
+  outputMint: z.string().max(64).optional(),
+  poolAddress: z.string().max(80).optional(),
+  slippageBps: z.number().int().min(1).max(5000).optional(),
+});
+export type GenUiExecutionStepSpec = z.infer<
+  typeof GenUiExecutionStepSpecSchema
+>;
+
 export const GenUiMathAuditSchema = z.object({
   verified: z.boolean(),
   checksPassed: z.number().int().min(0),
@@ -499,9 +546,10 @@ export const GenUiAppSpecSchema = z.object({
   version: z.literal("1.0"),
   badge: z.string().min(1).max(60),
   subtitle: z.string().min(1).max(180),
-  inputs: z.array(GenUiInputSpecSchema).max(10),
-  computed: z.array(GenUiComputedVarSchema).max(30).optional(),
+  inputs: z.array(GenUiInputSpecSchema).max(12),
+  computed: z.array(GenUiComputedVarSchema).max(60).optional(),
   widgets: z.array(GenUiWidgetSpecSchema).min(1).max(12),
+  executionSteps: z.array(GenUiExecutionStepSpecSchema).max(10).optional(),
   notes: z.string().max(300).optional(),
   swapTargetSymbol: z.string().min(1).max(20).optional(),
   swapTargetPoolAddress: z.string().min(1).max(80).optional(),
@@ -883,11 +931,142 @@ function normalizeAlignedStep(
   return resolved;
 }
 
+const EXEC_PROTOCOL_ALIASES: Record<string, GenUiExecutionStepProtocol> = {
+  jupiter: "jupiter",
+  jup: "jupiter",
+  orca: "orca",
+  whirlpool: "orca",
+  raydium: "raydium",
+  meteora: "meteora",
+  dlmm: "meteora",
+  kamino: "kamino",
+  jito: "jito",
+  jitosol: "jito",
+  reserve: "reserve",
+  cash: "reserve",
+  usdc: "reserve",
+  hold: "reserve",
+};
+
+const EXEC_ACTION_ALIASES: Record<string, GenUiExecutionStepAction> = {
+  swap: "swap",
+  buy: "swap",
+  sell: "swap",
+  lp: "lp",
+  "lp-deposit": "lp",
+  deposit: "lp",
+  borrow: "borrow",
+  lend: "borrow",
+  collateral: "borrow",
+  stake: "stake",
+  hold: "hold",
+  reserve: "hold",
+};
+
+function normalizeExecutionStep(
+  raw: unknown,
+  idx: number,
+  seenIds: Set<string>,
+): GenUiExecutionStepSpec | null {
+  if (!isRec(raw)) return null;
+  const amountFormula = str(raw.amountFormula ?? raw.amountUsdFormula);
+  const title = str(raw.title);
+  if (!amountFormula || !title) return null;
+
+  const rawProto = str(raw.protocol, "jupiter").toLowerCase();
+  const protocol: GenUiExecutionStepProtocol =
+    EXEC_PROTOCOL_ALIASES[rawProto] ??
+    (rawProto.includes("orca")
+      ? "orca"
+      : rawProto.includes("raydium")
+        ? "raydium"
+        : rawProto.includes("meteora")
+          ? "meteora"
+          : rawProto.includes("kamino")
+            ? "kamino"
+            : rawProto.includes("jito")
+              ? "jito"
+              : rawProto.includes("reserve") || rawProto.includes("hold")
+                ? "reserve"
+                : "jupiter");
+
+  const rawAct = str(raw.action ?? raw.actionKind).toLowerCase();
+  const defaultAction: GenUiExecutionStepAction =
+    protocol === "orca" || protocol === "raydium" || protocol === "meteora"
+      ? "lp"
+      : protocol === "kamino"
+        ? "borrow"
+        : protocol === "jito"
+          ? "stake"
+          : protocol === "reserve"
+            ? "hold"
+            : "swap";
+  const action: GenUiExecutionStepAction =
+    EXEC_ACTION_ALIASES[rawAct] ?? defaultAction;
+
+  // All spot token swaps execute via Jupiter v6 (which routes across Orca/Raydium/Meteora liquidity);
+  // keep DEX protocols strictly for 2-asset LP deposits, and self-swap USDC->USDC as reserve/hold!
+  const inSymNorm = str(raw.inputSymbol, "USDC").slice(0, 20);
+  const outSymNorm = str(
+    raw.outputSymbol,
+    action === "hold" ? inSymNorm : "SOL",
+  ).slice(0, 20);
+  const effectiveProtocol: GenUiExecutionStepProtocol =
+    action === "hold"
+      ? "reserve"
+      : action === "swap" &&
+          (protocol === "orca" || protocol === "raydium" || protocol === "meteora")
+        ? "jupiter"
+        : protocol;
+
+  let id = sanitizeKey(raw.id, `step_${idx + 1}`);
+  if (seenIds.has(id)) id = `${id}_${idx + 1}`.slice(0, 60);
+  seenIds.add(id);
+
+  const inputSymbol = inSymNorm;
+  const outputSymbol = outSymNorm;
+  const rangeLowFormula =
+    str(raw.rangeLowFormula ?? raw.lowerRangeFormula ?? raw.rangeMinFormula).slice(0, 300) ||
+    undefined;
+  const rangeHighFormula =
+    str(raw.rangeHighFormula ?? raw.upperRangeFormula ?? raw.rangeMaxFormula).slice(0, 300) ||
+    undefined;
+  const conditionFormula =
+    str(raw.conditionFormula ?? raw.enabledFormula).slice(0, 300) || undefined;
+  const feedsLpStepId = str(raw.feedsLpStepId).slice(0, 60) || undefined;
+  const fundedByPriorSell = raw.fundedByPriorSell === true ? true : undefined;
+  const slippageRaw = optNum(raw.slippageBps);
+  const slippageBps =
+    slippageRaw !== undefined
+      ? Math.min(5000, Math.max(1, Math.round(slippageRaw)))
+      : undefined;
+
+  return {
+    id,
+    protocol: effectiveProtocol,
+    action,
+    title: title.slice(0, 96),
+    subtitle: str(raw.subtitle).slice(0, 220) || undefined,
+    inputSymbol,
+    outputSymbol,
+    amountFormula: amountFormula.slice(0, 500),
+    ...(rangeLowFormula ? { rangeLowFormula } : {}),
+    ...(rangeHighFormula ? { rangeHighFormula } : {}),
+    ...(conditionFormula ? { conditionFormula } : {}),
+    ...(feedsLpStepId ? { feedsLpStepId } : {}),
+    ...(fundedByPriorSell ? { fundedByPriorSell } : {}),
+    ...(str(raw.inputMint) ? { inputMint: str(raw.inputMint).slice(0, 64) } : {}),
+    ...(str(raw.outputMint) ? { outputMint: str(raw.outputMint).slice(0, 64) } : {}),
+    ...(str(raw.poolAddress) ? { poolAddress: str(raw.poolAddress).slice(0, 80) } : {}),
+    ...(slippageBps !== undefined ? { slippageBps } : {}),
+  };
+}
+
 export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null {
   if (!isRec(raw) || !Array.isArray(raw.widgets)) return null;
   const seen = new Set<string>();
   const inputs: GenUiInputSpec[] = (Array.isArray(raw.inputs) ? raw.inputs : [])
-    .filter(isRec).slice(0, 10).map((inp, idx) => {
+    .filter(isRec).slice(0, 12).map((inp, idx) => {
       let key = sanitizeKey(inp.key, `input_${idx}`);
       if (seen.has(key)) key = `${key}_${idx}`.slice(0, 40);
       seen.add(key);
@@ -929,10 +1108,17 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     ? raw.computed.filter(isRec).flatMap((c, idx) => {
         const formula = str(c.formula);
         return formula ? [{ key: sanitizeKey(c.key, `calc_${idx}`), formula: formula.slice(0, 500), label: str(c.label).slice(0, 60) || undefined }] : [];
-      }).slice(0, 30)
+      }).slice(0, 60)
     : undefined;
   const widgets = raw.widgets.map(normalizeWidget).filter((w): w is GenUiWidgetSpec => w !== null).slice(0, 12);
   if (!widgets.length) return null;
+  const seenStepIds = new Set<string>();
+  const executionSteps = Array.isArray(raw.executionSteps)
+    ? raw.executionSteps
+        .map((step, idx) => normalizeExecutionStep(step, idx, seenStepIds))
+        .filter((s): s is GenUiExecutionStepSpec => s !== null)
+        .slice(0, 10)
+    : undefined;
   const parsedAudit =
     raw.mathAudit !== undefined ? GenUiMathAuditSchema.safeParse(raw.mathAudit) : null;
   const parsed = GenUiAppSpecSchema.safeParse({
@@ -942,6 +1128,7 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     inputs,
     computed: computed?.length ? computed : undefined,
     widgets,
+    ...(executionSteps && executionSteps.length > 0 ? { executionSteps } : {}),
     notes: str(raw.notes).slice(0, 300) || undefined,
     swapTargetSymbol: str(raw.swapTargetSymbol).slice(0, 20) || undefined,
     swapTargetPoolAddress: str(raw.swapTargetPoolAddress).slice(0, 80) || undefined,
@@ -1104,11 +1291,32 @@ export type EvaluatedGenUiWidget =
   | EvaluatedScenarioTableWidget | EvaluatedChartWidget | EvaluatedBreakdownWidget
   | EvaluatedHistoricalBacktestWidget | EvaluatedStrategyCardsWidget | EvaluatedHoldingsAuditWidget;
 
+export interface EvaluatedExecutionStep {
+  id: string;
+  protocol: GenUiExecutionStepProtocol;
+  action: GenUiExecutionStepAction;
+  title: string;
+  subtitle?: string;
+  inputSymbol: string;
+  outputSymbol: string;
+  amountUsd: number;
+  rangeLowPct?: number;
+  rangeHighPct?: number;
+  active: boolean;
+  feedsLpStepId?: string;
+  fundedByPriorSell?: boolean;
+  inputMint?: string;
+  outputMint?: string;
+  poolAddress?: string;
+  slippageBps?: number;
+}
+
 export interface EvaluatedGenUiApp {
   values: Record<string, number>;
   scope: Record<string, number>;
   computed: Record<string, number>;
   widgets: EvaluatedGenUiWidget[];
+  executionSteps: EvaluatedExecutionStep[];
   summaryKpis: EvaluatedKpiItem[];
   primaryPill: { label: string; value: string; tone: GenUiTone } | null;
   activeDangerCount: number;
@@ -1295,6 +1503,42 @@ export function evaluateGenUiApp(
     }
   }
 
+  const executionSteps: EvaluatedExecutionStep[] = (spec.executionSteps ?? []).map(
+    (step) => {
+      const rawAmt = ev(`exec.${step.id}.amount`, step.amountFormula, scope);
+      const amountUsd = Math.max(0, Math.round(rawAmt * 100) / 100);
+      const rangeLowPct = step.rangeLowFormula
+        ? Math.round(Math.abs(ev(`exec.${step.id}.rangeLow`, step.rangeLowFormula, scope)) * 100) / 100
+        : undefined;
+      const rangeHighPct = step.rangeHighFormula
+        ? Math.round(Math.abs(ev(`exec.${step.id}.rangeHigh`, step.rangeHighFormula, scope)) * 100) / 100
+        : undefined;
+      const conditionPassed = step.conditionFormula
+        ? ev(`exec.${step.id}.condition`, step.conditionFormula, scope) > 0
+        : true;
+      const active = conditionPassed && amountUsd >= 1;
+      return {
+        id: step.id,
+        protocol: step.protocol,
+        action: step.action,
+        title: step.title,
+        ...(step.subtitle ? { subtitle: step.subtitle } : {}),
+        inputSymbol: step.inputSymbol,
+        outputSymbol: step.outputSymbol,
+        amountUsd,
+        ...(rangeLowPct !== undefined ? { rangeLowPct } : {}),
+        ...(rangeHighPct !== undefined ? { rangeHighPct } : {}),
+        active,
+        ...(step.feedsLpStepId ? { feedsLpStepId: step.feedsLpStepId } : {}),
+        ...(step.fundedByPriorSell ? { fundedByPriorSell: true } : {}),
+        ...(step.inputMint ? { inputMint: step.inputMint } : {}),
+        ...(step.outputMint ? { outputMint: step.outputMint } : {}),
+        ...(step.poolAddress ? { poolAddress: step.poolAddress } : {}),
+        ...(step.slippageBps !== undefined ? { slippageBps: step.slippageBps } : {}),
+      };
+    },
+  );
+
   const summaryKpis = allKpis.slice(0, 3);
   const primaryPill = firstDanger
     ? { label: firstDanger.title, value: firstDanger.metricFormatted ?? "DANGER", tone: "negative" as GenUiTone }
@@ -1302,7 +1546,7 @@ export function evaluateGenUiApp(
       ? { label: summaryKpis[0].label, value: summaryKpis[0].formatted, tone: summaryKpis[0].tone }
       : null;
 
-  return { values, scope, computed, widgets, summaryKpis, primaryPill, activeDangerCount, formulaErrors: Array.from(errs) };
+  return { values, scope, computed, widgets, executionSteps, summaryKpis, primaryPill, activeDangerCount, formulaErrors: Array.from(errs) };
 }
 
 // 4. Built-in Fallback Micro-App Specs

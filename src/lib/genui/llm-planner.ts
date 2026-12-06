@@ -5,6 +5,7 @@ import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/type
 import {
   getTailLeafNode,
   isGenUiModificationPrompt,
+  isMultiBranchAllocationPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
 } from "./intent";
@@ -72,7 +73,7 @@ export async function callDeepSeekCompletion(params: {
   } = params;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 28_000);
+  const timer = setTimeout(() => controller.abort(), 40_000);
 
   try {
     const payload: Record<string, unknown> = {
@@ -204,7 +205,19 @@ WHEN TO EMIT "genui-app" vs "multi-compare" / "whale-catalyst" vs STANDARD CARDS
   6) Follow-up modifications to an existing Micro-App ("thêm thanh trượt...", "thêm thanh trượt phí trượt giá 0.5%", "thêm biến...", "thêm cột...", "thêm cảnh báo...", "đổi sang VND...", "sửa công thức...", "update micro-app...", "add slider...") -> WHENEVER currentBoard.activeGenUiApps is non-empty, you MUST emit action="update_genui" with targetNodeId pointing to currentBoard.activeGenUiApps[last].id and newNodes=[{ kind: "genui-app", ...COMPLETE evolved genUiApp spec... }]! NEVER spawn "jupiter-routing", "safety-xray", or "clmm-monte-carlo" when the user asks to add a slider/input/column/rule to an existing Micro-App (even if the slider is named "slippage" / "phí trượt giá"!).
   7) Short Pre-Trade Verdict / Entry-Safety questions ("Vào $2k con này an toàn không?", "Is $2k safe?", "Có nên mua?", "Max loss?") -> ALWAYS emit a concise, high-impact 3-slider Verdict Micro-App (ONLY 3 sliders: Position Size $, Stop Loss % default 20%, Take Profit % default 25% — NEVER bloated 6–7 slider forms!), EXACTLY ONE Verdict Alert Banner matching preTradeVerdict.level (🟢 AN TOÀN / 🟡 CẨN TRỌNG / 🔴 NGUY HIỂM — NEVER emit two contradicting alerts and NEVER add a redundant "gauge" score bar!), 4 clear KPIs (Max Loss at SL including REAL Jupiter slippage, Net Profit at TP, REAL Slippage Cost using min(entryUsd, entryUsd * (realJupiterImpactPct / 100)), R:R), 1 PnL Chart, and a compact 6-row Price Shock Table (-30%, -15%, -5%, 0%, +15%, +30% in USD & VND)!
   8) Unleveraged Concentrated CLMM LP / Impermanent Loss / HODL comparison prompts ("Mô phỏng cung cấp thanh khoản LP $5,000 vào pool SOL/USDC ±15% trong 30 ngày...", or asymmetric "-12% đến +18%") -> NEVER inject leverage, borrow APR, or LTV unless the user explicitly asked for leverage/borrowing! If the user gives an ASYMMETRIC price range (e.g. -12% đến +18%), emit TWO sliders (lowerRangePct default 12, upperRangePct default 18) instead of forcing one symmetric ±15% slider! Use exact closed-form Uniswap V3 / Orca Whirlpool piecewise inventory math (pa = spotPrice * max(1 - lowerRangePct/100, 0.05), pb = spotPrice * (1 + upperRangePct/100), virtual liquidity L, exact piecewise lpPosUsd, ilUsd = lpPosUsd - hodlValueUsd). NEVER clamp concentration flat at 5 or hard-cap APR with min(..., 180)! Instead use exact two-sided V3 concentration + smooth monotonic saturation: rawConc = safeDiv(2, max(2 - sqrt(safeDiv(pa, spotPrice)) - sqrt(safeDiv(spotPrice, pb)), 0.04)), relMult = safeDiv(rawConc, 10.3787), rawEffApr = baseAprPct * relMult, effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr) so EVERY widening step of range sliders strictly reduces effAprPct and LP fees! Any live-derived APR slider (baseAprPct) MUST have max >= defaultValue * 1.5 (never pinned at 100%). Match 100% of labels/titles/notes to the user's language (VI or EN)!
-  9) Multi-tab workflows & on-chain protocol execution requests ("luồng nhiều tab", "từng bước", "mô phỏng giao dịch", "thực thi", "execution flow", "step-by-step", "kết nối Jupiter/Orca/Raydium/Meteora/Kamino/Jito") -> emit BOTH [genui-app, execution-flow] in newNodes (or [pool-root, genui-app, execution-flow] on an empty board)! For Spot + LP split strategies (e.g. "chia $10,000: 60% Spot + 40% LP"), emit a clean genui-app with sliders capitalUsd, spotWeightPct, rangePct, horizonDays, exact V3 IL <= 0, and smooth monotonic effAprPct < 260% (5/5 PASS), paired with kind="execution-flow" so the Execution Flow tab auto-syncs live amounts from those sliders!
+  9) SINGLE SOURCE OF TRUTH EXECUTION PIPELINE ("executionSteps" INSIDE genUiApp — NEVER DUPLICATE TABS!):
+     - Every "genui-app" tab ALREADY renders an embedded [1. Phân tích | 2. Quy trình] switcher directly from genUiApp.executionSteps!
+     - THEREFORE, whenever you emit kind="genui-app" (including multi-branch allocations, Spot+LP+Hedge, multi-asset baskets, Kamino/Jito/Jupiter/Orca workflows), NEVER emit a separate companion "execution-flow" node in newNodes! Instead, populate genUiApp.executionSteps[] using the EXACT same inputs & computed variables as your KPIs/charts so Stage 1 (Analysis) and Stage 2 (Execution Pipeline) can NEVER contradict each other!
+     - Each item in genUiApp.executionSteps:
+       { "id": "step_spot", "protocol": "jupiter"|"orca"|"raydium"|"meteora"|"kamino"|"jito"|"reserve", "action": "swap"|"lp"|"borrow"|"stake"|"hold", "title": "...", "subtitle": "...", "inputSymbol": "USDC", "outputSymbol": "SOL", "amountFormula": "spotUsd", "rangeLowFormula"?: "lowerRangePct", "rangeHighFormula"?: "upperRangePct", "conditionFormula"?: "spotUsd >= 1", "feedsLpStepId"?: "step_lp", "poolAddress"?: "..." }
+     - STRICT DEFI RULES FOR executionSteps:
+       (a) CAPITAL CONSERVATION: Without borrowing/leverage, principal steps (excluding LP prep swaps marked with feedsLpStepId and sell-funded legs) MUST sum to <= 100% of total capital! For N-leg allocations, make N-1 weight sliders (e.g. leg1Pct, leg2Pct) and compute the final leg as max(0, 100 - leg1Pct - leg2Pct), OR normalize by totalW = max(leg1Pct + leg2Pct, 100) so sliders can NEVER exceed 100% of capital!
+       (b) 2-ASSET CLMM LP PREP SWAP: For ANY 2-asset LP leg (lpCapitalUsd with bounds lowerRangePct/upperRangePct), compute exact V3 base weight:
+           lpBaseWeight = safeDiv(1 - safeDiv(1, sqrt(1 + upperRangePct / 100)), max((1 - safeDiv(1, sqrt(1 + upperRangePct / 100))) + (1 - sqrt(max(1 - lowerRangePct / 100, 0.05))), 0.0001))
+           lpBaseUsd = lpCapitalUsd * lpBaseWeight
+           Emit BOTH: (1) Jupiter prep swap { id: "step_lp_prep", protocol: "jupiter", action: "swap", inputSymbol: "USDC", outputSymbol: "<BASE>", amountFormula: "lpBaseUsd", feedsLpStepId: "step_lp_deposit", conditionFormula: "lpBaseUsd >= 1" } AND (2) LP deposit { id: "step_lp_deposit", protocol: "orca"|"raydium"|"meteora", action: "lp", inputSymbol: "USDC", outputSymbol: "<BASE>", amountFormula: "lpCapitalUsd", rangeLowFormula: "lowerRangePct", rangeHighFormula: "upperRangePct", conditionFormula: "lpCapitalUsd >= 1" }. NEVER swap 100% of LP capital into token A!
+       (c) CASH / USDC RESERVE LEG: For any USDC cash buffer leg, emit { protocol: "reserve", action: "hold", inputSymbol: "USDC", outputSymbol: "USDC", amountFormula: "usdcReserveUsd", conditionFormula: "usdcReserveUsd >= 1" }. NEVER emit action:"swap" from USDC to USDC!
+       (d) LIVE HIDE AT 0%: ALWAYS attach conditionFormula (e.g. "legUsd >= 1") so dragging any branch weight slider to 0% automatically hides/skips that step!
 - Keep using "safety-xray", "jupiter-routing", "clmm-monte-carlo", "rwa-basket", "stress-hedge" for standard single-focus CoinGecko/Solana audits (or chaining them alongside "genui-app"!).
 
 DYNAMIC GENUI MICRO-APP SCHEMA (for kind="genui-app" -> newNodes[i].genUiApp):
@@ -400,9 +413,26 @@ export async function runLlmReActPlanner(params: {
     ? `\n\n[CLMM LP VS HODL DIRECTIVE] The user asked for an UNLEVERAGED concentrated CLMM LP + Impermanent Loss + Spot/HODL comparison (capital=${overrides.capitalUsd ?? 5000}, range=${clmmRangeDesc}, horizon=${overrides.horizonDays ?? 30}d). You MUST emit 1 single kind="genui-app" node with action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}" — NEVER action="branch" and NEVER spawn clmm-monte-carlo/stress-hedge! Do NOT add leverage, borrow APR, or LTV! Use EXACT Uniswap V3 initial-inventory math (NEVER 100% SOL HODL for IL, which falsely gives positive IL!): pa = spotPrice * max(1 - lower/100, 0.05); pb = spotPrice * (1 + upper/100); unitVal0 = (sqrt(spotPrice) - sqrt(pa)) + spotPrice * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); L = safeDiv(capitalUsd, max(unitVal0, 0.000001)); x0 = L * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); y0 = L * (sqrt(spotPrice) - sqrt(pa)); hodlValueUsd = x0 * simPrice + y0; lpPosUsd piecewise exact V3; ilUsd = lpPosUsd - hodlValueUsd (MUST be 0 at 0% shock and strictly < 0 at all non-zero shocks!). NEVER use clamp(..., 1, 5) or min(..., 180) — use smooth monotonic V3 saturation: rawConc = safeDiv(2, max(2 - sqrt(safeDiv(pa, spotPrice)) - sqrt(safeDiv(spotPrice, pb)), 0.04)); relMult = safeDiv(rawConc, 10.3787); rawEffApr = baseAprPct * relMult; effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr). Give baseAprPct slider max >= defaultValue * 1.5! In any breakdown widget, ONLY include mutually exclusive components (e.g. SOL inventory + USDC inventory + LP fees), NEVER include Net/LP ròng alongside LP fees! Write 100% of labels/titles/notes in the user's exact language.`
     : "";
 
-  const isMultiStepFlowIntent = !isGenUiEditIntent && isMultiStepExecutionPrompt(prompt);
+  const isMultiBranchIntent =
+    !isGenUiEditIntent && !isQuickVerdictIntent && isMultiBranchAllocationPrompt(prompt);
+  const multiBranchDirective = isMultiBranchIntent
+    ? `\n\n[BESPOKE MULTI-BRANCH SINGLE-SOURCE-OF-TRUTH DIRECTIVE] The user specified a custom multi-branch portfolio allocation (capital=${overrides.capitalUsd ?? 5000}). Do NOT force this into a 100% single-leg LP or 70/30 preset! Emit ONE single "genui-app" node (using action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}", NEVER action="branch", and NEVER emit a separate "execution-flow" tab!). Model EVERY branch the user requested with exact live sliders (capitalUsd, branch weight sliders normalized via wSum = max(leg1Pct + leg2Pct, 100) and remainder max(0, 100 - effLeg1Pct - effLeg2Pct), plus lowerRangePct/upperRangePct & horizonDays if an LP leg is requested). Populate genUiApp.executionSteps[] using AST formulas referencing the EXACT same computed USD variables (spotUsd, lpBaseUsd with feedsLpStepId, lpCapitalUsd, hedge/asset USD legs, or protocol:"reserve" action:"hold" for USDC cash legs) + conditionFormula ("<legUsd> >= 1") so KPIs, Breakdown, Chart, and Stage 2 Execution Pipeline stay 100% synchronized as sliders move! If an LP leg (lpCapitalUsd) is present, ALWAYS use exact closed-form Uniswap V3 piecewise math so IL(0%) === 0 and IL <= 0 at all shocks:
+  simPrice = spotPrice; pa = spotPrice * max(1 - lowerRangePct / 100, 0.05); pb = spotPrice * (1 + upperRangePct / 100);
+  sqrtP0 = sqrt(max(spotPrice, 0.000001)); sqrtPa = sqrt(max(pa, 0.000001)); sqrtPb = sqrt(max(pb, 0.000001));
+  unitBase0 = safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb); unitQuote0 = sqrtP0 - sqrtPa; unitVal0 = max(unitQuote0 + spotPrice * unitBase0, 0.000001);
+  liqL = safeDiv(lpCapitalUsd, unitVal0); x0 = liqL * unitBase0; y0 = liqL * unitQuote0;
+  lpBaseUsd = x0 * spotPrice; lpUsdcUsd = y0;
+  lpHodlUsd = x0 * simPrice + y0;
+  lpPosUsd = if(simPrice <= pa, liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, liqL * (sqrtPb - sqrtPa), liqL * (2 * sqrt(max(simPrice, 0.000001)) - sqrtPa - safeDiv(simPrice, sqrtPb))));
+  ilUsd = lpPosUsd - lpHodlUsd;
+  rawConc = safeDiv(2, max(2 - sqrt(safeDiv(pa, spotPrice)) - sqrt(safeDiv(spotPrice, pb)), 0.04)); rawEffApr = baseAprPct * safeDiv(rawConc, 10.3787); effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr);
+  Set baseAprPct slider max >= defaultValue * 1.5, and wrap any remainder weights with max(0, ...).`
+    : "";
+
+  const isMultiStepFlowIntent =
+    !isGenUiEditIntent && !isMultiBranchIntent && isMultiStepExecutionPrompt(prompt);
   const multiStepFlowDirective = isMultiStepFlowIntent
-    ? `\n\n[MULTI-TAB EXECUTION FLOW DIRECTIVE] The user asked for a multi-tab strategy + on-chain execution pipeline. Emit BOTH a math-verified "genui-app" node AND a companion "execution-flow" node in newNodes (using action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}", NEVER action="branch"!). If the prompt splits Spot + LP, include sliders capitalUsd, spotWeightPct, rangePct, horizonDays with exact V3 IL <= 0 and smooth monotonic effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr) so the linked execution-flow tab dynamically syncs Spot & LP amounts from the sliders.`
+    ? `\n\n[UNIFIED EXECUTION FLOW DIRECTIVE] The user asked for a strategy + on-chain execution pipeline. Emit ONE math-verified "genui-app" node WITH genUiApp.executionSteps[] populated using AST formulas referencing your inputs/computed vars (NEVER emit a separate redundant "execution-flow" tab alongside "genui-app" — Stage 2 "2. Quy trình" renders directly from genUiApp.executionSteps!). Include conditionFormula on every branch step so 0% weights auto-hide, use exact V3 lpBaseWeight with feedsLpStepId for any 2-asset LP prep swap, and use protocol:"reserve", action:"hold" for USDC cash buffers.`
     : "";
 
   const sessionBlock = sessionSummary ? `${sessionSummary}\n\n` : "";
@@ -411,7 +441,7 @@ export async function runLlmReActPlanner(params: {
     ...recentHistory,
     {
       role: "user",
-      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}${multiStepFlowDirective}`,
+      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}${multiBranchDirective}${multiStepFlowDirective}`,
     },
   ];
 
@@ -436,14 +466,17 @@ export async function runLlmReActPlanner(params: {
 
   while (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
     const isLastBudgetCall = llmCallsUsed === MAX_LLM_CALLS_PER_TURN - 1;
+    // Batch live market tools into Turn 1 so Turn 2 emits the complete JSON spec,
+    // leaving Turn 3 reserved for AST math & executionSteps self-repair if needed!
+    const allowToolsThisCall = !isLastBudgetCall && runner.trace.length === 0;
     const completion = await invokeLlm({
-      includeTools: !isLastBudgetCall,
-      forceJsonFormat: isLastBudgetCall,
+      includeTools: allowToolsThisCall,
+      forceJsonFormat: !allowToolsThisCall,
     });
 
     if (!completion) break;
 
-    if (completion.toolCalls.length > 0 && !isLastBudgetCall) {
+    if (completion.toolCalls.length > 0 && allowToolsThisCall) {
       messages.push({
         role: "assistant",
         content: completion.content ?? "",
@@ -580,13 +613,14 @@ export async function runLlmReActPlanner(params: {
           role: "user",
           content:
             `Your genUiApp spec failed the AST boundary & %-scale math verifier:\n- ${check.errors.join("\n- ")}\n\n` +
-            `Fix ALL listed math/formula issues so every check passes (5/5): ` +
+            `Fix ALL listed math/formula/executionSteps issues so every check passes (5/5): ` +
             `(1) divide %-unit inputs (0..100) by 100 before multiplying or compounding; ` +
             `(2) guard every division with safeDiv(a, b) or max(denom, 1) so min=0 never divides by zero; ` +
             `(3) ensure KPIs respond to inputs and scenario-table rows vary with rowVar; ` +
-            `(4) only reference live market vars (spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd), input keys, and earlier computed keys; ` +
+            `(4) only reference live market vars (spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd), input keys, and earlier computed keys — NEVER leave an undefined identifier; ` +
             `(5) NEVER mix USD and VND inside a single breakdown widget, and NEVER double-count by placing a Net/Total/LP ròng summary item in the same breakdown bar alongside its child components (like LP Fees); ` +
-            `(6) NEVER flat-clamp CLMM APR with clamp(..., 1, 5) or min(..., 180) — use smooth saturation effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr) so widening range sliders strictly decreases effAprPct and LP fees, and set baseAprPct max >= defaultValue * 1.5. ` +
+            `(6) NEVER flat-clamp CLMM APR with clamp(..., 1, 5) or min(..., 180) — use smooth saturation effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr) so widening range sliders strictly decreases effAprPct and LP fees, and set baseAprPct max >= defaultValue * 1.5; ` +
+            `(7) keep executionSteps[] populated with valid AST amountFormula/conditionFormula (never negative, principal legs <= 100% of capital, LP prep swaps marked with feedsLpStepId using exact V3 base weight, USDC cash reserve using protocol:"reserve" action:"hold"). ` +
             `Return ONLY the complete repaired JSON object.`,
         });
 

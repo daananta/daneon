@@ -337,5 +337,16 @@ export function localizeGenUiSpecForLocale(
       ...(inp.unit ? { unit: translateText(inp.unit, locale) } : {}),
     })),
     widgets: spec.widgets.map((w) => localizeWidget(w, locale)),
+    ...(spec.executionSteps
+      ? {
+          executionSteps: spec.executionSteps.map((step) => ({
+            ...step,
+            title: translateText(step.title, locale),
+            ...(step.subtitle
+              ? { subtitle: translateText(step.subtitle, locale) }
+              : {}),
+          })),
+        }
+      : {}),
   };
 }

@@ -12,6 +12,7 @@ import {
 import {
   buildProtocolDeepLink,
   computeClmmDepositPreview,
+  isExpectedPublicDryRunQuoteVerified,
   JITOSOL_MINT,
   KNOWN_PROTOCOL_OWNER_LABELS,
   PROTOCOL_LABELS,
@@ -904,6 +905,41 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     }
 
+    // 0. USDC / CASH RESERVE LEG (No swap or on-chain execution needed)
+    if (protocol === "reserve") {
+      const payload: ProtocolSimulateResponse = {
+        ok: true,
+        protocol,
+        protocolLabel,
+        slot: null,
+        unitsConsumed: 0,
+        priceImpactPct: 0,
+        inAmountUi: amountUsd,
+        outAmountUi: amountUsd,
+        outSymbol: "USDC",
+        routeLabels: ["USDC Reserve"],
+        programsInvoked: [],
+        verificationScope: "account-verify-only",
+        logs: [],
+        verifiedProgramId: null,
+        verifiedProgramName: "USDC Cash Reserve",
+        summaryVi: `✓ Giữ dự phòng $${Math.round(amountUsd).toLocaleString("en-US")} USDC trong ví (không cần hoán đổi).`,
+        summaryEn: `✓ Hold $${Math.round(amountUsd).toLocaleString("en-US")} USDC cash reserve in wallet (no swap required).`,
+        warningVi: null,
+        warningEn: null,
+        deepLinkUrl: deepLink.url,
+        deepLinkLabel: deepLink.label,
+        solscanUrl: `https://solscan.io/token/${encodeURIComponent(USDC_MINT)}`,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        simulationMode: "rpc-verify",
+        simulatedSigner,
+        rpcEndpointLabel: "local-reserve",
+        auditVerdict: null,
+        lpDepositSplit: null,
+      };
+      return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
+    }
+
     // 2. JUPITER V6 LIVE MAINNET SWAP SIMULATION
     if (protocol === "jupiter") {
       if (inputMint === outputMint) {
@@ -921,22 +957,38 @@ export async function POST(request: NextRequest) {
         simulatedSigner,
       });
 
+      const dryRunQuoteVerified = isExpectedPublicDryRunQuoteVerified({
+        simulationMode,
+        ok: sim.ok,
+        outAmountUi: sim.outAmountUi,
+        errSummary: sim.errSummary,
+      });
+      const effectiveOk = sim.ok || dryRunQuoteVerified;
+
       const impactWarn = buildHighImpactWarning(sim.priceImpactPct);
       const warningVi =
         impactWarn.warningVi ??
-        (!sim.ok && sim.errSummary ? `Lỗi mô phỏng on-chain: ${sim.errSummary}` : null);
+        (!effectiveOk && sim.errSummary
+          ? `Lỗi mô phỏng on-chain: ${sim.errSummary}`
+          : null);
       const warningEn =
         impactWarn.warningEn ??
-        (!sim.ok && sim.errSummary ? `On-chain simulation error: ${sim.errSummary}` : null);
+        (!effectiveOk && sim.errSummary
+          ? `On-chain simulation error: ${sim.errSummary}`
+          : null);
 
       const outText =
         sim.outAmountUi !== null
           ? `${sim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol}`
           : outSymbol;
       const inSymbol = KNOWN_MINT_SYMBOLS[inputMint] ?? "TOKEN";
+      const impactSuffix =
+        sim.priceImpactPct !== null ? ` · trượt giá ${sim.priceImpactPct.toFixed(2)}%` : "";
+      const impactSuffixEn =
+        sim.priceImpactPct !== null ? ` · ${sim.priceImpactPct.toFixed(2)}% impact` : "";
 
       const payload: ProtocolSimulateResponse = {
-        ok: sim.ok,
+        ok: effectiveOk,
         protocol,
         protocolLabel,
         slot: sim.slot,
@@ -951,11 +1003,11 @@ export async function POST(request: NextRequest) {
         logs: sim.logs,
         verifiedProgramId: PROTOCOL_PROGRAM_IDS.jupiter.programId,
         verifiedProgramName: PROTOCOL_PROGRAM_IDS.jupiter.label,
-        summaryVi: sim.ok
-          ? `Mô phỏng Jupiter Mainnet thành công: $${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}.`
+        summaryVi: effectiveOk
+          ? `✓ Đã xác thực tuyến Jupiter ($${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}${impactSuffix}).`
           : `Mô phỏng Jupiter gặp cảnh báo/lỗi trên Solana Mainnet.`,
-        summaryEn: sim.ok
-          ? `Jupiter Mainnet simulation succeeded: $${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}.`
+        summaryEn: effectiveOk
+          ? `✓ Jupiter route verified ($${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}${impactSuffixEn}).`
           : `Jupiter simulation flagged an on-chain error or warning.`,
         warningVi,
         warningEn,
@@ -1032,22 +1084,29 @@ export async function POST(request: NextRequest) {
       const impactWarn = buildHighImpactWarning(
         baseLegSim?.priceImpactPct ?? null
       );
-      const ok =
-        poolVerifiedOnChain &&
-        (baseLegSim === null ? true : baseLegSim.ok);
+      const baseLegSoftOk =
+        baseLegSim === null ||
+        baseLegSim.ok ||
+        isExpectedPublicDryRunQuoteVerified({
+          simulationMode,
+          ok: baseLegSim.ok,
+          outAmountUi: baseLegSim.outAmountUi,
+          errSummary: baseLegSim.errSummary,
+        });
+      const ok = poolVerifiedOnChain && baseLegSoftOk;
 
       const warningVi =
         impactWarn.warningVi ??
         (!poolVerifiedOnChain
           ? `Không xác minh được tài khoản pool/program ${protocolLabel} trên Mainnet RPC.`
-          : baseLegSim && !baseLegSim.ok && baseLegSim.errSummary
+          : baseLegSim && !baseLegSoftOk && baseLegSim.errSummary
             ? `Nhánh mua ${outSymbol} chuẩn bị nạp LP gặp cảnh báo: ${baseLegSim.errSummary}`
             : null);
       const warningEn =
         impactWarn.warningEn ??
         (!poolVerifiedOnChain
           ? `Could not verify ${protocolLabel} pool/program account on Mainnet RPC.`
-          : baseLegSim && !baseLegSim.ok && baseLegSim.errSummary
+          : baseLegSim && !baseLegSoftOk && baseLegSim.errSummary
             ? `Base-leg ${outSymbol} prep swap warning: ${baseLegSim.errSummary}`
             : null);
 
@@ -1120,19 +1179,27 @@ export async function POST(request: NextRequest) {
       ]);
 
       const impactWarn = buildHighImpactWarning(sim.priceImpactPct);
-      const ok = programCheck.exists && programCheck.executable && sim.ok;
+      const jitoSoftOk =
+        sim.ok ||
+        isExpectedPublicDryRunQuoteVerified({
+          simulationMode,
+          ok: sim.ok,
+          outAmountUi: sim.outAmountUi,
+          errSummary: sim.errSummary,
+        });
+      const ok = programCheck.exists && programCheck.executable && jitoSoftOk;
       const warningVi =
         impactWarn.warningVi ??
         (!programCheck.executable
           ? "Không xác minh được Jito Stake Pool program trên Mainnet."
-          : !sim.ok && sim.errSummary
+          : !jitoSoftOk && sim.errSummary
             ? `Lỗi mô phỏng đổi ${targetSymbol}: ${sim.errSummary}`
             : null);
       const warningEn =
         impactWarn.warningEn ??
         (!programCheck.executable
           ? "Could not verify Jito Stake Pool executable program on Mainnet."
-          : !sim.ok && sim.errSummary
+          : !jitoSoftOk && sim.errSummary
             ? `${targetSymbol} swap simulation warning: ${sim.errSummary}`
             : null);
 
@@ -1204,23 +1271,30 @@ export async function POST(request: NextRequest) {
     const impactWarn = buildHighImpactWarning(
       collateralSim?.priceImpactPct ?? null
     );
+    const collateralSoftOk =
+      collateralSim === null ||
+      collateralSim.ok ||
+      isExpectedPublicDryRunQuoteVerified({
+        simulationMode,
+        ok: collateralSim.ok,
+        outAmountUi: collateralSim.outAmountUi,
+        errSummary: collateralSim.errSummary,
+      });
     const ok =
-      kaminoCheck.exists &&
-      kaminoCheck.executable &&
-      (collateralSim === null ? true : collateralSim.ok);
+      kaminoCheck.exists && kaminoCheck.executable && collateralSoftOk;
 
     const warningVi =
       impactWarn.warningVi ??
       (!kaminoCheck.executable
         ? "Không xác minh được Kamino Lend program (KLend2…) trên Mainnet."
-        : collateralSim && !collateralSim.ok && collateralSim.errSummary
+        : collateralSim && !collateralSoftOk && collateralSim.errSummary
           ? `Nhánh mua tài sản thế chấp ${outSymbol} báo cảnh báo: ${collateralSim.errSummary}`
           : null);
     const warningEn =
       impactWarn.warningEn ??
       (!kaminoCheck.executable
         ? "Could not verify Kamino Lend executable program (KLend2…) on Mainnet."
-        : collateralSim && !collateralSim.ok && collateralSim.errSummary
+        : collateralSim && !collateralSoftOk && collateralSim.errSummary
           ? `Collateral leg ${outSymbol} simulation warning: ${collateralSim.errSummary}`
           : null);
 
@@ -1296,7 +1370,7 @@ export async function POST(request: NextRequest) {
       programsInvoked: [],
       logs: [],
       verifiedProgramId:
-        protocol === "solana-audit"
+        protocol === "solana-audit" || protocol === "reserve"
           ? null
           : PROTOCOL_PROGRAM_IDS[protocol].programId,
       verifiedProgramName: protocolLabel,
