@@ -69,7 +69,7 @@ export function MainnetSimReceipt({
                 ? hasWalletProvider
                   ? t("Ví đã kết nối", "Connected Wallet")
                   : t("Xem ví (Chỉ đọc)", "Watch-Only (Read-Only)")
-                : t("Dry-Run · 0 phí", "Public Dry-Run")}
+                : t("Kiểm tra thử · 0 phí", "Public Dry-Run")}
             </span>
             <span className="text-zinc-600" aria-hidden="true">
               ·

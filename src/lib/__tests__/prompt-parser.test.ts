@@ -308,4 +308,36 @@ describe("Clause-scoped semantic prompt parser & multi-protocol intent router", 
       horizonDays: 60,
     });
   });
+
+  it("never misparses comma-formatted USD amounts like '$6,193 jitoSOL' as '193 jitoSOL' tokens", () => {
+    const paxgDrillDownPrompt =
+      "Từ kế hoạch $6,193 jitoSOL ±15% trong 30 ngày, chia thêm 25% sang khiên phòng vệ vàng PAXG và xây chuỗi thực thi nhiều bước.";
+    const parsed = parsePromptParameters(paxgDrillDownPrompt);
+
+    expect(parsed.capital.principal).toMatchObject({
+      amount: 6_193,
+      unit: "USD",
+      denomination: "usd",
+      role: "principal",
+    });
+    expect(parsed.capital.resolvedUsd).toBe(6_193);
+    expect(extractParamOverrides(paxgDrillDownPrompt).capitalUsd).toBe(6_193);
+    expect(parsed.lpRange).toEqual({
+      lowerPct: 15,
+      upperPct: 15,
+      symmetric: true,
+    });
+    expect(parsed.horizonDays).toBe(30);
+    expect(parsed.goldWeightPct).toBe(25);
+
+    // Additional comma/decimal currency + token adjacency regression cases
+    expect(parsePromptParameters("Đầu tư $12,500 SOL vào LP Orca ±15%").capital.principal).toMatchObject({
+      amount: 12_500,
+      denomination: "usd",
+    });
+    expect(parsePromptParameters("Deploy $1,234.50 WETH into CLMM ±10%").capital.principal).toMatchObject({
+      amount: 1_235,
+      denomination: "usd",
+    });
+  });
 });

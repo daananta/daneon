@@ -188,6 +188,22 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
       collateralSymbol: "jitoSOL",
       collateralAmountFormula: "initialCollateralUsd",
     });
+    // Step 2 Kamino on staked LST collateral must NOT hardcode 1:1 solQty as jitoSOL!
+    expect(spec.executionSteps![1].tokenAmountFormula).toBeUndefined();
+    expect(spec.executionSteps![1].tokenAmountUnit).toBeUndefined();
+
+    // Clarified KPI subtitles distinguish Horizon Net PnL vs Net Carry at 0% shock
+    const kpiGrid = spec.widgets.find((w) => w.type === "kpi-grid");
+    expect(kpiGrid?.type).toBe("kpi-grid");
+    if (kpiGrid?.type === "kpi-grid") {
+      expect(kpiGrid.items[1].subtitle).toBe("Gồm biến động giá & IL");
+      expect(kpiGrid.items[3].subtitle).toBe("Staking + Phí LP − Lãi vay (0% sốc)");
+    }
+
+    // Compact slider label fits 1280x760 cleanly
+    expect(spec.inputs.find((i) => i.key === "swapPct")?.label).toBe(
+      "Đổi USDC → SOL (Jupiter)",
+    );
     expect(spec.executionSteps![2]).toMatchObject({
       dependsOnStepId: "step_borrow",
       feedsLpStepId: "step_lp",
@@ -281,6 +297,9 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     expect(spec.inputs.find((i) => i.key === "stakeApyPct")?.defaultValue).toBe(7.5);
     expect(spec.inputs.find((i) => i.key === "ltvPct")?.defaultValue).toBe(35);
     expect(spec.inputs.find((i) => i.key === "borrowAprPct")?.defaultValue).toBe(6.5);
+    expect(spec.inputs.find((i) => i.key === "liqThresholdPct")?.label).toBe(
+      "Kamino Liq. Threshold (%)",
+    );
     expect(spec.inputs.find((i) => i.key === "liqThresholdPct")?.defaultValue).toBe(82);
     expect(spec.inputs.find((i) => i.key === "lowerRangePct")?.defaultValue).toBe(10);
     expect(spec.inputs.find((i) => i.key === "upperRangePct")?.defaultValue).toBe(20);
@@ -343,6 +362,103 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
       "jupiter",
       "orca",
     ]);
+    // 1:1 SOL collateral without staking keeps tokenAmountUnit: "SOL"
+    expect(res3.spec.executionSteps![0].tokenAmountUnit).toBe("SOL");
+  });
+
+  it("handles PAXG gold shield drill-down ('$6,193 jitoSOL ±15% + 25% PAXG') and borrowed-pool LP+PAXG breakdown accurately", () => {
+    // Case A: Exact repro prompt from '+ Phòng vệ Vàng PAXG' drill-down button
+    const paxgDrillDownPrompt =
+      "Từ kế hoạch $6,193 jitoSOL ±15% trong 30 ngày, chia thêm 25% sang khiên phòng vệ vàng PAXG và xây chuỗi thực thi nhiều bước.";
+    const poolAt6193: SolanaPool = { ...MOCK_SOL_ORCA_POOL, priceUsd: 61.93 };
+    const ctxDrill = classifyPromptIntent(paxgDrillDownPrompt, undefined, {
+      locale: "vi",
+      priceBySymbol: { SOL: 61.93 },
+    });
+    const resDrill = buildComposableDeFiChainSpec({
+      intentCtx: ctxDrill,
+      pool: poolAt6193,
+      isVi: true,
+    });
+
+    expect(GenUiAppSpecSchema.safeParse(resDrill.spec).success).toBe(true);
+    expect(
+      resDrill.spec.mathAudit?.verified,
+      `PAXG drill-down AST: ${resDrill.spec.mathAudit?.issues.join("; ")}`,
+    ).toBe(true);
+    expect(
+      resDrill.spec.mathAudit?.semanticFidelity?.status,
+      `PAXG drill-down semantic: ${resDrill.spec.mathAudit?.semanticFidelity?.issues.join("; ")}`,
+    ).toBe("exact");
+
+    // Principal must be ~100 SOL (~$6,193), NEVER 193 SOL!
+    expect(resDrill.spec.inputs.find((i) => i.key === "solQty")?.defaultValue).toBe(100);
+    expect(resDrill.spec.inputs.find((i) => i.key === "paxgPct")?.defaultValue).toBe(25);
+
+    const evalDrill = evaluateGenUiApp(
+      resDrill.spec,
+      undefined,
+      buildGenUiMarketContext(poolAt6193),
+    );
+    expect(evalDrill.formulaErrors).toEqual([]);
+    expect(evalDrill.computed.initialCollateralUsd).toBeCloseTo(6_193, 0);
+    expect(evalDrill.computed.paxgCapUsd).toBeCloseTo(6_193 * 0.25, 1);
+    expect(evalDrill.computed.lpPrincipalUsd).toBeCloseTo(6_193 * 0.75, 1);
+
+    // Breakdown MUST include BOTH Orca LP (75%) and PAXG Shield (25%) summing to 100%
+    const drillBreakdown = evalDrill.widgets.find((w) => w.type === "breakdown");
+    expect(drillBreakdown?.type).toBe("breakdown");
+    if (drillBreakdown?.type === "breakdown") {
+      expect(drillBreakdown.items).toHaveLength(2);
+      expect(drillBreakdown.items[0].sharePct).toBeCloseTo(75, 0);
+      expect(drillBreakdown.items[1].sharePct).toBeCloseTo(25, 0);
+    }
+
+    // Zero degenerate jitoSOL -> jitoSOL transfer!
+    for (const st of resDrill.spec.executionSteps ?? []) {
+      expect(st.inputSymbol.toUpperCase()).not.toBe(st.outputSymbol.toUpperCase());
+    }
+
+    // Case B: Full leveraged 4-step chain + 25% PAXG shield from borrowed USDC
+    const borrowedPaxgPrompt =
+      "Tôi có 100 SOL: Bước 1 stake 100 SOL qua Jito (lãi 7%/năm), Bước 2 thế chấp jitoSOL trên Kamino vay USDC ở LTV 40% (lãi vay 8%/năm), chia thêm 25% sang khiên phòng vệ vàng PAXG, Bước 3 dùng 50% phần còn lại đổi sang SOL qua Jupiter, Bước 4 nạp LP trên Orca khung ±15% trong 30 ngày. Tính giá thanh lý Kamino và bảng sốc giá SOL -30% đến +40%.";
+    const ctxLevPaxg = classifyPromptIntent(borrowedPaxgPrompt, undefined, {
+      locale: "vi",
+      priceBySymbol: { SOL: 100 },
+    });
+    const resLevPaxg = buildComposableDeFiChainSpec({
+      intentCtx: ctxLevPaxg,
+      pool: { ...MOCK_SOL_ORCA_POOL, priceUsd: 100 },
+      isVi: true,
+    });
+
+    expect(
+      resLevPaxg.spec.mathAudit?.verified,
+      `Borrowed PAXG AST: ${resLevPaxg.spec.mathAudit?.issues.join("; ")}`,
+    ).toBe(true);
+    expect(
+      resLevPaxg.spec.mathAudit?.semanticFidelity?.status,
+      `Borrowed PAXG semantic: ${resLevPaxg.spec.mathAudit?.semanticFidelity?.issues.join("; ")}`,
+    ).toBe("exact");
+
+    const evalLevPaxg = evaluateGenUiApp(
+      resLevPaxg.spec,
+      undefined,
+      buildGenUiMarketContext({ ...MOCK_SOL_ORCA_POOL, priceUsd: 100 }),
+    );
+    const levBreakdown = evalLevPaxg.widgets.find((w) => w.type === "breakdown");
+    expect(levBreakdown?.type).toBe("breakdown");
+    if (levBreakdown?.type === "breakdown") {
+      // Must include Orca LP (~70%) + PAXG Shield (25%) + Residual USDC (~5%) = 100% of borrowed USDC
+      expect(levBreakdown.items).toHaveLength(3);
+      expect(levBreakdown.items[0].label).toContain("LP Orca");
+      expect(levBreakdown.items[0].sharePct).toBeGreaterThan(65);
+      expect(levBreakdown.items[1].label).toContain("PAXG");
+      expect(levBreakdown.items[1].sharePct).toBeCloseTo(25, 0);
+      expect(levBreakdown.items[2].sharePct).toBeCloseTo(100 - levBreakdown.items[0].sharePct - 25, 1);
+      const totalShare = levBreakdown.items.reduce((acc, it) => acc + it.sharePct, 0);
+      expect(totalShare).toBeCloseTo(100, 1);
+    }
   });
 
   it("round-trips VI <-> EN mid-session localization across all composable chain fields without leaks or formula mutations", () => {
@@ -474,5 +590,11 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     for (const txt of collectVisibleText(viRoundTrip4, viRoundTripTitle4)) {
       expect(txt, `Unexpected EN UI phrase in round-trip VI text: "${txt}"`).not.toMatch(EN_LEFTOVERS_RE);
     }
+
+    // 6. PAXG gold shield drill-down tab title VI <-> EN round-trip
+    const paxgTitleEn = localizeGenUiTitle("Chuỗi 3 bước + Khiên vàng PAXG 25%", "en");
+    expect(paxgTitleEn).toBe("3-Step Chain + 25% PAXG Gold Shield");
+    expect(paxgTitleEn).not.toMatch(VI_DIACRITICS_RE);
+    expect(localizeGenUiTitle(paxgTitleEn, "vi")).toBe("Chuỗi 3 bước + Khiên vàng PAXG 25%");
   });
 });

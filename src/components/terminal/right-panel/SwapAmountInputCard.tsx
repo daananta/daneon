@@ -247,13 +247,18 @@ export function SwapAmountInputCard({
                     );
                   }
                 }}
-                className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                title={
+                  pct === 100
+                    ? t("Bán tối đa 100% số dư", "Sell 100% max balance")
+                    : `${pct}%`
+                }
+                className={`nodrag nopan whitespace-nowrap rounded-[var(--radius-control)] border px-1 py-1 font-mono text-[10.5px] tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                   active
                     ? "border-down/50 bg-down/15 font-semibold text-down"
                     : "border-border/70 bg-surface-1 text-zinc-300 hover:bg-surface-3 hover:text-zinc-100"
                 }`}
               >
-                {pct === 100 ? "Max" : `${pct}%`}
+                {pct === 100 ? t("Tối đa", "Max (100%)") : `${pct}%`}
               </button>
             );
           })}
@@ -429,9 +434,9 @@ export function SwapAmountInputCard({
                 onChangeBuyInput(formatEditableQuantity(maxUsdc, 2));
               }}
               disabled={demoUsdcBalance <= 0}
-              className="nodrag nopan rounded-[var(--radius-control)] border border-border bg-surface-2 py-1 font-mono text-[11px] text-zinc-300 transition-colors hover:bg-surface-3 hover:text-zinc-50 disabled:opacity-40"
+              className="nodrag nopan whitespace-nowrap rounded-[var(--radius-control)] border border-border bg-surface-2 px-1 py-1 font-mono text-[11px] text-zinc-300 transition-colors hover:bg-surface-3 hover:text-zinc-50 disabled:opacity-40"
             >
-              Max
+              {t("Tối đa", "Max")}
             </button>
           </>
         ) : (

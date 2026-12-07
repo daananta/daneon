@@ -112,30 +112,33 @@ function shortProtocolStepTag(
   switch (protocol) {
     case "solana-audit":
       return isVi ? `Kiểm toán ${outputSymbol}` : `Audit ${outputSymbol}`;
-    case "jupiter":
-      return actionKind === "sell"
-        ? `${isVi ? "Bán" : "Sell"} ${amt} ${inputSymbol}→${outputSymbol}`
-        : `${isVi ? "Đổi" : "Swap"} ${amt} ${inputSymbol}→${outputSymbol}`;
+    case "jupiter": {
+      if (actionKind === "sell") {
+        return `${isVi ? "Bán" : "Sell"} ${amt} ${inputSymbol}`;
+      }
+      if (outputSymbol.trim().toUpperCase() === "PAXG") {
+        return `Jupiter ${amt} PAXG`;
+      }
+      return `Jupiter ${amt}`;
+    }
     case "orca":
-      return `LP Orca ${rangeTag}`;
+      return `Orca LP ${rangeTag}`;
     case "raydium":
-      return `LP Raydium ${rangeTag}`;
+      return `Raydium LP ${rangeTag}`;
     case "meteora":
-      return `LP Meteora ${rangeTag}`;
+      return `Meteora LP ${rangeTag}`;
     case "kamino":
-      return isVi
-        ? `Kamino vay ${amt} ${safeOut}`
-        : `Kamino borrow ${amt} ${safeOut}`;
+      return isVi ? `Kamino vay ${amt}` : `Kamino ${amt}`;
     case "jito":
       if (tokenAmountUi && tokenAmountUi > 0 && tokenAmountUnit) {
         const qtyStr = tokenAmountUi.toLocaleString("en-US", {
           maximumFractionDigits: 2,
         });
-        return `Stake ${qtyStr} ${tokenAmountUnit}→${safeOut}`;
+        return `Jito ${qtyStr} ${tokenAmountUnit}`;
       }
-      return isVi ? `Stake ${amt} ${safeOut}` : `Stake ${amt} ${safeOut}`;
+      return `Jito ${amt} ${safeOut}`;
     case "reserve":
-      return isVi ? `Giữ ${amt} ${outputSymbol}` : `Hold ${amt} ${outputSymbol}`;
+      return isVi ? `Giữ ${amt}` : `Hold ${amt}`;
   }
 }
 
@@ -277,17 +280,73 @@ export function GenUiPanel({
     [flowConfig.steps, liveLinkedNode, livePool]
   );
 
-  const drillDownActions = useMemo(
-    () =>
-      buildContextualDrillDowns({
-        spec: effectiveSpec,
-        values,
-        pool: livePool,
-        flowConfig,
-        isVi,
-      }),
-    [effectiveSpec, values, livePool, flowConfig, isVi]
-  );
+  const drillDownActions = useMemo(() => {
+    const baseActions = buildContextualDrillDowns({
+      spec: effectiveSpec,
+      values,
+      pool: livePool,
+      flowConfig,
+      isVi,
+    });
+
+    // Detect token-denominated principal (e.g. 100 SOL) so drill-downs preserve exact
+    // token units ("100 SOL") instead of mislabeling USD notional as "$6,193 jitoSOL".
+    const tokenPrincipalInput = effectiveSpec.inputs.find(
+      (inp) =>
+        inp.unit &&
+        inp.unit !== "$" &&
+        inp.unit !== "%" &&
+        !/^(?:usd|usdc|x|d|days?|ngày)$/i.test(inp.unit.trim()) &&
+        /qty|sol|token|principal|collateral/i.test(inp.key)
+    );
+    const firstTokenStep = flowConfig.steps.find(
+      (s) => s.tokenAmountUi && s.tokenAmountUi > 0 && s.tokenAmountUnit
+    );
+    const tokenQty = tokenPrincipalInput
+      ? (values[tokenPrincipalInput.key] ?? tokenPrincipalInput.defaultValue)
+      : firstTokenStep?.tokenAmountUi ?? null;
+    const tokenSym = tokenPrincipalInput?.unit?.trim() || firstTokenStep?.tokenAmountUnit?.trim() || null;
+
+    if (!tokenQty || tokenQty <= 0 || !tokenSym) {
+      return baseActions;
+    }
+
+    const qtyText = tokenQty.toLocaleString("en-US", { maximumFractionDigits: 4 });
+    const rangeInp = effectiveSpec.inputs.find((inp) => /range|band/i.test(inp.key));
+    const rangeVal = rangeInp ? Math.round(values[rangeInp.key] ?? rangeInp.defaultValue) : null;
+    const rangeText = rangeVal && rangeVal >= 1 && rangeVal <= 95 ? ` ±${rangeVal}%` : "";
+    const daysInp = effectiveSpec.inputs.find((inp) => /day|horizon/i.test(inp.key));
+    const daysVal = daysInp ? Math.round(values[daysInp.key] ?? daysInp.defaultValue) : null;
+    const daysText =
+      daysVal && daysVal >= 1
+        ? isVi
+          ? ` trong ${daysVal} ngày`
+          : ` over ${daysVal}d`
+        : "";
+    const ltvInp = effectiveSpec.inputs.find((inp) => /^ltv/i.test(inp.key));
+    const curLtv = ltvInp ? Math.round(values[ltvInp.key] ?? ltvInp.defaultValue) : 40;
+    const saferLtv = Math.max(15, curLtv - 15);
+
+    return baseActions.map((act) => {
+      if (act.id === "drill-paxg-hedge") {
+        return {
+          ...act,
+          prompt: isVi
+            ? `Từ kế hoạch ${qtyText} ${tokenSym}${rangeText}${daysText}, chia thêm 25% sang khiên phòng vệ vàng PAXG và xây chuỗi thực thi nhiều bước.`
+            : `Extend this ${qtyText} ${tokenSym}${rangeText}${daysText} plan by adding a 25% PAXG gold defensive shield with a multi-step execution pipeline.`,
+        };
+      }
+      if (act.id === "drill-liquidation-stress") {
+        return {
+          ...act,
+          prompt: isVi
+            ? `Với ${qtyText} ${tokenSym}${rangeText}${daysText}, chạy stress-test sốc mạnh -50% đến +60% và so sánh hạ LTV Kamino từ ${curLtv}% xuống ${saferLtv}% để tăng vùng đệm an toàn cho chuỗi Jito → Kamino → Orca.`
+            : `For ${qtyText} ${tokenSym}${rangeText}${daysText}, run a deep -50% to +60% crash stress-test comparing Kamino ${curLtv}% LTV vs ${saferLtv}% LTV safety buffers for this Jito → Kamino → Orca chain.`,
+        };
+      }
+      return act;
+    });
+  }, [effectiveSpec, values, livePool, flowConfig, isVi]);
 
   const nodeId = node?.id;
   const latestLinkedRun = useMemo(() => {
@@ -343,22 +402,22 @@ export function GenUiPanel({
       data-testid="genui-workflow-footer"
       className="nodrag nopan shrink-0 border-t border-border bg-surface-0 px-3.5 py-2"
     >
-      {/* Row 1: Live Slider-Synced Multi-Step Pipeline Preview + Primary Emerald CTA */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
+      {/* Row 1: Single Compact Horizontal Row — Live Slider-Synced Pipeline Strip + Primary Emerald CTA */}
+      <div className="flex flex-nowrap items-center justify-between gap-2">
+        <div className="daneon-scroll flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap text-[11px]">
           <span className="inline-flex shrink-0 items-center gap-1 font-semibold uppercase tracking-[0.04em] text-zinc-400">
             <Workflow className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
             <span>{t("Chuỗi liên kết:", "Linked Chain:")}</span>
           </span>
           {liveStepsPreview.map(({ step, live }, idx) => (
-            <div key={step.id} className="inline-flex items-center gap-1">
+            <div key={step.id} className="inline-flex shrink-0 items-center gap-0.5">
               {idx > 0 && (
                 <ArrowRight
-                  className="h-3 w-3 shrink-0 text-zinc-600"
+                  className="h-2.5 w-2.5 shrink-0 text-zinc-600"
                   aria-hidden="true"
                 />
               )}
-              <span className="inline-flex items-center gap-1 rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-zinc-200">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-200">
                 <span className="text-accent">{idx + 1}.</span>
                 <span>
                   {shortProtocolStepTag(
@@ -384,7 +443,7 @@ export function GenUiPanel({
           type="button"
           data-testid="genui-open-workflow-cta"
           onClick={() => setActiveStage("execute")}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:brightness-105"
+          className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:brightness-105"
         >
           <span>
             {t(
@@ -410,7 +469,7 @@ export function GenUiPanel({
                 type="button"
                 data-testid={act.id}
                 onClick={() => onRunPrompt(act.prompt)}
-                className="inline-flex h-6 items-center rounded-[3px] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-accent-solid/50 hover:bg-accent-solid/10 hover:text-zinc-50"
+                className="inline-flex h-6 cursor-pointer items-center rounded-[3px] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-accent-solid/50 hover:bg-accent-solid/10 hover:text-zinc-50"
               >
                 {act.label}
               </button>
@@ -420,7 +479,7 @@ export function GenUiPanel({
               type="button"
               data-testid="genui-evolve-ai-btn"
               onClick={onEvolveGenUi}
-              className="inline-flex h-6 items-center gap-1 rounded-[3px] border border-accent-solid/35 bg-accent-solid/12 px-2 text-[11px] font-medium text-accent transition-colors hover:bg-accent-solid/20 hover:text-zinc-50"
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[3px] border border-accent-solid/35 bg-accent-solid/12 px-2 text-[11px] font-medium text-accent transition-colors hover:bg-accent-solid/20 hover:text-zinc-50"
             >
               <Sparkles className="h-3 w-3" aria-hidden="true" />
               <span>{t("Tùy chỉnh bằng AI", "Evolve with AI")}</span>
@@ -479,7 +538,7 @@ export function GenUiPanel({
               aria-selected={activeStage === "analyze"}
               data-testid="genui-stage-analyze"
               onClick={() => setActiveStage("analyze")}
-              className={`inline-flex h-full items-center gap-1 rounded-[3px] px-2 transition-colors ${
+              className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-[3px] px-2 transition-colors ${
                 activeStage === "analyze"
                   ? "bg-accent-solid font-semibold text-white"
                   : "text-zinc-400 hover:text-zinc-100"
@@ -494,7 +553,7 @@ export function GenUiPanel({
               aria-selected={activeStage === "execute"}
               data-testid="genui-stage-execute"
               onClick={() => setActiveStage("execute")}
-              className={`inline-flex h-full items-center gap-1 rounded-[3px] px-2 transition-colors ${
+              className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-[3px] px-2 transition-colors ${
                 activeStage === "execute"
                   ? "bg-accent-solid font-semibold text-white"
                   : "text-zinc-300 hover:text-zinc-50"
@@ -536,11 +595,11 @@ export function GenUiPanel({
                         "Streaming live 1s ticks · Click to lock to analysis snapshot price"
                       )
                     : t(
-                        "Đang khóa giá tại thời điểm phân tích (khớp báo cáo AI) · Bấm để bật cập nhật Live",
+                        "Đang khóa giá tại thời điểm phân tích (khớp báo cáo AI) · Bấm để bật cập nhật trực tiếp",
                         "Locked to analysis snapshot price (matches AI summary) · Click to enable Live ticks"
                       )
                 }
-                className={`nodrag nopan inline-flex h-[22px] items-center gap-1 rounded-[3px] border px-1.5 font-mono text-[10px] font-medium transition-colors ${
+                className={`nodrag nopan inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-[3px] border px-1.5 font-mono text-[10px] font-medium transition-colors ${
                   useLiveSpot
                     ? "border-up/40 bg-up/12 text-up hover:bg-up/20"
                     : "border-border bg-surface-2 text-zinc-400 hover:border-border-focus hover:text-zinc-200"
@@ -549,7 +608,7 @@ export function GenUiPanel({
                 {useLiveSpot ? (
                   <>
                     <Radio className="h-2.5 w-2.5 animate-pulse" aria-hidden="true" />
-                    <span>Live</span>
+                    <span>{t("Trực tiếp", "Live")}</span>
                   </>
                 ) : (
                   <>

@@ -297,7 +297,7 @@ export function WalletConnectPopover({
     const prompt =
       locale === "en"
         ? "Run Wallet Surgery on Demo Wallet ($1K): audit holdings, Token-2022 flags, Jupiter exit slippage, and Before → After rebalance with PAXG Gold + USDC."
-        : "Phẫu thuật Ví Demo ($1K): kiểm tra các vị thế đang giữ, Token-2022, trượt giá Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC.";
+        : "Kiểm toán & tái cân bằng Ví Demo ($1K): kiểm tra các vị thế đang giữ, Token-2022, trượt giá Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC.";
     onOpenChange(false);
     onSimulateWallet(prompt);
   };
@@ -433,7 +433,7 @@ export function WalletConnectPopover({
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-accent/50 hover:bg-surface-3 hover:text-accent"
               >
                 <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-                <span>{t("Phẫu thuật & tái cân bằng Ví Demo", "Audit & Rebalance Demo Wallet")}</span>
+                <span>{t("Kiểm toán & tái cân bằng Ví Demo", "Audit & Rebalance Demo Wallet")}</span>
               </button>
             </section>
 
@@ -679,8 +679,8 @@ export function WalletConnectPopover({
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
                     {t(
-                      "Phẫu thuật & tái cân bằng ví bằng AI",
-                      "Run AI Wallet Surgery & Rebalance"
+                      "Kiểm toán & tái cân bằng ví bằng AI",
+                      "Run AI Wallet Audit & Rebalance"
                     )}
                   </span>
                 </button>

@@ -192,6 +192,14 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Tóm tắt chuỗi chiến lược liên kết", "Composable Chain Summary"],
   ["Lợi nhuận ròng kỳ hạn", "Horizon Net PnL"],
   ["Lãi ròng Carry (Lãi − Phí vay)", "Net Carry (Yield − Borrow)"],
+  ["Lãi ròng Carry", "Net Carry"],
+  ["Gồm biến động giá & IL", "Includes price move & IL"],
+  ["Staking + Phí LP − Lãi vay (0% sốc)", "Staking + LP fees − borrow (0% shock)"],
+  ["Phí LP − Lãi vay (0% sốc)", "LP fees − borrow (0% shock)"],
+  ["Staking + Phí LP (0% sốc)", "Staking + LP fees (0% shock)"],
+  ["Khiên Vàng PAXG (%)", "PAXG Gold Shield (%)"],
+  ["Khiên Vàng PAXG", "PAXG Gold Shield"],
+  ["Mua Khiên Vàng PAXG qua Jupiter", "Buy PAXG Gold Shield via Jupiter"],
   ["Kỳ hạn mô phỏng (ngày)", "Simulation Horizon (days)"],
   ["Chuỗi liên kết (PnL ròng)", "Composable Chain (Net PnL)"],
   ["Vốn tự có ($)", "Own Equity"],
@@ -356,6 +364,10 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Phẫu thuật\s+(.+)$/i, "Surgery · $1")
       .replace(/^Phẫu thuật Ví\s*·\s*(.+)$/i, "Wallet Surgery · $1")
       // Composable DeFi Chain dynamic templates (VI -> EN)
+      .replace(
+        /^Chuỗi\s+(\d+)\s+bước\s*\+\s*Khiên\s+vàng\s+PAXG\s+(\d+(?:\.\d+)?)%(.*)$/i,
+        "$1-Step Chain + $2% PAXG Gold Shield$3"
+      )
       .replace(/^Chuỗi\s+(\d+)\s+bước\s*·\s*(.+)$/i, "$1-Step Chain · $2")
       .replace(/^Chuỗi\s+(\d+)\s+bước$/i, "$1-Step Chain")
       .replace(/^Chuỗi\s+(.+?)\.\.\.$/i, "$1 Chain...")
@@ -372,10 +384,14 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Lãi suất Stake\s+([A-Za-z0-9]+)\s*\(%\/năm\)$/i, "$1 Staking APY (%)")
       .replace(/^Tỷ lệ vay LTV\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Borrow LTV (%)")
       .replace(/^Lãi vay\s+([A-Za-z0-9x]+)\s+([A-Za-z0-9]+)\s*\(%\/năm\)$/i, "$2 $1 Borrow APR (%)")
-      .replace(/^Ngưỡng thanh lý\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Liquidation Threshold (%)")
+      .replace(/^Ngưỡng thanh lý\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Liq. Threshold (%)")
       .replace(
         /^Tỷ lệ đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s*\(([A-Za-z0-9]+)\)$/i,
         "$1 → $2 Swap Split ($3)"
+      )
+      .replace(
+        /^Đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s*\(([A-Za-z0-9]+)\)$/i,
+        "$1 → $2 Swap ($3)"
       )
       .replace(/^Biên dưới LP\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 LP Lower Bound (%)")
       .replace(/^Biên trên LP\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 LP Upper Bound (%)")
@@ -401,6 +417,21 @@ function translateText(text: string, locale: "vi" | "en"): string {
       )
       .replace(/^Biến động giá\s+([A-Za-z0-9x]+)$/i, "$1 Price Shock")
       .replace(/^Chỉ giữ\s+([A-Za-z0-9x]+)$/i, "Hold $1 Only")
+      .replace(
+        /^Phân bổ vốn vay\s+([A-Za-z0-9x]+)\s*\(LP\s+([A-Za-z0-9]+)\s*\+\s*Khiên PAXG\)$/i,
+        "Borrowed $1 Deployment ($2 LP + PAXG Shield)"
+      )
+      .replace(
+        /^Phân bổ vốn toàn chuỗi\s*\(LP\s+([A-Za-z0-9]+)\s*\+\s*Khiên PAXG\)$/i,
+        "Full-Chain Capital Allocation ($1 LP + PAXG Shield)"
+      )
+      .replace(
+        /^Phân bổ vốn vay\s+([A-Za-z0-9x]+)\s*\(Khiên PAXG\s*&\s*Dự phòng\)$/i,
+        "Borrowed $1 Allocation (PAXG Shield & Reserve)"
+      )
+      .replace(/^Vốn nạp LP\s+([A-Za-z0-9]+)$/i, "$1 LP Capital")
+      .replace(/^([A-Za-z0-9x]+)\s+dự phòng ngoài LP$/i, "Residual $1 Outside LP")
+      .replace(/^([A-Za-z0-9x]+)\s+dự phòng$/i, "$1 Reserve")
       .replace(
         /^Phân bổ vốn toàn chuỗi\s*\(([A-Za-z0-9x]+)\s+thế chấp\s*&\s*Vốn vay LP\s+([A-Za-z0-9]+)\)$/i,
         "Full-Chain Capital Structure ($1 Collateral & $2 LP)"
@@ -431,12 +462,24 @@ function translateText(text: string, locale: "vi" | "en"): string {
         "Earn liquid staking yield on $1 across your entire $2 principal"
       )
       .replace(
+        /^Tích lũy lợi suất staking thanh khoản trên\s+([A-Za-z0-9]+)\s+cho phần vốn\s+([A-Za-z0-9x]+)$/i,
+        "Earn liquid staking yield on $1 across your $2 leg"
+      )
+      .replace(
         /^Thế chấp\s+([A-Za-z0-9x]+)\s+trên\s+([A-Za-z0-9]+)\s+vay\s+([A-Za-z0-9x]+)$/i,
         "Collateralize $1 on $2 & Borrow $3"
       )
       .replace(
+        /^Thế chấp toàn bộ\s+([A-Za-z0-9x]+)\s*\(từ\s+([A-Za-z0-9x]+)\s+đã stake\)\s*để vay\s+([A-Za-z0-9x]+)\s+theo tỷ lệ LTV$/i,
+        "Post all staked $1 collateral (from staked $2) to draw $3 per LTV"
+      )
+      .replace(
         /^Thế chấp tách biệt toàn bộ\s+([A-Za-z0-9x]+)\s+để vay\s+([A-Za-z0-9x]+)\s+theo tỷ lệ LTV trên thanh trượt$/i,
         "Post isolated $1 collateral and draw $2 per your LTV slider"
+      )
+      .replace(
+        /^Phân bổ phần khiên phòng vệ sang vàng RWA PAXG giảm sụt giảm khi\s+([A-Za-z0-9x]+)\s+biến động$/i,
+        "Allocate defensive shield weight into tokenized gold PAXG to dampen $1 drawdowns"
       )
       .replace(
         /^Đổi\s+([A-Za-z0-9x]+)\s+sang\s+([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)$/i,
@@ -565,6 +608,10 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/Demo \$1K Wallet/gi, "Ví Demo $1K")
     .replace(/^Wallet Surgery\s*·\s*(.+)$/i, "Phẫu thuật Ví · $1")
     // Composable DeFi Chain dynamic templates (EN -> VI)
+    .replace(
+      /^(\d+)-Step\s+Chain\s*\+\s*(\d+(?:\.\d+)?)%\s+PAXG\s+Gold\s+Shield(.*)$/i,
+      "Chuỗi $1 bước + Khiên vàng PAXG $2%$3"
+    )
     .replace(/^(\d+)-Step\s+Chain\s*·\s*(.+)$/i, "Chuỗi $1 bước · $2")
     .replace(/^(\d+)-Step\s+Chain$/i, "Chuỗi $1 bước")
     .replace(/^([A-Za-z0-9\s]+(?:→\s*[A-Za-z0-9\s]+)+)\s+Chain(?:\.\.\.)?$/i, "Chuỗi $1")
@@ -580,10 +627,14 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^([A-Za-z0-9]+)\s+Staking APY \(%\)$/i, "Lãi suất Stake $1 (%/năm)")
     .replace(/^([A-Za-z0-9]+)\s+Borrow LTV \(%\)$/i, "Tỷ lệ vay LTV $1 (%)")
     .replace(/^([A-Za-z0-9]+)\s+([A-Za-z0-9x]+)\s+Borrow APR \(%\)$/i, "Lãi vay $2 $1 (%/năm)")
-    .replace(/^([A-Za-z0-9]+)\s+Liquidation Threshold \(%\)$/i, "Ngưỡng thanh lý $1 (%)")
+    .replace(/^([A-Za-z0-9]+)\s+(?:Liq\.|Liquidation)\s+Threshold \(%\)$/i, "Ngưỡng thanh lý $1 (%)")
     .replace(
       /^([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+Swap Split\s*\(([A-Za-z0-9]+)\)$/i,
       "Tỷ lệ đổi $1 → $2 ($3)"
+    )
+    .replace(
+      /^([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+Swap\s*\(([A-Za-z0-9]+)\)$/i,
+      "Đổi $1 → $2 ($3)"
     )
     .replace(/^([A-Za-z0-9]+)\s+LP Lower Bound \(%\)$/i, "Biên dưới LP $1 (%)")
     .replace(/^([A-Za-z0-9]+)\s+LP Upper Bound \(%\)$/i, "Biên trên LP $1 (%)")
@@ -610,6 +661,21 @@ function translateText(text: string, locale: "vi" | "en"): string {
       "Đường cong Lợi nhuận ròng: Chuỗi liên kết vs Giữ $1"
     )
     .replace(/^Hold\s+([A-Za-z0-9x]+)\s+Only$/i, "Chỉ giữ $1")
+    .replace(
+      /^Borrowed\s+([A-Za-z0-9x]+)\s+Deployment\s*\(([A-Za-z0-9]+)\s+LP\s*\+\s*PAXG Shield\)$/i,
+      "Phân bổ vốn vay $1 (LP $2 + Khiên PAXG)"
+    )
+    .replace(
+      /^Full-Chain Capital Allocation\s*\(([A-Za-z0-9]+)\s+LP\s*\+\s*PAXG Shield\)$/i,
+      "Phân bổ vốn toàn chuỗi (LP $1 + Khiên PAXG)"
+    )
+    .replace(
+      /^Borrowed\s+([A-Za-z0-9x]+)\s+Allocation\s*\(PAXG Shield\s*&\s*Reserve\)$/i,
+      "Phân bổ vốn vay $1 (Khiên PAXG & Dự phòng)"
+    )
+    .replace(/^([A-Za-z0-9]+)\s+LP Capital$/i, "Vốn nạp LP $1")
+    .replace(/^Residual\s+([A-Za-z0-9x]+)\s+Outside LP$/i, "$1 dự phòng ngoài LP")
+    .replace(/^([A-Za-z0-9x]+)\s+Reserve$/i, "$1 dự phòng")
     .replace(
       /^Full-Chain Capital Structure\s*\(([A-Za-z0-9x]+)\s+Collateral\s*&\s*([A-Za-z0-9]+)\s+LP\)$/i,
       "Phân bổ vốn toàn chuỗi ($1 thế chấp & Vốn vay LP $2)"
@@ -640,12 +706,24 @@ function translateText(text: string, locale: "vi" | "en"): string {
       "Tích lũy lợi suất staking thanh khoản trên $1 cho toàn bộ lượng $2 ban đầu"
     )
     .replace(
+      /^Earn liquid staking yield on\s+([A-Za-z0-9]+)\s+across your\s+([A-Za-z0-9x]+)\s+leg$/i,
+      "Tích lũy lợi suất staking thanh khoản trên $1 cho phần vốn $2"
+    )
+    .replace(
       /^Collateralize\s+([A-Za-z0-9x]+)\s+on\s+([A-Za-z0-9]+)\s*&\s*Borrow\s+([A-Za-z0-9x]+)$/i,
       "Thế chấp $1 trên $2 vay $3"
     )
     .replace(
+      /^Post all staked\s+([A-Za-z0-9x]+)\s+collateral\s*\(from staked\s+([A-Za-z0-9x]+)\)\s*to draw\s+([A-Za-z0-9x]+)\s+per LTV$/i,
+      "Thế chấp toàn bộ $1 (từ $2 đã stake) để vay $3 theo tỷ lệ LTV"
+    )
+    .replace(
       /^Post isolated\s+([A-Za-z0-9x]+)\s+collateral and draw\s+([A-Za-z0-9x]+)\s+per your LTV slider$/i,
       "Thế chấp tách biệt toàn bộ $1 để vay $2 theo tỷ lệ LTV trên thanh trượt"
+    )
+    .replace(
+      /^Allocate defensive shield weight into tokenized gold PAXG to dampen\s+([A-Za-z0-9x]+)\s+drawdowns$/i,
+      "Phân bổ phần khiên phòng vệ sang vàng RWA PAXG giảm sụt giảm khi $1 biến động"
     )
     .replace(
       /^Swap\s+([A-Za-z0-9x]+)\s+to\s+([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)$/i,

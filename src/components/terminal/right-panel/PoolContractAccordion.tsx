@@ -41,7 +41,7 @@ export function PoolContractAccordion({
   return (
     <details className="daneon-disclosure nodrag nopan mt-2.5 border-t border-border pt-2">
       <summary className="text-[11px] font-medium text-zinc-400 hover:text-zinc-100">
-        {t("Chi tiết Pool & Contract", "Pool & Contract Details")}
+        {t("Chi tiết Pool & Hợp đồng", "Pool & Contract Details")}
       </summary>
       <div className="mt-2 space-y-2">
         <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums @[320px]:grid-cols-3">

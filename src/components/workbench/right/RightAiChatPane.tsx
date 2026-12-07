@@ -168,7 +168,7 @@ function formatToolPillLabel(
     return isVi ? "Quét đa Pool" : "Multi-Pool Scan";
   }
   if (tool.includes("audit_wallet_surgery")) {
-    return isVi ? "Phẫu thuật Ví" : "Wallet Surgery";
+    return isVi ? "Kiểm toán Ví" : "Wallet Audit";
   }
   if (tool.includes("ohlcv")) {
     return isVi ? "Nến 90 ngày" : "90d OHLCV";
@@ -903,12 +903,12 @@ export function RightAiChatPane({
         icon: Wallet,
         title: walletAddress
           ? t(
-              `Phẫu thuật ví (${walletShortLabel})`,
-              `Wallet Surgery (${walletShortLabel})`
+              `Kiểm toán ví (${walletShortLabel})`,
+              `Wallet Audit (${walletShortLabel})`
             )
           : t(
-              "Phẫu thuật & tái cân bằng ví",
-              "Wallet Surgery & Rebalance"
+              "Kiểm toán & tái cân bằng ví",
+              "Wallet Audit & Rebalance"
             ),
         subtitle: t(
           "Soi Token-2022, trượt giá & Trước → Sau",
@@ -916,11 +916,11 @@ export function RightAiChatPane({
         ),
         prompt: walletAddress
           ? t(
-              `Phẫu thuật ví thật ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC`,
+              `Kiểm toán & tái cân bằng ví thật ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC`,
               `Run Wallet Surgery on ${walletAddress}: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC`
             )
           : t(
-              "Phẫu thuật ví thật toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC",
+              "Kiểm toán & tái cân bằng ví thật toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC",
               "Run Wallet Surgery on toly.sol: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC"
             ),
       },

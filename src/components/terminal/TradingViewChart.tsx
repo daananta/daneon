@@ -370,19 +370,51 @@ export function TradingViewChart({
     useState<ISeriesApi<SeriesType> | null>(null);
   const [stageWidth, setStageWidth] = useState<number>(800);
 
-  // Live candle & clock state
-  const [candles, setCandles] = useState<TerminalCandle[]>([]);
-  const [liveLatestBar, setLiveLatestBar] = useState<TerminalCandle | null>(null);
+  // Live candle & clock state (strictly scoped by poolAddress so switching coins NEVER flashes stale candles)
+  const [candlePayload, setCandlePayload] = useState<{
+    poolAddress: string;
+    timeframe: LocalTimeframe;
+    items: TerminalCandle[];
+  }>({ poolAddress: "", timeframe: "15m", items: [] });
+  const [liveLatestBarState, setLiveLatestBarState] = useState<{
+    poolAddress: string;
+    bar: TerminalCandle;
+  } | null>(null);
   const [liveDirection, setLiveDirection] = useState<"up" | "down" | "flat">("flat");
   const [countdownLabel, setCountdownLabel] = useState<string | null>(null);
   const [utcClockLabel, setUtcClockLabel] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchErrorState, setFetchErrorState] = useState<{
+    poolAddress: string;
+    message: string;
+  } | null>(null);
   const [fetchedAtMs, setFetchedAtMs] = useState<number | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [hoveredCandle, setHoveredCandle] = useState<TerminalCandle | null>(null);
+  const [hoveredCandleState, setHoveredCandleState] = useState<{
+    poolAddress: string;
+    bar: TerminalCandle;
+  } | null>(null);
+
+  const isPoolSwitching =
+    Boolean(poolAddress) && candlePayload.poolAddress !== poolAddress;
+  const candles = useMemo(
+    () => (isPoolSwitching ? [] : candlePayload.items),
+    [isPoolSwitching, candlePayload.items]
+  );
+  const liveLatestBar =
+    liveLatestBarState && liveLatestBarState.poolAddress === poolAddress
+      ? liveLatestBarState.bar
+      : null;
+  const hoveredCandle =
+    hoveredCandleState && hoveredCandleState.poolAddress === poolAddress
+      ? hoveredCandleState.bar
+      : null;
+  const fetchError =
+    fetchErrorState && fetchErrorState.poolAddress === poolAddress
+      ? fetchErrorState.message
+      : null;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -419,6 +451,8 @@ export function TradingViewChart({
   const loadedCandlesScopeRef = useRef<string>("");
   const lastProcessedTickAtRef = useRef<number | null>(null);
   const manualRefreshRef = useRef(false);
+  const candleRequestIdRef = useRef(0);
+  const olderFetchAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     candlesRef.current = candles;
@@ -537,6 +571,9 @@ export function TradingViewChart({
   // Fetch multi-timeframe candles from CoinGecko Pro Terminal API
   useEffect(() => {
     if (!poolAddress) return;
+    const reqId = ++candleRequestIdRef.current;
+    olderFetchAbortRef.current?.abort();
+    olderFetchAbortRef.current = null;
     const controller = new AbortController();
 
     const load = async () => {
@@ -547,11 +584,21 @@ export function TradingViewChart({
       prependRestoreRef.current = null;
       loadedCandlesScopeRef.current = "";
       shouldResetViewportRef.current = true;
-      setFetchError(null);
+      setFetchErrorState(null);
       lastBarRef.current = null;
       lastProcessedTickAtRef.current = null;
-      setLiveLatestBar(null);
+      setLiveLatestBarState(null);
+      setHoveredCandleState(null);
       setLiveDirection("flat");
+      setCandlePayload((prev) =>
+        prev.poolAddress === poolAddress
+          ? prev
+          : { poolAddress: "", timeframe, items: [] }
+      );
+      if (poolAddressRef.current !== poolAddress) {
+        candlesRef.current = [];
+        candleByTimeRef.current = new Map();
+      }
       try {
         const apiTf: ChartTimeframe = timeframe === "1s" ? "1m" : timeframe;
         const apiLimit = timeframe === "1s" ? 30 : timeframe === "1d" ? 365 : 500;
@@ -567,6 +614,13 @@ export function TradingViewChart({
           source?: string;
           error?: string;
         };
+        if (
+          controller.signal.aborted ||
+          candleRequestIdRef.current !== reqId ||
+          poolAddressRef.current !== poolAddress
+        ) {
+          return;
+        }
         const rawClean = normalizeCandles(json.candles ?? []);
         const finalCandles =
           timeframe === "1s"
@@ -574,21 +628,28 @@ export function TradingViewChart({
             : rawClean;
 
         loadedCandlesScopeRef.current = `${poolAddress}:${timeframe}`;
-        setCandles(finalCandles);
+        setCandlePayload({ poolAddress, timeframe, items: finalCandles });
         allowScrollbackAfterMsRef.current = Date.now() + 900;
         lastBarRef.current =
           finalCandles.length > 0 ? finalCandles[finalCandles.length - 1] : null;
         setFetchedAtMs(Date.now());
-        setHoveredCandle(null);
+        setHoveredCandleState(null);
 
         if (finalCandles.length === 0 && json.error) {
-          setFetchError(json.error);
+          setFetchErrorState({ poolAddress, message: json.error });
         }
       } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") return;
+        if (
+          (err as { name?: string })?.name === "AbortError" ||
+          controller.signal.aborted ||
+          candleRequestIdRef.current !== reqId ||
+          poolAddressRef.current !== poolAddress
+        ) {
+          return;
+        }
         const msg =
           err instanceof Error ? err.message : "Failed to load live candles";
-        setFetchError(msg);
+        setFetchErrorState({ poolAddress, message: msg });
         if (manualRefreshRef.current) {
           toast.error(
             t("Không thể tải lại dữ liệu nến", "Failed to refresh chart candles"),
@@ -597,20 +658,28 @@ export function TradingViewChart({
         }
       } finally {
         manualRefreshRef.current = false;
-        if (!controller.signal.aborted) {
+        if (
+          !controller.signal.aborted &&
+          candleRequestIdRef.current === reqId
+        ) {
           setLoading(false);
         }
       }
     };
 
     void load();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      olderFetchAbortRef.current?.abort();
+      olderFetchAbortRef.current = null;
+    };
   }, [poolAddress, timeframe, refreshTick, t]);
 
   // Infinite historical scrollback: fetch older OHLCV pages when user pans near oldest loaded bar
   const loadOlderCandles = useCallback(async () => {
     const activePool = poolAddressRef.current;
     const activeTf = timeframeRef.current;
+    const reqIdAtStart = candleRequestIdRef.current;
     const current = candlesRef.current;
     if (
       !activePool ||
@@ -625,18 +694,25 @@ export function TradingViewChart({
     const oldestTime = current[0]?.time;
     if (!oldestTime || !Number.isFinite(oldestTime)) return;
 
+    const controller = new AbortController();
+    olderFetchAbortRef.current?.abort();
+    olderFetchAbortRef.current = controller;
+
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
       const apiTf: ChartTimeframe = activeTf;
       const limit = apiTf === "1d" ? 365 : 500;
       const res = await fetch(
-        `/api/terminal/candles?pool=${encodeURIComponent(activePool)}&tf=${apiTf}&limit=${limit}&before=${oldestTime}`
+        `/api/terminal/candles?pool=${encodeURIComponent(activePool)}&tf=${apiTf}&limit=${limit}&before=${oldestTime}`,
+        { signal: controller.signal }
       );
       if (!res.ok) return;
       const json = (await res.json()) as { candles?: TerminalCandle[] };
       // Abort merge if user switched pool or timeframe while loading
       if (
+        controller.signal.aborted ||
+        candleRequestIdRef.current !== reqIdAtStart ||
         poolAddressRef.current !== activePool ||
         timeframeRef.current !== activeTf
       ) {
@@ -660,19 +736,25 @@ export function TradingViewChart({
         };
       }
 
-      setCandles((prev) => {
+      setCandlePayload((prev) => {
+        if (prev.poolAddress !== activePool || prev.timeframe !== activeTf) {
+          return prev;
+        }
         const merged = normalizeCandles([
           ...incoming,
-          ...prev,
+          ...prev.items,
           ...(lastBarRef.current ? [lastBarRef.current] : []),
         ]);
-        return merged;
+        return { ...prev, items: merged };
       });
     } catch {
       // Non-fatal: user can pan again to retry
     } finally {
-      loadingOlderRef.current = false;
-      setLoadingOlder(false);
+      if (olderFetchAbortRef.current === controller) {
+        olderFetchAbortRef.current = null;
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
     }
   }, []);
 
@@ -757,13 +839,16 @@ export function TradingViewChart({
 
     const handleCrosshair = (param: MouseEventParams<Time>) => {
       if (!param.point || param.time === undefined) {
-        setHoveredCandle(null);
+        setHoveredCandleState(null);
         return;
       }
       if (typeof param.time === "number") {
-        setHoveredCandle(candleByTimeRef.current.get(param.time) ?? null);
+        const matched = candleByTimeRef.current.get(param.time) ?? null;
+        setHoveredCandleState(
+          matched ? { poolAddress: poolAddressRef.current, bar: matched } : null
+        );
       } else {
-        setHoveredCandle(null);
+        setHoveredCandleState(null);
       }
     };
 
@@ -1294,6 +1379,24 @@ export function TradingViewChart({
 
     const direction = liveTick.direction ?? "flat";
     const tickSource = liveTick.source || "Jupiter · Solana";
+    const activeScope = `${poolAddress}:${timeframe}`;
+
+    // Wait until this pool's historical candles finish loading before painting live ticks onto the canvas,
+    // so switching coins never prematurely dismisses the skeleton or draws an isolated tick bar.
+    if (loadedCandlesScopeRef.current !== activeScope) {
+      queueMicrotask(() => {
+        if (poolAddressRef.current !== poolAddress) return;
+        setLiveDirection(direction);
+        onLivePriceTickRef.current?.({
+          priceUsd,
+          direction,
+          timestampMs,
+          source: tickSource,
+        });
+      });
+      return;
+    }
+
     const bucketSec = BUCKET_SECONDS[timeframe];
     const tickSec = Math.floor(timestampMs / 1000);
     const barTime = Math.floor(tickSec / bucketSec) * bucketSec;
@@ -1379,9 +1482,12 @@ export function TradingViewChart({
     }
 
     queueMicrotask(() => {
-      setLiveLatestBar(nextBar);
-      setHoveredCandle((cur) =>
-        cur && cur.time === nextBar.time ? nextBar : cur
+      if (poolAddressRef.current !== poolAddress) return;
+      setLiveLatestBarState({ poolAddress, bar: nextBar });
+      setHoveredCandleState((cur) =>
+        cur && cur.poolAddress === poolAddress && cur.bar.time === nextBar.time
+          ? { poolAddress, bar: nextBar }
+          : cur
       );
       setLiveDirection(direction);
       setDrawingVersion((v) => v + 1);
@@ -1882,7 +1988,7 @@ export function TradingViewChart({
                     : "bg-zinc-500"
                 }`}
               />
-              <span>{liveEnabled ? "LIVE" : t("Tạm dừng", "Paused")}</span>
+              <span>{liveEnabled ? t("TRỰC TIẾP", "LIVE") : t("Tạm dừng", "Paused")}</span>
               {liveEnabled &&
                 !hideLiveCountdown &&
                 timeframe !== "1s" &&
@@ -2023,7 +2129,7 @@ export function TradingViewChart({
                 </>
               ) : (
                 <span className="truncate font-sans text-[11px] text-zinc-500">
-                  {loading
+                  {loading || isPoolSwitching
                     ? t("Đang đồng bộ nến...", "Syncing candles...")
                     : activeError
                       ? t("Không thể tải dữ liệu nến", "Unable to load live candles")
@@ -2173,25 +2279,76 @@ export function TradingViewChart({
             </div>
           )}
 
-          {/* Loading / Empty / Error PanelState Overlay */}
+          {/* Loading Skeleton / Empty / Error PanelState Overlay */}
           {candles.length === 0 && !liveLatestBar && (
-            <div className="absolute inset-0 z-20 flex items-center justify-center bg-surface-1/85 p-4">
-              <PanelState
-                status={loading ? "loading" : activeError ? "error" : "empty"}
-                description={
-                  activeError
-                    ? activeError
-                    : loading
-                      ? undefined
+            <div
+              data-testid={
+                (loading || isPoolSwitching) && !activeError
+                  ? "chart-loading-skeleton"
+                  : undefined
+              }
+              className="absolute inset-0 z-20 flex items-center justify-center bg-surface-1/95 p-4 backdrop-blur-[1px]"
+            >
+              {(loading || isPoolSwitching) && !activeError ? (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-3">
+                  <div
+                    aria-hidden="true"
+                    className="flex h-28 w-full max-w-md items-end justify-center gap-2 px-6 opacity-45"
+                  >
+                    {[38, 56, 48, 72, 62, 84, 54, 68, 78, 44, 60, 74, 52, 66].map(
+                      (h, idx) => (
+                        <div
+                          key={idx}
+                          className="flex flex-1 flex-col items-center justify-end gap-0.5"
+                          style={{ height: "100%" }}
+                        >
+                          <div
+                            className="w-px animate-pulse bg-zinc-600/70"
+                            style={{ height: `${Math.max(8, Math.round(h * 0.22))}%` }}
+                          />
+                          <div
+                            className={`w-full max-w-[14px] animate-pulse rounded-[2px] ${
+                              idx % 3 === 0 ? "bg-down/35" : "bg-up/35"
+                            }`}
+                            style={{ height: `${Math.max(14, Math.round(h * 0.45))}%` }}
+                          />
+                          <div
+                            className="w-px animate-pulse bg-zinc-600/70"
+                            style={{ height: `${Math.max(6, Math.round(h * 0.16))}%` }}
+                          />
+                        </div>
+                      )
+                    )}
+                  </div>
+                  <div className="inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2/95 px-3 py-1.5 text-xs text-zinc-200 shadow-lg">
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin text-accent"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {t(
+                        `Đang tải dữ liệu nến ${symbolLabel}…`,
+                        `Loading ${symbolLabel} candles…`
+                      )}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <PanelState
+                  status={activeError ? "error" : "empty"}
+                  description={
+                    activeError
+                      ? activeError
                       : t(
                           "Không có dữ liệu nến cho pool/khung thời gian này",
                           "No candle data available for this pool/timeframe"
                         )
-                }
-                updatedAt={effectiveUpdatedAt}
-                onRetry={loading ? undefined : handleManualRefresh}
-                className="max-w-sm border-0 bg-transparent"
-              />
+                  }
+                  updatedAt={effectiveUpdatedAt}
+                  onRetry={handleManualRefresh}
+                  className="max-w-sm border-0 bg-transparent"
+                />
+              )}
             </div>
           )}
         </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   Area,
@@ -145,6 +145,7 @@ function GenUiInputControl({
   onChange: (val: number) => void;
 }) {
   const { t } = useLanguage();
+  const sliderId = useId();
   const [customDraft, setCustomDraft] = useState<string | null>(null);
   if (input.kind === "toggle") {
     const isOn = value !== 0;
@@ -233,40 +234,161 @@ function GenUiInputControl({
     );
   }
 
-  // Default: Ultra-Slim Custom Slider (Hearted Design #2 — AI Lab)
+  // Default: Ultra-Slim Custom Slider + Direct Inline Numeric Input on EVERY Parameter
   const span = Math.max(input.max - input.min, 1e-9);
   const sliderPct = Math.min(100, Math.max(0, ((value - input.min) / span) * 100));
-  const showCustomDollarInput = !compact && input.unit === "$";
+  const allowNegative = input.min < 0;
   const sliderStyle = {
     "--slider-pct": `${sliderPct.toFixed(2)}%`,
   } as CSSProperties;
+
+  const sanitizeDraftInput = (raw: string): string => {
+    let cleaned = raw.replace(allowNegative ? /[^0-9.,-]/g : /[^0-9.,]/g, "");
+    if (allowNegative) {
+      const hasLeadingMinus = cleaned.startsWith("-");
+      cleaned = (hasLeadingMinus ? "-" : "") + cleaned.replace(/-/g, "");
+    }
+    return cleaned;
+  };
+
+  const roundClean = (n: number): number => {
+    const rounded = Math.round(n * 10_000) / 10_000;
+    return Object.is(rounded, -0) ? 0 : rounded;
+  };
 
   const commitCustomDraft = () => {
     if (customDraft === null) return;
     const cleaned = customDraft.replace(/,/g, "").trim();
     const parsed = Number(cleaned);
-    if (cleaned !== "" && Number.isFinite(parsed) && parsed >= 0) {
+    if (cleaned !== "" && cleaned !== "-" && Number.isFinite(parsed)) {
       const clamped = Math.min(input.max, Math.max(input.min, parsed));
-      onChange(Number(clamped.toFixed(2)));
+      onChange(roundClean(clamped));
     }
     setCustomDraft(null);
   };
+
+  const formattedNumberOnly = value.toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: Math.abs(value) < 1 ? 4 : 2,
+  });
+  const displayDraftOrValue = customDraft ?? formattedNumberOnly;
+  const inputChWidth = Math.min(
+    11,
+    Math.max(
+      input.unit === "$" || input.max >= 1_000 ? 6 : 4,
+      displayDraftOrValue.length + 1
+    )
+  );
+  const isWordUnit =
+    Boolean(input.unit) &&
+    input.unit !== "$" &&
+    input.unit !== "%" &&
+    input.unit !== "x" &&
+    input.unit !== "d";
 
   return (
     <div
       onClick={(e) => e.stopPropagation()}
       className={`nodrag nopan flex flex-col gap-1.5 ${
-        compact ? "" : "border-b border-border px-3.5 py-3 last:border-b-0"
+        compact ? "" : "border-b border-border px-3 py-2.5 last:border-b-0"
       }`}
     >
-      <label className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2 text-[11.5px]">
-          <span className="min-w-0 truncate text-zinc-300">{input.label}</span>
-          <span className="shrink-0 whitespace-nowrap rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-zinc-50">
-            {formatInputReadout(value, input.unit)}
-          </span>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-start justify-between gap-2 text-[11.5px]">
+          <label
+            htmlFor={sliderId}
+            className="min-w-0 flex-1 leading-snug text-zinc-300"
+          >
+            {input.label}
+          </label>
+          {compact ? (
+            <span className="shrink-0 whitespace-nowrap rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-zinc-50">
+              {formatInputReadout(value, input.unit)}
+            </span>
+          ) : (
+            <div
+              title={`${formatInputReadout(input.min, input.unit)} – ${formatInputReadout(input.max, input.unit)}`}
+              className="inline-flex h-6 shrink-0 items-center rounded-[3px] border border-border bg-surface-0 px-1.5 transition-colors hover:border-border-focus/70 focus-within:border-border-focus focus-within:ring-1 focus-within:ring-accent/40"
+            >
+              {input.unit === "$" && (
+                <span
+                  aria-hidden="true"
+                  className="mr-0.5 shrink-0 font-mono text-[10.5px] font-medium text-zinc-500"
+                >
+                  $
+                </span>
+              )}
+              <input
+                type="text"
+                inputMode="decimal"
+                data-testid={`genui-custom-amount-${input.key}`}
+                value={displayDraftOrValue}
+                style={{ width: `${inputChWidth}ch` }}
+                onClick={(e) => e.stopPropagation()}
+                onFocus={(e) => {
+                  e.stopPropagation();
+                  setCustomDraft(String(value));
+                  e.currentTarget.select();
+                }}
+                onChange={(e) => {
+                  e.stopPropagation();
+                  const cleaned = sanitizeDraftInput(e.target.value);
+                  setCustomDraft(cleaned);
+                  const numericStr = cleaned.replace(/,/g, "").trim();
+                  const parsed = Number(numericStr);
+                  if (
+                    numericStr !== "" &&
+                    numericStr !== "-" &&
+                    !numericStr.endsWith(".") &&
+                    Number.isFinite(parsed) &&
+                    parsed >= input.min &&
+                    parsed <= input.max
+                  ) {
+                    onChange(roundClean(parsed));
+                  }
+                }}
+                onBlur={commitCustomDraft}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    commitCustomDraft();
+                    e.currentTarget.blur();
+                  } else if (e.key === "Escape") {
+                    setCustomDraft(null);
+                    e.currentTarget.blur();
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const next = Math.min(input.max, value + input.step);
+                    setCustomDraft(null);
+                    onChange(roundClean(next));
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    const next = Math.max(input.min, value - input.step);
+                    setCustomDraft(null);
+                    onChange(roundClean(next));
+                  }
+                }}
+                aria-label={t(
+                  `Nhập giá trị tùy chỉnh cho ${input.label}`,
+                  `Enter custom value for ${input.label}`
+                )}
+                className="h-full bg-transparent text-right font-mono text-[11px] font-semibold tabular-nums text-zinc-50 focus:outline-none focus-visible:outline-none"
+              />
+              {input.unit && input.unit !== "$" && (
+                <span
+                  aria-hidden="true"
+                  className={`shrink-0 font-mono text-[10.5px] font-medium text-zinc-400 ${
+                    isWordUnit ? "ml-1" : "ml-0.5"
+                  }`}
+                >
+                  {input.unit}
+                </span>
+              )}
+            </div>
+          )}
         </div>
         <input
+          id={sliderId}
           type="range"
           min={input.min}
           max={input.max}
@@ -282,75 +404,10 @@ function GenUiInputControl({
           }}
           className="daneon-slider w-full"
         />
-      </label>
+      </div>
       {helperText && (
         <div className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)]">
           {helperText}
-        </div>
-      )}
-      {showCustomDollarInput && (
-        <div
-          title={`${formatInputReadout(input.min, "$")} – ${formatInputReadout(input.max, "$")}`}
-          className="flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 transition-colors focus-within:border-border-focus"
-        >
-          <span
-            aria-hidden="true"
-            className="shrink-0 font-mono text-[11px] font-medium text-zinc-500"
-          >
-            $
-          </span>
-          <input
-            type="text"
-            inputMode="decimal"
-            data-testid={`genui-custom-amount-${input.key}`}
-            value={
-              customDraft ??
-              value.toLocaleString("en-US", {
-                minimumFractionDigits: 0,
-                maximumFractionDigits: 2,
-              })
-            }
-            onClick={(e) => e.stopPropagation()}
-            onFocus={(e) => {
-              e.stopPropagation();
-              setCustomDraft(String(value));
-              e.currentTarget.select();
-            }}
-            onChange={(e) => {
-              e.stopPropagation();
-              const raw = e.target.value.replace(/[^0-9.,]/g, "");
-              setCustomDraft(raw);
-              const parsed = Number(raw.replace(/,/g, ""));
-              if (
-                raw.trim() !== "" &&
-                Number.isFinite(parsed) &&
-                parsed >= input.min &&
-                parsed <= input.max
-              ) {
-                onChange(Number(parsed.toFixed(2)));
-              }
-            }}
-            onBlur={commitCustomDraft}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === "Enter") {
-                commitCustomDraft();
-                e.currentTarget.blur();
-              } else if (e.key === "Escape") {
-                setCustomDraft(null);
-                e.currentTarget.blur();
-              }
-            }}
-            placeholder={t("Nhập số tiền tùy chỉnh...", "Custom amount...")}
-            aria-label={t(
-              `Nhập số tiền tùy chỉnh cho ${input.label}`,
-              `Enter custom amount for ${input.label}`
-            )}
-            className="h-full w-0 min-w-0 flex-1 bg-transparent font-mono text-[11.5px] font-medium tabular-nums text-zinc-100 placeholder:font-sans placeholder:text-[10.5px] placeholder:text-zinc-500 focus:outline-none"
-          />
-          <span className="shrink-0 font-mono text-[10px] text-zinc-500">
-            USD
-          </span>
         </div>
       )}
     </div>
@@ -586,8 +643,8 @@ function ExpandedChartWidgetView({
         </div>
       </div>
 
-      <div className="min-h-[210px] flex-1 px-2.5 py-2.5">
-        <ResponsiveContainer width="100%" height={210} minWidth={1}>
+      <div className="min-h-[192px] flex-1 px-2.5 py-2">
+        <ResponsiveContainer width="100%" height={192} minWidth={1}>
           {chart.chartType === "bar" ? (
             <BarChart
               data={chart.points}
@@ -1704,7 +1761,7 @@ export function MathVerifiedPopoverBadge({
                 }`}
               >
                 {audit.checksPassed}/{audit.checksTotal}{" "}
-                {isMathVerified ? "PASS" : t("LỖI", "WARN")}
+                {isMathVerified ? t("Đạt", "PASS") : t("LỖI", "WARN")}
               </span>
             ) : (
               <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
@@ -1725,7 +1782,7 @@ export function MathVerifiedPopoverBadge({
                       isMathVerified ? "text-up" : "text-amber-300"
                     }`}
                   >
-                    {audit.checksPassed}/{audit.checksTotal} PASS
+                    {audit.checksPassed}/{audit.checksTotal} {t("Đạt", "PASS")}
                   </div>
                 </div>
                 <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
@@ -1752,7 +1809,7 @@ export function MathVerifiedPopoverBadge({
                     {t("Thang % & độ nhạy biến", "%-scale & monotonicity")}
                   </span>
                   <span className={isMathVerified ? "font-semibold text-up" : "font-semibold text-amber-300"}>
-                    {isMathVerified ? "✓ PASS" : t("Cần xem", "Check")}
+                    {isMathVerified ? t("✓ Đạt", "✓ PASS") : t("Cần xem", "Check")}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -1769,7 +1826,11 @@ export function MathVerifiedPopoverBadge({
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-zinc-400">{t("Bộ máy", "Engine")}</span>
-                  <span className="font-mono text-zinc-300">{audit.engine}</span>
+                  <span className="font-medium text-zinc-200">
+                    {audit.engine === "ast-boundary-verifier-v1"
+                      ? t("Bộ kiểm chứng AST DaNeon", "DaNeon AST Verifier")
+                      : audit.engine}
+                  </span>
                 </div>
               </div>
 
@@ -1899,28 +1960,29 @@ export function MathVerifiedPopoverBadge({
                   {computedList.length}
                 </span>
               </div>
-              <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5 font-mono text-[11px] daneon-scroll">
+              <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5 font-mono text-[11px] daneon-scroll">
                 {computedList.slice(0, 8).map((c) => (
                   <div
                     key={c.key}
-                    className="flex items-baseline justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1"
+                    className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5"
                   >
-                    <div className="min-w-0 truncate text-zinc-300" title={`${c.key} = ${c.formula}`}>
-                      <span className="text-accent">{c.key}</span>
-                      <span className="text-zinc-500"> = </span>
-                      <span className="text-zinc-400">{c.formula}</span>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-semibold text-accent">{c.key}</span>
+                      {evaluatedComputed &&
+                        typeof evaluatedComputed[c.key] === "number" && (
+                          <span className="shrink-0 tabular-nums font-semibold text-zinc-100">
+                            {(Math.abs(evaluatedComputed[c.key]) < 1e-9
+                              ? 0
+                              : evaluatedComputed[c.key]
+                            ).toLocaleString("en-US", {
+                              maximumFractionDigits: 4,
+                            })}
+                          </span>
+                        )}
                     </div>
-                    {evaluatedComputed &&
-                      typeof evaluatedComputed[c.key] === "number" && (
-                        <span className="shrink-0 tabular-nums text-zinc-100">
-                          {(Math.abs(evaluatedComputed[c.key]) < 1e-9
-                            ? 0
-                            : evaluatedComputed[c.key]
-                          ).toLocaleString("en-US", {
-                            maximumFractionDigits: 4,
-                          })}
-                        </span>
-                      )}
+                    <code className="block whitespace-pre-wrap break-words text-[10.5px] leading-relaxed text-zinc-400">
+                      = {c.formula}
+                    </code>
                   </div>
                 ))}
               </div>
@@ -1946,6 +2008,17 @@ export function DynamicGenUiRenderer({
 }: DynamicGenUiRendererProps) {
   const { t } = useLanguage();
   const [formulaAuditOpen, setFormulaAuditOpen] = useState(false);
+
+  useEffect(() => {
+    if (!formulaAuditOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFormulaAuditOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [formulaAuditOpen]);
 
   const marketCtx = useMemo(() => buildGenUiMarketContext(pool), [pool]);
   const evaluated = useMemo(
@@ -2196,7 +2269,7 @@ export function DynamicGenUiRenderer({
               return (
                 <div
                   key={kpi.label}
-                  className={`flex min-w-0 flex-col justify-between px-3.5 py-2 ${
+                  className={`flex min-w-0 flex-col justify-between px-3.5 py-1.5 ${
                     isTrailingOrphanIn2Col ? "col-span-2 @[720px]:col-span-1" : ""
                   }`}
                 >
@@ -2225,7 +2298,7 @@ export function DynamicGenUiRenderer({
 
     if (widget.type === "gauge") {
       return (
-        <div key={`${keyPrefix}_gauge_${idx}`} className="shrink-0 border-b border-border px-3.5 py-2.5">
+        <div key={`${keyPrefix}_gauge_${idx}`} className="shrink-0 border-b border-border px-3.5 py-2">
           <GaugeWidgetView gauge={widget} compact />
         </div>
       );
@@ -2316,7 +2389,8 @@ export function DynamicGenUiRenderer({
                 : t("Kiểm chứng công thức có cảnh báo", "Formula Audit Notices")}
             </span>
             <span className="font-mono tabular-nums text-zinc-300">
-              {spec.mathAudit.checksPassed}/{spec.mathAudit.checksTotal} PASS ·{" "}
+              {spec.mathAudit.checksPassed}/{spec.mathAudit.checksTotal}{" "}
+              {t("Đạt", "PASS")} ·{" "}
               {spec.mathAudit.boundaryPointsTested.toLocaleString("en-US")}{" "}
               {t("điểm biên", "boundary pts")}
             </span>
@@ -2380,21 +2454,22 @@ export function DynamicGenUiRenderer({
             {spec.computed.map((c) => (
               <div
                 key={c.key}
-                className="flex items-baseline justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1.5"
+                className="flex flex-col gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-2"
               >
-                <div className="min-w-0 truncate text-zinc-300">
-                  <span className="text-accent">{c.key}</span>
-                  <span className="text-zinc-500"> = </span>
-                  <span className="text-zinc-400">{c.formula}</span>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-semibold text-accent">{c.key}</span>
+                  <span className="shrink-0 tabular-nums font-semibold text-zinc-100">
+                    {(Math.abs(evaluated.computed[c.key] ?? 0) < 1e-9
+                      ? 0
+                      : (evaluated.computed[c.key] ?? 0)
+                    ).toLocaleString("en-US", {
+                      maximumFractionDigits: 4,
+                    })}
+                  </span>
                 </div>
-                <span className="shrink-0 tabular-nums text-zinc-100">
-                  {(Math.abs(evaluated.computed[c.key] ?? 0) < 1e-9
-                    ? 0
-                    : (evaluated.computed[c.key] ?? 0)
-                  ).toLocaleString("en-US", {
-                    maximumFractionDigits: 4,
-                  })}
-                </span>
+                <code className="block whitespace-pre-wrap break-words text-[10.5px] leading-relaxed text-zinc-300">
+                  = {c.formula}
+                </code>
               </div>
             ))}
           </div>
@@ -2432,10 +2507,10 @@ export function DynamicGenUiRenderer({
 
   return (
     <div className="@container relative flex min-h-full w-full flex-col bg-surface-1 @[520px]:h-full">
-      <div className="grid min-h-0 flex-1 grid-cols-1 @[520px]:grid-cols-[216px_minmax(0,1fr)] @[520px]:overflow-hidden @3xl:grid-cols-[252px_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 @[520px]:grid-cols-[232px_minmax(0,1fr)] @[520px]:overflow-hidden @3xl:grid-cols-[264px_minmax(0,1fr)] @5xl:grid-cols-[272px_minmax(0,1fr)]">
         {/* LEFT RAIL: Edge-to-Edge Flat Hairline Parameter Rail (Hearted Design #2) */}
         <aside className="order-2 flex min-w-0 flex-col border-t border-border bg-surface-1 @[520px]:order-1 @[520px]:min-h-0 @[520px]:border-r @[520px]:border-t-0 @[520px]:overflow-y-auto daneon-scroll">
-          <div className="flex h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-0/50 px-3.5">
+          <div className="sticky top-0 z-10 flex h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-1/95 px-3 backdrop-blur-sm">
             <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[10.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
               <SlidersHorizontal
                 className="h-3 w-3 shrink-0 text-accent"
@@ -2449,6 +2524,8 @@ export function DynamicGenUiRenderer({
               <UiTooltip content={t("Công thức toán", "Formulas")}>
                 <button
                   type="button"
+                  data-testid="formula-audit-toggle-btn"
+                  aria-expanded={formulaAuditOpen}
                   onClick={() => setFormulaAuditOpen((v) => !v)}
                   aria-label={t("Công thức toán", "Formulas")}
                   className={`relative flex h-5 w-5 items-center justify-center rounded-[3px] border transition-colors ${
@@ -2617,6 +2694,9 @@ export function DynamicGenUiRenderer({
       {/* Inline Formula Audit Overlay (@[520px]+) */}
       {formulaAuditOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("Soi công thức toán & biến thị trường sống", "Live Formula Audit & Market Context")}
           onClick={() => setFormulaAuditOpen(false)}
           className="hidden @[520px]:absolute @[520px]:inset-0 @[520px]:z-30 @[520px]:flex @[520px]:items-center @[520px]:justify-center @[520px]:rounded-[var(--radius-panel)] @[520px]:bg-surface-0/85 @[520px]:p-3 @[520px]:backdrop-blur-sm"
         >

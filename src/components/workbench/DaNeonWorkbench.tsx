@@ -1816,10 +1816,29 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         curGraph.edges.map((e) => e.id)
       );
 
+      const rawFlowTitle = (isVi ? flowConfig.titleVi : flowConfig.titleEn).trim();
+      const strippedFlowTitle = rawFlowTitle
+        .replace(
+          /^(?:(?:Quy trình|Luồng thực thi|Flow|Execution Flow)\s*[·:\-]\s*)+/i,
+          ""
+        )
+        .trim();
+      const popoutTitle = !strippedFlowTitle
+        ? isVi
+          ? "Quy trình thực thi"
+          : "Execution Flow"
+        : (
+              isVi
+                ? /^(?:quy trình|luồng thực thi)\b/i
+                : /^(?:flow|execution flow)\b/i
+            ).test(strippedFlowTitle)
+          ? strippedFlowTitle
+          : `${isVi ? "Quy trình · " : "Flow · "}${strippedFlowTitle}`;
+
       const flowNode: WhiteboardNodeItem = {
         id: flowId,
         kind: "execution-flow",
-        title: isVi ? flowConfig.titleVi : flowConfig.titleEn,
+        title: popoutTitle,
         poolAddress:
           flowConfig.poolAddress ||
           genUiNode?.poolAddress ||
@@ -2004,7 +2023,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   );
 
   return (
-    <div className="flex h-dvh w-screen flex-col overflow-hidden bg-surface-0 text-[var(--foreground)]">
+    <div className="flex h-dvh max-h-dvh min-h-0 w-full max-w-full flex-col overflow-hidden bg-surface-0 text-[var(--foreground)]">
       {/* Crisp 44px Pro Top Bar */}
       <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-2.5 min-[900px]:px-3">
         {/* Zone 1 (Left): Brand + Coin Picker (⌘K) */}
@@ -2348,7 +2367,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             handleRunSlashCommand({ kind: "reset" });
           }}
         >
-          <main className="relative h-full min-w-0 flex-1 overflow-hidden bg-surface-0">
+          <main className="relative h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-0">
             <DockviewWorkspace
               graph={graph}
               pools={pools}

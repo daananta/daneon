@@ -1246,7 +1246,19 @@ export function buildGenUiMarketContext(pool: SolanaPool | null, extras?: GenUiM
   };
 }
 
-export function formatGenUiValue(value: number, format: GenUiValueFormat): string {
+function isRatioOrHealthFactorMetric(label: string, formula?: string): boolean {
+  const text = `${label} ${formula ?? ""}`;
+  return (
+    /\b(health\s*factor|healthfactor|hf|sharpe|sortino|r:r)\b|hệ\s*số\s*sức\s*khỏe/i.test(text) &&
+    !/ltv|pct|%/i.test(formula ?? "")
+  );
+}
+
+export function formatGenUiValue(
+  value: number,
+  format: GenUiValueFormat,
+  options?: { fixedDecimals?: number },
+): string {
   const raw = finite(value);
   const absRaw = Math.abs(raw);
   const zeroThreshold =
@@ -1261,16 +1273,23 @@ export function formatGenUiValue(value: number, format: GenUiValueFormat): strin
   const abs = Math.abs(v);
   const neg = v < 0 ? "-" : "";
   const signed = v > 0 ? "+" : v < 0 ? "-" : "";
+  const fixedDec = options?.fixedDecimals;
   switch (format) {
     case "usd":
     case "usd_signed": {
       const s = format === "usd_signed" ? signed : neg;
       if (abs >= 1e9) return `${s}$${(abs / 1e9).toFixed(2)}B`;
       if (abs >= 1e6) return `${s}$${(abs / 1e6).toFixed(2)}M`;
-      const isWhole = Math.abs(abs - Math.round(abs)) < 0.005;
+      const minFrac =
+        fixedDec !== undefined
+          ? fixedDec
+          : Math.abs(abs - Math.round(abs)) < 0.005
+            ? 0
+            : 2;
+      const maxFrac = fixedDec !== undefined ? fixedDec : 2;
       return `${s}$${abs.toLocaleString("en-US", {
-        minimumFractionDigits: isWhole ? 0 : 2,
-        maximumFractionDigits: 2,
+        minimumFractionDigits: minFrac,
+        maximumFractionDigits: maxFrac,
       })}`;
     }
     case "pct":
@@ -1292,7 +1311,10 @@ export function formatGenUiValue(value: number, format: GenUiValueFormat): strin
     default:
       if (abs >= 1e9) return `${neg}${(abs / 1e9).toFixed(2)}B`;
       if (abs >= 1e6) return `${neg}${(abs / 1e6).toFixed(2)}M`;
-      return v.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+      return v.toLocaleString("en-US", {
+        minimumFractionDigits: fixedDec !== undefined ? fixedDec : 0,
+        maximumFractionDigits: fixedDec !== undefined ? fixedDec : 2,
+      });
   }
 }
 
@@ -1472,8 +1494,12 @@ export function evaluateGenUiApp(
       const items = w.items.map((it) => {
         const value = ev(`kpi.${it.label}`, it.formula, scope);
         const tv = it.toneFormula ? ev(`kpi.${it.label}.tone`, it.toneFormula, scope) : undefined;
+        const fmtOpts =
+          it.format === "number" && isRatioOrHealthFactorMetric(it.label, it.formula)
+            ? { fixedDecimals: 2 }
+            : undefined;
         return {
-          label: it.label, value, formatted: formatGenUiValue(value, it.format),
+          label: it.label, value, formatted: formatGenUiValue(value, it.format, fmtOpts),
           format: it.format, tone: resolveTone(value, it.format, it.positiveWhen, tv), subtitle: it.subtitle,
         };
       });
@@ -1482,9 +1508,14 @@ export function evaluateGenUiApp(
     } else if (w.type === "alert") {
       const active = ev(`alert.${w.title}`, w.conditionFormula, scope) !== 0;
       const metricValue = w.metricFormula ? ev(`alert.${w.title}.metric`, w.metricFormula, scope) : undefined;
+      const alertFmt = w.metricFormat ?? "number";
+      const alertFmtOpts =
+        alertFmt === "number" && isRatioOrHealthFactorMetric(w.title, w.metricFormula)
+          ? { fixedDecimals: 2 }
+          : undefined;
       const item: EvaluatedAlertWidget = {
         type: "alert", active, severity: w.severity, title: w.title, message: w.message, metricValue,
-        metricFormatted: metricValue !== undefined ? formatGenUiValue(metricValue, w.metricFormat ?? "number") : undefined,
+        metricFormatted: metricValue !== undefined ? formatGenUiValue(metricValue, alertFmt, alertFmtOpts) : undefined,
       };
       if (active && w.severity === "danger") { activeDangerCount++; firstDanger ??= item; }
       widgets.push(item);
@@ -1503,16 +1534,41 @@ export function evaluateGenUiApp(
       });
     } else if (w.type === "scenario-table") {
       const rowFmt = w.rowLabelFormat ?? "number";
-      const rows = w.rowValues.map((rowValue) => {
+      const rawRows = w.rowValues.map((rowValue) => {
         const { scope: rs } = runComputed({ ...baseScope, [w.rowVar]: rowValue }, spec.computed, errs, w.rowVar);
         return {
-          rowValue, rowLabelFormatted: formatGenUiValue(rowValue, rowFmt),
-          cells: w.columns.map((c) => {
-            const v = ev(`table.${w.title}.${c.label}`, c.formula, rs);
-            return { value: v, formatted: formatGenUiValue(v, c.format), format: c.format, isNegativeHighlight: Boolean(c.highlightNegative && v < 0) };
-          }),
+          rowValue,
+          rowLabelFormatted: formatGenUiValue(rowValue, rowFmt),
+          rawCells: w.columns.map((c) => ev(`table.${w.title}.${c.label}`, c.formula, rs)),
         };
       });
+      const colFixedDecimals = w.columns.map((c, colIdx): number | undefined => {
+        const hasFractional = rawRows.some((r) => {
+          const val = Math.abs(finite(r.rawCells[colIdx]));
+          return val < 1e6 && Math.abs(val - Math.round(val)) >= 0.005;
+        });
+        if (c.format === "usd" || c.format === "usd_signed") {
+          return hasFractional ? 2 : undefined;
+        }
+        if (c.format === "number") {
+          return isRatioOrHealthFactorMetric(c.label, c.formula) || hasFractional ? 2 : undefined;
+        }
+        return undefined;
+      });
+      const rows = rawRows.map((r) => ({
+        rowValue: r.rowValue,
+        rowLabelFormatted: r.rowLabelFormatted,
+        cells: w.columns.map((c, colIdx) => {
+          const v = r.rawCells[colIdx];
+          const fixedDecimals = colFixedDecimals[colIdx];
+          return {
+            value: v,
+            formatted: formatGenUiValue(v, c.format, fixedDecimals !== undefined ? { fixedDecimals } : undefined),
+            format: c.format,
+            isNegativeHighlight: Boolean(c.highlightNegative && v < 0),
+          };
+        }),
+      }));
       widgets.push({
         type: "scenario-table", title: w.title, rowVar: w.rowVar, rowLabel: w.rowLabel ?? w.rowVar,
         columns: w.columns.map((c) => ({ label: c.label, format: c.format, highlightNegative: c.highlightNegative })), rows,

@@ -594,7 +594,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
 
   // ── Pass 2: Typed Quantities (USD vs Token vs VND, Principal vs Borrow vs MaxLoss) ─
   const qtyBuf = maskedBuf.slice();
-  const typedAmounts: TypedAmount[] = [];
+  const typedAmounts: Array<TypedAmount & { offset: number }> = [];
 
   // 2a. Max-loss budget
   const maxLossRe =
@@ -613,6 +613,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         denomination: "usd",
         role: "max_loss",
         clauseIndex: clause.index,
+        offset: m.index,
       });
       maskSpan(qtyBuf, m.index, m.index + m[0].length);
     }
@@ -632,6 +633,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         denomination: "usd",
         role: "target_income",
         clauseIndex: clause.index,
+        offset: m.index,
       });
       maskSpan(qtyBuf, m.index, m.index + m[0].length);
     }
@@ -652,21 +654,65 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
           ? "monthly_expense"
           : "principal",
         clauseIndex: clause.index,
+        offset: m.index,
       });
       maskSpan(qtyBuf, m.index, m.index + m[0].length);
     }
   }
 
-  // 2c. Explicit token-denominated quantities BEFORE bare USD matching ("100 SOL", "80 SOL", "0.5 cbBTC")
+  // 2c. Explicit USD / stablecoin quantities FIRST ("$6,193", "$5,000", "$15k", "$4,000 USDC", "5000 USDC")
+  // Mask ALL currency-prefixed amounts BEFORE scanning for token-denominated quantities so "$6,193 jitoSOL"
+  // can NEVER have its post-comma "193 jitoSOL" misparsed as 193 tokens!
+  const explicitUsdRe =
+    /(?:\$\s*([\d,]+(?:\.\d+)?)\s*(k|m)?(?!\p{L})(?:\s*(usd|usdc|usdt|pyusd|dollars?)(?!\p{L}))?|(?<![\d.,$])([\d,]+(?:\.\d+)?)\s*(k|m)?\s*(usd|usdc|usdt|pyusd|dollars?)(?!\p{L}))/giu;
+  for (const m of qtyBuf.join("").matchAll(explicitUsdRe)) {
+    if (m.index === undefined) continue;
+    const rawStr = m[1] || m[4] || "";
+    const suffix = (m[2] || m[5] || "").toLowerCase();
+    const unitRaw = (m[3] || m[6] || "USD").toUpperCase();
+    const baseNum = parseNumericAmount(rawStr, false);
+    const parsed =
+      baseNum * (suffix === "m" ? 1_000_000 : suffix === "k" ? 1_000 : 1);
+    if (!Number.isFinite(parsed) || parsed < 50) continue;
+
+    const matchStart = m.index;
+    const matchEnd = m.index + m[0].length;
+    const clause = findOwningClause(clauses, matchStart);
+    const prefix = prompt.slice(Math.max(clause.start, matchStart - 40), matchStart);
+
+    // Skip reference spot/entry prices (e.g. "đu đỉnh giá $220", "close at $130")
+    if (/(?:giá|entry|mua\s*ở|đóng\s*cửa|close|ref|price)\s*(?:ở|at|=|:)?\s*$/i.test(prefix)) {
+      maskSpan(qtyBuf, matchStart, matchEnd);
+      continue;
+    }
+
+    const isBorrowRole =
+      /(?:vay(?:\s*thêm)?|borrow(?:\s*extra|\s*additional)?|mượn|nợ|debt|loan)\s*(?:khoảng|tầm|thêm|lên|là|=|:)?\s*$/i.test(
+        prefix,
+      );
+    const clamped = Math.round(Math.min(parsed, 1_000_000));
+    typedAmounts.push({
+      amount: clamped,
+      unit: unitRaw.startsWith("DOLLAR") ? "USD" : unitRaw,
+      denomination: "usd",
+      role: isBorrowRole ? "borrow" : "principal",
+      clauseIndex: clause.index,
+      offset: matchStart,
+    });
+    maskSpan(qtyBuf, matchStart, matchEnd);
+  }
+
+  // 2d. Explicit token-denominated quantities AFTER currency masking ("100 SOL", "80 SOL", "0.5 cbBTC")
+  // Strict lookbehind (?<![\d.,$]) prevents matching partial digits after commas, decimals, or "$".
   const tokenQtyRe = new RegExp(
-    `(?:^|[\\s(\\[,:;])([\\d,]+(?:\\.\\d+)?)\\s*(k)?\\s+(${KNOWN_NON_USD_TOKENS_PATTERN})\\b`,
+    `(?<![\\d.,$])([\\d,]+(?:\\.\\d+)?)\\s*(k)?\\s+(${KNOWN_NON_USD_TOKENS_PATTERN})\\b`,
     "gi",
   );
   for (const m of qtyBuf.join("").matchAll(tokenQtyRe)) {
     if (m.index === undefined) continue;
     const parsed = parseNumericAmount(m[1] || "", Boolean(m[2]));
     if (!Number.isFinite(parsed) || parsed <= 0) continue;
-    const matchStart = m.index + (m[0].length - m[0].trimStart().length);
+    const matchStart = m.index;
     const matchEnd = m.index + m[0].length;
     const clause = findOwningClause(clauses, matchStart);
     const prefix = prompt.slice(Math.max(clause.start, matchStart - 40), matchStart);
@@ -693,43 +739,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       denomination: "token",
       role,
       clauseIndex: clause.index,
-    });
-    maskSpan(qtyBuf, matchStart, matchEnd);
-  }
-
-  // 2d. Explicit USD / stablecoin quantities ("$5,000", "$15k", "$4,000 USDC", "5000 USDC")
-  const explicitUsdRe =
-    /(?:\$\s*([\d,]+(?:\.\d+)?)\s*(k)?(?:\s*(usd|usdc|usdt|pyusd|dollars?))?\b|\b([\d,]+(?:\.\d+)?)\s*(k)?\s*(usd|usdc|usdt|pyusd|dollars?)\b)/gi;
-  for (const m of qtyBuf.join("").matchAll(explicitUsdRe)) {
-    if (m.index === undefined) continue;
-    const rawStr = m[1] || m[4] || "";
-    const hasK = Boolean(m[2] || m[5]);
-    const unitRaw = (m[3] || m[6] || "USD").toUpperCase();
-    const parsed = parseNumericAmount(rawStr, hasK);
-    if (!Number.isFinite(parsed) || parsed < 50) continue;
-
-    const matchStart = m.index;
-    const matchEnd = m.index + m[0].length;
-    const clause = findOwningClause(clauses, matchStart);
-    const prefix = prompt.slice(Math.max(clause.start, matchStart - 40), matchStart);
-
-    // Skip reference spot/entry prices (e.g. "đu đỉnh giá $220", "close at $130")
-    if (/(?:giá|entry|mua\s*ở|đóng\s*cửa|close|ref|price)\s*(?:ở|at|=|:)?\s*$/i.test(prefix)) {
-      maskSpan(qtyBuf, matchStart, matchEnd);
-      continue;
-    }
-
-    const isBorrowRole =
-      /(?:vay(?:\s*thêm)?|borrow(?:\s*extra|\s*additional)?|mượn|nợ|debt|loan)\s*(?:khoảng|tầm|thêm|lên|là|=|:)?\s*$/i.test(
-        prefix,
-      );
-    const clamped = Math.round(Math.min(parsed, 1_000_000));
-    typedAmounts.push({
-      amount: clamped,
-      unit: unitRaw.startsWith("DOLLAR") ? "USD" : unitRaw,
-      denomination: "usd",
-      role: isBorrowRole ? "borrow" : "principal",
-      clauseIndex: clause.index,
+      offset: matchStart,
     });
     maskSpan(qtyBuf, matchStart, matchEnd);
   }
@@ -748,9 +758,13 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       denomination: "usd",
       role: "principal",
       clauseIndex: clause.index,
+      offset: m.index,
     });
     maskSpan(qtyBuf, m.index, m.index + m[0].length);
   }
+
+  // Sort by prompt offset so earliest-mentioned principal always wins regardless of scan pass order
+  typedAmounts.sort((a, b) => a.offset - b.offset);
 
   // Resolve primary principal & explicit borrow amount
   const explicitPrincipals = typedAmounts.filter(
@@ -761,8 +775,16 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   );
   const borrowAmounts = typedAmounts.filter((a) => a.role === "borrow");
 
+  const toPublicAmount = (
+    item: (TypedAmount & { offset: number }) | undefined,
+  ): TypedAmount | null => {
+    if (!item) return null;
+    const { amount, unit, denomination, role, clauseIndex } = item;
+    return { amount, unit, denomination, role, clauseIndex };
+  };
+
   const primaryPrincipal: TypedAmount | null =
-    explicitPrincipals[0] ?? stepInputs[0] ?? null;
+    toPublicAmount(explicitPrincipals[0]) ?? toPublicAmount(stepInputs[0]);
   const explicitBorrowUsd: number | null =
     borrowAmounts.find((a) => a.denomination === "usd")?.amount ?? null;
 
@@ -950,10 +972,10 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   }
 
   const goldMatch = maskedForWeights.match(
-    /(?:gold|paxg|vàng)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%/i,
+    /(?:gold|paxg|vàng)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%|(\d{1,2})\s*%\s*(?:sang\s+|vào\s+|cho\s+|mua\s+|into\s+|to\s+)?(?:(?:khiên|shield|phòng\s*vệ|phòng\s*thủ|hedge|rwa)\s*){0,3}(?:vàng\s*)?(?:paxg|gold|vàng)\b/i,
   );
   if (goldMatch) {
-    const val = Number(goldMatch[1]);
+    const val = Number(goldMatch[1] ?? goldMatch[2]);
     if (Number.isFinite(val)) goldWeightPct = Math.round(clampNum(val, 0, 70));
   }
 

@@ -161,16 +161,31 @@ export function buildComposableDeFiChainSpec(
     params.lpRange !== null ||
     flags.hasClmmLp ||
     params.protocolSteps.some((s) => s.action === "lp_deposit");
+  const paxgLeg = params.allocationLegs.find(
+    (leg) => leg.kind === "hedge" || leg.symbol?.toUpperCase() === "PAXG",
+  );
+  const hasPaxgShield =
+    Boolean(paxgLeg) ||
+    (params.goldWeightPct !== undefined && params.goldWeightPct > 0) ||
+    intentCtx.secondarySymbols.some((s) => s.toUpperCase() === "PAXG") ||
+    intentCtx.primarySymbol?.toUpperCase() === "PAXG";
 
   // Determine protocols & asset symbols
   const principal = params.capital.principal;
-  const baseSym =
+  const rawBaseSym =
     principal?.denomination === "token"
       ? principal.unit
       : intentCtx.primarySymbol &&
-          !["USDC", "USDT", "PYUSD", "USD"].includes(intentCtx.primarySymbol.toUpperCase())
+          !["USDC", "USDT", "PYUSD", "USD", "PAXG"].includes(
+            intentCtx.primarySymbol.toUpperCase(),
+          )
         ? intentCtx.primarySymbol
         : pool?.baseSymbol ?? "SOL";
+  // When staking an LST (jitoSOL/mSOL/bSOL), the underlying base asset being staked & LP-paired is SOL
+  const baseSym =
+    hasStake && /^(?:jitosol|msol|bsol)$/i.test(rawBaseSym)
+      ? "SOL"
+      : rawBaseSym;
   const quoteSym = params.lp?.pairSymbols?.[1] ?? pool?.quoteSymbol ?? "USDC";
 
   const stakeProtocolRaw = params.staking?.protocol ?? (hasStake ? "jito" : null);
@@ -271,6 +286,13 @@ export function buildComposableDeFiChainSpec(
   );
   const swapStep = swapPctDefault % 5 === 0 ? 5 : 1;
 
+  const paxgPctDefault = clamp(
+    Math.round(paxgLeg?.weightPct ?? params.goldWeightPct ?? params.hedgeShiftPct ?? 25),
+    5,
+    60,
+  );
+  const paxgStep = paxgPctDefault % 5 === 0 ? 5 : 1;
+
   const holdDaysDefault = clamp(Math.round(params.horizonDays ?? 30), 7, 180);
 
   const baseAprDefault = params.lp?.lpAprPct
@@ -346,7 +368,7 @@ export function buildComposableDeFiChainSpec(
       },
       {
         key: "liqThresholdPct",
-        label: isVi ? `Ngưỡng thanh lý ${lendName} (%)` : `${lendName} Liquidation Threshold (%)`,
+        label: isVi ? `Ngưỡng thanh lý ${lendName} (%)` : `${lendName} Liq. Threshold (%)`,
         kind: "slider",
         min: 65,
         max: 88,
@@ -357,12 +379,25 @@ export function buildComposableDeFiChainSpec(
     );
   }
 
+  if (hasPaxgShield) {
+    inputs.push({
+      key: "paxgPct",
+      label: isVi ? "Khiên Vàng PAXG (%)" : "PAXG Gold Shield (%)",
+      kind: "slider",
+      min: 0,
+      max: 60,
+      step: paxgStep,
+      defaultValue: paxgPctDefault,
+      unit: "%",
+    });
+  }
+
   if (useExplicitSwapSlider) {
     inputs.push({
       key: "swapPct",
       label: isVi
-        ? `Tỷ lệ đổi ${borrowSym} → ${baseSym} (Jupiter)`
-        : `${borrowSym} → ${baseSym} Swap Split (Jupiter)`,
+        ? `Đổi ${borrowSym} → ${baseSym} (Jupiter)`
+        : `${borrowSym} → ${baseSym} Swap (Jupiter)`,
       kind: "slider",
       min: 0,
       max: 100,
@@ -513,8 +548,34 @@ export function buildComposableDeFiChainSpec(
     );
   }
 
+  const activePoolFundingExpr = hasBorrow ? "borrowUsd" : "initialCollateralUsd";
+
+  if (hasPaxgShield) {
+    computed.push(
+      {
+        key: "paxgCapUsd",
+        formula: `${activePoolFundingExpr} * (paxgPct / 100)`,
+      },
+      {
+        key: "paxgValUsd",
+        formula:
+          "paxgCapUsd * (1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25))",
+      },
+      // Computed independently from paxgPct (no dependency on paxgCapUsd) so breakdown stays pure
+      {
+        key: "lpBudgetUsd",
+        formula: `${activePoolFundingExpr} * (max(100 - paxgPct, 0) / 100)`,
+      },
+    );
+  } else {
+    computed.push(
+      { key: "paxgCapUsd", formula: "0" },
+      { key: "paxgValUsd", formula: "0" },
+      { key: "lpBudgetUsd", formula: activePoolFundingExpr },
+    );
+  }
+
   if (hasLp) {
-    const lpFundingExpr = hasBorrow ? "borrowUsd" : "initialCollateralUsd";
     computed.push(
       { key: "pa", formula: `spotPrice * max(1 - ${rangeLowExpr} / 100, 0.05)` },
       { key: "pb", formula: `spotPrice * (1 + ${rangeHighExpr} / 100)` },
@@ -538,20 +599,18 @@ export function buildComposableDeFiChainSpec(
       {
         key: "swapToBaseUsd",
         formula: useExplicitSwapSlider
-          ? "borrowUsd * (swapPct / 100)"
-          : `${lpFundingExpr} * wBase`,
+          ? "lpBudgetUsd * (swapPct / 100)"
+          : "lpBudgetUsd * wBase",
       },
       {
         key: "usdcKeptUsd",
-        formula: useExplicitSwapSlider
-          ? "max(borrowUsd - swapToBaseUsd, 0)"
-          : `max(${lpFundingExpr} - swapToBaseUsd, 0)`,
+        formula: "max(lpBudgetUsd - swapToBaseUsd, 0)",
       },
       {
         key: "lpPrincipalUsd",
         formula: useExplicitSwapSlider
           ? "min(safeDiv(swapToBaseUsd, wBase), safeDiv(usdcKeptUsd, wQuote))"
-          : lpFundingExpr,
+          : "lpBudgetUsd",
       },
       { key: "lpBaseUsedUsd", formula: "lpPrincipalUsd * wBase" },
       { key: "lpQuoteUsedUsd", formula: "lpPrincipalUsd * wQuote" },
@@ -565,7 +624,7 @@ export function buildComposableDeFiChainSpec(
       },
       {
         key: "residualIdleUsd0",
-        formula: `max(${lpFundingExpr} - lpPrincipalUsd, 0)`,
+        formula: "max(lpBudgetUsd - lpPrincipalUsd, 0)",
       },
       { key: "liqL", formula: "safeDiv(lpPrincipalUsd, unitVal0)" },
       { key: "x0", formula: "liqL * unitBase0" },
@@ -615,7 +674,7 @@ export function buildComposableDeFiChainSpec(
       { key: "lpPrincipalUsd", formula: "0" },
       { key: "effAprPct", formula: "0" },
       { key: "lpFeesUsd", formula: "0" },
-      { key: "lpNetValUsd", formula: hasBorrow ? "borrowUsd" : "0" },
+      { key: "lpNetValUsd", formula: hasBorrow ? "lpBudgetUsd" : "0" },
     );
   }
 
@@ -623,15 +682,26 @@ export function buildComposableDeFiChainSpec(
     {
       key: "totalEquityUsd",
       formula: hasBorrow
-        ? "kaminoNetEquityUsd + lpNetValUsd"
+        ? hasPaxgShield
+          ? "kaminoNetEquityUsd + lpNetValUsd + paxgValUsd"
+          : "kaminoNetEquityUsd + lpNetValUsd"
         : hasLp
-          ? "lpNetValUsd"
-          : "collateralValUsd",
+          ? hasPaxgShield
+            ? "lpNetValUsd + paxgValUsd + (stakingYieldUsd * (max(100 - paxgPct, 0) / 100) * wBase)"
+            : "lpNetValUsd + (stakingYieldUsd * wBase)"
+          : hasPaxgShield
+            ? "(collateralValUsd * (max(100 - paxgPct, 0) / 100)) + paxgValUsd"
+            : "collateralValUsd",
     },
     { key: "netPnlUsd", formula: "totalEquityUsd - initialCollateralUsd" },
     {
       key: "netCarryUsd",
-      formula: "stakingYieldUsd + lpFeesUsd - borrowCostUsd",
+      formula:
+        !hasBorrow && hasLp
+          ? hasPaxgShield
+            ? "stakingYieldUsd * (max(100 - paxgPct, 0) / 100) * wBase + lpFeesUsd - borrowCostUsd"
+            : "stakingYieldUsd * wBase + lpFeesUsd - borrowCostUsd"
+          : "stakingYieldUsd + lpFeesUsd - borrowCostUsd",
     },
     {
       key: "holdBasePnlUsd",
@@ -675,6 +745,7 @@ export function buildComposableDeFiChainSpec(
           formula: "netPnlUsd",
           format: "usd_signed",
           positiveWhen: "gt0",
+          subtitle: isVi ? "Gồm biến động giá & IL" : "Includes price move & IL",
         },
         ...(hasBorrow
           ? [
@@ -694,10 +765,21 @@ export function buildComposableDeFiChainSpec(
               },
             ]),
         {
-          label: isVi ? "Lãi ròng Carry (Lãi − Phí vay)" : "Net Carry (Yield − Borrow)",
+          label: isVi ? "Lãi ròng Carry" : "Net Carry",
           formula: "netCarryUsd",
           format: "usd_signed",
           positiveWhen: "gt0",
+          subtitle: isVi
+            ? hasStake && hasBorrow
+              ? "Staking + Phí LP − Lãi vay (0% sốc)"
+              : hasBorrow
+                ? "Phí LP − Lãi vay (0% sốc)"
+                : "Staking + Phí LP (0% sốc)"
+            : hasStake && hasBorrow
+              ? "Staking + LP fees − borrow (0% shock)"
+              : hasBorrow
+                ? "LP fees − borrow (0% shock)"
+                : "Staking + LP fees (0% shock)",
         },
       ],
     },
@@ -770,7 +852,59 @@ export function buildComposableDeFiChainSpec(
     ],
   });
 
-  if (hasBorrow && hasLp) {
+  if (hasBorrow && hasLp && hasPaxgShield) {
+    widgets.push({
+      type: "breakdown",
+      title: isVi
+        ? `Phân bổ vốn vay ${borrowSym} (LP ${lpDexName} + Khiên PAXG)`
+        : `Borrowed ${borrowSym} Deployment (${lpDexName} LP + PAXG Shield)`,
+      items: [
+        {
+          label: isVi ? `Vốn nạp LP ${lpDexName}` : `${lpDexName} LP Capital`,
+          formula: "lpPrincipalUsd",
+          format: "usd",
+          color: "emerald",
+        },
+        {
+          label: isVi ? "Khiên Vàng PAXG" : "PAXG Gold Shield",
+          formula: "paxgCapUsd",
+          format: "usd",
+          color: "amber",
+        },
+        ...(useExplicitSwapSlider
+          ? [
+              {
+                label: isVi ? `${borrowSym} dự phòng ngoài LP` : `Residual ${borrowSym} Outside LP`,
+                formula: "residualIdleUsd0",
+                format: "usd" as const,
+                color: "sky" as const,
+              },
+            ]
+          : []),
+      ],
+    });
+  } else if (!hasBorrow && hasLp && hasPaxgShield) {
+    widgets.push({
+      type: "breakdown",
+      title: isVi
+        ? `Phân bổ vốn toàn chuỗi (LP ${lpDexName} + Khiên PAXG)`
+        : `Full-Chain Capital Allocation (${lpDexName} LP + PAXG Shield)`,
+      items: [
+        {
+          label: isVi ? `Vốn nạp LP ${lpDexName}` : `${lpDexName} LP Capital`,
+          formula: "lpPrincipalUsd",
+          format: "usd",
+          color: "emerald",
+        },
+        {
+          label: isVi ? "Khiên Vàng PAXG" : "PAXG Gold Shield",
+          formula: "paxgCapUsd",
+          format: "usd",
+          color: "amber",
+        },
+      ],
+    });
+  } else if (hasBorrow && hasLp) {
     widgets.push({
       type: "breakdown",
       title: isVi
@@ -792,6 +926,27 @@ export function buildComposableDeFiChainSpec(
           formula: "borrowUsd",
           format: "usd",
           color: "emerald",
+        },
+      ],
+    });
+  } else if (hasBorrow && hasPaxgShield) {
+    widgets.push({
+      type: "breakdown",
+      title: isVi
+        ? `Phân bổ vốn vay ${borrowSym} (Khiên PAXG & Dự phòng)`
+        : `Borrowed ${borrowSym} Allocation (PAXG Shield & Reserve)`,
+      items: [
+        {
+          label: isVi ? "Khiên Vàng PAXG" : "PAXG Gold Shield",
+          formula: "paxgCapUsd",
+          format: "usd",
+          color: "amber",
+        },
+        {
+          label: isVi ? `${borrowSym} dự phòng` : `${borrowSym} Reserve`,
+          formula: "lpBudgetUsd",
+          format: "usd",
+          color: "sky",
         },
       ],
     });
@@ -872,6 +1027,7 @@ export function buildComposableDeFiChainSpec(
   let prevStepId: string | undefined;
 
   if (hasStake) {
+    const stakeUsesNonPaxgLeg = !hasBorrow && hasPaxgShield;
     executionSteps.push({
       id: "step_stake",
       protocol: "jito",
@@ -881,14 +1037,16 @@ export function buildComposableDeFiChainSpec(
         ? `Stake ${baseSym} qua ${stakeName} nhận ${lstSym}`
         : `Stake ${baseSym} via ${stakeName} for ${lstSym}`,
       subtitle: isVi
-        ? `Tích lũy lợi suất staking thanh khoản trên ${stakeName} cho toàn bộ lượng ${baseSym} ban đầu`
-        : `Earn liquid staking yield on ${stakeName} across your entire ${baseSym} principal`,
+        ? `Tích lũy lợi suất staking thanh khoản trên ${stakeName} cho phần vốn ${baseSym}`
+        : `Earn liquid staking yield on ${stakeName} across your ${baseSym} leg`,
       inputSymbol: baseSym,
       outputSymbol: lstSym,
-      amountFormula: "initialCollateralUsd",
-      tokenAmountFormula: "solQty",
+      amountFormula: stakeUsesNonPaxgLeg ? "lpBudgetUsd" : "initialCollateralUsd",
+      tokenAmountFormula: stakeUsesNonPaxgLeg
+        ? "solQty * (max(100 - paxgPct, 0) / 100)"
+        : "solQty",
       tokenAmountUnit: baseSym,
-      conditionFormula: "initialCollateralUsd >= 1",
+      conditionFormula: stakeUsesNonPaxgLeg ? "lpBudgetUsd >= 1" : "initialCollateralUsd >= 1",
     });
     prevStepId = "step_stake";
   }
@@ -904,23 +1062,50 @@ export function buildComposableDeFiChainSpec(
         ? `Thế chấp ${collateralSym} trên ${lendName} vay ${borrowSym}`
         : `Collateralize ${collateralSym} on ${lendName} & Borrow ${borrowSym}`,
       subtitle: isVi
-        ? `Thế chấp tách biệt toàn bộ ${collateralSym} để vay ${borrowSym} theo tỷ lệ LTV trên thanh trượt`
-        : `Post isolated ${collateralSym} collateral and draw ${borrowSym} per your LTV slider`,
+        ? hasStake
+          ? `Thế chấp toàn bộ ${collateralSym} (từ ${baseSym} đã stake) để vay ${borrowSym} theo tỷ lệ LTV`
+          : `Thế chấp tách biệt toàn bộ ${collateralSym} để vay ${borrowSym} theo tỷ lệ LTV trên thanh trượt`
+        : hasStake
+          ? `Post all staked ${collateralSym} collateral (from staked ${baseSym}) to draw ${borrowSym} per LTV`
+          : `Post isolated ${collateralSym} collateral and draw ${borrowSym} per your LTV slider`,
       inputSymbol: collateralSym,
       outputSymbol: borrowSym,
       amountFormula: "borrowUsd",
       collateralAmountFormula: "initialCollateralUsd",
       collateralSymbol: collateralSym,
-      tokenAmountFormula: "solQty",
-      tokenAmountUnit: collateralSym,
+      // Never assume 1 SOL === 1 jitoSOL (1 jitoSOL ≈ 1.31 SOL); only emit tokenAmountFormula when collateral is 1:1 base asset
+      ...(!hasStake
+        ? { tokenAmountFormula: "solQty", tokenAmountUnit: collateralSym }
+        : {}),
       conditionFormula: "borrowUsd >= 1",
     });
     prevStepId = "step_borrow";
   }
 
+  if (hasPaxgShield) {
+    executionSteps.push({
+      id: "step_swap_paxg",
+      protocol: "jupiter",
+      action: "swap",
+      fundingSource: hasBorrow ? "borrowed" : "wallet",
+      ...(hasBorrow && prevStepId ? { dependsOnStepId: "step_borrow" } : {}),
+      title: isVi
+        ? "Mua Khiên Vàng PAXG qua Jupiter"
+        : "Buy PAXG Gold Shield via Jupiter",
+      subtitle: isVi
+        ? `Phân bổ phần khiên phòng vệ sang vàng RWA PAXG giảm sụt giảm khi ${baseSym} biến động`
+        : `Allocate defensive shield weight into tokenized gold PAXG to dampen ${baseSym} drawdowns`,
+      inputSymbol: borrowSym,
+      outputSymbol: "PAXG",
+      amountFormula: "paxgCapUsd",
+      conditionFormula: "paxgCapUsd >= 1",
+    });
+  }
+
   const wantsSwapStep =
     hasLp &&
     (hasBorrow ||
+      hasPaxgShield ||
       params.protocolSteps.some((s) => s.action === "swap" || s.protocol === "jupiter"));
 
   if (wantsSwapStep) {
@@ -947,12 +1132,17 @@ export function buildComposableDeFiChainSpec(
 
   if (hasLp) {
     const lpStepProtocol: GenUiExecutionStepProtocol = lpProtocolRaw;
+    const lpDependsOnStepId = hasBorrow
+      ? prevStepId
+      : hasStake
+        ? "step_stake"
+        : prevStepId;
     executionSteps.push({
       id: "step_lp",
       protocol: lpStepProtocol,
       action: "lp",
       fundingSource: hasBorrow ? "borrowed" : hasStake ? "prior-step" : "wallet",
-      ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
+      ...(lpDependsOnStepId ? { dependsOnStepId: lpDependsOnStepId } : {}),
       title: isVi
         ? `Nạp LP ${baseSym}/${quoteSym} trên ${lpDexName}`
         : `Deposit ${baseSym}/${quoteSym} CLMM LP on ${lpDexName}`,
@@ -974,8 +1164,9 @@ export function buildComposableDeFiChainSpec(
   const chainLabelParts: string[] = [];
   if (hasStake) chainLabelParts.push(stakeName);
   if (hasBorrow) chainLabelParts.push(lendName);
-  if (wantsSwapStep) chainLabelParts.push("Jupiter");
+  if (wantsSwapStep || hasPaxgShield) chainLabelParts.push("Jupiter");
   if (hasLp) chainLabelParts.push(lpDexName);
+  if (hasPaxgShield) chainLabelParts.push("PAXG");
   const chainStr = chainLabelParts.join(" → ");
 
   const rawBadge = isVi

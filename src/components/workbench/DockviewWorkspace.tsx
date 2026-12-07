@@ -121,6 +121,48 @@ class CoreLockedTab extends DefaultTab {
   }
 }
 
+function formatCloseTabAriaLabel(titleText: string, locale: "vi" | "en"): string {
+  const cleanTitle = titleText.trim();
+  if (locale === "vi") {
+    return cleanTitle ? `Đóng ${cleanTitle}` : "Đóng";
+  }
+  return cleanTitle ? `Close ${cleanTitle}` : "Close";
+}
+
+class LocalizedDefaultTab extends DefaultTab {
+  private readonly getLocale: () => "vi" | "en";
+
+  constructor(getLocale: () => "vi" | "en") {
+    super();
+    this.getLocale = getLocale;
+  }
+
+  private syncCloseLabel(): void {
+    const actionEl = this.element.querySelector<HTMLElement>(
+      ".dv-default-tab-action"
+    );
+    if (!actionEl) return;
+    const titleText =
+      this.element
+        .querySelector<HTMLElement>(".dv-default-tab-content")
+        ?.textContent ?? "";
+    actionEl.setAttribute(
+      "aria-label",
+      formatCloseTabAriaLabel(titleText, this.getLocale())
+    );
+  }
+
+  override init(params: GroupPanelPartInitParameters): void {
+    super.init(params);
+    this.syncCloseLabel();
+    this.addDisposables(
+      params.api.onDidTitleChange(() => {
+        this.syncCloseLabel();
+      })
+    );
+  }
+}
+
 export interface DockviewWorkspaceHandle {
   getLayoutJson: () => Record<string, unknown> | null;
   applyLayoutJson: (layout: Record<string, unknown> | null) => void;
@@ -195,6 +237,35 @@ function extractNodeIdFromPanelId(panelId: string): string | null {
     : null;
 }
 
+function formatExecutionFlowTabTitle(
+  rawTitle: string,
+  locale: "vi" | "en"
+): string {
+  const isVi = locale === "vi";
+  const trimmed = rawTitle.trim();
+  if (!trimmed) {
+    return isVi ? "Quy trình thực thi" : "Execution Flow";
+  }
+  const stripped = trimmed
+    .replace(
+      /^(?:(?:Quy trình|Luồng thực thi|Flow|Execution Flow)\s*[·:\-]\s*)+/i,
+      ""
+    )
+    .trim();
+  if (!stripped) {
+    return isVi ? "Quy trình thực thi" : "Execution Flow";
+  }
+  const localizedBody = localizeGenUiTitle(stripped, locale);
+  if (
+    isVi
+      ? /^(?:quy trình|luồng thực thi)\b/i.test(localizedBody)
+      : /^(?:flow|execution flow)\b/i.test(localizedBody)
+  ) {
+    return localizedBody;
+  }
+  return `${isVi ? "Quy trình · " : "Flow · "}${localizedBody}`;
+}
+
 function localizeNodeTitle(
   node: WhiteboardNodeItem,
   locale: "vi" | "en",
@@ -244,12 +315,12 @@ function localizeNodeTitle(
   }
 
   if (node.kind === "execution-flow") {
-    if (node.executionFlowConfig) {
-      return isVi
+    const baseTitle = node.executionFlowConfig
+      ? isVi
         ? node.executionFlowConfig.titleVi
-        : node.executionFlowConfig.titleEn;
-    }
-    return node.title || (isVi ? "Luồng thực thi" : "Execution Flow");
+        : node.executionFlowConfig.titleEn
+      : node.title;
+    return formatExecutionFlowTabTitle(baseTitle, locale);
   }
 
   if (node.kind === "genui-app") {
@@ -682,7 +753,7 @@ export function DockviewWorkspace({
     }
 
     if (tradesPanel) {
-      const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 480);
+      const totalH = Math.max(containerRef.current?.clientHeight ?? 680, 400);
       const curH =
         tradesPanel.group.element?.clientHeight ||
         tradesPanel.group.api.height ||
@@ -752,7 +823,7 @@ export function DockviewWorkspace({
       if (!tradesPanel) return;
 
       applyCoreConstraints(api);
-      const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 480);
+      const totalH = Math.max(containerRef.current?.clientHeight ?? 680, 400);
       const curH =
         tradesPanel.group.element?.clientHeight ||
         tradesPanel.group.api.height ||
@@ -803,9 +874,9 @@ export function DockviewWorkspace({
         api.clear();
         const { statsTitle, tradesTitle } = getUtilityTitles();
         const totalW = Math.max(containerRef.current?.clientWidth ?? 1120, 900);
-        const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 620);
+        const totalH = Math.max(containerRef.current?.clientHeight ?? 680, 480);
         const statsW = Math.min(340, Math.max(280, Math.round(totalW * 0.27)));
-        const tradesH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
+        const tradesH = Math.min(320, Math.max(200, Math.round(totalH * 0.34)));
 
         const currentNodes = useWorkbenchStore.getState().graph.nodes;
         let statsPanel: ReturnType<DockviewApi["addPanel"]>;
@@ -958,14 +1029,14 @@ export function DockviewWorkspace({
     if (!tradesPanel) return;
 
     applyCoreConstraints(api);
-    const totalH = Math.max(containerRef.current?.clientHeight ?? 820, 480);
+    const totalH = Math.max(containerRef.current?.clientHeight ?? 680, 400);
     const curH =
       tradesPanel.group.element?.clientHeight ||
       tradesPanel.group.api.height ||
       TRADES_COLLAPSED_HEIGHT;
     if (curH > 64) return;
 
-    const normalH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
+    const normalH = Math.min(320, Math.max(200, Math.round(totalH * 0.34)));
     const restoreH =
       lastExpandedTradesHeightRef.current > 120
         ? Math.min(lastExpandedTradesHeightRef.current, Math.round(totalH * 0.5))
@@ -973,6 +1044,33 @@ export function DockviewWorkspace({
     try {
       tradesPanel.group.api.setSize({ height: restoreH });
       setBottomSnapStage("normal");
+    } catch {
+      // Ignore if group disposed
+    }
+  }, [applyCoreConstraints]);
+
+  const handleCollapseBottomPane = useCallback(() => {
+    const api = apiRef.current;
+    if (!api) return;
+    const tradesPanel = api.getPanel(CORE_TRADES_ID);
+    if (!tradesPanel) return;
+
+    applyCoreConstraints(api);
+    const totalH = Math.max(containerRef.current?.clientHeight ?? 680, 400);
+    const curH =
+      tradesPanel.group.element?.clientHeight ||
+      tradesPanel.group.api.height ||
+      220;
+    if (curH <= 64) return;
+    if (curH > 85) {
+      lastExpandedTradesHeightRef.current = Math.min(
+        Math.max(curH, 180),
+        Math.round(totalH * 0.55)
+      );
+    }
+    try {
+      tradesPanel.group.api.setSize({ height: TRADES_COLLAPSED_HEIGHT });
+      setBottomSnapStage("compact");
     } catch {
       // Ignore if group disposed
     }
@@ -998,7 +1096,7 @@ export function DockviewWorkspace({
         if (isCorePanelId(id)) {
           return new CoreLockedTab();
         }
-        return new DefaultTab();
+        return new LocalizedDefaultTab(() => localeRef.current);
       },
       createLeftHeaderActionComponent: (group) => {
         headerActionSeqRef.current += 1;
@@ -1148,6 +1246,10 @@ export function DockviewWorkspace({
     };
 
     restoreOrBuild(readDockLayoutV3());
+    if (el.clientWidth > 0 && el.clientHeight > 0) {
+      api.layout(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
+      syncGroupHeaderState(api);
+    }
 
     // Debounced layout persistence to daneon_dock_layout_v3 + Zustand
     const layoutDisp = api.onDidLayoutChange(() => {
@@ -1257,12 +1359,11 @@ export function DockviewWorkspace({
       }
     });
 
-    // Ensure clean rAF-scheduled layout reflow when container resizes (zero ResizeObserver loop errors)
+    // Ensure clean rAF-scheduled layout reflow when container or window resizes (zero ResizeObserver loop errors)
     let resizeRafId: number | null = null;
-    const ro = new ResizeObserver((entries) => {
-      const last = entries[entries.length - 1];
-      if (!last) return;
-      const { width, height } = last.contentRect;
+    const scheduleLayout = (rawW: number, rawH: number) => {
+      const width = Math.floor(rawW);
+      const height = Math.floor(rawH);
       if (width <= 0 || height <= 0) return;
       if (resizeRafId !== null) {
         cancelAnimationFrame(resizeRafId);
@@ -1273,8 +1374,17 @@ export function DockviewWorkspace({
         api.layout(width, height);
         syncGroupHeaderState(api);
       });
+    };
+    const ro = new ResizeObserver((entries) => {
+      const last = entries[entries.length - 1];
+      if (!last) return;
+      scheduleLayout(last.contentRect.width, last.contentRect.height);
     });
     ro.observe(el);
+    const handleWindowResize = () => {
+      scheduleLayout(el.clientWidth, el.clientHeight);
+    };
+    window.addEventListener("resize", handleWindowResize);
 
     const handle: DockviewWorkspaceHandle = {
       getLayoutJson: () => {
@@ -1318,6 +1428,7 @@ export function DockviewWorkspace({
         cancelAnimationFrame(resizeRafId);
       }
       el.removeEventListener("pointerdown", handleSashPointerDown, true);
+      window.removeEventListener("resize", handleWindowResize);
       onHandleReadyRef.current?.(null);
       ro.disconnect();
       layoutDisp.dispose();
@@ -1352,6 +1463,17 @@ export function DockviewWorkspace({
       if (panel && panel.title !== nextTitle) {
         panel.api.setTitle(nextTitle);
       }
+    }
+    const container = containerRef.current;
+    if (container) {
+      container.querySelectorAll<HTMLElement>(".dv-default-tab").forEach((tabEl) => {
+        const actionEl = tabEl.querySelector<HTMLElement>(".dv-default-tab-action");
+        if (!actionEl) return;
+        const titleText =
+          tabEl.querySelector<HTMLElement>(".dv-default-tab-content")?.textContent ??
+          "";
+        actionEl.setAttribute("aria-label", formatCloseTabAriaLabel(titleText, locale));
+      });
     }
   }, [locale, graph.nodes, poolsByAddress, getUtilityTitles]);
 
@@ -1561,6 +1683,7 @@ export function DockviewWorkspace({
             snapStage={bottomSnapStage}
             onSnap={handleSnapBottomPane}
             onExpandRequest={handleExpandBottomPane}
+            onCollapseRequest={handleCollapseBottomPane}
           />
         </div>
       );

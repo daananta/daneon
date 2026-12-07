@@ -675,3 +675,70 @@ details.daneon-disclosure:not([open])::details-content {
     }
   }
 }
+
+/* Native <progress> bar for Stage 2 Connected Pipeline (Modern Web Guidance compliant) */
+progress.daneon-progress {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  block-size: 4px;
+  border: 0 solid transparent;
+  border-radius: 9999px;
+  overflow: clip;
+  background-color: var(--surface-3);
+}
+
+progress.daneon-progress::-webkit-progress-bar {
+  background-color: var(--surface-3);
+  border-radius: 9999px;
+}
+
+progress.daneon-progress::-webkit-progress-value {
+  background: linear-gradient(90deg, var(--accent-solid), var(--up));
+  border-radius: 9999px;
+  transition: inline-size 220ms ease, width 220ms ease;
+}
+
+progress.daneon-progress::-moz-progress-bar {
+  background: linear-gradient(90deg, var(--accent-solid), var(--up));
+  border-radius: 9999px;
+  transition: inline-size 220ms ease, width 220ms ease;
+}
+
+/* Stage 2 Flowchart Active Running Connector Wire */
+@keyframes daneon-flow-down {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 0 12px;
+  }
+}
+
+.daneon-connector-active {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    var(--accent) 0 6px,
+    transparent 6px 12px
+  );
+  background-size: 2px 12px;
+  background-repeat: repeat-y;
+  animation: daneon-flow-down 560ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.daneon-progress::-webkit-progress-value {
+    transition: none;
+  }
+
+  progress.daneon-progress::-moz-progress-bar {
+    transition: none;
+  }
+
+  .daneon-connector-active {
+    animation: none;
+    background-image: none;
+    background-color: var(--accent);
+  }
+}

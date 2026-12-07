@@ -650,12 +650,12 @@ export function NewTabPanel({
                   icon: Wallet,
                   title: walletAddress
                     ? t(
-                        `Phẫu thuật ví (${shortenSolanaAddress(walletAddress)})`,
-                        `Wallet Surgery (${shortenSolanaAddress(walletAddress)})`
+                        `Kiểm toán ví (${shortenSolanaAddress(walletAddress)})`,
+                        `Wallet Audit (${shortenSolanaAddress(walletAddress)})`
                       )
                     : t(
-                        "Phẫu thuật & tái cân bằng ví",
-                        "Wallet Surgery & Rebalance"
+                        "Kiểm toán & tái cân bằng ví",
+                        "Wallet Audit & Rebalance"
                       ),
                   subtitle: t(
                     "Token-2022 · Trước → Sau",
@@ -663,11 +663,11 @@ export function NewTabPanel({
                   ),
                   prompt: walletAddress
                     ? t(
-                        `Phẫu thuật ví thật ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC`,
+                        `Kiểm toán & tái cân bằng ví thật ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC`,
                         `Run Wallet Surgery on ${walletAddress}: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC`
                       )
                     : t(
-                        "Phẫu thuật ví thật toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC",
+                        "Kiểm toán & tái cân bằng ví thật toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC",
                         "Run Wallet Surgery on toly.sol: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC"
                       ),
                 },

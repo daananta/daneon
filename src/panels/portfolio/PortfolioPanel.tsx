@@ -114,7 +114,7 @@ function groupLabel(group: PortfolioAssetGroup, isVi: boolean): string {
 }
 
 function groupShortTag(group: PortfolioAssetGroup): string {
-  if (group === "stable") return "Stable";
+  if (group === "stable") return "Stablecoin";
   if (group === "rwa") return "RWA";
   return "Crypto";
 }
@@ -272,6 +272,11 @@ export function PortfolioPanel({
     );
   };
 
+  const poolsByAddress = useMemo(
+    () => new Map(pools.map((p) => [p.address, p])),
+    [pools]
+  );
+
   const poolAddressByMint = useMemo(() => {
     const map: Record<string, string> = {};
     for (const p of pools) {
@@ -282,7 +287,7 @@ export function PortfolioPanel({
     return map;
   }, [pools]);
 
-  // Subscribe to live-tick-hub for ALL held tokens (Demo + Live) so prices & PnL tick live!
+  // Subscribe to live-tick-hub for ALL held tokens (Demo + Live) & tracked strategy reference pools so prices & PnL tick live!
   const liveEntries = useMemo(() => {
     const seen = new Set<string>();
     const list: Array<{ mint: string; poolAddress?: string }> = [];
@@ -304,8 +309,25 @@ export function PortfolioPanel({
         }
       }
     }
+    for (const run of filteredStrategyRuns) {
+      const refPool = run.poolAddress ? poolsByAddress.get(run.poolAddress) : undefined;
+      const trackMint = refPool?.baseMint || run.baseMint;
+      if (trackMint && trackMint !== PORTFOLIO_USDC_MINT && !seen.has(trackMint)) {
+        seen.add(trackMint);
+        list.push({
+          mint: trackMint,
+          poolAddress: refPool?.address || run.poolAddress || poolAddressByMint[trackMint],
+        });
+      }
+    }
     return list;
-  }, [paperWallet.positions, walletPortfolio?.holdings, poolAddressByMint]);
+  }, [
+    paperWallet.positions,
+    walletPortfolio?.holdings,
+    filteredStrategyRuns,
+    poolsByAddress,
+    poolAddressByMint,
+  ]);
 
   const liveTickPrices = useLiveMintPrices(liveEntries);
 
@@ -352,7 +374,7 @@ export function PortfolioPanel({
       .join(", ");
     const baselineLabel = formatUsdCompact(snapshot.baselineUsdc ?? INITIAL_PAPER_USDC);
     const prompt = isVi
-      ? `Phẫu thuật Ví Demo (${baselineLabel}): tổng tài sản ${formatUsdExact(snapshot.totalEquityUsd)} (${breakdownText}). Kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng cú sập -30% cùng thanh trượt tái cân bằng Trước → Sau với Vàng PAXG + USDC.`
+      ? `Kiểm toán & tái cân bằng Ví Demo (${baselineLabel}): tổng tài sản ${formatUsdExact(snapshot.totalEquityUsd)} (${breakdownText}). Kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng cú sập -30% cùng thanh trượt tái cân bằng Trước → Sau với Vàng PAXG + USDC.`
       : `Run Wallet Surgery on Demo Wallet (${baselineLabel}): total equity ${formatUsdExact(snapshot.totalEquityUsd)} (${breakdownText}). Audit Token-2022 flags, live Jupiter exit slippage, and simulate a -30% crash with Before → After PAXG Gold + USDC rebalance sliders.`;
     onRunAiPrompt(prompt);
   };
@@ -549,7 +571,7 @@ export function PortfolioPanel({
   return (
     <div
       data-testid="portfolio-panel"
-      className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
+      className="@container flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
     >
       {/* Top Header Bar */}
       <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/80 px-3 py-1">
@@ -629,19 +651,19 @@ export function PortfolioPanel({
             <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden @2xl:inline">
               {t(
-                "Phẫu thuật & Tái cân bằng danh mục bằng AI",
-                "AI Portfolio Surgery & Rebalance"
+                "Kiểm toán & Tái cân bằng danh mục bằng AI",
+                "AI Portfolio Audit & Rebalance"
               )}
             </span>
             <span className="@2xl:hidden">
-              {t("Phẫu thuật AI", "AI Surgery")}
+              {t("Kiểm toán AI", "AI Audit")}
             </span>
           </button>
         </div>
       </div>
 
       {/* Main Scrollable Body */}
-      <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto px-3 pt-3 pb-10">
         {showLiveEmptyState ? (
           <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-3 rounded-[var(--radius-panel)] border border-border bg-surface-0 p-6 text-center">
             <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-accent/30 bg-accent/10 text-accent">
@@ -653,8 +675,8 @@ export function PortfolioPanel({
               </h3>
               <p className="text-xs leading-relaxed text-zinc-400">
                 {t(
-                  "Kết nối Phantom / Solflare hoặc chọn ví watch-only (như toly.sol) để xem phân bổ tài sản on-chain và chạy phẫu thuật rủi ro bằng AI.",
-                  "Connect Phantom / Solflare or inspect a watch-only mainnet address (like toly.sol) to visualize live allocation and run AI risk surgery."
+                  "Kết nối Phantom / Solflare hoặc chọn ví chỉ xem (như toly.sol) để xem phân bổ tài sản on-chain và chạy kiểm toán rủi ro bằng AI.",
+                  "Connect Phantom / Solflare or inspect a watch-only mainnet address (like toly.sol) to visualize live allocation and run AI risk audit."
                 )}
               </p>
             </div>
@@ -677,11 +699,11 @@ export function PortfolioPanel({
             </div>
           </div>
         ) : (
-          <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 pb-8">
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 pb-10">
             {/* Row 1: 4 Overview KPI Cards */}
             <div
               data-testid="portfolio-kpi-grid"
-              className="grid grid-cols-2 gap-2.5 @xl:grid-cols-4"
+              className="grid shrink-0 grid-cols-2 gap-2.5 @xl:grid-cols-4"
             >
               {/* KPI 1: Total Equity */}
               <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
@@ -780,7 +802,7 @@ export function PortfolioPanel({
                   {sourceMode === "demo" &&
                   snapshot.stableUsd - snapshot.availableUsdcUsd > 0.01
                     ? t(
-                        `Tổng stable: ${formatUsdExact(snapshot.stableUsd)}`,
+                        `Tổng Stablecoin: ${formatUsdExact(snapshot.stableUsd)}`,
                         `Total stables: ${formatUsdExact(snapshot.stableUsd)}`
                       )
                     : t("Đệm thanh khoản & phòng thủ", "Dry powder & cash buffer")}
@@ -816,7 +838,7 @@ export function PortfolioPanel({
             </div>
 
             {/* Row 2: Visual Asset Allocation (Donut Chart + Group Stacked Bar) */}
-            <div className="grid grid-cols-1 gap-3 @4xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+            <div className="grid shrink-0 grid-cols-1 gap-3 @4xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
               {/* Left: Asset Allocation Donut Chart + Exact % Legend */}
               <div
                 data-testid="portfolio-donut-card"
@@ -950,7 +972,7 @@ export function PortfolioPanel({
                       {t("Phân nhóm tài sản", "Asset Class Breakdown")}
                     </span>
                     <span className="font-mono text-[10.5px] text-zinc-400">
-                      Stable · Crypto · RWA
+                      Stablecoin · Crypto · RWA
                     </span>
                   </div>
 
@@ -1044,7 +1066,7 @@ export function PortfolioPanel({
             {/* Row 3: Detailed Positions Table */}
             <div
               data-testid="portfolio-positions-table"
-              className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+              className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
             >
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
                 <span className="text-xs font-semibold text-zinc-100">
@@ -1185,7 +1207,7 @@ export function PortfolioPanel({
                                   className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
                                 >
                                   <BarChart2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                  <span>{t("Chart", "Chart")}</span>
+                                  <span>{t("Biểu đồ", "Chart")}</span>
                                 </button>
                               )}
                               {row.canSellDemo && (
@@ -1216,9 +1238,9 @@ export function PortfolioPanel({
             {filteredStrategyRuns.length > 0 && (
               <div
                 data-testid="portfolio-strategy-workflows"
-                className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+                className="shrink-0 rounded-[var(--radius-panel)] border border-border bg-surface-0"
               >
-                <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
+                <div className="flex items-center justify-between gap-2 rounded-t-[calc(var(--radius-panel)-1px)] border-b border-border bg-surface-2 px-3 py-2">
                   <div className="flex items-center gap-1.5">
                     <Workflow className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
                     <span className="text-xs font-semibold text-zinc-100">
@@ -1237,7 +1259,57 @@ export function PortfolioPanel({
 
                 <div className="divide-y divide-border">
                   {filteredStrategyRuns.map((run) => {
-                    const livePrice = livePricesByMint[run.baseMint] ?? run.entryPriceUsd;
+                    // Resolve the ACTUAL tracked reference pool & price symbol so we NEVER mislabel SOL's price as jitoSOL!
+                    const refPoolByAddr = run.poolAddress
+                      ? poolsByAddress.get(run.poolAddress)
+                      : undefined;
+                    const refPoolByMint = pools.find(
+                      (p) => p.baseMint === run.baseMint
+                    );
+                    const solPool = pools.find(
+                      (p) => p.baseMint === PORTFOLIO_SOL_MINT
+                    );
+                    const solLivePrice =
+                      livePricesByMint[PORTFOLIO_SOL_MINT] ?? solPool?.priceUsd ?? 0;
+                    const upperRunSym = (run.baseSymbol || "").trim().toUpperCase();
+                    const isLstSymbol =
+                      upperRunSym === "JITOSOL" ||
+                      upperRunSym === "MSOL" ||
+                      upperRunSym === "BSOL";
+                    const entryMatchesSolSpot =
+                      solLivePrice > 0 &&
+                      run.entryPriceUsd > 0 &&
+                      Math.abs(run.entryPriceUsd - solLivePrice) / solLivePrice <= 0.08;
+
+                    let trackedPriceLabel: string;
+                    let livePrice: number;
+                    if (refPoolByAddr) {
+                      trackedPriceLabel = `${refPoolByAddr.baseSymbol}/${refPoolByAddr.quoteSymbol}`;
+                      livePrice =
+                        livePricesByMint[refPoolByAddr.baseMint] ??
+                        (refPoolByAddr.priceUsd > 0
+                          ? refPoolByAddr.priceUsd
+                          : run.entryPriceUsd);
+                    } else if (
+                      run.baseMint === PORTFOLIO_SOL_MINT ||
+                      (isLstSymbol && entryMatchesSolSpot)
+                    ) {
+                      trackedPriceLabel = "SOL/USDC";
+                      livePrice =
+                        solLivePrice > 0 ? solLivePrice : run.entryPriceUsd;
+                    } else if (refPoolByMint) {
+                      trackedPriceLabel = `${refPoolByMint.baseSymbol}/${refPoolByMint.quoteSymbol}`;
+                      livePrice =
+                        livePricesByMint[refPoolByMint.baseMint] ??
+                        (refPoolByMint.priceUsd > 0
+                          ? refPoolByMint.priceUsd
+                          : run.entryPriceUsd);
+                    } else {
+                      trackedPriceLabel = run.baseSymbol || "SOL/USDC";
+                      livePrice =
+                        livePricesByMint[run.baseMint] ?? run.entryPriceUsd;
+                    }
+
                     const liveStatus = computeStrategyRunLiveStatus(run, livePrice);
                     const linkedNodeExists = Boolean(
                       run.sourceGenUiNodeId &&
@@ -1270,7 +1342,7 @@ export function PortfolioPanel({
                       <div
                         key={run.id}
                         data-testid={`portfolio-workflow-run-${run.id}`}
-                        className="flex flex-col gap-2 px-3 py-2.5 text-[11px]"
+                        className="flex flex-col gap-2.5 px-3 py-3 text-[11px]"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1305,9 +1377,12 @@ export function PortfolioPanel({
                             )}
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <span className="font-mono tabular-nums text-zinc-300">
-                              {formatUsdExact(run.capitalUsd)} · {run.baseSymbol}{" "}
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            <span
+                              data-testid={`portfolio-workflow-price-${run.id}`}
+                              className="font-mono tabular-nums text-zinc-300"
+                            >
+                              {formatUsdExact(run.capitalUsd)} · {trackedPriceLabel}{" "}
                               {formatTokenPrice(liveStatus.livePriceUsd)} (
                               <span
                                 className={
@@ -1350,7 +1425,7 @@ export function PortfolioPanel({
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
                           {run.steps.map((st) => {
                             const pillClass =
                               st.state === "executed"
@@ -1363,16 +1438,16 @@ export function PortfolioPanel({
                             return (
                               <span
                                 key={st.stepId}
-                                className={`inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] ${pillClass}`}
+                                className={`inline-flex max-w-full items-center gap-1 rounded-[3px] border px-2 py-0.5 font-mono text-[10.5px] leading-snug ${pillClass}`}
                               >
-                                <span>
+                                <span className="shrink-0">
                                   {st.state === "executed"
                                     ? "✓"
                                     : st.state === "blocked"
                                       ? "✗"
                                       : "•"}
                                 </span>
-                                <span>
+                                <span className="break-words">
                                   {st.stepNumber}. {isVi ? st.titleVi : st.titleEn}
                                 </span>
                               </span>
@@ -1389,7 +1464,7 @@ export function PortfolioPanel({
             {/* Row 4: Recent Order History */}
             <div
               data-testid="portfolio-order-history"
-              className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+              className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
             >
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
                 <span className="text-xs font-semibold text-zinc-100">
@@ -1404,7 +1479,7 @@ export function PortfolioPanel({
                   <div className="flex items-center gap-2">
                     <span className="hidden font-mono text-[10.5px] text-zinc-400 @[560px]:inline">
                       {t(
-                        "Jupiter · Mô phỏng Mainnet (Dry-Run)",
+                        "Jupiter · Mô phỏng Mainnet (Kiểm tra thử)",
                         "Jupiter · Simulated Mainnet Dry-Run"
                       )}
                     </span>

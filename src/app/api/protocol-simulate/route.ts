@@ -764,10 +764,18 @@ export async function POST(request: NextRequest) {
     userPublicKey,
   } = data;
   const { inputMint, outputMint } = resolveEffectiveMints(data);
-  const outSymbol =
+  const rawOutSymbol =
     data.outputSymbol ||
     KNOWN_MINT_SYMBOLS[outputMint] ||
     (protocol === "jito" ? "JitoSOL" : "TOKEN");
+  const outSymbol =
+    protocol === "orca" || protocol === "raydium" || protocol === "meteora"
+      ? rawOutSymbol.includes("/")
+        ? rawOutSymbol.split("/")[0].trim() || KNOWN_MINT_SYMBOLS[outputMint] || "SOL"
+        : /\blp\b/i.test(rawOutSymbol)
+          ? KNOWN_MINT_SYMBOLS[outputMint] || "SOL"
+          : rawOutSymbol
+      : rawOutSymbol;
   const protocolLabel = PROTOCOL_LABELS[protocol];
   const deepLink = buildProtocolDeepLink(protocol, {
     inputMint,
@@ -876,17 +884,36 @@ export async function POST(request: NextRequest) {
       const ok = auditVerdict.level !== "danger";
       const headlineVi = formatPreTradeVerdictHeadline(auditVerdict, true);
       const headlineEn = formatPreTradeVerdictHeadline(auditVerdict, false);
+      const flaggedChecks = auditVerdict.checks.filter(
+        (c) => c.status === "fail" || c.status === "warn"
+      );
+      const flaggedDetailVi = flaggedChecks
+        .slice(0, 2)
+        .map((c) => `${c.labelVi}: ${c.detailVi}`)
+        .join(" · ");
+      const flaggedDetailEn = flaggedChecks
+        .slice(0, 2)
+        .map((c) => `${c.labelEn}: ${c.detailEn}`)
+        .join(" · ");
       const warningVi =
         auditVerdict.level === "danger"
-          ? `${headlineVi}: Không đạt ${auditVerdict.failedCount}/${auditVerdict.totalCount} kiểm tra on-chain.`
+          ? flaggedDetailVi
+            ? `${headlineVi} · ${flaggedDetailVi}`
+            : `${headlineVi}: Không đạt ${auditVerdict.failedCount}/${auditVerdict.totalCount} kiểm tra on-chain.`
           : auditVerdict.level === "caution"
-            ? `${headlineVi}: Cần cân nhắc trước khi vào lệnh.`
+            ? flaggedDetailVi
+              ? `${headlineVi} · ${flaggedDetailVi}`
+              : `${headlineVi}: Cần kiểm tra kỹ các cảnh báo trước khi thực thi.`
             : null;
       const warningEn =
         auditVerdict.level === "danger"
-          ? `${headlineEn}: Failed ${auditVerdict.failedCount}/${auditVerdict.totalCount} on-chain checks.`
+          ? flaggedDetailEn
+            ? `${headlineEn} · ${flaggedDetailEn}`
+            : `${headlineEn}: Failed ${auditVerdict.failedCount}/${auditVerdict.totalCount} on-chain checks.`
           : auditVerdict.level === "caution"
-            ? `${headlineEn}: Review warnings before entry.`
+            ? flaggedDetailEn
+              ? `${headlineEn} · ${flaggedDetailEn}`
+              : `${headlineEn}: Review flagged warnings before execution.`
             : null;
 
       const payload: ProtocolSimulateResponse = {
@@ -895,8 +922,8 @@ export async function POST(request: NextRequest) {
         protocolLabel,
         slot: onChain.slot,
         unitsConsumed: null,
-        priceImpactPct: jupiterImpactPct,
-        outAmountUi: jupRes?.quote?.outAmountUi ?? null,
+        priceImpactPct: null,
+        outAmountUi: null,
         outSymbol,
         routeLabels: jupRes?.quote?.dexLabels ?? [],
         programsInvoked: [],
@@ -1013,6 +1040,15 @@ export async function POST(request: NextRequest) {
       const impactSuffixEn =
         sim.priceImpactPct !== null ? ` · ${sim.priceImpactPct.toFixed(2)}% impact` : "";
 
+      const dryRunLogs = dryRunQuoteVerified
+        ? [
+            "[DaNeon] Live Jupiter v6 quote verified; public dry-run signer has 0 balance (connect funded wallet for full BPF transfer).",
+            ...sim.logs.filter(
+              (line) => !/failed:\s*custom program error:\s*0x1788/i.test(line)
+            ),
+          ]
+        : sim.logs;
+
       const payload: ProtocolSimulateResponse = {
         ok: effectiveOk,
         protocol,
@@ -1026,7 +1062,7 @@ export async function POST(request: NextRequest) {
         routeLabels: sim.routeLabels,
         programsInvoked: sim.programsInvoked,
         verificationScope: "bpf-tx-simulation",
-        logs: sim.logs,
+        logs: dryRunLogs,
         verifiedProgramId: PROTOCOL_PROGRAM_IDS.jupiter.programId,
         verifiedProgramName: PROTOCOL_PROGRAM_IDS.jupiter.label,
         summaryVi: effectiveOk
@@ -1139,6 +1175,24 @@ export async function POST(request: NextRequest) {
       // Strictly report ONLY BPF CPI programs actually invoked by simulateTransaction (never inject unexecuted LP CPIs!)
       const actualProgramsInvoked = baseLegSim?.programsInvoked ?? [];
 
+      const lpDryRunVerified =
+        baseLegSim !== null &&
+        !baseLegSim.ok &&
+        isExpectedPublicDryRunQuoteVerified({
+          simulationMode,
+          ok: baseLegSim.ok,
+          outAmountUi: baseLegSim.outAmountUi,
+          errSummary: baseLegSim.errSummary,
+        });
+      const lpLogs = lpDryRunVerified
+        ? [
+            "[DaNeon] Live Jupiter v6 quote and on-chain pool verified; public dry-run signer has 0 balance for BPF transfer.",
+            ...(baseLegSim?.logs ?? []).filter(
+              (line) => !/failed:\s*custom program error:\s*0x1788/i.test(line)
+            ),
+          ]
+        : (baseLegSim?.logs ?? []);
+
       const payload: ProtocolSimulateResponse = {
         ok,
         protocol,
@@ -1146,7 +1200,9 @@ export async function POST(request: NextRequest) {
         slot: baseLegSim?.slot ?? accountCheck.slot,
         unitsConsumed: baseLegSim?.unitsConsumed ?? null,
         priceImpactPct: baseLegSim?.priceImpactPct ?? null,
-        outAmountUi: baseLegSim?.outAmountUi ?? null,
+        outAmountUi: lpDepositSplit
+          ? lpDepositSplit.baseTokenAmount
+          : (baseLegSim?.outAmountUi ?? null),
         outSymbol,
         routeLabels: baseLegSim?.routeLabels ?? [],
         programsInvoked: actualProgramsInvoked,
@@ -1160,7 +1216,7 @@ export async function POST(request: NextRequest) {
         ],
         verificationScope:
           baseLegSim === null ? "account-verify-only" : "account-verify-plus-swap-sim",
-        logs: baseLegSim?.logs ?? [],
+        logs: lpLogs,
         verifiedProgramId,
         verifiedProgramName,
         summaryVi: lpDepositSplit
@@ -1236,6 +1292,23 @@ export async function POST(request: NextRequest) {
           : targetSymbol;
       const inSymbol = KNOWN_MINT_SYMBOLS[inputMint] ?? "USDC";
 
+      const jitoDryRunNote =
+        !sim.ok &&
+        isExpectedPublicDryRunQuoteVerified({
+          simulationMode,
+          ok: sim.ok,
+          outAmountUi: sim.outAmountUi,
+          errSummary: sim.errSummary,
+        });
+      const jitoLogs = jitoDryRunNote
+        ? [
+            "[DaNeon] Live Jupiter v6 quote and Jito Stake Pool verified; public dry-run signer has 0 balance for BPF transfer.",
+            ...sim.logs.filter(
+              (line) => !/failed:\s*custom program error:\s*0x1788/i.test(line)
+            ),
+          ]
+        : sim.logs;
+
       const payload: ProtocolSimulateResponse = {
         ok,
         protocol,
@@ -1257,7 +1330,7 @@ export async function POST(request: NextRequest) {
           },
         ],
         verificationScope: "account-verify-plus-swap-sim",
-        logs: sim.logs,
+        logs: jitoLogs,
         verifiedProgramId: PROTOCOL_PROGRAM_IDS.jito.programId,
         verifiedProgramName: PROTOCOL_PROGRAM_IDS.jito.label,
         summaryVi: `Xác minh program Jito Stake Pool (getAccountInfo) + mô phỏng swap Jupiter Mainnet: $${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}.`,

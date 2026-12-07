@@ -270,7 +270,7 @@ export function DemoPortfolioMini({
                         </span>
                         <span className="font-sans text-accent">
                           {t(
-                            "Mô phỏng Mainnet (Dry-Run)",
+                            "Mô phỏng Mainnet (Kiểm tra thử)",
                             "Simulated Mainnet Dry-Run",
                           )}
                         </span>

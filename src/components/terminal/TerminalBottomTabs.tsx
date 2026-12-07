@@ -56,6 +56,7 @@ export interface TerminalBottomTabsProps {
   snapStage?: "compact" | "normal" | "tall";
   onSnap?: () => void;
   onExpandRequest?: () => void;
+  onCollapseRequest?: () => void;
 }
 
 type BottomTabKey = "transactions" | "holders" | "pools";
@@ -218,6 +219,7 @@ export function TerminalBottomTabs({
   snapStage = "normal",
   onSnap,
   onExpandRequest,
+  onCollapseRequest,
 }: TerminalBottomTabsProps) {
   const { locale, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<BottomTabKey>("transactions");
@@ -715,11 +717,20 @@ export function TerminalBottomTabs({
                 role="tab"
                 aria-selected={active}
                 onClick={() => {
-                  setActiveTab(key);
                   if (collapsed) {
+                    setActiveTab(key);
                     onExpandRequest?.();
+                  } else if (activeTab === key && onCollapseRequest) {
+                    onCollapseRequest();
+                  } else {
+                    setActiveTab(key);
                   }
                 }}
+                title={
+                  active && onCollapseRequest
+                    ? t("Nhấn lần nữa để thu gọn", "Click again to collapse")
+                    : undefined
+                }
                 className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
                   active
                     ? "bg-accent-solid font-semibold text-white"

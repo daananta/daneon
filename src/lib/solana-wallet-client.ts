@@ -222,7 +222,7 @@ export function buildWalletSurgeryPrompt(
   if (locale === "en") {
     return `Run Wallet Surgery on ${displayLabel} (${cleanAddr}): audit Token-2022 bytecode flags, live Jupiter exit slippage, and build a Before → After rebalance simulator with PAXG Gold + USDC.`;
   }
-  return `Phẫu thuật ví thật ${displayLabel} (${cleanAddr}): kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC.`;
+  return `Kiểm toán & tái cân bằng ví thật ${displayLabel} (${cleanAddr}): kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC.`;
 }
 
 export function buildDemoWalletPortfolioSnapshot(

@@ -5,10 +5,11 @@ import { VersionedTransaction } from "@solana/web3.js";
 import {
   AlertTriangle,
   ArrowLeft,
-  ArrowRight,
   ArrowRightLeft,
   CheckCircle2,
+  ChevronDown,
   Circle,
+  CornerDownRight,
   ExternalLink,
   FlaskConical,
   Layers,
@@ -204,6 +205,268 @@ function suggestDemoTopUpTarget(requiredUsd: number): number {
   return Math.ceil(requiredUsd / 10_000) * 10_000;
 }
 
+function cleanLpBaseSymbol(symbol: string | null | undefined, fallback = "SOL"): string {
+  const raw = (symbol ?? "").trim();
+  if (!raw) return fallback;
+  if (raw.includes("/")) return raw.split("/")[0].trim() || fallback;
+  return raw;
+}
+
+function findMatchingStrategyRun(
+  runs: StrategyRunRecord[],
+  config: ExecutionFlowConfig,
+): StrategyRunRecord | null {
+  if (!config.sourceGenUiNodeId) return null;
+  const stepIds = new Set(config.steps.map((s) => s.id));
+  return (
+    runs.find(
+      (r) =>
+        r.sourceGenUiNodeId === config.sourceGenUiNodeId &&
+        r.status !== "closed" &&
+        r.steps.length > 0 &&
+        r.steps.some((s) => stepIds.has(s.stepId))
+    ) ?? null
+  );
+}
+
+function buildHydratedStepStatesFromRun(
+  run: StrategyRunRecord | null,
+  steps: ExecutionStepSpec[],
+): Record<string, StepRunState> {
+  if (!run) return {};
+  const validIds = new Set(steps.map((s) => s.id));
+  const out: Record<string, StepRunState> = {};
+  for (const rec of run.steps) {
+    if (!validIds.has(rec.stepId)) continue;
+    const status: StepRunStatus =
+      rec.state === "executed"
+        ? "executed"
+        : rec.state === "simulated"
+          ? "ok"
+          : rec.state === "blocked"
+            ? "blocked"
+            : rec.state === "error"
+              ? "error"
+              : "idle";
+    if (status === "idle") continue;
+    out[rec.stepId] = {
+      status,
+      executedAmountUsd: rec.amountUsd,
+      txSignature: rec.txSignature,
+      executedSummaryVi: rec.summaryVi,
+      executedSummaryEn: rec.summaryEn,
+      ...(rec.outAmountUi !== undefined || rec.slot !== undefined
+        ? {
+            response: {
+              ok: status === "executed" || status === "ok",
+              protocol: rec.protocol,
+              protocolLabel: PROTOCOL_DISPLAY_LABELS[rec.protocol],
+              slot: rec.slot ?? null,
+              unitsConsumed: rec.unitsConsumed ?? null,
+              priceImpactPct: rec.priceImpactPct ?? null,
+              outAmountUi: rec.outAmountUi ?? null,
+              outSymbol: rec.outputSymbol,
+              routeLabels: [],
+              programsInvoked: [],
+              logs: [],
+              verifiedProgramId: null,
+              verifiedProgramName: PROTOCOL_DISPLAY_LABELS[rec.protocol],
+              summaryVi: rec.summaryVi ?? "",
+              summaryEn: rec.summaryEn ?? "",
+              warningVi: null,
+              warningEn: null,
+              deepLinkUrl: "",
+              deepLinkLabel: PROTOCOL_DISPLAY_LABELS[rec.protocol],
+              solscanUrl: "https://solscan.io",
+              latencyMs: 0,
+              simulationMode: "rpc-verify",
+              simulatedSigner: "",
+              rpcEndpointLabel: "restored",
+            },
+          }
+        : {}),
+    };
+  }
+  return out;
+}
+
+function formatRangeCompact(live: {
+  rangePct?: number;
+  lowerRangePct?: number;
+  upperRangePct?: number;
+}): string | null {
+  if (
+    live.lowerRangePct !== undefined &&
+    live.upperRangePct !== undefined &&
+    Math.abs(live.lowerRangePct - live.upperRangePct) > 0.05
+  ) {
+    return `-${live.lowerRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%/+${live.upperRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`;
+  }
+  if (live.rangePct !== undefined) {
+    return `±${live.rangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`;
+  }
+  return null;
+}
+
+function buildEdgeHandoffLabel(params: {
+  currStep: ExecutionStepSpec;
+  currLive: {
+    amountUsd: number;
+    tokenAmountUi?: number;
+    tokenAmountUnit?: string;
+    rangePct?: number;
+    lowerRangePct?: number;
+    upperRangePct?: number;
+  };
+  currState: StepRunState;
+  nextStep: ExecutionStepSpec;
+  nextLive: {
+    amountUsd: number;
+    tokenAmountUi?: number;
+    tokenAmountUnit?: string;
+    rangePct?: number;
+    lowerRangePct?: number;
+    upperRangePct?: number;
+  };
+  nextState?: StepRunState;
+  availableBorrowedForLpUsd?: number;
+  nextDisplayNum: number;
+  isVi: boolean;
+}): string {
+  const {
+    currStep,
+    currLive,
+    currState,
+    nextStep,
+    nextLive,
+    nextState,
+    availableBorrowedForLpUsd,
+    nextDisplayNum,
+    isVi,
+  } = params;
+  const currUsdStr = `$${Math.round(currLive.amountUsd).toLocaleString("en-US")}`;
+  const nextQty = nextLive.tokenAmountUi ?? nextStep.tokenAmountUi;
+  const nextUnit = nextLive.tokenAmountUnit ?? nextStep.tokenAmountUnit;
+  const currQty = currLive.tokenAmountUi ?? currStep.tokenAmountUi;
+  const currUnit = currLive.tokenAmountUnit ?? currStep.tokenAmountUnit;
+  const simOut = currState.response?.outAmountUi;
+  const simOutSym = cleanLpBaseSymbol(
+    currState.response?.outSymbol ?? currStep.outputSymbol,
+    currStep.outputSymbol
+  );
+
+  // Edge 1: Solana RPC Safety Gate -> Next Step
+  if (currStep.protocol === "solana-audit") {
+    const passed =
+      currState.status === "executed" || currState.status === "ok";
+    if (nextQty && nextQty > 0 && nextUnit) {
+      const qtyStr = nextQty.toLocaleString("en-US", { maximumFractionDigits: 4 });
+      return passed
+        ? isVi
+          ? `✓ Cổng an toàn · Mở khóa ${qtyStr} ${nextUnit}`
+          : `✓ Safety Gate Passed · Unlock ${qtyStr} ${nextUnit}`
+        : isVi
+          ? `Cổng an toàn → ${qtyStr} ${nextUnit} (~$${Math.round(nextLive.amountUsd).toLocaleString("en-US")})`
+          : `Safety Gate → ${qtyStr} ${nextUnit} (~$${Math.round(nextLive.amountUsd).toLocaleString("en-US")})`;
+    }
+    return passed
+      ? isVi
+        ? "✓ Cổng an toàn · Sẵn sàng thực thi"
+        : "✓ Safety Gate · Ready to execute"
+      : isVi
+        ? `Cổng an toàn → Bước ${nextDisplayNum}`
+        : `Safety Gate → Step ${nextDisplayNum}`;
+  }
+
+  // Edge 2: Jito Stake -> Kamino Collateral/Borrow
+  if (currStep.protocol === "jito" && nextStep.protocol === "kamino") {
+    if (typeof simOut === "number" && simOut > 0) {
+      const outStr = simOut.toLocaleString("en-US", { maximumFractionDigits: 3 });
+      return isVi
+        ? `~${outStr} ${simOutSym} (~${currUsdStr}) → Thế chấp Kamino`
+        : `~${outStr} ${simOutSym} (~${currUsdStr}) → Kamino Collateral`;
+    }
+    const fromSuffix =
+      currQty && currQty > 0 && currUnit
+        ? isVi
+          ? ` (từ ${currQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${currUnit})`
+          : ` (from ${currQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${currUnit})`
+        : "";
+    return isVi
+      ? `~${currUsdStr} ${currStep.outputSymbol}${fromSuffix} → Thế chấp Kamino`
+      : `~${currUsdStr} ${currStep.outputSymbol}${fromSuffix} → Kamino Collateral`;
+  }
+
+  // Edge 3: Kamino Borrow -> Jupiter Swap
+  if (currStep.protocol === "kamino" && nextStep.protocol === "jupiter") {
+    const swapPct =
+      currLive.amountUsd > 0
+        ? Math.min(100, Math.max(1, Math.round((nextLive.amountUsd / currLive.amountUsd) * 100)))
+        : 50;
+    const keepPct = Math.max(0, 100 - swapPct);
+    const outSym =
+      currStep.outputSymbol.toUpperCase() === currStep.inputSymbol.toUpperCase()
+        ? "USDC"
+        : currStep.outputSymbol;
+    if (nextStep.feedsLpStepId) {
+      return isVi
+        ? `${currUsdStr} ${outSym} vay → ${swapPct}% Đổi ${nextStep.outputSymbol} · ${keepPct}% giữ cho LP`
+        : `${currUsdStr} Borrowed ${outSym} → ${swapPct}% Swap ${nextStep.outputSymbol} · ${keepPct}% kept for LP`;
+    }
+    return isVi
+      ? `${currUsdStr} ${outSym} vay → Phân bổ $${Math.round(nextLive.amountUsd).toLocaleString("en-US")} sang ${nextStep.outputSymbol}`
+      : `${currUsdStr} Borrowed ${outSym} → Route $${Math.round(nextLive.amountUsd).toLocaleString("en-US")} into ${nextStep.outputSymbol}`;
+  }
+
+  // Edge 4: Jupiter Swap -> CLMM LP (Orca / Raydium / Meteora)
+  if (
+    currStep.protocol === "jupiter" &&
+    (nextStep.protocol === "orca" ||
+      nextStep.protocol === "raydium" ||
+      nextStep.protocol === "meteora")
+  ) {
+    const rangeTag = formatRangeCompact(nextLive);
+    const rangePart = rangeTag ? ` ${rangeTag}` : "";
+    const lpSplit = nextState?.response?.lpDepositSplit;
+    if (lpSplit) {
+      const baseStr = lpSplit.baseTokenAmount.toLocaleString("en-US", {
+        maximumFractionDigits: 3,
+      });
+      const baseSym = cleanLpBaseSymbol(lpSplit.baseSymbol, currStep.outputSymbol);
+      const quoteUsdRounded = Math.round(lpSplit.quoteUsdAmount).toLocaleString("en-US");
+      return isVi
+        ? `~${baseStr} ${baseSym} + ~$${quoteUsdRounded} USDC → Ghép cặp LP${rangePart}`
+        : `~${baseStr} ${baseSym} + ~$${quoteUsdRounded} USDC → Pair LP${rangePart}`;
+    }
+    const quoteLegUsd =
+      currStep.fundingSource === "borrowed" &&
+      availableBorrowedForLpUsd !== undefined &&
+      availableBorrowedForLpUsd > currLive.amountUsd
+        ? Math.max(0, availableBorrowedForLpUsd - currLive.amountUsd)
+        : Math.max(0, nextLive.amountUsd - currLive.amountUsd);
+    if (typeof simOut === "number" && simOut > 0) {
+      const outStr = simOut.toLocaleString("en-US", { maximumFractionDigits: 3 });
+      return isVi
+        ? `~${outStr} ${simOutSym} + ~$${Math.round(quoteLegUsd).toLocaleString("en-US")} USDC → Ghép cặp LP${rangePart}`
+        : `~${outStr} ${simOutSym} + ~$${Math.round(quoteLegUsd).toLocaleString("en-US")} USDC → Pair LP${rangePart}`;
+    }
+    return isVi
+      ? `${currUsdStr} ${currStep.outputSymbol} + $${Math.round(quoteLegUsd).toLocaleString("en-US")} USDC → Ghép cặp LP${rangePart}`
+      : `${currUsdStr} ${currStep.outputSymbol} + $${Math.round(quoteLegUsd).toLocaleString("en-US")} USDC → Pair LP${rangePart}`;
+  }
+
+  // Generic linked edge
+  if (typeof simOut === "number" && simOut > 0) {
+    const outStr = simOut.toLocaleString("en-US", { maximumFractionDigits: 3 });
+    return isVi
+      ? `~${outStr} ${simOutSym} → Bước ${nextDisplayNum}`
+      : `~${outStr} ${simOutSym} → Step ${nextDisplayNum}`;
+  }
+  return isVi
+    ? `${currUsdStr} ${currStep.outputSymbol} → Bước ${nextDisplayNum}`
+    : `${currUsdStr} ${currStep.outputSymbol} → Step ${nextDisplayNum}`;
+}
+
 export function ExecutionPipelineRunner({
   config,
   linkedGenUiNode,
@@ -225,17 +488,95 @@ export function ExecutionPipelineRunner({
   const topUpPaperWalletUsdc = useWorkbenchStore((s) => s.topUpPaperWalletUsdc);
   const recordLiveTrade = useWorkbenchStore((s) => s.recordLiveTrade);
   const upsertStrategyRun = useWorkbenchStore((s) => s.upsertStrategyRun);
+  const removeStrategyRun = useWorkbenchStore((s) => s.removeStrategyRun);
 
-  const [execMode, setExecMode] = useState<StrategyRunMode>("step-by-step");
-  const [stepStates, setStepStates] = useState<Record<string, StepRunState>>({});
+  const initialMatchedRun = useMemo(
+    () =>
+      findMatchingStrategyRun(useWorkbenchStore.getState().strategyRuns, config),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [config.sourceGenUiNodeId]
+  );
+
+  const [execMode, setExecMode] = useState<StrategyRunMode>(
+    () => initialMatchedRun?.executionMode ?? "step-by-step"
+  );
+  const [stepStates, setStepStates] = useState<Record<string, StepRunState>>(() =>
+    buildHydratedStepStatesFromRun(initialMatchedRun, config.steps)
+  );
   const [runAllBusy, setRunAllBusy] = useState(false);
   const [batchHaltedReason, setBatchHaltedReason] = useState<string | null>(null);
   const [allowDangerOverride, setAllowDangerOverride] = useState(false);
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [activeRunId, setActiveRunId] = useState<string | null>(
+    () => initialMatchedRun?.id ?? null
+  );
   const [openMenuStepId, setOpenMenuStepId] = useState<string | null>(null);
 
-  const activeRunRef = useRef<StrategyRunRecord | null>(null);
+  const activeRunRef = useRef<StrategyRunRecord | null>(initialMatchedRun);
   const borrowedUsdcCreditRef = useRef<number>(0);
+  const stepCardRefs = useRef<Record<string, HTMLLIElement | null>>({});
+
+  useEffect(() => {
+    activeRunRef.current = initialMatchedRun;
+    if (initialMatchedRun) {
+      const executedKaminoUsd = initialMatchedRun.steps
+        .filter((s) => s.protocol === "kamino" && s.state === "executed")
+        .reduce((acc, s) => acc + s.amountUsd, 0);
+      borrowedUsdcCreditRef.current = executedKaminoUsd;
+    }
+  }, [initialMatchedRun]);
+
+  // Keep embedded Stage 2 and popped-out "Tab riêng" synchronized on external Reset or step completions
+  useEffect(() => {
+    return useWorkbenchStore.subscribe((state, prevState) => {
+      if (state.strategyRuns === prevState.strategyRuns) return;
+      const trackedId = activeRunRef.current?.id ?? null;
+      if (
+        trackedId &&
+        !state.strategyRuns.some(
+          (r) => r.id === trackedId && r.status !== "closed"
+        )
+      ) {
+        activeRunRef.current = null;
+        borrowedUsdcCreditRef.current = 0;
+        setActiveRunId(null);
+        setStepStates({});
+        setBatchHaltedReason(null);
+        return;
+      }
+      const storeMatch = findMatchingStrategyRun(state.strategyRuns, config);
+      if (!storeMatch) return;
+      const storeExecutedCount = storeMatch.steps.filter(
+        (s) => s.state === "executed"
+      ).length;
+      if (storeExecutedCount === 0) return;
+
+      setStepStates((prev) => {
+        const hydrated = buildHydratedStepStatesFromRun(storeMatch, config.steps);
+        let changed = false;
+        const merged: Record<string, StepRunState> = { ...prev };
+        for (const [stepId, hState] of Object.entries(hydrated)) {
+          const cur = prev[stepId];
+          if (!cur || (cur.status !== "executed" && hState.status === "executed")) {
+            merged[stepId] = cur?.response
+              ? { ...hState, response: cur.response }
+              : hState;
+            changed = true;
+          }
+        }
+        return changed ? merged : prev;
+      });
+      if (!trackedId) {
+        activeRunRef.current = storeMatch;
+        setActiveRunId(storeMatch.id);
+        const executedKaminoUsd = storeMatch.steps
+          .filter((s) => s.protocol === "kamino" && s.state === "executed")
+          .reduce((acc, s) => acc + s.amountUsd, 0);
+        if (executedKaminoUsd > borrowedUsdcCreditRef.current) {
+          borrowedUsdcCreditRef.current = executedKaminoUsd;
+        }
+      }
+    });
+  }, [config]);
 
   useEffect(() => {
     if (!openMenuStepId) return;
@@ -1410,22 +1751,30 @@ export function ExecutionPipelineRunner({
           ? "USDC"
           : step.outputSymbol;
 
-      const splitText = sim.response.lpDepositSplit
-        ? `${sim.response.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 3 })} ${sim.response.lpDepositSplit.baseSymbol} + ${formatUsdCompact(sim.response.lpDepositSplit.quoteUsdAmount)} USDC [${formatTokenPrice(sim.response.lpDepositSplit.lowerPriceUsd)} – ${formatTokenPrice(sim.response.lpDepositSplit.upperPriceUsd)}]`
-        : isKaminoBorrowStep && kaminoCollateralUsd && kaminoCollateralUsd > 0
-          ? `${isVi ? "thế chấp" : "collateral"} $${Math.round(kaminoCollateralUsd).toLocaleString("en-US")} ${kaminoCollateralSym} → ${isVi ? "vay" : "borrow"} $${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`
-          : `$${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`;
+      const splitTextBase = sim.response.lpDepositSplit
+        ? `${sim.response.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 3 })} ${cleanLpBaseSymbol(sim.response.lpDepositSplit.baseSymbol, step.inputSymbol)} + ${formatUsdCompact(sim.response.lpDepositSplit.quoteUsdAmount)} USDC [${formatTokenPrice(sim.response.lpDepositSplit.lowerPriceUsd)} – ${formatTokenPrice(sim.response.lpDepositSplit.upperPriceUsd)}]`
+        : null;
+      const splitTextVi =
+        splitTextBase ??
+        (isKaminoBorrowStep && kaminoCollateralUsd && kaminoCollateralUsd > 0
+          ? `thế chấp ~$${Math.round(kaminoCollateralUsd).toLocaleString("en-US")} ${kaminoCollateralSym} → vay $${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`
+          : `$${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`);
+      const splitTextEn =
+        splitTextBase ??
+        (isKaminoBorrowStep && kaminoCollateralUsd && kaminoCollateralUsd > 0
+          ? `collateral ~$${Math.round(kaminoCollateralUsd).toLocaleString("en-US")} ${kaminoCollateralSym} → borrow $${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`
+          : `$${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`);
 
       const summaryVi = isDemoMode
         ? isKaminoBorrowStep
-          ? `Đã kích hoạt vị thế Demo trên ${protoLabel} · ${splitText} (đã ghi có USDC vay cho bước kế tiếp)`
-          : `Đã kích hoạt vị thế Demo trên ${protoLabel} · ${splitText} (theo dõi trong Danh mục)`
-        : `Đã xác minh RPC ${protoLabel} · Sẵn sàng nạp ${splitText} trên trang giao thức`;
+          ? `Đã kích hoạt vị thế Demo trên ${protoLabel} · ${splitTextVi} (đã ghi có USDC vay cho bước kế tiếp)`
+          : `Đã kích hoạt vị thế Demo trên ${protoLabel} · ${splitTextVi} (theo dõi trong Danh mục)`
+        : `Đã xác minh RPC ${protoLabel} · Sẵn sàng nạp ${splitTextVi} trên trang giao thức`;
       const summaryEn = isDemoMode
         ? isKaminoBorrowStep
-          ? `Activated Demo position on ${protoLabel} · ${splitText} (borrowed USDC credited for downstream steps)`
-          : `Activated Demo position on ${protoLabel} · ${splitText} (tracked in Portfolio)`
-        : `RPC verified ${protoLabel} · Ready to deposit ${splitText} on protocol UI`;
+          ? `Activated Demo position on ${protoLabel} · ${splitTextEn} (borrowed USDC credited for downstream steps)`
+          : `Activated Demo position on ${protoLabel} · ${splitTextEn} (tracked in Portfolio)`
+        : `RPC verified ${protoLabel} · Ready to deposit ${splitTextEn} on protocol UI`;
 
       setStepStates((prev) => ({
         ...prev,
@@ -1461,7 +1810,6 @@ export function ExecutionPipelineRunner({
       config.poolAddress,
       execMode,
       isDemoMode,
-      isVi,
       persistStepUpdateToRun,
       resolvedPool.address,
       resolvedPool.baseMint,
@@ -1504,8 +1852,11 @@ export function ExecutionPipelineRunner({
           ? `Slot #${latestSlot.toLocaleString("en-US")}`
           : "Solana Mainnet";
       const cuPart =
-        totalCu > 0 ? `${totalCu.toLocaleString("en-US")} CU` : "RPC Verified";
-      const desc = `${slotPart} · ${cuPart} · ${okCount}/${resolvedSteps.length} PASS`;
+        totalCu > 0
+          ? `${totalCu.toLocaleString("en-US")} CU`
+          : t("Đã xác minh RPC", "RPC Verified");
+      const passWord = t("đạt", "PASS");
+      const desc = `${slotPart} · ${cuPart} · ${okCount}/${resolvedSteps.length} ${passWord}`;
 
       if (errCount > 0) {
         toast.error(
@@ -1650,13 +2001,63 @@ export function ExecutionPipelineRunner({
   );
 
   const handleResetProgress = useCallback(() => {
+    const idsToRemove = new Set<string>();
+    if (activeRunId) idsToRemove.add(activeRunId);
+    if (activeRunRef.current?.id) idsToRemove.add(activeRunRef.current.id);
+    if (config.sourceGenUiNodeId) {
+      const currentRuns = useWorkbenchStore.getState().strategyRuns;
+      for (const r of currentRuns) {
+        if (r.sourceGenUiNodeId === config.sourceGenUiNodeId && r.status !== "closed") {
+          idsToRemove.add(r.id);
+        }
+      }
+    }
+    for (const id of idsToRemove) {
+      removeStrategyRun(id);
+    }
+
     setStepStates({});
     setBatchHaltedReason(null);
     setAllowDangerOverride(false);
     activeRunRef.current = null;
     borrowedUsdcCreditRef.current = 0;
     setActiveRunId(null);
-  }, []);
+  }, [activeRunId, config.sourceGenUiNodeId, removeStrategyRun]);
+
+  const firstNonExecutedIdx = useMemo(
+    () =>
+      resolvedSteps.findIndex(
+        ({ step }) => stepStates[step.id]?.status !== "executed"
+      ),
+    [resolvedSteps, stepStates]
+  );
+
+  const kaminoBorrowStepUsd = useMemo(() => {
+    const kaminoEntry = resolvedSteps.find(
+      ({ step }) => step.protocol === "kamino"
+    );
+    return kaminoEntry ? kaminoEntry.live.amountUsd : 0;
+  }, [resolvedSteps]);
+
+  // Independent non-LP borrowed legs (e.g. PAXG Gold Shield funded from borrowed USDC)
+  const nonLpBorrowedOtherUsd = useMemo(
+    () =>
+      resolvedSteps
+        .filter(
+          ({ step }) =>
+            step.fundingSource === "borrowed" &&
+            step.actionKind !== "lp-deposit" &&
+            !step.feedsLpStepId
+        )
+        .reduce((acc, { live }) => acc + live.amountUsd, 0),
+    [resolvedSteps]
+  );
+
+  const standaloneTitle = useMemo(() => {
+    const raw = isVi ? config.titleVi : config.titleEn;
+    if (/^(?:Quy trình|Flow)\s*·/i.test(raw)) return raw;
+    return `${isVi ? "Quy trình" : "Flow"} · ${raw}`;
+  }, [config.titleEn, config.titleVi, isVi]);
 
   return (
     <div
@@ -1671,7 +2072,7 @@ export function ExecutionPipelineRunner({
               <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
             <h2 className="truncate text-xs font-semibold tracking-tight text-zinc-50">
-              {isVi ? config.titleVi : config.titleEn}
+              {standaloneTitle}
             </h2>
             {anySyncedFromGenUi && (
               <span className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-up/25 bg-up/10 px-1.5 py-0.5 text-[10.5px] font-medium text-up">
@@ -1684,7 +2085,7 @@ export function ExecutionPipelineRunner({
                 type="button"
                 data-testid="exec-back-to-genui-btn"
                 onClick={() => onFocusNode(linkedGenUiNode.id)}
-                className="nodrag nopan inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50"
+                className="nodrag nopan inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50"
               >
                 <ArrowLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>{t("Chỉnh thông số", "Edit Params")}</span>
@@ -1726,7 +2127,7 @@ export function ExecutionPipelineRunner({
               data-testid="exec-mode-step"
               aria-pressed={execMode === "step-by-step"}
               onClick={() => setExecMode("step-by-step")}
-              className={`nodrag nopan inline-flex h-full items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
+              className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
                 execMode === "step-by-step"
                   ? "bg-accent-solid font-semibold text-white"
                   : "text-zinc-400 hover:text-zinc-100"
@@ -1740,7 +2141,7 @@ export function ExecutionPipelineRunner({
               data-testid="exec-mode-batch"
               aria-pressed={execMode === "batch"}
               onClick={() => setExecMode("batch")}
-              className={`nodrag nopan inline-flex h-full items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
+              className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
                 execMode === "batch"
                   ? "bg-accent-solid font-semibold text-white"
                   : "text-zinc-400 hover:text-zinc-100"
@@ -1780,7 +2181,7 @@ export function ExecutionPipelineRunner({
             data-testid="exec-simulate-all-btn"
             disabled={runAllBusy || resolvedSteps.length === 0}
             onClick={() => void handleSimulateAll()}
-            className="nodrag nopan inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {runAllBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
@@ -1801,7 +2202,7 @@ export function ExecutionPipelineRunner({
                 (isDemoMode && demoShortfallUsd > 0.01)
               }
               onClick={() => void handleRunBatch()}
-              className="nodrag nopan inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:bg-up/90 disabled:cursor-not-allowed disabled:opacity-50"
+              className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:bg-up/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {runAllBusy ? (
                 <>
@@ -1836,8 +2237,9 @@ export function ExecutionPipelineRunner({
             <button
               type="button"
               onClick={handleResetProgress}
+              data-testid="exec-reset-progress-btn"
               title={t("Đặt lại trạng thái phiên chạy", "Reset run state")}
-              className="nodrag nopan inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-100"
+              className="nodrag nopan inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-100"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -1849,7 +2251,7 @@ export function ExecutionPipelineRunner({
               data-testid="exec-popout-tab-btn"
               onClick={onPopOutTab}
               title={t("Mở quy trình ra tab riêng", "Pop out to separate tab")}
-              className="nodrag nopan inline-flex h-7 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-50"
+              className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-50"
             >
               <Layers className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
               <span className="hidden md:inline">
@@ -1860,48 +2262,82 @@ export function ExecutionPipelineRunner({
         </div>
       </div>
 
-      {/* Live Visual Stepper Progress Rail */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-0 px-3.5 py-2 text-[11px]">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {resolvedSteps.map(({ step }, idx) => {
-            const st = stepStates[step.id]?.status ?? "idle";
-            const railClass =
-              st === "executed"
-                ? "border-up/40 bg-up/12 text-up"
-                : st === "ok"
-                  ? "border-accent-solid/40 bg-accent-solid/12 text-accent"
-                  : st === "warn"
-                    ? "border-amber-400/35 bg-amber-400/10 text-amber-300"
-                    : st === "blocked" || st === "error"
-                      ? "border-down/40 bg-down/10 text-down"
-                      : st === "running"
-                        ? "border-accent-solid/50 bg-accent-solid/15 text-accent"
-                        : "border-border bg-surface-2 text-zinc-300";
-            return (
-              <div key={step.id} className="inline-flex items-center gap-1.5">
-                {idx > 0 && (
-                  <ArrowRight
-                    className="h-3 w-3 shrink-0 text-zinc-600"
-                    aria-hidden="true"
-                  />
-                )}
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-medium ${railClass}`}
-                >
-                  <StepStatusIcon status={st} className="h-3 w-3 shrink-0" />
-                  <span className="font-mono text-[10.5px]">
-                    {idx + 1}. {PROTOCOL_DISPLAY_LABELS[step.protocol]}
-                  </span>
-                </span>
-              </div>
-            );
-          })}
+      {/* Interactive Connected Top Stepper Progress Rail + Native <progress> */}
+      <div className="space-y-1.5 border-b border-border bg-surface-0 px-3.5 py-2 text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-0.5">
+            {resolvedSteps.map(({ step }, idx) => {
+              const st = stepStates[step.id]?.status ?? "idle";
+              const prevSt =
+                idx > 0
+                  ? (stepStates[resolvedSteps[idx - 1].step.id]?.status ?? "idle")
+                  : "idle";
+              const isNextActive = idx === firstNonExecutedIdx;
+              const segClass =
+                prevSt === "executed"
+                  ? "bg-up"
+                  : prevSt === "running"
+                    ? "bg-accent-solid/75"
+                    : "bg-border";
+              const railClass =
+                st === "executed"
+                  ? "border-up/45 bg-up/12 text-up hover:bg-up/20"
+                  : st === "ok"
+                    ? "border-accent-solid/45 bg-accent-solid/12 text-accent hover:bg-accent-solid/20"
+                    : st === "warn"
+                      ? "border-amber-400/40 bg-amber-400/10 text-amber-300 hover:bg-amber-400/20"
+                      : st === "blocked" || st === "error"
+                        ? "border-down/45 bg-down/10 text-down hover:bg-down/20"
+                        : st === "running"
+                          ? "border-accent-solid/60 bg-accent-solid/18 text-accent"
+                          : isNextActive
+                            ? "border-accent-solid/45 bg-surface-2 text-zinc-100 hover:border-accent-solid"
+                            : "border-border bg-surface-2/80 text-zinc-400 hover:border-border-focus hover:text-zinc-200";
+              return (
+                <div key={step.id} className="inline-flex items-center">
+                  {idx > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className={`h-[2px] w-3.5 shrink-0 transition-colors ${segClass}`}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`exec-rail-step-${idx + 1}`}
+                    onClick={() => {
+                      stepCardRefs.current[step.id]?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "nearest",
+                      });
+                    }}
+                    className={`nodrag nopan inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-medium transition-colors ${railClass}`}
+                  >
+                    <StepStatusIcon status={st} className="h-3 w-3 shrink-0" />
+                    <span className="font-mono text-[10.5px]">
+                      {idx + 1}. {PROTOCOL_DISPLAY_LABELS[step.protocol]}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-400">
+            {completedStepsCount}/{resolvedSteps.length}{" "}
+            {t("bước hoàn tất", "steps done")}
+          </span>
         </div>
 
-        <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-400">
-          {completedStepsCount}/{resolvedSteps.length}{" "}
-          {t("bước hoàn tất", "steps done")}
-        </span>
+        <progress
+          data-testid="exec-pipeline-progress"
+          className="daneon-progress block h-1 w-full"
+          value={completedStepsCount}
+          max={Math.max(resolvedSteps.length, 1)}
+          aria-label={t(
+            `Tiến độ quy trình: ${completedStepsCount}/${resolvedSteps.length} bước`,
+            `Pipeline progress: ${completedStepsCount}/${resolvedSteps.length} steps`
+          )}
+        />
       </div>
 
       {/* Honest Demo Balance Guard Banner (only for un-executed swap steps; never nags after completion!) */}
@@ -1939,7 +2375,7 @@ export function ExecutionPipelineRunner({
                   }
                 );
               }}
-              className="nodrag nopan inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-up/40 bg-up/15 px-2 text-[11px] font-semibold text-up transition-colors hover:bg-up/25"
+              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-up/40 bg-up/15 px-2 text-[11px] font-semibold text-up transition-colors hover:bg-up/25"
             >
               <PlusCircle className="h-3 w-3" aria-hidden="true" />
               <span>
@@ -1958,7 +2394,7 @@ export function ExecutionPipelineRunner({
                   setExecMode("batch");
                   void handleRunBatch({ scaleToAvailableDemo: true });
                 }}
-                className="nodrag nopan inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50"
+                className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50"
               >
                 <Zap className="h-3 w-3 text-accent" aria-hidden="true" />
                 <span>
@@ -2024,7 +2460,7 @@ export function ExecutionPipelineRunner({
               type="button"
               data-testid="exec-open-portfolio-btn"
               onClick={onOpenPortfolio}
-              className="nodrag nopan inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-up/40 bg-up/15 px-2.5 text-[11px] font-semibold text-up hover:bg-up/25"
+              className="nodrag nopan inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-up/40 bg-up/15 px-2.5 text-[11px] font-semibold text-up hover:bg-up/25"
             >
               <span>{t("Theo dõi trong Danh mục →", "Track in Portfolio →")}</span>
             </button>
@@ -2032,23 +2468,121 @@ export function ExecutionPipelineRunner({
         </div>
       )}
 
-      {/* Scrollable Clean 1-Card-Per-Step Pipeline List */}
-      <div className="daneon-scroll min-h-0 flex-1 divide-y divide-border overflow-y-auto pb-20">
+      {/* Scrollable Connected Visual Vertical Flowchart */}
+      <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-3 pb-20">
+        <ol role="list" data-testid="exec-flowchart-list" className="m-0 list-none p-0">
         {resolvedSteps.map(({ step, live }, stepIdx) => {
           const displayNum = stepIdx + 1;
+          const isLastStep = stepIdx === resolvedSteps.length - 1;
+          const isActiveNext = stepIdx === firstNonExecutedIdx;
           const state = stepStates[step.id] ?? { status: "idle" as StepRunStatus };
           const res = state.response;
           const isRunning =
             state.status === "running" || Boolean(state.executing || state.signing);
-          const effectiveWarning = res
-            ? isVi
-              ? res.warningVi
-              : res.warningEn
-            : null;
-          const isHighImpact =
-            typeof res?.priceImpactPct === "number" && res.priceImpactPct >= 10;
+          const isAuditStep =
+            step.protocol === "solana-audit" || step.actionKind === "audit";
           const isReserveStep =
             step.protocol === "reserve" || step.actionKind === "hold";
+          const isBorrowStep =
+            step.protocol === "kamino" || step.actionKind === "kamino-collateral";
+          const isLpStep = step.actionKind === "lp-deposit";
+
+          // Build exact specific warning detail for audit caution/danger alerts
+          const auditFlaggedBanner = (() => {
+            if (!isAuditStep || !res?.auditVerdict) return null;
+            if (res.auditVerdict.level === "safe") return null;
+            const flagged = res.auditVerdict.checks.filter(
+              (c) => c.status === "fail" || c.status === "warn"
+            );
+            if (flagged.length === 0) return null;
+            const details = flagged
+              .slice(0, 2)
+              .map((c) => `${isVi ? c.labelVi : c.labelEn}: ${isVi ? c.detailVi : c.detailEn}`)
+              .join(" · ");
+            return isVi
+              ? `${res.auditVerdict.level === "danger" ? "Rủi ro nghiêm trọng" : "Cẩn trọng"}: ${details}`
+              : `${res.auditVerdict.level === "danger" ? "High Risk" : "Caution"}: ${details}`;
+          })();
+
+          const effectiveWarning =
+            auditFlaggedBanner ??
+            (res ? (isVi ? res.warningVi : res.warningEn) : null);
+          const isHighImpact =
+            !isAuditStep &&
+            typeof res?.priceImpactPct === "number" &&
+            res.priceImpactPct >= 10;
+
+          const upstreamStepIdx = step.dependsOnStepId
+            ? resolvedSteps.findIndex((e) => e.step.id === step.dependsOnStepId)
+            : -1;
+          const upstreamEntry =
+            upstreamStepIdx >= 0 ? resolvedSteps[upstreamStepIdx] : null;
+          const upstreamState = upstreamEntry
+            ? stepStates[upstreamEntry.step.id]
+            : undefined;
+
+          const tokenQty = live.tokenAmountUi ?? step.tokenAmountUi;
+          const tokenUnit = live.tokenAmountUnit ?? step.tokenAmountUnit;
+          const collateralUsd =
+            live.collateralAmountUsd ?? step.collateralAmountUsd;
+          const collateralSym =
+            live.collateralSymbol ?? step.collateralSymbol ?? step.inputSymbol;
+          const safeOutSymbol =
+            (isBorrowStep || step.actionKind === "stake") &&
+            step.outputSymbol.trim().toUpperCase() ===
+              step.inputSymbol.trim().toUpperCase()
+              ? step.protocol === "jito"
+                ? "jitoSOL"
+                : "USDC"
+              : step.outputSymbol;
+          const lpPrimarySym =
+            step.inputSymbol.trim().toUpperCase() === "USDC" &&
+            step.outputSymbol.trim().toUpperCase() !== "USDC"
+              ? cleanLpBaseSymbol(step.outputSymbol, "SOL")
+              : cleanLpBaseSymbol(step.inputSymbol, "SOL");
+          const lpSecondarySym =
+            step.secondaryInputSymbol ||
+            (step.outputSymbol.includes("/")
+              ? step.outputSymbol.split("/")[1]?.trim() || "USDC"
+              : "USDC");
+          const lpTargetLabel =
+            step.protocol === "orca"
+              ? "Orca LP"
+              : step.protocol === "raydium"
+                ? "Raydium LP"
+                : step.protocol === "meteora"
+                  ? "Meteora LP"
+                  : `${lpPrimarySym}/${lpSecondarySym} LP`;
+          const rangeTagCompact = formatRangeCompact(live);
+
+          // Step 2 -> Step 3 live jitoSOL output consistency
+          const upstreamJitoOutUi =
+            isBorrowStep &&
+            upstreamEntry?.step.protocol === "jito" &&
+            typeof upstreamState?.response?.outAmountUi === "number" &&
+            upstreamState.response.outAmountUi > 0
+              ? upstreamState.response.outAmountUi
+              : null;
+          const upstreamStakeQty =
+            isBorrowStep && upstreamEntry?.step.protocol === "jito"
+              ? (upstreamEntry.live.tokenAmountUi ?? upstreamEntry.step.tokenAmountUi)
+              : undefined;
+          const upstreamStakeUnit =
+            isBorrowStep && upstreamEntry?.step.protocol === "jito"
+              ? (upstreamEntry.live.tokenAmountUnit ?? upstreamEntry.step.tokenAmountUnit ?? "SOL")
+              : undefined;
+
+          // Step 5 residual USDC sub-note when V3 pairing deploys < available borrowed Kamino USDC
+          const availableBorrowedForLp = Math.max(
+            0,
+            kaminoBorrowStepUsd - nonLpBorrowedOtherUsd
+          );
+          const lpResidualBorrowedUsd =
+            isLpStep &&
+            step.fundingSource === "borrowed" &&
+            availableBorrowedForLp > live.amountUsd + 5
+              ? Math.round(availableBorrowedForLp - live.amountUsd)
+              : 0;
 
           const receiptPillClass =
             state.status === "executed"
@@ -2066,7 +2600,7 @@ export function ExecutionPipelineRunner({
               : state.status === "ok"
                 ? step.protocol === "jupiter"
                   ? t("✓ Đã xác thực tuyến Jupiter", "✓ Jupiter Route Verified")
-                  : step.protocol === "solana-audit" && res?.auditVerdict
+                  : isAuditStep && res?.auditVerdict
                     ? t(
                         `✓ Đạt ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount} tiêu chí`,
                         `✓ Passed ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount}`
@@ -2087,6 +2621,7 @@ export function ExecutionPipelineRunner({
                     ? t("✗ Bị chặn an toàn", "✗ Safety Blocked")
                     : t("✗ Lỗi mô phỏng", "✗ Error");
 
+          const amtRoundedStr = Math.round(live.amountUsd).toLocaleString("en-US");
           const stepExecButtonLabel = (() => {
             if (live.amountUsd < 1) {
               return t("Bỏ qua ($0)", "Skip ($0)");
@@ -2095,54 +2630,69 @@ export function ExecutionPipelineRunner({
               return state.status === "executed"
                 ? t("Đã giữ dự phòng", "Reserved")
                 : t(
-                    `Giữ dự phòng $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
-                    `Hold Reserve $${Math.round(live.amountUsd).toLocaleString("en-US")}`
+                    `Giữ dự phòng $${amtRoundedStr}`,
+                    `Hold Reserve $${amtRoundedStr}`
                   );
             }
             if (state.status === "executed") {
-              if (step.protocol === "solana-audit") {
+              if (isAuditStep) {
                 return t("Kiểm toán lại", "Re-run Audit");
               }
-              if (isSwapSpendProtocol(step.protocol)) {
+              if (step.protocol === "jito") {
                 return isDemoMode
-                  ? t("Khớp thêm Demo", "Execute Again")
+                  ? t("Stake lại Demo", "Stake Again")
+                  : t("Ký Stake lại", "Sign Stake Again");
+              }
+              if (step.protocol === "jupiter") {
+                return isDemoMode
+                  ? t("Đổi lại Demo", "Swap Again")
                   : t("Ký lại Swap", "Sign Again");
+              }
+              if (isLpStep) {
+                return t("Cập nhật LP", "Update LP");
               }
               return t("Cập nhật vị thế", "Update Position");
             }
-            if (step.protocol === "solana-audit") {
+            if (isAuditStep) {
               return t("Chạy kiểm toán", "Run Audit");
             }
-            if (isSwapSpendProtocol(step.protocol)) {
+            if (step.protocol === "jito") {
               if (isDemoMode) {
-                if (step.protocol === "jito" && step.inputMint !== USDC_MINT) {
-                  const qtyUi = live.tokenAmountUi ?? step.tokenAmountUi;
-                  const unitLbl =
-                    live.tokenAmountUnit ?? step.tokenAmountUnit ?? step.inputSymbol;
-                  return qtyUi && qtyUi > 0
-                    ? t(
-                        `Stake Demo ${qtyUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${unitLbl}`,
-                        `Stake Demo ${qtyUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${unitLbl}`
-                      )
-                    : t(
-                        `Stake Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
-                        `Stake Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`
-                      );
-                }
+                return tokenQty && tokenQty > 0 && tokenUnit
+                  ? t(
+                      `Stake Demo ${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${tokenUnit}`,
+                      `Stake Demo ${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${tokenUnit}`
+                    )
+                  : t(`Stake Demo $${amtRoundedStr}`, `Stake Demo $${amtRoundedStr}`);
+              }
+              return canSignSwap
+                ? t("Ký Stake trên ví", "Sign Stake")
+                : t("Kết nối ví để ký", "Connect Wallet");
+            }
+            if (step.protocol === "jupiter") {
+              if (isDemoMode) {
                 if (step.actionKind === "sell") {
-                  return t(
-                    `Bán Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
-                    `Sell Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`
-                  );
+                  return t(`Bán Demo $${amtRoundedStr}`, `Sell Demo $${amtRoundedStr}`);
                 }
-                return t(
-                  `Khớp Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
-                  `Execute Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`
-                );
+                return t(`Đổi Demo $${amtRoundedStr}`, `Swap Demo $${amtRoundedStr}`);
               }
               return canSignSwap
                 ? t("Ký Swap trên ví", "Sign Swap")
                 : t("Kết nối ví để ký", "Connect Wallet");
+            }
+            if (isBorrowStep) {
+              return isDemoMode
+                ? t(`Vay Demo $${amtRoundedStr}`, `Borrow Demo $${amtRoundedStr}`)
+                : t("Xác minh Kamino", "Verify Kamino");
+            }
+            if (isLpStep) {
+              const rangeSuffix = rangeTagCompact ? ` ${rangeTagCompact}` : "";
+              return isDemoMode
+                ? t(`Nạp LP Demo${rangeSuffix}`, `Deposit LP Demo${rangeSuffix}`)
+                : t(
+                    `Xác minh ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`,
+                    `Verify ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`
+                  );
             }
             return isDemoMode
               ? t(
@@ -2166,605 +2716,740 @@ export function ExecutionPipelineRunner({
                 res.auditVerdict)
           );
           const isMenuOpen = openMenuStepId === step.id;
-          const upstreamStepIdx = step.dependsOnStepId
-            ? resolvedSteps.findIndex((e) => e.step.id === step.dependsOnStepId)
-            : -1;
-          const isBorrowStep =
-            step.protocol === "kamino" || step.actionKind === "kamino-collateral";
-          const isLpStep = step.actionKind === "lp-deposit";
-          const tokenQty = live.tokenAmountUi ?? step.tokenAmountUi;
-          const tokenUnit = live.tokenAmountUnit ?? step.tokenAmountUnit;
-          const collateralUsd =
-            live.collateralAmountUsd ?? step.collateralAmountUsd;
-          const collateralSym =
-            live.collateralSymbol ?? step.collateralSymbol ?? step.inputSymbol;
-          const safeOutSymbol =
-            (isBorrowStep || step.actionKind === "stake") &&
-            step.outputSymbol.trim().toUpperCase() ===
-              step.inputSymbol.trim().toUpperCase()
-              ? step.protocol === "jito"
-                ? "jitoSOL"
-                : "USDC"
-              : step.outputSymbol;
-          const lpPrimarySym =
-            step.inputSymbol.trim().toUpperCase() === "USDC" &&
-            step.outputSymbol.trim().toUpperCase() !== "USDC"
-              ? step.outputSymbol.split("/")[0].trim()
-              : step.inputSymbol.split("/")[0].trim();
-          const lpSecondarySym =
-            step.secondaryInputSymbol ||
-            (step.outputSymbol.includes("/")
-              ? step.outputSymbol.split("/")[1]?.trim() || "USDC"
-              : "USDC");
-          const lpTargetLabel =
-            step.protocol === "orca"
-              ? "Orca LP"
-              : step.protocol === "raydium"
-                ? "Raydium LP"
-                : step.protocol === "meteora"
-                  ? "Meteora LP"
-                  : `${lpPrimarySym}/${lpSecondarySym} LP`;
-          const rangeTagCompact =
-            live.lowerRangePct !== undefined &&
-            live.upperRangePct !== undefined &&
-            Math.abs(live.lowerRangePct - live.upperRangePct) > 0.05
-              ? `-${live.lowerRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%/+${live.upperRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`
-              : live.rangePct !== undefined
-                ? `±${live.rangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`
-                : null;
+
+          // State-driven flowchart connector classes
+          const prevStepStatus =
+            stepIdx > 0
+              ? (stepStates[resolvedSteps[stepIdx - 1].step.id]?.status ?? "idle")
+              : "idle";
+          const prevIsRunning =
+            stepIdx > 0 &&
+            (prevStepStatus === "running" ||
+              Boolean(
+                stepStates[resolvedSteps[stepIdx - 1].step.id]?.executing ||
+                  stepStates[resolvedSteps[stepIdx - 1].step.id]?.signing
+              ));
+          const prevConnectorClass =
+            prevStepStatus === "executed"
+              ? "bg-up shadow-[0_0_8px_rgba(52,211,153,0.4)]"
+              : prevIsRunning
+                ? "daneon-connector-active"
+                : prevStepStatus === "blocked" || prevStepStatus === "error"
+                  ? "bg-down/70"
+                  : "border-l-2 border-dashed border-accent-solid/35 bg-transparent";
+          const outConnectorClass =
+            state.status === "executed"
+              ? "bg-up shadow-[0_0_8px_rgba(52,211,153,0.4)]"
+              : isRunning
+                ? "daneon-connector-active"
+                : state.status === "blocked" || state.status === "error"
+                  ? "bg-down/70"
+                  : "border-l-2 border-dashed border-accent-solid/35 bg-transparent";
+          const outChevronClass =
+            state.status === "executed"
+              ? "text-up"
+              : isRunning
+                ? "text-accent"
+                : state.status === "blocked" || state.status === "error"
+                  ? "text-down"
+                  : "text-accent-solid/70";
+          const handoffPillClass =
+            state.status === "executed"
+              ? "border-up/35 bg-up/10 text-up"
+              : isRunning
+                ? "border-accent-solid/45 bg-accent-solid/15 text-accent"
+                : "border-border bg-surface-0/90 text-zinc-300";
+
+          const nodeBadgeClass =
+            state.status === "executed"
+              ? "border-up/60 bg-up/15 text-up shadow-[0_0_10px_rgba(52,211,153,0.25)]"
+              : state.status === "blocked" || state.status === "error"
+                ? "border-down/55 bg-down/15 text-down"
+                : isRunning
+                  ? "border-accent-solid bg-accent-solid/25 text-accent ring-2 ring-accent-solid/30"
+                  : isActiveNext
+                    ? "border-accent-solid bg-accent-solid/20 text-zinc-50 ring-2 ring-accent-solid/25"
+                    : "border-border bg-surface-2 text-zinc-400";
+
+          const cardSurfaceClass =
+            state.status === "executed"
+              ? "border-up/30 bg-up/[0.03]"
+              : state.status === "blocked"
+                ? "border-down/40 bg-down/[0.04]"
+                : isActiveNext
+                  ? "border-accent-solid/55 bg-surface-0/90 shadow-[inset_2px_0_0_0_var(--accent-solid)]"
+                  : "border-border bg-surface-0/65 hover:border-border-focus/45";
+
+          const ctaButtonClass =
+            state.status === "executed"
+              ? "border border-up/35 bg-up/12 text-up hover:bg-up/20"
+              : isActiveNext
+                ? "bg-up text-[#0b090e] hover:bg-up/90"
+                : "border border-up/45 bg-up/10 text-up hover:bg-up/20";
+
+          const nextEntry = !isLastStep ? resolvedSteps[stepIdx + 1] : null;
+          const nextStepState = nextEntry ? stepStates[nextEntry.step.id] : undefined;
+          const edgeHandoffLabel = nextEntry
+            ? buildEdgeHandoffLabel({
+                currStep: step,
+                currLive: live,
+                currState: state,
+                nextStep: nextEntry.step,
+                nextLive: nextEntry.live,
+                nextState: nextStepState,
+                availableBorrowedForLpUsd: availableBorrowedForLp,
+                nextDisplayNum: displayNum + 1,
+                isVi,
+              })
+            : "";
+
+          const subtitleText = isVi ? step.subtitleVi : step.subtitleEn;
 
           return (
-            <section
+            <li
               key={step.id}
+              ref={(el) => {
+                stepCardRefs.current[step.id] = el;
+              }}
               data-testid={`exec-step-card-${displayNum}`}
-              className={`px-3.5 py-2.5 transition-colors ${
-                state.status === "executed"
-                  ? "bg-up/[0.025]"
-                  : state.status === "blocked"
-                    ? "bg-down/[0.03]"
-                    : "bg-surface-1"
-              }`}
+              aria-current={isActiveNext ? "step" : undefined}
+              className="relative"
             >
-              {/* Row 1: [Step #] Action & Protocol  |  Amount ($) + Est. Output & Slippage */}
-              <div className="flex flex-wrap items-start justify-between gap-2.5">
-                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <div className="flex items-stretch gap-2.5">
+                {/* Dedicated Left Vertical Flow Spine */}
+                <div className="relative flex w-10 shrink-0 flex-col items-center">
+                  {stepIdx > 0 ? (
+                    <div
+                      aria-hidden="true"
+                      className={`h-3 w-[2px] shrink-0 transition-colors ${prevConnectorClass}`}
+                    />
+                  ) : (
+                    <div aria-hidden="true" className="h-3 shrink-0" />
+                  )}
                   <span
-                    className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-semibold ${
-                      state.status === "executed"
-                        ? "border-up/50 bg-up/15 text-up"
-                        : state.status === "blocked"
-                          ? "border-down/50 bg-down/15 text-down"
-                          : "border-accent-solid/45 bg-accent-solid/15 text-accent"
-                    }`}
+                    className={`relative z-10 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-semibold transition-all ${nodeBadgeClass}`}
                   >
                     {state.status === "executed" ? "✓" : displayNum}
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <h3 className="text-[13px] font-semibold text-zinc-100">
-                        {isVi ? step.titleVi : step.titleEn}
-                      </h3>
-                      <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-accent">
-                        {PROTOCOL_DISPLAY_LABELS[step.protocol]}
-                      </span>
-                      {upstreamStepIdx >= 0 && (
-                        <span
-                          data-testid={`exec-step-dep-${displayNum}`}
-                          className="rounded-[3px] border border-accent-solid/30 bg-accent-solid/10 px-1.5 py-0.5 font-mono text-[10px] text-accent"
-                        >
-                          ← {t(`Từ Bước ${upstreamStepIdx + 1}`, `From Step ${upstreamStepIdx + 1}`)}
-                        </span>
-                      )}
-                      {step.fundingSource === "borrowed" && (
-                        <span className="rounded-[3px] border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                          {t("Vốn vay Kamino", "Borrowed Funds")}
-                        </span>
-                      )}
-                      {(live.lowerRangePct !== undefined ||
-                        live.upperRangePct !== undefined ||
-                        live.rangePct !== undefined) && (
-                        <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-200">
-                          {live.lowerRangePct !== undefined &&
-                          live.upperRangePct !== undefined &&
-                          Math.abs(live.lowerRangePct - live.upperRangePct) > 0.05
-                            ? `-${live.lowerRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}% / +${live.upperRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`
-                            : `±${(live.rangePct ?? live.lowerRangePct ?? 0).toLocaleString("en-US", { maximumFractionDigits: 1 })}%`}
-                        </span>
-                      )}
-                      {step.feedsLpStepId && (() => {
-                        const pairedLp = resolvedSteps.find(
-                          (e) => e.step.id === step.feedsLpStepId
-                        );
-                        const lpUsd = pairedLp?.live.amountUsd ?? 0;
-                        if (lpUsd <= 0 || live.amountUsd <= 0) return null;
-                        const sharePct = Math.round((live.amountUsd / lpUsd) * 1000) / 10;
-                        return (
-                          <span className="rounded-[3px] border border-up/25 bg-up/10 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-up">
-                            {t(`V3: ${sharePct}% vốn LP`, `V3: ${sharePct}% of LP`)}
-                          </span>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right Scan Metric: Token/Dual-Leg/2-Asset LP Amount + Live Est. Output & Slippage */}
-                <div className="shrink-0 text-right font-mono tabular-nums">
-                  <div className="text-xs font-semibold text-zinc-100">
-                    {isReserveStep ? (
-                      <>
-                        ${Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
-                        <span className="text-zinc-400">
-                          {step.outputSymbol || "USDC"}
-                        </span>
-                      </>
-                    ) : isBorrowStep &&
-                      collateralUsd !== undefined &&
-                      collateralUsd > 0 ? (
-                      <>
-                        <span className="text-zinc-300">
-                          {t("Thế chấp", "Collateral")}{" "}
-                          {tokenQty && tokenQty > 0 && tokenUnit
-                            ? `${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${tokenUnit}`
-                            : `$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym}`}
-                        </span>{" "}
-                        <span className="text-zinc-500">→</span>{" "}
-                        <span className="text-up">
-                          {t("Vay", "Borrow")} $
-                          {Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
-                          {safeOutSymbol}
-                        </span>
-                      </>
-                    ) : isLpStep ? (
-                      <>
-                        ${Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
-                        <span className="text-zinc-400">
-                          {lpPrimarySym} + {lpSecondarySym} → {lpTargetLabel}
-                          {rangeTagCompact ? ` (${rangeTagCompact})` : ""}
-                        </span>
-                      </>
-                    ) : tokenQty !== undefined && tokenQty > 0 && tokenUnit ? (
-                      <>
-                        {tokenQty.toLocaleString("en-US", {
-                          maximumFractionDigits: 4,
-                        })}{" "}
-                        {tokenUnit}{" "}
-                        <span className="text-zinc-400">
-                          (~${Math.round(live.amountUsd).toLocaleString("en-US")}) ·{" "}
-                          {step.inputSymbol} → {safeOutSymbol}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        ${Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
-                        <span className="text-zinc-400">
-                          {step.inputSymbol} → {safeOutSymbol}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  <div className="mt-0.5 text-[10.5px] text-zinc-400">
-                    {res?.outAmountUi !== null &&
-                    res?.outAmountUi !== undefined &&
-                    !isReserveStep ? (
-                      <>
-                        <span className="text-zinc-200">
-                          ~{res.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })}{" "}
-                          {res.outSymbol ?? step.outputSymbol}
-                        </span>
-                        {res.priceImpactPct !== null && (
-                          <span
-                            className={`ml-1.5 ${
-                              res.priceImpactPct >= 10
-                                ? "text-down"
-                                : res.priceImpactPct >= 2
-                                  ? "text-amber-300"
-                                  : "text-up"
-                            }`}
-                          >
-                            · {t("Trượt", "Impact")} {res.priceImpactPct.toFixed(2)}%
-                          </span>
-                        )}
-                      </>
-                    ) : res?.auditVerdict ? (
-                      <span
-                        className={
-                          res.auditVerdict.level === "danger"
-                            ? "text-down"
-                            : res.auditVerdict.level === "caution"
-                              ? "text-amber-300"
-                              : "text-up"
-                        }
-                      >
-                        {t(
-                          `Đạt ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount} tiêu chí`,
-                          `Passed ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount}`
-                        )}
-                      </span>
-                    ) : isReserveStep ? (
-                      <span className="font-sans text-zinc-400">
-                        {t("Giữ tiền mặt · 0% trượt giá", "Cash reserve · 0% slippage")}
-                      </span>
-                    ) : live.syncedFromGenUi ? (
-                      <span className="font-sans text-up">
-                        {t("Đồng bộ thanh trượt", "Live slider sync")}
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-
-              {/* Row 2: ONLY 1 Primary Button + Compact "⋯" Overflow Menu + Status Pill */}
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pl-8">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid={`exec-run-step-${displayNum}`}
-                    disabled={isRunning || runAllBusy}
-                    onClick={() => {
-                      if (
-                        isSwapSpendProtocol(step.protocol) &&
-                        !isDemoMode &&
-                        !canSignSwap &&
-                        onOpenWalletConnect
-                      ) {
-                        onOpenWalletConnect();
-                        return;
-                      }
-                      void executeSingleStep(step, live, {
-                        modeForRun: execMode,
-                      });
-                    }}
-                    className={`nodrag nopan inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      state.status === "executed"
-                        ? "border border-up/35 bg-up/12 text-up hover:bg-up/20"
-                        : "bg-up text-[#0b090e] hover:bg-up/90"
-                    }`}
-                  >
-                    {isRunning ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                        <span>{t("Đang chạy...", "Running...")}</span>
-                      </>
-                    ) : (
-                      <>
-                        {isSwapSpendProtocol(step.protocol) && !isDemoMode ? (
-                          <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                        )}
-                        <span>{stepExecButtonLabel}</span>
-                      </>
-                    )}
-                  </button>
-
-                  {/* Compact "⋯" Overflow Menu for Secondary Actions (Dry-Run, Push to Swap, External Link) */}
-                  <div className="relative" data-step-menu-root>
-                    <button
-                      type="button"
-                      data-testid={`exec-step-menu-${displayNum}`}
-                      aria-haspopup="menu"
-                      aria-expanded={isMenuOpen}
-                      aria-label={t("Thêm tùy chọn bước", "More step actions")}
-                      onClick={() =>
-                        setOpenMenuStepId((prev) => (prev === step.id ? null : step.id))
-                      }
-                      className="nodrag nopan inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-100"
-                    >
-                      <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-
-                    {isMenuOpen && (
-                      <div
-                        role="menu"
-                        className="absolute left-0 top-full z-30 mt-1 min-w-[184px] rounded-[var(--radius-control)] border border-border-focus bg-surface-0 py-1 shadow-xl"
-                      >
-                        {!isReserveStep && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            data-testid={`exec-sim-step-${displayNum}`}
-                            disabled={isRunning || runAllBusy}
-                            onClick={() => {
-                              setOpenMenuStepId(null);
-                              void simulateSingleStep(step, live);
-                            }}
-                            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 transition-colors hover:bg-surface-2 hover:text-white disabled:opacity-50"
-                          >
-                            <FlaskConical className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                            <span>{t("Kiểm tra tuyến (Dry-Run)", "Dry-Run Route")}</span>
-                          </button>
-                        )}
-                        {step.protocol === "jupiter" &&
-                          onApplyAmountToSwap &&
-                          live.amountUsd >= 1 && (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              data-testid={`exec-push-swap-${displayNum}`}
-                              onClick={() => {
-                                setOpenMenuStepId(null);
-                                onApplyAmountToSwap(
-                                  live.amountUsd,
-                                  step.poolAddress || resolvedPool.address,
-                                  step.actionKind === "sell"
-                                    ? step.inputSymbol
-                                    : step.outputSymbol
-                                );
-                              }}
-                              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 transition-colors hover:bg-surface-2 hover:text-white"
-                            >
-                              <ArrowRightLeft className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                              <span>{t("Đẩy sang Swap", "Send to Swap")}</span>
-                            </button>
-                          )}
-                        <a
-                          role="menuitem"
-                          href={res?.deepLinkUrl || step.deepLinkUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => setOpenMenuStepId(null)}
-                          className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] text-zinc-300 transition-colors hover:bg-surface-2 hover:text-white"
-                        >
-                          <span>
-                            {t(
-                              `Mở ${res?.deepLinkLabel || step.deepLinkLabel}`,
-                              `Open ${res?.deepLinkLabel || step.deepLinkLabel}`
-                            )}
-                          </span>
-                          <ExternalLink className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
-                        </a>
-                      </div>
-                    )}
-                  </div>
-
-                  {state.status !== "idle" && state.status !== "running" && (
-                    <span
-                      data-testid={`exec-step-status-${displayNum}`}
-                      className={`inline-flex items-center rounded-[3px] border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${receiptPillClass}`}
-                    >
-                      {receiptPillLabel}
-                    </span>
+                  {!isLastStep && (
+                    <div
+                      aria-hidden="true"
+                      className={`min-h-[16px] w-[2px] flex-1 transition-colors ${outConnectorClass}`}
+                    />
                   )}
                 </div>
 
-                {/* Collapsed-by-default Technical Disclosure Trigger */}
-                {hasTechnicalDetails && res && (
-                  <details
-                    data-testid={`exec-step-details-${displayNum}`}
-                    className="daneon-disclosure nodrag nopan w-full pt-1 text-[11px]"
-                  >
-                    <summary className="inline-flex cursor-pointer select-none items-center gap-1.5 text-[11px] font-medium text-zinc-400 hover:text-zinc-100">
-                      <span>{t("Chi tiết Mainnet", "Mainnet Details")}</span>
-                      {res.slot !== null && (
-                        <span className="font-mono text-[10px] text-zinc-500">
-                          · Slot #{res.slot.toLocaleString("en-US")}
-                          {res.unitsConsumed !== null
-                            ? ` · ${res.unitsConsumed.toLocaleString("en-US")} CU`
-                            : ""}
+                {/* Elevated Flowchart Step Card */}
+                <section
+                  className={`min-w-0 flex-1 rounded-[var(--radius-panel)] border px-3 py-2.5 transition-all ${cardSurfaceClass}`}
+                >
+                  {/* Row 1: Action Title, Badges & Subtitle | Right Scan Metric */}
+                  <div className="flex flex-wrap items-start justify-between gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-[13px] font-semibold text-zinc-100">
+                          {isVi ? step.titleVi : step.titleEn}
+                        </h3>
+                        <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                          {PROTOCOL_DISPLAY_LABELS[step.protocol]}
                         </span>
+                        {upstreamStepIdx >= 0 && (
+                          <span
+                            data-testid={`exec-step-dep-${displayNum}`}
+                            className="rounded-[3px] border border-accent-solid/30 bg-accent-solid/10 px-1.5 py-0.5 font-mono text-[10px] text-accent"
+                          >
+                            ← {t(`Từ Bước ${upstreamStepIdx + 1}`, `From Step ${upstreamStepIdx + 1}`)}
+                          </span>
+                        )}
+                        {step.fundingSource === "borrowed" && (
+                          <span className="rounded-[3px] border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                            {t("Vốn vay Kamino", "Borrowed Funds")}
+                          </span>
+                        )}
+                        {rangeTagCompact && (
+                          <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-200">
+                            {rangeTagCompact}
+                          </span>
+                        )}
+                        {step.feedsLpStepId && (() => {
+                          const pairedLp = resolvedSteps.find(
+                            (e) => e.step.id === step.feedsLpStepId
+                          );
+                          const lpUsd = pairedLp?.live.amountUsd ?? 0;
+                          if (lpUsd <= 0 || live.amountUsd <= 0) return null;
+                          const sharePct = Math.round((live.amountUsd / lpUsd) * 1000) / 10;
+                          return (
+                            <span className="rounded-[3px] border border-up/25 bg-up/10 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-up">
+                              {t(`V3: ${sharePct}% vốn LP`, `V3: ${sharePct}% of LP`)}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      {subtitleText && (
+                        <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
+                          {subtitleText}
+                        </p>
                       )}
-                    </summary>
+                    </div>
 
-                    <div
-                      data-testid={`exec-step-receipt-${displayNum}`}
-                      className="mt-2 space-y-2 border-l-2 border-border pl-3"
-                    >
-                      {/* 4-Col Telemetry Grid */}
-                      <div className="grid grid-cols-2 divide-y divide-border border border-border bg-surface-0/70 font-mono text-[11px] tabular-nums sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-                        <div className="px-2.5 py-1.5">
-                          <div className="font-sans text-[10px] text-zinc-500">Slot</div>
-                          <div className="mt-0.5 whitespace-nowrap font-semibold text-zinc-100">
-                            {res.slot !== null ? `#${res.slot.toLocaleString("en-US")}` : "—"}
-                          </div>
-                        </div>
-                        <div className="px-2.5 py-1.5">
-                          <div className="font-sans text-[10px] text-zinc-500">
-                            Compute Units
-                          </div>
-                          <div className="mt-0.5 whitespace-nowrap font-semibold text-zinc-100">
-                            {res.unitsConsumed !== null
-                              ? `${res.unitsConsumed.toLocaleString("en-US")} CU`
-                              : "RPC"}
-                          </div>
-                        </div>
-                        <div className="px-2.5 py-1.5">
-                          <div className="font-sans text-[10px] text-zinc-500">
-                            {res.outAmountUi !== null
-                              ? t("Ước tính nhận", "Est. Output")
-                              : t("Trượt giá", "Impact")}
-                          </div>
-                          <div className="mt-0.5 truncate font-semibold text-zinc-100">
-                            {res.outAmountUi !== null
-                              ? `${res.outAmountUi.toLocaleString("en-US", {
-                                  maximumFractionDigits: 4,
-                                })} ${res.outSymbol ?? step.outputSymbol}`
-                              : res.priceImpactPct !== null
-                                ? `${res.priceImpactPct.toFixed(2)}%`
-                                : "—"}
-                          </div>
-                        </div>
-                        <div className="px-2.5 py-1.5">
-                          <div className="font-sans text-[10px] text-zinc-500">
-                            {t("Trượt giá / Program", "Impact / Program")}
-                          </div>
-                          <div className="mt-0.5 truncate font-semibold text-zinc-100">
-                            {res.priceImpactPct !== null ? (
+                    {/* Right Scan Metric: Audit / Dual-Leg Borrow / 2-Asset LP / Token-Native / Swap */}
+                    <div className="shrink-0 text-right font-mono tabular-nums">
+                      <div className="text-xs font-semibold text-zinc-100">
+                        {isAuditStep ? (
+                          <span className="text-zinc-200">
+                            {t("Kiểm tra Mint & Pool", "Mint & Pool Audit")} ·{" "}
+                            <span className="text-accent">{step.outputSymbol}</span>
+                          </span>
+                        ) : isReserveStep ? (
+                          <>
+                            ${amtRoundedStr}{" "}
+                            <span className="text-zinc-400">
+                              {step.outputSymbol || "USDC"}
+                            </span>
+                          </>
+                        ) : isBorrowStep &&
+                          collateralUsd !== undefined &&
+                          collateralUsd > 0 ? (
+                          <>
+                            <span className="text-zinc-300">
+                              {t("Thế chấp", "Collateral")}{" "}
+                              {upstreamJitoOutUi !== null
+                                ? `~${upstreamJitoOutUi.toLocaleString("en-US", { maximumFractionDigits: 3 })} ${collateralSym} (~$${Math.round(collateralUsd).toLocaleString("en-US")})`
+                                : upstreamStakeQty && upstreamStakeQty > 0
+                                  ? `~$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym} (${isVi ? `từ ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}` : `from ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}`})`
+                                  : `~$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym}`}
+                            </span>{" "}
+                            <span className="text-zinc-500">→</span>{" "}
+                            <span className="text-up">
+                              {t("Vay", "Borrow")} ${amtRoundedStr} {safeOutSymbol}
+                            </span>
+                          </>
+                        ) : isLpStep ? (
+                          <>
+                            ${amtRoundedStr}{" "}
+                            <span className="text-zinc-400">
+                              {lpPrimarySym} + {lpSecondarySym} → {lpTargetLabel}
+                              {rangeTagCompact ? ` (${rangeTagCompact})` : ""}
+                            </span>
+                          </>
+                        ) : tokenQty !== undefined && tokenQty > 0 && tokenUnit ? (
+                          <>
+                            {tokenQty.toLocaleString("en-US", {
+                              maximumFractionDigits: 4,
+                            })}{" "}
+                            {tokenUnit}{" "}
+                            <span className="text-zinc-400">
+                              (~${amtRoundedStr}) · {step.inputSymbol} → {safeOutSymbol}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            ${amtRoundedStr}{" "}
+                            <span className="text-zinc-400">
+                              {step.inputSymbol} → {safeOutSymbol}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      {/* Sub-line: Live Simulated Telemetry ONLY (zero repeated "Đồng bộ thanh trượt" noise!) */}
+                      <div className="mt-0.5 text-[10.5px] text-zinc-400">
+                        {isAuditStep ? (
+                          res?.auditVerdict ? (
+                            <span
+                              className={
+                                res.auditVerdict.level === "danger"
+                                  ? "text-down"
+                                  : res.auditVerdict.level === "caution"
+                                    ? "text-amber-300"
+                                    : "text-up"
+                              }
+                            >
+                              {t(
+                                `Đạt ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount} tiêu chí on-chain`,
+                                `Passed ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount} on-chain checks`
+                              )}
+                            </span>
+                          ) : (
+                            <span className="font-sans text-zinc-400">
+                              {t("6 tiêu chí on-chain", "6 on-chain checks")}
+                            </span>
+                          )
+                        ) : isLpStep && res?.lpDepositSplit ? (
+                          <span className="text-zinc-200">
+                            {res.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", {
+                              maximumFractionDigits: 4,
+                            })}{" "}
+                            {cleanLpBaseSymbol(res.lpDepositSplit.baseSymbol, lpPrimarySym)} +{" "}
+                            {formatUsdCompact(res.lpDepositSplit.quoteUsdAmount)} USDC
+                          </span>
+                        ) : res?.outAmountUi !== null &&
+                          res?.outAmountUi !== undefined &&
+                          !isReserveStep &&
+                          !isLpStep ? (
+                          <>
+                            <span className="text-zinc-200">
+                              ~{res.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })}{" "}
+                              {cleanLpBaseSymbol(res.outSymbol ?? step.outputSymbol, safeOutSymbol)}
+                            </span>
+                            {res.priceImpactPct !== null && (
                               <span
-                                className={
+                                className={`ml-1.5 ${
                                   res.priceImpactPct >= 10
                                     ? "text-down"
                                     : res.priceImpactPct >= 2
                                       ? "text-amber-300"
                                       : "text-up"
-                                }
+                                }`}
                               >
-                                {res.priceImpactPct.toFixed(2)}%
+                                · {t("Trượt", "Impact")} {res.priceImpactPct.toFixed(2)}%
                               </span>
-                            ) : res.verifiedProgramName ? (
-                              res.verifiedProgramName
-                            ) : (
-                              "—"
                             )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* 6-Criteria Audit Checklist inside Mainnet Details */}
-                      {res.auditVerdict && (
-                        <div className="space-y-1 border border-border bg-surface-0/60 px-2.5 py-2 text-[11px]">
-                          {res.auditVerdict.checks.map((chk) => {
-                            const glyph =
-                              chk.status === "pass"
-                                ? "✓"
-                                : chk.status === "warn"
-                                  ? "⚠"
-                                  : "✗";
-                            const tone =
-                              chk.status === "pass"
-                                ? "text-up"
-                                : chk.status === "warn"
-                                  ? "text-amber-300"
-                                  : "text-down";
-                            return (
-                              <div
-                                key={chk.id}
-                                className="flex items-start gap-1.5 leading-snug"
-                              >
-                                <span
-                                  className={`shrink-0 font-mono font-bold ${tone}`}
-                                  aria-hidden="true"
-                                >
-                                  {glyph}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <span className="font-medium text-zinc-200">
-                                    {isVi ? chk.labelVi : chk.labelEn}:{" "}
-                                  </span>
-                                  <span
-                                    className={
-                                      chk.status === "pass" ? "text-zinc-400" : tone
-                                    }
-                                  >
-                                    {isVi ? chk.detailVi : chk.detailEn}
-                                  </span>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {/* Verified Program / CPI Badges + Solscan Link */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-zinc-400">
-                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          {res.verifiedProgramId && (
-                            <span
-                              title={res.verifiedProgramId}
-                              className="rounded-[3px] border border-up/30 bg-up/10 px-1.5 py-0.5 font-mono text-up"
-                            >
-                              RPC:{" "}
-                              {res.verifiedProgramName ||
-                                PROTOCOL_DISPLAY_LABELS[res.protocol]}{" "}
-                              ({shortenProgramId(res.verifiedProgramId)})
-                            </span>
-                          )}
-                          {res.programsInvoked.slice(0, 3).map((prog) => (
-                            <span
-                              key={prog}
-                              className="rounded-[3px] border border-accent-solid/25 bg-accent-solid/10 px-1.5 py-0.5 font-mono text-accent"
-                            >
-                              CPI: {prog}
-                            </span>
-                          ))}
-                          <span className="font-mono text-zinc-500">
-                            {res.latencyMs.toLocaleString("en-US")} ms
+                          </>
+                        ) : isReserveStep ? (
+                          <span className="font-sans text-zinc-400">
+                            {t("Giữ tiền mặt · 0% trượt giá", "Cash reserve · 0% slippage")}
                           </span>
-                        </div>
-                        <a
-                          href={res.solscanUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Row 2: 1 Primary CTA Button + Compact "⋯" Overflow Menu + Status Pill */}
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`exec-run-step-${displayNum}`}
+                        disabled={isRunning || runAllBusy}
+                        onClick={() => {
+                          if (
+                            isSwapSpendProtocol(step.protocol) &&
+                            !isDemoMode &&
+                            !canSignSwap &&
+                            onOpenWalletConnect
+                          ) {
+                            onOpenWalletConnect();
+                            return;
+                          }
+                          void executeSingleStep(step, live, {
+                            modeForRun: execMode,
+                          });
+                        }}
+                        className={`nodrag nopan inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${ctaButtonClass}`}
+                      >
+                        {isRunning ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            <span>{t("Đang chạy...", "Running...")}</span>
+                          </>
+                        ) : (
+                          <>
+                            {isSwapSpendProtocol(step.protocol) && !isDemoMode ? (
+                              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                            )}
+                            <span>{stepExecButtonLabel}</span>
+                          </>
+                        )}
+                      </button>
+
+                      {/* Compact "⋯" Overflow Menu for Secondary Actions */}
+                      <div className="relative" data-step-menu-root>
+                        <button
+                          type="button"
+                          data-testid={`exec-step-menu-${displayNum}`}
+                          aria-haspopup="menu"
+                          aria-expanded={isMenuOpen}
+                          aria-label={t("Thêm tùy chọn bước", "More step actions")}
+                          onClick={() =>
+                            setOpenMenuStepId((prev) => (prev === step.id ? null : step.id))
+                          }
+                          className="nodrag nopan inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-100"
                         >
-                          <span>Solscan</span>
-                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                        </a>
+                          <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+
+                        {isMenuOpen && (
+                          <div
+                            role="menu"
+                            className="absolute left-0 top-full z-30 mt-1 min-w-[184px] rounded-[var(--radius-control)] border border-border-focus bg-surface-0 py-1 shadow-xl"
+                          >
+                            {!isReserveStep && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                data-testid={`exec-sim-step-${displayNum}`}
+                                disabled={isRunning || runAllBusy}
+                                onClick={() => {
+                                  setOpenMenuStepId(null);
+                                  void simulateSingleStep(step, live);
+                                }}
+                                className="flex w-full cursor-pointer items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 transition-colors hover:bg-surface-2 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <FlaskConical className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                                <span>{t("Kiểm tra tuyến (Dry-Run)", "Dry-Run Route")}</span>
+                              </button>
+                            )}
+                            {step.protocol === "jupiter" &&
+                              onApplyAmountToSwap &&
+                              live.amountUsd >= 1 && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  data-testid={`exec-push-swap-${displayNum}`}
+                                  onClick={() => {
+                                    setOpenMenuStepId(null);
+                                    onApplyAmountToSwap(
+                                      live.amountUsd,
+                                      step.poolAddress || resolvedPool.address,
+                                      step.actionKind === "sell"
+                                        ? step.inputSymbol
+                                        : step.outputSymbol
+                                    );
+                                  }}
+                                  className="flex w-full cursor-pointer items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 transition-colors hover:bg-surface-2 hover:text-white"
+                                >
+                                  <ArrowRightLeft className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                                  <span>{t("Đẩy sang Swap", "Send to Swap")}</span>
+                                </button>
+                              )}
+                            <a
+                              role="menuitem"
+                              href={res?.deepLinkUrl || step.deepLinkUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => setOpenMenuStepId(null)}
+                              className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] text-zinc-300 transition-colors hover:bg-surface-2 hover:text-white"
+                            >
+                              <span>
+                                {t(
+                                  `Mở ${res?.deepLinkLabel || step.deepLinkLabel}`,
+                                  `Open ${res?.deepLinkLabel || step.deepLinkLabel}`
+                                )}
+                              </span>
+                              <ExternalLink className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                            </a>
+                          </div>
+                        )}
                       </div>
 
-                      {/* BPF Execution Logs */}
-                      {res.logs.length > 0 && (
-                        <pre className="daneon-scroll max-h-40 overflow-y-auto border border-border bg-surface-0 p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-all text-zinc-300">
-                          {res.logs.join("\n")}
-                        </pre>
+                      {state.status !== "idle" && state.status !== "running" && (
+                        <span
+                          data-testid={`exec-step-status-${displayNum}`}
+                          className={`inline-flex items-center rounded-[3px] border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${receiptPillClass}`}
+                        >
+                          {receiptPillLabel}
+                        </span>
                       )}
                     </div>
-                  </details>
-                )}
+
+                    {/* Collapsed-by-default Technical Disclosure Trigger */}
+                    {hasTechnicalDetails && res && (
+                      <details
+                        data-testid={`exec-step-details-${displayNum}`}
+                        className="daneon-disclosure nodrag nopan w-full pt-1 text-[11px]"
+                      >
+                        <summary className="inline-flex cursor-pointer select-none items-center gap-1.5 text-[11px] font-medium text-zinc-400 hover:text-zinc-100">
+                          <span>{t("Chi tiết Mainnet", "Mainnet Details")}</span>
+                          {res.slot !== null && (
+                            <span className="font-mono text-[10px] text-zinc-500">
+                              · Slot #{res.slot.toLocaleString("en-US")}
+                              {!isAuditStep && res.unitsConsumed !== null
+                                ? ` · ${res.unitsConsumed.toLocaleString("en-US")} CU`
+                                : ""}
+                            </span>
+                          )}
+                        </summary>
+
+                        <div
+                          data-testid={`exec-step-receipt-${displayNum}`}
+                          className="mt-2 space-y-2 border-l-2 border-border pl-3"
+                        >
+                          {/* 4-Col Telemetry Grid (Audit-aware: never prints Compute Units: RPC or fake swap output!) */}
+                          <div className="grid grid-cols-2 divide-y divide-border border border-border bg-surface-1/80 font-mono text-[11px] tabular-nums sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+                            <div className="px-2.5 py-1.5">
+                              <div className="font-sans text-[10px] text-zinc-500">Slot</div>
+                              <div className="mt-0.5 whitespace-nowrap font-semibold text-zinc-100">
+                                {res.slot !== null ? `#${res.slot.toLocaleString("en-US")}` : "—"}
+                              </div>
+                            </div>
+                            <div className="px-2.5 py-1.5">
+                              <div className="font-sans text-[10px] text-zinc-500">
+                                {isAuditStep
+                                  ? t("Tiêu chí an toàn", "Safety Checks")
+                                  : "Compute Units"}
+                              </div>
+                              <div className="mt-0.5 whitespace-nowrap font-semibold text-zinc-100">
+                                {isAuditStep
+                                  ? res.auditVerdict
+                                    ? `${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount}`
+                                    : "—"
+                                  : res.unitsConsumed !== null
+                                    ? `${res.unitsConsumed.toLocaleString("en-US")} CU`
+                                    : "—"}
+                              </div>
+                            </div>
+                            <div className="px-2.5 py-1.5">
+                              <div className="font-sans text-[10px] text-zinc-500">
+                                {isAuditStep
+                                  ? t("Phán quyết", "Verdict")
+                                  : res.outAmountUi !== null
+                                    ? t("Ước tính nhận", "Est. Output")
+                                    : t("Trượt giá", "Impact")}
+                              </div>
+                              <div className="mt-0.5 truncate font-semibold text-zinc-100">
+                                {isAuditStep
+                                  ? res.auditVerdict
+                                    ? res.auditVerdict.level === "safe"
+                                      ? t("AN TOÀN", "SAFE")
+                                      : res.auditVerdict.level === "caution"
+                                        ? t("CẨN TRỌNG", "CAUTION")
+                                        : t("NGUY HIỂM", "HIGH RISK")
+                                    : "—"
+                                  : res.outAmountUi !== null
+                                    ? `${res.outAmountUi.toLocaleString("en-US", {
+                                        maximumFractionDigits: 4,
+                                      })} ${cleanLpBaseSymbol(res.outSymbol ?? step.outputSymbol, safeOutSymbol)}`
+                                    : res.priceImpactPct !== null
+                                      ? `${res.priceImpactPct.toFixed(2)}%`
+                                      : "—"}
+                              </div>
+                            </div>
+                            <div className="px-2.5 py-1.5">
+                              <div className="font-sans text-[10px] text-zinc-500">
+                                {isAuditStep
+                                  ? "Program"
+                                  : t("Trượt giá / Program", "Impact / Program")}
+                              </div>
+                              <div className="mt-0.5 truncate font-semibold text-zinc-100">
+                                {!isAuditStep && res.priceImpactPct !== null ? (
+                                  <span
+                                    className={
+                                      res.priceImpactPct >= 10
+                                        ? "text-down"
+                                        : res.priceImpactPct >= 2
+                                          ? "text-amber-300"
+                                          : "text-up"
+                                    }
+                                  >
+                                    {res.priceImpactPct.toFixed(2)}%
+                                  </span>
+                                ) : res.verifiedProgramName ? (
+                                  res.verifiedProgramName
+                                ) : (
+                                  "—"
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* 6-Criteria Audit Checklist inside Mainnet Details */}
+                          {res.auditVerdict && (
+                            <div className="space-y-1 border border-border bg-surface-1/60 px-2.5 py-2 text-[11px]">
+                              {res.auditVerdict.checks.map((chk) => {
+                                const glyph =
+                                  chk.status === "pass"
+                                    ? "✓"
+                                    : chk.status === "warn"
+                                      ? "⚠"
+                                      : "✗";
+                                const tone =
+                                  chk.status === "pass"
+                                    ? "text-up"
+                                    : chk.status === "warn"
+                                      ? "text-amber-300"
+                                      : "text-down";
+                                return (
+                                  <div
+                                    key={chk.id}
+                                    className="flex items-start gap-1.5 leading-snug"
+                                  >
+                                    <span
+                                      className={`shrink-0 font-mono font-bold ${tone}`}
+                                      aria-hidden="true"
+                                    >
+                                      {glyph}
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <span className="font-medium text-zinc-200">
+                                        {isVi ? chk.labelVi : chk.labelEn}:{" "}
+                                      </span>
+                                      <span
+                                        className={
+                                          chk.status === "pass" ? "text-zinc-400" : tone
+                                        }
+                                      >
+                                        {isVi ? chk.detailVi : chk.detailEn}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* Verified Program / CPI Badges + Solscan Link */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-zinc-400">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              {res.verifiedProgramId && (
+                                <span
+                                  title={res.verifiedProgramId}
+                                  className="rounded-[3px] border border-up/30 bg-up/10 px-1.5 py-0.5 font-mono text-up"
+                                >
+                                  RPC:{" "}
+                                  {res.verifiedProgramName ||
+                                    PROTOCOL_DISPLAY_LABELS[res.protocol]}{" "}
+                                  ({shortenProgramId(res.verifiedProgramId)})
+                                </span>
+                              )}
+                              {res.programsInvoked.slice(0, 3).map((prog) => (
+                                <span
+                                  key={prog}
+                                  className="rounded-[3px] border border-accent-solid/25 bg-accent-solid/10 px-1.5 py-0.5 font-mono text-accent"
+                                >
+                                  CPI: {prog}
+                                </span>
+                              ))}
+                              <span className="font-mono text-zinc-500">
+                                {res.latencyMs.toLocaleString("en-US")} ms
+                              </span>
+                            </div>
+                            <a
+                              href={res.solscanUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                            >
+                              <span>Solscan</span>
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                          </div>
+
+                          {/* BPF Execution Logs */}
+                          {res.logs.length > 0 && (
+                            <pre className="daneon-scroll max-h-40 overflow-y-auto border border-border bg-surface-0 p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-words text-zinc-300">
+                              {res.logs.join("\n")}
+                            </pre>
+                          )}
+                        </div>
+                      </details>
+                    )}
+                  </div>
+
+                  {/* Concise LP V3 Deposit Split Line (reconciled symbol + range) */}
+                  {res?.lpDepositSplit && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-up" aria-hidden="true" />
+                      <span className="font-mono tabular-nums">
+                        {res.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", {
+                          maximumFractionDigits: 4,
+                        })}{" "}
+                        {cleanLpBaseSymbol(res.lpDepositSplit.baseSymbol, lpPrimarySym)} +{" "}
+                        {formatUsdCompact(res.lpDepositSplit.quoteUsdAmount)} USDC
+                      </span>
+                      <span className="font-mono text-[10.5px] text-zinc-400">
+                        [{formatTokenPrice(res.lpDepositSplit.lowerPriceUsd)} –{" "}
+                        {formatTokenPrice(res.lpDepositSplit.upperPriceUsd)}]
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Residual Borrowed Capital Note (when V3 pairing leaves unpaired dust in wallet) */}
+                  {lpResidualBorrowedUsd > 0 && (
+                    <div
+                      data-testid={`exec-step-residual-${displayNum}`}
+                      className="mt-1.5 text-[10.5px] leading-snug text-zinc-400"
+                    >
+                      {t(
+                        `Tỷ lệ V3${rangeTagCompact ? ` ${rangeTagCompact}` : ""} dùng $${amtRoundedStr} vào LP; phần dư ~$${lpResidualBorrowedUsd.toLocaleString("en-US")} từ vốn vay giữ nguyên trong ví (không thất thoát).`,
+                        `V3${rangeTagCompact ? ` ${rangeTagCompact}` : ""} ratio deploys $${amtRoundedStr} to LP; ~$${lpResidualBorrowedUsd.toLocaleString("en-US")} borrowed residual stays in wallet (zero leakage).`
+                      )}
+                    </div>
+                  )}
+
+                  {/* Concise Execution Confirmation / Actionable Error Banner */}
+                  {(state.executedSummaryVi ||
+                    state.txSignature ||
+                    state.signError ||
+                    state.error ||
+                    effectiveWarning) && (
+                    <div
+                      role={
+                        state.signError || state.error || effectiveWarning
+                          ? "alert"
+                          : "status"
+                      }
+                      className={`mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] ${
+                        state.signError || state.status === "blocked"
+                          ? "border-down/30 bg-down/10 text-red-200"
+                          : state.error || effectiveWarning
+                            ? "border-amber-400/30 bg-amber-400/10 text-amber-200"
+                            : "border-up/30 bg-up/10 text-up"
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1">
+                        {state.signError ??
+                          state.error ??
+                          effectiveWarning ??
+                          (isVi ? state.executedSummaryVi : state.executedSummaryEn)}
+                      </span>
+                      {state.txSignature && (
+                        <a
+                          href={`https://solscan.io/tx/${state.txSignature}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                        >
+                          Solscan <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </section>
               </div>
 
-              {/* Concise LP V3 Deposit Split Line (when simulated/verified) */}
-              {res?.lpDepositSplit && (
-                <div className="mt-1.5 ml-8 flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
-                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-up" aria-hidden="true" />
-                  <span className="font-mono tabular-nums">
-                    {res.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", {
-                      maximumFractionDigits: 4,
-                    })}{" "}
-                    {res.lpDepositSplit.baseSymbol} +{" "}
-                    {formatUsdCompact(res.lpDepositSplit.quoteUsdAmount)} USDC
-                  </span>
-                  <span className="font-mono text-[10.5px] text-zinc-400">
-                    [{formatTokenPrice(res.lpDepositSplit.lowerPriceUsd)} –{" "}
-                    {formatTokenPrice(res.lpDepositSplit.upperPriceUsd)}]
-                  </span>
-                </div>
-              )}
-
-              {/* Concise Execution Confirmation / Actionable Error Banner */}
-              {(state.executedSummaryVi ||
-                state.txSignature ||
-                state.signError ||
-                state.error ||
-                effectiveWarning) && (
+              {/* Connected Flowchart Edge: Continuous Vertical Spine + Directional Chevron + Token Handoff Pill */}
+              {!isLastStep && (
                 <div
-                  role={
-                    state.signError || state.error || effectiveWarning
-                      ? "alert"
-                      : "status"
-                  }
-                  className={`mt-1.5 ml-8 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] ${
-                    state.signError || state.status === "blocked"
-                      ? "border-down/30 bg-down/10 text-red-200"
-                      : state.error || effectiveWarning
-                        ? "border-amber-400/30 bg-amber-400/10 text-amber-200"
-                        : "border-up/30 bg-up/10 text-up"
-                  }`}
+                  data-testid={`exec-flow-edge-${displayNum}`}
+                  className="flex items-center gap-2.5"
                 >
-                  <span className="min-w-0 flex-1">
-                    {state.signError ??
-                      state.error ??
-                      effectiveWarning ??
-                      (isVi ? state.executedSummaryVi : state.executedSummaryEn)}
-                  </span>
-                  {state.txSignature && (
-                    <a
-                      href={`https://solscan.io/tx/${state.txSignature}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                  <div className="flex w-10 shrink-0 flex-col items-center">
+                    <div
+                      aria-hidden="true"
+                      className={`h-3 w-[2px] transition-colors ${outConnectorClass}`}
+                    />
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={`-my-1 h-3.5 w-3.5 shrink-0 transition-colors ${outChevronClass}`}
+                    />
+                    <div
+                      aria-hidden="true"
+                      className={`h-2.5 w-[2px] transition-colors ${outConnectorClass}`}
+                    />
+                  </div>
+                  <div className="py-1">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-mono text-[10.5px] tabular-nums transition-colors ${handoffPillClass}`}
                     >
-                      Solscan <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
-                  )}
+                      <CornerDownRight
+                        className="h-3 w-3 shrink-0 opacity-75"
+                        aria-hidden="true"
+                      />
+                      <span>{edgeHandoffLabel}</span>
+                    </span>
+                  </div>
                 </div>
               )}
-            </section>
+            </li>
           );
         })}
+        </ol>
 
         {hiddenZeroStepsCount > 0 && (
-          <div className="px-3.5 py-2 text-[11px] text-zinc-500">
+          <div className="px-2 py-2 text-[11px] text-zinc-500">
             {t(
               `Đã tự động ẩn ${hiddenZeroStepsCount} bước có phân bổ 0% theo thanh trượt.`,
               `Automatically hid ${hiddenZeroStepsCount} step${hiddenZeroStepsCount > 1 ? "s" : ""} with 0% slider allocation.`
@@ -2790,6 +3475,7 @@ export function ExecutionFlowPanel({
 }: ExecutionFlowPanelProps) {
   const { locale } = useLanguage();
   const isVi = locale === "vi";
+  const updateNode = useWorkbenchStore((s) => s.updateNode);
 
   const sourceGenUiId = node.executionFlowConfig?.sourceGenUiNodeId;
   const linkedGenUiNode = useMemo(
@@ -2800,14 +3486,40 @@ export function ExecutionFlowPanel({
     [allNodes, sourceGenUiId]
   );
 
+  // Prefix popped-out tab title cleanly ("Quy trình · ..." / "Flow · ...") so it never
+  // duplicates the parent GenUI strategy tab title identically in the Dockview tab strip.
+  useEffect(() => {
+    const curTitle = node.title.trim();
+    if (!curTitle) return;
+    const stripped = curTitle.replace(/^(?:Quy trình|Flow)\s*·\s*/i, "").trim();
+    const desiredPrefix = isVi ? "Quy trình · " : "Flow · ";
+    const nextTitle = `${desiredPrefix}${stripped}`;
+    if (curTitle !== nextTitle) {
+      updateNode(node.id, { title: nextTitle });
+    }
+  }, [isVi, node.id, node.title, updateNode]);
+
+  // Lock standalone popped-out flow to linked GenUI's evaluatedSpotPriceUsd ($0.00 drift vs Stage 1!)
   const resolvedPool = useMemo(() => {
     const addr = node.executionFlowConfig?.poolAddress || node.poolAddress;
-    if (addr) {
-      const hit = allPools.find((p) => p.address === addr);
-      if (hit) return hit;
+    const basePool =
+      (addr ? allPools.find((p) => p.address === addr) : null) ?? pool;
+    const lockedSpot = linkedGenUiNode?.genUiApp?.evaluatedSpotPriceUsd;
+    if (
+      typeof lockedSpot === "number" &&
+      Number.isFinite(lockedSpot) &&
+      lockedSpot > 0
+    ) {
+      return { ...basePool, priceUsd: lockedSpot };
     }
-    return pool;
-  }, [allPools, node.executionFlowConfig?.poolAddress, node.poolAddress, pool]);
+    return basePool;
+  }, [
+    allPools,
+    linkedGenUiNode?.genUiApp?.evaluatedSpotPriceUsd,
+    node.executionFlowConfig?.poolAddress,
+    node.poolAddress,
+    pool,
+  ]);
 
   const config = useMemo(
     () =>

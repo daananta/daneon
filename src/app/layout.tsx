@@ -50,7 +50,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="vi" className="h-full antialiased">
+    <html lang="vi" className="h-full max-h-dvh overflow-hidden antialiased">
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
@@ -60,7 +60,7 @@ export default function RootLayout({
           href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
         />
       </head>
-      <body className="min-h-full flex flex-col bg-[var(--surface-0)] text-[var(--foreground)] selection:bg-[#6d5ce7]/35 selection:text-zinc-50">
+      <body className="flex h-dvh max-h-dvh w-full flex-col overflow-hidden bg-[var(--surface-0)] text-[var(--foreground)] selection:bg-[#6d5ce7]/35 selection:text-zinc-50">
         <LanguageProvider>
           <Providers>{children}</Providers>
         </LanguageProvider>
