@@ -224,7 +224,6 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const setGraph = useWorkbenchStore((s) => s.setGraph);
   const updateNode = useWorkbenchStore((s) => s.updateNode);
   const removeNode = useWorkbenchStore((s) => s.removeNode);
-  const selectedNodeId = useWorkbenchStore((s) => s.selectedNodeId);
   const setSelectedNodeId = useWorkbenchStore((s) => s.setSelectedNodeId);
   const pools = useWorkbenchStore((s) => s.pools);
   const setPools = useWorkbenchStore((s) => s.setPools);
@@ -2188,46 +2187,37 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           )}
         </div>
 
-        {/* Zone 3 (Right): Swap Toggle (when hidden/non-chart) | Demo | Wallet | VI | EN | ✦ DaNeon AI */}
+        {/* Zone 3 (Right): Swap Toggle | Demo | Wallet | VI | EN | ✦ DaNeon AI */}
         <div className="flex shrink-0 items-center gap-1.5 min-[900px]:gap-2">
-          {(!swapPaneVisible ||
-            (selectedNodeId &&
-              graph.nodes.find((n) => n.id === selectedNodeId)?.kind !==
-                "pool-root")) && (
-            <UiTooltip
-              side="bottom"
-              content={
+          <UiTooltip
+            side="bottom"
+            content={
+              swapPaneVisible
+                ? t("Thu gọn cột Hoán đổi Jupiter", "Hide Jupiter Swap rail")
+                : t("Mở cột Hoán đổi Jupiter", "Show Jupiter Swap rail")
+            }
+          >
+            <button
+              type="button"
+              data-testid="toggle-swap-pane-btn"
+              aria-pressed={swapPaneVisible}
+              onClick={() => {
+                dockHandleRef.current?.setSwapVisible(!swapPaneVisible);
+              }}
+              className={`inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-medium transition ${
                 swapPaneVisible
-                  ? t("Thu gọn cột Hoán đổi Jupiter", "Hide Jupiter Swap rail")
-                  : t("Mở cột Hoán đổi Jupiter", "Show Jupiter Swap rail")
-              }
+                  ? "border-accent-solid/50 bg-accent-solid/15 text-accent"
+                  : "border-border bg-surface-0 text-zinc-300 hover:border-border-focus hover:text-zinc-50"
+              }`}
             >
-              <button
-                type="button"
-                data-testid="toggle-swap-pane-btn"
-                aria-pressed={swapPaneVisible}
-                onClick={() => {
-                  dockHandleRef.current?.setSwapVisible(!swapPaneVisible);
-                }}
-                className={`inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-medium transition ${
-                  swapPaneVisible
-                    ? "border-accent-solid/50 bg-accent-solid/15 text-accent"
-                    : "border-border bg-surface-0 text-zinc-300 hover:border-border-focus hover:text-zinc-50"
-                }`}
-              >
-                <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="hidden min-[1120px]:inline">
-                  {t("Hoán đổi", "Swap")}
-                </span>
-              </button>
-            </UiTooltip>
-          )}
+              <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden min-[1120px]:inline">
+                {t("Hoán đổi", "Swap")}
+              </span>
+            </button>
+          </UiTooltip>
 
-          <DemoAccountButton
-            hasConnectedWallet={Boolean(wallet?.address)}
-            onSwitchToLiveWallet={() => setWalletOpen(true)}
-            onOpenPortfolioTab={handleOpenPortfolioTab}
-          />
+          <DemoAccountButton onOpenPortfolioTab={handleOpenPortfolioTab} />
 
           <WalletConnectPopover
             wallet={wallet}

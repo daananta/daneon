@@ -2,21 +2,11 @@
 
 import { useMemo, useState } from "react";
 import {
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-} from "recharts";
-import {
-  ArrowUpRight,
   BarChart2,
   Download,
   ExternalLink,
   Loader2,
   PieChart as PieChartIcon,
-  RotateCcw,
-  ShieldAlert,
   Sparkles,
   Wallet,
   Workflow,
@@ -24,7 +14,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
-  formatSignedPct,
   formatSignedUsd,
   formatTokenPrice,
   formatUsdCompact,
@@ -107,16 +96,23 @@ function formatOrderTime(iso: string, locale: "vi" | "en"): string {
   });
 }
 
-function groupLabel(group: PortfolioAssetGroup, isVi: boolean): string {
-  if (group === "stable") return "Stablecoin";
-  if (group === "rwa") return isVi ? "RWA (Vàng / Cổ phiếu)" : "RWA (Gold / Equities)";
-  return "Crypto";
-}
-
 function groupShortTag(group: PortfolioAssetGroup): string {
   if (group === "stable") return "Stablecoin";
   if (group === "rwa") return "RWA";
   return "Crypto";
+}
+
+function formatLiveOrderStatus(
+  status: LiveTradeRecord["confirmationStatus"],
+  isVi: boolean
+): string {
+  if (status === "finalized" || status === "confirmed") {
+    return isVi ? "Đã khớp" : "Confirmed";
+  }
+  if (status === "failed") {
+    return isVi ? "Thất bại" : "Failed";
+  }
+  return isVi ? "Đang xác nhận" : "Confirming";
 }
 
 export function PortfolioPanel({
@@ -139,7 +135,6 @@ export function PortfolioPanel({
   const closeStrategyRun = useWorkbenchStore((s) => s.closeStrategyRun);
   const removeStrategyRun = useWorkbenchStore((s) => s.removeStrategyRun);
   const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
-  const resetPaperWalletState = useWorkbenchStore((s) => s.resetPaperWalletState);
 
   const [manualSourceOverride, setManualSourceOverride] = useState<{
     mode: "demo" | "live";
@@ -469,7 +464,7 @@ export function PortfolioPanel({
           : "Mainnet";
       const pnlStr =
         typeof exec.trade.realizedPnlUsd === "number"
-          ? ` · PnL ${formatSignedUsd(exec.trade.realizedPnlUsd)}`
+          ? ` · ${t("Lãi/Lỗ", "PnL")} ${formatSignedUsd(exec.trade.realizedPnlUsd)}`
           : "";
       toast.success(
         t(
@@ -486,13 +481,6 @@ export function PortfolioPanel({
     } finally {
       setSellingMint(null);
     }
-  };
-
-  const handleResetDemo = () => {
-    resetPaperWalletState();
-    toast.success(
-      t("Đã đặt lại Ví Demo về $1,000 USDC", "Demo Wallet reset to $1,000 USDC")
-    );
   };
 
   const riskBadgeMeta =
@@ -583,7 +571,7 @@ export function PortfolioPanel({
             {t("Danh mục tài sản", "Portfolio")}
           </h2>
 
-          {/* Demo vs Live Wallet Segmented Switcher */}
+          {/* Simulated vs Real Wallet Segmented Switcher */}
           <div
             role="tablist"
             aria-label={t("Chọn nguồn ví", "Select wallet source")}
@@ -595,16 +583,13 @@ export function PortfolioPanel({
               aria-selected={sourceMode === "demo"}
               data-testid="portfolio-mode-demo"
               onClick={() => setSourceMode("demo")}
-              className={`rounded-[calc(var(--radius-control)-2px)] px-2 py-0.5 font-medium transition-colors ${
+              className={`rounded-[calc(var(--radius-control)-2px)] px-2.5 py-0.5 font-medium transition-colors ${
                 sourceMode === "demo"
                   ? "bg-surface-3 text-accent"
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              {t(
-                `Ví Demo (${formatUsdCompact(paperWallet.depositedUsdc ?? 1_000)})`,
-                `Demo (${formatUsdCompact(paperWallet.depositedUsdc ?? 1_000)})`
-              )}
+              {t("Mô phỏng", "Simulated")}
             </button>
             <button
               type="button"
@@ -612,13 +597,13 @@ export function PortfolioPanel({
               aria-selected={sourceMode === "live"}
               data-testid="portfolio-mode-live"
               onClick={() => setSourceMode("live")}
-              className={`inline-flex items-center gap-1 rounded-[calc(var(--radius-control)-2px)] px-2 py-0.5 font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 rounded-[calc(var(--radius-control)-2px)] px-2.5 py-0.5 font-medium transition-colors ${
                 sourceMode === "live"
                   ? "bg-surface-3 text-accent"
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              <span>{t("Ví thật", "Live Wallet")}</span>
+              <span>{t("Ví thật", "Real Wallet")}</span>
               {walletAddress && (
                 <span className="hidden font-mono text-[10px] text-zinc-400 @lg:inline">
                   · {shortenSolanaAddress(walletAddress)}
@@ -629,18 +614,6 @@ export function PortfolioPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {sourceMode === "demo" && (
-            <button
-              type="button"
-              data-testid="portfolio-demo-reset-btn"
-              onClick={handleResetDemo}
-              title={t("Đặt lại số dư Demo về $1,000", "Reset Demo balance to $1,000")}
-              className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
-            >
-              <RotateCcw className="h-3 w-3" aria-hidden="true" />
-              <span className="hidden @md:inline">{t("Đặt lại", "Reset")}</span>
-            </button>
-          )}
           <button
             type="button"
             data-testid="portfolio-ai-surgery-btn"
@@ -649,14 +622,11 @@ export function PortfolioPanel({
             className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-2.5 text-[11px] font-semibold text-white transition-colors hover:brightness-110 disabled:opacity-45"
           >
             <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden @2xl:inline">
-              {t(
-                "Kiểm toán & Tái cân bằng danh mục bằng AI",
-                "AI Portfolio Audit & Rebalance"
-              )}
+            <span className="hidden @md:inline">
+              {t("Tối ưu danh mục AI", "AI Portfolio Optimizer")}
             </span>
-            <span className="@2xl:hidden">
-              {t("Kiểm toán AI", "AI Audit")}
+            <span className="@md:hidden">
+              {t("Tối ưu AI", "AI Optimize")}
             </span>
           </button>
         </div>
@@ -694,7 +664,7 @@ export function PortfolioPanel({
                 onClick={() => setSourceMode("demo")}
                 className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 text-xs font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3"
               >
-                <span>{t("Quay lại Ví Demo ($1K)", "Back to Demo ($1K)")}</span>
+                <span>{t("Quay lại chế độ Mô phỏng", "Back to Simulated")}</span>
               </button>
             </div>
           </div>
@@ -708,7 +678,7 @@ export function PortfolioPanel({
               {/* KPI 1: Total Equity */}
               <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
                 <div className="text-[11px] font-medium text-zinc-400">
-                  {t("Tổng tài sản ($)", "Total Equity ($)")}
+                  {t("Tổng tài sản", "Total Equity")}
                 </div>
                 <div
                   data-testid="portfolio-kpi-equity"
@@ -716,19 +686,24 @@ export function PortfolioPanel({
                 >
                   {formatUsdExact(snapshot.totalEquityUsd)}
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
-                  {t(
-                    `${snapshot.rows.length} tài sản · ${sourceMode === "demo" ? "Giá nhảy live" : walletPortfolio?.rpcSource || "Mainnet RPC"}`,
-                    `${snapshot.rows.length} assets · ${sourceMode === "demo" ? "Live mark-to-market" : walletPortfolio?.rpcSource || "Mainnet RPC"}`
-                  )}
+                <div className="mt-0.5 text-[11px] text-zinc-400">
+                  {sourceMode === "demo"
+                    ? t(
+                        `${snapshot.rows.length} tài sản`,
+                        `${snapshot.rows.length} ${snapshot.rows.length === 1 ? "asset" : "assets"}`
+                      )
+                    : t(
+                        `${snapshot.rows.length} tài sản · ${walletPortfolio?.rpcSource || "Mainnet RPC"}`,
+                        `${snapshot.rows.length} ${snapshot.rows.length === 1 ? "asset" : "assets"} · ${walletPortfolio?.rpcSource || "Mainnet RPC"}`
+                      )}
                 </div>
               </div>
 
-              {/* KPI 2: Net PnL (Demo) or On-Chain Exposure (Live) */}
+              {/* KPI 2: Net PnL (Simulated) or On-Chain Exposure (Live) */}
               <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
                 <div className="text-[11px] font-medium text-zinc-400">
                   {sourceMode === "demo"
-                    ? t("Lời/Lỗ ròng (PnL)", "Net PnL ($ & %)")
+                    ? t("Lãi/Lỗ ròng", "Net PnL")
                     : t("Tài sản biến động", "Volatile Holdings")}
                 </div>
                 {sourceMode === "demo" ? (
@@ -748,7 +723,7 @@ export function PortfolioPanel({
                         ({formatPortfolioSignedPct(snapshot.totalPnlPct ?? 0)})
                       </span>
                     </div>
-                    <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-500">
+                    <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-400">
                       {t("Vốn gốc:", "Baseline:")}{" "}
                       {formatUsdExact(snapshot.baselineUsdc ?? INITIAL_PAPER_USDC)} ·{" "}
                       {t("Đã chốt:", "Realized:")}{" "}
@@ -760,7 +735,7 @@ export function PortfolioPanel({
                     <div className="mt-1 font-mono text-base font-semibold tabular-nums text-zinc-100">
                       {formatUsdCompact(snapshot.positionsValueUsd)}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-zinc-500">
+                    <div className="mt-0.5 text-[11px] text-zinc-400">
                       {displayedToken2022Count > 0
                         ? `${displayedToken2022Count}/${snapshot.rows.length} Token-2022 · ${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`
                         : snapshot.token2022Count > 0
@@ -771,7 +746,7 @@ export function PortfolioPanel({
                 )}
               </div>
 
-              {/* KPI 3: Available USDC (Demo) or Total Stablecoins (Live) */}
+              {/* KPI 3: Available USDC (Simulated) or Total Stablecoins (Live) */}
               <div className="rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
                 <div className="text-[11px] font-medium text-zinc-400">
                   {sourceMode === "demo"
@@ -798,15 +773,15 @@ export function PortfolioPanel({
                     %)
                   </span>
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
-                  {sourceMode === "demo" &&
-                  snapshot.stableUsd - snapshot.availableUsdcUsd > 0.01
-                    ? t(
+                {sourceMode === "demo" &&
+                  snapshot.stableUsd - snapshot.availableUsdcUsd > 0.01 && (
+                    <div className="mt-0.5 text-[11px] text-zinc-400">
+                      {t(
                         `Tổng Stablecoin: ${formatUsdExact(snapshot.stableUsd)}`,
                         `Total stables: ${formatUsdExact(snapshot.stableUsd)}`
-                      )
-                    : t("Đệm thanh khoản & phòng thủ", "Dry powder & cash buffer")}
-                </div>
+                      )}
+                    </div>
+                  )}
               </div>
 
               {/* KPI 4: Concentration & Portfolio Risk */}
@@ -831,236 +806,91 @@ export function PortfolioPanel({
                       ? `${snapshot.topVolatileSymbol} ${snapshot.topVolatileSharePct.toFixed(1)}%`
                       : t("100% Tiền mặt", "100% Cash")}
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-500">
-                  {`Crypto ${pureCryptoSharePct.toFixed(1)}% · RWA ${snapshot.rwaSharePct.toFixed(1)}%`}
+                <div className="mt-0.5 text-[11px] text-zinc-400">
+                  {snapshot.rwaSharePct > 0
+                    ? `Crypto ${pureCryptoSharePct.toFixed(1)}% · RWA ${snapshot.rwaSharePct.toFixed(1)}%`
+                    : `Crypto ${pureCryptoSharePct.toFixed(1)}% · Stable ${snapshot.stablePct.toFixed(1)}%`}
                 </div>
               </div>
             </div>
 
-            {/* Row 2: Visual Asset Allocation (Donut Chart + Group Stacked Bar) */}
-            <div className="grid shrink-0 grid-cols-1 gap-3 @4xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-              {/* Left: Asset Allocation Donut Chart + Exact % Legend */}
-              <div
-                data-testid="portfolio-donut-card"
-                className="@container/donut rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3"
-              >
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-zinc-100">
-                    {t("Phân bổ tài sản chi tiết", "Asset Allocation")}
-                  </span>
-                  <span
-                    data-testid="portfolio-total-pct"
-                    className="rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-zinc-300"
-                  >
-                    {t("Tổng:", "Total:")} {totalPctSum.toFixed(1)}%
-                  </span>
-                </div>
-
-                {snapshot.rows.length === 0 ? (
-                  <div className="flex h-[180px] items-center justify-center text-xs text-zinc-500">
-                    {t("Chưa có tài sản nào.", "No holdings to display.")}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 items-center gap-3 @[420px]/donut:grid-cols-[164px_minmax(0,1fr)]">
-                    <div className="relative mx-auto h-[164px] w-[164px]">
-                      <ResponsiveContainer width="100%" height={164} minWidth={1}>
-                        <PieChart>
-                          <Pie
-                            data={donutRows}
-                            dataKey="valueUsd"
-                            nameKey="symbol"
-                            cx="50%"
-                            cy="50%"
-                            innerRadius={48}
-                            outerRadius={74}
-                            paddingAngle={donutRows.length > 1 ? 2 : 0}
-                            stroke="none"
-                            isAnimationActive={false}
-                          >
-                            {donutRows.map((entry) => (
-                              <Cell
-                                key={
-                                  "tokenProgram" in entry && entry.tokenProgram
-                                    ? `${entry.mint}:${entry.tokenProgram}`
-                                    : entry.mint
-                                }
-                                fill={entry.color}
-                              />
-                            ))}
-                          </Pie>
-                          <Tooltip
-                            contentStyle={{
-                              backgroundColor: "#1b171e",
-                              border: "1px solid #2b232d",
-                              borderRadius: 4,
-                              fontSize: 11,
-                            }}
-                            formatter={(value: unknown, _name: unknown, item) => {
-                              const v = typeof value === "number" ? value : Number(value ?? 0);
-                              const row = item?.payload as PortfolioPositionRow | undefined;
-                              return [
-                                `${formatUsdExact(v)} (${(row?.weightPct ?? 0).toFixed(1)}%)`,
-                                row?.symbol ?? "",
-                              ];
-                            }}
-                          />
-                        </PieChart>
-                      </ResponsiveContainer>
-                      {/* Center Donut Readout */}
-                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-                        <span className="text-[10px] uppercase tracking-wider text-zinc-500">
-                          {t("Tổng", "Total")}
-                        </span>
-                        <span className="font-mono text-xs font-semibold tabular-nums text-zinc-100">
-                          {formatUsdCompact(snapshot.totalEquityUsd)}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Crisp Per-Asset Breakdown Legend — zero overlap at every container width */}
-                    <div
-                      data-testid="portfolio-donut-legend"
-                      className="daneon-scroll min-w-0 max-h-[188px] space-y-1.5 overflow-y-auto pr-0.5"
-                    >
-                      {donutRows.map((row) => (
-                        <div
-                          key={
-                            "tokenProgram" in row && row.tokenProgram
-                              ? `${row.mint}:${row.tokenProgram}`
-                              : row.mint
-                          }
-                          className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-1 px-2 py-1.5 text-xs"
-                        >
-                          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-                            <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: row.color }}
-                              aria-hidden="true"
-                            />
-                            <span className="truncate font-semibold text-zinc-100">
-                              {row.symbol}
-                            </span>
-                            <span className="hidden shrink-0 rounded bg-surface-2 px-1 py-0.2 text-[10px] text-zinc-400 @[520px]/donut:inline">
-                              {groupShortTag(row.group)}
-                            </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
-                            <span className="text-zinc-200">
-                              {row.valueUsd >= 10_000
-                                ? formatUsdCompact(row.valueUsd)
-                                : formatUsdExact(row.valueUsd)}
-                            </span>
-                            <span className="w-10 text-right font-semibold text-zinc-300">
-                              {row.weightPct.toFixed(1)}%
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+            {/* Row 2: Compact Single Allocation Bar Card */}
+            <div
+              data-testid="portfolio-allocation-bar"
+              className="shrink-0 rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3.5 py-2.5"
+            >
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-zinc-100">
+                  {t("Phân bổ tài sản", "Asset Allocation")}
+                </span>
+                <span
+                  data-testid="portfolio-total-pct"
+                  className="font-mono text-[11px] tabular-nums text-zinc-400"
+                >
+                  {totalPctSum.toFixed(1)}%
+                </span>
               </div>
 
-              {/* Right: Asset Group Stacked Bar (Stablecoin vs Crypto vs RWA) */}
-              <div
-                data-testid="portfolio-group-card"
-                className="flex flex-col justify-between gap-3 rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3"
-              >
-                <div>
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-zinc-100">
-                      {t("Phân nhóm tài sản", "Asset Class Breakdown")}
-                    </span>
-                    <span className="font-mono text-[10.5px] text-zinc-400">
-                      Stablecoin · Crypto · RWA
-                    </span>
-                  </div>
-
-                  {/* Stacked Horizontal Bar */}
-                  <div className="flex h-3 w-full overflow-hidden rounded-full bg-surface-3">
-                    {snapshot.groups.map((g) => (
+              {snapshot.rows.length === 0 ? (
+                <div className="py-1 text-xs text-zinc-400">
+                  {t("Chưa có tài sản nào.", "No holdings to display.")}
+                </div>
+              ) : (
+                <>
+                  <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-surface-3">
+                    {donutRows.map((row) => (
                       <div
-                        key={g.group}
-                        title={`${groupLabel(g.group, isVi)}: ${g.weightPct.toFixed(1)}%`}
+                        key={
+                          "tokenProgram" in row && row.tokenProgram
+                            ? `${row.mint}:${row.tokenProgram}`
+                            : row.mint
+                        }
+                        title={`${row.symbol}: ${row.weightPct.toFixed(1)}% (${formatUsdExact(row.valueUsd)})`}
                         style={{
-                          width: `${g.weightPct}%`,
-                          backgroundColor: g.color,
+                          width: `${Math.max(row.weightPct, 0)}%`,
+                          backgroundColor: row.color,
                         }}
                         className="h-full transition-[width] duration-200"
                       />
                     ))}
                   </div>
 
-                  {/* 3 Group Rows */}
-                  <div className="mt-3 space-y-2">
-                    {snapshot.groups.map((g) => (
+                  <div
+                    data-testid="portfolio-donut-legend"
+                    className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11.5px]"
+                  >
+                    {donutRows.map((row) => (
                       <div
-                        key={g.group}
-                        className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-1 px-2.5 py-2 text-xs"
+                        key={
+                          "tokenProgram" in row && row.tokenProgram
+                            ? `${row.mint}:${row.tokenProgram}`
+                            : row.mint
+                        }
+                        className="inline-flex items-center gap-1.5 font-mono tabular-nums"
                       >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: g.color }}
-                            aria-hidden="true"
-                          />
-                          <div className="min-w-0">
-                            <div className="truncate font-medium text-zinc-200">
-                              {groupLabel(g.group, isVi)}
-                            </div>
-                            <div className="text-[10.5px] text-zinc-500">
-                              {g.count} {t("tài sản", g.count === 1 ? "asset" : "assets")}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="shrink-0 text-right font-mono tabular-nums">
-                          <div className="text-xs font-semibold text-zinc-100">
-                            {formatUsdExact(g.valueUsd)}
-                          </div>
-                          <div className="text-[11px] text-zinc-400">
-                            {g.weightPct.toFixed(1)}%
-                          </div>
-                        </div>
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: row.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="font-sans font-semibold text-zinc-100">
+                          {row.symbol}
+                        </span>
+                        <span className="font-semibold text-zinc-200">
+                          {row.weightPct.toFixed(1)}%
+                        </span>
+                        <span className="text-zinc-400">
+                          (
+                          {row.valueUsd >= 10_000
+                            ? formatUsdCompact(row.valueUsd)
+                            : formatUsdExact(row.valueUsd)}
+                          )
+                        </span>
                       </div>
                     ))}
                   </div>
-                </div>
-
-                {/* Contextual Risk Tip -> 1-Click AI Rebalance */}
-                <div className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 text-[11px]">
-                  <div className="flex min-w-0 items-center gap-1.5 text-zinc-300">
-                    <ShieldAlert
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        snapshot.riskLevel === "high"
-                          ? "text-down"
-                          : snapshot.riskLevel === "medium"
-                            ? "text-amber-300"
-                            : "text-accent"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {snapshot.rwaSharePct === 0 && snapshot.riskySharePct >= 25
-                        ? t(
-                            "0% PAXG — mô phỏng tái cân bằng -30%",
-                            "0% PAXG — simulate -30% rebalance"
-                          )
-                        : t(
-                            "Kiểm tra sốc -30% & soi Token-2022",
-                            "Stress-test -30% & audit Token-2022"
-                          )}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleRunAiSurgery}
-                    className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-accent hover:underline"
-                  >
-                    <span>{t("Chạy AI", "Run AI")}</span>
-                    <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
+                </>
+              )}
             </div>
 
             {/* Row 3: Detailed Positions Table */}
@@ -1071,9 +901,6 @@ export function PortfolioPanel({
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
                 <span className="text-xs font-semibold text-zinc-100">
                   {t("Vị thế chi tiết", "Detailed Positions")} ({snapshot.rows.length})
-                </span>
-                <span className="text-[11px] text-zinc-400">
-                  {t("Giá cập nhật trực tiếp theo thị trường", "Live market prices synced")}
                 </span>
               </div>
               <div
@@ -1091,20 +918,17 @@ export function PortfolioPanel({
                       <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         {t("Số lượng", "Qty")}
                       </th>
-                      <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[860px]:table-cell">
+                      <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[640px]:table-cell">
                         {t("Giá vốn", "Avg Entry")}
-                      </th>
-                      <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
-                        {t("Giá", "Price")}
                       </th>
                       <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
                         {t("Giá trị", "Value")}
                       </th>
-                      <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[760px]:table-cell">
+                      <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[540px]:table-cell">
                         {t("Tỷ trọng", "Weight")}
                       </th>
                       <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
-                        PnL
+                        {t("Lãi/Lỗ", "PnL")}
                       </th>
                       <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
                         {t("Thao tác", "Actions")}
@@ -1114,11 +938,13 @@ export function PortfolioPanel({
                   <tbody className="divide-y divide-border">
                     {snapshot.rows.map((row) => {
                       const isSelling = sellingMint === row.mint;
+                      const isStable =
+                        row.group === "stable" || row.mint === PORTFOLIO_USDC_MINT;
                       const pnlVal = row.unrealizedPnlUsd;
                       const pnlPct = row.unrealizedPnlPct;
                       const pnlTone =
-                        pnlVal === null || row.group === "stable"
-                          ? "text-zinc-500"
+                        pnlVal === null || isStable
+                          ? "text-zinc-400"
                           : pnlVal > 0
                             ? "text-up"
                             : pnlVal < 0
@@ -1158,39 +984,24 @@ export function PortfolioPanel({
                           <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-200">
                             {formatQtyAdaptive(row.amount)}
                           </td>
-                          <td className="hidden whitespace-nowrap px-2 py-2 text-right text-zinc-400 @[860px]:table-cell">
-                            {row.avgEntryPriceUsd !== null
+                          <td className="hidden whitespace-nowrap px-2 py-2 text-right text-zinc-400 @[640px]:table-cell">
+                            {!isStable && row.avgEntryPriceUsd !== null
                               ? formatPositionPrice(row.avgEntryPriceUsd)
                               : "—"}
                           </td>
-                          <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
-                            <div>{formatPositionPrice(row.livePriceUsd)}</div>
-                            {row.avgEntryPriceUsd !== null && row.mint !== PORTFOLIO_USDC_MINT && (
-                              <div className="text-[10px] text-zinc-500 @[860px]:hidden">
-                                {t("Vốn", "Avg")} {formatPositionPrice(row.avgEntryPriceUsd)}
-                              </div>
-                            )}
-                          </td>
                           <td className="whitespace-nowrap px-2 py-2 text-right font-semibold text-zinc-100">
                             <div>{formatUsdExact(row.valueUsd)}</div>
-                            <div className="text-[10px] font-normal text-zinc-500 @[760px]:hidden">
+                            <div className="text-[10px] font-normal text-zinc-400 @[540px]:hidden">
                               {row.weightPct.toFixed(1)}%
                             </div>
                           </td>
-                          <td className="hidden whitespace-nowrap px-2 py-2 text-right text-zinc-300 @[760px]:table-cell">
+                          <td className="hidden whitespace-nowrap px-2 py-2 text-right text-zinc-300 @[540px]:table-cell">
                             {row.weightPct.toFixed(1)}%
                           </td>
                           <td className={`whitespace-nowrap px-2 py-2 text-right font-medium ${pnlTone}`}>
-                            {pnlVal !== null && row.mint !== PORTFOLIO_USDC_MINT ? (
-                              <div>
-                                <div>{formatSignedUsd(pnlVal)}</div>
-                                <div className="text-[10px] opacity-85">
-                                  {formatSignedPct(pnlPct ?? 0)}
-                                </div>
-                              </div>
-                            ) : (
-                              "—"
-                            )}
+                            {pnlVal !== null && !isStable
+                              ? `${formatSignedUsd(pnlVal)} (${formatPortfolioSignedPct(pnlPct ?? 0)})`
+                              : "—"}
                           </td>
                           <td className="whitespace-nowrap px-2.5 py-2 text-right font-sans">
                             <div className="inline-flex items-center justify-end gap-1">
@@ -1287,10 +1098,8 @@ export function PortfolioPanel({
                       run.entryPriceUsd > 0 &&
                       Math.abs(run.entryPriceUsd - solLivePrice) / solLivePrice <= 0.08;
 
-                    let trackedPriceLabel: string;
                     let livePrice: number;
                     if (refPoolByAddr) {
-                      trackedPriceLabel = `${refPoolByAddr.baseSymbol}/${refPoolByAddr.quoteSymbol}`;
                       livePrice =
                         livePricesByMint[refPoolByAddr.baseMint] ??
                         (refPoolByAddr.priceUsd > 0
@@ -1300,18 +1109,15 @@ export function PortfolioPanel({
                       run.baseMint === PORTFOLIO_SOL_MINT ||
                       (isLstSymbol && entryMatchesSolSpot)
                     ) {
-                      trackedPriceLabel = "SOL/USDC";
                       livePrice =
                         solLivePrice > 0 ? solLivePrice : run.entryPriceUsd;
                     } else if (refPoolByMint) {
-                      trackedPriceLabel = `${refPoolByMint.baseSymbol}/${refPoolByMint.quoteSymbol}`;
                       livePrice =
                         livePricesByMint[refPoolByMint.baseMint] ??
                         (refPoolByMint.priceUsd > 0
                           ? refPoolByMint.priceUsd
                           : run.entryPriceUsd);
                     } else {
-                      trackedPriceLabel = run.baseSymbol || "SOL/USDC";
                       livePrice =
                         livePricesByMint[run.baseMint] ?? run.entryPriceUsd;
                     }
@@ -1360,11 +1166,6 @@ export function PortfolioPanel({
                             >
                               {statusLabel}
                             </span>
-                            <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                              {run.executionMode === "batch"
-                                ? t("Chạy 1 lần", "1-Click Batch")
-                                : t("Từng bước", "Step-by-Step")}
-                            </span>
                             {liveStatus.rangeState !== "none" && (
                               <span
                                 className={`rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
@@ -1386,20 +1187,9 @@ export function PortfolioPanel({
                           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                             <span
                               data-testid={`portfolio-workflow-price-${run.id}`}
-                              className="font-mono tabular-nums text-zinc-300"
+                              className="font-mono font-semibold tabular-nums text-zinc-200"
                             >
-                              {formatUsdExact(run.capitalUsd)} · {trackedPriceLabel}{" "}
-                              {formatTokenPrice(liveStatus.livePriceUsd)} (
-                              <span
-                                className={
-                                  liveStatus.priceChangePct >= 0
-                                    ? "text-up"
-                                    : "text-down"
-                                }
-                              >
-                                {formatSignedPct(liveStatus.priceChangePct)}
-                              </span>
-                              )
+                              {formatUsdExact(run.capitalUsd)}
                             </span>
                             {linkedNodeExists && run.sourceGenUiNodeId && (
                               <button
@@ -1407,7 +1197,7 @@ export function PortfolioPanel({
                                 onClick={() => requestFocusNode(run.sourceGenUiNodeId!)}
                                 className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[10.5px] font-medium text-zinc-200 hover:border-border-focus hover:text-zinc-50"
                               >
-                                <span>{t("Mở Micro-App", "Open App")}</span>
+                                <span>{t("Mở mô phỏng", "Open Simulation")}</span>
                               </button>
                             )}
                             {run.status !== "closed" ? (
@@ -1483,12 +1273,6 @@ export function PortfolioPanel({
                 </span>
                 {sourceMode === "demo" ? (
                   <div className="flex items-center gap-2">
-                    <span className="hidden font-mono text-[10.5px] text-zinc-400 @[560px]:inline">
-                      {t(
-                        "Jupiter · Mô phỏng Mainnet (Kiểm tra thử)",
-                        "Jupiter · Simulated Mainnet Dry-Run"
-                      )}
-                    </span>
                     {paperWallet.trades.length > 0 && (
                       <button
                         type="button"
@@ -1549,19 +1333,19 @@ export function PortfolioPanel({
                               {t("Thời gian", "Time")}
                             </th>
                             <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
-                              {t("Loại", "Side")}
+                              {t("Lệnh", "Side")}
                             </th>
                             <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
-                              {t("Cặp & Số lượng", "Pair & Fill")}
+                              {t("Chi tiết", "Details")}
                             </th>
                             <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
-                              {t("Giá trị", "Notional")}
+                              {t("Giá trị", "Value")}
                             </th>
-                            <th scope="col" className="hidden whitespace-nowrap px-2 py-2 font-medium @[720px]:table-cell">
+                            <th scope="col" className="hidden whitespace-nowrap px-2 py-2 font-medium @[640px]:table-cell">
                               {t("Trạng thái", "Status")}
                             </th>
                             <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
-                              {t("Giao dịch", "Tx Proof")}
+                              {t("Giao dịch", "Tx")}
                             </th>
                           </tr>
                         </thead>
@@ -1605,9 +1389,9 @@ export function PortfolioPanel({
                                 <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
                                   {formatUsdExact(tr.notionalUsd)}
                                 </td>
-                                <td className="hidden whitespace-nowrap px-2 py-2 font-sans @[720px]:table-cell">
+                                <td className="hidden whitespace-nowrap px-2 py-2 font-sans @[640px]:table-cell">
                                   <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${statusTone}`}>
-                                    {tr.confirmationStatus.toUpperCase()}
+                                    {formatLiveOrderStatus(tr.confirmationStatus, isVi)}
                                   </span>
                                 </td>
                                 <td className="whitespace-nowrap px-2.5 py-2 text-right">
@@ -1620,14 +1404,6 @@ export function PortfolioPanel({
                                     <span>{shortenSolanaAddress(tr.signature)}</span>
                                     <ExternalLink className="h-3 w-3" aria-hidden="true" />
                                   </a>
-                                  {tr.mainnetSlot !== null && (
-                                    <div className="text-[10px] text-zinc-500">
-                                      #{tr.mainnetSlot.toLocaleString("en-US")}
-                                      {tr.unitsConsumed !== null
-                                        ? ` · ${tr.unitsConsumed.toLocaleString("en-US")} CU`
-                                        : ""}
-                                    </div>
-                                  )}
                                 </td>
                               </tr>
                             );
@@ -1662,10 +1438,10 @@ export function PortfolioPanel({
                   </div>
                 </div>
               ) : paperWallet.trades.length === 0 ? (
-                <div className="px-3 py-5 text-center text-xs text-zinc-500">
+                <div className="px-3 py-5 text-center text-xs text-zinc-400">
                   {t(
-                    "Chưa có lệnh Demo nào. Hãy mua thử token ở khung Hoán đổi Jupiter bên phải để xem lệnh khớp kèm bằng chứng Mainnet Slot & Compute Units.",
-                    "No Demo orders yet. Place a trade in the Jupiter Swap panel to record fills with live Mainnet Slot & Compute Units proof."
+                    "Chưa có lệnh nào. Thực hiện hoán đổi ở khung bên phải để ghi nhận lịch sử tại đây.",
+                    "No orders yet. Execute a swap in the right panel to track fills here."
                   )}
                 </div>
               ) : (
@@ -1682,22 +1458,16 @@ export function PortfolioPanel({
                           {t("Thời gian", "Time")}
                         </th>
                         <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
-                          {t("Loại", "Side")}
+                          {t("Lệnh", "Side")}
                         </th>
                         <th scope="col" className="whitespace-nowrap px-2 py-2 font-medium">
-                          {t("Cặp & Số lượng", "Pair & Fill")}
+                          {t("Chi tiết", "Details")}
                         </th>
                         <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
-                          {t("Giá trị", "Notional")}
-                        </th>
-                        <th scope="col" className="hidden whitespace-nowrap px-2 py-2 font-medium @[720px]:table-cell">
-                          {t("Tuyến", "Route")}
-                        </th>
-                        <th scope="col" className="hidden whitespace-nowrap px-2 py-2 text-right font-medium @[820px]:table-cell">
-                          {t("Trượt", "Impact")}
+                          {t("Giá trị", "Value")}
                         </th>
                         <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
-                          {t("Mô phỏng Slot", "Sim Slot")}
+                          {t("Trạng thái", "Status")}
                         </th>
                       </tr>
                     </thead>
@@ -1715,18 +1485,13 @@ export function PortfolioPanel({
                               setExpandedTradeId((cur) => (cur === tr.id ? null : tr.id))
                             }
                             title={t(
-                              "Nhấn để xem chi tiết biên lai lệnh mô phỏng",
-                              "Click to toggle simulated order receipt details"
+                              "Nhấn để xem chi tiết biên lai lệnh",
+                              "Click to toggle order receipt details"
                             )}
                             className="cursor-pointer transition-colors hover:bg-surface-2/60"
                           >
                             <td className="whitespace-nowrap px-2.5 py-2 text-zinc-400">
-                              <div>{formatOrderTime(tr.timestamp, locale)}</div>
-                              {isExpanded && (
-                                <div className="mt-0.5 text-[10px] text-zinc-500">
-                                  {t("Lệnh Demo (ảo)", "Paper fill")}
-                                </div>
-                              )}
+                              {formatOrderTime(tr.timestamp, locale)}
                             </td>
                             <td className="whitespace-nowrap px-2 py-2 font-sans">
                               <span
@@ -1753,9 +1518,15 @@ export function PortfolioPanel({
                                 </strong>
                               </div>
                               {isExpanded && (
-                                <div className="mt-0.5 font-sans text-[10px] text-zinc-400">
-                                  {routeStr} · {t("Trượt", "Impact")}{" "}
+                                <div className="mt-1 font-sans text-[10.5px] text-zinc-400">
+                                  {routeStr} · {t("Trượt giá", "Impact")}{" "}
                                   {tr.priceImpactPct.toFixed(2)}%
+                                  {tr.mainnetSlot !== null
+                                    ? ` · Slot #${tr.mainnetSlot.toLocaleString("en-US")}`
+                                    : ""}
+                                  {tr.unitsConsumed !== null
+                                    ? ` · ${tr.unitsConsumed.toLocaleString("en-US")} CU`
+                                    : ""}
                                 </div>
                               )}
                             </td>
@@ -1767,33 +1538,14 @@ export function PortfolioPanel({
                                     tr.realizedPnlUsd >= 0 ? "text-up" : "text-down"
                                   }`}
                                 >
-                                  PnL {formatSignedUsd(tr.realizedPnlUsd)}
+                                  {t("Lãi/Lỗ", "PnL")} {formatSignedUsd(tr.realizedPnlUsd)}
                                 </div>
                               )}
                             </td>
-                            <td className="hidden max-w-[140px] truncate whitespace-nowrap px-2 py-2 font-sans text-zinc-300 @[720px]:table-cell">
-                              {routeStr}
-                            </td>
-                            <td
-                              className={`hidden whitespace-nowrap px-2 py-2 text-right @[820px]:table-cell ${
-                                tr.priceImpactPct >= 1
-                                  ? "text-amber-300"
-                                  : "text-zinc-300"
-                              }`}
-                            >
-                              {tr.priceImpactPct.toFixed(2)}%
-                            </td>
-                            <td className="whitespace-nowrap px-2.5 py-2 text-right text-zinc-300">
-                              <div>
-                                {tr.mainnetSlot !== null
-                                  ? `#${tr.mainnetSlot.toLocaleString("en-US")}`
-                                  : t("Mô phỏng", "Dry-Run")}
-                              </div>
-                              {tr.unitsConsumed !== null && (
-                                <div className="text-[10px] text-accent">
-                                  {tr.unitsConsumed.toLocaleString("en-US")} CU
-                                </div>
-                              )}
+                            <td className="whitespace-nowrap px-2.5 py-2 text-right font-sans">
+                              <span className="rounded border border-up/35 bg-up/10 px-1.5 py-0.5 text-[10px] font-semibold text-up">
+                                {t("Đã khớp", "Filled")}
+                              </span>
                             </td>
                           </tr>
                         );

@@ -219,16 +219,16 @@ export function JupiterSwapForm({
 
   return (
     <>
-      {/* Unified 2-Way Buy / Sell Tabs (Mẫu 1 Indigo Buy / Coral Sell) */}
+      {/* Unified 2-Way Buy / Sell Tabs (Emerald Buy / Coral Sell — unified with primary CTAs) */}
       <div className="nodrag nopan grid grid-cols-2 gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-xs font-semibold">
         <button
           type="button"
           data-testid="paper-side-buy"
           aria-pressed={isBuySide}
           onClick={() => onSelectSide("buy")}
-          className={`rounded-[3px] py-1.5 transition-colors ${
+          className={`cursor-pointer rounded-[3px] py-1.5 transition-colors ${
             isBuySide
-              ? "bg-accent-solid text-white"
+              ? "bg-up text-[#0b090e]"
               : "text-zinc-400 hover:text-zinc-100"
           }`}
         >
@@ -239,7 +239,7 @@ export function JupiterSwapForm({
           data-testid="paper-side-sell"
           aria-pressed={!isBuySide}
           onClick={() => onSelectSide("sell")}
-          className={`rounded-[3px] py-1.5 transition-colors ${
+          className={`cursor-pointer rounded-[3px] py-1.5 transition-colors ${
             !isBuySide
               ? "bg-down text-[#0b090e]"
               : "text-zinc-400 hover:text-zinc-100"
@@ -338,12 +338,12 @@ export function JupiterSwapForm({
           <span className="leading-snug">
             {isBuySide
               ? t(
-                  `Lệnh Demo tối thiểu $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
-                  `Minimum Demo buy is $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
+                  `Lệnh tối thiểu $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
+                  `Minimum buy is $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
                 )
               : t(
-                  `Giá trị bán tối thiểu $${MIN_DEMO_SELL_USD.toFixed(2)} (hoặc chọn Max để bán hết)`,
-                  `Minimum sell value is $${MIN_DEMO_SELL_USD.toFixed(2)} (or click Max to sell all)`,
+                  `Giá trị bán tối thiểu $${MIN_DEMO_SELL_USD.toFixed(2)} (hoặc chọn Tối đa)`,
+                  `Minimum sell value is $${MIN_DEMO_SELL_USD.toFixed(2)} (or click Max)`,
                 )}
           </span>
         </div>
@@ -384,9 +384,9 @@ export function JupiterSwapForm({
                   ),
                 );
               }}
-              className="nodrag nopan shrink-0 rounded bg-amber-400/20 px-2 py-0.5 font-mono font-semibold text-amber-100 hover:bg-amber-400/30"
+              className="nodrag nopan shrink-0 cursor-pointer rounded bg-amber-400/20 px-2 py-0.5 font-mono font-semibold text-amber-100 hover:bg-amber-400/30"
             >
-              {t("Dùng Max", "Use Max")}
+              {t("Dùng tối đa", "Use Max")}
             </button>
           )}
         </div>
@@ -400,8 +400,8 @@ export function JupiterSwapForm({
         >
           <span className="leading-snug">
             {t(
-              "Báo giá SOL đang hoạt động. Ví Demo $1K khớp lệnh bằng USDC.",
-              "Live SOL quote active. $1K Demo Wallet settles fills in USDC.",
+              "Báo giá SOL đang hoạt động · Khớp lệnh mô phỏng bằng USDC.",
+              "Live SOL quote active · Simulated fills settle in USDC.",
             )}
           </span>
           <button
@@ -441,9 +441,9 @@ export function JupiterSwapForm({
                   ),
                 );
               }}
-              className="nodrag nopan shrink-0 rounded bg-amber-400/20 px-2 py-0.5 font-mono font-semibold text-amber-100 hover:bg-amber-400/30"
+              className="nodrag nopan shrink-0 cursor-pointer rounded bg-amber-400/20 px-2 py-0.5 font-mono font-semibold text-amber-100 hover:bg-amber-400/30"
             >
-              {t("Dùng Max", "Use Max")}
+              {t("Dùng tối đa", "Use Max")}
             </button>
           )}
         </div>
@@ -457,8 +457,8 @@ export function JupiterSwapForm({
         >
           <span className="leading-snug">
             {t(
-              `Chưa có ${baseSymbol} trong Ví Demo — chuyển sang tab Mua trước`,
-              `No ${baseSymbol} in Demo Wallet — switch to Buy first`,
+              `Chưa có ${baseSymbol} — chuyển sang tab Mua trước`,
+              `No ${baseSymbol} held — switch to Buy first`,
             )}
           </span>
           <button
@@ -665,7 +665,7 @@ export function JupiterSwapForm({
                       isDemoDustSell))
                 }
                 onClick={() => onExecutePaperTrade(false)}
-                className={`nodrag nopan inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                className={`nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-[var(--ink-secondary)] disabled:opacity-100 disabled:hover:brightness-100 ${
                   isBuySide
                     ? "bg-up text-[#0b090e] hover:brightness-105"
                     : "bg-down text-[#0b090e] hover:brightness-105"
@@ -682,29 +682,8 @@ export function JupiterSwapForm({
                 ) : (
                   <span>
                     {isBuySide
-                      ? isDemoBuyOverBalance
-                        ? t("Không đủ USDC", "Insufficient USDC")
-                        : isDemoDustBuy
-                          ? t(
-                              `Tối thiểu $${MIN_DEMO_BUY_USD.toFixed(0)} USDC`,
-                              `Min $${MIN_DEMO_BUY_USD.toFixed(0)} USDC`,
-                            )
-                          : parsedBuyAmount <= 0
-                            ? t("Nhập số tiền USDC", "Enter USDC amount")
-                            : t(`Mua ${baseSymbol}`, `Buy ${baseSymbol}`)
-                      : isDemoZeroSellBalance
-                        ? t(`Chưa có ${baseSymbol}`, `No ${baseSymbol} held`)
-                        : isDemoSellOverBalance
-                          ? t(
-                              `Không đủ ${baseSymbol}`,
-                              `Insufficient ${baseSymbol}`,
-                            )
-                          : parsedSellAmount <= 0
-                            ? t(
-                                `Nhập số lượng ${baseSymbol}`,
-                                `Enter ${baseSymbol} amount`,
-                              )
-                            : t(`Bán ${baseSymbol}`, `Sell ${baseSymbol}`)}
+                      ? t(`Mua ${baseSymbol}`, `Buy ${baseSymbol}`)
+                      : t(`Bán ${baseSymbol}`, `Sell ${baseSymbol}`)}
                   </span>
                 )}
               </button>
@@ -782,10 +761,10 @@ export function JupiterSwapForm({
                     isRealSellOverBalance
                   }
                   onClick={() => onPrepareAndSignSwap(false)}
-                  className={`nodrag nopan inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+                  className={`nodrag nopan inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-[var(--ink-secondary)] disabled:opacity-100 disabled:hover:bg-surface-2 ${
                     isBuySide
-                      ? "bg-up text-zinc-950 hover:bg-up/90"
-                      : "bg-down text-zinc-50 hover:bg-down/90"
+                      ? "bg-up text-[#0b090e] hover:bg-up/90"
+                      : "bg-down text-[#0b090e] hover:bg-down/90"
                   }`}
                 >
                   {swapSigning ? (
@@ -801,21 +780,8 @@ export function JupiterSwapForm({
                       <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
                         {isBuySide
-                          ? isRealBuyOverBalance
-                            ? t(
-                                `Không đủ ${quoteSymbol}`,
-                                `Insufficient ${quoteSymbol}`,
-                              )
-                            : t(`Ký Mua ${baseSymbol}`, `Sign Buy ${baseSymbol}`)
-                          : isRealSellOverBalance
-                            ? t(
-                                `Không đủ ${baseSymbol}`,
-                                `Insufficient ${baseSymbol}`,
-                              )
-                            : t(
-                                `Ký Bán ${baseSymbol}`,
-                                `Sign Sell ${baseSymbol}`,
-                              )}
+                          ? t(`Ký Mua ${baseSymbol}`, `Sign Buy ${baseSymbol}`)
+                          : t(`Ký Bán ${baseSymbol}`, `Sign Sell ${baseSymbol}`)}
                       </span>
                     </>
                   )}

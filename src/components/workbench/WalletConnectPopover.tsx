@@ -28,7 +28,7 @@ import {
   type SolanaInjectedProvider,
   type SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
-import { formatTokenPrice, formatUsdCompact } from "@/lib/format";
+import { formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 
@@ -58,9 +58,6 @@ export function WalletConnectPopover({
   externalInspectAddress,
 }: WalletConnectPopoverProps) {
   const { locale, t } = useLanguage();
-  const tradingMode = useWorkbenchStore((s) => s.tradingMode);
-  const setTradingMode = useWorkbenchStore((s) => s.setTradingMode);
-  const paperWallet = useWorkbenchStore((s) => s.paperWallet);
   const coingeckoModeLabel = useWorkbenchStore((s) => s.coingeckoModeLabel);
   const walletRefreshSeq = useWorkbenchStore((s) => s.walletRefreshSeq);
   const [detectedWallets, setDetectedWallets] = useState<DetectedSolanaWallet[]>([]);
@@ -293,15 +290,6 @@ export function WalletConnectPopover({
     onSimulateWallet(prompt);
   };
 
-  const handleAuditDemoWalletClick = () => {
-    const prompt =
-      locale === "en"
-        ? "Run Wallet Surgery on Demo Wallet ($1K): audit holdings, Token-2022 flags, Jupiter exit slippage, and Before → After rebalance with PAXG Gold + USDC."
-        : "Kiểm toán & tái cân bằng Ví Demo ($1K): kiểm tra các vị thế đang giữ, Token-2022, trượt giá Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC.";
-    onOpenChange(false);
-    onSimulateWallet(prompt);
-  };
-
   const portfolio = wallet?.portfolio ?? null;
 
   return (
@@ -345,13 +333,13 @@ export function WalletConnectPopover({
           ref={contentRef}
           side="bottom"
           align="end"
-          sideOffset={6}
+          sideOffset={8}
           collisionPadding={12}
           onEscapeKeyDown={() => {
             onOpenChange(false);
             triggerRef.current?.focus();
           }}
-          className="z-[110] w-[360px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 shadow-2xl outline-none"
+          className="z-[110] mt-1.5 w-[360px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 shadow-2xl outline-none"
         >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-border bg-surface-1 px-3.5 py-2.5">
@@ -369,74 +357,7 @@ export function WalletConnectPopover({
             </button>
           </div>
 
-          <div className="daneon-scroll max-h-[min(70vh,510px)] space-y-2.5 overflow-y-auto p-3 text-xs">
-            {/* Quick Demo Account Row */}
-            <section className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        tradingMode === "demo" ? "bg-up" : "bg-zinc-500"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span>{t("Chế độ Demo", "Demo Mode")}</span>
-                  </div>
-                  <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-400">
-                    {t(
-                      `Số dư khả dụng: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
-                      `Available: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (tradingMode === "demo") {
-                      if (wallet) {
-                        setTradingMode("real");
-                        toast.success(
-                          t("Đã chuyển sang chế độ Ví thật", "Switched to Live Wallet mode")
-                        );
-                      } else {
-                        toast.info(
-                          t(
-                            "Hãy kết nối ví trình duyệt hoặc chọn địa chỉ theo dõi bên dưới trước.",
-                            "Connect a browser wallet or inspect an address below first."
-                          )
-                        );
-                      }
-                      return;
-                    }
-                    setTradingMode("demo");
-                    onOpenChange(false);
-                    toast.success(
-                      t("Đã bật chế độ Demo", "Demo Mode enabled")
-                    );
-                  }}
-                  className={`shrink-0 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] font-semibold transition ${
-                    tradingMode === "demo"
-                      ? "border-accent/40 bg-accent/15 text-accent hover:bg-accent/20"
-                      : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:text-white"
-                  }`}
-                >
-                  {tradingMode === "demo"
-                    ? t("Đang bật", "Active")
-                    : t("Dùng Demo", "Use Demo")}
-                </button>
-              </div>
-              <button
-                type="button"
-                data-testid="wallet-surgery-demo-btn"
-                onClick={handleAuditDemoWalletClick}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-accent/50 hover:bg-surface-3 hover:text-accent"
-              >
-                <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-                <span>{t("Kiểm toán & tái cân bằng Ví Demo", "Audit & Rebalance Demo Wallet")}</span>
-              </button>
-            </section>
-
+          <div className="daneon-scroll max-h-[min(70vh,510px)] space-y-3 overflow-y-auto p-3 text-xs">
             {/* Section 1: Browser Wallets */}
             <section>
               <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -630,7 +551,7 @@ export function WalletConnectPopover({
                       {portfolio.token2022Count} Token-2022
                     </span>
                   )}
-                  <span className="ml-auto truncate text-[11px] text-zinc-500">
+                  <span className="ml-auto truncate text-[11px] text-zinc-400">
                     {portfolio.rpcSource}
                   </span>
                 </div>
@@ -658,11 +579,6 @@ export function WalletConnectPopover({
                           <span className="font-medium text-zinc-100">
                             {formatUsdCompact(h.valueUsd)}
                           </span>
-                          {h.priceUsd > 0 && (
-                            <span className="ml-1.5 text-[11px] text-zinc-400">
-                              @{formatTokenPrice(h.priceUsd)}
-                            </span>
-                          )}
                         </div>
                       </div>
                     ))}

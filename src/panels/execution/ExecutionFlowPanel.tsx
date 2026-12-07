@@ -5,10 +5,10 @@ import { VersionedTransaction } from "@solana/web3.js";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   ArrowRightLeft,
   CheckCircle2,
   ChevronDown,
-  CornerDownRight,
   ExternalLink,
   FlaskConical,
   Layers,
@@ -2319,7 +2319,11 @@ export function ExecutionPipelineRunner({
                   (isDemoMode && demoShortfallUsd > 0.01)
                 }
                 onClick={() => void handleRunBatch()}
-                className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:bg-up/90 disabled:cursor-not-allowed disabled:opacity-50"
+                className={`nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
+                  allStepsExecuted
+                    ? "border border-up/35 bg-up/12 text-up disabled:opacity-85"
+                    : "bg-up text-[#0b090e] hover:bg-up/90 disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-55 disabled:hover:bg-surface-1/60"
+                }`}
               >
                 {runAllBusy ? (
                   <>
@@ -2379,16 +2383,21 @@ export function ExecutionPipelineRunner({
           </div>
         </div>
 
-        <progress
-          data-testid="exec-pipeline-progress"
-          className="daneon-progress block h-[2px] w-full"
-          value={completedStepsCount}
-          max={Math.max(resolvedSteps.length, 1)}
-          aria-label={t(
-            `Tiến độ quy trình: ${completedStepsCount}/${resolvedSteps.length} bước`,
-            `Pipeline progress: ${completedStepsCount}/${resolvedSteps.length} steps`
-          )}
-        />
+        <div className="px-3.5 pb-1.5">
+          <div className="overflow-hidden rounded-full border border-border/60 bg-surface-3">
+            <progress
+              data-testid="exec-pipeline-progress"
+              className="daneon-progress block w-full bg-surface-3"
+              style={{ height: 4 }}
+              value={completedStepsCount}
+              max={Math.max(resolvedSteps.length, 1)}
+              aria-label={t(
+                `Tiến độ quy trình: ${completedStepsCount}/${resolvedSteps.length} bước`,
+                `Pipeline progress: ${completedStepsCount}/${resolvedSteps.length} steps`
+              )}
+            />
+          </div>
+        </div>
       </div>
 
       {/* Honest Balance Guard Banner (only for un-executed swap steps; never nags after completion!) */}
@@ -2838,10 +2847,10 @@ export function ExecutionPipelineRunner({
 
           const ctaButtonClass =
             state.status === "executed"
-              ? "border border-up/35 bg-up/12 text-up hover:bg-up/20"
+              ? "border border-up/35 bg-up/10 font-medium text-up hover:bg-up/20"
               : isActiveNext
-                ? "bg-up text-[#0b090e] hover:bg-up/90"
-                : "border border-up/45 bg-up/10 text-up hover:bg-up/20";
+                ? "bg-up font-semibold text-[#0b090e] hover:bg-up/90"
+                : "border border-zinc-600/80 bg-surface-2 font-medium text-zinc-100 hover:border-accent/60 hover:bg-surface-3";
 
           const nextEntry = !isLastStep ? resolvedSteps[stepIdx + 1] : null;
           const nextStepState = nextEntry ? stepStates[nextEntry.step.id] : undefined;
@@ -2915,20 +2924,20 @@ export function ExecutionPipelineRunner({
                     </div>
 
                     {/* Right Scan Metric: Audit / Dual-Leg Borrow / 2-Asset LP / Token-Native / Swap */}
-                    <div className="shrink-0 text-right font-mono tabular-nums">
-                      <div className="text-xs font-semibold text-zinc-100">
+                    <div className="min-w-0 max-w-full text-right font-mono tabular-nums">
+                      <div className="flex flex-wrap items-baseline justify-end gap-x-1.5 gap-y-0.5 text-xs font-semibold text-zinc-100">
                         {isAuditStep ? (
                           <span className="text-zinc-200">
                             {t("Kiểm tra Mint & Pool", "Mint & Pool Audit")} ·{" "}
                             <span className="text-accent">{step.outputSymbol}</span>
                           </span>
                         ) : isReserveStep ? (
-                          <>
+                          <span>
                             ${amtRoundedStr}{" "}
                             <span className="text-zinc-400">
                               {step.outputSymbol || "USDC"}
                             </span>
-                          </>
+                          </span>
                         ) : isBorrowStep &&
                           collateralUsd !== undefined &&
                           collateralUsd > 0 ? (
@@ -2940,15 +2949,15 @@ export function ExecutionPipelineRunner({
                                 : upstreamStakeQty && upstreamStakeQty > 0
                                   ? `~$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym} (${isVi ? `từ ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}` : `from ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}`})`
                                   : `~$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym}`}
-                            </span>{" "}
-                            <span className="text-zinc-500">→</span>{" "}
-                            <span className="text-up">
+                            </span>
+                            <span className="whitespace-nowrap text-up">
+                              <span className="mr-1 text-zinc-500">→</span>
                               {t("Vay", "Borrow")} ${amtRoundedStr} {safeOutSymbol}
                             </span>
                           </>
                         ) : isLpStep ? (
                           <>
-                            ${amtRoundedStr}{" "}
+                            <span>${amtRoundedStr}</span>
                             <span className="text-zinc-400">
                               {lpPrimarySym} + {lpSecondarySym} → {lpTargetLabel}
                               {rangeTagCompact ? ` (${rangeTagCompact})` : ""}
@@ -2956,17 +2965,19 @@ export function ExecutionPipelineRunner({
                           </>
                         ) : tokenQty !== undefined && tokenQty > 0 && tokenUnit ? (
                           <>
-                            {tokenQty.toLocaleString("en-US", {
-                              maximumFractionDigits: 4,
-                            })}{" "}
-                            {tokenUnit}{" "}
+                            <span>
+                              {tokenQty.toLocaleString("en-US", {
+                                maximumFractionDigits: 4,
+                              })}{" "}
+                              {tokenUnit}
+                            </span>
                             <span className="text-zinc-400">
                               (~${amtRoundedStr}) · {step.inputSymbol} → {safeOutSymbol}
                             </span>
                           </>
                         ) : (
                           <>
-                            ${amtRoundedStr}{" "}
+                            <span>${amtRoundedStr}</span>
                             <span className="text-zinc-400">
                               {step.inputSymbol} → {safeOutSymbol}
                             </span>
@@ -3065,7 +3076,7 @@ export function ExecutionPipelineRunner({
                             modeForRun: execMode,
                           });
                         }}
-                        className={`nodrag nopan inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${ctaButtonClass}`}
+                        className={`nodrag nopan inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs transition-colors disabled:cursor-not-allowed disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-55 disabled:hover:bg-surface-1/60 ${ctaButtonClass}`}
                       >
                         {isRunning ? (
                           <>
@@ -3483,9 +3494,9 @@ export function ExecutionPipelineRunner({
                   </div>
                   <div className="py-1">
                     <span
-                      className={`inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-mono text-[10.5px] tabular-nums transition-colors ${handoffPillClass}`}
+                      className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium tabular-nums transition-colors ${handoffPillClass}`}
                     >
-                      <CornerDownRight
+                      <ArrowRight
                         className="h-3 w-3 shrink-0 opacity-75"
                         aria-hidden="true"
                       />

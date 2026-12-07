@@ -39,6 +39,7 @@ import {
   type ProvenancePopoverSource,
 } from "@/components/ui/ProvenancePopover";
 import { UiTooltip } from "@/components/ui/Tooltip";
+import { formatTokenPrice } from "@/lib/format";
 import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
@@ -56,6 +57,7 @@ import {
   type GenUiInputSpec,
   type GenUiMathAudit,
   type GenUiTone,
+  type GenUiValueFormat,
 } from "@/lib/genui-engine";
 import { useLanguage } from "@/lib/i18n";
 import type { SolanaPool } from "@/lib/types";
@@ -119,6 +121,18 @@ function gaugeFillClass(tone: GenUiTone): string {
     default:
       return "bg-accent";
   }
+}
+
+function formatDisplayValue(value: number, format: GenUiValueFormat): string {
+  if (format === "price" && Number.isFinite(value) && value > 0 && value < 0.01) {
+    return formatTokenPrice(value);
+  }
+  return formatGenUiValue(value, format);
+}
+
+function stripLeadingAlertGlyph(title: string): string {
+  const cleaned = title.replace(/^(?:[🟢🟡🔴⚠️⚠]\uFE0F?\s*)+/u, "").trim();
+  return cleaned || title;
 }
 
 function formatInputReadout(val: number, unit?: string): string {
@@ -644,6 +658,8 @@ function AlertBanner({
           ? CheckCircle2
           : Info;
 
+  const cleanTitle = stripLeadingAlertGlyph(alert.title);
+
   return (
     <div
       className={`flex items-start gap-2 border-b border-border px-3.5 ${compact ? "py-1.5" : "py-2"} ${styles}`}
@@ -656,7 +672,7 @@ function AlertBanner({
               compact ? "truncate" : "leading-snug"
             }`}
           >
-            {alert.title}
+            {cleanTitle}
           </span>
           {alert.metricFormatted &&
             (alert.metricValue === undefined ||
@@ -708,7 +724,9 @@ function GaugeWidgetView({
         <span
           className={`font-mono text-xs font-semibold tabular-nums ${toneTextClass(gauge.tone)}`}
         >
-          {gauge.formatted}
+          {gauge.format === "price"
+            ? formatDisplayValue(gauge.value, "price")
+            : gauge.formatted}
         </span>
       </div>
       <div className="relative mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-3">
@@ -732,7 +750,7 @@ function GaugeWidgetView({
       {!compact && (
         <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-zinc-400">
           <span className="font-mono tabular-nums">
-            {formatGenUiValue(gauge.min, gauge.format)}
+            {formatDisplayValue(gauge.min, gauge.format)}
           </span>
           {gauge.caption && (
             <span className="truncate text-center text-zinc-400">
@@ -740,7 +758,7 @@ function GaugeWidgetView({
             </span>
           )}
           <span className="font-mono tabular-nums">
-            {formatGenUiValue(gauge.max, gauge.format)}
+            {formatDisplayValue(gauge.max, gauge.format)}
           </span>
         </div>
       )}
@@ -791,6 +809,16 @@ function ExpandedChartWidgetView({
   const clampedPa = activeBand?.x1 ?? 0;
   const clampedPb = activeBand?.x2 ?? 0;
 
+  const barPoints = useMemo(() => {
+    if (chart.chartType !== "bar" || chart.xFormat !== "price") {
+      return chart.points;
+    }
+    return chart.points.map((pt) => ({
+      ...pt,
+      xFormatted: formatDisplayValue(pt.x, "price"),
+    }));
+  }, [chart.chartType, chart.points, chart.xFormat]);
+
   const tooltipFormatter = (
     value: unknown,
     name: unknown
@@ -798,13 +826,13 @@ function ExpandedChartWidgetView({
     const numVal = typeof value === "number" ? value : Number(value ?? 0);
     const labelStr =
       chart.series.find((s) => s.key === String(name))?.label ?? String(name);
-    return [formatGenUiValue(numVal, chart.yFormat), labelStr];
+    return [formatDisplayValue(numVal, chart.yFormat), labelStr];
   };
 
   const tooltipLabelFormatter = (label: unknown): string => {
     const numVal = typeof label === "number" ? label : Number(label ?? 0);
     const formatted = Number.isFinite(numVal)
-      ? formatGenUiValue(numVal, chart.xFormat)
+      ? formatDisplayValue(numVal, chart.xFormat)
       : String(label ?? "");
     return chart.xLabel ? `${chart.xLabel}: ${formatted}` : formatted;
   };
@@ -831,7 +859,7 @@ function ExpandedChartWidgetView({
         ? props.payload.value
         : Number(props.payload?.value ?? 0);
     const formatted = Number.isFinite(rawVal)
-      ? formatGenUiValue(rawVal, chart.xFormat)
+      ? formatDisplayValue(rawVal, chart.xFormat)
       : String(props.payload?.value ?? "");
     const isLast =
       typeof props.index === "number" &&
@@ -877,7 +905,7 @@ function ExpandedChartWidgetView({
           {hasRef && chart.referenceXLabel && (
             <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-200">
               {chart.referenceXLabel}:{" "}
-              {formatGenUiValue(chart.referenceX!, chart.xFormat)}
+              {formatDisplayValue(chart.referenceX!, chart.xFormat)}
             </span>
           )}
         </div>
@@ -887,7 +915,7 @@ function ExpandedChartWidgetView({
         <ResponsiveContainer width="100%" height={192} minWidth={1}>
           {chart.chartType === "bar" ? (
             <BarChart
-              data={chart.points}
+              data={barPoints}
               margin={{ top: 8, right: 18, left: 4, bottom: 4 }}
             >
               <CartesianGrid
@@ -903,7 +931,7 @@ function ExpandedChartWidgetView({
                 {...commonAxisProps}
                 width={64}
                 tickFormatter={(v: number) =>
-                  formatGenUiValue(v, chart.yFormat)
+                  formatDisplayValue(v, chart.yFormat)
                 }
               />
               <Tooltip
@@ -945,7 +973,7 @@ function ExpandedChartWidgetView({
                 {...commonAxisProps}
                 width={64}
                 tickFormatter={(v: number) =>
-                  formatGenUiValue(v, chart.yFormat)
+                  formatDisplayValue(v, chart.yFormat)
                 }
               />
               <Tooltip
@@ -1038,7 +1066,7 @@ function ExpandedChartWidgetView({
                 {...commonAxisProps}
                 width={64}
                 tickFormatter={(v: number) =>
-                  formatGenUiValue(v, chart.yFormat)
+                  formatDisplayValue(v, chart.yFormat)
                 }
               />
               <Tooltip
@@ -1185,7 +1213,11 @@ function ScenarioTableView({
                       isSpotBaseline ? "text-zinc-50 font-semibold" : "text-zinc-300"
                     }`}
                   >
-                    {row.rowLabelFormatted}
+                    {row.rowValue > 0 &&
+                    row.rowValue < 0.01 &&
+                    /^\$[\d.]+e-\d+$/i.test(row.rowLabelFormatted)
+                      ? formatTokenPrice(row.rowValue)
+                      : row.rowLabelFormatted}
                     {isSpotBaseline && !/spot/i.test(row.rowLabelFormatted) && (
                       <span className="ml-1.5 font-sans text-[10px] font-medium text-accent">
                         (Spot)
@@ -1196,6 +1228,10 @@ function ScenarioTableView({
                     const isSigned =
                       cell.format === "usd_signed" ||
                       cell.format === "pct_signed";
+                    const formattedCell =
+                      cell.format === "price"
+                        ? formatDisplayValue(cell.value, "price")
+                        : cell.formatted;
                     const cellTone = cell.isNegativeHighlight
                       ? "font-semibold text-down"
                       : isSigned && cell.value > 0
@@ -1227,10 +1263,10 @@ function ScenarioTableView({
                               }`}
                               style={{ width: `${barWidthPx}px` }}
                             />
-                            <span>{cell.formatted}</span>
+                            <span>{formattedCell}</span>
                           </span>
                         ) : (
-                          cell.formatted
+                          formattedCell
                         )}
                       </td>
                     );
@@ -2370,22 +2406,28 @@ export function DynamicGenUiRenderer({
                   : "grid-cols-3"
             }`}
           >
-            {evaluated.summaryKpis.slice(0, 3).map((kpi) => (
-              <div
-                key={kpi.label}
-                title={`${kpi.label}: ${kpi.formatted}`}
-                className="min-w-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2"
-              >
-                <div className="truncate text-[11px] font-medium text-zinc-400">
-                  {kpi.label}
-                </div>
+            {evaluated.summaryKpis.slice(0, 3).map((kpi) => {
+              const formattedKpi =
+                kpi.format === "price"
+                  ? formatDisplayValue(kpi.value, "price")
+                  : kpi.formatted;
+              return (
                 <div
-                  className={`mt-0.5 truncate font-mono text-xs font-semibold tabular-nums ${toneTextClass(kpi.tone)}`}
+                  key={kpi.label}
+                  title={`${kpi.label}: ${formattedKpi}`}
+                  className="min-w-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2"
                 >
-                  {kpi.formatted}
+                  <div className="truncate text-[11px] font-medium text-zinc-400">
+                    {kpi.label}
+                  </div>
+                  <div
+                    className={`mt-0.5 truncate font-mono text-xs font-semibold tabular-nums ${toneTextClass(kpi.tone)}`}
+                  >
+                    {formattedKpi}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -2513,20 +2555,21 @@ export function DynamicGenUiRenderer({
     }
     if (
       /range/i.test(inp.key) &&
+      !/time[\s_-]*in[\s_-]*range/i.test(inp.key) &&
       inp.unit === "%" &&
       marketCtx.spotPrice > 0
     ) {
       if (/lower|min/i.test(inp.key)) {
         const low = marketCtx.spotPrice * Math.max(0.05, 1 - Math.abs(val) / 100);
-        return `Pa = ${formatGenUiValue(low, "price")}`;
+        return `Pa = ${formatDisplayValue(low, "price")}`;
       }
       if (/upper|max/i.test(inp.key)) {
         const high = marketCtx.spotPrice * (1 + Math.abs(val) / 100);
-        return `Pb = ${formatGenUiValue(high, "price")}`;
+        return `Pb = ${formatDisplayValue(high, "price")}`;
       }
       const low = marketCtx.spotPrice * Math.max(0.05, 1 - Math.abs(val) / 100);
       const high = marketCtx.spotPrice * (1 + Math.abs(val) / 100);
-      return `${formatGenUiValue(low, "price")} – ${formatGenUiValue(high, "price")}`;
+      return `${formatDisplayValue(low, "price")} – ${formatDisplayValue(high, "price")}`;
     }
     if (
       /goldShareOfHedge|paxgShareOfHedge/i.test(inp.key) &&
@@ -2582,6 +2625,15 @@ export function DynamicGenUiRenderer({
               const isHero = kIdx === 0;
               const isTrailingOrphanIn2Col =
                 count === 5 && kIdx === count - 1;
+              const formattedKpi =
+                kpi.format === "price"
+                  ? formatDisplayValue(kpi.value, "price")
+                  : kpi.formatted;
+              const resolvedSubtitle =
+                kpi.subtitle ??
+                (/health\s*factor/i.test(kpi.label)
+                  ? t("An toàn > 1.5", "Safe > 1.5")
+                  : undefined);
               return (
                 <div
                   key={kpi.label}
@@ -2597,11 +2649,11 @@ export function DynamicGenUiRenderer({
                       isHero ? "text-base @[560px]:text-lg" : "text-sm"
                     } ${toneTextClass(kpi.tone)}`}
                   >
-                    {kpi.formatted}
+                    {formattedKpi}
                   </div>
-                  {kpi.subtitle && (
+                  {resolvedSubtitle && (
                     <div className="mt-0.5 truncate text-[10.5px] leading-snug text-[var(--ink-muted)]">
-                      {kpi.subtitle}
+                      {resolvedSubtitle}
                     </div>
                   )}
                 </div>
@@ -2743,7 +2795,7 @@ export function DynamicGenUiRenderer({
       <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px] tabular-nums">
         {(
           [
-            ["spotPrice", formatGenUiValue(marketCtx.spotPrice, "price")],
+            ["spotPrice", formatDisplayValue(marketCtx.spotPrice, "price")],
             ["tvl", formatGenUiValue(marketCtx.tvl, "usd")],
             ["vol24h", formatGenUiValue(marketCtx.vol24h, "usd")],
             ["baseApr", formatGenUiValue(marketCtx.baseApr, "pct")],
@@ -2835,7 +2887,7 @@ export function DynamicGenUiRenderer({
       <div className="grid min-h-0 flex-1 grid-cols-1 @[520px]:grid-cols-[232px_minmax(0,1fr)] @[520px]:overflow-hidden @3xl:grid-cols-[264px_minmax(0,1fr)] @5xl:grid-cols-[272px_minmax(0,1fr)]">
         {/* LEFT RAIL: Edge-to-Edge Flat Hairline Parameter Rail (Hearted Design #2) */}
         <aside className="order-2 flex min-w-0 flex-col border-t border-border bg-surface-1 @[520px]:order-1 @[520px]:min-h-0 @[520px]:border-r @[520px]:border-t-0 @[520px]:overflow-y-auto daneon-scroll">
-          <div className="sticky top-0 z-10 flex h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-1/95 px-3 backdrop-blur-sm">
+          <div className="sticky top-0 z-10 flex h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-1 px-3">
             <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[10.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
               <SlidersHorizontal
                 className="h-3 w-3 shrink-0 text-accent"

@@ -66,7 +66,7 @@ export function RightSidebar({
     >
       <div className="daneon-ai-drawer-inner">
         {/* Clean Minimal DaNeon AI Header — 36px height aligned with Dockview tabs & Swap header */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0/95 px-3 backdrop-blur-sm">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-3">
         <div className="flex min-w-0 items-center gap-2">
           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accent/15 text-accent ring-1 ring-accent/30">
             <Sparkles className="h-3 w-3" aria-hidden="true" />

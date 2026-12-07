@@ -584,7 +584,14 @@ export function DockviewWorkspace({
   const localeRef = useRef(locale);
   const graphNodesRef = useRef<WhiteboardNodeItem[]>(graph.nodes);
   const hydrated = useWorkbenchStore((s) => s.hydrated);
+  const selectedNodeId = useWorkbenchStore((s) => s.selectedNodeId);
   const didRestoreSelectedAfterHydrationRef = useRef(false);
+  const isPortfolioTabActive = useMemo(() => {
+    if (!selectedNodeId) return false;
+    return (
+      graph.nodes.find((n) => n.id === selectedNodeId)?.kind === "portfolio"
+    );
+  }, [graph.nodes, selectedNodeId]);
 
   const poolsByAddress = useMemo(
     () => new Map(pools.map((p) => [p.address, p])),
@@ -752,7 +759,7 @@ export function DockviewWorkspace({
       }
     }
 
-    if (tradesPanel) {
+    if (tradesPanel && tradesPanel.group.api.isVisible) {
       const totalH = Math.max(containerRef.current?.clientHeight ?? 680, 400);
       const curH =
         tradesPanel.group.element?.clientHeight ||
@@ -824,15 +831,44 @@ export function DockviewWorkspace({
 
       applyCoreConstraints(api);
       const totalH = Math.max(containerRef.current?.clientHeight ?? 680, 400);
-      const curH =
-        tradesPanel.group.element?.clientHeight ||
-        tradesPanel.group.api.height ||
-        220;
+      const wasTradesVisible = tradesPanel.group.api.isVisible;
+      const curH = wasTradesVisible
+        ? tradesPanel.group.element?.clientHeight ||
+          tradesPanel.group.api.height ||
+          220
+        : 0;
 
       // Only coin candlestick chart tabs ("pool-root") need Trades & Jupiter Swap open by default;
       // GenUI Micro-Apps (AI Lab / Quy trình), Portfolio, New Tab & analytical views get full canvas width!
       const shouldShowChartUtilities = node.kind === "pool-root";
+      const shouldShowBottomDrawer = node.kind !== "portfolio";
       applySwapVisibility(api, shouldShowChartUtilities);
+
+      if (!shouldShowBottomDrawer) {
+        if (curH > 85) {
+          lastExpandedTradesHeightRef.current = Math.min(
+            Math.max(curH, 180),
+            Math.round(totalH * 0.55)
+          );
+        }
+        try {
+          if (tradesPanel.group.api.isVisible) {
+            tradesPanel.group.api.setVisible(false);
+          }
+          setBottomSnapStage("compact");
+        } catch {
+          // Ignore if group disposed
+        }
+        return;
+      }
+
+      if (!wasTradesVisible) {
+        try {
+          tradesPanel.group.api.setVisible(true);
+        } catch {
+          // Ignore if group disposed
+        }
+      }
 
       if (!shouldShowChartUtilities) {
         if (curH > 85) {
@@ -847,7 +883,7 @@ export function DockviewWorkspace({
         } catch {
           // Ignore if group disposed
         }
-      } else if (curH <= 64) {
+      } else if (!wasTradesVisible || curH <= 64) {
         const defaultNormalH = Math.min(
           320,
           Math.max(210, Math.round(totalH * 0.34))
@@ -1662,6 +1698,9 @@ export function DockviewWorkspace({
     }
 
     if (entry.component === "trades") {
+      if (isPortfolioTabActive) {
+        return null;
+      }
       if (!activePool) {
         return (
           <div className="flex h-full w-full items-center px-3 bg-surface-1">

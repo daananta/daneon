@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { ChevronDown, PieChart, RotateCcw, Wallet } from "lucide-react";
+import { ChevronDown, PieChart, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { formatSignedUsd } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
@@ -11,14 +11,25 @@ import { computePaperPortfolioStats } from "@/lib/paper-wallet";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 
 export interface DemoAccountButtonProps {
-  hasConnectedWallet: boolean;
-  onSwitchToLiveWallet: () => void;
   onOpenPortfolioTab?: () => void;
 }
 
+function formatCompactQty(amount: number): string {
+  if (!Number.isFinite(amount)) return "0";
+  const abs = Math.abs(amount);
+  const maxFrac = abs >= 100 ? 2 : abs >= 0.01 ? 4 : 6;
+  return amount.toLocaleString("en-US", { maximumFractionDigits: maxFrac });
+}
+
+function formatUsdClean(value: number): string {
+  const isWhole = Math.abs(value - Math.round(value)) < 0.005;
+  return `$${value.toLocaleString("en-US", {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 export function DemoAccountButton({
-  hasConnectedWallet,
-  onSwitchToLiveWallet,
   onOpenPortfolioTab,
 }: DemoAccountButtonProps) {
   const { t } = useLanguage();
@@ -79,12 +90,15 @@ export function DemoAccountButton({
   }, [open]);
 
   const isDemo = tradingMode === "demo";
-  const isWholeEquity =
-    Math.abs(stats.totalEquityUsd - Math.round(stats.totalEquityUsd)) < 0.005;
-  const equityLabel = `$${stats.totalEquityUsd.toLocaleString("en-US", {
-    minimumFractionDigits: isWholeEquity ? 0 : 2,
-    maximumFractionDigits: 2,
-  })}`;
+  const equityLabel = formatUsdClean(stats.totalEquityUsd);
+  const hasVisiblePnl = Math.abs(stats.totalPnlUsd) >= 0.005;
+  const topPositions = useMemo(
+    () =>
+      [...stats.positions]
+        .sort((a, b) => b.marketValueUsd - a.marketValueUsd)
+        .slice(0, 4),
+    [stats.positions]
+  );
 
   if (!isDemo) {
     return (
@@ -137,68 +151,91 @@ export function DemoAccountButton({
           ref={contentRef}
           side="bottom"
           align="end"
-          sideOffset={6}
+          sideOffset={8}
           collisionPadding={12}
           onEscapeKeyDown={() => {
             setOpen(false);
             triggerRef.current?.focus();
           }}
-          className="z-[110] w-[272px] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-xs shadow-2xl outline-none"
+          className="z-[110] mt-1.5 w-[276px] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-xs shadow-2xl outline-none"
         >
           <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
             <div className="flex items-center gap-1.5 font-semibold text-zinc-100">
               <span className="h-2 w-2 rounded-full bg-up" aria-hidden="true" />
               <span>{t("Chế độ Demo", "Demo Mode")}</span>
             </div>
-            <span
-              className={`font-mono text-[11px] font-semibold tabular-nums ${
-                stats.totalPnlUsd > 0
-                  ? "text-up"
-                  : stats.totalPnlUsd < 0
-                    ? "text-down"
-                    : "text-zinc-400"
-              }`}
-            >
-              PnL {formatSignedUsd(stats.totalPnlUsd)}
-            </span>
+            {hasVisiblePnl && (
+              <span
+                className={`font-mono text-[11px] font-semibold tabular-nums ${
+                  stats.totalPnlUsd > 0 ? "text-up" : "text-down"
+                }`}
+              >
+                {t("Lãi/Lỗ", "PnL")} {formatSignedUsd(stats.totalPnlUsd)}
+              </span>
+            )}
           </div>
 
-          <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-              <div className="font-sans text-[11px] text-zinc-500">
-                {t("Tổng vốn", "Equity")}
-              </div>
-              <div className="mt-0.5 text-xs font-semibold text-zinc-100">
-                {equityLabel}
-              </div>
-            </div>
-            <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
-              <div className="font-sans text-[11px] text-zinc-500">
+          {topPositions.length === 0 ? (
+            <div className="mt-2.5 flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+              <span className="text-[11px] text-zinc-400">
                 {t("USDC khả dụng", "Available USDC")}
-              </div>
-              <div className="mt-0.5 text-xs font-semibold text-zinc-100">
-                ${stats.usdcBalance.toLocaleString("en-US", {
-                  minimumFractionDigits:
-                    Math.abs(stats.usdcBalance - Math.round(stats.usdcBalance)) < 0.005
-                      ? 0
-                      : 2,
-                  maximumFractionDigits: 2,
-                })}
-              </div>
+              </span>
+              <span className="font-mono text-xs font-semibold tabular-nums text-zinc-100">
+                {formatUsdClean(stats.usdcBalance)}
+              </span>
             </div>
-          </div>
+          ) : (
+            <>
+              <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+                <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+                  <div className="font-sans text-[11px] text-zinc-400">
+                    {t("Tổng tài sản", "Total Equity")}
+                  </div>
+                  <div className="mt-0.5 text-xs font-semibold text-zinc-100">
+                    {equityLabel}
+                  </div>
+                </div>
+                <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+                  <div className="font-sans text-[11px] text-zinc-400">
+                    {t("USDC khả dụng", "Available USDC")}
+                  </div>
+                  <div className="mt-0.5 text-xs font-semibold text-zinc-100">
+                    {formatUsdClean(stats.usdcBalance)}
+                  </div>
+                </div>
+              </div>
 
-          <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-400">
-            <span>
+              <div className="mt-2 space-y-1">
+                {topPositions.map((pos) => (
+                  <div
+                    key={pos.mint}
+                    className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] bg-surface-1 px-2 py-1.5 font-mono text-[11px] tabular-nums"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="font-semibold text-zinc-100">
+                        {pos.symbol}
+                      </span>
+                      <span className="truncate text-zinc-400">
+                        · {formatCompactQty(pos.amount)}
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-semibold text-zinc-100">
+                      {formatUsdClean(pos.marketValueUsd)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {paperWallet.trades.length > 0 && (
+            <div className="mt-2 text-[11px] text-zinc-400">
               {t(
-                `${stats.positions.length} vị thế · ${paperWallet.trades.length} lệnh`,
-                `${stats.positions.length} ${stats.positions.length === 1 ? "position" : "positions"} · ${paperWallet.trades.length} ${paperWallet.trades.length === 1 ? "order" : "orders"}`
+                `${stats.positions.length} vị thế · ${paperWallet.trades.length} lệnh đã khớp`,
+                `${stats.positions.length} ${stats.positions.length === 1 ? "position" : "positions"} · ${paperWallet.trades.length} ${paperWallet.trades.length === 1 ? "filled order" : "filled orders"}`
               )}
-            </span>
-            <span className="font-mono text-zinc-500">
-              {t("Số dư ảo", "Virtual funds")}
-            </span>
-          </div>
+            </div>
+          )}
 
           {onOpenPortfolioTab && (
             <button
@@ -215,39 +252,20 @@ export function DemoAccountButton({
             </button>
           )}
 
-          <div className="mt-2 grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              data-testid="topbar-demo-reset"
-              onClick={() => {
-                resetPaperWalletState();
-                toast.success(
-                  t("Đã đặt lại số dư Demo về $1,000", "Demo balance reset to $1,000")
-                );
-              }}
-              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("Đặt lại $1K", "Reset $1K")}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="topbar-switch-live"
-              onClick={() => {
-                setOpen(false);
-                if (hasConnectedWallet) {
-                  setTradingMode("real");
-                } else {
-                  onSwitchToLiveWallet();
-                }
-              }}
-              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
-            >
-              <Wallet className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-              <span>{t("Ví thật", "Live Wallet")}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            data-testid="topbar-demo-reset"
+            onClick={() => {
+              resetPaperWalletState();
+              toast.success(
+                t("Đã đặt lại số dư Demo về $1,000", "Demo balance reset to $1,000")
+              );
+            }}
+            className="mt-1.5 inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border/80 bg-transparent px-2 text-[11px] font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            <span>{t("Đặt lại $1K", "Reset $1K")}</span>
+          </button>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

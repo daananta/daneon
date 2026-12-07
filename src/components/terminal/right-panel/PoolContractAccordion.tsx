@@ -39,54 +39,54 @@ export function PoolContractAccordion({
   const { t } = useLanguage();
 
   return (
-    <details className="daneon-disclosure nodrag nopan mt-2.5 border-t border-border pt-2">
-      <summary className="text-[11px] font-medium text-zinc-400 hover:text-zinc-100">
+    <details className="daneon-disclosure nodrag nopan">
+      <summary className="text-[11px] font-medium text-zinc-300 hover:text-zinc-100">
         {t("Chi tiết Pool & Hợp đồng", "Pool & Contract Details")}
       </summary>
       <div className="mt-2 space-y-2">
         <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums @[320px]:grid-cols-3">
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
+            <div className="truncate font-sans text-[11px] text-zinc-400">
               {t("Vốn hóa", "MCap")}
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {marketCapUsd !== null ? formatUsdCompact(marketCapUsd) : "—"}
             </div>
           </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
+            <div className="truncate font-sans text-[11px] text-zinc-400">
               FDV
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {fdvUsd !== null ? formatUsdCompact(fdvUsd) : "—"}
             </div>
           </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
+            <div className="truncate font-sans text-[11px] text-zinc-400">
               TVL
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
             </div>
           </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
+            <div className="truncate font-sans text-[11px] text-zinc-400">
               {t("KL/TVL", "Vol/TVL")}
             </div>
             <div className="mt-0.5 truncate font-semibold text-accent">
               {volToLiq > 0 ? `${volToLiq.toFixed(2)}x` : "—"}
             </div>
           </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
+          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
+            <div className="truncate font-sans text-[11px] text-zinc-400">
               {t("Lưu hành", "Circ.")}
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-200">
               {formatCompactSupply(circulatingSupply)}
             </div>
           </div>
-          <div className="min-w-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-500">
+          <div className="min-w-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
+            <div className="truncate font-sans text-[11px] text-zinc-400">
               {t("Tạo pool", "Created")}
             </div>
             <div

@@ -1,17 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import {
-  formatSignedPct,
-  formatSignedUsd,
-  formatTokenPrice,
-} from "@/lib/format";
+import { formatSignedPct, formatSignedUsd } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import type {
   PaperPortfolioStats,
   PaperTradeRecord,
 } from "@/lib/paper-wallet";
-import { formatSwapOutputAmount } from "./helpers";
 
 export interface QuickSellPositionPayload {
   mint: string;
@@ -29,6 +24,37 @@ export interface DemoPortfolioMiniProps {
   onQuickSellPosition: (pos: QuickSellPositionPayload) => void;
 }
 
+function tokenDotColor(symbol: string): string {
+  const sym = symbol.trim().toUpperCase();
+  if (sym === "SOL" || sym === "WSOL" || sym === "JITOSOL" || sym === "MSOL") {
+    return "#8b7cf6";
+  }
+  if (sym === "PAXG" || sym === "XAUT") return "#f59e0b";
+  if (sym === "CBBTC" || sym === "WBTC" || sym === "BTC") return "#fb923c";
+  if (sym === "WETH" || sym === "ETH") return "#38bdf8";
+  if (sym === "USDC" || sym === "USDT" || sym === "PYUSD") return "#22d3ee";
+  return "#34d399";
+}
+
+function formatWalletQty(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return "0";
+  const abs = Math.abs(amount);
+  if (abs >= 1_000_000) return `${(amount / 1_000_000).toFixed(2)}M`;
+  if (abs >= 10_000) return `${(amount / 1_000).toFixed(2)}K`;
+  if (abs >= 100) return amount.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  if (abs >= 1) return amount.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return Number(amount.toPrecision(4)).toString();
+}
+
+function formatShortTime(iso: string, locale: "vi" | "en"): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString(locale === "vi" ? "vi-VN" : "en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function DemoPortfolioMini({
   paperStats,
   trades,
@@ -36,10 +62,9 @@ export function DemoPortfolioMini({
   onOpenPortfolioTab,
   onQuickSellPosition,
 }: DemoPortfolioMiniProps) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
-  const hasPositions = paperStats.positions.length > 0;
-  const hasNonZeroPnl = Math.abs(paperStats.totalPnlUsd) >= 0.005;
+  const hasNonZeroTotalPnl = Math.abs(paperStats.totalPnlUsd) >= 0.005;
 
   const formatCompactUsd = (val: number) =>
     `$${val.toLocaleString("en-US", {
@@ -48,11 +73,9 @@ export function DemoPortfolioMini({
     })}`;
 
   return (
-    <div
-      data-testid="paper-portfolio-card"
-      className="space-y-2"
-    >
-      <div className="flex items-center justify-between gap-1.5">
+    <div data-testid="paper-portfolio-card" className="space-y-3">
+      {/* Header: Tài sản | Danh mục → */}
+      <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
           {t("Tài sản", "Holdings")}
         </span>
@@ -71,119 +94,121 @@ export function DemoPortfolioMini({
         )}
       </div>
 
-      {/* Flat Hairline Key-Value Holdings Rows (Mẫu 1 — zero nested cards) */}
-      <div className="divide-y divide-border/70 border-y border-border/70 font-mono text-[11.5px] tabular-nums">
-        {hasPositions && (
-          <div className="flex items-center justify-between gap-2 py-1.5">
-            <span className="font-sans text-[var(--ink-muted)]">
-              {t("Tổng vốn", "Total Equity")}
-            </span>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-zinc-50">
-                {formatCompactUsd(paperStats.totalEquityUsd)}
-              </span>
-              {hasNonZeroPnl && (
-                <span
-                  className={`text-[11px] font-semibold ${
-                    paperStats.totalPnlUsd > 0 ? "text-up" : "text-down"
-                  }`}
-                >
-                  {formatSignedUsd(paperStats.totalPnlUsd)}
-                </span>
-              )}
-            </div>
+      {/* Clean 2-Col Top Balance Card (High-contrast labels, zero stacked double borders) */}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+          <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
+            {t("Tổng tài sản", "Total Equity")}
           </div>
-        )}
-
-        <div className="flex items-center justify-between gap-2 py-1.5">
-          <span className="font-sans text-[var(--ink-muted)]">
-            {t("USDC khả dụng", "Available USDC")}
-          </span>
-          <div className="flex items-center gap-2">
-            <span
-              className={`font-semibold ${
-                hasPositions ? "text-zinc-200" : "text-zinc-50"
+          <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-zinc-50">
+            {formatCompactUsd(paperStats.totalEquityUsd)}
+          </div>
+          {hasNonZeroTotalPnl && (
+            <div
+              className={`mt-0.5 font-mono text-[10.5px] font-medium tabular-nums ${
+                paperStats.totalPnlUsd > 0 ? "text-up" : "text-down"
               }`}
             >
-              {formatCompactUsd(paperStats.usdcBalance)}
-            </span>
-            {!hasPositions && hasNonZeroPnl && (
-              <span
-                className={`text-[11px] font-semibold ${
-                  paperStats.totalPnlUsd > 0 ? "text-up" : "text-down"
-                }`}
-              >
-                {formatSignedUsd(paperStats.totalPnlUsd)}
-              </span>
-            )}
-          </div>
+              {formatSignedUsd(paperStats.totalPnlUsd)}
+            </div>
+          )}
         </div>
 
-        {paperStats.positions.map((pos) => (
-          <div
-            key={pos.mint}
-            className="flex items-center justify-between gap-2 py-1.5"
-          >
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-zinc-100">{pos.symbol}</span>
-                <span className="truncate text-[11px] text-[var(--ink-muted)]">
-                  ({formatSwapOutputAmount(pos.amount, false)})
-                </span>
-              </div>
-              <div className="text-[10.5px] text-[var(--ink-muted)]">
-                {formatTokenPrice(pos.livePriceUsd)} ·{" "}
-                <span
-                  className={
-                    pos.unrealizedPnlUsd >= 0 ? "text-up" : "text-down"
-                  }
-                >
-                  {formatSignedUsd(pos.unrealizedPnlUsd)} (
-                  {formatSignedPct(pos.unrealizedPnlPct)})
-                </span>
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              <span className="font-semibold text-zinc-100">
-                $
-                {pos.marketValueUsd.toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}
-              </span>
-              <button
-                type="button"
-                data-testid={`mini-sell-${pos.symbol}`}
-                title={
-                  pos.mint === baseMint
-                    ? t(`Bán ${pos.symbol}`, `Sell ${pos.symbol}`)
-                    : t(
-                        `Chuyển sang ${pos.symbol} và chuẩn bị bán`,
-                        `Switch to ${pos.symbol} and prefill sell`
-                      )
-                }
-                onClick={() =>
-                  onQuickSellPosition({
-                    mint: pos.mint,
-                    symbol: pos.symbol,
-                    amount: pos.amount,
-                    poolAddress: pos.poolAddress,
-                    decimals: pos.decimals,
-                  })
-                }
-                className="nodrag nopan rounded-[3px] border border-down/40 bg-down/10 px-1.5 py-0.5 font-sans text-[10.5px] font-semibold text-down hover:bg-down/20"
-              >
-                {t("Bán", "Sell")}
-              </button>
-            </div>
+        <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+          <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
+            {t("USDC khả dụng", "Available USDC")}
           </div>
-        ))}
+          <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-zinc-100">
+            {formatCompactUsd(paperStats.usdcBalance)}
+          </div>
+        </div>
       </div>
 
+      {/* Minimalist Asset Rows (NO real-time live unit price clutter!) */}
+      {paperStats.positions.length > 0 ? (
+        <div className="divide-y divide-border/70 rounded-[var(--radius-control)] border border-border bg-surface-0">
+          {paperStats.positions.map((pos) => {
+            const hasPositionPnl = Math.abs(pos.unrealizedPnlUsd) >= 0.005;
+            return (
+              <div
+                key={pos.mint}
+                className="flex items-center justify-between gap-2 px-2.5 py-2"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: tokenDotColor(pos.symbol) }}
+                  />
+                  <div className="min-w-0 truncate">
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {pos.symbol}
+                    </span>
+                    <span className="ml-1 font-mono text-[11px] tabular-nums text-zinc-400">
+                      · {formatWalletQty(pos.amount)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <div className="text-right font-mono tabular-nums leading-tight">
+                    <div className="text-xs font-semibold text-zinc-100">
+                      $
+                      {pos.marketValueUsd.toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                    {hasPositionPnl && (
+                      <div
+                        className={`mt-0.5 text-[10.5px] font-medium ${
+                          pos.unrealizedPnlUsd > 0 ? "text-up" : "text-down"
+                        }`}
+                      >
+                        {formatSignedUsd(pos.unrealizedPnlUsd)} (
+                        {formatSignedPct(pos.unrealizedPnlPct)})
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`mini-sell-${pos.symbol}`}
+                    title={
+                      pos.mint === baseMint
+                        ? t(`Bán ${pos.symbol}`, `Sell ${pos.symbol}`)
+                        : t(
+                            `Chuyển sang ${pos.symbol} và chuẩn bị bán`,
+                            `Switch to ${pos.symbol} and prefill sell`,
+                          )
+                    }
+                    onClick={() =>
+                      onQuickSellPosition({
+                        mint: pos.mint,
+                        symbol: pos.symbol,
+                        amount: pos.amount,
+                        poolAddress: pos.poolAddress,
+                        decimals: pos.decimals,
+                      })
+                    }
+                    className="nodrag nopan inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-control)] border border-down/35 bg-down/10 px-2 font-sans text-[11px] font-semibold text-down transition-colors hover:bg-down/20"
+                  >
+                    {t("Bán", "Sell")}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="rounded-[var(--radius-control)] border border-border/70 bg-surface-0 px-3 py-2.5 text-center text-[11px] text-zinc-400">
+          {t("Chưa nắm giữ token nào.", "No token positions held yet.")}
+        </div>
+      )}
+
+      {/* Clean Order History Accordion (Zero stacked double borders; Slot/CU tucked inside expanded receipt) */}
       <details
         data-testid="paper-history-toggle"
-        className="daneon-disclosure nodrag nopan border-t border-border pt-1.5 text-[11px]"
+        className="daneon-disclosure nodrag nopan rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2 text-[11px]"
       >
         <summary className="font-medium text-zinc-300 hover:text-zinc-100">
           {t(
@@ -192,19 +217,20 @@ export function DemoPortfolioMini({
           )}
         </summary>
         {trades.length === 0 ? (
-          <div className="mt-1.5 text-zinc-500">
+          <div className="mt-2 text-zinc-400">
             {t("Chưa có lệnh nào.", "No orders placed yet.")}
           </div>
         ) : (
-          <div className="daneon-scroll mt-1.5 max-h-48 space-y-1 overflow-y-auto pr-0.5 font-mono text-[11px] tabular-nums">
+          <div className="daneon-scroll mt-2 max-h-52 space-y-1.5 overflow-y-auto pr-0.5 font-mono text-[11px] tabular-nums">
             {trades.slice(0, 10).map((tr) => {
               const isExpanded = expandedOrderId === tr.id;
               const inSym = tr.side === "buy" ? "USDC" : tr.symbol;
               const outSym = tr.side === "buy" ? tr.symbol : "USDC";
+              const shortTime = formatShortTime(tr.timestamp, locale);
               return (
                 <div
                   key={tr.id}
-                  className="rounded border border-border bg-surface-2 transition-colors hover:border-border-focus"
+                  className="rounded-[var(--radius-control)] border border-border bg-surface-1 transition-colors hover:border-border-focus"
                 >
                   <button
                     type="button"
@@ -213,62 +239,45 @@ export function DemoPortfolioMini({
                     onClick={() =>
                       setExpandedOrderId((prev) => (prev === tr.id ? null : tr.id))
                     }
-                    className="nodrag nopan w-full px-2 py-1 text-left"
+                    className="nodrag nopan w-full cursor-pointer px-2 py-1.5 text-left"
                   >
-                    <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
                       <span
                         className={`font-sans font-semibold ${
                           tr.side === "buy" ? "text-up" : "text-down"
                         }`}
                       >
-                        {tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}{" "}
+                        {tr.side === "buy" ? t("Mua", "Buy") : t("Bán", "Sell")}{" "}
                         {tr.symbol}
                       </span>
-                      <span className="text-zinc-100">
+                      <span className="font-semibold text-zinc-100">
                         $
                         {tr.notionalUsd.toLocaleString("en-US", {
                           maximumFractionDigits: 2,
                         })}
                       </span>
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-zinc-400">
-                      <span>
-                        {tr.mainnetSlot !== null
-                          ? `Sim Slot #${tr.mainnetSlot.toLocaleString("en-US")}`
-                          : t("Mô phỏng Mainnet", "Simulated")}
-                        {tr.unitsConsumed !== null
-                          ? ` · ${tr.unitsConsumed.toLocaleString("en-US")} CU`
-                          : ""}
-                      </span>
-                      {typeof tr.realizedPnlUsd === "number" && (
-                        <span
-                          className={
-                            tr.realizedPnlUsd >= 0 ? "text-up" : "text-down"
-                          }
-                        >
-                          {formatSignedUsd(tr.realizedPnlUsd)}
-                        </span>
-                      )}
+                    <div className="mt-0.5 flex items-center justify-between gap-2 text-[10.5px] text-zinc-400">
+                      <span>{shortTime || "—"}</span>
+                      {typeof tr.realizedPnlUsd === "number" &&
+                        Math.abs(tr.realizedPnlUsd) >= 0.005 && (
+                          <span
+                            className={
+                              tr.realizedPnlUsd > 0 ? "text-up" : "text-down"
+                            }
+                          >
+                            {formatSignedUsd(tr.realizedPnlUsd)}
+                          </span>
+                        )}
                     </div>
                   </button>
                   {isExpanded && (
                     <div
                       data-testid="sidebar-order-receipt"
-                      className="space-y-1 border-t border-border/70 bg-surface-1/80 px-2 py-1.5 text-[10px] text-zinc-300"
+                      className="space-y-1 border-t border-border/70 bg-surface-0 px-2 py-1.5 text-[10.5px] text-zinc-300"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-sans text-zinc-500">
-                          {t("Chế độ", "Mode")}
-                        </span>
-                        <span className="font-sans text-accent">
-                          {t(
-                            "Mô phỏng Mainnet (Kiểm tra thử)",
-                            "Simulated Mainnet Dry-Run",
-                          )}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-sans text-zinc-500">
+                        <span className="font-sans text-zinc-400">
                           {t("Luồng lệnh", "Flow")}
                         </span>
                         <span className="truncate text-zinc-100">
@@ -283,7 +292,7 @@ export function DemoPortfolioMini({
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-sans text-zinc-500">
+                        <span className="font-sans text-zinc-400">
                           {t("Tuyến DEX", "Route")}
                         </span>
                         <span className="truncate text-zinc-200">
@@ -293,11 +302,24 @@ export function DemoPortfolioMini({
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-sans text-zinc-500">
+                        <span className="font-sans text-zinc-400">
                           {t("Trượt giá", "Impact")}
                         </span>
                         <span>{tr.priceImpactPct.toFixed(2)}%</span>
                       </div>
+                      {(tr.mainnetSlot !== null || tr.unitsConsumed !== null) && (
+                        <div className="flex items-center justify-between gap-2 text-zinc-400">
+                          <span className="font-sans">Slot / CU</span>
+                          <span>
+                            {tr.mainnetSlot !== null
+                              ? `#${tr.mainnetSlot.toLocaleString("en-US")}`
+                              : "—"}
+                            {tr.unitsConsumed !== null
+                              ? ` · ${tr.unitsConsumed.toLocaleString("en-US")} CU`
+                              : ""}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

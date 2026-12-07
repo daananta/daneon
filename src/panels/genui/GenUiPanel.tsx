@@ -419,7 +419,7 @@ export function GenUiPanel({
               aria-selected={activeStage === "analyze"}
               data-testid="genui-stage-analyze"
               onClick={() => setActiveStage("analyze")}
-              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border px-3 text-[13px] font-semibold transition-all ${
+              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-xs font-semibold transition-all @[680px]:gap-2 @[680px]:px-3 @[680px]:text-[13px] ${
                 activeStage === "analyze"
                   ? "border-accent-solid/60 bg-accent-solid/15 text-zinc-50 shadow-[inset_0_0_0_1px_rgba(139,124,246,0.18)]"
                   : "border-transparent bg-transparent text-zinc-300 hover:bg-surface-2 hover:text-zinc-50"
@@ -435,7 +435,12 @@ export function GenUiPanel({
               >
                 {activeStage === "execute" ? "✓" : "1"}
               </span>
-              <span>{t("Phân tích & Thông số", "Analyze & Tune")}</span>
+              <span className="hidden @[680px]:inline">
+                {t("Phân tích & Thông số", "Analyze & Tune")}
+              </span>
+              <span className="@[680px]:hidden">
+                {t("Phân tích", "Analyze")}
+              </span>
             </button>
 
             {/* Visual Directional Connector: Step 1 -> Step 2 */}
@@ -445,7 +450,7 @@ export function GenUiPanel({
               className="flex shrink-0 items-center"
             >
               <span
-                className={`h-[2px] w-7 rounded-full transition-colors @3xl:w-10 ${
+                className={`h-[2px] w-4 rounded-full transition-colors @[680px]:w-7 @3xl:w-10 ${
                   isConnectorActive
                     ? "bg-up shadow-[0_0_8px_rgba(52,211,153,0.45)]"
                     : "bg-gradient-to-r from-accent-solid/75 to-border"
@@ -464,7 +469,7 @@ export function GenUiPanel({
               aria-selected={activeStage === "execute"}
               data-testid="genui-stage-execute"
               onClick={() => setActiveStage("execute")}
-              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border px-3 text-[13px] font-semibold transition-all ${
+              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-xs font-semibold transition-all @[680px]:gap-2 @[680px]:px-3 @[680px]:text-[13px] ${
                 activeStage === "execute"
                   ? "border-accent-solid/60 bg-accent-solid/15 text-zinc-50 shadow-[inset_0_0_0_1px_rgba(139,124,246,0.18)]"
                   : "border-border bg-surface-2/70 text-zinc-200 hover:border-up/50 hover:bg-surface-2 hover:text-white"
@@ -482,14 +487,22 @@ export function GenUiPanel({
               >
                 {allPipelineStepsDone ? "✓" : "2"}
               </span>
-              <span>{t("Quy trình thực thi", "Execution Flow")}</span>
+              <span className="hidden @[680px]:inline">
+                {t("Quy trình thực thi", "Execution Flow")}
+              </span>
+              <span className="@[680px]:hidden">
+                {t("Quy trình", "Pipeline")}
+              </span>
               {latestLinkedRun && latestRunDoneSteps > 0 ? (
                 <span className="rounded-[3px] border border-up/35 bg-up/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-up">
                   {latestRunDoneSteps}/{latestLinkedRun.steps.length}
                 </span>
               ) : (
                 <span className="rounded-[3px] border border-border bg-surface-1/80 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-zinc-300">
-                  {t(`${totalFlowSteps} bước`, `${totalFlowSteps} steps`)}
+                  <span className="hidden @[560px]:inline">
+                    {t(`${totalFlowSteps} bước`, `${totalFlowSteps} steps`)}
+                  </span>
+                  <span className="@[560px]:hidden">{totalFlowSteps}</span>
                 </span>
               )}
             </button>
@@ -506,12 +519,12 @@ export function GenUiPanel({
               title={
                 useLiveSpot
                   ? t(
-                      "Đang cập nhật giá trực tiếp mỗi giây · Bấm để khóa giá theo báo cáo AI",
-                      "Streaming live 1s ticks · Click to lock to analysis snapshot price"
+                      "Giá cập nhật trực tiếp · Bấm để khóa giá tham chiếu",
+                      "Live market price · Click to lock reference price"
                     )
                   : t(
-                      "Đang khóa giá tại thời điểm phân tích (khớp báo cáo AI) · Bấm để bật giá trực tiếp",
-                      "Locked to analysis snapshot price (matches AI summary) · Click to enable Live ticks"
+                      "Giá tham chiếu cố định · Bấm để mở khóa",
+                      "Fixed reference price · Click to unlock live ticks"
                     )
               }
               className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2 font-mono text-[11px] font-medium tabular-nums transition-colors ${

@@ -69,7 +69,7 @@ type PoolSortKey =
   | "reserveUsd"
   | "txns24h";
 
-const PAGE_SIZE = 6;
+const PAGE_SIZE_EXPANDED = 12;
 
 function shortenAddress(addr: string): string {
   if (!addr || addr.length <= 12) return addr || "—";
@@ -170,6 +170,7 @@ function CompactPagination({
   prevLabel: string;
   nextLabel: string;
 }) {
+  if (totalPages <= 1) return null;
   const safeTotal = Math.max(1, totalPages);
   const safePage = Math.min(Math.max(1, page), safeTotal);
   return (
@@ -431,31 +432,34 @@ export function TerminalBottomTabs({
 
   const tradesTotalPages = Math.max(
     1,
-    Math.ceil(filteredTrades.length / PAGE_SIZE)
+    Math.ceil(filteredTrades.length / PAGE_SIZE_EXPANDED)
   );
   const holdersTotalPages = Math.max(
     1,
-    Math.ceil(sortedHolders.length / PAGE_SIZE)
+    Math.ceil(sortedHolders.length / PAGE_SIZE_EXPANDED)
   );
-  const poolsTotalPages = Math.max(1, Math.ceil(sortedPools.length / PAGE_SIZE));
+  const poolsTotalPages = Math.max(
+    1,
+    Math.ceil(sortedPools.length / PAGE_SIZE_EXPANDED)
+  );
 
   const tradesPage = Math.min(rawPage, tradesTotalPages);
   const holdersPage = Math.min(rawPage, holdersTotalPages);
   const poolsPage = Math.min(rawPage, poolsTotalPages);
 
   const visibleTrades = useMemo(() => {
-    const start = (tradesPage - 1) * PAGE_SIZE;
-    return filteredTrades.slice(start, start + PAGE_SIZE);
+    const start = (tradesPage - 1) * PAGE_SIZE_EXPANDED;
+    return filteredTrades.slice(start, start + PAGE_SIZE_EXPANDED);
   }, [filteredTrades, tradesPage]);
 
   const visibleHolders = useMemo(() => {
-    const start = (holdersPage - 1) * PAGE_SIZE;
-    return sortedHolders.slice(start, start + PAGE_SIZE);
+    const start = (holdersPage - 1) * PAGE_SIZE_EXPANDED;
+    return sortedHolders.slice(start, start + PAGE_SIZE_EXPANDED);
   }, [sortedHolders, holdersPage]);
 
   const visiblePools = useMemo(() => {
-    const start = (poolsPage - 1) * PAGE_SIZE;
-    return sortedPools.slice(start, start + PAGE_SIZE);
+    const start = (poolsPage - 1) * PAGE_SIZE_EXPANDED;
+    return sortedPools.slice(start, start + PAGE_SIZE_EXPANDED);
   }, [sortedPools, poolsPage]);
 
   const goToPage = (nextPage: number, maxPages: number) => {
@@ -650,7 +654,7 @@ export function TerminalBottomTabs({
     <div className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1">
       {/* Unified Single-Row 36px Market Data Toolbar (Tabs + Inline Filters + Utilities + Snap Chevron) */}
       <div
-        className={`flex h-9 shrink-0 items-center justify-between gap-2 overflow-hidden bg-surface-0/80 px-2.5 ${
+        className={`flex h-9 shrink-0 items-center justify-between gap-2 overflow-hidden bg-surface-0 px-2.5 ${
           collapsed ? "" : "border-b border-border"
         }`}
       >
@@ -706,9 +710,13 @@ export function TerminalBottomTabs({
           })}
         </div>
 
-        {/* Inline Filters & Pagination on wide desktop containers (>= 920px) — guaranteed zero collision */}
+        {/* Inline Filters & Pagination on wide containers (holders/pools inline at >=620px; transactions at >=840px) */}
         {!collapsed && (
-          <div className="hidden min-w-0 flex-1 items-center justify-end gap-2 overflow-hidden border-l border-border/60 pl-2 @[920px]:flex">
+          <div
+            className={`hidden min-w-0 flex-1 items-center justify-end gap-2 overflow-hidden border-l border-border/60 pl-2 ${
+              activeTab === "transactions" ? "@[840px]:flex" : "@[620px]:flex"
+            }`}
+          >
             {renderInlineTabControls(true)}
           </div>
         )}
@@ -756,8 +764,12 @@ export function TerminalBottomTabs({
         />
       ) : (
         <>
-          {/* Compact fallback filter row ONLY when container width < 920px (e.g. narrow laptop or AI drawer open) */}
-          <div className="flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5 @[920px]:hidden">
+          {/* Compact fallback filter row ONLY when container is too narrow for inline toolbar controls */}
+          <div
+            className={`flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5 ${
+              activeTab === "transactions" ? "@[840px]:hidden" : "@[620px]:hidden"
+            }`}
+          >
             {renderInlineTabControls(false)}
           </div>
 
@@ -875,8 +887,14 @@ export function TerminalBottomTabs({
                               {isBuy ? t("MUA", "BUY") : t("BÁN", "SELL")}
                             </span>
                             {trade.isAnomalous && (
-                              <span className="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[11px] text-amber-300">
-                                {t("Lạ", "Anom")}
+                              <span
+                                title={t(
+                                  "Giao dịch bất thường (nghi vấn wash/MEV)",
+                                  "Anomalous trade (possible wash/MEV)"
+                                )}
+                                className="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[11px] text-amber-300"
+                              >
+                                {t("Bất thường", "Anomalous")}
                               </span>
                             )}
                           </td>
@@ -1025,13 +1043,13 @@ export function TerminalBottomTabs({
                         <td className="px-2.5 py-1.5 text-zinc-400">
                           {holder.rank}
                         </td>
-                        <td className="px-2 py-1.5">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="px-2.5 py-1.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
                             <a
                               href={`https://solscan.io/account/${holder.address}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="nodrag nopan inline-flex items-center gap-1 text-zinc-200 transition-colors hover:text-accent"
+                              className="nodrag nopan inline-flex shrink-0 items-center gap-1 text-zinc-200 transition-colors hover:text-accent"
                             >
                               {shortenAddress(holder.address)}
                               <ExternalLink
@@ -1040,13 +1058,16 @@ export function TerminalBottomTabs({
                               />
                             </a>
                             {holder.label && (
-                              <span className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-sans text-[11px] text-accent">
+                              <span
+                                title={holder.label}
+                                className="max-w-[160px] truncate rounded border border-border bg-surface-2 px-1.5 py-0.5 font-sans text-[11px] text-accent"
+                              >
                                 {holder.label}
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-2 py-1.5 text-right text-zinc-200">
+                        <td className="whitespace-nowrap px-2.5 py-1.5 text-right text-zinc-200">
                           {formatCompactAmount(holder.amount)}
                         </td>
                         <td className="px-2.5 py-1.5 text-right">

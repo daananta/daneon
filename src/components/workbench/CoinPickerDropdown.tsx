@@ -592,7 +592,6 @@ export function CoinPickerDropdown({
     typeof liveTick.priceUsd === "number" && liveTick.priceUsd > 0
       ? liveTick.priceUsd
       : (activePool?.priceUsd ?? 0);
-  const activeChange = activePool?.priceChange24h ?? 0;
 
   return (
     <Popover.Root
@@ -619,7 +618,7 @@ export function CoinPickerDropdown({
             "Chọn cặp coin (⌘K) hoặc chạy lệnh (/)",
             "Switch coin (⌘K) or run slash command (/)"
           )}
-          className={`inline-flex h-7 max-w-[320px] shrink-0 items-center gap-2 rounded-[var(--radius-control)] border px-2.5 text-left transition ${
+          className={`inline-flex h-7 max-w-[216px] shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-left transition ${
             open
               ? "border-border-focus bg-surface-3 text-white"
               : "border-border bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
@@ -632,21 +631,11 @@ export function CoinPickerDropdown({
                 imageUrl={activePool.baseImageUrl}
                 size={18}
               />
-              <span className="shrink-0 whitespace-nowrap text-xs font-semibold tracking-tight text-zinc-100">
+              <span className="truncate whitespace-nowrap text-xs font-semibold tracking-tight text-zinc-100">
                 {activePool.baseSymbol}
                 <span className="font-normal text-zinc-400">
                   /{activePool.quoteSymbol}
                 </span>
-              </span>
-              <span className="hidden shrink-0 font-mono text-xs font-medium tabular-nums text-zinc-200 sm:inline">
-                {formatTokenPrice(displayPriceUsd)}
-              </span>
-              <span
-                className={`hidden shrink-0 font-mono text-[11px] font-medium tabular-nums md:inline ${
-                  activeChange >= 0 ? "text-up" : "text-down"
-                }`}
-              >
-                {formatSignedPct(activeChange)}
               </span>
             </>
           ) : (
@@ -655,7 +644,7 @@ export function CoinPickerDropdown({
               <span>SOL/USDC</span>
             </span>
           )}
-          <kbd className="hidden rounded border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[11px] leading-none text-zinc-400 sm:inline">
+          <kbd className="ml-0.5 hidden shrink-0 rounded border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-zinc-400 sm:inline">
             ⌘K
           </kbd>
           <ChevronDown
@@ -672,7 +661,7 @@ export function CoinPickerDropdown({
           ref={contentRef}
           side="bottom"
           align="start"
-          sideOffset={6}
+          sideOffset={8}
           collisionPadding={12}
           onPointerDownOutside={(e) => {
             if (performance.now() - lastExternalOpenAtRef.current < 180) {
@@ -709,7 +698,7 @@ export function CoinPickerDropdown({
             closePopover();
             triggerRef.current?.focus();
           }}
-          className="z-[110] w-[min(94vw,660px)] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 shadow-2xl outline-none"
+          className="z-[110] mt-1.5 w-[min(94vw,660px)] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 shadow-2xl outline-none"
         >
           <Command
             shouldFilter={false}

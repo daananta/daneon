@@ -408,15 +408,18 @@ export function SwapAmountInputCard({
           <>
             {PAPER_BUY_PRESETS.map((amt) => {
               const active = Math.abs(parsedBuyAmount - amt) < 1e-6;
+              const exceedsBalance = amt > demoUsdcBalance + 0.005;
               return (
                 <button
                   key={amt}
                   type="button"
                   onClick={() => onChangeBuyInput(String(amt))}
-                  className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
+                  className={`nodrag nopan cursor-pointer rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
                     active
                       ? "border-accent-solid bg-accent-solid/20 font-semibold text-zinc-50"
-                      : "border-border bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
+                      : exceedsBalance
+                        ? "border-border/60 bg-surface-1 text-zinc-500 opacity-50 hover:opacity-80 hover:text-zinc-300"
+                        : "border-border bg-surface-2 text-zinc-300 hover:bg-surface-3 hover:text-zinc-50"
                   }`}
                 >
                   ${amt}
@@ -442,15 +445,19 @@ export function SwapAmountInputCard({
         ) : (
           SWAP_PRESETS.map((amt) => {
             const active = Math.abs(parsedBuyAmount - amt) < 1e-6;
+            const exceedsRealBalance =
+              realQuoteBalance !== null && amt > realQuoteBalance + 0.005;
             return (
               <button
                 key={amt}
                 type="button"
                 onClick={() => onChangeBuyInput(String(amt))}
-                className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
+                className={`nodrag nopan cursor-pointer rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
                   active
                     ? "border-accent-solid bg-accent-solid/20 font-semibold text-zinc-50"
-                    : "border-border bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
+                    : exceedsRealBalance
+                      ? "border-border/60 bg-surface-1 text-zinc-500 opacity-50 hover:opacity-80 hover:text-zinc-300"
+                      : "border-border bg-surface-2 text-zinc-300 hover:bg-surface-3 hover:text-zinc-50"
                 }`}
               >
                 ${amt >= 1000 ? `${amt / 1000}K` : amt}

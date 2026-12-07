@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, PieChart, Route } from "lucide-react";
+import { Loader2, PieChart, Route, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { PanelState } from "@/components/ui/PanelState";
 import { useLanguage } from "@/lib/i18n";
@@ -105,6 +105,7 @@ export function TerminalRightStats({
   const requestWalletRefresh = useWorkbenchStore((s) => s.requestWalletRefresh);
 
   const [tradeSide, setTradeSide] = useState<"buy" | "sell">("buy");
+  const [activeRailTab, setActiveRailTab] = useState<"swap" | "wallet">("swap");
   const [quoteAssetByPool, setQuoteAssetByPool] = useState<{
     poolAddress: string;
     asset: "USDC" | "SOL";
@@ -235,6 +236,7 @@ export function TerminalRightStats({
       setQuoteAssetByPool({ poolAddress: "", asset: "USDC" });
       setSwapAmountInput(String(clamped));
       setTradeSide("buy");
+      setActiveRailTab("swap");
       setPrefillFlash(true);
       flashTimer = setTimeout(() => setPrefillFlash(false), 1200);
     }, 0);
@@ -299,6 +301,7 @@ export function TerminalRightStats({
     const { amount, decimals } = pendingCrossPoolSell;
     const timer = window.setTimeout(() => {
       setTradeSide("sell");
+      setActiveRailTab("swap");
       setSellInputUnit("token");
       setSellInputByMint({
         mint: baseMint,
@@ -1066,264 +1069,427 @@ export function TerminalRightStats({
     e.stopPropagation();
   };
 
+  const realWalletHoldings =
+    walletPortfolio?.holdings.filter((h) => h.amount > 0 && h.valueUsd >= 0.01) ??
+    [];
+  const walletHoldingsCount =
+    swapMode === "demo"
+      ? paperStats.positions.length
+      : realWalletHoldings.length;
+
   return (
     <aside
       aria-label={t(
-        "Hoán đổi Jupiter và cảnh báo rủi ro",
-        "Jupiter Swap and risk warnings",
+        "Hoán đổi Jupiter và ví tài sản",
+        "Jupiter Swap and wallet holdings",
       )}
       className={`@container ${open ? "flex" : "hidden"} h-full ${
         className ?? "w-[348px]"
       } max-w-full shrink-0 flex-col overflow-hidden bg-surface-1`}
     >
-      {/* Full-bleed 36px Header Bar — flat hairline top matching Dockview tab strip */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-0 px-3">
+      {/* Full-bleed 36px Header Bar — Clean 2-Tab Mode Switcher: Hoán đổi | Ví */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-0 px-2.5">
         <div className="flex min-w-0 items-center gap-1.5">
-          <Route className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-          <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">
-            {t("Hoán đổi", "Swap")}
-          </span>
-          {(isQuoteFetching || detailLoading || intelLoading) && (
-            <Loader2
-              className="h-3 w-3 shrink-0 animate-spin text-accent"
-              aria-hidden="true"
-            />
-          )}
+          <div
+            role="tablist"
+            aria-label={t("Chế độ bảng bên phải", "Right sidebar mode")}
+            className="nodrag nopan inline-flex h-7 items-center gap-0.5 rounded-[var(--radius-control)] border border-border bg-surface-1 p-0.5 text-[11.5px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="right-rail-tab-swap"
+              aria-selected={activeRailTab === "swap"}
+              onClick={() => setActiveRailTab("swap")}
+              className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-[3px] px-2 transition-colors ${
+                activeRailTab === "swap"
+                  ? "bg-surface-3 font-semibold text-zinc-50"
+                  : "font-medium text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              <Route
+                className={`h-3 w-3 shrink-0 ${
+                  activeRailTab === "swap" ? "text-accent" : "text-zinc-500"
+                }`}
+                aria-hidden="true"
+              />
+              <span className="whitespace-nowrap">{t("Hoán đổi", "Swap")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="right-rail-tab-wallet"
+              aria-selected={activeRailTab === "wallet"}
+              onClick={() => setActiveRailTab("wallet")}
+              className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-[3px] px-2 transition-colors ${
+                activeRailTab === "wallet"
+                  ? "bg-surface-3 font-semibold text-zinc-50"
+                  : "font-medium text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              <Wallet
+                className={`h-3 w-3 shrink-0 ${
+                  activeRailTab === "wallet" ? "text-accent" : "text-zinc-500"
+                }`}
+                aria-hidden="true"
+              />
+              <span className="whitespace-nowrap">{t("Ví", "Wallet")}</span>
+              {walletHoldingsCount > 0 && (
+                <span className="font-mono text-[10.5px] tabular-nums text-zinc-400">
+                  · {walletHoldingsCount}
+                </span>
+              )}
+            </button>
+          </div>
+          {activeRailTab === "swap" &&
+            (isQuoteFetching || detailLoading || intelLoading) && (
+              <Loader2
+                className="h-3 w-3 shrink-0 animate-spin text-accent"
+                aria-hidden="true"
+              />
+            )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          <SwapSettingsPopover
-            open={slippageOpen}
-            onOpenChange={setSlippageOpen}
-            triggerRef={slippageTriggerRef}
-            contentRef={slippageContentRef}
-            slippageBps={slippageBps}
-            customSlippageInput={customSlippageInput}
-            priorityFeeTier={priorityFeeTier}
-            jitoMev={jitoMev}
-            onSelectPresetSlippage={(presetBps) => {
-              setSlippageBps(presetBps);
-              setCustomSlippageInput("");
-              persistSwapSettings(presetBps, priorityFeeTier, jitoMev);
-            }}
-            onChangeCustomSlippage={(cleanInput, nextBps) => {
-              setCustomSlippageInput(cleanInput);
-              if (nextBps !== null) {
-                setSlippageBps(nextBps);
-                persistSwapSettings(nextBps, priorityFeeTier, jitoMev);
-              }
-            }}
-            onSelectPriorityTier={(tier) => {
-              setPriorityFeeTier(tier);
-              persistSwapSettings(slippageBps, tier, jitoMev);
-            }}
-            onToggleJitoMev={(next) => {
-              setJitoMev(next);
-              persistSwapSettings(slippageBps, priorityFeeTier, next);
-            }}
-            stopEventPropagation={stopEventPropagation}
-          />
-        </div>
-      </div>
-
-      {/* Scrollable Body — flat edge-to-edge hairline bands (Mẫu 1 Pro Execution Rail) */}
-      <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto">
-        {error && (
-          <div className="border-b border-border p-2.5">
-            <PanelState
-              status="error"
-              compact
-              description={error}
-              updatedAt={effectiveUpdatedAt}
-              onRetry={onRetry}
+        {activeRailTab === "swap" && (
+          <div className="flex shrink-0 items-center gap-1">
+            <SwapSettingsPopover
+              open={slippageOpen}
+              onOpenChange={setSlippageOpen}
+              triggerRef={slippageTriggerRef}
+              contentRef={slippageContentRef}
+              slippageBps={slippageBps}
+              customSlippageInput={customSlippageInput}
+              priorityFeeTier={priorityFeeTier}
+              jitoMev={jitoMev}
+              onSelectPresetSlippage={(presetBps) => {
+                setSlippageBps(presetBps);
+                setCustomSlippageInput("");
+                persistSwapSettings(presetBps, priorityFeeTier, jitoMev);
+              }}
+              onChangeCustomSlippage={(cleanInput, nextBps) => {
+                setCustomSlippageInput(cleanInput);
+                if (nextBps !== null) {
+                  setSlippageBps(nextBps);
+                  persistSwapSettings(nextBps, priorityFeeTier, jitoMev);
+                }
+              }}
+              onSelectPriorityTier={(tier) => {
+                setPriorityFeeTier(tier);
+                persistSwapSettings(slippageBps, tier, jitoMev);
+              }}
+              onToggleJitoMev={(next) => {
+                setJitoMev(next);
+                persistSwapSettings(slippageBps, priorityFeeTier, next);
+              }}
+              stopEventPropagation={stopEventPropagation}
             />
           </div>
         )}
+      </div>
 
-        <VerdictChecklistCard
-          verdict={verdict}
-          effectiveRiskAmountUsd={effectiveRiskAmountUsd}
-          hasValidOrderAmount={effectiveRiskAmountUsd > 0}
-          stressDropPct={stressDropPct}
-          baseSymbol={baseSymbol}
-          isBuySide={isBuySide}
-          quoteSymbol={quoteSymbol}
-          liveImpactPct={liveJupiterImpactPct}
-          intelError={Boolean(intelError)}
-          onRetryIntel={() => void intelQuery.refetch()}
-        />
+      {/* Scrollable Body — Decoupled Swap vs Wallet Surfaces */}
+      <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto">
+        {activeRailTab === "swap" ? (
+          <>
+            {error && (
+              <div className="border-b border-border p-2.5">
+                <PanelState
+                  status="error"
+                  compact
+                  description={error}
+                  updatedAt={effectiveUpdatedAt}
+                  onRetry={onRetry}
+                />
+              </div>
+            )}
 
-        <section className="space-y-2.5 border-b border-border px-3 py-3">
-          {isSelfSwapPair && (
-            <div
-              role="alert"
-              data-testid="self-swap-blocked-alert"
-              className="rounded-[var(--radius-control)] border border-amber-400/40 bg-amber-400/10 px-2.5 py-2 text-[11px] text-amber-200"
-            >
-              {t(
-                `Không thể hoán đổi cùng một đồng (${baseSymbol} → ${quoteSymbol}). Hãy chọn cặp khác hoặc chuyển đơn vị thanh toán sang SOL.`,
-                `Cannot swap identical tokens (${baseSymbol} → ${quoteSymbol}). Select another pair or switch counter-asset to SOL.`,
+            <VerdictChecklistCard
+              verdict={verdict}
+              effectiveRiskAmountUsd={effectiveRiskAmountUsd}
+              hasValidOrderAmount={effectiveRiskAmountUsd > 0}
+              stressDropPct={stressDropPct}
+              baseSymbol={baseSymbol}
+              isBuySide={isBuySide}
+              quoteSymbol={quoteSymbol}
+              liveImpactPct={liveJupiterImpactPct}
+              intelError={Boolean(intelError)}
+              onRetryIntel={() => void intelQuery.refetch()}
+            />
+
+            <section className="space-y-2.5 px-3 pt-3 pb-3">
+              {isSelfSwapPair && (
+                <div
+                  role="alert"
+                  data-testid="self-swap-blocked-alert"
+                  className="rounded-[var(--radius-control)] border border-amber-400/40 bg-amber-400/10 px-2.5 py-2 text-[11px] text-amber-200"
+                >
+                  {t(
+                    `Không thể hoán đổi cùng một đồng (${baseSymbol} → ${quoteSymbol}). Hãy chọn cặp khác hoặc chuyển đơn vị thanh toán sang SOL.`,
+                    `Cannot swap identical tokens (${baseSymbol} → ${quoteSymbol}). Select another pair or switch counter-asset to SOL.`,
+                  )}
+                </div>
               )}
+              <JupiterSwapForm
+                swapMode={swapMode}
+                isBuySide={isBuySide}
+                onSelectSide={(side) => {
+                  setTradeSide(side);
+                  setPaperDangerConfirmScope(null);
+                }}
+                isSolQuotedPool={isSolQuotedPool}
+                activeQuoteAsset={activeQuoteAsset}
+                onSelectQuoteAsset={setActiveQuoteAsset}
+                baseSymbol={baseSymbol}
+                quoteSymbol={quoteSymbol}
+                resolvedBaseDecimals={resolvedBaseDecimals}
+                activeLivePriceUsd={activeLivePriceUsd}
+                solPriceUsd={solPriceUsd}
+                swapAmountInput={swapAmountInput}
+                onChangeBuyInput={(val) => {
+                  setSwapAmountInput(val);
+                  setPaperDangerConfirmScope(null);
+                }}
+                parsedBuyAmount={parsedBuyAmount}
+                isBuyNegativeInput={isBuyNegativeInput}
+                isBuyOverBalance={isBuyOverBalance}
+                isDemoBuyOverBalance={isDemoBuyOverBalance}
+                isDemoDustBuy={isDemoDustBuy}
+                isRealBuyOverBalance={isRealBuyOverBalance}
+                effectiveBuyBalance={effectiveBuyBalance}
+                demoUsdcBalance={paperWallet.usdcBalance}
+                realQuoteBalance={realQuoteBalance}
+                prefillFlash={prefillFlash}
+                sellInputUnit={sellInputUnit}
+                onSetSellInputUnit={setSellInputUnit}
+                onToggleSellUnit={handleToggleSellUnit}
+                sellAmountInput={sellAmountInput}
+                onChangeSellInput={setSellAmountInput}
+                parsedSellAmount={parsedSellAmount}
+                isSellNegativeInput={isSellNegativeInput}
+                isSellOverBalance={isSellOverBalance}
+                isDemoSellOverBalance={isDemoSellOverBalance}
+                isDemoDustSell={isDemoDustSell}
+                isRealSellOverBalance={isRealSellOverBalance}
+                isDemoZeroSellBalance={isDemoZeroSellBalance}
+                hasHeldDemoPosition={Boolean(heldActivePosition)}
+                heldActivePosition={heldActivePosition}
+                availableSellBalance={availableSellBalance}
+                jupiterQuote={jupiterQuote}
+                jupiterError={jupiterError}
+                isQuoteFetching={isQuoteFetching}
+                quoteIsFreshForAmount={quoteIsFreshForAmount}
+                activeInputAmountUi={activeInputAmountUi}
+                quoteCountdownSec={quoteCountdownSec}
+                onRefreshQuote={() => {
+                  quoteCountdownRef.current = QUOTE_REFRESH_INTERVAL_SEC;
+                  setQuoteCountdownSec(QUOTE_REFRESH_INTERVAL_SEC);
+                  setQuoteRetryTick((v) => v + 1);
+                }}
+                routePopoverOpen={routePopoverOpen}
+                onRoutePopoverOpenChange={setRoutePopoverOpen}
+                routeTriggerRef={routeTriggerRef}
+                routeContentRef={routeContentRef}
+                routeLabelText={routeLabelText}
+                slippageLabel={slippageLabel}
+                priorityFeeTier={priorityFeeTier}
+                jitoMev={jitoMev}
+                rawQuoteRate={rawQuoteRate}
+                effectiveQuoteRateUsd={effectiveQuoteRateUsd}
+                minReceivedUi={minReceivedUi}
+                stopEventPropagation={stopEventPropagation}
+                isDemoSolQuoteMode={isDemoSolQuoteMode}
+                awaitingDangerConfirm={awaitingDangerConfirm}
+                onCancelDangerConfirm={() => setPaperDangerConfirmScope(null)}
+                swapStatus={swapStatus}
+                canSimulateSwap={canSimulateSwap}
+                canSignWithWallet={canSignWithWallet}
+                intelPendingForBuy={intelPendingForBuy}
+                simLoading={simLoading}
+                paperExecuting={paperExecuting}
+                swapSigning={swapSigning}
+                walletAddress={walletAddress ?? null}
+                jupiterSwapUrl={jupiterSwapUrl}
+                onSimulateSwap={() => void handleSimulateSwap()}
+                onExecutePaperTrade={(bypass) => void handleExecutePaperTrade(bypass)}
+                onPrepareAndSignSwap={(bypass) => void handlePrepareAndSignSwap(bypass)}
+                onOpenWalletConnect={onOpenWalletConnect}
+              />
+
+              {(simError || (swapMode === "real" && simResult)) && (
+                <MainnetSimReceipt
+                  simResult={simResult}
+                  simError={simError}
+                  fallbackImpactPct={liveJupiterImpactPct}
+                  hasWalletProvider={Boolean(walletProvider)}
+                />
+              )}
+            </section>
+
+            <div className="border-t border-border px-3 py-2.5">
+              <PoolContractAccordion
+                marketCapUsd={marketCapUsd}
+                fdvUsd={fdvUsd}
+                reserveUsd={reserveUsd}
+                volToLiq={volToLiq}
+                circulatingSupply={circulatingSupply}
+                formattedCreatedDate={formattedCreatedDate}
+                baseMint={baseMint}
+                poolAddress={poolAddress}
+                copiedKey={copiedKey}
+                onCopy={(text, key) => void handleCopy(text, key)}
+                solscanTokenUrl={solscanTokenUrl}
+                coingeckoUrl={coingeckoUrl}
+                geckoTerminalUrl={geckoTerminalUrl}
+              />
             </div>
-          )}
-          <JupiterSwapForm
-            swapMode={swapMode}
-            isBuySide={isBuySide}
-            onSelectSide={(side) => {
-              setTradeSide(side);
-              setPaperDangerConfirmScope(null);
-            }}
-            isSolQuotedPool={isSolQuotedPool}
-            activeQuoteAsset={activeQuoteAsset}
-            onSelectQuoteAsset={setActiveQuoteAsset}
-            baseSymbol={baseSymbol}
-            quoteSymbol={quoteSymbol}
-            resolvedBaseDecimals={resolvedBaseDecimals}
-            activeLivePriceUsd={activeLivePriceUsd}
-            solPriceUsd={solPriceUsd}
-            swapAmountInput={swapAmountInput}
-            onChangeBuyInput={(val) => {
-              setSwapAmountInput(val);
-              setPaperDangerConfirmScope(null);
-            }}
-            parsedBuyAmount={parsedBuyAmount}
-            isBuyNegativeInput={isBuyNegativeInput}
-            isBuyOverBalance={isBuyOverBalance}
-            isDemoBuyOverBalance={isDemoBuyOverBalance}
-            isDemoDustBuy={isDemoDustBuy}
-            isRealBuyOverBalance={isRealBuyOverBalance}
-            effectiveBuyBalance={effectiveBuyBalance}
-            demoUsdcBalance={paperWallet.usdcBalance}
-            realQuoteBalance={realQuoteBalance}
-            prefillFlash={prefillFlash}
-            sellInputUnit={sellInputUnit}
-            onSetSellInputUnit={setSellInputUnit}
-            onToggleSellUnit={handleToggleSellUnit}
-            sellAmountInput={sellAmountInput}
-            onChangeSellInput={setSellAmountInput}
-            parsedSellAmount={parsedSellAmount}
-            isSellNegativeInput={isSellNegativeInput}
-            isSellOverBalance={isSellOverBalance}
-            isDemoSellOverBalance={isDemoSellOverBalance}
-            isDemoDustSell={isDemoDustSell}
-            isRealSellOverBalance={isRealSellOverBalance}
-            isDemoZeroSellBalance={isDemoZeroSellBalance}
-            hasHeldDemoPosition={Boolean(heldActivePosition)}
-            heldActivePosition={heldActivePosition}
-            availableSellBalance={availableSellBalance}
-            jupiterQuote={jupiterQuote}
-            jupiterError={jupiterError}
-            isQuoteFetching={isQuoteFetching}
-            quoteIsFreshForAmount={quoteIsFreshForAmount}
-            activeInputAmountUi={activeInputAmountUi}
-            quoteCountdownSec={quoteCountdownSec}
-            onRefreshQuote={() => {
-              quoteCountdownRef.current = QUOTE_REFRESH_INTERVAL_SEC;
-              setQuoteCountdownSec(QUOTE_REFRESH_INTERVAL_SEC);
-              setQuoteRetryTick((v) => v + 1);
-            }}
-            routePopoverOpen={routePopoverOpen}
-            onRoutePopoverOpenChange={setRoutePopoverOpen}
-            routeTriggerRef={routeTriggerRef}
-            routeContentRef={routeContentRef}
-            routeLabelText={routeLabelText}
-            slippageLabel={slippageLabel}
-            priorityFeeTier={priorityFeeTier}
-            jitoMev={jitoMev}
-            rawQuoteRate={rawQuoteRate}
-            effectiveQuoteRateUsd={effectiveQuoteRateUsd}
-            minReceivedUi={minReceivedUi}
-            stopEventPropagation={stopEventPropagation}
-            isDemoSolQuoteMode={isDemoSolQuoteMode}
-            awaitingDangerConfirm={awaitingDangerConfirm}
-            onCancelDangerConfirm={() => setPaperDangerConfirmScope(null)}
-            swapStatus={swapStatus}
-            canSimulateSwap={canSimulateSwap}
-            canSignWithWallet={canSignWithWallet}
-            intelPendingForBuy={intelPendingForBuy}
-            simLoading={simLoading}
-            paperExecuting={paperExecuting}
-            swapSigning={swapSigning}
-            walletAddress={walletAddress ?? null}
-            jupiterSwapUrl={jupiterSwapUrl}
-            onSimulateSwap={() => void handleSimulateSwap()}
-            onExecutePaperTrade={(bypass) => void handleExecutePaperTrade(bypass)}
-            onPrepareAndSignSwap={(bypass) => void handlePrepareAndSignSwap(bypass)}
-            onOpenWalletConnect={onOpenWalletConnect}
-          />
-        </section>
+          </>
+        ) : (
+          <div
+            data-testid="right-rail-wallet-panel"
+            className="space-y-3 p-3"
+          >
+            {swapMode === "demo" ? (
+              <DemoPortfolioMini
+                paperStats={paperStats}
+                trades={paperWallet.trades}
+                baseMint={baseMint}
+                onOpenPortfolioTab={onOpenPortfolioTab}
+                onQuickSellPosition={(pos) => {
+                  setActiveRailTab("swap");
+                  if (pos.mint === baseMint) {
+                    setTradeSide("sell");
+                    setSellInputUnit("token");
+                    setSellAmountInput(
+                      formatEditableQuantity(
+                        pos.amount,
+                        Math.min(8, resolvedBaseDecimals),
+                      ),
+                    );
+                    return;
+                  }
+                  const matchedPool =
+                    allPools?.find((p) => p.address === pos.poolAddress) ??
+                    allPools?.find((p) => p.baseMint === pos.mint) ??
+                    null;
+                  const targetAddr = matchedPool?.address || pos.poolAddress || "";
+                  setPendingCrossPoolSell({
+                    mint: pos.mint,
+                    amount: pos.amount,
+                    decimals: pos.decimals ?? 6,
+                  });
+                  onSelectPoolForSell?.(targetAddr, pos.symbol);
+                }}
+              />
+            ) : walletPortfolio ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                    {t("Tài sản ví", "Wallet Holdings")}
+                  </span>
+                  {onOpenPortfolioTab && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-open-portfolio-btn"
+                      onClick={onOpenPortfolioTab}
+                      className="nodrag nopan inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-accent transition-colors hover:text-zinc-100"
+                    >
+                      <span>{t("Danh mục", "Portfolio")} →</span>
+                    </button>
+                  )}
+                </div>
 
-        <div className="px-3 py-2.5 space-y-2.5">
-          {swapMode === "demo" && (
-            <DemoPortfolioMini
-              paperStats={paperStats}
-              trades={paperWallet.trades}
-              baseMint={baseMint}
-              onOpenPortfolioTab={onOpenPortfolioTab}
-              onQuickSellPosition={(pos) => {
-                if (pos.mint === baseMint) {
-                  setTradeSide("sell");
-                  setSellInputUnit("token");
-                  setSellAmountInput(
-                    formatEditableQuantity(
-                      pos.amount,
-                      Math.min(8, resolvedBaseDecimals),
-                    ),
-                  );
-                  return;
-                }
-                const matchedPool =
-                  allPools?.find((p) => p.address === pos.poolAddress) ??
-                  allPools?.find((p) => p.baseMint === pos.mint) ??
-                  null;
-                const targetAddr = matchedPool?.address || pos.poolAddress || "";
-                setPendingCrossPoolSell({
-                  mint: pos.mint,
-                  amount: pos.amount,
-                  decimals: pos.decimals ?? 6,
-                });
-                onSelectPoolForSell?.(targetAddr, pos.symbol);
-              }}
-            />
-          )}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+                    <div className="text-[11px] text-zinc-400">
+                      {t("Tổng tài sản", "Total Equity")}
+                    </div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-zinc-50">
+                      $
+                      {walletPortfolio.totalValueUsd.toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                  </div>
+                  <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+                    <div className="text-[11px] text-zinc-400">SOL</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-zinc-100">
+                      {walletPortfolio.solBalance.toLocaleString("en-US", {
+                        maximumFractionDigits: 3,
+                      })}{" "}
+                      SOL
+                    </div>
+                  </div>
+                </div>
 
-          {swapMode === "real" && onOpenPortfolioTab && (
-            <button
-              type="button"
-              data-testid="sidebar-open-portfolio-btn"
-              onClick={onOpenPortfolioTab}
-              className="nodrag nopan mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-accent/50 hover:bg-surface-3 hover:text-accent"
-            >
-              <PieChart className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-              <span>{t("Mở tab Danh mục", "Open Portfolio Tab")}</span>
-            </button>
-          )}
-
-          {(simError || (swapMode === "real" && simResult)) && (
-            <MainnetSimReceipt
-              simResult={simResult}
-              simError={simError}
-              fallbackImpactPct={liveJupiterImpactPct}
-              hasWalletProvider={Boolean(walletProvider)}
-            />
-          )}
-
-          <PoolContractAccordion
-            marketCapUsd={marketCapUsd}
-            fdvUsd={fdvUsd}
-            reserveUsd={reserveUsd}
-            volToLiq={volToLiq}
-            circulatingSupply={circulatingSupply}
-            formattedCreatedDate={formattedCreatedDate}
-            baseMint={baseMint}
-            poolAddress={poolAddress}
-            copiedKey={copiedKey}
-            onCopy={(text, key) => void handleCopy(text, key)}
-            solscanTokenUrl={solscanTokenUrl}
-            coingeckoUrl={coingeckoUrl}
-            geckoTerminalUrl={geckoTerminalUrl}
-          />
-        </div>
+                {realWalletHoldings.length > 0 && (
+                  <div className="divide-y divide-border/70 rounded-[var(--radius-control)] border border-border bg-surface-0">
+                    {realWalletHoldings.slice(0, 8).map((h) => (
+                      <div
+                        key={h.mint}
+                        className="flex items-center justify-between gap-2 px-2.5 py-2 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-semibold text-zinc-100">
+                            {h.symbol}
+                          </span>
+                          <span className="truncate font-mono text-[11px] tabular-nums text-zinc-400">
+                            ·{" "}
+                            {h.amount.toLocaleString("en-US", {
+                              maximumFractionDigits: 4,
+                            })}
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-zinc-100">
+                          $
+                          {h.valueUsd.toLocaleString("en-US", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2.5 rounded-[var(--radius-control)] border border-border bg-surface-0 p-3 text-center">
+                <p className="text-xs text-zinc-400">
+                  {t(
+                    "Chưa kết nối ví Solana Mainnet.",
+                    "No Solana Mainnet wallet connected yet.",
+                  )}
+                </p>
+                <div className="flex flex-col gap-1.5">
+                  {onOpenWalletConnect && (
+                    <button
+                      type="button"
+                      onClick={onOpenWalletConnect}
+                      className="nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:brightness-110"
+                    >
+                      <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("Kết nối ví", "Connect Wallet")}</span>
+                    </button>
+                  )}
+                  {onOpenPortfolioTab && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-open-portfolio-btn"
+                      onClick={onOpenPortfolioTab}
+                      className="nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-2"
+                    >
+                      <PieChart
+                        className="h-3.5 w-3.5 text-accent"
+                        aria-hidden="true"
+                      />
+                      <span>{t("Mở tab Danh mục", "Open Portfolio Tab")}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </aside>
   );
