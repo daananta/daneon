@@ -23,28 +23,42 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Quy mô vị thế ($)", "Position Size ($)"],
   ["Vốn đầu tư ($)", "Capital ($)"],
   ["Tổng vốn ($)", "Total Capital ($)"],
+  ["Tổng vốn", "Total Capital"],
   ["Vốn LP ($)", "LP Capital ($)"],
   ["Vốn đưa vào LP", "LP Capital"],
   ["Vốn LP", "LP Capital"],
   ["Ngân sách lỗ tối đa ($)", "Max Loss Budget ($)"],
   ["Ngưỡng lỗ tối đa (-30%)", "Max Loss Budget (-30%)"],
   ["Kỳ hạn dòng tiền", "Cashflow Horizon"],
+  ["Thời gian nắm giữ", "Holding Horizon"],
+  ["Thời gian giữ", "Holding Period"],
   ["Mức cắt lỗ (%)", "Stop Loss (%)"],
   ["Cắt lỗ (%)", "Stop Loss (%)"],
   ["Mức chốt lời (%)", "Take Profit (%)"],
   ["Chốt lời (%)", "Take Profit (%)"],
+  ["Phí trượt giá (%)", "Slippage Fee (%)"],
+  ["Phí trượt giá", "Slippage Fee"],
   ["Biên khung giá (±%)", "Range Width (±%)"],
   ["Biên khung giá ± (%)", "Range Width ± (%)"],
+  ["Biên khung LP (±%)", "LP Range Width (±%)"],
+  ["Biên dưới LP (%)", "LP Lower Bound (%)"],
+  ["Biên trên LP (%)", "LP Upper Bound (%)"],
+  ["Biên dưới khung LP (-%)", "LP Lower Bound (-%)"],
+  ["Biên trên khung LP (+%)", "LP Upper Bound (+%)"],
+  ["Biên dưới LP", "LP Lower Bound"],
+  ["Biên trên LP", "LP Upper Bound"],
   ["Biên dưới - (%)", "Lower Range - (%)"],
   ["Biên trên + (%)", "Upper Range + (%)"],
   ["Số ngày giữ LP", "LP Horizon (days)"],
   ["Kỳ hạn (ngày)", "Horizon (days)"],
   ["Kỳ hạn mô phỏng", "Horizon"],
   ["APR pool cơ sở", "Base Pool APR"],
+  ["APR cơ sở pool", "Base Pool APR"],
   ["APR tham chiếu pool", "Pool Reference APR"],
   ["Phí LP dự kiến", "Est. LP Fees"],
   ["Lãi/Lỗ ròng LP", "LP Net PnL"],
   ["APR hiệu dụng", "Effective APR"],
+  ["APR hiệu dụng LP", "Effective LP APR"],
   ["LP so với HODL", "LP vs HODL"],
   ["Giá sàn khung (Pa)", "Lower Bound (Pa)"],
   ["Giá trần khung (Pb)", "Upper Bound (Pb)"],
@@ -54,10 +68,43 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Phân bổ sang SOL+PAXG", "Deploy to SOL+PAXG"],
   ["Tỷ trọng PAXG (%)", "PAXG Share (%)"],
   ["Kịch bản sốc giá", "Market Shock"],
+  ["Biến động giá (%)", "Price Shock (%)"],
   ["Kịch bản biến động SOL", "SOL Shock Scenario"],
   ["Tổng giá trị ví ($)", "Wallet Value"],
   ["Tỷ trọng CLMM LP (%)", "CLMM LP Allocation"],
   ["Khiên USDC + PAXG (%)", "USDC + PAXG Shield"],
+  ["Giá trị danh mục", "Portfolio Value"],
+  ["PnL ròng", "Net PnL"],
+  ["Tổng PnL", "Total PnL"],
+  ["Tổng PnL (VND)", "Total PnL (VND)"],
+  ["Đệm phòng thủ USDC", "USDC Reserve Buffer"],
+  ["Cấu phần vốn ban đầu", "Initial Capital Breakdown"],
+  ["Cấu phần vốn ban đầu ($)", "Initial Capital Breakdown ($)"],
+  ["Tóm tắt chiến lược đa nhánh", "Multi-Branch Strategy Summary"],
+  ["Danh mục kết hợp (gồm phí LP)", "Combined Plan (incl. LP Fees)"],
+  ["Chiến lược LP + Phí", "LP + Fees Strategy"],
+  ["LP + Phí (ròng)", "LP + Fees (Net)"],
+  ["100% LP + Phí", "100% LP + Fees"],
+  ["HODL (tỷ lệ đầu)", "HODL (Initial Split)"],
+  ["Portfolio · kết hợp", "Combined Portfolio"],
+  ["Danh mục kết hợp", "Combined Portfolio"],
+  ["Giữ đệm phòng thủ USDC", "Hold USDC Reserve Buffer"],
+  ["Mua Vàng phòng vệ PAXG", "Swap USDC → PAXG Gold Hedge"],
+  ["Phí LP", "LP Fees"],
+  ["LP ròng", "LP Net"],
+  ["Mức sốc", "Shock"],
+  [
+    "Công thức Uniswap V3 / Orca Whirlpool hai phía không đòn bẩy; APR hiệu dụng chuẩn hóa theo khung ±20% và bão hòa mượt đơn điệu (<260%) để mọi mức mở rộng khung giá đều giảm APR và IL đúng kinh tế học CLMM.",
+    "Unleveraged closed-form two-sided Uniswap V3 / Orca Whirlpool model; effective APR normalized to ±20% benchmark with smooth monotonic hyperbolic saturation (<260%) so widening bounds always lowers both APR and IL.",
+  ],
+  [
+    "Phán quyết 6 tiêu chí từ CoinGecko Pro, Solana RPC và trượt giá thực Jupiter (quy đổi tham khảo 1 USD ≈ 25,400 VND).",
+    "6-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter slippage.",
+  ],
+  [
+    "Phán quyết 6 tiêu chí từ CoinGecko Pro, Solana RPC và trượt giá thực Jupiter.",
+    "6-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter slippage.",
+  ],
 
   // KPI & widget headings
   ["Chỉ số rủi ro & mục tiêu", "Risk & Target KPIs"],
@@ -156,19 +203,44 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Phẫu thuật\s+Ví Demo \$1K$/i, "Demo $1K Wallet Surgery")
       .replace(/^Phẫu thuật\s+(.+)$/i, "Surgery · $1")
       .replace(/^Phẫu thuật Ví\s*·\s*(.+)$/i, "Wallet Surgery · $1")
+      .replace(/^Danh mục\s+(\$[\d,.]+):\s*(.+)$/i, "Portfolio $1: $2")
+      .replace(/^Danh mục\s+(.+)$/i, "Portfolio · $1")
+      .replace(/^Chiến lược\s+([A-Za-z0-9x]+)$/i, "$1 Strategy Model")
       .replace(/^Verdict vào lệnh\s+(.+)$/i, "$1 Trade Verdict")
       .replace(/^Phán quyết nhanh\s+(.+)$/i, "$1 Pre-Trade Verdict")
-      .replace(/^Phán quyết\s+(.+)$/i, "$1 Verdict")
+      .replace(/^Phán quyết\s+([A-Za-z0-9x/]{2,16})$/i, "$1 Verdict")
+      .replace(/^Phán quyết 6 tiêu chí từ CoinGecko Pro.*$/i, "6-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter slippage.")
       .replace(/^Bảng sốc giá\s+([A-Z0-9x]+)(?:\s*\(USD\s*&\s*VND\))?$/i, "$1 Price Shock Matrix")
+      .replace(/^Ma trận sốc giá\s+([A-Za-z0-9x]+)(.*)$/i, "$1 Price Shock Matrix$2")
+      .replace(/^PnL ròng theo giá\s+([A-Za-z0-9x]+)$/i, "Net PnL vs $1 Price")
+      .replace(/^Tổng PnL:\s*(.+)$/i, "Total PnL: $1")
+      .replace(/^Lãi\/Lỗ ròng:\s*(.+)$/i, "Net PnL: $1")
+      .replace(/^Net PnL:\s*LP \+ Phí vs Mua Spot\s+([A-Za-z0-9x]+)$/i, "Net PnL: LP + Fees vs Spot $1")
       .replace(/^Đường cong Lời\s*\/\s*Lỗ\s+(.+)$/i, "$1 Net PnL Payoff Curve")
-      .replace(/^Giá\s+([A-Z0-9x]+)$/i, "$1 Price")
+      .replace(/^Biến động giá\s+([A-Za-z0-9x]+)\s*\(%\)$/i, "$1 Price Shock (%)")
+      .replace(/^Giá trị\s+([A-Za-z0-9x]+)$/i, "$1 Value")
+      .replace(/^Vốn Spot\s+([A-Za-z0-9x/]+)$/i, "$1 Spot Capital")
+      .replace(/^Vốn LP\s+([A-Za-z0-9x/]+)$/i, "$1 LP Capital")
+      .replace(/^Giá\s+([A-Za-z0-9x]+)$/i, "$1 Price")
+      .replace(/^Tỷ trọng Spot\s+([A-Za-z0-9x/]+)\s*\(%\)$/i, "$1 Spot Share (%)")
+      .replace(/^Tỷ trọng LP\s+([A-Za-z0-9x/]+)\s*\(%\)$/i, "$1 LP Share (%)")
+      .replace(/^Tỷ trọng\s+([A-Za-z0-9x/]+)(?:\s*\(%\))?$/i, "$1 Share (%)")
+      .replace(/^Tỷ lệ nạp vốn LP V3\s*\((.+)\)$/i, "V3 LP Capital Split ($1)")
+      .replace(/^Phần\s+([A-Za-z0-9x]+)\s+nạp LP$/i, "$1 LP Deposit")
+      .replace(/^HODL rổ LP đầu kỳ\s*\((.+)\)$/i, "Initial LP Inventory HODL ($1)")
+      .replace(/^Mua Spot\s+([A-Za-z0-9x]+)$/i, "Buy Spot $1")
+      .replace(/^Giữ nguyên Spot\s+([A-Za-z0-9x]+)$/i, "Hold Spot $1")
+      .replace(/^Chuẩn bị phần\s+([A-Za-z0-9x]+)\s+cho LP$/i, "Prep $1 Leg for V3 LP")
+      .replace(/^Nạp LP\s+([A-Za-z0-9x/]+)\s*(?:±khung|±\d+%)?$/i, "Deposit $1 CLMM LP")
+      .replace(/^Toán Uniswap V3.*$/i, "Unleveraged two-sided Uniswap V3 / Orca Whirlpool math: IL(0%) = 0 and IL ≤ 0 at all shocks; smooth monotonic APR (<260%) with weights normalized to ≤ 100% capital.")
+      .replace(/LP \+ Phí/g, "LP + Fees")
+      .replace(/Mua Spot/g, "Buy Spot")
       .replace(/^Backtest 90d\s*·\s*(.+)$/i, "90d Backtest · $1")
       .replace(/^Backtest 90 ngày:\s*Cân bằng vs HODL\s+(.+)$/i, "90d Backtest: Balanced vs $1 HODL")
       .replace(/^Cân bằng \(LP \+ (.+) \+ USDC\)$/i, "Balanced (LP + $1 + USDC)")
       .replace(/^Giữ 100% Spot\s+(.+)$/i, "100% Spot $1 (HODL)")
       .replace(/^Phân bổ vốn Phương án Cân bằng \((.+)\)$/i, "Balanced Capital Split ($1)")
       .replace(/^Vàng RWA \((.+)\)$/i, "RWA Gold ($1)")
-      .replace(/^Tỷ trọng ([A-Za-z0-9]+) \(%\)$/i, "$1 Share (%)")
       .replace(
         /^Quét (\d+) pool Solana & RWA \(lọc (\d+) pool rủi ro\) · Tự cân tỷ trọng LP \+ Vàng ([A-Za-z0-9]+) \+ USDC theo trần chịu lỗ$/i,
         "Scanned $1 Solana & RWA pools (filtered $2 risky) · Auto-sizes LP + $3 Gold + USDC to fit max loss budget"
@@ -186,6 +258,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/(\d+) rủi ro nghiêm trọng/g, (_, n: string) =>
         `${n} critical ${Number(n) === 1 ? "risk" : "risks"}`
       )
+      .replace(/Trượt giá thật (\d+(?:\.\d+)?%)/g, "Live slippage $1")
       .replace(/Trượt giá (\d+(?:\.\d+)?%)/g, "Slippage $1")
       .replace(/🟢 AN TOÀN/g, "🟢 SAFE")
       .replace(/🟡 CẨN TRỌNG/g, "🟡 CAUTION")
@@ -200,9 +273,16 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^Surgery\s*·\s*(.+)$/i, "Phẫu thuật $1")
     .replace(/Demo \$1K Wallet/gi, "Ví Demo $1K")
     .replace(/^Wallet Surgery\s*·\s*(.+)$/i, "Phẫu thuật Ví · $1")
+    .replace(/^Portfolio\s+(\$[\d,.]+):\s*(.+)$/i, "Danh mục $1: $2")
+    .replace(/^([A-Za-z0-9x]+)\s+Strategy Model$/i, "Chiến lược $1")
     .replace(/^([A-Z0-9x]+)\s+Pre-Trade Verdict$/i, "Phán quyết nhanh $1")
     .replace(/^([A-Z0-9x]+)\s+Trade Verdict$/i, "Phán quyết $1")
-    .replace(/^([A-Z0-9x]+)\s+Price Shock Matrix$/i, "Bảng sốc giá $1")
+    .replace(/^([A-Z0-9x]+)\s+Price Shock Matrix(.*)$/i, "Ma trận sốc giá $1$2")
+    .replace(/^Net PnL vs ([A-Za-z0-9x]+) Price$/i, "PnL ròng theo giá $1")
+    .replace(/^([A-Za-z0-9x]+)\s+Value$/i, "Giá trị $1")
+    .replace(/^([A-Za-z0-9x]+)\s+Price$/i, "Giá $1")
+    .replace(/^([A-Za-z0-9x]+)\s+Spot Share \(%\)$/i, "Tỷ trọng Spot $1 (%)")
+    .replace(/^([A-Za-z0-9x]+)\s+LP Share \(%\)$/i, "Tỷ trọng LP $1 (%)")
     .replace(/^([A-Z0-9x]+)\s+Net PnL Payoff Curve$/i, "Đường cong Lời / Lỗ $1")
     .replace(/^90d Backtest\s*·\s*(.+)$/i, "Backtest 90d · $1")
     .replace(/^90d Backtest:\s*Balanced vs\s+(.+?)\s+HODL$/i, "Backtest 90 ngày: Cân bằng vs HODL $1")

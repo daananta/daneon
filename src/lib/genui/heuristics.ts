@@ -327,19 +327,6 @@ export async function runDataFirstLocalFallback(params: {
             params: { capitalUsd },
             genUiApp: bespokeGenUi.spec,
           },
-          ...(isMultiStepFlow
-            ? [
-                {
-                  kind: "execution-flow" as const,
-                  title: isVi
-                    ? `Luồng thực thi ${pool?.baseSymbol ?? "SOL"}`
-                    : `${pool?.baseSymbol ?? "SOL"} Execution Flow`,
-                  edgeLabel: isVi ? "Thực thi" : "Execute",
-                  poolAddress: pool?.address || currentRootAddress,
-                  params: { capitalUsd },
-                },
-              ]
-            : []),
         ],
       };
 

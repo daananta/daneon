@@ -393,7 +393,7 @@ export function isMultiBranchAllocationPrompt(prompt: string): boolean {
 
 export function hasHistoricalBacktestRequest(prompt: string): boolean {
   if (isGenUiModificationPrompt(prompt)) return false;
-  return /(?:backtest\s*(?:lịch\s*sử\s*)?90|lịch\s*sử\s*90\s*ngày|90\s*(?:ngày|d|day)\s*(?:thật|lịch\s*sử|historical|backtest)|nến\s*thật\s*90|historical[\s-]?backtest)/i.test(
+  return /(?:backtest\s*(?:lịch\s*sử\s*)?90|lịch\s*sử\s*90\s*ngày|90[\s-]*(?:ngày|d|days?)\s*(?:thật|lịch\s*sử|historical|backtest)|90[\s-]*day[^?.!]{0,40}\bbacktest\b|\bbacktest\b[^?.!]{0,40}90[\s-]*(?:ngày|d|days?)|nến\s*thật\s*90|historical[\s-]?backtest)/i.test(
     prompt,
   );
 }

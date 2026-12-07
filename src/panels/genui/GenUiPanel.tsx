@@ -87,11 +87,11 @@ function shortProtocolStepTag(
         : amt;
   switch (protocol) {
     case "solana-audit":
-      return isVi ? `Audit ${outputSymbol}` : `Audit ${outputSymbol}`;
+      return isVi ? `Kiểm toán ${outputSymbol}` : `Audit ${outputSymbol}`;
     case "jupiter":
       return actionKind === "sell"
         ? `${isVi ? "Bán" : "Sell"} ${amt} ${inputSymbol}`
-        : `Swap ${amt} ${outputSymbol}`;
+        : `${isVi ? "Mua" : "Swap"} ${amt} ${outputSymbol}`;
     case "orca":
       return `LP Orca ${rangeTag}`;
     case "raydium":
@@ -101,7 +101,7 @@ function shortProtocolStepTag(
     case "kamino":
       return `Kamino ${amt}`;
     case "jito":
-      return `Stake ${amt} JitoSOL`;
+      return isVi ? `Staking ${amt} JitoSOL` : `Stake ${amt} JitoSOL`;
     case "reserve":
       return isVi ? `Giữ ${amt} ${outputSymbol}` : `Hold ${amt} ${outputSymbol}`;
   }

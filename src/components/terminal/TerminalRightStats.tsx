@@ -67,6 +67,7 @@ export interface TerminalRightStatsProps {
   walletPortfolio?: SolanaWalletPortfolio | null;
   onOpenWalletConnect?: () => void;
   onOpenPortfolioTab?: () => void;
+  onSelectPoolForSell?: (poolAddress: string, symbol: string) => void;
   externalSwapAmount?: { amountUsd: number; seq: number } | null;
   allPools?: SolanaPool[];
   className?: string;
@@ -88,6 +89,7 @@ export function TerminalRightStats({
   walletPortfolio = null,
   onOpenWalletConnect,
   onOpenPortfolioTab,
+  onSelectPoolForSell,
   externalSwapAmount = null,
   allPools,
   className,
@@ -117,6 +119,11 @@ export function TerminalRightStats({
     mint: string;
     value: string;
   }>({ mint: "", value: "" });
+  const [pendingCrossPoolSell, setPendingCrossPoolSell] = useState<{
+    mint: string;
+    amount: number;
+    decimals: number;
+  } | null>(null);
   const [sellInputUnit, setSellInputUnit] = useState<"token" | "usd">("token");
   const sellToggleAnchorRef = useRef<{
     mint: string;
@@ -290,6 +297,23 @@ export function TerminalRightStats({
     sellInputByMint.mint === baseMint ? sellInputByMint.value : "";
   const setSellAmountInput = (value: string) =>
     setSellInputByMint({ mint: baseMint, value });
+
+  // Complete cross-pool quick-sell prefill the moment active pool switches to the position's token
+  useEffect(() => {
+    if (!pendingCrossPoolSell || !baseMint) return;
+    if (pendingCrossPoolSell.mint !== baseMint) return;
+    const { amount, decimals } = pendingCrossPoolSell;
+    const timer = window.setTimeout(() => {
+      setTradeSide("sell");
+      setSellInputUnit("token");
+      setSellInputByMint({
+        mint: baseMint,
+        value: formatEditableQuantity(amount, Math.min(8, decimals)),
+      });
+      setPendingCrossPoolSell(null);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pendingCrossPoolSell, baseMint]);
 
   const liveTick = useLiveMintTick(baseMint || null, poolAddress || null);
   const activeLivePriceUsd =
@@ -1245,12 +1269,29 @@ export function TerminalRightStats({
               baseMint={baseMint}
               onOpenPortfolioTab={onOpenPortfolioTab}
               onResetPaperWallet={handleResetPaperWallet}
-              onQuickSellPosition={(amount) => {
-                setTradeSide("sell");
-                setSellInputUnit("token");
-                setSellAmountInput(
-                  formatEditableQuantity(amount, Math.min(8, resolvedBaseDecimals)),
-                );
+              onQuickSellPosition={(pos) => {
+                if (pos.mint === baseMint) {
+                  setTradeSide("sell");
+                  setSellInputUnit("token");
+                  setSellAmountInput(
+                    formatEditableQuantity(
+                      pos.amount,
+                      Math.min(8, resolvedBaseDecimals),
+                    ),
+                  );
+                  return;
+                }
+                const matchedPool =
+                  allPools?.find((p) => p.address === pos.poolAddress) ??
+                  allPools?.find((p) => p.baseMint === pos.mint) ??
+                  null;
+                const targetAddr = matchedPool?.address || pos.poolAddress || "";
+                setPendingCrossPoolSell({
+                  mint: pos.mint,
+                  amount: pos.amount,
+                  decimals: pos.decimals ?? 6,
+                });
+                onSelectPoolForSell?.(targetAddr, pos.symbol);
               }}
             />
           )}

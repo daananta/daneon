@@ -493,8 +493,8 @@ export function WalletConnectPopover({
                     value={addressInput}
                     onChange={(e) => setAddressInput(e.target.value)}
                     placeholder={t(
-                      "Dán địa chỉ ví hoặc tên miền .sol (vd: toly.sol)...",
-                      "Paste Solana pubkey or .sol domain (e.g. toly.sol)..."
+                      "Địa chỉ ví Solana hoặc tên miền .sol...",
+                      "Solana address or .sol domain..."
                     )}
                     aria-label={t(
                       "Địa chỉ ví Solana hoặc tên miền .sol cần soi",

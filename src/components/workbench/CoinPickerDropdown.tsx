@@ -226,7 +226,8 @@ export function CoinPickerDropdown({
   const closePopover = useCallback(() => {
     setOpen(false);
     setPickerMode("switch");
-    setSearchQuery((q) => (q.trim().startsWith("/") ? "" : q));
+    setSearchQuery("");
+    setDebouncedQuery("");
   }, []);
 
   // External open request (e.g. Dockview "+" -> "Mở cặp Coin mới" opens in Add-Tab mode)
@@ -296,7 +297,7 @@ export function CoinPickerDropdown({
       }
     });
 
-    const handleCapturePointerDown = (e: PointerEvent) => {
+    const handleCaptureOutside = (e: Event) => {
       if (performance.now() - lastExternalOpenAtRef.current < 180) return;
       const target = e.target;
       if (!(target instanceof Node)) return;
@@ -311,10 +312,12 @@ export function CoinPickerDropdown({
       closePopover();
     };
 
-    document.addEventListener("pointerdown", handleCapturePointerDown, true);
+    document.addEventListener("pointerdown", handleCaptureOutside, true);
+    document.addEventListener("mousedown", handleCaptureOutside, true);
     return () => {
       cancelAnimationFrame(raf);
-      document.removeEventListener("pointerdown", handleCapturePointerDown, true);
+      document.removeEventListener("pointerdown", handleCaptureOutside, true);
+      document.removeEventListener("mousedown", handleCaptureOutside, true);
     };
   }, [open, closePopover]);
 
@@ -601,7 +604,8 @@ export function CoinPickerDropdown({
         setOpen(next);
         if (!next) {
           setPickerMode("switch");
-          setSearchQuery((q) => (q.trim().startsWith("/") ? "" : q));
+          setSearchQuery("");
+          setDebouncedQuery("");
         }
       }}
     >
@@ -840,7 +844,13 @@ export function CoinPickerDropdown({
                         type="button"
                         role="tab"
                         aria-selected={isActive}
-                        onClick={() => setActiveTab(tab.key)}
+                        onClick={() => {
+                          setActiveTab(tab.key);
+                          if (searchQuery) {
+                            setSearchQuery("");
+                            setDebouncedQuery("");
+                          }
+                        }}
                         className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] px-2.5 py-1 text-[11px] font-medium transition ${
                           isActive
                             ? "bg-accent/15 text-accent"

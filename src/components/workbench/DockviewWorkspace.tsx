@@ -807,7 +807,7 @@ export function DockviewWorkspace({
         const statsW = Math.min(340, Math.max(280, Math.round(totalW * 0.27)));
         const tradesH = Math.min(340, Math.max(210, Math.round(totalH * 0.34)));
 
-        const currentNodes = graphNodesRef.current;
+        const currentNodes = useWorkbenchStore.getState().graph.nodes;
         let statsPanel: ReturnType<DockviewApi["addPanel"]>;
         let tradesPanel: ReturnType<DockviewApi["addPanel"]>;
 
@@ -1525,6 +1525,13 @@ export function DockviewWorkspace({
             walletProvider={walletProvider}
             onOpenWalletConnect={onOpenWalletConnect}
             onOpenPortfolioTab={onOpenPortfolioTab}
+            onSelectPoolForSell={(poolAddr, sym) => {
+              if (poolAddr) {
+                onSelectRelatedPool(poolAddr, sym);
+              } else if (sym) {
+                onSelectMarketCoin(sym);
+              }
+            }}
             externalSwapAmount={externalSwapAmount}
             allPools={pools}
           />

@@ -29,6 +29,7 @@ import {
   clamp,
   extractParamOverrides,
   isHistoricalBacktestPrompt,
+  isMultiBranchAllocationPrompt,
   isMultiPoolStrategyPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
@@ -2187,6 +2188,511 @@ export function attachHistoricalBacktestIfAvailable(
   );
 }
 
+/**
+ * General parameterized Single-Source-of-Truth fallback for arbitrary multi-branch allocation prompts
+ * (e.g. Spot + CLMM LP + optional RWA/PAXG or USDC buffer) when the LLM planner is unavailable or times out.
+ * Dynamically parses user weights, capital, range, and horizon instead of falling back to 100% Spot SL/TP.
+ */
+export function buildMultiBranchAllocationFallbackSpec(options: {
+  prompt: string;
+  pool: SolanaPool | null;
+  capitalUsd?: number;
+  rangeMinPct?: number;
+  rangeMaxPct?: number;
+  horizonDays?: number;
+  isVi?: boolean;
+  repaired?: boolean;
+}): { spec: GenUiAppSpec; title: string; edgeLabel: string } {
+  const {
+    prompt,
+    pool,
+    capitalUsd,
+    rangeMinPct,
+    rangeMaxPct,
+    horizonDays,
+    isVi = true,
+    repaired = false,
+  } = options;
+  const sym = pool?.baseSymbol ?? "SOL";
+  const quoteSym = pool?.quoteSymbol ?? "USDC";
+  const capDefault = clamp(Math.round(capitalUsd ?? 5_000), 500, 1_000_000);
+  const maxCap = Math.max(50_000, Math.ceil((capDefault * 4) / 5_000) * 5_000);
+  const daysDefault = clamp(Math.round(horizonDays ?? 30), 7, 180);
+
+  // Strip CLMM price-range bounds before reading allocation weights
+  const withoutRanges = prompt
+    .replace(/(?:±|\+\/-)\s*\d+(?:\.\d+)?\s*%?/gi, " ")
+    .replace(
+      /(?:khung|range|biên|band)?\s*-\s*\d+(?:\.\d+)?\s*%?\s*(?:đến|tới|to|\/|~|-|–)\s*\+?\s*\d+(?:\.\d+)?\s*%/gi,
+      " ",
+    );
+
+  const extractLabeledPct = (re: RegExp): number | null => {
+    const m = withoutRanges.match(re);
+    if (!m) return null;
+    const raw = Number(m[1] ?? m[2]);
+    return Number.isFinite(raw) ? clamp(Math.round(raw), 0, 100) : null;
+  };
+
+  const rawSpotPct = extractLabeledPct(
+    /(\d{1,2})\s*%\s*(?:mua\s*)?(?:spot|giữ\s*thẳng|hold)|(?:spot|giữ\s*thẳng)\s*(?:sol|[a-z0-9x]+)?\s*(\d{1,2})\s*%/i,
+  );
+  const rawLpPct = extractLabeledPct(
+    /(\d{1,2})\s*%\s*(?:gửi\s*|rải\s*|nạp\s*)?(?:lp|clmm|whirlpool|orca|raydium|meteora|thanh\s*khoản)|(?:lp|clmm|whirlpool|orca|raydium|meteora)\s*(?:[a-z0-9/]+)?\s*(\d{1,2})\s*%/i,
+  );
+  const rawPaxgPct = extractLabeledPct(
+    /(\d{1,2})\s*%\s*(?:vàng\s*)?(?:paxg|gold|rwa|vàng)|(?:paxg|gold|vàng)\s*(\d{1,2})\s*%/i,
+  );
+  const hasPaxgBranch =
+    /\b(?:paxg|gold|vàng)\b/i.test(withoutRanges) || (rawPaxgPct !== null && rawPaxgPct > 0);
+  const hasLpBranch =
+    /\b(?:lp|clmm|whirlpool|orca|raydium|meteora)\b|thanh\s*khoản/i.test(prompt);
+
+  let spotPct = rawSpotPct ?? (hasLpBranch ? 50 : 60);
+  let lpPct = rawLpPct ?? (hasLpBranch ? (hasPaxgBranch ? 30 : 100 - spotPct) : 0);
+  let hedgePct = hasPaxgBranch
+    ? (rawPaxgPct ?? Math.max(0, 100 - spotPct - lpPct))
+    : Math.max(0, 100 - spotPct - lpPct);
+
+  // Normalize cleanly if user supplied weights summing != 100
+  const sumW = spotPct + lpPct + hedgePct;
+  if (sumW > 100) {
+    spotPct = Math.round((spotPct / sumW) * 100);
+    lpPct = Math.round((lpPct / sumW) * 100);
+    hedgePct = Math.max(0, 100 - spotPct - lpPct);
+  } else if (sumW < 100 && !hasPaxgBranch && hasLpBranch && rawSpotPct !== null && rawLpPct === null) {
+    lpPct = 100 - spotPct;
+    hedgePct = 0;
+  }
+
+  const lowerRangeDefault = clamp(Math.round(Math.abs(rangeMinPct ?? 15)), 5, 60);
+  const upperRangeDefault = clamp(Math.round(Math.abs(rangeMaxPct ?? 15)), 5, 100);
+  const hasAsymmetricRange = lowerRangeDefault !== upperRangeDefault;
+  const rawBaseApr =
+    pool && pool.reserveUsd > 0 && pool.volume24hUsd > 0
+      ? ((pool.volume24hUsd * ((pool.feeTierBps || 25) / 10_000)) / pool.reserveUsd) * 365 * 100
+      : 42;
+  const baseAprDefault = clamp(Math.round(rawBaseApr / 5) * 5, 10, 120);
+  const baseAprMax = Math.max(180, Math.ceil((baseAprDefault * 2) / 20) * 20);
+  const hedgeSymbol = hasPaxgBranch ? "PAXG" : "USDC";
+
+  const lpProtocol: "orca" | "raydium" | "meteora" = /raydium/i.test(prompt)
+    ? "raydium"
+    : /meteora/i.test(prompt)
+      ? "meteora"
+      : "orca";
+  const lpDexName =
+    lpProtocol === "raydium" ? "Raydium" : lpProtocol === "meteora" ? "Meteora" : "Orca";
+
+  const rangeFormulaLow = hasAsymmetricRange ? "lowerRangePct" : "rangePct";
+  const rangeFormulaHigh = hasAsymmetricRange ? "upperRangePct" : "rangePct";
+
+  const spec: GenUiAppSpec = {
+    version: "1.0",
+    badge: hasPaxgBranch
+      ? isVi
+        ? `Spot + LP + ${hedgeSymbol}`
+        : `Spot + LP + ${hedgeSymbol}`
+      : isVi
+        ? `Spot + CLMM LP · ${sym}`
+        : `Spot + CLMM LP · ${sym}`,
+    subtitle: isVi
+      ? `Phân bổ đa nhánh ${sym} (${spotPct}% Spot / ${lpPct}% LP ${lpDexName}${hedgePct > 0 ? ` / ${hedgePct}% ${hedgeSymbol}` : ""}) — đồng bộ công thức AST & chuỗi thực thi`
+      : `Multi-branch ${sym} allocation (${spotPct}% Spot / ${lpPct}% ${lpDexName} LP${hedgePct > 0 ? ` / ${hedgePct}% ${hedgeSymbol}` : ""}) — Single-Source-of-Truth AST model & workflow`,
+    inputs: [
+      {
+        key: "capitalUsd",
+        label: isVi ? "Tổng vốn ($)" : "Total Capital ($)",
+        kind: "slider",
+        min: 500,
+        max: maxCap,
+        step: 250,
+        defaultValue: capDefault,
+        unit: "$",
+      },
+      {
+        key: "spotPct",
+        label: isVi ? `Tỷ trọng Spot ${sym} (%)` : `${sym} Spot Share (%)`,
+        kind: "slider",
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: spotPct,
+        unit: "%",
+      },
+      {
+        key: "lpPct",
+        label: isVi ? `Tỷ trọng LP ${lpDexName} (%)` : `${lpDexName} LP Share (%)`,
+        kind: "slider",
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: lpPct,
+        unit: "%",
+      },
+      ...(hasAsymmetricRange
+        ? [
+            {
+              key: "lowerRangePct",
+              label: isVi ? "Biên dưới LP (%)" : "LP Lower Bound (%)",
+              kind: "slider" as const,
+              min: 5,
+              max: 60,
+              step: 1,
+              defaultValue: lowerRangeDefault,
+              unit: "%",
+            },
+            {
+              key: "upperRangePct",
+              label: isVi ? "Biên trên LP (%)" : "LP Upper Bound (%)",
+              kind: "slider" as const,
+              min: 5,
+              max: 100,
+              step: 1,
+              defaultValue: upperRangeDefault,
+              unit: "%",
+            },
+          ]
+        : [
+            {
+              key: "rangePct",
+              label: isVi ? "Biên khung LP (±%)" : "LP Range Width (±%)",
+              kind: "slider" as const,
+              min: 5,
+              max: 60,
+              step: 1,
+              defaultValue: lowerRangeDefault,
+              unit: "%",
+            },
+          ]),
+      {
+        key: "horizonDays",
+        label: isVi ? "Kỳ hạn (ngày)" : "Horizon (days)",
+        kind: "slider",
+        min: 7,
+        max: 180,
+        step: 1,
+        defaultValue: daysDefault,
+        unit: isVi ? "ngày" : "d",
+      },
+      {
+        key: "baseAprPct",
+        label: isVi ? "APR tham chiếu pool" : "Pool Reference APR",
+        kind: "slider",
+        min: 5,
+        max: baseAprMax,
+        step: 5,
+        defaultValue: baseAprDefault,
+        unit: "%",
+      },
+      {
+        key: "shockPct",
+        label: isVi ? "Biến động giá (%)" : "Price Shock (%)",
+        kind: "slider",
+        min: -50,
+        max: 100,
+        step: 5,
+        defaultValue: 0,
+        unit: "%",
+      },
+    ],
+    computed: [
+      { key: "effSpotPct", formula: "min(spotPct, 100)" },
+      { key: "effLpPct", formula: "min(lpPct, max(100 - effSpotPct, 0))" },
+      { key: "effReservePct", formula: "max(100 - effSpotPct - effLpPct, 0)" },
+      { key: "spotCapUsd", formula: "capitalUsd * (effSpotPct / 100)" },
+      { key: "lpCapUsd", formula: "capitalUsd * (effLpPct / 100)" },
+      { key: "reserveCapUsd", formula: "capitalUsd * (effReservePct / 100)" },
+      { key: "pa", formula: `spotPrice * max(1 - ${rangeFormulaLow} / 100, 0.05)` },
+      { key: "pb", formula: `spotPrice * (1 + ${rangeFormulaHigh} / 100)` },
+      { key: "sqrtP0", formula: "sqrt(max(spotPrice, 0.000001))" },
+      { key: "sqrtPa", formula: "sqrt(max(pa, 0.000001))" },
+      { key: "sqrtPb", formula: "sqrt(max(pb, 0.000001))" },
+      {
+        key: "unitVal0",
+        formula: "(sqrtP0 - sqrtPa) + spotPrice * (safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb))",
+      },
+      { key: "L", formula: "safeDiv(lpCapUsd, max(unitVal0, 0.000001))" },
+      { key: "x0", formula: "L * (safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb))" },
+      { key: "y0", formula: "L * (sqrtP0 - sqrtPa)" },
+      { key: "lpBaseEntryUsd", formula: "x0 * spotPrice" },
+      { key: "lpQuoteEntryUsd", formula: "y0" },
+      { key: "totalBaseSwapUsd", formula: "spotCapUsd + lpBaseEntryUsd" },
+      { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
+      { key: "spotValUsd", formula: "spotCapUsd * safeDiv(simPrice, max(spotPrice, 0.000001))" },
+      {
+        key: "lpBaseValUsd",
+        formula:
+          "if(simPrice <= pa, L * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, 0, L * (safeDiv(1, sqrt(max(simPrice, 0.000001))) - safeDiv(1, sqrtPb)) * simPrice))",
+      },
+      {
+        key: "lpQuoteValUsd",
+        formula:
+          "if(simPrice <= pa, 0, if(simPrice >= pb, L * (sqrtPb - sqrtPa), L * (sqrt(max(simPrice, 0.000001)) - sqrtPa)))",
+      },
+      { key: "lpPosUsd", formula: "lpBaseValUsd + lpQuoteValUsd" },
+      { key: "lpHodlUsd", formula: "x0 * simPrice + y0" },
+      { key: "ilUsd", formula: "if(abs(shockPct) < 0.0001, 0, min(lpPosUsd - lpHodlUsd, 0))" },
+      {
+        key: "spanRel",
+        formula: `max((${rangeFormulaLow} + ${rangeFormulaHigh}) / 200, 0.02)`,
+      },
+      { key: "rawApr", formula: "baseAprPct * safeDiv(0.20, spanRel)" },
+      {
+        key: "effectiveAprPct",
+        formula: "if(lpCapUsd <= 0, 0, safeDiv(260 * rawApr, 260 + rawApr))",
+      },
+      {
+        key: "inRangeRatio",
+        formula: "if(simPrice <= pa, 0.35, if(simPrice >= pb, 0.35, 1))",
+      },
+      {
+        key: "lpFeesUsd",
+        formula: "lpCapUsd * (effectiveAprPct / 100) * (horizonDays / 365) * inRangeRatio",
+      },
+      {
+        key: "reserveValUsd",
+        formula: hasPaxgBranch
+          ? "reserveCapUsd * (1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25))"
+          : "reserveCapUsd",
+      },
+      { key: "totalPortValUsd", formula: "spotValUsd + lpPosUsd + lpFeesUsd + reserveValUsd" },
+      { key: "netPnlUsd", formula: "totalPortValUsd - capitalUsd" },
+      {
+        key: "pureSpotPnlUsd",
+        formula: "capitalUsd * (safeDiv(simPrice, max(spotPrice, 0.000001)) - 1)",
+      },
+    ],
+    widgets: [
+      {
+        type: "kpi-grid",
+        title: isVi ? "Tóm tắt chiến lược đa nhánh" : "Multi-Branch Strategy Summary",
+        items: [
+          {
+            label: isVi ? `Vốn Spot ${sym}` : `${sym} Spot Capital`,
+            formula: "spotCapUsd",
+            format: "usd",
+          },
+          {
+            label: isVi ? `Vốn LP ${lpDexName}` : `${lpDexName} LP Capital`,
+            formula: "lpCapUsd",
+            format: "usd",
+          },
+          {
+            label: isVi ? "Phí LP dự kiến" : "Est. LP Fees",
+            formula: "lpFeesUsd",
+            format: "usd",
+            positiveWhen: "gt0",
+          },
+          {
+            label: isVi ? "APR hiệu dụng LP" : "Effective LP APR",
+            formula: "effectiveAprPct",
+            format: "pct",
+            positiveWhen: "gt0",
+          },
+        ],
+      },
+      {
+        type: "chart",
+        title: isVi
+          ? `Lãi/Lỗ ròng: Chiến lược đa nhánh vs 100% Spot ${sym}`
+          : `Net PnL: Multi-Branch Plan vs 100% Spot ${sym}`,
+        chartType: "area",
+        xVar: "shockPct",
+        xMin: -40,
+        xMax: 50,
+        steps: 37,
+        xLabel: isVi ? "Biến động giá" : "Price Shock",
+        xFormat: "pct_signed",
+        yFormat: "usd_signed",
+        referenceXFormula: "shockPct",
+        referenceXLabel: isVi ? "Mức sốc" : "Shock",
+        zeroLine: true,
+        series: [
+          {
+            key: "comboNet",
+            label: isVi ? "Danh mục kết hợp (gồm phí LP)" : "Combined Plan (incl. LP Fees)",
+            formula: "netPnlUsd",
+            color: "emerald",
+          },
+          {
+            key: "spot100Net",
+            label: isVi ? `100% Spot ${sym}` : `100% Spot ${sym}`,
+            formula: "pureSpotPnlUsd",
+            color: "sky",
+          },
+        ],
+      },
+      {
+        type: "breakdown",
+        title: isVi ? "Cấu phần vốn ban đầu" : "Initial Capital Breakdown",
+        items: [
+          {
+            label: isVi ? `Spot ${sym}` : `${sym} Spot`,
+            formula: "spotCapUsd",
+            format: "usd",
+            color: "sky",
+          },
+          {
+            label: isVi ? `LP ${lpDexName} (${sym}+${quoteSym})` : `${lpDexName} LP (${sym}+${quoteSym})`,
+            formula: "lpCapUsd",
+            format: "usd",
+            color: "emerald",
+          },
+          {
+            label: hasPaxgBranch
+              ? isVi
+                ? "Vàng RWA (PAXG)"
+                : "RWA Gold (PAXG)"
+              : isVi
+                ? "Đệm phòng thủ USDC"
+                : "USDC Reserve Buffer",
+            formula: "reserveCapUsd",
+            format: "usd",
+            color: "amber",
+          },
+        ],
+      },
+      {
+        type: "scenario-table",
+        title: isVi
+          ? `Ma trận sốc giá ${sym} (-30% → +40%)`
+          : `${sym} Price Shock Matrix (-30% → +40%)`,
+        rowVar: "shockPct",
+        rowValues: [-30, -15, -5, 0, 15, 30, 40],
+        rowLabel: isVi ? "Sốc giá" : "Shock",
+        rowLabelFormat: "pct_signed",
+        columns: [
+          {
+            label: isVi ? `Giá ${sym}` : `${sym} Price`,
+            formula: "simPrice",
+            format: "price",
+          },
+          {
+            label: isVi ? "Phí LP" : "LP Fees",
+            formula: "lpFeesUsd",
+            format: "usd",
+          },
+          {
+            label: "IL ($)",
+            formula: "ilUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "PnL ròng" : "Net PnL",
+            formula: "netPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? "vs 100% Spot" : "vs 100% Spot",
+            formula: "netPnlUsd - pureSpotPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+        ],
+      },
+    ],
+    executionSteps: [
+      {
+        id: "step_swap_spot",
+        protocol: "jupiter",
+        action: "swap",
+        title: isVi ? `Mua Spot ${sym} giữ dài hạn` : `Swap USDC → Spot ${sym}`,
+        subtitle: isVi
+          ? `Nhánh Spot ${sym} độc lập, khớp đúng tỷ trọng thanh trượt`
+          : `Standalone Spot ${sym} allocation synced with your slider`,
+        inputSymbol: "USDC",
+        outputSymbol: sym,
+        amountFormula: "spotCapUsd",
+        conditionFormula: "spotCapUsd > 1",
+      },
+      {
+        id: "step_swap_lp_prep",
+        protocol: "jupiter",
+        action: "swap",
+        title: isVi
+          ? `Đổi phần ${sym} nạp LP V3`
+          : `Prep Swap USDC → ${sym} for V3 LP`,
+        subtitle: isVi
+          ? `Chỉ đổi đúng nửa ${sym} cần thiết theo khung giá, giữ lại ${quoteSym} ghép cặp LP`
+          : `Converts only the exact V3 LP ${sym} side, keeping ${quoteSym} for LP pairing`,
+        inputSymbol: "USDC",
+        outputSymbol: sym,
+        amountFormula: "lpBaseEntryUsd",
+        feedsLpStepId: "step_open_lp",
+        conditionFormula: "lpBaseEntryUsd > 1",
+      },
+      {
+        id: "step_open_lp",
+        protocol: lpProtocol,
+        action: "lp",
+        title: isVi
+          ? `Nạp LP CLMM ${sym}/${quoteSym} trên ${lpDexName}`
+          : `Open ${sym}/${quoteSym} CLMM LP on ${lpDexName}`,
+        subtitle: isVi
+          ? "Khung giá thanh khoản tập trung đồng bộ trực tiếp theo thanh trượt"
+          : "Concentrated liquidity bounds synced live with your sliders",
+        inputSymbol: sym,
+        outputSymbol: `${sym}/${quoteSym}`,
+        amountFormula: "lpCapUsd",
+        rangeLowFormula: rangeFormulaLow,
+        rangeHighFormula: rangeFormulaHigh,
+        conditionFormula: "lpCapUsd > 1",
+      },
+      ...(hasPaxgBranch
+        ? [
+            {
+              id: "step_swap_paxg",
+              protocol: "jupiter" as const,
+              action: "swap" as const,
+              title: isVi ? "Mua Vàng phòng vệ PAXG" : "Swap USDC → PAXG Gold Hedge",
+              subtitle: isVi
+                ? "Phòng thủ biến động bằng RWA Vàng token hóa trên Solana"
+                : "Tokenized Gold RWA hedge on Solana",
+              inputSymbol: "USDC",
+              outputSymbol: "PAXG",
+              amountFormula: "reserveCapUsd",
+              conditionFormula: "reserveCapUsd > 1",
+            },
+          ]
+        : [
+            {
+              id: "step_hold_reserve",
+              protocol: "reserve" as const,
+              action: "hold" as const,
+              title: isVi ? "Giữ đệm phòng thủ USDC" : "Hold USDC Reserve Buffer",
+              subtitle: isVi
+                ? "Phần vốn không phân bổ giữ bằng USDC dự phòng"
+                : "Unallocated reserve kept in USDC",
+              inputSymbol: "USDC",
+              outputSymbol: "USDC",
+              amountFormula: "reserveCapUsd",
+              conditionFormula: "reserveCapUsd > 1",
+            },
+          ]),
+    ],
+    notes: isVi
+      ? `Mô hình đa nhánh bảo toàn 100% tổng vốn $${capDefault.toLocaleString("en-US")}: công thức CLMM V3 chính xác, chỉ swap đúng phần ${sym} cần thiết cho LP.`
+      : `Capital-conserving multi-branch model ($${capDefault.toLocaleString("en-US")}): closed-form V3 CLMM math, swapping only the exact ${sym} leg needed for LP.`,
+  };
+
+  const title = isVi
+    ? hasPaxgBranch
+      ? `${sym} ${spotPct}% Spot + ${lpPct}% LP + ${hedgePct}% PAXG`
+      : `${sym} ${spotPct}% Spot + ${lpPct}% LP (${hasAsymmetricRange ? `-${lowerRangeDefault}%/+${upperRangeDefault}%` : `±${lowerRangeDefault}%`})`
+    : hasPaxgBranch
+      ? `${sym} ${spotPct}% Spot + ${lpPct}% LP + ${hedgePct}% PAXG`
+      : `${sym} ${spotPct}% Spot + ${lpPct}% LP (${hasAsymmetricRange ? `-${lowerRangeDefault}%/+${upperRangeDefault}%` : `±${lowerRangeDefault}%`})`;
+
+  return {
+    spec: verifyAndAttachMathAudit(spec, pool, repaired),
+    title,
+    edgeLabel: isVi ? "Đa nhánh" : "Multi-Branch",
+  };
+}
+
 export function detectBespokeGenUiFallback(
   prompt: string,
   pool: SolanaPool | null,
@@ -2320,6 +2826,21 @@ export function detectBespokeGenUiFallback(
       title: `${sym} DCA & Exit Ladder App`,
       edgeLabel: "DCA Ladder",
     };
+  }
+
+  // 2.5. Arbitrary Multi-Branch Allocation (e.g. 60% Spot + 40% LP ±15%, or 50% Spot + 30% LP + 20% PAXG)
+  if (isMultiBranchAllocationPrompt(prompt)) {
+    const overrides = extractParamOverrides(prompt);
+    const isVi = isVietnamesePrompt(prompt);
+    return buildMultiBranchAllocationFallbackSpec({
+      prompt,
+      pool,
+      capitalUsd: overrides.capitalUsd,
+      rangeMinPct: overrides.rangeMinPct,
+      rangeMaxPct: overrides.rangeMaxPct,
+      horizonDays: overrides.horizonDays,
+      isVi,
+    });
   }
 
   // 3. Unleveraged Concentrated CLMM LP vs HODL / Impermanent Loss / 90d Backtest Simulation

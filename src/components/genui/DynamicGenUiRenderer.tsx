@@ -75,17 +75,17 @@ export interface DynamicGenUiRendererProps {
   rightFooter?: React.ReactNode;
 }
 
-// Strictly aligned with DaNeon Mẫu 1 Obsidian + Violet/Emerald/Coral palette
+// Strictly aligned with DaNeon Mẫu 1 Obsidian palette with high-contrast distinct series/breakdown hues
 const COLOR_HEX: Record<GenUiColor, string> = {
-  sky: "#7c6ef0",
+  sky: "#38bdf8",
   emerald: "#34d399",
   rose: "#f87171",
   amber: "#f59e0b",
-  violet: "#6d5ce7",
+  violet: "#8b7cf6",
 };
 
 const COLOR_BAR_CLASS: Record<GenUiColor, string> = {
-  sky: "bg-accent-solid",
+  sky: "bg-sky-400",
   emerald: "bg-up",
   rose: "bg-down",
   amber: "bg-amber-400",
@@ -2329,7 +2329,7 @@ export function DynamicGenUiRenderer({
           </div>
         ) : (
           <div className="order-1 flex min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:min-h-0">
-            <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto daneon-scroll">
+            <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto pb-3 daneon-scroll">
               {activeAlerts.length > 0 && (
                 <div className="flex flex-col">
                   {activeAlerts.slice(0, 1).map((alert) => (

@@ -44,7 +44,7 @@ export function PoolContractAccordion({
         {t("Chi tiết Pool & Contract", "Pool & Contract Details")}
       </summary>
       <div className="mt-2 space-y-2">
-        <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px] tabular-nums">
+        <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums @[320px]:grid-cols-3">
           <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1">
             <div className="truncate font-sans text-[11px] text-zinc-500">
               {t("Vốn hóa", "MCap")}

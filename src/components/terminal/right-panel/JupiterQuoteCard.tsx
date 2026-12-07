@@ -86,7 +86,7 @@ export function JupiterQuoteCard({
           <div className="flex items-center justify-between gap-1.5">
             <span
               data-testid="jupiter-quote-out"
-              className="min-w-0 truncate text-xs font-semibold text-zinc-100"
+              className="whitespace-nowrap text-[11.5px] font-semibold text-zinc-100"
             >
               {t("Nhận", "Receive")}{" "}
               {quoteIsFreshForAmount &&
@@ -97,58 +97,32 @@ export function JupiterQuoteCard({
                   )} ${isBuySide ? baseSymbol : quoteSymbol}`
                 : "—"}
             </span>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <span
-                data-testid="jupiter-quote-impact"
-                className={`shrink-0 ${
-                  !quoteIsFreshForAmount ||
-                  typeof jupiterQuote?.priceImpactPct !== "number"
-                    ? "text-zinc-500"
-                    : jupiterQuote.priceImpactPct < 0.5
-                      ? "text-zinc-300"
-                      : jupiterQuote.priceImpactPct < 2
-                        ? "text-amber-300"
-                        : "text-down"
-                }`}
-              >
-                <span className="hidden @[325px]:inline">
-                  {isBuySide
-                    ? t("Trượt", "Impact")
-                    : t("Trượt bán", "Sell impact")}
-                </span>
-                <span className="@[325px]:hidden">{t("Trượt", "Impact")}</span>{" "}
-                {quoteIsFreshForAmount &&
-                typeof jupiterQuote?.priceImpactPct === "number"
-                  ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
-                  : "—"}
+            <button
+              type="button"
+              data-testid="swap-quote-refresh-btn"
+              disabled={isQuoteFetching || activeInputAmountUi <= 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRefreshQuote();
+              }}
+              aria-label={t("Làm mới báo giá Jupiter", "Refresh Jupiter quote")}
+              title={t(
+                `Làm mới báo giá (tự cập nhật sau ${quoteCountdownSec}s)`,
+                `Refresh quote (auto-refreshes in ${quoteCountdownSec}s)`,
+              )}
+              className="nodrag nopan inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border/70 bg-surface-1 px-1 text-[10px] text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100 disabled:opacity-40"
+            >
+              <RefreshCw
+                className={`h-2.5 w-2.5 ${isQuoteFetching ? "animate-spin text-accent" : ""}`}
+                aria-hidden="true"
+              />
+              <span data-testid="swap-quote-countdown">
+                {quoteCountdownSec}s
               </span>
-              <button
-                type="button"
-                data-testid="swap-quote-refresh-btn"
-                disabled={isQuoteFetching || activeInputAmountUi <= 0}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRefreshQuote();
-                }}
-                aria-label={t("Làm mới báo giá Jupiter", "Refresh Jupiter quote")}
-                title={t(
-                  `Làm mới báo giá (tự cập nhật sau ${quoteCountdownSec}s)`,
-                  `Refresh quote (auto-refreshes in ${quoteCountdownSec}s)`,
-                )}
-                className="nodrag nopan inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border/70 bg-surface-1 px-1 text-[10px] text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100 disabled:opacity-40"
-              >
-                <RefreshCw
-                  className={`h-2.5 w-2.5 ${isQuoteFetching ? "animate-spin text-accent" : ""}`}
-                  aria-hidden="true"
-                />
-                <span data-testid="swap-quote-countdown">
-                  {quoteCountdownSec}s
-                </span>
-              </button>
-            </div>
+            </button>
           </div>
 
-          {/* Clickable DEX Route & Fee Breakdown Popover */}
+          {/* Clickable DEX Route & Fee Breakdown Popover + Price Impact */}
           <div className="flex min-w-0 items-center justify-between gap-1.5 overflow-hidden text-[11px] text-zinc-400">
             <div className="flex min-w-0 items-center gap-1 overflow-hidden">
               <span className="shrink-0 font-medium text-zinc-300">
@@ -302,6 +276,25 @@ export function JupiterQuoteCard({
                 {isBuySide ? baseSymbol : quoteSymbol}
               </span>
             </div>
+            <span
+              data-testid="jupiter-quote-impact"
+              className={`shrink-0 whitespace-nowrap text-[10.5px] ${
+                !quoteIsFreshForAmount ||
+                typeof jupiterQuote?.priceImpactPct !== "number"
+                  ? "text-zinc-500"
+                  : jupiterQuote.priceImpactPct < 0.5
+                    ? "text-zinc-400"
+                    : jupiterQuote.priceImpactPct < 2
+                      ? "text-amber-300"
+                      : "text-down"
+              }`}
+            >
+              {t("Trượt", "Impact")}{" "}
+              {quoteIsFreshForAmount &&
+              typeof jupiterQuote?.priceImpactPct === "number"
+                ? `${jupiterQuote.priceImpactPct.toFixed(2)}%`
+                : "—"}
+            </span>
           </div>
 
           {/* 2 Essential Trader Pre-Flight Info Rows: Rate & Min. Received */}

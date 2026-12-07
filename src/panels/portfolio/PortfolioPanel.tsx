@@ -83,6 +83,15 @@ function formatQtyAdaptive(amount: number): string {
   return amount.toLocaleString("en-US", { maximumFractionDigits: maxFrac });
 }
 
+function formatPortfolioSignedPct(value: number): string {
+  if (!Number.isFinite(value)) return "0.0%";
+  const abs = Math.abs(value);
+  if (abs < 0.005) return "0.0%";
+  const sign = value > 0 ? "+" : "-";
+  if (abs < 0.1) return `${sign}${abs.toFixed(2)}%`;
+  return `${sign}${abs.toFixed(1)}%`;
+}
+
 function formatPositionPrice(val: number): string {
   if (!Number.isFinite(val) || val <= 0) return "—";
   return formatTokenPrice(val);
@@ -668,7 +677,7 @@ export function PortfolioPanel({
             </div>
           </div>
         ) : (
-          <div className="mx-auto flex w-full max-w-6xl flex-col gap-3">
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 pb-8">
             {/* Row 1: 4 Overview KPI Cards */}
             <div
               data-testid="portfolio-kpi-grid"
@@ -714,7 +723,7 @@ export function PortfolioPanel({
                     >
                       <span>{formatSignedUsd(snapshot.totalPnlUsd ?? 0)}</span>
                       <span className="text-xs font-medium">
-                        ({formatSignedPct(snapshot.totalPnlPct ?? 0)})
+                        ({formatPortfolioSignedPct(snapshot.totalPnlPct ?? 0)})
                       </span>
                     </div>
                     <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-500">
@@ -1015,7 +1024,7 @@ export function PortfolioPanel({
                             "0% PAXG — simulate -30% rebalance"
                           )
                         : t(
-                            "Stress-test -30% & soi Token-2022",
+                            "Kiểm tra sốc -30% & soi Token-2022",
                             "Stress-test -30% & audit Token-2022"
                           )}
                     </span>
@@ -1039,7 +1048,7 @@ export function PortfolioPanel({
             >
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
                 <span className="text-xs font-semibold text-zinc-100">
-                  {t("Vị thế chi tiết (Positions)", "Detailed Positions")} ({snapshot.rows.length})
+                  {t("Vị thế chi tiết", "Detailed Positions")} ({snapshot.rows.length})
                 </span>
                 <span className="text-[11px] text-zinc-400">
                   {t("Giá cập nhật trực tiếp theo thị trường", "Live market prices synced")}

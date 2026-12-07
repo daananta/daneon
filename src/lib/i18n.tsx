@@ -25,8 +25,8 @@ export const I18N_STRINGS = {
   dataStale: { vi: "Dữ liệu có thể đã cũ", en: "Data may be stale" },
   noData: { vi: "Chưa có dữ liệu", en: "No data available" },
   desktopRecommended: {
-    vi: "Khuyên dùng màn hình ≥1280px để hiển thị tối ưu.",
-    en: "Desktop ≥1280px recommended for optimal layout.",
+    vi: "Khuyên dùng màn hình ≥1024px để hiển thị tối ưu.",
+    en: "Screen ≥1024px recommended for optimal layout.",
   },
   workspaceSaved: { vi: "Đã lưu workspace", en: "Workspace saved" },
   workspaceLoaded: { vi: "Đã tải workspace", en: "Workspace loaded" },

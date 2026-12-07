@@ -1229,6 +1229,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     (cmd: ParsedSlashCommand): string => {
       if (cmd.kind === "reset") {
         setActiveWorkspaceName("");
+        setQuickAskInput("");
+        setQuickAskFocused(false);
         setDockLayoutJson(null);
         handleChangeGraph({ nodes: [], edges: [] });
         dockHandleRef.current?.resetLayout();
@@ -1948,6 +1950,19 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         focusTargetId = targetNewTabId;
       }
 
+      // Always preserve open Portfolio tabs unless explicitly replaced by another portfolio node
+      const existingPortfolioNodes = curState.graph.nodes.filter(
+        (n) => n.kind === "portfolio"
+      );
+      const finalIdSet = new Set(finalNodes.map((n) => n.id));
+      const hasPortfolioInFinal = finalNodes.some((n) => n.kind === "portfolio");
+      if (!hasPortfolioInFinal && existingPortfolioNodes.length > 0) {
+        finalNodes = [
+          ...finalNodes,
+          ...existingPortfolioNodes.filter((n) => !finalIdSet.has(n.id)),
+        ];
+      }
+
       const nextGraph: WhiteboardGraphState = {
         nodes: finalNodes,
         edges: finalEdges,
@@ -2027,15 +2042,15 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           )}
         </div>
 
-        {/* Zone 2 (Center, Wide Desktop >=1280px): Subtle Slash / AI Command Bar */}
+        {/* Zone 2 (Center, Laptop/Desktop >=960px): Subtle Slash / AI Command Bar */}
         <div
           ref={quickAskWrapRef}
-          className="relative hidden min-w-0 flex-1 justify-center min-[1280px]:flex"
+          className="relative hidden min-w-0 flex-1 justify-center min-[960px]:flex"
         >
           <form
             data-testid="topbar-quick-ask"
             onSubmit={handleQuickAskSubmit}
-            className="flex h-7 w-full min-w-0 max-w-[360px] items-center gap-1.5 overflow-hidden rounded-[var(--radius-control)] border border-border bg-surface-0 pl-2.5 pr-1 transition focus-within:border-border-focus"
+            className="flex h-7 w-full min-w-0 max-w-[240px] items-center gap-1.5 overflow-hidden rounded-[var(--radius-control)] border border-border bg-surface-0 pl-2.5 pr-1 transition focus-within:border-border-focus min-[1280px]:max-w-[360px]"
           >
             <Sparkles
               className="h-3 w-3 shrink-0 text-accent"
@@ -2079,7 +2094,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
                 "Hỏi nhanh AI hoặc chạy lệnh Generative UI",
                 "Quick ask AI or run Generative UI command"
               )}
-              className="h-full min-w-0 flex-1 bg-transparent text-[11.5px] text-zinc-100 placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:outline-none disabled:opacity-60"
+              className="h-full w-0 min-w-0 flex-1 bg-transparent text-[11.5px] text-zinc-100 placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:outline-none disabled:opacity-60"
             />
             <button
               type="submit"

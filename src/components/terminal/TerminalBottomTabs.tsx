@@ -117,7 +117,7 @@ function SortableTh({
   align = "left",
   className = "",
 }: {
-  label: string;
+  label: React.ReactNode;
   active: boolean;
   direction: SortDir;
   onSort: () => void;
@@ -246,7 +246,9 @@ export function TerminalBottomTabs({
     page: 1,
   });
 
-  // Pool trades + Pro top holders + related DEX pools
+  // Pool trades + Pro top holders + related DEX pools (strictly scoped by poolKey so switching coins never flashes stale rows!)
+  const activePoolKey = poolAddress && baseMint ? `${poolAddress}:${baseMint}` : "";
+  const [loadedPoolKey, setLoadedPoolKey] = useState<string>("");
   const [trades, setTrades] = useState<TerminalTradeItem[]>([]);
   const [holders, setHolders] = useState<TerminalTopHolder[]>([]);
   const [relatedPools, setRelatedPools] = useState<TerminalRelatedPool[]>([]);
@@ -254,9 +256,28 @@ export function TerminalBottomTabs({
   const [poolDataError, setPoolDataError] = useState<string | null>(null);
   const [poolDataFetchedAt, setPoolDataFetchedAt] = useState<number>(0);
 
+  const isCurrentPoolDataReady =
+    Boolean(activePoolKey) && loadedPoolKey === activePoolKey;
+  const scopedTrades = useMemo(
+    () => (isCurrentPoolDataReady ? trades : []),
+    [isCurrentPoolDataReady, trades]
+  );
+  const scopedHolders = useMemo(
+    () => (isCurrentPoolDataReady ? holders : []),
+    [isCurrentPoolDataReady, holders]
+  );
+  const scopedRelatedPools = useMemo(
+    () => (isCurrentPoolDataReady ? relatedPools : []),
+    [isCurrentPoolDataReady, relatedPools]
+  );
+  const effectivePoolLoading =
+    poolDataLoading ||
+    (Boolean(activePoolKey) && !isCurrentPoolDataReady && !poolDataError);
+
   // Fetch trades, holders & related pools when poolAddress/baseMint changes
   useEffect(() => {
     if (!poolAddress || !baseMint) return;
+    const reqKey = `${poolAddress}:${baseMint}`;
     const controller = new AbortController();
 
     const load = async () => {
@@ -273,11 +294,13 @@ export function TerminalBottomTabs({
           holders?: TerminalTopHolder[];
           relatedPools?: TerminalRelatedPool[];
         };
+        if (controller.signal.aborted) return;
         setTrades(Array.isArray(json.trades) ? json.trades : []);
         setHolders(Array.isArray(json.holders) ? json.holders : []);
         setRelatedPools(
           Array.isArray(json.relatedPools) ? json.relatedPools : []
         );
+        setLoadedPoolKey(reqKey);
         setPoolDataFetchedAt(Date.now());
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") return;
@@ -333,7 +356,7 @@ export function TerminalBottomTabs({
 
   const filteredTrades = useMemo(() => {
     const q = walletFilter.trim().toLowerCase();
-    const list = trades.filter((item) => {
+    const list = scopedTrades.filter((item) => {
       if (tradeFilter === "buy" && item.kind !== "buy") return false;
       if (tradeFilter === "sell" && item.kind !== "sell") return false;
       if (tradeFilter === "whale" && !item.isWhale) return false;
@@ -355,7 +378,7 @@ export function TerminalBottomTabs({
       }
       return (a.volumeUsd - b.volumeUsd) * mult;
     });
-  }, [trades, tradeFilter, walletFilter, tradeSort]);
+  }, [scopedTrades, tradeFilter, walletFilter, tradeSort]);
 
   const maxTradeVol = useMemo(() => {
     let max = 1;
@@ -367,7 +390,7 @@ export function TerminalBottomTabs({
 
   const sortedHolders = useMemo(() => {
     const mult = holderSort.dir === "asc" ? 1 : -1;
-    return [...holders.slice(0, 40)].sort((a, b) => {
+    return [...scopedHolders.slice(0, 40)].sort((a, b) => {
       if (holderSort.key === "rank") return (a.rank - b.rank) * mult;
       if (holderSort.key === "amount") return (a.amount - b.amount) * mult;
       if (holderSort.key === "percentage") {
@@ -375,20 +398,20 @@ export function TerminalBottomTabs({
       }
       return ((a.valueUsd ?? 0) - (b.valueUsd ?? 0)) * mult;
     });
-  }, [holders, holderSort]);
+  }, [scopedHolders, holderSort]);
 
   const top10HolderPct = useMemo(() => {
-    return holders.slice(0, 10).reduce((acc, h) => acc + (h.percentage || 0), 0);
-  }, [holders]);
+    return scopedHolders.slice(0, 10).reduce((acc, h) => acc + (h.percentage || 0), 0);
+  }, [scopedHolders]);
 
   const sortedPools = useMemo(() => {
     const mult = poolSort.dir === "asc" ? 1 : -1;
-    return [...relatedPools].sort((a, b) => {
+    return [...scopedRelatedPools].sort((a, b) => {
       const av = a[poolSort.key];
       const bv = b[poolSort.key];
       return (av - bv) * mult;
     });
-  }, [relatedPools, poolSort]);
+  }, [scopedRelatedPools, poolSort]);
 
   // Pagination calculation scoped to active tab + pool + filter + sort
   const currentScope = useMemo(() => {
@@ -505,19 +528,22 @@ export function TerminalBottomTabs({
       key: "transactions",
       label: t("Giao dịch", "Transactions"),
       Icon: ArrowLeftRight,
-      badge: trades.length > 0 ? String(trades.length) : undefined,
+      badge: scopedTrades.length > 0 ? String(scopedTrades.length) : undefined,
     },
     {
       key: "holders",
       label: t("Ví lớn", "Top Holders"),
       Icon: Users,
-      badge: holders.length > 0 ? String(holders.length) : undefined,
+      badge: scopedHolders.length > 0 ? String(scopedHolders.length) : undefined,
     },
     {
       key: "pools",
       label: t("Pool DEX", "Pools"),
       Icon: Layers,
-      badge: relatedPools.length > 0 ? String(relatedPools.length) : undefined,
+      badge:
+        scopedRelatedPools.length > 0
+          ? String(scopedRelatedPools.length)
+          : undefined,
     },
   ];
 
@@ -796,7 +822,7 @@ export function TerminalBottomTabs({
                 <div className="flex h-full items-center justify-center p-3">
                   <PanelState
                     status={
-                      poolDataLoading
+                      effectivePoolLoading
                         ? "loading"
                         : activePoolError
                           ? "error"
@@ -804,7 +830,7 @@ export function TerminalBottomTabs({
                     }
                     description={
                       activePoolError ||
-                      (poolDataLoading
+                      (effectivePoolLoading
                         ? undefined
                         : t(
                             "Không có giao dịch khớp bộ lọc hiện tại.",
@@ -812,7 +838,7 @@ export function TerminalBottomTabs({
                           ))
                     }
                     updatedAt={effectiveUpdatedAt}
-                    onRetry={poolDataLoading ? undefined : handleRefresh}
+                    onRetry={effectivePoolLoading ? undefined : handleRefresh}
                     className="max-w-sm border-0 bg-transparent"
                   />
                 </div>
@@ -841,7 +867,12 @@ export function TerminalBottomTabs({
                         align="right"
                       />
                       <SortableTh
-                        label={`${t("SL", "Amt")} (${baseSymbol})`}
+                        label={
+                          <>
+                            {t("SL", "Amt")} (
+                            <span className="normal-case">{baseSymbol}</span>)
+                          </>
+                        }
                         active={tradeSort.key === "amount"}
                         direction={tradeSort.dir}
                         onSort={() => toggleTradeSort("amount")}
@@ -911,7 +942,14 @@ export function TerminalBottomTabs({
                             {formatCompactAmount(tokenAmount)}
                           </td>
                           <td className="relative whitespace-nowrap px-3 py-1.5 text-right">
-                            <span className="relative inline-flex items-center gap-1.5 text-zinc-100">
+                            <div
+                              aria-hidden="true"
+                              className={`pointer-events-none absolute inset-y-[2px] right-1 rounded-[2px] ${
+                                isBuy ? "bg-up/[0.09]" : "bg-down/[0.09]"
+                              }`}
+                              style={{ width: `calc(${barWidthPct}% * 0.82)` }}
+                            />
+                            <span className="relative z-10 inline-flex items-center gap-1.5 text-zinc-100">
                               {trade.isWhale && (
                                 <span className="rounded bg-accent/15 px-1.5 py-0.5 font-sans text-[11px] font-medium text-accent">
                                   {t("Cá voi", "Whale")}
@@ -919,13 +957,6 @@ export function TerminalBottomTabs({
                               )}
                               {formatUsdCompact(trade.volumeUsd)}
                             </span>
-                            <div
-                              aria-hidden="true"
-                              className={`pointer-events-none absolute right-3 bottom-0.5 h-[2px] rounded-full ${
-                                isBuy ? "bg-up/55" : "bg-down/55"
-                              }`}
-                              style={{ width: `calc(${barWidthPct}% * 0.72)` }}
-                            />
                           </td>
                           <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
                             <div className="inline-flex items-center gap-1.5">
@@ -975,7 +1006,7 @@ export function TerminalBottomTabs({
                 <div className="flex h-full items-center justify-center p-3">
                   <PanelState
                     status={
-                      poolDataLoading
+                      effectivePoolLoading
                         ? "loading"
                         : activePoolError
                           ? "error"
@@ -983,7 +1014,7 @@ export function TerminalBottomTabs({
                     }
                     description={
                       activePoolError ||
-                      (poolDataLoading
+                      (effectivePoolLoading
                         ? undefined
                         : t(
                             "Chưa có dữ liệu phân bổ ví cho token này.",
@@ -991,7 +1022,7 @@ export function TerminalBottomTabs({
                           ))
                     }
                     updatedAt={effectiveUpdatedAt}
-                    onRetry={poolDataLoading ? undefined : handleRefresh}
+                    onRetry={effectivePoolLoading ? undefined : handleRefresh}
                     className="max-w-sm border-0 bg-transparent"
                   />
                 </div>
@@ -1114,7 +1145,7 @@ export function TerminalBottomTabs({
                 <div className="flex h-full items-center justify-center p-3">
                   <PanelState
                     status={
-                      poolDataLoading
+                      effectivePoolLoading
                         ? "loading"
                         : activePoolError
                           ? "error"
@@ -1122,7 +1153,7 @@ export function TerminalBottomTabs({
                     }
                     description={
                       activePoolError ||
-                      (poolDataLoading
+                      (effectivePoolLoading
                         ? undefined
                         : t(
                             `Không tìm thấy pool DEX khác cho ${baseSymbol}.`,
@@ -1130,7 +1161,7 @@ export function TerminalBottomTabs({
                           ))
                     }
                     updatedAt={effectiveUpdatedAt}
-                    onRetry={poolDataLoading ? undefined : handleRefresh}
+                    onRetry={effectivePoolLoading ? undefined : handleRefresh}
                     className="max-w-sm border-0 bg-transparent"
                   />
                 </div>

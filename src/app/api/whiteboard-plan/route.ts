@@ -36,6 +36,8 @@ const NodeKindSchema = z.enum([
   "whale-catalyst",
   "multi-compare",
   "execution-flow",
+  "portfolio",
+  "new-tab",
 ]);
 
 const MultiCompareConfigSchema = z.object({
@@ -167,8 +169,11 @@ function parseIncomingGraph(
     return { nodes: [], edges: [] };
   }
 
+  const persistentNodes = parsed.data.nodes.filter((n) => n.kind !== "new-tab");
+  const persistentIds = new Set(persistentNodes.map((n) => sanitizeNodeId(n.id, "node")));
+
   return {
-    nodes: parsed.data.nodes.map((n) => {
+    nodes: persistentNodes.map((n) => {
       const normalizedGenUiApp =
         n.genUiApp !== undefined
           ? parseAndNormalizeGenUiAppSpec(n.genUiApp) ?? undefined
@@ -201,12 +206,14 @@ function parseIncomingGraph(
         ...(n.height !== undefined ? { height: n.height } : {}),
       };
     }),
-    edges: parsed.data.edges.map((e) => ({
-      id: sanitizeNodeId(e.id, "edge"),
-      source: sanitizeNodeId(e.source, "node"),
-      target: sanitizeNodeId(e.target, "node"),
-      ...(e.label ? { label: e.label } : {}),
-    })),
+    edges: parsed.data.edges
+      .map((e) => ({
+        id: sanitizeNodeId(e.id, "edge"),
+        source: sanitizeNodeId(e.source, "node"),
+        target: sanitizeNodeId(e.target, "node"),
+        ...(e.label ? { label: e.label } : {}),
+      }))
+      .filter((e) => persistentIds.has(e.source) && persistentIds.has(e.target)),
   };
 }
 

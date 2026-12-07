@@ -327,7 +327,7 @@ details.daneon-disclosure:not([open])::details-content {
 }
 
 .dockview-theme-daneon .dv-tabs-container .dv-tab {
-  max-width: 176px;
+  max-width: 232px;
   border: 1px solid transparent;
   border-bottom: none;
   border-radius: 4px 4px 0 0;

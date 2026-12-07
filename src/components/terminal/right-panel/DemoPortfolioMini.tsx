@@ -14,13 +14,21 @@ import type {
 } from "@/lib/paper-wallet";
 import { formatSwapOutputAmount } from "./helpers";
 
+export interface QuickSellPositionPayload {
+  mint: string;
+  symbol: string;
+  amount: number;
+  poolAddress: string;
+  decimals: number;
+}
+
 export interface DemoPortfolioMiniProps {
   paperStats: PaperPortfolioStats;
   trades: PaperTradeRecord[];
   baseMint: string;
   onOpenPortfolioTab?: () => void;
   onResetPaperWallet: () => void;
-  onQuickSellPosition: (amount: number) => void;
+  onQuickSellPosition: (pos: QuickSellPositionPayload) => void;
 }
 
 export function DemoPortfolioMini({
@@ -152,15 +160,30 @@ export function DemoPortfolioMini({
                   maximumFractionDigits: 2,
                 })}
               </span>
-              {pos.mint === baseMint && (
-                <button
-                  type="button"
-                  onClick={() => onQuickSellPosition(pos.amount)}
-                  className="nodrag nopan rounded-[3px] border border-down/40 bg-down/10 px-1.5 py-0.5 font-sans text-[10.5px] font-semibold text-down hover:bg-down/20"
-                >
-                  {t("Bán", "Sell")}
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid={`mini-sell-${pos.symbol}`}
+                title={
+                  pos.mint === baseMint
+                    ? t(`Bán ${pos.symbol}`, `Sell ${pos.symbol}`)
+                    : t(
+                        `Chuyển sang ${pos.symbol} và chuẩn bị bán`,
+                        `Switch to ${pos.symbol} and prefill sell`
+                      )
+                }
+                onClick={() =>
+                  onQuickSellPosition({
+                    mint: pos.mint,
+                    symbol: pos.symbol,
+                    amount: pos.amount,
+                    poolAddress: pos.poolAddress,
+                    decimals: pos.decimals,
+                  })
+                }
+                className="nodrag nopan rounded-[3px] border border-down/40 bg-down/10 px-1.5 py-0.5 font-sans text-[10.5px] font-semibold text-down hover:bg-down/20"
+              >
+                {t("Bán", "Sell")}
+              </button>
             </div>
           </div>
         ))}
