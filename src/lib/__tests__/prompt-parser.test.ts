@@ -6,12 +6,16 @@ import {
   isHistoricalBacktestPrompt,
   isMultiBranchAllocationPrompt,
   isMultiProtocolChainPrompt,
+  isPureUnleveragedClmmLp,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
   parsePromptParameters,
   projectLegacyOverrides,
   resolveIntentWithMarketPrices,
 } from "@/lib/genui/intent";
+import type { GenUiAppSpec } from "@/lib/genui-engine";
+import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
+import type { SolanaPool } from "@/lib/types";
 
 const FOUR_STEP_VI_PROMPT =
   "Tôi có 100 SOL muốn chạy chuỗi 4 bước liên kết: Bước 1 stake 100 SOL qua Jito nhận jitoSOL (lãi 7%/năm), Bước 2 thế chấp toàn bộ jitoSOL trên Kamino vay USDC ở LTV 40% (lãi vay 8%/năm), Bước 3 dùng 50% số USDC vay được đổi sang SOL qua Jupiter, Bước 4 ghép cặp SOL và phần USDC còn lại nạp LP trên Orca khung ±15% trong 30 ngày. Tính giá thanh lý Kamino, lợi nhuận ròng 30 ngày, bảng sốc giá SOL -30% đến +40% và dựng chuỗi quy trình thực thi 4 bước nối tiếp.";
@@ -339,5 +343,211 @@ describe("Clause-scoped semantic prompt parser & multi-protocol intent router", 
       amount: 1_235,
       denomination: "usd",
     });
+  });
+
+  it("extracts asymmetric pure unleveraged CLMM LP vs Spot (Scenario 2) cleanly and rejects leveraged/backtest/verdict/multi-branch prompts", () => {
+    const scenario2Vi =
+      "Mô phỏng nạp $5,000 vào pool LP SOL/USDC khung bất đối xứng -12% đến +20% trong 30 ngày, so sánh với giữ Spot";
+
+    const parsed = parsePromptParameters(scenario2Vi);
+    expect(parsed.capital.resolvedUsd).toBe(5_000);
+    expect(parsed.lpRange).toEqual({
+      lowerPct: 12,
+      upperPct: 20,
+      symmetric: false,
+    });
+    expect(parsed.lpRangeLowerPct).toBe(12);
+    expect(parsed.lpRangeUpperPct).toBe(20);
+    expect(parsed.horizonDays).toBe(30);
+    expect(parsed.lp?.pairSymbols).toEqual(["SOL", "USDC"]);
+    expect(parsed.lending).toBeNull();
+    expect(parsed.staking).toBeNull();
+
+    expect(isPureUnleveragedClmmLp(scenario2Vi, parsed)).toBe(true);
+    expect(isUnleveragedLpVsHodlPrompt(scenario2Vi, parsed)).toBe(true);
+    expect(isMultiBranchAllocationPrompt(scenario2Vi, parsed)).toBe(false);
+    expect(isMultiProtocolChainPrompt(scenario2Vi, parsed)).toBe(false);
+    expect(isQuickVerdictPrompt(scenario2Vi, parsed)).toBe(false);
+
+    const ctx = classifyPromptIntent(scenario2Vi, undefined, { locale: "vi" });
+    expect(ctx.primaryIntent).toBe("unleveraged-clmm-lp");
+    expect(ctx.primarySymbol).toBe("SOL");
+    expect(ctx.flags.isPureUnleveragedClmmLp).toBe(true);
+    expect(ctx.flags.hasClmmLp).toBe(true);
+    expect(ctx.flags.hasLeverageOrBorrow).toBe(false);
+    expect(ctx.flags.hasLiquidStaking).toBe(false);
+    expect(ctx.overrides).toMatchObject({
+      capitalUsd: 5_000,
+      rangeMinPct: -12,
+      rangeMaxPct: 20,
+      horizonDays: 30,
+    });
+
+    // Additional EN, separate lower/upper phrasing, and non-SOL pairs
+    const scenario2En =
+      "Simulate depositing $10,000 into JUP/USDC Orca LP asymmetric range -12% to +20% for 45 days vs holding Spot";
+    const ctxEn = classifyPromptIntent(scenario2En, undefined, { locale: "en" });
+    expect(ctxEn.primaryIntent).toBe("unleveraged-clmm-lp");
+    expect(ctxEn.flags.isPureUnleveragedClmmLp).toBe(true);
+    expect(ctxEn.params.lpRangeLowerPct).toBe(12);
+    expect(ctxEn.params.lpRangeUpperPct).toBe(20);
+    expect(ctxEn.params.lp?.pairSymbols).toEqual(["JUP", "USDC"]);
+    expect(ctxEn.params.horizonDays).toBe(45);
+
+    const explicitBoundsVi =
+      "Nạp $8,000 vào pool LP WIF/SOL trên Raydium biên dưới 12%, biên trên 20% trong 30 ngày";
+    const parsedBounds = parsePromptParameters(explicitBoundsVi);
+    expect(parsedBounds.lpRange).toEqual({
+      lowerPct: 12,
+      upperPct: 20,
+      symmetric: false,
+    });
+    expect(parsedBounds.lp?.pairSymbols).toEqual(["WIF", "SOL"]);
+    expect(isPureUnleveragedClmmLp(explicitBoundsVi, parsedBounds)).toBe(true);
+
+    // Negative guards: MUST NEVER flag leveraged, staked, multi-branch, backtest, verdict, surgery, loss-budget, or goal-seek prompts
+    const nonPureCases = [
+      FOUR_STEP_VI_PROMPT,
+      "Vay $3,000 trên Kamino để rải LP SOL/USDC tính LTV",
+      "Chia $5,000: 60% mua Spot SOL và 40% nạp LP SOL/USDC ±15% trong 30 ngày",
+      "Backtest 90 ngày thật cho LP SOL/USDC khung ±15% vốn $5,000",
+      "Kiểm tra an toàn BONK với $1,000, có nên vào lệnh không?",
+      "Vào $1,000 BONK trên Raydium an toàn không?",
+      "Phẫu thuật ví Demo $1K chuyển sang phòng thủ",
+      "Quét pool uy tín, vốn $5,000 không muốn lỗ quá $600 đề xuất 3 phương án",
+      "Cần bao nhiêu vốn nạp LP SOL/USDC để kiếm $500/tháng?",
+      "Thêm thanh trượt phí trượt giá 0.5%",
+    ];
+    for (const prompt of nonPureCases) {
+      expect(isPureUnleveragedClmmLp(prompt), `Unexpected pure-LP match for: "${prompt}"`).toBe(
+        false,
+      );
+    }
+  });
+
+  it("verifies asymmetric CLMM LP ranges in semantic-fidelity (5/5 exact on -12%/+20%, flags symmetric ±20% + Kamino hallucination)", () => {
+    const scenario2Vi =
+      "Mô phỏng nạp $5,000 vào pool LP SOL/USDC khung bất đối xứng -12% đến +20% trong 30 ngày, so sánh với giữ Spot";
+    const intentCtx = classifyPromptIntent(scenario2Vi, undefined, { locale: "vi" });
+
+    const mockPool: SolanaPool = {
+      address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+      name: "SOL / USDC",
+      baseSymbol: "SOL",
+      quoteSymbol: "USDC",
+      baseMint: "So11111111111111111111111111111111111111112",
+      quoteMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      dexId: "orca",
+      dexName: "Orca Whirlpool",
+      priceUsd: 100,
+      priceChange24h: 1.5,
+      volume24hUsd: 30_000_000,
+      reserveUsd: 25_000_000,
+      fdvUsd: 35_000_000_000,
+      buys24h: 5_000,
+      sells24h: 4_800,
+      poolCreatedAt: "2024-01-01T00:00:00Z",
+      feeTierBps: 4,
+      estimatedBaseApr: 35,
+      healthScore: 98,
+      healthLabel: "Strong",
+      isSolPaired: true,
+      geckoTerminalUrl: "https://www.geckoterminal.com/solana/pools/test",
+      jupiterSwapUrl: "https://jup.ag/swap/USDC-SOL",
+    };
+
+    const asymmetricCleanSpec: GenUiAppSpec = {
+      version: "1.0",
+      badge: "LP SOL/USDC -12%/+20% vs Spot",
+      subtitle: "Mô phỏng CLMM V3 không đòn bẩy cho khung bất đối xứng -12% đến +20%",
+      inputs: [
+        { key: "capitalUsd", label: "Vốn LP ($)", kind: "slider", min: 500, max: 50_000, step: 250, defaultValue: 5_000, unit: "$" },
+        { key: "lowerRangePct", label: "Biên dưới LP (%)", kind: "slider", min: 5, max: 60, step: 1, defaultValue: 12, unit: "%" },
+        { key: "upperRangePct", label: "Biên trên LP (%)", kind: "slider", min: 5, max: 100, step: 1, defaultValue: 20, unit: "%" },
+        { key: "timeInRangePct", label: "Thời gian trong khung (%)", kind: "slider", min: 10, max: 100, step: 1, defaultValue: 75, unit: "%" },
+        { key: "horizonDays", label: "Kỳ hạn (ngày)", kind: "slider", min: 7, max: 180, step: 1, defaultValue: 30, unit: "ngày" },
+        { key: "shockPct", label: "Biến động giá SOL (%)", kind: "slider", min: -50, max: 80, step: 1, defaultValue: 0, unit: "%" },
+      ],
+      computed: [
+        { key: "pa", formula: "spotPrice * max(1 - lowerRangePct / 100, 0.05)" },
+        { key: "pb", formula: "spotPrice * (1 + upperRangePct / 100)" },
+        { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
+      ],
+      widgets: [
+        {
+          type: "kpi-grid",
+          items: [
+            { label: "Giá sàn khung (Pa)", formula: "pa", format: "price" },
+            { label: "Giá trần khung (Pb)", formula: "pb", format: "price" },
+          ],
+        },
+      ],
+      executionSteps: [
+        {
+          id: "step_swap",
+          protocol: "jupiter",
+          action: "swap",
+          title: "Đổi USDC sang SOL",
+          inputSymbol: "USDC",
+          outputSymbol: "SOL",
+          amountFormula: "capitalUsd * 0.5",
+          feedsLpStepId: "step_lp",
+        },
+        {
+          id: "step_lp",
+          protocol: "orca",
+          action: "lp",
+          title: "Nạp LP SOL/USDC trên Orca",
+          inputSymbol: "SOL",
+          secondaryInputSymbol: "USDC",
+          outputSymbol: "SOL/USDC",
+          amountFormula: "capitalUsd",
+          rangeLowFormula: "lowerRangePct",
+          rangeHighFormula: "upperRangePct",
+        },
+      ],
+    };
+
+    const exactRes = verifySpecSemanticFidelity(intentCtx, asymmetricCleanSpec, mockPool);
+    expect(exactRes.status, `Unexpected issues: ${exactRes.issues.join("; ")}`).toBe("exact");
+    expect(exactRes.checksPassed).toBe(5);
+    expect(exactRes.missingParams).toEqual([]);
+    expect(exactRes.issues).toEqual([]);
+
+    // Hallucinated LLM spec: 2x Kamino borrow + symmetric ±20% range must be caught as mismatch!
+    const hallucinatedKaminoSymSpec: GenUiAppSpec = {
+      version: "1.0",
+      badge: "SOL Borrow + LP Cashflow Lab",
+      subtitle: "2x leverage Kamino borrow LP",
+      inputs: [
+        { key: "capitalUsd", label: "Own Equity", kind: "slider", min: 500, max: 50_000, step: 250, defaultValue: 5_000, unit: "$" },
+        { key: "leverageX", label: "Leverage", kind: "slider", min: 1, max: 3, step: 0.5, defaultValue: 2, unit: "x" },
+        { key: "rangePct", label: "CLMM Range ±%", kind: "slider", min: 5, max: 60, step: 1, defaultValue: 20, unit: "%" },
+        { key: "horizonDays", label: "Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: 30, unit: "d" },
+      ],
+      computed: [
+        { key: "pa", formula: "spotPrice * max(1 - rangePct / 100, 0.05)" },
+        { key: "pb", formula: "spotPrice * (1 + rangePct / 100)" },
+      ],
+      widgets: [
+        { type: "kpi-grid", items: [{ label: "Pa", formula: "pa", format: "price" }] },
+      ],
+      executionSteps: [
+        {
+          id: "step_borrow",
+          protocol: "kamino",
+          action: "borrow",
+          title: "Borrow USDC on Kamino",
+          inputSymbol: "SOL",
+          outputSymbol: "USDC",
+          amountFormula: "capitalUsd",
+        },
+      ],
+    };
+
+    const badRes = verifySpecSemanticFidelity(intentCtx, hallucinatedKaminoSymSpec, mockPool);
+    expect(badRes.status).toBe("mismatch");
+    expect(badRes.missingParams).toContain("lpRange (-12%/+20%)");
+    expect(badRes.issues.some((i) => /unrequested leverage\/borrow/i.test(i))).toBe(true);
   });
 });

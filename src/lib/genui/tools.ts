@@ -332,9 +332,20 @@ export class AgentToolRunner {
       fetchSolanaMintOnChainIntel(args.mint),
     ]);
 
+    const matchingJupQuote =
+      this.evidence.jupiterByMint?.[args.mint]?.quote ??
+      (this.evidence.jupiter?.quote.outputMint === args.mint
+        ? this.evidence.jupiter.quote
+        : null);
+    const matchingJupUnroutable =
+      matchingJupQuote !== null &&
+      matchingJupQuote.source === "amm-fallback" &&
+      Number(matchingJupQuote.outAmount ?? "0") <= 0;
     const matchingJupImpact =
-      this.evidence.jupiter?.quote.outputMint === args.mint
-        ? this.evidence.jupiter.quote.jupiterPriceImpactPct
+      matchingJupQuote !== null && !matchingJupUnroutable
+        ? Number.isFinite(matchingJupQuote.jupiterPriceImpactPct)
+          ? matchingJupQuote.jupiterPriceImpactPct
+          : matchingJupQuote.priceImpactPct
         : null;
     const unified = evaluateUnifiedSolanaRisk(onChain, coingecko, {
       jupiterImpactPct: matchingJupImpact,
@@ -407,11 +418,9 @@ export class AgentToolRunner {
       volume24hUsd: matchedPool && matchedPool.volume24hUsd > 0 ? matchedPool.volume24hUsd : null,
       txns24h: poolTxns24h,
       jupiterImpactPct: matchingJupImpact,
+      noSellLiquidity: matchingJupUnroutable,
       isHoneypot: coingecko.isHoneypot,
-      tradeAmountUsd:
-        this.evidence.jupiter?.quote.outputMint === args.mint
-          ? this.evidence.jupiter.quote.amountUsd
-          : 2_000,
+      tradeAmountUsd: matchingJupQuote?.amountUsd ?? 2_000,
     });
 
     const programTag =
@@ -487,7 +496,9 @@ export class AgentToolRunner {
       feeBps,
     });
 
-    const jupImpact = bundle.quote.jupiterPriceImpactPct;
+    const jupImpact = Number.isFinite(bundle.quote.jupiterPriceImpactPct)
+      ? bundle.quote.jupiterPriceImpactPct
+      : bundle.quote.priceImpactPct;
     const singleImpact = bundle.quote.singlePoolImpactPct;
     const recommendedSplits =
       jupImpact >= 1.0
@@ -501,7 +512,8 @@ export class AgentToolRunner {
     this.evidence.jupiterByMint[args.outputMint] = jupRecord;
     if (
       !this.evidence.primaryPool ||
-      this.evidence.primaryPool.baseMint === args.outputMint
+      this.evidence.primaryPool.baseMint === args.outputMint ||
+      (jupPool && jupPool.baseMint === args.outputMint)
     ) {
       this.evidence.jupiter = jupRecord;
     }
@@ -1142,7 +1154,8 @@ export const AGENT_TOOLS = [
 
 export async function executeToolCall(
   runner: AgentToolRunner,
-  tc: OpenAiToolCall
+  tc: OpenAiToolCall,
+  context?: { defaultCapitalUsd?: number },
 ): Promise<Record<string, unknown>> {
   let args: Record<string, unknown> = {};
   try {
@@ -1172,7 +1185,7 @@ export async function executeToolCall(
       case "check_jupiter_execution":
         return await runner.checkJupiterExecution({
           outputMint: String(args.outputMint || runner.evidence.primaryPool?.baseMint || ""),
-          amountUsd: Number(args.amountUsd || 5000),
+          amountUsd: Number(args.amountUsd || context?.defaultCapitalUsd || 2_000),
           poolReserveUsd: Number(
             args.poolReserveUsd || runner.evidence.primaryPool?.reserveUsd || 250_000
           ),

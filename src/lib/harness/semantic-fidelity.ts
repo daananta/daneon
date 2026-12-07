@@ -23,6 +23,7 @@ export interface SemanticIntentContextInput {
     hasLeverageOrBorrow?: boolean;
     hasLiquidStaking?: boolean;
     hasClmmLp?: boolean;
+    isPureUnleveragedClmmLp?: boolean;
     hasMultiStepExecution?: boolean;
     hasHistoricalBacktest?: boolean;
     hasExplicitShockTable?: boolean;
@@ -44,6 +45,8 @@ export interface SemanticIntentContextInput {
       maxLossUsd?: number | null;
     };
     lpRange?: { lowerPct: number; upperPct: number; symmetric: boolean } | null;
+    lpRangeLowerPct?: number | null;
+    lpRangeUpperPct?: number | null;
     shockRange?: { minPct: number; maxPct: number } | null;
     pointShockPct?: number | null;
     horizonDays?: number | null;
@@ -290,7 +293,7 @@ export function verifySpecSemanticFidelity(
       (requested.expectedStepCount && requested.expectedStepCount >= 2),
   );
 
-  // ── Check 1 (S1): Protocol Coverage ────────────────────────────────────────
+  // ── Check 1 (S1): Protocol Coverage & Unrequested Leverage Guard ───────────
   for (const proto of requiredProtocols) {
     const re = PROTOCOL_TEXT_PATTERNS[proto] ?? new RegExp(`\\b${proto}\\b`, "i");
     const presentInText = re.test(specText);
@@ -306,6 +309,29 @@ export function verifySpecSemanticFidelity(
     issues.push(
       `Missing requested protocol(s): ${missingProtocols.join(", ")}`,
     );
+  }
+
+  let unrequestedLeverageViolation = false;
+  if (
+    flags.isPureUnleveragedClmmLp === true &&
+    !flags.hasLeverageOrBorrow &&
+    !params.lending
+  ) {
+    const hasUnrequestedLevInput = spec.inputs.some((inp) =>
+      /\b(?:leverage|leverageX|borrow(?:Apr|Rate|Usd)?|ltv(?:Pct)?|liq(?:uidation)?[\s_-]*threshold)\b/i.test(
+        inp.key,
+      ),
+    );
+    const hasUnrequestedBorrowStep = evaluated.executionSteps.some(
+      (s) => s.active && (s.action === "borrow" || s.protocol === "kamino"),
+    );
+    if (hasUnrequestedLevInput || hasUnrequestedBorrowStep) {
+      unrequestedLeverageViolation = true;
+      failedChecks.add(1);
+      issues.push(
+        "Unrequested leverage/borrow template injected into an unleveraged CLMM LP prompt",
+      );
+    }
   }
 
   // ── Check 2 (S2): Capital & Principal Grounding ────────────────────────────
@@ -544,37 +570,109 @@ export function verifySpecSemanticFidelity(
   }
 
   // 3e. CLMM LP Range (±% or asymmetric)
-  if (params.lpRange) {
-    const expLow = Math.abs(params.lpRange.lowerPct);
-    const expHigh = Math.abs(params.lpRange.upperPct);
+  const effectiveLpRange =
+    params.lpRange ??
+    (typeof params.lpRangeLowerPct === "number" &&
+    Number.isFinite(params.lpRangeLowerPct) &&
+    typeof params.lpRangeUpperPct === "number" &&
+    Number.isFinite(params.lpRangeUpperPct)
+      ? {
+          lowerPct: Math.abs(params.lpRangeLowerPct),
+          upperPct: Math.abs(params.lpRangeUpperPct),
+          symmetric:
+            Math.abs(Math.abs(params.lpRangeLowerPct) - Math.abs(params.lpRangeUpperPct)) <
+            0.01,
+        }
+      : null);
+
+  if (effectiveLpRange) {
+    const expLow = Math.abs(effectiveLpRange.lowerPct);
+    const expHigh = Math.abs(effectiveLpRange.upperPct);
     const lowCandidates: number[] = [];
     const highCandidates: number[] = [];
+    let hasSeparateLowInput = false;
+    let hasSeparateHighInput = false;
 
     for (const inp of spec.inputs) {
       const k = `${inp.key} ${inp.label}`;
-      if (/(?:lower|min[\s_-]*range|bi[eê]n[\s_-]*d[uư][oớ]i)/i.test(k)) {
+      // Never let Time-in-Range % slider masquerade as an LP price-range bound
+      if (/time[\s_-]*in[\s_-]*range|th[oờ]i[\s_-]*gian[\s_-]*trong[\s_-]*khung/i.test(k)) {
+        continue;
+      }
+      if (
+        /(?:lower|min[\s_-]*range|range[\s_-]*(?:min|low|down)|low[\s_-]*range|lp[\s_-]*low|bi[eê]n(?:\s*đ[oộ])?[\s_-]*d[uư][oớ]i|c[aậ]n[\s_-]*d[uư][oớ]i|ng[uư][oỡ]ng[\s_-]*d[uư][oớ]i)/i.test(
+          k,
+        )
+      ) {
+        hasSeparateLowInput = true;
         lowCandidates.push(Math.abs(inp.defaultValue));
-      } else if (/(?:upper|max[\s_-]*range|bi[eê]n[\s_-]*tr[eê]n)/i.test(k)) {
+      } else if (
+        /(?:upper|max[\s_-]*range|range[\s_-]*(?:max|high|up)|high[\s_-]*range|lp[\s_-]*high|bi[eê]n(?:\s*đ[oộ])?[\s_-]*tr[eê]n|c[aậ]n[\s_-]*tr[eê]n|ng[uư][oỡ]ng[\s_-]*tr[eê]n)/i.test(
+          k,
+        )
+      ) {
+        hasSeparateHighInput = true;
         highCandidates.push(Math.abs(inp.defaultValue));
       } else if (/(?:range|band|khung|bi[eê]n)/i.test(k) && inp.unit === "%") {
         lowCandidates.push(Math.abs(inp.defaultValue));
         highCandidates.push(Math.abs(inp.defaultValue));
       }
     }
-    const pa = evaluated.scope.pa ?? evaluated.scope.lowerPrice;
-    const pb = evaluated.scope.pb ?? evaluated.scope.upperPrice;
+
+    const pa =
+      evaluated.scope.pa ??
+      evaluated.scope.lowerPrice ??
+      evaluated.scope.paUsd ??
+      evaluated.scope.priceLower ??
+      evaluated.scope.pMin;
+    const pb =
+      evaluated.scope.pb ??
+      evaluated.scope.upperPrice ??
+      evaluated.scope.pbUsd ??
+      evaluated.scope.priceUpper ??
+      evaluated.scope.pMax;
+    let impliedLowPct: number | null = null;
+    let impliedHighPct: number | null = null;
     if (typeof pa === "number" && pa > 0 && pa < spotPrice) {
-      lowCandidates.push(((spotPrice - pa) / spotPrice) * 100);
+      impliedLowPct = ((spotPrice - pa) / spotPrice) * 100;
+      lowCandidates.push(impliedLowPct);
     }
     if (typeof pb === "number" && pb > spotPrice) {
-      highCandidates.push(((pb - spotPrice) / spotPrice) * 100);
+      impliedHighPct = ((pb - spotPrice) / spotPrice) * 100;
+      highCandidates.push(impliedHighPct);
+    }
+
+    let stepLowPct: number | null = null;
+    let stepHighPct: number | null = null;
+    for (const st of evaluated.executionSteps) {
+      if (!st.active || st.action !== "lp") continue;
+      if (typeof st.rangeLowPct === "number" && Number.isFinite(st.rangeLowPct)) {
+        stepLowPct = Math.abs(st.rangeLowPct);
+        lowCandidates.push(stepLowPct);
+      }
+      if (typeof st.rangeHighPct === "number" && Number.isFinite(st.rangeHighPct)) {
+        stepHighPct = Math.abs(st.rangeHighPct);
+        highCandidates.push(stepHighPct);
+      }
     }
 
     const lowOk = matchesNumber(lowCandidates, expLow, 2.5, 0.15);
     const highOk = matchesNumber(highCandidates, expHigh, 2.5, 0.15);
-    if (!lowOk || !highOk) {
+    const requiresAsymmetry =
+      !effectiveLpRange.symmetric && Math.abs(expLow - expHigh) >= 3;
+    const asymmetryPreserved =
+      !requiresAsymmetry ||
+      (hasSeparateLowInput && hasSeparateHighInput) ||
+      (impliedLowPct !== null &&
+        impliedHighPct !== null &&
+        Math.abs(impliedLowPct - impliedHighPct) >= 1) ||
+      (stepLowPct !== null &&
+        stepHighPct !== null &&
+        Math.abs(stepLowPct - stepHighPct) >= 1);
+
+    if (!lowOk || !highOk || !asymmetryPreserved) {
       missingParams.push(
-        params.lpRange.symmetric
+        effectiveLpRange.symmetric
           ? `lpRange (±${expLow}%)`
           : `lpRange (-${expLow}%/+${expHigh}%)`,
       );
@@ -781,6 +879,7 @@ export function verifySpecSemanticFidelity(
   let status: SemanticFidelityStatus;
   if (
     missingProtocols.length > 0 ||
+    unrequestedLeverageViolation ||
     capitalMismatch ||
     pipelineSevereFailure ||
     checksPassed <= 2

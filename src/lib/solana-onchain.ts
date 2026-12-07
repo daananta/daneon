@@ -2275,6 +2275,13 @@ export function evaluatePreTradeVerdict(input: {
 
   // 6. Live Jupiter Slippage & Sellability (Trượt giá thật Jupiter)
   const slipText = `${effectiveSlippagePct.toFixed(2)}%`;
+  const isEstimatedTvlFallback = !hasExplicitJupiterImpact && estimatedImpactFromTvl !== null;
+  const slipLabelVi = isEstimatedTvlFallback
+    ? "Ước tính trượt giá AMM"
+    : "Trượt giá thật Jupiter";
+  const slipLabelEn = isEstimatedTvlFallback
+    ? "Estimated AMM Slippage"
+    : "Live Jupiter Slippage";
   if (
     input.isHoneypot === true ||
     input.noSellLiquidity === true ||
@@ -2285,8 +2292,8 @@ export function evaluatePreTradeVerdict(input: {
       id: "slippage",
       status: "fail",
       critical: true,
-      labelVi: "Trượt giá thật Jupiter",
-      labelEn: "Live Jupiter Slippage",
+      labelVi: slipLabelVi,
+      labelEn: slipLabelEn,
       detailVi:
         input.isHoneypot === true
           ? "Cảnh báo Honeypot — không thể bán thoát lệnh"
@@ -2294,7 +2301,9 @@ export function evaluatePreTradeVerdict(input: {
             ? "Không có thanh khoản bán khả dụng trên Jupiter"
             : hasImpersonation
               ? `Token giả mạo (${slipText}) — từ chối định tuyến an toàn`
-              : `Trượt giá Jupiter cực lớn (${slipText} ≥ 10%)`,
+              : isEstimatedTvlFallback
+                ? `Trượt giá ước tính theo TVL cực lớn (${slipText} ≥ 10% — chờ báo giá Jupiter)`
+                : `Trượt giá Jupiter cực lớn (${slipText} ≥ 10%)`,
       detailEn:
         input.isHoneypot === true
           ? "Honeypot flagged — sell exits may fail"
@@ -2302,7 +2311,9 @@ export function evaluatePreTradeVerdict(input: {
             ? "No executable sell liquidity on Jupiter"
             : hasImpersonation
               ? `Spoofed token (${slipText}) — unsafe execution route`
-              : `Extreme Jupiter price impact (${slipText} ≥ 10%)`,
+              : isEstimatedTvlFallback
+                ? `Extreme AMM TVL-estimated impact (${slipText} ≥ 10% — awaiting Jupiter quote)`
+                : `Extreme Jupiter price impact (${slipText} ≥ 10%)`,
     });
   } else if (!hasVerifiableImpact) {
     checks.push({
@@ -2317,19 +2328,27 @@ export function evaluatePreTradeVerdict(input: {
     checks.push({
       id: "slippage",
       status: "warn",
-      labelVi: "Trượt giá thật Jupiter",
-      labelEn: "Live Jupiter Slippage",
-      detailVi: `Trượt giá đáng kể (${slipText} trong vùng 1.5%–9.9%)`,
-      detailEn: `Elevated price impact (${slipText} in 1.5%–9.9% range)`,
+      labelVi: slipLabelVi,
+      labelEn: slipLabelEn,
+      detailVi: isEstimatedTvlFallback
+        ? `Ước tính theo TVL đáng kể (${slipText} trong vùng 1.5%–9.9% — chờ báo giá Jupiter)`
+        : `Trượt giá đáng kể (${slipText} trong vùng 1.5%–9.9%)`,
+      detailEn: isEstimatedTvlFallback
+        ? `Elevated AMM TVL estimate (${slipText} in 1.5%–9.9% — awaiting Jupiter quote)`
+        : `Elevated price impact (${slipText} in 1.5%–9.9% range)`,
     });
   } else {
     checks.push({
       id: "slippage",
       status: "pass",
-      labelVi: "Trượt giá thật Jupiter",
-      labelEn: "Live Jupiter Slippage",
-      detailVi: `Trượt giá thấp (${slipText} < 1.5%)`,
-      detailEn: `Low price impact (${slipText} < 1.5%)`,
+      labelVi: slipLabelVi,
+      labelEn: slipLabelEn,
+      detailVi: isEstimatedTvlFallback
+        ? `Ước tính theo TVL thấp (${slipText} < 1.5% — chờ báo giá Jupiter)`
+        : `Trượt giá thấp (${slipText} < 1.5%)`,
+      detailEn: isEstimatedTvlFallback
+        ? `Low AMM TVL estimate (${slipText} < 1.5% — awaiting Jupiter quote)`
+        : `Low price impact (${slipText} < 1.5%)`,
     });
   }
 

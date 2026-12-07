@@ -830,4 +830,169 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     expect(isolatedSolVerdict.level).toBe("safe");
     expect(isolatedSolVerdict.effectiveSlippagePct).toBeCloseTo(0.02, 2);
   });
+
+  it("Scenario 4 BONK: unifies live Jupiter 0.283% slippage across checklist, warn count, banner & KPI (never contradicting with 1.50% TVL fallback) and localizes VI labels", () => {
+    const bonkMint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+    const bonkPool: SolanaPool = {
+      address: "bonk_usdc_pool",
+      name: "BONK / USDC",
+      baseSymbol: "BONK",
+      quoteSymbol: "USDC",
+      baseMint: bonkMint,
+      quoteMint: USDC_MINT,
+      dexId: "orca",
+      dexName: "Orca",
+      priceUsd: 0.0000051,
+      priceChange24h: -3.2,
+      volume24hUsd: 820_000,
+      reserveUsd: 180_000, // TVL-only AMM fallback on $1,000 would falsely estimate ~1.56% (>= 1.5% WARN!)
+      feeTierBps: 25,
+      estimatedBaseApr: 42,
+      buys24h: 1200,
+      sells24h: 1100,
+      fdvUsd: 350_000_000,
+      poolCreatedAt: "2023-01-01T00:00:00Z",
+      geckoTerminalUrl: "https://www.geckoterminal.com/solana/pools/bonk_usdc_pool",
+      jupiterSwapUrl: "https://jup.ag/swap/USDC-BONK",
+      healthScore: 80,
+      healthLabel: "Strong",
+      isSolPaired: false,
+    };
+
+    const bonkOnChain: SolanaMintOnChainIntel = {
+      ...makeRugOnChainIntel(),
+      mint: bonkMint,
+      mintAuthority: null,
+      freezeAuthority: null,
+      top10SupplyPct: 54.2,
+    };
+    const bonkCg: TokenSafetyIntel = {
+      ...makeRugCoinGeckoSafety(),
+      mint: bonkMint,
+      symbol: "BONK",
+      top10HolderPct: 54.2,
+    };
+
+    const bonkEvidence: GatheredEvidence = {
+      pools: [bonkPool],
+      primaryPool: bonkPool,
+      poolsByMint: { [bonkMint]: bonkPool },
+      risk: {
+        mint: bonkMint,
+        poolAddress: bonkPool.address,
+        symbol: "BONK",
+        coingecko: bonkCg,
+        onChain: bonkOnChain,
+        unified: evaluateUnifiedSolanaRisk(bonkOnChain, bonkCg, { jupiterImpactPct: 0.283 }),
+        effectiveTop10Pct: 54.2,
+      },
+      risksByMint: {
+        [bonkMint]: {
+          mint: bonkMint,
+          poolAddress: bonkPool.address,
+          symbol: "BONK",
+          coingecko: bonkCg,
+          onChain: bonkOnChain,
+          unified: evaluateUnifiedSolanaRisk(bonkOnChain, bonkCg, { jupiterImpactPct: 0.283 }),
+          effectiveTop10Pct: 54.2,
+        },
+      },
+      jupiter: {
+        quote: {
+          inputMint: USDC_MINT,
+          outputMint: bonkMint,
+          inAmount: "1000000000",
+          outAmount: "19600000000000",
+          inAmountUi: 1000,
+          outAmountUi: 196_000_000,
+          outputDecimals: 5,
+          amountUsd: 1000,
+          swapUsdValue: 1000,
+          effectivePriceUsd: 0.0000051,
+          priceImpactPct: 0.283,
+          jupiterPriceImpactPct: 0.283,
+          singlePoolImpactPct: 1.56,
+          slippageSavingsPct: 1.277,
+          slippageSavingsUsd: 12.77,
+          slippageBps: 50,
+          routePlan: [],
+          dexLabels: ["Orca", "Raydium"],
+          verdict: "Aggregator Advantage",
+          verdictDetail: "Live Jupiter BONK route 0.283%",
+          source: "jupiter-live",
+          contextSlot: 480_000_123,
+          timeTakenMs: 22,
+        },
+        comparisonCurve: [],
+        fetchedAt: "2026-12-07T00:00:00Z",
+        recommendedSplits: 1,
+      },
+      jupiterByMint: {},
+      volatility: null,
+    };
+
+    // 1. Verdict checklist uses live 0.283% (PASS) -> strictly 1 warning (Top-10 only), NEVER 2 warnings / 1.50%
+    const bonkVerdict = buildVerdictChecklistFromEvidence(bonkEvidence, bonkPool, 1_000, 20);
+    expect(bonkVerdict.level).toBe("caution");
+    expect(bonkVerdict.warnCount).toBe(1);
+    expect(bonkVerdict.failedCount).toBe(0);
+    expect(bonkVerdict.passedCount).toBe(5);
+    expect(bonkVerdict.effectiveSlippagePct).toBeCloseTo(0.283, 3);
+    const slipCheck = bonkVerdict.checks.find((c) => c.id === "slippage");
+    expect(slipCheck?.status).toBe("pass");
+    expect(slipCheck?.labelVi).toBe("Trượt giá thật Jupiter");
+    expect(slipCheck?.detailVi).toContain("0.28%");
+
+    // 2. Quick Verdict spec aligns banner, slippage cost ($2.83), and VI localization (Cắt lỗ:, no "price impact" / "Stop:")
+    const spec = buildQuickVerdictGenUiSpec({
+      pool: bonkPool,
+      evidence: bonkEvidence,
+      capitalUsd: 1_000,
+      stopLossPct: 20,
+      isVi: true,
+    });
+    const audit = verifyGenUiSpecMath(spec, bonkPool);
+    expect(audit.verified, audit.issues.join("; ")).toBe(true);
+    const ev = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(bonkPool));
+    expect(ev.computed.slippageCostUsd).toBeCloseTo(2.83, 2);
+    const alert = spec.widgets.find((w) => w.type === "alert");
+    expect(alert?.type === "alert" && alert.title).toContain("1 lưu ý cần biết");
+    expect(alert?.type === "alert" && alert.message).toContain("0.28%");
+    const chart = spec.widgets.find((w) => w.type === "chart");
+    expect(chart?.type === "chart" && chart.referenceXLabel).toBe("Cắt lỗ");
+    expect(JSON.stringify(spec.widgets)).not.toMatch(/price impact|Stop:|Cắt lỗ:/i);
+
+    // 3. Without a live Jupiter quote, evaluatePreTradeVerdict honestly labels AMM TVL fallback (never "Trượt giá thật Jupiter")
+    const tvlOnlyVerdict = evaluatePreTradeVerdict({
+      baseMint: bonkMint,
+      baseSymbol: "BONK",
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      top10Pct: 54.2,
+      tvlUsd: 180_000,
+      txns24h: 2300,
+      jupiterImpactPct: null,
+      tradeAmountUsd: 1_000,
+    });
+    const tvlSlipCheck = tvlOnlyVerdict.checks.find((c) => c.id === "slippage");
+    expect(tvlSlipCheck?.labelVi).toBe("Ước tính trượt giá AMM");
+    expect(tvlSlipCheck?.detailVi).toContain("chờ báo giá Jupiter");
+
+    // 4. resolveNodeGenUiApp overrides any LLM spec whose slippage contradicts live Jupiter (e.g. 1.50% vs 0.283%)
+    const contradictingLlmSpec = {
+      ...spec,
+      computed: spec.computed?.map((c) =>
+        c.key === "slippageCostUsd" ? { ...c, formula: "entryUsd * 0.015" } : c,
+      ),
+    };
+    const reconciled = resolveNodeGenUiApp(
+      { kind: "genui-app", title: "BONK Verdict", genUiApp: contradictingLlmSpec },
+      "Vào $1,000 BONK có an toàn không?",
+      bonkPool,
+      false,
+      bonkEvidence,
+    )!;
+    const recEv = evaluateGenUiApp(reconciled, undefined, buildGenUiMarketContext(bonkPool));
+    expect(recEv.computed.slippageCostUsd).toBeCloseTo(2.83, 2);
+  });
 });

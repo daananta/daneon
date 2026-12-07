@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   GenUiAppSpecSchema,
   buildGenUiMarketContext,
+  buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
 } from "@/lib/genui-engine";
 import {
@@ -24,7 +25,12 @@ import {
 } from "@/lib/genui/intent";
 import { runAgentGenUi } from "@/lib/agent-genui";
 import { localizeGenUiSpecForLocale } from "@/lib/genui/localize-spec";
-import { extractJsonObject } from "@/lib/genui/llm-planner";
+import {
+  PLANNER_SYSTEM_PROMPT,
+  extractJsonObject,
+  runLlmReActPlanner,
+  sanitizeUserFacingReply,
+} from "@/lib/genui/llm-planner";
 import { materializeActionPlan } from "@/lib/genui/materialize";
 import {
   buildClmmLpVsHodlSpec,
@@ -864,5 +870,366 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
     const backToVi = localizeGenUiSpecForLocale(enSpec, "vi");
     expect(backToVi.badge).toBe("Bàn 3 Chiến Lược · Ngân Sách Lỗ");
     expect(backToVi.notes).toContain("Dữ liệu live CoinGecko Pro");
+  });
+
+  it("fast-paths pure unleveraged asymmetric CLMM LP vs Spot with 0 LLM tokens and respects forceLlmRetry", async () => {
+    poolMetadataCache.set(MOCK_SOL_POOL.address, MOCK_SOL_POOL);
+    const prevKey = process.env.LLM_API_KEY;
+    process.env.LLM_API_KEY = "test-deepseek-key";
+
+    let llmFetchCount = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/chat/completions")) {
+        llmFetchCount += 1;
+        const cleanSpec = buildClmmLpVsHodlSpec({
+          pool: MOCK_SOL_POOL,
+          capitalUsd: 5_000,
+          rangePct: 20,
+          rangeMinPct: -12,
+          rangeMaxPct: 20,
+          horizonDays: 30,
+          isVi: true,
+        });
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content: JSON.stringify({
+                    action: "replace",
+                    reply: "Đã dựng mô hình nạp $5,000 vào pool LP SOL/USDC khung -12% đến +20% trong 30 ngày.",
+                    newNodes: [
+                      {
+                        kind: "genui-app",
+                        title: "CLMM LP SOL/USDC (-12%/+20%)",
+                        poolAddress: MOCK_SOL_POOL.address,
+                        genUiApp: cleanSpec,
+                      },
+                    ],
+                    followUpPrompts: ["Tăng vốn lên $10,000", "Đổi khung ±15%", "Backtest 90 ngày"],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 1500, completion_tokens: 400, total_tokens: 1900 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    try {
+      const scenario2Prompt =
+        "Mô phỏng nạp $5,000 vào pool LP SOL/USDC khung bất đối xứng -12% đến +20% trong 30 ngày, so sánh với giữ Spot";
+
+      const fastRes = await runAgentGenUi({
+        prompt: scenario2Prompt,
+        currentGraph: { nodes: [], edges: [] },
+        activePoolAddress: MOCK_SOL_POOL.address,
+        locale: "vi",
+      });
+
+      expect(llmFetchCount).toBe(0);
+      expect(fastRes.llmCallsUsed).toBe(0);
+      expect(fastRes.llmUsage).toBeNull();
+      expect(fastRes.fallbackNotice?.isFallback).toBe(false);
+      expect(fastRes.fallbackNotice?.reason).toBe("deterministic-fast-path");
+
+      const genUiNode = fastRes.nextGraph.nodes.find((n) => n.kind === "genui-app");
+      expect(genUiNode?.genUiApp).toBeTruthy();
+      const spec = genUiNode!.genUiApp!;
+      const capInput = spec.inputs.find((i) => i.key === "capitalUsd");
+      const lowInput = spec.inputs.find((i) => i.key === "lowerRangePct");
+      const highInput = spec.inputs.find((i) => i.key === "upperRangePct");
+      const daysInput = spec.inputs.find((i) => i.key === "horizonDays");
+      expect(capInput?.defaultValue).toBe(5000);
+      expect(lowInput?.defaultValue).toBe(12);
+      expect(highInput?.defaultValue).toBe(20);
+      expect(daysInput?.defaultValue).toBe(30);
+      // Zero Kamino/borrow/leverage hallucinations
+      expect(spec.inputs.some((i) => /kamino|borrow|ltv|leverage/i.test(i.key))).toBe(false);
+      expect(fastRes.mathAudit?.verified).toBe(true);
+      expect(fastRes.mathAudit?.semanticFidelity?.status).toBe("exact");
+
+      // Escape hatch: forceLlmRetry bypasses the deterministic fast-path and invokes the LLM
+      const retryRes = await runAgentGenUi({
+        prompt: scenario2Prompt,
+        currentGraph: { nodes: [], edges: [] },
+        activePoolAddress: MOCK_SOL_POOL.address,
+        locale: "vi",
+        forceLlmRetry: true,
+      });
+      expect(llmFetchCount).toBeGreaterThanOrEqual(1);
+      expect(retryRes.llmCallsUsed).toBeGreaterThanOrEqual(1);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevKey === undefined) delete process.env.LLM_API_KEY;
+      else process.env.LLM_API_KEY = prevKey;
+    }
+  });
+
+  it("enforces unleveraged LP & user-facing reply hygiene in PLANNER_SYSTEM_PROMPT and sanitizeUserFacingReply", () => {
+    expect(PLANNER_SYSTEM_PROMPT).toContain("UNLEVERAGED LP RULE");
+    expect(PLANNER_SYSTEM_PROMPT).toContain("NEVER emit Kamino, borrow, LTV");
+    expect(PLANNER_SYSTEM_PROMPT).toContain("feedsLpStepId");
+    expect(PLANNER_SYSTEM_PROMPT).toContain("Đã sửa:");
+
+    const cleanedVi = sanitizeUserFacingReply(
+      "Đã sửa: bổ sung feedsLpStepId và fundingSource cho bước nạp LP. Đã dựng mô hình LP SOL/USDC khung -12% đến +20% (price impact 0.28%). Stop: -20%. Spot vs LP rất rõ ràng.",
+      { isVi: true },
+    );
+    expect(cleanedVi).not.toMatch(/Đã sửa|feedsLpStepId|fundingSource|price impact|Stop:|Spot vs/i);
+    expect(cleanedVi).toContain("trượt giá");
+    expect(cleanedVi).toContain("Cắt lỗ:");
+    expect(cleanedVi).toContain("So với Spot");
+    expect(cleanedVi).toContain("SOL/USDC");
+
+    const cleanedEn = sanitizeUserFacingReply(
+      "Fixed: added conditionFormula in executionSteps (AST verifier). Built the 4-step Jito -> Kamino -> Jupiter -> Orca strategy.",
+      { isVi: false },
+    );
+    expect(cleanedEn).not.toMatch(/Fixed:|conditionFormula|executionSteps|AST/i);
+    expect(cleanedEn).toBe("Built the 4-step Jito -> Kamino -> Jupiter -> Orca strategy.");
+
+    const onlyRepairMeta = sanitizeUserFacingReply(
+      "Đã sửa: cập nhật feedsLpStepId cho executionSteps.",
+      { isVi: true, fallbackTitle: "CLMM LP SOL/USDC" },
+    );
+    expect(onlyRepairMeta).not.toMatch(/Đã sửa|feedsLpStepId|executionSteps/i);
+    expect(onlyRepairMeta).toContain("CLMM LP SOL/USDC");
+  });
+
+  it("rejects Kamino leverage hallucination on unleveraged LP in runLlmReActPlanner and sanitizes repair notes from reply", async () => {
+    const kaminoHallucination = buildLeverageLpCashflowFallbackSpec(MOCK_SOL_POOL, true);
+    const cleanClmmSpec = buildClmmLpVsHodlSpec({
+      pool: MOCK_SOL_POOL,
+      capitalUsd: 5_000,
+      rangePct: 20,
+      rangeMinPct: -12,
+      rangeMaxPct: 20,
+      horizonDays: 30,
+      isVi: true,
+    });
+
+    let callIdx = 0;
+    const seenUserMessages: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      callIdx += 1;
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const lastUser = [...(body.messages ?? [])].reverse().find((m) => m.role === "user");
+      if (lastUser?.content) seenUserMessages.push(lastUser.content);
+
+      const planPayload =
+        callIdx === 1
+          ? {
+              action: "replace",
+              reply: "Mô hình vay Kamino 2x + LP SOL/USDC.",
+              newNodes: [
+                {
+                  kind: "genui-app",
+                  title: "Kamino Borrow + LP",
+                  poolAddress: MOCK_SOL_POOL.address,
+                  genUiApp: kaminoHallucination,
+                },
+              ],
+              followUpPrompts: ["Đổi vốn", "Đổi khung", "Backtest"],
+            }
+          : {
+              action: "replace",
+              reply:
+                "Đã sửa: bỏ đòn bẩy Kamino và bổ sung feedsLpStepId. Đã dựng mô hình LP SOL/USDC khung -12% đến +20% trong 30 ngày.",
+              newNodes: [
+                {
+                  kind: "genui-app",
+                  title: "CLMM LP SOL/USDC (-12%/+20%)",
+                  poolAddress: MOCK_SOL_POOL.address,
+                  genUiApp: cleanClmmSpec,
+                },
+              ],
+              followUpPrompts: ["Tăng vốn $10,000", "Mở rộng ±25%", "Backtest 90d"],
+            };
+
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: JSON.stringify(planPayload) },
+            },
+          ],
+          usage: { prompt_tokens: 1200, completion_tokens: 350, total_tokens: 1550 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    try {
+      const runner = new AgentToolRunner(undefined, "test-kamino-guard", "vi");
+      runner.evidence.primaryPool = MOCK_SOL_POOL;
+      runner.evidence.pools = [MOCK_SOL_POOL];
+
+      const res = await runLlmReActPlanner({
+        prompt:
+          "Mô phỏng nạp $5,000 vào pool LP SOL/USDC khung bất đối xứng -12% đến +20% trong 30 ngày, so sánh với giữ Spot",
+        currentGraph: { nodes: [], edges: [] },
+        effectivePoolAddr: MOCK_SOL_POOL.address,
+        activePoolMeta: MOCK_SOL_POOL,
+        resolvedBoardPools: [MOCK_SOL_POOL],
+        conversationHistory: [],
+        runner,
+        overrides: { capitalUsd: 5_000, rangeMinPct: -12, rangeMaxPct: 20, horizonDays: 30 },
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: "test-key",
+        model: "deepseek-chat",
+        isThinkingDisabled: true,
+      });
+
+      expect(callIdx).toBe(2);
+      expect(seenUserMessages[1]).toContain("MODEL CORRECTION");
+      expect(seenUserMessages[1]).toContain("NEVER emit Kamino");
+      expect(res.plan).not.toBeNull();
+      expect(res.plan!.reply).not.toMatch(/Đã sửa|feedsLpStepId/i);
+      expect(res.plan!.reply).toContain("LP SOL/USDC");
+      expect(res.mathAudit?.verified).toBe(true);
+      expect(res.semanticFidelity?.status).toBe("exact");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("unifies live Jupiter priceImpactPct (0.283%) across Scenario 4 BONK Pre-Trade Verdict checklist, alert, KPI, and reply with 0 LLM tokens", async () => {
+    const bonkPool: SolanaPool = {
+      ...MOCK_SOL_POOL,
+      address: "pool_bonk_usdc_test",
+      name: "BONK / USDC",
+      baseSymbol: "BONK",
+      quoteSymbol: "USDC",
+      baseMint: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      priceUsd: 0.0000185,
+      reserveUsd: 185_000, // Deliberately in the ~1.50% single-pool TVL zone to prove live Jupiter 0.283% wins!
+      volume24hUsd: 4_200_000,
+      buys24h: 1_500,
+      sells24h: 1_200,
+      feeTierBps: 25,
+    };
+    poolMetadataCache.set(bonkPool.address, bonkPool);
+
+    const prevKey = process.env.LLM_API_KEY;
+    process.env.LLM_API_KEY = "test-deepseek-key";
+
+    let llmFetchCount = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/chat/completions")) {
+        llmFetchCount += 1;
+        return new Response(JSON.stringify({}), { status: 500 });
+      }
+      if (url.includes("lite-api.jup.ag/swap/v1/quote")) {
+        return new Response(
+          JSON.stringify({
+            inputMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            outputMint: bonkPool.baseMint,
+            inAmount: "1000000000",
+            outAmount: "5405405405405",
+            priceImpactPct: "0.00283",
+            slippageBps: 50,
+            swapUsdValue: "997.17",
+            routePlan: [
+              {
+                percent: 100,
+                swapInfo: {
+                  ammKey: "amm_bonk",
+                  label: "Orca",
+                  inputMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                  outputMint: bonkPool.baseMint,
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("mainnet-beta.solana.com") || url.includes("rpc")) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              context: { slot: 310_000_000 },
+              value: {
+                owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                data: {
+                  program: "spl-token",
+                  parsed: {
+                    type: "mint",
+                    info: {
+                      decimals: 5,
+                      supply: "9000000000000000000",
+                      isInitialized: true,
+                      mintAuthority: null,
+                      freezeAuthority: null,
+                    },
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ data: null }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    try {
+      const res = await runAgentGenUi({
+        prompt: "Vào $1,000 BONK ngay lúc này có an toàn không?",
+        currentGraph: { nodes: [], edges: [] },
+        activePoolAddress: bonkPool.address,
+        locale: "vi",
+      });
+
+      expect(llmFetchCount).toBe(0);
+      expect(res.llmCallsUsed).toBe(0);
+      expect(res.verdictChecklist).not.toBeNull();
+      const slipCheck = res.verdictChecklist!.checks.find((c) => c.id === "slippage");
+      expect(slipCheck?.status).toBe("pass");
+      expect(res.verdictChecklist!.effectiveSlippagePct).toBeCloseTo(0.283, 3);
+      expect(slipCheck?.detailVi).toContain("0.28%");
+      expect(slipCheck?.detailVi).not.toContain("1.50%");
+
+      // Alert banner warning count matches verdictChecklist warning count & chat summary
+      const genUiNode = res.nextGraph.nodes.find((n) => n.kind === "genui-app");
+      expect(genUiNode?.genUiApp).toBeTruthy();
+      const alertWidget = genUiNode!.genUiApp!.widgets.find((w) => w.type === "alert");
+      expect(alertWidget?.type).toBe("alert");
+      if (alertWidget?.type === "alert") {
+        expect(alertWidget.title).toContain(
+          res.verdictChecklist!.warnCount === 0
+            ? "AN TOÀN"
+            : `${res.verdictChecklist!.warnCount} lưu ý`,
+        );
+        expect(res.reply).toContain(alertWidget.title);
+      }
+
+      // Live slippage KPI reflects 0.283% ($2.83 on $1,000), NOT 1.50% ($15)
+      const evaluated = evaluateGenUiApp(
+        genUiNode!.genUiApp!,
+        undefined,
+        buildGenUiMarketContext(bonkPool),
+      );
+      expect(evaluated.computed.slippageCostUsd).toBeCloseTo(2.83, 2);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevKey === undefined) delete process.env.LLM_API_KEY;
+      else process.env.LLM_API_KEY = prevKey;
+    }
   });
 });

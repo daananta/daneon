@@ -432,7 +432,7 @@ export function buildWalletPortfolioStressSpec(
           { label: isVi ? "Giá SOL" : "SOL Price", formula: "simPrice", format: "price" },
           { label: isVi ? "Lãi/Lỗ có phòng vệ" : "Hedged PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
           { label: isVi ? "Lãi/Lỗ (VND)" : "PnL (VND)", formula: "netPnlVnd", format: "vnd", highlightNegative: true },
-          { label: isVi ? "Tiết kiệm vs Spot" : "Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed" },
+          { label: isVi ? "Tiết kiệm so với Spot" : "Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed" },
         ],
       },
       {
@@ -487,7 +487,9 @@ export function buildClmmLpVsHodlSpec(
       ? Math.round(capitalUsd)
       : 5_000;
   const maxCap = Math.max(50_000, Math.ceil((rawCap * 4) / 500) * 500);
-  const capDefault = Math.round(clamp(rawCap, 500, maxCap) / 500) * 500;
+  const capDefault = clamp(rawCap, 500, maxCap);
+  const capStep =
+    capDefault % 500 === 0 ? 500 : capDefault % 100 === 0 ? 100 : 50;
 
   const hasAsymmetricRange =
     rangeMinPct !== undefined &&
@@ -507,9 +509,22 @@ export function buildClmmLpVsHodlSpec(
 
   const rawRange =
     rangePct !== undefined && Number.isFinite(rangePct)
-      ? Math.round(clamp(Math.abs(rangePct), 5, 80) / 5) * 5
+      ? Math.round(clamp(Math.abs(rangePct), 5, 80))
       : 15;
   const rangeDefault = clamp(rawRange, 5, 80);
+
+  const dexText = `${pool?.dexId ?? ""} ${pool?.dexName ?? ""}`.toLowerCase();
+  const lpProtocol: "orca" | "raydium" | "meteora" = dexText.includes("raydium")
+    ? "raydium"
+    : dexText.includes("meteora")
+      ? "meteora"
+      : "orca";
+  const lpDexLabel =
+    lpProtocol === "raydium"
+      ? "Raydium CLMM"
+      : lpProtocol === "meteora"
+        ? "Meteora DLMM"
+        : "Orca Whirlpool";
 
   const daysDefault =
     horizonDays !== undefined && Number.isFinite(horizonDays)
@@ -568,10 +583,12 @@ export function buildClmmLpVsHodlSpec(
 
   const spec: GenUiAppSpec = {
     version: "1.0",
-    badge: isVi ? `CLMM LP vs Spot · ${sym}/${quoteSym}` : `CLMM LP vs Spot · ${sym}/${quoteSym}`,
+    badge: isVi
+      ? `CLMM LP so với Spot · ${sym}/${quoteSym}`
+      : `CLMM LP vs Spot · ${sym}/${quoteSym}`,
     subtitle: isVi
-      ? `Mô phỏng thanh khoản tập trung ${sym}/${quoteSym}: Impermanent Loss V3 chính xác, phí LP mượt theo biên độ & so sánh Spot/HODL`
-      : `Concentrated ${sym}/${quoteSym} liquidity model: exact Uniswap V3/Orca IL, smooth monotonic fee curve & Spot/HODL comparison`,
+      ? `Mô phỏng thanh khoản tập trung ${sym}/${quoteSym} không đòn bẩy: Impermanent Loss V3 chính xác, phí LP mượt theo biên độ & so sánh Spot/HODL`
+      : `Unleveraged concentrated ${sym}/${quoteSym} liquidity model: exact Uniswap V3/Orca IL, smooth monotonic fee curve & Spot/HODL comparison`,
     inputs: [
       {
         key: "capitalUsd",
@@ -579,7 +596,7 @@ export function buildClmmLpVsHodlSpec(
         kind: "slider",
         min: 500,
         max: maxCap,
-        step: 500,
+        step: capStep,
         defaultValue: capDefault,
         unit: "$",
       },
@@ -698,40 +715,58 @@ export function buildClmmLpVsHodlSpec(
         title: isVi ? "Tóm tắt vị thế LP" : "LP Position Summary",
         items: [
           {
-            label: isVi ? "Phí LP dự kiến" : "Est. LP Fees",
-            formula: "lpFeesUsd",
-            format: "usd",
-            positiveWhen: "gt0",
-          },
-          {
             label: isVi ? "Lãi/Lỗ ròng LP" : "LP Net PnL",
             formula: "lpNetPnlUsd",
             format: "usd_signed",
             positiveWhen: "gt0",
+            subtitle: isVi ? "Gồm biến động giá, phí & IL" : "Price move, fees & IL",
+          },
+          {
+            label: isVi ? "Phí LP dự kiến" : "Est. LP Fees",
+            formula: "lpFeesUsd",
+            format: "usd",
+            positiveWhen: "gt0",
+            subtitle: isVi ? "Theo khung giá & kỳ hạn" : "Range & horizon accrual",
           },
           {
             label: "Impermanent Loss (%)",
             formula: "ilPct",
             format: "pct_signed",
             positiveWhen: "gt0",
+            subtitle: isVi ? "Tổn thất vô thường V3" : "Exact V3 divergence loss",
           },
           {
             label: isVi ? "APR hiệu dụng" : "Effective APR",
             formula: "effAprPct",
             format: "pct",
             positiveWhen: "gt0",
-          },
-          {
-            label: isVi ? "LP so với HODL" : "LP vs HODL",
-            formula: "lpVsHodlUsd",
-            format: "usd_signed",
-            positiveWhen: "gt0",
+            subtitle: isVi ? "Hệ số tập trung CLMM" : "CLMM concentration APR",
           },
           {
             label: isVi ? "Giá sàn khung (Pa)" : "Lower Bound (Pa)",
             formula: "pa",
             format: "price",
             positiveWhen: "neutral",
+            subtitle: hasAsymmetricRange
+              ? isVi
+                ? "Cận dưới bất đối xứng"
+                : "Asymmetric floor"
+              : isVi
+                ? "Cận dưới tích phí"
+                : "Active fee floor",
+          },
+          {
+            label: isVi ? "Giá trần khung (Pb)" : "Upper Bound (Pb)",
+            formula: "pb",
+            format: "price",
+            positiveWhen: "neutral",
+            subtitle: hasAsymmetricRange
+              ? isVi
+                ? "Cận trên bất đối xứng"
+                : "Asymmetric ceiling"
+              : isVi
+                ? "Cận trên tích phí"
+                : "Active fee ceiling",
           },
         ],
       },
@@ -802,7 +837,7 @@ export function buildClmmLpVsHodlSpec(
             highlightNegative: true,
           },
           {
-            label: isVi ? "vs Spot" : "vs Spot",
+            label: isVi ? "So với Spot" : "vs Spot",
             formula: "lpTotalUsd - spot100Usd",
             format: "usd_signed",
             highlightNegative: true,
@@ -811,7 +846,9 @@ export function buildClmmLpVsHodlSpec(
       },
       {
         type: "chart",
-        title: isVi ? `Lãi/Lỗ ròng: LP + Phí vs Mua Spot ${sym}` : `Net PnL: LP + Fees vs Spot ${sym}`,
+        title: isVi
+          ? `Lãi/Lỗ ròng: LP + Phí so với Mua Spot ${sym}`
+          : `Net PnL: LP + Fees vs Spot ${sym}`,
         chartType: "area",
         xVar: "shockPct",
         xMin: -40,
@@ -865,6 +902,53 @@ export function buildClmmLpVsHodlSpec(
         ],
       },
     ],
+    executionSteps: [
+      {
+        id: "step_prep_base",
+        protocol: "jupiter",
+        action: "swap",
+        title: isVi
+          ? `Đổi ${quoteSym} → ${sym} đúng tỷ lệ V3 (Jupiter)`
+          : `Swap ${quoteSym} → ${sym} at Exact V3 Ratio (Jupiter)`,
+        subtitle: isVi
+          ? `Mua đúng phần ${sym} cần ghép cặp theo khung giá CLMM, giữ phần ${quoteSym} còn lại để nạp LP`
+          : `Acquire the exact ${sym} leg required by your CLMM bounds, keeping the remaining ${quoteSym} for LP pairing`,
+        inputSymbol: quoteSym,
+        outputSymbol: sym,
+        amountFormula: "baseEntryUsd",
+        fundingSource: "lp-prep",
+        feedsLpStepId: "step_clmm_lp",
+        ...(pool?.baseMint ? { outputMint: pool.baseMint } : {}),
+        ...(pool?.address ? { poolAddress: pool.address } : {}),
+      },
+      {
+        id: "step_clmm_lp",
+        protocol: lpProtocol,
+        action: "lp",
+        title: isVi
+          ? `Nạp thanh khoản ${sym}/${quoteSym} (${lpDexLabel})`
+          : `Deposit ${sym}/${quoteSym} Liquidity (${lpDexLabel})`,
+        subtitle: hasAsymmetricRange
+          ? isVi
+            ? `Ghép cặp ${sym} + ${quoteSym} không đòn bẩy vào khung bất đối xứng`
+            : `Pair unleveraged ${sym} + ${quoteSym} inside your asymmetric CLMM bounds`
+          : isVi
+            ? `Ghép cặp ${sym} + ${quoteSym} không đòn bẩy vào khung giá CLMM`
+            : `Pair unleveraged ${sym} + ${quoteSym} inside your concentrated CLMM bounds`,
+        inputSymbol: sym,
+        secondaryInputSymbol: quoteSym,
+        outputSymbol: sym,
+        amountFormula: "capitalUsd",
+        rangeLowFormula: hasAsymmetricRange ? "lowerRangePct" : "rangePct",
+        rangeHighFormula: hasAsymmetricRange ? "upperRangePct" : "rangePct",
+        dependsOnStepId: "step_prep_base",
+        fundingSource: "wallet",
+        ...(pool?.baseMint
+          ? { inputMint: pool.baseMint, outputMint: pool.baseMint }
+          : {}),
+        ...(pool?.address ? { poolAddress: pool.address } : {}),
+      },
+    ],
     notes: isVi
       ? "Công thức Uniswap V3 / Orca Whirlpool hai phía không đòn bẩy; APR hiệu dụng chuẩn hóa theo khung ±20% và bão hòa mượt đơn điệu (<260%) để mọi mức mở rộng khung giá đều giảm APR và IL đúng kinh tế học CLMM."
       : "Unleveraged closed-form two-sided Uniswap V3 / Orca Whirlpool model; effective APR normalized to ±20% benchmark with smooth monotonic hyperbolic saturation (<260%) so widening bounds always lowers both APR and IL.",
@@ -888,26 +972,38 @@ export function buildVerdictChecklistFromEvidence(
   tradeAmountUsd?: number,
   stopLossPct = 20,
 ): PreTradeVerdictSummary {
-  const initialPool = evidence?.primaryPool ?? pool ?? null;
-  const targetMint = initialPool?.baseMint ?? evidence?.risk?.mint ?? null;
+  const poolMint = pool?.baseMint?.trim() || null;
+  const primaryMint = evidence?.primaryPool?.baseMint?.trim() || null;
+  const poolHasDedicatedEvidence = Boolean(
+    poolMint &&
+      (evidence?.risksByMint?.[poolMint] || evidence?.jupiterByMint?.[poolMint]),
+  );
+  const initialPool =
+    pool && (!primaryMint || (poolMint !== primaryMint && poolHasDedicatedEvidence))
+      ? pool
+      : (evidence?.primaryPool ?? pool ?? null);
+  const targetMint =
+    (initialPool?.baseMint ?? evidence?.risk?.mint ?? "").trim() || null;
 
   // Strictly match risk & pool by mint address so multi-token comparisons NEVER mix Token A's symbol with Token B's mint
   const risk =
     (targetMint ? evidence?.risksByMint?.[targetMint] : undefined) ??
-    (evidence?.risk && (!targetMint || evidence.risk.mint === targetMint)
+    (evidence?.risk && (!targetMint || evidence.risk.mint.trim() === targetMint)
       ? evidence.risk
       : null);
   const resolvedPool =
     initialPool ??
-    (risk?.mint ? evidence?.poolsByMint?.[risk.mint] : undefined) ??
+    (risk?.mint ? evidence?.poolsByMint?.[risk.mint.trim()] : undefined) ??
     null;
 
   const rawJup =
     (targetMint ? evidence?.jupiterByMint?.[targetMint]?.quote : undefined) ??
-    evidence?.jupiter?.quote ??
-    null;
+    (evidence?.jupiter?.quote &&
+    (!targetMint || evidence.jupiter.quote.outputMint.trim() === targetMint)
+      ? evidence.jupiter.quote
+      : null);
   const jup =
-    rawJup && (!targetMint || rawJup.outputMint === targetMint) ? rawJup : null;
+    rawJup && (!targetMint || rawJup.outputMint.trim() === targetMint) ? rawJup : null;
 
   const mintAuthorityActive = risk
     ? risk.onChain.ok
@@ -982,13 +1078,14 @@ export interface BuildQuickVerdictGenUiOptions {
   pool: SolanaPool | null;
   evidence?: GatheredEvidence;
   capitalUsd?: number;
+  stopLossPct?: number;
   isVi?: boolean;
 }
 
 export function buildQuickVerdictGenUiSpec(
   options: BuildQuickVerdictGenUiOptions,
 ): GenUiAppSpec {
-  const { pool, evidence, capitalUsd, isVi = true } = options;
+  const { pool, evidence, capitalUsd, stopLossPct = 20, isVi = true } = options;
   const resolvedPool = evidence?.primaryPool ?? pool ?? null;
   const sym = resolvedPool?.baseSymbol ?? evidence?.risk?.symbol ?? "SOL";
 
@@ -999,15 +1096,21 @@ export function buildQuickVerdictGenUiSpec(
   const maxEntry = Math.max(25_000, Math.ceil((rawEntry * 4) / 1_000) * 1_000);
   const entryDefault = clamp(rawEntry, 100, maxEntry);
   const entryStep = entryDefault % 100 === 0 ? 100 : entryDefault % 50 === 0 ? 50 : 10;
+  const slDefault = clamp(Math.round(stopLossPct), 2, 50);
 
-  const verdict = buildVerdictChecklistFromEvidence(evidence, resolvedPool, entryDefault, 20);
+  const verdict = buildVerdictChecklistFromEvidence(
+    evidence,
+    resolvedPool,
+    entryDefault,
+    slDefault,
+  );
   const tvlUsd = resolvedPool?.reserveUsd ?? 0;
 
   // Resolve target-mint-isolated Jupiter quote & Token-2022 transfer fee consistently with checklist
-  const targetMint = resolvedPool?.baseMint ?? evidence?.risk?.mint ?? "";
+  const targetMint = (resolvedPool?.baseMint ?? evidence?.risk?.mint ?? "").trim();
   const matchedRisk =
     (targetMint ? evidence?.risksByMint?.[targetMint] : undefined) ??
-    (evidence?.risk && (!targetMint || evidence.risk.mint === targetMint)
+    (evidence?.risk && (!targetMint || evidence.risk.mint.trim() === targetMint)
       ? evidence.risk
       : null);
   const transferFeeBps =
@@ -1019,7 +1122,7 @@ export function buildQuickVerdictGenUiSpec(
   const targetJupQuote =
     (targetMint ? evidence?.jupiterByMint?.[targetMint]?.quote : undefined) ??
     (evidence?.jupiter?.quote &&
-    (!targetMint || evidence.jupiter.quote.outputMint === targetMint)
+    (!targetMint || evidence.jupiter.quote.outputMint.trim() === targetMint)
       ? evidence.jupiter.quote
       : null);
   const hasLiveJupiterImpact =
@@ -1088,7 +1191,7 @@ export function buildQuickVerdictGenUiSpec(
         min: 2,
         max: 50,
         step: 1,
-        defaultValue: 20,
+        defaultValue: slDefault,
         unit: "%",
       },
       {
@@ -1181,7 +1284,7 @@ export function buildQuickVerdictGenUiSpec(
         xFormat: "pct_signed",
         yFormat: "usd_signed",
         referenceXFormula: "-stopLossPct",
-        referenceXLabel: "SL",
+        referenceXLabel: isVi ? "Cắt lỗ" : "Stop",
         zeroLine: true,
         series: [
           {
@@ -2060,9 +2163,21 @@ export function attachHistoricalBacktestIfAvailable(
   pool?: SolanaPool | null,
   isVi = true,
 ): GenUiAppSpec {
+  const existingBtIdx = spec.widgets.findIndex((w) => w.type === "historical-backtest");
+  if (existingBtIdx >= 0) {
+    // Ensure historical-backtest sits ABOVE scenario-table (directly after kpi-grid) for above-the-fold visibility on 1440×900
+    const firstTableIdx = spec.widgets.findIndex((w) => w.type === "scenario-table");
+    if (firstTableIdx >= 0 && existingBtIdx > firstTableIdx) {
+      const nextWidgets = [...spec.widgets];
+      const [btWidget] = nextWidgets.splice(existingBtIdx, 1);
+      const kpiIdx = nextWidgets.findIndex((w) => w.type === "kpi-grid");
+      nextWidgets.splice(kpiIdx >= 0 ? kpiIdx + 1 : 0, 0, btWidget);
+      return { ...spec, widgets: nextWidgets };
+    }
+    return spec;
+  }
   const candles = evidence?.ohlcvCandles;
   if (!candles || candles.length < 3) return spec;
-  if (spec.widgets.some((w) => w.type === "historical-backtest")) return spec;
   if (spec.widgets.length >= 12) return spec;
 
   const sym = pool?.baseSymbol ?? evidence?.primaryPool?.baseSymbol ?? "SOL";
@@ -2973,7 +3088,13 @@ export function resolveNodeGenUiApp(
     // Hard truth guard: for Quick Verdict prompts, NEVER ship an LLM spec whose alert contradicts
     // the exact 6-check deterministic preTradeVerdict (level, count, or legacy /100 score)!
     if (isQuickVerdictPrompt(prompt) && evidence && (evidence.risk || evidence.jupiter)) {
-      const truthVerdict = buildVerdictChecklistFromEvidence(evidence, pool);
+      const verdictOverrides = intentCtx?.overrides ?? extractParamOverrides(prompt);
+      const truthVerdict = buildVerdictChecklistFromEvidence(
+        evidence,
+        pool,
+        verdictOverrides.capitalUsd,
+        20,
+      );
       const expectedSeverity: "danger" | "warning" | "ok" =
         truthVerdict.level === "danger"
           ? "danger"
@@ -2995,28 +3116,76 @@ export function resolveNodeGenUiApp(
       const specFormulaStr = JSON.stringify(normalized.computed ?? []) + JSON.stringify(normalized.widgets);
       const missesSevereSlippage =
         realSlip >= 10 && !specFormulaStr.includes(String(Math.floor(realSlip)));
+      const hasLiveJup =
+        evidence.jupiter?.quote.source === "jupiter-live" ||
+        Boolean(
+          pool?.baseMint &&
+            evidence.jupiterByMint?.[pool.baseMint]?.quote.source === "jupiter-live",
+        );
+      const evalVerdictSpec = evaluateGenUiApp(
+        normalized,
+        undefined,
+        buildGenUiMarketContext(pool),
+      );
+      const entryUsdEval =
+        evalVerdictSpec.scope.entryUsd ??
+        evalVerdictSpec.scope.capitalUsd ??
+        verdictOverrides.capitalUsd ??
+        0;
+      const specSlipUsd =
+        evalVerdictSpec.computed.slippageCostUsd ??
+        evalVerdictSpec.computed.slippageUsd ??
+        null;
+      const impliedSpecSlipPct =
+        entryUsdEval > 0 && specSlipUsd !== null && Number.isFinite(specSlipUsd)
+          ? (Math.abs(specSlipUsd) / entryUsdEval) * 100
+          : null;
+      const contradictsLiveJupiterSlippage =
+        hasLiveJup &&
+        impliedSpecSlipPct !== null &&
+        Math.abs(impliedSpecSlipPct - realSlip) > 0.5;
 
-      if (hasConflictingAlerts || hasGauge || missesSevereSlippage || hasLegacyOutOf100) {
-        const overrides = intentCtx?.overrides ?? extractParamOverrides(prompt);
+      if (
+        hasConflictingAlerts ||
+        hasGauge ||
+        missesSevereSlippage ||
+        hasLegacyOutOf100 ||
+        contradictsLiveJupiterSlippage
+      ) {
         return buildQuickVerdictGenUiSpec({
           pool,
           evidence,
-          capitalUsd: overrides.capitalUsd,
+          capitalUsd: verdictOverrides.capitalUsd,
           isVi,
         });
       }
 
       // Sync the single alert widget's title verbatim to the exact 6-check checklist count
-      // so the Micro-App banner can NEVER disagree with the Swap Risk Guard or AI chat summary (e.g. 5 vs 4).
-      normalized.widgets = normalized.widgets.map((w) =>
-        w.type === "alert"
-          ? {
-              ...w,
-              severity: expectedSeverity,
-              title: canonicalHeadline,
-            }
-          : w,
-      );
+      // and localize any stray English "price impact" / "Stop:" in VI mode.
+      normalized.widgets = normalized.widgets.map((w) => {
+        if (w.type === "alert") {
+          return {
+            ...w,
+            severity: expectedSeverity,
+            title: canonicalHeadline,
+            message: isVi
+              ? w.message
+                  .replace(/\bprice impact\b/gi, "trượt giá")
+                  .replace(/\bStop:\s*/gi, "Cắt lỗ: ")
+              : w.message,
+          };
+        }
+        if (w.type === "chart" && w.referenceXLabel) {
+          const baseRef = isVi
+            ? w.referenceXLabel.replace(/^Stop:?$/i, "Cắt lỗ")
+            : w.referenceXLabel;
+          return {
+            ...w,
+            referenceXLabel: baseRef.replace(/:+\s*$/, ""),
+          };
+        }
+        return w;
+      });
     }
 
     if (isUnleveragedLpVsHodlPrompt(prompt)) {

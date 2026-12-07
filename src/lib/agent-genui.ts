@@ -34,6 +34,7 @@ import {
   isMultiBranchAllocationPrompt,
   isMultiPoolStrategyPrompt,
   isMultiProtocolChainPrompt,
+  isPureUnleveragedClmmLp,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
@@ -251,8 +252,9 @@ export async function runAgentGenUi(
       (runner.evidence.risk || runner.evidence.jupiter
         ? buildVerdictChecklistFromEvidence(
             runner.evidence,
-            activePoolMeta,
-            overrides.capitalUsd,
+            runner.evidence.primaryPool ?? activePoolMeta,
+            overrides.capitalUsd ?? runner.evidence.jupiter?.quote.amountUsd,
+            20,
           )
         : null);
     return {
@@ -537,17 +539,22 @@ export async function runAgentGenUi(
 
     const sym = pool?.baseSymbol ?? mentioned ?? "SOL";
     const quoteSym = pool?.quoteSymbol ?? "USDC";
-    const rangePct =
-      overrides.rangeMaxPct ??
-      (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
-      15;
+    const backtestLower =
+      intentCtx.params.lpRangeLowerPct ??
+      intentCtx.params.lpRange?.lowerPct ??
+      (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined);
+    const backtestUpper =
+      intentCtx.params.lpRangeUpperPct ??
+      intentCtx.params.lpRange?.upperPct ??
+      (overrides.rangeMaxPct !== undefined ? Math.abs(overrides.rangeMaxPct) : undefined);
+    const rangePct = backtestUpper ?? backtestLower ?? 15;
     const spec = buildClmmLpVsHodlSpec({
       pool,
       capitalUsd,
       rangePct,
-      rangeMinPct: overrides.rangeMinPct,
-      rangeMaxPct: overrides.rangeMaxPct,
-      horizonDays: overrides.horizonDays ?? 90,
+      rangeMinPct: backtestLower !== undefined ? -Math.abs(backtestLower) : overrides.rangeMinPct,
+      rangeMaxPct: backtestUpper !== undefined ? Math.abs(backtestUpper) : overrides.rangeMaxPct,
+      horizonDays: intentCtx.params.horizonDays ?? overrides.horizonDays ?? 90,
       isVi,
       candles90d: runner.evidence.ohlcvCandles,
       ohlcvSource: runner.evidence.ohlcvSource,
@@ -589,12 +596,285 @@ export async function runAgentGenUi(
       evidence: runner.evidence,
       prompt,
       overrides,
+      intentCtx,
       plannerSource: "local",
       toolTrace: runner.trace,
       isVi,
     });
     return finalize(materialized, 0);
   }
+
+  const resolveFastPathTargetPool = async (
+    targetSymbol: string | null | undefined,
+  ): Promise<SolanaPool | null> => {
+    const cleanSym = targetSymbol?.trim() || null;
+    const upper = cleanSym?.toUpperCase() ?? null;
+    let pool: SolanaPool | null = activePoolMeta;
+    if (upper && (!pool || pool.baseSymbol.toUpperCase() !== upper)) {
+      const existingMatch =
+        runner.evidence.pools.find((p) => p.baseSymbol.toUpperCase() === upper) ??
+        resolvedBoardPools.find((p) => p.baseSymbol.toUpperCase() === upper) ??
+        null;
+      if (existingMatch) {
+        pool = existingMatch;
+      } else {
+        await runner.searchCoinGeckoPools({ query: cleanSym! });
+        pool =
+          runner.evidence.pools.find((p) => p.baseSymbol.toUpperCase() === upper) ??
+          runner.evidence.primaryPool ??
+          pool;
+      }
+    } else if (!pool) {
+      await runner.searchCoinGeckoPools({ query: "SOL" });
+      pool = runner.evidence.primaryPool ?? null;
+    }
+    if (pool) {
+      runner.evidence.primaryPool = pool;
+      if (!runner.evidence.pools.some((p) => p.address === pool!.address)) {
+        runner.evidence.pools = [pool, ...runner.evidence.pools];
+      }
+      if (!runner.evidence.poolsByMint) runner.evidence.poolsByMint = {};
+      if (pool.baseMint && !runner.evidence.poolsByMint[pool.baseMint]) {
+        runner.evidence.poolsByMint[pool.baseMint] = pool;
+      }
+    }
+    return pool;
+  };
+
+  const resolveQuickVerdictCapitalUsd = (): number => {
+    const demoUsdc =
+      demoPortfolio?.holdings.find((h) => h.symbol.toUpperCase() === "USDC")?.valueUsd ?? 0;
+    const balanceAwareDefault =
+      demoPortfolio && demoPortfolio.totalValueUsd > 0 && demoPortfolio.totalValueUsd <= 1_500
+        ? Math.max(
+            100,
+            Math.min(
+              500,
+              Math.round((Math.max(demoUsdc, 200) * 0.25) / 50) * 50 || 200,
+            ),
+          )
+        : 2_000;
+    return intentCtx.params.capital.resolvedUsd ?? overrides.capitalUsd ?? balanceAwareDefault;
+  };
+
+  const groundQuickVerdictEvidence = async (): Promise<{
+    pool: SolanaPool | null;
+    capitalUsd: number;
+    mentioned: string | null;
+  }> => {
+    const mentioned = intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
+    const pool = await resolveFastPathTargetPool(mentioned);
+    const capitalUsd = resolveQuickVerdictCapitalUsd();
+    if (pool) {
+      const hasMatchingRisk = Boolean(
+        runner.evidence.risksByMint?.[pool.baseMint] ||
+          (runner.evidence.risk && runner.evidence.risk.mint === pool.baseMint),
+      );
+      const existingJup =
+        runner.evidence.jupiterByMint?.[pool.baseMint] ??
+        (runner.evidence.jupiter?.quote.outputMint === pool.baseMint
+          ? runner.evidence.jupiter
+          : null);
+      const hasMatchingJupiter = Boolean(
+        existingJup && Math.abs(existingJup.quote.amountUsd - capitalUsd) <= 1,
+      );
+      await Promise.all([
+        hasMatchingRisk
+          ? Promise.resolve(null)
+          : runner.inspectTokenAndOnChainRisk({
+              mint: pool.baseMint,
+              poolAddress: pool.address,
+              symbol: pool.baseSymbol,
+            }),
+        hasMatchingJupiter
+          ? Promise.resolve(null)
+          : runner.checkJupiterExecution({
+              outputMint: pool.baseMint,
+              amountUsd: capitalUsd,
+              poolReserveUsd: pool.reserveUsd,
+              feeBps: pool.feeTierBps,
+            }),
+        runner.evidence.volatility?.poolAddress === pool.address
+          ? Promise.resolve(null)
+          : runner.analyzeOhlcvVolatility90d({
+              poolAddress: pool.address,
+              spotPrice: pool.priceUsd,
+              capitalUsd,
+            }),
+      ]);
+    }
+    return { pool, capitalUsd, mentioned };
+  };
+
+  const executeQuickVerdictPlan = async (
+    llmCallsUsed: number,
+    fallbackNotice?: FallbackNotice | null,
+    llmUsage: LlmUsageTelemetry | null = null,
+  ): Promise<AgentGenUiResponse> => {
+    const isVi = resolvedIsVi;
+    const { pool, capitalUsd, mentioned } = await groundQuickVerdictEvidence();
+    const sym = pool?.baseSymbol ?? mentioned ?? "SOL";
+    // Unified stopLossPct=20 and exact live Jupiter priceImpactPct across verdict, alert banner, KPI & chat summary
+    const verdict = buildVerdictChecklistFromEvidence(runner.evidence, pool, capitalUsd, 20);
+    const spec = buildQuickVerdictGenUiSpec({
+      pool,
+      evidence: runner.evidence,
+      capitalUsd,
+      isVi,
+    });
+    const verdictHeadline = formatPreTradeVerdictHeadline(verdict, isVi);
+    const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
+    const materialized = materializeActionPlan({
+      plan: {
+        action,
+        reply: isVi
+          ? `${verdictHeadline} cho ${sym} — đã mở Micro-App đo trượt giá thật & lỗ tối đa.`
+          : `${verdictHeadline} for ${sym} — opened live slippage & max-loss Verdict Micro-App.`,
+        newNodes: [
+          ...(action === "replace"
+            ? [
+                {
+                  kind: "pool-root" as const,
+                  title: `${sym}/${pool?.quoteSymbol ?? "USDC"} Chart`,
+                  poolAddress: pool?.address || effectivePoolAddr,
+                  params: { capitalUsd },
+                },
+              ]
+            : []),
+          {
+            kind: "genui-app" as const,
+            title: isVi ? `Phán quyết nhanh ${sym}` : `${sym} Pre-Trade Verdict`,
+            edgeLabel: isVi ? "Phán quyết" : "Verdict",
+            poolAddress: pool?.address || effectivePoolAddr,
+            params: { capitalUsd },
+            genUiApp: spec,
+          },
+        ],
+      },
+      currentGraph,
+      activePoolAddress: effectivePoolAddr,
+      evidence: runner.evidence,
+      prompt,
+      overrides,
+      intentCtx,
+      fallbackNotice,
+      plannerSource: "local",
+      toolTrace: runner.trace,
+      isVi,
+    });
+    return finalize(materialized, llmCallsUsed, llmUsage);
+  };
+
+  const executeUnleveragedClmmLpPlan = async (
+    llmCallsUsed: number,
+    fallbackNotice?: FallbackNotice | null,
+    llmUsage: LlmUsageTelemetry | null = null,
+  ): Promise<AgentGenUiResponse> => {
+    const isVi = resolvedIsVi;
+    const pairPrimary = intentCtx.params.lp?.pairSymbols?.[0] ?? null;
+    const mentioned = pairPrimary ?? intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
+    const pool = await resolveFastPathTargetPool(mentioned);
+    if (pool?.baseSymbol && pool.priceUsd > 0) {
+      intentCtx = resolveIntentWithMarketPrices(intentCtx, {
+        ...priceMap,
+        ...buildPriceMap(runner.evidence.pools),
+        [pool.baseSymbol.toUpperCase()]: pool.priceUsd,
+      });
+      overrides = intentCtx.overrides;
+    }
+
+    const sym = pool?.baseSymbol ?? mentioned ?? "SOL";
+    const quoteSym = pool?.quoteSymbol ?? intentCtx.params.lp?.pairSymbols?.[1] ?? "USDC";
+    const capitalUsd =
+      intentCtx.params.capital.resolvedUsd ?? overrides.capitalUsd ?? 5_000;
+    const lowerPct =
+      intentCtx.params.lpRangeLowerPct ??
+      intentCtx.params.lpRange?.lowerPct ??
+      (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined);
+    const upperPct =
+      intentCtx.params.lpRangeUpperPct ??
+      intentCtx.params.lpRange?.upperPct ??
+      (overrides.rangeMaxPct !== undefined ? Math.abs(overrides.rangeMaxPct) : undefined);
+    const isAsymmetric =
+      lowerPct !== undefined &&
+      upperPct !== undefined &&
+      Math.abs(lowerPct - upperPct) >= 1;
+    const rangePct = upperPct ?? lowerPct ?? 15;
+    const rangeMinPct = lowerPct !== undefined ? -Math.abs(lowerPct) : overrides.rangeMinPct;
+    const rangeMaxPct = upperPct !== undefined ? Math.abs(upperPct) : overrides.rangeMaxPct;
+    const horizonDays = intentCtx.params.horizonDays ?? overrides.horizonDays ?? 30;
+
+    const spec = buildClmmLpVsHodlSpec({
+      pool,
+      capitalUsd,
+      rangePct,
+      rangeMinPct,
+      rangeMaxPct,
+      horizonDays,
+      isVi,
+    });
+
+    const rangeBadge = isAsymmetric ? `-${lowerPct}%/+${upperPct}%` : `±${rangePct}%`;
+    const rangeDescVi = isAsymmetric
+      ? `khung bất đối xứng -${lowerPct}% đến +${upperPct}%`
+      : `khung ±${rangePct}%`;
+    const rangeDescEn = isAsymmetric
+      ? `asymmetric -${lowerPct}% to +${upperPct}% range`
+      : `±${rangePct}% range`;
+    const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
+    const poolAddr = pool?.address || effectivePoolAddr;
+    const materialized = materializeActionPlan({
+      plan: {
+        action,
+        reply: isVi
+          ? `Đã dựng mô hình nạp ${formatUsdCompact(capitalUsd)} vào pool LP ${sym}/${quoteSym} ${rangeDescVi} trong ${horizonDays} ngày (không đòn bẩy), so sánh trực tiếp với giữ Spot & HODL.`
+          : `Built unleveraged ${formatUsdCompact(capitalUsd)} ${sym}/${quoteSym} CLMM LP model (${rangeDescEn}, ${horizonDays}d) compared directly against Spot & HODL.`,
+        newNodes: [
+          ...(action === "replace"
+            ? [
+                {
+                  kind: "pool-root" as const,
+                  title: `${sym}/${quoteSym} Chart`,
+                  poolAddress: poolAddr,
+                  params: {
+                    capitalUsd,
+                    horizonDays,
+                    ...(rangeMinPct !== undefined ? { rangeMinPct } : {}),
+                    ...(rangeMaxPct !== undefined ? { rangeMaxPct } : {}),
+                  },
+                },
+              ]
+            : []),
+          {
+            kind: "genui-app" as const,
+            title: isVi
+              ? `CLMM LP ${sym}/${quoteSym} (${rangeBadge})`
+              : `${sym}/${quoteSym} CLMM LP (${rangeBadge})`,
+            edgeLabel: isVi ? `CLMM LP ${rangeBadge}` : `CLMM LP ${rangeBadge}`,
+            poolAddress: poolAddr,
+            params: {
+              capitalUsd,
+              horizonDays,
+              ...(rangeMinPct !== undefined ? { rangeMinPct } : {}),
+              ...(rangeMaxPct !== undefined ? { rangeMaxPct } : {}),
+            },
+            genUiApp: spec,
+          },
+        ],
+      },
+      currentGraph,
+      activePoolAddress: effectivePoolAddr,
+      evidence: runner.evidence,
+      prompt,
+      overrides,
+      intentCtx,
+      fallbackNotice,
+      plannerSource: "local",
+      toolTrace: runner.trace,
+      isVi,
+    });
+    return finalize(materialized, llmCallsUsed, llmUsage);
+  };
 
   const runLocalFallbackOrGenUiUpdate = async (
     llmCallsUsed: number,
@@ -647,112 +927,19 @@ export async function runAgentGenUi(
     }
 
     if (isQuickVerdictPrompt(prompt, intentCtx.params)) {
-      const isVi = resolvedIsVi;
-      const mentioned = intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
-      let pool: SolanaPool | null = activePoolMeta;
-      if (mentioned && (!pool || pool.baseSymbol.toUpperCase() !== mentioned.toUpperCase())) {
-        await runner.searchCoinGeckoPools({ query: mentioned });
-        pool = runner.evidence.primaryPool ?? pool;
-      } else if (!pool) {
-        await runner.searchCoinGeckoPools({ query: "SOL" });
-        pool = runner.evidence.primaryPool ?? null;
-      }
-      if (pool && !runner.evidence.primaryPool) {
-        runner.evidence.primaryPool = pool;
-        if (runner.evidence.pools.length === 0) {
-          runner.evidence.pools = [pool];
-        }
-      }
+      return executeQuickVerdictPlan(llmCallsUsed, fallbackNotice, llmUsage);
+    }
 
-      const demoUsdc =
-        demoPortfolio?.holdings.find((h) => h.symbol.toUpperCase() === "USDC")?.valueUsd ?? 0;
-      const balanceAwareDefault =
-        demoPortfolio && demoPortfolio.totalValueUsd > 0 && demoPortfolio.totalValueUsd <= 1_500
-          ? Math.max(
-              100,
-              Math.min(
-                500,
-                Math.round((Math.max(demoUsdc, 200) * 0.25) / 50) * 50 || 200,
-              ),
-            )
-          : 2_000;
-      const capitalUsd = overrides.capitalUsd ?? balanceAwareDefault;
-      if (pool) {
-        await Promise.all([
-          runner.evidence.risk
-            ? Promise.resolve(null)
-            : runner.inspectTokenAndOnChainRisk({
-                mint: pool.baseMint,
-                poolAddress: pool.address,
-                symbol: pool.baseSymbol,
-              }),
-          runner.evidence.jupiter
-            ? Promise.resolve(null)
-            : runner.checkJupiterExecution({
-                outputMint: pool.baseMint,
-                amountUsd: capitalUsd,
-                poolReserveUsd: pool.reserveUsd,
-                feeBps: pool.feeTierBps,
-              }),
-          runner.evidence.volatility
-            ? Promise.resolve(null)
-            : runner.analyzeOhlcvVolatility90d({
-                poolAddress: pool.address,
-                spotPrice: pool.priceUsd,
-                capitalUsd,
-              }),
-        ]);
-      }
-
-      const sym = pool?.baseSymbol ?? mentioned ?? "SOL";
-      const verdict = buildVerdictChecklistFromEvidence(runner.evidence, pool, capitalUsd, 15);
-      const spec = buildQuickVerdictGenUiSpec({
-        pool,
-        evidence: runner.evidence,
-        capitalUsd,
-        isVi,
-      });
-      const verdictHeadline = formatPreTradeVerdictHeadline(verdict, isVi);
-      const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
-      const materialized = materializeActionPlan({
-        plan: {
-          action,
-          reply: isVi
-            ? `${verdictHeadline} cho ${sym} — đã mở Micro-App đo trượt giá thật & lỗ tối đa.`
-            : `${verdictHeadline} for ${sym} — opened live slippage & max-loss Verdict Micro-App.`,
-          newNodes: [
-            ...(action === "replace"
-              ? [
-                  {
-                    kind: "pool-root" as const,
-                    title: `${sym}/${pool?.quoteSymbol ?? "USDC"} Chart`,
-                    poolAddress: pool?.address || effectivePoolAddr,
-                    params: { capitalUsd },
-                  },
-                ]
-              : []),
-            {
-              kind: "genui-app" as const,
-              title: isVi ? `Phán quyết nhanh ${sym}` : `${sym} Pre-Trade Verdict`,
-              edgeLabel: isVi ? "Phán quyết" : "Verdict",
-              poolAddress: pool?.address || effectivePoolAddr,
-              params: { capitalUsd },
-              genUiApp: spec,
-            },
-          ],
-        },
-        currentGraph,
-        activePoolAddress: effectivePoolAddr,
-        evidence: runner.evidence,
-        prompt,
-        overrides,
-        intentCtx,
-        fallbackNotice,
-        plannerSource: "local",
-        toolTrace: runner.trace,
-        isVi,
-      });
-      return finalize(materialized, llmCallsUsed, llmUsage);
+    if (
+      !isGenUiEdit &&
+      (intentCtx.primaryIntent === "unleveraged-clmm-lp" ||
+        intentCtx.flags.isPureUnleveragedClmmLp) &&
+      !intentCtx.flags.hasLeverageOrBorrow &&
+      !intentCtx.flags.hasLiquidStaking &&
+      !intentCtx.flags.isSequentialChain &&
+      !intentCtx.flags.hasHistoricalBacktest
+    ) {
+      return executeUnleveragedClmmLpPlan(llmCallsUsed, fallbackNotice, llmUsage);
     }
 
     const localResp = await runDataFirstLocalFallback({
@@ -804,10 +991,8 @@ export async function runAgentGenUi(
     }
   }
 
-  // Deterministic Composable Chain Fast-Path:
-  // When a multi-protocol chain uses natively supported Solana protocols, route directly to our
-  // 5/5 AST + 5/5 Semantic verified composable engine with 0 wasted LLM calls unless user explicitly
-  // requested LLM synthesis via forceLlmRetry.
+  // Deterministic Fast-Path 1: Composable multi-protocol Solana DeFi chains (0 LLM tokens)
+  // Bypassed when user explicitly requests LLM synthesis via forceLlmRetry.
   const canUseComposableFastPath =
     !isGenUiEdit &&
     !forceLlmRetry &&
@@ -826,6 +1011,56 @@ export async function runAgentGenUi(
       },
       null,
     );
+  }
+
+  // Deterministic Fast-Path 2: Pure unleveraged CLMM LP vs Spot/HODL (symmetric or asymmetric, 0 LLM tokens)
+  // Guarantees exact V3/Orca math, zero Kamino/leverage hallucination, and 5/5 AST + semantic fidelity.
+  // Bypassed when user explicitly requests LLM synthesis via forceLlmRetry.
+  const canUseUnleveragedClmmLpFastPath =
+    !isGenUiEdit &&
+    !forceLlmRetry &&
+    (intentCtx.primaryIntent === "unleveraged-clmm-lp" ||
+      intentCtx.flags.isPureUnleveragedClmmLp ||
+      isPureUnleveragedClmmLp(prompt, intentCtx.params)) &&
+    !intentCtx.flags.hasLeverageOrBorrow &&
+    !intentCtx.flags.hasLiquidStaking &&
+    !intentCtx.flags.isSequentialChain &&
+    !intentCtx.flags.hasHistoricalBacktest &&
+    !isMultiBranchAllocationPrompt(prompt, intentCtx.params) &&
+    !isQuickVerdictPrompt(prompt, intentCtx.params);
+  if (canUseUnleveragedClmmLpFastPath) {
+    return executeUnleveragedClmmLpPlan(
+      0,
+      {
+        isFallback: false,
+        tier: "preset-fallback",
+        reason: "deterministic-fast-path",
+      },
+      null,
+    );
+  }
+
+  // Deterministic Fast-Path 3: Pre-Trade Entry Safety Verdict (0 LLM tokens)
+  // Fetches live Solana RPC + CoinGecko + Jupiter quote at exact entryUsd and unifies priceImpactPct
+  // across verdict checks, warning count, alert banner, slippage KPI, and chat summary.
+  // When forceLlmRetry is true, pre-grounds live risk + Jupiter evidence before calling the LLM!
+  const isQuickVerdictRoute =
+    !isGenUiEdit &&
+    (intentCtx.primaryIntent === "quick-verdict" ||
+      isQuickVerdictPrompt(prompt, intentCtx.params));
+  if (isQuickVerdictRoute && !forceLlmRetry) {
+    return executeQuickVerdictPlan(
+      0,
+      {
+        isFallback: false,
+        tier: "preset-fallback",
+        reason: "deterministic-fast-path",
+      },
+      null,
+    );
+  }
+  if (isQuickVerdictRoute && forceLlmRetry) {
+    await groundQuickVerdictEvidence();
   }
 
   if (!apiKey) {
@@ -881,6 +1116,13 @@ export async function runAgentGenUi(
     (llmRes.plan!.action === "branch" ||
       !llmRes.plan!.newNodes.some((n) => n.kind === "genui-app"));
 
+  const lpSemanticMismatch =
+    Boolean(llmRes.plan) &&
+    (intentCtx.primaryIntent === "unleveraged-clmm-lp" ||
+      intentCtx.flags.isPureUnleveragedClmmLp) &&
+    !intentCtx.flags.hasLeverageOrBorrow &&
+    llmRes.semanticFidelity?.status === "mismatch";
+
   const multiBranchMisrouted =
     Boolean(llmRes.plan) &&
     isMultiBranchAllocationPrompt(prompt, intentCtx.params) &&
@@ -914,6 +1156,7 @@ export async function runAgentGenUi(
   if (
     llmRes.plan &&
     !lpMisroutedWithoutGenUi &&
+    !lpSemanticMismatch &&
     !multiBranchMisrouted &&
     !multiProtocolChainMisrouted &&
     !multiStepMisrouted &&
@@ -966,7 +1209,7 @@ export async function runAgentGenUi(
 
   const fallbackReason = multiProtocolMathFailed
     ? "math-audit-failed"
-    : multiProtocolSemanticNotExact
+    : multiProtocolSemanticNotExact || lpSemanticMismatch
       ? "semantic-mismatch"
       : lpMisroutedWithoutGenUi ||
           multiBranchMisrouted ||

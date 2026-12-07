@@ -9,6 +9,7 @@ import type {
 import {
   extractPromptSymbols,
   extractVenueAwareTargetTokenSymbol,
+  isPureUnleveragedClmmLp,
   parsePromptParameters,
   projectLegacyOverrides,
   resolveIntentWithMarketPrices,
@@ -53,6 +54,7 @@ export type {
 export {
   extractPromptSymbols,
   extractVenueAwareTargetTokenSymbol,
+  isPureUnleveragedClmmLp,
   parsePromptParameters,
   projectLegacyOverrides,
   resolveIntentWithMarketPrices,
@@ -426,6 +428,8 @@ export function isUnleveragedLpVsHodlPrompt(
   const params = parsedParams ?? parsePromptParameters(prompt);
   if (
     isGenUiModificationPrompt(prompt) ||
+    isMultiPoolStrategyPrompt(prompt) ||
+    isWalletSurgeryPrompt(prompt) ||
     isMultiProtocolChainPrompt(prompt, params) ||
     isMultiBranchAllocationPrompt(prompt, params)
   ) {
@@ -433,6 +437,9 @@ export function isUnleveragedLpVsHodlPrompt(
   }
   if (hasLeverageOrBorrowCue(prompt, params) || hasLiquidStakingCue(prompt, params)) {
     return false;
+  }
+  if (isPureUnleveragedClmmLp(prompt, params)) {
+    return true;
   }
   return /\b(clmm|impermanent\s*loss|il)\b|phí\s*lp|cung\s+cấp\s+thanh\s+khoản|rải\s+lp|\blp\b[^?.!]{0,60}\bhodl\b|\bhodl\b[^?.!]{0,60}\blp\b/i.test(
     prompt,
@@ -483,6 +490,14 @@ export function classifyPromptIntent(
   const hasLiquidStaking = hasLiquidStakingCue(prompt, params);
   const hasClmmLp = hasClmmLpCue(prompt, params);
   const hasHistoricalBacktest = params.requestedOutputs.historicalBacktest;
+  const isPureClmmLp =
+    !isGenUiEdit &&
+    !isMultiProtocolChain &&
+    !isMultiPoolStrategyPrompt(prompt) &&
+    !isWalletSurgeryPrompt(prompt) &&
+    !isMultiBranchAllocationPrompt(prompt, params) &&
+    !hasHistoricalBacktest &&
+    isPureUnleveragedClmmLp(prompt, params);
   const hasMultiStepExecution =
     isMultiProtocolChain ||
     params.requestedOutputs.executionPipeline ||
@@ -524,6 +539,7 @@ export function classifyPromptIntent(
       hasLeverageOrBorrow,
       hasLiquidStaking,
       hasClmmLp,
+      isPureUnleveragedClmmLp: isPureClmmLp,
       hasMultiStepExecution,
       hasHistoricalBacktest,
       hasExplicitShockTable: params.requestedOutputs.shockTable,

@@ -42,6 +42,7 @@ import {
   resolveNodeWhaleConfig,
   type PromptIntentContext,
 } from "./intent";
+import { sanitizeUserFacingReply } from "./llm-planner";
 import {
   buildDynamicFollowUpPrompts,
   buildEvidenceMarketContext,
@@ -334,12 +335,17 @@ function extractPrimaryMathAudit(
   return null;
 }
 
-function condenseReplyIfBloated(reply: string, isQuickVerdict: boolean): string {
+function condenseReplyIfBloated(
+  reply: string,
+  isQuickVerdict: boolean,
+  isVi = false,
+): string {
+  const sanitized = sanitizeUserFacingReply(reply, { isVi });
   const stripped = isQuickVerdict
-    ? reply
+    ? sanitized
         .replace(/\s*\(\s*\d{1,3}\s*\/\s*100\s*\)/g, "")
         .replace(/\s*[·\-–—]\s*\d{1,3}\s*\/\s*100\b/g, "")
-    : reply;
+    : sanitized;
   const cleaned = stripped.replace(/\s+/g, " ").trim();
   if (!isQuickVerdict || cleaned.length <= 240) return cleaned;
   const sentences = cleaned.split(/(?<=[.!?])\s+/).filter(Boolean);
@@ -356,7 +362,7 @@ function appendVerifiedKpiSummary(
   isVi: boolean,
   isQuickVerdict = false,
 ): string {
-  const conciseReply = condenseReplyIfBloated(reply, isQuickVerdict);
+  const conciseReply = condenseReplyIfBloated(reply, isQuickVerdict, isVi);
   if (newlyAddedNodeIds.length === 0) return conciseReply;
   const idSet = new Set(newlyAddedNodeIds);
   const genUiNode = [...nodes]
@@ -466,7 +472,7 @@ export function materializeActionPlan(params: {
       ? buildVerdictChecklistFromEvidence(
           evidence,
           evidence.primaryPool,
-          overrides.capitalUsd ?? baseParams.capitalUsd,
+          overrides.capitalUsd ?? evidence.jupiter?.quote.amountUsd ?? baseParams.capitalUsd,
           20,
         )
       : null;
@@ -696,7 +702,7 @@ export function materializeActionPlan(params: {
 
     return {
       action: "mutate_params",
-      reply: plan.reply,
+      reply: sanitizeUserFacingReply(plan.reply, { isVi, symbol: resolvedSymbol }),
       toolTrace,
       followUpPrompts,
       newlyAddedNodeIds: [],
@@ -831,7 +837,7 @@ export function materializeActionPlan(params: {
 
     return {
       action: "branch",
-      reply: plan.reply,
+      reply: sanitizeUserFacingReply(plan.reply, { isVi, symbol: resolvedSymbol }),
       toolTrace,
       followUpPrompts,
       newlyAddedNodeIds,
@@ -873,7 +879,7 @@ export function materializeActionPlan(params: {
             : buildDynamicFollowUpPrompts(currentGraph, resolvedSymbol, baseParams.capitalUsd, isVi);
         return {
           action: "mutate_params",
-          reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt),
+          reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt, isVi),
           toolTrace,
           followUpPrompts,
           newlyAddedNodeIds: [],

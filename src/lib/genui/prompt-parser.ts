@@ -86,6 +86,8 @@ export interface RequestedOutputs {
 export interface ParsedPromptParameters {
   capital: ResolvedCapital;
   lpRange: PriceRangeSpec | null;
+  lpRangeLowerPct: number | null;
+  lpRangeUpperPct: number | null;
   shockRange: ShockRangeSpec | null;
   pointShockPct: number | null;
   horizonDays: number | null;
@@ -139,6 +141,7 @@ export interface PromptIntentFlags {
   hasLeverageOrBorrow: boolean;
   hasLiquidStaking: boolean;
   hasClmmLp: boolean;
+  isPureUnleveragedClmmLp: boolean;
   hasMultiStepExecution: boolean;
   hasHistoricalBacktest: boolean;
   hasExplicitShockTable: boolean;
@@ -421,6 +424,22 @@ function detectStakingProtocolInText(text: string): "jito" | "marinade" | null {
   return null;
 }
 
+function extractExplicitPairSymbols(text: string): [string, string] | null {
+  const stripped = stripProtocolVenuePhrases(text);
+  const pairRe = /\b([A-Za-z][A-Za-z0-9]{1,10})\s*\/\s*(USDC|USDT|PYUSD|SOL|WSOL|USDY)\b/i;
+  const m = stripped.match(pairRe);
+  if (!m) return null;
+  const base = normalizeCanonicalSymbol(m[1]);
+  const quote = normalizeCanonicalSymbol(m[2]);
+  if (
+    PARSER_KNOWN_STOPWORDS.has(base.toUpperCase()) ||
+    base.toUpperCase() === quote.toUpperCase()
+  ) {
+    return null;
+  }
+  return [base, quote];
+}
+
 function parseNumericAmount(rawStr: string, hasK: boolean): number {
   const cleaned = rawStr.replace(/,/g, "");
   const val = Number(cleaned) * (hasK ? 1_000 : 1);
@@ -493,13 +512,15 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     }
 
     if (
-      /khung(?:\s*giá)?|biên(?:\s*giá|\s*độ)?|khoảng(?:\s*giá)?|price\s*range|lp\s*range|clmm\s*range|\brange\b|\bband\b|\bbounds?\b/i.test(
+      /khung(?:\s*giá)?|bất\s*đối\s*xứng|asymmetric|biên(?:\s*giá|\s*độ)?|khoảng(?:\s*giá)?|price\s*range|lp\s*range|clmm\s*range|\brange\b|\bband\b|\bbounds?\b/i.test(
         localPrefix,
       )
     ) {
       lpScore += 5;
     } else if (
-      /khung|biên|khoảng|\brange\b|\bband\b|\bbounds?\b/i.test(localWindow)
+      /khung|bất\s*đối\s*xứng|asymmetric|biên|khoảng|\brange\b|\bband\b|\bbounds?\b/i.test(
+        localWindow,
+      )
     ) {
       lpScore += 3;
     }
@@ -588,6 +609,47 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       if (cand.lpScore > bestLpScore) {
         bestLpScore = cand.lpScore;
         lpRange = spec;
+      }
+    }
+  }
+
+  // 1c. Explicit separate lower/upper bound phrasing ("biên dưới 12%, biên trên 20%", "lower bound -12% upper bound +20%")
+  if (lpRange === null) {
+    const afterRangeMask = maskedBuf.join("");
+    const explicitLowMatch = afterRangeMask.match(
+      /(?:biên(?:\s*độ)?\s*dưới|cận\s*dưới|ngưỡng\s*dưới|lower(?:\s*bound|\s*range)?|min\s*range)\s*(?:là|ở|=|:)?\s*-?(\d{1,2}(?:\.\d+)?)\s*%/i,
+    );
+    const explicitHighMatch = afterRangeMask.match(
+      /(?:biên(?:\s*độ)?\s*trên|cận\s*trên|ngưỡng\s*trên|upper(?:\s*bound|\s*range)?|max\s*range)\s*(?:là|ở|=|:)?\s*\+?(\d{1,3}(?:\.\d+)?)\s*%/i,
+    );
+    if (
+      explicitLowMatch &&
+      explicitHighMatch &&
+      explicitLowMatch.index !== undefined &&
+      explicitHighMatch.index !== undefined
+    ) {
+      const lowVal = Number(explicitLowMatch[1]);
+      const highVal = Number(explicitHighMatch[1]);
+      if (Number.isFinite(lowVal) && Number.isFinite(highVal) && lowVal >= 1 && highVal >= 1) {
+        const lowerPct = clampNum(lowVal, 1, 75);
+        const upperPct = clampNum(highVal, 1, 150);
+        lpRange = {
+          lowerPct,
+          upperPct,
+          symmetric: Math.abs(lowerPct - upperPct) < 0.01,
+        };
+        const lowClause = findOwningClause(clauses, explicitLowMatch.index);
+        lpRangeByClause.set(lowClause.index, lpRange);
+        maskSpan(
+          maskedBuf,
+          explicitLowMatch.index,
+          explicitLowMatch.index + explicitLowMatch[0].length,
+        );
+        maskSpan(
+          maskedBuf,
+          explicitHighMatch.index,
+          explicitHighMatch.index + explicitHighMatch[0].length,
+        );
       }
     }
   }
@@ -1142,7 +1204,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       /\bstak(?:e|ing)\b|liquid\s*stak|gửi\s*stake/i.test(text) ||
       (/\b(?:qua|on|via)\s*(?:jito|marinade)\b/i.test(text) && !hasExplicitBorrowAction);
     const hasExplicitLpAction =
-      /\b(?:nạp|rải|gửi|add|open|deposit)\s+(?:thanh\s*khoản|liquidity|lp)\b|ghép\s*cặp[^.!?;]{0,40}\blp\b|cung\s*cấp\s*thanh\s*khoản|\blp\b[^.!?;]{0,36}(?:orca|raydium|meteora|whirlpool|clmm|dlmm|khung|range|±)|(?:orca|raydium|meteora|whirlpool)\b[^.!?;]{0,36}(?:\blp\b|khung|range|±|thanh\s*khoản)/i.test(
+      /\b(?:nạp|rải|gửi|đưa|bỏ|add|open|deposit|deploy|enter)\s+(?:thanh\s*khoản|liquidity|lp)\b|\b(?:nạp|rải|gửi|đưa|bỏ|add|open|deposit|deploy|enter)\b[^.!?;]{0,36}\b(?:pool\s*lp|lp\s*pool|clmm\s*lp|whirlpool|dlmm|\blp\b\s+[A-Za-z0-9]{2,10}\s*\/\s*[A-Za-z0-9]{2,10})|\bpool\s*lp\b|\blp\s*pool\b|ghép\s*cặp[^.!?;]{0,40}\blp\b|cung\s*cấp\s*thanh\s*khoản|provide\s+liquidity|\blp\b[^.!?;]{0,40}(?:orca|raydium|meteora|whirlpool|clmm|dlmm|khung|range|±|bất\s*đối\s*xứng|asymmetric)|(?:orca|raydium|meteora|whirlpool)\b[^.!?;]{0,40}(?:\blp\b|khung|range|±|thanh\s*khoản)/i.test(
         text,
       );
     const hasExplicitSwapAction =
@@ -1229,10 +1291,14 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
 
     if (hasExplicitLpAction) {
       const protocol = detectLpProtocolInText(text);
+      const explicitPair = extractExplicitPairSymbols(text);
       const strippedForPair = stripProtocolVenuePhrases(text);
       const baseSym =
-        extractVenueAwareTargetTokenSymbol(strippedForPair) ?? fallbackBaseSym;
-      const quoteSym = /\busdt\b/i.test(text) ? "USDT" : "USDC";
+        explicitPair?.[0] ??
+        extractVenueAwareTargetTokenSymbol(strippedForPair) ??
+        fallbackBaseSym;
+      const quoteSym =
+        explicitPair?.[1] ?? (/\busdt\b/i.test(text) ? "USDT" : "USDC");
       const stepRange = lpRangeByClause.get(clause.index) ?? lpRange ?? undefined;
       protocolSteps.push({
         order: protocolSteps.length + 1,
@@ -1353,10 +1419,14 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   }
   if (!lpInfo && (lpRange !== null || detectLpProtocolInText(prompt) !== null)) {
     const lpProto = detectLpProtocolInText(prompt);
-    if (lpProto || /\blp\b|\bclmm\b|whirlpool|thanh\s*khoản/i.test(prompt)) {
+    if (
+      lpRange !== null ||
+      /\blp\b|\bclmm\b|whirlpool|\bdlmm\b|thanh\s*khoản|liquidity/i.test(prompt)
+    ) {
+      const explicitPair = extractExplicitPairSymbols(prompt);
       lpInfo = {
         protocol: lpProto,
-        pairSymbols: [fallbackBaseSym, "USDC"],
+        pairSymbols: explicitPair ?? [fallbackBaseSym, /\busdt\b/i.test(prompt) ? "USDT" : "USDC"],
         ...(borrowSwapToBasePct !== undefined ? { borrowSwapToBasePct } : {}),
         ...(lpAprPct !== undefined ? { lpAprPct } : {}),
       };
@@ -1404,6 +1474,8 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   return {
     capital,
     lpRange,
+    lpRangeLowerPct: lpRange?.lowerPct ?? null,
+    lpRangeUpperPct: lpRange?.upperPct ?? null,
     shockRange,
     pointShockPct,
     horizonDays,
@@ -1418,6 +1490,111 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     ...(goldWeightPct !== undefined ? { goldWeightPct } : {}),
     ...(usdcWeightPct !== undefined ? { usdcWeightPct } : {}),
   };
+}
+
+/**
+ * Pure intent helper identifying unleveraged single-pool CLMM LP vs Spot/HODL simulation prompts
+ * (symmetric or asymmetric range, e.g. "Mô phỏng nạp $5,000 vào pool LP SOL/USDC khung bất đối xứng
+ * -12% đến +20% trong 30 ngày, so sánh với giữ Spot").
+ * Strictly returns `false` when leverage/borrow/Kamino, liquid staking/Jito, multi-branch allocations,
+ * multi-protocol chains, 90d historical backtest, wallet surgery, loss-budget scans, goal-seek solvers,
+ * GenUI edits, or verdict-only checks are requested.
+ */
+export function isPureUnleveragedClmmLp(
+  prompt: string,
+  parsedParams?: ParsedPromptParameters,
+): boolean {
+  const params = parsedParams ?? parsePromptParameters(prompt);
+
+  // Exclude GenUI in-place edit, multi-pool loss budget, wallet surgery, and goal-seek custom calculators
+  if (
+    /(?:thêm\s+(?:thanh\s*trượt|biến|cột|cảnh\s*báo|biểu\s*đồ|kịch\s*bản|dòng|slider|input)|cập\s*nhật\s*(?:công\s*thức|micro[\s-]?app|bảng\s*tính|thanh\s*trượt)|sửa\s*(?:công\s*thức|micro[\s-]?app|thanh\s*trượt|bảng\s*tính)|chỉnh\s*sửa\s*(?:micro[\s-]?app|công\s*thức)|nâng\s*cấp\s*micro[\s-]?app|add\s+(?:a\s+|an\s+)?(?:slider|input|variable|column|alert|chart|scenario|fee\s+slider|slippage\s+slider)|(?:update|edit|modify|evolve)\s+(?:the\s+)?(?:formula|micro[\s-]?app|calculator|slider|app|model))/i.test(
+      prompt,
+    ) ||
+    /(?:3\s*(?:phương\s*án|chiến\s*lược|option|strateg)|bàn\s*so\s*sánh|tự\s*quét\s*(?:các\s*)?pool|quét\s*(?:các\s*)?pool\s*uy\s*tín|ngân\s*sách\s*chịu\s*lỗ|không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)\s*\$?\s*\d|lỗ\s*tối\s*đa\s*\$?\s*\d|max\s*loss\s*(?:budget\s*)?\$?\s*\d|loss\s*budget|scan\s*(?:trusted\s*)?pools|propose\s*3\s*(?:strategies|options))/i.test(
+      prompt,
+    ) ||
+    /(?:phẫu\s*thuật|tái\s*cân\s*bằng\s*(?:ví|danh\s*mục)|wallet\s*surgery|rebalance\s*(?:my\s*)?wallet|quét\s*toàn\s*bộ\s*(?:token|ví)|danh\s*mục\s*ví|ví\s*solana|ví\s*demo|toly\.sol|binance\s*solana\s*vault|wallet.*portfolio|wallet.*holdings|connected\s*wallet|stress[\s-]?test.*ví|mô\s*phỏng.*ví)/i.test(
+      prompt,
+    ) ||
+    /cần\s*(?:tối\s*thiểu\s*)?bao\s*nhiêu\s*vốn|kiếm\s*\$?\s*[\d,]+.*(?:tháng|month|mo)|target\s+monthly|goal[\s-]?seek|mục\s*tiêu.*(?:tháng|phí)|tiền\s*phí.*tháng|rủi\s*ro\s*văng\s*khung|đu\s*đỉnh|kẹp\s*hàng|gỡ\s*lỗ|về\s*bờ|bag\s*recovery|lệch\s*giá|depeg|chênh\s*lệch\s*(?:nasdaq|tradfi|giá)|tradfi|\barbitrage\b|\barb\b/i.test(
+      prompt,
+    )
+  ) {
+    return false;
+  }
+
+  // Exclude 90d historical backtest (handled by dedicated historical-backtest route with real OHLCV candles)
+  if (params.requestedOutputs.historicalBacktest) {
+    return false;
+  }
+
+  // Exclude ANY leverage, borrow, Kamino/Marginfi/Drift, or liquid staking (Jito/Marinade)
+  if (
+    params.lending !== null ||
+    params.staking !== null ||
+    params.protocolSteps.some(
+      (s) => s.action === "collateral_borrow" || s.action === "stake",
+    ) ||
+    /vay\s|borrow|đòn\s*bẩy|leverage|kamino|marginfi|\bdrift\b|thế\s*chấp|collateral(?:ize)?|thanh\s*lý|liquidation|chi\s*tiêu|sinh\s*hoạt|living\s*expense|\bltv\b|health\s*factor|\b(?:jitosol|msol|bsol)\b|liquid\s*stak|\bstak(?:e|ing)\b[^?.!]{0,30}(?:jito|marinade|sol)/i.test(
+      prompt,
+    )
+  ) {
+    return false;
+  }
+
+  // Exclude explicit multi-protocol chains and parallel multi-branch allocations (e.g. 60% Spot + 40% LP)
+  if (params.allocationLegs.length >= 2) {
+    return false;
+  }
+  const hasSplitVerb =
+    /\b(?:chia|phân\s*bổ|tỷ\s*trọng|split|allocate|allocation)\b/i.test(prompt);
+  if (hasSplitVerb) {
+    const hasSpotAndLpSplit =
+      /\bspot\b/i.test(prompt) &&
+      /\blp\b|thanh\s*khoản|whirlpool|orca|raydium|meteora/i.test(prompt);
+    const hasHedgeOrReserveLeg =
+      /\bpaxg\b|\bgold\b|vàng|tiền\s*mặt|giữ\s*(?:lại\s*)?(?:\d+%\s*)?usdc|dự\s*phòng|cash\s*reserve|stable\s*buffer/i.test(
+        prompt,
+      );
+    if (hasSpotAndLpSplit || hasHedgeOrReserveLeg) {
+      return false;
+    }
+  }
+  const distinctNonReserveProtocols = new Set(
+    params.protocolSteps
+      .map((s) => s.protocol)
+      .filter((p): p is DetectedProtocol => p !== null && p !== "reserve"),
+  );
+  const hasExplicitStepChain =
+    /(?:bước\s*1\b[\s\S]{0,400}bước\s*2\b|step\s*1\b[\s\S]{0,400}step\s*2\b|chuỗi\s*\d+\s*bước|nối\s*tiếp|\d+[\s-]*step\s*(?:chain|workflow|pipeline|strategy))/i.test(
+      prompt,
+    );
+  if (hasExplicitStepChain && distinctNonReserveProtocols.size >= 2) {
+    return false;
+  }
+
+  // Exclude quick-verdict-only prompts when no LP range was specified
+  const hasVerdictOnlyCue =
+    /(?:phán\s*quyết(?:\s+nhanh)?|\bverdict\b|\bcheck\s+risk\b|\bsafe\s+to\s+(?:buy|enter|ape)\b|an\s+toàn\s*(?:không|ko|chưa|\?)|có\s+nên\s+(?:vào|mua|xuống\s+tiền))/i.test(
+      prompt,
+    );
+  if (hasVerdictOnlyCue && params.lpRange === null) {
+    return false;
+  }
+
+  // Require positive pure CLMM LP signal: explicit LP step, LP range + pool/LP context, or LP vs Spot/HODL phrasing
+  const hasLpSignal =
+    params.protocolSteps.some((s) => s.action === "lp_deposit") ||
+    (params.lpRange !== null &&
+      /\b(?:lp|pool|clmm|whirlpool|orca|raydium|meteora|dlmm)\b|thanh\s*khoản|liquidity/i.test(
+        prompt,
+      )) ||
+    /\b(?:clmm|whirlpool|dlmm|impermanent\s*loss|\bil\b)\b|phí\s*lp|cung\s+cấp\s+thanh\s+khoản|provide\s+liquidity|\bpool\s*lp\b|\blp\s*pool\b|(?:nạp|rải|gửi|đưa|vào|add|open|deposit|deploy)\s+(?:[^?.!]{0,32}\s+)?\blp\b|\blp\b[^?.!]{0,60}(?:\bhodl\b|\bspot\b|giữ\s+spot|khung|range|±|bất\s*đối\s*xứng|asymmetric)|(?:\bhodl\b|\bspot\b|giữ\s+spot)[^?.!]{0,60}\blp\b/i.test(
+      prompt,
+    );
+
+  return hasLpSignal;
 }
 
 /**

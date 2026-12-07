@@ -1659,8 +1659,8 @@ export function ExecutionPipelineRunner({
 
           if (effectiveUsd > latestWallet.usdcBalance + 0.01) {
             const msg = t(
-              `Ví Demo chỉ còn $${latestWallet.usdcBalance.toFixed(2)} USDC (bước này cần $${effectiveUsd.toLocaleString("en-US")}). Hãy nạp thêm quỹ Demo hoặc chạy theo số dư khả dụng.`,
-              `Demo wallet has $${latestWallet.usdcBalance.toFixed(2)} USDC (step requires $${effectiveUsd.toLocaleString("en-US")}). Top up Demo or scale to available balance.`
+              `Số dư hiện có $${latestWallet.usdcBalance.toFixed(2)} USDC (bước này cần $${effectiveUsd.toLocaleString("en-US")}). Hãy nạp thêm số dư hoặc chạy theo số dư khả dụng.`,
+              `Available balance is $${latestWallet.usdcBalance.toFixed(2)} USDC (step requires $${effectiveUsd.toLocaleString("en-US")}). Top up or scale to available balance.`
             );
             setStepStates((prev) => ({
               ...prev,
@@ -1688,8 +1688,8 @@ export function ExecutionPipelineRunner({
 
           if (outQty <= 0) {
             const msg = t(
-              "Không lấy được báo giá Jupiter thực để khớp lệnh Demo.",
-              "Could not resolve live Jupiter quote for Demo execution."
+              "Không lấy được báo giá Jupiter thực để khớp lệnh.",
+              "Could not resolve live Jupiter quote for execution."
             );
             setStepStates((prev) => ({
               ...prev,
@@ -2032,7 +2032,7 @@ export function ExecutionPipelineRunner({
         );
         if (avail < 1) {
           toast.error(
-            t("Ví Demo không còn đủ USDC khả dụng", "No Demo USDC available")
+            t("Số dư không còn đủ USDC khả dụng", "No USDC balance available")
           );
           setRunAllBusy(false);
           return;
@@ -2391,7 +2391,7 @@ export function ExecutionPipelineRunner({
         />
       </div>
 
-      {/* Honest Demo Balance Guard Banner (only for un-executed swap steps; never nags after completion!) */}
+      {/* Honest Balance Guard Banner (only for un-executed swap steps; never nags after completion!) */}
       {isDemoMode && !allStepsExecuted && demoShortfallUsd > 0.01 && (
         <div
           data-testid="exec-demo-balance-guard"
@@ -2401,8 +2401,8 @@ export function ExecutionPipelineRunner({
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
             <span>
               {t(
-                `Quy trình cần $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Ví Demo hiện có $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`,
-                `Pipeline requires $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Demo wallet has $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`
+                `Quy trình cần $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Số dư hiện có $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`,
+                `Pipeline requires $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Available balance $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`
               )}
             </span>
           </div>
@@ -2415,8 +2415,8 @@ export function ExecutionPipelineRunner({
                 topUpPaperWalletUsdc(suggestedTopUpTarget);
                 toast.success(
                   t(
-                    `Đã nạp quỹ Demo lên $${suggestedTopUpTarget.toLocaleString("en-US")} USDC`,
-                    `Demo balance topped up to $${suggestedTopUpTarget.toLocaleString("en-US")} USDC`
+                    `Đã nạp số dư lên $${suggestedTopUpTarget.toLocaleString("en-US")} USDC`,
+                    `Balance topped up to $${suggestedTopUpTarget.toLocaleString("en-US")} USDC`
                   ),
                   {
                     description: t(
@@ -2431,8 +2431,8 @@ export function ExecutionPipelineRunner({
               <PlusCircle className="h-3 w-3" aria-hidden="true" />
               <span>
                 {t(
-                  `Nạp quỹ Demo $${suggestedTopUpTarget.toLocaleString("en-US")}`,
-                  `Top Up Demo to $${suggestedTopUpTarget.toLocaleString("en-US")}`
+                  `Nạp thêm $${suggestedTopUpTarget.toLocaleString("en-US")}`,
+                  `Top up $${suggestedTopUpTarget.toLocaleString("en-US")}`
                 )}
               </span>
             </button>
@@ -2676,6 +2676,23 @@ export function ExecutionPipelineRunner({
             !isDemoMode && isExternalProtocolStep(step.protocol);
           const isNativeRealSwapStep =
             !isDemoMode && step.protocol === "jupiter";
+
+          const isWalletUsdcSpendStep =
+            !isAuditStep &&
+            !isReserveStep &&
+            step.actionKind !== "sell" &&
+            !step.fundedByPriorSell &&
+            step.fundingSource !== "prior-step" &&
+            step.fundingSource !== "borrowed" &&
+            !(step.actionKind === "stake" && step.inputMint !== USDC_MINT) &&
+            !(step.protocol === "kamino" && step.inputMint !== USDC_MINT) &&
+            live.amountUsd >= 1;
+          const stepInsufficientBalance =
+            isDemoMode &&
+            state.status !== "executed" &&
+            isWalletUsdcSpendStep &&
+            (demoShortfallUsd > 0.01 ||
+              live.amountUsd > paperWallet.usdcBalance + 0.01);
 
           const amtRoundedStr = Math.round(live.amountUsd).toLocaleString("en-US");
           const stepExecButtonLabel = (() => {
@@ -3026,7 +3043,15 @@ export function ExecutionPipelineRunner({
                       <button
                         type="button"
                         data-testid={`exec-run-step-${displayNum}`}
-                        disabled={isRunning || runAllBusy}
+                        disabled={isRunning || runAllBusy || stepInsufficientBalance}
+                        title={
+                          stepInsufficientBalance
+                            ? t(
+                                "Số dư USDC không đủ — hãy bấm Nạp thêm ở thanh cảnh báo phía trên",
+                                "Insufficient USDC balance — top up using the banner above"
+                              )
+                            : undefined
+                        }
                         onClick={() => {
                           if (
                             isNativeRealSwapStep &&

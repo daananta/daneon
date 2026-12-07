@@ -10,7 +10,6 @@ import {
   Layers,
   Loader2,
   RotateCcw,
-  ShieldCheck,
   Sparkles,
   TrendingUp,
   Wallet,
@@ -967,7 +966,7 @@ export function RightAiChatPane({
   };
 
   return (
-    <div className="daneon-ai-dotgrid flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="relative z-10 isolate flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-0">
       {/* Conversation Feed */}
       <div
         className={`daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-4 ${
@@ -988,7 +987,7 @@ export function RightAiChatPane({
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
               {t(
                 "Dựng Micro-App định lượng, kiểm tra rủi ro on-chain hoặc mô phỏng luồng giao dịch Solana.",
-                "Build math-verified Micro-Apps, audit on-chain token risk, or simulate multi-protocol Solana flows."
+                "Build interactive quant Micro-Apps, audit on-chain token risk, or simulate multi-protocol Solana flows."
               )}
             </p>
 
@@ -1002,7 +1001,7 @@ export function RightAiChatPane({
                     type="button"
                     data-testid={`ai-starter-${card.id}`}
                     onClick={() => void submitPrompt(card.prompt)}
-                    className="group flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-surface-1/85 px-3 py-2.5 text-left backdrop-blur-sm transition hover:border-accent/45 hover:bg-surface-2/95"
+                    className="group flex items-center justify-between gap-2.5 rounded-xl border border-border bg-surface-1 px-3 py-2.5 text-left transition hover:border-accent/45 hover:bg-surface-2"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent transition group-hover:border-accent/45 group-hover:bg-accent/20">
@@ -1017,7 +1016,7 @@ export function RightAiChatPane({
                         </div>
                       </div>
                     </div>
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/[0.08] bg-surface-0/70 text-zinc-400 transition group-hover:border-accent/40 group-hover:text-accent">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border bg-surface-0 text-zinc-400 transition group-hover:border-accent/40 group-hover:text-accent">
                       <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                     </span>
                   </button>
@@ -1038,7 +1037,7 @@ export function RightAiChatPane({
                 >
                   <span
                     data-testid="harness-session-pill"
-                    className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-surface-1/85 px-2 py-0.5 font-mono text-[11px] text-zinc-400 backdrop-blur-sm"
+                    className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-1 px-2 py-0.5 font-mono text-[11px] text-zinc-400"
                   >
                     <span>{t("Phiên", "Session")}</span>
                     <span className="text-zinc-300">{sessionId.slice(0, 8)}</span>
@@ -1061,8 +1060,6 @@ export function RightAiChatPane({
               const isMathVerified = Boolean(turn.mathAudit?.verified);
               const isSemanticMismatch = semantic?.status === "mismatch";
               const isSemanticPartial = semantic?.status === "partial";
-              const isFullGreenMath =
-                isMathVerified && (!semantic || semantic.status === "exact");
               const isFallbackTurn = Boolean(
                 turn.fallbackNotice?.isFallback ||
                   (turn.plannerSource === "local" && (turn.llmCallsUsed ?? 0) > 0)
@@ -1077,8 +1074,11 @@ export function RightAiChatPane({
                 (turnIdx > 0 && turns[turnIdx - 1]?.role === "user"
                   ? turns[turnIdx - 1].text
                   : undefined);
-              const showAuditDisclosure =
-                Boolean(turn.mathAudit) || toolPills.length > 0;
+              const showAuditDisclosure = Boolean(
+                (turn.mathAudit && !isMathVerified) ||
+                  isSemanticMismatch ||
+                  isSemanticPartial
+              );
 
               return (
                 <div
@@ -1088,10 +1088,10 @@ export function RightAiChatPane({
                   }`}
                 >
                   <div
-                    className={`max-w-[94%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed backdrop-blur-sm ${
+                    className={`max-w-[94%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
                       turn.role === "user"
-                        ? "rounded-br-md border border-accent/35 bg-accent/12 text-zinc-100"
-                        : "rounded-bl-md border border-white/[0.08] bg-surface-1/90 text-zinc-200 shadow-sm"
+                        ? "rounded-br-md border border-accent/40 bg-[#1a1529] text-zinc-100"
+                        : "rounded-bl-md border border-border bg-surface-1 text-zinc-200 shadow-sm"
                     }`}
                   >
                     <p className="whitespace-pre-wrap break-words">
@@ -1184,42 +1184,17 @@ export function RightAiChatPane({
                       );
                     })()}
 
-                    {/* Compact Collapsible Math & Audit Disclosure (replaces noisy bottom tool chips) */}
+                    {/* Collapsible Math/Semantic Warning Disclosure (hidden when verification passes cleanly) */}
                     {turn.role === "assistant" && showAuditDisclosure && (
                       <details
                         data-testid="chat-math-verified-badge"
-                        data-verified={String(isFullGreenMath)}
+                        data-verified="false"
                         data-fidelity-status={semantic?.status ?? "unscored"}
-                        className={`daneon-disclosure mt-1.5 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
-                          isSemanticMismatch ||
-                          isSemanticPartial ||
-                          (turn.mathAudit && !isMathVerified)
-                            ? "border-amber-400/35 bg-amber-400/[0.06]"
-                            : "border-border bg-surface-1"
-                        }`}
+                        className="daneon-disclosure mt-1.5 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/[0.06] px-2.5 py-1.5 text-[11px]"
                       >
                         <summary className="text-zinc-300">
                           <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                            {isFullGreenMath && turn.mathAudit ? (
-                              <>
-                                <ShieldCheck
-                                  className="h-3 w-3 shrink-0 text-up"
-                                  aria-hidden="true"
-                                />
-                                <span className="truncate font-medium text-up">
-                                  {t(
-                                    `Kiểm chứng toán (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`,
-                                    `Math Verified (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`
-                                  )}
-                                </span>
-                                <span aria-hidden="true" className="text-zinc-500">
-                                  ·
-                                </span>
-                                <span className="shrink-0 text-zinc-400">
-                                  {t("Chi tiết", "Details")}
-                                </span>
-                              </>
-                            ) : turn.mathAudit && isSemanticMismatch ? (
+                            {turn.mathAudit && isSemanticMismatch ? (
                               <>
                                 <AlertTriangle
                                   className="h-3 w-3 shrink-0 text-amber-300"
@@ -1232,7 +1207,7 @@ export function RightAiChatPane({
                                   ·
                                 </span>
                                 <span className="shrink-0 font-mono text-zinc-300">
-                                  AST {turn.mathAudit.checksPassed}/{turn.mathAudit.checksTotal}
+                                  {turn.mathAudit.checksPassed}/{turn.mathAudit.checksTotal}
                                 </span>
                               </>
                             ) : turn.mathAudit && isMathVerified && isSemanticPartial ? (
@@ -1243,12 +1218,12 @@ export function RightAiChatPane({
                                 />
                                 <span className="truncate font-medium text-amber-300">
                                   {t(
-                                    `Khớp một phần · AST ${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal}`,
-                                    `Partial Match · AST ${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal}`
+                                    `Khớp một phần (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`,
+                                    `Partial Match (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`
                                   )}
                                 </span>
                               </>
-                            ) : turn.mathAudit ? (
+                            ) : (
                               <>
                                 <AlertTriangle
                                   className="h-3 w-3 shrink-0 text-amber-300"
@@ -1256,18 +1231,11 @@ export function RightAiChatPane({
                                 />
                                 <span className="truncate font-medium text-amber-300">
                                   {t(
-                                    `Cảnh báo công thức (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`,
-                                    `Formula Notice (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`
+                                    `Cảnh báo công thức${turn.mathAudit ? ` (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})` : ""}`,
+                                    `Formula Notice${turn.mathAudit ? ` (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})` : ""}`
                                   )}
                                 </span>
                               </>
-                            ) : (
-                              <span className="truncate text-zinc-400">
-                                {t(
-                                  `Chi tiết kiểm tra (${toolPills.length} nguồn)`,
-                                  `Audit details (${toolPills.length} sources)`
-                                )}
-                              </span>
                             )}
                           </span>
                         </summary>
@@ -1350,29 +1318,26 @@ export function RightAiChatPane({
                       <span className="font-mono tabular-nums">{turn.timestamp}</span>
                       {turn.role === "assistant" && turn.plannerSource && (
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          <span
-                            data-testid="chat-planner-source-badge"
-                            className={`font-mono text-[11px] ${
-                              isFallbackTurn ? "text-amber-300" : "text-zinc-400"
-                            }`}
-                          >
-                            {turn.plannerSource === "llm" && !turn.fallbackNotice?.isFallback
-                              ? "AI"
-                              : isFallbackTurn
-                                ? turn.fallbackNotice?.tier === "composable-fallback"
-                                  ? t("Dự phòng tổ hợp", "Composable Fallback")
-                                  : t("Dự phòng cục bộ", "Local Fallback")
-                                : isDeterministicFastPath
-                                  ? t(
-                                      "Động cơ định lượng chuẩn · 0 token",
-                                      "Verified Quant Engine · 0 tok"
-                                    )
+                          {!isDeterministicFastPath && (
+                            <span
+                              data-testid="chat-planner-source-badge"
+                              className={`font-mono text-[11px] ${
+                                isFallbackTurn ? "text-amber-300" : "text-zinc-400"
+                              }`}
+                            >
+                              {turn.plannerSource === "llm" && !turn.fallbackNotice?.isFallback
+                                ? "AI"
+                                : isFallbackTurn
+                                  ? turn.fallbackNotice?.tier === "composable-fallback"
+                                    ? t("Dự phòng tổ hợp", "Composable Fallback")
+                                    : t("Dự phòng cục bộ", "Local Fallback")
                                   : t("Tức thì", "Instant")}
-                            {typeof turn.newlyAddedCount === "number" &&
-                            turn.newlyAddedCount > 0
-                              ? ` · +${turn.newlyAddedCount}`
-                              : ""}
-                          </span>
+                              {typeof turn.newlyAddedCount === "number" &&
+                              turn.newlyAddedCount > 0
+                                ? ` · +${turn.newlyAddedCount}`
+                                : ""}
+                            </span>
+                          )}
                           {turn.llmUsage && turn.llmUsage.totalTokens > 0 && (
                             <span
                               data-testid="chat-llm-usage-pill"
@@ -1380,7 +1345,7 @@ export function RightAiChatPane({
                                 `Ước tính: ${turn.llmUsage.promptTokens.toLocaleString("en-US")} in (${turn.llmUsage.cacheHitTokens.toLocaleString("en-US")} cache hit) · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`,
                                 `Est.: ${turn.llmUsage.promptTokens.toLocaleString("en-US")} in (${turn.llmUsage.cacheHitTokens.toLocaleString("en-US")} cache hit) · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`
                               )}
-                              className="rounded-[3px] border border-border/70 bg-surface-2/80 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-zinc-400"
+                              className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-zinc-400"
                             >
                               {formatCompactTokens(turn.llmUsage.totalTokens)} tok
                               {turn.llmUsage.cacheHitTokens > 0
@@ -1388,7 +1353,7 @@ export function RightAiChatPane({
                                 : ""}
                             </span>
                           )}
-                          {(isFallbackTurn || isDeterministicFastPath) && retryPrompt && (
+                          {isFallbackTurn && retryPrompt && (
                             <button
                               type="button"
                               data-testid="chat-retry-ai-btn"
@@ -1396,11 +1361,7 @@ export function RightAiChatPane({
                               onClick={() =>
                                 void submitPrompt(retryPrompt, { forceLlmRetry: true })
                               }
-                              className={
-                                isFallbackTurn
-                                  ? "inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/10 px-1.5 text-[10.5px] font-medium text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-50"
-                                  : "inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[10.5px] font-medium text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
-                              }
+                              className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/10 px-1.5 text-[10.5px] font-medium text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               <RotateCcw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                               <span>{t("Thử lại AI", "Retry AI")}</span>
@@ -1416,7 +1377,7 @@ export function RightAiChatPane({
 
             {/* Live Streaming Tool Trace */}
             {submitting && (
-              <div className="rounded-2xl border border-white/[0.08] bg-surface-1/90 p-3 text-xs backdrop-blur-sm">
+              <div className="rounded-2xl border border-border bg-surface-1 p-3 text-xs">
                 <div className="flex items-center gap-2 text-zinc-200">
                   <Loader2
                     className="h-3.5 w-3.5 animate-spin text-accent"
@@ -1468,15 +1429,15 @@ export function RightAiChatPane({
         </div>
       )}
 
-      {/* Floating Rounded Composer Card over Dot-Matrix Canvas */}
+      {/* Solid Opaque Composer Dock */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void submitPrompt(input);
         }}
-        className="shrink-0 bg-gradient-to-t from-surface-0 via-surface-0/90 to-transparent px-3 pb-3 pt-1.5"
+        className="shrink-0 border-t border-border bg-surface-0 px-3 pb-3 pt-2.5"
       >
-        <div className="@container rounded-2xl border border-white/[0.1] bg-surface-1/95 p-3 shadow-[0_8px_28px_rgba(0,0,0,0.45)] backdrop-blur-md transition focus-within:border-accent/50">
+        <div className="@container rounded-2xl border border-border bg-surface-1 p-3 shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition focus-within:border-accent/50">
           <textarea
             ref={inputRef}
             rows={2}
@@ -1494,7 +1455,7 @@ export function RightAiChatPane({
 
           <div className="mt-2 flex items-center justify-between gap-2 pt-1">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-              <span className="inline-flex min-w-0 max-w-[120px] items-center gap-1.5 rounded-full border border-white/[0.08] bg-surface-2/90 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+              <span className="inline-flex min-w-0 max-w-[120px] items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-up" aria-hidden="true" />
                 <span className="truncate">{activePairLabel}</span>
               </span>
@@ -1504,7 +1465,7 @@ export function RightAiChatPane({
                 rel="noopener noreferrer"
                 data-testid="coingecko-attribution-link"
                 title={t("Dữ liệu thị trường bởi CoinGecko API", "Market data by CoinGecko API")}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/[0.06] bg-surface-0/60 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:border-border-focus hover:text-zinc-200"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface-0 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:border-border-focus hover:text-zinc-200"
               >
                 <span>CoinGecko</span>
                 <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />

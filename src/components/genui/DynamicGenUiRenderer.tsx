@@ -132,6 +132,22 @@ function formatInputReadout(val: number, unit?: string): string {
   return `${numStr} ${unit}`;
 }
 
+function formatInspectorNumber(raw: number | undefined): string {
+  if (raw === undefined || !Number.isFinite(raw)) return "0";
+  const abs = Math.abs(raw);
+  if (abs < 1e-12) return "0";
+  if (abs < 0.01) {
+    if (abs >= 1e-6) {
+      const decimals = Math.min(10, Math.max(4, Math.ceil(-Math.log10(abs)) + 3));
+      return Number(raw.toPrecision(4)).toFixed(decimals).replace(/\.?0+$/, "");
+    }
+    return raw.toPrecision(4);
+  }
+  return raw.toLocaleString("en-US", {
+    maximumFractionDigits: 4,
+  });
+}
+
 function GenUiInputControl({
   input,
   value,
@@ -507,101 +523,89 @@ function GenUiInputControl({
           <div
             id={pctPanelId}
             onClick={(e) => e.stopPropagation()}
-            className="mt-0.5 flex flex-col gap-1 rounded-[var(--radius-control)] border border-accent-solid/45 bg-surface-0 px-2 py-1.5 transition-colors focus-within:border-border-focus focus-within:ring-1 focus-within:ring-accent/40"
+            className="mt-0.5 flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-accent-solid/45 bg-surface-0 px-2 transition-colors focus-within:border-border-focus focus-within:ring-1 focus-within:ring-accent/40"
           >
-            <div className="flex items-center gap-1.5">
-              <input
-                ref={pctInputRef}
-                type="text"
-                inputMode="decimal"
-                data-testid={`genui-custom-amount-${input.key}`}
-                value={displayDraftOrValue}
-                placeholder={t(
-                  "Nhập % cụ thể (vd: 12.5)",
-                  "Exact % (e.g. 12.5)"
-                )}
-                title={`${formatInputReadout(input.min, input.unit)} – ${formatInputReadout(input.max, input.unit)}`}
-                onClick={(e) => e.stopPropagation()}
-                onFocus={(e) => {
-                  e.stopPropagation();
+            <input
+              ref={pctInputRef}
+              type="text"
+              inputMode="decimal"
+              data-testid={`genui-custom-amount-${input.key}`}
+              value={displayDraftOrValue}
+              placeholder={String(input.defaultValue)}
+              title={`${formatInputReadout(input.min, input.unit)} – ${formatInputReadout(input.max, input.unit)}`}
+              onClick={(e) => e.stopPropagation()}
+              onFocus={(e) => {
+                e.stopPropagation();
+                skipNextBlurCommitRef.current = false;
+                preEditValueRef.current = value;
+                setCustomDraft((prev) => prev ?? String(value));
+                e.currentTarget.select();
+              }}
+              onChange={(e) => {
+                e.stopPropagation();
+                const cleaned = sanitizeDraftInput(e.target.value);
+                setCustomDraft(cleaned);
+                const numericStr = normalizeNumericDraft(cleaned);
+                const parsed = Number(numericStr);
+                if (
+                  numericStr !== "" &&
+                  numericStr !== "-" &&
+                  !numericStr.endsWith(".") &&
+                  Number.isFinite(parsed) &&
+                  parsed >= input.min &&
+                  parsed <= input.max
+                ) {
+                  onChange(roundClean(parsed));
+                }
+              }}
+              onBlur={() => {
+                if (skipNextBlurCommitRef.current) {
                   skipNextBlurCommitRef.current = false;
-                  preEditValueRef.current = value;
-                  setCustomDraft((prev) => prev ?? String(value));
-                  e.currentTarget.select();
-                }}
-                onChange={(e) => {
-                  e.stopPropagation();
-                  const cleaned = sanitizeDraftInput(e.target.value);
-                  setCustomDraft(cleaned);
-                  const numericStr = normalizeNumericDraft(cleaned);
-                  const parsed = Number(numericStr);
-                  if (
-                    numericStr !== "" &&
-                    numericStr !== "-" &&
-                    !numericStr.endsWith(".") &&
-                    Number.isFinite(parsed) &&
-                    parsed >= input.min &&
-                    parsed <= input.max
-                  ) {
-                    onChange(roundClean(parsed));
-                  }
-                }}
-                onBlur={() => {
-                  if (skipNextBlurCommitRef.current) {
-                    skipNextBlurCommitRef.current = false;
-                    return;
-                  }
+                  return;
+                }
+                commitCustomDraft();
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
                   commitCustomDraft();
-                }}
-                onKeyDown={(e) => {
-                  e.stopPropagation();
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    commitCustomDraft();
-                    skipNextBlurCommitRef.current = true;
-                    setPctInputOpen(false);
-                    e.currentTarget.blur();
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    if (preEditValueRef.current !== value) {
-                      onChange(preEditValueRef.current);
-                    }
-                    skipNextBlurCommitRef.current = true;
-                    setCustomDraft(null);
-                    setPctInputOpen(false);
-                    e.currentTarget.blur();
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    const next = Math.min(input.max, value + effectiveSliderStep);
-                    setCustomDraft(null);
-                    onChange(roundClean(next));
-                  } else if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    const next = Math.max(input.min, value - effectiveSliderStep);
-                    setCustomDraft(null);
-                    onChange(roundClean(next));
+                  skipNextBlurCommitRef.current = true;
+                  setPctInputOpen(false);
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  if (preEditValueRef.current !== value) {
+                    onChange(preEditValueRef.current);
                   }
-                }}
-                aria-label={t(
-                  `Nhập phần trăm cụ thể cho ${input.label}`,
-                  `Enter exact percentage for ${input.label}`
-                )}
-                className="min-w-0 flex-1 bg-transparent font-mono text-[11.5px] font-semibold tabular-nums text-zinc-50 placeholder:font-sans placeholder:text-[10.5px] placeholder:font-normal placeholder:text-zinc-500 focus:outline-none focus-visible:outline-none"
-              />
-              <span
-                aria-hidden="true"
-                className="shrink-0 font-mono text-[11px] font-semibold text-accent"
-              >
-                %
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-muted)]">
-              <span>{t("Cho phép số thập phân", "Decimals supported")}</span>
-              <span className="shrink-0 font-mono tabular-nums">
-                {formatInputReadout(input.min, input.unit)} –{" "}
-                {formatInputReadout(input.max, input.unit)}
-              </span>
-            </div>
+                  skipNextBlurCommitRef.current = true;
+                  setCustomDraft(null);
+                  setPctInputOpen(false);
+                  e.currentTarget.blur();
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  const next = Math.min(input.max, value + effectiveSliderStep);
+                  setCustomDraft(null);
+                  onChange(roundClean(next));
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  const next = Math.max(input.min, value - effectiveSliderStep);
+                  setCustomDraft(null);
+                  onChange(roundClean(next));
+                }
+              }}
+              aria-label={t(
+                `Nhập phần trăm cụ thể cho ${input.label}`,
+                `Enter exact percentage for ${input.label}`
+              )}
+              className="h-full min-w-0 flex-1 bg-transparent font-mono text-[11.5px] font-semibold tabular-nums text-zinc-50 placeholder:text-zinc-500 focus:outline-none focus-visible:outline-none"
+            />
+            <span
+              aria-hidden="true"
+              className="shrink-0 font-mono text-[11px] font-semibold text-accent"
+            >
+              %
+            </span>
           </div>
         )}
       </div>
@@ -811,6 +815,42 @@ function ExpandedChartWidgetView({
     tickLine: false,
   };
 
+  interface XAxisTickRenderProps {
+    x?: number | string;
+    y?: number | string;
+    payload?: { value?: number | string };
+    index?: number;
+    visibleTicksCount?: number;
+  }
+
+  const renderNumericXAxisTick = (props: XAxisTickRenderProps) => {
+    const xNum = typeof props.x === "number" ? props.x : Number(props.x ?? 0);
+    const yNum = typeof props.y === "number" ? props.y : Number(props.y ?? 0);
+    const rawVal =
+      typeof props.payload?.value === "number"
+        ? props.payload.value
+        : Number(props.payload?.value ?? 0);
+    const formatted = Number.isFinite(rawVal)
+      ? formatGenUiValue(rawVal, chart.xFormat)
+      : String(props.payload?.value ?? "");
+    const isLast =
+      typeof props.index === "number" &&
+      typeof props.visibleTicksCount === "number" &&
+      props.visibleTicksCount > 1 &&
+      props.index === props.visibleTicksCount - 1;
+    return (
+      <text
+        x={xNum}
+        y={yNum + 11}
+        fill="#8b828d"
+        fontSize={11}
+        textAnchor={isLast ? "end" : "middle"}
+      >
+        {formatted}
+      </text>
+    );
+  };
+
   const tooltipContentStyle = {
     backgroundColor: "#1b171e",
     border: "1px solid #2b232d",
@@ -848,7 +888,7 @@ function ExpandedChartWidgetView({
           {chart.chartType === "bar" ? (
             <BarChart
               data={chart.points}
-              margin={{ top: 8, right: 12, left: 4, bottom: 4 }}
+              margin={{ top: 8, right: 18, left: 4, bottom: 4 }}
             >
               <CartesianGrid
                 stroke="rgba(255,255,255,0.06)"
@@ -887,7 +927,7 @@ function ExpandedChartWidgetView({
           ) : chart.chartType === "line" ? (
             <LineChart
               data={chart.points}
-              margin={{ top: 8, right: 12, left: 4, bottom: 4 }}
+              margin={{ top: 8, right: 20, left: 4, bottom: 4 }}
             >
               <CartesianGrid
                 stroke="rgba(255,255,255,0.06)"
@@ -897,10 +937,9 @@ function ExpandedChartWidgetView({
                 dataKey="x"
                 type="number"
                 domain={[chart.xMin, chart.xMax]}
-                {...commonAxisProps}
-                tickFormatter={(v: number) =>
-                  formatGenUiValue(v, chart.xFormat)
-                }
+                axisLine={{ stroke: "#2b232d" }}
+                tickLine={false}
+                tick={renderNumericXAxisTick}
               />
               <YAxis
                 {...commonAxisProps}
@@ -958,7 +997,7 @@ function ExpandedChartWidgetView({
           ) : (
             <AreaChart
               data={chart.points}
-              margin={{ top: 8, right: 12, left: 4, bottom: 4 }}
+              margin={{ top: 8, right: 20, left: 4, bottom: 4 }}
             >
               <defs>
                 {chart.series.map((s) => (
@@ -991,10 +1030,9 @@ function ExpandedChartWidgetView({
                 dataKey="x"
                 type="number"
                 domain={[chart.xMin, chart.xMax]}
-                {...commonAxisProps}
-                tickFormatter={(v: number) =>
-                  formatGenUiValue(v, chart.xFormat)
-                }
+                axisLine={{ stroke: "#2b232d" }}
+                tickLine={false}
+                tick={renderNumericXAxisTick}
               />
               <YAxis
                 {...commonAxisProps}
@@ -1360,6 +1398,51 @@ function HistoricalBacktestWidgetView({
     fontSize: 11,
   };
 
+  // Recover exact realized historical LP fees for CLMM backtests (or read direct field if present)
+  const realizedFeesUsd = (() => {
+    const direct = (
+      backtest as EvaluatedHistoricalBacktestWidget & { realizedFeesUsd?: number }
+    ).realizedFeesUsd;
+    if (typeof direct === "number" && Number.isFinite(direct) && direct > 0.01) {
+      return direct;
+    }
+    if (
+      backtest.strategy === "clmm-lp" &&
+      backtest.lowerBoundPrice !== null &&
+      backtest.upperBoundPrice !== null &&
+      backtest.upperBoundPrice > backtest.lowerBoundPrice &&
+      backtest.points.length >= 2
+    ) {
+      const firstPt = backtest.points[0];
+      const lastPt = backtest.points[backtest.points.length - 1];
+      const p0 = firstPt.price;
+      const pEnd = lastPt.price;
+      const capital0 = firstPt.strategyUsd;
+      const pa = backtest.lowerBoundPrice;
+      const pb = backtest.upperBoundPrice;
+      if (p0 > 0.05 && pEnd > 0.05 && capital0 > 0 && pa > 0 && pb > pa) {
+        const sqrtP0 = Math.sqrt(p0);
+        const sqrtPa = Math.sqrt(pa);
+        const sqrtPb = Math.sqrt(pb);
+        const unitVal0 = sqrtP0 - sqrtPa + p0 * (1 / sqrtP0 - 1 / sqrtPb);
+        if (unitVal0 > 1e-9) {
+          const L = capital0 / unitVal0;
+          const lpPosEnd =
+            pEnd <= pa
+              ? L * (1 / sqrtPa - 1 / sqrtPb) * pEnd
+              : pEnd >= pb
+                ? L * (sqrtPb - sqrtPa)
+                : L * (2 * Math.sqrt(pEnd) - sqrtPa - pEnd / sqrtPb);
+          const fees = backtest.finalStrategyUsd - lpPosEnd;
+          if (Number.isFinite(fees) && fees > 0.01) {
+            return Math.round(fees * 100) / 100;
+          }
+        }
+      }
+    }
+    return null;
+  })();
+
   return (
     <div
       data-testid="genui-historical-backtest"
@@ -1433,8 +1516,17 @@ function HistoricalBacktestWidgetView({
           <div className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${netTone}`}>
             {formatGenUiValue(backtest.netReturnUsd, "usd_signed")}
           </div>
-          <div className="text-[10.5px] font-mono tabular-nums text-zinc-500">
-            {formatGenUiValue(backtest.netReturnPct, "pct_signed")}
+          <div className="flex flex-wrap items-center gap-x-1.5 font-mono text-[10.5px] tabular-nums text-zinc-500">
+            <span>{formatGenUiValue(backtest.netReturnPct, "pct_signed")}</span>
+            {realizedFeesUsd !== null && (
+              <span
+                data-testid="backtest-realized-fees"
+                className="font-medium text-up"
+              >
+                · {t(`Phí ${backtest.daysCount}d:`, `${backtest.daysCount}d Fees:`)}{" "}
+                +{formatGenUiValue(realizedFeesUsd, "usd")}
+              </span>
+            )}
           </div>
         </div>
 
@@ -1446,7 +1538,10 @@ function HistoricalBacktestWidgetView({
             {formatGenUiValue(backtest.maxDrawdownPct, "pct_signed")}
           </div>
           <div className="text-[10.5px] font-mono tabular-nums text-zinc-500">
-            vs {formatGenUiValue(backtest.benchmarkMaxDrawdownPct, "pct_signed")}
+            vs {formatGenUiValue(backtest.benchmarkMaxDrawdownPct, "pct_signed")}{" "}
+            {backtest.strategy === "wallet-rebalance"
+              ? t("ví cũ", "orig.")
+              : "HODL"}
           </div>
         </div>
 
@@ -1470,7 +1565,7 @@ function HistoricalBacktestWidgetView({
         <ResponsiveContainer width="100%" height={195} minWidth={1}>
           <AreaChart
             data={backtest.points}
-            margin={{ top: 6, right: 12, left: 4, bottom: 2 }}
+            margin={{ top: 6, right: 18, left: 4, bottom: 2 }}
           >
             <defs>
               <linearGradient id={`bt_strat_${safeId}`} x1="0" y1="0" x2="0" y2="1">
@@ -1861,11 +1956,15 @@ export function MathVerifiedPopoverBadge({
   const audit: GenUiMathAudit | undefined = spec.mathAudit;
   const semantic = audit?.semanticFidelity;
   const isMathVerified = audit ? audit.verified : false;
-  const isSemanticExact = !semantic || semantic.status === "exact";
   const isSemanticPartial = semantic?.status === "partial";
   const isSemanticMismatch = semantic?.status === "mismatch";
-  const isFullGreenVerified = isMathVerified && isSemanticExact;
-  const hasIssues = Boolean(audit && !audit.verified && audit.issues.length > 0);
+  const hasMathFailure = Boolean(audit && !audit.verified);
+
+  // Stay silent when verification passes cleanly — only surface real warnings
+  if (!hasMathFailure && !isSemanticMismatch && !isSemanticPartial) {
+    return null;
+  }
+
   const computedList = spec.computed ?? [];
 
   const stop = (e: React.SyntheticEvent) => {
@@ -1874,32 +1973,18 @@ export function MathVerifiedPopoverBadge({
 
   const pillClass = isSemanticMismatch
     ? "border-amber-400/45 bg-amber-400/12 text-amber-300 hover:border-amber-400/65 hover:bg-amber-400/18"
-    : isMathVerified && isSemanticPartial
-      ? "border-amber-400/35 bg-amber-400/10 text-amber-300 hover:border-amber-400/55 hover:bg-amber-400/15"
-      : isFullGreenVerified
-        ? "border-up/25 bg-up/10 text-up hover:border-up/45 hover:bg-up/15"
-        : hasIssues
-          ? "border-amber-400/35 bg-amber-400/10 text-amber-300 hover:border-amber-400/55"
-          : "border-border bg-surface-1 text-zinc-300 hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100";
+    : "border-amber-400/35 bg-amber-400/10 text-amber-300 hover:border-amber-400/55 hover:bg-amber-400/15";
 
   const pillLabel = isSemanticMismatch
     ? t("⚠ Chưa khớp đủ đề bài", "⚠ Spec Mismatch")
     : isMathVerified && isSemanticPartial && audit
       ? t(
-          `⚠ Khớp một phần · AST ${audit.checksPassed}/${audit.checksTotal}`,
-          `⚠ Partial Match · AST ${audit.checksPassed}/${audit.checksTotal}`
+          `⚠ Khớp một phần (${audit.checksPassed}/${audit.checksTotal})`,
+          `⚠ Partial Match (${audit.checksPassed}/${audit.checksTotal})`
         )
-      : isFullGreenVerified
-        ? t("✓ Đã kiểm chứng toán", "✓ Math Verified")
-        : hasIssues
-          ? t("Cảnh báo công thức", "Formula Notice")
-          : t("AST an toàn", "Safe AST");
+      : t("Cảnh báo công thức", "Formula Notice");
 
-  const headerIconTone = isFullGreenVerified
-    ? "text-up"
-    : isSemanticMismatch || isSemanticPartial || hasIssues
-      ? "text-amber-300"
-      : "text-accent";
+  const headerIconTone = "text-amber-300";
 
   return (
     <Popover.Root>
@@ -1907,19 +1992,15 @@ export function MathVerifiedPopoverBadge({
         <button
           type="button"
           data-testid="math-verified-badge"
-          data-verified={String(isFullGreenVerified)}
+          data-verified="false"
           data-fidelity-status={semantic?.status ?? "unscored"}
           aria-label={pillLabel}
           onClick={stop}
           onPointerDown={stop}
           className={`nodrag nopan inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-medium transition-colors ${pillClass} ${className}`.trim()}
         >
-          {!isSemanticMismatch && !(isMathVerified && isSemanticPartial) && hasIssues ? (
+          {!isSemanticMismatch && !(isMathVerified && isSemanticPartial) ? (
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          ) : !isSemanticMismatch &&
-            !(isMathVerified && isSemanticPartial) &&
-            !isFullGreenVerified ? (
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           ) : null}
           <span className="whitespace-nowrap">{pillLabel}</span>
         </button>
@@ -2171,12 +2252,7 @@ export function MathVerifiedPopoverBadge({
                       {evaluatedComputed &&
                         typeof evaluatedComputed[c.key] === "number" && (
                           <span className="shrink-0 tabular-nums font-semibold text-zinc-100">
-                            {(Math.abs(evaluatedComputed[c.key]) < 1e-9
-                              ? 0
-                              : evaluatedComputed[c.key]
-                            ).toLocaleString("en-US", {
-                              maximumFractionDigits: 4,
-                            })}
+                            {formatInspectorNumber(evaluatedComputed[c.key])}
                           </span>
                         )}
                     </div>
@@ -2271,14 +2347,17 @@ export function DynamicGenUiRenderer({
 
     return (
       <div className="flex flex-col gap-2.5 px-3 py-2.5">
-        {spec.mathAudit && (
-          <div className="flex items-center justify-end">
-            <MathVerifiedPopoverBadge
-              spec={spec}
-              evaluatedComputed={evaluated.computed}
-            />
-          </div>
-        )}
+        {spec.mathAudit &&
+          (!spec.mathAudit.verified ||
+            spec.mathAudit.semanticFidelity?.status === "mismatch" ||
+            spec.mathAudit.semanticFidelity?.status === "partial") && (
+            <div className="flex items-center justify-end">
+              <MathVerifiedPopoverBadge
+                spec={spec}
+                evaluatedComputed={evaluated.computed}
+              />
+            </div>
+          )}
         {activeAlert && <AlertBanner alert={activeAlert} compact />}
 
         {evaluated.summaryKpis.length > 0 && (
@@ -2696,12 +2775,7 @@ export function DynamicGenUiRenderer({
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-semibold text-accent">{c.key}</span>
                   <span className="shrink-0 tabular-nums font-semibold text-zinc-100">
-                    {(Math.abs(evaluated.computed[c.key] ?? 0) < 1e-9
-                      ? 0
-                      : (evaluated.computed[c.key] ?? 0)
-                    ).toLocaleString("en-US", {
-                      maximumFractionDigits: 4,
-                    })}
+                    {formatInspectorNumber(evaluated.computed[c.key])}
                   </span>
                 </div>
                 <code className="block whitespace-pre-wrap break-words text-[10.5px] leading-relaxed text-zinc-300">
@@ -2741,6 +2815,20 @@ export function DynamicGenUiRenderer({
   const remainingBreakdowns = pairedBreakdown
     ? breakdownWidgets.slice(1)
     : breakdownWidgets;
+  const firstBacktestIdx = dataWidgets.findIndex(
+    (w) => w.type === "historical-backtest"
+  );
+  const firstChartIdx = dataWidgets.findIndex((w) => w.type === "chart");
+  const firstTableIdx = dataWidgets.findIndex(
+    (w) => w.type === "scenario-table"
+  );
+  const showBacktestAsHero =
+    firstBacktestIdx >= 0 &&
+    (firstChartIdx < 0 || firstBacktestIdx < firstChartIdx);
+  const showBacktestBeforeTable =
+    !showBacktestAsHero &&
+    firstBacktestIdx >= 0 &&
+    (firstTableIdx < 0 || firstBacktestIdx < firstTableIdx || !primaryHeroChart);
 
   return (
     <div className="@container relative flex min-h-full w-full flex-col bg-surface-1 @[520px]:h-full">
@@ -2886,6 +2974,12 @@ export function DynamicGenUiRenderer({
                 renderWidget(widget, "topcard", idx)
               )}
 
+              {/* When a backtest-focused spec places historical-backtest ahead of charts, promote it directly under KPIs */}
+              {showBacktestAsHero &&
+                backtestWidgets.map((widget, idx) =>
+                  renderWidget(widget, "backtest_hero", idx)
+                )}
+
               {/* Band 2: Hero Visual Row — Payoff Chart (65%) paired with Capital Split (35%) */}
               {primaryHeroChart && pairedBreakdown ? (
                 <div className="grid shrink-0 grid-cols-1 divide-y divide-border border-b border-border @[580px]:grid-cols-[minmax(0,1.75fr)_minmax(215px,1fr)] @[580px]:divide-x @[580px]:divide-y-0">
@@ -2908,23 +3002,27 @@ export function DynamicGenUiRenderer({
                 </div>
               ))}
 
-              {/* When a Hero Payoff Chart exists, put Pro Shock Matrix Table immediately below (Band 3), then 90d Backtest; otherwise show 90d Backtest before Table */}
-              {primaryHeroChart ? (
+              {/* Respect explicit backtest-first spec ordering (e.g. 90d Backtest specs) while keeping Shock Matrix first on standard payoff specs */}
+              {showBacktestAsHero ? (
+                tableWidgets.map((widget, idx) =>
+                  renderWidget(widget, "table", idx)
+                )
+              ) : showBacktestBeforeTable ? (
                 <>
-                  {tableWidgets.map((widget, idx) =>
-                    renderWidget(widget, "table", idx)
-                  )}
                   {backtestWidgets.map((widget, idx) =>
                     renderWidget(widget, "backtest", idx)
+                  )}
+                  {tableWidgets.map((widget, idx) =>
+                    renderWidget(widget, "table", idx)
                   )}
                 </>
               ) : (
                 <>
-                  {backtestWidgets.map((widget, idx) =>
-                    renderWidget(widget, "backtest", idx)
-                  )}
                   {tableWidgets.map((widget, idx) =>
                     renderWidget(widget, "table", idx)
+                  )}
+                  {backtestWidgets.map((widget, idx) =>
+                    renderWidget(widget, "backtest", idx)
                   )}
                 </>
               )}

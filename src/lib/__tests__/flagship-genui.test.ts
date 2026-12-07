@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildExecutionFlowFromGenUi,
+} from "@/lib/execution-flow";
+import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
   type EvaluatedHistoricalBacktestWidget,
@@ -11,6 +14,7 @@ import {
   type HistoricalGoldPoint,
 } from "@/lib/genui/historical-backtest";
 import {
+  classifyPromptIntent,
   extractParamOverrides,
   isHistoricalBacktestPrompt,
   isMultiPoolStrategyPrompt,
@@ -18,12 +22,15 @@ import {
   isWalletSurgeryPrompt,
 } from "@/lib/genui/intent";
 import {
+  attachHistoricalBacktestIfAvailable,
   buildClmmLpVsHodlSpec,
   buildMultiPoolLossBudgetSpec,
   buildWalletSurgerySpec,
 } from "@/lib/genui/presets";
 import type { MultiPoolScanEvidence } from "@/lib/genui/types";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
+import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
+import { DEFAULT_NODE_PARAMS } from "@/whiteboard/types";
 import type { WalletSurgeryReport } from "@/lib/solana-wallet-surgery";
 import type { SolanaPool } from "@/lib/types";
 
@@ -504,5 +511,113 @@ describe("Flagship 3: Real Wallet Surgery & Before -> After Rebalance", () => {
     expect(
       fallbackBtWidget?.type === "historical-backtest" && fallbackBtWidget.isSyntheticFallback,
     ).toBe(true);
+  });
+
+  it("Scenario 2 & 5: builds exact unleveraged asymmetric CLMM LP (-12% to +20%), Pa & Pb KPIs, 'So với Spot', 3-step Orca Stage 2, and hoists 90d backtest above shock table", () => {
+    const solPool = makePool({ priceUsd: 100, estimatedBaseApr: 65 });
+    const prompt =
+      "Mô phỏng nạp $5,000 vào pool LP SOL/USDC khung bất đối xứng -12% đến +20% trong 30 ngày, so sánh với giữ Spot";
+    const intentCtx = classifyPromptIntent(prompt, undefined, {
+      priceBySymbol: { SOL: 100 },
+    });
+
+    const flatCandles: HistoricalCandlePoint[] = Array.from({ length: 30 }, (_, i) => ({
+      t: 1_700_000_000_000 + i * 86_400_000,
+      d: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`,
+      c: 100 + Math.sin(i / 4) * 8,
+      h: 104 + Math.sin(i / 4) * 8,
+      l: 96 + Math.sin(i / 4) * 8,
+    }));
+
+    const spec = buildClmmLpVsHodlSpec({
+      pool: solPool,
+      capitalUsd: 5_000,
+      rangeMinPct: -12,
+      rangeMaxPct: 20,
+      horizonDays: 30,
+      isVi: true,
+      candles90d: flatCandles,
+      ohlcvSource: "coingecko-pro",
+    });
+
+    // 1. Asymmetric sliders (-12% / +20%), zero leverage/Kamino
+    expect(spec.inputs.map((i) => i.key)).toEqual([
+      "capitalUsd",
+      "lowerRangePct",
+      "upperRangePct",
+      "horizonDays",
+      "baseAprPct",
+      "shockPct",
+    ]);
+    expect(spec.inputs.find((i) => i.key === "lowerRangePct")?.defaultValue).toBe(12);
+    expect(spec.inputs.find((i) => i.key === "upperRangePct")?.defaultValue).toBe(20);
+    expect(spec.inputs.some((i) => /leverage|borrow|ltv|kamino/i.test(i.key))).toBe(false);
+
+    // 2. Both Pa and Pb KPIs present + historical-backtest sits ABOVE scenario-table
+    const kpiWidget = spec.widgets.find((w) => w.type === "kpi-grid");
+    expect(kpiWidget?.type).toBe("kpi-grid");
+    if (kpiWidget?.type === "kpi-grid") {
+      expect(kpiWidget.items.some((it) => it.formula === "pa")).toBe(true);
+      expect(kpiWidget.items.some((it) => it.formula === "pb")).toBe(true);
+    }
+    const btIdx = spec.widgets.findIndex((w) => w.type === "historical-backtest");
+    const tableIdx = spec.widgets.findIndex((w) => w.type === "scenario-table");
+    expect(btIdx).toBeGreaterThan(-1);
+    expect(tableIdx).toBeGreaterThan(btIdx);
+
+    // 3. VI shock matrix column says "So với Spot" (zero "vs Spot" / "Spot vs" leak)
+    const tableWidget = spec.widgets[tableIdx];
+    if (tableWidget?.type === "scenario-table") {
+      expect(tableWidget.columns.some((c) => c.label === "So với Spot")).toBe(true);
+      expect(tableWidget.columns.some((c) => /\bvs\b/i.test(c.label))).toBe(false);
+    }
+
+    // 4. Passes 5/5 AST Math Verifier AND 5/5 Semantic Fidelity
+    const audit = verifyGenUiSpecMath(spec, solPool);
+    expect(audit.verified, audit.issues.join("; ")).toBe(true);
+    expect(audit.checksPassed).toBe(5);
+    const fidelity = verifySpecSemanticFidelity(intentCtx, spec, solPool);
+    expect(fidelity.status, fidelity.issues.join("; ")).toBe("exact");
+    expect(fidelity.checksPassed).toBe(5);
+
+    // 5. Explicit 3-step unleveraged Stage 2: Solana RPC -> Jupiter V3 prep swap -> Orca CLMM LP (zero Kamino)
+    const flow = buildExecutionFlowFromGenUi({
+      genUiNode: {
+        id: "node_asym_lp",
+        kind: "genui-app",
+        title: "LP SOL/USDC",
+        poolAddress: solPool.address,
+        collapsed: false,
+        expanded: true,
+        params: { ...DEFAULT_NODE_PARAMS, capitalUsd: 5_000 },
+        genUiApp: spec,
+        genUiValues: { capitalUsd: 5_000, lowerRangePct: 12, upperRangePct: 20, horizonDays: 30 },
+      },
+      pool: solPool,
+      isVi: true,
+    });
+    expect(flow.steps.map((s) => s.protocol)).toEqual(["solana-audit", "jupiter", "orca"]);
+    const ctx = buildGenUiMarketContext(solPool);
+    const ev = evaluateGenUiApp(spec, { shockPct: 0 }, ctx);
+    expect(ev.computed.pa).toBeCloseTo(88, 2);
+    expect(ev.computed.pb).toBeCloseTo(120, 2);
+    expect(flow.steps[1].amountUsd).toBeCloseTo(ev.computed.baseEntryUsd, 0);
+    expect(flow.steps[2].amountUsd).toBe(5_000);
+    expect(flow.steps[2].lowerRangePct).toBe(12);
+    expect(flow.steps[2].upperRangePct).toBe(20);
+
+    // 6. attachHistoricalBacktestIfAvailable hoists an existing backtest placed below scenario-table
+    const demotedSpec = {
+      ...spec,
+      widgets: [
+        ...spec.widgets.filter((w) => w.type !== "historical-backtest"),
+        spec.widgets[btIdx],
+      ],
+    };
+    const hoisted = attachHistoricalBacktestIfAvailable(demotedSpec, undefined, solPool, true);
+    const hoistedBtIdx = hoisted.widgets.findIndex((w) => w.type === "historical-backtest");
+    const hoistedTableIdx = hoisted.widgets.findIndex((w) => w.type === "scenario-table");
+    expect(hoistedBtIdx).toBeGreaterThan(-1);
+    expect(hoistedBtIdx).toBeLessThan(hoistedTableIdx);
   });
 });
