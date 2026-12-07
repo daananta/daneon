@@ -131,13 +131,6 @@ function formatInputReadout(val: number, unit?: string): string {
   return `${numStr} ${unit}`;
 }
 
-function buildCapitalPresets(min: number, max: number): number[] {
-  const candidates = [1000, 5000, 10000].filter((v) => v >= min && v <= max);
-  if (candidates.length >= 2) return candidates;
-  const mid = Math.round((min + max) / 2);
-  return Array.from(new Set([min, mid, max])).slice(0, 3);
-}
-
 function GenUiInputControl({
   input,
   value,
@@ -151,6 +144,8 @@ function GenUiInputControl({
   helperText?: string | null;
   onChange: (val: number) => void;
 }) {
+  const { t } = useLanguage();
+  const [customDraft, setCustomDraft] = useState<string | null>(null);
   if (input.kind === "toggle") {
     const isOn = value !== 0;
     return (
@@ -241,15 +236,21 @@ function GenUiInputControl({
   // Default: Ultra-Slim Custom Slider (Hearted Design #2 — AI Lab)
   const span = Math.max(input.max - input.min, 1e-9);
   const sliderPct = Math.min(100, Math.max(0, ((value - input.min) / span) * 100));
-  const isCapitalSlider =
-    !compact &&
-    input.unit === "$" &&
-    /capital|size|order|amount|vốn|quy mô/i.test(`${input.key} ${input.label}`) &&
-    input.max >= 2000;
-  const presets = isCapitalSlider ? buildCapitalPresets(input.min, input.max) : [];
+  const showCustomDollarInput = !compact && input.unit === "$";
   const sliderStyle = {
     "--slider-pct": `${sliderPct.toFixed(2)}%`,
   } as CSSProperties;
+
+  const commitCustomDraft = () => {
+    if (customDraft === null) return;
+    const cleaned = customDraft.replace(/,/g, "").trim();
+    const parsed = Number(cleaned);
+    if (cleaned !== "" && Number.isFinite(parsed) && parsed >= 0) {
+      const clamped = Math.min(input.max, Math.max(input.min, parsed));
+      onChange(Number(clamped.toFixed(2)));
+    }
+    setCustomDraft(null);
+  };
 
   return (
     <div
@@ -276,6 +277,7 @@ function GenUiInputControl({
           onClick={(e) => e.stopPropagation()}
           onChange={(e) => {
             e.stopPropagation();
+            setCustomDraft(null);
             onChange(Number(e.target.value));
           }}
           className="daneon-slider w-full"
@@ -286,28 +288,69 @@ function GenUiInputControl({
           {helperText}
         </div>
       )}
-      {presets.length > 0 && (
-        <div className="grid grid-cols-3 gap-1">
-          {presets.map((preset) => {
-            const active = Math.abs(value - preset) < 1e-6;
-            return (
-              <button
-                key={preset}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChange(preset);
-                }}
-                className={`rounded-[3px] border py-0.5 font-mono text-[10.5px] tabular-nums transition-colors ${
-                  active
-                    ? "border-accent-solid bg-accent-solid/20 font-semibold text-zinc-50"
-                    : "border-border bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
-                }`}
-              >
-                {preset >= 1000 ? `$${preset / 1000}K` : `$${preset}`}
-              </button>
-            );
-          })}
+      {showCustomDollarInput && (
+        <div
+          title={`${formatInputReadout(input.min, "$")} – ${formatInputReadout(input.max, "$")}`}
+          className="flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 transition-colors focus-within:border-border-focus"
+        >
+          <span
+            aria-hidden="true"
+            className="shrink-0 font-mono text-[11px] font-medium text-zinc-500"
+          >
+            $
+          </span>
+          <input
+            type="text"
+            inputMode="decimal"
+            data-testid={`genui-custom-amount-${input.key}`}
+            value={
+              customDraft ??
+              value.toLocaleString("en-US", {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: 2,
+              })
+            }
+            onClick={(e) => e.stopPropagation()}
+            onFocus={(e) => {
+              e.stopPropagation();
+              setCustomDraft(String(value));
+              e.currentTarget.select();
+            }}
+            onChange={(e) => {
+              e.stopPropagation();
+              const raw = e.target.value.replace(/[^0-9.,]/g, "");
+              setCustomDraft(raw);
+              const parsed = Number(raw.replace(/,/g, ""));
+              if (
+                raw.trim() !== "" &&
+                Number.isFinite(parsed) &&
+                parsed >= input.min &&
+                parsed <= input.max
+              ) {
+                onChange(Number(parsed.toFixed(2)));
+              }
+            }}
+            onBlur={commitCustomDraft}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") {
+                commitCustomDraft();
+                e.currentTarget.blur();
+              } else if (e.key === "Escape") {
+                setCustomDraft(null);
+                e.currentTarget.blur();
+              }
+            }}
+            placeholder={t("Nhập số tiền tùy chỉnh...", "Custom amount...")}
+            aria-label={t(
+              `Nhập số tiền tùy chỉnh cho ${input.label}`,
+              `Enter custom amount for ${input.label}`
+            )}
+            className="h-full w-0 min-w-0 flex-1 bg-transparent font-mono text-[11.5px] font-medium tabular-nums text-zinc-100 placeholder:font-sans placeholder:text-[10.5px] placeholder:text-zinc-500 focus:outline-none"
+          />
+          <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+            USD
+          </span>
         </div>
       )}
     </div>
