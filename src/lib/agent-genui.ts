@@ -28,15 +28,19 @@ import { formatUsdCompact } from "@/lib/format";
 import { fetchSolanaPools } from "@/lib/coingecko";
 import {
   classifyOutOfScopeOrInvalidPrompt,
+  classifyPromptIntent,
   isGenUiModificationPrompt,
   isHistoricalBacktestPrompt,
   isMultiBranchAllocationPrompt,
   isMultiPoolStrategyPrompt,
+  isMultiProtocolChainPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
   isWalletSurgeryPrompt,
+  resolveIntentWithMarketPrices,
   shouldRouteToGenUiUpdate,
+  type PromptIntentContext,
 } from "./genui/intent";
 import { runLlmReActPlanner } from "./genui/llm-planner";
 import { materializeActionPlan } from "./genui/materialize";
@@ -52,6 +56,7 @@ import type {
   AgentGenUiRequest,
   AgentGenUiResponse,
   ConversationTurn,
+  FallbackNotice,
 } from "./genui/types";
 
 export type {
@@ -90,6 +95,7 @@ export async function runAgentGenUi(
     prompt,
     currentGraph,
     activePoolAddress,
+    activeSpotPriceUsd,
     locale,
     sessionId: incomingSessionId,
     conversationHistory = [],
@@ -109,7 +115,11 @@ export async function runAgentGenUi(
     session.sessionId,
     resolvedIsVi ? "vi" : "en",
   );
-  const overrides = extractParamOverrides(prompt);
+  // Stage A (sync): clause-scoped semantic prompt parse & unified intent classification
+  let intentCtx: PromptIntentContext = classifyPromptIntent(prompt, currentGraph, {
+    locale: resolvedIsVi ? "vi" : "en",
+  });
+  let overrides = intentCtx.overrides;
 
   // Deduplicate existing flagship preset tabs (same title or badge) before adding a refreshed one
   const pruneDuplicatePresetGraph = (matchFn: (node: { kind: string; title: string; genUiApp?: { badge?: string } }) => boolean) => {
@@ -147,14 +157,63 @@ export async function runAgentGenUi(
       ].filter(Boolean)
     )
   );
-  const resolvedBoardPools = (
+  const rawResolvedBoardPools = (
     await Promise.all(uniqueBoardPoolAddrs.map((addr) => resolvePoolByAddress(addr)))
   ).filter((p): p is SolanaPool => p !== null);
 
-  const activePoolMeta =
-    resolvedBoardPools.find((p) => p.address === effectivePoolAddr) ??
-    resolvedBoardPools[0] ??
+  const rawActivePoolMeta =
+    rawResolvedBoardPools.find((p) => p.address === effectivePoolAddr) ??
+    rawResolvedBoardPools[0] ??
     null;
+
+  // Stage B: Apply client live spot snapshot (for $0.00 drift between AI chat KPI & Micro-App)
+  // without mutating shared pool cache entries, and value token-denominated principals (e.g. 100 SOL).
+  const activePoolMeta: SolanaPool | null =
+    rawActivePoolMeta &&
+    typeof activeSpotPriceUsd === "number" &&
+    Number.isFinite(activeSpotPriceUsd) &&
+    activeSpotPriceUsd > 0 &&
+    Math.abs(activeSpotPriceUsd - rawActivePoolMeta.priceUsd) /
+      Math.max(rawActivePoolMeta.priceUsd, 1e-6) <=
+      0.25
+      ? { ...rawActivePoolMeta, priceUsd: activeSpotPriceUsd }
+      : rawActivePoolMeta;
+
+  const resolvedBoardPools: SolanaPool[] = activePoolMeta
+    ? [
+        activePoolMeta,
+        ...rawResolvedBoardPools.filter((p) => p.address !== activePoolMeta.address),
+      ]
+    : rawResolvedBoardPools;
+
+  const buildPriceMap = (pools: SolanaPool[]): Record<string, number> => {
+    const map: Record<string, number> = {};
+    for (const p of pools) {
+      if (p.baseSymbol && Number.isFinite(p.priceUsd) && p.priceUsd > 0) {
+        map[p.baseSymbol.toUpperCase()] = p.priceUsd;
+      }
+    }
+    return map;
+  };
+
+  let priceMap = buildPriceMap(resolvedBoardPools);
+  const principalToken = intentCtx.params.capital.principal;
+  if (
+    principalToken?.denomination === "token" &&
+    !classifyOutOfScopeOrInvalidPrompt(prompt, shouldRouteToGenUiUpdate(prompt, currentGraph))
+  ) {
+    const unitUpper = principalToken.unit.trim().toUpperCase();
+    const lookupSym = unitUpper === "JITOSOL" || unitUpper === "MSOL" ? "SOL" : unitUpper;
+    if (!priceMap[unitUpper] && !priceMap[lookupSym]) {
+      await runner.searchCoinGeckoPools({ query: lookupSym });
+      priceMap = {
+        ...priceMap,
+        ...buildPriceMap(runner.evidence.pools),
+      };
+    }
+  }
+  intentCtx = resolveIntentWithMarketPrices(intentCtx, priceMap);
+  overrides = intentCtx.overrides;
 
   const finalize = (
     response: AgentGenUiResponse,
@@ -521,7 +580,10 @@ export async function runAgentGenUi(
     return finalize(materialized, 0);
   }
 
-  const runLocalFallbackOrGenUiUpdate = async (llmCallsUsed: number) => {
+  const runLocalFallbackOrGenUiUpdate = async (
+    llmCallsUsed: number,
+    fallbackNotice?: FallbackNotice | null,
+  ) => {
     if (isGenUiEdit) {
       const targetGenUi = [...currentGraph.nodes]
         .reverse()
@@ -557,6 +619,8 @@ export async function runAgentGenUi(
           evidence: runner.evidence,
           prompt,
           overrides,
+          intentCtx,
+          fallbackNotice,
           plannerSource: "local",
           toolTrace: runner.trace,
           isVi,
@@ -565,9 +629,9 @@ export async function runAgentGenUi(
       }
     }
 
-    if (isQuickVerdictPrompt(prompt)) {
+    if (isQuickVerdictPrompt(prompt, intentCtx.params)) {
       const isVi = resolvedIsVi;
-      const mentioned = extractTargetTokenSymbol(prompt);
+      const mentioned = intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
       let pool: SolanaPool | null = activePoolMeta;
       if (mentioned && (!pool || pool.baseSymbol.toUpperCase() !== mentioned.toUpperCase())) {
         await runner.searchCoinGeckoPools({ query: mentioned });
@@ -665,6 +729,8 @@ export async function runAgentGenUi(
         evidence: runner.evidence,
         prompt,
         overrides,
+        intentCtx,
+        fallbackNotice,
         plannerSource: "local",
         toolTrace: runner.trace,
         isVi,
@@ -678,23 +744,50 @@ export async function runAgentGenUi(
       activePoolAddress: effectivePoolAddr,
       runner,
       overrides,
+      intentCtx,
+      fallbackNotice,
       isVi: resolvedIsVi,
     });
     return finalize(localResp, llmCallsUsed);
   };
 
+  const resolveLocalFallbackTier = (): FallbackNotice["tier"] => {
+    if (
+      intentCtx.primaryIntent === "multi-protocol-chain" ||
+      isMultiProtocolChainPrompt(prompt, intentCtx.params)
+    ) {
+      return "composable-fallback";
+    }
+    if (
+      intentCtx.primaryIntent === "multi-branch-allocation" ||
+      intentCtx.primaryIntent === "leveraged-borrow" ||
+      intentCtx.primaryIntent === "unleveraged-clmm-lp" ||
+      intentCtx.primaryIntent === "dca-ladder" ||
+      intentCtx.primaryIntent === "quick-verdict"
+    ) {
+      return "preset-fallback";
+    }
+    return "generic-fallback";
+  };
+
   if (!apiKey) {
-    return runLocalFallbackOrGenUiUpdate(0);
+    return runLocalFallbackOrGenUiUpdate(0, {
+      isFallback: true,
+      tier: resolveLocalFallbackTier(),
+      reason: "no_api_key",
+    });
   }
 
   // Seed runner.evidence.primaryPool with the active board pool when the prompt targets that
   // same primary asset (prevents secondary hedge lookups like PAXG from hijacking primaryPool!).
-  const promptPrimarySym = extractTargetTokenSymbol(prompt);
+  const promptPrimarySym = intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
   if (
     activePoolMeta &&
     !runner.evidence.primaryPool &&
     (!promptPrimarySym ||
-      activePoolMeta.baseSymbol.toUpperCase() === promptPrimarySym.toUpperCase())
+      activePoolMeta.baseSymbol.toUpperCase() === promptPrimarySym.toUpperCase() ||
+      (promptPrimarySym.toUpperCase() === "JITOSOL" &&
+        activePoolMeta.baseSymbol.toUpperCase() === "SOL"))
   ) {
     runner.evidence.primaryPool = activePoolMeta;
     if (!runner.evidence.pools.some((p) => p.address === activePoolMeta.address)) {
@@ -702,6 +795,7 @@ export async function runAgentGenUi(
     }
   }
 
+  // Stage C: Run ReAct LLM Planner grounded in resolved intentCtx + live pool telemetry
   const sessionSummary = getSessionSummaryPrompt(session);
   const llmRes = await runLlmReActPlanner({
     prompt,
@@ -712,6 +806,7 @@ export async function runAgentGenUi(
     conversationHistory,
     runner,
     overrides,
+    intentCtx,
     baseUrl,
     apiKey,
     model,
@@ -719,15 +814,37 @@ export async function runAgentGenUi(
     sessionSummary,
   });
 
+  // Re-value intentCtx if LLM tool calls discovered a fresher primary pool spotPrice
+  if (runner.evidence.primaryPool?.priceUsd && runner.evidence.primaryPool.priceUsd > 0) {
+    const refreshedPrices = {
+      ...priceMap,
+      ...buildPriceMap(runner.evidence.pools),
+      [runner.evidence.primaryPool.baseSymbol.toUpperCase()]:
+        runner.evidence.primaryPool.priceUsd,
+    };
+    intentCtx = resolveIntentWithMarketPrices(intentCtx, refreshedPrices);
+    overrides = intentCtx.overrides;
+  }
+
+  const isMultiProtocolChain =
+    intentCtx.primaryIntent === "multi-protocol-chain" ||
+    isMultiProtocolChainPrompt(prompt, intentCtx.params);
+
   const lpMisroutedWithoutGenUi =
     Boolean(llmRes.plan) &&
-    isUnleveragedLpVsHodlPrompt(prompt) &&
+    isUnleveragedLpVsHodlPrompt(prompt, intentCtx.params) &&
     (llmRes.plan!.action === "branch" ||
       !llmRes.plan!.newNodes.some((n) => n.kind === "genui-app"));
 
   const multiBranchMisrouted =
     Boolean(llmRes.plan) &&
-    isMultiBranchAllocationPrompt(prompt) &&
+    isMultiBranchAllocationPrompt(prompt, intentCtx.params) &&
+    (llmRes.plan!.action === "branch" ||
+      !llmRes.plan!.newNodes.some((n) => n.kind === "genui-app"));
+
+  const multiProtocolChainMisrouted =
+    Boolean(llmRes.plan) &&
+    isMultiProtocolChain &&
     (llmRes.plan!.action === "branch" ||
       !llmRes.plan!.newNodes.some((n) => n.kind === "genui-app"));
 
@@ -739,11 +856,24 @@ export async function runAgentGenUi(
         (n) => n.kind === "genui-app" || n.kind === "execution-flow",
       ));
 
+  const multiProtocolMathFailed =
+    Boolean(llmRes.plan) &&
+    isMultiProtocolChain &&
+    llmRes.mathAudit?.verified !== true;
+
+  const multiProtocolSemanticNotExact =
+    Boolean(llmRes.plan) &&
+    isMultiProtocolChain &&
+    llmRes.semanticFidelity?.status !== "exact";
+
   if (
     llmRes.plan &&
     !lpMisroutedWithoutGenUi &&
     !multiBranchMisrouted &&
-    !multiStepMisrouted
+    !multiProtocolChainMisrouted &&
+    !multiStepMisrouted &&
+    !multiProtocolMathFailed &&
+    !multiProtocolSemanticNotExact
   ) {
     if (!runner.evidence.primaryPool && activePoolMeta) {
       runner.evidence.primaryPool = activePoolMeta;
@@ -751,13 +881,17 @@ export async function runAgentGenUi(
         runner.evidence.pools = [activePoolMeta];
       }
     }
-    // Enrich any LP / hedge / DCA GenUI response with real 90d CoinGecko Pro candles if not yet fetched
+    // Enrich unleveraged LP / hedge / DCA GenUI responses with real 90d CoinGecko Pro candles
+    // (skip auto-appending unleveraged 90d backtests on leveraged/isolated-collateral chains unless asked)
     const poolForOhlcv = runner.evidence.primaryPool ?? activePoolMeta;
+    const shouldEnrichOhlcv =
+      (!intentCtx.flags.hasLeverageOrBorrow || intentCtx.flags.hasHistoricalBacktest) &&
+      (isUnleveragedLpVsHodlPrompt(prompt, intentCtx.params) ||
+        llmRes.plan.newNodes.some((n) => n.kind === "genui-app"));
     if (
       poolForOhlcv &&
       (!runner.evidence.ohlcvCandles || runner.evidence.ohlcvCandles.length < 3) &&
-      (isUnleveragedLpVsHodlPrompt(prompt) ||
-        llmRes.plan.newNodes.some((n) => n.kind === "genui-app"))
+      shouldEnrichOhlcv
     ) {
       await runner.analyzeOhlcvVolatility90d({
         poolAddress: poolForOhlcv.address,
@@ -772,6 +906,11 @@ export async function runAgentGenUi(
       evidence: runner.evidence,
       prompt,
       overrides,
+      intentCtx,
+      fallbackNotice: {
+        isFallback: false,
+        tier: "llm",
+      },
       plannerSource: "llm",
       toolTrace: runner.trace,
       mathAuditRepaired: llmRes.repaired,
@@ -780,5 +919,23 @@ export async function runAgentGenUi(
     return finalize(materialized, llmRes.llmCallsUsed);
   }
 
-  return runLocalFallbackOrGenUiUpdate(llmRes.llmCallsUsed);
+  const fallbackReason = multiProtocolMathFailed
+    ? "math-audit-failed"
+    : multiProtocolSemanticNotExact
+      ? "semantic-mismatch"
+      : lpMisroutedWithoutGenUi ||
+          multiBranchMisrouted ||
+          multiProtocolChainMisrouted ||
+          multiStepMisrouted
+        ? "routing_rejected"
+        : (llmRes.failureReason ?? "llm_unavailable");
+
+  return runLocalFallbackOrGenUiUpdate(llmRes.llmCallsUsed, {
+    isFallback: true,
+    tier: resolveLocalFallbackTier(),
+    reason: fallbackReason,
+    ...(llmRes.semanticFidelity?.missingProtocols.length
+      ? { droppedElements: llmRes.semanticFidelity.missingProtocols }
+      : {}),
+  });
 }

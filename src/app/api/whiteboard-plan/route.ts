@@ -22,7 +22,7 @@ import type {
   WhiteboardGraphState,
 } from "@/whiteboard/types";
 
-export const maxDuration = 60;
+export const maxDuration = 90;
 
 const NodeKindSchema = z.enum([
   "pool-root",
@@ -272,6 +272,14 @@ export async function POST(request: NextRequest) {
       typeof body?.activePoolAddress === "string"
         ? body.activePoolAddress.trim()
         : "";
+    const rawActiveSpotPrice = body?.activeSpotPriceUsd;
+    const activeSpotPriceUsd =
+      typeof rawActiveSpotPrice === "number" &&
+      Number.isFinite(rawActiveSpotPrice) &&
+      rawActiveSpotPrice > 0 &&
+      rawActiveSpotPrice < 10_000_000
+        ? rawActiveSpotPrice
+        : undefined;
     const sessionId =
       typeof body?.sessionId === "string" && body.sessionId.trim()
         ? body.sessionId.trim().slice(0, 64)
@@ -305,6 +313,7 @@ export async function POST(request: NextRequest) {
               prompt,
               currentGraph,
               activePoolAddress,
+              ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
               locale,
               sessionId,
               conversationHistory,
@@ -314,7 +323,15 @@ export async function POST(request: NextRequest) {
                 emit({ type: "trace", step });
               },
             });
-            emit({ type: "result", data: result });
+            emit({
+              type: "result",
+              data: {
+                ...result,
+                ...(result.fallbackNotice !== undefined
+                  ? { fallbackNotice: result.fallbackNotice }
+                  : {}),
+              },
+            });
           } catch (err) {
             emit({
               type: "error",
@@ -341,6 +358,7 @@ export async function POST(request: NextRequest) {
       prompt,
       currentGraph,
       activePoolAddress,
+      ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
       locale,
       sessionId,
       conversationHistory,
@@ -348,7 +366,12 @@ export async function POST(request: NextRequest) {
       demoPortfolio,
     });
 
-    return NextResponse.json(result);
+    return NextResponse.json({
+      ...result,
+      ...(result.fallbackNotice !== undefined
+        ? { fallbackNotice: result.fallbackNotice }
+        : {}),
+    });
   } catch {
     return NextResponse.json(
       { error: "Invalid whiteboard plan request payload" },

@@ -8,6 +8,8 @@ import {
   parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
+import { buildComposableDeFiChainSpec } from "@/lib/genui/composable-chain";
+import { classifyPromptIntent, resolveIntentWithMarketPrices } from "@/lib/genui/intent";
 import { MAX_LLM_CALLS_PER_TURN, runLlmReActPlanner } from "@/lib/genui/llm-planner";
 import {
   buildClmmLpVsHodlSpec,
@@ -15,11 +17,13 @@ import {
   detectBespokeGenUiFallback,
 } from "@/lib/genui/presets";
 import { AgentToolRunner } from "@/lib/genui/tools";
+import { LlmActionPlanSchema } from "@/lib/genui/types";
 import {
   verifyAndAttachMathAudit,
   verifyGenUiSpecMath,
 } from "@/lib/harness/math-verifier";
 import { computeQuantMath } from "@/lib/harness/quant-calculator";
+import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
 import {
   MAX_SESSIONS,
   SESSION_TTL_MS,
@@ -699,8 +703,8 @@ describe("harness session-store & strict LLM call budget guard", () => {
     expect(getHarnessSessionCount()).toBe(MAX_SESSIONS);
   });
 
-  it("enforces MAX_LLM_CALLS_PER_TURN = 3 with mocked fetch (zero live network calls)", async () => {
-    expect(MAX_LLM_CALLS_PER_TURN).toBe(3);
+  it("enforces MAX_LLM_CALLS_PER_TURN = 4 with mocked fetch (zero live network calls)", async () => {
+    expect(MAX_LLM_CALLS_PER_TURN).toBe(4);
     const makeToolCallResponse = () =>
       new Response(
         JSON.stringify({
@@ -954,5 +958,223 @@ describe("harness session-store & strict LLM call budget guard", () => {
     const boundarySweepAudit = verifyGenUiSpecMath(boundarySweepSpec, MOCK_SOL_POOL);
     expect(boundarySweepAudit.verified).toBe(false);
     expect(boundarySweepAudit.issues.some((i) => i.includes("Division by zero"))).toBe(true);
+  });
+
+  it("handles relaxed LlmActionPlanSchema nulls/truncations, verifier false-positive fixes, bucketed conservation & Prompt Semantic Fidelity", () => {
+    // 1. Relaxed LlmActionPlanSchema accepts null optionals, numeric strings, and truncates long labels cleanly
+    const relaxedParsed = LlmActionPlanSchema.safeParse({
+      action: "replace",
+      targetNodeId: null,
+      reply: "Built 4-step Jito → Kamino → Jupiter → Orca chain.",
+      suggestedPreset: null,
+      filterQuery: null,
+      followUpPrompts: [
+        "Stress test LTV 50%",
+        null,
+        "A".repeat(240),
+        "Compare vs Hold 100 SOL",
+        "Check Kamino Liq Price",
+        "Extra 6th item sliced cleanly",
+        "Extra 7th item sliced cleanly",
+      ],
+      paramUpdates: null,
+      newNodes: [
+        {
+          kind: "genui-app",
+          title: "B".repeat(120),
+          branchLabel: null,
+          edgeLabel: "Very long edge label that exceeds forty characters cleanly",
+          agentReasoning: null,
+          poolAddress: null,
+          params: { capitalUsd: "15000", shockPct: null, horizonDays: "30" },
+          customCalc: null,
+          compareConfig: null,
+          whaleConfig: null,
+          genUiValues: { solQty: "100", ignored: null },
+        },
+      ],
+    });
+    expect(relaxedParsed.success).toBe(true);
+    if (relaxedParsed.success) {
+      expect(relaxedParsed.data.targetNodeId).toBeUndefined();
+      expect(relaxedParsed.data.suggestedPreset).toBeUndefined();
+      expect(relaxedParsed.data.followUpPrompts?.length).toBeLessThanOrEqual(5);
+      expect(relaxedParsed.data.newNodes[0].title.length).toBe(100);
+      expect(relaxedParsed.data.newNodes[0].edgeLabel?.length).toBe(40);
+      expect(relaxedParsed.data.newNodes[0].params?.capitalUsd).toBe(15_000);
+      expect(relaxedParsed.data.newNodes[0].genUiValues?.solQty).toBe(100);
+    }
+
+    // 2. Guard-aware Check 2 + %-scale fixes + Collateral/Debt breakdown exemption pass 5/5
+    const guardedLeverageSpec: GenUiAppSpec = {
+      version: "1.0",
+      badge: "Guarded Kamino Chain",
+      subtitle: "Verifies guarded division, safeDiv %-scaling, and collateral vs debt breakdown",
+      inputs: [
+        { key: "solQty", label: "SOL Collateral", kind: "slider", min: 10, max: 500, step: 10, defaultValue: 100, unit: "SOL" },
+        { key: "stakeApyPct", label: "Jito APY", kind: "slider", min: 0, max: 20, step: 0.5, defaultValue: 7, unit: "%" },
+        { key: "ltvPct", label: "Kamino LTV", kind: "slider", min: 0, max: 75, step: 5, defaultValue: 40, unit: "%" },
+        { key: "liqThresholdPct", label: "Liq Threshold", kind: "slider", min: 65, max: 88, step: 1, defaultValue: 80, unit: "%" },
+        { key: "holdDays", label: "Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: 30, unit: "d" },
+        { key: "shockPct", label: "Price Shock", kind: "slider", min: -50, max: 60, step: 5, defaultValue: 0, unit: "%" },
+      ],
+      computed: [
+        { key: "initialCollateralUsd", formula: "solQty * spotPrice" },
+        { key: "borrowUsd", formula: "safeDiv(initialCollateralUsd * ltvPct, 100)" },
+        { key: "stakingYieldUsd", formula: "initialCollateralUsd * stakeApyPct * holdDays / (365 * 100)" },
+        { key: "simPrice", formula: "spotPrice * max(1 + shockPct * 0.01, 0.05)" },
+        { key: "collateralValUsd", formula: "solQty * simPrice + stakingYieldUsd" },
+        // Guarded division inside if() must NOT false-fail at ltvPct = min(0)
+        { key: "healthFactor", formula: "if(borrowUsd > 0, (collateralValUsd * (liqThresholdPct / 100)) / borrowUsd, 99)" },
+        // Numerator * 100 cancellation inside safeDiv must NOT false-fail %-scale trap
+        { key: "liquidationPrice", formula: "if(borrowUsd > 0, safeDiv(borrowUsd * 100, solQty * liqThresholdPct), 0)" },
+      ],
+      widgets: [
+        {
+          type: "kpi-grid",
+          items: [
+            { label: "Health Factor", formula: "healthFactor", format: "number", positiveWhen: "gt0" },
+            { label: "Liq. Price", formula: "liquidationPrice", format: "price" },
+          ],
+        },
+        {
+          type: "breakdown",
+          title: "Collateral vs Borrowed Debt",
+          items: [
+            { label: "jitoSOL Collateral", formula: "initialCollateralUsd", format: "usd", color: "sky" },
+            { label: "Kamino Borrowed Debt", formula: "borrowUsd", format: "usd", color: "amber" },
+          ],
+        },
+      ],
+      executionSteps: [
+        {
+          id: "step_stake",
+          protocol: "jito",
+          action: "stake",
+          title: "Stake SOL on Jito",
+          inputSymbol: "SOL",
+          outputSymbol: "jitoSOL",
+          amountFormula: "initialCollateralUsd",
+          fundingSource: "wallet",
+          conditionFormula: "initialCollateralUsd >= 1",
+        },
+        {
+          id: "step_borrow",
+          protocol: "kamino",
+          action: "borrow",
+          title: "Borrow USDC on Kamino",
+          inputSymbol: "jitoSOL",
+          outputSymbol: "USDC",
+          amountFormula: "borrowUsd",
+          fundingSource: "prior-step",
+          dependsOnStepId: "step_stake",
+          conditionFormula: "borrowUsd >= 1",
+        },
+      ],
+    };
+    const guardedAudit = verifyGenUiSpecMath(guardedLeverageSpec, MOCK_SOL_POOL);
+    expect(guardedAudit.verified, `guarded issues: ${guardedAudit.issues.join("; ")}`).toBe(true);
+    expect(guardedAudit.checksPassed).toBe(5);
+
+    // 3. Degenerate self-transfer on borrow (SOL -> SOL) & borrow-bucket over-allocation are caught
+    const badExecSpec: GenUiAppSpec = {
+      ...guardedLeverageSpec,
+      executionSteps: [
+        ...guardedLeverageSpec.executionSteps!.slice(0, 1),
+        {
+          id: "step_bad_borrow",
+          protocol: "kamino",
+          action: "borrow",
+          title: "Broken Self-Borrow",
+          inputSymbol: "SOL",
+          outputSymbol: "SOL",
+          amountFormula: "borrowUsd",
+          fundingSource: "prior-step",
+          dependsOnStepId: "step_stake",
+        },
+        {
+          id: "step_over_lp",
+          protocol: "orca",
+          action: "lp",
+          title: "Over-Allocated Borrowed LP",
+          inputSymbol: "SOL",
+          outputSymbol: "SOL/USDC",
+          amountFormula: "initialCollateralUsd",
+          fundingSource: "borrowed",
+          dependsOnStepId: "step_bad_borrow",
+        },
+      ],
+    };
+    const badExecAudit = verifyGenUiSpecMath(badExecSpec, MOCK_SOL_POOL);
+    expect(badExecAudit.verified).toBe(false);
+    expect(badExecAudit.issues.some((i) => i.includes("identical token"))).toBe(true);
+    expect(badExecAudit.issues.some((i) => i.includes("borrowed-capital conservation"))).toBe(true);
+
+    // 4. Semantic Fidelity catches mismatched generic $500 fallback vs passes exact 4-step composable chain
+    const fourStepPrompt =
+      "Tôi có 100 SOL muốn chạy chuỗi 4 bước liên kết: Bước 1 stake 100 SOL qua Jito nhận jitoSOL (lãi 7%/năm), Bước 2 thế chấp toàn bộ jitoSOL trên Kamino vay USDC ở LTV 40% (lãi vay 8%/năm), Bước 3 dùng 50% số USDC vay được đổi sang SOL qua Jupiter, Bước 4 ghép cặp SOL và phần USDC còn lại nạp LP trên Orca khung ±15% trong 30 ngày. Tính giá thanh lý Kamino, lợi nhuận ròng 30 ngày, bảng sốc giá SOL -30% đến +40% và dựng chuỗi quy trình thực thi 4 bước nối tiếp.";
+    const intentCtx = resolveIntentWithMarketPrices(
+      classifyPromptIntent(fourStepPrompt, { nodes: [], edges: [] }, { locale: "vi" }),
+      { SOL: MOCK_SOL_POOL.priceUsd },
+    );
+
+    const mismatchedGenericSpec: GenUiAppSpec = {
+      ...buildLeverageLpCashflowFallbackSpec(MOCK_SOL_POOL, false),
+      inputs: buildLeverageLpCashflowFallbackSpec(MOCK_SOL_POOL, false).inputs.map((inp) =>
+        inp.key === "equityUsd" ? { ...inp, defaultValue: 500 } : inp,
+      ),
+    };
+    const mismatchFidelity = verifySpecSemanticFidelity(intentCtx, mismatchedGenericSpec, MOCK_SOL_POOL);
+    expect(mismatchFidelity.status).toBe("mismatch");
+    expect(mismatchFidelity.missingProtocols).toEqual(expect.arrayContaining(["jito", "orca"]));
+    expect(mismatchFidelity.missingParams.some((p) => p.includes("capital"))).toBe(true);
+
+    // Exact composable chain builder + detectBespokeGenUiFallback Tier 1 pass 5/5 AST + "exact" semantic fidelity
+    const composableBuilt = buildComposableDeFiChainSpec({
+      intentCtx,
+      pool: MOCK_SOL_POOL,
+      isVi: true,
+    });
+    const exactFidelity = verifySpecSemanticFidelity(intentCtx, composableBuilt.spec, MOCK_SOL_POOL);
+    expect(exactFidelity.status, `issues: ${exactFidelity.issues.join("; ")}`).toBe("exact");
+    expect(exactFidelity.checksPassed).toBe(5);
+
+    const tier1Dispatch = detectBespokeGenUiFallback(fourStepPrompt, MOCK_SOL_POOL, undefined, intentCtx);
+    expect(tier1Dispatch).not.toBeNull();
+    expect(tier1Dispatch!.spec.mathAudit?.verified).toBe(true);
+    expect(tier1Dispatch!.spec.mathAudit?.semanticFidelity?.status).toBe("exact");
+    expect(tier1Dispatch!.spec.executionSteps?.length).toBe(4);
+
+    // 5. Wave 2D regressions:
+    // (a) Missing Jito stake step (3 steps starting at Kamino with inputSymbol="jitoSOL") MUST classify as "mismatch" (NOT "partial"!)
+    const missingJitoStepSpec: GenUiAppSpec = {
+      ...composableBuilt.spec,
+      executionSteps: (composableBuilt.spec.executionSteps ?? []).filter(
+        (s) => s.protocol !== "jito",
+      ),
+    };
+    const missingJitoFidelity = verifySpecSemanticFidelity(
+      intentCtx,
+      missingJitoStepSpec,
+      MOCK_SOL_POOL,
+    );
+    expect(missingJitoFidelity.status).toBe("mismatch");
+    expect(missingJitoFidelity.missingProtocols).toContain("jito");
+
+    // (b) Borrowed-equity double-count at 0% shock (e.g. adding borrowUsd as free profit -> +$1,614 on $6,147 in 30d) MUST fail Check 3!
+    const lowSpotPool: SolanaPool = { ...MOCK_SOL_POOL, priceUsd: 61.47 };
+    const doubleCountBorrowSpec: GenUiAppSpec = {
+      ...composableBuilt.spec,
+      computed: (composableBuilt.spec.computed ?? []).map((c) =>
+        c.key === "netPnlUsd"
+          ? { key: "netPnlUsd", formula: "stakingYieldUsd + lpFeesUsd - borrowCostUsd + borrowUsd * 0.65" }
+          : c,
+      ),
+    };
+    const doubleCountAudit = verifyGenUiSpecMath(doubleCountBorrowSpec, lowSpotPool);
+    expect(doubleCountAudit.verified).toBe(false);
+    expect(
+      doubleCountAudit.issues.some((i) => i.includes("Borrowed-equity double-count")),
+    ).toBe(true);
   });
 });

@@ -1,0 +1,1513 @@
+import type { ExtractedOverrides } from "./types";
+
+export type DenominationKind = "usd" | "token" | "vnd";
+
+export type DetectedProtocol =
+  | "jito"
+  | "marinade"
+  | "kamino"
+  | "marginfi"
+  | "drift"
+  | "jupiter"
+  | "orca"
+  | "raydium"
+  | "meteora"
+  | "reserve";
+
+export type DetectedDeFiAction =
+  | "stake"
+  | "collateral_borrow"
+  | "swap"
+  | "lp_deposit"
+  | "hold"
+  | "audit";
+
+export interface TypedAmount {
+  amount: number;
+  unit: string;
+  denomination: DenominationKind;
+  role:
+    | "principal"
+    | "borrow"
+    | "max_loss"
+    | "target_income"
+    | "monthly_expense"
+    | "step_input";
+  clauseIndex: number;
+}
+
+export interface ResolvedCapital {
+  principal: TypedAmount | null;
+  resolvedUsd: number | null;
+  valuationPriceUsd: number | null;
+  explicitBorrowUsd: number | null;
+  maxLossUsd: number | null;
+}
+
+export interface PriceRangeSpec {
+  lowerPct: number;
+  upperPct: number;
+  symmetric: boolean;
+}
+
+export interface ShockRangeSpec {
+  minPct: number;
+  maxPct: number;
+}
+
+export interface ExtractedProtocolStep {
+  order: number;
+  protocol: DetectedProtocol | null;
+  action: DetectedDeFiAction;
+  inputSymbol?: string;
+  outputSymbol?: string;
+  fractionPct?: number;
+  aprPct?: number;
+  ltvPct?: number;
+  range?: PriceRangeSpec;
+  clauseText: string;
+}
+
+export interface AllocationLegSpec {
+  kind: "spot" | "lp" | "hedge" | "reserve";
+  symbol?: string;
+  weightPct: number;
+}
+
+export interface RequestedOutputs {
+  liquidationPrice: boolean;
+  netPnl: boolean;
+  shockTable: boolean;
+  executionPipeline: boolean;
+  expectedStepCount: number | null;
+  historicalBacktest: boolean;
+}
+
+export interface ParsedPromptParameters {
+  capital: ResolvedCapital;
+  lpRange: PriceRangeSpec | null;
+  shockRange: ShockRangeSpec | null;
+  pointShockPct: number | null;
+  horizonDays: number | null;
+  staking: {
+    protocol: DetectedProtocol | null;
+    inputSymbol?: string;
+    outputSymbol?: string;
+    aprPct?: number;
+  } | null;
+  lending: {
+    protocol: DetectedProtocol | null;
+    collateralSymbol?: string;
+    borrowSymbol?: string;
+    ltvPct?: number;
+    liquidationLtvPct?: number;
+    leverageX?: number;
+    borrowAprPct?: number;
+    explicitBorrowUsd?: number;
+  } | null;
+  lp: {
+    protocol: "orca" | "raydium" | "meteora" | null;
+    pairSymbols?: [string, string];
+    borrowSwapToBasePct?: number;
+    lpAprPct?: number;
+  } | null;
+  allocationLegs: AllocationLegSpec[];
+  protocolSteps: ExtractedProtocolStep[];
+  requestedOutputs: RequestedOutputs;
+  walletAddress?: string;
+  hedgeShiftPct?: number;
+  goldWeightPct?: number;
+  usdcWeightPct?: number;
+}
+
+export type StrategyIntentKind =
+  | "out-of-scope"
+  | "genui-modification"
+  | "multi-pool-loss-budget"
+  | "wallet-surgery"
+  | "multi-protocol-chain"
+  | "multi-branch-allocation"
+  | "leveraged-borrow"
+  | "historical-backtest"
+  | "unleveraged-clmm-lp"
+  | "dca-ladder"
+  | "quick-verdict"
+  | "custom-calc"
+  | "general-analysis";
+
+export interface PromptIntentFlags {
+  hasLeverageOrBorrow: boolean;
+  hasLiquidStaking: boolean;
+  hasClmmLp: boolean;
+  hasMultiStepExecution: boolean;
+  hasHistoricalBacktest: boolean;
+  hasExplicitShockTable: boolean;
+  hasLiquidationRequest: boolean;
+  isSequentialChain: boolean;
+}
+
+export interface PromptIntentContext {
+  locale: "vi" | "en";
+  primaryIntent: StrategyIntentKind;
+  flags: PromptIntentFlags;
+  primarySymbol: string | null;
+  secondarySymbols: string[];
+  params: ParsedPromptParameters;
+  overrides: ExtractedOverrides;
+}
+
+interface TextClause {
+  index: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
+const KNOWN_NON_USD_TOKENS_PATTERN =
+  "NVDAx|AAPLx|TSLAx|SPYx|GOOGLx|PAXG|FIGHT|SOL|WSOL|jitoSOL|mSOL|bSOL|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|WETH|ETH|cbBTC|WBTC|BTC|ZEC|JLP|AI16Z|GOAT|PIPPIN|ZEREBRO|GRIFFAIN|ALCH|ACT|ONDO|XAUT";
+
+const HEDGE_OR_STABLE_SYMBOLS = new Set(["PAXG", "PYUSD", "USDC", "USDT", "USDY"]);
+const STABLE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USD"]);
+
+export const PARSER_KNOWN_STOPWORDS = new Set([
+  "USD",
+  "USDC",
+  "USDT",
+  "LP",
+  "CLMM",
+  "RWA",
+  "DEX",
+  "TVL",
+  "APR",
+  "APY",
+  "IL",
+  "VAR",
+  "CVAR",
+  "RPC",
+  "SPL",
+  "AI",
+  "UI",
+  "DAG",
+  "ETF",
+  "TWAP",
+  "A2UI",
+  "GT",
+  "LTV",
+  "HF",
+  "PNL",
+  "ROI",
+  "VND",
+  "SOLANA",
+]);
+
+function clampNum(val: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, val));
+}
+
+export function normalizeCanonicalSymbol(sym: string): string {
+  const clean = sym.replace(/^\$+/, "").trim();
+  if (/^nvdax$/i.test(clean)) return "NVDAx";
+  if (/^aaplx$/i.test(clean)) return "AAPLx";
+  if (/^tslax$/i.test(clean)) return "TSLAx";
+  if (/^spyx$/i.test(clean)) return "SPYx";
+  if (/^googlx$/i.test(clean)) return "GOOGLx";
+  if (/^cbbtc$/i.test(clean)) return "cbBTC";
+  if (/^jitosol$/i.test(clean)) return "jitoSOL";
+  if (/^msol$/i.test(clean)) return "mSOL";
+  if (/^bsol$/i.test(clean)) return "bSOL";
+  return clean.toUpperCase();
+}
+
+function maskSpan(buf: string[], start: number, end: number): void {
+  const s = Math.max(0, start);
+  const e = Math.min(buf.length, end);
+  for (let i = s; i < e; i += 1) {
+    buf[i] = " ";
+  }
+}
+
+/**
+ * Strips protocol names when used purely as venue prepositional targets
+ * (e.g. "trên Orca", "via Jupiter", "on Raydium") so venue names do not
+ * hijack primary token extraction when trading another asset (e.g. WIF/USDC on Orca).
+ */
+function stripProtocolVenuePhrases(text: string): string {
+  return text.replace(
+    /\b(?:trên|qua|tại|từ|bằng|on|via|using|through|from)\s+(?:pool\s+)?(?:orca(?:\s+whirlpool)?|raydium(?:\s+clmm)?|meteora(?:\s+dlmm)?|kamino(?:\s+lend)?|marginfi|drift|jito(?:\s+stake(?:\s+pool)?)?|jupiter(?:\s+v6)?|marinade)\b/gi,
+    " ",
+  );
+}
+
+export function extractVenueAwareTargetTokenSymbol(prompt: string): string | null {
+  const stripped = stripProtocolVenuePhrases(prompt);
+  const tokenRe = new RegExp(
+    `\\b(NVDAx|AAPLx|TSLAx|SPYx|PAXG|FIGHT|SOL|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|PYUSD|WETH|cbBTC|WBTC|ZEC|mSOL|jitoSOL|JLP)\\b`,
+    "gi",
+  );
+
+  const knownMatches = Array.from(stripped.matchAll(tokenRe)).map((m) =>
+    normalizeCanonicalSymbol(m[1]),
+  );
+
+  if (knownMatches.length > 0) {
+    const primaryNonHedge = knownMatches.find(
+      (sym) => !HEDGE_OR_STABLE_SYMBOLS.has(sym.toUpperCase()),
+    );
+    return primaryNonHedge ?? knownMatches[0];
+  }
+
+  const phraseMatch = stripped.match(
+    /(?:đồng|token|coin|mã|cặp)\s+\$?([A-Za-z][A-Za-z0-9]{1,10})\b/i,
+  );
+  if (phraseMatch) {
+    const candidate = phraseMatch[1];
+    if (!PARSER_KNOWN_STOPWORDS.has(candidate.toUpperCase())) {
+      return candidate;
+    }
+  }
+
+  const dollarTicker = stripped.match(/\$([A-Za-z][A-Za-z0-9]{1,10})\b/);
+  if (dollarTicker && !PARSER_KNOWN_STOPWORDS.has(dollarTicker[1].toUpperCase())) {
+    return dollarTicker[1];
+  }
+
+  return null;
+}
+
+export function extractPromptSymbols(prompt: string): {
+  primarySymbol: string | null;
+  secondarySymbols: string[];
+} {
+  const primary = extractVenueAwareTargetTokenSymbol(prompt);
+  const stripped = stripProtocolVenuePhrases(prompt);
+  const allMatches = Array.from(
+    stripped.matchAll(new RegExp(`\\b(${KNOWN_NON_USD_TOKENS_PATTERN}|USDC|USDT|PYUSD)\\b`, "gi")),
+  ).map((m) => normalizeCanonicalSymbol(m[1]));
+
+  const dedup: string[] = [];
+  const seen = new Set<string>();
+  if (primary) {
+    seen.add(primary.toUpperCase());
+  }
+  for (const sym of allMatches) {
+    const upper = sym.toUpperCase();
+    if (seen.has(upper)) continue;
+    seen.add(upper);
+    dedup.push(sym);
+  }
+  return {
+    primarySymbol: primary,
+    secondarySymbols: dedup,
+  };
+}
+
+/**
+ * Pass 1: Segments a prompt into ordered clauses preserving exact character offsets
+ * relative to the original prompt string.
+ */
+function segmentPromptClauses(prompt: string): TextClause[] {
+  const splitOffsets = new Set<number>([0, prompt.length]);
+
+  const addMatches = (re: RegExp, useEnd = false) => {
+    for (const m of prompt.matchAll(re)) {
+      if (m.index === undefined) continue;
+      const pos = useEnd ? m.index + m[0].length : m.index;
+      if (pos > 0 && pos < prompt.length) {
+        splitOffsets.add(pos);
+      }
+    }
+  };
+
+  // Sentence & semicolon/newline delimiters (avoiding decimal numbers like 7.5% or toly.sol)
+  addMatches(/(?:[;\n!?]+|\.(?=\s|$))/g, true);
+
+  // Explicit step markers: "Bước 1 ...", "Step 2: ...", ": Bước 1"
+  addMatches(/(?:^|[\s,:;\-])(?=(?:bước|step)\s*\d+\b)/gi, true);
+
+  // Sequential transition phrases after comma or inline conjunction
+  addMatches(
+    /(?:,\s*|\s+)(?=(?:rồi|sau\s*đó|tiếp\s*theo|then|next|after\s*that)\b)/gi,
+    true,
+  );
+
+  // Comma before sequential DeFi action verbs (for unnumbered comma-chained steps)
+  addMatches(
+    /,\s*(?=(?:(?:và|and)\s+)?(?:stake|staking|thế\s*chấp|collateral(?:ize)?|deposit\s+collateral|vay\b|borrow\b|dùng\s+\d|use\s+\d|đổi\b|swap\b|convert\b|ghép\s*cặp|nạp\s+lp|rải\s+lp|gửi\s+lp|deposit\s+[^,]{0,24}\blp\b|add\s+lp|open\s+[^,]{0,24}\blp\b|provide\s+liquidity|giữ\s+tiền\s*mặt|hold\s+(?:usdc|cash|stable)))/gi,
+    true,
+  );
+
+  // Inline "và/and" directly before a new distinct DeFi action verb
+  addMatches(
+    /\s+(?=(?:và|and)\s+(?:thế\s*chấp|collateral(?:ize)?|vay\b|borrow\b|stake\b|staking\b|nạp\s+lp|rải\s+lp|deposit\s+[^,]{0,24}\blp\b|swap\b|đổi\s+sang))/gi,
+    true,
+  );
+
+  // Comma before percentage-led parallel allocation leg (e.g. ", 30% gửi LP..., và 20% mua PAXG")
+  addMatches(/,\s*(?=(?:(?:và|and)\s+)?\d{1,2}(?:\.\d+)?\s*%)/gi, true);
+
+  // Output / deliverable clauses starting after punctuation or conjunction
+  addMatches(
+    /(?:^|[\s,;])(?=(?:(?:và|and)\s+)?(?:tính\s+(?:giá|lợi|rõ|bảng|pnl|lãi)|dựng\s+(?:chuỗi|quy\s*trình|bảng)|calculate\s+|compute\s+|show\s+(?:me\s+)?(?:the\s+)?(?:kamino|liquidation|shock|stress|net\s*pnl)|build\s+(?:a\s+|the\s+)?(?:\d+[\s-]*step|multi[\s-]*step|execution|pipeline)))/gi,
+    true,
+  );
+
+  const sorted = Array.from(splitOffsets).sort((a, b) => a - b);
+  const clauses: TextClause[] = [];
+
+  for (let i = 0; i < sorted.length - 1; i += 1) {
+    let start = sorted[i];
+    let end = sorted[i + 1];
+    while (start < end && /\s/.test(prompt[start])) start += 1;
+    while (end > start && /\s/.test(prompt[end - 1])) end -= 1;
+    if (end <= start) continue;
+    clauses.push({
+      index: clauses.length,
+      start,
+      end,
+      text: prompt.slice(start, end),
+    });
+  }
+
+  if (clauses.length === 0 && prompt.trim().length > 0) {
+    return [{ index: 0, start: 0, end: prompt.length, text: prompt }];
+  }
+  return clauses;
+}
+
+function findOwningClause(clauses: TextClause[], offset: number): TextClause {
+  for (const c of clauses) {
+    if (offset >= c.start && offset < c.end) return c;
+  }
+  return clauses[clauses.length - 1] ?? { index: 0, start: 0, end: 0, text: "" };
+}
+
+function isOutputSummaryClause(text: string): boolean {
+  const trimmed = text.trim();
+  return /^(?:(?:và|and)\s+)?(?:tính\b|dựng\s+(?:chuỗi|quy\s*trình|bảng)|lập\s+bảng|hiển\s*thị|xuất|xem\s+bảng|calculate\b|compute\b|show\b|display\b|build\s+(?:a\s+|the\s+)?(?:\d+[\s-]*step|multi[\s-]*step|execution|pipeline)|estimate\b)/i.test(
+    trimmed,
+  );
+}
+
+function detectProtocolInText(text: string): DetectedProtocol | null {
+  if (/\bjito(?:sol)?\b/i.test(text)) return "jito";
+  if (/\bmarinade\b|\bmsol\b/i.test(text)) return "marinade";
+  if (/\bkamino\b/i.test(text)) return "kamino";
+  if (/\bmarginfi\b/i.test(text)) return "marginfi";
+  if (/\bdrift\b/i.test(text)) return "drift";
+  if (/\borca\b|\bwhirlpool\b/i.test(text)) return "orca";
+  if (/\braydium\b/i.test(text)) return "raydium";
+  if (/\bmeteora\b|\bdlmm\b/i.test(text)) return "meteora";
+  if (/\bjupiter\b/i.test(text)) return "jupiter";
+  return null;
+}
+
+function detectLpProtocolInText(text: string): "orca" | "raydium" | "meteora" | null {
+  if (/\bmeteora\b|\bdlmm\b/i.test(text)) return "meteora";
+  if (/\braydium\b/i.test(text)) return "raydium";
+  if (/\borca\b|\bwhirlpool\b/i.test(text)) return "orca";
+  return null;
+}
+
+function detectLendingProtocolInText(text: string): "kamino" | "marginfi" | "drift" | null {
+  if (/\bkamino\b/i.test(text)) return "kamino";
+  if (/\bmarginfi\b/i.test(text)) return "marginfi";
+  if (/\bdrift\b/i.test(text)) return "drift";
+  return null;
+}
+
+function detectStakingProtocolInText(text: string): "jito" | "marinade" | null {
+  if (/\bjito(?:sol)?\b/i.test(text)) return "jito";
+  if (/\bmarinade\b|\bmsol\b/i.test(text)) return "marinade";
+  return null;
+}
+
+function parseNumericAmount(rawStr: string, hasK: boolean): number {
+  const cleaned = rawStr.replace(/,/g, "");
+  const val = Number(cleaned) * (hasK ? 1_000 : 1);
+  return Number.isFinite(val) ? val : NaN;
+}
+
+/**
+ * Pure two-pass clause-scoped semantic parser with non-overlapping span masking.
+ * Never fabricates USD values for token-denominated principals (e.g. "100 SOL" stays
+ * `denomination: "token"` with `resolvedUsd: null` until valued with live market prices).
+ */
+export function parsePromptParameters(prompt: string): ParsedPromptParameters {
+  const clauses = segmentPromptClauses(prompt);
+  const maskedBuf = prompt.split("");
+
+  // ── Wallet Address Extraction ─────────────────────────────────────────
+  let walletAddress: string | undefined;
+  const pubkeyMatch = prompt.match(/\b([1-9A-HJ-NP-Za-km-z]{32,44})\b/);
+  if (pubkeyMatch) {
+    walletAddress = pubkeyMatch[1];
+  } else if (/\btoly\.sol\b/i.test(prompt)) {
+    walletAddress = "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY";
+  } else if (/binance\s*(?:solana\s*)?vault/i.test(prompt)) {
+    walletAddress = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+  }
+
+  // ── Pass 1: Range Spans (CLMM LP Range vs Shock-Table Sweep Bounds) ───
+  interface RangeCandidate {
+    start: number;
+    end: number;
+    minVal: number;
+    maxVal: number;
+    symmetric: boolean;
+    clauseIndex: number;
+    shockScore: number;
+    lpScore: number;
+  }
+
+  const rangeCandidates: RangeCandidate[] = [];
+
+  const scoreRangeSpan = (
+    start: number,
+    end: number,
+    symmetric: boolean,
+  ): { clauseIndex: number; shockScore: number; lpScore: number } => {
+    const clause = findOwningClause(clauses, start);
+    const prefixStart = Math.max(clause.start, start - 60);
+    const suffixEnd = Math.min(clause.end, end + 36);
+    const localPrefix = prompt.slice(prefixStart, start);
+    const localSuffix = prompt.slice(end, suffixEnd);
+    const localWindow = `${localPrefix} ${localSuffix}`;
+
+    let shockScore = 0;
+    let lpScore = 0;
+
+    if (
+      /bảng\s*sốc|ma\s*trận\s*sốc|sốc\s*giá|biến\s*động\s*giá|kịch\s*bản\s*(?:sốc|giá)|shock\s*(?:table|matrix|range|sweep|scenarios?|grid)|price\s*shock|stress\s*(?:table|matrix|test|range|scenarios?)|sensitivity\s*(?:table|matrix)|\bsweep\b/i.test(
+        localPrefix,
+      )
+    ) {
+      shockScore += 5;
+    } else if (
+      /bảng\s*sốc|ma\s*trận\s*sốc|sốc\s*giá|shock\s*(?:table|matrix|range|sweep)|stress\s*(?:table|matrix|test)/i.test(
+        localWindow,
+      )
+    ) {
+      shockScore += 4;
+    } else if (/\bsốc\b|\bshock\b|\bstress\b/i.test(localWindow)) {
+      shockScore += 2;
+    }
+
+    if (
+      /khung(?:\s*giá)?|biên(?:\s*giá|\s*độ)?|khoảng(?:\s*giá)?|price\s*range|lp\s*range|clmm\s*range|\brange\b|\bband\b|\bbounds?\b/i.test(
+        localPrefix,
+      )
+    ) {
+      lpScore += 5;
+    } else if (
+      /khung|biên|khoảng|\brange\b|\bband\b|\bbounds?\b/i.test(localWindow)
+    ) {
+      lpScore += 3;
+    }
+
+    if (
+      /\blp\b|\bclmm\b|whirlpool|\borca\b|\braydium\b|\bmeteora\b|thanh\s*khoản|liquidity|impermanent\s*loss/i.test(
+        clause.text,
+      )
+    ) {
+      lpScore += 2;
+    }
+
+    if (symmetric) {
+      // ±X% notation in DeFi prompts overwhelmingly specifies symmetric CLMM LP range
+      lpScore += 3;
+    }
+
+    return { clauseIndex: clause.index, shockScore, lpScore };
+  };
+
+  // 1a. Asymmetric ranges: "-30% đến +40%", "-12% to +24%", "-15%/+25%", "-12%, +24%"
+  const asymRangeRe =
+    /(-\d{1,2}(?:\.\d+)?)\s*%?\s*(?:(?:đến|tới|to|\/|~|-|–|→|->)\s*\+?(\d{1,3}(?:\.\d+)?)|,\s*\+(\d{1,3}(?:\.\d+)?))\s*%/gi;
+  for (const m of prompt.matchAll(asymRangeRe)) {
+    if (m.index === undefined) continue;
+    const minVal = Number(m[1]);
+    const maxVal = Number(m[2] ?? m[3]);
+    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) continue;
+    const start = m.index;
+    const end = start + m[0].length;
+    const scores = scoreRangeSpan(start, end, false);
+    rangeCandidates.push({
+      start,
+      end,
+      minVal,
+      maxVal,
+      symmetric: false,
+      ...scores,
+    });
+  }
+
+  // 1b. Symmetric ranges: "±15%", "+/-15%"
+  const symRangeRe = /(?:±|\+\/-)\s*(\d{1,2}(?:\.\d+)?)\s*%/gi;
+  for (const m of prompt.matchAll(symRangeRe)) {
+    if (m.index === undefined) continue;
+    const pct = Number(m[1]);
+    if (!Number.isFinite(pct) || pct < 1) continue;
+    const start = m.index;
+    const end = start + m[0].length;
+    const scores = scoreRangeSpan(start, end, true);
+    rangeCandidates.push({
+      start,
+      end,
+      minVal: -pct,
+      maxVal: pct,
+      symmetric: true,
+      ...scores,
+    });
+  }
+
+  let lpRange: PriceRangeSpec | null = null;
+  let bestLpScore = -1;
+  let shockRange: ShockRangeSpec | null = null;
+  let bestShockScore = -1;
+  const lpRangeByClause = new Map<number, PriceRangeSpec>();
+
+  for (const cand of rangeCandidates) {
+    // Mask every range span so downstream rate / weight / shock parsers never collide with it
+    maskSpan(maskedBuf, cand.start, cand.end);
+
+    if (cand.shockScore > cand.lpScore && cand.shockScore >= 2) {
+      if (cand.shockScore > bestShockScore) {
+        bestShockScore = cand.shockScore;
+        shockRange = {
+          minPct: clampNum(cand.minVal, -90, -1),
+          maxPct: clampNum(cand.maxVal, 1, 300),
+        };
+      }
+    } else {
+      const spec: PriceRangeSpec = {
+        lowerPct: clampNum(Math.abs(cand.minVal), 1, 75),
+        upperPct: clampNum(Math.abs(cand.maxVal), 1, 150),
+        symmetric: cand.symmetric,
+      };
+      lpRangeByClause.set(cand.clauseIndex, spec);
+      if (cand.lpScore > bestLpScore) {
+        bestLpScore = cand.lpScore;
+        lpRange = spec;
+      }
+    }
+  }
+
+  // ── Pass 2: Typed Quantities (USD vs Token vs VND, Principal vs Borrow vs MaxLoss) ─
+  const qtyBuf = maskedBuf.slice();
+  const typedAmounts: TypedAmount[] = [];
+
+  // 2a. Max-loss budget
+  const maxLossRe =
+    /(?:không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)|lỗ\s*tối\s*đa|ngưỡng\s*lỗ(?:\s*tối\s*đa)?|chịu\s*lỗ\s*(?:tối\s*đa|quá)?|max\s*(?:loss|drawdown)(?:\s*budget)?|loss\s*budget|lose\s*(?:no\s*)?more\s*than)\s*(?:là|<=|<|:|=)?\s*\$?\s*([\d,]+(?:\.\d+)?)\s*(k)?\b(?:\s*(?:usd|usdc|dollars?))?/gi;
+  let maxLossUsd: number | null = null;
+  for (const m of qtyBuf.join("").matchAll(maxLossRe)) {
+    if (m.index === undefined) continue;
+    const parsed = parseNumericAmount(m[1] || "", Boolean(m[2]));
+    if (Number.isFinite(parsed) && parsed >= 20) {
+      const clamped = Math.round(Math.min(parsed, 500_000));
+      if (maxLossUsd === null) maxLossUsd = clamped;
+      const clause = findOwningClause(clauses, m.index);
+      typedAmounts.push({
+        amount: clamped,
+        unit: "USD",
+        denomination: "usd",
+        role: "max_loss",
+        clauseIndex: clause.index,
+      });
+      maskSpan(qtyBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  // 2b. Monthly income target / VND monthly expenses (mask so they don't hijack principal)
+  const targetIncomeRe =
+    /(?:kiếm|earn|target|mục\s*tiêu)\s*\$?\s*([\d,]+(?:\.\d+)?)\s*(k)?\s*(?:usd|usdc)?\s*(?:\/tháng|\/mo|mỗi\s*tháng|per\s*month|monthly)/gi;
+  for (const m of qtyBuf.join("").matchAll(targetIncomeRe)) {
+    if (m.index === undefined) continue;
+    const parsed = parseNumericAmount(m[1] || "", Boolean(m[2]));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const clause = findOwningClause(clauses, m.index);
+      typedAmounts.push({
+        amount: Math.round(parsed),
+        unit: "USD",
+        denomination: "usd",
+        role: "target_income",
+        clauseIndex: clause.index,
+      });
+      maskSpan(qtyBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  const vndRe = /\b([\d,]+(?:\.\d+)?)\s*(triệu|tr|m)?\s*(?:đồng|vnd)\b/gi;
+  for (const m of qtyBuf.join("").matchAll(vndRe)) {
+    if (m.index === undefined) continue;
+    const raw = parseNumericAmount(m[1] || "", false);
+    if (Number.isFinite(raw) && raw > 0) {
+      const multiplier = m[2] ? 1_000_000 : 1;
+      const clause = findOwningClause(clauses, m.index);
+      typedAmounts.push({
+        amount: Math.round(raw * multiplier),
+        unit: "VND",
+        denomination: "vnd",
+        role: /chi\s*tiêu|sinh\s*hoạt|rút|tháng|month|expense/i.test(clause.text)
+          ? "monthly_expense"
+          : "principal",
+        clauseIndex: clause.index,
+      });
+      maskSpan(qtyBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  // 2c. Explicit token-denominated quantities BEFORE bare USD matching ("100 SOL", "80 SOL", "0.5 cbBTC")
+  const tokenQtyRe = new RegExp(
+    `(?:^|[\\s(\\[,:;])([\\d,]+(?:\\.\\d+)?)\\s*(k)?\\s+(${KNOWN_NON_USD_TOKENS_PATTERN})\\b`,
+    "gi",
+  );
+  for (const m of qtyBuf.join("").matchAll(tokenQtyRe)) {
+    if (m.index === undefined) continue;
+    const parsed = parseNumericAmount(m[1] || "", Boolean(m[2]));
+    if (!Number.isFinite(parsed) || parsed <= 0) continue;
+    const matchStart = m.index + (m[0].length - m[0].trimStart().length);
+    const matchEnd = m.index + m[0].length;
+    const clause = findOwningClause(clauses, matchStart);
+    const prefix = prompt.slice(Math.max(clause.start, matchStart - 40), matchStart);
+    // Ignore reference ratios/counts like "top 3 SOL", "3 con SOL", or "-30 SOL"
+    if (/(?:top\s*|số\s*|bước\s*|step\s*|[-+])$/i.test(prefix.trimEnd())) {
+      continue;
+    }
+
+    const unit = normalizeCanonicalSymbol(m[3]);
+    let role: TypedAmount["role"] = "step_input";
+    if (
+      /(?:^|\b)(?:có|giữ|đang\s*giữ|nắm\s*giữ|sở\s*hữu|vốn|đem|have|hold|holding|own|with|capital|starting\s*with)\s*(?:khoảng|tầm|là|=|:)?\s*$/i.test(
+        prefix,
+      )
+    ) {
+      role = "principal";
+    } else if (/(?:vay(?:\s*thêm)?|borrow(?:\s*extra)?|mượn)\s*$/i.test(prefix)) {
+      role = "borrow";
+    }
+
+    typedAmounts.push({
+      amount: parsed,
+      unit,
+      denomination: "token",
+      role,
+      clauseIndex: clause.index,
+    });
+    maskSpan(qtyBuf, matchStart, matchEnd);
+  }
+
+  // 2d. Explicit USD / stablecoin quantities ("$5,000", "$15k", "$4,000 USDC", "5000 USDC")
+  const explicitUsdRe =
+    /(?:\$\s*([\d,]+(?:\.\d+)?)\s*(k)?(?:\s*(usd|usdc|usdt|pyusd|dollars?))?\b|\b([\d,]+(?:\.\d+)?)\s*(k)?\s*(usd|usdc|usdt|pyusd|dollars?)\b)/gi;
+  for (const m of qtyBuf.join("").matchAll(explicitUsdRe)) {
+    if (m.index === undefined) continue;
+    const rawStr = m[1] || m[4] || "";
+    const hasK = Boolean(m[2] || m[5]);
+    const unitRaw = (m[3] || m[6] || "USD").toUpperCase();
+    const parsed = parseNumericAmount(rawStr, hasK);
+    if (!Number.isFinite(parsed) || parsed < 50) continue;
+
+    const matchStart = m.index;
+    const matchEnd = m.index + m[0].length;
+    const clause = findOwningClause(clauses, matchStart);
+    const prefix = prompt.slice(Math.max(clause.start, matchStart - 40), matchStart);
+
+    // Skip reference spot/entry prices (e.g. "đu đỉnh giá $220", "close at $130")
+    if (/(?:giá|entry|mua\s*ở|đóng\s*cửa|close|ref|price)\s*(?:ở|at|=|:)?\s*$/i.test(prefix)) {
+      maskSpan(qtyBuf, matchStart, matchEnd);
+      continue;
+    }
+
+    const isBorrowRole =
+      /(?:vay(?:\s*thêm)?|borrow(?:\s*extra|\s*additional)?|mượn|nợ|debt|loan)\s*(?:khoảng|tầm|thêm|lên|là|=|:)?\s*$/i.test(
+        prefix,
+      );
+    const clamped = Math.round(Math.min(parsed, 1_000_000));
+    typedAmounts.push({
+      amount: clamped,
+      unit: unitRaw.startsWith("DOLLAR") ? "USD" : unitRaw,
+      denomination: "usd",
+      role: isBorrowRole ? "borrow" : "principal",
+      clauseIndex: clause.index,
+    });
+    maskSpan(qtyBuf, matchStart, matchEnd);
+  }
+
+  // 2e. Bare capital-verb USD numbers (ONLY when NOT followed by a token ticker or non-USD unit)
+  const bareCapRe =
+    /(?:vốn|capital|size|lệnh|order|đem|có)\s*(?:lên|thành|là|=|:)?\s*([\d,]+(?:\.\d+)?)\s*(k)?\b(?![ \t]*(?:%|x\b|ngày|days?|tháng|months?|năm|years?|bước|steps?|nhánh|branches?|phương\s*án|options?|pools?|tokens?|coins?|con\b|lần|times?|triệu|tr\b|vnd\b|[A-Z][A-Z0-9]{1,9}\b))/gi;
+  for (const m of qtyBuf.join("").matchAll(bareCapRe)) {
+    if (m.index === undefined) continue;
+    const parsed = parseNumericAmount(m[1] || "", Boolean(m[2]));
+    if (!Number.isFinite(parsed) || parsed < 50) continue;
+    const clause = findOwningClause(clauses, m.index);
+    typedAmounts.push({
+      amount: Math.round(Math.min(parsed, 1_000_000)),
+      unit: "USD",
+      denomination: "usd",
+      role: "principal",
+      clauseIndex: clause.index,
+    });
+    maskSpan(qtyBuf, m.index, m.index + m[0].length);
+  }
+
+  // Resolve primary principal & explicit borrow amount
+  const explicitPrincipals = typedAmounts.filter(
+    (a) => a.role === "principal" && a.denomination !== "vnd",
+  );
+  const stepInputs = typedAmounts.filter(
+    (a) => a.role === "step_input" && a.denomination !== "vnd",
+  );
+  const borrowAmounts = typedAmounts.filter((a) => a.role === "borrow");
+
+  const primaryPrincipal: TypedAmount | null =
+    explicitPrincipals[0] ?? stepInputs[0] ?? null;
+  const explicitBorrowUsd: number | null =
+    borrowAmounts.find((a) => a.denomination === "usd")?.amount ?? null;
+
+  const capital: ResolvedCapital = {
+    principal: primaryPrincipal,
+    resolvedUsd:
+      primaryPrincipal?.denomination === "usd"
+        ? Math.round(Math.min(primaryPrincipal.amount, 1_000_000))
+        : null,
+    valuationPriceUsd: null,
+    explicitBorrowUsd,
+    maxLossUsd,
+  };
+
+  // ── Pass 3: Protocol Rates, LTV, Liquidation Threshold, Leverage, Point Shock, Horizon ─
+  let ltvPct: number | undefined;
+  let liquidationLtvPct: number | undefined;
+  let leverageX: number | undefined;
+  let stakingAprPct: number | undefined;
+  let borrowAprPct: number | undefined;
+  let lpAprPct: number | undefined;
+  const ltvByClause = new Map<number, number>();
+  const stakingAprByClause = new Map<number, number>();
+  const borrowAprByClause = new Map<number, number>();
+
+  // 3a. Liquidation Threshold % (check BEFORE general LTV so "liquidation LTV 80%" doesn't overwrite borrow LTV!)
+  const liqThreshRe =
+    /(?:ngưỡng\s*thanh\s*lý|liquidation\s*(?:threshold|ltv)|max\s*ltv)\s*(?:là|ở|mức|=|:)?\s*(\d{1,2}(?:\.\d+)?)\s*%/gi;
+  for (const m of maskedBuf.join("").matchAll(liqThreshRe)) {
+    if (m.index === undefined) continue;
+    const val = Number(m[1]);
+    if (Number.isFinite(val)) {
+      if (liquidationLtvPct === undefined) {
+        liquidationLtvPct = clampNum(val, 50, 95);
+      }
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  // 3b. Borrow LTV %
+  const ltvRe =
+    /(?:(?:ltv|loan[\s-]*to[\s-]*value|tỷ\s*lệ\s*vay)\s*(?:là|ở|mức|=|:|tại|khoảng|tầm)?\s*(\d{1,2}(?:\.\d+)?)\s*%|(\d{1,2}(?:\.\d+)?)\s*%\s*ltv\b)/gi;
+  for (const m of maskedBuf.join("").matchAll(ltvRe)) {
+    if (m.index === undefined) continue;
+    const val = Number(m[1] ?? m[2]);
+    if (Number.isFinite(val)) {
+      const clamped = clampNum(val, 5, 90);
+      const clause = findOwningClause(clauses, m.index);
+      ltvByClause.set(clause.index, clamped);
+      if (ltvPct === undefined) ltvPct = clamped;
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  // 3c. Leverage multiplier (strictly separate from LTV)
+  const levRe =
+    /(?:(?:đòn\s*bẩy|leverage)\s*(?:là|ở|mức|=|:)?\s*(\d+(?:\.\d+)?)\s*x\b|\b(\d+(?:\.\d+)?)\s*x\s*(?:đòn\s*bẩy|leverage|lp|long|borrow)\b)/gi;
+  for (const m of maskedBuf.join("").matchAll(levRe)) {
+    if (m.index === undefined) continue;
+    const val = Number(m[1] ?? m[2]);
+    if (Number.isFinite(val)) {
+      if (leverageX === undefined) leverageX = clampNum(val, 1.1, 10);
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  // 3d. Explicit Borrow APR (supports both "borrow APR 8%" / "lãi vay 8%/năm" and "6.5% borrow APR")
+  const explicitBorrowAprRe =
+    /(?:(?:lãi\s*(?:suất\s*)?vay|borrow(?:ing)?\s*(?:apr|apy|rate|interest)|phí\s*vay|lending\s*rate)\s*(?:là|ở|mức|=|:|khoảng|at|of)?\s*(\d{1,2}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr|\/\s*year|per\s*year|apr|apy))?|(\d{1,2}(?:\.\d+)?)\s*%\s*(?:borrow(?:ing)?\s*(?:apr|apy|rate|interest)|lãi\s*vay))/gi;
+  for (const m of maskedBuf.join("").matchAll(explicitBorrowAprRe)) {
+    if (m.index === undefined) continue;
+    const val = Number(m[1] ?? m[2]);
+    if (Number.isFinite(val)) {
+      const clamped = clampNum(val, 0.1, 100);
+      const clause = findOwningClause(clauses, m.index);
+      borrowAprByClause.set(clause.index, clamped);
+      if (borrowAprPct === undefined) borrowAprPct = clamped;
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  // 3e. Explicit Staking APR (supports both "staking APY 7%" and "7.5% staking APY")
+  const explicitStakeAprRe =
+    /(?:(?:staking\s*(?:apr|apy|yield|rate)|stake\s*(?:apr|apy|yield)|lãi\s*(?:suất\s*)?stake)\s*(?:là|ở|mức|=|:|khoảng|at|of)?\s*(\d{1,2}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr|\/\s*year|per\s*year))?|(\d{1,2}(?:\.\d+)?)\s*%\s*(?:staking\s*(?:apr|apy|yield|rate)|stake\s*(?:apr|apy|yield)))/gi;
+  for (const m of maskedBuf.join("").matchAll(explicitStakeAprRe)) {
+    if (m.index === undefined) continue;
+    const val = Number(m[1] ?? m[2]);
+    if (Number.isFinite(val)) {
+      const clamped = clampNum(val, 0.1, 50);
+      const clause = findOwningClause(clauses, m.index);
+      stakingAprByClause.set(clause.index, clamped);
+      if (stakingAprPct === undefined) stakingAprPct = clamped;
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  // 3f. Explicit LP Fee APR (supports both "LP APR 45%" and "45% LP APR")
+  const explicitLpAprRe =
+    /(?:(?:lp\s*(?:fee\s*)?(?:apr|apy)|phí\s*lp\s*(?:apr|apy)?)\s*(?:là|ở|mức|=|:|at|of)?\s*(\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr))?|(\d{1,3}(?:\.\d+)?)\s*%\s*(?:lp\s*(?:fee\s*)?(?:apr|apy)|phí\s*lp))/gi;
+  for (const m of maskedBuf.join("").matchAll(explicitLpAprRe)) {
+    if (m.index === undefined) continue;
+    const val = Number(m[1] ?? m[2]);
+    if (Number.isFinite(val)) {
+      if (lpAprPct === undefined) lpAprPct = clampNum(val, 1, 500);
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  // 3g. Clause-contextual generic APR/APY/lãi (e.g. "stake 100 SOL qua Jito (lãi 7%/năm)" or "trên Kamino lãi 12%/năm")
+  const genericRateRe =
+    /(?:(?:lãi(?:\s*suất)?|yield|apr|apy|rate)\s*(?:là|ở|mức|=|:|khoảng)?\s*(\d{1,2}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr|\/\s*year))?|(\d{1,2}(?:\.\d+)?)\s*%\s*(?:\/\s*năm|\/\s*yr|\/\s*year|\s*apr\b|\s*apy\b))/gi;
+  for (const m of maskedBuf.join("").matchAll(genericRateRe)) {
+    if (m.index === undefined) continue;
+    const val = Number(m[1] ?? m[2]);
+    if (!Number.isFinite(val)) continue;
+    const clause = findOwningClause(clauses, m.index);
+    const hasStakeCue =
+      /\bstak(?:e|ing)\b|\bjito(?:sol)?\b|\bmarinade\b|\bmsol\b|liquid\s*stak/i.test(
+        clause.text,
+      ) && !/\bvay\b|\bborrow\b|thế\s*chấp|collateral|\bkamino\b|\bmarginfi\b/i.test(clause.text);
+    const hasBorrowCue =
+      /\bvay\b|\bborrow\b|thế\s*chấp|collateral|\bkamino\b|\bmarginfi\b|\bdrift\b/i.test(
+        clause.text,
+      );
+    const hasLpCue = /\blp\b|\bclmm\b|\borca\b|\braydium\b|\bmeteora\b|whirlpool/i.test(
+      clause.text,
+    );
+
+    if (hasStakeCue) {
+      const clamped = clampNum(val, 0.1, 50);
+      stakingAprByClause.set(clause.index, clamped);
+      if (stakingAprPct === undefined) stakingAprPct = clamped;
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    } else if (hasBorrowCue) {
+      const clamped = clampNum(val, 0.1, 100);
+      borrowAprByClause.set(clause.index, clamped);
+      if (borrowAprPct === undefined) borrowAprPct = clamped;
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    } else if (hasLpCue) {
+      if (lpAprPct === undefined) lpAprPct = clampNum(val, 1, 500);
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  // 3h. Single-point shock (on maskedBuf so shockRange "-30%..+40%" is already masked!)
+  let pointShockPct: number | null = null;
+  const maskedAfterRates = maskedBuf.join("");
+  const shockMatch = maskedAfterRates.match(
+    /(?:shock|crash|drop|drops|sập|giảm|cú\s*sập|stress)\s*(?:by\s*|lên\s*|xuống\s*|mạnh\s*)?(-?\d{1,2})\s*%/i,
+  );
+  if (shockMatch && shockMatch.index !== undefined) {
+    const raw = Number(shockMatch[1]);
+    if (Number.isFinite(raw)) {
+      const signed = raw > 0 ? -raw : raw;
+      pointShockPct = clampNum(signed, -60, 60);
+      maskSpan(maskedBuf, shockMatch.index, shockMatch.index + shockMatch[0].length);
+    }
+  } else if (!lpRange && !shockRange) {
+    const standaloneNeg = maskedAfterRates.match(/(-\d{1,2})\s*%/);
+    if (
+      standaloneNeg &&
+      standaloneNeg.index !== undefined &&
+      /sập|crash|shock|drop|stress|giảm|drawdown/i.test(prompt)
+    ) {
+      const val = Number(standaloneNeg[1]);
+      if (Number.isFinite(val)) {
+        pointShockPct = clampNum(val, -60, 60);
+        maskSpan(maskedBuf, standaloneNeg.index, standaloneNeg.index + standaloneNeg[0].length);
+      }
+    }
+  }
+
+  // 3i. Legacy weight/hedge overrides (evaluated on range+rate-masked buffer)
+  let hedgeShiftPct: number | undefined;
+  let goldWeightPct: number | undefined;
+  let usdcWeightPct: number | undefined;
+
+  const maskedForWeights = maskedBuf.join("");
+  const hedgeMatch = maskedForWeights.match(
+    /(?:hedge|shield|phòng\s*vệ|khiên)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%/i,
+  );
+  if (hedgeMatch) {
+    const val = Number(hedgeMatch[1]);
+    if (Number.isFinite(val)) hedgeShiftPct = Math.round(clampNum(val, 0, 80));
+  }
+
+  const goldMatch = maskedForWeights.match(
+    /(?:gold|paxg|vàng)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%/i,
+  );
+  if (goldMatch) {
+    const val = Number(goldMatch[1]);
+    if (Number.isFinite(val)) goldWeightPct = Math.round(clampNum(val, 0, 70));
+  }
+
+  const usdcMatch = maskedForWeights.match(
+    /(?:usdc|stable|tiền\s*mặt)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%/i,
+  );
+  if (usdcMatch) {
+    const val = Number(usdcMatch[1]);
+    if (Number.isFinite(val)) usdcWeightPct = Math.round(clampNum(val, 0, 70));
+  }
+
+  // 3j. Horizon Days (Unicode-safe lookahead so "3 dùng" never matches "3 d"!)
+  let horizonDays: number | null = null;
+  for (const m of prompt.matchAll(/\b(\d{1,3})\s*(?:ngày|days?|d)(?!\p{L})/giu)) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val >= 7 && val <= 180) {
+      horizonDays = Math.round(val);
+      break;
+    }
+  }
+  if (horizonDays === null) {
+    const horizonMonthMatch = prompt.match(/(?:trong|for|over)\s+(\d{1,2})\s*(?:tháng|months?)(?!\p{L})/iu);
+    if (horizonMonthMatch) {
+      const val = Number(horizonMonthMatch[1]) * 30;
+      if (Number.isFinite(val) && val >= 7 && val <= 180) {
+        horizonDays = Math.round(val);
+      }
+    }
+  }
+
+  // ── Pass 4: Step-Internal Conversion Ratios vs Portfolio-Level Allocation Legs ──
+  const stepFractionByClause = new Map<number, number>();
+  let borrowSwapToBasePct: number | undefined;
+  const allocationLegs: AllocationLegSpec[] = [];
+
+  for (const clause of clauses) {
+    if (isOutputSummaryClause(clause.text)) continue;
+    const unmaskedClause = maskedBuf.slice(clause.start, clause.end).join("");
+    const pctMatches = Array.from(unmaskedClause.matchAll(/\b(\d{1,2}(?:\.\d+)?)\s*%/g));
+    if (pctMatches.length === 0) continue;
+
+    const isSequentialStepClause =
+      /^(?:bước|step)\s*\d+\b/i.test(clause.text) ||
+      /số\s*(?:usdc|usdt|sol|jitosol|tiền)?\s*vay\s*được|borrowed\s*(?:usdc|usdt|funds|amount|proceeds)|proceeds|nhận\s*được|received|từ\s*bước|from\s*step|phần\s*(?:usdc|sol)?\s*còn\s*lại/i.test(
+        clause.text,
+      );
+    const isConversionAction =
+      /\bđổi(?:\s*sang)?\b|\bswap\b|\bconvert\b|\bhoán\s*đổi\b|\bjupiter\b/i.test(clause.text);
+    const isRiskOrOrderThreshold =
+      /stop[\s-]*loss|take[\s-]*profit|cắt\s*lỗ|chốt\s*lời|trượt\s*giá|slippage|văng\s*khung|rủi\s*ro\s*(?:dưới|under|<|<=)|tăng\s*\d+%|giảm\s*\d+%/i.test(
+        clause.text,
+      );
+
+    if (isSequentialStepClause) {
+      const firstPct = Number(pctMatches[0][1]);
+      if (Number.isFinite(firstPct) && firstPct > 0 && firstPct <= 100) {
+        stepFractionByClause.set(clause.index, firstPct);
+        if (isConversionAction && borrowSwapToBasePct === undefined) {
+          borrowSwapToBasePct = firstPct;
+        }
+      }
+      // Mask step-internal ratios so they are never counted as portfolio-level allocation splits
+      for (const pm of pctMatches) {
+        if (pm.index !== undefined) {
+          maskSpan(maskedBuf, clause.start + pm.index, clause.start + pm.index + pm[0].length);
+        }
+      }
+      continue;
+    }
+
+    if (isRiskOrOrderThreshold) continue;
+
+    // Inspect remaining unmasked % tokens as parallel portfolio allocation weights
+    for (const pm of pctMatches) {
+      if (pm.index === undefined) continue;
+      const weightPct = Number(pm[1]);
+      if (!Number.isFinite(weightPct) || weightPct <= 0 || weightPct > 100) continue;
+
+      const after = unmaskedClause.slice(pm.index + pm[0].length, pm.index + pm[0].length + 42);
+      const before = unmaskedClause.slice(Math.max(0, pm.index - 28), pm.index);
+      const local = `${before} ${after}`;
+
+      // Skip stop-loss / take-profit / slippage / risk thresholds locally too
+      if (
+        /stop[\s-]*loss|take[\s-]*profit|cắt\s*lỗ|chốt\s*lời|slippage|trượt\s*giá|văng\s*khung|dưới\s*$|under\s*$/i.test(
+          before,
+        )
+      ) {
+        continue;
+      }
+
+      let kind: AllocationLegSpec["kind"] | null = null;
+      let symbol: string | undefined;
+
+      if (
+        /\blp\b|\bclmm\b|whirlpool|\borca\b|\braydium\b|\bmeteora\b|thanh\s*khoản|rải\s*lp|gửi\s*lp|nạp\s*lp/i.test(
+          after,
+        ) ||
+        /\blp\b|\bclmm\b/i.test(before)
+      ) {
+        kind = "lp";
+        symbol = extractVenueAwareTargetTokenSymbol(local) ?? undefined;
+      } else if (/\bpaxg\b|\bgold\b|vàng|phòng\s*vệ|khiên|\bhedge\b/i.test(local)) {
+        kind = "hedge";
+        symbol = "PAXG";
+      } else if (
+        /\busdc\b|\busdt\b|tiền\s*mặt|dự\s*phòng|stable|cash\s*reserve|giữ\s*(?:lại\s*)?usdc/i.test(
+          local,
+        )
+      ) {
+        kind = "reserve";
+        symbol = "USDC";
+      } else if (
+        /\bspot\b|\bmua\b|\bbuy\b|giữ\s*thẳng|\bhold\b/i.test(local) ||
+        extractVenueAwareTargetTokenSymbol(after) !== null
+      ) {
+        kind = "spot";
+        symbol = extractVenueAwareTargetTokenSymbol(local) ?? undefined;
+      }
+
+      if (kind) {
+        allocationLegs.push({
+          kind,
+          ...(symbol ? { symbol } : {}),
+          weightPct,
+        });
+      }
+    }
+  }
+
+  // ── Pass 5: Ordered Protocol Steps & Domain Sub-Objects ───────────────
+  const { primarySymbol } = extractPromptSymbols(prompt);
+  const fallbackBaseSym =
+    capital.principal?.denomination === "token"
+      ? capital.principal.unit
+      : primarySymbol && !STABLE_SYMBOLS.has(primarySymbol.toUpperCase())
+        ? primarySymbol
+        : "SOL";
+
+  const protocolSteps: ExtractedProtocolStep[] = [];
+  let stakingInfo: ParsedPromptParameters["staking"] = null;
+  let lendingInfo: ParsedPromptParameters["lending"] = null;
+  let lpInfo: ParsedPromptParameters["lp"] = null;
+  let lastLendingProtocol: DetectedProtocol | null = null;
+  let lastStakingOutputSymbol: string | undefined;
+
+  for (const clause of clauses) {
+    const text = clause.text;
+    if (isOutputSummaryClause(text)) continue;
+
+    // Strip anaphoric references to proceeds of a prior borrow step ("số USDC vay được", "borrowed USDC")
+    // before testing whether THIS clause performs an active collateral/borrow action.
+    const textWithoutPriorBorrowRef = text.replace(
+      /(?:số\s*)?(?:usdc|usdt|pyusd|tiền|vốn|phần)?\s*vay\s*được|borrowed\s*(?:usdc|usdt|pyusd|funds|amount|proceeds|capital)/gi,
+      " ",
+    );
+
+    // 5a. Collateral + Borrow step (check before stake because collateral may be jitoSOL!)
+    const hasExplicitBorrowAction =
+      /thế\s*chấp|collateral(?:ize)?|\bvay\b|\bborrow\b|\bltv\b/i.test(
+        textWithoutPriorBorrowRef,
+      );
+    const hasExplicitStakeAction =
+      /\bstak(?:e|ing)\b|liquid\s*stak|gửi\s*stake/i.test(text) ||
+      (/\b(?:qua|on|via)\s*(?:jito|marinade)\b/i.test(text) && !hasExplicitBorrowAction);
+    const hasExplicitLpAction =
+      /\b(?:nạp|rải|gửi|add|open|deposit)\s+(?:thanh\s*khoản|liquidity|lp)\b|ghép\s*cặp[^.!?;]{0,40}\blp\b|cung\s*cấp\s*thanh\s*khoản|\blp\b[^.!?;]{0,36}(?:orca|raydium|meteora|whirlpool|clmm|dlmm|khung|range|±)|(?:orca|raydium|meteora|whirlpool)\b[^.!?;]{0,36}(?:\blp\b|khung|range|±|thanh\s*khoản)/i.test(
+        text,
+      );
+    const hasExplicitSwapAction =
+      /\bđổi(?:\s*sang)?\b|\bswap\b|\bconvert\b|\bhoán\s*đổi\b|\bjupiter\b/i.test(text);
+    const hasExplicitHoldAction =
+      /giữ\s*(?:tiền\s*mặt|lại\s*(?:\d+%\s*)?usdc|đệm)|hold\s*(?:usdc|cash|stable)|cash\s*reserve|stable\s*buffer/i.test(
+        text,
+      );
+
+    if (hasExplicitStakeAction && !hasExplicitBorrowAction) {
+      const protocol = detectStakingProtocolInText(text) ?? detectProtocolInText(text);
+      const outSym = /\bjitosol\b|\bjito\b/i.test(text)
+        ? "jitoSOL"
+        : /\bmsol\b|\bmarinade\b/i.test(text)
+          ? "mSOL"
+          : "jitoSOL";
+      const inSym =
+        /\bsol\b/i.test(text) || fallbackBaseSym.toUpperCase() === "SOL"
+          ? "SOL"
+          : fallbackBaseSym;
+      const apr = stakingAprByClause.get(clause.index) ?? stakingAprPct;
+      protocolSteps.push({
+        order: protocolSteps.length + 1,
+        protocol: protocol ?? "jito",
+        action: "stake",
+        inputSymbol: inSym,
+        outputSymbol: outSym,
+        ...(apr !== undefined ? { aprPct: apr } : {}),
+        clauseText: text,
+      });
+      stakingInfo = {
+        protocol: protocol ?? "jito",
+        inputSymbol: inSym,
+        outputSymbol: outSym,
+        ...(apr !== undefined ? { aprPct: apr } : {}),
+      };
+      lastStakingOutputSymbol = outSym;
+      continue;
+    }
+
+    if (hasExplicitBorrowAction || detectLendingProtocolInText(text) !== null) {
+      const protocol: DetectedProtocol | null =
+        detectLendingProtocolInText(text) ?? lastLendingProtocol;
+      lastLendingProtocol = protocol;
+      const collateralSym = /\bjitosol\b/i.test(text)
+        ? "jitoSOL"
+        : /\bmsol\b/i.test(text)
+          ? "mSOL"
+          : lastStakingOutputSymbol ?? fallbackBaseSym;
+      const borrowSym = /\busdt\b/i.test(text)
+        ? "USDT"
+        : /\bpyusd\b/i.test(text)
+          ? "PYUSD"
+          : "USDC";
+      const stepLtv = ltvByClause.get(clause.index) ?? ltvPct;
+      const stepApr = borrowAprByClause.get(clause.index) ?? borrowAprPct;
+
+      protocolSteps.push({
+        order: protocolSteps.length + 1,
+        protocol,
+        action: "collateral_borrow",
+        inputSymbol: collateralSym,
+        outputSymbol: borrowSym,
+        ...(stepLtv !== undefined ? { ltvPct: stepLtv } : {}),
+        ...(stepApr !== undefined ? { aprPct: stepApr } : {}),
+        clauseText: text,
+      });
+      lendingInfo = {
+        protocol,
+        collateralSymbol: collateralSym,
+        borrowSymbol: borrowSym,
+        ...(stepLtv !== undefined ? { ltvPct: stepLtv } : ltvPct !== undefined ? { ltvPct } : {}),
+        ...(liquidationLtvPct !== undefined ? { liquidationLtvPct } : {}),
+        ...(leverageX !== undefined ? { leverageX } : {}),
+        ...(stepApr !== undefined
+          ? { borrowAprPct: stepApr }
+          : borrowAprPct !== undefined
+            ? { borrowAprPct }
+            : {}),
+        ...(explicitBorrowUsd !== null ? { explicitBorrowUsd } : {}),
+      };
+      continue;
+    }
+
+    if (hasExplicitLpAction) {
+      const protocol = detectLpProtocolInText(text);
+      const strippedForPair = stripProtocolVenuePhrases(text);
+      const baseSym =
+        extractVenueAwareTargetTokenSymbol(strippedForPair) ?? fallbackBaseSym;
+      const quoteSym = /\busdt\b/i.test(text) ? "USDT" : "USDC";
+      const stepRange = lpRangeByClause.get(clause.index) ?? lpRange ?? undefined;
+      protocolSteps.push({
+        order: protocolSteps.length + 1,
+        protocol,
+        action: "lp_deposit",
+        inputSymbol: `${baseSym}+${quoteSym}`,
+        outputSymbol: `${baseSym}/${quoteSym}`,
+        ...(stepRange ? { range: stepRange } : {}),
+        clauseText: text,
+      });
+      lpInfo = {
+        protocol,
+        pairSymbols: [baseSym, quoteSym],
+        ...(borrowSwapToBasePct !== undefined ? { borrowSwapToBasePct } : {}),
+        ...(lpAprPct !== undefined ? { lpAprPct } : {}),
+      };
+      continue;
+    }
+
+    if (hasExplicitSwapAction) {
+      const protocol: DetectedProtocol = /\bjupiter\b/i.test(text)
+        ? "jupiter"
+        : (detectProtocolInText(text) ?? "jupiter");
+      const stripped = stripProtocolVenuePhrases(text);
+      const frac = stepFractionByClause.get(clause.index);
+
+      // Determine swap direction: e.g. "USDC ... đổi sang SOL" or "swap USDC to SOL"
+      let inSym = "USDC";
+      let outSym = fallbackBaseSym;
+      const toTargetMatch = stripped.match(
+        /(?:đổi\s*sang|chuyển\s*sang|sang|to|into|->|→)\s*\$?([A-Za-z][A-Za-z0-9]{1,10})\b/i,
+      );
+      if (toTargetMatch && !PARSER_KNOWN_STOPWORDS.has(toTargetMatch[1].toUpperCase())) {
+        outSym = normalizeCanonicalSymbol(toTargetMatch[1]);
+      } else if (/\b(?:usdc|usdt)\b/i.test(stripped) && toTargetMatch) {
+        outSym = normalizeCanonicalSymbol(toTargetMatch[1]);
+      }
+      if (/\busdt\b/i.test(stripped) && outSym.toUpperCase() !== "USDT") {
+        inSym = "USDT";
+      } else if (/\busdc\b/i.test(stripped) && outSym.toUpperCase() !== "USDC") {
+        inSym = "USDC";
+      } else if (outSym.toUpperCase() === "USDC") {
+        inSym = fallbackBaseSym;
+      }
+
+      protocolSteps.push({
+        order: protocolSteps.length + 1,
+        protocol,
+        action: "swap",
+        inputSymbol: inSym,
+        outputSymbol: outSym,
+        ...(frac !== undefined ? { fractionPct: frac } : {}),
+        clauseText: text,
+      });
+      continue;
+    }
+
+    if (hasExplicitHoldAction) {
+      protocolSteps.push({
+        order: protocolSteps.length + 1,
+        protocol: "reserve",
+        action: "hold",
+        inputSymbol: "USDC",
+        outputSymbol: "USDC",
+        clauseText: text,
+      });
+    }
+  }
+
+  // Ensure lending/staking/lp sub-objects capture global overrides even if spread across clauses
+  if (!stakingInfo && (stakingAprPct !== undefined || /\bjito(?:sol)?\b|\bmarinade\b|\bmsol\b/i.test(prompt))) {
+    const p = detectStakingProtocolInText(prompt);
+    if (p && /\bstak(?:e|ing)\b|liquid\s*stak|\bjitosol\b|\bmsol\b/i.test(prompt)) {
+      stakingInfo = {
+        protocol: p,
+        inputSymbol: "SOL",
+        outputSymbol: p === "marinade" ? "mSOL" : "jitoSOL",
+        ...(stakingAprPct !== undefined ? { aprPct: stakingAprPct } : {}),
+      };
+    }
+  }
+
+  if (
+    !lendingInfo &&
+    (ltvPct !== undefined ||
+      leverageX !== undefined ||
+      borrowAprPct !== undefined ||
+      explicitBorrowUsd !== null)
+  ) {
+    lendingInfo = {
+      protocol: detectLendingProtocolInText(prompt),
+      collateralSymbol: stakingInfo?.outputSymbol ?? fallbackBaseSym,
+      borrowSymbol: "USDC",
+      ...(ltvPct !== undefined ? { ltvPct } : {}),
+      ...(liquidationLtvPct !== undefined ? { liquidationLtvPct } : {}),
+      ...(leverageX !== undefined ? { leverageX } : {}),
+      ...(borrowAprPct !== undefined ? { borrowAprPct } : {}),
+      ...(explicitBorrowUsd !== null ? { explicitBorrowUsd } : {}),
+    };
+  } else if (lendingInfo) {
+    if (lendingInfo.ltvPct === undefined && ltvPct !== undefined) lendingInfo.ltvPct = ltvPct;
+    if (lendingInfo.liquidationLtvPct === undefined && liquidationLtvPct !== undefined) {
+      lendingInfo.liquidationLtvPct = liquidationLtvPct;
+    }
+    if (lendingInfo.leverageX === undefined && leverageX !== undefined) {
+      lendingInfo.leverageX = leverageX;
+    }
+    if (lendingInfo.borrowAprPct === undefined && borrowAprPct !== undefined) {
+      lendingInfo.borrowAprPct = borrowAprPct;
+    }
+    if (lendingInfo.explicitBorrowUsd === undefined && explicitBorrowUsd !== null) {
+      lendingInfo.explicitBorrowUsd = explicitBorrowUsd;
+    }
+  }
+
+  if (lpInfo && borrowSwapToBasePct !== undefined && lpInfo.borrowSwapToBasePct === undefined) {
+    lpInfo.borrowSwapToBasePct = borrowSwapToBasePct;
+  }
+  if (!lpInfo && (lpRange !== null || detectLpProtocolInText(prompt) !== null)) {
+    const lpProto = detectLpProtocolInText(prompt);
+    if (lpProto || /\blp\b|\bclmm\b|whirlpool|thanh\s*khoản/i.test(prompt)) {
+      lpInfo = {
+        protocol: lpProto,
+        pairSymbols: [fallbackBaseSym, "USDC"],
+        ...(borrowSwapToBasePct !== undefined ? { borrowSwapToBasePct } : {}),
+        ...(lpAprPct !== undefined ? { lpAprPct } : {}),
+      };
+    }
+  }
+
+  // ── Requested Outputs & Expected Step Count ───────────────────────────
+  const stepCountMatch = prompt.match(
+    /(?:chuỗi|quy\s*trình(?:\s*thực\s*thi)?|luồng)\s*(\d+)\s*bước|(\d+)[\s-]*step\s*(?:chain|workflow|pipeline|execution|strategy)/i,
+  );
+  const explicitStepCount = stepCountMatch
+    ? Number(stepCountMatch[1] ?? stepCountMatch[2])
+    : null;
+
+  const requestedOutputs: RequestedOutputs = {
+    liquidationPrice:
+      /giá\s*thanh\s*lý|liquidation\s*price|liq\.?\s*price|ngưỡng\s*thanh\s*lý|thanh\s*lý/i.test(
+        prompt,
+      ),
+    netPnl:
+      /lợi\s*nhuận\s*ròng|lãi\s*(?:\/|\s*)?lỗ\s*ròng|\bnet\s*pnl\b|\bnet\s*profit\b|\bpnl\b|dòng\s*tiền\s*ròng/i.test(
+        prompt,
+      ),
+    shockTable:
+      shockRange !== null ||
+      /bảng\s*sốc|ma\s*trận\s*sốc|shock\s*(?:table|matrix)|stress\s*(?:table|matrix)/i.test(
+        prompt,
+      ),
+    executionPipeline:
+      /chuỗi\s*(?:quy\s*trình|thực\s*thi|\d+\s*bước)|quy\s*trình\s*thực\s*thi|luồng(?:\s*thực\s*thi)?|từng\s*bước|mô\s*phỏng\s*giao\s*dịch|execution\s*(?:flow|pipeline)|step[\s-]*by[\s-]*step|multi[\s-]*tab|\bpipeline\b/i.test(
+        prompt,
+      ) || protocolSteps.length >= 2,
+    expectedStepCount:
+      explicitStepCount && Number.isFinite(explicitStepCount) && explicitStepCount >= 2
+        ? explicitStepCount
+        : protocolSteps.length >= 2
+          ? protocolSteps.length
+          : null,
+    historicalBacktest:
+      /(?:backtest\s*(?:lịch\s*sử\s*)?90|lịch\s*sử\s*90\s*ngày|90[\s-]*(?:ngày|d|days?)\s*(?:thật|lịch\s*sử|historical|backtest)|90[\s-]*day[^?.!]{0,40}\bbacktest\b|\bbacktest\b[^?.!]{0,40}90[\s-]*(?:ngày|d|days?)|nến\s*thật\s*90|historical[\s-]?backtest)/i.test(
+        prompt,
+      ),
+  };
+
+  return {
+    capital,
+    lpRange,
+    shockRange,
+    pointShockPct,
+    horizonDays,
+    staking: stakingInfo,
+    lending: lendingInfo,
+    lp: lpInfo,
+    allocationLegs,
+    protocolSteps,
+    requestedOutputs,
+    ...(walletAddress ? { walletAddress } : {}),
+    ...(hedgeShiftPct !== undefined ? { hedgeShiftPct } : {}),
+    ...(goldWeightPct !== undefined ? { goldWeightPct } : {}),
+    ...(usdcWeightPct !== undefined ? { usdcWeightPct } : {}),
+  };
+}
+
+/**
+ * Pure valuation step: resolves token-denominated principal (e.g. 100 SOL) into USD
+ * using live market prices without mutating the original ParsedPromptParameters object.
+ */
+export function resolvePromptParametersWithPrices(
+  params: ParsedPromptParameters,
+  priceBySymbol: Record<string, number>,
+): ParsedPromptParameters {
+  const principal = params.capital.principal;
+  if (!principal || principal.denomination !== "token") {
+    return params;
+  }
+
+  const targetUpper = principal.unit.toUpperCase();
+  let matchedPrice: number | null = null;
+  for (const [sym, price] of Object.entries(priceBySymbol)) {
+    if (!Number.isFinite(price) || price <= 0) continue;
+    if (sym.toUpperCase() === targetUpper) {
+      matchedPrice = price;
+      break;
+    }
+  }
+  // Fallback for LSTs like jitoSOL/mSOL using SOL price if exact LST price isn't in price map
+  if (matchedPrice === null && (targetUpper === "JITOSOL" || targetUpper === "MSOL" || targetUpper === "WSOL")) {
+    for (const [sym, price] of Object.entries(priceBySymbol)) {
+      if (sym.toUpperCase() === "SOL" && Number.isFinite(price) && price > 0) {
+        matchedPrice = price;
+        break;
+      }
+    }
+  }
+
+  if (matchedPrice === null) return params;
+
+  const valuedUsd = Math.round(clampNum(principal.amount * matchedPrice, 1, 10_000_000));
+  return {
+    ...params,
+    capital: {
+      ...params.capital,
+      resolvedUsd: valuedUsd,
+      valuationPriceUsd: matchedPrice,
+    },
+  };
+}
+
+/**
+ * Projects structured ParsedPromptParameters (or PromptIntentContext) into the legacy
+ * ExtractedOverrides shape expected by WhiteboardNodeParams & existing callers/tests.
+ */
+export function projectLegacyOverrides(
+  input: ParsedPromptParameters | PromptIntentContext,
+): ExtractedOverrides {
+  const params = "params" in input ? input.params : input;
+  const overrides: ExtractedOverrides = {};
+
+  // Use resolved USD principal if available; ONLY fall back to explicitBorrowUsd
+  // when no principal exists (e.g. "Vay $3,000 trên Kamino"). NEVER emit raw token count as USD!
+  const effectiveCapitalUsd =
+    params.capital.resolvedUsd ??
+    (params.capital.principal === null ? params.capital.explicitBorrowUsd : null);
+
+  if (effectiveCapitalUsd !== null && Number.isFinite(effectiveCapitalUsd) && effectiveCapitalUsd >= 50) {
+    overrides.capitalUsd = Math.round(Math.min(effectiveCapitalUsd, 1_000_000));
+  }
+
+  if (params.capital.maxLossUsd !== null && params.capital.maxLossUsd >= 20) {
+    overrides.maxLossUsd = params.capital.maxLossUsd;
+  }
+
+  if (params.walletAddress) {
+    overrides.walletAddress = params.walletAddress;
+  }
+
+  if (params.lpRange) {
+    overrides.rangeMinPct = -clampNum(params.lpRange.lowerPct, 1, 75);
+    overrides.rangeMaxPct = clampNum(params.lpRange.upperPct, 1, 150);
+  }
+
+  if (params.pointShockPct !== null) {
+    overrides.shockPct = params.pointShockPct;
+  }
+
+  if (params.hedgeShiftPct !== undefined) {
+    overrides.hedgeShiftPct = params.hedgeShiftPct;
+  }
+
+  if (params.goldWeightPct !== undefined) {
+    overrides.goldWeightPct = params.goldWeightPct;
+  }
+
+  if (params.usdcWeightPct !== undefined) {
+    overrides.usdcWeightPct = params.usdcWeightPct;
+  }
+
+  if (params.horizonDays !== null) {
+    overrides.horizonDays = params.horizonDays;
+  }
+
+  return overrides;
+}
+
+export function resolveIntentWithMarketPrices(
+  ctx: PromptIntentContext,
+  priceBySymbol: Record<string, number>,
+): PromptIntentContext {
+  const nextParams = resolvePromptParametersWithPrices(ctx.params, priceBySymbol);
+  if (nextParams === ctx.params) return ctx;
+  return {
+    ...ctx,
+    params: nextParams,
+    overrides: projectLegacyOverrides(nextParams),
+  };
+}

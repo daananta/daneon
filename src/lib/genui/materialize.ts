@@ -7,6 +7,8 @@ import {
   type GenUiMathAudit,
 } from "@/lib/genui-engine";
 import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
+import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
+import type { SolanaPool } from "@/lib/types";
 import {
   DEFAULT_NODE_PARAMS,
   NODE_KIND_META,
@@ -27,6 +29,7 @@ import type {
   WhiteboardNodeParams,
 } from "@/whiteboard/types";
 import {
+  classifyPromptIntent,
   customCalcTitleForMode,
   extractTargetTokenSymbol,
   getTailLeafNode,
@@ -34,8 +37,10 @@ import {
   isGenUiModificationPrompt,
   isQuickVerdictPrompt,
   isVietnamesePrompt,
+  resolveIntentWithMarketPrices,
   resolveNodeCompareConfig,
   resolveNodeWhaleConfig,
+  type PromptIntentContext,
 } from "./intent";
 import {
   buildDynamicFollowUpPrompts,
@@ -52,6 +57,7 @@ import type {
   AgentGenUiResponse,
   DeclarativeNodeSpec,
   ExtractedOverrides,
+  FallbackNotice,
   GatheredEvidence,
   LlmActionPlan,
 } from "./types";
@@ -151,6 +157,56 @@ export function buildReasoningForKind(
   }
 }
 
+function evidenceForGenUiResolution(
+  evidence: GatheredEvidence,
+  intentCtx: PromptIntentContext,
+): GatheredEvidence {
+  // Prevent auto-appending an unleveraged 90d CLMM backtest onto leveraged / isolated-collateral chains
+  // unless the user explicitly asked for a historical backtest (keeps requested Shock Matrix visible).
+  if (intentCtx.flags.hasLeverageOrBorrow && !intentCtx.flags.hasHistoricalBacktest) {
+    return {
+      ...evidence,
+      ohlcvCandles: undefined,
+    };
+  }
+  return evidence;
+}
+
+function attachSemanticFidelityIfMissing(
+  spec: GenUiAppSpec | undefined,
+  intentCtx: PromptIntentContext,
+  pool: SolanaPool | null,
+  repaired = false,
+  evaluatedSpotPriceUsd?: number,
+): GenUiAppSpec | undefined {
+  if (!spec) return undefined;
+  const spotStamp =
+    typeof evaluatedSpotPriceUsd === "number" &&
+    Number.isFinite(evaluatedSpotPriceUsd) &&
+    evaluatedSpotPriceUsd > 0
+      ? { evaluatedSpotPriceUsd }
+      : {};
+  if (spec.mathAudit?.semanticFidelity) {
+    return Object.keys(spotStamp).length > 0 ? { ...spec, ...spotStamp } : spec;
+  }
+  const withMath = spec.mathAudit
+    ? spec
+    : verifyAndAttachMathAudit(spec, pool, repaired);
+  const semanticFidelity = verifySpecSemanticFidelity(intentCtx, withMath, pool);
+  return {
+    ...withMath,
+    ...spotStamp,
+    ...(withMath.mathAudit
+      ? {
+          mathAudit: {
+            ...withMath.mathAudit,
+            semanticFidelity,
+          },
+        }
+      : {}),
+  };
+}
+
 function buildNodeItemFromSpec(args: {
   id: string;
   spec: DeclarativeNodeSpec;
@@ -158,6 +214,7 @@ function buildNodeItemFromSpec(args: {
   resolvedPool: string;
   evidence: GatheredEvidence;
   prompt: string;
+  intentCtx: PromptIntentContext;
   branchLabel?: string;
   mathAuditRepaired?: boolean;
   linkedGenUiNode?: WhiteboardNodeItem | null;
@@ -170,18 +227,30 @@ function buildNodeItemFromSpec(args: {
     resolvedPool,
     evidence,
     prompt,
+    intentCtx,
     branchLabel,
     mathAuditRepaired,
     linkedGenUiNode = null,
     isVi = true,
   } = args;
   const resolvedCalc = resolveNodeCustomCalc(spec, prompt, evidence.primaryPool);
-  const resolvedGenUi = resolveNodeGenUiApp(
+  const rawResolvedGenUi = resolveNodeGenUiApp(
     spec,
     prompt,
     evidence.primaryPool,
     Boolean(mathAuditRepaired),
+    evidenceForGenUiResolution(evidence, intentCtx),
+  );
+  const evalSpotPriceUsd = buildEvidenceMarketContext(
     evidence,
+    evidence.primaryPool,
+  ).spotPrice;
+  const resolvedGenUi = attachSemanticFidelityIfMissing(
+    rawResolvedGenUi,
+    intentCtx,
+    evidence.primaryPool,
+    Boolean(mathAuditRepaired),
+    evalSpotPriceUsd,
   );
   const resolvedGenUiValues = resolvedGenUi
     ? mergeCompatibleGenUiValues(resolvedGenUi, spec.genUiValues)
@@ -316,6 +385,8 @@ export function materializeActionPlan(params: {
   evidence: GatheredEvidence;
   prompt: string;
   overrides: ExtractedOverrides;
+  intentCtx?: PromptIntentContext;
+  fallbackNotice?: FallbackNotice | null;
   plannerSource: "llm" | "local";
   toolTrace: AgentToolStep[];
   mathAuditRepaired?: boolean;
@@ -328,12 +399,28 @@ export function materializeActionPlan(params: {
     evidence,
     prompt,
     overrides,
+    fallbackNotice,
     plannerSource,
     toolTrace,
     mathAuditRepaired = false,
   } = params;
 
   const isVi = params.isVi ?? isVietnamesePrompt(prompt);
+  const priceMap: Record<string, number> = {};
+  for (const p of evidence.pools) {
+    if (p.baseSymbol && p.priceUsd > 0) {
+      priceMap[p.baseSymbol.toUpperCase()] = p.priceUsd;
+    }
+  }
+  if (evidence.primaryPool?.baseSymbol && evidence.primaryPool.priceUsd > 0) {
+    priceMap[evidence.primaryPool.baseSymbol.toUpperCase()] = evidence.primaryPool.priceUsd;
+  }
+  const resolvedIntent: PromptIntentContext = params.intentCtx
+    ? resolveIntentWithMarketPrices(params.intentCtx, priceMap)
+    : resolveIntentWithMarketPrices(
+        classifyPromptIntent(prompt, currentGraph, { locale: isVi ? "vi" : "en" }),
+        priceMap,
+      );
   const resolvedPoolAddress =
     evidence.primaryPool?.address ||
     activePoolAddress ||
@@ -489,7 +576,7 @@ export function materializeActionPlan(params: {
             prompt,
             evidence.primaryPool,
             mathAuditRepaired,
-            evidence,
+            evidenceForGenUiResolution(evidence, resolvedIntent),
           )
         : null;
       const auditedIncoming = resolvedIncoming
@@ -499,17 +586,29 @@ export function materializeActionPlan(params: {
             mathAuditRepaired || Boolean(resolvedIncoming.mathAudit?.repaired),
           )
         : null;
-      const normalizedSpec =
+      const baseNormalizedSpec =
         (auditedIncoming?.mathAudit?.verified ? auditedIncoming : null) ??
         (targetNode.genUiApp
           ? verifyAndAttachMathAudit(targetNode.genUiApp, evidence.primaryPool, mathAuditRepaired)
           : null) ??
         promptGenUiFallback?.spec ??
         verifyAndAttachMathAudit(
-          buildLeverageLpCashflowFallbackSpec(evidence.primaryPool),
+          buildLeverageLpCashflowFallbackSpec(evidence.primaryPool, isVi),
           evidence.primaryPool,
           mathAuditRepaired,
         );
+      const updateEvalSpotUsd = buildEvidenceMarketContext(
+        evidence,
+        evidence.primaryPool,
+      ).spotPrice;
+      const normalizedSpec =
+        attachSemanticFidelityIfMissing(
+          baseNormalizedSpec,
+          resolvedIntent,
+          evidence.primaryPool,
+          mathAuditRepaired,
+          updateEvalSpotUsd,
+        ) ?? baseNormalizedSpec;
 
       const updatedParams = normalizeNodeParams({
         ...targetNode.params,
@@ -569,6 +668,7 @@ export function materializeActionPlan(params: {
         plannerSource,
         mathAudit: extractPrimaryMathAudit(nextGraph.nodes, [targetNode.id]),
         verdictChecklist,
+        ...(fallbackNotice !== undefined ? { fallbackNotice } : {}),
       };
     }
 
@@ -606,6 +706,7 @@ export function materializeActionPlan(params: {
       plannerSource,
       mathAudit: null,
       verdictChecklist,
+      ...(fallbackNotice !== undefined ? { fallbackNotice } : {}),
     };
   }
 
@@ -703,8 +804,10 @@ export function materializeActionPlan(params: {
             resolvedPool,
             evidence,
             prompt,
+            intentCtx: resolvedIntent,
             branchLabel: label,
             mathAuditRepaired,
+            isVi,
           })
         );
 
@@ -738,6 +841,7 @@ export function materializeActionPlan(params: {
       plannerSource,
       mathAudit: extractPrimaryMathAudit(nextGraph.nodes, newlyAddedNodeIds),
       verdictChecklist,
+      ...(fallbackNotice !== undefined ? { fallbackNotice } : {}),
     };
   }
 
@@ -777,6 +881,7 @@ export function materializeActionPlan(params: {
           plannerSource,
           mathAudit: null,
           verdictChecklist: null,
+          ...(fallbackNotice !== undefined ? { fallbackNotice } : {}),
         };
       }
       if (promptGenUiFallback) {
@@ -847,6 +952,7 @@ export function materializeActionPlan(params: {
         resolvedPool,
         evidence,
         prompt,
+        intentCtx: resolvedIntent,
         mathAuditRepaired,
         linkedGenUiNode: spec.kind === "execution-flow" ? latestGenUiNode : null,
         isVi,
@@ -906,6 +1012,7 @@ export function materializeActionPlan(params: {
       plannerSource,
       mathAudit: extractPrimaryMathAudit(nextGraph.nodes, newlyAddedNodeIds),
       verdictChecklist,
+      ...(fallbackNotice !== undefined ? { fallbackNotice } : {}),
     };
   }
 
@@ -979,6 +1086,7 @@ export function materializeActionPlan(params: {
       resolvedPool,
       evidence,
       prompt,
+      intentCtx: resolvedIntent,
       mathAuditRepaired,
       linkedGenUiNode: spec.kind === "execution-flow" ? latestReplaceGenUiNode : null,
       isVi,
@@ -1039,5 +1147,6 @@ export function materializeActionPlan(params: {
     plannerSource,
     mathAudit: extractPrimaryMathAudit(nextGraph.nodes, newlyAddedNodeIds),
     verdictChecklist,
+    ...(fallbackNotice !== undefined ? { fallbackNotice } : {}),
   };
 }

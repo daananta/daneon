@@ -9,12 +9,17 @@ import {
 } from "@/whiteboard/layout";
 import type { WhiteboardGraphState } from "@/whiteboard/types";
 import {
+  classifyPromptIntent,
   customCalcTitleForMode,
   extractTargetTokenSymbol,
   inferFollowUpNodeKind,
+  isMultiBranchAllocationPrompt,
+  isMultiProtocolChainPrompt,
   isRwaTokenSymbol,
   isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
+  resolveIntentWithMarketPrices,
+  type PromptIntentContext,
 } from "./intent";
 import { materializeActionPlan } from "./materialize";
 import {
@@ -27,6 +32,7 @@ import { type AgentToolRunner, resolvePoolByAddress } from "./tools";
 import type {
   AgentGenUiResponse,
   ExtractedOverrides,
+  FallbackNotice,
   LlmActionPlan,
 } from "./types";
 
@@ -51,17 +57,19 @@ export async function runDataFirstLocalFallback(params: {
   activePoolAddress: string;
   runner: AgentToolRunner;
   overrides: ExtractedOverrides;
+  intentCtx?: PromptIntentContext;
+  fallbackNotice?: FallbackNotice | null;
   isVi?: boolean;
 }): Promise<AgentGenUiResponse> {
   const { prompt, currentGraph, activePoolAddress, runner, overrides } = params;
   const lower = prompt.toLowerCase();
   const isVi = params.isVi ?? isVietnamesePrompt(prompt);
-  const capitalUsd =
-    overrides.capitalUsd ??
-    currentGraph.nodes[0]?.params.capitalUsd ??
-    DEFAULT_NODE_PARAMS.capitalUsd;
 
-  const mentionedToken = extractTargetTokenSymbol(prompt);
+  const baseIntentCtx =
+    params.intentCtx ??
+    classifyPromptIntent(prompt, currentGraph, { locale: isVi ? "vi" : "en" });
+  const mentionedToken =
+    baseIntentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
   const currentRootAddress =
     activePoolAddress ||
     currentGraph.nodes.find((n) => n.poolAddress)?.poolAddress ||
@@ -144,13 +152,87 @@ export async function runDataFirstLocalFallback(params: {
   }
 
   const pool = runner.evidence.primaryPool;
-  const earlyBespokeMatch = detectBespokeGenUiFallback(prompt, pool, runner.evidence);
+  const priceMap: Record<string, number> = {};
+  for (const p of runner.evidence.pools) {
+    if (p.baseSymbol && Number.isFinite(p.priceUsd) && p.priceUsd > 0) {
+      priceMap[p.baseSymbol.toUpperCase()] = p.priceUsd;
+    }
+  }
+  if (currentPoolMeta?.baseSymbol && currentPoolMeta.priceUsd > 0) {
+    priceMap[currentPoolMeta.baseSymbol.toUpperCase()] = currentPoolMeta.priceUsd;
+  }
+  if (pool?.baseSymbol && pool.priceUsd > 0) {
+    priceMap[pool.baseSymbol.toUpperCase()] = pool.priceUsd;
+  }
+  const resolvedIntentCtx = resolveIntentWithMarketPrices(baseIntentCtx, priceMap);
+  const effectiveOverrides: ExtractedOverrides = {
+    ...overrides,
+    ...resolvedIntentCtx.overrides,
+  };
+  const capitalUsd =
+    effectiveOverrides.capitalUsd ??
+    currentGraph.nodes[0]?.params.capitalUsd ??
+    DEFAULT_NODE_PARAMS.capitalUsd;
+
+  const isMultiProtocolChain =
+    resolvedIntentCtx.primaryIntent === "multi-protocol-chain" ||
+    isMultiProtocolChainPrompt(prompt, resolvedIntentCtx.params);
+  const isMultiBranch =
+    resolvedIntentCtx.primaryIntent === "multi-branch-allocation" ||
+    isMultiBranchAllocationPrompt(prompt, resolvedIntentCtx.params);
   const isMultiStepFlow = isMultiStepExecutionPrompt(prompt);
+
+  const buildFallbackNotice = (
+    tierOverride?: FallbackNotice["tier"],
+  ): FallbackNotice | undefined => {
+    if (!params.fallbackNotice) return undefined;
+    return {
+      ...params.fallbackNotice,
+      ...(tierOverride ? { tier: tierOverride } : {}),
+    };
+  };
+
+  const buildHonestGenUiReply = (opts: {
+    title: string;
+    pillSummary: string;
+    tier: FallbackNotice["tier"];
+    emptyBoard: boolean;
+  }): string => {
+    const notice = buildFallbackNotice(opts.tier);
+    const symLabel = pool?.baseSymbol || mentionedToken || "SOL";
+    if (notice?.isFallback) {
+      if (opts.tier === "composable-fallback") {
+        return isVi
+          ? `Đã dựng mô hình tổ hợp cục bộ "${opts.title}" theo đúng chuỗi giao thức & thông số của bạn (${opts.pillSummary}).`
+          : `Built local composable chain "${opts.title}" honoring your exact protocols & parameters (${opts.pillSummary}).`;
+      }
+      return isVi
+        ? `AI Planner tạm gián đoạn nên đã mở mô hình dự phòng cục bộ "${opts.title}" (${opts.pillSummary}). Bấm "Thử lại AI" để tổng hợp lại bằng LLM.`
+        : `AI Planner was unavailable, so opened local fallback model "${opts.title}" (${opts.pillSummary}). Click "Retry AI" to regenerate with LLM.`;
+    }
+    if (opts.emptyBoard) {
+      return isVi
+        ? `Đã đọc dữ liệu thực của ${symLabel} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, giá $${pool?.priceUsd.toLocaleString("en-US") ?? "0"}) và tổng hợp Micro-App "${opts.title}"${isMultiStepFlow ? " kèm quy trình thực thi on-chain tích hợp" : ""} (${opts.pillSummary}).`
+        : `Inspected live ${symLabel} pool data (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}) and synthesized Micro-App "${opts.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow" : ""} (${opts.pillSummary}).`;
+    }
+    return isVi
+      ? `Đã tổng hợp Micro-App "${opts.title}"${isMultiStepFlow ? " kèm quy trình thực thi on-chain tích hợp" : ""} từ dữ liệu thực của ${symLabel} (${opts.pillSummary}).`
+      : `Synthesized Micro-App "${opts.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow" : ""} using real ${symLabel} telemetry (${opts.pillSummary}).`;
+  };
+
+  const bespokeMatch = detectBespokeGenUiFallback(
+    prompt,
+    pool,
+    runner.evidence,
+    resolvedIntentCtx,
+  );
   const isBranchIntent =
     rawBranchIntent &&
-    !isUnleveragedLpVsHodlPrompt(prompt) &&
+    !isUnleveragedLpVsHodlPrompt(prompt, resolvedIntentCtx.params) &&
+    !isMultiProtocolChain &&
+    !isMultiBranch &&
     !isMultiStepFlow &&
-    (explicitForkIntent || earlyBespokeMatch === null);
+    (explicitForkIntent || bespokeMatch === null);
 
   // 2. Branch comparison
   if (isBranchIntent) {
@@ -249,7 +331,9 @@ export async function runDataFirstLocalFallback(params: {
       activePoolAddress,
       evidence: runner.evidence,
       prompt,
-      overrides,
+      overrides: effectiveOverrides,
+      intentCtx: resolvedIntentCtx,
+      fallbackNotice: buildFallbackNotice("preset-fallback"),
       plannerSource: "local",
       toolTrace: runner.trace,
       isVi,
@@ -259,7 +343,7 @@ export async function runDataFirstLocalFallback(params: {
   // 3. Tail-Chaining follow-up on non-empty board
   if (!isEmptyOrNewAnalysis && currentGraph.nodes.length > 0) {
     const isPureCapitalOnly =
-      Object.keys(overrides).length > 0 &&
+      Object.keys(effectiveOverrides).length > 0 &&
       /^(đổi|tăng|giảm|chỉnh|set|change|update)\s+(vốn|capital|size)/i.test(lower.trim());
 
     if (isPureCapitalOnly) {
@@ -270,13 +354,15 @@ export async function runDataFirstLocalFallback(params: {
             ? `Đã cập nhật vốn đầu tư toàn bộ chuỗi lên $${capitalUsd.toLocaleString("en-US")}.`
             : `Updated capital across the active chain to $${capitalUsd.toLocaleString("en-US")}.`,
           newNodes: [],
-          paramUpdates: overrides,
+          paramUpdates: effectiveOverrides,
         },
         currentGraph,
         activePoolAddress,
         evidence: runner.evidence,
         prompt,
-        overrides,
+        overrides: effectiveOverrides,
+        intentCtx: resolvedIntentCtx,
+        fallbackNotice: buildFallbackNotice("preset-fallback"),
         plannerSource: "local",
         toolTrace: runner.trace,
         isVi,
@@ -284,7 +370,7 @@ export async function runDataFirstLocalFallback(params: {
     }
 
     const bespokeGenUi =
-      detectBespokeGenUiFallback(prompt, pool, runner.evidence) ??
+      bespokeMatch ??
       (isMultiStepFlow
         ? {
             spec: buildQuickVerdictGenUiSpec({
@@ -300,7 +386,17 @@ export async function runDataFirstLocalFallback(params: {
           }
         : null);
     if (bespokeGenUi) {
-      if (pool && !runner.evidence.volatility) {
+      const resolvedTier: FallbackNotice["tier"] = isMultiProtocolChain
+        ? "composable-fallback"
+        : bespokeMatch
+          ? "preset-fallback"
+          : "generic-fallback";
+      if (
+        pool &&
+        !runner.evidence.volatility &&
+        (!resolvedIntentCtx.flags.hasLeverageOrBorrow ||
+          resolvedIntentCtx.flags.hasHistoricalBacktest)
+      ) {
         await runner.analyzeOhlcvVolatility90d({
           poolAddress: pool.address,
           spotPrice: pool.priceUsd,
@@ -314,9 +410,12 @@ export async function runDataFirstLocalFallback(params: {
         : bespokeGenUi.spec.badge;
       const genUiPlan: LlmActionPlan = {
         action: "tail_chain",
-        reply: isVi
-          ? `Đã tổng hợp AI Micro-App "${bespokeGenUi.title}"${isMultiStepFlow ? " kèm quy trình thực thi on-chain tích hợp" : ""} từ dữ liệu thực của ${pool?.baseSymbol ?? "SOL"} (${pillSummary}).`
-          : `Synthesized dynamic AI Micro-App "${bespokeGenUi.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow tab" : ""} using real ${pool?.baseSymbol ?? "SOL"} telemetry (${pillSummary}).`,
+        reply: buildHonestGenUiReply({
+          title: bespokeGenUi.title,
+          pillSummary,
+          tier: resolvedTier,
+          emptyBoard: false,
+        }),
         newNodes: [
           {
             kind: "genui-app",
@@ -336,7 +435,9 @@ export async function runDataFirstLocalFallback(params: {
         activePoolAddress,
         evidence: runner.evidence,
         prompt,
-        overrides,
+        overrides: effectiveOverrides,
+        intentCtx: resolvedIntentCtx,
+        fallbackNotice: buildFallbackNotice(resolvedTier),
         plannerSource: "local",
         toolTrace: runner.trace,
         isVi,
@@ -383,7 +484,9 @@ export async function runDataFirstLocalFallback(params: {
         activePoolAddress,
         evidence: runner.evidence,
         prompt,
-        overrides,
+        overrides: effectiveOverrides,
+        intentCtx: resolvedIntentCtx,
+        fallbackNotice: buildFallbackNotice("preset-fallback"),
         plannerSource: "local",
         toolTrace: runner.trace,
         isVi,
@@ -458,14 +561,16 @@ export async function runDataFirstLocalFallback(params: {
       activePoolAddress,
       evidence: runner.evidence,
       prompt,
-      overrides,
+      overrides: effectiveOverrides,
+      intentCtx: resolvedIntentCtx,
+      fallbackNotice: buildFallbackNotice("generic-fallback"),
       plannerSource: "local",
       toolTrace: runner.trace,
       isVi,
     });
   }
 
-  // 4. Data-First Empty-Board / New Token Analysis: run all 3 live audits in parallel
+  // 4. Data-First Empty-Board / New Token Analysis: run live audits in parallel
   if (pool) {
     await Promise.all([
       runner.evidence.risk
@@ -498,8 +603,12 @@ export async function runDataFirstLocalFallback(params: {
   const vol = runner.evidence.volatility;
   const sym = pool?.baseSymbol || mentionedToken || "SOL";
 
+  const enrichedBespokeMatch =
+    isMultiProtocolChain && bespokeMatch
+      ? bespokeMatch
+      : detectBespokeGenUiFallback(prompt, pool, runner.evidence, resolvedIntentCtx);
   const emptyBespokeGenUi =
-    detectBespokeGenUiFallback(prompt, pool, runner.evidence) ??
+    enrichedBespokeMatch ??
     (isMultiStepFlow
       ? {
           spec: buildQuickVerdictGenUiSpec({
@@ -513,6 +622,11 @@ export async function runDataFirstLocalFallback(params: {
         }
       : null);
   if (emptyBespokeGenUi) {
+    const resolvedTier: FallbackNotice["tier"] = isMultiProtocolChain
+      ? "composable-fallback"
+      : enrichedBespokeMatch
+        ? "preset-fallback"
+        : "generic-fallback";
     const marketCtx = buildEvidenceMarketContext(runner.evidence, pool);
     const evaluated = evaluateGenUiApp(emptyBespokeGenUi.spec, undefined, marketCtx);
     const pillSummary = evaluated.primaryPill
@@ -521,9 +635,12 @@ export async function runDataFirstLocalFallback(params: {
     return materializeActionPlan({
       plan: {
         action: "replace",
-        reply: isVi
-          ? `Đã đọc dữ liệu thực của ${sym} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, giá $${pool?.priceUsd.toLocaleString("en-US") ?? "0"}) và tổng hợp AI Micro-App "${emptyBespokeGenUi.title}"${isMultiStepFlow ? " kèm quy trình thực thi on-chain tích hợp" : ""} (${pillSummary}).`
-          : `Inspected live ${sym} pool data (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}) and synthesized dynamic AI Micro-App "${emptyBespokeGenUi.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow tab" : ""} (${pillSummary}).`,
+        reply: buildHonestGenUiReply({
+          title: emptyBespokeGenUi.title,
+          pillSummary,
+          tier: resolvedTier,
+          emptyBoard: true,
+        }),
         newNodes: [
           {
             kind: "pool-root",
@@ -541,24 +658,15 @@ export async function runDataFirstLocalFallback(params: {
             params: { capitalUsd },
             genUiApp: emptyBespokeGenUi.spec,
           },
-          ...(isMultiStepFlow
-            ? [
-                {
-                  kind: "execution-flow" as const,
-                  title: isVi ? `Luồng thực thi ${sym}` : `${sym} Execution Flow`,
-                  edgeLabel: isVi ? "Thực thi" : "Execute",
-                  poolAddress: pool?.address,
-                  params: { capitalUsd },
-                },
-              ]
-            : []),
         ],
       },
       currentGraph,
       activePoolAddress,
       evidence: runner.evidence,
       prompt,
-      overrides,
+      overrides: effectiveOverrides,
+      intentCtx: resolvedIntentCtx,
+      fallbackNotice: buildFallbackNotice(resolvedTier),
       plannerSource: "local",
       toolTrace: runner.trace,
       isVi,
@@ -603,7 +711,9 @@ export async function runDataFirstLocalFallback(params: {
       activePoolAddress,
       evidence: runner.evidence,
       prompt,
-      overrides,
+      overrides: effectiveOverrides,
+      intentCtx: resolvedIntentCtx,
+      fallbackNotice: buildFallbackNotice("preset-fallback"),
       plannerSource: "local",
       toolTrace: runner.trace,
       isVi,
@@ -647,7 +757,9 @@ export async function runDataFirstLocalFallback(params: {
       activePoolAddress,
       evidence: runner.evidence,
       prompt,
-      overrides,
+      overrides: effectiveOverrides,
+      intentCtx: resolvedIntentCtx,
+      fallbackNotice: buildFallbackNotice("preset-fallback"),
       plannerSource: "local",
       toolTrace: runner.trace,
       isVi,
@@ -783,7 +895,9 @@ export async function runDataFirstLocalFallback(params: {
     activePoolAddress,
     evidence: runner.evidence,
     prompt,
-    overrides,
+    overrides: effectiveOverrides,
+    intentCtx: resolvedIntentCtx,
+    fallbackNotice: buildFallbackNotice("generic-fallback"),
     plannerSource: "local",
     toolTrace: runner.trace,
     isVi,

@@ -1,15 +1,24 @@
 import { isMultiStepExecutionPrompt } from "@/lib/execution-flow";
-import type { GenUiAppSpec, GenUiMathAudit } from "@/lib/genui-engine";
+import {
+  parseAndNormalizeGenUiAppSpec,
+  type GenUiAppSpec,
+  type GenUiMathAudit,
+} from "@/lib/genui-engine";
+import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
+import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
 import {
+  classifyPromptIntent,
   getTailLeafNode,
   isGenUiModificationPrompt,
   isMultiBranchAllocationPrompt,
+  isMultiProtocolChainPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
+  resolveIntentWithMarketPrices,
+  type PromptIntentContext,
 } from "./intent";
-import { validatePlanGenUiApps } from "./presets";
 import { AGENT_TOOLS, type AgentToolRunner, executeToolCall } from "./tools";
 import {
   LlmActionPlanSchema,
@@ -17,16 +26,29 @@ import {
   type ConversationTurn,
   type ExtractedOverrides,
   type LlmActionPlan,
+  type LlmPlannerFailureReason,
   type OpenAiToolCall,
+  type SemanticFidelityResult,
 } from "./types";
 
-export const MAX_LLM_CALLS_PER_TURN = 3;
+export const MAX_LLM_CALLS_PER_TURN = 4;
 
 export interface LlmReActPlannerResult {
   plan: LlmActionPlan | null;
   llmCallsUsed: number;
   repaired: boolean;
   mathAudit: GenUiMathAudit | null;
+  semanticFidelity?: SemanticFidelityResult | null;
+  failureReason?: LlmPlannerFailureReason;
+  failureDetails?: string[];
+}
+
+export interface DeepSeekCompletionResult {
+  content: string | null;
+  toolCalls: OpenAiToolCall[];
+  finishReason?: string | null;
+  errorKind?: "timeout" | "api_error";
+  errorMessage?: string;
 }
 
 export function extractJsonObject(raw: string): unknown | null {
@@ -58,10 +80,8 @@ export async function callDeepSeekCompletion(params: {
   messages: ChatMessage[];
   includeTools: boolean;
   forceJsonFormat?: boolean;
-}): Promise<{
-  content: string | null;
-  toolCalls: OpenAiToolCall[];
-} | null> {
+  timeoutMs?: number;
+}): Promise<DeepSeekCompletionResult> {
   const {
     baseUrl,
     apiKey,
@@ -70,15 +90,17 @@ export async function callDeepSeekCompletion(params: {
     messages,
     includeTools,
     forceJsonFormat,
+    timeoutMs = 35_000,
   } = params;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 40_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const payload: Record<string, unknown> = {
       model,
       temperature: 0.15,
+      max_tokens: 4096,
       messages,
       ...(includeTools ? { tools: AGENT_TOOLS, tool_choice: "auto" } : {}),
       ...(forceJsonFormat ? { response_format: { type: "json_object" } } : {}),
@@ -95,9 +117,18 @@ export async function callDeepSeekCompletion(params: {
       signal: controller.signal,
     });
 
-    if (!res.ok) return null;
+    if (!res.ok) {
+      return {
+        content: null,
+        toolCalls: [],
+        finishReason: null,
+        errorKind: "api_error",
+        errorMessage: `LLM HTTP ${res.status}`,
+      };
+    }
     const json = (await res.json()) as {
       choices?: Array<{
+        finish_reason?: string | null;
         message?: {
           content?: string | null;
           tool_calls?: OpenAiToolCall[];
@@ -105,18 +136,54 @@ export async function callDeepSeekCompletion(params: {
       }>;
     };
 
-    const msg = json?.choices?.[0]?.message;
-    if (!msg) return null;
+    const choice = json?.choices?.[0];
+    const msg = choice?.message;
+    if (!msg) {
+      return {
+        content: null,
+        toolCalls: [],
+        finishReason: choice?.finish_reason ?? null,
+        errorKind: "api_error",
+        errorMessage: "Empty LLM completion choice",
+      };
+    }
 
     return {
       content: typeof msg.content === "string" ? msg.content : null,
       toolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
+      finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : null,
     };
-  } catch {
-    return null;
+  } catch (err) {
+    const isAbort =
+      err instanceof Error &&
+      (err.name === "AbortError" || /abort/i.test(err.message));
+    return {
+      content: null,
+      toolCalls: [],
+      finishReason: null,
+      errorKind: isAbort ? "timeout" : "api_error",
+      errorMessage: err instanceof Error ? err.message : "LLM fetch failed",
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function compactGenUiSpecForBoardSummary(spec: GenUiAppSpec): Record<string, unknown> {
+  return {
+    ...spec,
+    widgets: spec.widgets.map((w) => {
+      if (w.type === "historical-backtest") {
+        const { candles, goldCandles, ...rest } = w;
+        return {
+          ...rest,
+          candleCount: candles.length,
+          ...(goldCandles ? { goldCandleCount: goldCandles.length } : {}),
+        };
+      }
+      return w;
+    }),
+  };
 }
 
 export function buildBoardSummary(params: {
@@ -172,7 +239,7 @@ export function buildBoardSummary(params: {
         id: n.id,
         title: n.title,
         poolAddress: n.poolAddress,
-        spec: n.genUiApp,
+        spec: compactGenUiSpecForBoardSummary(n.genUiApp),
       })),
   };
 }
@@ -280,10 +347,9 @@ MINI EXAMPLE (genUiApp):
 
 MANDATORY DATA-FIRST PROTOCOL:
 0. DETERMINISTIC QUANT CALCULATOR & AST VERIFIER TOOLS:
-   - You ALSO have \`compute_quant_math\` (exact closed-form CLMM IL, borrow HF & Liquidation Price, DCA vs compounding savings, Spot+LP split, RWA yield) and \`verify_formula_spec\` (5-stage AST boundary + %-scale trap verifier). Call \`compute_quant_math\` in parallel with market tools for exact numbers; ALWAYS divide %-unit inputs (0..100) by 100 (e.g. \`capital * (apy / 100)\`, \`pow(1 + apy / 100 / 12, months)\`) and guard divisions with \`safeDiv\` or \`max(denom, 1)\`!
-1. When analyzing a token on an EMPTY board (or switching to a new token):
-   - First call search_coingecko_pools({ query: "<SYMBOL>" }).
-   - Next, call inspect_token_and_onchain_risk, check_jupiter_execution, AND analyze_ohlcv_volatility_90d IN PARALLEL (for bespoke genui-app requests on an empty board, calling search_coingecko_pools + analyze_ohlcv_volatility_90d is sufficient if risk/slippage is not the focus, or call all 3).
+   - You ALSO have \`compute_quant_math\` (exact closed-form CLMM IL, borrow HF & Liquidation Price, isolated-collateral \`stake_borrow_lp_chain\`, DCA vs compounding savings, Spot+LP split, RWA yield) and \`verify_formula_spec\` (5-stage AST boundary + %-scale trap verifier). Batch ALL needed tools in Turn 1 (when \`currentBoard.activePool\` already matches the user's target token, live spotPrice/TVL/feeTierBps are already grounded so you can either call \`compute_quant_math\`/\`analyze_ohlcv_volatility_90d\` in Turn 1 OR emit the final JSON directly). ALWAYS divide %-unit inputs (0..100) by 100 (e.g. \`capital * (apy / 100)\`, \`pow(1 + apy / 100 / 12, months)\`) and guard divisions with \`safeDiv\` or \`max(denom, 1)\`!
+1. When analyzing a token on an EMPTY board (or switching to a new token not in \`currentBoard.activePool\`):
+   - Batch \`search_coingecko_pools\` (and \`compute_quant_math\` if custom math is requested) in Turn 1 so Turn 2 emits the complete JSON spec with repair headroom remaining.
    - THEN decide topology STRICTLY FROM THE TOOL DATA (1–3 focused nodes max, NEVER dump all 6!):
      * BESPOKE SCENARIO (leverage/borrow/liquidation/living expenses/VND, multi-tranche DCA/TP ladder, custom payoff math):
        action="replace", newNodes=[pool-root, genui-app (with complete custom genUiApp spec grounded in live spotPrice & baseApr!)].
@@ -339,6 +405,160 @@ Respond with ONLY a single valid JSON object (no markdown fences, no commentary 
   "paramUpdates": { ... }
 }`;
 
+function buildParsedStrategyContextBlock(
+  intentCtx: PromptIntentContext,
+  pool: SolanaPool | null,
+): string {
+  const p = intentCtx.params;
+  const compact = {
+    locale: intentCtx.locale,
+    primaryIntent: intentCtx.primaryIntent,
+    primarySymbol: intentCtx.primarySymbol ?? pool?.baseSymbol ?? "SOL",
+    spotPriceUsd: pool?.priceUsd ?? p.capital.valuationPriceUsd ?? null,
+    poolBaseAprPct: pool?.estimatedBaseApr ?? null,
+    principal: p.capital.principal
+      ? {
+          amount: p.capital.principal.amount,
+          unit: p.capital.principal.unit,
+          denomination: p.capital.principal.denomination,
+          resolvedUsd: p.capital.resolvedUsd,
+        }
+      : null,
+    ...(p.staking ? { staking: p.staking } : {}),
+    ...(p.lending
+      ? {
+          lending: {
+            ...p.lending,
+            defaultLiquidationThresholdPct: p.lending.liquidationLtvPct ?? 80,
+          },
+        }
+      : {}),
+    ...(p.lp ? { lp: p.lp } : {}),
+    ...(p.lpRange ? { lpRange: p.lpRange } : {}),
+    ...(p.shockRange ? { shockRange: p.shockRange } : {}),
+    ...(p.horizonDays ? { horizonDays: p.horizonDays } : {}),
+    ...(p.protocolSteps.length > 0
+      ? {
+          protocolSteps: p.protocolSteps.map((s) => ({
+            order: s.order,
+            protocol: s.protocol,
+            action: s.action,
+            inputSymbol: s.inputSymbol,
+            outputSymbol: s.outputSymbol,
+            ...(s.fractionPct !== undefined ? { fractionPct: s.fractionPct } : {}),
+            ...(s.aprPct !== undefined ? { aprPct: s.aprPct } : {}),
+            ...(s.ltvPct !== undefined ? { ltvPct: s.ltvPct } : {}),
+          })),
+        }
+      : {}),
+    requestedOutputs: p.requestedOutputs,
+  };
+  return JSON.stringify(compact);
+}
+
+interface PlanAuditOutcome {
+  hasGenUiNodes: boolean;
+  mathErrors: string[];
+  semanticErrors: string[];
+  allErrors: string[];
+  primaryAudit: GenUiMathAudit | null;
+  primarySemantic: SemanticFidelityResult | null;
+}
+
+function auditPlanGenUiNodes(params: {
+  plan: LlmActionPlan;
+  intentCtx: PromptIntentContext;
+  pool: SolanaPool | null;
+  expectedSlippagePct: number | null;
+  repaired: boolean;
+  runner: AgentToolRunner;
+}): PlanAuditOutcome {
+  const { plan, intentCtx, pool, expectedSlippagePct, repaired, runner } = params;
+  const mathErrors: string[] = [];
+  const semanticErrors: string[] = [];
+  let hasGenUiNodes = false;
+  let primaryAudit: GenUiMathAudit | null = null;
+  let primarySemantic: SemanticFidelityResult | null = null;
+  let tracedFirst = false;
+
+  for (let i = 0; i < plan.newNodes.length; i += 1) {
+    const node = plan.newNodes[i];
+    if (node.kind !== "genui-app") continue;
+    hasGenUiNodes = true;
+
+    const normalized = parseAndNormalizeGenUiAppSpec(node.genUiApp);
+    if (!normalized) {
+      mathErrors.push(
+        `newNodes[${i}].genUiApp is missing or malformed (must be an object with version:"1.0", badge, subtitle, inputs[], optional computed[], and >=1 valid widget in widgets[])`,
+      );
+      if (!tracedFirst) {
+        runner.runVerifyFormulaSpec(node.genUiApp, repaired);
+        tracedFirst = true;
+      }
+      continue;
+    }
+
+    // Runs sanitizeMixedBreakdownWidgets BEFORE verifyGenUiSpecMath so fixable breakdown issues
+    // are cleanly sanitized instead of burning an LLM call unnecessarily!
+    const sanitizedAndAudited = verifyAndAttachMathAudit(normalized, pool, repaired, {
+      expectedSlippagePct,
+    });
+    const semantic = verifySpecSemanticFidelity(intentCtx, sanitizedAndAudited, pool);
+    const enrichedAudit: GenUiMathAudit = {
+      ...(sanitizedAndAudited.mathAudit ?? {
+        verified: false,
+        checksPassed: 0,
+        checksTotal: 5,
+        boundaryPointsTested: 0,
+        issues: ["Missing mathAudit"],
+        repaired,
+        engine: "ast-boundary-verifier-v1",
+        verifiedAt: Date.now(),
+      }),
+      semanticFidelity: semantic,
+    };
+
+    const enrichedSpec: GenUiAppSpec = {
+      ...sanitizedAndAudited,
+      mathAudit: enrichedAudit,
+    };
+    node.genUiApp = enrichedSpec;
+
+    if (!tracedFirst) {
+      runner.runVerifyFormulaSpec(enrichedSpec, enrichedAudit.repaired);
+      tracedFirst = true;
+    }
+    if (!primaryAudit) {
+      primaryAudit = enrichedAudit;
+      primarySemantic = semantic;
+    }
+
+    for (const iss of enrichedAudit.issues.slice(0, 8)) {
+      mathErrors.push(`newNodes[${i}] (${enrichedSpec.badge}): ${iss}`);
+    }
+    if (semantic.status !== "exact") {
+      for (const iss of semantic.issues.slice(0, 6)) {
+        semanticErrors.push(`Semantic fidelity (${enrichedSpec.badge}): ${iss}`);
+      }
+    }
+  }
+
+  return {
+    hasGenUiNodes,
+    mathErrors,
+    semanticErrors,
+    allErrors: [...mathErrors, ...semanticErrors],
+    primaryAudit,
+    primarySemantic,
+  };
+}
+
+function semanticStatusRank(status: SemanticFidelityResult["status"] | undefined): number {
+  if (status === "exact") return 2;
+  if (status === "partial") return 1;
+  return 0;
+}
+
 export async function runLlmReActPlanner(params: {
   prompt: string;
   currentGraph: WhiteboardGraphState;
@@ -348,6 +568,7 @@ export async function runLlmReActPlanner(params: {
   conversationHistory: ConversationTurn[];
   runner: AgentToolRunner;
   overrides: ExtractedOverrides;
+  intentCtx?: PromptIntentContext;
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -369,6 +590,22 @@ export async function runLlmReActPlanner(params: {
     isThinkingDisabled,
     sessionSummary,
   } = params;
+
+  const initialPriceMap: Record<string, number> = {};
+  for (const p of resolvedBoardPools) {
+    if (p.baseSymbol && p.priceUsd > 0) {
+      initialPriceMap[p.baseSymbol.toUpperCase()] = p.priceUsd;
+    }
+  }
+  if (activePoolMeta?.baseSymbol && activePoolMeta.priceUsd > 0) {
+    initialPriceMap[activePoolMeta.baseSymbol.toUpperCase()] = activePoolMeta.priceUsd;
+  }
+  let resolvedIntent: PromptIntentContext = params.intentCtx
+    ? params.intentCtx
+    : resolveIntentWithMarketPrices(
+        classifyPromptIntent(prompt, currentGraph),
+        initialPriceMap,
+      );
 
   const boardSummary = buildBoardSummary({
     currentGraph,
@@ -395,28 +632,61 @@ export async function runLlmReActPlanner(params: {
       ? `\n\n[MANDATORY ROUTING RULE] The user is evolving the active GenUI Micro-App "${activeGenUiTarget.title}" (id: "${activeGenUiTarget.id}") already on the board. You MUST return action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec built on activeGenUiApps spec... } }]. Do NOT return jupiter-routing, safety-xray, or clmm-monte-carlo instead of updating this Micro-App!`
       : "";
 
-  const isQuickVerdictIntent = !isGenUiEditIntent && isQuickVerdictPrompt(prompt);
+  const isMultiProtocolChain =
+    !isGenUiEditIntent &&
+    (resolvedIntent.primaryIntent === "multi-protocol-chain" ||
+      isMultiProtocolChainPrompt(prompt, resolvedIntent.params));
+
+  const isQuickVerdictIntent =
+    !isGenUiEditIntent &&
+    !isMultiProtocolChain &&
+    isQuickVerdictPrompt(prompt, resolvedIntent.params);
   const quickVerdictDirective = isQuickVerdictIntent
     ? `\n\n[QUICK VERDICT DIRECTIVE] The user asked a short Pre-Trade Entry Safety / Verdict question. First gather live on-chain risk + Jupiter slippage for the active/target token (if not already in evidence), then honor the exact 6-check checklist preTradeVerdict returned by the tools (NEVER output arbitrary X/100 scores anywhere! Use ONLY pure checklist statuses: "🟢 AN TOÀN · Đạt 6/6 kiểm tra" / "🟡 CẨN TRỌNG · X lưu ý cần biết" / "🔴 NGUY HIỂM · X rủi ro nghiêm trọng", or EN equivalents). Emit a clean 3-slider "genui-app" Verdict Micro-App (ONLY 3 sliders: entryUsd=${overrides.capitalUsd ?? 2000}, stopLossPct=20, takeProfitPct=25; EXACTLY 1 Verdict alert matching preTradeVerdict.level; NO gauge widget; 4 KPIs with REAL Jupiter slippage in slippageCostUsd = min(entryUsd, entryUsd * (realSlipPct / 100)) and maxLossUsd; 1 PnL chart; 1 6-row shock table -30/-15/-5/0/+15/+30). Keep "reply" to 1–2 crisp sentences MAX without X/100 scores, criteria dumps, or guessed PnL numbers.`
     : "";
 
+  const isMultiBranchIntent =
+    !isGenUiEditIntent &&
+    !isQuickVerdictIntent &&
+    !isMultiProtocolChain &&
+    (resolvedIntent.primaryIntent === "multi-branch-allocation" ||
+      isMultiBranchAllocationPrompt(prompt, resolvedIntent.params));
+
   const isClmmLpIntent =
-    !isGenUiEditIntent && !isQuickVerdictIntent && isUnleveragedLpVsHodlPrompt(prompt);
-  const hasAsymmetricOverrides =
-    overrides.rangeMinPct !== undefined &&
-    overrides.rangeMaxPct !== undefined &&
-    Math.abs(Math.abs(overrides.rangeMinPct) - Math.abs(overrides.rangeMaxPct)) >= 1;
+    !isGenUiEditIntent &&
+    !isQuickVerdictIntent &&
+    !isMultiProtocolChain &&
+    !isMultiBranchIntent &&
+    isUnleveragedLpVsHodlPrompt(prompt, resolvedIntent.params);
+  const effectiveLpRange = resolvedIntent.params.lpRange;
+  const hasAsymmetricOverrides = Boolean(
+    effectiveLpRange
+      ? !effectiveLpRange.symmetric
+      : overrides.rangeMinPct !== undefined &&
+          overrides.rangeMaxPct !== undefined &&
+          Math.abs(Math.abs(overrides.rangeMinPct) - Math.abs(overrides.rangeMaxPct)) >= 1,
+  );
   const clmmRangeDesc = hasAsymmetricOverrides
-    ? `asymmetric [${overrides.rangeMinPct}% to +${overrides.rangeMaxPct}%] -> emit TWO sliders: lowerRangePct=${Math.abs(overrides.rangeMinPct!)} and upperRangePct=${overrides.rangeMaxPct!}`
-    : `±${overrides.rangeMaxPct ?? 15}% (slider rangePct min=5 max=80)`;
+    ? `asymmetric [-${effectiveLpRange?.lowerPct ?? Math.abs(overrides.rangeMinPct ?? 15)}% to +${effectiveLpRange?.upperPct ?? (overrides.rangeMaxPct ?? 15)}%] -> emit TWO sliders: lowerRangePct=${effectiveLpRange?.lowerPct ?? Math.abs(overrides.rangeMinPct ?? 15)} and upperRangePct=${effectiveLpRange?.upperPct ?? (overrides.rangeMaxPct ?? 15)}`
+    : `±${effectiveLpRange?.upperPct ?? overrides.rangeMaxPct ?? 15}% (slider rangePct min=5 max=80)`;
   const clmmLpDirective = isClmmLpIntent
-    ? `\n\n[CLMM LP VS HODL DIRECTIVE] The user asked for an UNLEVERAGED concentrated CLMM LP + Impermanent Loss + Spot/HODL comparison (capital=${overrides.capitalUsd ?? 5000}, range=${clmmRangeDesc}, horizon=${overrides.horizonDays ?? 30}d). You MUST emit 1 single kind="genui-app" node with action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}" — NEVER action="branch" and NEVER spawn clmm-monte-carlo/stress-hedge! Do NOT add leverage, borrow APR, or LTV! Use EXACT Uniswap V3 initial-inventory math (NEVER 100% SOL HODL for IL, which falsely gives positive IL!): pa = spotPrice * max(1 - lower/100, 0.05); pb = spotPrice * (1 + upper/100); unitVal0 = (sqrt(spotPrice) - sqrt(pa)) + spotPrice * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); L = safeDiv(capitalUsd, max(unitVal0, 0.000001)); x0 = L * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); y0 = L * (sqrt(spotPrice) - sqrt(pa)); hodlValueUsd = x0 * simPrice + y0; lpPosUsd piecewise exact V3; ilUsd = lpPosUsd - hodlValueUsd (MUST be 0 at 0% shock and strictly < 0 at all non-zero shocks!). NEVER use clamp(..., 1, 5) or min(..., 180) — use smooth monotonic V3 saturation: rawConc = safeDiv(2, max(2 - sqrt(safeDiv(pa, spotPrice)) - sqrt(safeDiv(spotPrice, pb)), 0.04)); relMult = safeDiv(rawConc, 10.3787); rawEffApr = baseAprPct * relMult; effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr). Give baseAprPct slider max >= defaultValue * 1.5! In any breakdown widget, ONLY include mutually exclusive components (e.g. SOL inventory + USDC inventory + LP fees), NEVER include Net/LP ròng alongside LP fees! Write 100% of labels/titles/notes in the user's exact language.`
+    ? `\n\n[CLMM LP VS HODL DIRECTIVE] The user asked for an UNLEVERAGED concentrated CLMM LP + Impermanent Loss + Spot/HODL comparison (capital=${resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd ?? 5000}, range=${clmmRangeDesc}, horizon=${resolvedIntent.params.horizonDays ?? overrides.horizonDays ?? 30}d). You MUST emit 1 single kind="genui-app" node with action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}" — NEVER action="branch" and NEVER spawn clmm-monte-carlo/stress-hedge! Do NOT add leverage, borrow APR, or LTV! Use EXACT Uniswap V3 initial-inventory math (NEVER 100% SOL HODL for IL, which falsely gives positive IL!): pa = spotPrice * max(1 - lower/100, 0.05); pb = spotPrice * (1 + upper/100); unitVal0 = (sqrt(spotPrice) - sqrt(pa)) + spotPrice * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); L = safeDiv(capitalUsd, max(unitVal0, 0.000001)); x0 = L * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); y0 = L * (sqrt(spotPrice) - sqrt(pa)); hodlValueUsd = x0 * simPrice + y0; lpPosUsd piecewise exact V3; ilUsd = lpPosUsd - hodlValueUsd (MUST be 0 at 0% shock and strictly < 0 at all non-zero shocks!). NEVER use clamp(..., 1, 5) or min(..., 180) — use smooth monotonic V3 saturation: rawConc = safeDiv(2, max(2 - sqrt(safeDiv(pa, spotPrice)) - sqrt(safeDiv(spotPrice, pb)), 0.04)); relMult = safeDiv(rawConc, 10.3787); rawEffApr = baseAprPct * relMult; effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr). Give baseAprPct slider max >= defaultValue * 1.5! In any breakdown widget, ONLY include mutually exclusive components (e.g. SOL inventory + USDC inventory + LP fees), NEVER include Net/LP ròng alongside LP fees! Write 100% of labels/titles/notes in the user's exact language.`
     : "";
 
-  const isMultiBranchIntent =
-    !isGenUiEditIntent && !isQuickVerdictIntent && isMultiBranchAllocationPrompt(prompt);
+  const parsedStrategyContextJson = isMultiProtocolChain
+    ? buildParsedStrategyContextBlock(resolvedIntent, activePoolMeta)
+    : "";
+  const multiProtocolChainDirective = isMultiProtocolChain
+    ? `\n\n[PARSED STRATEGY CONTEXT]\n${parsedStrategyContextJson}\n\n[MULTI-PROTOCOL CHAIN DIRECTIVE] The user requested a linked multi-protocol Solana DeFi chain. Emit ONE single unified "genui-app" node with action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}" (NEVER action="branch", and NEVER emit a separate "execution-flow" node!). STRICT MODEL CONTRACT:
+1. PRINCIPAL & ISOLATED COLLATERAL: If principal is token-denominated (e.g. 100 SOL), make a token-quantity slider (solQty=100, unit:"SOL") — NEVER treat 100 SOL as $100 USD! Compute initialCollateralUsd = solQty * spotPrice; jitoGrowth = 1 + (stakeApyPct / 100) * (holdDays / 365); simPrice = spotPrice * max(1 + shockPct / 100, 0.05); collateralValUsd = solQty * jitoGrowth * simPrice; stakingYieldUsd = solQty * (jitoGrowth - 1) * simPrice.
+2. BORROW & STRICT ISOLATION (default liqThresholdPct = 80, configurable 65–88): Fix borrowUsd AT ENTRY (borrowUsd = initialCollateralUsd * (ltvPct / 100) — NEVER scale borrowUsd by simPrice!). borrowCostUsd = borrowUsd * (borrowAprPct / 100) * (holdDays / 365); totalDebtUsd = borrowUsd + borrowCostUsd; healthFactor = if(totalDebtUsd > 0.01, safeDiv(collateralValUsd * (liqThresholdPct / 100), totalDebtUsd), 99); liquidationPrice = if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(solQty * jitoGrowth * (liqThresholdPct / 100), 0.000001)), 0); liqPenaltyUsd = if(healthFactor < 1, min(collateralValUsd, totalDebtUsd * 0.05), 0); kaminoNetEquityUsd = max(collateralValUsd - totalDebtUsd - liqPenaltyUsd, 0). NEVER add LP position or unearned fees into Kamino collateral!
+3. BORROWED SWAP + EXACT V3 CLMM LP & ZERO EQUITY DOUBLE-COUNT: Fund LP from borrowUsd (NOT initialCollateralUsd). Compute exact V3 bounds pa, pb, unitVal0, exact pairing with swapPct, and EXACT piecewise lpPosUsd for ALL 3 regimes (simPrice <= pa: liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice; simPrice >= pb: liqL * (sqrtPb - sqrtPa); in-range: liqL * (2 * sqrt(max(simPrice, 0.000001)) - sqrtPa - safeDiv(simPrice, sqrtPb))) + exact V3 initial-inventory lpHodlUsd = x0 * simPrice + y0 so ilUsd = lpPosUsd - lpHodlUsd is 0 at 0% shock and strictly < 0 at -30% and +40% (NEVER 0.0% IL at -30%!). Use smooth monotonic saturation effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr) (baseAprPct max >= defaultValue * 1.65) and 0% fees outside [pa, pb]. Compute netEquityUsd = max(collateralValUsd - totalDebtUsd - liqPenaltyUsd, 0) + lpPosUsd + residualUsd + lpFeesUsd and netPnlUsd = netEquityUsd - initialCollateralUsd — NEVER add borrowUsd as free profit! At 0% shock, netPnlUsd MUST equal stakingYieldUsd + lpFeesUsd - borrowCostUsd.
+4. WIDGETS & EXACT SHOCK MATRIX: Include kpi-grid (Liquidation Price, Health Factor, Net PnL, Effective LP APR), Liquidation Alert (healthFactor < 1), scenario-table covering the EXACT requested shock range (e.g. [-30, -20, -15, -10, 0, 15, 30, 40]) with SOL Price, Health Factor, IL (%), Net PnL, and payoff chart! Write 100% of labels/titles/notes in the user's exact language (${resolvedIntent.locale.toUpperCase()}).
+5. LINKED EXECUTION STEPS (genUiApp.executionSteps[]): MUST include ALL requested protocols in exact order (when Jito is requested, Step 1 MUST be protocol:"jito", action:"stake", inputSymbol:"SOL", outputSymbol:"jitoSOL" — NEVER skip Jito and start at Kamino!). Use fundingSource ("wallet"|"prior-step"|"borrowed"|"lp-prep"), dependsOnStepId, tokenAmountFormula/tokenAmountUnit (for SOL stake), collateralAmountFormula/collateralSymbol (for Kamino borrow: inputSymbol="jitoSOL", outputSymbol="USDC" — NEVER SOL->SOL!), feedsLpStepId on the Jupiter swap step, and secondaryInputSymbol="USDC" on the Orca/Raydium/Meteora LP step!`
+    : "";
+
   const multiBranchDirective = isMultiBranchIntent
-    ? `\n\n[BESPOKE MULTI-BRANCH SINGLE-SOURCE-OF-TRUTH DIRECTIVE] The user specified a custom multi-branch portfolio allocation (capital=${overrides.capitalUsd ?? 5000}). Do NOT force this into a 100% single-leg LP or 70/30 preset! Emit ONE single "genui-app" node (using action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}", NEVER action="branch", and NEVER emit a separate "execution-flow" tab!). Model EVERY branch the user requested with exact live sliders (capitalUsd, branch weight sliders normalized via wSum = max(leg1Pct + leg2Pct, 100) and remainder max(0, 100 - effLeg1Pct - effLeg2Pct), plus lowerRangePct/upperRangePct & horizonDays if an LP leg is requested). Populate genUiApp.executionSteps[] using AST formulas referencing the EXACT same computed USD variables (spotUsd, lpBaseUsd with feedsLpStepId, lpCapitalUsd, hedge/asset USD legs, or protocol:"reserve" action:"hold" for USDC cash legs) + conditionFormula ("<legUsd> >= 1") so KPIs, Breakdown, Chart, and Stage 2 Execution Pipeline stay 100% synchronized as sliders move! If an LP leg (lpCapitalUsd) is present, ALWAYS use exact closed-form Uniswap V3 piecewise math so IL(0%) === 0 and IL <= 0 at all shocks:
+    ? `\n\n[BESPOKE MULTI-BRANCH SINGLE-SOURCE-OF-TRUTH DIRECTIVE] The user specified a custom multi-branch portfolio allocation (capital=${resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd ?? 5000}). Do NOT force this into a 100% single-leg LP or 70/30 preset! Emit ONE single "genui-app" node (using action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}", NEVER action="branch", and NEVER emit a separate "execution-flow" tab!). Model EVERY branch the user requested with exact live sliders (capitalUsd, branch weight sliders normalized via wSum = max(leg1Pct + leg2Pct, 100) and remainder max(0, 100 - effLeg1Pct - effLeg2Pct), plus lowerRangePct/upperRangePct & horizonDays if an LP leg is requested). Populate genUiApp.executionSteps[] using AST formulas referencing the EXACT same computed USD variables (spotUsd, lpBaseUsd with feedsLpStepId, lpCapitalUsd, hedge/asset USD legs, or protocol:"reserve" action:"hold" for USDC cash legs) + conditionFormula ("<legUsd> >= 1") so KPIs, Breakdown, Chart, and Stage 2 Execution Pipeline stay 100% synchronized as sliders move! If an LP leg (lpCapitalUsd) is present, ALWAYS use exact closed-form Uniswap V3 piecewise math so IL(0%) === 0 and IL <= 0 at all shocks:
   simPrice = spotPrice; pa = spotPrice * max(1 - lowerRangePct / 100, 0.05); pb = spotPrice * (1 + upperRangePct / 100);
   sqrtP0 = sqrt(max(spotPrice, 0.000001)); sqrtPa = sqrt(max(pa, 0.000001)); sqrtPb = sqrt(max(pb, 0.000001));
   unitBase0 = safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb); unitQuote0 = sqrtP0 - sqrtPa; unitVal0 = max(unitQuote0 + spotPrice * unitBase0, 0.000001);
@@ -430,7 +700,10 @@ export async function runLlmReActPlanner(params: {
     : "";
 
   const isMultiStepFlowIntent =
-    !isGenUiEditIntent && !isMultiBranchIntent && isMultiStepExecutionPrompt(prompt);
+    !isGenUiEditIntent &&
+    !isMultiBranchIntent &&
+    !isMultiProtocolChain &&
+    isMultiStepExecutionPrompt(prompt);
   const multiStepFlowDirective = isMultiStepFlowIntent
     ? `\n\n[UNIFIED EXECUTION FLOW DIRECTIVE] The user asked for a strategy + on-chain execution pipeline. Emit ONE math-verified "genui-app" node WITH genUiApp.executionSteps[] populated using AST formulas referencing your inputs/computed vars (NEVER emit a separate redundant "execution-flow" tab alongside "genui-app" — Stage 2 "2. Quy trình" renders directly from genUiApp.executionSteps!). Include conditionFormula on every branch step so 0% weights auto-hide, use exact V3 lpBaseWeight with feedsLpStepId for any 2-asset LP prep swap, and use protocol:"reserve", action:"hold" for USDC cash buffers.`
     : "";
@@ -441,16 +714,31 @@ export async function runLlmReActPlanner(params: {
     ...recentHistory,
     {
       role: "user",
-      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}${multiBranchDirective}${multiStepFlowDirective}`,
+      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}${multiProtocolChainDirective}${multiBranchDirective}${multiStepFlowDirective}`,
     },
   ];
 
+  const targetSymUpper = resolvedIntent.primarySymbol?.toUpperCase() ?? null;
+  const hasLiveMountedPrimaryPool =
+    Boolean(activePoolMeta && activePoolMeta.priceUsd > 0) &&
+    (!targetSymUpper ||
+      activePoolMeta!.baseSymbol.toUpperCase() === targetSymUpper ||
+      (targetSymUpper === "JITOSOL" && activePoolMeta!.baseSymbol.toUpperCase() === "SOL"));
+
   let llmCallsUsed = 0;
   let repaired = false;
-  let mathAudit: GenUiMathAudit | null = null;
-  let finalPlan: LlmActionPlan | null = null;
+  let bestPlan: LlmActionPlan | null = null;
+  let bestMathAudit: GenUiMathAudit | null = null;
+  let bestSemantic: SemanticFidelityResult | null = null;
+  let bestErrorCount = Number.POSITIVE_INFINITY;
+  let failureReason: LlmPlannerFailureReason | undefined;
+  let failureDetails: string[] = [];
 
-  const invokeLlm = async (opts: { includeTools: boolean; forceJsonFormat?: boolean }) => {
+  const invokeLlm = async (opts: {
+    includeTools: boolean;
+    forceJsonFormat?: boolean;
+    timeoutMs?: number;
+  }): Promise<DeepSeekCompletionResult | null> => {
     if (llmCallsUsed >= MAX_LLM_CALLS_PER_TURN) return null;
     llmCallsUsed += 1;
     return callDeepSeekCompletion({
@@ -461,20 +749,28 @@ export async function runLlmReActPlanner(params: {
       messages,
       includeTools: opts.includeTools,
       forceJsonFormat: opts.forceJsonFormat,
+      timeoutMs: opts.timeoutMs,
     });
   };
 
   while (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
     const isLastBudgetCall = llmCallsUsed === MAX_LLM_CALLS_PER_TURN - 1;
-    // Batch live market tools into Turn 1 so Turn 2 emits the complete JSON spec,
-    // leaving Turn 3 reserved for AST math & executionSteps self-repair if needed!
-    const allowToolsThisCall = !isLastBudgetCall && runner.trace.length === 0;
+    const isRepairTurn = bestPlan !== null || failureReason !== undefined;
+    // Allow tools on Turn 1 when no tools have run yet and we aren't already in JSON repair mode
+    const allowToolsThisCall =
+      !isLastBudgetCall && !isRepairTurn && runner.trace.length === 0;
     const completion = await invokeLlm({
       includeTools: allowToolsThisCall,
       forceJsonFormat: !allowToolsThisCall,
+      timeoutMs: isRepairTurn ? 28_000 : 35_000,
     });
 
     if (!completion) break;
+    if (completion.errorKind) {
+      failureReason = completion.errorKind;
+      if (completion.errorMessage) failureDetails = [completion.errorMessage];
+      break;
+    }
 
     if (completion.toolCalls.length > 0 && allowToolsThisCall) {
       messages.push({
@@ -487,7 +783,7 @@ export async function runLlmReActPlanner(params: {
         completion.toolCalls.map(async (tc) => ({
           id: tc.id,
           result: await executeToolCall(runner, tc),
-        }))
+        })),
       );
 
       for (const tr of toolResults) {
@@ -497,11 +793,22 @@ export async function runLlmReActPlanner(params: {
           content: JSON.stringify(tr.result),
         });
       }
+
+      // Refresh intentCtx valuation if tools fetched a fresher pool spotPrice
+      const freshPool = runner.evidence.primaryPool ?? activePoolMeta;
+      if (freshPool?.baseSymbol && freshPool.priceUsd > 0) {
+        resolvedIntent = resolveIntentWithMarketPrices(resolvedIntent, {
+          ...initialPriceMap,
+          [freshPool.baseSymbol.toUpperCase()]: freshPool.priceUsd,
+        });
+      }
       continue;
     }
 
+    const wasTruncated = completion.finishReason === "length";
     const preParsed = completion.content ? extractJsonObject(completion.content) : null;
     const preValidated = LlmActionPlanSchema.safeParse(preParsed);
+
     const isDirectInPlaceGenUiEdit =
       preValidated.success &&
       preValidated.data.action === "update_genui" &&
@@ -512,11 +819,14 @@ export async function runLlmReActPlanner(params: {
       currentGraph.nodes.length > 0 &&
       Object.keys(overrides).length > 0 &&
       /^(đổi|tăng|giảm|chỉnh|set|change|update)\s+(vốn|capital|size)/i.test(
-        prompt.trim().toLowerCase()
+        prompt.trim().toLowerCase(),
       );
 
+    // Only force a live tool call if NO mounted live primary pool is already available in context!
+    // Prevents wasting Call 1 in the live browser when activePoolMeta already has live SOL/USDC telemetry.
     if (
       runner.trace.length === 0 &&
+      !hasLiveMountedPrimaryPool &&
       !isPureCapital &&
       !isDirectInPlaceGenUiEdit &&
       llmCallsUsed < MAX_LLM_CALLS_PER_TURN - 1
@@ -528,138 +838,170 @@ export async function runLlmReActPlanner(params: {
       messages.push({
         role: "user",
         content:
-          "You have not read live data yet. Call the appropriate live data tool(s) (search_coingecko_pools / inspect_token_and_onchain_risk / check_jupiter_execution / analyze_ohlcv_volatility_90d / compute_quant_math) first before emitting your final JSON plan.",
+          "You have not read live data yet. Call the appropriate live data tool(s) (search_coingecko_pools / inspect_token_and_onchain_risk / check_jupiter_execution / analyze_ohlcv_volatility_90d / compute_quant_math) in parallel first before emitting your final JSON plan.",
       });
       continue;
     }
 
-    if (preValidated.success) {
-      const misroutedGenUiEdit =
-        isGenUiEditIntent &&
-        activeGenUiTarget &&
-        (preValidated.data.action !== "update_genui" ||
-          !preValidated.data.newNodes.some((n) => n.kind === "genui-app"));
+    if (!preValidated.success) {
+      if (wasTruncated) {
+        failureReason = "truncated";
+        failureDetails = ["LLM JSON output hit max_tokens length limit"];
+      } else if (preParsed === null) {
+        failureReason = "json_parse";
+        failureDetails = ["Failed to extract valid JSON object from LLM response"];
+      } else {
+        failureReason = "schema_invalid";
+        failureDetails = preValidated.error.issues
+          .slice(0, 8)
+          .map((iss) => `${iss.path.join(".") || "root"}: ${iss.message}`);
+      }
 
-      if (misroutedGenUiEdit && llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
+      if (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
         messages.push({
           role: "assistant",
-          content: completion.content ?? "",
+          content: (completion.content ?? "").slice(0, 3_000),
         });
+        const diagnosticLines =
+          failureDetails.length > 0
+            ? `\nExact schema/JSON issues to fix:\n- ${failureDetails.join("\n- ")}`
+            : "";
+        const truncationHint = wasTruncated
+          ? "\nYour previous JSON was truncated at the token limit: keep subtitles/notes/labels concise so the full JSON fits cleanly."
+          : "";
         messages.push({
           role: "user",
           content:
-            `ROUTING CORRECTION: The user asked to modify the existing GenUI Micro-App "${activeGenUiTarget.title}" (id: "${activeGenUiTarget.id}"). ` +
-            `Do NOT emit "${preValidated.data.newNodes[0]?.kind ?? preValidated.data.action}". ` +
-            `Return ONLY valid JSON with action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec incorporating the requested change... } }].`,
+            `Your previous response did not match the required LlmActionPlan JSON schema.${diagnosticLines}${truncationHint}\n` +
+            `Return ONLY a single complete valid JSON object (action, reply, newNodes, followUpPrompts). Omit unused optional keys rather than setting invalid types.`,
         });
-        const routedRepair = await invokeLlm({ includeTools: false, forceJsonFormat: true });
-        if (routedRepair?.content) {
-          const parsedRouted = extractJsonObject(routedRepair.content);
-          const validatedRouted = LlmActionPlanSchema.safeParse(parsedRouted);
-          if (validatedRouted.success) {
-            finalPlan = validatedRouted.data;
-            repaired = true;
-          }
-        }
+        continue;
       }
-      if (!finalPlan) {
-        finalPlan = preValidated.data;
-      }
-    } else if (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
+      break;
+    }
+
+    const candidatePlan = preValidated.data;
+
+    // Routing validation inside budget so misrouted plans get repaired instead of silently discarded
+    const misroutedGenUiEdit =
+      isGenUiEditIntent &&
+      activeGenUiTarget &&
+      (candidatePlan.action !== "update_genui" ||
+        !candidatePlan.newNodes.some((n) => n.kind === "genui-app"));
+    const misroutedStrategyAsBranch =
+      (isMultiProtocolChain || isMultiBranchIntent || isClmmLpIntent) &&
+      (candidatePlan.action === "branch" ||
+        !candidatePlan.newNodes.some((n) => n.kind === "genui-app"));
+
+    if ((misroutedGenUiEdit || misroutedStrategyAsBranch) && llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
+      failureReason = "routing_rejected";
+      failureDetails = [
+        misroutedGenUiEdit
+          ? `Expected action="update_genui" targeting "${activeGenUiTarget?.id}"`
+          : `Expected single unified "genui-app" node (got action="${candidatePlan.action}", kinds=[${candidatePlan.newNodes.map((n) => n.kind).join(",")}])`,
+      ];
       messages.push({
         role: "assistant",
-        content: completion.content ?? "",
+        content: JSON.stringify(candidatePlan).slice(0, 4_000),
       });
       messages.push({
         role: "user",
-        content:
-          "Return ONLY the valid JSON object matching the required schema (action, reply, newNodes, followUpPrompts). No markdown, no extra text.",
+        content: misroutedGenUiEdit && activeGenUiTarget
+          ? `ROUTING CORRECTION: The user asked to modify the existing GenUI Micro-App "${activeGenUiTarget.title}" (id: "${activeGenUiTarget.id}"). ` +
+            `Do NOT emit "${candidatePlan.newNodes[0]?.kind ?? candidatePlan.action}". ` +
+            `Return ONLY valid JSON with action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec incorporating the requested change... } }].`
+          : `ROUTING CORRECTION: Do NOT use action="${candidatePlan.action}" or omit kind="genui-app". ` +
+            `Emit ONE unified kind="genui-app" node (action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}") with all requested protocols, inputs, formulas, widgets, and executionSteps[]. Return ONLY valid JSON.`,
       });
-
-      const repair = await invokeLlm({ includeTools: false, forceJsonFormat: true });
-      if (repair?.content) {
-        const parsed = extractJsonObject(repair.content);
-        const validated = LlmActionPlanSchema.safeParse(parsed);
-        if (validated.success) {
-          finalPlan = validated.data;
-        }
-      }
+      repaired = true;
+      continue;
     }
 
-    // Run 5-stage AST boundary + %-scale verification on any generated genui-app node
-    if (finalPlan) {
-      const check = validatePlanGenUiApps(finalPlan, runner.evidence, activePoolMeta, false);
-      if (check.hasGenUiNodes) {
-        const firstGenUiSpec = finalPlan.newNodes.find((n) => n.kind === "genui-app")?.genUiApp;
-        const tracedAudit = runner.runVerifyFormulaSpec(firstGenUiSpec, false);
-        mathAudit = check.audits[0] ?? {
-          verified: tracedAudit.verified,
-          checksPassed: tracedAudit.checksPassed,
-          checksTotal: tracedAudit.checksTotal,
-          boundaryPointsTested: tracedAudit.boundaryPointsTested,
-          issues: tracedAudit.issues,
-          repaired: false,
-          engine: "ast-boundary-verifier-v1",
-          verifiedAt: tracedAudit.verifiedAt,
-        };
-      }
+    // Run Breakdown Sanitization + 5-stage AST Math Verifier + 5-check Semantic Fidelity Verifier
+    const evalPool = runner.evidence.primaryPool ?? activePoolMeta ?? null;
+    const expectedSlippagePct =
+      runner.evidence.jupiter?.quote !== undefined
+        ? Number.isFinite(runner.evidence.jupiter.quote.jupiterPriceImpactPct)
+          ? runner.evidence.jupiter.quote.jupiterPriceImpactPct
+          : runner.evidence.jupiter.quote.priceImpactPct
+        : null;
+    const isRepairPass = bestPlan !== null || repaired;
+    const audit = auditPlanGenUiNodes({
+      plan: candidatePlan,
+      intentCtx: resolvedIntent,
+      pool: evalPool,
+      expectedSlippagePct,
+      repaired: isRepairPass,
+      runner,
+    });
 
-      if (check.hasGenUiNodes && check.errors.length > 0 && llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
-        messages.push({
-          role: "assistant",
-          content: JSON.stringify(finalPlan),
-        });
-        messages.push({
-          role: "user",
-          content:
-            `Your genUiApp spec failed the AST boundary & %-scale math verifier:\n- ${check.errors.join("\n- ")}\n\n` +
-            `Fix ALL listed math/formula/executionSteps issues so every check passes (5/5): ` +
-            `(1) divide %-unit inputs (0..100) by 100 before multiplying or compounding; ` +
-            `(2) guard every division with safeDiv(a, b) or max(denom, 1) so min=0 never divides by zero; ` +
-            `(3) ensure KPIs respond to inputs and scenario-table rows vary with rowVar; ` +
-            `(4) only reference live market vars (spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd), input keys, and earlier computed keys — NEVER leave an undefined identifier; ` +
-            `(5) NEVER mix USD and VND inside a single breakdown widget, and NEVER double-count by placing a Net/Total/LP ròng summary item in the same breakdown bar alongside its child components (like LP Fees); ` +
-            `(6) NEVER flat-clamp CLMM APR with clamp(..., 1, 5) or min(..., 180) — use smooth saturation effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr) so widening range sliders strictly decreases effAprPct and LP fees, and set baseAprPct max >= defaultValue * 1.5; ` +
-            `(7) keep executionSteps[] populated with valid AST amountFormula/conditionFormula (never negative, principal legs <= 100% of capital, LP prep swaps marked with feedsLpStepId using exact V3 base weight, USDC cash reserve using protocol:"reserve" action:"hold"). ` +
-            `Return ONLY the complete repaired JSON object.`,
-        });
+    const isImprovement =
+      bestPlan === null ||
+      semanticStatusRank(audit.primarySemantic?.status) >
+        semanticStatusRank(bestSemantic?.status) ||
+      (semanticStatusRank(audit.primarySemantic?.status) ===
+        semanticStatusRank(bestSemantic?.status) &&
+        audit.allErrors.length <= bestErrorCount);
 
-        const formulaRepair = await invokeLlm({ includeTools: false, forceJsonFormat: true });
-        if (formulaRepair?.content) {
-          const parsedRepaired = extractJsonObject(formulaRepair.content);
-          const validatedRepaired = LlmActionPlanSchema.safeParse(parsedRepaired);
-          if (validatedRepaired.success) {
-            const recheck = validatePlanGenUiApps(
-              validatedRepaired.data,
-              runner.evidence,
-              activePoolMeta,
-              true,
-            );
-            const repairedSpec = validatedRepaired.data.newNodes.find(
-              (n) => n.kind === "genui-app",
-            )?.genUiApp;
-            const tracedRepair = runner.runVerifyFormulaSpec(repairedSpec, true);
-            if (recheck.errors.length <= check.errors.length) {
-              finalPlan = validatedRepaired.data;
-              repaired = true;
-              mathAudit = recheck.audits[0] ?? {
-                verified: tracedRepair.verified,
-                checksPassed: tracedRepair.checksPassed,
-                checksTotal: tracedRepair.checksTotal,
-                boundaryPointsTested: tracedRepair.boundaryPointsTested,
-                issues: tracedRepair.issues,
-                repaired: true,
-                engine: "ast-boundary-verifier-v1",
-                verifiedAt: tracedRepair.verifiedAt,
-              };
-            }
-          }
-        }
-      }
+    if (isImprovement) {
+      if (bestPlan !== null) repaired = true;
+      bestPlan = candidatePlan;
+      bestMathAudit = audit.primaryAudit;
+      bestSemantic = audit.primarySemantic;
+      bestErrorCount = audit.allErrors.length;
+    }
+
+    if (!audit.hasGenUiNodes || audit.allErrors.length === 0) {
+      failureReason = undefined;
+      failureDetails = [];
+      break;
+    }
+
+    failureReason =
+      audit.mathErrors.length > 0 ? "math_audit_failed" : "semantic_fidelity_failed";
+    failureDetails = audit.allErrors.slice(0, 10);
+
+    if (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
+      messages.push({
+        role: "assistant",
+        content: JSON.stringify(candidatePlan).slice(0, 5_000),
+      });
+      const mathBlock =
+        audit.mathErrors.length > 0
+          ? `AST & boundary math issues:\n- ${audit.mathErrors.join("\n- ")}\n`
+          : "";
+      const semanticBlock =
+        audit.semanticErrors.length > 0
+          ? `Prompt semantic fidelity issues (MUST honor all user protocols/parameters/steps):\n- ${audit.semanticErrors.join("\n- ")}\n`
+          : "";
+      messages.push({
+        role: "user",
+        content:
+          `Your genUiApp spec failed verification:\n${mathBlock}${semanticBlock}\n` +
+          `Fix ALL listed issues so AST math passes (5/5) AND semantic fidelity is "exact": ` +
+          `(1) divide %-unit inputs (0..100) by 100 before multiplying or compounding; ` +
+          `(2) guard every division with safeDiv(a, b) or max(denom, 1) so min=0 never divides by zero; ` +
+          `(3) ensure KPIs respond to inputs and scenario-table rows cover the requested shock range and vary with rowVar; ` +
+          `(4) only reference live market vars (spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd), input keys, and earlier computed keys; ` +
+          `(5) NEVER mix USD and VND inside a single breakdown widget, and NEVER double-count a Net/Total/LP ròng summary alongside its components; ` +
+          `(6) NEVER flat-clamp CLMM APR — use smooth saturation effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr) and set baseAprPct max >= defaultValue * 1.5; ` +
+          `(7) keep executionSteps[] covering ALL requested protocols in order with valid AST amountFormula/conditionFormula, fundingSource ("wallet"|"prior-step"|"borrowed"|"lp-prep"), dependsOnStepId, feedsLpStepId on LP prep swaps, and NEVER emit identical inputSymbol === outputSymbol on swap/stake/borrow. ` +
+          `Return ONLY the complete repaired JSON object.`,
+      });
+      repaired = true;
+      continue;
     }
 
     break;
   }
 
-  return { plan: finalPlan, llmCallsUsed, repaired, mathAudit };
+  return {
+    plan: bestPlan,
+    llmCallsUsed,
+    repaired,
+    mathAudit: bestMathAudit,
+    semanticFidelity: bestSemantic,
+    ...(failureReason ? { failureReason } : {}),
+    ...(failureDetails.length > 0 ? { failureDetails } : {}),
+  };
 }

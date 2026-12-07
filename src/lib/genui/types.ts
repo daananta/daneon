@@ -25,6 +25,7 @@ export interface AgentGenUiRequest {
   prompt: string;
   currentGraph: WhiteboardGraphState;
   activePoolAddress: string;
+  activeSpotPriceUsd?: number;
   locale?: "vi" | "en";
   sessionId?: string;
   conversationHistory?: ConversationTurn[];
@@ -32,6 +33,41 @@ export interface AgentGenUiRequest {
   demoPortfolio?: SolanaWalletPortfolio | null;
   onTrace?: (step: AgentToolStep) => void;
 }
+
+export type FallbackTier =
+  | "llm"
+  | "composable-fallback"
+  | "preset-fallback"
+  | "generic-fallback";
+
+export interface FallbackNotice {
+  isFallback: boolean;
+  tier: FallbackTier;
+  reason?: string;
+  droppedElements?: string[];
+}
+
+export type SemanticFidelityStatus = "exact" | "partial" | "mismatch";
+
+export interface SemanticFidelityResult {
+  status: SemanticFidelityStatus;
+  checksPassed: number;
+  checksTotal: number;
+  missingProtocols: string[];
+  missingParams: string[];
+  missingDeliverables: string[];
+  issues: string[];
+}
+
+export type LlmPlannerFailureReason =
+  | "api_error"
+  | "timeout"
+  | "truncated"
+  | "json_parse"
+  | "schema_invalid"
+  | "math_audit_failed"
+  | "semantic_fidelity_failed"
+  | "routing_rejected";
 
 export interface AgentGenUiResponse {
   action?: "replace" | "tail_chain" | "branch" | "mutate_params" | "update_genui";
@@ -47,6 +83,7 @@ export interface AgentGenUiResponse {
   llmCallsUsed?: number;
   mathAudit?: GenUiMathAudit | null;
   verdictChecklist?: PreTradeVerdictSummary | null;
+  fallbackNotice?: FallbackNotice | null;
 }
 
 export interface VolatilityAnalysis {
@@ -200,32 +237,70 @@ export const CustomCalcConfigSchema = z.object({
     .optional(),
 });
 
-export const PartialParamsSchema = z
-  .object({
-    capitalUsd: z.number().optional(),
-    rangeMinPct: z.number().optional(),
-    rangeMaxPct: z.number().optional(),
-    shockPct: z.number().optional(),
-    hedgeShiftPct: z.number().optional(),
-    goldWeightPct: z.number().optional(),
-    usdcWeightPct: z.number().optional(),
-    horizonDays: z.number().optional(),
+const optionalTruncatedString = (maxLen: number) =>
+  z
+    .union([z.string(), z.null()])
+    .transform((v) => {
+      if (v === null) return undefined;
+      const trimmed = v.trim();
+      return trimmed.length > 0 ? trimmed.slice(0, maxLen) : undefined;
+    })
+    .optional();
+
+const nullishOptional = <T extends z.ZodTypeAny>(inner: T) =>
+  z
+    .union([inner, z.null()])
+    .transform((v): z.infer<T> | undefined => (v === null ? undefined : v))
+    .optional();
+
+const optFiniteNumber = z
+  .union([z.number(), z.string(), z.null()])
+  .transform((v) => {
+    if (v === null) return undefined;
+    const n = typeof v === "number" ? v : Number(v);
+    return Number.isFinite(n) ? n : undefined;
   })
-  .partial();
+  .optional();
+
+export const PartialParamsSchema = z.object({
+  capitalUsd: optFiniteNumber,
+  rangeMinPct: optFiniteNumber,
+  rangeMaxPct: optFiniteNumber,
+  shockPct: optFiniteNumber,
+  hedgeShiftPct: optFiniteNumber,
+  goldWeightPct: optFiniteNumber,
+  usdcWeightPct: optFiniteNumber,
+  horizonDays: optFiniteNumber,
+});
 
 export const DeclarativeNodeSpecSchema = z.object({
   kind: NodeKindSchema,
-  title: z.string().min(2).max(100),
-  branchLabel: z.string().max(48).optional(),
-  edgeLabel: z.string().max(40).optional(),
-  agentReasoning: z.string().max(200).optional(),
-  poolAddress: z.string().optional(),
-  params: PartialParamsSchema.optional(),
-  customCalc: CustomCalcConfigSchema.optional(),
+  title: z
+    .string()
+    .transform((s) => s.trim().slice(0, 100))
+    .refine((s) => s.length >= 2, { message: "Title must be at least 2 characters" }),
+  branchLabel: optionalTruncatedString(48),
+  edgeLabel: optionalTruncatedString(40),
+  agentReasoning: optionalTruncatedString(200),
+  poolAddress: optionalTruncatedString(80),
+  params: nullishOptional(PartialParamsSchema),
+  customCalc: nullishOptional(CustomCalcConfigSchema),
   genUiApp: z.unknown().optional(),
-  genUiValues: z.record(z.number().finite()).optional(),
-  compareConfig: MultiCompareNodeConfigSchema.optional(),
-  whaleConfig: WhaleCatalystNodeConfigSchema.optional(),
+  genUiValues: z
+    .union([z.record(z.union([z.number(), z.string(), z.null()])), z.null()])
+    .transform((rec) => {
+      if (rec === null) return undefined;
+      const out: Record<string, number> = {};
+      for (const [k, raw] of Object.entries(rec)) {
+        if (raw === null) continue;
+        const n = typeof raw === "number" ? raw : Number(raw);
+        if (Number.isFinite(n)) out[k] = n;
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    })
+    .optional(),
+  compareConfig: nullishOptional(MultiCompareNodeConfigSchema),
+  whaleConfig: nullishOptional(WhaleCatalystNodeConfigSchema),
 });
 
 export const LlmActionPlanSchema = z.object({
@@ -236,13 +311,36 @@ export const LlmActionPlanSchema = z.object({
     "mutate_params",
     "update_genui",
   ]),
-  targetNodeId: z.string().max(64).optional(),
-  reply: z.string().min(4).max(1400),
-  suggestedPreset: z.enum(["top-solana", "rwa", "meme"]).optional(),
-  filterQuery: z.string().max(32).optional(),
-  followUpPrompts: z.array(z.string().min(4).max(200)).max(5).optional(),
-  newNodes: z.array(DeclarativeNodeSpecSchema).max(6).default([]),
-  paramUpdates: PartialParamsSchema.optional(),
+  targetNodeId: optionalTruncatedString(64),
+  reply: z
+    .string()
+    .transform((s) => s.trim().slice(0, 1400))
+    .refine((s) => s.length >= 4, { message: "Reply must be at least 4 characters" }),
+  suggestedPreset: z
+    .union([z.enum(["top-solana", "rwa", "meme"]), z.literal(""), z.null()])
+    .transform((v) => (v === null || v === "" ? undefined : v))
+    .optional(),
+  filterQuery: optionalTruncatedString(32),
+  followUpPrompts: z
+    .union([
+      z.array(
+        z
+          .union([z.string(), z.null()])
+          .transform((s) => (s === null ? "" : s.trim().slice(0, 200))),
+      ),
+      z.null(),
+    ])
+    .transform((arr) => {
+      if (arr === null) return undefined;
+      const cleaned = arr.filter((s) => s.length >= 4).slice(0, 5);
+      return cleaned.length > 0 ? cleaned : undefined;
+    })
+    .optional(),
+  newNodes: z
+    .union([z.array(DeclarativeNodeSpecSchema), z.null()])
+    .transform((arr) => (arr ?? []).slice(0, 6))
+    .default([]),
+  paramUpdates: nullishOptional(PartialParamsSchema),
 });
 
 export type LlmActionPlan = z.infer<typeof LlmActionPlanSchema>;

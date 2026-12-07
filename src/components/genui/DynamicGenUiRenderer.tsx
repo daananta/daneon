@@ -171,7 +171,7 @@ function GenUiInputControl({
               isOn ? "bg-accent" : "bg-zinc-500"
             }`}
           />
-          {isOn ? "ON" : "OFF"}
+          {isOn ? t("BẬT", "ON") : t("TẮT", "OFF")}
         </button>
       </div>
     );
@@ -586,8 +586,8 @@ function ExpandedChartWidgetView({
         </div>
       </div>
 
-      <div className="min-h-[220px] flex-1 px-2.5 py-2.5">
-        <ResponsiveContainer width="100%" height={220} minWidth={1}>
+      <div className="min-h-[210px] flex-1 px-2.5 py-2.5">
+        <ResponsiveContainer width="100%" height={210} minWidth={1}>
           {chart.chartType === "bar" ? (
             <BarChart
               data={chart.points}
@@ -835,8 +835,10 @@ function ScenarioTableView({
   return (
     <div
       data-testid="genui-scenario-table"
-      className={`overflow-hidden bg-surface-1 text-[11.5px] ${
-        compact ? "rounded-[var(--radius-panel)] border border-border" : "border-b border-border"
+      className={`shrink-0 bg-surface-1 text-[11.5px] ${
+        compact
+          ? "overflow-hidden rounded-[var(--radius-panel)] border border-border"
+          : "overflow-x-clip border-b border-border"
       }`}
     >
       <div className="flex h-8 items-center justify-between border-b border-border/80 bg-surface-0/70 px-3.5 text-xs font-semibold text-zinc-100">
@@ -849,7 +851,7 @@ function ScenarioTableView({
         className="overflow-x-auto daneon-scroll focus-visible:outline-2 focus-visible:outline-accent"
       >
         <table className="w-full border-separate border-spacing-0 text-left font-mono tabular-nums">
-          <thead className="sticky top-0 z-10 bg-surface-1 font-sans text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)]">
+          <thead className="bg-surface-1 font-sans text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)]">
             <tr>
               <th
                 scope="col"
@@ -1104,7 +1106,7 @@ function HistoricalBacktestWidgetView({
   return (
     <div
       data-testid="genui-historical-backtest"
-      className="border-b border-border bg-surface-1 p-3.5"
+      className="shrink-0 border-b border-border bg-surface-1 p-3.5"
     >
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -1600,7 +1602,12 @@ export function MathVerifiedPopoverBadge({
 }: MathVerifiedPopoverBadgeProps) {
   const { t } = useLanguage();
   const audit: GenUiMathAudit | undefined = spec.mathAudit;
-  const isVerified = audit ? audit.verified : false;
+  const semantic = audit?.semanticFidelity;
+  const isMathVerified = audit ? audit.verified : false;
+  const isSemanticExact = !semantic || semantic.status === "exact";
+  const isSemanticPartial = semantic?.status === "partial";
+  const isSemanticMismatch = semantic?.status === "mismatch";
+  const isFullGreenVerified = isMathVerified && isSemanticExact;
   const hasIssues = Boolean(audit && !audit.verified && audit.issues.length > 0);
   const computedList = spec.computed ?? [];
 
@@ -1608,17 +1615,34 @@ export function MathVerifiedPopoverBadge({
     e.stopPropagation();
   };
 
-  const pillClass = isVerified
-    ? "border-up/25 bg-up/10 text-up hover:border-up/45 hover:bg-up/15"
-    : hasIssues
-      ? "border-amber-400/35 bg-amber-400/10 text-amber-300 hover:border-amber-400/55"
-      : "border-border bg-surface-1 text-zinc-300 hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100";
+  const pillClass = isSemanticMismatch
+    ? "border-amber-400/45 bg-amber-400/12 text-amber-300 hover:border-amber-400/65 hover:bg-amber-400/18"
+    : isMathVerified && isSemanticPartial
+      ? "border-amber-400/35 bg-amber-400/10 text-amber-300 hover:border-amber-400/55 hover:bg-amber-400/15"
+      : isFullGreenVerified
+        ? "border-up/25 bg-up/10 text-up hover:border-up/45 hover:bg-up/15"
+        : hasIssues
+          ? "border-amber-400/35 bg-amber-400/10 text-amber-300 hover:border-amber-400/55"
+          : "border-border bg-surface-1 text-zinc-300 hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100";
 
-  const pillLabel = isVerified
-    ? t("✓ Đã kiểm chứng toán", "✓ Math Verified")
-    : hasIssues
-      ? t("Cảnh báo công thức", "Formula Notice")
-      : t("AST an toàn", "Safe AST");
+  const pillLabel = isSemanticMismatch
+    ? t("⚠ Chưa khớp đủ đề bài", "⚠ Spec Mismatch")
+    : isMathVerified && isSemanticPartial && audit
+      ? t(
+          `⚠ Khớp một phần · AST ${audit.checksPassed}/${audit.checksTotal}`,
+          `⚠ Partial Match · AST ${audit.checksPassed}/${audit.checksTotal}`
+        )
+      : isFullGreenVerified
+        ? t("✓ Đã kiểm chứng toán", "✓ Math Verified")
+        : hasIssues
+          ? t("Cảnh báo công thức", "Formula Notice")
+          : t("AST an toàn", "Safe AST");
+
+  const headerIconTone = isFullGreenVerified
+    ? "text-up"
+    : isSemanticMismatch || isSemanticPartial || hasIssues
+      ? "text-amber-300"
+      : "text-accent";
 
   return (
     <Popover.Root>
@@ -1626,14 +1650,18 @@ export function MathVerifiedPopoverBadge({
         <button
           type="button"
           data-testid="math-verified-badge"
+          data-verified={String(isFullGreenVerified)}
+          data-fidelity-status={semantic?.status ?? "unscored"}
           aria-label={pillLabel}
           onClick={stop}
           onPointerDown={stop}
           className={`nodrag nopan inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-medium transition-colors ${pillClass} ${className}`.trim()}
         >
-          {hasIssues ? (
+          {!isSemanticMismatch && !(isMathVerified && isSemanticPartial) && hasIssues ? (
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          ) : !isVerified ? (
+          ) : !isSemanticMismatch &&
+            !(isMathVerified && isSemanticPartial) &&
+            !isFullGreenVerified ? (
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           ) : null}
           <span className="whitespace-nowrap">{pillLabel}</span>
@@ -1648,28 +1676,35 @@ export function MathVerifiedPopoverBadge({
           collisionPadding={12}
           onClick={stop}
           onPointerDown={stop}
-          className="nodrag nopan z-[120] w-[352px] max-w-[92vw] rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-xs text-zinc-200 shadow-2xl"
+          className="nodrag nopan z-[120] w-[364px] max-w-[92vw] rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-xs text-zinc-200 shadow-2xl"
         >
           <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border pb-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <ShieldCheck
-                className={`h-4 w-4 shrink-0 ${isVerified ? "text-up" : "text-accent"}`}
-                aria-hidden="true"
-              />
+              {isSemanticMismatch || isSemanticPartial ? (
+                <AlertTriangle
+                  className={`h-4 w-4 shrink-0 ${headerIconTone}`}
+                  aria-hidden="true"
+                />
+              ) : (
+                <ShieldCheck
+                  className={`h-4 w-4 shrink-0 ${headerIconTone}`}
+                  aria-hidden="true"
+                />
+              )}
               <span className="truncate text-xs font-semibold text-zinc-100">
-                {t("Kiểm chứng công thức AST & biên", "AST & Boundary Math Audit")}
+                {t("Kiểm chứng công thức AST & ngữ nghĩa", "AST Math & Semantic Audit")}
               </span>
             </div>
             {audit ? (
               <span
                 className={`shrink-0 rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-                  isVerified
+                  isMathVerified
                     ? "border-up/30 bg-up/10 text-up"
                     : "border-amber-400/35 bg-amber-400/10 text-amber-300"
                 }`}
               >
                 {audit.checksPassed}/{audit.checksTotal}{" "}
-                {isVerified ? "PASS" : t("LỖI", "WARN")}
+                {isMathVerified ? "PASS" : t("LỖI", "WARN")}
               </span>
             ) : (
               <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
@@ -1687,7 +1722,7 @@ export function MathVerifiedPopoverBadge({
                   </div>
                   <div
                     className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${
-                      isVerified ? "text-up" : "text-amber-300"
+                      isMathVerified ? "text-up" : "text-amber-300"
                     }`}
                   >
                     {audit.checksPassed}/{audit.checksTotal} PASS
@@ -1701,7 +1736,7 @@ export function MathVerifiedPopoverBadge({
                     {audit.boundaryPointsTested.toLocaleString("en-US")}
                   </div>
                   <div className="font-mono text-[11px] text-zinc-400">
-                    {isVerified
+                    {isMathVerified
                       ? "0 NaN · 0 Infinity"
                       : t(
                           `${audit.issues.length} cảnh báo`,
@@ -1716,8 +1751,8 @@ export function MathVerifiedPopoverBadge({
                   <span className="text-zinc-400">
                     {t("Thang % & độ nhạy biến", "%-scale & monotonicity")}
                   </span>
-                  <span className={isVerified ? "font-semibold text-up" : "font-semibold text-amber-300"}>
-                    {isVerified ? "✓ PASS" : t("Cần xem", "Check")}
+                  <span className={isMathVerified ? "font-semibold text-up" : "font-semibold text-amber-300"}>
+                    {isMathVerified ? "✓ PASS" : t("Cần xem", "Check")}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -1725,9 +1760,11 @@ export function MathVerifiedPopoverBadge({
                     {t("Tự sửa công thức", "Harness auto-repair")}
                   </span>
                   <span className="font-mono text-zinc-200">
-                    {audit.repaired
-                      ? t("Đã tự sửa & kiểm lại", "Auto-repaired")
-                      : t("Chuẩn ngay lần đầu", "First-pass clean")}
+                    {isSemanticMismatch
+                      ? t("Mẫu thay thế chưa khớp", "Fallback mismatch")
+                      : audit.repaired
+                        ? t("Đã tự sửa & kiểm lại", "Auto-repaired")
+                        : t("Chuẩn ngay lần đầu", "First-pass clean")}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -1735,6 +1772,85 @@ export function MathVerifiedPopoverBadge({
                   <span className="font-mono text-zinc-300">{audit.engine}</span>
                 </div>
               </div>
+
+              {semantic && (
+                <div
+                  data-testid="semantic-fidelity-audit"
+                  className={`mt-2 rounded-[var(--radius-control)] border p-2.5 text-[11px] ${
+                    semantic.status === "exact"
+                      ? "border-up/25 bg-up/[0.06]"
+                      : "border-amber-400/35 bg-amber-400/10"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-zinc-100">
+                      {t(
+                        `Khớp ngữ nghĩa đề bài: ${semantic.checksPassed}/${semantic.checksTotal}`,
+                        `Prompt Semantic Fidelity: ${semantic.checksPassed}/${semantic.checksTotal}`
+                      )}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        semantic.status === "exact"
+                          ? "border-up/35 bg-up/12 text-up"
+                          : "border-amber-400/40 bg-amber-400/15 text-amber-200"
+                      }`}
+                    >
+                      {semantic.status === "exact"
+                        ? t("Khớp đầy đủ", "Exact")
+                        : semantic.status === "partial"
+                          ? t("Khớp một phần", "Partial")
+                          : t("Chưa khớp", "Mismatch")}
+                    </span>
+                  </div>
+
+                  {semantic.missingProtocols.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1 text-amber-200">
+                      <span className="text-zinc-300">
+                        {t("Thiếu giao thức:", "Missing protocols:")}
+                      </span>
+                      {semantic.missingProtocols.map((proto) => (
+                        <span
+                          key={proto}
+                          className="rounded-[3px] border border-amber-400/35 bg-surface-0/70 px-1.5 py-0.5 font-mono text-[10px] text-amber-200"
+                        >
+                          {proto}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {semantic.missingParams.length > 0 && (
+                    <div className="mt-1 text-amber-200/95 leading-snug">
+                      <span className="text-zinc-300">
+                        {t("Thiếu thông số:", "Missing params:")}{" "}
+                      </span>
+                      <span className="font-mono text-[10.5px]">
+                        {semantic.missingParams.join(", ")}
+                      </span>
+                    </div>
+                  )}
+
+                  {semantic.missingDeliverables.length > 0 && (
+                    <div className="mt-1 text-amber-200/95 leading-snug">
+                      <span className="text-zinc-300">
+                        {t("Thiếu đầu ra:", "Missing deliverables:")}{" "}
+                      </span>
+                      <span>{semantic.missingDeliverables.join(", ")}</span>
+                    </div>
+                  )}
+
+                  {semantic.issues.length > 0 && (
+                    <ul className="mt-1.5 space-y-0.5 border-t border-amber-400/20 pt-1.5 text-amber-200/95">
+                      {semantic.issues.slice(0, 4).map((iss, idx) => (
+                        <li key={idx} className="leading-snug">
+                          • {iss}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
 
               {audit.repairs && audit.repairs.length > 0 && (
                 <div
@@ -2070,7 +2186,7 @@ export function DynamicGenUiRenderer({
       return (
         <div
           key={`${keyPrefix}_kpi_${idx}`}
-          className="border-b border-border bg-surface-1"
+          className="shrink-0 border-b border-border bg-surface-1"
         >
           <div className={`grid ${kpiGridCols} divide-y divide-border @[460px]:divide-y-0 @[460px]:divide-x`}>
             {widget.items.map((kpi, kIdx) => {
@@ -2080,7 +2196,7 @@ export function DynamicGenUiRenderer({
               return (
                 <div
                   key={kpi.label}
-                  className={`flex min-w-0 flex-col justify-between px-3.5 py-2.5 ${
+                  className={`flex min-w-0 flex-col justify-between px-3.5 py-2 ${
                     isTrailingOrphanIn2Col ? "col-span-2 @[720px]:col-span-1" : ""
                   }`}
                 >
@@ -2109,7 +2225,7 @@ export function DynamicGenUiRenderer({
 
     if (widget.type === "gauge") {
       return (
-        <div key={`${keyPrefix}_gauge_${idx}`} className="border-b border-border p-3.5">
+        <div key={`${keyPrefix}_gauge_${idx}`} className="shrink-0 border-b border-border px-3.5 py-2.5">
           <GaugeWidgetView gauge={widget} compact />
         </div>
       );
@@ -2159,7 +2275,7 @@ export function DynamicGenUiRenderer({
       return (
         <div
           key={`${keyPrefix}_strategies_${idx}`}
-          className="border-b border-border p-3.5"
+          className="shrink-0 border-b border-border p-3.5"
         >
           <StrategyCardsWidgetView
             widget={widget}
@@ -2174,7 +2290,7 @@ export function DynamicGenUiRenderer({
       return (
         <div
           key={`${keyPrefix}_holdings_${idx}`}
-          className="border-b border-border p-3.5"
+          className="shrink-0 border-b border-border p-3.5"
         >
           <HoldingsAuditWidgetView widget={widget} />
         </div>
@@ -2187,22 +2303,45 @@ export function DynamicGenUiRenderer({
   const formulaAuditContent = (
     <>
       {spec.mathAudit && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1.5 text-[11px]">
-          <span
-            className={`inline-flex items-center gap-1.5 font-semibold ${
-              spec.mathAudit.verified ? "text-up" : "text-amber-300"
-            }`}
-          >
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {spec.mathAudit.verified
-              ? t("Kiểm chứng toán AST & biên đạt chuẩn", "AST & Boundary Math Audit Passed")
-              : t("Kiểm chứng công thức có cảnh báo", "Formula Audit Notices")}
-          </span>
-          <span className="font-mono tabular-nums text-zinc-300">
-            {spec.mathAudit.checksPassed}/{spec.mathAudit.checksTotal} PASS ·{" "}
-            {spec.mathAudit.boundaryPointsTested.toLocaleString("en-US")}{" "}
-            {t("điểm biên", "boundary pts")}
-          </span>
+        <div className="mb-3 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1.5 text-[11px]">
+            <span
+              className={`inline-flex items-center gap-1.5 font-semibold ${
+                spec.mathAudit.verified ? "text-up" : "text-amber-300"
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {spec.mathAudit.verified
+                ? t("Kiểm chứng toán AST & biên đạt chuẩn", "AST & Boundary Math Audit Passed")
+                : t("Kiểm chứng công thức có cảnh báo", "Formula Audit Notices")}
+            </span>
+            <span className="font-mono tabular-nums text-zinc-300">
+              {spec.mathAudit.checksPassed}/{spec.mathAudit.checksTotal} PASS ·{" "}
+              {spec.mathAudit.boundaryPointsTested.toLocaleString("en-US")}{" "}
+              {t("điểm biên", "boundary pts")}
+            </span>
+          </div>
+          {spec.mathAudit.semanticFidelity && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
+                spec.mathAudit.semanticFidelity.status === "exact"
+                  ? "border-up/25 bg-up/[0.06] text-up"
+                  : "border-amber-400/35 bg-amber-400/10 text-amber-200"
+              }`}
+            >
+              <span className="font-medium">
+                {t("Khớp ngữ nghĩa đề bài:", "Prompt Semantic Fidelity:")}{" "}
+                {spec.mathAudit.semanticFidelity.checksPassed}/
+                {spec.mathAudit.semanticFidelity.checksTotal}
+              </span>
+              {spec.mathAudit.semanticFidelity.missingProtocols.length > 0 && (
+                <span className="font-mono text-[10.5px]">
+                  {t("Thiếu:", "Missing:")}{" "}
+                  {spec.mathAudit.semanticFidelity.missingProtocols.join(", ")}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
       <div className="flex items-center justify-between gap-2">
@@ -2373,8 +2512,31 @@ export function DynamicGenUiRenderer({
         ) : (
           <div className="order-1 flex min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:min-h-0">
             <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto pb-3 daneon-scroll">
+              {spec.mathAudit?.semanticFidelity?.status === "mismatch" && (
+                <div
+                  role="status"
+                  data-testid="semantic-mismatch-banner"
+                  className="flex shrink-0 items-start gap-2 border-b border-amber-400/35 bg-amber-400/10 px-3.5 py-2 text-[11px] leading-snug text-amber-200"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <span className="font-semibold">
+                      {t(
+                        "Mô hình dự phòng chưa khớp đầy đủ đề bài",
+                        "Fallback model does not fully match your prompt"
+                      )}
+                    </span>
+                    {spec.mathAudit.semanticFidelity.missingProtocols.length > 0 && (
+                      <span className="ml-1.5 font-mono text-[10.5px] text-amber-100">
+                        ({t("Thiếu:", "Missing:")}{" "}
+                        {spec.mathAudit.semanticFidelity.missingProtocols.join(", ")})
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
               {activeAlerts.length > 0 && (
-                <div className="flex flex-col">
+                <div className="flex shrink-0 flex-col">
                   {activeAlerts.slice(0, 1).map((alert) => (
                     <AlertBanner key={alert.title} alert={alert} compact={false} />
                   ))}
@@ -2393,7 +2555,7 @@ export function DynamicGenUiRenderer({
 
               {/* Band 2: Hero Visual Row — Payoff Chart (65%) paired with Capital Split (35%) */}
               {primaryHeroChart && pairedBreakdown ? (
-                <div className="grid grid-cols-1 divide-y divide-border border-b border-border @[580px]:grid-cols-[minmax(0,1.75fr)_minmax(215px,1fr)] @[580px]:divide-x @[580px]:divide-y-0">
+                <div className="grid shrink-0 grid-cols-1 divide-y divide-border border-b border-border @[580px]:grid-cols-[minmax(0,1.75fr)_minmax(215px,1fr)] @[580px]:divide-x @[580px]:divide-y-0">
                   <div className="min-w-0">
                     {renderWidget(primaryHeroChart, "hero_chart", 0)}
                   </div>
@@ -2402,13 +2564,13 @@ export function DynamicGenUiRenderer({
                   </div>
                 </div>
               ) : primaryHeroChart ? (
-                <div className="border-b border-border">
+                <div className="shrink-0 border-b border-border">
                   {renderWidget(primaryHeroChart, "hero_chart", 0)}
                 </div>
               ) : null}
 
               {remainingCharts.map((widget, idx) => (
-                <div key={`chart_extra_${idx}`} className="border-b border-border">
+                <div key={`chart_extra_${idx}`} className="shrink-0 border-b border-border">
                   {renderWidget(widget, "chart_extra", idx)}
                 </div>
               ))}
@@ -2436,13 +2598,13 @@ export function DynamicGenUiRenderer({
 
               {/* Any Remaining Capital Breakdowns */}
               {remainingBreakdowns.map((widget, idx) => (
-                <div key={`split_extra_${idx}`} className="border-b border-border">
+                <div key={`split_extra_${idx}`} className="shrink-0 border-b border-border">
                   {renderWidget(widget, "split_extra", idx)}
                 </div>
               ))}
 
               {spec.notes && (
-                <div className="bg-surface-0/50 px-3.5 py-2.5 text-[11px] leading-snug text-[var(--ink-muted)]">
+                <div className="shrink-0 bg-surface-0/50 px-3.5 py-2.5 text-[11px] leading-snug text-[var(--ink-muted)]">
                   <p className="line-clamp-4">{spec.notes}</p>
                 </div>
               )}

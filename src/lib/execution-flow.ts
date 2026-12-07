@@ -3,6 +3,7 @@ import {
   evaluateGenUiApp,
   evaluateSafeFormula,
   type GenUiAppSpec,
+  type GenUiExecutionStepFundingSource,
 } from "@/lib/genui-engine";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import type { ExecutionProtocol } from "@/lib/protocol-simulate";
@@ -141,6 +142,21 @@ export interface ExecutionStepSpec {
   feedsLpStepId?: string;
   /** When true, this swap is funded from proceeds of an earlier sell step in the same pipeline. */
   fundedByPriorSell?: boolean;
+  /** Explicit capital provenance for chained/leveraged multi-protocol steps. */
+  fundingSource?: GenUiExecutionStepFundingSource;
+  /** Explicit upstream step ID whose output feeds this step. */
+  dependsOnStepId?: string;
+  /** Native token quantity (e.g. 100 SOL) alongside USD notional. */
+  tokenAmountUi?: number;
+  tokenAmountFormula?: string;
+  tokenAmountUnit?: string;
+  /** Collateral leg metadata for borrow steps (e.g. Collateral 100 jitoSOL -> Borrow $6,000 USDC). */
+  collateralAmountUsd?: number;
+  collateralAmountFormula?: string;
+  collateralSymbol?: string;
+  /** Secondary input asset for 2-asset LP deposits (e.g. SOL + USDC -> Orca LP). */
+  secondaryInputSymbol?: string;
+  secondaryInputMint?: string;
   titleVi: string;
   titleEn: string;
   subtitleVi: string;
@@ -394,7 +410,16 @@ export function buildExecutionFlowFromGenUi(params: {
     const lpStepByOutput = new Map<string, string>();
     for (const s of spec.executionSteps) {
       if (s.action === "lp") {
-        lpStepByOutput.set(s.outputSymbol.trim().toUpperCase(), s.id);
+        const outClean = s.outputSymbol.trim().toUpperCase();
+        lpStepByOutput.set(outClean, s.id);
+        if (outClean.includes("/")) {
+          const basePart = outClean.split("/")[0].trim();
+          if (basePart) lpStepByOutput.set(basePart, s.id);
+        }
+        const inClean = s.inputSymbol.trim().toUpperCase();
+        if (inClean && !STABLE_SYMBOLS.has(inClean)) {
+          lpStepByOutput.set(inClean, s.id);
+        }
       }
     }
 
@@ -402,13 +427,23 @@ export function buildExecutionFlowFromGenUi(params: {
       (s) =>
         s.action !== "hold" &&
         s.protocol !== "reserve" &&
-        !STABLE_SYMBOLS.has(s.outputSymbol.trim().toUpperCase()),
+        (!STABLE_SYMBOLS.has(s.outputSymbol.trim().toUpperCase()) ||
+          !STABLE_SYMBOLS.has(s.inputSymbol.trim().toUpperCase())),
     );
-    const primarySym =
-      firstVolatileStep?.outputSymbol ?? pool?.baseSymbol ?? "SOL";
+    const primarySymRaw = firstVolatileStep
+      ? !STABLE_SYMBOLS.has(firstVolatileStep.outputSymbol.trim().toUpperCase())
+        ? firstVolatileStep.outputSymbol
+        : firstVolatileStep.inputSymbol
+      : pool?.baseSymbol ?? "SOL";
+    const primarySym = primarySymRaw.includes("/")
+      ? primarySymRaw.split("/")[0].trim()
+      : primarySymRaw;
     const primaryMint = resolveMintForSymbol(
       primarySym,
-      firstVolatileStep?.outputMint,
+      firstVolatileStep &&
+        primarySym.toUpperCase() === firstVolatileStep.outputSymbol.trim().toUpperCase()
+        ? firstVolatileStep.outputMint
+        : firstVolatileStep?.inputMint,
       pool,
       allPools,
     );
@@ -423,6 +458,8 @@ export function buildExecutionFlowFromGenUi(params: {
       "";
 
     const capKey = [
+      "initialCollateralUsd",
+      "collateralUsd",
       "capitalUsd",
       "totalCapitalUsd",
       "totalCapital",
@@ -438,7 +475,13 @@ export function buildExecutionFlowFromGenUi(params: {
       ? roundUsd(evaluated.scope[capKey], 1_000)
       : roundUsd(
           evaluated.executionSteps.reduce(
-            (acc, s) => (s.feedsLpStepId ? acc : acc + s.amountUsd),
+            (acc, s) =>
+              s.feedsLpStepId ||
+              s.fundingSource === "prior-step" ||
+              s.fundingSource === "borrowed" ||
+              s.fundingSource === "lp-prep"
+                ? acc
+                : acc + s.amountUsd,
             0,
           ),
           1_000,
@@ -483,10 +526,33 @@ export function buildExecutionFlowFromGenUi(params: {
       const outSym =
         rawStep.outputSymbol.trim() ||
         (rawStep.action === "hold" ? inSym : primarySym);
+      const lpBaseSym =
+        rawStep.action === "lp"
+          ? outSym.includes("/")
+            ? outSym.split("/")[0].trim()
+            : /\blp\b/i.test(outSym) && !STABLE_SYMBOLS.has(inSym.toUpperCase())
+              ? inSym
+              : outSym
+          : outSym;
       const inMint = resolveMintForSymbol(inSym, rawStep.inputMint, pool, allPools);
-      const outMint = resolveMintForSymbol(outSym, rawStep.outputMint, pool, allPools);
+      const outMint = resolveMintForSymbol(lpBaseSym, rawStep.outputMint, pool, allPools);
+      const secondaryInputSymbol =
+        rawStep.secondaryInputSymbol?.trim() ||
+        (rawStep.action === "lp" && !STABLE_SYMBOLS.has(inSym.toUpperCase())
+          ? outSym.includes("/")
+            ? outSym.split("/")[1]?.trim() || "USDC"
+            : "USDC"
+          : undefined);
+      const secondaryInputMint = secondaryInputSymbol
+        ? resolveMintForSymbol(
+            secondaryInputSymbol,
+            rawStep.secondaryInputMint,
+            pool,
+            allPools,
+          )
+        : undefined;
       const stepPoolAddr = resolvePoolAddressForSymbol(
-        outSym,
+        lpBaseSym,
         rawStep.poolAddress,
         pool,
         allPools,
@@ -533,13 +599,13 @@ export function buildExecutionFlowFromGenUi(params: {
         actionKind === "hold"
           ? `Giữ nguyên ${outSym} làm đệm thanh khoản phòng thủ (không hoán đổi)`
           : actionKind === "lp-deposit"
-            ? `Nạp thanh khoản 2 tài sản ${outSym} + USDC theo đúng khung giá V3`
+            ? `Nạp thanh khoản 2 tài sản ${lpBaseSym} + ${secondaryInputSymbol ?? "USDC"} theo đúng khung giá V3`
             : `Đồng bộ trực tiếp theo thanh trượt Micro-App`;
       const fallbackSubtitleEn =
         actionKind === "hold"
           ? `Hold ${outSym} as defensive cash buffer (no swap required)`
           : actionKind === "lp-deposit"
-            ? `Deposit 2-asset ${outSym} + USDC liquidity at exact V3 bounds`
+            ? `Deposit 2-asset ${lpBaseSym} + ${secondaryInputSymbol ?? "USDC"} liquidity at exact V3 bounds`
             : `Live-synced directly from Micro-App sliders`;
 
       ssotSteps.push({
@@ -549,6 +615,26 @@ export function buildExecutionFlowFromGenUi(params: {
         actionKind,
         ...(feedsLpStepId ? { feedsLpStepId } : {}),
         ...(rawStep.fundedByPriorSell ? { fundedByPriorSell: true } : {}),
+        ...(rawStep.fundingSource ? { fundingSource: rawStep.fundingSource } : {}),
+        ...(rawStep.dependsOnStepId ? { dependsOnStepId: rawStep.dependsOnStepId } : {}),
+        ...(evStep?.tokenAmountUi !== undefined
+          ? { tokenAmountUi: evStep.tokenAmountUi }
+          : {}),
+        ...(rawStep.tokenAmountFormula
+          ? { tokenAmountFormula: rawStep.tokenAmountFormula }
+          : {}),
+        ...(rawStep.tokenAmountUnit ? { tokenAmountUnit: rawStep.tokenAmountUnit } : {}),
+        ...(evStep?.collateralAmountUsd !== undefined
+          ? { collateralAmountUsd: evStep.collateralAmountUsd }
+          : {}),
+        ...(rawStep.collateralAmountFormula
+          ? { collateralAmountFormula: rawStep.collateralAmountFormula }
+          : {}),
+        ...(rawStep.collateralSymbol
+          ? { collateralSymbol: rawStep.collateralSymbol }
+          : {}),
+        ...(secondaryInputSymbol ? { secondaryInputSymbol } : {}),
+        ...(secondaryInputMint ? { secondaryInputMint } : {}),
         titleVi: rawStep.title,
         titleEn: rawStep.title,
         subtitleVi: rawStep.subtitle || fallbackSubtitleVi,
@@ -1078,14 +1164,36 @@ export function buildExecutionFlowFromGenUi(params: {
     });
   } else if (isKaminoStrategy) {
     const collateralVar =
-      pickVar(["collateralUsd", "equityUsd", "capitalUsd", "totalCapital"]) ??
-      capitalVar;
+      pickVar([
+        "initialCollateralUsd",
+        "collateralUsd",
+        "equityUsd",
+        "capitalUsd",
+        "totalCapital",
+      ]) ?? capitalVar;
     const collateralUsd = evalInScope(collateralVar, scope, defaultCapitalUsd);
-    const jupLink = buildStepDeepLink("jupiter", baseMint, poolAddress);
-    const kaminoLink = buildStepDeepLink("kamino", baseMint, poolAddress);
+    const borrowVar = pickVar(["debtUsd", "borrowUsd", "borrowedUsd"]);
+    const borrowUsd = evalInScope(
+      borrowVar,
+      scope,
+      roundUsd(collateralUsd * 0.4, 0),
+    );
+    const usesJitoCollateral = /\bjito(?:sol)?\b/i.test(signalText);
+    const collateralSym = usesJitoCollateral
+      ? "jitoSOL"
+      : baseSymbol.toUpperCase() === "USDC"
+        ? "SOL"
+        : baseSymbol;
+    const collateralMint = usesJitoCollateral
+      ? JITOSOL_SOLANA_MINT
+      : baseMint === USDC_MINT
+        ? SOL_MINT
+        : baseMint;
+    const jupLink = buildStepDeepLink("jupiter", collateralMint, poolAddress);
+    const kaminoLink = buildStepDeepLink("kamino", USDC_MINT, poolAddress, collateralMint);
 
-    titleVi = `Luồng vay & thế chấp ${baseSymbol} · Kamino Lend`;
-    titleEn = `${baseSymbol} Collateral & Borrow Flow · Kamino Lend`;
+    titleVi = `Luồng vay & thế chấp ${collateralSym} · Kamino Lend`;
+    titleEn = `${collateralSym} Collateral & Borrow Flow · Kamino Lend`;
 
     steps.push(
       {
@@ -1093,14 +1201,15 @@ export function buildExecutionFlowFromGenUi(params: {
         stepNumber: 2,
         protocol: "jupiter",
         actionKind: "buy",
-        titleVi: `Mua tài sản thế chấp ${baseSymbol} qua Jupiter v6`,
-        titleEn: `Acquire ${baseSymbol} Collateral via Jupiter v6`,
-        subtitleVi: `Mô phỏng swap USDC → ${baseSymbol} trên Solana Mainnet cho phần vốn thế chấp`,
-        subtitleEn: `Simulate Mainnet USDC → ${baseSymbol} swap for lending collateral`,
+        fundingSource: "wallet",
+        titleVi: `Mua tài sản thế chấp ${collateralSym} qua Jupiter v6`,
+        titleEn: `Acquire ${collateralSym} Collateral via Jupiter v6`,
+        subtitleVi: `Mô phỏng swap USDC → ${collateralSym} trên Solana Mainnet cho phần vốn thế chấp`,
+        subtitleEn: `Simulate Mainnet USDC → ${collateralSym} swap for lending collateral`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
-        outputMint: baseMint,
-        outputSymbol: baseSymbol,
+        outputMint: collateralMint,
+        outputSymbol: collateralSym,
         amountUsd: collateralUsd,
         ...(collateralVar ? { amountFormula: collateralVar } : {}),
         ...(poolAddress ? { poolAddress } : {}),
@@ -1112,16 +1221,21 @@ export function buildExecutionFlowFromGenUi(params: {
         stepNumber: 3,
         protocol: "kamino",
         actionKind: "kamino-collateral",
-        titleVi: `Nạp thế chấp ${baseSymbol} & kiểm tra Health Factor trên Kamino`,
-        titleEn: `Deposit ${baseSymbol} Collateral & Pre-Flight Health Factor on Kamino`,
-        subtitleVi: `Xác minh program KLend trên Mainnet cho khoản thế chấp ${baseSymbol} (không chạy lại lệnh Swap)`,
-        subtitleEn: `Verify Kamino KLend Mainnet program for ${baseSymbol} collateral leg (no duplicate swap)`,
-        inputMint: baseMint,
-        inputSymbol: baseSymbol,
-        outputMint: baseMint,
-        outputSymbol: baseSymbol,
-        amountUsd: collateralUsd,
-        ...(collateralVar ? { amountFormula: collateralVar } : {}),
+        fundingSource: "prior-step",
+        dependsOnStepId: "step_2_jupiter_collateral",
+        titleVi: `Thế chấp ${collateralSym} & vay USDC trên Kamino Lend`,
+        titleEn: `Collateralize ${collateralSym} & Borrow USDC on Kamino Lend`,
+        subtitleVi: `Xác minh program KLend trên Mainnet cho lệnh thế chấp ${collateralSym} → vay USDC (ngưỡng thanh lý 80%)`,
+        subtitleEn: `Verify Kamino KLend Mainnet program for ${collateralSym} collateral → USDC borrow (80% liq. threshold)`,
+        inputMint: collateralMint,
+        inputSymbol: collateralSym,
+        outputMint: USDC_MINT,
+        outputSymbol: "USDC",
+        amountUsd: borrowUsd,
+        ...(borrowVar ? { amountFormula: borrowVar } : {}),
+        collateralAmountUsd: collateralUsd,
+        ...(collateralVar ? { collateralAmountFormula: collateralVar } : {}),
+        collateralSymbol: collateralSym,
         ...(poolAddress ? { poolAddress } : {}),
         slippageBps: 50,
         ...kaminoLink,
@@ -1551,6 +1665,10 @@ export function resolveLiveStepMetrics(
   rangePct?: number;
   lowerRangePct?: number;
   upperRangePct?: number;
+  tokenAmountUi?: number;
+  tokenAmountUnit?: string;
+  collateralAmountUsd?: number;
+  collateralSymbol?: string;
   syncedFromGenUi: boolean;
   active: boolean;
 } {
@@ -1562,6 +1680,12 @@ export function resolveLiveStepMetrics(
       ...(step.rangePct !== undefined ? { rangePct: step.rangePct } : {}),
       ...(step.lowerRangePct !== undefined ? { lowerRangePct: step.lowerRangePct } : {}),
       ...(step.upperRangePct !== undefined ? { upperRangePct: step.upperRangePct } : {}),
+      ...(step.tokenAmountUi !== undefined ? { tokenAmountUi: step.tokenAmountUi } : {}),
+      ...(step.tokenAmountUnit ? { tokenAmountUnit: step.tokenAmountUnit } : {}),
+      ...(step.collateralAmountUsd !== undefined
+        ? { collateralAmountUsd: step.collateralAmountUsd }
+        : {}),
+      ...(step.collateralSymbol ? { collateralSymbol: step.collateralSymbol } : {}),
       syncedFromGenUi: false,
       active,
     };
@@ -1575,6 +1699,8 @@ export function resolveLiveStepMetrics(
   let rangePct = step.rangePct;
   let lowerRangePct = step.lowerRangePct;
   let upperRangePct = step.upperRangePct;
+  let tokenAmountUi = step.tokenAmountUi;
+  let collateralAmountUsd = step.collateralAmountUsd;
   let syncedFromGenUi = false;
   let conditionPassed = true;
 
@@ -1582,6 +1708,22 @@ export function resolveLiveStepMetrics(
     const res = evaluateSafeFormula(step.amountFormula, scope);
     if (res.ok && Number.isFinite(res.value)) {
       amountUsd = res.value >= 0 ? Math.round(res.value * 100) / 100 : 0;
+      syncedFromGenUi = true;
+    }
+  }
+
+  if (step.tokenAmountFormula) {
+    const res = evaluateSafeFormula(step.tokenAmountFormula, scope);
+    if (res.ok && Number.isFinite(res.value)) {
+      tokenAmountUi = res.value >= 0 ? Math.round(res.value * 10_000) / 10_000 : 0;
+      syncedFromGenUi = true;
+    }
+  }
+
+  if (step.collateralAmountFormula) {
+    const res = evaluateSafeFormula(step.collateralAmountFormula, scope);
+    if (res.ok && Number.isFinite(res.value)) {
+      collateralAmountUsd = res.value >= 0 ? Math.round(res.value * 100) / 100 : 0;
       syncedFromGenUi = true;
     }
   }
@@ -1632,6 +1774,10 @@ export function resolveLiveStepMetrics(
     ...(rangePct !== undefined ? { rangePct } : {}),
     ...(lowerRangePct !== undefined ? { lowerRangePct } : {}),
     ...(upperRangePct !== undefined ? { upperRangePct } : {}),
+    ...(tokenAmountUi !== undefined ? { tokenAmountUi } : {}),
+    ...(step.tokenAmountUnit ? { tokenAmountUnit: step.tokenAmountUnit } : {}),
+    ...(collateralAmountUsd !== undefined ? { collateralAmountUsd } : {}),
+    ...(step.collateralSymbol ? { collateralSymbol: step.collateralSymbol } : {}),
     syncedFromGenUi,
     active,
   };
@@ -1639,8 +1785,9 @@ export function resolveLiveStepMetrics(
 
 /**
  * Computes exact total remaining USDC required to fund a pipeline without
- * double-counting LP base-prep swaps (`feedsLpStepId`) or swaps funded by
- * prior sells (`fundedByPriorSell`).
+ * double-counting LP base-prep swaps (`feedsLpStepId`), swaps funded by
+ * prior sells (`fundedByPriorSell`), or chained/borrowed legs
+ * (`fundingSource: "prior-step" | "borrowed" | "lp-prep"`).
  * When a `feedsLpStepId` prep swap has already been executed, its USDC cost
  * has already been converted to the base token, so only the remaining quote
  * USDC leg of the paired LP step is still required.
@@ -1672,6 +1819,13 @@ export function computePipelineTotalUsdcRequired(
     if (step.actionKind === "sell") continue;
     if (step.fundedByPriorSell) continue;
     if (step.feedsLpStepId) continue; // Already counted in full inside the paired LP step
+    if (
+      step.fundingSource === "prior-step" ||
+      step.fundingSource === "borrowed" ||
+      step.fundingSource === "lp-prep"
+    ) {
+      continue; // Funded from an earlier step's output or borrowed Kamino debt
+    }
     if (step.protocol === "kamino" && step.inputMint !== USDC_MINT) continue; // Collateral already acquired in Step 2
     const alreadyPrepped = executedPrepByLpId.get(step.id) ?? 0;
     total += Math.max(0, amt - alreadyPrepped);
@@ -1736,6 +1890,7 @@ export function buildContextualDrillDowns(params: {
     (s) => s.outputSymbol.toUpperCase() === "PAXG",
   );
   const hasKamino = protocols.has("kamino");
+  const hasJito = protocols.has("jito");
 
   const actions: ContextualDrillDownAction[] = [];
 
@@ -1775,13 +1930,21 @@ export function buildContextualDrillDowns(params: {
         ? `Kiểm tra kịch bản dùng ${capText} ${sym} thế chấp vay trên Kamino Lend, tính giá thanh lý Health Factor và tạo luồng thực thi.`
         : `Model ${capText} ${sym} collateral borrowing on Kamino Lend with liquidation price, Health Factor, and execution flow.`,
     });
-  } else {
+  } else if (!hasJito) {
     actions.push({
       id: "drill-jito-stake",
       label: isVi ? "+ Chuyển sang JitoSOL Stake" : "+ Switch to JitoSOL Stake",
       prompt: isVi
         ? `Mô phỏng dùng ${capText} liquid staking JitoSOL an toàn (0 rủi ro thanh lý) và dựng quy trình thực thi từng bước.`
         : `Model ${capText} JitoSOL liquid staking with zero liquidation risk and build a step-by-step execution flow.`,
+    });
+  } else {
+    actions.push({
+      id: "drill-liquidation-stress",
+      label: isVi ? "+ Stress-test thanh lý -50%" : "+ -50% Liquidation Stress",
+      prompt: isVi
+        ? `Thêm kịch bản sốc mạnh -50% đến +60% và so sánh hạ LTV Kamino từ 40% xuống 25% để tăng vùng đệm an toàn cho chuỗi Jito → Kamino → Orca.`
+        : `Add a deep -50% to +60% crash stress-test comparing Kamino 40% LTV vs 25% LTV safety buffers for this Jito → Kamino → Orca chain.`,
     });
   }
 

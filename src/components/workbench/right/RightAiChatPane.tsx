@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowUp,
   ArrowUpRight,
   CheckCircle2,
   ExternalLink,
   Layers,
   Loader2,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   TrendingUp,
@@ -16,6 +18,7 @@ import {
 import { toast } from "sonner";
 import type { PoolPreset } from "@/lib/types";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
+import type { FallbackNotice } from "@/lib/genui/types";
 import type {
   PreTradeCheckItem,
   PreTradeVerdictSummary,
@@ -61,6 +64,7 @@ export interface WhiteboardPlanResponse {
   llmCallsUsed?: number;
   mathAudit?: HarnessMathAudit | null;
   verdictChecklist?: PreTradeVerdictSummary | null;
+  fallbackNotice?: FallbackNotice | null;
 }
 
 interface PlannerTurn {
@@ -69,6 +73,7 @@ interface PlannerTurn {
   text: string;
   textVi?: string;
   textEn?: string;
+  sourcePrompt?: string;
   toolTrace?: AgentToolStep[];
   plannerSource?: "llm" | "local";
   newlyAddedCount?: number;
@@ -76,7 +81,20 @@ interface PlannerTurn {
   llmCallsUsed?: number;
   mathAudit?: HarnessMathAudit | null;
   verdictChecklist?: PreTradeVerdictSummary | null;
+  fallbackNotice?: FallbackNotice | null;
   timestamp: string;
+}
+
+function isFallbackNotice(val: unknown): val is FallbackNotice {
+  if (!val || typeof val !== "object") return false;
+  const r = val as Record<string, unknown>;
+  return (
+    typeof r.isFallback === "boolean" &&
+    (r.tier === "llm" ||
+      r.tier === "composable-fallback" ||
+      r.tier === "preset-fallback" ||
+      r.tier === "generic-fallback")
+  );
 }
 
 function isPreTradeVerdictSummary(val: unknown): val is PreTradeVerdictSummary {
@@ -508,6 +526,21 @@ export function RightAiChatPane({
           livePriceMap[pos.mint] = tick.priceUsd;
         }
       }
+      const activePoolObj =
+        (activePoolRef.current
+          ? storeSnap.pools.find((p) => p.address === activePoolRef.current)
+          : undefined) ?? storeSnap.pools[0];
+      const activeMintTick = activePoolObj?.baseMint
+        ? getMintTickSnapshot(activePoolObj.baseMint)
+        : null;
+      const activeSpotPriceUsd =
+        activeMintTick &&
+        activeMintTick.priceUsd !== null &&
+        activeMintTick.priceUsd > 0
+          ? activeMintTick.priceUsd
+          : activePoolObj && activePoolObj.priceUsd > 0
+            ? activePoolObj.priceUsd
+            : undefined;
       const demoPortfolio = buildDemoWalletPortfolioSnapshot(
         storeSnap.paperWallet,
         storeSnap.pools,
@@ -521,6 +554,7 @@ export function RightAiChatPane({
           prompt,
           currentGraph: sanitizedGraph,
           activePoolAddress: activePoolRef.current || undefined,
+          activeSpotPriceUsd,
           locale: localeRef.current,
           conversationHistory,
           sessionId: sessionIdRef.current || undefined,
@@ -666,6 +700,9 @@ export function RightAiChatPane({
       )
         ? finalPayload.verdictChecklist
         : null;
+      const fallbackNotice = isFallbackNotice(finalPayload.fallbackNotice)
+        ? finalPayload.fallbackNotice
+        : null;
 
       const result: WhiteboardPlanResponse = {
         reply:
@@ -693,6 +730,7 @@ export function RightAiChatPane({
         llmCallsUsed,
         mathAudit,
         verdictChecklist,
+        fallbackNotice,
       };
 
       onPlanAppliedRef.current(result, prompt);
@@ -703,6 +741,7 @@ export function RightAiChatPane({
         id: createUniqueTurnId("a", turnSeqRef.current),
         role: "assistant",
         text: result.reply,
+        sourcePrompt: prompt,
         toolTrace: mergedTrace,
         plannerSource: result.plannerSource,
         newlyAddedCount: newlyAddedNodeIds.length,
@@ -710,6 +749,7 @@ export function RightAiChatPane({
         llmCallsUsed,
         mathAudit,
         verdictChecklist,
+        fallbackNotice,
         timestamp: new Date().toLocaleTimeString(
           localeRef.current === "vi" ? "vi-VN" : "en-US",
           {
@@ -976,7 +1016,7 @@ export function RightAiChatPane({
               </div>
             )}
 
-            {turns.map((turn) => {
+            {turns.map((turn, turnIdx) => {
               const toolPills =
                 turn.toolTrace && turn.toolTrace.length > 0
                   ? getUniqueToolPills(
@@ -986,8 +1026,23 @@ export function RightAiChatPane({
                     )
                   : [];
               const verdict = turn.verdictChecklist ?? null;
+              const semantic = turn.mathAudit?.semanticFidelity;
+              const isMathVerified = Boolean(turn.mathAudit?.verified);
+              const isSemanticMismatch = semantic?.status === "mismatch";
+              const isSemanticPartial = semantic?.status === "partial";
+              const isFullGreenMath =
+                isMathVerified && (!semantic || semantic.status === "exact");
+              const isFallbackTurn = Boolean(
+                turn.fallbackNotice?.isFallback ||
+                  (turn.plannerSource === "local" && (turn.llmCallsUsed ?? 0) > 0)
+              );
+              const retryPrompt =
+                turn.sourcePrompt ||
+                (turnIdx > 0 && turns[turnIdx - 1]?.role === "user"
+                  ? turns[turnIdx - 1].text
+                  : undefined);
               const showAuditDisclosure =
-                Boolean(turn.mathAudit?.verified) || toolPills.length > 0;
+                Boolean(turn.mathAudit) || toolPills.length > 0;
 
               return (
                 <div
@@ -1097,11 +1152,19 @@ export function RightAiChatPane({
                     {turn.role === "assistant" && showAuditDisclosure && (
                       <details
                         data-testid="chat-math-verified-badge"
-                        className="daneon-disclosure mt-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-[11px]"
+                        data-verified={String(isFullGreenMath)}
+                        data-fidelity-status={semantic?.status ?? "unscored"}
+                        className={`daneon-disclosure mt-1.5 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
+                          isSemanticMismatch ||
+                          isSemanticPartial ||
+                          (turn.mathAudit && !isMathVerified)
+                            ? "border-amber-400/35 bg-amber-400/[0.06]"
+                            : "border-border bg-surface-1"
+                        }`}
                       >
                         <summary className="text-zinc-300">
                           <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                            {turn.mathAudit?.verified ? (
+                            {isFullGreenMath && turn.mathAudit ? (
                               <>
                                 <ShieldCheck
                                   className="h-3 w-3 shrink-0 text-up"
@@ -1118,6 +1181,48 @@ export function RightAiChatPane({
                                 </span>
                                 <span className="shrink-0 text-zinc-400">
                                   {t("Chi tiết", "Details")}
+                                </span>
+                              </>
+                            ) : turn.mathAudit && isSemanticMismatch ? (
+                              <>
+                                <AlertTriangle
+                                  className="h-3 w-3 shrink-0 text-amber-300"
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate font-medium text-amber-300">
+                                  {t("Chưa khớp đủ đề bài", "Spec Mismatch")}
+                                </span>
+                                <span aria-hidden="true" className="text-zinc-500">
+                                  ·
+                                </span>
+                                <span className="shrink-0 font-mono text-zinc-300">
+                                  AST {turn.mathAudit.checksPassed}/{turn.mathAudit.checksTotal}
+                                </span>
+                              </>
+                            ) : turn.mathAudit && isMathVerified && isSemanticPartial ? (
+                              <>
+                                <AlertTriangle
+                                  className="h-3 w-3 shrink-0 text-amber-300"
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate font-medium text-amber-300">
+                                  {t(
+                                    `Khớp một phần · AST ${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal}`,
+                                    `Partial Match · AST ${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal}`
+                                  )}
+                                </span>
+                              </>
+                            ) : turn.mathAudit ? (
+                              <>
+                                <AlertTriangle
+                                  className="h-3 w-3 shrink-0 text-amber-300"
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate font-medium text-amber-300">
+                                  {t(
+                                    `Cảnh báo công thức (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`,
+                                    `Formula Notice (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`
+                                  )}
                                 </span>
                               </>
                             ) : (
@@ -1139,6 +1244,41 @@ export function RightAiChatPane({
                               )}
                             </div>
                           )}
+                          {semantic && (
+                            <div
+                              className={`rounded-[var(--radius-control)] border px-2 py-1.5 ${
+                                semantic.status === "exact"
+                                  ? "border-up/25 bg-up/[0.06] text-up"
+                                  : "border-amber-400/30 bg-amber-400/10 text-amber-200"
+                              }`}
+                            >
+                              <div className="font-medium tabular-nums">
+                                {t(
+                                  `Khớp ngữ nghĩa đề bài: ${semantic.checksPassed}/${semantic.checksTotal}`,
+                                  `Prompt Semantic Fidelity: ${semantic.checksPassed}/${semantic.checksTotal}`
+                                )}
+                              </div>
+                              {semantic.missingProtocols.length > 0 && (
+                                <div className="mt-0.5 font-mono text-[10.5px]">
+                                  {t("Thiếu giao thức:", "Missing protocols:")}{" "}
+                                  {semantic.missingProtocols.join(", ")}
+                                </div>
+                              )}
+                              {semantic.missingParams.length > 0 && (
+                                <div className="mt-0.5 font-mono text-[10.5px]">
+                                  {t("Thiếu thông số:", "Missing params:")}{" "}
+                                  {semantic.missingParams.join(", ")}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {turn.fallbackNotice?.isFallback &&
+                            turn.fallbackNotice.reason && (
+                              <div className="text-[10.5px] text-amber-200/90">
+                                {t("Lý do dự phòng:", "Fallback reason:")}{" "}
+                                {turn.fallbackNotice.reason}
+                              </div>
+                            )}
                           {toolPills.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1">
                               {toolPills.map((pillLabel) => (
@@ -1170,18 +1310,41 @@ export function RightAiChatPane({
                       </details>
                     )}
 
-                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
                       <span className="font-mono tabular-nums">{turn.timestamp}</span>
                       {turn.role === "assistant" && turn.plannerSource && (
-                        <span className="font-mono text-[11px] text-zinc-400">
-                          {turn.plannerSource === "llm"
-                            ? "AI"
-                            : t("Tức thì", "Instant")}
-                          {typeof turn.newlyAddedCount === "number" &&
-                          turn.newlyAddedCount > 0
-                            ? ` · +${turn.newlyAddedCount}`
-                            : ""}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            data-testid="chat-planner-source-badge"
+                            className={`font-mono text-[11px] ${
+                              isFallbackTurn ? "text-amber-300" : "text-zinc-400"
+                            }`}
+                          >
+                            {turn.plannerSource === "llm" && !turn.fallbackNotice?.isFallback
+                              ? "AI"
+                              : isFallbackTurn
+                                ? turn.fallbackNotice?.tier === "composable-fallback"
+                                  ? t("Dự phòng tổ hợp", "Composable Fallback")
+                                  : t("Dự phòng cục bộ", "Local Fallback")
+                                : t("Tức thì", "Instant")}
+                            {typeof turn.newlyAddedCount === "number" &&
+                            turn.newlyAddedCount > 0
+                              ? ` · +${turn.newlyAddedCount}`
+                              : ""}
+                          </span>
+                          {isFallbackTurn && retryPrompt && (
+                            <button
+                              type="button"
+                              data-testid="chat-retry-ai-btn"
+                              disabled={submitting}
+                              onClick={() => void submitPrompt(retryPrompt)}
+                              className="inline-flex h-5 items-center gap-1 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/10 px-1.5 text-[10.5px] font-medium text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                              <span>{t("Thử lại AI", "Retry AI")}</span>
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>

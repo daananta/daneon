@@ -6,11 +6,58 @@ import type {
   WhiteboardNodeItem,
   WhiteboardNodeKind,
 } from "@/whiteboard/types";
+import {
+  extractPromptSymbols,
+  extractVenueAwareTargetTokenSymbol,
+  parsePromptParameters,
+  projectLegacyOverrides,
+  resolveIntentWithMarketPrices,
+  resolvePromptParametersWithPrices,
+  type AllocationLegSpec,
+  type DenominationKind,
+  type DetectedDeFiAction,
+  type DetectedProtocol,
+  type ExtractedProtocolStep,
+  type ParsedPromptParameters,
+  type PriceRangeSpec,
+  type PromptIntentContext,
+  type PromptIntentFlags,
+  type RequestedOutputs,
+  type ResolvedCapital,
+  type ShockRangeSpec,
+  type StrategyIntentKind,
+  type TypedAmount,
+} from "./prompt-parser";
 import type {
   DeclarativeNodeSpec,
   ExtractedOverrides,
   GatheredEvidence,
 } from "./types";
+
+export type {
+  AllocationLegSpec,
+  DenominationKind,
+  DetectedDeFiAction,
+  DetectedProtocol,
+  ExtractedProtocolStep,
+  ParsedPromptParameters,
+  PriceRangeSpec,
+  PromptIntentContext,
+  PromptIntentFlags,
+  RequestedOutputs,
+  ResolvedCapital,
+  ShockRangeSpec,
+  StrategyIntentKind,
+  TypedAmount,
+};
+export {
+  extractPromptSymbols,
+  extractVenueAwareTargetTokenSymbol,
+  parsePromptParameters,
+  projectLegacyOverrides,
+  resolveIntentWithMarketPrices,
+  resolvePromptParametersWithPrices,
+};
 
 export function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
@@ -22,120 +69,15 @@ export function isVietnamesePrompt(prompt: string): boolean {
   );
 }
 
-export function extractParamOverrides(prompt: string): ExtractedOverrides {
-  const overrides: ExtractedOverrides = {};
-
-  const capMatch = prompt.match(
-    /\$\s*([\d,]+(?:\.\d+)?)\s*(k)?\b|(?:vốn|capital|size|lệnh|order|đem|có)\s*(?:lên|thành|là|=|:)?\s*\$?\s*([\d,]+(?:\.\d+)?)\s*(k)?\b|\b([\d,]+(?:\.\d+)?)\s*(k)?\s*(?:usd|usdc|dollars?)\b/i
-  );
-  if (capMatch) {
-    const rawStr = (capMatch[1] || capMatch[3] || capMatch[5] || "").replace(/,/g, "");
-    const hasK = Boolean(capMatch[2] || capMatch[4] || capMatch[6]);
-    const parsed = Number(rawStr) * (hasK ? 1000 : 1);
-    if (Number.isFinite(parsed) && parsed >= 50) {
-      overrides.capitalUsd = Math.round(Math.min(parsed, 1_000_000));
-    }
-  }
-
-  const maxLossMatch = prompt.match(
-    /(?:không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)|lỗ\s*tối\s*đa|ngưỡng\s*lỗ(?:\s*tối\s*đa)?|chịu\s*lỗ\s*(?:tối\s*đa|quá)?|max\s*(?:loss|drawdown)(?:\s*budget)?|loss\s*budget|lose\s*(?:no\s*)?more\s*than)\s*(?:là|<=|<|:|=)?\s*\$?\s*([\d,]+(?:\.\d+)?)\s*(k)?\b/i
-  );
-  if (maxLossMatch) {
-    const rawStr = (maxLossMatch[1] || "").replace(/,/g, "");
-    const parsed = Number(rawStr) * (maxLossMatch[2] ? 1000 : 1);
-    if (Number.isFinite(parsed) && parsed >= 20) {
-      overrides.maxLossUsd = Math.round(Math.min(parsed, 500_000));
-    }
-  }
-
-  const pubkeyMatch = prompt.match(/\b([1-9A-HJ-NP-Za-km-z]{32,44})\b/);
-  if (pubkeyMatch) {
-    overrides.walletAddress = pubkeyMatch[1];
-  } else if (/\btoly\.sol\b/i.test(prompt)) {
-    overrides.walletAddress = "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY";
-  } else if (/binance\s*(?:solana\s*)?vault/i.test(prompt)) {
-    overrides.walletAddress = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
-  }
-
-  const rangeMatch = prompt.match(
-    /(-\d{1,2})\s*%?\s*(?:đến|to|\/|~|-|–|,)\s*\+?(\d{1,3})\s*%/i
-  );
-  if (rangeMatch) {
-    const minVal = Number(rangeMatch[1]);
-    const maxVal = Number(rangeMatch[2]);
-    if (Number.isFinite(minVal) && Number.isFinite(maxVal)) {
-      overrides.rangeMinPct = clamp(minVal, -75, -1);
-      overrides.rangeMaxPct = clamp(maxVal, 1, 150);
-    }
-  } else {
-    const symRangeMatch = prompt.match(/(?:±|\+\/-)\s*(\d{1,2})\s*%/);
-    if (symRangeMatch) {
-      const pct = Number(symRangeMatch[1]);
-      if (Number.isFinite(pct) && pct >= 1) {
-        overrides.rangeMinPct = -clamp(pct, 1, 75);
-        overrides.rangeMaxPct = clamp(pct, 1, 150);
-      }
-    }
-  }
-
-  const shockMatch = prompt.match(
-    /(?:shock|crash|drop|drops|sập|giảm|cú sập|stress)\s*(?:by\s*|lên\s*|xuống\s*|mạnh\s*)?(-?\d{1,2})\s*%/i
-  );
-  if (shockMatch) {
-    const raw = Number(shockMatch[1]);
-    if (Number.isFinite(raw)) {
-      const signed = raw > 0 ? -raw : raw;
-      overrides.shockPct = clamp(signed, -60, 60);
-    }
-  } else if (!rangeMatch) {
-    const standaloneNeg = prompt.match(/(-\d{1,2})\s*%/);
-    if (standaloneNeg && /sập|crash|shock|drop|stress|giảm|drawdown/i.test(prompt)) {
-      const val = Number(standaloneNeg[1]);
-      if (Number.isFinite(val)) {
-        overrides.shockPct = clamp(val, -60, 60);
-      }
-    }
-  }
-
-  const hedgeMatch = prompt.match(
-    /(?:hedge|shield|phòng vệ|khiên)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%/i
-  );
-  if (hedgeMatch) {
-    const val = Number(hedgeMatch[1]);
-    if (Number.isFinite(val)) {
-      overrides.hedgeShiftPct = Math.round(clamp(val, 0, 80));
-    }
-  }
-
-  const goldMatch = prompt.match(
-    /(?:gold|paxg|vàng)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%/i
-  );
-  if (goldMatch) {
-    const val = Number(goldMatch[1]);
-    if (Number.isFinite(val)) {
-      overrides.goldWeightPct = Math.round(clamp(val, 0, 70));
-    }
-  }
-
-  const usdcMatch = prompt.match(
-    /(?:usdc|stable|tiền mặt)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%/i
-  );
-  if (usdcMatch) {
-    const val = Number(usdcMatch[1]);
-    if (Number.isFinite(val)) {
-      overrides.usdcWeightPct = Math.round(clamp(val, 0, 70));
-    }
-  }
-
-  const horizonMatch = prompt.match(/\b(\d{1,3})\s*(?:ngày|days?|d)\b/i);
-  if (horizonMatch) {
-    const val = Number(horizonMatch[1]);
-    if (Number.isFinite(val) && val >= 7 && val <= 180) {
-      overrides.horizonDays = Math.round(val);
-    }
-  }
-
-  return overrides;
+export function extractParamOverrides(
+  prompt: string,
+  priceBySymbol?: Record<string, number>,
+): ExtractedOverrides {
+  const parsed = parsePromptParameters(prompt);
+  const valued = priceBySymbol
+    ? resolvePromptParametersWithPrices(parsed, priceBySymbol)
+    : parsed;
+  return projectLegacyOverrides(valued);
 }
 
 export const KNOWN_STOPWORDS = new Set([
@@ -163,52 +105,13 @@ export const KNOWN_STOPWORDS = new Set([
   "GT",
 ]);
 
-const HEDGE_OR_STABLE_SYMBOLS = new Set(["PAXG", "PYUSD", "USDC", "USDT"]);
-
-function normalizeKnownSymbol(sym: string): string {
-  if (/^nvdax$/i.test(sym)) return "NVDAx";
-  if (/^aaplx$/i.test(sym)) return "AAPLx";
-  if (/^tslax$/i.test(sym)) return "TSLAx";
-  if (/^spyx$/i.test(sym)) return "SPYx";
-  if (/^cbbtc$/i.test(sym)) return "cbBTC";
-  return sym.toUpperCase();
-}
-
 /**
  * Extracts an explicit Solana token symbol mentioned in the prompt (e.g. SOL, FIGHT, NVDAx, PAXG, JUP, WIF).
- * When both a primary asset (e.g. NVDAx, SOL) and a hedge/stable (e.g. PAXG, PYUSD) appear,
- * always prioritizes the primary non-hedge asset.
+ * Ignores protocol names used purely as venue targets ("trên Orca", "via Jupiter") and always prioritizes
+ * the primary non-hedge asset when both a primary asset and a hedge/stable appear.
  */
 export function extractTargetTokenSymbol(prompt: string): string | null {
-  const knownMatches = Array.from(
-    prompt.matchAll(
-      /\b(NVDAx|AAPLx|TSLAx|SPYx|PAXG|FIGHT|SOL|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|PYUSD|WETH|cbBTC|WBTC|ZEC|mSOL|jitoSOL|JLP)\b/gi,
-    ),
-  ).map((m) => normalizeKnownSymbol(m[1]));
-
-  if (knownMatches.length > 0) {
-    const primaryNonHedge = knownMatches.find(
-      (sym) => !HEDGE_OR_STABLE_SYMBOLS.has(sym.toUpperCase()),
-    );
-    return primaryNonHedge ?? knownMatches[0];
-  }
-
-  const phraseMatch = prompt.match(
-    /(?:đồng|token|coin|mã|cặp)\s+\$?([A-Za-z][A-Za-z0-9]{1,10})\b/i
-  );
-  if (phraseMatch) {
-    const candidate = phraseMatch[1];
-    if (!KNOWN_STOPWORDS.has(candidate.toUpperCase())) {
-      return candidate;
-    }
-  }
-
-  const dollarTicker = prompt.match(/\$([A-Za-z][A-Za-z0-9]{1,10})\b/);
-  if (dollarTicker && !KNOWN_STOPWORDS.has(dollarTicker[1].toUpperCase())) {
-    return dollarTicker[1];
-  }
-
-  return null;
+  return extractVenueAwareTargetTokenSymbol(prompt);
 }
 
 export function isRwaTokenSymbol(symbol: string, categories: string[] = []): boolean {
@@ -346,7 +249,41 @@ export function isWalletSurgeryPrompt(prompt: string): boolean {
   );
 }
 
-export function isMultiBranchAllocationPrompt(prompt: string): boolean {
+function hasLeverageOrBorrowCue(prompt: string, params: ParsedPromptParameters): boolean {
+  return (
+    params.lending !== null ||
+    params.protocolSteps.some((s) => s.action === "collateral_borrow") ||
+    /vay\s|borrow|đòn\s*bẩy|leverage|kamino|marginfi|\bdrift\b|thế\s*chấp|collateral(?:ize)?|thanh\s*lý|liquidation|chi\s*tiêu|sinh\s*hoạt|living\s*expense|\bltv\b|health\s*factor/i.test(
+      prompt,
+    )
+  );
+}
+
+function hasLiquidStakingCue(prompt: string, params: ParsedPromptParameters): boolean {
+  return (
+    params.staking !== null ||
+    params.protocolSteps.some((s) => s.action === "stake") ||
+    /\b(?:jitosol|msol|bsol)\b|liquid\s*stak|\bstak(?:e|ing)\b[^?.!]{0,30}(?:jito|marinade|sol)/i.test(
+      prompt,
+    )
+  );
+}
+
+function hasClmmLpCue(prompt: string, params: ParsedPromptParameters): boolean {
+  return (
+    params.lp !== null ||
+    params.lpRange !== null ||
+    params.protocolSteps.some((s) => s.action === "lp_deposit") ||
+    /\b(clmm|impermanent\s*loss|il)\b|phí\s*lp|cung\s+cấp\s+thanh\s+khoản|rải\s+lp|nạp\s+lp|gửi\s+lp|\blp\b[^?.!]{0,60}\bhodl\b|\bhodl\b[^?.!]{0,60}\blp\b/i.test(
+      prompt,
+    )
+  );
+}
+
+export function isMultiProtocolChainPrompt(
+  prompt: string,
+  parsedParams?: ParsedPromptParameters,
+): boolean {
   if (
     isGenUiModificationPrompt(prompt) ||
     isMultiPoolStrategyPrompt(prompt) ||
@@ -355,16 +292,66 @@ export function isMultiBranchAllocationPrompt(prompt: string): boolean {
     return false;
   }
 
-  // Strip CLMM price-range bounds (e.g. "±15%", "-15% đến +25%", "-12%/+18%") before counting allocation weights
-  const withoutRanges = prompt
-    .replace(/(?:±|\+\/-)\s*\d+(?:\.\d+)?\s*%?/gi, " ")
-    .replace(
-      /(?:khung|range|biên|band)?\s*-\s*\d+(?:\.\d+)?\s*%?\s*(?:đến|tới|to|\/|~|-|–)\s*\+?\s*\d+(?:\.\d+)?\s*%/gi,
-      " ",
+  const params = parsedParams ?? parsePromptParameters(prompt);
+  const hasStake = hasLiquidStakingCue(prompt, params);
+  const hasBorrow = hasLeverageOrBorrowCue(prompt, params);
+  const hasLp = hasClmmLpCue(prompt, params);
+
+  const distinctNonReserveProtocols = new Set(
+    params.protocolSteps
+      .map((s) => s.protocol)
+      .filter((p): p is DetectedProtocol => p !== null && p !== "reserve"),
+  );
+  const distinctActions = new Set(params.protocolSteps.map((s) => s.action));
+
+  const hasExplicitStepChain =
+    /(?:bước\s*1\b[\s\S]{0,400}bước\s*2\b|step\s*1\b[\s\S]{0,400}step\s*2\b|chuỗi\s*\d+\s*bước|nối\s*tiếp|\d+[\s-]*step\s*(?:chain|workflow|pipeline|strategy))/i.test(
+      prompt,
     );
 
-  const allocPcts = withoutRanges.match(/\b\d{1,2}(?:\.\d+)?\s*%/g) ?? [];
-  if (allocPcts.length >= 2) {
+  // Chained liquid staking + lending/LP, OR lending + explicit multi-protocol LP chain
+  if (hasStake && (hasBorrow || hasLp)) return true;
+  if (hasBorrow && hasLp && (distinctNonReserveProtocols.size >= 2 || hasExplicitStepChain)) {
+    return true;
+  }
+  if (hasExplicitStepChain && distinctNonReserveProtocols.size >= 2) {
+    return true;
+  }
+  if (
+    params.protocolSteps.length >= 3 &&
+    distinctNonReserveProtocols.size >= 3 &&
+    distinctActions.size >= 3 &&
+    params.allocationLegs.length < 2
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isMultiBranchAllocationPrompt(
+  prompt: string,
+  parsedParams?: ParsedPromptParameters,
+): boolean {
+  if (
+    isGenUiModificationPrompt(prompt) ||
+    isMultiPoolStrategyPrompt(prompt) ||
+    isWalletSurgeryPrompt(prompt)
+  ) {
+    return false;
+  }
+
+  const params = parsedParams ?? parsePromptParameters(prompt);
+  if (
+    isMultiProtocolChainPrompt(prompt, params) ||
+    hasLeverageOrBorrowCue(prompt, params) ||
+    hasLiquidStakingCue(prompt, params)
+  ) {
+    return false;
+  }
+
+  // Only count genuine unmasked portfolio-level allocation weights (never APRs, LTVs, LP/shock ranges, or step-swap ratios)
+  if (params.allocationLegs.length >= 2) {
     return true;
   }
 
@@ -374,15 +361,14 @@ export function isMultiBranchAllocationPrompt(prompt: string): boolean {
 
   const hasSpotAndLp =
     /\bspot\b/i.test(prompt) && /\blp\b|thanh\s*khoản|whirlpool|orca|raydium|meteora/i.test(prompt);
-  const distinctSymbols = new Set(
-    Array.from(
-      prompt.matchAll(
-        /\b(SOL|USDC|USDT|PAXG|NVDAx|AAPLx|TSLAx|SPYx|JUP|WIF|BONK|RAY|ORCA|JTO|PYTH|WETH|cbBTC|WBTC|jitoSOL|mSOL|RENDER|KMNO|DRIFT|ZEC)\b/gi,
-      ),
-    ).map((m) => m[1].toUpperCase()),
+  const { primarySymbol, secondarySymbols } = extractPromptSymbols(prompt);
+  const distinctSymbols = new Set<string>(
+    [...(primarySymbol ? [primarySymbol] : []), ...secondarySymbols].map((s) => s.toUpperCase()),
   );
   // Exclude plain 2-token LP pair notation like "SOL/USDC" unless another asset or Spot+LP split is present
-  const nonQuoteCount = Array.from(distinctSymbols).filter((s) => s !== "USDC" && s !== "USDT").length;
+  const nonQuoteCount = Array.from(distinctSymbols).filter(
+    (s) => s !== "USDC" && s !== "USDT" && s !== "PYUSD",
+  ).length;
   const hasExplicitCashReserve =
     /(?:tiền\s*mặt|giữ\s*(?:lại\s*)?(?:\d+%\s*)?usdc|dự\s*phòng|cash\s*reserve|stable\s*buffer)/i.test(
       prompt,
@@ -398,20 +384,33 @@ export function hasHistoricalBacktestRequest(prompt: string): boolean {
   );
 }
 
-export function isHistoricalBacktestPrompt(prompt: string): boolean {
-  if (isGenUiModificationPrompt(prompt) || isMultiBranchAllocationPrompt(prompt)) {
+export function isHistoricalBacktestPrompt(
+  prompt: string,
+  parsedParams?: ParsedPromptParameters,
+): boolean {
+  const params = parsedParams ?? parsePromptParameters(prompt);
+  if (
+    isGenUiModificationPrompt(prompt) ||
+    isMultiProtocolChainPrompt(prompt, params) ||
+    isMultiBranchAllocationPrompt(prompt, params)
+  ) {
     return false;
   }
   return hasHistoricalBacktestRequest(prompt);
 }
 
-export function isQuickVerdictPrompt(prompt: string): boolean {
+export function isQuickVerdictPrompt(
+  prompt: string,
+  parsedParams?: ParsedPromptParameters,
+): boolean {
+  const params = parsedParams ?? parsePromptParameters(prompt);
   if (
     isGenUiModificationPrompt(prompt) ||
     isMultiPoolStrategyPrompt(prompt) ||
     isWalletSurgeryPrompt(prompt) ||
-    isMultiBranchAllocationPrompt(prompt) ||
-    isUnleveragedLpVsHodlPrompt(prompt)
+    isMultiProtocolChainPrompt(prompt, params) ||
+    isMultiBranchAllocationPrompt(prompt, params) ||
+    isUnleveragedLpVsHodlPrompt(prompt, params)
   ) {
     return false;
   }
@@ -420,18 +419,122 @@ export function isQuickVerdictPrompt(prompt: string): boolean {
   );
 }
 
-export function isUnleveragedLpVsHodlPrompt(prompt: string): boolean {
-  if (isGenUiModificationPrompt(prompt) || isMultiBranchAllocationPrompt(prompt)) {
+export function isUnleveragedLpVsHodlPrompt(
+  prompt: string,
+  parsedParams?: ParsedPromptParameters,
+): boolean {
+  const params = parsedParams ?? parsePromptParameters(prompt);
+  if (
+    isGenUiModificationPrompt(prompt) ||
+    isMultiProtocolChainPrompt(prompt, params) ||
+    isMultiBranchAllocationPrompt(prompt, params)
+  ) {
     return false;
   }
-  const hasLeverageOrBorrow =
-    /vay\s|borrow|đòn\s*bẩy|leverage|kamino|marginfi|\bdrift\b|thanh\s*lý|liquidation|chi\s*tiêu|sinh\s*hoạt|living\s*expense|\bltv\b|health\s*factor/i.test(
-      prompt,
-    );
-  if (hasLeverageOrBorrow) return false;
+  if (hasLeverageOrBorrowCue(prompt, params) || hasLiquidStakingCue(prompt, params)) {
+    return false;
+  }
   return /\b(clmm|impermanent\s*loss|il)\b|phí\s*lp|cung\s+cấp\s+thanh\s+khoản|rải\s+lp|\blp\b[^?.!]{0,60}\bhodl\b|\bhodl\b[^?.!]{0,60}\blp\b/i.test(
     prompt,
   );
+}
+
+function isDcaLadderPrompt(prompt: string): boolean {
+  return /\bdca\b|rải\s*lệnh|chia\s*lệnh|bắt\s*đáy|dip\s*ladder|\bladder\b|\btranche\b|nhiều\s*mức\s*giá|take[\s-]?profit|chốt\s*lời|\btp1\b|moonbag|bình\s*quân\s*giá/i.test(
+    prompt,
+  );
+}
+
+function isLegacyCustomCalcPrompt(prompt: string): boolean {
+  return /cần\s*(?:tối\s*thiểu\s*)?bao\s*nhiêu\s*vốn|kiếm\s*\$?\s*[\d,]+.*(?:tháng|month|mo)|target\s+monthly|goal[\s-]?seek|mục\s*tiêu.*(?:tháng|phí)|tiền\s*phí.*tháng|rủi\s*ro\s*văng\s*khung|đu\s*đỉnh|kẹp\s*hàng|gỡ\s*lỗ|về\s*bờ|bag\s*recovery|lệch\s*giá|depeg|chênh\s*lệch\s*(?:nasdaq|tradfi|giá)|tradfi|\barbitrage\b|\barb\b/i.test(
+    prompt,
+  );
+}
+
+/**
+ * Canonical single-source-of-truth prompt intent classifier & parameter envelope.
+ * Runs pure clause-scoped extraction once, optionally values token principals using live
+ * `priceBySymbol`, and returns one unambiguous `StrategyIntentKind` plus structured params.
+ */
+export function classifyPromptIntent(
+  prompt: string,
+  currentGraph?: WhiteboardGraphState,
+  opts?: {
+    locale?: "vi" | "en";
+    parsedParams?: ParsedPromptParameters;
+    priceBySymbol?: Record<string, number>;
+  },
+): PromptIntentContext {
+  const locale: "vi" | "en" =
+    opts?.locale ?? (isVietnamesePrompt(prompt) ? "vi" : "en");
+  const rawParams = opts?.parsedParams ?? parsePromptParameters(prompt);
+  const params = opts?.priceBySymbol
+    ? resolvePromptParametersWithPrices(rawParams, opts.priceBySymbol)
+    : rawParams;
+  const overrides = projectLegacyOverrides(params);
+  const { primarySymbol, secondarySymbols } = extractPromptSymbols(prompt);
+
+  const hasActiveGenUi = Boolean(
+    currentGraph?.nodes.some((n) => n.kind === "genui-app"),
+  );
+  const isGenUiEdit = hasActiveGenUi && isGenUiModificationPrompt(prompt);
+  const isMultiProtocolChain = isMultiProtocolChainPrompt(prompt, params);
+  const hasLeverageOrBorrow = hasLeverageOrBorrowCue(prompt, params);
+  const hasLiquidStaking = hasLiquidStakingCue(prompt, params);
+  const hasClmmLp = hasClmmLpCue(prompt, params);
+  const hasHistoricalBacktest = params.requestedOutputs.historicalBacktest;
+  const hasMultiStepExecution =
+    isMultiProtocolChain ||
+    params.requestedOutputs.executionPipeline ||
+    /(?:luồng|nhiều\s*tab|từng\s*bước|mô\s*phỏng\s*giao\s*dịch|thực\s*thi|execution\s*flow|step[\s-]*by[\s-]*step|multi[\s-]*tab|\bpipeline\b|kết\s*nối[^?.!]{0,36}(?:jupiter|orca|raydium|meteora|kamino|jito)|\bkamino\b|\bjito(?:sol)?\b)/i.test(
+      prompt,
+    );
+
+  let primaryIntent: StrategyIntentKind = "general-analysis";
+  if (isGenUiEdit) {
+    primaryIntent = "genui-modification";
+  } else if (classifyOutOfScopeOrInvalidPrompt(prompt, false) !== null) {
+    primaryIntent = "out-of-scope";
+  } else if (isMultiPoolStrategyPrompt(prompt)) {
+    primaryIntent = "multi-pool-loss-budget";
+  } else if (isWalletSurgeryPrompt(prompt)) {
+    primaryIntent = "wallet-surgery";
+  } else if (isMultiProtocolChain) {
+    primaryIntent = "multi-protocol-chain";
+  } else if (isMultiBranchAllocationPrompt(prompt, params)) {
+    primaryIntent = "multi-branch-allocation";
+  } else if (hasLeverageOrBorrow) {
+    primaryIntent = "leveraged-borrow";
+  } else if (isHistoricalBacktestPrompt(prompt, params)) {
+    primaryIntent = "historical-backtest";
+  } else if (isUnleveragedLpVsHodlPrompt(prompt, params)) {
+    primaryIntent = "unleveraged-clmm-lp";
+  } else if (isDcaLadderPrompt(prompt)) {
+    primaryIntent = "dca-ladder";
+  } else if (isQuickVerdictPrompt(prompt, params)) {
+    primaryIntent = "quick-verdict";
+  } else if (isLegacyCustomCalcPrompt(prompt)) {
+    primaryIntent = "custom-calc";
+  }
+
+  return {
+    locale,
+    primaryIntent,
+    flags: {
+      hasLeverageOrBorrow,
+      hasLiquidStaking,
+      hasClmmLp,
+      hasMultiStepExecution,
+      hasHistoricalBacktest,
+      hasExplicitShockTable: params.requestedOutputs.shockTable,
+      hasLiquidationRequest: params.requestedOutputs.liquidationPrice,
+      isSequentialChain: isMultiProtocolChain,
+    },
+    primarySymbol,
+    secondarySymbols,
+    params,
+    overrides,
+  };
 }
 
 export function shouldRouteToGenUiUpdate(
@@ -511,6 +614,7 @@ export function classifyOutOfScopeOrInvalidPrompt(
   if (
     isMultiPoolStrategyPrompt(trimmed) ||
     isWalletSurgeryPrompt(trimmed) ||
+    isMultiProtocolChainPrompt(trimmed) ||
     isMultiBranchAllocationPrompt(trimmed) ||
     isHistoricalBacktestPrompt(trimmed) ||
     isQuickVerdictPrompt(trimmed) ||
@@ -551,7 +655,7 @@ export function inferFollowUpNodeKind(
     return "genui-app";
   }
   if (
-    /danh mục ví|ví solana|wallet.*portfolio|wallet.*holdings|kamino|marginfi|\bdrift\b|vay\s|borrow|đòn bẩy|leverage|thanh lý|liquidation|chi tiêu|sinh hoạt|living\s*expense|rút.*tháng|cashflow|dòng tiền|health\s*factor|\bltv\b|\bvnd\b|\bdca\b|rải lệnh|chia lệnh|bắt đáy|ladder|tranche|take[\s-]?profit|chốt lời|\btp1\b|moonbag|micro[\s-]?app/i.test(
+    /danh mục ví|ví solana|wallet.*portfolio|wallet.*holdings|kamino|marginfi|\bdrift\b|\bjito(?:sol)?\b|\bmarinade\b|\bmsol\b|liquid\s*stak|vay\s|borrow|đòn bẩy|leverage|thanh lý|liquidation|chi tiêu|sinh hoạt|living\s*expense|rút.*tháng|cashflow|dòng tiền|health\s*factor|\bltv\b|\bvnd\b|\bdca\b|rải lệnh|chia lệnh|bắt đáy|ladder|tranche|take[\s-]?profit|chốt lời|\btp1\b|moonbag|micro[\s-]?app/i.test(
       lower
     )
   ) {

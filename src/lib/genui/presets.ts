@@ -25,16 +25,21 @@ import type { WalletSurgeryReport } from "@/lib/solana-wallet-surgery";
 import type { SolanaPool } from "@/lib/types";
 import { createDefaultCustomCalcConfig } from "@/whiteboard/layout";
 import type { CustomCalcConfig, WhiteboardGraphState } from "@/whiteboard/types";
+import { buildComposableDeFiChainSpec } from "./composable-chain";
 import {
   clamp,
+  classifyPromptIntent,
   extractParamOverrides,
   isHistoricalBacktestPrompt,
   isMultiBranchAllocationPrompt,
   isMultiPoolStrategyPrompt,
+  isMultiProtocolChainPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
   isWalletSurgeryPrompt,
+  resolveIntentWithMarketPrices,
+  type PromptIntentContext,
 } from "./intent";
 import type {
   BespokeGenUiFallbackMatch,
@@ -2064,6 +2069,12 @@ export function attachHistoricalBacktestIfAvailable(
   const quoteSym = pool?.quoteSymbol ?? evidence?.primaryPool?.quoteSymbol ?? "USDC";
   const inputKeys = new Set(spec.inputs.map((i) => i.key));
   const computedKeys = new Set((spec.computed ?? []).map((c) => c.key));
+  const hasLeverageOrBorrow =
+    spec.inputs.some((i) => /leverage|borrow|ltv/i.test(i.key)) ||
+    (spec.executionSteps?.some(
+      (s) => s.action === "borrow" || s.protocol === "kamino",
+    ) ?? false);
+  if (hasLeverageOrBorrow) return spec;
   const hasAnyVar = (key: string) => inputKeys.has(key) || computedKeys.has(key);
   const pickAnyVar = (candidates: string[]): string | undefined =>
     candidates.find((k) => hasAnyVar(k));
@@ -2693,18 +2704,41 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
   };
 }
 
+function resolveFallbackIntentCtx(
+  prompt: string,
+  pool: SolanaPool | null,
+  evidence?: GatheredEvidence,
+  intentCtx?: PromptIntentContext,
+): PromptIntentContext {
+  const priceMap: Record<string, number> = {};
+  for (const p of evidence?.pools ?? []) {
+    if (p.baseSymbol && Number.isFinite(p.priceUsd) && p.priceUsd > 0) {
+      priceMap[p.baseSymbol.toUpperCase()] = p.priceUsd;
+    }
+  }
+  if (pool?.baseSymbol && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0) {
+    priceMap[pool.baseSymbol.toUpperCase()] = pool.priceUsd;
+  }
+  const base = intentCtx ?? classifyPromptIntent(prompt, { nodes: [], edges: [] });
+  return Object.keys(priceMap).length > 0
+    ? resolveIntentWithMarketPrices(base, priceMap)
+    : base;
+}
+
 export function detectBespokeGenUiFallback(
   prompt: string,
   pool: SolanaPool | null,
   evidence?: GatheredEvidence,
+  intentCtx?: PromptIntentContext,
 ): BespokeGenUiFallbackMatch | null {
   const lower = prompt.toLowerCase();
   const sym = pool?.baseSymbol ?? "SOL";
+  const resolvedIntent = resolveFallbackIntentCtx(prompt, pool, evidence, intentCtx);
+  const isVi = resolvedIntent.locale === "vi";
+  const overrides = resolvedIntent.overrides;
 
   // -2. Multi-Pool Loss-Budget 3-Option Comparison Desk (when multiPoolScan evidence is available)
   if (isMultiPoolStrategyPrompt(prompt) && evidence?.multiPoolScan) {
-    const overrides = extractParamOverrides(prompt);
-    const isVi = isVietnamesePrompt(prompt);
     return {
       spec: buildMultiPoolLossBudgetSpec({
         scan: evidence.multiPoolScan,
@@ -2722,7 +2756,6 @@ export function detectBespokeGenUiFallback(
 
   // -1. Real Wallet Surgery & Before -> After Rebalance (when walletSurgery evidence is available)
   if (isWalletSurgeryPrompt(prompt) && evidence?.walletSurgery) {
-    const isVi = isVietnamesePrompt(prompt);
     return {
       spec: buildWalletSurgerySpec({
         report: evidence.walletSurgery,
@@ -2742,8 +2775,6 @@ export function detectBespokeGenUiFallback(
       lower
     )
   ) {
-    const overrides = extractParamOverrides(prompt);
-    const isVi = isVietnamesePrompt(prompt);
     const totalMatch = prompt.match(/tổng giá trị\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
     const parsedTotal = totalMatch
       ? Number(totalMatch[1].replace(/,/g, ""))
@@ -2762,65 +2793,81 @@ export function detectBespokeGenUiFallback(
     };
   }
 
-  // 1. Borrowing / Leverage / Kamino / Marginfi / Liquidation / Living Expenses / Cashflow / VND
+  // Tier 1: General Composable Multi-Protocol Chain (e.g. Jito -> Kamino -> Jupiter -> Orca)
+  if (
+    resolvedIntent.primaryIntent === "multi-protocol-chain" ||
+    isMultiProtocolChainPrompt(prompt, resolvedIntent.params)
+  ) {
+    return buildComposableDeFiChainSpec({
+      intentCtx: resolvedIntent,
+      pool,
+      isVi,
+    });
+  }
+
+  // Tier 2.1: Borrowing / Leverage / Kamino / Marginfi / Liquidation / Living Expenses / Cashflow / VND
   if (
     /kamino|marginfi|\bdrift\b|vay\s|borrow|đòn bẩy|leverage|thanh lý|liquidation|chi tiêu|sinh hoạt|living\s*expense|rút.*tháng|monthly\s*withdraw|cashflow|dòng tiền|health\s*factor|\bltv\b|\bvnd\b|triệu\s*(?:đồng|vnd)/i.test(
       lower
     )
   ) {
-    const baseSpec = buildLeverageLpCashflowFallbackSpec(pool);
-    const overrides = extractParamOverrides(prompt);
-    const spec: GenUiAppSpec = overrides.capitalUsd
-      ? {
-          ...baseSpec,
-          inputs: baseSpec.inputs.map((inp) =>
-            inp.key === "equityUsd"
-              ? {
-                  ...inp,
-                  max: Math.max(inp.max, overrides.capitalUsd! * 2),
-                  defaultValue: clamp(
-                    overrides.capitalUsd!,
-                    inp.min,
-                    Math.max(inp.max, overrides.capitalUsd! * 2)
-                  ),
-                }
-              : inp
-          ),
-        }
-      : baseSpec;
+    const baseSpec = buildLeverageLpCashflowFallbackSpec(pool, isVi);
+    const resolvedCapUsd =
+      resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd;
+    const spec: GenUiAppSpec =
+      resolvedCapUsd && Number.isFinite(resolvedCapUsd) && resolvedCapUsd > 0
+        ? {
+            ...baseSpec,
+            inputs: baseSpec.inputs.map((inp) =>
+              inp.key === "equityUsd"
+                ? {
+                    ...inp,
+                    max: Math.max(inp.max, Math.ceil((resolvedCapUsd * 2) / 500) * 500),
+                    defaultValue: clamp(
+                      Math.round(resolvedCapUsd),
+                      inp.min,
+                      Math.max(inp.max, Math.ceil((resolvedCapUsd * 2) / 500) * 500),
+                    ),
+                  }
+                : inp
+            ),
+          }
+        : baseSpec;
     return {
       spec: verifyAndAttachMathAudit(spec, pool),
-      title: `${sym} Borrow + LP Cashflow Lab`,
-      edgeLabel: "Leverage App",
+      title: isVi ? `LP Đòn Bẩy & Vay ${sym}` : `${sym} Borrow + LP Cashflow Lab`,
+      edgeLabel: isVi ? "Đòn bẩy & Vay" : "Leverage App",
     };
   }
 
-  // 2. Multi-tranche DCA dip ladder / Take-Profit ladder
+  // Tier 2.2: Multi-tranche DCA dip ladder / Take-Profit ladder
   if (
     /\bdca\b|rải lệnh|chia lệnh|bắt đáy|dip\s*ladder|ladder|tranche|nhiều mức giá|take[\s-]?profit|chốt lời|\btp1\b|moonbag|bình quân giá/i.test(
       lower
     )
   ) {
     const baseSpec = buildDcaLadderFallbackSpec(pool);
-    const overrides = extractParamOverrides(prompt);
-    const spec: GenUiAppSpec = overrides.capitalUsd
-      ? {
-          ...baseSpec,
-          inputs: baseSpec.inputs.map((inp) =>
-            inp.key === "totalBudgetUsd"
-              ? {
-                  ...inp,
-                  max: Math.max(inp.max, overrides.capitalUsd! * 2),
-                  defaultValue: clamp(
-                    overrides.capitalUsd!,
-                    inp.min,
-                    Math.max(inp.max, overrides.capitalUsd! * 2)
-                  ),
-                }
-              : inp
-          ),
-        }
-      : baseSpec;
+    const resolvedCapUsd =
+      resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd;
+    const spec: GenUiAppSpec =
+      resolvedCapUsd && Number.isFinite(resolvedCapUsd) && resolvedCapUsd > 0
+        ? {
+            ...baseSpec,
+            inputs: baseSpec.inputs.map((inp) =>
+              inp.key === "totalBudgetUsd"
+                ? {
+                    ...inp,
+                    max: Math.max(inp.max, Math.ceil((resolvedCapUsd * 2) / 200) * 200),
+                    defaultValue: clamp(
+                      Math.round(resolvedCapUsd),
+                      inp.min,
+                      Math.max(inp.max, Math.ceil((resolvedCapUsd * 2) / 200) * 200),
+                    ),
+                  }
+                : inp
+            ),
+          }
+        : baseSpec;
     return {
       spec: verifyAndAttachMathAudit(spec, pool),
       title: `${sym} DCA & Exit Ladder App`,
@@ -2828,14 +2875,15 @@ export function detectBespokeGenUiFallback(
     };
   }
 
-  // 2.5. Arbitrary Multi-Branch Allocation (e.g. 60% Spot + 40% LP ±15%, or 50% Spot + 30% LP + 20% PAXG)
-  if (isMultiBranchAllocationPrompt(prompt)) {
-    const overrides = extractParamOverrides(prompt);
-    const isVi = isVietnamesePrompt(prompt);
+  // Tier 2.3: Arbitrary Multi-Branch Allocation (e.g. 60% Spot + 40% LP ±15%, or 50% Spot + 30% LP + 20% PAXG)
+  if (
+    resolvedIntent.primaryIntent === "multi-branch-allocation" ||
+    isMultiBranchAllocationPrompt(prompt, resolvedIntent.params)
+  ) {
     return buildMultiBranchAllocationFallbackSpec({
       prompt,
       pool,
-      capitalUsd: overrides.capitalUsd,
+      capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd,
       rangeMinPct: overrides.rangeMinPct,
       rangeMaxPct: overrides.rangeMaxPct,
       horizonDays: overrides.horizonDays,
@@ -2843,17 +2891,18 @@ export function detectBespokeGenUiFallback(
     });
   }
 
-  // 3. Unleveraged Concentrated CLMM LP vs HODL / Impermanent Loss / 90d Backtest Simulation
-  if (isUnleveragedLpVsHodlPrompt(prompt) || isHistoricalBacktestPrompt(prompt)) {
-    const overrides = extractParamOverrides(prompt);
-    const isVi = isVietnamesePrompt(prompt);
+  // Tier 2.4: Unleveraged Concentrated CLMM LP vs HODL / Impermanent Loss / 90d Backtest Simulation
+  if (
+    isUnleveragedLpVsHodlPrompt(prompt, resolvedIntent.params) ||
+    isHistoricalBacktestPrompt(prompt, resolvedIntent.params)
+  ) {
     const rangePct =
       overrides.rangeMaxPct ??
       (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
       15;
     const spec = buildClmmLpVsHodlSpec({
       pool,
-      capitalUsd: overrides.capitalUsd,
+      capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd,
       rangePct,
       rangeMinPct: overrides.rangeMinPct,
       rangeMaxPct: overrides.rangeMaxPct,
@@ -2864,25 +2913,25 @@ export function detectBespokeGenUiFallback(
     });
     return {
       spec,
-      title: isHistoricalBacktestPrompt(prompt)
+      title: isHistoricalBacktestPrompt(prompt, resolvedIntent.params)
         ? isVi
           ? `Backtest 90 ngày · LP ${sym}/${pool?.quoteSymbol ?? "USDC"} vs HODL`
           : `90d Backtest · ${sym}/${pool?.quoteSymbol ?? "USDC"} LP vs HODL`
         : isVi
           ? `LP ${sym}/${pool?.quoteSymbol ?? "USDC"} vs Spot — IL Lab`
           : `${sym}/${pool?.quoteSymbol ?? "USDC"} CLMM LP vs Spot Lab`,
-      edgeLabel: isHistoricalBacktestPrompt(prompt) ? "Backtest 90d" : "CLMM LP",
+      edgeLabel: isHistoricalBacktestPrompt(prompt, resolvedIntent.params)
+        ? "Backtest 90d"
+        : "CLMM LP",
     };
   }
 
-  // 4. Short Pre-Trade Verdict / Entry-Safety Prompt ("Vào $2k con này an toàn không?", "Is $2k safe?")
-  if (isQuickVerdictPrompt(prompt)) {
-    const overrides = extractParamOverrides(prompt);
-    const isVi = isVietnamesePrompt(prompt);
+  // Tier 2.5: Short Pre-Trade Verdict / Entry-Safety Prompt ("Vào $2k con này an toàn không?", "Is $2k safe?")
+  if (isQuickVerdictPrompt(prompt, resolvedIntent.params)) {
     const spec = buildQuickVerdictGenUiSpec({
       pool,
       evidence,
-      capitalUsd: overrides.capitalUsd,
+      capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd,
       isVi,
     });
     return {
@@ -2901,14 +2950,16 @@ export function resolveNodeGenUiApp(
   pool: SolanaPool | null,
   repaired = false,
   evidence?: GatheredEvidence,
+  intentCtx?: PromptIntentContext,
 ): GenUiAppSpec | undefined {
   if (spec.kind !== "genui-app") return undefined;
+  const isVi = intentCtx ? intentCtx.locale === "vi" : isVietnamesePrompt(prompt);
   const normalized = parseAndNormalizeGenUiAppSpec(spec.genUiApp);
   if (normalized) {
+    const preservedSemantic = normalized.mathAudit?.semanticFidelity;
     // Hard truth guard: for Quick Verdict prompts, NEVER ship an LLM spec whose alert contradicts
     // the exact 6-check deterministic preTradeVerdict (level, count, or legacy /100 score)!
     if (isQuickVerdictPrompt(prompt) && evidence && (evidence.risk || evidence.jupiter)) {
-      const isVi = isVietnamesePrompt(prompt);
       const truthVerdict = buildVerdictChecklistFromEvidence(evidence, pool);
       const expectedSeverity: "danger" | "warning" | "ok" =
         truthVerdict.level === "danger"
@@ -2933,7 +2984,7 @@ export function resolveNodeGenUiApp(
         realSlip >= 10 && !specFormulaStr.includes(String(Math.floor(realSlip)));
 
       if (hasConflictingAlerts || hasGauge || missesSevereSlippage || hasLegacyOutOf100) {
-        const overrides = extractParamOverrides(prompt);
+        const overrides = intentCtx?.overrides ?? extractParamOverrides(prompt);
         return buildQuickVerdictGenUiSpec({
           pool,
           evidence,
@@ -2956,7 +3007,7 @@ export function resolveNodeGenUiApp(
     }
 
     if (isUnleveragedLpVsHodlPrompt(prompt)) {
-      const overrides = extractParamOverrides(prompt);
+      const overrides = intentCtx?.overrides ?? extractParamOverrides(prompt);
       const wantsAsymmetricRange =
         overrides.rangeMinPct !== undefined &&
         overrides.rangeMaxPct !== undefined &&
@@ -3007,7 +3058,7 @@ export function resolveNodeGenUiApp(
           rangeMinPct: overrides.rangeMinPct,
           rangeMaxPct: overrides.rangeMaxPct,
           horizonDays: overrides.horizonDays,
-          isVi: isVietnamesePrompt(prompt),
+          isVi,
           repaired: true,
           candles90d: evidence?.ohlcvCandles,
           ohlcvSource: evidence?.ohlcvSource,
@@ -3017,25 +3068,35 @@ export function resolveNodeGenUiApp(
         lpAudited,
         evidence,
         pool,
-        isVietnamesePrompt(prompt),
+        isVi,
       );
     }
 
-    const audited = verifyAndAttachMathAudit(
+    const rawAudited = verifyAndAttachMathAudit(
       normalized,
       pool,
       repaired || Boolean(normalized.mathAudit?.repaired),
     );
+    const audited: GenUiAppSpec =
+      preservedSemantic && rawAudited.mathAudit
+        ? {
+            ...rawAudited,
+            mathAudit: {
+              ...rawAudited.mathAudit,
+              semanticFidelity: preservedSemantic,
+            },
+          }
+        : rawAudited;
     if (audited.mathAudit?.verified) {
       return attachHistoricalBacktestIfAvailable(
         audited,
         evidence,
         pool,
-        isVietnamesePrompt(prompt),
+        isVi,
       );
     }
-    // Never discard a syntactically valid LLM spec (especially bespoke multi-branch strategies
-    // with AST executionSteps and zero runtime/NaN errors) for an unrelated 2x Kamino Leverage fallback!
+    // Never discard a syntactically valid LLM spec (especially bespoke multi-branch / multi-protocol
+    // strategies with AST executionSteps and zero runtime/NaN errors) for an unrelated fallback!
     const evalCheck = evaluateGenUiApp(
       audited,
       undefined,
@@ -3053,21 +3114,21 @@ export function resolveNodeGenUiApp(
         audited,
         evidence,
         pool,
-        isVietnamesePrompt(prompt),
+        isVi,
       );
     }
   }
-  const fallback = detectBespokeGenUiFallback(prompt, pool, evidence);
+  const fallback = detectBespokeGenUiFallback(prompt, pool, evidence, intentCtx);
   if (fallback) {
     return attachHistoricalBacktestIfAvailable(
       fallback.spec,
       evidence,
       pool,
-      isVietnamesePrompt(prompt),
+      isVi,
     );
   }
   if (isUnleveragedLpVsHodlPrompt(prompt) || isHistoricalBacktestPrompt(prompt)) {
-    const overrides = extractParamOverrides(prompt);
+    const overrides = intentCtx?.overrides ?? extractParamOverrides(prompt);
     const rangePct =
       overrides.rangeMaxPct ??
       (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
@@ -3079,12 +3140,16 @@ export function resolveNodeGenUiApp(
       rangeMinPct: overrides.rangeMinPct,
       rangeMaxPct: overrides.rangeMaxPct,
       horizonDays: overrides.horizonDays,
-      isVi: isVietnamesePrompt(prompt),
+      isVi,
       candles90d: evidence?.ohlcvCandles,
       ohlcvSource: evidence?.ohlcvSource,
     });
   }
-  return verifyAndAttachMathAudit(buildLeverageLpCashflowFallbackSpec(pool), pool, repaired);
+  return verifyAndAttachMathAudit(
+    buildLeverageLpCashflowFallbackSpec(pool, isVi),
+    pool,
+    repaired,
+  );
 }
 
 export function validatePlanGenUiApps(

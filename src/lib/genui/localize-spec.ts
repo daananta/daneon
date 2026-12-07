@@ -184,6 +184,158 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Tối ưu phí ($)", "Max Fee ($)"],
   ["ROI (%)", "ROI (%)"],
   ["ngày", "d"],
+
+  // Leveraged Borrow / Kamino / Jito / Composable DeFi Chain labels
+  ["CLMM LP Đòn bẩy & Kamino", "Leveraged CLMM LP & Kamino"],
+  ["LP Đòn Bẩy & Vay Kamino", "Leveraged CLMM LP & Kamino"],
+  ["Chuỗi DeFi Solana đa giao thức", "Composable Solana DeFi Chain"],
+  ["Tóm tắt chuỗi chiến lược liên kết", "Composable Chain Summary"],
+  ["Lợi nhuận ròng kỳ hạn", "Horizon Net PnL"],
+  ["Lãi ròng Carry (Lãi − Phí vay)", "Net Carry (Yield − Borrow)"],
+  ["Kỳ hạn mô phỏng (ngày)", "Simulation Horizon (days)"],
+  ["Chuỗi liên kết (PnL ròng)", "Composable Chain (Net PnL)"],
+  ["Vốn tự có ($)", "Own Equity"],
+  ["Vốn tự có", "Own Equity"],
+  ["Vốn chủ sở hữu", "Own Equity"],
+  ["Vốn chủ sở hữu ($)", "Own Equity ($)"],
+  ["Đòn bẩy", "Leverage"],
+  ["Khung CLMM ±%", "CLMM Range ±%"],
+  ["Lãi suất vay APR", "Borrow APR"],
+  ["Lãi vay (APR)", "Borrow APR"],
+  ["Lãi vay Kamino (APR)", "Kamino Borrow APR"],
+  ["Lãi Staking Jito (APY)", "Jito Staking APY"],
+  ["Lãi Staking (APY)", "Staking APY"],
+  ["LTV vay Kamino (%)", "Kamino Borrow LTV (%)"],
+  ["Tỷ lệ LTV (%)", "LTV Ratio (%)"],
+  ["Ngưỡng thanh lý (%)", "Liquidation Threshold (%)"],
+  ["Tỷ lệ đổi sang SOL (%)", "Swap-to-SOL Share (%)"],
+  ["Số lượng SOL", "SOL Quantity"],
+  ["Dự phóng Dòng tiền, Health Factor & Vốn ròng", "Projected Carry, Health Factor & Equity"],
+  ["Hệ số sức khỏe (HF)", "Health Factor"],
+  ["Giá thanh lý", "Liq. Price"],
+  ["Giá thanh lý (USD)", "Liquidation Price"],
+  ["Đệm giảm giá an toàn", "Liquidation Buffer"],
+  ["Dòng tiền / tháng", "Monthly Carry"],
+  ["Dòng tiền tháng", "Monthly Carry"],
+  ["Vốn ròng", "Net Equity"],
+  ["Lợi nhuận ròng 30 ngày", "30d Net PnL"],
+  ["Lãi Staking Jito", "Jito Staking Yield"],
+  ["Chi phí lãi vay Kamino", "Kamino Borrow Interest"],
+  ["Lãi vay Kamino", "Kamino Borrow Cost"],
+  ["Tài sản thế chấp tách biệt", "Isolated Collateral"],
+  ["Tài sản thế chấp jitoSOL", "jitoSOL Collateral"],
+  ["Nợ vay USDC", "Borrowed USDC"],
+  ["Cảnh báo thanh lý (HF < 1.0)", "Liquidation Alert (HF < 1.0)"],
+  [
+    "Hệ số sức khỏe tài sản thế chấp xuống dưới 1.0 (LTV ≥ 82%) ở kịch bản sốc này — vị thế sẽ bị thanh lý.",
+    "Collateral Health Factor dropped below 1.0 (LTV >= 82%) under this shock — position gets liquidated.",
+  ],
+  [
+    "Health Factor tài sản thế chấp đã giảm dưới 1.0 (LTV >= 80%) ở kịch bản này — vị thế sẽ bị thanh lý.",
+    "Collateral Health Factor dropped below 1.0 (LTV >= 80%) under this shock — position gets liquidated.",
+  ],
+  [
+    "Hệ số sức khỏe tài sản thế chấp xuống dưới 1.0 ở kịch bản sốc này — vị thế Kamino có nguy cơ bị thanh lý.",
+    "Collateral Health Factor dropped below 1.0 under this shock — Kamino position faces liquidation.",
+  ],
+  ["Chênh lệch phí âm", "Negative Fee Carry"],
+  ["Dòng tiền phí âm", "Negative Fee Carry"],
+  [
+    "Chi phí lãi vay tích lũy vượt quá doanh thu phí LP.",
+    "Accrued borrow interest exceeds LP fee revenue.",
+  ],
+  [
+    "Lãi vay tích lũy đang vượt doanh thu phí LP.",
+    "Accrued borrow interest exceeds LP fee revenue.",
+  ],
+  ["Tỷ lệ LTV thế chấp (Ngưỡng thanh lý 82%)", "Collateral LTV Ratio (82% Liq. Threshold)"],
+  ["Tỷ lệ vay LTV thế chấp (Ngưỡng thanh lý 80%)", "Collateral LTV Ratio (80% Liq. Threshold)"],
+  ["Tỷ lệ LTV thế chấp (Ngưỡng thanh lý 80%)", "Collateral LTV Ratio (80% Liq. Threshold)"],
+  ["Tỷ lệ LTV thế chấp", "Collateral LTV Ratio"],
+  [
+    "Tính chặt trên tài sản thế chấp CLMM hiện hành (không cộng phí chưa thu)",
+    "Computed strictly against live CLMM collateral (excluding uncollected fees)",
+  ],
+  [
+    "Tính chặt theo giá trị tài sản thế chấp CLMM hiện tại (không cộng trước phí chưa thu)",
+    "Computed strictly against live CLMM collateral (excluding uncollected fees)",
+  ],
+  [
+    "Tính chặt theo tài sản thế chấp tách biệt jitoSOL (không gộp vị thế LP)",
+    "Computed strictly against isolated jitoSOL collateral (excluding LP position)",
+  ],
+  ["PnL ròng & Dòng tiền phí theo cú sốc giá", "Net PnL & Carry vs Price Shock"],
+  ["PnL ròng & Dòng tiền theo Sốc giá", "Net PnL & Carry vs Price Shock"],
+  ["Chênh lệch phí", "Fee Carry"],
+  ["Phí ròng (Carry)", "Fee Carry"],
+  ["Đường cong PnL chuỗi 4 bước vs Giữ SOL", "4-Step Chain Payoff vs Hold SOL"],
+  ["Giữ 100% SOL", "Hold 100% SOL"],
+  ["Ma trận sốc giá & Thanh lý", "Price Shock & Liquidation Matrix"],
+  ["Bảng sốc giá SOL (-30% → +40%)", "SOL Price Shock Matrix (-30% to +40%)"],
+  ["Giá", "Price"],
+  ["LTV", "LTV"],
+  ["IL LP (%)", "LP IL (%)"],
+  ["So với giữ SOL", "vs Hold SOL"],
+  ["Cấu trúc vốn vị thế (100%)", "Position Capital Structure (100%)"],
+  ["Cơ cấu vốn vị thế (100%)", "Position Capital Structure (100%)"],
+  ["Cơ cấu vốn vị thế", "Position Capital Structure"],
+  ["Nợ vay Kamino", "Borrowed Debt"],
+  ["Nợ vay", "Borrowed Debt"],
+  ["Phân bổ USDC vay (100%)", "Borrowed USDC Deployment (100%)"],
+  ["Phân bổ USDC vay", "Borrowed USDC Deployment"],
+  ["Động lực Lãi/Chi phí 30 ngày", "30d Yield & Cost Drivers"],
+  ["Phần SOL nạp LP Orca", "Orca LP SOL Leg"],
+  ["Phần USDC nạp LP Orca", "Orca LP USDC Leg"],
+  [
+    "Sử dụng công thức định giá tài sản thế chấp Uniswap V3 / Orca CLMM theo từng đoạn trên [Pa, Pb] với 0% phí ngoài khung, ngưỡng thanh lý 82% và lãi vay tích lũy.",
+    "Uses exact piecewise Uniswap V3 / Orca CLMM collateral valuation over [Pa, Pb] with 0% fees outside range, 82% liquidation threshold, and accrued borrow interest.",
+  ],
+  [
+    "Mô hình định giá CLMM Uniswap V3 / Orca từng đoạn trên [Pa, Pb] với 0% phí ngoài vùng, ngưỡng thanh lý 80% và lãi vay tích lũy.",
+    "Uses exact piecewise Uniswap V3 / Orca CLMM collateral valuation over [Pa, Pb] with 0% fees outside range, 80% liquidation threshold, and accrued borrow interest.",
+  ],
+
+  // DCA Dip Ladder fallback labels
+  ["Bậc thang DCA bắt đáy", "DCA Dip Ladder"],
+  ["Tổng ngân sách", "Total Budget"],
+  ["Số bậc DCA", "Ladder Rungs"],
+  ["Mức giảm sâu nhất", "Deepest Dip"],
+  ["Độ nghiêng bắt đáy", "Dip Weight Tilt"],
+  ["Mục tiêu chốt lời vs Spot", "Exit vs Spot"],
+  ["Tỷ lệ khớp bậc", "Ladder Filled"],
+  ["Tóm tắt thực thi bậc thang DCA", "Ladder Execution Summary"],
+  ["Giá vào trung bình", "Avg Entry"],
+  ["PnL dự phóng", "Projected PnL"],
+  ["ROI ròng", "Net ROI"],
+  ["Chiết khấu so với Spot", "Spot Discount"],
+  ["Số token mua được", "Tokens Bought"],
+  ["PnL (VND)", "PnL (VND)"],
+  ["Dưới điểm hòa vốn", "Below Breakeven"],
+  [
+    "Mục tiêu chốt lời đang thấp hơn giá vốn DCA bình quân.",
+    "Exit target sits below weighted DCA average entry.",
+  ],
+  ["Mức chiết khấu dưới giá Spot", "Discount Below Spot"],
+  [
+    "Độ nghiêng càng lớn giúp giá vốn trung bình càng thấp dưới giá Spot",
+    "Larger dip tilt pushes average entry deeper below live spot price",
+  ],
+  ["So sánh DCA Bậc thang vs Mua 1 lần", "DCA Ladder vs Lump-Sum Payoff"],
+  ["Hòa vốn", "Breakeven"],
+  ["PnL DCA Bậc thang", "DCA Ladder PnL"],
+  ["PnL Mua 1 lần", "Lump-Sum PnL"],
+  ["Ma trận mục tiêu chốt lời", "Exit Target Matrix"],
+  ["Mức tăng/giảm", "Exit Move"],
+  ["Giá chốt", "Exit Price"],
+  ["Tổng giá trị", "Total Value"],
+  ["ROI", "ROI"],
+  ["Phân bổ ngân sách (100%)", "Budget Allocation (100%)"],
+  ["Vốn đã giải ngân", "Deployed Capital"],
+  ["Tiền mặt dự phòng (USDC)", "Dry Powder (USDC)"],
+  [
+    "Tăng tỷ trọng ở các bậc giá sâu hơn khi độ nghiêng tăng; phần chưa giải ngân giữ bằng USDC.",
+    "Weights deeper rungs more heavily as Dip Weight Tilt increases; dry powder remains in USDC.",
+  ],
 ];
 
 const VI_TO_EN = new Map<string, string>(
@@ -203,6 +355,145 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Phẫu thuật\s+Ví Demo \$1K$/i, "Demo $1K Wallet Surgery")
       .replace(/^Phẫu thuật\s+(.+)$/i, "Surgery · $1")
       .replace(/^Phẫu thuật Ví\s*·\s*(.+)$/i, "Wallet Surgery · $1")
+      // Composable DeFi Chain dynamic templates (VI -> EN)
+      .replace(/^Chuỗi\s+(\d+)\s+bước\s*·\s*(.+)$/i, "$1-Step Chain · $2")
+      .replace(/^Chuỗi\s+(\d+)\s+bước$/i, "$1-Step Chain")
+      .replace(/^Chuỗi\s+(.+?)\.\.\.$/i, "$1 Chain...")
+      .replace(/^Chuỗi\s+(.+)$/i, "$1 Chain")
+      .replace(
+        /^Mô hình liên kết\s+(.+?)\s+cho\s+([A-Za-z0-9x]+):\s*tài sản thế chấp tách biệt,\s*thanh lý\s+([A-Za-z0-9]+)\s*&\s*phí CLMM V3 đồng bộ quy trình thực thi(?:\.\.\.)?$/i,
+        "Composable $1 model for $2: isolated collateral, $3 liquidation & V3 CLMM LP synced to execution pipeline"
+      )
+      .replace(
+        /^Tài sản thế chấp\s+([A-Za-z0-9x]+)\s+trên\s+([A-Za-z0-9]+)\s+được tách biệt hoàn toàn khỏi LP\s+([A-Za-z0-9]+);\s*phí LP về 0 khi giá ra ngoài khung và IL luôn <= 0 so với HODL\.?$/i,
+        "$1 collateral on $2 is strictly isolated from $3 LP; LP fee accrual drops to 0 out of range and V3 IL is always <= 0 vs HODL."
+      )
+      .replace(/^Số lượng\s+([A-Za-z0-9x]+)\s+ban đầu$/i, "Initial $1 Principal")
+      .replace(/^Lãi suất Stake\s+([A-Za-z0-9]+)\s*\(%\/năm\)$/i, "$1 Staking APY (%)")
+      .replace(/^Tỷ lệ vay LTV\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Borrow LTV (%)")
+      .replace(/^Lãi vay\s+([A-Za-z0-9x]+)\s+([A-Za-z0-9]+)\s*\(%\/năm\)$/i, "$2 $1 Borrow APR (%)")
+      .replace(/^Ngưỡng thanh lý\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Liquidation Threshold (%)")
+      .replace(
+        /^Tỷ lệ đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s*\(([A-Za-z0-9]+)\)$/i,
+        "$1 → $2 Swap Split ($3)"
+      )
+      .replace(/^Biên dưới LP\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 LP Lower Bound (%)")
+      .replace(/^Biên trên LP\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 LP Upper Bound (%)")
+      .replace(/^Khung giá LP\s+([A-Za-z0-9]+)\s*\(±%\)$/i, "$1 CLMM LP Range (±%)")
+      .replace(/^APR nền pool\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Pool Reference APR (%)")
+      .replace(/^Giá thanh lý\s+([A-Za-z0-9]+)$/i, "$1 Liquidation Price")
+      .replace(/^Tài sản thế chấp tách biệt\s*\(([A-Za-z0-9x]+)\)$/i, "Isolated $1 collateral")
+      .replace(/^Giá trị vị thế\s*\(([A-Za-z0-9x]+)\)$/i, "Position Value ($1)")
+      .replace(/^Health Factor\s*\(([A-Za-z0-9]+)\)$/i, "$1 Health Factor")
+      .replace(/^Cảnh báo rủi ro thanh lý\s+([A-Za-z0-9]+)$/i, "$1 Liquidation Risk Alert")
+      .replace(
+        /^Health Factor giảm xuống dưới ([\d.]+) ở kịch bản sốc này — hãy giảm LTV hoặc bổ sung\s+([A-Za-z0-9x]+)\s+thế chấp\.$/i,
+        "Health Factor dropped below $1 in this shock scenario — lower LTV or add $2 collateral."
+      )
+      .replace(/^Tỷ lệ LTV sau lãi vay\s*\(([A-Za-z0-9]+)\)$/i, "Accrued Collateral LTV ($1)")
+      .replace(
+        /^Thanh lý kích hoạt khi LTV chạm ngưỡng thanh lý của\s+([A-Za-z0-9]+)$/i,
+        "Liquidation triggers when LTV reaches the $1 liquidation threshold"
+      )
+      .replace(
+        /^Đường cong Lợi nhuận ròng:\s*Chuỗi liên kết vs Giữ\s+([A-Za-z0-9x]+)$/i,
+        "Net PnL Curve: Composable Chain vs Hold $1"
+      )
+      .replace(/^Biến động giá\s+([A-Za-z0-9x]+)$/i, "$1 Price Shock")
+      .replace(/^Chỉ giữ\s+([A-Za-z0-9x]+)$/i, "Hold $1 Only")
+      .replace(
+        /^Phân bổ vốn toàn chuỗi\s*\(([A-Za-z0-9x]+)\s+thế chấp\s*&\s*Vốn vay LP\s+([A-Za-z0-9]+)\)$/i,
+        "Full-Chain Capital Structure ($1 Collateral & $2 LP)"
+      )
+      .replace(/^Vốn chủ thế chấp ròng\s*\(([A-Za-z0-9]+)\)$/i, "Net Unencumbered Collateral ($1)")
+      .replace(
+        /^Vốn vay\s+([A-Za-z0-9x]+)\s+triển khai\s*\(([A-Za-z0-9]+)\s+LP\)$/i,
+        "Borrowed $1 Deployed ($2 LP)"
+      )
+      .replace(
+        /^Cơ cấu tài sản thế chấp\s*&\s*Nợ vay\s+([A-Za-z0-9]+)$/i,
+        "$1 Collateral & Debt Structure"
+      )
+      .replace(/^Vốn chủ ròng\s+([A-Za-z0-9]+)$/i, "$1 Net Equity")
+      .replace(/^Nợ vay\s+([A-Za-z0-9x]+)\s*\+\s*Lãi$/i, "$1 Debt + Interest")
+      .replace(
+        /^Bảng sốc giá\s+([A-Za-z0-9x]+)\s*\(([+-]?\d+(?:\.\d+)?)%\s*đến\s*([+-]?\d+(?:\.\d+)?)%\)$/i,
+        "$1 Price Shock Matrix ($2% to $3%)"
+      )
+      .replace(/^vs Giữ\s+([A-Za-z0-9x]+)$/i, "vs Hold $1")
+      // Composable DeFi Chain & Borrow Fallback Execution Step titles/subtitles (VI -> EN)
+      .replace(
+        /^Stake\s+([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)\s+nhận\s+([A-Za-z0-9x]+)$/i,
+        "Stake $1 via $2 for $3"
+      )
+      .replace(
+        /^Tích lũy lợi suất staking thanh khoản trên\s+([A-Za-z0-9]+)\s+cho toàn bộ lượng\s+([A-Za-z0-9x]+)\s+ban đầu$/i,
+        "Earn liquid staking yield on $1 across your entire $2 principal"
+      )
+      .replace(
+        /^Thế chấp\s+([A-Za-z0-9x]+)\s+trên\s+([A-Za-z0-9]+)\s+vay\s+([A-Za-z0-9x]+)$/i,
+        "Collateralize $1 on $2 & Borrow $3"
+      )
+      .replace(
+        /^Thế chấp tách biệt toàn bộ\s+([A-Za-z0-9x]+)\s+để vay\s+([A-Za-z0-9x]+)\s+theo tỷ lệ LTV trên thanh trượt$/i,
+        "Post isolated $1 collateral and draw $2 per your LTV slider"
+      )
+      .replace(
+        /^Đổi\s+([A-Za-z0-9x]+)\s+sang\s+([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)$/i,
+        "Swap $1 to $2 via $3"
+      )
+      .replace(
+        /^Hoán đổi phần\s+([A-Za-z0-9x]+)\s+vay được sang\s+([A-Za-z0-9x]+)\s+để chuẩn bị ghép cặp nạp LP$/i,
+        "Convert the chosen share of borrowed $1 into $2 for LP pairing"
+      )
+      .replace(
+        /^Nạp LP\s+([A-Za-z0-9x/]+)\s+trên\s+([A-Za-z0-9]+)$/i,
+        "Deposit $1 CLMM LP on $2"
+      )
+      .replace(
+        /^Ghép cặp\s+([A-Za-z0-9x]+)\s+và phần\s+([A-Za-z0-9x]+)\s+còn lại vào pool thanh khoản tập trung\s+([A-Za-z0-9]+)$/i,
+        "Pair $1 and remaining $2 into concentrated $3 liquidity"
+      )
+      .replace(
+        /^Mua tài sản thế chấp\s+([A-Za-z0-9x]+)\s+qua Jupiter v6$/i,
+        "Acquire $1 Collateral via Jupiter v6"
+      )
+      .replace(
+        /^Đổi USDC →\s*([A-Za-z0-9x]+)\s+theo vốn tự có trên thanh trượt$/i,
+        "Swap USDC → $1 matching your equity slider"
+      )
+      .replace(
+        /^Thế chấp\s+([A-Za-z0-9x]+)\s*&\s*vay USDC trên Kamino Lend$/i,
+        "Collateralize $1 & Borrow USDC on Kamino"
+      )
+      .replace(
+        /^Nạp\s+([A-Za-z0-9x]+)\s+thế chấp và vay USDC theo mức đòn bẩy đã chọn \(ngưỡng thanh lý (\d+(?:\.\d+)?)%\)$/i,
+        "Deposit $1 collateral and borrow USDC at selected leverage ($2% liq. threshold)"
+      )
+      .replace(
+        /^Mô phỏng dòng tiền CLMM V3\s+([A-Za-z0-9x/]+),\s*lãi vay Kamino,\s*Health Factor\s*&\s*giá thanh lý$/i,
+        "$1 exact V3 CLMM carry, borrow interest, Health Factor & liquidation simulator"
+      )
+      .replace(/^Phòng thí nghiệm Vay & Dòng tiền LP\s+([A-Za-z0-9x/]+)$/i, "$1 Borrow + LP Cashflow Lab")
+      .replace(/^Bậc thang DCA & Chốt lời\s+([A-Za-z0-9x/]+)$/i, "$1 DCA & Exit Ladder App")
+      .replace(
+        /^Mô phỏng dòng tiền CLMM V3, lãi vay, Health Factor & giá thanh lý\s+([A-Za-z0-9x/]+)$/i,
+        "$1 exact V3 CLMM carry, borrow interest, Health Factor & liquidation simulator"
+      )
+      .replace(
+        /^Kế hoạch rải lệnh bắt đáy DCA theo trọng số so với mua 1 lần\s+([A-Za-z0-9x/]+)$/i,
+        "$1 weighted dip-buying ladder vs lump-sum spot breakeven planner"
+      )
+      .replace(
+        /^Tỷ lệ LTV thế chấp \(Ngưỡng thanh lý (\d+(?:\.\d+)?)%\)$/i,
+        "Collateral LTV Ratio ($1% Liq. Threshold)"
+      )
+      .replace(/^Cảnh báo thanh lý \(HF < ([\d.]+)\)$/i, "Liquidation Alert (HF < $1)")
+      .replace(
+        /^Hệ số sức khỏe tài sản thế chấp xuống dưới ([\d.]+) \(LTV ≥ (\d+(?:\.\d+)?)%\) ở kịch bản sốc này — vị thế sẽ bị thanh lý\.$/i,
+        "Collateral Health Factor dropped below $1 (LTV >= $2%) under this shock — position gets liquidated."
+      )
+      .replace(/^So với giữ (\d+(?:\.\d+)?)\s+([A-Za-z0-9x]+)$/i, "vs Hold $1 $2")
       .replace(/^Danh mục\s+(\$[\d,.]+):\s*(.+)$/i, "Portfolio $1: $2")
       .replace(/^Danh mục\s+(.+)$/i, "Portfolio · $1")
       .replace(/^Chiến lược\s+([A-Za-z0-9x]+)$/i, "$1 Strategy Model")
@@ -273,6 +564,141 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^Surgery\s*·\s*(.+)$/i, "Phẫu thuật $1")
     .replace(/Demo \$1K Wallet/gi, "Ví Demo $1K")
     .replace(/^Wallet Surgery\s*·\s*(.+)$/i, "Phẫu thuật Ví · $1")
+    // Composable DeFi Chain dynamic templates (EN -> VI)
+    .replace(/^(\d+)-Step\s+Chain\s*·\s*(.+)$/i, "Chuỗi $1 bước · $2")
+    .replace(/^(\d+)-Step\s+Chain$/i, "Chuỗi $1 bước")
+    .replace(/^([A-Za-z0-9\s]+(?:→\s*[A-Za-z0-9\s]+)+)\s+Chain(?:\.\.\.)?$/i, "Chuỗi $1")
+    .replace(
+      /^Composable\s+(.+?)\s+model for\s+([A-Za-z0-9x]+):\s*isolated collateral,\s*([A-Za-z0-9]+)\s+liquidation\s*&\s*V3 CLMM LP synced to execution pipeline(?:\.\.\.)?$/i,
+      "Mô hình liên kết $1 cho $2: tài sản thế chấp tách biệt, thanh lý $3 & phí CLMM V3 đồng bộ quy trình thực thi"
+    )
+    .replace(
+      /^([A-Za-z0-9x]+)\s+collateral on\s+([A-Za-z0-9]+)\s+is strictly isolated from\s+([A-Za-z0-9]+)\s+LP;\s*LP fee accrual drops to 0 out of range and V3 IL is always <= 0 vs HODL\.?$/i,
+      "Tài sản thế chấp $1 trên $2 được tách biệt hoàn toàn khỏi LP $3; phí LP về 0 khi giá ra ngoài khung và IL luôn <= 0 so với HODL."
+    )
+    .replace(/^Initial\s+([A-Za-z0-9x]+)\s+Principal$/i, "Số lượng $1 ban đầu")
+    .replace(/^([A-Za-z0-9]+)\s+Staking APY \(%\)$/i, "Lãi suất Stake $1 (%/năm)")
+    .replace(/^([A-Za-z0-9]+)\s+Borrow LTV \(%\)$/i, "Tỷ lệ vay LTV $1 (%)")
+    .replace(/^([A-Za-z0-9]+)\s+([A-Za-z0-9x]+)\s+Borrow APR \(%\)$/i, "Lãi vay $2 $1 (%/năm)")
+    .replace(/^([A-Za-z0-9]+)\s+Liquidation Threshold \(%\)$/i, "Ngưỡng thanh lý $1 (%)")
+    .replace(
+      /^([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+Swap Split\s*\(([A-Za-z0-9]+)\)$/i,
+      "Tỷ lệ đổi $1 → $2 ($3)"
+    )
+    .replace(/^([A-Za-z0-9]+)\s+LP Lower Bound \(%\)$/i, "Biên dưới LP $1 (%)")
+    .replace(/^([A-Za-z0-9]+)\s+LP Upper Bound \(%\)$/i, "Biên trên LP $1 (%)")
+    .replace(/^([A-Za-z0-9]+)\s+CLMM LP Range \(±%\)$/i, "Khung giá LP $1 (±%)")
+    .replace(/^([A-Za-z0-9]+)\s+Pool Reference APR \(%\)$/i, "APR nền pool $1 (%)")
+    .replace(/^([A-Za-z0-9x]+)\s+Price Shock \(%\)$/i, "Biến động giá $1 (%)")
+    .replace(/^([A-Za-z0-9x]+)\s+Price Shock$/i, "Biến động giá $1")
+    .replace(/^([A-Za-z0-9]+)\s+Liquidation Price$/i, "Giá thanh lý $1")
+    .replace(/^Isolated\s+([A-Za-z0-9x]+)\s+collateral$/i, "Tài sản thế chấp tách biệt ($1)")
+    .replace(/^Position Value\s*\(([A-Za-z0-9x]+)\)$/i, "Giá trị vị thế ($1)")
+    .replace(/^([A-Za-z0-9]+)\s+Health Factor$/i, "Health Factor ($1)")
+    .replace(/^([A-Za-z0-9]+)\s+Liquidation Risk Alert$/i, "Cảnh báo rủi ro thanh lý $1")
+    .replace(
+      /^Health Factor dropped below ([\d.]+) in this shock scenario — lower LTV or add\s+([A-Za-z0-9x]+)\s+collateral\.$/i,
+      "Health Factor giảm xuống dưới $1 ở kịch bản sốc này — hãy giảm LTV hoặc bổ sung $2 thế chấp."
+    )
+    .replace(/^Accrued Collateral LTV\s*\(([A-Za-z0-9]+)\)$/i, "Tỷ lệ LTV sau lãi vay ($1)")
+    .replace(
+      /^Liquidation triggers when LTV reaches the\s+([A-Za-z0-9]+)\s+liquidation threshold$/i,
+      "Thanh lý kích hoạt khi LTV chạm ngưỡng thanh lý của $1"
+    )
+    .replace(
+      /^Net PnL Curve:\s*Composable Chain vs Hold\s+([A-Za-z0-9x]+)$/i,
+      "Đường cong Lợi nhuận ròng: Chuỗi liên kết vs Giữ $1"
+    )
+    .replace(/^Hold\s+([A-Za-z0-9x]+)\s+Only$/i, "Chỉ giữ $1")
+    .replace(
+      /^Full-Chain Capital Structure\s*\(([A-Za-z0-9x]+)\s+Collateral\s*&\s*([A-Za-z0-9]+)\s+LP\)$/i,
+      "Phân bổ vốn toàn chuỗi ($1 thế chấp & Vốn vay LP $2)"
+    )
+    .replace(/^Net Unencumbered Collateral\s*\(([A-Za-z0-9]+)\)$/i, "Vốn chủ thế chấp ròng ($1)")
+    .replace(
+      /^Borrowed\s+([A-Za-z0-9x]+)\s+Deployed\s*\(([A-Za-z0-9]+)\s+LP\)$/i,
+      "Vốn vay $1 triển khai ($2 LP)"
+    )
+    .replace(
+      /^([A-Za-z0-9]+)\s+Collateral\s*&\s*Debt Structure$/i,
+      "Cơ cấu tài sản thế chấp & Nợ vay $1"
+    )
+    .replace(/^([A-Za-z0-9]+)\s+Net Equity$/i, "Vốn chủ ròng $1")
+    .replace(/^([A-Za-z0-9x]+)\s+Debt\s*\+\s*Interest$/i, "Nợ vay $1 + Lãi")
+    .replace(
+      /^([A-Za-z0-9x]+)\s+Price Shock Matrix\s*\(([+-]?\d+(?:\.\d+)?)%\s*to\s*([+-]?\d+(?:\.\d+)?)%\)$/i,
+      "Bảng sốc giá $1 ($2% đến $3%)"
+    )
+    .replace(/^vs Hold\s+([A-Za-z0-9x]+)$/i, "vs Giữ $1")
+    // Composable DeFi Chain & Borrow Fallback Execution Step titles/subtitles (EN -> VI)
+    .replace(
+      /^Stake\s+([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)\s+for\s+([A-Za-z0-9x]+)$/i,
+      "Stake $1 qua $2 nhận $3"
+    )
+    .replace(
+      /^Earn liquid staking yield on\s+([A-Za-z0-9]+)\s+across your entire\s+([A-Za-z0-9x]+)\s+principal$/i,
+      "Tích lũy lợi suất staking thanh khoản trên $1 cho toàn bộ lượng $2 ban đầu"
+    )
+    .replace(
+      /^Collateralize\s+([A-Za-z0-9x]+)\s+on\s+([A-Za-z0-9]+)\s*&\s*Borrow\s+([A-Za-z0-9x]+)$/i,
+      "Thế chấp $1 trên $2 vay $3"
+    )
+    .replace(
+      /^Post isolated\s+([A-Za-z0-9x]+)\s+collateral and draw\s+([A-Za-z0-9x]+)\s+per your LTV slider$/i,
+      "Thế chấp tách biệt toàn bộ $1 để vay $2 theo tỷ lệ LTV trên thanh trượt"
+    )
+    .replace(
+      /^Swap\s+([A-Za-z0-9x]+)\s+to\s+([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)$/i,
+      "Đổi $1 sang $2 qua $3"
+    )
+    .replace(
+      /^Convert the chosen share of borrowed\s+([A-Za-z0-9x]+)\s+into\s+([A-Za-z0-9x]+)\s+for LP pairing$/i,
+      "Hoán đổi phần $1 vay được sang $2 để chuẩn bị ghép cặp nạp LP"
+    )
+    .replace(
+      /^Deposit\s+([A-Za-z0-9x/]+)\s+CLMM LP on\s+([A-Za-z0-9]+)$/i,
+      "Nạp LP $1 trên $2"
+    )
+    .replace(
+      /^Pair\s+([A-Za-z0-9x]+)\s+and remaining\s+([A-Za-z0-9x]+)\s+into concentrated\s+([A-Za-z0-9]+)\s+liquidity$/i,
+      "Ghép cặp $1 và phần $2 còn lại vào pool thanh khoản tập trung $3"
+    )
+    .replace(
+      /^Acquire\s+([A-Za-z0-9x]+)\s+Collateral via Jupiter v6$/i,
+      "Mua tài sản thế chấp $1 qua Jupiter v6"
+    )
+    .replace(
+      /^Swap USDC →\s*([A-Za-z0-9x]+)\s+matching your equity slider$/i,
+      "Đổi USDC → $1 theo vốn tự có trên thanh trượt"
+    )
+    .replace(
+      /^Collateralize\s+([A-Za-z0-9x]+)\s*&\s*Borrow USDC on Kamino$/i,
+      "Thế chấp $1 & vay USDC trên Kamino Lend"
+    )
+    .replace(
+      /^Deposit\s+([A-Za-z0-9x]+)\s+collateral and borrow USDC at selected leverage \((\d+(?:\.\d+)?)% liq\. threshold\)$/i,
+      "Nạp $1 thế chấp và vay USDC theo mức đòn bẩy đã chọn (ngưỡng thanh lý $2%)"
+    )
+    .replace(/^([A-Za-z0-9x/]+)\s+Borrow\s*\+\s*LP\s+Cashflow\s+Lab$/i, "Phòng thí nghiệm Vay & Dòng tiền LP $1")
+    .replace(/^([A-Za-z0-9x/]+)\s+DCA\s*&\s*Exit\s+Ladder\s+App$/i, "Bậc thang DCA & Chốt lời $1")
+    .replace(
+      /^([A-Za-z0-9x/]+)\s+exact V3 CLMM carry, borrow interest, Health Factor & liquidation simulator$/i,
+      "Mô phỏng dòng tiền CLMM V3, lãi vay, Health Factor & giá thanh lý $1"
+    )
+    .replace(
+      /^([A-Za-z0-9x/]+)\s+weighted dip-buying ladder vs lump-sum spot breakeven planner$/i,
+      "Kế hoạch rải lệnh bắt đáy DCA theo trọng số so với mua 1 lần $1"
+    )
+    .replace(
+      /^Collateral LTV Ratio \((\d+(?:\.\d+)?)% Liq\. Threshold\)$/i,
+      "Tỷ lệ LTV thế chấp (Ngưỡng thanh lý $1%)"
+    )
+    .replace(/^Liquidation Alert \(HF < ([\d.]+)\)$/i, "Cảnh báo thanh lý (HF < $1)")
+    .replace(
+      /^Collateral Health Factor dropped below ([\d.]+) \(LTV >= (\d+(?:\.\d+)?)%\) under this shock — position gets liquidated\.$/i,
+      "Hệ số sức khỏe tài sản thế chấp xuống dưới $1 (LTV ≥ $2%) ở kịch bản sốc này — vị thế sẽ bị thanh lý."
+    )
+    .replace(/^vs Hold (\d+(?:\.\d+)?)\s+([A-Za-z0-9x]+)$/i, "So với giữ $1 $2")
     .replace(/^Portfolio\s+(\$[\d,.]+):\s*(.+)$/i, "Danh mục $1: $2")
     .replace(/^([A-Za-z0-9x]+)\s+Strategy Model$/i, "Chiến lược $1")
     .replace(/^([A-Z0-9x]+)\s+Pre-Trade Verdict$/i, "Phán quyết nhanh $1")

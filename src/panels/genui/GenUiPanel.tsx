@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import {
   ArrowRight,
   GitBranch,
+  Lock,
+  Radio,
   SlidersHorizontal,
   Sparkles,
   Workflow,
@@ -65,6 +67,19 @@ export interface GenUiPanelProps {
   headerActions?: React.ReactNode;
 }
 
+function formatCompactUsdTag(amountUsd: number): string {
+  const abs = Math.abs(amountUsd);
+  if (abs >= 1_000_000) {
+    return `$${(amountUsd / 1_000_000).toFixed(1)}M`;
+  }
+  if (abs >= 1_000) {
+    const k = amountUsd / 1_000;
+    const isWholeK = Math.abs(k - Math.round(k)) < 0.05;
+    return `$${isWholeK ? Math.round(k) : k.toFixed(1)}K`;
+  }
+  return `$${Math.round(amountUsd).toLocaleString("en-US")}`;
+}
+
 function shortProtocolStepTag(
   protocol: ExecutionProtocol,
   outputSymbol: string,
@@ -74,9 +89,18 @@ function shortProtocolStepTag(
   upperRangePct: number | undefined,
   actionKind: string | undefined,
   inputSymbol: string,
-  isVi: boolean
+  isVi: boolean,
+  tokenAmountUi?: number,
+  tokenAmountUnit?: string
 ): string {
-  const amt = `$${Math.round(amountUsd).toLocaleString("en-US")}`;
+  const amt = formatCompactUsdTag(amountUsd);
+  const safeOut =
+    (protocol === "kamino" || protocol === "jito") &&
+    outputSymbol.trim().toUpperCase() === inputSymbol.trim().toUpperCase()
+      ? protocol === "jito"
+        ? "jitoSOL"
+        : "USDC"
+      : outputSymbol;
   const rangeTag =
     lowerRangePct !== undefined &&
     upperRangePct !== undefined &&
@@ -90,8 +114,8 @@ function shortProtocolStepTag(
       return isVi ? `Kiểm toán ${outputSymbol}` : `Audit ${outputSymbol}`;
     case "jupiter":
       return actionKind === "sell"
-        ? `${isVi ? "Bán" : "Sell"} ${amt} ${inputSymbol}`
-        : `${isVi ? "Mua" : "Swap"} ${amt} ${outputSymbol}`;
+        ? `${isVi ? "Bán" : "Sell"} ${amt} ${inputSymbol}→${outputSymbol}`
+        : `${isVi ? "Đổi" : "Swap"} ${amt} ${inputSymbol}→${outputSymbol}`;
     case "orca":
       return `LP Orca ${rangeTag}`;
     case "raydium":
@@ -99,9 +123,17 @@ function shortProtocolStepTag(
     case "meteora":
       return `LP Meteora ${rangeTag}`;
     case "kamino":
-      return `Kamino ${amt}`;
+      return isVi
+        ? `Kamino vay ${amt} ${safeOut}`
+        : `Kamino borrow ${amt} ${safeOut}`;
     case "jito":
-      return isVi ? `Staking ${amt} JitoSOL` : `Stake ${amt} JitoSOL`;
+      if (tokenAmountUi && tokenAmountUi > 0 && tokenAmountUnit) {
+        const qtyStr = tokenAmountUi.toLocaleString("en-US", {
+          maximumFractionDigits: 2,
+        });
+        return `Stake ${qtyStr} ${tokenAmountUnit}→${safeOut}`;
+      }
+      return isVi ? `Stake ${amt} ${safeOut}` : `Stake ${amt} ${safeOut}`;
     case "reserve":
       return isVi ? `Giữ ${amt} ${outputSymbol}` : `Hold ${amt} ${outputSymbol}`;
   }
@@ -131,13 +163,14 @@ export function GenUiPanel({
   const [activeStage, setActiveStage] = useState<"analyze" | "execute">(
     "analyze"
   );
+  const [useLiveSpot, setUseLiveSpot] = useState(false);
 
   const strategyRuns = useWorkbenchStore((s) => s.strategyRuns);
   const allPools = useWorkbenchStore((s) => s.pools);
 
   const baseSpec = useMemo(
-    () => spec ?? buildLeverageLpCashflowFallbackSpec(pool),
-    [spec, pool]
+    () => spec ?? buildLeverageLpCashflowFallbackSpec(pool, isVi),
+    [spec, pool, isVi]
   );
   const effectiveSpec = useMemo(
     () => localizeGenUiSpecForLocale(baseSpec, locale),
@@ -148,14 +181,58 @@ export function GenUiPanel({
     [title, locale]
   );
 
+  // Lock initial entrySpotPrice snapshot per Micro-App instance so Stage 1 KPIs match
+  // the AI chat summary with $0.00 drift until the trader explicitly opts into Live ticks.
   const liveTick = useLiveMintTick(pool?.baseMint ?? null);
+  const specEvaluatedSpot =
+    typeof baseSpec.evaluatedSpotPriceUsd === "number" &&
+    Number.isFinite(baseSpec.evaluatedSpotPriceUsd) &&
+    baseSpec.evaluatedSpotPriceUsd > 0
+      ? baseSpec.evaluatedSpotPriceUsd
+      : null;
+  const liveTickSpot =
+    liveTick.priceUsd !== null &&
+    Number.isFinite(liveTick.priceUsd) &&
+    liveTick.priceUsd > 0
+      ? liveTick.priceUsd
+      : null;
+  const poolSpot =
+    pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0
+      ? pool.priceUsd
+      : null;
+  const preferredSnapshotSpot = specEvaluatedSpot ?? liveTickSpot ?? poolSpot;
+  const snapshotKey = `${node?.id ?? "inline"}::${pool?.address ?? ""}::${spec?.mathAudit?.verifiedAt ?? ""}::${specEvaluatedSpot ?? ""}`;
+  const [lockedSpot, setLockedSpot] = useState<{
+    key: string;
+    priceUsd: number | null;
+  }>(() => ({
+    key: snapshotKey,
+    priceUsd: preferredSnapshotSpot,
+  }));
+
+  if (
+    lockedSpot.key !== snapshotKey ||
+    (lockedSpot.priceUsd === null && preferredSnapshotSpot !== null)
+  ) {
+    setLockedSpot({ key: snapshotKey, priceUsd: preferredSnapshotSpot });
+  }
+
+  const effectiveLockedPrice =
+    specEvaluatedSpot ??
+    (lockedSpot.key === snapshotKey && lockedSpot.priceUsd !== null
+      ? lockedSpot.priceUsd
+      : preferredSnapshotSpot);
+
   const livePool = useMemo(() => {
     if (!pool) return null;
-    if (liveTick.priceUsd !== null && liveTick.priceUsd > 0) {
-      return { ...pool, priceUsd: liveTick.priceUsd };
+    if (useLiveSpot && liveTickSpot !== null) {
+      return { ...pool, priceUsd: liveTickSpot };
+    }
+    if (effectiveLockedPrice !== null && effectiveLockedPrice > 0) {
+      return { ...pool, priceUsd: effectiveLockedPrice };
     }
     return pool;
-  }, [pool, liveTick.priceUsd]);
+  }, [pool, useLiveSpot, liveTickSpot, effectiveLockedPrice]);
 
   const evaluatedComputed = useMemo(() => {
     const marketCtx = buildGenUiMarketContext(livePool);
@@ -293,7 +370,9 @@ export function GenUiPanel({
                     live.upperRangePct,
                     step.actionKind,
                     step.inputSymbol,
-                    isVi
+                    isVi,
+                    live.tokenAmountUi ?? step.tokenAmountUi,
+                    live.tokenAmountUnit ?? step.tokenAmountUnit
                   )}
                 </span>
               </span>
@@ -437,10 +516,49 @@ export function GenUiPanel({
           </div>
 
           {livePool && (
-            <span className="hidden shrink-0 rounded-[3px] border border-border bg-surface-2 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300 @5xl:inline-block">
-              {livePool.baseSymbol}/{livePool.quoteSymbol}{" "}
-              {formatTokenPrice(livePool.priceUsd)}
-            </span>
+            <div className="hidden shrink-0 items-center gap-1 @5xl:inline-flex">
+              <span
+                data-testid="genui-spot-readout"
+                className="rounded-[3px] border border-border bg-surface-2 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300"
+              >
+                {livePool.baseSymbol}/{livePool.quoteSymbol}{" "}
+                {formatTokenPrice(livePool.priceUsd)}
+              </span>
+              <button
+                type="button"
+                data-testid="genui-live-spot-toggle"
+                aria-pressed={useLiveSpot}
+                onClick={() => setUseLiveSpot((prev) => !prev)}
+                title={
+                  useLiveSpot
+                    ? t(
+                        "Đang cập nhật theo giá trực tiếp mỗi giây · Bấm để khóa giá theo báo cáo AI",
+                        "Streaming live 1s ticks · Click to lock to analysis snapshot price"
+                      )
+                    : t(
+                        "Đang khóa giá tại thời điểm phân tích (khớp báo cáo AI) · Bấm để bật cập nhật Live",
+                        "Locked to analysis snapshot price (matches AI summary) · Click to enable Live ticks"
+                      )
+                }
+                className={`nodrag nopan inline-flex h-[22px] items-center gap-1 rounded-[3px] border px-1.5 font-mono text-[10px] font-medium transition-colors ${
+                  useLiveSpot
+                    ? "border-up/40 bg-up/12 text-up hover:bg-up/20"
+                    : "border-border bg-surface-2 text-zinc-400 hover:border-border-focus hover:text-zinc-200"
+                }`}
+              >
+                {useLiveSpot ? (
+                  <>
+                    <Radio className="h-2.5 w-2.5 animate-pulse" aria-hidden="true" />
+                    <span>Live</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                    <span>{t("Khóa giá", "Snapshot")}</span>
+                  </>
+                )}
+              </button>
+            </div>
           )}
         </div>
 

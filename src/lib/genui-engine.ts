@@ -506,6 +506,16 @@ export type GenUiExecutionStepAction = z.infer<
   typeof GenUiExecutionStepActionSchema
 >;
 
+export const GenUiExecutionStepFundingSourceSchema = z.enum([
+  "wallet",
+  "prior-step",
+  "borrowed",
+  "lp-prep",
+]);
+export type GenUiExecutionStepFundingSource = z.infer<
+  typeof GenUiExecutionStepFundingSourceSchema
+>;
+
 export const GenUiExecutionStepSpecSchema = z.object({
   id: z.string().min(1).max(60),
   protocol: GenUiExecutionStepProtocolSchema,
@@ -520,6 +530,14 @@ export const GenUiExecutionStepSpecSchema = z.object({
   conditionFormula: z.string().max(300).optional(),
   feedsLpStepId: z.string().max(60).optional(),
   fundedByPriorSell: z.boolean().optional(),
+  fundingSource: GenUiExecutionStepFundingSourceSchema.optional(),
+  dependsOnStepId: z.string().max(60).optional(),
+  tokenAmountFormula: z.string().max(500).optional(),
+  tokenAmountUnit: z.string().max(20).optional(),
+  collateralAmountFormula: z.string().max(500).optional(),
+  collateralSymbol: z.string().max(20).optional(),
+  secondaryInputSymbol: z.string().max(20).optional(),
+  secondaryInputMint: z.string().max(64).optional(),
   inputMint: z.string().max(64).optional(),
   outputMint: z.string().max(64).optional(),
   poolAddress: z.string().max(80).optional(),
@@ -528,6 +546,17 @@ export const GenUiExecutionStepSpecSchema = z.object({
 export type GenUiExecutionStepSpec = z.infer<
   typeof GenUiExecutionStepSpecSchema
 >;
+
+export const GenUiSemanticFidelitySchema = z.object({
+  status: z.enum(["exact", "partial", "mismatch"]),
+  checksPassed: z.number().int().min(0),
+  checksTotal: z.number().int().min(1),
+  missingProtocols: z.array(z.string()),
+  missingParams: z.array(z.string()),
+  missingDeliverables: z.array(z.string()),
+  issues: z.array(z.string()),
+});
+export type GenUiSemanticFidelity = z.infer<typeof GenUiSemanticFidelitySchema>;
 
 export const GenUiMathAuditSchema = z.object({
   verified: z.boolean(),
@@ -539,6 +568,7 @@ export const GenUiMathAuditSchema = z.object({
   repairs: z.array(z.string()).optional(),
   engine: z.literal("ast-boundary-verifier-v1"),
   verifiedAt: z.number().finite(),
+  semanticFidelity: GenUiSemanticFidelitySchema.optional(),
 });
 export type GenUiMathAudit = z.infer<typeof GenUiMathAuditSchema>;
 
@@ -553,6 +583,7 @@ export const GenUiAppSpecSchema = z.object({
   notes: z.string().max(300).optional(),
   swapTargetSymbol: z.string().min(1).max(20).optional(),
   swapTargetPoolAddress: z.string().min(1).max(80).optional(),
+  evaluatedSpotPriceUsd: z.number().finite().positive().optional(),
   mathAudit: GenUiMathAuditSchema.optional(),
 });
 export type GenUiAppSpec = z.infer<typeof GenUiAppSpecSchema>;
@@ -963,6 +994,22 @@ const EXEC_ACTION_ALIASES: Record<string, GenUiExecutionStepAction> = {
   reserve: "hold",
 };
 
+const EXEC_FUNDING_SOURCE_ALIASES: Record<string, GenUiExecutionStepFundingSource> = {
+  wallet: "wallet",
+  equity: "wallet",
+  principal: "wallet",
+  "prior-step": "prior-step",
+  prior_step: "prior-step",
+  prior: "prior-step",
+  chained: "prior-step",
+  borrowed: "borrowed",
+  borrow: "borrowed",
+  debt: "borrowed",
+  "lp-prep": "lp-prep",
+  lp_prep: "lp-prep",
+  prep: "lp-prep",
+};
+
 function normalizeExecutionStep(
   raw: unknown,
   idx: number,
@@ -1006,11 +1053,18 @@ function normalizeExecutionStep(
 
   // All spot token swaps execute via Jupiter v6 (which routes across Orca/Raydium/Meteora liquidity);
   // keep DEX protocols strictly for 2-asset LP deposits, and self-swap USDC->USDC as reserve/hold!
-  const inSymNorm = str(raw.inputSymbol, "USDC").slice(0, 20);
-  const outSymNorm = str(
-    raw.outputSymbol,
-    action === "hold" ? inSymNorm : "SOL",
-  ).slice(0, 20);
+  const defaultInSym =
+    action === "borrow" ? "jitoSOL" : action === "stake" ? "SOL" : "USDC";
+  const inSymNorm = str(raw.inputSymbol, defaultInSym).slice(0, 20);
+  const defaultOutSym =
+    action === "hold"
+      ? inSymNorm
+      : action === "borrow"
+        ? "USDC"
+        : protocol === "jito" && action === "stake"
+          ? "jitoSOL"
+          : "SOL";
+  const outSymNorm = str(raw.outputSymbol, defaultOutSym).slice(0, 20);
   const effectiveProtocol: GenUiExecutionStepProtocol =
     action === "hold"
       ? "reserve"
@@ -1035,6 +1089,21 @@ function normalizeExecutionStep(
     str(raw.conditionFormula ?? raw.enabledFormula).slice(0, 300) || undefined;
   const feedsLpStepId = str(raw.feedsLpStepId).slice(0, 60) || undefined;
   const fundedByPriorSell = raw.fundedByPriorSell === true ? true : undefined;
+  const rawFunding = str(raw.fundingSource).toLowerCase();
+  const fundingSource: GenUiExecutionStepFundingSource | undefined =
+    EXEC_FUNDING_SOURCE_ALIASES[rawFunding] ??
+    (feedsLpStepId ? "lp-prep" : undefined);
+  const dependsOnStepId = str(raw.dependsOnStepId).slice(0, 60) || undefined;
+  const tokenAmountFormula =
+    str(raw.tokenAmountFormula ?? raw.inputQtyFormula).slice(0, 500) || undefined;
+  const tokenAmountUnit = str(raw.tokenAmountUnit).slice(0, 20) || undefined;
+  const collateralAmountFormula =
+    str(raw.collateralAmountFormula).slice(0, 500) || undefined;
+  const collateralSymbol = str(raw.collateralSymbol).slice(0, 20) || undefined;
+  const secondaryInputSymbol =
+    str(raw.secondaryInputSymbol).slice(0, 20) || undefined;
+  const secondaryInputMint =
+    str(raw.secondaryInputMint).slice(0, 64) || undefined;
   const slippageRaw = optNum(raw.slippageBps);
   const slippageBps =
     slippageRaw !== undefined
@@ -1055,6 +1124,14 @@ function normalizeExecutionStep(
     ...(conditionFormula ? { conditionFormula } : {}),
     ...(feedsLpStepId ? { feedsLpStepId } : {}),
     ...(fundedByPriorSell ? { fundedByPriorSell } : {}),
+    ...(fundingSource ? { fundingSource } : {}),
+    ...(dependsOnStepId ? { dependsOnStepId } : {}),
+    ...(tokenAmountFormula ? { tokenAmountFormula } : {}),
+    ...(tokenAmountUnit ? { tokenAmountUnit } : {}),
+    ...(collateralAmountFormula ? { collateralAmountFormula } : {}),
+    ...(collateralSymbol ? { collateralSymbol } : {}),
+    ...(secondaryInputSymbol ? { secondaryInputSymbol } : {}),
+    ...(secondaryInputMint ? { secondaryInputMint } : {}),
     ...(str(raw.inputMint) ? { inputMint: str(raw.inputMint).slice(0, 64) } : {}),
     ...(str(raw.outputMint) ? { outputMint: str(raw.outputMint).slice(0, 64) } : {}),
     ...(str(raw.poolAddress) ? { poolAddress: str(raw.poolAddress).slice(0, 80) } : {}),
@@ -1121,6 +1198,11 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     : undefined;
   const parsedAudit =
     raw.mathAudit !== undefined ? GenUiMathAuditSchema.safeParse(raw.mathAudit) : null;
+  const evaluatedSpotPriceUsdRaw = optNum(raw.evaluatedSpotPriceUsd);
+  const evaluatedSpotPriceUsd =
+    evaluatedSpotPriceUsdRaw !== undefined && evaluatedSpotPriceUsdRaw > 0
+      ? evaluatedSpotPriceUsdRaw
+      : undefined;
   const parsed = GenUiAppSpecSchema.safeParse({
     version: "1.0",
     badge: str(raw.badge, "Dynamic Micro-App").slice(0, 60),
@@ -1132,6 +1214,7 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     notes: str(raw.notes).slice(0, 300) || undefined,
     swapTargetSymbol: str(raw.swapTargetSymbol).slice(0, 20) || undefined,
     swapTargetPoolAddress: str(raw.swapTargetPoolAddress).slice(0, 80) || undefined,
+    ...(evaluatedSpotPriceUsd !== undefined ? { evaluatedSpotPriceUsd } : {}),
     ...(parsedAudit?.success ? { mathAudit: parsedAudit.data } : {}),
   });
   return parsed.success ? parsed.data : null;
@@ -1305,6 +1388,14 @@ export interface EvaluatedExecutionStep {
   active: boolean;
   feedsLpStepId?: string;
   fundedByPriorSell?: boolean;
+  fundingSource?: GenUiExecutionStepFundingSource;
+  dependsOnStepId?: string;
+  tokenAmountUi?: number;
+  tokenAmountUnit?: string;
+  collateralAmountUsd?: number;
+  collateralSymbol?: string;
+  secondaryInputSymbol?: string;
+  secondaryInputMint?: string;
   inputMint?: string;
   outputMint?: string;
   poolAddress?: string;
@@ -1507,6 +1598,20 @@ export function evaluateGenUiApp(
     (step) => {
       const rawAmt = ev(`exec.${step.id}.amount`, step.amountFormula, scope);
       const amountUsd = Math.max(0, Math.round(rawAmt * 100) / 100);
+      const tokenAmountUi = step.tokenAmountFormula
+        ? Math.max(
+            0,
+            Math.round(ev(`exec.${step.id}.tokenAmount`, step.tokenAmountFormula, scope) * 10_000) /
+              10_000,
+          )
+        : undefined;
+      const collateralAmountUsd = step.collateralAmountFormula
+        ? Math.max(
+            0,
+            Math.round(ev(`exec.${step.id}.collateralAmount`, step.collateralAmountFormula, scope) * 100) /
+              100,
+          )
+        : undefined;
       const rangeLowPct = step.rangeLowFormula
         ? Math.round(Math.abs(ev(`exec.${step.id}.rangeLow`, step.rangeLowFormula, scope)) * 100) / 100
         : undefined;
@@ -1531,6 +1636,14 @@ export function evaluateGenUiApp(
         active,
         ...(step.feedsLpStepId ? { feedsLpStepId: step.feedsLpStepId } : {}),
         ...(step.fundedByPriorSell ? { fundedByPriorSell: true } : {}),
+        ...(step.fundingSource ? { fundingSource: step.fundingSource } : {}),
+        ...(step.dependsOnStepId ? { dependsOnStepId: step.dependsOnStepId } : {}),
+        ...(tokenAmountUi !== undefined ? { tokenAmountUi } : {}),
+        ...(step.tokenAmountUnit ? { tokenAmountUnit: step.tokenAmountUnit } : {}),
+        ...(collateralAmountUsd !== undefined ? { collateralAmountUsd } : {}),
+        ...(step.collateralSymbol ? { collateralSymbol: step.collateralSymbol } : {}),
+        ...(step.secondaryInputSymbol ? { secondaryInputSymbol: step.secondaryInputSymbol } : {}),
+        ...(step.secondaryInputMint ? { secondaryInputMint: step.secondaryInputMint } : {}),
         ...(step.inputMint ? { inputMint: step.inputMint } : {}),
         ...(step.outputMint ? { outputMint: step.outputMint } : {}),
         ...(step.poolAddress ? { poolAddress: step.poolAddress } : {}),
@@ -1551,19 +1664,27 @@ export function evaluateGenUiApp(
 
 // 4. Built-in Fallback Micro-App Specs
 
-export function buildLeverageLpCashflowFallbackSpec(pool: SolanaPool | null): GenUiAppSpec {
-  const pair = pool ? `${pool.baseSymbol}/${pool.quoteSymbol}` : "SOL/USDC";
+export function buildLeverageLpCashflowFallbackSpec(
+  pool: SolanaPool | null,
+  isVi = false,
+): GenUiAppSpec {
+  const baseSym = pool?.baseSymbol?.trim() || "SOL";
+  const quoteSym = pool?.quoteSymbol?.trim() || "USDC";
+  const collateralSym = baseSym.toUpperCase() === "USDC" ? "SOL" : baseSym;
+  const pair = `${baseSym}/${quoteSym}`;
   return {
     version: "1.0",
-    badge: "Leveraged CLMM LP & Kamino",
-    subtitle: `${pair} exact V3 CLMM carry, borrow interest, Health Factor & liquidation simulator`,
+    badge: isVi ? "LP Đòn Bẩy & Vay Kamino" : "Leveraged CLMM LP & Kamino",
+    subtitle: isVi
+      ? `Mô phỏng dòng tiền CLMM V3 ${pair}, lãi vay Kamino, Health Factor & giá thanh lý`
+      : `${pair} exact V3 CLMM carry, borrow interest, Health Factor & liquidation simulator`,
     inputs: [
-      { key: "equityUsd", label: "Own Equity", kind: "slider", min: 500, max: 100_000, step: 500, defaultValue: 5_000, unit: "$" },
-      { key: "leverage", label: "Leverage", kind: "slider", min: 1, max: 5, step: 0.25, defaultValue: 2, unit: "x" },
-      { key: "rangePct", label: "CLMM Range ±%", kind: "slider", min: 5, max: 60, step: 5, defaultValue: 20, unit: "%" },
-      { key: "borrowAprPct", label: "Borrow APR", kind: "slider", min: 0, max: 40, step: 0.5, defaultValue: 9.5, unit: "%" },
-      { key: "priceMovePct", label: "Price Shock", kind: "slider", min: -60, max: 100, step: 5, defaultValue: 0, unit: "%" },
-      { key: "holdDays", label: "Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: 30, unit: "d" },
+      { key: "equityUsd", label: isVi ? "Vốn tự có ($)" : "Own Equity", kind: "slider", min: 500, max: 100_000, step: 500, defaultValue: 5_000, unit: "$" },
+      { key: "leverage", label: isVi ? "Đòn bẩy" : "Leverage", kind: "slider", min: 1, max: 5, step: 0.25, defaultValue: 2, unit: "x" },
+      { key: "rangePct", label: isVi ? "Biên khung LP (±%)" : "CLMM Range ±%", kind: "slider", min: 5, max: 60, step: 5, defaultValue: 20, unit: "%" },
+      { key: "borrowAprPct", label: isVi ? "Lãi suất vay APR" : "Borrow APR", kind: "slider", min: 0, max: 40, step: 0.5, defaultValue: 9.5, unit: "%" },
+      { key: "priceMovePct", label: isVi ? "Biến động giá (%)" : "Price Shock", kind: "slider", min: -60, max: 100, step: 5, defaultValue: 0, unit: "%" },
+      { key: "holdDays", label: isVi ? "Kỳ hạn mô phỏng" : "Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: 30, unit: isVi ? "ngày" : "d" },
     ],
     computed: [
       { key: "totalPositionUsd", formula: "equityUsd * leverage" },
@@ -1588,10 +1709,10 @@ export function buildLeverageLpCashflowFallbackSpec(pool: SolanaPool | null): Ge
       { key: "totalDebtUsd", formula: "debtUsd + borrowCostUsd" },
       // Strict Kamino/DeFi collateral LTV & Health Factor (NEVER pad collateral with unearned future fees!)
       { key: "ltvPct", formula: "clamp(pct(totalDebtUsd, max(lpAssetValueUsd, 1)), 0, 150)" },
-      { key: "healthFactor", formula: "if(totalDebtUsd > 0.01, safeDiv(lpAssetValueUsd * 0.82, totalDebtUsd), 99)" },
+      { key: "healthFactor", formula: "if(totalDebtUsd > 0.01, safeDiv(lpAssetValueUsd * 0.80, totalDebtUsd), 99)" },
       // Exact base-asset liquidation price below range (where LP is 100% base asset = liqL*(1/sqrtPa - 1/sqrtPb))
       { key: "baseAtPa", formula: "max(liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)), 0.000001)" },
-      { key: "liquidationPrice", formula: "if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, baseAtPa * 0.82), 0)" },
+      { key: "liquidationPrice", formula: "if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, baseAtPa * 0.80), 0)" },
       { key: "netEquityUsd", formula: "lpAssetValueUsd + grossFeesUsd - totalDebtUsd" },
       { key: "netPnlUsd", formula: "netEquityUsd - equityUsd" },
       { key: "netRoiPct", formula: "pct(netPnlUsd, equityUsd)" },
@@ -1600,58 +1721,134 @@ export function buildLeverageLpCashflowFallbackSpec(pool: SolanaPool | null): Ge
     ],
     widgets: [
       {
-        type: "kpi-grid", title: "Projected Carry, Health Factor & Equity",
+        type: "kpi-grid",
+        title: isVi ? "Dự phóng Dòng tiền, Health Factor & Vốn ròng" : "Projected Carry, Health Factor & Equity",
         items: [
-          { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: isVi ? "PnL ròng" : "Net PnL", formula: "netPnlUsd", format: "usd_signed", positiveWhen: "gt0" },
           { label: "Health Factor", formula: "healthFactor", format: "number", positiveWhen: "gt0" },
-          { label: "Liq. Price", formula: "liquidationPrice", format: "price", positiveWhen: "neutral" },
-          { label: "Monthly Carry", formula: "monthlyCashflowUsd", format: "usd_signed", positiveWhen: "gt0" },
-          { label: "Effective APR", formula: "effectiveFeeApr", format: "pct", positiveWhen: "gt0" },
-          { label: "Net Equity", formula: "netEquityUsd", format: "usd", positiveWhen: "gt0" },
+          { label: isVi ? "Giá thanh lý" : "Liq. Price", formula: "liquidationPrice", format: "price", positiveWhen: "neutral" },
+          { label: isVi ? "Dòng tiền / tháng" : "Monthly Carry", formula: "monthlyCashflowUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: isVi ? "APR hiệu dụng" : "Effective APR", formula: "effectiveFeeApr", format: "pct", positiveWhen: "gt0" },
+          { label: isVi ? "Vốn ròng" : "Net Equity", formula: "netEquityUsd", format: "usd", positiveWhen: "gt0" },
         ],
       },
       {
-        type: "alert", conditionFormula: "healthFactor < 1 || ltvPct >= 82 || netEquityUsd <= 0", severity: "danger",
-        title: "Liquidation Alert (HF < 1.0)", message: "Collateral Health Factor dropped below 1.0 (LTV >= 82%) under this shock — position gets liquidated.",
-        metricFormula: "healthFactor", metricFormat: "number",
+        type: "alert",
+        conditionFormula: "healthFactor < 1 || ltvPct >= 80 || netEquityUsd <= 0",
+        severity: "danger",
+        title: isVi ? "Cảnh báo thanh lý (HF < 1.0)" : "Liquidation Alert (HF < 1.0)",
+        message: isVi
+          ? "Health Factor tài sản thế chấp đã giảm dưới 1.0 (LTV >= 80%) ở kịch bản này — vị thế sẽ bị thanh lý."
+          : "Collateral Health Factor dropped below 1.0 (LTV >= 80%) under this shock — position gets liquidated.",
+        metricFormula: "healthFactor",
+        metricFormat: "number",
       },
       {
-        type: "alert", conditionFormula: "borrowCostUsd > grossFeesUsd", severity: "warning",
-        title: "Negative Fee Carry", message: "Accrued borrow interest exceeds LP fee revenue.",
-        metricFormula: "grossFeesUsd - borrowCostUsd", metricFormat: "usd_signed",
+        type: "alert",
+        conditionFormula: "borrowCostUsd > grossFeesUsd",
+        severity: "warning",
+        title: isVi ? "Chênh lệch phí âm" : "Negative Fee Carry",
+        message: isVi
+          ? "Chi phí lãi vay tích lũy vượt quá doanh thu phí LP."
+          : "Accrued borrow interest exceeds LP fee revenue.",
+        metricFormula: "grossFeesUsd - borrowCostUsd",
+        metricFormat: "usd_signed",
       },
       {
-        type: "gauge", label: "Collateral LTV Ratio (82% Liq. Threshold)", valueFormula: "ltvPct", min: 0, max: 100,
-        warnAt: 65, dangerAt: 82, format: "pct", caption: "Computed strictly against live CLMM collateral (excluding uncollected fees)",
+        type: "gauge",
+        label: isVi ? "Tỷ lệ vay LTV thế chấp (Ngưỡng thanh lý 80%)" : "Collateral LTV Ratio (80% Liq. Threshold)",
+        valueFormula: "ltvPct",
+        min: 0,
+        max: 100,
+        warnAt: 65,
+        dangerAt: 80,
+        format: "pct",
+        caption: isVi
+          ? "Tính chặt trên tài sản thế chấp CLMM hiện hành (không cộng phí chưa thu)"
+          : "Computed strictly against live CLMM collateral (excluding uncollected fees)",
       },
       {
-        type: "chart", title: "Net PnL & Carry vs Price Shock", chartType: "area", xVar: "priceMovePct",
-        xMin: -55, xMax: 80, steps: 28, xLabel: "Price Shock", xFormat: "pct_signed", yFormat: "usd_signed",
-        referenceXFormula: "priceMovePct", referenceXLabel: "Shock", zeroLine: true,
+        type: "chart",
+        title: isVi ? "PnL ròng & Dòng tiền phí theo cú sốc giá" : "Net PnL & Carry vs Price Shock",
+        chartType: "area",
+        xVar: "priceMovePct",
+        xMin: -55,
+        xMax: 80,
+        steps: 28,
+        xLabel: isVi ? "Biến động giá" : "Price Shock",
+        xFormat: "pct_signed",
+        yFormat: "usd_signed",
+        referenceXFormula: "priceMovePct",
+        referenceXLabel: isVi ? "Mức sốc" : "Shock",
+        zeroLine: true,
         series: [
-          { key: "netPnl", label: "Net PnL", formula: "netPnlUsd", color: "sky" },
-          { key: "netCarry", label: "Fee Carry", formula: "grossFeesUsd - borrowCostUsd", color: "emerald" },
+          { key: "netPnl", label: isVi ? "PnL ròng" : "Net PnL", formula: "netPnlUsd", color: "sky" },
+          { key: "netCarry", label: isVi ? "Chênh lệch phí" : "Fee Carry", formula: "grossFeesUsd - borrowCostUsd", color: "emerald" },
         ],
       },
       {
-        type: "scenario-table", title: "Price Shock & Liquidation Matrix", rowVar: "priceMovePct",
-        rowValues: [-50, -30, -15, 0, 20, 50], rowLabel: "Shock", rowLabelFormat: "pct_signed",
+        type: "scenario-table",
+        title: isVi ? "Ma trận sốc giá & Thanh lý" : "Price Shock & Liquidation Matrix",
+        rowVar: "priceMovePct",
+        rowValues: [-50, -30, -15, 0, 20, 50],
+        rowLabel: isVi ? "Mức sốc" : "Shock",
+        rowLabelFormat: "pct_signed",
         columns: [
-          { label: "Price", formula: "simPrice", format: "price" },
+          { label: isVi ? "Giá" : "Price", formula: "simPrice", format: "price" },
           { label: "Health Factor", formula: "healthFactor", format: "number" },
           { label: "LTV", formula: "ltvPct", format: "pct" },
-          { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
+          { label: isVi ? "PnL ròng" : "Net PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
         ],
       },
       {
-        type: "breakdown", title: "Position Capital Structure (100%)",
+        type: "breakdown",
+        title: isVi ? "Cấu trúc vốn vị thế (100%)" : "Position Capital Structure (100%)",
         items: [
-          { label: "Own Equity", formula: "equityUsd", format: "usd", color: "sky" },
-          { label: "Borrowed Debt", formula: "debtUsd", format: "usd", color: "amber" },
+          { label: isVi ? "Vốn tự có" : "Own Equity", formula: "equityUsd", format: "usd", color: "sky" },
+          { label: isVi ? "Nợ vay Kamino" : "Borrowed Debt", formula: "debtUsd", format: "usd", color: "amber" },
         ],
       },
     ],
-    notes: "Uses exact piecewise Uniswap V3 / Orca CLMM collateral valuation over [Pa, Pb] with 0% fees outside range, 82% liquidation threshold, and accrued borrow interest.",
+    executionSteps: [
+      {
+        id: "step_acquire_collateral",
+        protocol: "jupiter",
+        action: "swap",
+        title: isVi
+          ? `Mua tài sản thế chấp ${collateralSym} qua Jupiter v6`
+          : `Acquire ${collateralSym} Collateral via Jupiter v6`,
+        subtitle: isVi
+          ? `Đổi USDC → ${collateralSym} theo vốn tự có trên thanh trượt`
+          : `Swap USDC → ${collateralSym} matching your equity slider`,
+        inputSymbol: "USDC",
+        outputSymbol: collateralSym,
+        amountFormula: "equityUsd",
+        fundingSource: "wallet",
+        conditionFormula: "equityUsd >= 1",
+      },
+      {
+        id: "step_kamino_borrow",
+        protocol: "kamino",
+        action: "borrow",
+        title: isVi
+          ? `Thế chấp ${collateralSym} & vay USDC trên Kamino Lend`
+          : `Collateralize ${collateralSym} & Borrow USDC on Kamino`,
+        subtitle: isVi
+          ? `Nạp ${collateralSym} thế chấp và vay USDC theo mức đòn bẩy đã chọn (ngưỡng thanh lý 80%)`
+          : `Deposit ${collateralSym} collateral and borrow USDC at selected leverage (80% liq. threshold)`,
+        inputSymbol: collateralSym,
+        outputSymbol: "USDC",
+        amountFormula: "debtUsd",
+        collateralAmountFormula: "equityUsd",
+        collateralSymbol: collateralSym,
+        fundingSource: "prior-step",
+        dependsOnStepId: "step_acquire_collateral",
+        conditionFormula: "debtUsd >= 1",
+      },
+    ],
+    notes: isVi
+      ? "Mô hình định giá CLMM Uniswap V3 / Orca từng đoạn trên [Pa, Pb] với 0% phí ngoài vùng, ngưỡng thanh lý 80% và lãi vay tích lũy."
+      : "Uses exact piecewise Uniswap V3 / Orca CLMM collateral valuation over [Pa, Pb] with 0% fees outside range, 80% liquidation threshold, and accrued borrow interest.",
   };
 }
 

@@ -3,7 +3,8 @@ export type QuantMathMode =
   | "borrow_liquidation"
   | "dca_vs_savings"
   | "spot_lp_split"
-  | "rwa_yield";
+  | "rwa_yield"
+  | "stake_borrow_lp_chain";
 
 export interface QuantMathInput {
   mode: QuantMathMode;
@@ -19,12 +20,15 @@ export interface QuantMathInput {
   upperPrice?: number;
   baseAprPct?: number;
   shocksPct?: number[];
-  // borrow_liquidation
+  // borrow_liquidation & stake_borrow_lp_chain
   collateralQty?: number;
   collateralPriceUsd?: number;
   debtUsd?: number;
+  ltvPct?: number;
   liquidationThreshold?: number;
   borrowAprPct?: number;
+  stakeApyPct?: number;
+  swapToBasePct?: number;
   yieldAprPct?: number;
   monthlyWithdrawalUsd?: number;
   // dca_vs_savings
@@ -540,6 +544,209 @@ function computeRwaYield(input: QuantMathInput): QuantMathResult {
   };
 }
 
+function computeStakeBorrowLpChain(input: QuantMathInput): QuantMathResult {
+  const p0 = pos(input.spotPrice ?? input.collateralPriceUsd, 150);
+  const solQty =
+    input.collateralQty !== undefined &&
+    Number.isFinite(input.collateralQty) &&
+    input.collateralQty > 0
+      ? input.collateralQty
+      : input.capitalUsd !== undefined &&
+          Number.isFinite(input.capitalUsd) &&
+          input.capitalUsd > 0
+        ? input.capitalUsd / p0
+        : 100;
+  const initialCollateralUsd = solQty * p0;
+  const stakeApyPct = Math.max(0, fin(input.stakeApyPct, 7));
+  const ltvPct = Math.min(85, Math.max(0, fin(input.ltvPct, 40)));
+  const borrowAprPct = Math.max(0, fin(input.borrowAprPct, 8));
+  const rawLt = pos(input.liquidationThreshold, 0.8);
+  const liqThreshold = Math.min(0.88, Math.max(0.65, rawLt > 1 ? rawLt / 100 : rawLt));
+  const swapToBasePct = Math.min(100, Math.max(0, fin(input.swapToBasePct, 50)));
+  const lowerPct = Math.min(95, Math.max(1, Math.abs(fin(input.rangeMinPct, 15))));
+  const upperPct = Math.min(200, Math.max(1, Math.abs(fin(input.rangeMaxPct, 15))));
+  const baseAprPct = Math.max(0, fin(input.baseAprPct, 35));
+  const horizonDays = pos(input.horizonDays, 30);
+  const usdToVnd = pos(input.usdToVnd, 25_400);
+  const shocks =
+    Array.isArray(input.shocksPct) && input.shocksPct.length > 0
+      ? input.shocksPct.filter(Number.isFinite)
+      : [-30, -20, -15, -10, 0, 15, 30, 40];
+
+  // Leg 1: Jito Liquid Staking (non-rebasing LST appreciation vs SOL)
+  const jitoGrowthFactor = 1 + (stakeApyPct / 100) * (horizonDays / 365);
+
+  // Leg 2: Kamino Isolated Collateral & Borrow (STRICTLY isolated from Orca LP / uncollected fees)
+  const borrowUsd =
+    input.debtUsd !== undefined && Number.isFinite(input.debtUsd) && input.debtUsd >= 0
+      ? input.debtUsd
+      : initialCollateralUsd * (ltvPct / 100);
+  const effectiveLtvPct =
+    initialCollateralUsd > 0 ? (borrowUsd / initialCollateralUsd) * 100 : 0;
+  const borrowCostUsd = borrowUsd * (borrowAprPct / 100) * (horizonDays / 365);
+  const totalDebtUsd = borrowUsd + borrowCostUsd;
+  const spotLiquidationPriceUsd =
+    borrowUsd > 0 && solQty > 0 ? borrowUsd / (solQty * liqThreshold) : 0;
+  const liquidationPriceUsd =
+    totalDebtUsd > 0 && solQty > 0
+      ? totalDebtUsd / (solQty * jitoGrowthFactor * liqThreshold)
+      : 0;
+  const dropBufferPct =
+    p0 > 0 ? ((p0 - liquidationPriceUsd) / p0) * 100 : 0;
+
+  // Leg 3 & 4: Jupiter USDC -> SOL swap + Orca CLMM V3 pairing (100% conservation of borrowed USDC)
+  const pa = pos(input.lowerPrice, p0 * Math.max(1 - lowerPct / 100, 0.05));
+  const pb = pos(input.upperPrice, p0 * (1 + upperPct / 100));
+  const lower = Math.min(pa, p0 * 0.99);
+  const upper = Math.max(pb, p0 * 1.01);
+  const sqrtP0 = Math.sqrt(p0);
+  const sqrtPa = Math.sqrt(lower);
+  const sqrtPb = Math.sqrt(upper);
+
+  const wBase = computeClmmBaseWeight(lowerPct, upperPct);
+  const wQuote = Math.max(1 - wBase, 1e-6);
+  const swapToSolUsd = borrowUsd * (swapToBasePct / 100);
+  const usdcKeptUsd = Math.max(borrowUsd - swapToSolUsd, 0);
+  const lpPrincipalUsd = Math.min(swapToSolUsd / wBase, usdcKeptUsd / wQuote);
+  const lpBaseUsedUsd = lpPrincipalUsd * wBase;
+  const lpQuoteUsedUsd = lpPrincipalUsd * wQuote;
+  const residualSolUsd0 = Math.max(swapToSolUsd - lpBaseUsedUsd, 0);
+  const residualUsdcUsd0 = Math.max(usdcKeptUsd - lpQuoteUsedUsd, 0);
+
+  const {
+    rawConcentration: capitalEfficiency,
+    relativeMultiplier,
+    effectiveAprPct,
+  } = computeClmmSmoothEffectiveApr({
+    spotPrice: p0,
+    lowerPrice: lower,
+    upperPrice: upper,
+    baseAprPct,
+  });
+
+  const unitVal0 = (sqrtP0 - sqrtPa) + p0 * (1 / sqrtP0 - 1 / sqrtPb);
+  const L = lpPrincipalUsd / Math.max(unitVal0, 1e-9);
+  const x0 = L * (1 / sqrtP0 - 1 / sqrtPb);
+  const y0 = L * (sqrtP0 - sqrtPa);
+  const fullHorizonLpFeeUsd =
+    lpPrincipalUsd * (effectiveAprPct / 100) * (horizonDays / 365);
+
+  const evalShock = (shockPct: number) => {
+    const price = Math.max(p0 * (1 + shockPct / 100), 1e-6);
+    const collateralValUsd = solQty * jitoGrowthFactor * price;
+    const stakingYieldUsd = solQty * (jitoGrowthFactor - 1) * price;
+    const ltvAtShockPct =
+      collateralValUsd > 0 ? Math.min(200, (totalDebtUsd / collateralValUsd) * 100) : 200;
+    const healthFactor =
+      totalDebtUsd > 0.01 ? (collateralValUsd * liqThreshold) / totalDebtUsd : 99;
+    const isLiquidated = healthFactor < 1;
+    const liqPenaltyUsd = isLiquidated
+      ? Math.min(collateralValUsd, totalDebtUsd * 0.05)
+      : 0;
+    const kaminoNetEquityUsd = Math.max(
+      collateralValUsd - totalDebtUsd - liqPenaltyUsd,
+      0,
+    );
+
+    let lpPosUsd: number;
+    let inRange = false;
+    if (price <= lower) {
+      lpPosUsd = L * (1 / sqrtPa - 1 / sqrtPb) * price;
+    } else if (price >= upper) {
+      lpPosUsd = L * (sqrtPb - sqrtPa);
+    } else {
+      inRange = true;
+      lpPosUsd = L * (2 * Math.sqrt(price) - sqrtPa - price / sqrtPb);
+    }
+
+    const hodlLpUsd = x0 * price + y0;
+    const ilUsd = Math.abs(shockPct) < 1e-4 ? 0 : Math.min(lpPosUsd - hodlLpUsd, 0);
+    const ilPct = hodlLpUsd > 0 ? (ilUsd / hodlLpUsd) * 100 : 0;
+    const lpFeesUsd = inRange ? fullHorizonLpFeeUsd : fullHorizonLpFeeUsd * 0.35;
+    const residualValUsd = residualSolUsd0 * (price / p0) + residualUsdcUsd0;
+
+    const netEquityUsd = kaminoNetEquityUsd + lpPosUsd + lpFeesUsd + residualValUsd;
+    const netPnlUsd = netEquityUsd - initialCollateralUsd;
+    const netRoiPct =
+      initialCollateralUsd > 0 ? (netPnlUsd / initialCollateralUsd) * 100 : 0;
+    const holdSolPnlUsd = solQty * (price - p0);
+    const alphaVsHoldSolUsd = netPnlUsd - holdSolPnlUsd;
+
+    return {
+      shockPct: r2(shockPct),
+      price: r4(price),
+      inRange,
+      isLiquidated,
+      collateralValUsd: r2(collateralValUsd),
+      stakingYieldUsd: r2(stakingYieldUsd),
+      ltvPct: r2(ltvAtShockPct),
+      healthFactor: r4(healthFactor),
+      lpPosUsd: r2(lpPosUsd),
+      ilUsd: r2(ilUsd),
+      ilPct: r2(ilPct),
+      lpFeesUsd: r2(lpFeesUsd),
+      residualValUsd: r2(residualValUsd),
+      netEquityUsd: r2(netEquityUsd),
+      netPnlUsd: r2(netPnlUsd),
+      netRoiPct: r2(netRoiPct),
+      holdSolPnlUsd: r2(holdSolPnlUsd),
+      alphaVsHoldSolUsd: r2(alphaVsHoldSolUsd),
+    };
+  };
+
+  const baseCase = evalShock(0);
+  const scenarios = shocks.map(evalShock);
+
+  return {
+    mode: "stake_borrow_lp_chain",
+    summary: `Chain ${r2(solQty)} SOL ($${r2(initialCollateralUsd)}) → Jito ${stakeApyPct}% → Kamino ${r2(effectiveLtvPct)}% LTV ($${r2(borrowUsd)} USDC @ ${borrowAprPct}%, LT ${r2(liqThreshold * 100)}%) → ${swapToBasePct}% Swap → CLMM [-${r2(lowerPct)}%/+${r2(upperPct)}%]: Kamino Liq Price $${r2(liquidationPriceUsd)} (-${r2(dropBufferPct)}% buffer, HF ${r2(baseCase.healthFactor)}), ${horizonDays}d Net PnL $${r2(baseCase.netPnlUsd)} (${r2(baseCase.netRoiPct)}% ROI).`,
+    metrics: {
+      collateralQty: r4(solQty),
+      spotPrice: r4(p0),
+      initialCollateralUsd: r2(initialCollateralUsd),
+      jitoGrowthFactor: r4(jitoGrowthFactor),
+      stakingYieldUsd: baseCase.stakingYieldUsd,
+      borrowUsd: r2(borrowUsd),
+      borrowCostUsd: r2(borrowCostUsd),
+      totalDebtUsd: r2(totalDebtUsd),
+      ltvPct: r2(effectiveLtvPct),
+      liquidationThresholdPct: r2(liqThreshold * 100),
+      healthFactor: baseCase.healthFactor,
+      spotLiquidationPriceUsd: r4(spotLiquidationPriceUsd),
+      liquidationPriceUsd: r4(liquidationPriceUsd),
+      dropBufferPct: r2(dropBufferPct),
+      v3BaseWeightPct: r2(wBase * 100),
+      swapToSolUsd: r2(swapToSolUsd),
+      usdcKeptUsd: r2(usdcKeptUsd),
+      lpPrincipalUsd: r2(lpPrincipalUsd),
+      lpBaseUsedUsd: r2(lpBaseUsedUsd),
+      lpQuoteUsedUsd: r2(lpQuoteUsedUsd),
+      residualSolUsd0: r2(residualSolUsd0),
+      residualUsdcUsd0: r2(residualUsdcUsd0),
+      lowerPrice: r4(lower),
+      upperPrice: r4(upper),
+      capitalEfficiency: r4(capitalEfficiency),
+      relativeMultiplier: r4(relativeMultiplier),
+      effectiveAprPct: r2(effectiveAprPct),
+      lpFeesUsd: baseCase.lpFeesUsd,
+      netCarryUsd: r2(baseCase.stakingYieldUsd + baseCase.lpFeesUsd - borrowCostUsd),
+      netEquityUsd: baseCase.netEquityUsd,
+      netPnlUsd: baseCase.netPnlUsd,
+      netPnlVnd: Math.round(baseCase.netPnlUsd * usdToVnd),
+      netRoiPct: baseCase.netRoiPct,
+    },
+    scenarios,
+    formulasUsed: [
+      "collateralVal(p, T) = solQty * (1 + stakeApy * T) * p",
+      "totalDebt(T) = borrowUsd * (1 + borrowApr * T); healthFactor = (collateralVal * LT) / totalDebt",
+      "liquidationPrice = totalDebt / (solQty * (1 + stakeApy * T) * LT)",
+      "lpPrincipal = min(swapToSolUsd / wBase, usdcKeptUsd / (1 - wBase)); residual = borrowUsd - lpPrincipal",
+      "netEquity(p, T) = max(collateralVal - totalDebt - liqPenalty, 0) + V_lp(p) + lpFees(p, T) + residualVal(p)",
+      "netPnl(p, T) = netEquity(p, T) - (solQty * p0)",
+    ],
+  };
+}
+
 export function computeQuantMath(input: QuantMathInput): QuantMathResult {
   switch (input.mode) {
     case "clmm_lp":
@@ -552,5 +759,7 @@ export function computeQuantMath(input: QuantMathInput): QuantMathResult {
       return computeSpotLpSplit(input);
     case "rwa_yield":
       return computeRwaYield(input);
+    case "stake_borrow_lp_chain":
+      return computeStakeBorrowLpChain(input);
   }
 }

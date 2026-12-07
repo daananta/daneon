@@ -43,6 +43,19 @@ const AGGREGATE_BREAKDOWN_LABEL_RE =
 const AGGREGATE_BREAKDOWN_FORMULA_RE =
   /^(?:lpNetPnl|netPnl|netProfit|netEquity|lpTotal|totalValue|totalEquity|lpVsHodl|hedgedValueUsd|exitValueUsd)/i;
 
+type ExtendedStepFundingSource = "wallet" | "prior-step" | "borrowed" | "lp-prep";
+
+interface ExtendedExecutionStepFields {
+  fundingSource?: ExtendedStepFundingSource;
+  dependsOnStepId?: string;
+  tokenAmountFormula?: string;
+  tokenAmountUnit?: string;
+  collateralAmountFormula?: string;
+  collateralSymbol?: string;
+  secondaryInputSymbol?: string;
+  secondaryInputMint?: string;
+}
+
 interface FormulaRecord {
   label: string;
   formula: string;
@@ -159,6 +172,21 @@ function collectSpecFormulas(spec: GenUiAppSpec): FormulaRecord[] {
       out.push({
         label: `exec.${step.id}.condition`,
         formula: step.conditionFormula,
+        targetIsPct: false,
+      });
+    }
+    const extStep = step as typeof step & ExtendedExecutionStepFields;
+    if (extStep.tokenAmountFormula) {
+      out.push({
+        label: `exec.${step.id}.tokenAmount`,
+        formula: extStep.tokenAmountFormula,
+        targetIsPct: false,
+      });
+    }
+    if (extStep.collateralAmountFormula) {
+      out.push({
+        label: `exec.${step.id}.collateralAmount`,
+        formula: extStep.collateralAmountFormula,
         targetIsPct: false,
       });
     }
@@ -351,7 +379,12 @@ function detectPctScaleTraps(spec: GenUiAppSpec, formulas: FormulaRecord[]): str
   for (const rec of formulas) {
     const expr = rec.formula;
     let hasPctScaling =
-      /\/\s*(?:100|1200|36500|10000)\b|\*\s*0\.0(?:1|0\d*)\b/.test(expr);
+      /\/\s*\(?\s*(?:(?:\d+(?:\.\d+)?\s*\*\s*)?(?:100|1200|36500|10000)|(?:100|1200|36500|10000)\s*\*\s*\d+(?:\.\d+)?)\b|\*\s*0\.0(?:1|0\d*)\b/.test(
+        expr,
+      ) ||
+      /safeDiv\s*\([^,]+,\s*(?:max\s*\(\s*)?(?:(?:\d+(?:\.\d+)?\s*\*\s*)?(?:100|1200|36500|10000)|(?:100|1200|36500|10000)\s*\*\s*\d+(?:\.\d+)?)\b/.test(
+        expr,
+      );
     if (!hasPctScaling && pctWeightSumDenomKeys.size > 0) {
       for (const dk of pctWeightSumDenomKeys) {
         if (
@@ -368,9 +401,9 @@ function detectPctScaleTraps(spec: GenUiAppSpec, formulas: FormulaRecord[]): str
       const idRe = new RegExp(`\\b${pctKey}\\b`);
       if (!idRe.test(expr)) continue;
 
-      // Trap A: Compounding / growth factor `1 + pctVar` or `1 - pctVar` without `/ 100`
+      // Trap A: Compounding / growth factor `1 + pctVar` or `1 - pctVar` without `/ 100` or `* 0.01`
       const growthTrapRe = new RegExp(
-        `\\b1\\s*[+-]\\s*${pctKey}\\b(?!\\s*\\/\\s*(?:100|1200|36500|10000)\\b)`,
+        `\\b1\\s*[+-]\\s*${pctKey}\\b(?!\\s*(?:\\/\\s*(?:100|1200|36500|10000)\\b|\\*\\s*0\\.0(?:1|0\\d*)\\b))`,
       );
       if (growthTrapRe.test(expr)) {
         issues.push(
@@ -379,12 +412,16 @@ function detectPctScaleTraps(spec: GenUiAppSpec, formulas: FormulaRecord[]): str
         continue;
       }
 
-      // Trap B: Direct multiplication with a non-percentage target without `/ 100` or weight-sum normalization
+      // Trap B: Direct multiplication with a non-percentage target without `/ 100`, `safeDiv(..., 100)`,
+      // numerator `* 100` cancellation inside `safeDiv`, or weight-sum normalization
       if (!rec.targetIsPct) {
         const mulTrapRe = new RegExp(
           `(?:\\*\\s*${pctKey}\\b|\\b${pctKey}\\s*\\*)`,
         );
-        if (mulTrapRe.test(expr) && !hasPctScaling) {
+        const hasSafeDivHundredCancel = new RegExp(
+          `safeDiv\\s*\\([^,]*\\*\\s*100\\b[^,]*,[^)]*\\b${pctKey}\\b`,
+        ).test(expr);
+        if (mulTrapRe.test(expr) && !hasPctScaling && !hasSafeDivHundredCancel) {
           issues.push(
             `%-scale trap in ${rec.label}: '${pctKey}' (0..100%) multiplied without '/ 100' ("${expr}")`,
           );
@@ -507,6 +544,51 @@ function isComplementSubtractionOfPeer(
   return subtractedRe.test(expr) && !addedRe.test(expr);
 }
 
+/**
+ * Exempts legitimate leverage / capital-structure legs where a debt/borrow leg
+ * (e.g. `borrowUsd = initialCollateralUsd * (ltvPct / 100)`) or a sub-allocation ratio
+ * is derived multiplicatively from a collateral/equity peer without summing it.
+ */
+function isCapitalStructureRatioOfPeer(
+  item: { label: string; formula: string },
+  otherItem: { label: string; formula: string },
+  otherKey: string,
+  computedFormulaMap: Map<string, string>,
+): boolean {
+  if (isAggregateBreakdownItem(item)) return false;
+  const trimmed = item.formula.trim();
+  const bareMatch = /^[+-]?\s*([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(trimmed);
+  const itemKey = bareMatch ? bareMatch[1] : "";
+  const expr = itemKey ? (computedFormulaMap.get(itemKey) ?? trimmed) : trimmed;
+  if (expr.replace(/\s+/g, "") === otherKey) return false;
+
+  const escaped = otherKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Must scale `otherKey` multiplicatively (or via safeDiv) and NOT add it as a summand (`+ otherKey` or `otherKey +`)
+  const hasAdditiveSummand =
+    new RegExp(`\\+\\s*${escaped}\\b|\\b${escaped}\\s*\\+`).test(expr);
+  if (hasAdditiveSummand) return false;
+
+  const scalesPeer =
+    new RegExp(`\\b${escaped}\\s*\\*|\\*\\s*${escaped}\\b`).test(expr) ||
+    new RegExp(`safeDiv\\s*\\([^)]*\\b${escaped}\\b`).test(expr);
+  if (!scalesPeer) return false;
+
+  const itemHint = `${itemKey} ${item.label}`;
+  const peerHint = `${otherKey} ${otherItem.label}`;
+  const looksLikeDebtOrBorrowLeg =
+    /(?:borrow|debt|loan|ltv|vay|n[oợ]|kamino|marginfi|drift|lp(?:cap|capital|base|quote|sol|usdc)?)/i.test(
+      itemHint,
+    );
+  const looksLikeCollateralOrBaseLeg =
+    /(?:collateral|equity|stake|jito|principal|capital|borrow|debt|th[eế]\s*ch[aấ]p|v[oố]n)/i.test(
+      peerHint,
+    );
+  const usesRatioFactor =
+    /(?:ltv|leverage|ratio|share|pct|percent|weight|swap|0\.\d+)/i.test(expr);
+
+  return looksLikeDebtOrBorrowLeg && looksLikeCollateralOrBaseLeg && usesRatioFactor;
+}
+
 function detectDoubleCountingBreakdownIssues(
   spec: GenUiAppSpec,
   defaultEval: EvaluatedGenUiApp,
@@ -599,7 +681,8 @@ function detectDoubleCountingBreakdownIssues(
         if (
           otherKey &&
           formulaDependsOnKey(it.formula, otherKey, depMap) &&
-          !isComplementSubtractionOfPeer(it.formula, otherKey, computedFormulaMap)
+          !isComplementSubtractionOfPeer(it.formula, otherKey, computedFormulaMap) &&
+          !isCapitalStructureRatioOfPeer(it, w.items[j], otherKey, computedFormulaMap)
         ) {
           issues.push(
             `Double-counting breakdown in '${w.title}': '${it.label}' (${it.formula}) depends on child component '${w.items[j].label}' (${otherKey})`,
@@ -708,7 +791,8 @@ function sanitizeMixedBreakdownWidgets(spec: GenUiAppSpec): {
           j !== idx &&
           otherKey !== null &&
           formulaDependsOnKey(it.formula, otherKey, depMap) &&
-          !isComplementSubtractionOfPeer(it.formula, otherKey, computedFormulaMap),
+          !isComplementSubtractionOfPeer(it.formula, otherKey, computedFormulaMap) &&
+          !isCapitalStructureRatioOfPeer(it, items[j], otherKey, computedFormulaMap),
       );
       if (dependsOnPeer) return false;
       seenFormulas.add(norm);
@@ -1121,17 +1205,26 @@ function detectExecutionStepsInvariantIssues(
     }
   }
 
-  // 2. Self-swap & LP range validity checks at defaults
+  // 2. Self-transfer & LP range validity checks at defaults
   const evalById = new Map(defaultEval.executionSteps.map((s) => [s.id, s]));
+  const specById = new Map(
+    steps.map((s) => [s.id, s as (typeof steps)[number] & ExtendedExecutionStepFields]),
+  );
   for (const step of steps) {
     const evStep = evalById.get(step.id);
     if (!evStep) continue;
     if (
-      step.action === "swap" &&
+      (step.action === "swap" || step.action === "stake" || step.action === "borrow") &&
       step.inputSymbol.trim().toUpperCase() === step.outputSymbol.trim().toUpperCase()
     ) {
+      const hint =
+        step.action === "swap"
+          ? `use protocol:"reserve", action:"hold" for keeping ${step.inputSymbol} cash`
+          : step.action === "borrow"
+            ? `borrow must map collateral → debt token (e.g. jitoSOL → USDC), never identical token`
+            : `stake must map base → LST token (e.g. SOL → jitoSOL), never identical token`;
       issues.push(
-        `Execution step '${step.id}' swaps identical token '${step.inputSymbol} → ${step.outputSymbol}' — use protocol:"reserve", action:"hold" for keeping USDC cash`,
+        `Execution step '${step.id}' (${step.action}) uses identical token '${step.inputSymbol} → ${step.outputSymbol}' — ${hint}`,
       );
     }
     if (step.action === "lp" && evStep.active) {
@@ -1160,6 +1253,7 @@ function detectExecutionStepsInvariantIssues(
   );
   for (const step of defaultEval.executionSteps) {
     if (step.action !== "swap" || !step.active) continue;
+    const rawStep = specById.get(step.id);
     let pairedLp = step.feedsLpStepId ? evalById.get(step.feedsLpStepId) : undefined;
     if (!pairedLp && /lp|prep|orca|raydium|meteora|whirlpool/i.test(`${step.id} ${step.title}`)) {
       pairedLp = lpSteps.find(
@@ -1182,7 +1276,19 @@ function detectExecutionStepsInvariantIssues(
           pairedLp.rangeLowPct,
           pairedLp.rangeHighPct,
         );
-        if (Math.abs(ratio - expectedW) > 0.14) {
+        const upstreamStep = rawStep?.dependsOnStepId
+          ? specById.get(rawStep.dependsOnStepId)
+          : undefined;
+        const isBorrowFundedSplit =
+          rawStep?.fundingSource === "lp-prep" ||
+          upstreamStep?.action === "borrow" ||
+          spec.inputs.some((i) => /swap[_-]?(?:pct|share|ratio)|borrow[_-]?swap/i.test(i.key));
+        const isExplicitHalfSplit =
+          isBorrowFundedSplit &&
+          Math.abs(ratio - 0.5) <= 0.06 &&
+          expectedW >= 0.25 &&
+          expectedW <= 0.75;
+        if (!isExplicitHalfSplit && Math.abs(ratio - expectedW) > 0.14) {
           issues.push(
             `CLMM LP prep-swap '${step.id}' swaps ${(ratio * 100).toFixed(1)}% of LP capital, but exact V3 weight for [-${pairedLp.rangeLowPct}%, +${pairedLp.rangeHighPct}%] is ${(expectedW * 100).toFixed(1)}%`,
           );
@@ -1191,44 +1297,274 @@ function detectExecutionStepsInvariantIssues(
     }
   }
 
-  // 4. Capital Conservation: principal steps must not exceed total capital unless leveraged/borrowed
+  // 4. Bucketed Capital Conservation (supports both unleveraged allocations & chained borrow pipelines)
   const hasLeverage =
     spec.inputs.some((i) => /leverage|borrow|ltv/i.test(i.key)) ||
     steps.some((s) => s.action === "borrow" || s.protocol === "kamino");
 
-  if (!hasLeverage) {
-    const capKey = [
-      "capitalUsd",
-      "totalCapitalUsd",
-      "totalCapital",
-      "totalBudgetUsd",
-      "portfolioUsd",
-      "entryUsd",
-      "equityUsd",
-      "capital",
-      "budgetUsd",
-      "amountUsd",
-    ].find((k) => typeof defaultEval.scope[k] === "number" && defaultEval.scope[k] > 0);
-    const totalCap = capKey ? defaultEval.scope[capKey] : 0;
+  const capKey = [
+    "initialCollateralUsd",
+    "collateralUsd0",
+    "initialEquityUsd",
+    "capitalUsd",
+    "totalCapitalUsd",
+    "totalCapital",
+    "totalBudgetUsd",
+    "portfolioUsd",
+    "entryUsd",
+    "equityUsd",
+    "capital",
+    "budgetUsd",
+    "amountUsd",
+  ].find((k) => typeof defaultEval.scope[k] === "number" && defaultEval.scope[k] > 0);
+  let totalEquityUsd = capKey ? defaultEval.scope[capKey] : 0;
+  if (totalEquityUsd <= 0 && marketCtx.spotPrice > 0) {
+    const qtyKey = ["solQty", "collateralQty", "tokenQty", "solAmount"].find(
+      (k) => typeof defaultEval.scope[k] === "number" && defaultEval.scope[k] > 0,
+    );
+    if (qtyKey) {
+      totalEquityUsd = defaultEval.scope[qtyKey] * marketCtx.spotPrice;
+    }
+  }
 
-    if (totalCap > 0) {
-      const principalSum = defaultEval.executionSteps.reduce((acc, s) => {
-        if (!s.active) return acc;
-        if (s.feedsLpStepId) return acc; // Prep swap already budgeted inside paired LP step
-        if (s.fundedByPriorSell) return acc;
-        if (s.action === "borrow") return acc;
-        if (s.action === "swap" && s.outputSymbol.trim().toUpperCase() === "USDC") {
-          return acc; // Sell leg releasing USDC
+  const borrowStepSum = defaultEval.executionSteps.reduce(
+    (acc, s) => (s.active && s.action === "borrow" ? acc + s.amountUsd : acc),
+    0,
+  );
+  const debtScopeKey = ["borrowUsd", "debtUsd", "borrowedUsd", "loanUsd"].find(
+    (k) => typeof defaultEval.scope[k] === "number" && defaultEval.scope[k] > 0,
+  );
+  const totalBorrowedUsd =
+    borrowStepSum > 0 ? borrowStepSum : debtScopeKey ? defaultEval.scope[debtScopeKey] : 0;
+
+  const hasChainedStepMeta = steps.some((s) => {
+    const ext = s as typeof s & ExtendedExecutionStepFields;
+    return Boolean(ext.fundingSource || ext.dependsOnStepId);
+  });
+
+  const resolveBucket = (
+    evStep: EvaluatedGenUiApp["executionSteps"][number],
+  ): ExtendedStepFundingSource => {
+    const ext = specById.get(evStep.id);
+    if (ext?.fundingSource) return ext.fundingSource;
+    if (evStep.feedsLpStepId) return "lp-prep";
+    if (evStep.fundedByPriorSell) return "prior-step";
+    if (evStep.action === "borrow") return "prior-step";
+    if (ext?.dependsOnStepId) {
+      let cursor: string | undefined = ext.dependsOnStepId;
+      const visited = new Set<string>();
+      while (cursor && !visited.has(cursor)) {
+        visited.add(cursor);
+        const parent = specById.get(cursor);
+        if (!parent) break;
+        if (parent.action === "borrow") return "borrowed";
+        cursor = parent.dependsOnStepId;
+      }
+      return "prior-step";
+    }
+    if (evStep.action === "swap" && evStep.outputSymbol.trim().toUpperCase() === "USDC") {
+      return "prior-step";
+    }
+    return "wallet";
+  };
+
+  if (totalEquityUsd > 0) {
+    let walletSum = 0;
+    let borrowedSum = 0;
+    const hasLoopedLeverageInput = spec.inputs.some((i) =>
+      /\bleverage\b/i.test(i.key),
+    );
+    const totalPositionKey = ["totalPositionUsd", "positionUsd", "grossPositionUsd"].find(
+      (k) => typeof defaultEval.scope[k] === "number" && defaultEval.scope[k] > 0,
+    );
+    const totalPositionUsd = totalPositionKey ? defaultEval.scope[totalPositionKey] : 0;
+
+    for (const evStep of defaultEval.executionSteps) {
+      if (!evStep.active) continue;
+      const bucket = resolveBucket(evStep);
+      const ext = specById.get(evStep.id);
+
+      if (bucket === "wallet") {
+        walletSum += evStep.amountUsd;
+      } else if (bucket === "borrowed") {
+        if (!evStep.feedsLpStepId) {
+          borrowedSum += evStep.amountUsd;
         }
-        return acc + s.amountUsd;
-      }, 0);
+      } else if (bucket === "prior-step" && ext?.dependsOnStepId) {
+        const upstreamEv = evalById.get(ext.dependsOnStepId);
+        // For looped-leverage borrow models (e.g. 3x leveraged LP where debt = 2x equity against 3x total LP collateral),
+        // the borrow cap is totalPositionUsd rather than unlooped initial equity.
+        const upstreamCapUsd =
+          evStep.action === "borrow" && hasLoopedLeverageInput && totalPositionUsd > 0
+            ? Math.max(upstreamEv?.amountUsd ?? 0, totalPositionUsd)
+            : (upstreamEv?.amountUsd ?? 0);
+        if (
+          upstreamEv &&
+          upstreamEv.active &&
+          upstreamCapUsd > 0 &&
+          evStep.amountUsd > upstreamCapUsd * 1.02 + 1
+        ) {
+          issues.push(
+            `Execution step '${evStep.id}' (${evStep.action}) consumes $${evStep.amountUsd.toFixed(0)}, exceeding upstream step '${upstreamEv.id}' cap $${upstreamCapUsd.toFixed(0)}.`,
+          );
+        }
+      }
+    }
 
-      if (principalSum > totalCap * 1.02 + 1) {
+    if (!hasLeverage) {
+      if (walletSum > totalEquityUsd * 1.02 + 1) {
         issues.push(
-          `Execution steps violate capital conservation: principal legs sum to $${principalSum.toFixed(0)} (> total capital $${totalCap.toFixed(0)} without leverage). Ensure branch weights sum to <= 100% and mark LP prep swaps with feedsLpStepId.`,
+          `Execution steps violate capital conservation: principal legs sum to $${walletSum.toFixed(0)} (> total capital $${totalEquityUsd.toFixed(0)} without leverage). Ensure branch weights sum to <= 100% and mark LP prep swaps with feedsLpStepId.`,
+        );
+      }
+    } else if (hasChainedStepMeta) {
+      if (walletSum > totalEquityUsd * 1.02 + 1) {
+        issues.push(
+          `Execution steps violate wallet capital conservation: wallet-funded legs sum to $${walletSum.toFixed(0)} (> initial equity $${totalEquityUsd.toFixed(0)}). Mark borrow-funded legs with fundingSource:"borrowed" or dependsOnStepId.`,
+        );
+      }
+      if (totalBorrowedUsd > 0 && borrowedSum > totalBorrowedUsd * 1.02 + 1) {
+        issues.push(
+          `Execution steps violate borrowed-capital conservation: borrow-funded legs sum to $${borrowedSum.toFixed(0)} (> borrowed debt $${totalBorrowedUsd.toFixed(0)}). Mark LP prep swaps with feedsLpStepId / fundingSource:"lp-prep".`,
+        );
+      }
+    } else {
+      const maxCombinedBudget = totalEquityUsd + totalBorrowedUsd;
+      if (maxCombinedBudget > 0 && walletSum > maxCombinedBudget * 1.02 + 1) {
+        issues.push(
+          `Execution steps violate leveraged capital conservation: active legs sum to $${walletSum.toFixed(0)} (> equity + debt $${maxCombinedBudget.toFixed(0)}).`,
         );
       }
     }
+  }
+
+  return issues;
+}
+
+function detectBorrowedEquityDoubleCountIssues(
+  spec: GenUiAppSpec,
+  marketCtx: Record<string, number>,
+): string[] {
+  const issues: string[] = [];
+  const hasBorrowOrLeverage =
+    spec.inputs.some((i) => /leverage|borrow|ltv/i.test(i.key)) ||
+    (spec.executionSteps?.some(
+      (s) => s.action === "borrow" || s.protocol === "kamino",
+    ) ?? false);
+  if (!hasBorrowOrLeverage) return issues;
+
+  // Evaluate at 0% price shock so spot price PnL = 0 and IL = 0; any net profit at 0% shock
+  // must come strictly from staking yield + LP fees minus borrow cost (NEVER from adding borrowUsd!).
+  const zeroShockValues: Record<string, number> = {};
+  for (const inp of spec.inputs) {
+    if (SWEEP_INPUT_RE.test(inp.key) && inp.min <= 0 && inp.max >= 0) {
+      zeroShockValues[inp.key] = 0;
+    } else {
+      zeroShockValues[inp.key] = inp.defaultValue;
+    }
+  }
+  const zeroEval = evaluateGenUiApp(spec, zeroShockValues, marketCtx);
+
+  const horizonInp = spec.inputs.find(
+    (i) =>
+      HORIZON_SLIDER_RE.test(i.key) ||
+      /^(?:days|term[_-]?days|period[_-]?days)$/i.test(i.key),
+  );
+  const holdDays = horizonInp ? zeroEval.values[horizonInp.key] : 30;
+  if (!Number.isFinite(holdDays) || holdDays <= 0 || holdDays > 45) return issues;
+
+  const equityKey = [
+    "initialCollateralUsd",
+    "collateralUsd0",
+    "initialEquityUsd",
+    "equityUsd",
+    "capitalUsd",
+    "totalCapitalUsd",
+    "totalCapital",
+  ].find((k) => typeof zeroEval.scope[k] === "number" && zeroEval.scope[k] > 0);
+  let initialEquityUsd = equityKey ? zeroEval.scope[equityKey] : 0;
+  if (initialEquityUsd <= 0 && marketCtx.spotPrice > 0) {
+    const qtyKey = ["solQty", "collateralQty", "tokenQty", "solAmount"].find(
+      (k) => typeof zeroEval.scope[k] === "number" && zeroEval.scope[k] > 0,
+    );
+    if (qtyKey) {
+      initialEquityUsd = zeroEval.scope[qtyKey] * marketCtx.spotPrice;
+    }
+  }
+  if (initialEquityUsd <= 0) return issues;
+
+  const debtKey = ["borrowUsd", "debtUsd", "borrowedUsd", "totalDebtUsd", "loanUsd"].find(
+    (k) => typeof zeroEval.scope[k] === "number" && zeroEval.scope[k] > 0,
+  );
+  const debtUsd = debtKey ? zeroEval.scope[debtKey] : 0;
+  if (debtUsd <= 0) return issues;
+
+  const netPnlKey = Object.keys(zeroEval.computed).find((k) =>
+    /^(?:net[_-]?pnl|pnl[_-]?net|net[_-]?profit|total[_-]?net[_-]?pnl|profit[_-]?net|pnl[_-]?30d)(?:[_-]?usd)?$/i.test(
+      k,
+    ),
+  );
+  let netPnlUsd: number | null =
+    netPnlKey && Number.isFinite(zeroEval.computed[netPnlKey])
+      ? zeroEval.computed[netPnlKey]
+      : null;
+
+  if (netPnlUsd === null) {
+    for (const w of zeroEval.widgets) {
+      if (w.type !== "kpi-grid") continue;
+      const hit = w.items.find(
+        (it) =>
+          (it.format === "usd" || it.format === "usd_signed") &&
+          /(?:net\s*(?:pnl|profit)|l[oợ]i\s*nhu[aậ]n\s*r[oò]ng|pnl\s*r[oò]ng)/i.test(it.label),
+      );
+      if (hit && Number.isFinite(hit.value)) {
+        netPnlUsd = hit.value;
+        break;
+      }
+    }
+  }
+
+  if (netPnlUsd === null) {
+    const netEqKey = ["netEquityUsd", "totalEquityUsd", "totalNetEquityUsd"].find(
+      (k) => typeof zeroEval.computed[k] === "number" && Number.isFinite(zeroEval.computed[k]),
+    );
+    if (netEqKey) {
+      netPnlUsd = zeroEval.computed[netEqKey] - initialEquityUsd;
+    }
+  }
+
+  if (netPnlUsd === null || !Number.isFinite(netPnlUsd) || netPnlUsd <= 0) {
+    return issues;
+  }
+
+  const feeKey = Object.keys(zeroEval.computed).find((k) =>
+    /^(?:lp[_-]?fees?|gross[_-]?fees?|fee[_-]?income|expected[_-]?fees?|orca[_-]?fees?)(?:[_-]?usd)?$/i.test(
+      k,
+    ),
+  );
+  const stakeKey = Object.keys(zeroEval.computed).find((k) =>
+    /^(?:staking[_-]?yield|jito[_-]?yield|stake[_-]?yield|lst[_-]?yield|jito[_-]?reward)(?:[_-]?usd)?$/i.test(
+      k,
+    ),
+  );
+  const lpFeesUsd =
+    feeKey && Number.isFinite(zeroEval.computed[feeKey])
+      ? Math.max(0, zeroEval.computed[feeKey])
+      : 0;
+  const stakingYieldUsd =
+    stakeKey && Number.isFinite(zeroEval.computed[stakeKey])
+      ? Math.max(0, zeroEval.computed[stakeKey])
+      : 0;
+
+  const carryCeiling = Math.max(
+    initialEquityUsd * 0.2,
+    lpFeesUsd + stakingYieldUsd + 50,
+  );
+
+  if (netPnlUsd > carryCeiling) {
+    issues.push(
+      `Borrowed-equity double-count at 0% shock (${holdDays}d): netPnl ($${netPnlUsd.toFixed(0)}) exceeds plausible carry ceiling ($${carryCeiling.toFixed(0)} = max(20% equity, lpFees+stakingYield+$50)) — verify totalDebtUsd is subtracted from netEquityUsd and borrowed USDC is never added as free profit`,
+    );
   }
 
   return issues;
@@ -1271,28 +1607,36 @@ export function verifyGenUiSpecMath(
       issues.push(`Boundary [${vec.name}] formula error: ${evalRes.formulaErrors[0]}`);
     }
 
-    // Check raw divisors, domain overflows & strict AST math errors on ALL top-level formulas
+    // Guard-aware strict AST math check on ALL top-level formulas:
+    // Respects short-circuit `if()` / ternary guards (e.g. `if(borrowUsd > 0, x / borrowUsd, 99)`),
+    // and only diagnoses raw divisors / domain overflows when strict evaluation actually fails!
     for (const rec of formulas) {
       if (rec.sweepVar) continue;
-      for (const divisor of extractRawDivisors(rec.formula)) {
-        const divRes = evaluateSafeFormula(divisor, evalRes.scope);
-        if (divRes.ok && divRes.value === 0) {
-          failedChecks.add(2);
-          issues.push(
-            `Division-by-zero risk in ${rec.label} at [${vec.name}]: divisor '${divisor}' equals 0`,
-          );
-          break;
-        }
-      }
-      const domainErr = detectDomainOverflowIssues(rec.formula, evalRes.scope);
-      if (domainErr) {
+      const strictRes = evaluateSafeFormula(rec.formula, evalRes.scope, { strict: true });
+      if (!strictRes.ok) {
         failedChecks.add(2);
-        issues.push(`Boundary [${vec.name}] in ${rec.label}: ${domainErr}`);
-      } else {
-        const strictRes = evaluateSafeFormula(rec.formula, evalRes.scope, { strict: true });
-        if (!strictRes.ok) {
-          failedChecks.add(2);
-          issues.push(`Boundary [${vec.name}] strict math error in ${rec.label}: ${strictRes.error}`);
+        let diagnosed = false;
+        for (const divisor of extractRawDivisors(rec.formula)) {
+          const divRes = evaluateSafeFormula(divisor, evalRes.scope);
+          if (divRes.ok && divRes.value === 0) {
+            issues.push(
+              `Division-by-zero risk in ${rec.label} at [${vec.name}]: divisor '${divisor}' equals 0`,
+            );
+            diagnosed = true;
+            break;
+          }
+        }
+        if (!diagnosed) {
+          const domainErr = detectDomainOverflowIssues(rec.formula, evalRes.scope);
+          if (domainErr) {
+            issues.push(`Boundary [${vec.name}] in ${rec.label}: ${domainErr}`);
+            diagnosed = true;
+          }
+        }
+        if (!diagnosed) {
+          issues.push(
+            `Boundary [${vec.name}] strict math error in ${rec.label}: ${strictRes.error}`,
+          );
         }
       }
     }
@@ -1305,6 +1649,7 @@ export function verifyGenUiSpecMath(
           const rowScope: Record<string, number> = { ...evalRes.scope, [w.rowVar]: rv };
           let computedSweepFailed = false;
           for (const c of spec.computed ?? []) {
+            if (c.key === w.rowVar) continue;
             const cr = evaluateSafeFormula(c.formula, rowScope, { strict: true });
             if (cr.ok) {
               rowScope[c.key] = cr.value;
@@ -1342,6 +1687,7 @@ export function verifyGenUiSpecMath(
           const ptScope: Record<string, number> = { ...evalRes.scope, [w.xVar]: xv };
           let computedSweepFailed = false;
           for (const c of spec.computed ?? []) {
+            if (c.key === w.xVar) continue;
             const cr = evaluateSafeFormula(c.formula, ptScope, { strict: true });
             if (cr.ok) {
               ptScope[c.key] = cr.value;
@@ -1468,11 +1814,13 @@ export function verifyGenUiSpecMath(
     defaultEval,
     options?.expectedSlippagePct,
   );
+  const borrowedEquityIssues = detectBorrowedEquityDoubleCountIssues(spec, marketCtx);
   if (
     pctIssues.length > 0 ||
     mixedBreakdownIssues.length > 0 ||
     doubleCountBreakdownIssues.length > 0 ||
-    slippageIssues.length > 0
+    slippageIssues.length > 0 ||
+    borrowedEquityIssues.length > 0
   ) {
     failedChecks.add(3);
     issues.push(
@@ -1480,6 +1828,7 @@ export function verifyGenUiSpecMath(
       ...mixedBreakdownIssues.slice(0, 3),
       ...doubleCountBreakdownIssues.slice(0, 4),
       ...slippageIssues.slice(0, 2),
+      ...borrowedEquityIssues.slice(0, 2),
     );
   }
 

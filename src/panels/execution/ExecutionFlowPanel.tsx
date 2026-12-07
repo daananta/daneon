@@ -235,6 +235,7 @@ export function ExecutionPipelineRunner({
   const [openMenuStepId, setOpenMenuStepId] = useState<string | null>(null);
 
   const activeRunRef = useRef<StrategyRunRecord | null>(null);
+  const borrowedUsdcCreditRef = useRef<number>(0);
 
   useEffect(() => {
     if (!openMenuStepId) return;
@@ -281,11 +282,16 @@ export function ExecutionPipelineRunner({
 
   const totalSwapUsdcNeeded = useMemo(() => {
     return computePipelineTotalUsdcRequired(
-      resolvedSteps.map(({ step, live }) => ({
-        step,
-        live,
-        alreadyExecuted: stepStates[step.id]?.status === "executed",
-      }))
+      resolvedSteps
+        .filter(
+          ({ step }) =>
+            !(step.actionKind === "stake" && step.inputMint !== USDC_MINT)
+        )
+        .map(({ step, live }) => ({
+          step,
+          live,
+          alreadyExecuted: stepStates[step.id]?.status === "executed",
+        }))
     );
   }, [resolvedSteps, stepStates]);
 
@@ -411,6 +417,10 @@ export function ExecutionPipelineRunner({
         rangePct?: number;
         lowerRangePct?: number;
         upperRangePct?: number;
+        tokenAmountUi?: number;
+        tokenAmountUnit?: string;
+        collateralAmountUsd?: number;
+        collateralSymbol?: string;
       },
       options?: { overrideAmountUsd?: number }
     ): Promise<{ status: StepRunStatus; response?: ProtocolSimulateResponse }> => {
@@ -498,6 +508,10 @@ export function ExecutionPipelineRunner({
             poolAddress:
               step.poolAddress || config.poolAddress || resolvedPool.address,
             amountUsd: effectiveAmountUsd,
+            ...((live.tokenAmountUi ?? step.tokenAmountUi) &&
+            (live.tokenAmountUi ?? step.tokenAmountUi)! > 0
+              ? { inputAmountUi: live.tokenAmountUi ?? step.tokenAmountUi }
+              : {}),
             rangePct: live.rangePct ?? step.rangePct,
             lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,
             upperRangePct: live.upperRangePct ?? step.upperRangePct,
@@ -798,6 +812,10 @@ export function ExecutionPipelineRunner({
         rangePct?: number;
         lowerRangePct?: number;
         upperRangePct?: number;
+        tokenAmountUi?: number;
+        tokenAmountUnit?: string;
+        collateralAmountUsd?: number;
+        collateralSymbol?: string;
       },
       options?: {
         overrideAmountUsd?: number;
@@ -1000,6 +1018,49 @@ export function ExecutionPipelineRunner({
         if (isDemoMode) {
           const latestWallet = useWorkbenchStore.getState().paperWallet;
 
+          // Native token staking leg in Demo (e.g. 100 SOL -> jitoSOL):
+          // Do NOT falsely debit Demo USDC for already-held / modeled SOL principal!
+          if (step.protocol === "jito" && stepInputMint !== USDC_MINT) {
+            const qtyUi = live.tokenAmountUi ?? step.tokenAmountUi;
+            const unitLabel = live.tokenAmountUnit || step.tokenAmountUnit || step.inputSymbol || "SOL";
+            const inLabel =
+              qtyUi && qtyUi > 0
+                ? `${qtyUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${unitLabel}`
+                : `$${Math.round(effectiveUsd).toLocaleString("en-US")} ${step.inputSymbol || "SOL"}`;
+            const outLabel =
+              sim.response.outAmountUi !== null && sim.response.outAmountUi > 0
+                ? `~${sim.response.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sim.response.outSymbol ?? step.outputSymbol}`
+                : step.outputSymbol || "jitoSOL";
+            const summaryVi = `Đã kích hoạt Staking Demo (Jito): ${inLabel} → ${outLabel} (không trừ quỹ USDC ví Demo)`;
+            const summaryEn = `Activated Demo Staking (Jito): ${inLabel} → ${outLabel} (uses modeled ${unitLabel}, no Demo USDC debited)`;
+
+            setStepStates((prev) => ({
+              ...prev,
+              [step.id]: {
+                ...(prev[step.id] ?? { status: "executed" }),
+                status: "executed",
+                executing: false,
+                error: undefined,
+                executedAmountUsd: effectiveUsd,
+                executedSummaryVi: summaryVi,
+                executedSummaryEn: summaryEn,
+              },
+            }));
+            persistStepUpdateToRun(
+              step.id,
+              {
+                status: "executed",
+                amountUsd: effectiveUsd,
+                response: sim.response,
+                summaryVi,
+                summaryEn,
+              },
+              modeUsed,
+              runScaleFactor
+            );
+            return { ok: true, status: "executed", response: sim.response };
+          }
+
           // Sell leg in Demo (e.g. Wallet Surgery SOL -> USDC or PAXG -> USDC)
           if (isSellLeg) {
             const heldPos = latestWallet.positions[stepInputMint];
@@ -1098,6 +1159,62 @@ export function ExecutionPipelineRunner({
               {
                 status: "executed",
                 amountUsd: usdcProceeds,
+                response: sim.response,
+                summaryVi,
+                summaryEn,
+              },
+              modeUsed,
+              runScaleFactor
+            );
+            return { ok: true, status: "executed", response: sim.response };
+          }
+
+          // Chained swaps funded by Kamino borrowed USDC (e.g. Step 3 USDC -> SOL for Orca LP)
+          // draw from pipeline borrowed credit instead of double-charging Demo wallet USDC.
+          const isFundedByBorrowedLeg =
+            step.fundingSource === "borrowed" ||
+            (step.fundingSource === "lp-prep" &&
+              (borrowedUsdcCreditRef.current >= effectiveUsd - 0.01 ||
+                Boolean(
+                  step.dependsOnStepId &&
+                    resolvedSteps.some(
+                      (e) =>
+                        e.step.id === step.dependsOnStepId &&
+                        e.step.protocol === "kamino"
+                    )
+                )));
+
+          if (isFundedByBorrowedLeg) {
+            if (borrowedUsdcCreditRef.current >= effectiveUsd) {
+              borrowedUsdcCreditRef.current = Math.max(
+                0,
+                Math.round((borrowedUsdcCreditRef.current - effectiveUsd) * 100) / 100
+              );
+            }
+            const outLabel =
+              sim.response.outAmountUi !== null && sim.response.outAmountUi > 0
+                ? `${sim.response.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sim.response.outSymbol ?? step.outputSymbol}`
+                : step.outputSymbol || config.baseSymbol;
+            const summaryVi = `Đã khớp Demo từ nguồn USDC vay Kamino: $${Math.round(effectiveUsd).toLocaleString("en-US")} USDC → ~${outLabel}`;
+            const summaryEn = `Demo Filled from Kamino Borrowed USDC: $${Math.round(effectiveUsd).toLocaleString("en-US")} USDC → ~${outLabel}`;
+
+            setStepStates((prev) => ({
+              ...prev,
+              [step.id]: {
+                ...(prev[step.id] ?? { status: "executed" }),
+                status: "executed",
+                executing: false,
+                error: undefined,
+                executedAmountUsd: effectiveUsd,
+                executedSummaryVi: summaryVi,
+                executedSummaryEn: summaryEn,
+              },
+            }));
+            persistStepUpdateToRun(
+              step.id,
+              {
+                status: "executed",
+                amountUsd: effectiveUsd,
                 response: sim.response,
                 summaryVi,
                 summaryEn,
@@ -1276,15 +1393,38 @@ export function ExecutionPipelineRunner({
 
       // Protocol C: LP (Orca / Raydium / Meteora) or Lending (Kamino)
       const protoLabel = PROTOCOL_DISPLAY_LABELS[step.protocol];
+      const isKaminoBorrowStep =
+        step.protocol === "kamino" &&
+        (step.actionKind === "kamino-collateral" ||
+          (step.inputMint !== USDC_MINT && step.outputMint === USDC_MINT));
+      if (isDemoMode && isKaminoBorrowStep) {
+        borrowedUsdcCreditRef.current =
+          Math.round((borrowedUsdcCreditRef.current + effectiveUsd) * 100) / 100;
+      }
+      const kaminoCollateralUsd =
+        live.collateralAmountUsd ?? step.collateralAmountUsd;
+      const kaminoCollateralSym =
+        live.collateralSymbol ?? step.collateralSymbol ?? step.inputSymbol;
+      const kaminoBorrowOutSym =
+        step.outputSymbol.toUpperCase() === step.inputSymbol.toUpperCase()
+          ? "USDC"
+          : step.outputSymbol;
+
       const splitText = sim.response.lpDepositSplit
         ? `${sim.response.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 3 })} ${sim.response.lpDepositSplit.baseSymbol} + ${formatUsdCompact(sim.response.lpDepositSplit.quoteUsdAmount)} USDC [${formatTokenPrice(sim.response.lpDepositSplit.lowerPriceUsd)} – ${formatTokenPrice(sim.response.lpDepositSplit.upperPriceUsd)}]`
-        : `$${Math.round(effectiveUsd).toLocaleString("en-US")} ${step.outputSymbol}`;
+        : isKaminoBorrowStep && kaminoCollateralUsd && kaminoCollateralUsd > 0
+          ? `${isVi ? "thế chấp" : "collateral"} $${Math.round(kaminoCollateralUsd).toLocaleString("en-US")} ${kaminoCollateralSym} → ${isVi ? "vay" : "borrow"} $${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`
+          : `$${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`;
 
       const summaryVi = isDemoMode
-        ? `Đã kích hoạt vị thế Demo trên ${protoLabel} · ${splitText} (theo dõi trong Danh mục)`
+        ? isKaminoBorrowStep
+          ? `Đã kích hoạt vị thế Demo trên ${protoLabel} · ${splitText} (đã ghi có USDC vay cho bước kế tiếp)`
+          : `Đã kích hoạt vị thế Demo trên ${protoLabel} · ${splitText} (theo dõi trong Danh mục)`
         : `Đã xác minh RPC ${protoLabel} · Sẵn sàng nạp ${splitText} trên trang giao thức`;
       const summaryEn = isDemoMode
-        ? `Activated Demo position on ${protoLabel} · ${splitText} (tracked in Portfolio)`
+        ? isKaminoBorrowStep
+          ? `Activated Demo position on ${protoLabel} · ${splitText} (borrowed USDC credited for downstream steps)`
+          : `Activated Demo position on ${protoLabel} · ${splitText} (tracked in Portfolio)`
         : `RPC verified ${protoLabel} · Ready to deposit ${splitText} on protocol UI`;
 
       setStepStates((prev) => ({
@@ -1321,10 +1461,12 @@ export function ExecutionPipelineRunner({
       config.poolAddress,
       execMode,
       isDemoMode,
+      isVi,
       persistStepUpdateToRun,
       resolvedPool.address,
       resolvedPool.baseMint,
       resolvedPool.priceUsd,
+      resolvedSteps,
       setPaperWallet,
       signMainnetSwapStep,
       simulateSingleStep,
@@ -1400,6 +1542,7 @@ export function ExecutionPipelineRunner({
 
       // Start a fresh tracked strategy run for a new 1-click batch execution
       activeRunRef.current = null;
+      borrowedUsdcCreditRef.current = 0;
       setActiveRunId(null);
 
       let scaleFactor = 1;
@@ -1511,6 +1654,7 @@ export function ExecutionPipelineRunner({
     setBatchHaltedReason(null);
     setAllowDangerOverride(false);
     activeRunRef.current = null;
+    borrowedUsdcCreditRef.current = 0;
     setActiveRunId(null);
   }, []);
 
@@ -1971,6 +2115,20 @@ export function ExecutionPipelineRunner({
             }
             if (isSwapSpendProtocol(step.protocol)) {
               if (isDemoMode) {
+                if (step.protocol === "jito" && step.inputMint !== USDC_MINT) {
+                  const qtyUi = live.tokenAmountUi ?? step.tokenAmountUi;
+                  const unitLbl =
+                    live.tokenAmountUnit ?? step.tokenAmountUnit ?? step.inputSymbol;
+                  return qtyUi && qtyUi > 0
+                    ? t(
+                        `Stake Demo ${qtyUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${unitLbl}`,
+                        `Stake Demo ${qtyUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${unitLbl}`
+                      )
+                    : t(
+                        `Stake Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
+                        `Stake Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`
+                      );
+                }
                 if (step.actionKind === "sell") {
                   return t(
                     `Bán Demo $${Math.round(live.amountUsd).toLocaleString("en-US")}`,
@@ -2008,6 +2166,52 @@ export function ExecutionPipelineRunner({
                 res.auditVerdict)
           );
           const isMenuOpen = openMenuStepId === step.id;
+          const upstreamStepIdx = step.dependsOnStepId
+            ? resolvedSteps.findIndex((e) => e.step.id === step.dependsOnStepId)
+            : -1;
+          const isBorrowStep =
+            step.protocol === "kamino" || step.actionKind === "kamino-collateral";
+          const isLpStep = step.actionKind === "lp-deposit";
+          const tokenQty = live.tokenAmountUi ?? step.tokenAmountUi;
+          const tokenUnit = live.tokenAmountUnit ?? step.tokenAmountUnit;
+          const collateralUsd =
+            live.collateralAmountUsd ?? step.collateralAmountUsd;
+          const collateralSym =
+            live.collateralSymbol ?? step.collateralSymbol ?? step.inputSymbol;
+          const safeOutSymbol =
+            (isBorrowStep || step.actionKind === "stake") &&
+            step.outputSymbol.trim().toUpperCase() ===
+              step.inputSymbol.trim().toUpperCase()
+              ? step.protocol === "jito"
+                ? "jitoSOL"
+                : "USDC"
+              : step.outputSymbol;
+          const lpPrimarySym =
+            step.inputSymbol.trim().toUpperCase() === "USDC" &&
+            step.outputSymbol.trim().toUpperCase() !== "USDC"
+              ? step.outputSymbol.split("/")[0].trim()
+              : step.inputSymbol.split("/")[0].trim();
+          const lpSecondarySym =
+            step.secondaryInputSymbol ||
+            (step.outputSymbol.includes("/")
+              ? step.outputSymbol.split("/")[1]?.trim() || "USDC"
+              : "USDC");
+          const lpTargetLabel =
+            step.protocol === "orca"
+              ? "Orca LP"
+              : step.protocol === "raydium"
+                ? "Raydium LP"
+                : step.protocol === "meteora"
+                  ? "Meteora LP"
+                  : `${lpPrimarySym}/${lpSecondarySym} LP`;
+          const rangeTagCompact =
+            live.lowerRangePct !== undefined &&
+            live.upperRangePct !== undefined &&
+            Math.abs(live.lowerRangePct - live.upperRangePct) > 0.05
+              ? `-${live.lowerRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%/+${live.upperRangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`
+              : live.rangePct !== undefined
+                ? `±${live.rangePct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`
+                : null;
 
           return (
             <section
@@ -2043,6 +2247,19 @@ export function ExecutionPipelineRunner({
                       <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-accent">
                         {PROTOCOL_DISPLAY_LABELS[step.protocol]}
                       </span>
+                      {upstreamStepIdx >= 0 && (
+                        <span
+                          data-testid={`exec-step-dep-${displayNum}`}
+                          className="rounded-[3px] border border-accent-solid/30 bg-accent-solid/10 px-1.5 py-0.5 font-mono text-[10px] text-accent"
+                        >
+                          ← {t(`Từ Bước ${upstreamStepIdx + 1}`, `From Step ${upstreamStepIdx + 1}`)}
+                        </span>
+                      )}
+                      {step.fundingSource === "borrowed" && (
+                        <span className="rounded-[3px] border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                          {t("Vốn vay Kamino", "Borrowed Funds")}
+                        </span>
+                      )}
                       {(live.lowerRangePct !== undefined ||
                         live.upperRangePct !== undefined ||
                         live.rangePct !== undefined) && (
@@ -2071,15 +2288,60 @@ export function ExecutionPipelineRunner({
                   </div>
                 </div>
 
-                {/* Right Scan Metric: Amount ($) + Live Est. Output & Slippage */}
+                {/* Right Scan Metric: Token/Dual-Leg/2-Asset LP Amount + Live Est. Output & Slippage */}
                 <div className="shrink-0 text-right font-mono tabular-nums">
                   <div className="text-xs font-semibold text-zinc-100">
-                    ${Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
-                    <span className="text-zinc-400">
-                      {isReserveStep
-                        ? step.outputSymbol || "USDC"
-                        : `${step.inputSymbol} → ${step.outputSymbol}`}
-                    </span>
+                    {isReserveStep ? (
+                      <>
+                        ${Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
+                        <span className="text-zinc-400">
+                          {step.outputSymbol || "USDC"}
+                        </span>
+                      </>
+                    ) : isBorrowStep &&
+                      collateralUsd !== undefined &&
+                      collateralUsd > 0 ? (
+                      <>
+                        <span className="text-zinc-300">
+                          {t("Thế chấp", "Collateral")}{" "}
+                          {tokenQty && tokenQty > 0 && tokenUnit
+                            ? `${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${tokenUnit}`
+                            : `$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym}`}
+                        </span>{" "}
+                        <span className="text-zinc-500">→</span>{" "}
+                        <span className="text-up">
+                          {t("Vay", "Borrow")} $
+                          {Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
+                          {safeOutSymbol}
+                        </span>
+                      </>
+                    ) : isLpStep ? (
+                      <>
+                        ${Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
+                        <span className="text-zinc-400">
+                          {lpPrimarySym} + {lpSecondarySym} → {lpTargetLabel}
+                          {rangeTagCompact ? ` (${rangeTagCompact})` : ""}
+                        </span>
+                      </>
+                    ) : tokenQty !== undefined && tokenQty > 0 && tokenUnit ? (
+                      <>
+                        {tokenQty.toLocaleString("en-US", {
+                          maximumFractionDigits: 4,
+                        })}{" "}
+                        {tokenUnit}{" "}
+                        <span className="text-zinc-400">
+                          (~${Math.round(live.amountUsd).toLocaleString("en-US")}) ·{" "}
+                          {step.inputSymbol} → {safeOutSymbol}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        ${Math.round(live.amountUsd).toLocaleString("en-US")}{" "}
+                        <span className="text-zinc-400">
+                          {step.inputSymbol} → {safeOutSymbol}
+                        </span>
+                      </>
+                    )}
                   </div>
                   <div className="mt-0.5 text-[10.5px] text-zinc-400">
                     {res?.outAmountUi !== null &&
