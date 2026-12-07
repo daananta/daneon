@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   Area,
@@ -21,6 +21,7 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   CheckCircle2,
+  ChevronDown,
   Code2,
   Info,
   Minus,
@@ -123,7 +124,7 @@ function gaugeFillClass(tone: GenUiTone): string {
 function formatInputReadout(val: number, unit?: string): string {
   const numStr = val.toLocaleString("en-US", {
     minimumFractionDigits: 0,
-    maximumFractionDigits: Math.abs(val) < 1 ? 4 : 2,
+    maximumFractionDigits: Math.abs(val) < 1 ? 4 : 3,
   });
   if (!unit) return numStr;
   if (unit === "$") return `$${numStr}`;
@@ -146,7 +147,21 @@ function GenUiInputControl({
 }) {
   const { t } = useLanguage();
   const sliderId = useId();
+  const pctPanelId = useId();
   const [customDraft, setCustomDraft] = useState<string | null>(null);
+  const [pctInputOpen, setPctInputOpen] = useState(false);
+  const pctInputRef = useRef<HTMLInputElement | null>(null);
+  const skipNextBlurCommitRef = useRef(false);
+  const preEditValueRef = useRef<number>(value);
+
+  useEffect(() => {
+    if (!pctInputOpen) return;
+    skipNextBlurCommitRef.current = false;
+    const el = pctInputRef.current;
+    if (!el) return;
+    el.focus();
+    el.select();
+  }, [pctInputOpen]);
   if (input.kind === "toggle") {
     const isOn = value !== 0;
     return (
@@ -234,7 +249,10 @@ function GenUiInputControl({
     );
   }
 
-  // Default: Ultra-Slim Custom Slider + Direct Inline Numeric Input on EVERY Parameter
+  // Default: Ultra-Slim Custom Slider (1% smooth step + expandable decimal box for % sliders; direct inline input for non-% sliders)
+  const isPercentSlider = input.unit === "%";
+  const effectiveSliderStep =
+    isPercentSlider && input.step > 1 ? 1 : input.step;
   const span = Math.max(input.max - input.min, 1e-9);
   const sliderPct = Math.min(100, Math.max(0, ((value - input.min) / span) * 100));
   const allowNegative = input.min < 0;
@@ -248,7 +266,31 @@ function GenUiInputControl({
       const hasLeadingMinus = cleaned.startsWith("-");
       cleaned = (hasLeadingMinus ? "-" : "") + cleaned.replace(/-/g, "");
     }
+    if (isPercentSlider) {
+      // Accept both "." and "," as decimal separator, keeping only the first separator
+      let seenDecimalSep = false;
+      let normalized = "";
+      for (const ch of cleaned) {
+        if (ch === "." || ch === ",") {
+          if (!seenDecimalSep) {
+            seenDecimalSep = true;
+            normalized += ch;
+          }
+        } else {
+          normalized += ch;
+        }
+      }
+      cleaned = normalized;
+    }
     return cleaned;
+  };
+
+  const normalizeNumericDraft = (draft: string): string => {
+    const trimmed = draft.trim();
+    if (isPercentSlider) {
+      return trimmed.replace(",", ".");
+    }
+    return trimmed.replace(/,/g, "");
   };
 
   const roundClean = (n: number): number => {
@@ -258,9 +300,15 @@ function GenUiInputControl({
 
   const commitCustomDraft = () => {
     if (customDraft === null) return;
-    const cleaned = customDraft.replace(/,/g, "").trim();
+    const cleaned = normalizeNumericDraft(customDraft);
     const parsed = Number(cleaned);
-    if (cleaned !== "" && cleaned !== "-" && Number.isFinite(parsed)) {
+    if (
+      cleaned !== "" &&
+      cleaned !== "-" &&
+      cleaned !== "." &&
+      cleaned !== "-." &&
+      Number.isFinite(parsed)
+    ) {
       const clamped = Math.min(input.max, Math.max(input.min, parsed));
       onChange(roundClean(clamped));
     }
@@ -269,7 +317,7 @@ function GenUiInputControl({
 
   const formattedNumberOnly = value.toLocaleString("en-US", {
     minimumFractionDigits: 0,
-    maximumFractionDigits: Math.abs(value) < 1 ? 4 : 2,
+    maximumFractionDigits: Math.abs(value) < 1 ? 4 : 3,
   });
   const displayDraftOrValue = customDraft ?? formattedNumberOnly;
   const inputChWidth = Math.min(
@@ -305,6 +353,44 @@ function GenUiInputControl({
             <span className="shrink-0 whitespace-nowrap rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-zinc-50">
               {formatInputReadout(value, input.unit)}
             </span>
+          ) : isPercentSlider ? (
+            <button
+              type="button"
+              data-testid={`genui-pct-toggle-${input.key}`}
+              aria-expanded={pctInputOpen}
+              aria-controls={pctPanelId}
+              aria-label={t(
+                `${input.label}: ${formatInputReadout(value, input.unit)} — bấm để nhập % cụ thể`,
+                `${input.label}: ${formatInputReadout(value, input.unit)} — toggle exact % input`
+              )}
+              title={t(
+                `Bấm để nhập % cụ thể (${formatInputReadout(input.min, input.unit)} – ${formatInputReadout(input.max, input.unit)})`,
+                `Click to enter exact % (${formatInputReadout(input.min, input.unit)} – ${formatInputReadout(input.max, input.unit)})`
+              )}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (pctInputOpen) {
+                  setPctInputOpen(false);
+                } else {
+                  preEditValueRef.current = value;
+                  setCustomDraft(String(value));
+                  setPctInputOpen(true);
+                }
+              }}
+              className={`inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 font-mono text-[11px] font-semibold tabular-nums transition-colors ${
+                pctInputOpen
+                  ? "border-accent-solid/60 bg-accent-solid/12 text-zinc-50"
+                  : "border-border bg-surface-2 text-zinc-50 hover:border-border-focus"
+              }`}
+            >
+              <span>{formatInputReadout(value, input.unit)}</span>
+              <ChevronDown
+                className={`h-3 w-3 shrink-0 transition-transform duration-150 ${
+                  pctInputOpen ? "rotate-180 text-accent" : "text-zinc-400"
+                }`}
+                aria-hidden="true"
+              />
+            </button>
           ) : (
             <div
               title={`${formatInputReadout(input.min, input.unit)} – ${formatInputReadout(input.max, input.unit)}`}
@@ -327,6 +413,8 @@ function GenUiInputControl({
                 onClick={(e) => e.stopPropagation()}
                 onFocus={(e) => {
                   e.stopPropagation();
+                  skipNextBlurCommitRef.current = false;
+                  preEditValueRef.current = value;
                   setCustomDraft(String(value));
                   e.currentTarget.select();
                 }}
@@ -334,7 +422,7 @@ function GenUiInputControl({
                   e.stopPropagation();
                   const cleaned = sanitizeDraftInput(e.target.value);
                   setCustomDraft(cleaned);
-                  const numericStr = cleaned.replace(/,/g, "").trim();
+                  const numericStr = normalizeNumericDraft(cleaned);
                   const parsed = Number(numericStr);
                   if (
                     numericStr !== "" &&
@@ -347,23 +435,34 @@ function GenUiInputControl({
                     onChange(roundClean(parsed));
                   }
                 }}
-                onBlur={commitCustomDraft}
+                onBlur={() => {
+                  if (skipNextBlurCommitRef.current) {
+                    skipNextBlurCommitRef.current = false;
+                    return;
+                  }
+                  commitCustomDraft();
+                }}
                 onKeyDown={(e) => {
                   e.stopPropagation();
                   if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                     commitCustomDraft();
+                    skipNextBlurCommitRef.current = true;
                     e.currentTarget.blur();
                   } else if (e.key === "Escape") {
+                    if (preEditValueRef.current !== value) {
+                      onChange(preEditValueRef.current);
+                    }
+                    skipNextBlurCommitRef.current = true;
                     setCustomDraft(null);
                     e.currentTarget.blur();
                   } else if (e.key === "ArrowUp") {
                     e.preventDefault();
-                    const next = Math.min(input.max, value + input.step);
+                    const next = Math.min(input.max, value + effectiveSliderStep);
                     setCustomDraft(null);
                     onChange(roundClean(next));
                   } else if (e.key === "ArrowDown") {
                     e.preventDefault();
-                    const next = Math.max(input.min, value - input.step);
+                    const next = Math.max(input.min, value - effectiveSliderStep);
                     setCustomDraft(null);
                     onChange(roundClean(next));
                   }
@@ -392,7 +491,7 @@ function GenUiInputControl({
           type="range"
           min={input.min}
           max={input.max}
-          step={input.step}
+          step={effectiveSliderStep}
           value={value}
           aria-valuetext={formatInputReadout(value, input.unit)}
           style={sliderStyle}
@@ -404,6 +503,107 @@ function GenUiInputControl({
           }}
           className="daneon-slider w-full"
         />
+        {isPercentSlider && !compact && pctInputOpen && (
+          <div
+            id={pctPanelId}
+            onClick={(e) => e.stopPropagation()}
+            className="mt-0.5 flex flex-col gap-1 rounded-[var(--radius-control)] border border-accent-solid/45 bg-surface-0 px-2 py-1.5 transition-colors focus-within:border-border-focus focus-within:ring-1 focus-within:ring-accent/40"
+          >
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={pctInputRef}
+                type="text"
+                inputMode="decimal"
+                data-testid={`genui-custom-amount-${input.key}`}
+                value={displayDraftOrValue}
+                placeholder={t(
+                  "Nhập % cụ thể (vd: 12.5)",
+                  "Exact % (e.g. 12.5)"
+                )}
+                title={`${formatInputReadout(input.min, input.unit)} – ${formatInputReadout(input.max, input.unit)}`}
+                onClick={(e) => e.stopPropagation()}
+                onFocus={(e) => {
+                  e.stopPropagation();
+                  skipNextBlurCommitRef.current = false;
+                  preEditValueRef.current = value;
+                  setCustomDraft((prev) => prev ?? String(value));
+                  e.currentTarget.select();
+                }}
+                onChange={(e) => {
+                  e.stopPropagation();
+                  const cleaned = sanitizeDraftInput(e.target.value);
+                  setCustomDraft(cleaned);
+                  const numericStr = normalizeNumericDraft(cleaned);
+                  const parsed = Number(numericStr);
+                  if (
+                    numericStr !== "" &&
+                    numericStr !== "-" &&
+                    !numericStr.endsWith(".") &&
+                    Number.isFinite(parsed) &&
+                    parsed >= input.min &&
+                    parsed <= input.max
+                  ) {
+                    onChange(roundClean(parsed));
+                  }
+                }}
+                onBlur={() => {
+                  if (skipNextBlurCommitRef.current) {
+                    skipNextBlurCommitRef.current = false;
+                    return;
+                  }
+                  commitCustomDraft();
+                }}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    commitCustomDraft();
+                    skipNextBlurCommitRef.current = true;
+                    setPctInputOpen(false);
+                    e.currentTarget.blur();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    if (preEditValueRef.current !== value) {
+                      onChange(preEditValueRef.current);
+                    }
+                    skipNextBlurCommitRef.current = true;
+                    setCustomDraft(null);
+                    setPctInputOpen(false);
+                    e.currentTarget.blur();
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const next = Math.min(input.max, value + effectiveSliderStep);
+                    setCustomDraft(null);
+                    onChange(roundClean(next));
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    const next = Math.max(input.min, value - effectiveSliderStep);
+                    setCustomDraft(null);
+                    onChange(roundClean(next));
+                  }
+                }}
+                aria-label={t(
+                  `Nhập phần trăm cụ thể cho ${input.label}`,
+                  `Enter exact percentage for ${input.label}`
+                )}
+                className="min-w-0 flex-1 bg-transparent font-mono text-[11.5px] font-semibold tabular-nums text-zinc-50 placeholder:font-sans placeholder:text-[10.5px] placeholder:font-normal placeholder:text-zinc-500 focus:outline-none focus-visible:outline-none"
+              />
+              <span
+                aria-hidden="true"
+                className="shrink-0 font-mono text-[11px] font-semibold text-accent"
+              >
+                %
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-muted)]">
+              <span>{t("Cho phép số thập phân", "Decimals supported")}</span>
+              <span className="shrink-0 font-mono tabular-nums">
+                {formatInputReadout(input.min, input.unit)} –{" "}
+                {formatInputReadout(input.max, input.unit)}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
       {helperText && (
         <div className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)]">

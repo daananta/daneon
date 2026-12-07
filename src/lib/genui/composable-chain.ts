@@ -284,14 +284,12 @@ export function buildComposableDeFiChainSpec(
     0,
     100,
   );
-  const swapStep = swapPctDefault % 5 === 0 ? 5 : 1;
 
   const paxgPctDefault = clamp(
     Math.round(paxgLeg?.weightPct ?? params.goldWeightPct ?? params.hedgeShiftPct ?? 25),
     5,
     60,
   );
-  const paxgStep = paxgPctDefault % 5 === 0 ? 5 : 1;
 
   const holdDaysDefault = clamp(Math.round(params.horizonDays ?? 30), 7, 180);
 
@@ -386,7 +384,7 @@ export function buildComposableDeFiChainSpec(
       kind: "slider",
       min: 0,
       max: 60,
-      step: paxgStep,
+      step: 1,
       defaultValue: paxgPctDefault,
       unit: "%",
     });
@@ -401,7 +399,7 @@ export function buildComposableDeFiChainSpec(
       kind: "slider",
       min: 0,
       max: 100,
-      step: swapStep,
+      step: 1,
       defaultValue: swapPctDefault,
       unit: "%",
     });
@@ -450,7 +448,7 @@ export function buildComposableDeFiChainSpec(
       kind: "slider",
       min: 5,
       max: baseAprMax,
-      step: 5,
+      step: 1,
       defaultValue: baseAprDefault,
       unit: "%",
     });
@@ -473,7 +471,7 @@ export function buildComposableDeFiChainSpec(
       kind: "slider",
       min: shockSliderMin,
       max: shockSliderMax,
-      step: 5,
+      step: 1,
       defaultValue: 0,
       unit: "%",
     },

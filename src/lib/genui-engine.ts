@@ -1737,9 +1737,9 @@ export function buildLeverageLpCashflowFallbackSpec(
     inputs: [
       { key: "equityUsd", label: isVi ? "Vốn tự có ($)" : "Own Equity", kind: "slider", min: 500, max: 100_000, step: 500, defaultValue: 5_000, unit: "$" },
       { key: "leverage", label: isVi ? "Đòn bẩy" : "Leverage", kind: "slider", min: 1, max: 5, step: 0.25, defaultValue: 2, unit: "x" },
-      { key: "rangePct", label: isVi ? "Biên khung LP (±%)" : "CLMM Range ±%", kind: "slider", min: 5, max: 60, step: 5, defaultValue: 20, unit: "%" },
+      { key: "rangePct", label: isVi ? "Biên khung LP (±%)" : "CLMM Range ±%", kind: "slider", min: 5, max: 60, step: 1, defaultValue: 20, unit: "%" },
       { key: "borrowAprPct", label: isVi ? "Lãi suất vay APR" : "Borrow APR", kind: "slider", min: 0, max: 40, step: 0.5, defaultValue: 9.5, unit: "%" },
-      { key: "priceMovePct", label: isVi ? "Biến động giá (%)" : "Price Shock", kind: "slider", min: -60, max: 100, step: 5, defaultValue: 0, unit: "%" },
+      { key: "priceMovePct", label: isVi ? "Biến động giá (%)" : "Price Shock", kind: "slider", min: -60, max: 100, step: 1, defaultValue: 0, unit: "%" },
       { key: "holdDays", label: isVi ? "Kỳ hạn mô phỏng" : "Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: 30, unit: isVi ? "ngày" : "d" },
     ],
     computed: [
@@ -1917,10 +1917,10 @@ export function buildDcaLadderFallbackSpec(pool: SolanaPool | null): GenUiAppSpe
     inputs: [
       { key: "totalBudgetUsd", label: "Total Budget", kind: "slider", min: 200, max: 100_000, step: 200, defaultValue: 5_000, unit: "$" },
       { key: "tranches", label: "Ladder Rungs", kind: "slider", min: 2, max: 10, step: 1, defaultValue: 5 },
-      { key: "maxDropPct", label: "Deepest Dip", kind: "slider", min: 5, max: 70, step: 5, defaultValue: 35, unit: "%" },
+      { key: "maxDropPct", label: "Deepest Dip", kind: "slider", min: 5, max: 70, step: 1, defaultValue: 35, unit: "%" },
       { key: "dipTilt", label: "Dip Weight Tilt", kind: "slider", min: 1, max: 3, step: 0.25, defaultValue: 1.5, unit: "x" },
-      { key: "targetPricePct", label: "Exit vs Spot", kind: "slider", min: -40, max: 200, step: 10, defaultValue: 40, unit: "%" },
-      { key: "filledPct", label: "Ladder Filled", kind: "slider", min: 20, max: 100, step: 10, defaultValue: 100, unit: "%" },
+      { key: "targetPricePct", label: "Exit vs Spot", kind: "slider", min: -40, max: 200, step: 1, defaultValue: 40, unit: "%" },
+      { key: "filledPct", label: "Ladder Filled", kind: "slider", min: 20, max: 100, step: 1, defaultValue: 100, unit: "%" },
     ],
     computed: [
       { key: "deployedUsd", formula: "totalBudgetUsd * (filledPct / 100)" },

@@ -101,13 +101,15 @@ function shortProtocolStepTag(
         ? "jitoSOL"
         : "USDC"
       : outputSymbol;
+  const fmtPct = (v: number) =>
+    v.toLocaleString("en-US", { maximumFractionDigits: 2 });
   const rangeTag =
     lowerRangePct !== undefined &&
     upperRangePct !== undefined &&
     Math.abs(lowerRangePct - upperRangePct) > 0.05
-      ? `-${Math.round(lowerRangePct)}%/+${Math.round(upperRangePct)}%`
+      ? `-${fmtPct(lowerRangePct)}%/+${fmtPct(upperRangePct)}%`
       : rangePct
-        ? `±${Math.round(rangePct)}%`
+        ? `±${fmtPct(rangePct)}%`
         : amt;
   switch (protocol) {
     case "solana-audit":
