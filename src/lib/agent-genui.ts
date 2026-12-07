@@ -5,7 +5,7 @@ import {
   type ExecutionFlowConfig,
   type ExecutionStepSpec,
 } from "@/lib/execution-flow";
-import type { GenUiMathAudit } from "@/lib/genui-engine";
+import { evaluateGenUiApp, type GenUiMathAudit } from "@/lib/genui-engine";
 import {
   getOrCreateHarnessSession,
   getSessionSummaryPrompt,
@@ -14,7 +14,6 @@ import {
 } from "@/lib/harness/session-store";
 import {
   evaluatePreTradeVerdict,
-  formatPreTradeVerdictHeadline,
   type PreTradeCheckItem,
   type PreTradeVerdictSummary,
 } from "@/lib/solana-onchain";
@@ -24,7 +23,7 @@ import {
   extractTargetTokenSymbol,
   runDataFirstLocalFallback,
 } from "./genui/heuristics";
-import { formatUsdCompact } from "@/lib/format";
+import { formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import { fetchSolanaPools } from "@/lib/coingecko";
 import {
   classifyOutOfScopeOrInvalidPrompt,
@@ -47,6 +46,7 @@ import { runLlmReActPlanner } from "./genui/llm-planner";
 import { materializeActionPlan } from "./genui/materialize";
 import {
   buildClmmLpVsHodlSpec,
+  buildEvidenceMarketContext,
   buildMultiPoolLossBudgetSpec,
   buildQuickVerdictGenUiSpec,
   buildVerdictChecklistFromEvidence,
@@ -278,26 +278,26 @@ export async function runAgentGenUi(
     const reply =
       outOfScopeReason === "evm-address"
         ? isVi
-          ? "Địa chỉ bắt đầu bằng `0x...` thuộc mạng EVM (Ethereum/Base/Arbitrum), không phải địa chỉ Solana. DaNeon chỉ hỗ trợ token mint, pool và ví chuẩn Solana Base58 (32–44 ký tự) hoặc tên miền `.sol` (ví dụ `toly.sol`)."
-          : "Addresses starting with `0x...` belong to EVM networks (Ethereum/Base/Arbitrum), not Solana. DaNeon only supports Solana Base58 mints, pools, and wallets (32–44 characters) or `.sol` domains (e.g. `toly.sol`)."
+          ? "Địa chỉ 0x... thuộc mạng EVM. DaNeon chỉ hỗ trợ địa chỉ Solana Base58 (32–44 ký tự) hoặc tên miền .sol."
+          : "0x... addresses belong to EVM networks. DaNeon only supports Solana Base58 addresses (32–44 chars) or .sol domains."
         : outOfScopeReason === "invalid-address"
           ? isVi
-            ? "Chuỗi bạn vừa nhập không phải địa chỉ mint, pool hay ví Solana Base58 hợp lệ (địa chỉ Solana dài 32–44 ký tự Base58, không chứa ký tự đặc biệt hay `0/O/I/l`). Hãy dán đúng địa chỉ Solana hoặc nhập mã token như `SOL`, `JUP`, `PAXG`, `NVDAx`."
-            : "That input is not a valid Solana Base58 mint, pool, or wallet address (Solana addresses are 32–44 Base58 characters without special symbols or `0/O/I/l`). Paste a valid Solana address or try a ticker such as `SOL`, `JUP`, `PAXG`, or `NVDAx`."
+            ? "Địa chỉ Solana không hợp lệ (cần 32–44 ký tự Base58). Dán lại mint/pool hoặc nhập mã token như SOL, JUP, PAXG."
+            : "Invalid Solana address (32–44 Base58 characters required). Paste a valid address or enter a ticker like SOL, JUP, or PAXG."
           : isVi
-            ? "Mình là trợ lý giao dịch & phân tích định lượng Solana (DaNeon), nên không hỗ trợ các câu hỏi ngoài chủ đề tài chính/crypto. Bạn có thể nhờ mình kiểm tra an toàn token Solana, so sánh 3 chiến lược LP + RWA, backtest 90 ngày, hoặc phẫu thuật Ví Demo nhé!"
-            : "I'm DaNeon, a Solana trading and quantitative DeFi assistant, so I can't answer off-topic questions. Ask me to run a pre-trade safety verdict on a Solana token, compare 3 LP + RWA strategies, run a 90-day backtest, or audit your Demo wallet!";
+            ? "DaNeon chỉ hỗ trợ phân tích token, LP, backtest và danh mục trên Solana."
+            : "DaNeon only covers Solana token checks, LP modeling, backtests, and portfolios.";
 
     const followUpPrompts = isVi
       ? [
-          "Vào $500 SOL ngay lúc này có an toàn không?",
-          "Tôi có $3,000, không muốn lỗ quá $300 nếu thị trường sập -30% — đề xuất 3 phương án",
-          "Phẫu thuật Ví Demo của tôi và tái cân bằng sang PAXG",
+          "Kiểm tra vào $500 SOL lúc này",
+          "$3,000 kiếm dòng tiền 30 ngày, lỗ tối đa $300",
+          "Kiểm tra danh mục và tái cân bằng sang PAXG",
         ]
       : [
-          "Is entering $500 SOL right now safe?",
-          "I have $3,000 and max loss $300 on a -30% crash — propose 3 options",
-          "Audit my Demo Wallet and rebalance into PAXG",
+          "Check entering $500 SOL",
+          "$3,000 for 30d yield, $300 max loss",
+          "Audit portfolio and rebalance into PAXG",
         ];
 
     return {
@@ -340,8 +340,8 @@ export async function runAgentGenUi(
       plan: {
         action,
         reply: isVi
-          ? `Đã quét ${scan.scannedCount} pool Solana & RWA (lọc ${scan.filteredOutCount} pool rủi ro, σ 90d = ${scan.primaryCrypto.sigmaAnnualPct}%). Mở Bàn 3 Phương án tự cân tỷ trọng LP + PAXG + USDC giữ lỗ -30% trong ngân sách ${formatUsdCompact(maxLossUsd)}.`
-          : `Scanned ${scan.scannedCount} Solana & RWA pools (filtered ${scan.filteredOutCount} risky, 90d σ=${scan.primaryCrypto.sigmaAnnualPct}%). Built the 3-Option Desk auto-sizing LP + PAXG + USDC to keep -30% crash loss within ${formatUsdCompact(maxLossUsd)}.`,
+          ? `Quét ${scan.scannedCount} pool (loại ${scan.filteredOutCount} rủi ro, σ 90 ngày ${scan.primaryCrypto.sigmaAnnualPct}%): 3 phương án LP + PAXG + USDC cho ${formatUsdCompact(capitalUsd)}, giới hạn lỗ -30% trong ${formatUsdCompact(maxLossUsd)}.`
+          : `Scanned ${scan.scannedCount} pools (${scan.filteredOutCount} filtered, 90d σ ${scan.primaryCrypto.sigmaAnnualPct}%): 3 LP + PAXG + USDC options for ${formatUsdCompact(capitalUsd)}, capping -30% drawdown at ${formatUsdCompact(maxLossUsd)}.`,
         newNodes: [
           ...(action === "replace"
             ? [
@@ -394,9 +394,7 @@ export async function runAgentGenUi(
           : TOLY_WALLET_ADDRESS);
 
     const targetLabel = useDemoPortfolio
-      ? isVi
-        ? "Ví Demo"
-        : "Demo Wallet"
+      ? "Demo"
       : targetAddress === TOLY_WALLET_ADDRESS
         ? "toly.sol"
         : targetAddress === "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM" ||
@@ -474,8 +472,8 @@ export async function runAgentGenUi(
         suggestedPreset: isStableTreasury ? "top-solana" : "rwa",
         filterQuery: rebalanceTargetPool?.baseSymbol || (isStableTreasury ? "SOL" : "PAXG"),
         reply: isVi
-          ? `Đã phẫu thuật ví ${report.label} (${formatUsdCompact(report.totalValueUsd)} · ${report.tokenCount} token · ${report.riskySharePct.toFixed(0)}% tài sản rủi ro · ${report.token2022Count} Token-2022 · ${report.redFlagCount} cảnh báo). Kéo thanh tái cân bằng để xem lỗ Trước → Sau và đẩy lệnh mua ${rebalanceTargetPool?.baseSymbol ?? "PAXG"} sang Swap.`
-          : `Audited ${report.label} (${formatUsdCompact(report.totalValueUsd)} · ${report.tokenCount} holdings · ${report.riskySharePct.toFixed(0)}% volatile · ${report.token2022Count} Token-2022 · ${report.redFlagCount} alert(s)). Drag the rebalance slider to inspect Before → After impact and push the ${rebalanceTargetPool?.baseSymbol ?? "PAXG"} rebalance leg to Swap.`,
+          ? `Ví ${report.label} (${formatUsdCompact(report.totalValueUsd)}, ${report.tokenCount} token): ${report.riskySharePct.toFixed(0)}% tài sản biến động${report.token2022Count > 0 ? `, ${report.token2022Count} Token-2022` : ""}${report.redFlagCount > 0 ? `, ${report.redFlagCount} cảnh báo` : ""}. Kéo tỷ trọng để mô phỏng chuyển sang ${rebalanceTargetPool?.baseSymbol ?? "PAXG"}.`
+          : `${report.label} (${formatUsdCompact(report.totalValueUsd)}, ${report.tokenCount} holdings): ${report.riskySharePct.toFixed(0)}% volatile${report.token2022Count > 0 ? `, ${report.token2022Count} Token-2022` : ""}${report.redFlagCount > 0 ? `, ${report.redFlagCount} alert(s)` : ""}. Adjust weight to simulate rebalancing into ${rebalanceTargetPool?.baseSymbol ?? "PAXG"}.`,
         newNodes: [
           ...(action === "replace"
             ? [
@@ -566,8 +564,8 @@ export async function runAgentGenUi(
       plan: {
         action,
         reply: isVi
-          ? `Đã tải ${runner.evidence.ohlcvCandles?.length ?? 0} nến ngày thật CoinGecko Pro cho ${sym}/${quoteSym}${vol ? ` (σ=${vol.sigmaAnnualPct}%/năm, Max DD ${vol.maxDrawdown90dPct}%)` : ""}. Kéo thanh trượt biên khung giá hoặc vốn để backtest 90 ngày tức thì ngay trên trình duyệt.`
-          : `Loaded ${runner.evidence.ohlcvCandles?.length ?? 0} real CoinGecko Pro daily candles for ${sym}/${quoteSym}${vol ? ` (σ=${vol.sigmaAnnualPct}%/yr, Max DD ${vol.maxDrawdown90dPct}%)` : ""}. Drag range or capital sliders for instant browser-side 90d backtest replay.`,
+          ? `Backtest 90 ngày ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${backtestLower !== undefined && backtestUpper !== undefined && Math.abs(backtestLower - backtestUpper) >= 1 ? `-${backtestLower}%/+${backtestUpper}%` : `±${rangePct}%`}): ${runner.evidence.ohlcvCandles?.length ?? 0} nến ngày CoinGecko${vol ? `, σ ${vol.sigmaAnnualPct}%/năm, Max DD ${vol.maxDrawdown90dPct}%` : ""}.`
+          : `90d backtest ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${backtestLower !== undefined && backtestUpper !== undefined && Math.abs(backtestLower - backtestUpper) >= 1 ? `-${backtestLower}%/+${backtestUpper}%` : `±${rangePct}%`}): ${runner.evidence.ohlcvCandles?.length ?? 0} CoinGecko daily bars${vol ? `, σ ${vol.sigmaAnnualPct}%/yr, Max DD ${vol.maxDrawdown90dPct}%` : ""}.`,
         newNodes: [
           ...(action === "replace"
             ? [
@@ -722,14 +720,45 @@ export async function runAgentGenUi(
       capitalUsd,
       isVi,
     });
-    const verdictHeadline = formatPreTradeVerdictHeadline(verdict, isVi);
+    const mintCheck = verdict.checks.find((c) => c.id === "mint");
+    const freezeCheck = verdict.checks.find((c) => c.id === "freeze");
+    const authSummary =
+      mintCheck?.status === "pass" && freezeCheck?.status === "pass"
+        ? isVi
+          ? "Mint/Freeze đã hủy"
+          : "Mint/Freeze revoked"
+        : null;
+    const slipSummary = isVi
+      ? `trượt giá ${verdict.effectiveSlippagePct.toFixed(2)}%`
+      : `${verdict.effectiveSlippagePct.toFixed(2)}% slippage`;
+    const facts = [authSummary, slipSummary].filter(Boolean).join(", ");
+    const failedChecks = verdict.checks.filter((c) => c.status === "fail");
+    const warnChecks = verdict.checks.filter((c) => c.status === "warn");
+    const primaryFindings = (failedChecks.length > 0 ? failedChecks : warnChecks)
+      .slice(0, 2)
+      .map((c) => {
+        const detail = (isVi ? c.detailVi : c.detailEn).replace(/\s*\([^)]*\)\s*/g, " ").trim();
+        return detail;
+      });
+    const findingTail =
+      failedChecks.length > 0
+        ? isVi
+          ? ` Rủi ro: ${primaryFindings.join("; ")}.`
+          : ` Risk: ${primaryFindings.join("; ")}.`
+        : warnChecks.length > 0
+          ? isVi
+            ? ` Lưu ý: ${primaryFindings.join("; ")}.`
+            : ` Note: ${primaryFindings.join("; ")}.`
+          : isVi
+            ? " Đạt 6/6 kiểm tra."
+            : " Passed 6/6 checks.";
+    const formattedCap = `$${Math.round(capitalUsd).toLocaleString("en-US")}`;
+    const conciseReply = `${sym} (${formattedCap}): ${facts}.${findingTail}`;
     const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
     const materialized = materializeActionPlan({
       plan: {
         action,
-        reply: isVi
-          ? `${verdictHeadline} cho ${sym} — đã mở Micro-App đo trượt giá thật & lỗ tối đa.`
-          : `${verdictHeadline} for ${sym} — opened live slippage & max-loss Verdict Micro-App.`,
+        reply: conciseReply,
         newNodes: [
           ...(action === "replace"
             ? [
@@ -743,8 +772,8 @@ export async function runAgentGenUi(
             : []),
           {
             kind: "genui-app" as const,
-            title: isVi ? `Phán quyết nhanh ${sym}` : `${sym} Pre-Trade Verdict`,
-            edgeLabel: isVi ? "Phán quyết" : "Verdict",
+            title: isVi ? `Đánh giá ${sym}` : `${sym} Check`,
+            edgeLabel: isVi ? "Đánh giá" : "Check",
             poolAddress: pool?.address || effectivePoolAddr,
             params: { capitalUsd },
             genUiApp: spec,
@@ -815,20 +844,30 @@ export async function runAgentGenUi(
     });
 
     const rangeBadge = isAsymmetric ? `-${lowerPct}%/+${upperPct}%` : `±${rangePct}%`;
-    const rangeDescVi = isAsymmetric
-      ? `khung bất đối xứng -${lowerPct}% đến +${upperPct}%`
-      : `khung ±${rangePct}%`;
-    const rangeDescEn = isAsymmetric
-      ? `asymmetric -${lowerPct}% to +${upperPct}% range`
-      : `±${rangePct}% range`;
+    const evaluatedLp = evaluateGenUiApp(
+      spec,
+      undefined,
+      buildEvidenceMarketContext(runner.evidence, pool),
+    );
+    const estFeesUsd = evaluatedLp.computed.lpFeesUsd;
+    const paVal = evaluatedLp.computed.pa;
+    const pbVal = evaluatedLp.computed.pb;
+    const feesText = Number.isFinite(estFeesUsd)
+      ? `+$${Math.round(estFeesUsd).toLocaleString("en-US")}`
+      : "";
+    const boundsText =
+      Number.isFinite(paVal) && Number.isFinite(pbVal) && paVal > 0 && pbVal > 0
+        ? `${formatTokenPrice(paVal)}–${formatTokenPrice(pbVal)}`
+        : "";
+    const formattedCap = `$${Math.round(capitalUsd).toLocaleString("en-US")}`;
     const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
     const poolAddr = pool?.address || effectivePoolAddr;
     const materialized = materializeActionPlan({
       plan: {
         action,
         reply: isVi
-          ? `Đã dựng mô hình nạp ${formatUsdCompact(capitalUsd)} vào pool LP ${sym}/${quoteSym} ${rangeDescVi} trong ${horizonDays} ngày (không đòn bẩy), so sánh trực tiếp với giữ Spot & HODL.`
-          : `Built unleveraged ${formatUsdCompact(capitalUsd)} ${sym}/${quoteSym} CLMM LP model (${rangeDescEn}, ${horizonDays}d) compared directly against Spot & HODL.`,
+          ? `LP ${sym}/${quoteSym} ${rangeBadge} (${formattedCap}, ${horizonDays} ngày): dự kiến ${feesText ? `${feesText} phí` : "tích phí theo khung"}${boundsText ? `, khung ${boundsText}` : ""}.`
+          : `${sym}/${quoteSym} LP ${rangeBadge} (${formattedCap}, ${horizonDays}d): ${feesText ? `est. ${feesText} fees` : "fee projection"}${boundsText ? `, range ${boundsText}` : ""}.`,
         newNodes: [
           ...(action === "replace"
             ? [
@@ -898,8 +937,8 @@ export async function runAgentGenUi(
             action: "update_genui",
             targetNodeId: targetGenUi.id,
             reply: isVi
-              ? `Đã giữ đúng ngữ cảnh Micro-App "${targetGenUi.title}" và cập nhật trực tiếp tại chỗ theo yêu cầu của bạn.`
-              : `Kept your active Micro-App "${targetGenUi.title}" in place and applied your requested update.`,
+              ? `Đã cập nhật "${targetGenUi.title}".`
+              : `Updated "${targetGenUi.title}".`,
             newNodes: targetGenUi.genUiApp
               ? [
                   {

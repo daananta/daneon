@@ -2196,7 +2196,7 @@ export function ExecutionPipelineRunner({
       {!embedded && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-0 px-3.5 py-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-accent-solid/35 bg-accent-solid/15 text-accent">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300">
               <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
             <h2 className="truncate text-xs font-semibold tracking-tight text-zinc-50">
@@ -2250,7 +2250,7 @@ export function ExecutionPipelineRunner({
                 onClick={() => setExecMode("step-by-step")}
                 className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
                   execMode === "step-by-step"
-                    ? "bg-accent-solid font-semibold text-white"
+                    ? "bg-zinc-100 font-semibold text-zinc-950"
                     : "text-zinc-400 hover:text-zinc-100"
                 }`}
               >
@@ -2264,7 +2264,7 @@ export function ExecutionPipelineRunner({
                 onClick={() => setExecMode("batch")}
                 className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
                   execMode === "batch"
-                    ? "bg-accent-solid font-semibold text-white"
+                    ? "bg-zinc-100 font-semibold text-zinc-950"
                     : "text-zinc-400 hover:text-zinc-100"
                 }`}
               >
@@ -2298,14 +2298,14 @@ export function ExecutionPipelineRunner({
               data-testid="exec-simulate-all-btn"
               disabled={runAllBusy || resolvedSteps.length === 0}
               onClick={() => void handleSimulateAll()}
-              className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {runAllBusy ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-300" aria-hidden="true" />
               ) : (
-                <FlaskConical className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                <FlaskConical className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
               )}
-              <span>{t("Kiểm tra thử", "Dry-Run")}</span>
+              <span>{t("Chạy thử", "Dry run")}</span>
             </button>
 
             {execMode === "batch" && (
@@ -2321,8 +2321,8 @@ export function ExecutionPipelineRunner({
                 onClick={() => void handleRunBatch()}
                 className={`nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                   allStepsExecuted
-                    ? "border border-up/35 bg-up/12 text-up disabled:opacity-85"
-                    : "bg-up text-[#0b090e] hover:bg-up/90 disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-55 disabled:hover:bg-surface-1/60"
+                    ? "border border-up/35 bg-up/10 text-up disabled:opacity-85"
+                    : "bg-zinc-100 text-zinc-950 hover:bg-white disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-45 disabled:hover:bg-surface-1/60"
                 }`}
               >
                 {runAllBusy ? (
@@ -2372,11 +2372,11 @@ export function ExecutionPipelineRunner({
                 data-testid="exec-popout-tab-btn"
                 onClick={onPopOutTab}
                 title={t("Mở quy trình ra tab riêng", "Pop out to separate tab")}
-                className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-50"
+                className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-50"
               >
-                <Layers className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                <Layers className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
                 <span className="hidden md:inline">
-                  {t("Tab riêng", "Pop-out")}
+                  {t("Tách tab", "Pop out")}
                 </span>
               </button>
             )}
@@ -2404,10 +2404,10 @@ export function ExecutionPipelineRunner({
       {isDemoMode && !allStepsExecuted && demoShortfallUsd > 0.01 && (
         <div
           data-testid="exec-demo-balance-guard"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/25 bg-amber-400/[0.06] px-3.5 py-2 text-[11px]"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-border border-l-2 border-l-amber-400/70 bg-surface-2/80 px-3.5 py-2 text-[11px]"
         >
-          <div className="flex min-w-0 items-center gap-2 text-amber-200">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+          <div className="flex min-w-0 items-center gap-2 text-zinc-200">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
             <span>
               {t(
                 `Quy trình cần $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Số dư hiện có $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })}.`,
@@ -2435,7 +2435,7 @@ export function ExecutionPipelineRunner({
                   }
                 );
               }}
-              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-up/40 bg-up/15 px-2 text-[11px] font-semibold text-up transition-colors hover:bg-up/25"
+              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-zinc-100 px-2 text-[11px] font-semibold text-zinc-950 transition-colors hover:bg-white"
             >
               <PlusCircle className="h-3 w-3" aria-hidden="true" />
               <span>
@@ -2454,9 +2454,9 @@ export function ExecutionPipelineRunner({
                   setExecMode("batch");
                   void handleRunBatch({ scaleToAvailableDemo: true });
                 }}
-                className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50"
+                className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:text-zinc-50"
               >
-                <Zap className="h-3 w-3 text-accent" aria-hidden="true" />
+                <Zap className="h-3 w-3 text-zinc-400" aria-hidden="true" />
                 <span>
                   {t(
                     `Chạy theo $${Math.floor(paperWallet.usdcBalance).toLocaleString("en-US")} khả dụng`,
@@ -2796,61 +2796,61 @@ export function ExecutionPipelineRunner({
               ));
           const prevConnectorClass =
             prevStepStatus === "executed"
-              ? "bg-up shadow-[0_0_8px_rgba(52,211,153,0.4)]"
+              ? "bg-up/80"
               : prevIsRunning
                 ? "daneon-connector-active"
                 : prevStepStatus === "blocked" || prevStepStatus === "error"
                   ? "bg-down/70"
-                  : "border-l-2 border-dashed border-accent-solid/35 bg-transparent";
+                  : "border-l border-dashed border-zinc-700 bg-transparent";
           const outConnectorClass =
             state.status === "executed"
-              ? "bg-up shadow-[0_0_8px_rgba(52,211,153,0.4)]"
+              ? "bg-up/80"
               : isRunning
                 ? "daneon-connector-active"
                 : state.status === "blocked" || state.status === "error"
                   ? "bg-down/70"
-                  : "border-l-2 border-dashed border-accent-solid/35 bg-transparent";
+                  : "border-l border-dashed border-zinc-700 bg-transparent";
           const outChevronClass =
             state.status === "executed"
               ? "text-up"
               : isRunning
-                ? "text-accent"
+                ? "text-zinc-200"
                 : state.status === "blocked" || state.status === "error"
                   ? "text-down"
-                  : "text-accent-solid/70";
+                  : "text-zinc-600";
           const handoffPillClass =
             state.status === "executed"
-              ? "border-up/35 bg-up/10 text-up"
+              ? "border-up/30 bg-up/10 text-up"
               : isRunning
-                ? "border-accent-solid/45 bg-accent-solid/15 text-accent"
-                : "border-border bg-surface-0/90 text-zinc-300";
+                ? "border-zinc-500 bg-surface-2 text-zinc-100"
+                : "border-border bg-surface-0 text-zinc-400";
 
           const nodeBadgeClass =
             state.status === "executed"
-              ? "border-up/60 bg-up/15 text-up shadow-[0_0_10px_rgba(52,211,153,0.25)]"
+              ? "border-up/50 bg-up/12 text-up"
               : state.status === "blocked" || state.status === "error"
-                ? "border-down/55 bg-down/15 text-down"
+                ? "border-down/50 bg-down/12 text-down"
                 : isRunning
-                  ? "border-accent-solid bg-accent-solid/25 text-accent ring-2 ring-accent-solid/30"
+                  ? "border-zinc-300 bg-zinc-100 text-zinc-950"
                   : isActiveNext
-                    ? "border-accent-solid bg-accent-solid/20 text-zinc-50 ring-2 ring-accent-solid/25"
-                    : "border-border bg-surface-2 text-zinc-400";
+                    ? "border-zinc-300 bg-zinc-100 text-zinc-950"
+                    : "border-border bg-surface-2 text-zinc-500";
 
           const cardSurfaceClass =
             state.status === "executed"
               ? "border-up/30 bg-up/[0.03]"
               : state.status === "blocked"
-                ? "border-down/40 bg-down/[0.04]"
+                ? "border-down/35 bg-down/[0.04]"
                 : isActiveNext
-                  ? "border-accent-solid/55 bg-surface-0/90 shadow-[inset_2px_0_0_0_var(--accent-solid)]"
-                  : "border-border bg-surface-0/65 hover:border-border-focus/45";
+                  ? "border-zinc-500/70 bg-surface-0"
+                  : "border-border bg-surface-0/70 hover:border-zinc-700";
 
           const ctaButtonClass =
             state.status === "executed"
               ? "border border-up/35 bg-up/10 font-medium text-up hover:bg-up/20"
               : isActiveNext
-                ? "bg-up font-semibold text-[#0b090e] hover:bg-up/90"
-                : "border border-zinc-600/80 bg-surface-2 font-medium text-zinc-100 hover:border-accent/60 hover:bg-surface-3";
+                ? "bg-zinc-100 font-semibold text-zinc-950 hover:bg-white"
+                : "border border-zinc-700 bg-surface-2 font-medium text-zinc-200 hover:border-zinc-500 hover:bg-surface-3 hover:text-zinc-50";
 
           const nextEntry = !isLastStep ? resolvedSteps[stepIdx + 1] : null;
           const nextStepState = nextEntry ? stepStates[nextEntry.step.id] : undefined;
@@ -2908,12 +2908,12 @@ export function ExecutionPipelineRunner({
                   {/* Row 1: Action Title, Badges & Subtitle | Right Scan Metric */}
                   <div className="flex flex-wrap items-start justify-between gap-2.5">
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                         <h3 className="text-[13px] font-semibold text-zinc-100">
                           {isVi ? step.titleVi : step.titleEn}
                         </h3>
-                        <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-accent">
-                          {PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}
+                        <span className="text-xs font-normal text-zinc-500">
+                          · {PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}
                         </span>
                       </div>
                       {subtitleText && (
@@ -2929,7 +2929,7 @@ export function ExecutionPipelineRunner({
                         {isAuditStep ? (
                           <span className="text-zinc-200">
                             {t("Kiểm tra Mint & Pool", "Mint & Pool Audit")} ·{" "}
-                            <span className="text-accent">{step.outputSymbol}</span>
+                            <span className="text-zinc-100">{step.outputSymbol}</span>
                           </span>
                         ) : isReserveStep ? (
                           <span>
@@ -3076,7 +3076,7 @@ export function ExecutionPipelineRunner({
                             modeForRun: execMode,
                           });
                         }}
-                        className={`nodrag nopan inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs transition-colors disabled:cursor-not-allowed disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-55 disabled:hover:bg-surface-1/60 ${ctaButtonClass}`}
+                        className={`nodrag nopan inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs transition-colors disabled:cursor-not-allowed disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-45 disabled:hover:bg-surface-1/60 ${ctaButtonClass}`}
                       >
                         {isRunning ? (
                           <>
@@ -3130,8 +3130,8 @@ export function ExecutionPipelineRunner({
                                 }}
                                 className="flex w-full cursor-pointer items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-zinc-200 transition-colors hover:bg-surface-2 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                               >
-                                <FlaskConical className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                                <span>{t("Kiểm tra tuyến (Dry-Run)", "Dry-Run Route")}</span>
+                                <FlaskConical className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                                <span>{t("Chạy thử tuyến", "Dry run route")}</span>
                               </button>
                             )}
                             {step.protocol === "jupiter" &&
@@ -3349,7 +3349,7 @@ export function ExecutionPipelineRunner({
                               {res.programsInvoked.slice(0, 3).map((prog) => (
                                 <span
                                   key={prog}
-                                  className="rounded-[3px] border border-accent-solid/25 bg-accent-solid/10 px-1.5 py-0.5 font-mono text-accent"
+                                  className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-zinc-300"
                                 >
                                   CPI: {prog}
                                 </span>
@@ -3405,8 +3405,8 @@ export function ExecutionPipelineRunner({
                       className="mt-1.5 text-[10.5px] leading-snug text-zinc-400"
                     >
                       {t(
-                        `Tỷ lệ V3${rangeTagCompact ? ` ${rangeTagCompact}` : ""} dùng $${amtRoundedStr} vào LP; phần dư ~$${lpResidualBorrowedUsd.toLocaleString("en-US")} từ vốn vay giữ nguyên trong ví (không thất thoát).`,
-                        `V3${rangeTagCompact ? ` ${rangeTagCompact}` : ""} ratio deploys $${amtRoundedStr} to LP; ~$${lpResidualBorrowedUsd.toLocaleString("en-US")} borrowed residual stays in wallet (zero leakage).`
+                        `LP V3${rangeTagCompact ? ` ${rangeTagCompact}` : ""} dùng $${amtRoundedStr} · dư ~$${lpResidualBorrowedUsd.toLocaleString("en-US")} giữ trong ví`,
+                        `V3${rangeTagCompact ? ` ${rangeTagCompact}` : ""} LP uses $${amtRoundedStr} · ~$${lpResidualBorrowedUsd.toLocaleString("en-US")} stays in wallet`
                       )}
                     </div>
                   )}

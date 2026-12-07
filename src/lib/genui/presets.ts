@@ -18,7 +18,6 @@ import {
 } from "@/lib/harness/math-verifier";
 import {
   evaluatePreTradeVerdict,
-  formatPreTradeVerdictHeadline,
   type PreTradeVerdictSummary,
 } from "@/lib/solana-onchain";
 import type { WalletSurgeryReport } from "@/lib/solana-wallet-surgery";
@@ -62,8 +61,8 @@ export function buildDynamicFollowUpPrompts(
   if (existingKinds.has("genui-app")) {
     suggestions.push(
       isVi
-        ? `Thêm thanh trượt trừ phí trượt giá 1.2% và cột so sánh với giữ nguyên USDC vào Micro-App`
-        : `Add a 1.2% slippage slider and a Hold-USDC comparison column to the Micro-App`
+        ? `Thêm thanh trượt trừ phí trượt giá 1.2% và cột so sánh với giữ USDC`
+        : `Add a 1.2% slippage slider and a Hold-USDC comparison column`
     );
   }
   if (!existingKinds.has("clmm-monte-carlo")) {
@@ -279,10 +278,10 @@ export function buildWalletPortfolioStressSpec(
   const stepUsd = initialPortfolioUsd >= 100_000 ? 5_000 : 500;
   return {
     version: "1.0",
-    badge: isVi ? "Stress-Test Danh mục Ví" : "Wallet Portfolio Stress",
+    badge: isVi ? "Stress-test danh mục" : "Portfolio Stress Test",
     subtitle: isVi
-      ? `Mô phỏng cú sập ${sym} trên ví Solana thực, phí CLMM LP & khiên phòng vệ USDC/PAXG`
-      : `Live Solana wallet ${sym} drawdown stress-test, LP fee carry & USDC/PAXG hedge allocator`,
+      ? `Kịch bản giảm giá ${sym}, phí CLMM LP & phòng vệ USDC/PAXG`
+      : `${sym} drawdown stress-test, LP fees & USDC/PAXG hedge`,
     inputs: [
       {
         key: "portfolioUsd",
@@ -398,13 +397,10 @@ export function buildWalletPortfolioStressSpec(
         warnAt: 12,
         dangerAt: 25,
         format: "pct",
-        caption: isVi
-          ? "Drawdown càng thấp chứng tỏ khiên phòng vệ càng hiệu quả khi SOL giảm mạnh"
-          : "Lower drawdown indicates stronger defensive shield during SOL selloffs",
       },
       {
         type: "chart",
-        title: isVi ? "Danh mục có LP + Phòng vệ vs Giữ Spot" : "Hedged + LP Portfolio vs Unhedged Spot",
+        title: isVi ? "LP + Phòng vệ vs Giữ Spot" : "Hedged + LP vs Spot",
         chartType: "area",
         xVar: "solShockPct",
         xMin: -50,
@@ -423,7 +419,7 @@ export function buildWalletPortfolioStressSpec(
       },
       {
         type: "scenario-table",
-        title: isVi ? "Ma trận sốc giá SOL (USD & VND)" : "SOL Shock Matrix (USD & VND)",
+        title: isVi ? "Sốc giá SOL" : "SOL Price Shocks",
         rowVar: "solShockPct",
         rowValues: [-50, -30, -15, 0, 30, 80],
         rowLabel: isVi ? "Biến động SOL" : "SOL Shock",
@@ -437,17 +433,14 @@ export function buildWalletPortfolioStressSpec(
       },
       {
         type: "breakdown",
-        title: isVi ? "Phân bổ danh mục dự phóng" : "Projected Wallet Allocation",
+        title: isVi ? "Phân bổ danh mục" : "Portfolio Split",
         items: [
-          { label: isVi ? "Phần giữ Spot" : "Spot Exposure", formula: "spotValueUsd", format: "usd", color: "sky" },
+          { label: isVi ? "Spot" : "Spot", formula: "spotValueUsd", format: "usd", color: "sky" },
           { label: isVi ? "CLMM LP + Phí" : "CLMM LP + Fees", formula: "lpValueUsd", format: "usd", color: "emerald" },
-          { label: isVi ? "Khiên USDC + PAXG" : "USDC + PAXG Shield", formula: "hedgeValueUsd", format: "usd", color: "amber" },
+          { label: isVi ? "USDC + PAXG" : "USDC + PAXG", formula: "hedgeValueUsd", format: "usd", color: "amber" },
         ],
       },
     ],
-    notes: isVi
-      ? "Mô phỏng phân bổ vốn ví thực giữa Spot, phí CLMM LP hiệu chỉnh theo biến động và quỹ phòng thủ USDC/PAXG."
-      : "Simulates real wallet USD equity split across Spot, concentrated LP carry, and low-beta USDC/PAXG defensive reserve.",
   };
 }
 
@@ -584,11 +577,11 @@ export function buildClmmLpVsHodlSpec(
   const spec: GenUiAppSpec = {
     version: "1.0",
     badge: isVi
-      ? `CLMM LP so với Spot · ${sym}/${quoteSym}`
-      : `CLMM LP vs Spot · ${sym}/${quoteSym}`,
+      ? `LP ${sym}/${quoteSym} so với Spot`
+      : `${sym}/${quoteSym} LP vs Spot`,
     subtitle: isVi
-      ? `Mô phỏng thanh khoản tập trung ${sym}/${quoteSym} không đòn bẩy: Impermanent Loss V3 chính xác, phí LP mượt theo biên độ & so sánh Spot/HODL`
-      : `Unleveraged concentrated ${sym}/${quoteSym} liquidity model: exact Uniswap V3/Orca IL, smooth monotonic fee curve & Spot/HODL comparison`,
+      ? `Thanh khoản tập trung ${sym}/${quoteSym} so với giữ Spot`
+      : `Concentrated ${sym}/${quoteSym} liquidity vs holding Spot`,
     inputs: [
       {
         key: "capitalUsd",
@@ -701,72 +694,52 @@ export function buildClmmLpVsHodlSpec(
         type: "alert",
         conditionFormula: "inRange == 0",
         severity: "warning",
-        title: isVi
-          ? "Ngoài vùng thanh khoản — Ngừng tích phí LP"
-          : "Out of Range — LP Fees Paused",
+        title: isVi ? "Ngoài khung giá — tạm dừng phí LP" : "Out of range — LP fees paused",
         message: isVi
-          ? "Giá mô phỏng đã vượt khỏi biên độ tập trung: vị thế chuyển thành 100% một loại tài sản và phí tích lũy giảm mạnh."
-          : "Simulated price breached your concentrated range: inventory converted 100% to one asset and fee accrual dropped sharply.",
+          ? "Giá ra ngoài biên độ tập trung: vị thế chuyển về một tài sản và giảm tích phí."
+          : "Price left your range: position shifted 100% into one asset and fee accrual slowed.",
         metricFormula: "ilPct",
         metricFormat: "pct_signed",
       },
       {
         type: "kpi-grid",
-        title: isVi ? "Tóm tắt vị thế LP" : "LP Position Summary",
+        title: isVi ? "Tổng quan LP" : "LP Summary",
         items: [
           {
             label: isVi ? "Lãi/Lỗ ròng LP" : "LP Net PnL",
             formula: "lpNetPnlUsd",
             format: "usd_signed",
             positiveWhen: "gt0",
-            subtitle: isVi ? "Gồm biến động giá, phí & IL" : "Price move, fees & IL",
           },
           {
             label: isVi ? "Phí LP dự kiến" : "Est. LP Fees",
             formula: "lpFeesUsd",
             format: "usd",
             positiveWhen: "gt0",
-            subtitle: isVi ? "Theo khung giá & kỳ hạn" : "Range & horizon accrual",
           },
           {
             label: "Impermanent Loss (%)",
             formula: "ilPct",
             format: "pct_signed",
             positiveWhen: "gt0",
-            subtitle: isVi ? "Tổn thất vô thường V3" : "Exact V3 divergence loss",
           },
           {
             label: isVi ? "APR hiệu dụng" : "Effective APR",
             formula: "effAprPct",
             format: "pct",
             positiveWhen: "gt0",
-            subtitle: isVi ? "Hệ số tập trung CLMM" : "CLMM concentration APR",
           },
           {
             label: isVi ? "Giá sàn khung (Pa)" : "Lower Bound (Pa)",
             formula: "pa",
             format: "price",
             positiveWhen: "neutral",
-            subtitle: hasAsymmetricRange
-              ? isVi
-                ? "Cận dưới bất đối xứng"
-                : "Asymmetric floor"
-              : isVi
-                ? "Cận dưới tích phí"
-                : "Active fee floor",
           },
           {
             label: isVi ? "Giá trần khung (Pb)" : "Upper Bound (Pb)",
             formula: "pb",
             format: "price",
             positiveWhen: "neutral",
-            subtitle: hasAsymmetricRange
-              ? isVi
-                ? "Cận trên bất đối xứng"
-                : "Asymmetric ceiling"
-              : isVi
-                ? "Cận trên tích phí"
-                : "Active fee ceiling",
           },
         ],
       },
@@ -775,15 +748,15 @@ export function buildClmmLpVsHodlSpec(
             {
               type: "historical-backtest" as const,
               title: isVi
-                ? `Backtest nến thật 90 ngày (${sym}/${quoteSym})`
-                : `Real 90-Day OHLCV Backtest (${sym}/${quoteSym})`,
+                ? `Backtest 90 ngày (${sym}/${quoteSym})`
+                : `90d Backtest (${sym}/${quoteSym})`,
               strategy: "clmm-lp" as const,
               symbol: sym,
               source:
                 ohlcvSource === "fallback"
                   ? isVi
-                    ? "⚠ Chuỗi mô phỏng dự phòng (OHLCV không khả dụng)"
-                    : "⚠ Synthetic Fallback Series (OHLCV unavailable)"
+                    ? "Dữ liệu dự phòng"
+                    : "Fallback Series"
                   : ohlcvSource === "coingecko-pro"
                     ? "CoinGecko Pro 90d OHLCV"
                     : "CoinGecko 90d OHLCV",
@@ -796,19 +769,17 @@ export function buildClmmLpVsHodlSpec(
                   }
                 : { rangeVar: "rangePct" }),
               baseAprVar: "baseAprPct",
-              strategyLabel: isVi ? "Chiến lược LP + Phí" : "LP + Fees Strategy",
+              strategyLabel: isVi ? "LP + Phí" : "LP + Fees",
               benchmarkLabel: isVi
-                ? `HODL rổ LP đầu kỳ (${sym}+${quoteSym})`
-                : `Initial LP Inventory HODL (${sym}+${quoteSym})`,
+                ? `HODL đầu kỳ (${sym}+${quoteSym})`
+                : `Initial Split HODL (${sym}+${quoteSym})`,
               candles: candles90d,
             },
           ]
         : []),
       {
         type: "scenario-table",
-        title: isVi
-          ? `Ma trận sốc giá ${sym} (-30% → +40%)`
-          : `${sym} Price Shock Matrix (-30% → +40%)`,
+        title: isVi ? `Sốc giá ${sym}` : `${sym} Price Shocks`,
         rowVar: "shockPct",
         rowValues: [-30, -15, -5, 0, 15, 30, 40],
         rowLabel: isVi ? "Sốc giá" : "Shock",
@@ -847,8 +818,8 @@ export function buildClmmLpVsHodlSpec(
       {
         type: "chart",
         title: isVi
-          ? `Lãi/Lỗ ròng: LP + Phí so với Mua Spot ${sym}`
-          : `Net PnL: LP + Fees vs Spot ${sym}`,
+          ? `PnL so với giữ ${sym}`
+          : `PnL vs Hold ${sym}`,
         chartType: "area",
         xVar: "shockPct",
         xMin: -40,
@@ -858,24 +829,24 @@ export function buildClmmLpVsHodlSpec(
         xFormat: "pct_signed",
         yFormat: "usd_signed",
         referenceXFormula: "shockPct",
-        referenceXLabel: isVi ? "Mức sốc" : "Shock",
+        referenceXLabel: isVi ? "Kịch bản" : "Shock",
         zeroLine: true,
         series: [
           {
             key: "lpNet",
-            label: isVi ? "LP + Phí (ròng)" : "LP + Fees (Net)",
+            label: isVi ? "LP + Phí" : "LP + Fees",
             formula: "lpNetPnlUsd",
             color: "emerald",
           },
           {
             key: "spotNet",
-            label: isVi ? `Mua Spot ${sym}` : `Buy Spot ${sym}`,
+            label: isVi ? `Spot ${sym}` : `Spot ${sym}`,
             formula: "spotNetPnlUsd",
             color: "sky",
           },
           {
             key: "hodlNet",
-            label: isVi ? "HODL (tỷ lệ đầu)" : "HODL (Initial Split)",
+            label: isVi ? "HODL đầu kỳ" : "Initial HODL",
             formula: "hodlNetPnlUsd",
             color: "amber",
           },
@@ -884,17 +855,17 @@ export function buildClmmLpVsHodlSpec(
       {
         type: "breakdown",
         title: isVi
-          ? `Tỷ lệ nạp vốn LP V3 (${sym} + ${quoteSym})`
-          : `V3 LP Capital Split (${sym} + ${quoteSym})`,
+          ? `Tỷ lệ nạp LP (${sym} + ${quoteSym})`
+          : `LP Deposit Split (${sym} + ${quoteSym})`,
         items: [
           {
-            label: isVi ? `Phần ${sym} nạp LP` : `${sym} LP Deposit`,
+            label: sym,
             formula: "baseEntryUsd",
             format: "usd",
             color: "sky",
           },
           {
-            label: isVi ? `Phần ${quoteSym} nạp LP` : `${quoteSym} LP Deposit`,
+            label: quoteSym,
             formula: "quoteEntryUsd",
             format: "usd",
             color: "amber",
@@ -908,11 +879,11 @@ export function buildClmmLpVsHodlSpec(
         protocol: "jupiter",
         action: "swap",
         title: isVi
-          ? `Đổi ${quoteSym} → ${sym} đúng tỷ lệ V3 (Jupiter)`
-          : `Swap ${quoteSym} → ${sym} at Exact V3 Ratio (Jupiter)`,
+          ? `Đổi ${quoteSym} → ${sym}`
+          : `Swap ${quoteSym} → ${sym}`,
         subtitle: isVi
-          ? `Mua đúng phần ${sym} cần ghép cặp theo khung giá CLMM, giữ phần ${quoteSym} còn lại để nạp LP`
-          : `Acquire the exact ${sym} leg required by your CLMM bounds, keeping the remaining ${quoteSym} for LP pairing`,
+          ? `Đổi ${quoteSym} → ${sym} qua Jupiter`
+          : `Swap ${quoteSym} → ${sym} via Jupiter`,
         inputSymbol: quoteSym,
         outputSymbol: sym,
         amountFormula: "baseEntryUsd",
@@ -926,15 +897,11 @@ export function buildClmmLpVsHodlSpec(
         protocol: lpProtocol,
         action: "lp",
         title: isVi
-          ? `Nạp thanh khoản ${sym}/${quoteSym} (${lpDexLabel})`
-          : `Deposit ${sym}/${quoteSym} Liquidity (${lpDexLabel})`,
-        subtitle: hasAsymmetricRange
-          ? isVi
-            ? `Ghép cặp ${sym} + ${quoteSym} không đòn bẩy vào khung bất đối xứng`
-            : `Pair unleveraged ${sym} + ${quoteSym} inside your asymmetric CLMM bounds`
-          : isVi
-            ? `Ghép cặp ${sym} + ${quoteSym} không đòn bẩy vào khung giá CLMM`
-            : `Pair unleveraged ${sym} + ${quoteSym} inside your concentrated CLMM bounds`,
+          ? `Nạp LP ${sym}/${quoteSym}`
+          : `Deposit ${sym}/${quoteSym} LP`,
+        subtitle: isVi
+          ? `Nạp cặp ${sym}/${quoteSym} trên ${lpDexLabel}`
+          : `Add ${sym}/${quoteSym} LP on ${lpDexLabel}`,
         inputSymbol: sym,
         secondaryInputSymbol: quoteSym,
         outputSymbol: sym,
@@ -949,9 +916,6 @@ export function buildClmmLpVsHodlSpec(
         ...(pool?.address ? { poolAddress: pool.address } : {}),
       },
     ],
-    notes: isVi
-      ? "Công thức Uniswap V3 / Orca Whirlpool hai phía không đòn bẩy; APR hiệu dụng chuẩn hóa theo khung ±20% và bão hòa mượt đơn điệu (<260%) để mọi mức mở rộng khung giá đều giảm APR và IL đúng kinh tế học CLMM."
-      : "Unleveraged closed-form two-sided Uniswap V3 / Orca Whirlpool model; effective APR normalized to ±20% benchmark with smooth monotonic hyperbolic saturation (<260%) so widening bounds always lowers both APR and IL.",
   };
 
   return verifyAndAttachMathAudit(spec, pool, repaired);
@@ -1074,6 +1038,25 @@ export function buildVerdictChecklistFromEvidence(
   });
 }
 
+export function formatConciseVerdictTitle(
+  verdict: PreTradeVerdictSummary,
+  isVi: boolean,
+): string {
+  if (verdict.level === "danger") {
+    return isVi
+      ? `Rủi ro cao · ${verdict.failedCount} cảnh báo`
+      : `High risk · ${verdict.failedCount} ${verdict.failedCount === 1 ? "issue" : "issues"}`;
+  }
+  if (verdict.level === "caution") {
+    return isVi
+      ? `Lưu ý · ${verdict.warnCount} cảnh báo`
+      : `Note · ${verdict.warnCount} ${verdict.warnCount === 1 ? "warning" : "warnings"}`;
+  }
+  return isVi
+    ? `An toàn · ${verdict.passedCount}/${verdict.totalCount} đạt`
+    : `Safe · ${verdict.passedCount}/${verdict.totalCount} passed`;
+}
+
 export interface BuildQuickVerdictGenUiOptions {
   pool: SolanaPool | null;
   evidence?: GatheredEvidence;
@@ -1147,7 +1130,7 @@ export function buildQuickVerdictGenUiSpec(
         ? "warning"
         : "ok";
 
-  const verdictTitle = formatPreTradeVerdictHeadline(verdict, isVi);
+  const verdictTitle = formatConciseVerdictTitle(verdict, isVi);
 
   const topFails = verdict.checks
     .filter((c) => c.status === "fail" || c.status === "warn")
@@ -1156,8 +1139,8 @@ export function buildQuickVerdictGenUiSpec(
 
   const summaryBits = [
     isVi
-      ? `Đạt ${verdict.passedCount}/${verdict.totalCount} kiểm tra`
-      : `Passed ${verdict.passedCount}/${verdict.totalCount} checks`,
+      ? `Đạt ${verdict.passedCount}/${verdict.totalCount}`
+      : `${verdict.passedCount}/${verdict.totalCount} passed`,
     tvlUsd > 0 ? `TVL ${formatUsdCompact(tvlUsd)}` : null,
     isVi
       ? `Trượt giá ${effectiveSlippagePct.toFixed(2)}%`
@@ -1169,10 +1152,10 @@ export function buildQuickVerdictGenUiSpec(
 
   const spec: GenUiAppSpec = {
     version: "1.0",
-    badge: isVi ? `Phán quyết ${sym}` : `${sym} Pre-Trade Verdict`,
+    badge: isVi ? `Đánh giá ${sym}` : `${sym} Check`,
     subtitle: isVi
-      ? `Phán quyết on-chain, chi phí trượt giá thật & lỗ tối đa ${sym}`
-      : `On-chain verdict, live Jupiter slippage cost & max stop-loss drawdown for ${sym}`,
+      ? `Kiểm tra on-chain, trượt giá & cắt lỗ ${sym}`
+      : `On-chain check, live slippage & stop-loss for ${sym}`,
     inputs: [
       {
         key: "entryUsd",
@@ -1274,7 +1257,7 @@ export function buildQuickVerdictGenUiSpec(
       },
       {
         type: "chart",
-        title: isVi ? `Đường cong Lời / Lỗ ${sym}` : `${sym} Net PnL Payoff Curve`,
+        title: isVi ? `PnL theo giá ${sym}` : `${sym} PnL Curve`,
         chartType: "area",
         xVar: "shockPct",
         xMin: -40,
@@ -1289,7 +1272,7 @@ export function buildQuickVerdictGenUiSpec(
         series: [
           {
             key: "pnlUsd",
-            label: isVi ? "Lời / Lỗ ròng (USD)" : "Net PnL (USD)",
+            label: isVi ? "PnL ròng (USD)" : "Net PnL (USD)",
             formula: "shockPnlUsd",
             color: verdict.level === "danger" ? "rose" : "sky",
           },
@@ -1297,7 +1280,7 @@ export function buildQuickVerdictGenUiSpec(
       },
       {
         type: "scenario-table",
-        title: isVi ? `Bảng sốc giá ${sym} (USD & VND)` : `${sym} Price Shock Matrix`,
+        title: isVi ? `Sốc giá ${sym}` : `${sym} Price Shocks`,
         rowVar: "shockPct",
         rowValues: [-30, -15, -5, 0, 15, 30],
         rowLabel: isVi ? "Biến động giá" : "Price Shock",
@@ -1330,9 +1313,6 @@ export function buildQuickVerdictGenUiSpec(
         ],
       },
     ],
-    notes: isVi
-      ? "Phán quyết 6 tiêu chí từ CoinGecko Pro, Solana RPC và trượt giá thực Jupiter (quy đổi tham khảo 1 USD ≈ 25,400 VND)."
-      : "6-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter slippage.",
   };
 
   return verifyAndAttachMathAudit(spec, resolvedPool, false, {
@@ -1760,9 +1740,6 @@ export function buildMultiPoolLossBudgetSpec(
         ],
       },
     ],
-    notes: isVi
-      ? `Dữ liệu live CoinGecko Pro (${scan.scannedCount} pool quét, loại ${scan.filteredOutCount} pool rủi ro, σ=${primary.sigmaAnnualPct}%/năm, trượt giá Jupiter ${scan.jupiterSlippagePct}%). Kéo thanh trượt để tái phân bổ tức thì.`
-      : `Live CoinGecko Pro scan (${scan.scannedCount} pools, ${scan.filteredOutCount} risky filtered, σ=${primary.sigmaAnnualPct}%/yr, Jupiter slippage ${scan.jupiterSlippagePct}%). Drag sliders to rebalance instantly.`,
   };
 
   return verifyAndAttachMathAudit(spec, primary.pool);
@@ -2149,9 +2126,6 @@ export function buildWalletSurgerySpec(
         ],
       },
     ],
-    notes: isVi
-      ? `Nguồn thật: ${report.source === "demo-wallet" ? "Ví Demo" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter. Chuyển sang mục "2. Quy trình" để chạy từng bước hoặc chạy trọn gói lệnh tái cân bằng.`
-      : `Live sources: ${report.source === "demo-wallet" ? "Demo Wallet" : `Solana Mainnet RPC (${report.rpcSource})`} + CoinGecko Pro + Jupiter. Switch to "2. Pipeline" to execute the linked rebalance steps one-by-one or in 1 click.`,
   };
 
   return verifyAndAttachMathAudit(spec, pool);
@@ -2253,8 +2227,8 @@ export function attachHistoricalBacktestIfAvailable(
   const backtestWidget: GenUiAppSpec["widgets"][number] = {
     type: "historical-backtest",
     title: isVi
-      ? `Backtest nến thật 90 ngày (${sym}/${quoteSym})`
-      : `Real 90-Day OHLCV Backtest (${sym}/${quoteSym})`,
+      ? `Backtest 90 ngày (${sym}/${quoteSym})`
+      : `90d Backtest (${sym}/${quoteSym})`,
     strategy,
     symbol: sym,
     source:
@@ -2423,8 +2397,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
         ? `Spot + CLMM LP · ${sym}`
         : `Spot + CLMM LP · ${sym}`,
     subtitle: isVi
-      ? `Phân bổ đa nhánh ${sym} (${spotPct}% Spot / ${lpPct}% LP ${lpDexName}${hedgePct > 0 ? ` / ${hedgePct}% ${hedgeSymbol}` : ""}) — đồng bộ công thức AST & chuỗi thực thi`
-      : `Multi-branch ${sym} allocation (${spotPct}% Spot / ${lpPct}% ${lpDexName} LP${hedgePct > 0 ? ` / ${hedgePct}% ${hedgeSymbol}` : ""}) — Single-Source-of-Truth AST model & workflow`,
+      ? `${sym} (${spotPct}% Spot / ${lpPct}% LP ${lpDexName}${hedgePct > 0 ? ` / ${hedgePct}% ${hedgeSymbol}` : ""})`
+      : `${sym} (${spotPct}% Spot / ${lpPct}% ${lpDexName} LP${hedgePct > 0 ? ` / ${hedgePct}% ${hedgeSymbol}` : ""})`,
     inputs: [
       {
         key: "capitalUsd",
@@ -2634,8 +2608,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
       {
         type: "chart",
         title: isVi
-          ? `Lãi/Lỗ ròng: Chiến lược đa nhánh vs 100% Spot ${sym}`
-          : `Net PnL: Multi-Branch Plan vs 100% Spot ${sym}`,
+          ? `PnL so với 100% Spot ${sym}`
+          : `PnL vs 100% Spot ${sym}`,
         chartType: "area",
         xVar: "shockPct",
         xMin: -40,
@@ -2645,12 +2619,12 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
         xFormat: "pct_signed",
         yFormat: "usd_signed",
         referenceXFormula: "shockPct",
-        referenceXLabel: isVi ? "Mức sốc" : "Shock",
+        referenceXLabel: isVi ? "Kịch bản" : "Shock",
         zeroLine: true,
         series: [
           {
             key: "comboNet",
-            label: isVi ? "Danh mục kết hợp (gồm phí LP)" : "Combined Plan (incl. LP Fees)",
+            label: isVi ? "Danh mục kết hợp" : "Combined Portfolio",
             formula: "netPnlUsd",
             color: "emerald",
           },
@@ -2664,7 +2638,7 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
       },
       {
         type: "breakdown",
-        title: isVi ? "Cấu phần vốn ban đầu" : "Initial Capital Breakdown",
+        title: isVi ? "Phân bổ vốn" : "Capital Split",
         items: [
           {
             label: isVi ? `Spot ${sym}` : `${sym} Spot`,
@@ -2684,8 +2658,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
                 ? "Vàng RWA (PAXG)"
                 : "RWA Gold (PAXG)"
               : isVi
-                ? "Đệm phòng thủ USDC"
-                : "USDC Reserve Buffer",
+                ? "USDC dự phòng"
+                : "USDC Reserve",
             formula: "reserveCapUsd",
             format: "usd",
             color: "amber",
@@ -2694,9 +2668,7 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
       },
       {
         type: "scenario-table",
-        title: isVi
-          ? `Ma trận sốc giá ${sym} (-30% → +40%)`
-          : `${sym} Price Shock Matrix (-30% → +40%)`,
+        title: isVi ? `Sốc giá ${sym}` : `${sym} Price Shocks`,
         rowVar: "shockPct",
         rowValues: [-30, -15, -5, 0, 15, 30, 40],
         rowLabel: isVi ? "Sốc giá" : "Shock",
@@ -2725,7 +2697,7 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
             highlightNegative: true,
           },
           {
-            label: isVi ? "vs 100% Spot" : "vs 100% Spot",
+            label: isVi ? "So với 100% Spot" : "vs 100% Spot",
             formula: "netPnlUsd - pureSpotPnlUsd",
             format: "usd_signed",
             highlightNegative: true,
@@ -2738,10 +2710,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
         id: "step_swap_spot",
         protocol: "jupiter",
         action: "swap",
-        title: isVi ? `Mua Spot ${sym} giữ dài hạn` : `Swap USDC → Spot ${sym}`,
-        subtitle: isVi
-          ? `Nhánh Spot ${sym} độc lập, khớp đúng tỷ trọng thanh trượt`
-          : `Standalone Spot ${sym} allocation synced with your slider`,
+        title: isVi ? `Mua Spot ${sym}` : `Buy Spot ${sym}`,
+        subtitle: isVi ? `Đổi USDC → ${sym} qua Jupiter` : `Swap USDC → ${sym} via Jupiter`,
         inputSymbol: "USDC",
         outputSymbol: sym,
         amountFormula: "spotCapUsd",
@@ -2751,12 +2721,10 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
         id: "step_swap_lp_prep",
         protocol: "jupiter",
         action: "swap",
-        title: isVi
-          ? `Đổi phần ${sym} nạp LP V3`
-          : `Prep Swap USDC → ${sym} for V3 LP`,
+        title: isVi ? `Đổi USDC → ${sym} (LP)` : `Swap USDC → ${sym} (LP)`,
         subtitle: isVi
-          ? `Chỉ đổi đúng nửa ${sym} cần thiết theo khung giá, giữ lại ${quoteSym} ghép cặp LP`
-          : `Converts only the exact V3 LP ${sym} side, keeping ${quoteSym} for LP pairing`,
+          ? `Đổi ${quoteSym} → ${sym} qua Jupiter`
+          : `Swap ${quoteSym} → ${sym} via Jupiter`,
         inputSymbol: "USDC",
         outputSymbol: sym,
         amountFormula: "lpBaseEntryUsd",
@@ -2768,11 +2736,11 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
         protocol: lpProtocol,
         action: "lp",
         title: isVi
-          ? `Nạp LP CLMM ${sym}/${quoteSym} trên ${lpDexName}`
-          : `Open ${sym}/${quoteSym} CLMM LP on ${lpDexName}`,
+          ? `Nạp LP ${sym}/${quoteSym}`
+          : `Deposit ${sym}/${quoteSym} LP`,
         subtitle: isVi
-          ? "Khung giá thanh khoản tập trung đồng bộ trực tiếp theo thanh trượt"
-          : "Concentrated liquidity bounds synced live with your sliders",
+          ? `Nạp cặp ${sym}/${quoteSym} trên ${lpDexName}`
+          : `Add ${sym}/${quoteSym} LP on ${lpDexName}`,
         inputSymbol: sym,
         outputSymbol: `${sym}/${quoteSym}`,
         amountFormula: "lpCapUsd",
@@ -2786,10 +2754,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
               id: "step_swap_paxg",
               protocol: "jupiter" as const,
               action: "swap" as const,
-              title: isVi ? "Mua Vàng phòng vệ PAXG" : "Swap USDC → PAXG Gold Hedge",
-              subtitle: isVi
-                ? "Phòng thủ biến động bằng RWA Vàng token hóa trên Solana"
-                : "Tokenized Gold RWA hedge on Solana",
+              title: isVi ? "Mua PAXG" : "Buy PAXG",
+              subtitle: isVi ? "Đổi USDC → PAXG qua Jupiter" : "Swap USDC → PAXG via Jupiter",
               inputSymbol: "USDC",
               outputSymbol: "PAXG",
               amountFormula: "reserveCapUsd",
@@ -2801,10 +2767,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
               id: "step_hold_reserve",
               protocol: "reserve" as const,
               action: "hold" as const,
-              title: isVi ? "Giữ đệm phòng thủ USDC" : "Hold USDC Reserve Buffer",
-              subtitle: isVi
-                ? "Phần vốn không phân bổ giữ bằng USDC dự phòng"
-                : "Unallocated reserve kept in USDC",
+              title: isVi ? "Giữ USDC dự phòng" : "Hold USDC Reserve",
+              subtitle: isVi ? "Giữ phần vốn dự phòng bằng USDC" : "Keep reserve capital in USDC",
               inputSymbol: "USDC",
               outputSymbol: "USDC",
               amountFormula: "reserveCapUsd",
@@ -2812,9 +2776,6 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
             },
           ]),
     ],
-    notes: isVi
-      ? `Mô hình đa nhánh bảo toàn 100% tổng vốn $${capDefault.toLocaleString("en-US")}: công thức CLMM V3 chính xác, chỉ swap đúng phần ${sym} cần thiết cho LP.`
-      : `Capital-conserving multi-branch model ($${capDefault.toLocaleString("en-US")}): closed-form V3 CLMM math, swapping only the exact ${sym} leg needed for LP.`,
   };
 
   const title = isVi
@@ -3064,8 +3025,8 @@ export function detectBespokeGenUiFallback(
     });
     return {
       spec,
-      title: isVi ? `Phán quyết nhanh ${sym}` : `${sym} Pre-Trade Verdict`,
-      edgeLabel: isVi ? "Phán quyết" : "Verdict",
+      title: isVi ? `Đánh giá ${sym}` : `${sym} Check`,
+      edgeLabel: isVi ? "Đánh giá" : "Check",
     };
   }
 
@@ -3101,7 +3062,7 @@ export function resolveNodeGenUiApp(
           : truthVerdict.level === "caution"
             ? "warning"
             : "ok";
-      const canonicalHeadline = formatPreTradeVerdictHeadline(truthVerdict, isVi);
+      const canonicalHeadline = formatConciseVerdictTitle(truthVerdict, isVi);
       const alertWidgets = normalized.widgets.filter((w) => w.type === "alert");
       const hasLegacyOutOf100 = alertWidgets.some(
         (w) =>

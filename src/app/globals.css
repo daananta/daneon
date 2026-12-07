@@ -4,20 +4,20 @@
 :root {
   color-scheme: dark;
 
-  /* Core 4-step Flat Obsidian & Plum-Charcoal Surface Scale (DaNeon Mẫu 1 System) */
-  --surface-0: #0b090e;
-  --surface-1: #100d14;
-  --surface-2: #1b171e;
-  --surface-3: #241e27;
-  --surface-status: #17131a;
+  /* Core 4-step Neutral Obsidian / Graphite Surface Scale */
+  --surface-0: #09090b;
+  --surface-1: #111114;
+  --surface-2: #18181c;
+  --surface-3: #222228;
+  --surface-status: #111114;
 
   /* Crisp 1px Structural Hairlines */
-  --border: #2b232d;
-  --border-focus: rgba(109, 92, 231, 0.62);
+  --border: #23232a;
+  --border-focus: rgba(244, 244, 245, 0.3);
 
-  /* Brand & Semantic Price Tokens */
-  --accent: #8b7cf6;
-  --accent-solid: #6d5ce7;
+  /* Restrained Cool-Blue Accent & Semantic Price Tokens */
+  --accent: #60a5fa;
+  --accent-solid: #2563eb;
   --up: #34d399;
   --down: #f87171;
 
@@ -26,9 +26,9 @@
   --radius-control: 4px;
 
   /* Foreground & Semantic Aliases */
-  --foreground: #f5f4f7;
-  --ink-secondary: #c9c4cc;
-  --ink-muted: #8b828d;
+  --foreground: #f4f4f5;
+  --ink-secondary: #b4b4bc;
+  --ink-muted: #868692;
   --background: var(--surface-0);
   --surface: var(--surface-1);
   --surface-elevated: var(--surface-2);
@@ -37,9 +37,9 @@
   --brand-emerald: var(--up);
   --brand-coral: var(--down);
   --scrollbar-track: var(--surface-0);
-  --scrollbar-thumb: #2b232d;
+  --scrollbar-thumb: #27272e;
 
-  accent-color: var(--accent-solid);
+  accent-color: #e4e4e7;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
@@ -70,20 +70,15 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* DaNeon AI Sidebar Dot-Matrix Canvas */
+/* Assistant Sidebar Surface (Flat Obsidian — zero decorative glow) */
 .daneon-ai-dotgrid {
   background-color: var(--surface-0);
-  background-image:
-    radial-gradient(ellipse 72% 38% at 18% 8%, rgba(109, 92, 231, 0.14), transparent 72%),
-    radial-gradient(circle, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
-  background-size: 100% 100%, 16px 16px;
-  background-position: 0 0, 8px 8px;
 }
 
 /* Consistent Keyboard Focus Ring for interactive controls (composite inputs manage focus via container border) */
 @layer base {
   :is(button, a, select, [role="tab"], [role="button"], [tabindex]):focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid rgba(244, 244, 245, 0.45);
     outline-offset: 2px;
   }
 }
@@ -117,8 +112,8 @@ input[type="range"].daneon-slider-emerald,
 input[type="range"].daneon-slider-coral {
   --slider-track-size: 4px;
   --slider-thumb-size: 12px;
-  --slider-track-color: #241e27;
-  --slider-fill-color: var(--accent-solid);
+  --slider-track-color: #27272e;
+  --slider-fill-color: #e4e4e7;
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
@@ -141,7 +136,7 @@ input[type="range"].daneon-slider-coral {
 input[type="range"].daneon-slider:focus-visible,
 input[type="range"].daneon-slider-emerald:focus-visible,
 input[type="range"].daneon-slider-coral:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid rgba(244, 244, 245, 0.45);
   outline-offset: 2px;
   border-radius: 3px;
 }
@@ -169,17 +164,17 @@ input[type="range"].daneon-slider-coral::-webkit-slider-thumb {
   height: var(--slider-thumb-size);
   margin-top: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
   border-radius: 9999px;
-  background: #f5f4f7;
+  background: #fafafa;
   border: 2px solid var(--slider-fill-color);
-  box-shadow: 0 0 0 1px rgba(11, 9, 14, 0.55);
+  box-shadow: 0 0 0 1px rgba(9, 9, 11, 0.7);
   transition: transform 110ms ease, box-shadow 110ms ease;
 }
 
 input[type="range"].daneon-slider:hover::-webkit-slider-thumb,
 input[type="range"].daneon-slider-emerald:hover::-webkit-slider-thumb,
 input[type="range"].daneon-slider-coral:hover::-webkit-slider-thumb {
-  transform: scale(1.12);
-  box-shadow: 0 0 0 3px rgba(109, 92, 231, 0.25);
+  transform: scale(1.1);
+  box-shadow: 0 0 0 3px rgba(244, 244, 245, 0.14);
 }
 
 /* Firefox track, progress & thumb (strictly separate rule blocks) */
@@ -207,9 +202,9 @@ input[type="range"].daneon-slider-coral::-moz-range-thumb {
   height: var(--slider-thumb-size);
   box-sizing: border-box;
   border-radius: 9999px;
-  background: #f5f4f7;
+  background: #fafafa;
   border: 2px solid var(--slider-fill-color);
-  box-shadow: 0 0 0 1px rgba(11, 9, 14, 0.55);
+  box-shadow: 0 0 0 1px rgba(9, 9, 11, 0.7);
 }
 
 /* Progressive disclosure (<details>) with animated marker and intrinsic sizing */
@@ -269,7 +264,7 @@ details.daneon-disclosure:not([open])::details-content {
 .dockview-theme-daneon {
   color-scheme: dark;
   font-variant-numeric: tabular-nums;
-  --dv-paneview-active-outline-color: var(--accent);
+  --dv-paneview-active-outline-color: rgba(244, 244, 245, 0.35);
   --dv-tabs-and-actions-container-font-size: 12px;
   --dv-tabs-and-actions-container-height: 36px;
   --dv-group-view-background-color: var(--surface-1);
@@ -279,16 +274,16 @@ details.daneon-disclosure:not([open])::details-content {
   --dv-inactivegroup-visiblepanel-tab-background-color: var(--surface-1);
   --dv-inactivegroup-hiddenpanel-tab-background-color: var(--surface-1);
   --dv-tab-divider-color: transparent;
-  --dv-activegroup-visiblepanel-tab-color: #f8fafc;
-  --dv-activegroup-hiddenpanel-tab-color: #94a3b8;
-  --dv-inactivegroup-visiblepanel-tab-color: #cbd5e1;
-  --dv-inactivegroup-hiddenpanel-tab-color: #64748b;
+  --dv-activegroup-visiblepanel-tab-color: #f4f4f5;
+  --dv-activegroup-hiddenpanel-tab-color: #a1a1aa;
+  --dv-inactivegroup-visiblepanel-tab-color: #d4d4d8;
+  --dv-inactivegroup-hiddenpanel-tab-color: #71717a;
   --dv-separator-border: var(--border);
   --dv-paneview-header-border-color: var(--border);
-  --dv-drag-over-background-color: rgba(109, 92, 231, 0.14);
-  --dv-drag-over-border-color: var(--accent-solid);
+  --dv-drag-over-background-color: rgba(244, 244, 245, 0.06);
+  --dv-drag-over-border-color: rgba(244, 244, 245, 0.35);
   --dv-drag-over-border: 1px solid var(--border-focus);
-  --dv-edge-dock-indicator-color: var(--accent-solid);
+  --dv-edge-dock-indicator-color: #e4e4e7;
   --dv-edge-drop-strip-size: 6px;
   --dv-tabs-container-scrollbar-color: var(--surface-3);
   --dv-icon-hover-background-color: var(--surface-3);
@@ -299,7 +294,7 @@ details.daneon-disclosure:not([open])::details-content {
   --dv-border-radius: 0px;
   --dv-tab-margin: 0;
   --dv-sash-color: var(--surface-0);
-  --dv-active-sash-color: rgba(109, 92, 231, 0.22);
+  --dv-active-sash-color: rgba(244, 244, 245, 0.14);
   --dv-active-sash-transition-duration: 0.12s;
   --dv-active-sash-transition-delay: 0s;
   --dv-spacing-padding: 0px;
@@ -358,8 +353,8 @@ details.daneon-disclosure:not([open])::details-content {
 .dockview-theme-daneon .dv-tabs-container .dv-tab.dv-active-tab {
   background-color: var(--surface-1);
   border-color: var(--border);
-  box-shadow: inset 0 2px 0 0 var(--accent-solid);
-  color: #f5f4f7;
+  box-shadow: inset 0 2px 0 0 #e4e4e7;
+  color: #f4f4f5;
   font-weight: 600;
 }
 
@@ -507,26 +502,26 @@ details.daneon-disclosure:not([open])::details-content {
 .dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash:not(.dv-disabled):hover,
 .dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash:not(.dv-disabled):active,
 .dockview-theme-daneon .dv-split-view-container > .dv-sash-container > .dv-sash.dv-active {
-  background-color: rgba(109, 92, 231, 0.18);
+  background-color: rgba(244, 244, 245, 0.08);
   border-color: var(--border-focus);
 }
 
 .dockview-theme-daneon .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash:not(.dv-disabled):hover::after,
 .dockview-theme-daneon .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash:not(.dv-disabled):active::after,
 .dockview-theme-daneon .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash.dv-active::after {
-  background-color: var(--accent);
+  background-color: #d4d4d8;
   box-shadow:
-    -5px 0 0 var(--accent),
-    5px 0 0 var(--accent);
+    -5px 0 0 #d4d4d8,
+    5px 0 0 #d4d4d8;
 }
 
 .dockview-theme-daneon .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:not(.dv-disabled):hover::after,
 .dockview-theme-daneon .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:not(.dv-disabled):active::after,
 .dockview-theme-daneon .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash.dv-active::after {
-  background-color: var(--accent);
+  background-color: #d4d4d8;
   box-shadow:
-    0 -5px 0 var(--accent),
-    0 5px 0 var(--accent);
+    0 -5px 0 #d4d4d8,
+    0 5px 0 #d4d4d8;
 }
 
 /* DaNeon AI Right Slide-Out / Retract Sidebar
@@ -610,7 +605,7 @@ details.daneon-disclosure:not([open])::details-content {
     right: 0;
     z-index: 30;
     width: var(--ai-drawer-w);
-    border-left: 1px solid rgba(109, 92, 231, 0.35);
+    border-left: 1px solid var(--border);
     box-shadow: -20px 0 48px rgba(0, 0, 0, 0.6);
   }
 
@@ -695,13 +690,13 @@ progress.daneon-progress::-webkit-progress-bar {
 }
 
 progress.daneon-progress::-webkit-progress-value {
-  background: linear-gradient(90deg, var(--accent-solid), var(--up));
+  background: #e4e4e7;
   border-radius: 9999px;
   transition: inline-size 220ms ease, width 220ms ease;
 }
 
 progress.daneon-progress::-moz-progress-bar {
-  background: linear-gradient(90deg, var(--accent-solid), var(--up));
+  background: #e4e4e7;
   border-radius: 9999px;
   transition: inline-size 220ms ease, width 220ms ease;
 }
@@ -719,7 +714,7 @@ progress.daneon-progress::-moz-progress-bar {
 .daneon-connector-active {
   background-image: repeating-linear-gradient(
     to bottom,
-    var(--accent) 0 6px,
+    #a1a1aa 0 6px,
     transparent 6px 12px
   );
   background-size: 2px 12px;
@@ -739,6 +734,6 @@ progress.daneon-progress::-moz-progress-bar {
   .daneon-connector-active {
     animation: none;
     background-image: none;
-    background-color: var(--accent);
+    background-color: #a1a1aa;
   }
 }

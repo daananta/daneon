@@ -196,28 +196,19 @@ export async function runDataFirstLocalFallback(params: {
     title: string;
     pillSummary: string;
     tier: FallbackNotice["tier"];
-    emptyBoard: boolean;
   }): string => {
     const notice = buildFallbackNotice(opts.tier);
-    const symLabel = pool?.baseSymbol || mentionedToken || "SOL";
     if (notice?.isFallback) {
       if (opts.tier === "composable-fallback") {
         return isVi
-          ? `Đã dựng mô hình tổ hợp cục bộ "${opts.title}" theo đúng chuỗi giao thức & thông số của bạn (${opts.pillSummary}).`
-          : `Built local composable chain "${opts.title}" honoring your exact protocols & parameters (${opts.pillSummary}).`;
+          ? `${opts.title} (${opts.pillSummary}).`
+          : `${opts.title} (${opts.pillSummary}).`;
       }
       return isVi
-        ? `AI Planner tạm gián đoạn nên đã mở mô hình dự phòng cục bộ "${opts.title}" (${opts.pillSummary}). Bấm "Thử lại AI" để tổng hợp lại bằng LLM.`
-        : `AI Planner was unavailable, so opened local fallback model "${opts.title}" (${opts.pillSummary}). Click "Retry AI" to regenerate with LLM.`;
+        ? `${opts.title} (${opts.pillSummary}) — mở cấu hình cục bộ, bấm Thử lại nếu cần tính lại.`
+        : `${opts.title} (${opts.pillSummary}) — loaded local model; click Retry to regenerate.`;
     }
-    if (opts.emptyBoard) {
-      return isVi
-        ? `Đã đọc dữ liệu thực của ${symLabel} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, giá $${pool?.priceUsd.toLocaleString("en-US") ?? "0"}) và tổng hợp Micro-App "${opts.title}"${isMultiStepFlow ? " kèm quy trình thực thi on-chain tích hợp" : ""} (${opts.pillSummary}).`
-        : `Inspected live ${symLabel} pool data (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}) and synthesized Micro-App "${opts.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow" : ""} (${opts.pillSummary}).`;
-    }
-    return isVi
-      ? `Đã tổng hợp Micro-App "${opts.title}"${isMultiStepFlow ? " kèm quy trình thực thi on-chain tích hợp" : ""} từ dữ liệu thực của ${symLabel} (${opts.pillSummary}).`
-      : `Synthesized Micro-App "${opts.title}"${isMultiStepFlow ? " paired with a live On-Chain Execution Flow" : ""} using real ${symLabel} telemetry (${opts.pillSummary}).`;
+    return `${opts.title} (${opts.pillSummary}).`;
   };
 
   const bespokeMatch = detectBespokeGenUiFallback(
@@ -248,8 +239,8 @@ export async function runDataFirstLocalFallback(params: {
     const plan: LlmActionPlan = {
       action: "branch",
       reply: isVi
-        ? `Đã tách 2 nhánh What-If song song từ dữ liệu thực của ${pool?.baseSymbol ?? "SOL"} (vốn $${capitalUsd.toLocaleString("en-US")}${vol ? `, biến động 90d σ=${vol.sigmaAnnualPct}%/năm` : ""}).`
-        : `Forked 2 parallel What-If branches using live ${pool?.baseSymbol ?? "SOL"} telemetry ($${capitalUsd.toLocaleString("en-US")}${vol ? `, 90d σ=${vol.sigmaAnnualPct}%/yr` : ""}).`,
+        ? `So sánh 2 nhánh ${pool?.baseSymbol ?? "SOL"} ($${capitalUsd.toLocaleString("en-US")}${vol ? `, σ 90 ngày ${vol.sigmaAnnualPct}%/năm` : ""}).`
+        : `Comparing 2 ${pool?.baseSymbol ?? "SOL"} branches ($${capitalUsd.toLocaleString("en-US")}${vol ? `, 90d σ ${vol.sigmaAnnualPct}%/yr` : ""}).`,
       newNodes: isSpotVsLp
         ? [
             {
@@ -351,8 +342,8 @@ export async function runDataFirstLocalFallback(params: {
         plan: {
           action: "mutate_params",
           reply: isVi
-            ? `Đã cập nhật vốn đầu tư toàn bộ chuỗi lên $${capitalUsd.toLocaleString("en-US")}.`
-            : `Updated capital across the active chain to $${capitalUsd.toLocaleString("en-US")}.`,
+            ? `Đã cập nhật vốn lên $${capitalUsd.toLocaleString("en-US")}.`
+            : `Updated capital to $${capitalUsd.toLocaleString("en-US")}.`,
           newNodes: [],
           paramUpdates: effectiveOverrides,
         },
@@ -414,14 +405,13 @@ export async function runDataFirstLocalFallback(params: {
           title: bespokeGenUi.title,
           pillSummary,
           tier: resolvedTier,
-          emptyBoard: false,
         }),
         newNodes: [
           {
             kind: "genui-app",
             title: bespokeGenUi.title,
             edgeLabel: bespokeGenUi.edgeLabel,
-            agentReasoning: `AI Micro-App: ${pillSummary}`,
+            agentReasoning: pillSummary,
             poolAddress: pool?.address || currentRootAddress,
             params: { capitalUsd },
             genUiApp: bespokeGenUi.spec,
@@ -458,8 +448,8 @@ export async function runDataFirstLocalFallback(params: {
       const calcPlan: LlmActionPlan = {
         action: "tail_chain",
         reply: isVi
-          ? `Đã tạo máy tính chuyên biệt ${calcTitle} nối vào đuôi sơ đồ dựa trên dữ liệu thực của ${pool?.baseSymbol ?? "SOL"}: ${solved.primaryPill} (${solved.detailLine}). Bạn có thể kéo các thanh trượt trực tiếp trên thẻ để thử các mục tiêu khác.`
-          : `Spawned bespoke ${calcTitle} onto your board using live ${pool?.baseSymbol ?? "SOL"} yield data: ${solved.primaryPill} (${solved.detailLine}). Drag the sliders on the card to re-solve instantly.`,
+          ? `${calcTitle} (${pool?.baseSymbol ?? "SOL"}): ${solved.primaryPill} (${solved.detailLine}).`
+          : `${calcTitle} (${pool?.baseSymbol ?? "SOL"}): ${solved.primaryPill} (${solved.detailLine}).`,
         newNodes: [
           {
             kind: "custom-calc",
@@ -526,8 +516,8 @@ export async function runDataFirstLocalFallback(params: {
     const tailPlan: LlmActionPlan = {
       action: "tail_chain",
       reply: isVi
-        ? `Đã đọc dữ liệu thực từ CoinGecko Pro${vol ? ` (σ 90d = ${vol.sigmaAnnualPct}%/năm, VaR95 = ${vol.var95Pct}%)` : ""} và nối thêm bảng ${nodeTitle} vào đuôi sơ đồ hiện tại.`
-        : `Inspected live CoinGecko Pro data${vol ? ` (90d σ = ${vol.sigmaAnnualPct}%/yr, VaR95 = ${vol.var95Pct}%)` : ""} and tail-chained ${nodeTitle} onto your current board.`,
+        ? `Đã mở ${nodeTitle}${vol ? ` (σ 90 ngày ${vol.sigmaAnnualPct}%/năm, VaR95 ${vol.var95Pct}%)` : ""}.`
+        : `Opened ${nodeTitle}${vol ? ` (90d σ ${vol.sigmaAnnualPct}%/yr, VaR95 ${vol.var95Pct}%)` : ""}.`,
       newNodes: [
         {
           kind: followKind,
@@ -639,13 +629,12 @@ export async function runDataFirstLocalFallback(params: {
           title: emptyBespokeGenUi.title,
           pillSummary,
           tier: resolvedTier,
-          emptyBoard: true,
         }),
         newNodes: [
           {
             kind: "pool-root",
             title: `${sym}/${pool?.quoteSymbol ?? "USDC"} Chart`,
-            agentReasoning: `Live CoinGecko: TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}`,
+            agentReasoning: `TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}`,
             poolAddress: pool?.address,
             params: { capitalUsd },
           },
@@ -653,7 +642,7 @@ export async function runDataFirstLocalFallback(params: {
             kind: "genui-app",
             title: emptyBespokeGenUi.title,
             edgeLabel: emptyBespokeGenUi.edgeLabel,
-            agentReasoning: `AI Micro-App: ${pillSummary}`,
+            agentReasoning: pillSummary,
             poolAddress: pool?.address,
             params: { capitalUsd },
             genUiApp: emptyBespokeGenUi.spec,
@@ -681,8 +670,8 @@ export async function runDataFirstLocalFallback(params: {
       plan: {
         action: "replace",
         reply: isVi
-          ? `Đã dựng Chart Card ${sym} và máy tính chuyên biệt ${calcTitle}: ${solved.primaryPill} (${solved.detailLine}).`
-          : `Spawned ${sym} Chart Card and bespoke ${calcTitle}: ${solved.primaryPill} (${solved.detailLine}).`,
+          ? `${sym} · ${calcTitle}: ${solved.primaryPill} (${solved.detailLine}).`
+          : `${sym} · ${calcTitle}: ${solved.primaryPill} (${solved.detailLine}).`,
         newNodes: [
           {
             kind: "pool-root",
@@ -731,11 +720,11 @@ export async function runDataFirstLocalFallback(params: {
         action: "replace",
         reply: isWhale
           ? isVi
-            ? `Đã mở bảng phân tích đa nguồn Cá voi & Nến đột biến cho ${sym} (Top 3 ví gom ròng + mốc nến đột biến 15m + nguồn kiểm chứng trực tiếp).`
-            : `Opened Cross-Tab Whale & Spike Radar for ${sym} (Top-3 net-accumulating whales + 15m candle spikes + verifiable source links).`
+            ? `Cá voi & nến đột biến ${sym}: Top 3 ví gom ròng và các mốc biến động 15m.`
+            : `${sym} whale & 15m spike activity loaded.`
           : isVi
-            ? `Đã mở bảng So sánh trực tiếp đa token Solana (3 biểu đồ nến chạy thực, RSI-14, Vol/TVL, Top-10 Holders và nguồn kiểm chứng).`
-            : `Opened Multi-Token Live Comparison Grid (3 live mini charts, RSI-14, Vol/TVL, Top-10 Holders & source provenance).`,
+            ? `So sánh đa token Solana: biểu đồ nến, RSI-14, Vol/TVL và Top 10 ví.`
+            : `Multi-token Solana comparison loaded (charts, RSI-14, Vol/TVL, Top-10 holders).`,
         newNodes: [
           {
             kind: "pool-root",
@@ -794,8 +783,8 @@ export async function runDataFirstLocalFallback(params: {
       action: "replace",
       suggestedPreset: "rwa",
       reply: isVi
-        ? `Phát hiện dữ liệu thực của ${sym}: ${delegateNote}${top10Note} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}). Agent tự động dựng chuỗi Safety X-Ray → RWA Basket để kiểm soát rủi ro lưu ký và phân bổ phòng thủ cùng PAXG/USDC.`
-        : `Live inspection of ${sym} detected ${delegateNote}${top10Note} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}). Spawned Safety X-Ray → RWA Basket to audit custody risk and diversify with PAXG/USDC.`,
+        ? `${sym} (${formatUsdCompact(pool?.reserveUsd ?? 0)} TVL): ${delegateNote}${top10Note}. Đã mở kiểm tra hợp đồng và mô phỏng phòng thủ cùng PAXG/USDC.`
+        : `${sym} (${formatUsdCompact(pool?.reserveUsd ?? 0)} TVL): ${delegateNote}${top10Note}. Opened contract check and PAXG/USDC hedge model.`,
       newNodes: [
         {
           kind: "pool-root",
@@ -831,8 +820,8 @@ export async function runDataFirstLocalFallback(params: {
       suggestedPreset: "meme",
       filterQuery: sym,
       reply: isVi
-        ? `Cảnh báo thanh khoản mỏng / biến động mạnh trên ${sym}: TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, trượt giá lệnh $${capitalUsd.toLocaleString("en-US")} ước tính ${jupPct.toFixed(2)}% qua Jupiter (${poolPct.toFixed(2)}% single-pool${splits > 1 ? `, nên chia ${splits} lệnh` : ""}). Agent ưu tiên dựng Safety X-Ray → Jupiter Route.`
-        : `Thin liquidity / elevated risk detected on ${sym}: TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, $${capitalUsd.toLocaleString("en-US")} impact ${jupPct.toFixed(2)}% via Jupiter (${poolPct.toFixed(2)}% single-pool${splits > 1 ? `, split ${splits}x` : ""}). Spawned Safety X-Ray → Jupiter Route.`,
+        ? `${sym} thanh khoản mỏng (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}): trượt giá $${capitalUsd.toLocaleString("en-US")} khoảng ${jupPct.toFixed(2)}% qua Jupiter (${poolPct.toFixed(2)}% đơn pool${splits > 1 ? `, nên chia ${splits} lệnh` : ""}).`
+        : `${sym} thin liquidity (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}): $${capitalUsd.toLocaleString("en-US")} impact ${jupPct.toFixed(2)}% via Jupiter (${poolPct.toFixed(2)}% single-pool${splits > 1 ? `, split ${splits}x` : ""}).`,
       newNodes: [
         {
           kind: "pool-root",
@@ -867,8 +856,8 @@ export async function runDataFirstLocalFallback(params: {
       action: "replace",
       suggestedPreset: "top-solana",
       reply: isVi
-        ? `${sym}/${pool?.quoteSymbol ?? "USDC"} có thanh khoản sâu (${formatUsdCompact(pool?.reserveUsd ?? 0)}), SPL chuẩn sạch và trượt giá Jupiter chỉ ${jupPct.toFixed(2)}% cho $${capitalUsd.toLocaleString("en-US")}. Agent bỏ qua các bảng cảnh báo thừa và mở thẳng CLMM Monte Carlo hiệu chỉnh theo biến động 90 ngày (σ=${vol?.sigmaAnnualPct ?? 72}%/năm, khung [${minPct}%, +${maxPct}%]).`
-        : `${sym}/${pool?.quoteSymbol ?? "USDC"} has deep liquidity (${formatUsdCompact(pool?.reserveUsd ?? 0)}), clean SPL bytecode, and negligible ${jupPct.toFixed(2)}% Jupiter impact on $${capitalUsd.toLocaleString("en-US")}. Skipped noisy safety/slippage alerts and spawned a 90d-vol calibrated CLMM Monte Carlo Lab ([${minPct}%, +${maxPct}%]).`,
+        ? `${sym}/${pool?.quoteSymbol ?? "USDC"} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, trượt giá ${jupPct.toFixed(2)}%): mở mô phỏng CLMM theo biến động 90 ngày (σ ${vol?.sigmaAnnualPct ?? 72}%/năm, khung ${minPct}%/+${maxPct}%).`
+        : `${sym}/${pool?.quoteSymbol ?? "USDC"} (TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}, ${jupPct.toFixed(2)}% slippage): opened 90d-vol CLMM model (σ ${vol?.sigmaAnnualPct ?? 72}%/yr, ${minPct}%/+${maxPct}%).`,
       newNodes: [
         {
           kind: "pool-root",

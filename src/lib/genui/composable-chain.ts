@@ -799,9 +799,7 @@ export function buildComposableDeFiChainSpec(
   const widgets: GenUiWidgetSpec[] = [
     {
       type: "kpi-grid",
-      title: isVi
-        ? "Tóm tắt chuỗi chiến lược liên kết"
-        : "Composable Chain Summary",
+      title: isVi ? "Tổng quan chiến lược" : "Strategy Summary",
       items: [
         ...(hasBorrow
           ? [
@@ -811,9 +809,6 @@ export function buildComposableDeFiChainSpec(
                   : `${lendName} Liquidation Price`,
                 formula: "liquidationPrice",
                 format: "price" as const,
-                subtitle: isVi
-                  ? `Tài sản thế chấp tách biệt (${collateralSym})`
-                  : `Isolated ${collateralSym} collateral`,
               },
             ]
           : [
@@ -830,7 +825,6 @@ export function buildComposableDeFiChainSpec(
           formula: "netPnlUsd",
           format: "usd_signed",
           positiveWhen: "gt0",
-          subtitle: isVi ? "Gồm biến động giá & IL" : "Includes price move & IL",
         },
         ...(hasBorrow
           ? [
@@ -854,9 +848,6 @@ export function buildComposableDeFiChainSpec(
           formula: "netRoeAprPct",
           format: "pct_signed",
           positiveWhen: "gt0",
-          subtitle: isVi
-            ? "Trên vốn tự có · sau phí"
-            : "On equity · net of fees",
         },
       ],
     },
@@ -869,11 +860,11 @@ export function buildComposableDeFiChainSpec(
         conditionFormula: "healthFactor < 1.25",
         severity: "danger",
         title: isVi
-          ? `Cảnh báo rủi ro thanh lý ${lendName}`
-          : `${lendName} Liquidation Risk Alert`,
+          ? `Rủi ro thanh lý ${lendName}`
+          : `${lendName} Liquidation Risk`,
         message: isVi
-          ? `Health Factor giảm xuống dưới 1.25 ở kịch bản sốc này — hãy giảm LTV hoặc bổ sung ${collateralSym} thế chấp.`
-          : `Health Factor dropped below 1.25 in this shock scenario — lower LTV or add ${collateralSym} collateral.`,
+          ? `Health Factor dưới 1.25 ở kịch bản này — giảm LTV hoặc thêm ${collateralSym} thế chấp.`
+          : `Health Factor below 1.25 here — lower LTV or add ${collateralSym} collateral.`,
         metricFormula: "healthFactor",
         metricFormat: "number",
       },
@@ -885,10 +876,10 @@ export function buildComposableDeFiChainSpec(
               severity: "warning" as const,
               title: isVi
                 ? "Vốn vay nằm ngoài pool LP"
-                : "Borrowed Capital Idle Outside LP",
+                : "Idle Borrowed Capital",
               message: isVi
-                ? `Hơn 20% vốn vay ${borrowSym} đang nằm ngoài pool LP do tỷ lệ đổi không khớp khung V3 — hãy điều chỉnh tỷ lệ đổi Jupiter để tối ưu vốn.`
-                : `Over 20% of borrowed ${borrowSym} sits idle outside the LP pool due to swap split mismatch — adjust Jupiter swap split for higher efficiency.`,
+                ? `Hơn 20% ${borrowSym} vay chưa vào pool LP — chỉnh tỷ lệ đổi Jupiter để tối ưu.`
+                : `Over 20% of borrowed ${borrowSym} sits outside LP — adjust Jupiter swap split.`,
               metricFormula: "idleBorrowPct",
               metricFormat: "pct" as const,
             },
@@ -896,18 +887,13 @@ export function buildComposableDeFiChainSpec(
         : []),
       {
         type: "gauge",
-        label: isVi
-          ? `Tỷ lệ LTV sau lãi vay (${lendName})`
-          : `Accrued Collateral LTV (${lendName})`,
+        label: isVi ? `LTV ${lendName}` : `${lendName} LTV`,
         valueFormula: "horizonLtvPct",
         min: 0,
         max: 100,
         warnAt: 60,
         dangerAt: 75,
         format: "pct",
-        caption: isVi
-          ? `Thanh lý kích hoạt khi LTV chạm ngưỡng thanh lý của ${lendName}`
-          : `Liquidation triggers when LTV reaches the ${lendName} liquidation threshold`,
       },
     );
   }
@@ -917,8 +903,8 @@ export function buildComposableDeFiChainSpec(
   widgets.push({
     type: "chart",
     title: isVi
-      ? `Đường cong Lợi nhuận ròng: Chuỗi liên kết vs Giữ ${baseSym}`
-      : `Net PnL Curve: Composable Chain vs Hold ${baseSym}`,
+      ? `PnL so với giữ ${baseSym}`
+      : `PnL vs Hold ${baseSym}`,
     chartType: "area",
     xVar: "shockPct",
     xMin: chartMin,
@@ -933,13 +919,13 @@ export function buildComposableDeFiChainSpec(
     series: [
       {
         key: "chainPnl",
-        label: isVi ? "Chuỗi liên kết (PnL ròng)" : "Composable Chain (Net PnL)",
+        label: isVi ? "Chiến lược" : "Strategy",
         formula: "netPnlUsd",
         color: "emerald",
       },
       {
         key: "holdPnl",
-        label: isVi ? `Chỉ giữ ${baseSym}` : `Hold ${baseSym} Only`,
+        label: isVi ? `Giữ ${baseSym}` : `Hold ${baseSym}`,
         formula: "holdBasePnlUsd",
         color: "sky",
       },
@@ -950,17 +936,17 @@ export function buildComposableDeFiChainSpec(
     widgets.push({
       type: "breakdown",
       title: isVi
-        ? `Phân bổ vốn vay ${borrowSym} (LP ${lpDexName} + Khiên PAXG)`
-        : `Borrowed ${borrowSym} Deployment (${lpDexName} LP + PAXG Shield)`,
+        ? `Phân bổ ${borrowSym} vay`
+        : `Borrowed ${borrowSym} Split`,
       items: [
         {
-          label: isVi ? `Vốn nạp LP ${lpDexName}` : `${lpDexName} LP Capital`,
+          label: isVi ? `Vốn LP ${lpDexName}` : `${lpDexName} LP Capital`,
           formula: "lpPrincipalUsd",
           format: "usd",
           color: "emerald",
         },
         {
-          label: isVi ? "Khiên Vàng PAXG" : "PAXG Gold Shield",
+          label: isVi ? "PAXG" : "PAXG",
           formula: "paxgCapUsd",
           format: "usd",
           color: "amber",
@@ -968,7 +954,7 @@ export function buildComposableDeFiChainSpec(
         ...(useExplicitSwapSlider
           ? [
               {
-                label: isVi ? `${borrowSym} dự phòng ngoài LP` : `Residual ${borrowSym} Outside LP`,
+                label: isVi ? `${borrowSym} dự phòng` : `${borrowSym} Reserve`,
                 formula: "residualIdleUsd0",
                 format: "usd" as const,
                 color: "sky" as const,
@@ -980,18 +966,16 @@ export function buildComposableDeFiChainSpec(
   } else if (!hasBorrow && hasLp && hasPaxgShield) {
     widgets.push({
       type: "breakdown",
-      title: isVi
-        ? `Phân bổ vốn toàn chuỗi (LP ${lpDexName} + Khiên PAXG)`
-        : `Full-Chain Capital Allocation (${lpDexName} LP + PAXG Shield)`,
+      title: isVi ? "Phân bổ vốn" : "Capital Split",
       items: [
         {
-          label: isVi ? `Vốn nạp LP ${lpDexName}` : `${lpDexName} LP Capital`,
+          label: isVi ? `Vốn LP ${lpDexName}` : `${lpDexName} LP Capital`,
           formula: "lpPrincipalUsd",
           format: "usd",
           color: "emerald",
         },
         {
-          label: isVi ? "Khiên Vàng PAXG" : "PAXG Gold Shield",
+          label: "PAXG",
           formula: "paxgCapUsd",
           format: "usd",
           color: "amber",
@@ -1001,22 +985,20 @@ export function buildComposableDeFiChainSpec(
   } else if (hasBorrow && hasLp) {
     widgets.push({
       type: "breakdown",
-      title: isVi
-        ? `Phân bổ vốn toàn chuỗi (${baseSym} thế chấp & Vốn vay LP ${lpDexName})`
-        : `Full-Chain Capital Structure (${baseSym} Collateral & ${lpDexName} LP)`,
+      title: isVi ? "Cơ cấu vốn" : "Capital Structure",
       items: [
         {
           label: isVi
-            ? `Vốn chủ thế chấp ròng (${lendName})`
-            : `Net Unencumbered Collateral (${lendName})`,
+            ? `Thế chấp ròng (${lendName})`
+            : `Net Collateral (${lendName})`,
           formula: "unencumberedCollateralUsd",
           format: "usd",
           color: "sky",
         },
         {
           label: isVi
-            ? `Vốn vay ${borrowSym} triển khai (${lpDexName} LP)`
-            : `Borrowed ${borrowSym} Deployed (${lpDexName} LP)`,
+            ? `${borrowSym} vay (${lpDexName} LP)`
+            : `Borrowed ${borrowSym} (${lpDexName} LP)`,
           formula: "borrowUsd",
           format: "usd",
           color: "emerald",
@@ -1027,11 +1009,11 @@ export function buildComposableDeFiChainSpec(
     widgets.push({
       type: "breakdown",
       title: isVi
-        ? `Phân bổ vốn vay ${borrowSym} (Khiên PAXG & Dự phòng)`
-        : `Borrowed ${borrowSym} Allocation (PAXG Shield & Reserve)`,
+        ? `Phân bổ ${borrowSym} vay`
+        : `Borrowed ${borrowSym} Split`,
       items: [
         {
-          label: isVi ? "Khiên Vàng PAXG" : "PAXG Gold Shield",
+          label: "PAXG",
           formula: "paxgCapUsd",
           format: "usd",
           color: "amber",
@@ -1048,17 +1030,17 @@ export function buildComposableDeFiChainSpec(
     widgets.push({
       type: "breakdown",
       title: isVi
-        ? `Cơ cấu tài sản thế chấp & Nợ vay ${lendName}`
-        : `${lendName} Collateral & Debt Structure`,
+        ? `Thế chấp & Nợ ${lendName}`
+        : `${lendName} Collateral & Debt`,
       items: [
         {
-          label: isVi ? `Vốn chủ ròng ${lendName}` : `${lendName} Net Equity`,
+          label: isVi ? `Vốn ròng ${lendName}` : `${lendName} Net Equity`,
           formula: "kaminoNetEquityUsd",
           format: "usd",
           color: "emerald",
         },
         {
-          label: isVi ? `Nợ vay ${borrowSym} + Lãi` : `${borrowSym} Debt + Interest`,
+          label: isVi ? `Nợ ${borrowSym}` : `${borrowSym} Debt`,
           formula: "totalDebtUsd",
           format: "usd",
           color: "amber",
@@ -1069,9 +1051,7 @@ export function buildComposableDeFiChainSpec(
 
   widgets.push({
     type: "scenario-table",
-    title: isVi
-      ? `Bảng sốc giá ${baseSym} (${shockRows[0]}% đến +${shockRows[shockRows.length - 1]}%)`
-      : `${baseSym} Price Shock Matrix (${shockRows[0]}% to +${shockRows[shockRows.length - 1]}%)`,
+    title: isVi ? `Sốc giá ${baseSym}` : `${baseSym} Price Shocks`,
     rowVar: "shockPct",
     rowValues: shockRows,
     rowLabel: isVi ? "Sốc giá" : "Shock",
@@ -1108,7 +1088,7 @@ export function buildComposableDeFiChainSpec(
         highlightNegative: true,
       },
       {
-        label: isVi ? `vs Giữ ${baseSym}` : `vs Hold ${baseSym}`,
+        label: isVi ? `So với giữ ${baseSym}` : `vs Hold ${baseSym}`,
         formula: "vsHoldSolUsd",
         format: "usd_signed",
         highlightNegative: true,
@@ -1131,8 +1111,8 @@ export function buildComposableDeFiChainSpec(
         ? `Stake ${baseSym} qua ${stakeName} nhận ${lstSym}`
         : `Stake ${baseSym} via ${stakeName} for ${lstSym}`,
       subtitle: isVi
-        ? `Tích lũy lợi suất staking thanh khoản trên ${stakeName} cho phần vốn ${baseSym}`
-        : `Earn liquid staking yield on ${stakeName} across your ${baseSym} leg`,
+        ? `Stake ${baseSym} → ${lstSym} trên ${stakeName}`
+        : `Stake ${baseSym} → ${lstSym} on ${stakeName}`,
       inputSymbol: baseSym,
       outputSymbol: lstSym,
       amountFormula: stakeUsesNonPaxgLeg ? "lpBudgetUsd" : "initialCollateralUsd",
@@ -1156,12 +1136,8 @@ export function buildComposableDeFiChainSpec(
         ? `Thế chấp ${collateralSym} trên ${lendName} vay ${borrowSym}`
         : `Collateralize ${collateralSym} on ${lendName} & Borrow ${borrowSym}`,
       subtitle: isVi
-        ? hasStake
-          ? `Thế chấp toàn bộ ${collateralSym} (từ ${baseSym} đã stake) để vay ${borrowSym} theo tỷ lệ LTV`
-          : `Thế chấp tách biệt toàn bộ ${collateralSym} để vay ${borrowSym} theo tỷ lệ LTV trên thanh trượt`
-        : hasStake
-          ? `Post all staked ${collateralSym} collateral (from staked ${baseSym}) to draw ${borrowSym} per LTV`
-          : `Post isolated ${collateralSym} collateral and draw ${borrowSym} per your LTV slider`,
+        ? `Thế chấp ${collateralSym} · Vay ${borrowSym}`
+        : `Supply ${collateralSym} · Borrow ${borrowSym}`,
       inputSymbol: collateralSym,
       outputSymbol: borrowSym,
       amountFormula: "borrowUsd",
@@ -1183,12 +1159,8 @@ export function buildComposableDeFiChainSpec(
       action: "swap",
       fundingSource: hasBorrow ? "borrowed" : "wallet",
       ...(hasBorrow && prevStepId ? { dependsOnStepId: "step_borrow" } : {}),
-      title: isVi
-        ? "Mua Khiên Vàng PAXG qua Jupiter"
-        : "Buy PAXG Gold Shield via Jupiter",
-      subtitle: isVi
-        ? `Phân bổ phần khiên phòng vệ sang vàng RWA PAXG giảm sụt giảm khi ${baseSym} biến động`
-        : `Allocate defensive shield weight into tokenized gold PAXG to dampen ${baseSym} drawdowns`,
+      title: isVi ? `Đổi ${borrowSym} → PAXG` : `Swap ${borrowSym} → PAXG`,
+      subtitle: isVi ? "Mua PAXG qua Jupiter" : "Buy PAXG via Jupiter",
       inputSymbol: borrowSym,
       outputSymbol: "PAXG",
       amountFormula: "paxgCapUsd",
@@ -1214,8 +1186,8 @@ export function buildComposableDeFiChainSpec(
         ? `Đổi ${borrowSym} sang ${baseSym} qua Jupiter`
         : `Swap ${borrowSym} to ${baseSym} via Jupiter`,
       subtitle: isVi
-        ? `Hoán đổi phần ${borrowSym} vay được sang ${baseSym} để chuẩn bị ghép cặp nạp LP`
-        : `Convert the chosen share of borrowed ${borrowSym} into ${baseSym} for LP pairing`,
+        ? `Đổi ${borrowSym} → ${baseSym} qua Jupiter`
+        : `Swap ${borrowSym} → ${baseSym} via Jupiter`,
       inputSymbol: borrowSym,
       outputSymbol: baseSym,
       amountFormula: "swapToBaseUsd",
@@ -1241,8 +1213,8 @@ export function buildComposableDeFiChainSpec(
         ? `Nạp LP ${baseSym}/${quoteSym} trên ${lpDexName}`
         : `Deposit ${baseSym}/${quoteSym} CLMM LP on ${lpDexName}`,
       subtitle: isVi
-        ? `Ghép cặp ${baseSym} và phần ${quoteSym} còn lại vào pool thanh khoản tập trung ${lpDexName}`
-        : `Pair ${baseSym} and remaining ${quoteSym} into concentrated ${lpDexName} liquidity`,
+        ? `Nạp cặp ${baseSym}/${quoteSym} trên ${lpDexName}`
+        : `Add ${baseSym}/${quoteSym} LP on ${lpDexName}`,
       inputSymbol: baseSym,
       secondaryInputSymbol: quoteSym,
       outputSymbol: `${baseSym}/${quoteSym}`,
@@ -1254,7 +1226,7 @@ export function buildComposableDeFiChainSpec(
     });
   }
 
-  // Build concise, parameter-agnostic bilingual title, badge & notes
+  // Build concise, parameter-agnostic bilingual title & badge
   const chainLabelParts: string[] = [];
   if (hasStake) chainLabelParts.push(stakeName);
   if (hasBorrow) chainLabelParts.push(lendName);
@@ -1263,21 +1235,14 @@ export function buildComposableDeFiChainSpec(
   if (hasPaxgShield) chainLabelParts.push("PAXG");
   const chainStr = chainLabelParts.join(" → ");
 
-  const rawBadge = isVi
-    ? `Chuỗi ${chainStr}`
-    : `${chainStr} Chain`;
+  const rawBadge = isVi ? `Chuỗi ${chainStr}` : `${chainStr} Chain`;
   const badge = rawBadge.length <= 60 ? rawBadge : rawBadge.slice(0, 57) + "...";
 
   const rawSubtitle = isVi
-    ? `Mô hình liên kết ${chainStr} cho ${baseSym}: tài sản thế chấp tách biệt, thanh lý ${lendName} & phí CLMM V3 đồng bộ quy trình thực thi`
-    : `Composable ${chainStr} model for ${baseSym}: isolated collateral, ${lendName} liquidation & V3 CLMM LP synced to execution pipeline`;
+    ? `${chainStr} · ${baseSym} (${collateralSym} thế chấp tách biệt)`
+    : `${chainStr} · ${baseSym} (isolated ${collateralSym} collateral)`;
   const subtitle =
     rawSubtitle.length <= 180 ? rawSubtitle : rawSubtitle.slice(0, 177) + "...";
-
-  const rawNotes = isVi
-    ? `Tài sản thế chấp ${collateralSym} trên ${lendName} được tách biệt hoàn toàn khỏi LP ${lpDexName}; phí LP về 0 khi giá ra ngoài khung và IL luôn <= 0 so với HODL.`
-    : `${collateralSym} collateral on ${lendName} is strictly isolated from ${lpDexName} LP; LP fee accrual drops to 0 out of range and V3 IL is always <= 0 vs HODL.`;
-  const notes = rawNotes.length <= 300 ? rawNotes : rawNotes.slice(0, 297) + "...";
 
   const spec: GenUiAppSpec = {
     version: "1.0",
@@ -1287,7 +1252,6 @@ export function buildComposableDeFiChainSpec(
     computed,
     widgets,
     executionSteps,
-    notes,
     ...(pool?.baseSymbol ? { swapTargetSymbol: pool.baseSymbol } : { swapTargetSymbol: baseSym }),
     ...(pool?.address ? { swapTargetPoolAddress: pool.address } : {}),
   };

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ArrowRight, Lock, Sparkles } from "lucide-react";
+import { ArrowRight, Lock } from "lucide-react";
 import {
   DynamicGenUiRenderer,
   MathVerifiedPopoverBadge,
@@ -332,7 +332,7 @@ export function GenUiPanel({
               data-testid={act.id}
               title={act.label}
               onClick={() => onRunPrompt(act.prompt)}
-              className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-[3px] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-accent-solid/50 hover:bg-accent-solid/10 hover:text-zinc-50"
+              className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-[3px] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-surface-2 hover:text-zinc-50"
             >
               {compactDrillDownLabel(act, isVi)}
             </button>
@@ -342,10 +342,9 @@ export function GenUiPanel({
             type="button"
             data-testid="genui-evolve-ai-btn"
             onClick={onEvolveGenUi}
-            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[3px] border border-accent-solid/35 bg-accent-solid/12 px-2 text-[11px] font-medium text-accent transition-colors hover:bg-accent-solid/20 hover:text-zinc-50"
+            className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-[3px] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-surface-2 hover:text-zinc-50"
           >
-            <Sparkles className="h-3 w-3" aria-hidden="true" />
-            <span>{t("Tùy chỉnh AI", "Evolve AI")}</span>
+            <span>{t("Chỉnh sửa", "Edit")}</span>
           </button>
         )}
       </div>
@@ -354,12 +353,12 @@ export function GenUiPanel({
         type="button"
         data-testid="genui-open-workflow-cta"
         onClick={() => setActiveStage("execute")}
-        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:brightness-105"
+        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-zinc-100 px-3 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white"
       >
         <span>
           {t(
-            `Tiếp theo: Quy trình ${totalFlowSteps} bước`,
-            `Next: ${totalFlowSteps}-Step Flow`
+            `Thực thi (${totalFlowSteps} bước)`,
+            `Execute (${totalFlowSteps} steps)`
           )}
         </span>
         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -397,17 +396,12 @@ export function GenUiPanel({
       >
         <div className="flex min-w-0 items-center gap-2.5">
           {mode === "board" && (
-            <>
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-accent-solid/35 bg-accent-solid/15 text-accent">
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
-              <h3 className="hidden min-w-0 truncate text-xs font-semibold tracking-tight text-zinc-50 @[540px]:block">
-                {localizedTitle}
-              </h3>
-            </>
+            <h3 className="hidden min-w-0 truncate text-xs font-semibold tracking-tight text-zinc-100 @[540px]:block">
+              {localizedTitle}
+            </h3>
           )}
 
-          {/* Guided Visual 2-Step Flow Stepper: (1) Phân tích & Thông số ━━→ (2) Quy trình thực thi */}
+          {/* Clean 2-Step Terminal Flow Stepper: ① Mô phỏng ───▶ ② Thực thi */}
           <div
             role="tablist"
             aria-label={t("Các giai đoạn chiến lược", "Strategy workflow stages")}
@@ -419,46 +413,39 @@ export function GenUiPanel({
               aria-selected={activeStage === "analyze"}
               data-testid="genui-stage-analyze"
               onClick={() => setActiveStage("analyze")}
-              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-xs font-semibold transition-all @[680px]:gap-2 @[680px]:px-3 @[680px]:text-[13px] ${
+              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium transition-colors @[680px]:text-[13px] ${
                 activeStage === "analyze"
-                  ? "border-accent-solid/60 bg-accent-solid/15 text-zinc-50 shadow-[inset_0_0_0_1px_rgba(139,124,246,0.18)]"
-                  : "border-transparent bg-transparent text-zinc-300 hover:bg-surface-2 hover:text-zinc-50"
+                  ? "border-zinc-600 bg-surface-2 font-semibold text-zinc-50"
+                  : "border-transparent bg-transparent text-zinc-400 hover:bg-surface-2/60 hover:text-zinc-100"
               }`}
             >
               <span
                 aria-hidden="true"
-                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-bold transition-colors ${
+                className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-semibold transition-colors ${
                   activeStage === "analyze"
-                    ? "bg-accent-solid text-white"
-                    : "border border-up/50 bg-up/20 text-up"
+                    ? "bg-zinc-100 text-zinc-950"
+                    : "border border-up/45 bg-up/15 text-up"
                 }`}
               >
                 {activeStage === "execute" ? "✓" : "1"}
               </span>
-              <span className="hidden @[680px]:inline">
-                {t("Phân tích & Thông số", "Analyze & Tune")}
-              </span>
-              <span className="@[680px]:hidden">
-                {t("Phân tích", "Analyze")}
-              </span>
+              <span>{t("Mô phỏng", "Simulate")}</span>
             </button>
 
-            {/* Visual Directional Connector: Step 1 -> Step 2 */}
+            {/* Clean Directional Connector: Step 1 -> Step 2 */}
             <div
               aria-hidden="true"
               data-testid="genui-stage-connector"
               className="flex shrink-0 items-center"
             >
               <span
-                className={`h-[2px] w-4 rounded-full transition-colors @[680px]:w-7 @3xl:w-10 ${
-                  isConnectorActive
-                    ? "bg-up shadow-[0_0_8px_rgba(52,211,153,0.45)]"
-                    : "bg-gradient-to-r from-accent-solid/75 to-border"
+                className={`h-px w-4 transition-colors @[680px]:w-7 @3xl:w-9 ${
+                  isConnectorActive ? "bg-up/70" : "bg-zinc-700"
                 }`}
               />
               <ArrowRight
-                className={`-ml-1 h-3.5 w-3.5 shrink-0 transition-colors ${
-                  isConnectorActive ? "text-up" : "text-accent"
+                className={`-ml-1 h-3 w-3 shrink-0 transition-colors ${
+                  isConnectorActive ? "text-up" : "text-zinc-500"
                 }`}
               />
             </div>
@@ -469,40 +456,32 @@ export function GenUiPanel({
               aria-selected={activeStage === "execute"}
               data-testid="genui-stage-execute"
               onClick={() => setActiveStage("execute")}
-              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-xs font-semibold transition-all @[680px]:gap-2 @[680px]:px-3 @[680px]:text-[13px] ${
+              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium transition-colors @[680px]:text-[13px] ${
                 activeStage === "execute"
-                  ? "border-accent-solid/60 bg-accent-solid/15 text-zinc-50 shadow-[inset_0_0_0_1px_rgba(139,124,246,0.18)]"
-                  : "border-border bg-surface-2/70 text-zinc-200 hover:border-up/50 hover:bg-surface-2 hover:text-white"
+                  ? "border-zinc-600 bg-surface-2 font-semibold text-zinc-50"
+                  : "border-transparent bg-transparent text-zinc-400 hover:bg-surface-2/60 hover:text-zinc-100"
               }`}
             >
               <span
                 aria-hidden="true"
-                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-bold transition-colors ${
+                className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-semibold transition-colors ${
                   allPipelineStepsDone
-                    ? "border border-up/50 bg-up/20 text-up"
+                    ? "border border-up/45 bg-up/15 text-up"
                     : activeStage === "execute"
-                      ? "bg-accent-solid text-white"
-                      : "border border-border-focus/60 bg-surface-1 text-zinc-200"
+                      ? "bg-zinc-100 text-zinc-950"
+                      : "border border-zinc-700 bg-surface-1 text-zinc-400"
                 }`}
               >
                 {allPipelineStepsDone ? "✓" : "2"}
               </span>
-              <span className="hidden @[680px]:inline">
-                {t("Quy trình thực thi", "Execution Flow")}
-              </span>
-              <span className="@[680px]:hidden">
-                {t("Quy trình", "Pipeline")}
-              </span>
+              <span>{t("Thực thi", "Execute")}</span>
               {latestLinkedRun && latestRunDoneSteps > 0 ? (
-                <span className="rounded-[3px] border border-up/35 bg-up/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-up">
-                  {latestRunDoneSteps}/{latestLinkedRun.steps.length}
+                <span className="font-mono text-[11px] font-medium tabular-nums text-up">
+                  · {latestRunDoneSteps}/{latestLinkedRun.steps.length}
                 </span>
               ) : (
-                <span className="rounded-[3px] border border-border bg-surface-1/80 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-zinc-300">
-                  <span className="hidden @[560px]:inline">
-                    {t(`${totalFlowSteps} bước`, `${totalFlowSteps} steps`)}
-                  </span>
-                  <span className="@[560px]:hidden">{totalFlowSteps}</span>
+                <span className="font-mono text-[11px] font-normal tabular-nums text-zinc-500">
+                  · {totalFlowSteps}
                 </span>
               )}
             </button>
@@ -527,19 +506,19 @@ export function GenUiPanel({
                       "Fixed reference price · Click to unlock live ticks"
                     )
               }
-              className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2 font-mono text-[11px] font-medium tabular-nums transition-colors ${
+              className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 font-mono text-[11px] font-medium tabular-nums transition-colors ${
                 useLiveSpot
-                  ? "border-up/40 bg-up/12 text-up hover:bg-up/20"
-                  : "border-border bg-surface-2 text-zinc-300 hover:border-border-focus hover:text-zinc-100"
+                  ? "text-zinc-200 hover:bg-surface-2"
+                  : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-200"
               }`}
             >
               {useLiveSpot ? (
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-up"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-up"
                 />
               ) : (
-                <Lock className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                <Lock className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
               )}
               <span>
                 {livePool.baseSymbol} {formatTokenPrice(livePool.priceUsd)}

@@ -354,36 +354,6 @@ function condenseReplyIfBloated(
   return compact.length <= 260 ? compact : compact.slice(0, 240).trim();
 }
 
-function appendVerifiedKpiSummary(
-  reply: string,
-  nodes: WhiteboardNodeItem[],
-  newlyAddedNodeIds: string[],
-  evidence: GatheredEvidence,
-  isVi: boolean,
-  isQuickVerdict = false,
-): string {
-  const conciseReply = condenseReplyIfBloated(reply, isQuickVerdict, isVi);
-  if (newlyAddedNodeIds.length === 0) return conciseReply;
-  const idSet = new Set(newlyAddedNodeIds);
-  const genUiNode = [...nodes]
-    .reverse()
-    .find((n) => n.kind === "genui-app" && n.genUiApp && idSet.has(n.id));
-  if (!genUiNode?.genUiApp) return conciseReply;
-  const marketCtx = buildEvidenceMarketContext(evidence, evidence.primaryPool);
-  const evaluated = evaluateGenUiApp(genUiNode.genUiApp, genUiNode.genUiValues, marketCtx);
-  const kpiItems = evaluated.widgets
-    .filter((w) => w.type === "kpi-grid")
-    .flatMap((w) => w.items);
-  const topKpis = (kpiItems.length > 0 ? kpiItems : evaluated.summaryKpis).slice(0, 4);
-  if (topKpis.length === 0) return conciseReply;
-  const kpiLine = topKpis
-    .map((k) => `${k.label}: ${k.formatted}`)
-    .join(" · ");
-  if (!kpiLine || conciseReply.includes(kpiLine)) return conciseReply;
-  const prefix = isVi ? "KPI mặc định đã kiểm chứng" : "Verified default KPIs";
-  return `${conciseReply}\n${prefix}: ${kpiLine}`;
-}
-
 export function materializeActionPlan(params: {
   plan: LlmActionPlan;
   currentGraph: WhiteboardGraphState;
@@ -657,14 +627,7 @@ export function materializeActionPlan(params: {
 
       return {
         action: "update_genui",
-        reply: appendVerifiedKpiSummary(
-          plan.reply,
-          nextGraph.nodes,
-          [targetNode.id],
-          evidence,
-          isVi,
-          quickVerdictPrompt,
-        ),
+        reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt, isVi),
         toolTrace,
         followUpPrompts,
         newlyAddedNodeIds: [targetNode.id],
@@ -1001,14 +964,7 @@ export function materializeActionPlan(params: {
 
     return {
       action: "tail_chain",
-      reply: appendVerifiedKpiSummary(
-        plan.reply,
-        nextGraph.nodes,
-        newlyAddedNodeIds,
-        evidence,
-        isVi,
-        quickVerdictPrompt,
-      ),
+      reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt, isVi),
       toolTrace,
       followUpPrompts,
       newlyAddedNodeIds,
@@ -1136,14 +1092,7 @@ export function materializeActionPlan(params: {
 
   return {
     action: "replace",
-    reply: appendVerifiedKpiSummary(
-      plan.reply,
-      nextGraph.nodes,
-      newlyAddedNodeIds,
-      evidence,
-      isVi,
-      quickVerdictPrompt,
-    ),
+    reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt, isVi),
     toolTrace,
     followUpPrompts,
     newlyAddedNodeIds,

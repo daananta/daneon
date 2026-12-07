@@ -204,18 +204,18 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     expect(spec.executionSteps![1].tokenAmountFormula).toBeUndefined();
     expect(spec.executionSteps![1].tokenAmountUnit).toBeUndefined();
 
-    // KPI #4 is annualized Net ROE (%/yr) — distinct from KPI #2 Horizon Net PnL ($)
+    // KPI #4 is annualized Net ROE (%/yr) — distinct from KPI #2 Horizon Net PnL ($) and zero redundant filler subtitles
     const kpiGrid = spec.widgets.find((w) => w.type === "kpi-grid");
     expect(kpiGrid?.type).toBe("kpi-grid");
     if (kpiGrid?.type === "kpi-grid") {
-      expect(kpiGrid.items[1].subtitle).toBe("Gồm biến động giá & IL");
+      expect(kpiGrid.items[1].subtitle).toBeUndefined();
       expect(kpiGrid.items[3]).toMatchObject({
         label: "ROE ròng quy năm",
         formula: "netRoeAprPct",
         format: "pct_signed",
         positiveWhen: "gt0",
-        subtitle: "Trên vốn tự có · sau phí",
       });
+      expect(kpiGrid.items[3].subtitle).toBeUndefined();
     }
 
     // Compact slider label fits 1280x760 cleanly
@@ -779,8 +779,8 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
         formula: "netRoeAprPct",
         format: "pct_signed",
         positiveWhen: "gt0",
-        subtitle: "On equity · net of fees",
       });
+      expect(enKpi.items[3].subtitle).toBeUndefined();
     }
 
     // 7. Multi-branch preset >100% auto-normalization warning alert

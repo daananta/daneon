@@ -3,34 +3,30 @@ import { Providers } from "@/components/Providers";
 import { LanguageProvider } from "@/lib/i18n";
 import "./globals.css";
 
-const APP_TITLE =
-  "DaNeon [10 Ne] — Solana Pre-Trade Risk Verdict, Paper/Mainnet Execution & Math-Verified Generative UI Terminal";
+const APP_TITLE = "DaNeon — Solana Trading Terminal";
 const APP_DESCRIPTION =
-  "Solana pre-trade risk verdict, Mainnet-verified $1,000 Paper Trading & Jupiter/Orca/Raydium/Meteora/Kamino/Jito multi-protocol execution terminal with a math-verified Generative UI engine powered by CoinGecko Analyst Pro API and live Solana RPC.";
+  "Solana trading terminal with live Jupiter swaps, on-chain token checks, and strategy simulation.";
 
 export const metadata: Metadata = {
   title: APP_TITLE,
   description: APP_DESCRIPTION,
-  applicationName: "DaNeon [10 Ne]",
+  applicationName: "DaNeon",
   keywords: [
     "DaNeon",
     "Solana",
-    "Pre-Trade Risk Verdict",
-    "Generative UI",
-    "Paper Trading",
+    "Trading Terminal",
     "Jupiter",
-    "Orca Whirlpool",
+    "Orca",
+    "Raydium",
     "Kamino",
     "Jito",
-    "CoinGecko Pro API",
     "Token-2022",
-    "Google A2UI",
   ],
   openGraph: {
     type: "website",
     title: APP_TITLE,
     description: APP_DESCRIPTION,
-    siteName: "DaNeon [10 Ne]",
+    siteName: "DaNeon",
   },
   twitter: {
     card: "summary_large_image",
@@ -41,7 +37,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   colorScheme: "dark",
-  themeColor: "#0b090e",
+  themeColor: "#09090b",
 };
 
 export default function RootLayout({
@@ -60,7 +56,7 @@ export default function RootLayout({
           href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
         />
       </head>
-      <body className="flex h-dvh max-h-dvh w-full flex-col overflow-hidden bg-[var(--surface-0)] text-[var(--foreground)] selection:bg-[#6d5ce7]/35 selection:text-zinc-50">
+      <body className="flex h-dvh max-h-dvh w-full flex-col overflow-hidden bg-[var(--surface-0)] text-[var(--foreground)] selection:bg-zinc-300/25 selection:text-zinc-50">
         <LanguageProvider>
           <Providers>{children}</Providers>
         </LanguageProvider>

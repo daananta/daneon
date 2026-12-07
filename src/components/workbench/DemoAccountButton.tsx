@@ -109,14 +109,14 @@ export function DemoAccountButton({
           setTradingMode("demo");
           toast.success(
             t(
-              `Đã bật chế độ Demo (${equityLabel})`,
-              `Demo Mode enabled (${equityLabel})`
+              `Đã bật Demo (${equityLabel})`,
+              `Demo enabled (${equityLabel})`
             )
           );
         }}
         title={t(
-          "Bật chế độ Demo với $1,000 USDC cấp sẵn",
-          "Switch to Demo Mode with $1,000 virtual USDC"
+          "Bật tài khoản Demo với $1,000 USDC",
+          "Switch to Demo account with $1,000 virtual USDC"
         )}
         className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11.5px] font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
       >
@@ -138,7 +138,7 @@ export function DemoAccountButton({
           className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11.5px] font-medium text-zinc-100 transition hover:border-border-focus hover:bg-surface-3"
         >
           <span className="h-1.5 w-1.5 rounded-full bg-up" aria-hidden="true" />
-          <span className="font-semibold text-accent">Demo</span>
+          <span className="font-semibold text-zinc-200">Demo</span>
           <span className="font-mono text-[11px] font-semibold tabular-nums text-zinc-100">
             {equityLabel}
           </span>
@@ -157,12 +157,12 @@ export function DemoAccountButton({
             setOpen(false);
             triggerRef.current?.focus();
           }}
-          className="z-[110] mt-1.5 w-[276px] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-xs shadow-2xl outline-none"
+          className="z-[110] mt-1.5 w-[268px] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-3 text-xs shadow-2xl outline-none"
         >
           <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
             <div className="flex items-center gap-1.5 font-semibold text-zinc-100">
-              <span className="h-2 w-2 rounded-full bg-up" aria-hidden="true" />
-              <span>{t("Chế độ Demo", "Demo Mode")}</span>
+              <span className="h-1.5 w-1.5 rounded-full bg-up" aria-hidden="true" />
+              <span>Demo</span>
             </div>
             {hasVisiblePnl && (
               <span
@@ -176,7 +176,7 @@ export function DemoAccountButton({
           </div>
 
           {topPositions.length === 0 ? (
-            <div className="mt-2.5 flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+            <div className="flex items-center justify-between border-b border-border py-2.5">
               <span className="text-[11px] text-zinc-400">
                 {t("USDC khả dụng", "Available USDC")}
               </span>
@@ -186,8 +186,8 @@ export function DemoAccountButton({
             </div>
           ) : (
             <>
-              <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-                <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+              <div className="grid grid-cols-2 divide-x divide-border border-b border-border py-2.5 font-mono text-[11px] tabular-nums">
+                <div className="pr-2.5">
                   <div className="font-sans text-[11px] text-zinc-400">
                     {t("Tổng tài sản", "Total Equity")}
                   </div>
@@ -195,7 +195,7 @@ export function DemoAccountButton({
                     {equityLabel}
                   </div>
                 </div>
-                <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5">
+                <div className="pl-2.5">
                   <div className="font-sans text-[11px] text-zinc-400">
                     {t("USDC khả dụng", "Available USDC")}
                   </div>
@@ -205,11 +205,11 @@ export function DemoAccountButton({
                 </div>
               </div>
 
-              <div className="mt-2 space-y-1">
+              <div className="divide-y divide-border/70 border-b border-border">
                 {topPositions.map((pos) => (
                   <div
                     key={pos.mint}
-                    className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] bg-surface-1 px-2 py-1.5 font-mono text-[11px] tabular-nums"
+                    className="flex items-center justify-between gap-2 py-1.5 font-mono text-[11px] tabular-nums"
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="font-semibold text-zinc-100">
@@ -231,41 +231,45 @@ export function DemoAccountButton({
           {paperWallet.trades.length > 0 && (
             <div className="mt-2 text-[11px] text-zinc-400">
               {t(
-                `${stats.positions.length} vị thế · ${paperWallet.trades.length} lệnh đã khớp`,
-                `${stats.positions.length} ${stats.positions.length === 1 ? "position" : "positions"} · ${paperWallet.trades.length} ${paperWallet.trades.length === 1 ? "filled order" : "filled orders"}`
+                `${stats.positions.length} vị thế · ${paperWallet.trades.length} lệnh`,
+                `${stats.positions.length} ${stats.positions.length === 1 ? "position" : "positions"} · ${paperWallet.trades.length} ${paperWallet.trades.length === 1 ? "order" : "orders"}`
               )}
             </div>
           )}
 
-          {onOpenPortfolioTab && (
+          <div className="mt-3 flex items-center gap-1.5">
+            {onOpenPortfolioTab && (
+              <button
+                type="button"
+                data-testid="topbar-open-portfolio-btn"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenPortfolioTab();
+                }}
+                className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-zinc-100 px-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-white"
+              >
+                <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("Danh mục", "Portfolio")}</span>
+              </button>
+            )}
+
             <button
               type="button"
-              data-testid="topbar-open-portfolio-btn"
+              data-testid="topbar-demo-reset"
               onClick={() => {
-                setOpen(false);
-                onOpenPortfolioTab();
+                resetPaperWalletState();
+                toast.success(
+                  t("Đã đặt lại Demo về $1,000", "Demo reset to $1,000")
+                );
               }}
-              className="mt-3 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-2.5 text-xs font-semibold text-white transition hover:brightness-110"
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 text-[11.5px] font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100 ${
+                onOpenPortfolioTab ? "shrink-0" : "w-full"
+              }`}
             >
-              <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("Mở tab Danh mục", "Open Portfolio Tab")}</span>
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>{t("Đặt lại $1K", "Reset $1K")}</span>
             </button>
-          )}
-
-          <button
-            type="button"
-            data-testid="topbar-demo-reset"
-            onClick={() => {
-              resetPaperWalletState();
-              toast.success(
-                t("Đã đặt lại số dư Demo về $1,000", "Demo balance reset to $1,000")
-              );
-            }}
-            className="mt-1.5 inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border/80 bg-transparent px-2 text-[11px] font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
-          >
-            <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            <span>{t("Đặt lại $1K", "Reset $1K")}</span>
-          </button>
+          </div>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

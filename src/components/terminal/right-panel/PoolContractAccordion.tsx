@@ -41,52 +41,52 @@ export function PoolContractAccordion({
   return (
     <details className="daneon-disclosure nodrag nopan">
       <summary className="text-[11px] font-medium text-zinc-300 hover:text-zinc-100">
-        {t("Chi tiết Pool & Hợp đồng", "Pool & Contract Details")}
+        {t("Thông tin pool", "Pool info")}
       </summary>
-      <div className="mt-2 space-y-2">
-        <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums @[320px]:grid-cols-3">
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-400">
+      <div className="mt-2.5 space-y-2.5">
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2 font-mono text-[11px] tabular-nums @[320px]:grid-cols-3">
+          <div className="min-w-0">
+            <div className="truncate font-sans text-[10.5px] text-zinc-400">
               {t("Vốn hóa", "MCap")}
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {marketCapUsd !== null ? formatUsdCompact(marketCapUsd) : "—"}
             </div>
           </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-400">
+          <div className="min-w-0">
+            <div className="truncate font-sans text-[10.5px] text-zinc-400">
               FDV
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {fdvUsd !== null ? formatUsdCompact(fdvUsd) : "—"}
             </div>
           </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-400">
+          <div className="min-w-0">
+            <div className="truncate font-sans text-[10.5px] text-zinc-400">
               TVL
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {reserveUsd > 0 ? formatUsdCompact(reserveUsd) : "—"}
             </div>
           </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-400">
+          <div className="min-w-0">
+            <div className="truncate font-sans text-[10.5px] text-zinc-400">
               {t("KL/TVL", "Vol/TVL")}
             </div>
-            <div className="mt-0.5 truncate font-semibold text-accent">
+            <div className="mt-0.5 truncate font-semibold text-zinc-100">
               {volToLiq > 0 ? `${volToLiq.toFixed(2)}x` : "—"}
             </div>
           </div>
-          <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-400">
+          <div className="min-w-0">
+            <div className="truncate font-sans text-[10.5px] text-zinc-400">
               {t("Lưu hành", "Circ.")}
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-200">
               {formatCompactSupply(circulatingSupply)}
             </div>
           </div>
-          <div className="min-w-0 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1">
-            <div className="truncate font-sans text-[11px] text-zinc-400">
+          <div className="min-w-0">
+            <div className="truncate font-sans text-[10.5px] text-zinc-400">
               {t("Tạo pool", "Created")}
             </div>
             <div
@@ -98,19 +98,19 @@ export function PoolContractAccordion({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 font-mono text-[11px]">
+        <div className="flex items-center gap-1.5 border-t border-border/70 pt-2 font-mono text-[11px]">
           <button
             type="button"
             onClick={() => onCopy(baseMint, "mint")}
             title={baseMint}
-            className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+            className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100"
           >
             <span className="truncate">
               <span className="text-zinc-500">Mint </span>
               {shortAddr(baseMint)}
             </span>
             {copiedKey === "mint" ? (
-              <Check className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+              <Check className="h-3 w-3 shrink-0 text-up" aria-hidden="true" />
             ) : (
               <Copy className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
             )}
@@ -119,14 +119,14 @@ export function PoolContractAccordion({
             type="button"
             onClick={() => onCopy(poolAddress, "pool")}
             title={poolAddress}
-            className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+            className="nodrag nopan inline-flex flex-1 items-center justify-between gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100"
           >
             <span className="truncate">
               <span className="text-zinc-500">Pool </span>
               {shortAddr(poolAddress)}
             </span>
             {copiedKey === "pool" ? (
-              <Check className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+              <Check className="h-3 w-3 shrink-0 text-up" aria-hidden="true" />
             ) : (
               <Copy className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
             )}
@@ -138,7 +138,7 @@ export function PoolContractAccordion({
             href={solscanTokenUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+            className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-1.5 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100"
           >
             <span>Solscan</span>
             <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
@@ -147,7 +147,7 @@ export function PoolContractAccordion({
             href={coingeckoUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+            className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-1.5 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100"
           >
             <span>CoinGecko</span>
             <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
@@ -156,7 +156,7 @@ export function PoolContractAccordion({
             href={geckoTerminalUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+            className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-1.5 py-1 text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100"
           >
             <span>GT Pool</span>
             <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />

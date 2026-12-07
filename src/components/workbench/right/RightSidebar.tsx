@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Sparkles, X } from "lucide-react";
+import { MessageSquare, Plus, X } from "lucide-react";
 import type { WhiteboardGraphState } from "@/whiteboard/types";
 import type { ParsedSlashCommand } from "@/lib/commands";
 import { useLanguage } from "@/lib/i18n";
@@ -59,20 +59,18 @@ export function RightSidebar({
       id="daneon-ai-sidebar"
       data-testid="right-ai-sidebar"
       data-state={open ? "open" : "closed"}
-      aria-label={t("Trợ lý DaNeon AI", "DaNeon AI Copilot")}
+      aria-label={t("Trợ lý", "Assistant")}
       aria-hidden={!open}
       inert={!open}
       className="daneon-ai-drawer"
     >
       <div className="daneon-ai-drawer-inner">
-        {/* Clean Minimal DaNeon AI Header — 36px height aligned with Dockview tabs & Swap header */}
+        {/* Clean Minimal Assistant Header — 36px height aligned with Dockview tabs & Swap header */}
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-3">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accent/15 text-accent ring-1 ring-accent/30">
-            <Sparkles className="h-3 w-3" aria-hidden="true" />
-          </span>
+          <MessageSquare className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
           <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">
-            DaNeon AI
+            {t("Trợ lý", "Assistant")}
           </span>
         </div>
 
@@ -82,8 +80,8 @@ export function RightSidebar({
             data-testid="ai-sidebar-clear-btn"
             disabled={turnsCount === 0}
             onClick={() => setClearRequestSeq((prev) => prev + 1)}
-            title={t("Cuộc trò chuyện mới", "New conversation")}
-            aria-label={t("Cuộc trò chuyện mới", "New conversation")}
+            title={t("Phiên mới", "New chat")}
+            aria-label={t("Phiên mới", "New chat")}
             className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition hover:bg-surface-2 hover:text-zinc-100 disabled:pointer-events-none disabled:opacity-35"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
@@ -93,8 +91,8 @@ export function RightSidebar({
             type="button"
             data-testid="ai-sidebar-close-btn"
             onClick={onClose}
-            title={t("Ẩn DaNeon AI", "Close DaNeon AI")}
-            aria-label={t("Ẩn DaNeon AI", "Close DaNeon AI")}
+            title={t("Đóng trợ lý", "Close assistant")}
+            aria-label={t("Đóng trợ lý", "Close assistant")}
             className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition hover:bg-surface-2 hover:text-zinc-100"
           >
             <X className="h-4 w-4" aria-hidden="true" />

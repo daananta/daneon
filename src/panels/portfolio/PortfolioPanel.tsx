@@ -6,10 +6,7 @@ import {
   Download,
   ExternalLink,
   Loader2,
-  PieChart as PieChartIcon,
-  Sparkles,
   Wallet,
-  Workflow,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -33,7 +30,6 @@ import {
   PORTFOLIO_USDC_MINT,
   buildDemoPortfolioAnalytics,
   buildLivePortfolioAnalytics,
-  type PortfolioAssetGroup,
   type PortfolioPositionRow,
 } from "@/lib/portfolio-analytics";
 import {
@@ -94,12 +90,6 @@ function formatOrderTime(iso: string, locale: "vi" | "en"): string {
     minute: "2-digit",
     second: "2-digit",
   });
-}
-
-function groupShortTag(group: PortfolioAssetGroup): string {
-  if (group === "stable") return "Stablecoin";
-  if (group === "rwa") return "RWA";
-  return "Crypto";
 }
 
 function formatLiveOrderStatus(
@@ -218,7 +208,7 @@ export function PortfolioPanel({
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     toast.success(
-      t("Đã xuất lịch sử lệnh ví thật ra tệp CSV", "Exported live order history to CSV")
+      t("Đã xuất lịch sử lệnh ra tệp CSV", "Exported wallet order history to CSV")
     );
   };
 
@@ -562,16 +552,13 @@ export function PortfolioPanel({
       className="@container flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
     >
       {/* Top Header Bar */}
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/80 px-3 py-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-3 text-accent">
-            <PieChartIcon className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-1 px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <h2 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
-            {t("Danh mục tài sản", "Portfolio")}
+            {t("Danh mục", "Portfolio")}
           </h2>
 
-          {/* Simulated vs Real Wallet Segmented Switcher */}
+          {/* Paper vs Wallet Segmented Switcher */}
           <div
             role="tablist"
             aria-label={t("Chọn nguồn ví", "Select wallet source")}
@@ -585,11 +572,11 @@ export function PortfolioPanel({
               onClick={() => setSourceMode("demo")}
               className={`rounded-[calc(var(--radius-control)-2px)] px-2.5 py-0.5 font-medium transition-colors ${
                 sourceMode === "demo"
-                  ? "bg-surface-3 text-accent"
+                  ? "bg-zinc-100 font-semibold text-zinc-950"
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              {t("Mô phỏng", "Simulated")}
+              Paper
             </button>
             <button
               type="button"
@@ -599,15 +586,16 @@ export function PortfolioPanel({
               onClick={() => setSourceMode("live")}
               className={`inline-flex items-center gap-1 rounded-[calc(var(--radius-control)-2px)] px-2.5 py-0.5 font-medium transition-colors ${
                 sourceMode === "live"
-                  ? "bg-surface-3 text-accent"
+                  ? "bg-zinc-100 font-semibold text-zinc-950"
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              <span>{t("Ví thật", "Real Wallet")}</span>
-              {walletAddress && (
-                <span className="hidden font-mono text-[10px] text-zinc-400 @lg:inline">
-                  · {shortenSolanaAddress(walletAddress)}
+              {walletAddress ? (
+                <span className="font-mono text-[11px]">
+                  {shortenSolanaAddress(walletAddress)}
                 </span>
+              ) : (
+                <span>{t("Ví", "Wallet")}</span>
               )}
             </button>
           </div>
@@ -619,15 +607,9 @@ export function PortfolioPanel({
             data-testid="portfolio-ai-surgery-btn"
             disabled={showLiveEmptyState}
             onClick={handleRunAiSurgery}
-            className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-2.5 text-[11px] font-semibold text-white transition-colors hover:brightness-110 disabled:opacity-45"
+            className="inline-flex h-7 items-center rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-surface-3 hover:text-white disabled:opacity-45"
           >
-            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden @md:inline">
-              {t("Tối ưu danh mục AI", "AI Portfolio Optimizer")}
-            </span>
-            <span className="@md:hidden">
-              {t("Tối ưu AI", "AI Optimize")}
-            </span>
+            {t("Tái cân bằng", "Rebalance")}
           </button>
         </div>
       </div>
@@ -636,17 +618,17 @@ export function PortfolioPanel({
       <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto px-3 pt-3 pb-10">
         {showLiveEmptyState ? (
           <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-3 rounded-[var(--radius-panel)] border border-border bg-surface-0 p-6 text-center">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-accent/30 bg-accent/10 text-accent">
-              <Wallet className="h-5 w-5" aria-hidden="true" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-surface-2 text-zinc-300">
+              <Wallet className="h-4.5 w-4.5" aria-hidden="true" />
             </div>
             <div className="max-w-sm space-y-1">
               <h3 className="text-sm font-semibold text-zinc-100">
-                {t("Chưa kết nối ví Solana thật", "No Live Solana Wallet Connected")}
+                {t("Chưa kết nối ví Solana", "No Solana wallet connected")}
               </h3>
               <p className="text-xs leading-relaxed text-zinc-400">
                 {t(
-                  "Kết nối Phantom / Solflare hoặc chọn ví chỉ xem (như toly.sol) để xem phân bổ tài sản on-chain và chạy kiểm toán rủi ro bằng AI.",
-                  "Connect Phantom / Solflare or inspect a watch-only mainnet address (like toly.sol) to visualize live allocation and run AI risk audit."
+                  "Kết nối Phantom / Solflare hoặc nhập địa chỉ theo dõi để xem tài sản on-chain.",
+                  "Connect Phantom / Solflare or watch a Solana address to view on-chain balances."
                 )}
               </p>
             </div>
@@ -654,17 +636,17 @@ export function PortfolioPanel({
               <button
                 type="button"
                 onClick={onOpenWalletConnect}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-3.5 text-xs font-semibold text-white transition hover:brightness-110"
+                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-zinc-100 px-3.5 text-xs font-semibold text-zinc-950 transition hover:bg-white"
               >
                 <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("Kết nối / Soi ví Solana", "Connect / Watch Wallet")}</span>
+                <span>{t("Kết nối ví", "Connect Wallet")}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setSourceMode("demo")}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 text-xs font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3"
+                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 text-xs font-medium text-zinc-200 transition hover:border-zinc-500 hover:bg-surface-3"
               >
-                <span>{t("Quay lại chế độ Mô phỏng", "Back to Simulated")}</span>
+                <span>{t("Quay lại Paper", "Back to Paper")}</span>
               </button>
             </div>
           </div>
@@ -755,7 +737,7 @@ export function PortfolioPanel({
                 </div>
                 <div
                   data-testid="portfolio-kpi-usdc"
-                  className="mt-1 flex items-baseline gap-1.5 font-mono text-base font-semibold tabular-nums text-accent"
+                  className="mt-1 flex items-baseline gap-1.5 font-mono text-base font-semibold tabular-nums text-zinc-50"
                 >
                   <span>
                     {formatUsdExact(
@@ -893,20 +875,20 @@ export function PortfolioPanel({
               )}
             </div>
 
-            {/* Row 3: Detailed Positions Table */}
+            {/* Row 3: Assets Table */}
             <div
               data-testid="portfolio-positions-table"
               className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
             >
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
                 <span className="text-xs font-semibold text-zinc-100">
-                  {t("Vị thế chi tiết", "Detailed Positions")} ({snapshot.rows.length})
+                  {t("Tài sản", "Assets")} ({snapshot.rows.length})
                 </span>
               </div>
               <div
                 tabIndex={0}
                 role="region"
-                aria-label={t("Bảng vị thế chi tiết", "Detailed positions table")}
+                aria-label={t("Bảng tài sản", "Assets table")}
                 className="overflow-x-auto daneon-scroll"
               >
                 <table className="w-full border-collapse text-left font-mono text-[11px] tabular-nums">
@@ -971,9 +953,6 @@ export function PortfolioPanel({
                               <span className="font-semibold text-zinc-100">
                                 {row.symbol}
                               </span>
-                              <span className="hidden rounded bg-surface-2 px-1 py-0.2 font-sans text-[10px] text-zinc-400 @[640px]:inline">
-                                {groupShortTag(row.group)}
-                              </span>
                               {row.tokenProgram === "token-2022" && (
                                 <span className="rounded border border-amber-400/35 bg-amber-400/10 px-1 py-0.2 text-[9.5px] font-semibold text-amber-300">
                                   T22
@@ -1015,7 +994,7 @@ export function PortfolioPanel({
                                       row.symbol
                                     )
                                   }
-                                  className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                                  className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-surface-3 hover:text-white"
                                 >
                                   <BarChart2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                                   <span>{t("Biểu đồ", "Chart")}</span>
@@ -1045,32 +1024,15 @@ export function PortfolioPanel({
               </div>
             </div>
 
-            {/* Row 3.5: Active Multi-Step Strategy Workflows */}
+            {/* Row 3.5: Tracked Strategies */}
             {filteredStrategyRuns.length > 0 && (
               <div
                 data-testid="portfolio-strategy-workflows"
-                className="shrink-0 rounded-[var(--radius-panel)] border border-border bg-surface-0"
+                className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-[calc(var(--radius-panel)-1px)] border-b border-border bg-surface-2 px-3 py-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Workflow className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                    <span className="text-xs font-semibold text-zinc-100">
-                      {t(
-                        `Quy trình & Chiến lược đang theo dõi (${filteredStrategyRuns.length})`,
-                        `Tracked Strategy Workflows (${filteredStrategyRuns.length})`
-                      )}
-                    </span>
-                  </div>
-                  <span
-                    data-testid="portfolio-strategy-isolation-note"
-                    className="text-[11px] leading-snug text-zinc-400"
-                  >
-                    {sourceMode === "demo"
-                      ? t(
-                          `Kịch bản mô phỏng (tách biệt với số dư giao ngay ${formatUsdCompact(paperWallet.depositedUsdc ?? 1_000)})`,
-                          `Simulated strategy scenarios (tracked separately from ${formatUsdCompact(paperWallet.depositedUsdc ?? 1_000)} spot balance)`
-                        )
-                      : t("Đồng bộ Mainnet", "Mainnet Linked")}
+                <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
+                  <span className="text-xs font-semibold text-zinc-100">
+                    {t("Chiến lược", "Strategies")} ({filteredStrategyRuns.length})
                   </span>
                 </div>
 
@@ -1123,132 +1085,96 @@ export function PortfolioPanel({
                     }
 
                     const liveStatus = computeStrategyRunLiveStatus(run, livePrice);
-                    const linkedNodeExists = Boolean(
-                      run.sourceGenUiNodeId &&
-                        graphNodes.some((n) => n.id === run.sourceGenUiNodeId)
-                    );
-                    const statusBadgeClass =
+                    const linkedTargetNode = run.sourceGenUiNodeId
+                      ? graphNodes.find((n) => n.id === run.sourceGenUiNodeId) ??
+                        graphNodes.find(
+                          (n) =>
+                            n.kind === "execution-flow" &&
+                            n.executionFlowConfig?.sourceGenUiNodeId === run.sourceGenUiNodeId
+                        ) ??
+                        null
+                      : null;
+                    const statusTone =
                       run.status === "completed"
-                        ? "border-up/35 bg-up/12 text-up"
+                        ? "text-up"
                         : run.status === "halted_risk"
-                          ? "border-down/35 bg-down/10 text-down"
-                          : run.status === "closed"
-                            ? "border-border bg-surface-2 text-zinc-400"
-                            : "border-accent-solid/35 bg-accent-solid/12 text-accent";
-                    const statusLabel =
+                          ? "text-down"
+                          : "text-zinc-400";
+                    const statusText =
                       run.status === "completed"
-                        ? t(
-                            `✓ Hoàn tất ${liveStatus.completedSteps}/${liveStatus.totalSteps}`,
-                            `✓ Completed ${liveStatus.completedSteps}/${liveStatus.totalSteps}`
-                          )
+                        ? `${liveStatus.completedSteps}/${liveStatus.totalSteps}`
                         : run.status === "halted_risk"
-                          ? t("✗ Dừng an toàn", "✗ Safety Halted")
+                          ? t("Đã dừng", "Halted")
                           : run.status === "closed"
                             ? t("Đã đóng", "Closed")
-                            : t(
-                                `Đang chạy ${liveStatus.completedSteps}/${liveStatus.totalSteps}`,
-                                `In Progress ${liveStatus.completedSteps}/${liveStatus.totalSteps}`
-                              );
+                            : `${liveStatus.completedSteps}/${liveStatus.totalSteps}`;
 
                     return (
                       <div
                         key={run.id}
                         data-testid={`portfolio-workflow-run-${run.id}`}
-                        className="flex flex-col gap-2.5 px-3 py-3 text-[11px]"
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-[11.5px]"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            <span className="truncate font-semibold text-zinc-100">
-                              {isVi ? run.titleVi : run.titleEn}
-                            </span>
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="truncate font-medium text-zinc-100">
+                            {isVi ? run.titleVi : run.titleEn}
+                          </span>
+                          <span className={`font-mono text-[11px] font-medium tabular-nums ${statusTone}`}>
+                            {statusText}
+                          </span>
+                          {liveStatus.rangeState !== "none" && (
                             <span
-                              className={`rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${statusBadgeClass}`}
+                              className={`font-mono text-[11px] ${
+                                liveStatus.rangeState === "in_range"
+                                  ? "text-up"
+                                  : "text-amber-300"
+                              }`}
                             >
-                              {statusLabel}
+                              ·{" "}
+                              {liveStatus.rangeState === "in_range"
+                                ? t("Trong khung", "In range")
+                                : t("Ngoài khung", "Out of range")}
+                              {run.lowerPriceUsd && run.upperPriceUsd
+                                ? ` (${formatTokenPrice(run.lowerPriceUsd)}–${formatTokenPrice(run.upperPriceUsd)})`
+                                : ""}
                             </span>
-                            {liveStatus.rangeState !== "none" && (
-                              <span
-                                className={`rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                                  liveStatus.rangeState === "in_range"
-                                    ? "border-up/35 bg-up/10 text-up"
-                                    : "border-amber-400/35 bg-amber-400/10 text-amber-300"
-                                }`}
-                              >
-                                {liveStatus.rangeState === "in_range"
-                                  ? t("Trong khung", "In-Range")
-                                  : t("Ngoài khung", "Out-of-Range")}
-                                {run.lowerPriceUsd && run.upperPriceUsd
-                                  ? ` [${formatTokenPrice(run.lowerPriceUsd)}–${formatTokenPrice(run.upperPriceUsd)}]`
-                                  : ""}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                            <span
-                              data-testid={`portfolio-workflow-price-${run.id}`}
-                              className="font-mono font-semibold tabular-nums text-zinc-200"
-                            >
-                              {formatUsdExact(run.capitalUsd)}
-                            </span>
-                            {linkedNodeExists && run.sourceGenUiNodeId && (
-                              <button
-                                type="button"
-                                onClick={() => requestFocusNode(run.sourceGenUiNodeId!)}
-                                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[10.5px] font-medium text-zinc-200 hover:border-border-focus hover:text-zinc-50"
-                              >
-                                <span>{t("Mở mô phỏng", "Open Simulation")}</span>
-                              </button>
-                            )}
-                            {run.status !== "closed" ? (
-                              <button
-                                type="button"
-                                onClick={() => closeStrategyRun(run.id)}
-                                className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[10.5px] font-medium text-zinc-400 hover:border-border-focus hover:text-zinc-100"
-                              >
-                                {t("Đóng", "Close")}
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                aria-label={t("Xóa lịch sử quy trình", "Remove workflow")}
-                                onClick={() => removeStrategyRun(run.id)}
-                                className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-zinc-500 hover:border-border-focus hover:text-zinc-200"
-                              >
-                                <X className="h-3 w-3" aria-hidden="true" />
-                              </button>
-                            )}
-                          </div>
+                          )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
-                          {run.steps.map((st) => {
-                            const pillClass =
-                              st.state === "executed"
-                                ? "border-up/30 bg-up/10 text-up"
-                                : st.state === "blocked" || st.state === "error"
-                                  ? "border-down/30 bg-down/10 text-down"
-                                  : st.state === "simulated"
-                                    ? "border-accent-solid/30 bg-accent-solid/10 text-accent"
-                                    : "border-border bg-surface-2 text-zinc-400";
-                            return (
-                              <span
-                                key={st.stepId}
-                                className={`inline-flex max-w-full items-center gap-1 rounded-[3px] border px-2 py-0.5 font-mono text-[10.5px] leading-snug ${pillClass}`}
-                              >
-                                <span className="shrink-0">
-                                  {st.state === "executed"
-                                    ? "✓"
-                                    : st.state === "blocked"
-                                      ? "✗"
-                                      : "•"}
-                                </span>
-                                <span className="break-words">
-                                  {st.stepNumber}. {isVi ? st.titleVi : st.titleEn}
-                                </span>
-                              </span>
-                            );
-                          })}
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span
+                            data-testid={`portfolio-workflow-price-${run.id}`}
+                            className="font-mono text-[11.5px] font-semibold tabular-nums text-zinc-100"
+                          >
+                            {formatUsdExact(run.capitalUsd)}
+                          </span>
+                          {linkedTargetNode && (
+                            <button
+                              type="button"
+                              onClick={() => requestFocusNode(linkedTargetNode.id)}
+                              className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-surface-3 hover:text-white"
+                            >
+                              {t("Mở", "Open")}
+                            </button>
+                          )}
+                          {run.status !== "closed" ? (
+                            <button
+                              type="button"
+                              onClick={() => closeStrategyRun(run.id)}
+                              className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-400 transition-colors hover:border-zinc-500 hover:text-zinc-100"
+                            >
+                              {t("Đóng", "Close")}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={t("Xóa chiến lược", "Remove strategy")}
+                              onClick={() => removeStrategyRun(run.id)}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-zinc-400 hover:border-zinc-500 hover:text-zinc-100"
+                            >
+                              <X className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1257,14 +1183,14 @@ export function PortfolioPanel({
               </div>
             )}
 
-            {/* Row 4: Recent Order History */}
+            {/* Row 4: History */}
             <div
               data-testid="portfolio-order-history"
               className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
             >
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
                 <span className="text-xs font-semibold text-zinc-100">
-                  {t("Lịch sử giao dịch gần đây", "Recent Order History")}
+                  {t("Lịch sử", "History")}
                   {sourceMode === "demo"
                     ? ` (${paperWallet.trades.length})`
                     : filteredLiveTrades.length > 0
@@ -1278,7 +1204,7 @@ export function PortfolioPanel({
                         type="button"
                         data-testid="portfolio-export-csv-btn"
                         onClick={handleExportOrdersCsv}
-                        className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+                        className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-500 hover:text-white"
                       >
                         <Download className="h-3 w-3" aria-hidden="true" />
                         <span>CSV</span>
@@ -1292,7 +1218,7 @@ export function PortfolioPanel({
                         type="button"
                         data-testid="portfolio-export-live-csv-btn"
                         onClick={handleExportLiveOrdersCsv}
-                        className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-accent"
+                        className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-500 hover:text-white"
                       >
                         <Download className="h-3 w-3" aria-hidden="true" />
                         <span>CSV</span>
@@ -1303,9 +1229,9 @@ export function PortfolioPanel({
                         href={`https://solscan.io/account/${walletAddress}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-300 hover:text-white hover:underline"
                       >
-                        <span>{t("Xem trên Solscan", "View on Solscan")}</span>
+                        <span>Solscan</span>
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />
                       </a>
                     )}
@@ -1399,7 +1325,7 @@ export function PortfolioPanel({
                                     href={`https://solscan.io/tx/${tr.signature}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 font-mono text-accent hover:underline"
+                                    className="inline-flex items-center gap-1 font-mono text-zinc-300 hover:text-white hover:underline"
                                   >
                                     <span>{shortenSolanaAddress(tr.signature)}</span>
                                     <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -1412,36 +1338,33 @@ export function PortfolioPanel({
                       </table>
                     </div>
                   )}
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 text-xs text-zinc-400">
-                    <span>
-                      {filteredLiveTrades.length > 0
-                        ? t(
-                            "Các lệnh ký qua DaNeon được lưu cùng chữ ký & Mainnet Slot ở trên; xem toàn bộ lịch sử ví trên Solscan.",
-                            "Orders signed via DaNeon are logged with signatures & Mainnet Slots above; full historical ledger is indexed on Solscan."
-                          )
-                        : t(
-                            "Chưa có lệnh ví thật ký trong phiên này. Tra cứu lịch sử on-chain đầy đủ trực tiếp trên Solscan.",
-                            "No live swaps signed in this session yet. Full on-chain wallet signatures are indexed directly on Solscan."
-                          )}
-                    </span>
-                    {walletAddress && (
-                      <a
-                        href={`https://solscan.io/account/${walletAddress}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-border-focus hover:text-accent"
-                      >
-                        <span>Solscan ({shortenSolanaAddress(walletAddress)})</span>
-                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      </a>
-                    )}
-                  </div>
+                  {filteredLiveTrades.length === 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-4 text-xs text-zinc-400">
+                      <span>
+                        {t(
+                          "Chưa có lệnh nào trong phiên này.",
+                          "No orders signed in this session yet."
+                        )}
+                      </span>
+                      {walletAddress && (
+                        <a
+                          href={`https://solscan.io/account/${walletAddress}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-zinc-500 hover:text-white"
+                        >
+                          <span>Solscan ({shortenSolanaAddress(walletAddress)})</span>
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : paperWallet.trades.length === 0 ? (
                 <div className="px-3 py-5 text-center text-xs text-zinc-400">
                   {t(
-                    "Chưa có lệnh nào. Thực hiện hoán đổi ở khung bên phải để ghi nhận lịch sử tại đây.",
-                    "No orders yet. Execute a swap in the right panel to track fills here."
+                    "Chưa có lệnh nào.",
+                    "No orders yet."
                   )}
                 </div>
               ) : (

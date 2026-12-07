@@ -18,8 +18,9 @@ import {
   ArrowUp,
   ExternalLink,
   Loader2,
+  MessageSquare,
   Monitor,
-  Sparkles,
+  Search,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -142,7 +143,7 @@ class WorkbenchErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.handleRecover}
-              className="inline-flex h-8 items-center justify-center rounded-[var(--radius-control)] bg-accent-solid px-4 text-xs font-semibold text-white transition hover:brightness-110"
+              className="inline-flex h-8 items-center justify-center rounded-[var(--radius-control)] bg-zinc-100 px-4 text-xs font-semibold text-zinc-950 transition hover:bg-white"
             >
               {this.props.resetLabel}
             </button>
@@ -1875,7 +1876,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       prefillPromptSeqRef.current += 1;
       setPrefillPrompt({
         id: prefillPromptSeqRef.current,
-        text: t("Chỉnh sửa ứng dụng AI hiện tại: ", "Update current AI Micro-App: "),
+        text: t("Chỉnh sửa mô phỏng hiện tại: ", "Update current simulation: "),
       });
     },
     [setSelectedNodeId, setRightOpen, t]
@@ -2024,20 +2025,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   return (
     <div className="flex h-dvh max-h-dvh min-h-0 w-full max-w-full flex-col overflow-hidden bg-surface-0 text-[var(--foreground)]">
       {/* Crisp 44px Pro Top Bar */}
-      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-2.5 min-[900px]:px-3">
+      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-1 px-2.5 min-[900px]:px-3">
         {/* Zone 1 (Left): Brand + Coin Picker (⌘K) */}
-        <div className="flex min-w-0 shrink-0 items-center gap-2">
-          <div className="flex shrink-0 items-center gap-1.5">
-            <div className="flex h-6 items-center gap-0.5 rounded-[var(--radius-control)] border border-accent-solid/45 bg-accent-solid/20 px-1.5 font-mono leading-none">
-              <span className="text-[10px] text-zinc-300">10</span>
-              <span className="text-[11px] font-bold tracking-tight text-accent">
-                Ne
-              </span>
-            </div>
-            <span className="text-[13px] font-semibold tracking-tight text-zinc-50">
-              DaNeon
-            </span>
-          </div>
+        <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+          <span className="shrink-0 text-[14px] font-bold tracking-tight text-zinc-50">
+            DaNeon
+          </span>
 
           <CoinPickerDropdown
             activePool={activePool}
@@ -2053,14 +2046,14 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           />
 
           {resolvingCoinSymbol && (
-            <div className="hidden shrink-0 items-center gap-1.5 text-xs text-accent md:flex">
+            <div className="hidden shrink-0 items-center gap-1.5 text-xs text-zinc-300 md:flex">
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               <span>{resolvingCoinSymbol}…</span>
             </div>
           )}
         </div>
 
-        {/* Zone 2 (Center, Laptop/Desktop >=960px): Subtle Slash / AI Command Bar */}
+        {/* Zone 2 (Center, Laptop/Desktop >=960px): Quiet Search / Command Bar */}
         <div
           ref={quickAskWrapRef}
           className="relative hidden min-w-0 flex-1 justify-center min-[960px]:flex"
@@ -2070,8 +2063,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             onSubmit={handleQuickAskSubmit}
             className="flex h-7 w-full min-w-0 max-w-[240px] items-center gap-1.5 overflow-hidden rounded-[var(--radius-control)] border border-border bg-surface-0 pl-2.5 pr-1 transition focus-within:border-border-focus min-[1280px]:max-w-[360px]"
           >
-            <Sparkles
-              className="h-3 w-3 shrink-0 text-accent"
+            <Search
+              className="h-3.5 w-3.5 shrink-0 text-zinc-500"
               aria-hidden="true"
             />
             <input
@@ -2105,12 +2098,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               }}
               disabled={aiRunning}
               placeholder={t(
-                "Hỏi nhanh hoặc /compare, /whale",
-                "Quick ask or /compare, /whale"
+                "Tìm token hoặc hỏi chiến lược...",
+                "Search token or ask..."
               )}
               aria-label={t(
-                "Hỏi nhanh AI hoặc chạy lệnh Generative UI",
-                "Quick ask AI or run Generative UI command"
+                "Tìm token hoặc hỏi chiến lược",
+                "Search token or ask a strategy question"
               )}
               className="h-full w-0 min-w-0 flex-1 bg-transparent text-[11.5px] text-zinc-100 placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:outline-none disabled:opacity-60"
             />
@@ -2119,8 +2112,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               data-testid="topbar-quick-ask-submit"
               disabled={!quickAskInput.trim() || aiRunning}
               title={t("Gửi (Enter)", "Submit (Enter)")}
-              aria-label={t("Gửi câu hỏi nhanh", "Submit quick ask")}
-              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] bg-accent-solid text-white transition hover:brightness-110 disabled:bg-surface-3 disabled:text-zinc-500"
+              aria-label={t("Gửi", "Submit")}
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] bg-zinc-100 text-zinc-950 transition hover:bg-white disabled:bg-surface-3 disabled:text-zinc-500"
             >
               {aiRunning ? (
                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -2134,11 +2127,11 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             <div
               data-testid="topbar-slash-menu"
               role="listbox"
-              aria-label={t("Lệnh nhanh DaNeon", "DaNeon slash commands")}
+              aria-label={t("Lệnh nhanh", "Slash commands")}
               className="absolute top-[calc(100%+6px)] left-1/2 z-[120] w-full max-w-[560px] -translate-x-1/2 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-1.5 shadow-2xl"
             >
               <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
-                {t("Lệnh nhanh DaNeon (Enter để chạy)", "DaNeon Slash Commands (Enter to run)")}
+                {t("Lệnh nhanh (Enter để chạy)", "Slash Commands (Enter to run)")}
               </div>
               {quickAskSlashItems.length === 0 ? (
                 <div className="px-2.5 py-2 text-xs text-zinc-400">
@@ -2168,7 +2161,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-2">
-                          <span className="shrink-0 rounded border border-border-focus/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent">
+                          <span className="shrink-0 rounded border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-100">
                             {item.command}
                           </span>
                           <span className="truncate">
@@ -2187,14 +2180,14 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           )}
         </div>
 
-        {/* Zone 3 (Right): Swap Toggle | Demo | Wallet | VI | EN | ✦ DaNeon AI */}
+        {/* Zone 3 (Right): Swap Toggle | Demo | Wallet | VI | EN | Assistant */}
         <div className="flex shrink-0 items-center gap-1.5 min-[900px]:gap-2">
           <UiTooltip
             side="bottom"
             content={
               swapPaneVisible
-                ? t("Thu gọn cột Hoán đổi Jupiter", "Hide Jupiter Swap rail")
-                : t("Mở cột Hoán đổi Jupiter", "Show Jupiter Swap rail")
+                ? t("Ẩn bảng Hoán đổi", "Hide Swap panel")
+                : t("Hiện bảng Hoán đổi", "Show Swap panel")
             }
           >
             <button
@@ -2206,8 +2199,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               }}
               className={`inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-medium transition ${
                 swapPaneVisible
-                  ? "border-accent-solid/50 bg-accent-solid/15 text-accent"
-                  : "border-border bg-surface-0 text-zinc-300 hover:border-border-focus hover:text-zinc-50"
+                  ? "border-zinc-700 bg-surface-3 text-zinc-100"
+                  : "border-border bg-surface-0 text-zinc-400 hover:border-border-focus hover:text-zinc-100"
               }`}
             >
               <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -2291,7 +2284,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
           <UiTooltip
             side="bottom"
-            content={t("Bật/tắt Trợ lý DaNeon AI", "Toggle DaNeon AI Copilot")}
+            content={t("Bật/tắt Trợ lý", "Toggle Assistant")}
           >
             <button
               type="button"
@@ -2299,19 +2292,20 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               onClick={() => setRightOpen(!rightOpen)}
               aria-expanded={rightOpen}
               aria-controls="daneon-ai-sidebar"
-              aria-label={t("Bật/tắt Trợ lý DaNeon AI", "Toggle DaNeon AI Copilot")}
+              aria-label={t("Bật/tắt Trợ lý", "Toggle Assistant")}
               className={`relative inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[11.5px] font-medium transition ${
                 rightOpen
-                  ? "border-accent-solid bg-accent-solid text-white"
-                  : "border-border bg-surface-3 text-zinc-100 hover:border-border-focus hover:bg-surface-3/80 hover:text-white"
+                  ? "border-zinc-100 bg-zinc-100 text-zinc-950 hover:bg-white"
+                  : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
               }`}
             >
-              <Sparkles
-                className={`h-3.5 w-3.5 shrink-0 ${rightOpen ? "text-white" : "text-accent"}`}
+              <MessageSquare
+                className="h-3.5 w-3.5 shrink-0"
                 aria-hidden="true"
               />
-              <span className="hidden min-[1060px]:inline">DaNeon AI</span>
-              <span className="min-[1060px]:hidden">AI</span>
+              <span className="hidden min-[1060px]:inline">
+                {t("Trợ lý", "Assistant")}
+              </span>
               {aiRunning && (
                 <span
                   aria-hidden="true"
@@ -2330,7 +2324,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5 text-[11px] text-zinc-200"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <Monitor className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+            <Monitor className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
             <span className="truncate">{tk("desktopRecommended")}</span>
           </div>
           <button
@@ -2434,7 +2428,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             target="_blank"
             rel="noopener noreferrer"
             data-testid="workbench-coingecko-attribution"
-            className="inline-flex items-center gap-1 text-zinc-300 transition hover:text-accent"
+            className="inline-flex items-center gap-1 text-zinc-300 transition hover:text-zinc-100"
           >
             <span>
               {t("Powered by CoinGecko API", "Powered by CoinGecko API")}

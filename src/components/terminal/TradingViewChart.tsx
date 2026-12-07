@@ -134,29 +134,29 @@ const KNOWN_SYMBOL_MINTS: Record<string, string> = {
   JTO: "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
 };
 
-// Strictly aligned to globals.css design tokens (DaNeon Mẫu 1 Obsidian System)
+// Strictly aligned to globals.css neutral obsidian design tokens
 const CHART_TOKENS = {
-  surface1: "#100d14",
-  surface2: "#1b171e",
-  border: "#2b232d",
-  gridVert: "rgba(255, 255, 255, 0.03)",
-  gridHorz: "rgba(255, 255, 255, 0.04)",
-  accent: "#6d5ce7",
-  accentTop: "rgba(109, 92, 231, 0.24)",
-  accentBottom: "rgba(109, 92, 231, 0.01)",
+  surface1: "#111114",
+  surface2: "#18181c",
+  border: "#23232a",
+  gridVert: "rgba(255, 255, 255, 0.025)",
+  gridHorz: "rgba(255, 255, 255, 0.035)",
+  accent: "#60a5fa",
+  accentTop: "rgba(96, 165, 250, 0.16)",
+  accentBottom: "rgba(96, 165, 250, 0.01)",
   up: "#34d399",
-  upVol: "rgba(52, 211, 153, 0.28)",
+  upVol: "rgba(52, 211, 153, 0.26)",
   down: "#f87171",
-  downVol: "rgba(248, 113, 113, 0.28)",
-  textMuted: "#8b828d",
+  downVol: "rgba(248, 113, 113, 0.26)",
+  textMuted: "#868692",
   ma7: "#f59e0b",
-  ma25: "#8b828d",
-  ema20: "#8b7cf6",
+  ma25: "#868692",
+  ema20: "#60a5fa",
   ema50: "#34d399",
   vwap: "#eab308",
-  bbEdge: "rgba(139, 130, 141, 0.45)",
-  bbMid: "rgba(139, 130, 141, 0.22)",
-  rsi: "#8b7cf6",
+  bbEdge: "rgba(161, 161, 170, 0.42)",
+  bbMid: "rgba(161, 161, 170, 0.2)",
+  rsi: "#60a5fa",
   rsiUpper: "rgba(248, 113, 113, 0.48)",
   rsiLower: "rgba(52, 211, 153, 0.48)",
 } as const;
@@ -1969,33 +1969,31 @@ export function TradingViewChart({
             <button
               type="button"
               onClick={() => setLiveEnabled((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums transition-colors ${
                 liveEnabled
-                  ? "border-border-focus bg-accent/12 text-accent hover:bg-accent/20"
-                  : "border-border bg-surface-2 text-zinc-400 hover:text-zinc-100"
+                  ? "text-zinc-300 hover:bg-surface-2 hover:text-zinc-100"
+                  : "text-zinc-500 hover:bg-surface-2 hover:text-zinc-200"
               }`}
             >
               <span
                 aria-hidden="true"
                 className={`h-1.5 w-1.5 rounded-full ${
                   liveEnabled
-                    ? liveDirection === "up"
-                      ? "animate-pulse bg-up"
-                      : liveDirection === "down"
-                        ? "animate-pulse bg-down"
-                        : "animate-pulse bg-accent"
-                    : "bg-zinc-500"
+                    ? liveDirection === "down"
+                      ? "bg-down"
+                      : "bg-up"
+                    : "bg-zinc-600"
                 }`}
               />
-              <span>{liveEnabled ? t("TRỰC TIẾP", "LIVE") : t("Tạm dừng", "Paused")}</span>
-              {liveEnabled &&
-                !hideLiveCountdown &&
-                timeframe !== "1s" &&
-                countdownLabel && (
-                  <span className="border-l border-border pl-1.5 text-[11px] font-normal text-zinc-300">
-                    {countdownLabel}
-                  </span>
-                )}
+              {liveEnabled ? (
+                <span>
+                  {!hideLiveCountdown && timeframe !== "1s" && countdownLabel
+                    ? countdownLabel
+                    : t("Trực tiếp", "Live")}
+                </span>
+              ) : (
+                <span>{t("Tạm dừng", "Paused")}</span>
+              )}
             </button>
           </UiTooltip>
 

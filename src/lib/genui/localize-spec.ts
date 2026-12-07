@@ -93,6 +93,34 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Phí LP", "LP Fees"],
   ["LP ròng", "LP Net"],
   ["Mức sốc", "Shock"],
+  ["Tổng quan chiến lược", "Strategy Summary"],
+  ["Tổng quan LP", "LP Summary"],
+  ["Chiến lược", "Strategy"],
+  ["Phân bổ vốn", "Capital Split"],
+  ["Cơ cấu vốn", "Capital Structure"],
+  ["Vốn vay nằm ngoài pool LP", "Idle Borrowed Capital"],
+  ["Mua PAXG", "Buy PAXG"],
+  ["Mua PAXG qua Jupiter", "Buy PAXG via Jupiter"],
+  ["Đổi USDC → PAXG qua Jupiter", "Swap USDC → PAXG via Jupiter"],
+  ["Giữ USDC dự phòng", "Hold USDC Reserve"],
+  ["Giữ phần vốn dự phòng bằng USDC", "Keep reserve capital in USDC"],
+  ["So với 100% Spot", "vs 100% Spot"],
+  ["So với Spot", "vs Spot"],
+  ["HODL đầu kỳ", "Initial HODL"],
+  ["LP + Phí", "LP + Fees"],
+  ["Dữ liệu dự phòng", "Fallback Series"],
+  ["Ngoài khung giá — tạm dừng phí LP", "Out of range — LP fees paused"],
+  [
+    "Giá ra ngoài biên độ tập trung: vị thế chuyển về một tài sản và giảm tích phí.",
+    "Price left your range: position shifted 100% into one asset and fee accrual slowed.",
+  ],
+  ["Stress-test danh mục", "Portfolio Stress Test"],
+  ["LP + Phòng vệ vs Giữ Spot", "Hedged + LP vs Spot"],
+  ["Phân bổ danh mục", "Portfolio Split"],
+  ["Mint/Freeze · Top-10 · Thanh khoản", "Mint/Freeze · Top-10 · Liquidity"],
+  ["Đồng bộ theo thông số", "Synced to parameters"],
+  ["Đổi qua Jupiter", "Execute swap via Jupiter"],
+  ["Giải ngân phần vốn theo bậc DCA", "Deploy filled DCA tranche"],
   [
     "Công thức Uniswap V3 / Orca Whirlpool hai phía không đòn bẩy; APR hiệu dụng chuẩn hóa theo khung ±20% và bão hòa mượt đơn điệu (<260%) để mọi mức mở rộng khung giá đều giảm APR và IL đúng kinh tế học CLMM.",
     "Unleveraged closed-form two-sided Uniswap V3 / Orca Whirlpool model; effective APR normalized to ±20% benchmark with smooth monotonic hyperbolic saturation (<260%) so widening bounds always lowers both APR and IL.",
@@ -397,6 +425,10 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Chuỗi\s+(.+?)\.\.\.$/i, "$1 Chain...")
       .replace(/^Chuỗi\s+(.+)$/i, "$1 Chain")
       .replace(
+        /^(.+?)\s*·\s*([A-Za-z0-9x]+)\s*\(([A-Za-z0-9x]+)\s+thế chấp tách biệt\)$/i,
+        "$1 · $2 (isolated $3 collateral)"
+      )
+      .replace(
         /^Mô hình liên kết\s+(.+?)\s+cho\s+([A-Za-z0-9x]+):\s*tài sản thế chấp tách biệt,\s*thanh lý\s+([A-Za-z0-9]+)\s*&\s*phí CLMM V3 đồng bộ quy trình thực thi(?:\.\.\.)?$/i,
         "Composable $1 model for $2: isolated collateral, $3 liquidation & V3 CLMM LP synced to execution pipeline"
       )
@@ -426,6 +458,78 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Tài sản thế chấp tách biệt\s*\(([A-Za-z0-9x]+)\)$/i, "Isolated $1 collateral")
       .replace(/^Giá trị vị thế\s*\(([A-Za-z0-9x]+)\)$/i, "Position Value ($1)")
       .replace(/^Health Factor\s*\(([A-Za-z0-9]+)\)$/i, "$1 Health Factor")
+      .replace(/^Rủi ro thanh lý\s+([A-Za-z0-9]+)$/i, "$1 Liquidation Risk")
+      .replace(
+        /^Health Factor dưới ([\d.]+) ở kịch bản này — giảm LTV hoặc thêm\s+([A-Za-z0-9x]+)\s+thế chấp\.$/i,
+        "Health Factor below $1 here — lower LTV or add $2 collateral."
+      )
+      .replace(
+        /^Hơn 20%\s+([A-Za-z0-9x]+)\s+vay chưa vào pool LP — chỉnh tỷ lệ đổi Jupiter để tối ưu\.$/i,
+        "Over 20% of borrowed $1 sits outside LP — adjust Jupiter swap split."
+      )
+      .replace(/^LTV\s+([A-Za-z0-9]+)$/i, "$1 LTV")
+      .replace(/^PnL so với giữ\s+([A-Za-z0-9x]+)$/i, "PnL vs Hold $1")
+      .replace(/^PnL so với 100% Spot\s+([A-Za-z0-9x]+)$/i, "PnL vs 100% Spot $1")
+      .replace(/^PnL theo giá\s+([A-Za-z0-9x]+)$/i, "$1 PnL Curve")
+      .replace(/^Giữ\s+([A-Za-z0-9x]+)$/i, "Hold $1")
+      .replace(/^So với giữ\s+([A-Za-z0-9x]+)$/i, "vs Hold $1")
+      .replace(/^Sốc giá\s+([A-Za-z0-9x]+)$/i, "$1 Price Shocks")
+      .replace(/^Backtest 90 ngày\s*\((.+)\)$/i, "90d Backtest ($1)")
+      .replace(/^Đánh giá\s+([A-Za-z0-9x/]+)$/i, "$1 Check")
+      .replace(/^Kiểm tra\s+([A-Za-z0-9x/]+)$/i, "Verify $1")
+      .replace(
+        /^Kiểm tra on-chain, trượt giá & cắt lỗ\s+([A-Za-z0-9x]+)$/i,
+        "On-chain check, live slippage & stop-loss for $1"
+      )
+      .replace(/^An toàn\s*·\s*(\d+\/\d+)\s+đạt$/i, "Safe · $1 passed")
+      .replace(/^Lưu ý\s*·\s*(\d+)\s+cảnh báo$/i, (_, n: string) =>
+        `Note · ${n} ${Number(n) === 1 ? "warning" : "warnings"}`
+      )
+      .replace(/^Rủi ro cao\s*·\s*(\d+)\s+cảnh báo$/i, (_, n: string) =>
+        `High risk · ${n} ${Number(n) === 1 ? "issue" : "issues"}`
+      )
+      .replace(/^Phân bổ\s+([A-Za-z0-9x]+)\s+vay$/i, "Borrowed $1 Split")
+      .replace(/^Thế chấp ròng\s*\(([A-Za-z0-9]+)\)$/i, "Net Collateral ($1)")
+      .replace(/^([A-Za-z0-9x]+)\s+vay\s*\(([A-Za-z0-9]+)\s+LP\)$/i, "Borrowed $1 ($2 LP)")
+      .replace(/^Thế chấp\s*&\s*Nợ\s+([A-Za-z0-9]+)$/i, "$1 Collateral & Debt")
+      .replace(/^Vốn ròng\s+([A-Za-z0-9]+)$/i, "$1 Net Equity")
+      .replace(/^Nợ\s+([A-Za-z0-9x]+)$/i, "$1 Debt")
+      .replace(
+        /^Stake\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+trên\s+([A-Za-z0-9]+)$/i,
+        "Stake $1 → $2 on $3"
+      )
+      .replace(
+        /^Thế chấp\s+([A-Za-z0-9x]+)\s*·\s*Vay\s+([A-Za-z0-9x]+)$/i,
+        "Supply $1 · Borrow $2"
+      )
+      .replace(
+        /^Đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)$/i,
+        "Swap $1 → $2 via $3"
+      )
+      .replace(
+        /^Đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s*\(LP\)$/i,
+        "Swap $1 → $2 (LP)"
+      )
+      .replace(
+        /^Đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)$/i,
+        "Swap $1 → $2"
+      )
+      .replace(
+        /^Nạp cặp\s+([A-Za-z0-9x/]+)\s+trên\s+([A-Za-z0-9\s]+)$/i,
+        "Add $1 LP on $2"
+      )
+      .replace(/^Nạp LP\s+([A-Za-z0-9x/]+)$/i, "Deposit $1 LP")
+      .replace(
+        /^([A-Za-z0-9x]+)\s*\((\d+)% Spot \/ (\d+)% LP ([A-Za-z0-9]+)(.*)\)$/i,
+        "$1 ($2% Spot / $3% $4 LP$5)"
+      )
+      .replace(/^LP\s+([A-Za-z0-9x/]+)\s+so với Spot$/i, "$1 LP vs Spot")
+      .replace(
+        /^Thanh khoản tập trung\s+([A-Za-z0-9x/]+)\s+so với giữ Spot$/i,
+        "Concentrated $1 liquidity vs holding Spot"
+      )
+      .replace(/^Tỷ lệ nạp LP\s*\((.+)\)$/i, "LP Deposit Split ($1)")
+      .replace(/^HODL đầu kỳ\s*\((.+)\)$/i, "Initial Split HODL ($1)")
       .replace(/^Cảnh báo rủi ro thanh lý\s+([A-Za-z0-9]+)$/i, "$1 Liquidation Risk Alert")
       .replace(
         /^Health Factor giảm xuống dưới ([\d.]+) ở kịch bản sốc này — hãy giảm LTV hoặc bổ sung\s+([A-Za-z0-9x]+)\s+thế chấp\.$/i,
@@ -646,6 +750,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Backtest nến thật 90 ngày\s*\((.+)\)$/i, "Real 90-Day OHLCV Backtest ($1)")
       .replace(/^Chẩn đoán On-Chain & Trượt giá thoát\s*\((.+)\)$/i, "On-Chain & Exit Slippage Audit ($1)")
       .replace(/Đạt (\d+\/\d+) (?:tiêu chí|kiểm tra)/g, "Passed $1 checks")
+      .replace(/Đạt (\d+\/\d+)/g, "$1 passed")
       .replace(/(\d+) lưu ý cần biết/g, (_, n: string) =>
         `${n} ${Number(n) === 1 ? "warning" : "warnings"} to note`
       )
@@ -675,6 +780,10 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^(\d+)-Step\s+Chain\s*·\s*(.+)$/i, "Chuỗi $1 bước · $2")
     .replace(/^(\d+)-Step\s+Chain$/i, "Chuỗi $1 bước")
     .replace(/^([A-Za-z0-9\s]+(?:→\s*[A-Za-z0-9\s]+)+)\s+Chain(?:\.\.\.)?$/i, "Chuỗi $1")
+    .replace(
+      /^(.+?)\s*·\s*([A-Za-z0-9x]+)\s*\(isolated\s+([A-Za-z0-9x]+)\s+collateral\)$/i,
+      "$1 · $2 ($3 thế chấp tách biệt)"
+    )
     .replace(
       /^Composable\s+(.+?)\s+model for\s+([A-Za-z0-9x]+):\s*isolated collateral,\s*([A-Za-z0-9]+)\s+liquidation\s*&\s*V3 CLMM LP synced to execution pipeline(?:\.\.\.)?$/i,
       "Mô hình liên kết $1 cho $2: tài sản thế chấp tách biệt, thanh lý $3 & phí CLMM V3 đồng bộ quy trình thực thi"
@@ -707,6 +816,73 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^Isolated\s+([A-Za-z0-9x]+)\s+collateral$/i, "Tài sản thế chấp tách biệt ($1)")
     .replace(/^Position Value\s*\(([A-Za-z0-9x]+)\)$/i, "Giá trị vị thế ($1)")
     .replace(/^([A-Za-z0-9]+)\s+Health Factor$/i, "Health Factor ($1)")
+    .replace(/^([A-Za-z0-9]+)\s+Liquidation Risk$/i, "Rủi ro thanh lý $1")
+    .replace(
+      /^Health Factor below ([\d.]+) here — lower LTV or add\s+([A-Za-z0-9x]+)\s+collateral\.$/i,
+      "Health Factor dưới $1 ở kịch bản này — giảm LTV hoặc thêm $2 thế chấp."
+    )
+    .replace(
+      /^Over 20% of borrowed\s+([A-Za-z0-9x]+)\s+sits outside LP — adjust Jupiter swap split\.$/i,
+      "Hơn 20% $1 vay chưa vào pool LP — chỉnh tỷ lệ đổi Jupiter để tối ưu."
+    )
+    .replace(/^([A-Za-z0-9]+)\s+LTV$/i, "LTV $1")
+    .replace(/^PnL vs Hold\s+([A-Za-z0-9x]+)$/i, "PnL so với giữ $1")
+    .replace(/^PnL vs 100% Spot\s+([A-Za-z0-9x]+)$/i, "PnL so với 100% Spot $1")
+    .replace(/^([A-Za-z0-9x]+)\s+PnL Curve$/i, "PnL theo giá $1")
+    .replace(/^Hold\s+([A-Za-z0-9x]+)$/i, "Giữ $1")
+    .replace(/^vs Hold\s+([A-Za-z0-9x]+)$/i, "So với giữ $1")
+    .replace(/^([A-Za-z0-9x]+)\s+Price Shocks$/i, "Sốc giá $1")
+    .replace(/^90d Backtest\s*\((.+)\)$/i, "Backtest 90 ngày ($1)")
+    .replace(/^([A-Za-z0-9x/]+)\s+Check$/i, "Đánh giá $1")
+    .replace(/^Verify\s+([A-Za-z0-9x/]+)$/i, "Kiểm tra $1")
+    .replace(
+      /^On-chain check, live slippage & stop-loss for\s+([A-Za-z0-9x]+)$/i,
+      "Kiểm tra on-chain, trượt giá & cắt lỗ $1"
+    )
+    .replace(/^Safe\s*·\s*(\d+\/\d+)\s+passed$/i, "An toàn · $1 đạt")
+    .replace(/^Note\s*·\s*(\d+)\s+warnings?$/i, "Lưu ý · $1 cảnh báo")
+    .replace(/^High risk\s*·\s*(\d+)\s+issues?$/i, "Rủi ro cao · $1 cảnh báo")
+    .replace(/^Borrowed\s+([A-Za-z0-9x]+)\s+Split$/i, "Phân bổ $1 vay")
+    .replace(/^Net Collateral\s*\(([A-Za-z0-9]+)\)$/i, "Thế chấp ròng ($1)")
+    .replace(/^Borrowed\s+([A-Za-z0-9x]+)\s*\(([A-Za-z0-9]+)\s+LP\)$/i, "$1 vay ($2 LP)")
+    .replace(/^([A-Za-z0-9]+)\s+Collateral\s*&\s*Debt$/i, "Thế chấp & Nợ $1")
+    .replace(/^([A-Za-z0-9x]+)\s+Debt$/i, "Nợ $1")
+    .replace(
+      /^Stake\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+on\s+([A-Za-z0-9]+)$/i,
+      "Stake $1 → $2 trên $3"
+    )
+    .replace(
+      /^Supply\s+([A-Za-z0-9x]+)\s*·\s*Borrow\s+([A-Za-z0-9x]+)$/i,
+      "Thế chấp $1 · Vay $2"
+    )
+    .replace(
+      /^Swap\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)$/i,
+      "Đổi $1 → $2 qua $3"
+    )
+    .replace(
+      /^Swap\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s*\(LP\)$/i,
+      "Đổi $1 → $2 (LP)"
+    )
+    .replace(
+      /^Swap\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)$/i,
+      "Đổi $1 → $2"
+    )
+    .replace(
+      /^Add\s+([A-Za-z0-9x/]+)\s+LP on\s+([A-Za-z0-9\s]+)$/i,
+      "Nạp cặp $1 trên $2"
+    )
+    .replace(/^Deposit\s+([A-Za-z0-9x/]+)\s+LP$/i, "Nạp LP $1")
+    .replace(
+      /^([A-Za-z0-9x]+)\s*\((\d+)% Spot \/ (\d+)% ([A-Za-z0-9]+) LP(.*)\)$/i,
+      "$1 ($2% Spot / $3% LP $4$5)"
+    )
+    .replace(/^([A-Za-z0-9x/]+)\s+LP vs Spot$/i, "LP $1 so với Spot")
+    .replace(
+      /^Concentrated\s+([A-Za-z0-9x/]+)\s+liquidity vs holding Spot$/i,
+      "Thanh khoản tập trung $1 so với giữ Spot"
+    )
+    .replace(/^LP Deposit Split\s*\((.+)\)$/i, "Tỷ lệ nạp LP ($1)")
+    .replace(/^Initial Split HODL\s*\((.+)\)$/i, "HODL đầu kỳ ($1)")
     .replace(/^([A-Za-z0-9]+)\s+Liquidation Risk Alert$/i, "Cảnh báo rủi ro thanh lý $1")
     .replace(
       /^Health Factor dropped below ([\d.]+) in this shock scenario — lower LTV or add\s+([A-Za-z0-9x]+)\s+collateral\.$/i,
@@ -769,7 +945,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
       /^Borrowed\s+([A-Za-z0-9x]+)\s+Allocation\s*\(PAXG Shield\s*&\s*Reserve\)$/i,
       "Phân bổ vốn vay $1 (Khiên PAXG & Dự phòng)"
     )
-    .replace(/^([A-Za-z0-9]+)\s+LP Capital$/i, "Vốn nạp LP $1")
+    .replace(/^([A-Za-z0-9]+)\s+LP Capital$/i, "Vốn LP $1")
     .replace(/^Residual\s+([A-Za-z0-9x]+)\s+Outside LP$/i, "$1 dự phòng ngoài LP")
     .replace(/^([A-Za-z0-9x]+)\s+Reserve$/i, "$1 dự phòng")
     .replace(
@@ -785,7 +961,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
       /^([A-Za-z0-9]+)\s+Collateral\s*&\s*Debt Structure$/i,
       "Cơ cấu tài sản thế chấp & Nợ vay $1"
     )
-    .replace(/^([A-Za-z0-9]+)\s+Net Equity$/i, "Vốn chủ ròng $1")
+    .replace(/^([A-Za-z0-9]+)\s+Net Equity$/i, "Vốn ròng $1")
     .replace(/^([A-Za-z0-9x]+)\s+Debt\s*\+\s*Interest$/i, "Nợ vay $1 + Lãi")
     .replace(
       /^([A-Za-z0-9x]+)\s+Price Shock Matrix\s*\(([+-]?\d+(?:\.\d+)?)%\s*to\s*([+-]?\d+(?:\.\d+)?)%\)$/i,
@@ -902,6 +1078,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^Real 90-Day OHLCV Backtest\s*\((.+)\)$/i, "Backtest nến thật 90 ngày ($1)")
     .replace(/^On-Chain & Exit Slippage Audit\s*\((.+)\)$/i, "Chẩn đoán On-Chain & Trượt giá thoát ($1)")
     .replace(/Passed (\d+\/\d+) checks/g, "Đạt $1 kiểm tra")
+    .replace(/(\d+\/\d+) passed/g, "Đạt $1")
     .replace(/(\d+) warnings? to note/gi, "$1 lưu ý cần biết")
     .replace(/(\d+) critical risks?/gi, "$1 rủi ro nghiêm trọng")
     .replace(/🟢 SAFE/g, "🟢 AN TOÀN")

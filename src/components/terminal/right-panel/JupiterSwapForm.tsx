@@ -228,7 +228,7 @@ export function JupiterSwapForm({
           onClick={() => onSelectSide("buy")}
           className={`cursor-pointer rounded-[3px] py-1.5 transition-colors ${
             isBuySide
-              ? "bg-up text-[#0b090e]"
+              ? "bg-up text-[#09090b]"
               : "text-zinc-400 hover:text-zinc-100"
           }`}
         >
@@ -241,7 +241,7 @@ export function JupiterSwapForm({
           onClick={() => onSelectSide("sell")}
           className={`cursor-pointer rounded-[3px] py-1.5 transition-colors ${
             !isBuySide
-              ? "bg-down text-[#0b090e]"
+              ? "bg-down text-[#09090b]"
               : "text-zinc-400 hover:text-zinc-100"
           }`}
         >
@@ -256,7 +256,7 @@ export function JupiterSwapForm({
           className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1 text-[11px]"
         >
           <span className="truncate text-zinc-400">
-            {t("Đồng đối ứng", "Counter-asset")}
+            {t("Trả bằng", "Pay with")}
           </span>
           <div className="nodrag nopan inline-flex items-center gap-0.5 rounded bg-surface-2 p-0.5 font-mono">
             {(["USDC", "SOL"] as const).map((asset) => {
@@ -396,18 +396,18 @@ export function JupiterSwapForm({
       {isDemoSolQuoteMode && (
         <div
           data-testid="demo-sol-quote-notice"
-          className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/30 bg-accent/10 px-2.5 py-1.5 text-[11px] text-zinc-200"
+          className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-2/80 px-2.5 py-1.5 text-[11px] text-zinc-300"
         >
           <span className="leading-snug">
             {t(
-              "Báo giá SOL đang hoạt động · Khớp lệnh mô phỏng bằng USDC.",
-              "Live SOL quote active · Simulated fills settle in USDC.",
+              "Đang báo giá theo SOL · Lệnh Demo khớp bằng USDC.",
+              "Live SOL quote · Demo orders settle in USDC.",
             )}
           </span>
           <button
             type="button"
             onClick={() => onSelectQuoteAsset("USDC")}
-            className="nodrag nopan shrink-0 rounded border border-accent/40 bg-accent/20 px-2 py-0.5 font-semibold text-accent hover:bg-accent/30"
+            className="nodrag nopan shrink-0 rounded border border-border bg-surface-3 px-2 py-0.5 font-semibold text-zinc-100 hover:border-border-focus hover:bg-zinc-100 hover:text-zinc-950"
           >
             {t("Dùng USDC", "Use USDC")}
           </button>
@@ -516,8 +516,8 @@ export function JupiterSwapForm({
             <span>
               {swapMode === "real"
                 ? t(
-                    "Cảnh báo ví thật: Token rủi ro cao (DANGER) — Xác nhận mô phỏng Mainnet & ký giao dịch bằng tài sản thật?",
-                    "Live Wallet Warning: High-risk token (DANGER) — Confirm Mainnet simulation & wallet signature with real funds?",
+                    "Token rủi ro cao — Xác nhận mô phỏng & ký giao dịch trên ví?",
+                    "High-risk token — Confirm simulation & wallet signature?",
                   )
                 : t(
                     "Token rủi ro cao — Xác nhận tiếp tục mua?",
@@ -667,8 +667,8 @@ export function JupiterSwapForm({
                 onClick={() => onExecutePaperTrade(false)}
                 className={`nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-[var(--ink-secondary)] disabled:opacity-100 disabled:hover:brightness-100 ${
                   isBuySide
-                    ? "bg-up text-[#0b090e] hover:brightness-105"
-                    : "bg-down text-[#0b090e] hover:brightness-105"
+                    ? "bg-up text-[#09090b] hover:brightness-105"
+                    : "bg-down text-[#09090b] hover:brightness-105"
                 }`}
               >
                 {paperExecuting ? (
@@ -763,8 +763,8 @@ export function JupiterSwapForm({
                   onClick={() => onPrepareAndSignSwap(false)}
                   className={`nodrag nopan inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-[var(--ink-secondary)] disabled:opacity-100 disabled:hover:bg-surface-2 ${
                     isBuySide
-                      ? "bg-up text-[#0b090e] hover:bg-up/90"
-                      : "bg-down text-[#0b090e] hover:bg-down/90"
+                      ? "bg-up text-[#09090b] hover:bg-up/90"
+                      : "bg-down text-[#09090b] hover:bg-down/90"
                   }`}
                 >
                   {swapSigning ? (

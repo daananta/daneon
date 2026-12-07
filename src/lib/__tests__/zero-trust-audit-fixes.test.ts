@@ -133,7 +133,15 @@ describe("Zero-Trust Visual & Interaction Audit Regression Tests", () => {
       capitalUsd: 2_000,
       isVi: true,
     });
-    const localizedEn = localizeGenUiSpecForLocale(verdictSpec, "en");
+    expect(verdictSpec.notes).toBeUndefined();
+    const localizedEn = localizeGenUiSpecForLocale(
+      {
+        ...verdictSpec,
+        notes:
+          "Phán quyết 6 tiêu chí từ CoinGecko Pro, Solana RPC và trượt giá thực Jupiter (quy đổi tham khảo 1 USD ≈ 25,400 VND).",
+      },
+      "en",
+    );
     expect(localizedEn.notes).toBe(
       "6-criteria verdict from CoinGecko Pro, Solana RPC, and live Jupiter slippage.",
     );

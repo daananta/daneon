@@ -4,14 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   CornerDownLeft,
-  Layers,
   Loader2,
-  PieChart,
   Search,
-  Sparkles,
   Terminal,
-  TrendingUp,
-  Wallet,
   X,
 } from "lucide-react";
 import {
@@ -303,24 +298,18 @@ export function NewTabPanel({
         data-testid="new-tab-ai-loading"
         className="flex h-full w-full items-center justify-center bg-surface-1 px-5 py-6"
       >
-        <div className="flex w-full max-w-[460px] flex-col items-center gap-3 rounded-[var(--radius-panel)] border border-border bg-surface-2 px-6 py-7 text-center">
-          <div className="flex h-11 w-11 items-center justify-center rounded-full border border-border-focus bg-accent/10 text-accent">
-            <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-          </div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent">
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>DaNeon AI</span>
-          </div>
-          <p className="text-sm font-semibold text-zinc-100">
-            {t(
-              "DaNeon AI đang phân tích on-chain & dựng Micro-App...",
-              "DaNeon AI is analyzing on-chain & building your Micro-App..."
-            )}
+        <div className="flex w-full max-w-[420px] flex-col items-center gap-3 px-6 py-7 text-center">
+          <Loader2
+            className="h-5 w-5 animate-spin text-zinc-300"
+            aria-hidden="true"
+          />
+          <p className="text-sm font-medium text-zinc-100">
+            {t("Đang chuẩn bị bảng mô phỏng...", "Preparing simulation...")}
           </p>
-          <p className="text-xs leading-relaxed text-zinc-400">
+          <p className="text-xs text-zinc-400">
             {t(
-              "Tab này sẽ tự chuyển đổi ngay khi hoàn tất kiểm chứng công thức AST.",
-              "This tab will transform in-place once AST math verification finishes."
+              "Tab sẽ tự cập nhật khi dữ liệu on-chain sẵn sàng.",
+              "This tab updates automatically once on-chain data is ready."
             )}
           </p>
         </div>
@@ -328,47 +317,87 @@ export function NewTabPanel({
     );
   }
 
+  const quickPrompts = [
+    {
+      id: "multi-pool-3k",
+      label: t(
+        "Chia $3,000 kiếm dòng tiền 30 ngày, lỗ tối đa $300",
+        "Allocate $3,000 for 30d yield with $300 max loss"
+      ),
+      prompt: t(
+        "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool uy tín đề xuất 3 phương án giúp tôi",
+        "I have $3,000 for 30-day cashflow on Solana with a $300 max loss budget on a crash — scan trusted Crypto + RWA pools and propose 3 strategy options"
+      ),
+    },
+    {
+      id: "backtest-90d",
+      label: t(
+        "Backtest 90 ngày: LP SOL/USDC ±15% vs giữ SOL",
+        "90d backtest: SOL/USDC ±15% LP vs holding SOL"
+      ),
+      prompt: t(
+        "Backtest 90 ngày lịch sử thật CoinGecko cho chiến lược LP SOL/USDC ±15% vốn $5,000 so với giữ Spot HODL",
+        "Run a 90-day CoinGecko historical backtest comparing $5,000 SOL/USDC ±15% CLMM LP vs Spot HODL"
+      ),
+    },
+    {
+      id: "wallet-surgery",
+      label: walletAddress
+        ? t(
+            `Đánh giá & tái cân bằng ví ${shortenSolanaAddress(walletAddress)}`,
+            `Review & rebalance ${shortenSolanaAddress(walletAddress)}`
+          )
+        : t(
+            "Đánh giá & tái cân bằng ví toly.sol",
+            "Review & rebalance toly.sol"
+          ),
+      prompt: walletAddress
+        ? t(
+            `Kiểm tra & tái cân bằng ví ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng sang PAXG + USDC`,
+            `Review and rebalance wallet ${walletAddress}: check Token-2022 flags, Jupiter exit slippage, and simulate rebalancing into PAXG + USDC`
+          )
+        : t(
+            "Kiểm tra & tái cân bằng ví toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng sang PAXG + USDC",
+            "Review and rebalance wallet toly.sol: check Token-2022 flags, Jupiter exit slippage, and simulate rebalancing into PAXG + USDC"
+          ),
+    },
+  ];
+
   return (
     <div
       data-testid="new-tab-panel"
       className="daneon-scroll flex h-full w-full items-center justify-center overflow-y-auto bg-surface-1 px-5 py-6"
     >
-      <div className="w-full max-w-[600px] space-y-5">
-        {/* Compact Brand Header */}
-        <div className="flex flex-col items-center gap-2 text-center">
-          <div className="inline-flex items-center gap-2">
-            <span className="inline-flex items-baseline gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-0.5 font-mono text-xs font-semibold text-accent">
-              <span className="text-[11px] text-zinc-400">10</span>
-              <span>Ne</span>
-            </span>
-            <h1 className="text-base font-semibold tracking-tight text-zinc-100">
-              {t("Mở biểu đồ hoặc hỏi DaNeon AI", "Open a chart or ask DaNeon AI")}
-            </h1>
-          </div>
+      <div className="w-full max-w-[580px] space-y-6">
+        {/* Minimalist Header */}
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="text-sm font-semibold tracking-tight text-zinc-100">
+            {t("Mở thị trường hoặc hỏi chiến lược", "Open market or ask a strategy")}
+          </h1>
+          {onOpenPortfolioTab && (
+            <button
+              type="button"
+              data-testid="newtab-open-portfolio-btn"
+              onClick={onOpenPortfolioTab}
+              className="inline-flex items-center gap-1 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-100"
+            >
+              <span>{t("Danh mục", "Portfolio")} →</span>
+            </button>
+          )}
         </div>
 
-        {/* Center Arc / Raycast Search & Command Input */}
+        {/* Clean Command / Search Input */}
         <div className="space-y-2">
           <form onSubmit={handleSubmit}>
-            <div className="flex items-center gap-2.5 rounded-[var(--radius-panel)] border border-border bg-surface-2 px-3.5 py-2.5 transition-colors focus-within:border-border-focus">
+            <div className="flex items-center gap-2.5 rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3.5 py-2.5 transition-colors focus-within:border-border-focus">
               {isSlashQuery ? (
                 <Terminal
-                  className="h-4 w-4 shrink-0 text-accent"
-                  aria-hidden="true"
-                />
-              ) : isCoinLikeQuery && matchedPools.length > 0 ? (
-                <Search
-                  className="h-4 w-4 shrink-0 text-accent"
-                  aria-hidden="true"
-                />
-              ) : trimmed.length > 0 ? (
-                <Sparkles
-                  className="h-4 w-4 shrink-0 text-accent"
+                  className="h-4 w-4 shrink-0 text-zinc-300"
                   aria-hidden="true"
                 />
               ) : (
                 <Search
-                  className="h-4 w-4 shrink-0 text-zinc-400"
+                  className="h-4 w-4 shrink-0 text-zinc-500"
                   aria-hidden="true"
                 />
               )}
@@ -386,19 +415,19 @@ export function NewTabPanel({
                 }}
                 data-testid="new-tab-search-input"
                 aria-label={t(
-                  "Tìm coin, gõ lệnh gạch chéo hoặc hỏi DaNeon AI",
-                  "Search coins, type slash commands or ask DaNeon AI"
+                  "Tìm token, gõ lệnh gạch chéo hoặc hỏi chiến lược",
+                  "Search tokens, type slash commands or ask a strategy"
                 )}
                 placeholder={t(
-                  "Tìm coin (SOL, JUP, NVDAx...) · hỏi AI hoặc gõ /compare, /whale...",
-                  "Search coins (SOL, JUP, NVDAx...) · ask AI or type /compare, /whale..."
+                  "Tìm token (SOL, JUP, BONK...) hoặc hỏi chiến lược...",
+                  "Search token (SOL, JUP, BONK...) or ask a strategy..."
                 )}
                 className="min-w-0 flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
               />
 
               {remoteLoading && (
                 <Loader2
-                  className="h-3.5 w-3.5 shrink-0 animate-spin text-accent"
+                  className="h-3.5 w-3.5 shrink-0 animate-spin text-zinc-400"
                   aria-hidden="true"
                 />
               )}
@@ -421,7 +450,7 @@ export function NewTabPanel({
                 type="submit"
                 disabled={!trimmed || aiRunning}
                 aria-label={t("Thực thi", "Run")}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 font-mono text-[11px] text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent disabled:opacity-40"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 font-mono text-[11px] text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-white disabled:opacity-40"
               >
                 <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
               </button>
@@ -435,19 +464,19 @@ export function NewTabPanel({
                 <button
                   type="button"
                   onClick={() => onRunSlashCommand(parsedSlash)}
-                  className="mb-1 flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-focus bg-accent/10 px-2.5 py-2 text-left text-xs text-zinc-100 transition-colors hover:bg-accent/15"
+                  className="mb-1 flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-focus bg-surface-3 px-2.5 py-2 text-left text-xs text-zinc-100 transition-colors hover:bg-surface-3/80"
                 >
                   <span className="inline-flex min-w-0 items-center gap-2">
                     <Terminal
-                      className="h-3.5 w-3.5 shrink-0 text-accent"
+                      className="h-3.5 w-3.5 shrink-0 text-zinc-300"
                       aria-hidden="true"
                     />
-                    <span className="truncate font-mono font-semibold text-accent">
+                    <span className="truncate font-mono font-semibold text-zinc-50">
                       {trimmed}
                     </span>
                   </span>
                   <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-zinc-300">
-                    {t("Chạy ngay", "Run")}
+                    {t("Chạy", "Run")}
                     <ArrowRight className="h-3 w-3" aria-hidden="true" />
                   </span>
                 </button>
@@ -470,7 +499,7 @@ export function NewTabPanel({
                       }}
                       className="flex w-full items-center justify-between gap-3 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-3"
                     >
-                      <span className="shrink-0 font-mono font-semibold text-accent">
+                      <span className="shrink-0 font-mono font-semibold text-zinc-100">
                         {item.example}
                       </span>
                       <span className="truncate text-[11px] text-zinc-400">
@@ -483,11 +512,11 @@ export function NewTabPanel({
             </div>
           )}
 
-          {/* Dynamic Coin Search + Explicit Ask AI Action */}
+          {/* Dynamic Coin Search + Ask Action */}
           {!isSlashQuery && trimmed.length > 0 && (
             <div className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-1.5">
               {matchedPools.length > 0 && (
-                <div className="space-y-0.5">
+                <div className="divide-y divide-border/70">
                   {matchedPools.map((pool) => {
                     const sus = isSuspiciousPool(pool);
                     return (
@@ -495,7 +524,7 @@ export function NewTabPanel({
                         key={pool.address}
                         type="button"
                         onClick={() => onSelectCoin(pool)}
-                        className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left transition-colors hover:bg-surface-3"
+                        className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-surface-3"
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           {pool.baseImageUrl ? (
@@ -514,14 +543,14 @@ export function NewTabPanel({
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="truncate text-xs font-semibold text-zinc-100">
-                                {pool.baseSymbol} / {pool.quoteSymbol}
+                                {pool.baseSymbol}/{pool.quoteSymbol}
                               </span>
                               {sus && (
                                 <span
                                   data-testid="new-tab-spoof-badge"
-                                  className="shrink-0 rounded border border-down/40 bg-down/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-down"
+                                  className="shrink-0 font-mono text-[11px] font-semibold text-down"
                                 >
-                                  {t("⚠ GIẢ MẠO", "⚠ SPOOF")}
+                                  {t("Giả mạo", "Spoof")}
                                 </span>
                               )}
                             </div>
@@ -558,17 +587,11 @@ export function NewTabPanel({
                     matchedPools.length > 0 ? "mt-1 border-t border-border pt-2" : ""
                   } flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-xs text-zinc-100 transition-colors hover:bg-surface-3`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Sparkles
-                      className="h-3.5 w-3.5 shrink-0 text-accent"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      <span className="font-semibold text-accent">
-                        {t("Hỏi DaNeon AI:", "Ask DaNeon AI:")}
-                      </span>{" "}
-                      {trimmed}
-                    </span>
+                  <span className="truncate">
+                    <span className="font-medium text-zinc-400">
+                      {t("Hỏi Trợ lý:", "Ask Assistant:")}
+                    </span>{" "}
+                    {trimmed}
                   </span>
                   <ArrowRight
                     className="h-3.5 w-3.5 shrink-0 text-zinc-400"
@@ -580,8 +603,8 @@ export function NewTabPanel({
               {matchedPools.length === 0 && trimmed.length < 3 && !remoteLoading && (
                 <div className="px-2.5 py-2 text-[11px] text-zinc-400">
                   {t(
-                    "Gõ tiếp để tìm coin Solana hoặc đặt câu hỏi cho DaNeon AI...",
-                    "Keep typing to search Solana coins or ask DaNeon AI..."
+                    "Gõ tiếp để tìm token Solana hoặc nhập câu hỏi...",
+                    "Keep typing to search Solana tokens or enter a question..."
                   )}
                 </div>
               )}
@@ -589,138 +612,23 @@ export function NewTabPanel({
           )}
         </div>
 
-        {/* 3 Flagship 1-Click AI Starters + Portfolio Shortcut (Empty Query) */}
-        {trimmed.length === 0 && (
-          <section className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-              <span>{t("Khởi chạy nhanh AI Micro-App", "1-Click AI Micro-Apps")}</span>
-              {onOpenPortfolioTab ? (
-                <button
-                  type="button"
-                  data-testid="newtab-open-portfolio-btn"
-                  onClick={onOpenPortfolioTab}
-                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/35 bg-accent/10 px-2 py-0.5 font-sans text-[11px] font-semibold normal-case tracking-normal text-accent transition-colors hover:border-accent hover:bg-accent/20"
-                >
-                  <PieChart className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{t("Mở tab Danh mục", "Open Portfolio Tab")}</span>
-                </button>
-              ) : (
-                <span className="font-mono text-zinc-500">Live · AST Verified</span>
-              )}
-            </div>
-            <div
-              data-testid="new-tab-ai-starters"
-              className="grid grid-cols-1 gap-2 sm:grid-cols-3"
-            >
-              {[
-                {
-                  id: "multi-pool-3k",
-                  icon: Layers,
-                  title: t(
-                    "3 chiến lược $3K (lỗ ≤ $300)",
-                    "3 $3K Strategies ($300 Max Loss)"
-                  ),
-                  subtitle: t(
-                    "Crypto LP + PAXG + USDC",
-                    "Crypto LP + PAXG + USDC"
-                  ),
-                  prompt: t(
-                    "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool uy tín đề xuất 3 phương án giúp tôi",
-                    "I have $3,000 for 30-day cashflow on Solana with a $300 max loss budget on a crash — scan trusted Crypto + RWA pools and propose 3 strategy options"
-                  ),
-                },
-                {
-                  id: "backtest-90d",
-                  icon: TrendingUp,
-                  title: t(
-                    "Backtest 90n: LP SOL vs HODL",
-                    "90d Backtest: SOL LP vs HODL"
-                  ),
-                  subtitle: t(
-                    "90 nến ngày CoinGecko Pro",
-                    "90d CoinGecko Pro OHLCV"
-                  ),
-                  prompt: t(
-                    "Backtest 90 ngày lịch sử thật CoinGecko Pro cho chiến lược LP SOL/USDC ±15% vốn $5,000 so với giữ Spot HODL",
-                    "Run a real 90-day CoinGecko Pro historical backtest comparing $5,000 SOL/USDC ±15% CLMM LP vs Spot HODL"
-                  ),
-                },
-                {
-                  id: "wallet-surgery",
-                  icon: Wallet,
-                  title: walletAddress
-                    ? t(
-                        `Kiểm toán ví (${shortenSolanaAddress(walletAddress)})`,
-                        `Wallet Audit (${shortenSolanaAddress(walletAddress)})`
-                      )
-                    : t(
-                        "Kiểm toán & tái cân bằng ví",
-                        "Wallet Audit & Rebalance"
-                      ),
-                  subtitle: t(
-                    "Token-2022 · Trước → Sau",
-                    "Token-2022 · Before → After"
-                  ),
-                  prompt: walletAddress
-                    ? t(
-                        `Kiểm toán & tái cân bằng ví thật ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC`,
-                        `Run Wallet Surgery on ${walletAddress}: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC`
-                      )
-                    : t(
-                        "Kiểm toán & tái cân bằng ví thật toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC",
-                        "Run Wallet Surgery on toly.sol: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC"
-                      ),
-                },
-              ].map((starter) => {
-                const Icon = starter.icon;
-                return (
-                  <button
-                    key={starter.id}
-                    type="button"
-                    data-testid={`newtab-starter-${starter.id}`}
-                    disabled={aiRunning}
-                    onClick={() => onRunPrompt(starter.prompt)}
-                    className="group flex flex-col justify-between gap-2 rounded-[var(--radius-panel)] border border-border bg-surface-2 px-3 py-2.5 text-left transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-50"
-                  >
-                    <div className="flex items-start gap-2">
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent">
-                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                      </span>
-                      <span className="line-clamp-2 text-xs font-semibold leading-snug text-zinc-100">
-                        {starter.title}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-400">
-                      <span className="truncate">{starter.subtitle}</span>
-                      <ArrowRight
-                        className="h-3 w-3 shrink-0 text-zinc-500 transition-transform group-hover:translate-x-0.5 group-hover:text-accent"
-                        aria-hidden="true"
-                      />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* Curated Top 8 Verified Solana Coins (Empty Query — Arc/Raycast Minimalist) */}
+        {/* Top Solana Markets (Flat Terminal Grid) */}
         {trimmed.length === 0 && curatedTopCoins.length > 0 && (
           <section className="space-y-2">
-            <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-              <span>{t("Coin Solana nổi bật", "Top Verified Coins")}</span>
+            <div className="flex items-center justify-between text-[11px] font-medium text-zinc-400">
+              <span>{t("Thị trường Solana", "Solana Markets")}</span>
               <span className="font-mono text-zinc-500">{coingeckoModeLabel}</span>
             </div>
             <div
               data-testid="new-tab-top-coins"
-              className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+              className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
             >
               {curatedTopCoins.map((pool) => (
                 <button
                   key={pool.address}
                   type="button"
                   onClick={() => onSelectCoin(pool)}
-                  className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-2 text-left transition-colors hover:border-border-focus hover:bg-surface-3"
+                  className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2 text-left transition-colors hover:border-border-focus hover:bg-surface-2"
                 >
                   <div className="flex items-center gap-1.5">
                     {pool.baseImageUrl ? (
@@ -729,10 +637,10 @@ export function NewTabPanel({
                         src={pool.baseImageUrl}
                         alt={pool.baseSymbol}
                         referrerPolicy="no-referrer"
-                        className="h-5 w-5 shrink-0 rounded-full border border-border bg-surface-0 object-cover"
+                        className="h-4 w-4 shrink-0 rounded-full border border-border bg-surface-0 object-cover"
                       />
                     ) : (
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border bg-surface-1 font-mono text-[11px] font-semibold text-zinc-300">
+                      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-border bg-surface-1 font-mono text-[10px] font-semibold text-zinc-300">
                         {pool.baseSymbol.slice(0, 2)}
                       </span>
                     )}
@@ -752,6 +660,36 @@ export function NewTabPanel({
                       {formatSignedPct(pool.priceChange24h)}
                     </span>
                   </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* 3 Concise Plain Prompts (Flat 1px Hairline Rows — zero badge soup) */}
+        {trimmed.length === 0 && (
+          <section className="space-y-1.5">
+            <div className="text-[11px] font-medium text-zinc-400">
+              {t("Gợi ý phân tích", "Quick prompts")}
+            </div>
+            <div
+              data-testid="new-tab-ai-starters"
+              className="divide-y divide-border border-y border-border"
+            >
+              {quickPrompts.map((starter) => (
+                <button
+                  key={starter.id}
+                  type="button"
+                  data-testid={`newtab-starter-${starter.id}`}
+                  disabled={aiRunning}
+                  onClick={() => onRunPrompt(starter.prompt)}
+                  className="group flex w-full items-center justify-between gap-3 py-2.5 text-left text-xs text-zinc-200 transition-colors hover:text-white disabled:opacity-50"
+                >
+                  <span className="truncate">{starter.label}</span>
+                  <ArrowRight
+                    className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-hover:translate-x-0.5 group-hover:text-zinc-200"
+                    aria-hidden="true"
+                  />
                 </button>
               ))}
             </div>

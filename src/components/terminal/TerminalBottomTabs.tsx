@@ -686,10 +686,10 @@ export function TerminalBottomTabs({
                     ? t("Nhấn lần nữa để thu gọn", "Click again to collapse")
                     : undefined
                 }
-                className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] border px-2.5 py-1 text-xs font-medium transition-colors ${
                   active
-                    ? "bg-accent-solid font-semibold text-white"
-                    : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
+                    ? "border-zinc-700 bg-surface-2 font-semibold text-zinc-100"
+                    : "border-transparent text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
                 }`}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -698,7 +698,7 @@ export function TerminalBottomTabs({
                   <span
                     className={`shrink-0 rounded px-1 font-mono text-[10.5px] tabular-nums ${
                       active
-                        ? "bg-white/15 text-white"
+                        ? "bg-surface-3 text-zinc-200"
                         : "bg-surface-2 text-zinc-400"
                     }`}
                   >

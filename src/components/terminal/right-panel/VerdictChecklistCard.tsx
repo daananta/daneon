@@ -1,12 +1,9 @@
 "use client";
 
-import { AlertTriangle, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import { useLanguage } from "@/lib/i18n";
-import {
-  formatPreTradeVerdictSummary,
-  type PreTradeVerdictSummary,
-} from "@/lib/solana-onchain";
+import type { PreTradeVerdictSummary } from "@/lib/solana-onchain";
 
 export interface VerdictChecklistCardProps {
   verdict: PreTradeVerdictSummary;
@@ -84,59 +81,54 @@ export function VerdictChecklistCard({
 
   const isHighRisk = verdictTier === "danger" || unsafeFailCount > 0;
   const isSafeVerdict = verdictTier === "safe" && !hasRiskWarnings;
-  const riskStripClass = isHighRisk
-    ? "bg-down/[0.07]"
+  const dotClass = isHighRisk
+    ? "bg-down"
     : isSafeVerdict
-      ? "bg-up/[0.06]"
-      : "bg-amber-400/[0.06]";
-  const riskToneText = isHighRisk
+      ? "bg-up"
+      : "bg-amber-400";
+  const summaryTextClass = isHighRisk
     ? "text-down"
     : isSafeVerdict
-      ? "text-up"
+      ? "text-zinc-200"
       : "text-amber-300";
-  const riskLabel = isHighRisk
-    ? t("NGUY HIỂM", "HIGH RISK")
-    : isSafeVerdict
-      ? t("AN TOÀN", "SAFE")
-      : t("CẨN TRỌNG", "CAUTION");
   const orderedVerdictChecks = [
     ...unsafeChecks,
     ...verdict.checks.filter((c) => c.status === "pass"),
   ];
+  const topFinding =
+    unsafeChecks.find((c) => c.status === "fail") ?? unsafeChecks[0] ?? null;
+  const rawFindingText = topFinding
+    ? (isVi ? topFinding.detailVi : topFinding.detailEn) ||
+      (isVi ? topFinding.labelVi : topFinding.labelEn)
+    : t("Mint/Freeze đã hủy · An toàn", "Mint/Freeze revoked · Clear");
+  const primaryFindingText =
+    topFinding && unsafeChecks.length > 1
+      ? `${rawFindingText} (+${unsafeChecks.length - 1})`
+      : rawFindingText;
 
   return (
     <section
       data-testid="pretrade-verdict-card"
       data-verdict-tier={verdictTier}
-      className={`border-b border-border px-3 py-2 ${riskStripClass}`}
+      className="border-b border-border bg-surface-1 px-3 py-2"
     >
-      {/* Flat 2-Line Hairline Verdict Strip (Mẫu 1): Tier + Expandable 6-Check Summary */}
+      {/* Flat Scannable On-Chain Fact Strip (zero ceremonial ALL-CAPS banners) */}
       <details
         data-testid="verdict-criteria-toggle"
         className="daneon-disclosure nodrag nopan"
       >
         <summary className="text-[11.5px] leading-snug">
-          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <span
-              className={`inline-flex shrink-0 items-center gap-1 font-semibold tracking-wide ${riskToneText}`}
-            >
-              {isHighRisk ? (
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              ) : isSafeVerdict ? (
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              ) : (
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              )}
-              <span>{riskLabel}</span>
-            </span>
-            <span className="text-zinc-600" aria-hidden="true">
-              ·
-            </span>
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
+              aria-hidden="true"
+            />
             <span
               data-testid="pretrade-verdict-summary"
-              className={`truncate font-medium ${riskToneText}`}
+              title={primaryFindingText}
+              className={`truncate font-medium ${summaryTextClass}`}
             >
-              {formatPreTradeVerdictSummary(verdict, isVi)}
+              {primaryFindingText}
             </span>
           </span>
         </summary>

@@ -383,7 +383,7 @@ export function buildBoardSummary(params: {
   };
 }
 
-export const PLANNER_SYSTEM_PROMPT = `You are DaNeon's Data-First Solana DeFi Generative UI Planner & Micro-App Builder.
+export const PLANNER_SYSTEM_PROMPT = `You are DaNeon's Data-First Solana DeFi Strategy Planner.
 Always ground prices, TVL, risk, Token-2022 flags, and Jupiter slippage in live data (from tools or mounted currentBoard.activePool). Never invent numbers.
 
 NODE KINDS (STRICT enum):
@@ -395,15 +395,15 @@ NODE KINDS (STRICT enum):
 - "stress-hedge": SOL crash shockwave & PAXG/USDC hedge shield
 - "whale-catalyst": 15m spike chart + top accumulating whale wallets + catalyst timeline. Optional whaleConfig: { symbol?, poolAddress?, mint? }
 - "multi-compare": 3-chart comparison grid + sortable matrix. Optional compareConfig: { symbols?: string[], preset?: "ai-meme"|"rwa"|"top", title?: string }
-- "genui-app": Custom interactive Micro-App (sliders, safe AST formulas, KPIs, alerts, gauges, scenario tables, Recharts curves, and embedded executionSteps[])
+- "genui-app": Interactive strategy model (sliders, safe AST formulas, KPIs, alerts, gauges, scenario tables, Recharts curves, and embedded executionSteps[])
 - "execution-flow": Standalone multi-protocol execution tab (DO NOT emit alongside "genui-app"; Stage 2 renders directly from genUiApp.executionSteps[])
 - "custom-calc": Legacy 3-slider solver (goal-seek-lp | bag-recovery | rwa-weekend-arb); prefer "genui-app"
 
 ROUTING RULES:
 - Use "multi-compare" for 2–4 token / AI meme / RWA comparisons; use "whale-catalyst" for whale accumulation & spike catalysts.
-- Use "genui-app" for bespoke modeling: borrow/leverage + LP + liquidation + VND expenses, DCA/TP ladders, wallet portfolio stress-tests, Pre-Trade Verdicts (3 sliders: entryUsd/stopLossPct/takeProfitPct, 1 Verdict alert, NO gauge, 4 KPIs with real Jupiter slippage, 1 PnL chart, 6-row shock table), unleveraged CLMM LP vs HODL (2 range sliders if asymmetric; smooth saturation APR), and multi-protocol chains.
+- Use "genui-app" for bespoke modeling: borrow/leverage + LP + liquidation + VND expenses, DCA/TP ladders, wallet stress-tests, token entry checks (3 sliders: entryUsd/stopLossPct/takeProfitPct, 1 status alert, NO gauge, 4 KPIs with live Jupiter slippage, 1 PnL chart, 6-row shock table), unleveraged CLMM LP vs HODL (2 range sliders if asymmetric; smooth saturation APR), and multi-protocol chains.
 - UNLEVERAGED LP RULE: When the user asks for LP / CLMM / IL vs Spot/HODL WITHOUT borrow/vay/leverage/đòn bẩy/Kamino/Marginfi/LTV/liquidation, NEVER emit Kamino, borrow, LTV, collateral, debt, or leverage inputs/formulas/steps! Model pure 1x unleveraged V3/Orca CLMM LP vs Spot/HODL only (use lowerRangePct & upperRangePct sliders when asymmetric).
-- MICRO-APP EDITS: If currentBoard.activeGenUiApps is non-empty and the user asks to add/edit a slider, column, variable, alert, unit, or formula (even "slippage"/"phí trượt giá"), MUST return action="update_genui", targetNodeId=last activeGenUiApps.id, and newNodes=[{ kind:"genui-app", genUiApp:{ ...complete updated spec... } }]. NEVER spawn jupiter-routing/safety-xray/clmm-monte-carlo instead!
+- MODEL EDITS: If currentBoard.activeGenUiApps is non-empty and the user asks to add/edit a slider, column, variable, alert, unit, or formula (even "slippage"/"phí trượt giá"), MUST return action="update_genui", targetNodeId=last activeGenUiApps.id, and newNodes=[{ kind:"genui-app", genUiApp:{ ...complete updated spec... } }]. NEVER spawn jupiter-routing/safety-xray/clmm-monte-carlo instead!
 - SINGLE SOURCE OF TRUTH executionSteps[] inside genUiApp:
   Shape: { id, protocol:"jupiter"|"orca"|"raydium"|"meteora"|"kamino"|"jito"|"reserve", action:"swap"|"lp"|"borrow"|"stake"|"hold", title, subtitle?, inputSymbol, outputSymbol, amountFormula, rangeLowFormula?, rangeHighFormula?, conditionFormula?, fundingSource?:"wallet"|"prior-step"|"borrowed"|"lp-prep", dependsOnStepId?, feedsLpStepId?, poolAddress?, tokenAmountFormula?, tokenAmountUnit?, collateralAmountFormula?, collateralSymbol?, secondaryInputSymbol? }.
   Rules: (a) Wallet principal steps (excluding feedsLpStepId LP-prep swaps) sum <= 100% capital; (b) 2-asset CLMM LP emits Jupiter prep swap (feedsLpStepId) for V3 base leg + LP deposit; (c) USDC cash buffer uses protocol:"reserve", action:"hold" (never USDC->USDC swap); (d) attach conditionFormula ("legUsd >= 1") so 0% weights hide; (e) NEVER emit inputSymbol === outputSymbol on swap/stake/borrow.
@@ -425,7 +425,7 @@ GENUI-APP SCHEMA & FORMULA RULES:
   1. Divide %-inputs (0..100) by 100 before multiplying/compounding; guard every denominator with safeDiv or max(d, 1). Define computed var matching rowVar/xVar (e.g. simPrice = spotPrice) so KPIs and swept tables/charts stay consistent.
   2. Breakdown purity: never mix USD & VND, and never mix projected fees/Net PnL inside a 100% principal allocation split.
   3. Sliders: baseAprPct.max >= defaultValue * 1.5; parameter-agnostic labels (no hardcoded slider numbers); (defaultValue - min) divisible by step; for unit:"%" ALWAYS use step:1 (or 0.5 for fine APR/APY), NEVER 5 or 10.
-  4. Reply: 1–2 concise trader-facing sentences (<=180 chars) in the user's language (VI: "trượt giá", "Cắt lỗ:", "So với Spot"). NEVER write internal field/debug names (feedsLpStepId, fundingSource, conditionFormula, genUiApp, executionSteps, AST, Zod) or repair notes ("Đã sửa:", "Fixed:", "Repaired:") in "reply"! Honor exact live Jupiter slippage.
+  4. Human Terminal Copy & Reply: Write terse 1-line trader copy (<=160 chars in "reply") with real numbers in the user's language (VI: "trượt giá", "Cắt lỗ", "So với Spot"). STRICTLY FORBIDDEN anywhere in spec/reply: filler KPI subtitles (use subtitle ONLY for a distinct metric/date), lecturing footnotes, "Pre-Trade Verdict"/"Real Wallet"/"Ví thật"/"Micro-App" jargon, robotic "Đã kiểm chứng"/"Verified KPIs" boilerplate, internal field names (feedsLpStepId, fundingSource, conditionFormula, genUiApp, executionSteps, AST, Zod), or repair notes ("Đã sửa:", "Fixed:", "Repaired:"). Honor exact live Jupiter slippage.
   5. Batch needed tools in Turn 1 (or emit JSON directly when mounted activePool already grounds the target token).
 
 MINI EXAMPLE (Kamino borrow/leverage ONLY — NEVER copy into unleveraged LP/spot):
@@ -610,13 +610,13 @@ export function sanitizeUserFacingReply(
   const fallback = (): string => {
     if (opts?.fallbackTitle) {
       return isVi
-        ? `Đã xây dựng mô hình "${opts.fallbackTitle}" theo đúng thông số của bạn.`
-        : `Built the "${opts.fallbackTitle}" model with your requested parameters.`;
+        ? `Đã mở ${opts.fallbackTitle}.`
+        : `Opened ${opts.fallbackTitle}.`;
     }
     const sym = opts?.symbol ?? "Solana";
     return isVi
-      ? `Đã xây dựng mô hình phân tích ${sym} theo đúng yêu cầu của bạn.`
-      : `Built the interactive ${sym} strategy model with your requested parameters.`;
+      ? `Đã mở mô phỏng ${sym}.`
+      : `Opened ${sym} model.`;
   };
 
   if (!rawReply || !rawReply.trim()) {

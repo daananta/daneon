@@ -8,14 +8,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ExternalLink,
-  Layers,
   Loader2,
   MessageSquare,
   Plus,
   RotateCcw,
-  Sparkles,
-  TrendingUp,
-  Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PoolPreset } from "@/lib/types";
@@ -932,14 +928,9 @@ export function RightAiChatPane({
     () => [
       {
         id: "multi-pool-3k",
-        icon: Layers,
         title: t(
-          "3 chiến lược $3K (lỗ tối đa $300)",
-          "3 $3K Strategies ($300 Max Loss)"
-        ),
-        subtitle: t(
-          "Quét Crypto LP + Vàng PAXG + USDC",
-          "Scan Crypto LP + PAXG Gold + USDC"
+          "$3,000 kiếm dòng tiền 30 ngày, lỗ tối đa $300",
+          "$3,000 for 30d yield, $300 max loss"
         ),
         prompt: t(
           "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool uy tín đề xuất 3 phương án giúp tôi",
@@ -948,14 +939,9 @@ export function RightAiChatPane({
       },
       {
         id: "backtest-90d",
-        icon: TrendingUp,
         title: t(
-          `Backtest 90n thật: LP ${activeBaseSymbol} vs HODL`,
-          `Real 90d Backtest: ${activeBaseSymbol} LP vs HODL`
-        ),
-        subtitle: t(
-          "90 nến ngày thật CoinGecko Pro",
-          "90 live CoinGecko Pro daily bars"
+          `Backtest 90 ngày LP ${activeBaseSymbol} ±15% vs Spot`,
+          `90d backtest: ${activeBaseSymbol} ±15% LP vs Spot`
         ),
         prompt: t(
           `Backtest 90 ngày lịch sử thật CoinGecko Pro cho chiến lược LP ${activePairLabel} ±15% vốn $5,000 so với giữ Spot HODL`,
@@ -964,28 +950,23 @@ export function RightAiChatPane({
       },
       {
         id: "wallet-surgery",
-        icon: Wallet,
         title: walletAddress
           ? t(
-              `Kiểm toán ví (${walletShortLabel})`,
-              `Wallet Audit (${walletShortLabel})`
+              `Kiểm tra & tái cân bằng ví ${walletShortLabel}`,
+              `Audit & rebalance ${walletShortLabel}`
             )
           : t(
-              "Kiểm toán & tái cân bằng ví",
-              "Wallet Audit & Rebalance"
+              "Kiểm tra & tái cân bằng ví toly.sol",
+              "Audit & rebalance toly.sol"
             ),
-        subtitle: t(
-          "Soi Token-2022, trượt giá & Trước → Sau",
-          "Token-2022, slippage & Before → After"
-        ),
         prompt: walletAddress
           ? t(
-              `Kiểm toán & tái cân bằng ví thật ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC`,
-              `Run Wallet Surgery on ${walletAddress}: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC`
+              `Kiểm toán & tái cân bằng ví ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với PAXG + USDC`,
+              `Audit and rebalance ${walletAddress}: check Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG + USDC`
             )
           : t(
-              "Kiểm toán & tái cân bằng ví thật toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC",
-              "Run Wallet Surgery on toly.sol: audit Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC"
+              "Kiểm toán & tái cân bằng ví toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với PAXG + USDC",
+              "Audit and rebalance toly.sol: check Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG + USDC"
             ),
       },
     ],
@@ -1003,59 +984,33 @@ export function RightAiChatPane({
     <div className="relative z-10 isolate flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-0">
       {/* Conversation Feed */}
       <div
-        className={`daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-4 ${
+        className={`daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-3 ${
           turns.length === 0 && !submitting ? "flex flex-col" : "space-y-3"
         }`}
       >
         {turns.length === 0 && !submitting ? (
-          <div className="flex flex-1 flex-col justify-start pt-4">
-            {/* Glowing Emblem */}
-            <div className="mb-4 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-[0_6px_24px_rgba(56,189,248,0.28)] ring-1 ring-white/20">
-              <Sparkles className="h-5 w-5" aria-hidden="true" />
+          <div className="flex flex-1 flex-col justify-start pt-2">
+            <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              {t("Gợi ý", "Quick prompts")}
             </div>
-
-            {/* Crisp Hero Copy */}
-            <h2 className="text-[18px] font-bold leading-snug tracking-tight text-zinc-50">
-              {t("Bạn muốn phân tích gì?", "What do you want to analyze?")}
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-              {t(
-                "Dựng Micro-App định lượng, kiểm tra rủi ro on-chain hoặc mô phỏng luồng giao dịch Solana.",
-                "Build interactive quant Micro-Apps, audit on-chain token risk, or simulate multi-protocol Solana flows."
-              )}
-            </p>
-
-            {/* 3 Flagship 1-Click AI Starter Cards */}
-            <div className="mt-5 flex flex-col gap-2">
-              {starterCards.map((card) => {
-                const Icon = card.icon;
-                return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    data-testid={`ai-starter-${card.id}`}
-                    onClick={() => void submitPrompt(card.prompt)}
-                    className="group flex items-center justify-between gap-2.5 rounded-xl border border-border bg-surface-1 px-3 py-2.5 text-left transition hover:border-accent/45 hover:bg-surface-2"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent transition group-hover:border-accent/45 group-hover:bg-accent/20">
-                        <Icon className="h-4 w-4" aria-hidden="true" />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold leading-snug text-zinc-100">
-                          {card.title}
-                        </div>
-                        <div className="mt-0.5 truncate text-[11px] text-zinc-400">
-                          {card.subtitle}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border bg-surface-0 text-zinc-400 transition group-hover:border-accent/40 group-hover:text-accent">
-                      <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="divide-y divide-border border-y border-border">
+              {starterCards.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  data-testid={`ai-starter-${card.id}`}
+                  onClick={() => void submitPrompt(card.prompt)}
+                  className="group flex w-full items-center justify-between gap-2.5 py-2.5 text-left transition-colors hover:bg-surface-1/70"
+                >
+                  <span className="min-w-0 flex-1 text-xs leading-snug text-zinc-300 group-hover:text-zinc-100">
+                    {card.title}
+                  </span>
+                  <ArrowUpRight
+                    className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-colors group-hover:text-zinc-200"
+                    aria-hidden="true"
+                  />
+                </button>
+              ))}
             </div>
           </div>
         ) : (
@@ -1070,16 +1025,16 @@ export function RightAiChatPane({
                     aria-haspopup="menu"
                     onClick={() => setSessionMenuOpen((prev) => !prev)}
                     title={sessionDisplayLabel}
-                    className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-surface-1 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-2 hover:text-zinc-100"
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-0.5 text-[11px] font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-2 hover:text-zinc-100"
                   >
                     <MessageSquare
-                      className="h-3 w-3 shrink-0 text-accent"
+                      className="h-3 w-3 shrink-0 text-zinc-400"
                       aria-hidden="true"
                     />
                     <span className="truncate">{sessionDisplayLabel}</span>
                     <ChevronDown
                       className={`h-3 w-3 shrink-0 text-zinc-400 transition-transform ${
-                        sessionMenuOpen ? "rotate-180 text-accent" : ""
+                        sessionMenuOpen ? "rotate-180 text-zinc-200" : ""
                       }`}
                       aria-hidden="true"
                     />
@@ -1091,8 +1046,8 @@ export function RightAiChatPane({
                     >
                       <div className="px-2 py-1 text-[10.5px] text-zinc-400">
                         {t(
-                          `Phiên hiện tại · ${Math.max(1, Math.ceil(turns.length / 2))} lượt hỏi`,
-                          `Current session · ${Math.max(1, Math.ceil(turns.length / 2))} ${Math.ceil(turns.length / 2) === 1 ? "turn" : "turns"}`
+                          `Phiên hiện tại · ${Math.max(1, Math.ceil(turns.length / 2))} lượt`,
+                          `Current chat · ${Math.max(1, Math.ceil(turns.length / 2))} ${Math.ceil(turns.length / 2) === 1 ? "turn" : "turns"}`
                         )}
                       </div>
                       <button
@@ -1101,8 +1056,8 @@ export function RightAiChatPane({
                         onClick={resetChatAndSession}
                         className="mt-0.5 flex w-full items-center gap-1.5 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs font-medium text-zinc-100 transition hover:bg-surface-3"
                       >
-                        <Plus className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                        <span>{t("Bắt đầu phiên mới", "Start new session")}</span>
+                        <Plus className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
+                        <span>{t("Phiên mới", "New chat")}</span>
                       </button>
                     </div>
                   )}
@@ -1128,11 +1083,6 @@ export function RightAiChatPane({
                 turn.fallbackNotice?.isFallback ||
                   (turn.plannerSource === "local" && (turn.llmCallsUsed ?? 0) > 0)
               );
-              const isDeterministicFastPath = Boolean(
-                !isFallbackTurn &&
-                  turn.plannerSource === "local" &&
-                  turn.fallbackNotice?.tier === "composable-fallback"
-              );
               const retryPrompt =
                 turn.sourcePrompt ||
                 (turnIdx > 0 && turns[turnIdx - 1]?.role === "user"
@@ -1152,10 +1102,10 @@ export function RightAiChatPane({
                   }`}
                 >
                   <div
-                    className={`max-w-[94%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                    className={`max-w-[94%] rounded-xl px-3 py-2 text-xs leading-relaxed ${
                       turn.role === "user"
-                        ? "rounded-br-md border border-accent/40 bg-[#1a1529] text-zinc-100"
-                        : "rounded-bl-md border border-border bg-surface-1 text-zinc-200 shadow-sm"
+                        ? "rounded-br-sm border border-border bg-surface-2 text-zinc-100"
+                        : "rounded-bl-sm border border-border/80 bg-surface-1 text-zinc-200"
                     }`}
                   >
                     <p className="whitespace-pre-wrap break-words">
@@ -1179,32 +1129,29 @@ export function RightAiChatPane({
                       return (
                         <details
                           data-testid="chat-criteria-summary"
-                          className={`daneon-disclosure mt-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
+                          className={`daneon-disclosure mt-2 rounded-[var(--radius-control)] border-l-2 bg-surface-2/80 px-2.5 py-1.5 text-[11px] ${
                             failCount > 0
-                              ? "border-down/35 bg-down/[0.06]"
-                              : "border-amber-400/35 bg-amber-400/[0.06]"
+                              ? "border-l-down"
+                              : "border-l-amber-400/75"
                           }`}
                         >
                           <summary className="font-medium text-zinc-200">
-                            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
+                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
                               {failCount > 0 && (
-                                <span className="font-semibold text-down">
+                                <span className="inline-flex items-center gap-1.5 font-medium text-down">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-down" aria-hidden="true" />
                                   {t(
-                                    `🔴 ${failCount} rủi ro nghiêm trọng`,
-                                    `🔴 ${failCount} critical ${failCount === 1 ? "risk" : "risks"}`
+                                    `${failCount} rủi ro`,
+                                    `${failCount} ${failCount === 1 ? "risk" : "risks"}`
                                   )}
                                 </span>
                               )}
-                              {failCount > 0 && warnCount > 0 && (
-                                <span aria-hidden="true" className="text-zinc-500">
-                                  ·
-                                </span>
-                              )}
                               {warnCount > 0 && (
-                                <span className="font-semibold text-amber-300">
+                                <span className="inline-flex items-center gap-1.5 font-medium text-amber-300">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
                                   {t(
-                                    `🟡 ${warnCount} lưu ý cần biết`,
-                                    `🟡 ${warnCount} ${warnCount === 1 ? "warning" : "warnings"} to note`
+                                    `${warnCount} lưu ý`,
+                                    `${warnCount} ${warnCount === 1 ? "note" : "notes"}`
                                   )}
                                 </span>
                               )}
@@ -1377,32 +1324,16 @@ export function RightAiChatPane({
 
                     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
                       <span className="font-mono tabular-nums">{turn.timestamp}</span>
-                      {turn.role === "assistant" && turn.plannerSource && (
-                        <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          {!isDeterministicFastPath && (
-                            <span
-                              data-testid="chat-planner-source-badge"
-                              className={`text-[11px] ${
-                                isFallbackTurn ? "font-medium text-amber-300" : "text-zinc-400"
-                              }`}
-                            >
-                              {turn.plannerSource === "llm" && !turn.fallbackNotice?.isFallback
-                                ? "AI"
-                                : isFallbackTurn
-                                  ? turn.fallbackNotice?.tier === "composable-fallback"
-                                    ? t("Dự phòng tổ hợp", "Composable Fallback")
-                                    : t("Dự phòng cục bộ", "Local Fallback")
-                                  : t("Tức thì", "Instant")}
-                            </span>
-                          )}
+                      {turn.role === "assistant" && (
+                        <div className="flex flex-wrap items-center justify-end gap-2">
                           {turn.llmUsage && turn.llmUsage.totalTokens > 0 && (
                             <span
                               data-testid="chat-llm-usage-pill"
                               title={t(
-                                `Ước tính: ${turn.llmUsage.promptTokens.toLocaleString("en-US")} in (${turn.llmUsage.cacheHitTokens.toLocaleString("en-US")} cache hit) · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`,
-                                `Est.: ${turn.llmUsage.promptTokens.toLocaleString("en-US")} in (${turn.llmUsage.cacheHitTokens.toLocaleString("en-US")} cache hit) · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`
+                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`,
+                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`
                               )}
-                              className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-zinc-400"
+                              className="font-mono text-[10.5px] tabular-nums text-zinc-500"
                             >
                               {formatCompactTokens(turn.llmUsage.totalTokens)} tok
                               {turn.llmUsage.cacheHitTokens > 0
@@ -1418,10 +1349,10 @@ export function RightAiChatPane({
                               onClick={() =>
                                 void submitPrompt(retryPrompt, { forceLlmRetry: true })
                               }
-                              className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/10 px-1.5 text-[10.5px] font-medium text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-50"
+                              className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[10.5px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               <RotateCcw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                              <span>{t("Thử lại AI", "Retry AI")}</span>
+                              <span>{t("Thử lại", "Retry")}</span>
                             </button>
                           )}
                         </div>
@@ -1434,14 +1365,14 @@ export function RightAiChatPane({
 
             {/* Live Streaming Tool Trace */}
             {submitting && (
-              <div className="rounded-2xl border border-border bg-surface-1 p-3 text-xs">
+              <div className="rounded-xl border border-border bg-surface-1 p-3 text-xs">
                 <div className="flex items-center gap-2 text-zinc-200">
                   <Loader2
-                    className="h-3.5 w-3.5 animate-spin text-accent"
+                    className="h-3.5 w-3.5 animate-spin text-zinc-400"
                     aria-hidden="true"
                   />
                   <span className="font-medium">
-                    {t("Đang phân tích on-chain...", "Analyzing on-chain...")}
+                    {t("Đang lấy dữ liệu...", "Fetching data...")}
                   </span>
                 </div>
                 {activeTraceSteps.length > 0 && (
@@ -1449,16 +1380,16 @@ export function RightAiChatPane({
                     {activeTraceSteps.map((step) => (
                       <div
                         key={step.id}
-                        className="flex items-center gap-1.5 text-[11px] text-zinc-300"
+                        className="flex items-center gap-1.5 text-[11px] text-zinc-400"
                       >
                         {step.status === "done" ? (
                           <CheckCircle2
-                            className="h-3 w-3 shrink-0 text-accent"
+                            className="h-3 w-3 shrink-0 text-up"
                             aria-hidden="true"
                           />
                         ) : (
                           <Loader2
-                            className="h-3 w-3 shrink-0 animate-spin text-accent"
+                            className="h-3 w-3 shrink-0 animate-spin text-zinc-400"
                             aria-hidden="true"
                           />
                         )}
@@ -1494,7 +1425,7 @@ export function RightAiChatPane({
         }}
         className="shrink-0 border-t border-border bg-surface-0 px-3 py-2"
       >
-        <div className="@container overflow-hidden rounded-xl border border-border bg-surface-1 shadow-[0_6px_20px_rgba(0,0,0,0.4)] transition focus-within:border-accent/50">
+        <div className="@container overflow-hidden rounded-xl border border-border bg-surface-1 transition focus-within:border-border-focus">
           <div className="px-3 py-1.5">
             <textarea
               ref={inputRef}
@@ -1504,17 +1435,17 @@ export function RightAiChatPane({
               onKeyDown={handleComposerKeyDown}
               disabled={submitting}
               placeholder={t(
-                "Bạn muốn mình phân tích gì nào?",
-                "What would you like me to analyze?"
+                "Hỏi về token, LP hoặc chiến lược...",
+                "Ask about a token, LP, or strategy..."
               )}
-              aria-label={t("Nhập câu hỏi hoặc lệnh AI", "Enter AI prompt or slash command")}
+              aria-label={t("Nhập câu hỏi hoặc lệnh", "Enter prompt or command")}
               className="block min-h-[22px] max-h-24 w-full resize-none bg-transparent text-xs leading-5 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:outline-none disabled:opacity-60"
             />
           </div>
 
           <div className="flex items-center justify-between gap-2 border-t border-border/70 bg-surface-0 px-2.5 py-1.5">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-              <span className="inline-flex min-w-0 max-w-[120px] items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+              <span className="inline-flex min-w-0 max-w-[120px] items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-up" aria-hidden="true" />
                 <span className="truncate">{activePairLabel}</span>
               </span>
@@ -1524,23 +1455,20 @@ export function RightAiChatPane({
                 rel="noopener noreferrer"
                 data-testid="coingecko-attribution-link"
                 title={t("Dữ liệu thị trường bởi CoinGecko API", "Market data by CoinGecko API")}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface-1 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:border-border-focus hover:text-zinc-200"
+                className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-zinc-500 transition hover:text-zinc-300"
               >
                 <span>CoinGecko</span>
                 <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               </a>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="hidden font-mono text-[11px] text-zinc-500 @[340px]:inline">
-                Quant AST
-              </span>
+            <div className="flex shrink-0 items-center">
               <button
                 type="submit"
                 disabled={submitting || input.trim().length === 0}
                 title={t("Gửi (Enter)", "Send (Enter)")}
                 aria-label={t("Gửi", "Send")}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-solid text-white transition hover:brightness-110 disabled:bg-surface-3 disabled:text-zinc-500"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition hover:bg-white disabled:bg-surface-3 disabled:text-zinc-500"
               >
                 {submitting ? (
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />

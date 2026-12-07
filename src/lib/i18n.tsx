@@ -19,7 +19,7 @@ export const I18N_STRINGS = {
   builtinLayouts: { vi: "Bố cục có sẵn", en: "Built-in Layouts" },
   dataSources: { vi: "Nguồn dữ liệu", en: "Data Sources" },
   updatedSecondsAgo: { vi: "Cập nhật {s}s trước", en: "Updated {s}s ago" },
-  verifySource: { vi: "Kiểm chứng", en: "Verify" },
+  verifySource: { vi: "Nguồn", en: "Source" },
   retry: { vi: "Thử lại", en: "Retry" },
   loadingData: { vi: "Đang tải dữ liệu...", en: "Loading data..." },
   dataStale: { vi: "Dữ liệu có thể đã cũ", en: "Data may be stale" },
@@ -58,19 +58,19 @@ export interface LanguageContextValue {
 }
 
 export const NODE_KIND_LABELS_I18N: Record<string, { vi: string; en: string }> = {
-  "pool-root": { vi: "Biểu đồ Pool", en: "Chart Card" },
-  "safety-xray": { vi: "Quét Rủi Ro", en: "Safety X-Ray" },
+  "pool-root": { vi: "Biểu đồ", en: "Chart" },
+  "safety-xray": { vi: "Kiểm tra token", en: "Token Check" },
   "jupiter-routing": { vi: "Tuyến Jupiter", en: "Jupiter Route" },
-  "clmm-monte-carlo": { vi: "CLMM Monte Carlo", en: "CLMM Lab" },
-  "rwa-basket": { vi: "Rổ RWA & Vàng", en: "RWA Basket" },
-  "stress-hedge": { vi: "Lá Chắn Sốc Giá", en: "Stress Shield" },
-  "custom-calc": { vi: "Bộ Tính Tùy Biến", en: "Custom Calc" },
-  "genui-app": { vi: "Ứng Dụng AI", en: "AI Micro-App" },
-  "whale-catalyst": { vi: "Cá Voi & Nến Đột Biến", en: "Whale & Catalyst" },
-  "multi-compare": { vi: "So Sánh Đa Token", en: "Multi-Compare" },
+  "clmm-monte-carlo": { vi: "Mô phỏng LP", en: "LP Simulator" },
+  "rwa-basket": { vi: "Rổ RWA", en: "RWA Basket" },
+  "stress-hedge": { vi: "Kịch bản sốc giá", en: "Stress Test" },
+  "custom-calc": { vi: "Bảng tính", en: "Calculator" },
+  "genui-app": { vi: "Mô phỏng", en: "Simulation" },
+  "whale-catalyst": { vi: "Cá voi & Biến động", en: "Whale Activity" },
+  "multi-compare": { vi: "So sánh token", en: "Compare" },
   "new-tab": { vi: "Tab mới", en: "New Tab" },
   portfolio: { vi: "Danh mục", en: "Portfolio" },
-  "execution-flow": { vi: "Luồng thực thi", en: "Execution Flow" },
+  "execution-flow": { vi: "Thực thi", en: "Execution" },
 };
 
 const DEFAULT_CONTEXT: LanguageContextValue = {

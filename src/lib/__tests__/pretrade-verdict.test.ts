@@ -4,6 +4,7 @@ import { materializeActionPlan } from "@/lib/genui/materialize";
 import {
   buildQuickVerdictGenUiSpec,
   buildVerdictChecklistFromEvidence,
+  formatConciseVerdictTitle,
   resolveNodeGenUiApp,
 } from "@/lib/genui/presets";
 import type { GatheredEvidence } from "@/lib/genui/types";
@@ -428,8 +429,8 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     const alert = alerts[0];
     expect(alert.type === "alert" && alert.severity).toBe("danger");
     if (alert.type === "alert") {
-      expect(alert.title).toContain("🔴 NGUY HIỂM");
-      expect(alert.title).toContain("rủi ro nghiêm trọng");
+      expect(alert.title).toContain("Rủi ro cao");
+      expect(alert.title).toContain("cảnh báo");
       expect(alert.title).not.toMatch(/\/100/);
       expect(alert.message).not.toMatch(/\/100/);
     }
@@ -550,7 +551,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
       (w) => w.type === "alert",
     );
     expect(updatedAlert?.type === "alert" && updatedAlert.title).toBe(
-      formatPreTradeVerdictHeadline(updatedMat.verdictChecklist!, true),
+      formatConciseVerdictTitle(updatedMat.verdictChecklist!, true),
     );
   });
 
@@ -956,7 +957,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     const ev = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(bonkPool));
     expect(ev.computed.slippageCostUsd).toBeCloseTo(2.83, 2);
     const alert = spec.widgets.find((w) => w.type === "alert");
-    expect(alert?.type === "alert" && alert.title).toContain("1 lưu ý cần biết");
+    expect(alert?.type === "alert" && alert.title).toBe("Lưu ý · 1 cảnh báo");
     expect(alert?.type === "alert" && alert.message).toContain("0.28%");
     const chart = spec.widgets.find((w) => w.type === "chart");
     expect(chart?.type === "chart" && chart.referenceXLabel).toBe("Cắt lỗ");

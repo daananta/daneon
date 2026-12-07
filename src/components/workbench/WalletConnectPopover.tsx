@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   AlertCircle,
+  ArrowRight,
   Check,
   ChevronDown,
   Copy,
@@ -11,7 +12,6 @@ import {
   Loader2,
   LogOut,
   Search,
-  Sparkles,
   Wallet,
   X,
 } from "lucide-react";
@@ -302,26 +302,26 @@ export function WalletConnectPopover({
           aria-haspopup="dialog"
           className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[11.5px] font-medium transition ${
             wallet
-              ? "border-border-focus bg-accent/10 text-zinc-100 hover:bg-accent/15"
+              ? "border-zinc-700 bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
               : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
           }`}
         >
           {wallet ? (
             <>
-              <Wallet className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+              <Wallet className="h-3.5 w-3.5 shrink-0 text-zinc-300" aria-hidden="true" />
               <span className="font-mono text-[11px] tabular-nums">
                 {shortenSolanaAddress(wallet.address)}
               </span>
               {portfolio && (
-                <span className="hidden rounded bg-surface-1 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-zinc-200 sm:inline">
-                  {formatUsdCompact(portfolio.totalValueUsd)}
+                <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
+                  · {formatUsdCompact(portfolio.totalValueUsd)}
                 </span>
               )}
               <ChevronDown className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
             </>
           ) : (
             <>
-              <Wallet className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+              <Wallet className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
               <span>{t("Kết nối ví", "Connect Wallet")}</span>
             </>
           )}
@@ -339,13 +339,13 @@ export function WalletConnectPopover({
             onOpenChange(false);
             triggerRef.current?.focus();
           }}
-          className="z-[110] mt-1.5 w-[360px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 shadow-2xl outline-none"
+          className="z-[110] mt-1.5 w-[348px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 shadow-2xl outline-none"
         >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-border bg-surface-1 px-3.5 py-2.5">
             <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
-              <Wallet className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-              <span>{t("Ví Solana Mainnet", "Solana Mainnet Wallet")}</span>
+              <Wallet className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+              <span>{t("Kết nối ví", "Connect Wallet")}</span>
             </div>
             <button
               type="button"
@@ -358,10 +358,10 @@ export function WalletConnectPopover({
           </div>
 
           <div className="daneon-scroll max-h-[min(70vh,510px)] space-y-3 overflow-y-auto p-3 text-xs">
-            {/* Section 1: Browser Wallets */}
+            {/* Section 1: Solana Wallets */}
             <section>
-              <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                {t("Ví trình duyệt", "Browser Wallet")}
+              <div className="mb-1.5 text-[11px] font-medium text-zinc-400">
+                {t("Ví Solana", "Solana Wallets")}
               </div>
               {detectedWallets.length > 0 ? (
                 <div className="grid grid-cols-2 gap-1.5">
@@ -374,31 +374,28 @@ export function WalletConnectPopover({
                       className="flex items-center justify-between rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 text-left text-xs font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white disabled:opacity-50"
                     >
                       <span className="truncate">{w.name}</span>
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-up" aria-hidden="true" />
                     </button>
                   ))}
                 </div>
               ) : (
-                <p className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 text-[11px] text-zinc-400">
-                  {t(
-                    "Chưa phát hiện ví trình duyệt — dùng ô soi địa chỉ bên dưới.",
-                    "No browser wallet detected — use Watch Address below."
-                  )}
+                <p className="text-[11.5px] text-zinc-400">
+                  {t("Chưa cài Phantom / Solflare", "Phantom / Solflare not installed")}
                 </p>
               )}
             </section>
 
-            {/* Section 2: Live Solana Mainnet Address Inspector */}
-            <section>
-              <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                {t("Soi địa chỉ ví Mainnet trực tiếp", "Live Mainnet Address Inspector")}
+            {/* Section 2: Watch Address */}
+            <section className="border-t border-border pt-3">
+              <div className="mb-1.5 text-[11px] font-medium text-zinc-400">
+                {t("Theo dõi ví", "Watch address")}
               </div>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void fetchWalletPortfolio(addressInput, {
                     mode: "watch",
-                    walletName: t("Đang theo dõi", "Watch Address"),
+                    walletName: t("Theo dõi", "Watch"),
                     provider: null,
                   });
                 }}
@@ -414,12 +411,12 @@ export function WalletConnectPopover({
                     value={addressInput}
                     onChange={(e) => setAddressInput(e.target.value)}
                     placeholder={t(
-                      "Địa chỉ ví Solana hoặc tên miền .sol...",
-                      "Solana address or .sol domain..."
+                      "Địa chỉ Solana hoặc .sol",
+                      "Solana address or .sol"
                     )}
                     aria-label={t(
-                      "Địa chỉ ví Solana hoặc tên miền .sol cần soi",
-                      "Solana public key or .sol domain to inspect"
+                      "Địa chỉ ví Solana hoặc tên miền .sol",
+                      "Solana address or .sol domain"
                     )}
                     className="w-full rounded-[var(--radius-control)] border border-border bg-surface-1 py-1.5 pl-8 pr-2 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-border-focus focus:outline-none"
                   />
@@ -427,14 +424,14 @@ export function WalletConnectPopover({
                 <button
                   type="submit"
                   disabled={loading || addressInput.trim().length === 0}
-                  className="h-8 shrink-0 rounded-[var(--radius-control)] bg-accent-solid px-2.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:bg-surface-3 disabled:text-zinc-500"
+                  className="h-8 shrink-0 rounded-[var(--radius-control)] bg-zinc-100 px-3 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:bg-surface-3 disabled:text-zinc-500"
                 >
-                  {t("Soi ví", "Inspect")}
+                  {t("Xem", "Watch")}
                 </button>
               </form>
 
-              {/* 1-Click Real Mainnet Demo Watch Wallets */}
-              <div className="mt-2 flex flex-col gap-1.5">
+              {/* Quick sample addresses (flat hairline list) */}
+              <div className="mt-2 divide-y divide-border/70 border-t border-border/70">
                 {DEMO_WATCH_WALLETS.map((demo) => (
                   <button
                     key={demo.address}
@@ -448,10 +445,10 @@ export function WalletConnectPopover({
                         provider: null,
                       });
                     }}
-                    className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-left text-[11px] text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white disabled:opacity-50"
+                    className="flex w-full items-center justify-between gap-2 px-1 py-1.5 text-left text-[11.5px] text-zinc-200 transition hover:bg-surface-3/60 hover:text-white disabled:opacity-50"
                   >
                     <span className="truncate font-medium">{demo.label}</span>
-                    <span className="shrink-0 whitespace-nowrap rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400">
+                    <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-zinc-500">
                       {demo.tag}
                     </span>
                   </button>
@@ -461,12 +458,12 @@ export function WalletConnectPopover({
 
             {/* Loading / Error State */}
             {loading && (
-              <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-border-focus bg-surface-1 px-3 py-2 text-[11px] text-zinc-200">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+              <div className="flex items-center gap-2 border-t border-border pt-2.5 text-[11px] text-zinc-300">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-300" aria-hidden="true" />
                 <span>
                   {t(
-                    `Đang đọc Solana Mainnet RPC & giá ${coingeckoModeLabel}...`,
-                    `Reading Solana Mainnet RPC + ${coingeckoModeLabel} prices...`
+                    `Đang tải số dư (${coingeckoModeLabel})...`,
+                    `Loading balances (${coingeckoModeLabel})...`
                   )}
                 </span>
               </div>
@@ -482,42 +479,43 @@ export function WalletConnectPopover({
               </div>
             )}
 
-            {/* Section 3: Live Holdings Preview */}
+            {/* Section 3: Holdings Preview */}
             {wallet && portfolio && (
-              <section className="space-y-2.5 rounded-[var(--radius-panel)] border border-border bg-surface-1 p-3">
+              <section className="space-y-2.5 border-t border-border pt-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent">
+                      <span className="text-[11px] font-medium text-zinc-400">
                         {wallet.mode === "connected"
                           ? wallet.walletName
-                          : t("Đang theo dõi", "Watch")}
+                          : t("Theo dõi", "Watch")}
                       </span>
+                      <span className="text-zinc-600" aria-hidden="true">·</span>
                       <button
                         type="button"
                         onClick={() => void handleCopyAddress()}
-                        className="inline-flex items-center gap-1 font-mono text-[11px] text-zinc-300 hover:text-white"
+                        className="inline-flex items-center gap-1 font-mono text-[11px] text-zinc-200 hover:text-white"
                         title={wallet.address}
                       >
                         {shortenSolanaAddress(wallet.address)}
                         {copiedAddr ? (
-                          <Check className="h-3 w-3 text-accent" aria-hidden="true" />
+                          <Check className="h-3 w-3 text-up" aria-hidden="true" />
                         ) : (
-                          <Copy className="h-3 w-3" aria-hidden="true" />
+                          <Copy className="h-3 w-3 text-zinc-400" aria-hidden="true" />
                         )}
                       </button>
                       <a
                         href={`https://solscan.io/account/${wallet.address}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="text-zinc-400 hover:text-accent"
+                        className="text-zinc-400 hover:text-zinc-100"
                         aria-label={t("Mở trên Solscan", "Open on Solscan")}
                       >
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />
                       </a>
                     </div>
 
-                    <div className="mt-1.5 flex items-baseline gap-2">
+                    <div className="mt-1 flex items-baseline gap-2">
                       <span className="font-mono text-base font-bold tabular-nums text-white">
                         {formatUsdCompact(portfolio.totalValueUsd)}
                       </span>
@@ -534,45 +532,45 @@ export function WalletConnectPopover({
                     type="button"
                     onClick={() => void handleDisconnect()}
                     title={t("Ngắt kết nối ví", "Disconnect wallet")}
-                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-down/40 hover:bg-down/10 hover:text-red-200"
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-down/40 hover:bg-down/10 hover:text-red-200"
                   >
                     <LogOut className="h-3 w-3" aria-hidden="true" />
                     <span>{t("Ngắt", "Disconnect")}</span>
                   </button>
                 </div>
 
-                {/* Summary Badges */}
-                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
-                  <span className="rounded bg-surface-2 px-1.5 py-0.5 text-zinc-300">
+                {/* Summary metadata line */}
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-zinc-400">
+                  <span>
                     {portfolio.tokenCount} {t("token", "tokens")}
                   </span>
                   {portfolio.token2022Count > 0 && (
-                    <span className="rounded border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 text-amber-200">
-                      {portfolio.token2022Count} Token-2022
+                    <span className="text-amber-300">
+                      · {portfolio.token2022Count} Token-2022
                     </span>
                   )}
-                  <span className="ml-auto truncate text-[11px] text-zinc-400">
+                  <span className="ml-auto truncate text-zinc-500">
                     {portfolio.rpcSource}
                   </span>
                 </div>
 
-                {/* Top 5 Holdings */}
+                {/* Top 5 Holdings (flat hairline rows) */}
                 {portfolio.holdings.length > 0 && (
-                  <div className="space-y-1 border-t border-border pt-2">
+                  <div className="divide-y divide-border/70 border-t border-border">
                     {portfolio.holdings.slice(0, 5).map((h) => (
                       <div
                         key={h.mint}
-                        className="flex items-center justify-between rounded-[var(--radius-control)] bg-surface-2 px-2 py-1.5 font-mono text-[11px] tabular-nums"
+                        className="flex items-center justify-between py-1.5 font-mono text-[11px] tabular-nums"
                       >
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="font-semibold text-zinc-100">{h.symbol}</span>
                           {h.tokenProgram === "token-2022" && (
-                            <span className="rounded bg-amber-400/15 px-1 text-[11px] text-amber-200">
+                            <span className="text-[10.5px] text-amber-300">
                               T22
                             </span>
                           )}
                           <span className="truncate text-zinc-400">
-                            {formatHoldingAmount(h.amount)}
+                            · {formatHoldingAmount(h.amount)}
                           </span>
                         </div>
                         <div className="shrink-0 text-right">
@@ -585,20 +583,14 @@ export function WalletConnectPopover({
                   </div>
                 )}
 
-                {/* Single Brand Accent AI Wallet Surgery CTA */}
                 <button
                   type="button"
                   data-testid="wallet-surgery-live-btn"
                   onClick={handleSimulateClick}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-3 py-2 text-xs font-semibold text-white transition hover:brightness-110"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white"
                 >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {t(
-                      "Kiểm toán & tái cân bằng ví bằng AI",
-                      "Run AI Wallet Audit & Rebalance"
-                    )}
-                  </span>
+                  <span>{t("Kiểm tra & tái cân bằng", "Review & Rebalance")}</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </section>
             )}

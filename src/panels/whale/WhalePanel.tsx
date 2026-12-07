@@ -307,7 +307,7 @@ function SpikeCandlestickChart({
                     x2={x}
                     y1={y + 8}
                     y2={barY}
-                    stroke={active ? "#8b7cf6" : pinColor}
+                    stroke={active ? "#e4e4e7" : pinColor}
                     strokeWidth={active ? 1.8 : 1.1}
                     strokeDasharray="2 2"
                   />
@@ -315,7 +315,7 @@ function SpikeCandlestickChart({
                     cx={x}
                     cy={y}
                     r={active ? 10 : 8.5}
-                    fill={active ? "#6d5ce7" : "#1b171e"}
+                    fill={active ? "#27272a" : "#18181c"}
                     stroke={active ? "#f4f4f5" : pinColor}
                     strokeWidth={active ? 1.8 : 1.4}
                   />

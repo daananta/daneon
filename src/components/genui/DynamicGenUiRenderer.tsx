@@ -78,13 +78,13 @@ export interface DynamicGenUiRendererProps {
   rightFooter?: React.ReactNode;
 }
 
-// Strictly aligned with DaNeon Mẫu 1 Obsidian palette with high-contrast distinct series/breakdown hues
+// Neutral obsidian/graphite terminal palette with crisp semantic hues (zero purple slop)
 const COLOR_HEX: Record<GenUiColor, string> = {
   sky: "#38bdf8",
   emerald: "#34d399",
   rose: "#f87171",
   amber: "#f59e0b",
-  violet: "#8b7cf6",
+  violet: "#94a3b8",
 };
 
 const COLOR_BAR_CLASS: Record<GenUiColor, string> = {
@@ -92,7 +92,7 @@ const COLOR_BAR_CLASS: Record<GenUiColor, string> = {
   emerald: "bg-up",
   rose: "bg-down",
   amber: "bg-amber-400",
-  violet: "bg-accent",
+  violet: "bg-zinc-400",
 };
 
 function toneTextClass(tone: GenUiTone): string {
@@ -409,14 +409,14 @@ function GenUiInputControl({
               }}
               className={`inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 font-mono text-[11px] font-semibold tabular-nums transition-colors ${
                 pctInputOpen
-                  ? "border-accent-solid/60 bg-accent-solid/12 text-zinc-50"
-                  : "border-border bg-surface-2 text-zinc-50 hover:border-border-focus"
+                  ? "border-zinc-500 bg-surface-3 text-zinc-50"
+                  : "border-border bg-surface-2 text-zinc-50 hover:border-zinc-600"
               }`}
             >
               <span>{formatInputReadout(value, input.unit)}</span>
               <ChevronDown
                 className={`h-3 w-3 shrink-0 transition-transform duration-150 ${
-                  pctInputOpen ? "rotate-180 text-accent" : "text-zinc-400"
+                  pctInputOpen ? "rotate-180 text-zinc-200" : "text-zinc-400"
                 }`}
                 aria-hidden="true"
               />
@@ -424,7 +424,7 @@ function GenUiInputControl({
           ) : (
             <div
               title={`${formatInputReadout(input.min, input.unit)} – ${formatInputReadout(input.max, input.unit)}`}
-              className="inline-flex h-6 shrink-0 items-center rounded-[3px] border border-border bg-surface-0 px-1.5 transition-colors hover:border-border-focus/70 focus-within:border-border-focus focus-within:ring-1 focus-within:ring-accent/40"
+              className="inline-flex h-6 shrink-0 items-center rounded-[3px] border border-border bg-surface-0 px-1.5 transition-colors hover:border-zinc-600 focus-within:border-zinc-400"
             >
               {input.unit === "$" && (
                 <span
@@ -537,7 +537,7 @@ function GenUiInputControl({
           <div
             id={pctPanelId}
             onClick={(e) => e.stopPropagation()}
-            className="mt-0.5 flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-accent-solid/45 bg-surface-0 px-2 transition-colors focus-within:border-border-focus focus-within:ring-1 focus-within:ring-accent/40"
+            className="mt-0.5 flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border border-zinc-600 bg-surface-0 px-2 transition-colors focus-within:border-zinc-400"
           >
             <input
               ref={pctInputRef}
@@ -616,7 +616,7 @@ function GenUiInputControl({
             />
             <span
               aria-hidden="true"
-              className="shrink-0 font-mono text-[11px] font-semibold text-accent"
+              className="shrink-0 font-mono text-[11px] font-semibold text-zinc-400"
             >
               %
             </span>
@@ -642,12 +642,21 @@ function AlertBanner({
   if (!alert.active) return null;
   const styles =
     alert.severity === "danger"
-      ? "border-down/35 bg-down/10 text-red-200"
+      ? "border-l-2 border-l-down bg-surface-2/80 text-zinc-200"
       : alert.severity === "warning"
-        ? "border-amber-400/35 bg-amber-400/10 text-amber-200"
+        ? "border-l-2 border-l-amber-400/70 bg-surface-2/80 text-zinc-200"
         : alert.severity === "ok"
-          ? "border-up/35 bg-up/10 text-green-200"
-          : "border-border-focus bg-surface-2 text-zinc-200";
+          ? "border-l-2 border-l-up/70 bg-surface-2/80 text-zinc-200"
+          : "border-l-2 border-l-zinc-500 bg-surface-2/80 text-zinc-200";
+
+  const iconTone =
+    alert.severity === "danger"
+      ? "text-down"
+      : alert.severity === "warning"
+        ? "text-amber-400"
+        : alert.severity === "ok"
+          ? "text-up"
+          : "text-zinc-400";
 
   const Icon =
     alert.severity === "danger"
@@ -664,11 +673,11 @@ function AlertBanner({
     <div
       className={`flex items-start gap-2 border-b border-border px-3.5 ${compact ? "py-1.5" : "py-2"} ${styles}`}
     >
-      <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <Icon className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${iconTone}`} aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span
-            className={`text-xs font-semibold ${
+            className={`text-xs font-medium text-zinc-100 ${
               compact ? "truncate" : "leading-snug"
             }`}
           >
@@ -677,13 +686,13 @@ function AlertBanner({
           {alert.metricFormatted &&
             (alert.metricValue === undefined ||
               Math.abs(alert.metricValue) >= 0.005) && (
-              <span className="shrink-0 rounded-[var(--radius-control)] bg-surface-0/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums">
+              <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-zinc-300">
                 {alert.metricFormatted}
               </span>
             )}
         </div>
         <p
-          className={`mt-0.5 text-[11px] leading-snug opacity-90 ${
+          className={`mt-0.5 text-[11px] leading-snug text-zinc-400 ${
             compact ? "line-clamp-1" : ""
           }`}
         >
@@ -838,8 +847,8 @@ function ExpandedChartWidgetView({
   };
 
   const commonAxisProps = {
-    tick: { fill: "#8b828d", fontSize: 11 },
-    axisLine: { stroke: "#2b232d" },
+    tick: { fill: "#71717a", fontSize: 11 },
+    axisLine: { stroke: "#23232a" },
     tickLine: false,
   };
 
@@ -870,7 +879,7 @@ function ExpandedChartWidgetView({
       <text
         x={xNum}
         y={yNum + 11}
-        fill="#8b828d"
+        fill="#71717a"
         fontSize={11}
         textAnchor={isLast ? "end" : "middle"}
       >
@@ -880,8 +889,8 @@ function ExpandedChartWidgetView({
   };
 
   const tooltipContentStyle = {
-    backgroundColor: "#1b171e",
-    border: "1px solid #2b232d",
+    backgroundColor: "#18181c",
+    border: "1px solid #23232a",
     borderRadius: 4,
     fontSize: 11,
   };
@@ -903,8 +912,10 @@ function ExpandedChartWidgetView({
             </span>
           ))}
           {hasRef && chart.referenceXLabel && (
-            <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-200">
-              {chart.referenceXLabel}:{" "}
+            <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+              {chart.referenceXLabel === "Mức sốc"
+                ? "Kịch bản"
+                : chart.referenceXLabel}{" "}
               {formatDisplayValue(chart.referenceX!, chart.xFormat)}
             </span>
           )}
@@ -965,7 +976,7 @@ function ExpandedChartWidgetView({
                 dataKey="x"
                 type="number"
                 domain={[chart.xMin, chart.xMax]}
-                axisLine={{ stroke: "#2b232d" }}
+                axisLine={{ stroke: "#23232a" }}
                 tickLine={false}
                 tick={renderNumericXAxisTick}
               />
@@ -995,7 +1006,7 @@ function ExpandedChartWidgetView({
               {hasRef && (
                 <ReferenceLine
                   x={chart.referenceX}
-                  stroke="#8b828d"
+                  stroke="#71717a"
                   strokeDasharray="4 3"
                   label={
                     chart.referenceXLabel
@@ -1058,7 +1069,7 @@ function ExpandedChartWidgetView({
                 dataKey="x"
                 type="number"
                 domain={[chart.xMin, chart.xMax]}
-                axisLine={{ stroke: "#2b232d" }}
+                axisLine={{ stroke: "#23232a" }}
                 tickLine={false}
                 tick={renderNumericXAxisTick}
               />
@@ -1088,7 +1099,7 @@ function ExpandedChartWidgetView({
               {hasRef && (
                 <ReferenceLine
                   x={chart.referenceX}
-                  stroke="#8b828d"
+                  stroke="#71717a"
                   strokeDasharray="4 3"
                   label={
                     chart.referenceXLabel
@@ -1203,8 +1214,8 @@ function ScenarioTableView({
                   key={`${row.rowValue}_${idx}`}
                   className={`transition-colors ${
                     isSpotBaseline
-                      ? "bg-accent-solid/[0.11] hover:bg-accent-solid/[0.15]"
-                      : "hover:bg-surface-2/60"
+                      ? "bg-surface-2/80 hover:bg-surface-2"
+                      : "hover:bg-surface-2/50"
                   }`}
                 >
                   <th
@@ -1219,7 +1230,7 @@ function ScenarioTableView({
                       ? formatTokenPrice(row.rowValue)
                       : row.rowLabelFormatted}
                     {isSpotBaseline && !/spot/i.test(row.rowLabelFormatted) && (
-                      <span className="ml-1.5 font-sans text-[10px] font-medium text-accent">
+                      <span className="ml-1.5 font-sans text-[10px] font-medium text-zinc-400">
                         (Spot)
                       </span>
                     )}
@@ -1428,8 +1439,8 @@ function HistoricalBacktestWidgetView({
         : "text-zinc-100";
 
   const tooltipContentStyle = {
-    backgroundColor: "#1b171e",
-    border: "1px solid #2b232d",
+    backgroundColor: "#18181c",
+    border: "1px solid #23232a",
     borderRadius: 4,
     fontSize: 11,
   };
@@ -1486,28 +1497,30 @@ function HistoricalBacktestWidgetView({
     >
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <TrendingUp className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+          <TrendingUp className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
           <span className="truncate text-xs font-semibold text-zinc-100">
             {backtest.title}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          <span className="inline-flex items-center gap-1 text-zinc-300">
-            <span className="h-2 w-2 rounded-full bg-up" />
+        <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+          <span className="inline-flex items-center gap-1.5 text-zinc-300">
+            <span className="h-[2px] w-2.5 rounded-full bg-up" />
             {backtest.strategyLabel}
           </span>
-          <span className="inline-flex items-center gap-1 text-zinc-400">
-            <span className="h-2 w-2 rounded-full bg-accent" />
+          <span className="inline-flex items-center gap-1.5 text-zinc-400">
+            <span className="h-[2px] w-2.5 rounded-full bg-zinc-400" />
             {backtest.benchmarkLabel}
           </span>
           <span
-            className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[10.5px] ${
-              backtest.isSyntheticFallback
-                ? "border-amber-400/40 bg-amber-400/15 text-amber-200"
-                : "border-border bg-surface-2 text-zinc-300"
+            className={`font-mono text-[11px] tabular-nums ${
+              backtest.isSyntheticFallback ? "text-amber-300" : "text-zinc-500"
             }`}
           >
-            {backtest.source} · {backtest.daysCount}d
+            {backtest.isSyntheticFallback
+              ? `${backtest.source} · ${backtest.daysCount}${t(" ngày", "d")}`
+              : /coingecko/i.test(backtest.source)
+                ? `CoinGecko · ${backtest.daysCount} ${t("ngày", "d")}`
+                : `${backtest.source} · ${backtest.daysCount} ${t("ngày", "d")}`}
           </span>
         </div>
       </div>
@@ -1516,10 +1529,10 @@ function HistoricalBacktestWidgetView({
         <div
           role="alert"
           data-testid="backtest-synthetic-warning"
-          className="mb-2.5 flex items-start gap-1.5 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/10 px-2.5 py-1.5 text-[11px] leading-snug text-amber-200"
+          className="mb-2.5 flex items-start gap-1.5 border-l-2 border-l-amber-400/70 bg-surface-2/80 px-2.5 py-1.5 text-[11px] leading-snug text-zinc-300"
         >
           <AlertTriangle
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300"
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400"
             aria-hidden="true"
           />
           <span>
@@ -1535,7 +1548,7 @@ function HistoricalBacktestWidgetView({
       <div className="mb-3 grid grid-cols-2 divide-y divide-border border border-border bg-surface-0/60 @xl:grid-cols-4 @xl:divide-x @xl:divide-y-0">
         <div className="px-3 py-2">
           <div className="truncate text-[10.5px] text-zinc-400">{inRangeLabel}</div>
-          <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-accent">
+          <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-zinc-100">
             {backtest.inRangePct.toFixed(1)}%
           </div>
           <div className="text-[10.5px] font-mono tabular-nums text-zinc-500">
@@ -1609,21 +1622,21 @@ function HistoricalBacktestWidgetView({
                 <stop offset="95%" stopColor="#34d399" stopOpacity={0.02} />
               </linearGradient>
               <linearGradient id={`bt_bench_${safeId}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#7c6ef0" stopOpacity={0.16} />
-                <stop offset="95%" stopColor="#7c6ef0" stopOpacity={0.01} />
+                <stop offset="5%" stopColor="#a1a1aa" stopOpacity={0.14} />
+                <stop offset="95%" stopColor="#a1a1aa" stopOpacity={0.01} />
               </linearGradient>
             </defs>
-            <CartesianGrid stroke="#2b232d" strokeDasharray="3 3" />
+            <CartesianGrid stroke="#23232a" strokeDasharray="3 3" />
             <XAxis
               dataKey="d"
-              tick={{ fill: "#8b828d", fontSize: 11 }}
-              axisLine={{ stroke: "#2b232d" }}
+              tick={{ fill: "#71717a", fontSize: 11 }}
+              axisLine={{ stroke: "#23232a" }}
               tickLine={false}
               minTickGap={24}
             />
             <YAxis
-              tick={{ fill: "#8b828d", fontSize: 11 }}
-              axisLine={{ stroke: "#2b232d" }}
+              tick={{ fill: "#71717a", fontSize: 11 }}
+              axisLine={{ stroke: "#23232a" }}
               tickLine={false}
               width={66}
               domain={["auto", "auto"]}
@@ -1645,7 +1658,7 @@ function HistoricalBacktestWidgetView({
                   | undefined;
                 const pxStr =
                   pt?.price !== undefined
-                    ? ` · ${backtest.symbol} $${pt.price.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
+                    ? ` · ${backtest.symbol} ${formatDisplayValue(pt.price, "price")}`
                     : "";
                 return `${String(label ?? "")}${pxStr}`;
               }}
@@ -1654,7 +1667,7 @@ function HistoricalBacktestWidgetView({
               type="monotone"
               dataKey="benchmarkUsd"
               name="benchmarkUsd"
-              stroke="#7c6ef0"
+              stroke="#a1a1aa"
               strokeWidth={1.6}
               strokeDasharray="4 3"
               fill={`url(#bt_bench_${safeId})`}
@@ -1837,7 +1850,7 @@ function StrategyCardsWidgetView({
                     }}
                     className={`inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                       isSelected
-                        ? "border-up bg-up text-[#0b090e] hover:brightness-105"
+                        ? "border-up bg-up text-[#09090b] hover:brightness-105"
                         : "border-border bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
                     }`}
                   >
@@ -2233,7 +2246,7 @@ export function MathVerifiedPopoverBadge({
               {audit.repairs && audit.repairs.length > 0 && (
                 <div
                   data-testid="math-audit-repairs"
-                  className="mt-2 rounded-[var(--radius-control)] border border-accent-solid/35 bg-accent-solid/12 p-2 text-[11px] text-zinc-200"
+                  className="mt-2 rounded-[var(--radius-control)] border border-border bg-surface-1 p-2 text-[11px] text-zinc-200"
                 >
                   <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-accent">
                     {t("Điều chỉnh tự động bởi Harness", "Harness Auto-Repairs")}
@@ -2629,15 +2642,10 @@ export function DynamicGenUiRenderer({
                 kpi.format === "price"
                   ? formatDisplayValue(kpi.value, "price")
                   : kpi.formatted;
-              const resolvedSubtitle =
-                kpi.subtitle ??
-                (/health\s*factor/i.test(kpi.label)
-                  ? t("An toàn > 1.5", "Safe > 1.5")
-                  : undefined);
               return (
                 <div
                   key={kpi.label}
-                  className={`flex min-w-0 flex-col justify-between px-3.5 py-1.5 ${
+                  className={`flex min-w-0 flex-col justify-between px-3.5 py-2 ${
                     isTrailingOrphanIn2Col ? "col-span-2 @[720px]:col-span-1" : ""
                   }`}
                 >
@@ -2651,9 +2659,9 @@ export function DynamicGenUiRenderer({
                   >
                     {formattedKpi}
                   </div>
-                  {resolvedSubtitle && (
+                  {kpi.subtitle && (
                     <div className="mt-0.5 truncate text-[10.5px] leading-snug text-[var(--ink-muted)]">
-                      {resolvedSubtitle}
+                      {kpi.subtitle}
                     </div>
                   )}
                 </div>
@@ -2890,7 +2898,7 @@ export function DynamicGenUiRenderer({
           <div className="sticky top-0 z-10 flex h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-1 px-3">
             <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[10.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
               <SlidersHorizontal
-                className="h-3 w-3 shrink-0 text-accent"
+                className="h-3 w-3 shrink-0 text-zinc-400"
                 aria-hidden="true"
               />
               <span className="truncate">
@@ -2907,7 +2915,7 @@ export function DynamicGenUiRenderer({
                   aria-label={t("Công thức toán", "Formulas")}
                   className={`relative flex h-5 w-5 items-center justify-center rounded-[3px] border transition-colors ${
                     formulaAuditOpen
-                      ? "border-border-focus bg-surface-3 text-accent"
+                      ? "border-zinc-600 bg-surface-3 text-zinc-100"
                       : "border-transparent text-zinc-400 hover:border-border hover:bg-surface-2 hover:text-zinc-100"
                   }`}
                 >
@@ -2939,10 +2947,10 @@ export function DynamicGenUiRenderer({
             <div
               role="status"
               data-testid="genui-weight-norm-notice"
-              className="flex shrink-0 items-start gap-1.5 border-b border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-[10.5px] leading-snug text-amber-200"
+              className="flex shrink-0 items-start gap-1.5 border-b border-border border-l-2 border-l-amber-400/70 bg-surface-2/80 px-3 py-1.5 text-[10.5px] leading-snug text-zinc-300"
             >
               <AlertTriangle
-                className="mt-0.5 h-3 w-3 shrink-0 text-amber-300"
+                className="mt-0.5 h-3 w-3 shrink-0 text-amber-400"
                 aria-hidden="true"
               />
               <span>
@@ -2989,18 +2997,18 @@ export function DynamicGenUiRenderer({
                 <div
                   role="status"
                   data-testid="semantic-mismatch-banner"
-                  className="flex shrink-0 items-start gap-2 border-b border-amber-400/35 bg-amber-400/10 px-3.5 py-2 text-[11px] leading-snug text-amber-200"
+                  className="flex shrink-0 items-start gap-2 border-b border-border border-l-2 border-l-amber-400/70 bg-surface-2/80 px-3.5 py-2 text-[11px] leading-snug text-zinc-300"
                 >
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
                   <div className="min-w-0 flex-1">
-                    <span className="font-semibold">
+                    <span className="font-medium text-zinc-100">
                       {t(
                         "Mô hình dự phòng chưa khớp đầy đủ đề bài",
                         "Fallback model does not fully match your prompt"
                       )}
                     </span>
                     {spec.mathAudit.semanticFidelity.missingProtocols.length > 0 && (
-                      <span className="ml-1.5 font-mono text-[10.5px] text-amber-100">
+                      <span className="ml-1.5 font-mono text-[10.5px] text-zinc-400">
                         ({t("Thiếu:", "Missing:")}{" "}
                         {spec.mathAudit.semanticFidelity.missingProtocols.join(", ")})
                       </span>

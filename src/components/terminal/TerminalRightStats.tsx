@@ -1109,7 +1109,7 @@ export function TerminalRightStats({
             >
               <Route
                 className={`h-3 w-3 shrink-0 ${
-                  activeRailTab === "swap" ? "text-accent" : "text-zinc-500"
+                  activeRailTab === "swap" ? "text-zinc-100" : "text-zinc-500"
                 }`}
                 aria-hidden="true"
               />
@@ -1129,7 +1129,7 @@ export function TerminalRightStats({
             >
               <Wallet
                 className={`h-3 w-3 shrink-0 ${
-                  activeRailTab === "wallet" ? "text-accent" : "text-zinc-500"
+                  activeRailTab === "wallet" ? "text-zinc-100" : "text-zinc-500"
                 }`}
                 aria-hidden="true"
               />
@@ -1144,7 +1144,7 @@ export function TerminalRightStats({
           {activeRailTab === "swap" &&
             (isQuoteFetching || detailLoading || intelLoading) && (
               <Loader2
-                className="h-3 w-3 shrink-0 animate-spin text-accent"
+                className="h-3 w-3 shrink-0 animate-spin text-zinc-400"
                 aria-hidden="true"
               />
             )}
@@ -1383,27 +1383,27 @@ export function TerminalRightStats({
             ) : walletPortfolio ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
-                    {t("Tài sản ví", "Wallet Holdings")}
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    {t("Tài sản", "Holdings")}
                   </span>
                   {onOpenPortfolioTab && (
                     <button
                       type="button"
                       data-testid="sidebar-open-portfolio-btn"
                       onClick={onOpenPortfolioTab}
-                      className="nodrag nopan inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-accent transition-colors hover:text-zinc-100"
+                      className="nodrag nopan inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-zinc-300 transition-colors hover:text-zinc-100"
                     >
                       <span>{t("Danh mục", "Portfolio")} →</span>
                     </button>
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+                <div className="grid grid-cols-2 divide-x divide-border border-y border-border py-2.5">
+                  <div className="pr-3">
                     <div className="text-[11px] text-zinc-400">
                       {t("Tổng tài sản", "Total Equity")}
                     </div>
-                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-zinc-50">
+                    <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-zinc-50">
                       $
                       {walletPortfolio.totalValueUsd.toLocaleString("en-US", {
                         minimumFractionDigits: 2,
@@ -1411,9 +1411,9 @@ export function TerminalRightStats({
                       })}
                     </div>
                   </div>
-                  <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+                  <div className="pl-3">
                     <div className="text-[11px] text-zinc-400">SOL</div>
-                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-zinc-100">
+                    <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-zinc-100">
                       {walletPortfolio.solBalance.toLocaleString("en-US", {
                         maximumFractionDigits: 3,
                       })}{" "}
@@ -1423,11 +1423,11 @@ export function TerminalRightStats({
                 </div>
 
                 {realWalletHoldings.length > 0 && (
-                  <div className="divide-y divide-border/70 rounded-[var(--radius-control)] border border-border bg-surface-0">
+                  <div className="divide-y divide-border/70">
                     {realWalletHoldings.slice(0, 8).map((h) => (
                       <div
                         key={h.mint}
-                        className="flex items-center justify-between gap-2 px-2.5 py-2 text-xs"
+                        className="flex items-center justify-between gap-2 py-2 text-xs"
                       >
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate font-semibold text-zinc-100">
@@ -1453,19 +1453,16 @@ export function TerminalRightStats({
                 )}
               </div>
             ) : (
-              <div className="space-y-2.5 rounded-[var(--radius-control)] border border-border bg-surface-0 p-3 text-center">
+              <div className="space-y-3 py-4 text-center">
                 <p className="text-xs text-zinc-400">
-                  {t(
-                    "Chưa kết nối ví Solana Mainnet.",
-                    "No Solana Mainnet wallet connected yet.",
-                  )}
+                  {t("Chưa kết nối ví Solana.", "No Solana wallet connected.")}
                 </p>
                 <div className="flex flex-col gap-1.5">
                   {onOpenWalletConnect && (
                     <button
                       type="button"
                       onClick={onOpenWalletConnect}
-                      className="nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-accent-solid px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:brightness-110"
+                      className="nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white"
                     >
                       <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{t("Kết nối ví", "Connect Wallet")}</span>
@@ -1479,10 +1476,10 @@ export function TerminalRightStats({
                       className="nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-2"
                     >
                       <PieChart
-                        className="h-3.5 w-3.5 text-accent"
+                        className="h-3.5 w-3.5 text-zinc-400"
                         aria-hidden="true"
                       />
-                      <span>{t("Mở tab Danh mục", "Open Portfolio Tab")}</span>
+                      <span>{t("Danh mục", "Portfolio")}</span>
                     </button>
                   )}
                 </div>

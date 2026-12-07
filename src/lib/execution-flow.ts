@@ -502,12 +502,10 @@ export function buildExecutionFlowFromGenUi(params: {
         stepNumber: nextNum++,
         protocol: "solana-audit",
         actionKind: "audit",
-        titleVi: `Kiểm toán an toàn on-chain ${primarySym}`,
-        titleEn: `On-Chain Safety Audit (${primarySym})`,
-        subtitleVi:
-          "Xác minh 6 tiêu chí Solana RPC: Mint/Freeze, Token-2022, Top-10, thanh khoản & trượt giá thực Jupiter",
-        subtitleEn:
-          "6-criteria Solana RPC check: Mint/Freeze, Token-2022, Top-10 concentration, liquidity & live Jupiter impact",
+        titleVi: `Kiểm tra ${primarySym}`,
+        titleEn: `Verify ${primarySym}`,
+        subtitleVi: "Mint/Freeze · Top-10 · Thanh khoản",
+        subtitleEn: "Mint/Freeze · Top-10 · Liquidity",
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: primaryMint,
@@ -597,16 +595,16 @@ export function buildExecutionFlowFromGenUi(params: {
       );
       const fallbackSubtitleVi =
         actionKind === "hold"
-          ? `Giữ nguyên ${outSym} làm đệm thanh khoản phòng thủ (không hoán đổi)`
+          ? `Giữ ${outSym} làm dự phòng`
           : actionKind === "lp-deposit"
-            ? `Nạp thanh khoản 2 tài sản ${lpBaseSym} + ${secondaryInputSymbol ?? "USDC"} theo đúng khung giá V3`
-            : `Đồng bộ trực tiếp theo thanh trượt Micro-App`;
+            ? `Nạp cặp ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
+            : "Đồng bộ theo thông số";
       const fallbackSubtitleEn =
         actionKind === "hold"
-          ? `Hold ${outSym} as defensive cash buffer (no swap required)`
+          ? `Hold ${outSym} reserve`
           : actionKind === "lp-deposit"
-            ? `Deposit 2-asset ${lpBaseSym} + ${secondaryInputSymbol ?? "USDC"} liquidity at exact V3 bounds`
-            : `Live-synced directly from Micro-App sliders`;
+            ? `Add ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} LP`
+            : "Synced to parameters";
 
       ssotSteps.push({
         id: rawStep.id,
@@ -863,12 +861,10 @@ export function buildExecutionFlowFromGenUi(params: {
     stepNumber: 1,
     protocol: "solana-audit",
     actionKind: "audit",
-    titleVi: `Kiểm toán an toàn on-chain ${auditSymbol}`,
-    titleEn: `On-Chain Safety Audit (${auditSymbol})`,
-    subtitleVi:
-      "Xác minh 6 tiêu chí Solana RPC: Mint/Freeze, Token-2022, Top-10, thanh khoản & trượt giá thực Jupiter",
-    subtitleEn:
-      "6-criteria Solana RPC check: Mint/Freeze, Token-2022, Top-10 concentration, liquidity & live Jupiter impact",
+    titleVi: `Kiểm tra ${auditSymbol}`,
+    titleEn: `Verify ${auditSymbol}`,
+    subtitleVi: "Mint/Freeze · Top-10 · Thanh khoản",
+    subtitleEn: "Mint/Freeze · Top-10 · Liquidity",
     inputMint: USDC_MINT,
     inputSymbol: "USDC",
     outputMint: auditMint,
@@ -1146,12 +1142,10 @@ export function buildExecutionFlowFromGenUi(params: {
       stepNumber: 2,
       protocol: "jito",
       actionKind: "stake",
-      titleVi: "Swap / Stake USDC → JitoSOL qua Jito Stake Pool",
-      titleEn: "Swap / Stake USDC → JitoSOL via Jito Stake Pool",
-      subtitleVi:
-        "Xác minh Jito Stake Pool trên Solana Mainnet và mô phỏng tuyến đổi USDC → JitoSOL",
-      subtitleEn:
-        "Verify Jito Stake Pool Mainnet program and simulate live USDC → JitoSOL conversion",
+      titleVi: "Stake USDC → JitoSOL",
+      titleEn: "Stake USDC → JitoSOL",
+      subtitleVi: "Stake SOL → jitoSOL trên Jito",
+      subtitleEn: "Stake SOL → jitoSOL on Jito",
       inputMint: USDC_MINT,
       inputSymbol: "USDC",
       outputMint: JITOSOL_SOLANA_MINT,
@@ -1202,10 +1196,10 @@ export function buildExecutionFlowFromGenUi(params: {
         protocol: "jupiter",
         actionKind: "buy",
         fundingSource: "wallet",
-        titleVi: `Mua tài sản thế chấp ${collateralSym} qua Jupiter v6`,
-        titleEn: `Acquire ${collateralSym} Collateral via Jupiter v6`,
-        subtitleVi: `Mô phỏng swap USDC → ${collateralSym} trên Solana Mainnet cho phần vốn thế chấp`,
-        subtitleEn: `Simulate Mainnet USDC → ${collateralSym} swap for lending collateral`,
+        titleVi: `Mua ${collateralSym} qua Jupiter`,
+        titleEn: `Swap USDC → ${collateralSym}`,
+        subtitleVi: `Đổi USDC → ${collateralSym} qua Jupiter`,
+        subtitleEn: `Swap USDC → ${collateralSym} via Jupiter`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: collateralMint,
@@ -1223,10 +1217,10 @@ export function buildExecutionFlowFromGenUi(params: {
         actionKind: "kamino-collateral",
         fundingSource: "prior-step",
         dependsOnStepId: "step_2_jupiter_collateral",
-        titleVi: `Thế chấp ${collateralSym} & vay USDC trên Kamino Lend`,
-        titleEn: `Collateralize ${collateralSym} & Borrow USDC on Kamino Lend`,
-        subtitleVi: `Xác minh program KLend trên Mainnet cho lệnh thế chấp ${collateralSym} → vay USDC (ngưỡng thanh lý 80%)`,
-        subtitleEn: `Verify Kamino KLend Mainnet program for ${collateralSym} collateral → USDC borrow (80% liq. threshold)`,
+        titleVi: `Thế chấp ${collateralSym} · Vay USDC`,
+        titleEn: `Supply ${collateralSym} · Borrow USDC`,
+        subtitleVi: `Thế chấp ${collateralSym} · Vay USDC trên Kamino`,
+        subtitleEn: `Supply ${collateralSym} · Borrow USDC on Kamino`,
         inputMint: collateralMint,
         inputSymbol: collateralSym,
         outputMint: USDC_MINT,
@@ -1457,10 +1451,10 @@ export function buildExecutionFlowFromGenUi(params: {
         stepNumber: 2,
         protocol: "jupiter",
         actionKind: "buy",
-        titleVi: `Mua Spot ${baseSymbol} qua Jupiter v6`,
-        titleEn: `Swap Spot ${baseSymbol} via Jupiter v6`,
-        subtitleVi: `Nhánh giữ Spot USDC → ${baseSymbol} đồng bộ theo thanh trượt tỷ trọng`,
-        subtitleEn: `Spot USDC → ${baseSymbol} leg synced to Micro-App weight sliders`,
+        titleVi: `Mua Spot ${baseSymbol}`,
+        titleEn: `Buy Spot ${baseSymbol}`,
+        subtitleVi: `Đổi USDC → ${baseSymbol} qua Jupiter`,
+        subtitleEn: `Swap USDC → ${baseSymbol} via Jupiter`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
@@ -1477,10 +1471,10 @@ export function buildExecutionFlowFromGenUi(params: {
         protocol: "jupiter",
         actionKind: "buy",
         feedsLpStepId: "step_4_clmm_lp",
-        titleVi: `Đổi phần ${baseSymbol} chuẩn bị nạp LP V3`,
-        titleEn: `Swap ${baseSymbol} Base Leg for V3 LP`,
-        subtitleVi: `Đổi đúng lượng ${baseSymbol} theo tỷ lệ V3 [Pa, Pb]; phần USDC còn lại ghép cặp vào LP`,
-        subtitleEn: `Acquire exact V3 ${baseSymbol} leg for [Pa, Pb]; keep paired USDC for LP deposit`,
+        titleVi: `Đổi USDC → ${baseSymbol} (LP V3)`,
+        titleEn: `Swap USDC → ${baseSymbol} (V3 LP)`,
+        subtitleVi: `Đổi USDC → ${baseSymbol} qua Jupiter`,
+        subtitleEn: `Swap USDC → ${baseSymbol} via Jupiter`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
@@ -1496,10 +1490,10 @@ export function buildExecutionFlowFromGenUi(params: {
         stepNumber: 4,
         protocol: lpProtocol,
         actionKind: "lp-deposit",
-        titleVi: `Mở vị thế CLMM LP ${baseSymbol}/USDC trên ${lpProtoDisplay.label}`,
-        titleEn: `Open ${baseSymbol}/USDC CLMM LP on ${lpProtoDisplay.label}`,
-        subtitleVi: `Xác minh pool on-chain và nạp cặp ${baseSymbol} + USDC theo tỷ lệ V3`,
-        subtitleEn: `Verify pool on-chain and deposit paired ${baseSymbol} + USDC at exact V3 ratio`,
+        titleVi: `Nạp LP ${baseSymbol}/USDC`,
+        titleEn: `Deposit ${baseSymbol}/USDC LP`,
+        subtitleVi: `Nạp cặp ${baseSymbol}/USDC trên ${lpProtoDisplay.label}`,
+        subtitleEn: `Add ${baseSymbol}/USDC LP on ${lpProtoDisplay.label}`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
@@ -1568,10 +1562,10 @@ export function buildExecutionFlowFromGenUi(params: {
         protocol: "jupiter",
         actionKind: "buy",
         feedsLpStepId: "step_3_clmm_deposit",
-        titleVi: `Đổi phần ${baseSymbol} chuẩn bị nạp LP (tỷ lệ V3)`,
-        titleEn: `Swap ${baseSymbol} Base Leg for LP (Exact V3 Split)`,
-        subtitleVi: `Đổi đúng tỷ lệ ${baseSymbol} theo biên độ [Pa, Pb] trên Jupiter v6 (giữ lại phần USDC ghép cặp)`,
-        subtitleEn: `Acquire exact V3 ${baseSymbol} share for [Pa, Pb] on Jupiter v6 (keep paired USDC)`,
+        titleVi: `Đổi USDC → ${baseSymbol} (LP V3)`,
+        titleEn: `Swap USDC → ${baseSymbol} (V3 LP)`,
+        subtitleVi: `Đổi USDC → ${baseSymbol} qua Jupiter`,
+        subtitleEn: `Swap USDC → ${baseSymbol} via Jupiter`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
@@ -1587,10 +1581,10 @@ export function buildExecutionFlowFromGenUi(params: {
         stepNumber: 3,
         protocol: lpProtocol,
         actionKind: "lp-deposit",
-        titleVi: `Nạp thanh khoản tập trung trên ${lpProtoDisplay.label}`,
-        titleEn: `Deposit Concentrated Liquidity on ${lpProtoDisplay.label}`,
-        subtitleVi: `Xác minh pool on-chain và nạp cặp ${baseSymbol} + USDC theo đúng khung giá V3`,
-        subtitleEn: `Verify pool on-chain and deposit ${baseSymbol} + USDC at exact V3 price bounds`,
+        titleVi: `Nạp LP ${baseSymbol}/USDC`,
+        titleEn: `Deposit ${baseSymbol}/USDC LP`,
+        subtitleVi: `Nạp cặp ${baseSymbol}/USDC trên ${lpProtoDisplay.label}`,
+        subtitleEn: `Add ${baseSymbol}/USDC LP on ${lpProtoDisplay.label}`,
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
         outputMint: baseMint,
@@ -1625,14 +1619,14 @@ export function buildExecutionFlowFromGenUi(params: {
       stepNumber: 2,
       protocol: "jupiter",
       actionKind: "buy",
-      titleVi: `Lệnh Swap USDC → ${baseSymbol} trên Jupiter v6`,
-      titleEn: `Swap USDC → ${baseSymbol} on Jupiter v6`,
+      titleVi: `Đổi USDC → ${baseSymbol}`,
+      titleEn: `Swap USDC → ${baseSymbol}`,
       subtitleVi: hasVar("deployedUsd")
-        ? "Chỉ khớp đúng phần vốn đã giải ngân theo bậc DCA (giữ nguyên phần USDC dự phòng)"
-        : "Chạy xác minh Solana Mainnet (Slot, CU, CPI, nhật ký BPF) và khớp lệnh",
+        ? "Giải ngân phần vốn theo bậc DCA"
+        : "Đổi qua Jupiter",
       subtitleEn: hasVar("deployedUsd")
-        ? "Deploy strictly the filled DCA tranche (preserving dry-powder USDC reserve)"
-        : "Verify on Solana Mainnet (Slot, CU, CPI & BPF logs) and execute",
+        ? "Deploy filled DCA tranche"
+        : "Execute swap via Jupiter",
       inputMint: USDC_MINT,
       inputSymbol: "USDC",
       outputMint: baseMint,

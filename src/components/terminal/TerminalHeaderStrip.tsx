@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Minimize2, Sparkles, Star } from "lucide-react";
+import { MessageSquare, Minimize2, Star } from "lucide-react";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import { formatSignedPct, formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
@@ -121,7 +121,7 @@ export function TerminalHeaderStrip({
               className="h-full w-full object-cover"
             />
           ) : (
-            <span className="font-mono text-[10px] font-semibold text-accent">
+            <span className="font-mono text-[10px] font-semibold text-zinc-300">
               {baseSymbol.slice(0, 3).toUpperCase()}
             </span>
           )}
@@ -183,12 +183,10 @@ export function TerminalHeaderStrip({
                 {hasLiveTick && (
                   <span
                     aria-hidden="true"
-                    className={`h-1.5 w-1.5 shrink-0 animate-pulse rounded-full ${
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                       liveTickDirection === "down"
                         ? "bg-down"
-                        : liveTickDirection === "up"
-                          ? "bg-up"
-                          : "bg-accent"
+                        : "bg-up"
                     }`}
                   />
                 )}
@@ -223,7 +221,7 @@ export function TerminalHeaderStrip({
         {!compact && (
           <div className="hidden @[640px]:flex items-center gap-3 leading-tight tabular-nums">
             <div className="hidden @[860px]:block">
-              <div className="text-[10px] text-zinc-500">
+              <div className="text-[10px] text-zinc-400">
                 {t("Cao 24h", "24h High")}
               </div>
               <div className="font-mono text-[11px] font-medium text-zinc-200">
@@ -231,7 +229,7 @@ export function TerminalHeaderStrip({
               </div>
             </div>
             <div className="hidden @[860px]:block">
-              <div className="text-[10px] text-zinc-500">
+              <div className="text-[10px] text-zinc-400">
                 {t("Thấp 24h", "24h Low")}
               </div>
               <div className="font-mono text-[11px] font-medium text-zinc-200">
@@ -239,7 +237,7 @@ export function TerminalHeaderStrip({
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-zinc-500">
+              <div className="text-[10px] text-zinc-400">
                 {t("KL 24h", "24h Vol")}
               </div>
               <div className="font-mono text-[11px] font-medium text-zinc-200">
@@ -247,7 +245,7 @@ export function TerminalHeaderStrip({
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-zinc-500">
+              <div className="text-[10px] text-zinc-400">
                 {t("Thanh khoản", "Liquidity")}
               </div>
               <div className="font-mono text-[11px] font-medium text-zinc-200">
@@ -255,7 +253,7 @@ export function TerminalHeaderStrip({
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-zinc-500">
+              <div className="text-[10px] text-zinc-400">
                 {marketCapUsd !== null ? t("Vốn hóa", "MCap") : "FDV"}
               </div>
               <div className="font-mono text-[11px] font-medium text-zinc-200">
@@ -277,20 +275,20 @@ export function TerminalHeaderStrip({
                   type="button"
                   onClick={handleCollapse}
                   aria-label={t("Thu gọn", "Collapse")}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
                 >
                   <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </UiTooltip>
             ) : onAnalyzeInWhiteboard ? (
-              <UiTooltip content={t("Phân tích AI", "AI Analysis")}>
+              <UiTooltip content={t("Hỏi Trợ lý", "Ask Assistant")}>
                 <button
                   type="button"
                   onClick={onAnalyzeInWhiteboard}
-                  aria-label={t("Phân tích AI", "AI Analysis")}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-accent transition-colors hover:border-border-focus hover:bg-surface-3"
+                  aria-label={t("Hỏi Trợ lý", "Ask Assistant")}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
                 >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </UiTooltip>
             ) : null}

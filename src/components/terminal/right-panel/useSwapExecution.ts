@@ -559,8 +559,8 @@ export function useSwapExecution({
     if (activeQuoteAsset === "SOL") {
       toast.error(
         t(
-          "Ví Demo khớp lệnh bằng USDC — hãy chuyển đồng đối ứng sang USDC hoặc dùng Ví thật",
-          "Demo Wallet settles in USDC — switch counter-asset to USDC or use Live Wallet",
+          "Tài khoản Demo khớp lệnh bằng USDC — hãy chuyển sang USDC hoặc kết nối ví.",
+          "Demo account settles in USDC — switch to USDC or connect a wallet.",
         ),
       );
       return;
@@ -579,8 +579,8 @@ export function useSwapExecution({
       if (parsedBuyAmount < MIN_DEMO_BUY_USD) {
         toast.error(
           t(
-            `Lệnh Demo tối thiểu $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
-            `Minimum Demo buy is $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
+            `Lệnh tối thiểu $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
+            `Minimum buy is $${MIN_DEMO_BUY_USD.toFixed(2)} USDC`,
           ),
         );
         return;
@@ -588,8 +588,8 @@ export function useSwapExecution({
       if (parsedBuyAmount > paperWallet.usdcBalance + 1e-4) {
         toast.error(
           t(
-            `Số dư USDC Demo không đủ ($${paperWallet.usdcBalance.toFixed(2)} khả dụng)`,
-            `Insufficient Demo USDC ($${paperWallet.usdcBalance.toFixed(2)} available)`,
+            `Số dư USDC không đủ ($${paperWallet.usdcBalance.toFixed(2)} khả dụng)`,
+            `Insufficient USDC ($${paperWallet.usdcBalance.toFixed(2)} available)`,
           ),
         );
         return;
@@ -606,8 +606,8 @@ export function useSwapExecution({
       if (!heldActivePosition || heldActivePosition.amount <= 0) {
         toast.error(
           t(
-            `Bạn chưa nắm giữ ${baseSymbol} trong Ví Demo`,
-            `No ${baseSymbol} position held in Demo Wallet`,
+            `Bạn chưa nắm giữ ${baseSymbol}`,
+            `No ${baseSymbol} position held`,
           ),
         );
         return;

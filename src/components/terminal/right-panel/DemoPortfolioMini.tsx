@@ -27,7 +27,7 @@ export interface DemoPortfolioMiniProps {
 function tokenDotColor(symbol: string): string {
   const sym = symbol.trim().toUpperCase();
   if (sym === "SOL" || sym === "WSOL" || sym === "JITOSOL" || sym === "MSOL") {
-    return "#8b7cf6";
+    return "#60a5fa";
   }
   if (sym === "PAXG" || sym === "XAUT") return "#f59e0b";
   if (sym === "CBBTC" || sym === "WBTC" || sym === "BTC") return "#fb923c";
@@ -76,7 +76,7 @@ export function DemoPortfolioMini({
     <div data-testid="paper-portfolio-card" className="space-y-3">
       {/* Header: Tài sản | Danh mục → */}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
           {t("Tài sản", "Holdings")}
         </span>
         {onOpenPortfolioTab && (
@@ -84,8 +84,8 @@ export function DemoPortfolioMini({
             type="button"
             data-testid="sidebar-open-portfolio-btn"
             onClick={onOpenPortfolioTab}
-            title={t("Mở tab Danh mục đầy đủ", "Open full Portfolio tab")}
-            className="nodrag nopan inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-accent transition-colors hover:text-zinc-100"
+            title={t("Mở Danh mục", "Open Portfolio")}
+            className="nodrag nopan inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-zinc-300 transition-colors hover:text-zinc-100"
           >
             <span className="whitespace-nowrap">
               {t("Danh mục", "Portfolio")} →
@@ -94,9 +94,9 @@ export function DemoPortfolioMini({
         )}
       </div>
 
-      {/* Clean 2-Col Top Balance Card (High-contrast labels, zero stacked double borders) */}
-      <div className="grid grid-cols-2 gap-2">
-        <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+      {/* Flat 2-Col Balance Strip (Hyperliquid/Phantom hairline — zero nested box soup) */}
+      <div className="grid grid-cols-2 divide-x divide-border border-y border-border py-2.5">
+        <div className="pr-3">
           <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
             {t("Tổng tài sản", "Total Equity")}
           </div>
@@ -114,7 +114,7 @@ export function DemoPortfolioMini({
           )}
         </div>
 
-        <div className="rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2">
+        <div className="pl-3">
           <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
             {t("USDC khả dụng", "Available USDC")}
           </div>
@@ -124,15 +124,15 @@ export function DemoPortfolioMini({
         </div>
       </div>
 
-      {/* Minimalist Asset Rows (NO real-time live unit price clutter!) */}
+      {/* Flat Minimalist Asset Rows (divide-y hairlines, NO box-in-box cards, NO live unit price) */}
       {paperStats.positions.length > 0 ? (
-        <div className="divide-y divide-border/70 rounded-[var(--radius-control)] border border-border bg-surface-0">
+        <div className="divide-y divide-border/70">
           {paperStats.positions.map((pos) => {
             const hasPositionPnl = Math.abs(pos.unrealizedPnlUsd) >= 0.005;
             return (
               <div
                 key={pos.mint}
-                className="flex items-center justify-between gap-2 px-2.5 py-2"
+                className="flex items-center justify-between gap-2 py-2"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <span
@@ -200,15 +200,15 @@ export function DemoPortfolioMini({
           })}
         </div>
       ) : (
-        <div className="rounded-[var(--radius-control)] border border-border/70 bg-surface-0 px-3 py-2.5 text-center text-[11px] text-zinc-400">
+        <div className="py-2 text-center text-[11px] text-zinc-400">
           {t("Chưa nắm giữ token nào.", "No token positions held yet.")}
         </div>
       )}
 
-      {/* Clean Order History Accordion (Zero stacked double borders; Slot/CU tucked inside expanded receipt) */}
+      {/* Flat Order History Accordion (divide-y hairlines — zero nested box soup) */}
       <details
         data-testid="paper-history-toggle"
-        className="daneon-disclosure nodrag nopan rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2 text-[11px]"
+        className="daneon-disclosure nodrag nopan border-t border-border pt-2.5 text-[11px]"
       >
         <summary className="font-medium text-zinc-300 hover:text-zinc-100">
           {t(
@@ -221,17 +221,14 @@ export function DemoPortfolioMini({
             {t("Chưa có lệnh nào.", "No orders placed yet.")}
           </div>
         ) : (
-          <div className="daneon-scroll mt-2 max-h-52 space-y-1.5 overflow-y-auto pr-0.5 font-mono text-[11px] tabular-nums">
+          <div className="daneon-scroll mt-1.5 max-h-52 divide-y divide-border/70 overflow-y-auto pr-0.5 font-mono text-[11px] tabular-nums">
             {trades.slice(0, 10).map((tr) => {
               const isExpanded = expandedOrderId === tr.id;
               const inSym = tr.side === "buy" ? "USDC" : tr.symbol;
               const outSym = tr.side === "buy" ? tr.symbol : "USDC";
               const shortTime = formatShortTime(tr.timestamp, locale);
               return (
-                <div
-                  key={tr.id}
-                  className="rounded-[var(--radius-control)] border border-border bg-surface-1 transition-colors hover:border-border-focus"
-                >
+                <div key={tr.id}>
                   <button
                     type="button"
                     data-testid={`sidebar-order-row-${tr.id}`}
@@ -239,7 +236,7 @@ export function DemoPortfolioMini({
                     onClick={() =>
                       setExpandedOrderId((prev) => (prev === tr.id ? null : tr.id))
                     }
-                    className="nodrag nopan w-full cursor-pointer px-2 py-1.5 text-left"
+                    className="nodrag nopan w-full cursor-pointer py-2 text-left transition-colors hover:bg-surface-2/40"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
@@ -274,7 +271,7 @@ export function DemoPortfolioMini({
                   {isExpanded && (
                     <div
                       data-testid="sidebar-order-receipt"
-                      className="space-y-1 border-t border-border/70 bg-surface-0 px-2 py-1.5 text-[10.5px] text-zinc-300"
+                      className="mb-1.5 space-y-1 border-l-2 border-border bg-surface-0/70 py-1.5 pl-2.5 pr-1.5 text-[10.5px] text-zinc-300"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-sans text-zinc-400">

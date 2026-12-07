@@ -472,9 +472,14 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
       plannerSource: "llm",
       toolTrace: [],
     });
-    expect(materialized.reply).toContain("Lỗ tối đa tại SL: -$404");
-    expect(materialized.reply).toContain("Lãi ròng tại TP: +$493");
-    expect(materialized.reply).toContain("Tỷ lệ R:R:");
+    // Clean human reply (no robotic "KPI mặc định đã kiểm chứng" boilerplate appended)
+    expect(materialized.reply).toBe("Đã kiểm tra rủi ro on-chain và thanh khoản cho SOL.");
+    expect(materialized.reply).not.toMatch(/KPI mặc định đã kiểm chứng|Verified default KPIs/i);
+    const matNode = materialized.nextGraph.nodes.find((n) => n.kind === "genui-app");
+    const matEval = evaluateGenUiApp(matNode!.genUiApp!, undefined, buildGenUiMarketContext(MOCK_SOL_POOL));
+    expect(matEval.computed.maxLossUsd).toBeLessThan(0);
+    expect(matEval.computed.targetProfitUsd).toBeGreaterThan(0);
+    expect(matEval.computed.rrRatio).toBeGreaterThan(1);
     expect(materialized.verdictChecklist).not.toBeNull();
   });
 
@@ -516,7 +521,7 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
     expect(specVi.inputs[1].label).toContain("Biên");
     expect(specVi.inputs[2].label).toContain("ngày");
     expect(specVi.inputs[3].max).toBeGreaterThanOrEqual(specVi.inputs[3].defaultValue * 1.5);
-    expect(specVi.notes).toContain("không đòn bẩy");
+    expect(specVi.notes).toBeUndefined();
 
     // Passes 5/5 AST verifier
     const audit = verifyGenUiSpecMath(specVi, volatilePool);
@@ -865,11 +870,11 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
     expect(enSpec.badge).toBe("3-Strategy Loss-Budget Desk");
     expect(serializedEn).toContain("Crash Price Loss (-30%, ex-fees)");
     expect(serializedEn).toContain("3-Option Net PnL Across Shocks (incl. LP fees)");
-    expect(enSpec.notes).toContain("Live CoinGecko Pro scan");
+    expect(enSpec.notes).toBeUndefined();
 
     const backToVi = localizeGenUiSpecForLocale(enSpec, "vi");
     expect(backToVi.badge).toBe("Bàn 3 Chiến Lược · Ngân Sách Lỗ");
-    expect(backToVi.notes).toContain("Dữ liệu live CoinGecko Pro");
+    expect(backToVi.notes).toBeUndefined();
   });
 
   it("fast-paths pure unleveraged asymmetric CLMM LP vs Spot with 0 LLM tokens and respects forceLlmRetry", async () => {
@@ -953,6 +958,13 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
       expect(spec.inputs.some((i) => /kamino|borrow|ltv|leverage/i.test(i.key))).toBe(false);
       expect(fastRes.mathAudit?.verified).toBe(true);
       expect(fastRes.mathAudit?.semanticFidelity?.status).toBe("exact");
+      // Concise 1-line human trader reply (zero "KPI mặc định đã kiểm chứng" or "Micro-App" boilerplate)
+      expect(fastRes.reply).toContain("LP SOL/USDC -12%/+20%");
+      expect(fastRes.reply).toContain("$5,000");
+      expect(fastRes.reply).toContain("30 ngày");
+      expect(fastRes.reply).toContain("phí");
+      expect(fastRes.reply).toContain("khung");
+      expect(fastRes.reply).not.toMatch(/KPI mặc định đã kiểm chứng|Verified default KPIs|Micro-App/i);
 
       // Escape hatch: forceLlmRetry bypasses the deterministic fast-path and invokes the LLM
       const retryRes = await runAgentGenUi({
@@ -976,6 +988,8 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
     expect(PLANNER_SYSTEM_PROMPT).toContain("NEVER emit Kamino, borrow, LTV");
     expect(PLANNER_SYSTEM_PROMPT).toContain("feedsLpStepId");
     expect(PLANNER_SYSTEM_PROMPT).toContain("Đã sửa:");
+    expect(PLANNER_SYSTEM_PROMPT).toContain("Real Wallet");
+    expect(PLANNER_SYSTEM_PROMPT).toContain("Đã kiểm chứng");
 
     const cleanedVi = sanitizeUserFacingReply(
       "Đã sửa: bổ sung feedsLpStepId và fundingSource cho bước nạp LP. Đã dựng mô hình LP SOL/USDC khung -12% đến +20% (price impact 0.28%). Stop: -20%. Spot vs LP rất rõ ràng.",
@@ -1205,19 +1219,23 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
       expect(slipCheck?.detailVi).toContain("0.28%");
       expect(slipCheck?.detailVi).not.toContain("1.50%");
 
-      // Alert banner warning count matches verdictChecklist warning count & chat summary
+      // Alert banner severity matches verdictChecklist level & concise human reply reflects live 0.28% slippage
       const genUiNode = res.nextGraph.nodes.find((n) => n.kind === "genui-app");
       expect(genUiNode?.genUiApp).toBeTruthy();
       const alertWidget = genUiNode!.genUiApp!.widgets.find((w) => w.type === "alert");
       expect(alertWidget?.type).toBe("alert");
       if (alertWidget?.type === "alert") {
-        expect(alertWidget.title).toContain(
-          res.verdictChecklist!.warnCount === 0
-            ? "AN TOÀN"
-            : `${res.verdictChecklist!.warnCount} lưu ý`,
-        );
-        expect(res.reply).toContain(alertWidget.title);
+        const expectedSeverity =
+          res.verdictChecklist!.level === "danger"
+            ? "danger"
+            : res.verdictChecklist!.level === "caution"
+              ? "warning"
+              : "ok";
+        expect(alertWidget.severity).toBe(expectedSeverity);
       }
+      expect(res.reply).toContain("BONK ($1,000):");
+      expect(res.reply).toContain("trượt giá 0.28%");
+      expect(res.reply).not.toMatch(/KPI mặc định đã kiểm chứng|Verified default KPIs|Micro-App|Phán quyết nhanh/i);
 
       // Live slippage KPI reflects 0.283% ($2.83 on $1,000), NOT 1.50% ($15)
       const evaluated = evaluateGenUiApp(
