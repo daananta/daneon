@@ -2504,6 +2504,19 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
         ],
       },
       {
+        type: "alert",
+        conditionFormula: "spotPct + lpPct > 100",
+        severity: "warning",
+        title: isVi
+          ? "Tổng tỷ trọng vượt 100% — tự động chuẩn hóa"
+          : "Total Weights Exceed 100% — Auto-Normalized",
+        message: isVi
+          ? "Tổng tỷ trọng Spot + LP đang vượt 100%; nhánh LP tự động giới hạn theo phần vốn còn lại để bảo toàn 100% tổng vốn."
+          : "Combined Spot + LP weights exceed 100%; the LP leg is automatically capped to remaining capital so total principal stays conserved at 100%.",
+        metricFormula: "spotPct + lpPct",
+        metricFormat: "pct",
+      },
+      {
         type: "chart",
         title: isVi
           ? `Lãi/Lỗ ròng: Chiến lược đa nhánh vs 100% Spot ${sym}`

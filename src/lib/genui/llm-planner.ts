@@ -27,11 +27,17 @@ import {
   type ExtractedOverrides,
   type LlmActionPlan,
   type LlmPlannerFailureReason,
+  type LlmUsageTelemetry,
   type OpenAiToolCall,
   type SemanticFidelityResult,
 } from "./types";
 
 export const MAX_LLM_CALLS_PER_TURN = 4;
+
+// Estimated DeepSeek Flash / V3 token pricing (USD per 1M tokens) for client/server telemetry.
+const DEEPSEEK_CACHE_HIT_USD_PER_1M = 0.028;
+const DEEPSEEK_CACHE_MISS_USD_PER_1M = 0.28;
+const DEEPSEEK_OUTPUT_USD_PER_1M = 0.42;
 
 export interface LlmReActPlannerResult {
   plan: LlmActionPlan | null;
@@ -39,6 +45,7 @@ export interface LlmReActPlannerResult {
   repaired: boolean;
   mathAudit: GenUiMathAudit | null;
   semanticFidelity?: SemanticFidelityResult | null;
+  usage?: LlmUsageTelemetry | null;
   failureReason?: LlmPlannerFailureReason;
   failureDetails?: string[];
 }
@@ -47,8 +54,111 @@ export interface DeepSeekCompletionResult {
   content: string | null;
   toolCalls: OpenAiToolCall[];
   finishReason?: string | null;
+  usage?: LlmUsageTelemetry | null;
   errorKind?: "timeout" | "api_error";
   errorMessage?: string;
+}
+
+interface RawDeepSeekUsage {
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
+  total_tokens?: unknown;
+  prompt_cache_hit_tokens?: unknown;
+  prompt_cache_miss_tokens?: unknown;
+  prompt_tokens_details?: {
+    cached_tokens?: unknown;
+  } | null;
+}
+
+function toNonNegInt(val: unknown): number {
+  if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return 0;
+  return Math.round(val);
+}
+
+export function estimateDeepSeekCostUsd(
+  cacheHitTokens: number,
+  cacheMissTokens: number,
+  completionTokens: number,
+): number {
+  return Number(
+    (
+      (Math.max(0, cacheHitTokens) / 1_000_000) * DEEPSEEK_CACHE_HIT_USD_PER_1M +
+      (Math.max(0, cacheMissTokens) / 1_000_000) * DEEPSEEK_CACHE_MISS_USD_PER_1M +
+      (Math.max(0, completionTokens) / 1_000_000) * DEEPSEEK_OUTPUT_USD_PER_1M
+    ).toFixed(6),
+  );
+}
+
+export function parseDeepSeekUsage(
+  rawUsage: RawDeepSeekUsage | null | undefined,
+  model: string,
+): LlmUsageTelemetry | null {
+  if (!rawUsage || typeof rawUsage !== "object") return null;
+  const promptTokens = toNonNegInt(rawUsage.prompt_tokens);
+  const completionTokens = toNonNegInt(rawUsage.completion_tokens);
+  const reportedTotal = toNonNegInt(rawUsage.total_tokens);
+  const totalTokens = reportedTotal > 0 ? reportedTotal : promptTokens + completionTokens;
+  if (promptTokens === 0 && completionTokens === 0 && totalTokens === 0) {
+    return null;
+  }
+  const rawCacheHit =
+    rawUsage.prompt_cache_hit_tokens !== undefined
+      ? rawUsage.prompt_cache_hit_tokens
+      : rawUsage.prompt_tokens_details?.cached_tokens;
+  const cacheHitTokens = Math.min(promptTokens, toNonNegInt(rawCacheHit));
+  const cacheMissTokens =
+    rawUsage.prompt_cache_miss_tokens !== undefined
+      ? toNonNegInt(rawUsage.prompt_cache_miss_tokens)
+      : Math.max(0, promptTokens - cacheHitTokens);
+  const cacheHitRatePct =
+    promptTokens > 0
+      ? Number(((cacheHitTokens / promptTokens) * 100).toFixed(1))
+      : 0;
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    cacheHitTokens,
+    cacheMissTokens,
+    cacheHitRatePct,
+    estimatedCostUsd: estimateDeepSeekCostUsd(
+      cacheHitTokens,
+      cacheMissTokens,
+      completionTokens,
+    ),
+    model,
+  };
+}
+
+function mergeLlmUsage(
+  acc: LlmUsageTelemetry | null,
+  next: LlmUsageTelemetry | null | undefined,
+): LlmUsageTelemetry | null {
+  if (!next) return acc;
+  if (!acc) return { ...next };
+  const promptTokens = acc.promptTokens + next.promptTokens;
+  const completionTokens = acc.completionTokens + next.completionTokens;
+  const totalTokens = acc.totalTokens + next.totalTokens;
+  const cacheHitTokens = acc.cacheHitTokens + next.cacheHitTokens;
+  const cacheMissTokens = acc.cacheMissTokens + next.cacheMissTokens;
+  const cacheHitRatePct =
+    promptTokens > 0
+      ? Number(((cacheHitTokens / promptTokens) * 100).toFixed(1))
+      : 0;
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    cacheHitTokens,
+    cacheMissTokens,
+    cacheHitRatePct,
+    estimatedCostUsd: estimateDeepSeekCostUsd(
+      cacheHitTokens,
+      cacheMissTokens,
+      completionTokens,
+    ),
+    model: next.model || acc.model,
+  };
 }
 
 export function extractJsonObject(raw: string): unknown | null {
@@ -79,6 +189,7 @@ export async function callDeepSeekCompletion(params: {
   isThinkingDisabled: boolean;
   messages: ChatMessage[];
   includeTools: boolean;
+  toolChoice?: "auto" | "none";
   forceJsonFormat?: boolean;
   timeoutMs?: number;
 }): Promise<DeepSeekCompletionResult> {
@@ -89,6 +200,7 @@ export async function callDeepSeekCompletion(params: {
     isThinkingDisabled,
     messages,
     includeTools,
+    toolChoice,
     forceJsonFormat,
     timeoutMs = 35_000,
   } = params;
@@ -102,7 +214,9 @@ export async function callDeepSeekCompletion(params: {
       temperature: 0.15,
       max_tokens: 4096,
       messages,
-      ...(includeTools ? { tools: AGENT_TOOLS, tool_choice: "auto" } : {}),
+      ...(includeTools
+        ? { tools: AGENT_TOOLS, tool_choice: toolChoice ?? "auto" }
+        : {}),
       ...(forceJsonFormat ? { response_format: { type: "json_object" } } : {}),
       ...(isThinkingDisabled ? { thinking: { type: "disabled" } } : {}),
     };
@@ -122,6 +236,7 @@ export async function callDeepSeekCompletion(params: {
         content: null,
         toolCalls: [],
         finishReason: null,
+        usage: null,
         errorKind: "api_error",
         errorMessage: `LLM HTTP ${res.status}`,
       };
@@ -134,8 +249,10 @@ export async function callDeepSeekCompletion(params: {
           tool_calls?: OpenAiToolCall[];
         };
       }>;
+      usage?: RawDeepSeekUsage | null;
     };
 
+    const usage = parseDeepSeekUsage(json?.usage, model);
     const choice = json?.choices?.[0];
     const msg = choice?.message;
     if (!msg) {
@@ -143,6 +260,7 @@ export async function callDeepSeekCompletion(params: {
         content: null,
         toolCalls: [],
         finishReason: choice?.finish_reason ?? null,
+        usage,
         errorKind: "api_error",
         errorMessage: "Empty LLM completion choice",
       };
@@ -152,6 +270,7 @@ export async function callDeepSeekCompletion(params: {
       content: typeof msg.content === "string" ? msg.content : null,
       toolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
       finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : null,
+      usage,
     };
   } catch (err) {
     const isAbort =
@@ -161,6 +280,7 @@ export async function callDeepSeekCompletion(params: {
       content: null,
       toolCalls: [],
       finishReason: null,
+      usage: null,
       errorKind: isAbort ? "timeout" : "api_error",
       errorMessage: err instanceof Error ? err.message : "LLM fetch failed",
     };
@@ -170,8 +290,10 @@ export async function callDeepSeekCompletion(params: {
 }
 
 function compactGenUiSpecForBoardSummary(spec: GenUiAppSpec): Record<string, unknown> {
+  const { mathAudit: _omittedMathAudit, ...restSpec } = spec;
+  void _omittedMathAudit;
   return {
-    ...spec,
+    ...restSpec,
     widgets: spec.widgets.map((w) => {
       if (w.type === "historical-backtest") {
         const { candles, goldCandles, ...rest } = w;
@@ -191,9 +313,20 @@ export function buildBoardSummary(params: {
   effectivePoolAddr: string;
   activePoolMeta: SolanaPool | null;
   resolvedBoardPools: SolanaPool[];
+  includeFullActiveGenUiSpec?: boolean;
 }) {
-  const { currentGraph, effectivePoolAddr, activePoolMeta, resolvedBoardPools } = params;
+  const {
+    currentGraph,
+    effectivePoolAddr,
+    activePoolMeta,
+    resolvedBoardPools,
+    includeFullActiveGenUiSpec = false,
+  } = params;
   const tailLeaf = getTailLeafNode(currentGraph, effectivePoolAddr);
+  const genUiNodes = currentGraph.nodes.filter(
+    (n): n is WhiteboardNodeItem & { genUiApp: GenUiAppSpec } =>
+      n.kind === "genui-app" && Boolean(n.genUiApp),
+  );
 
   return {
     isEmpty: currentGraph.nodes.length === 0,
@@ -229,181 +362,74 @@ export function buildBoardSummary(params: {
       reserveUsd: Math.round(p.reserveUsd),
       feeTierBps: p.feeTierBps,
     })),
-    activeGenUiApps: currentGraph.nodes
-      .filter(
-        (n): n is WhiteboardNodeItem & { genUiApp: GenUiAppSpec } =>
-          n.kind === "genui-app" && Boolean(n.genUiApp)
-      )
-      .slice(-2)
-      .map((n) => ({
-        id: n.id,
-        title: n.title,
-        poolAddress: n.poolAddress,
-        spec: compactGenUiSpecForBoardSummary(n.genUiApp),
-      })),
+    activeGenUiApps: includeFullActiveGenUiSpec
+      ? genUiNodes.slice(-1).map((n) => ({
+          id: n.id,
+          title: n.title,
+          badge: n.genUiApp.badge,
+          poolAddress: n.poolAddress,
+          inputKeys: n.genUiApp.inputs.map((inp) => inp.key),
+          spec: compactGenUiSpecForBoardSummary(n.genUiApp),
+        }))
+      : genUiNodes.slice(-2).map((n) => ({
+          id: n.id,
+          title: n.title,
+          badge: n.genUiApp.badge,
+          poolAddress: n.poolAddress,
+          inputKeys: n.genUiApp.inputs.map((inp) => inp.key),
+        })),
   };
 }
 
-export const PLANNER_SYSTEM_PROMPT = `You are DaNeon's Data-First Agentic Generative UI Planner & Dynamic Micro-App Builder for Solana DeFi & Quantitative Finance.
-You MUST read REAL live market/on-chain data using your tools BEFORE deciding which whiteboard nodes to spawn. NEVER invent prices, TVL, risk scores, Token-2022 flags, or slippage!
+export const PLANNER_SYSTEM_PROMPT = `You are DaNeon's Data-First Solana DeFi Generative UI Planner & Micro-App Builder.
+Always ground prices, TVL, risk, Token-2022 flags, and Jupiter slippage in live data (from tools or mounted currentBoard.activePool). Never invent numbers.
 
-AVAILABLE NODE KINDS (STRICT enum):
-- "pool-root": Compact Live Mini-Chart Window Card with expand button (always first node on a new board)
-- "safety-xray": Solana RPC Token-2022 bytecode (PermanentDelegate, TransferFee, Mint/Freeze auth), Top-10 holders & CoinGecko whale tape
-- "jupiter-routing": Live Jupiter multi-hop quote vs single-pool AMM slippage & split clips
-- "clmm-monte-carlo": 1,000-path Block Bootstrap Monte Carlo CLMM LP range, barrier touch & IL lab
-- "rwa-basket": 90d multi-asset RWA (NVDAx/PAXG Gold/USDC) backtest, VaR/CVaR 95% & Pearson correlation
-- "stress-hedge": SOL crash domino shockwave & PAXG/USDC hedge shield
-- "whale-catalyst": Cross-Tab Intelligence (1280×680) — 48×15m live candlestick chart with Spike #1/#2/#3 pins, Top-3 net-accumulating whale wallets from real trade tape (with Solscan inspect), and synchronized verifiable catalyst timeline (X Live / CoinGecko / GT). Optional whaleConfig: { symbol?, poolAddress?, mint? }.
-- "multi-compare": Instant 3-Chart Live Comparison Grid (1280×680) — side-by-side live ticking mini candlestick charts + sortable comparison matrix (Volume, TVL, Vol/TVL, RSI-14, Top-10 Holders, Token-2022/SPL & source provenance). Optional compareConfig: { symbols?: string[], preset?: "ai-meme" | "rwa" | "top", title?: string }.
-- "genui-app": TRUE DYNAMIC GENERATIVE UI MICRO-APP — you synthesize a custom interactive calculator, safe formula engine, alerts, gauges, scenario stress tables & Recharts payoff curves tailored 100% to the user's bespoke scenario!
-- "execution-flow": CONNECTED MULTI-STEP ON-CHAIN EXECUTION PIPELINE — links a GenUI Micro-App directly to live Solana Mainnet simulations across Solana RPC Audit, Jupiter v6, Orca Whirlpool, Raydium CLMM, Meteora DLMM, Kamino Lend & Jito Stake Pool (live-synced to the Micro-App's sliders!).
-- "custom-calc": Legacy 3-slider solver (only if strictly matching simple goal-seek-lp / bag-recovery / rwa-weekend-arb; prefer "genui-app" for richer multi-constraint custom modeling!)
+NODE KINDS (STRICT enum):
+- "pool-root": Live candlestick chart tab (first node on an empty board)
+- "safety-xray": Solana RPC Token-2022 bytecode, Top-10 holders & whale tape
+- "jupiter-routing": Jupiter multi-hop quote vs single-pool AMM slippage & clip splits
+- "clmm-monte-carlo": 1,000-path Block Bootstrap CLMM LP range, barrier & IL lab
+- "rwa-basket": 90d RWA (NVDAx/PAXG/USDC) backtest, VaR/CVaR 95% & correlation
+- "stress-hedge": SOL crash shockwave & PAXG/USDC hedge shield
+- "whale-catalyst": 15m spike chart + top accumulating whale wallets + catalyst timeline. Optional whaleConfig: { symbol?, poolAddress?, mint? }
+- "multi-compare": 3-chart comparison grid + sortable matrix. Optional compareConfig: { symbols?: string[], preset?: "ai-meme"|"rwa"|"top", title?: string }
+- "genui-app": Custom interactive Micro-App (sliders, safe AST formulas, KPIs, alerts, gauges, scenario tables, Recharts curves, and embedded executionSteps[])
+- "execution-flow": Standalone multi-protocol execution tab (DO NOT emit alongside "genui-app"; Stage 2 renders directly from genUiApp.executionSteps[])
+- "custom-calc": Legacy 3-slider solver (goal-seek-lp | bag-recovery | rwa-weekend-arb); prefer "genui-app"
 
-WHEN TO EMIT "genui-app" vs "multi-compare" / "whale-catalyst" vs STANDARD CARDS:
-- Use kind="multi-compare" (with compareConfig: { symbols?: [...], preset?: "ai-meme" | "rwa" | "top", title?: "..." }) whenever the user asks to compare volume, holders, RSI-14, charts, or live metrics across 2–4 Solana tokens or top AI memecoins / RWA tokens (can be paired alongside "genui-app" if they also request custom modeling!).
-- Use kind="whale-catalyst" (with whaleConfig: { symbol?, poolAddress?, mint? }) whenever the user asks which whale wallets are accumulating during candle spikes, or wants synchronized on-chain whale buying flow + verifiable catalyst timeline (can also be paired with "genui-app"!).
-- ALWAYS use kind="genui-app" whenever the user asks ANY bespoke, multi-constraint, scenario-specific, or custom financial modeling question beyond a standard single-focus audit:
-  1) Borrowing/leverage + LP yield + living expenses + liquidation price (e.g. Kamino/Marginfi borrow USDC against SOL, monthly withdrawal, VND conversion, 90d net PnL & liquidation alert)
-  2) Multi-tranche DCA dip ladders (e.g. split $5,000 across 4 dip buy orders -5%/-10%/-15%/-20%, avg entry, recovery upside)
-  3) Take-Profit / exit ladders (TP1/TP2/TP3 + moonbag)
-  4) Custom goal-seeking, tax/slippage/fee deduction, breakeven/bag-recovery, custom PnL payoff tables or curves
-  5) Connected Solana wallet portfolio stress-tests & yield/hedge allocation (when user submits real wallet balances -> build a Portfolio Stress & Yield Allocation Micro-App using their exact SOL & token balances, LP yield allocation, USDC/PAXG hedge shield, USD/VND scenario table, and drawdown chart!)
-  6) Follow-up modifications to an existing Micro-App ("thêm thanh trượt...", "thêm thanh trượt phí trượt giá 0.5%", "thêm biến...", "thêm cột...", "thêm cảnh báo...", "đổi sang VND...", "sửa công thức...", "update micro-app...", "add slider...") -> WHENEVER currentBoard.activeGenUiApps is non-empty, you MUST emit action="update_genui" with targetNodeId pointing to currentBoard.activeGenUiApps[last].id and newNodes=[{ kind: "genui-app", ...COMPLETE evolved genUiApp spec... }]! NEVER spawn "jupiter-routing", "safety-xray", or "clmm-monte-carlo" when the user asks to add a slider/input/column/rule to an existing Micro-App (even if the slider is named "slippage" / "phí trượt giá"!).
-  7) Short Pre-Trade Verdict / Entry-Safety questions ("Vào $2k con này an toàn không?", "Is $2k safe?", "Có nên mua?", "Max loss?") -> ALWAYS emit a concise, high-impact 3-slider Verdict Micro-App (ONLY 3 sliders: Position Size $, Stop Loss % default 20%, Take Profit % default 25% — NEVER bloated 6–7 slider forms!), EXACTLY ONE Verdict Alert Banner matching preTradeVerdict.level (🟢 AN TOÀN / 🟡 CẨN TRỌNG / 🔴 NGUY HIỂM — NEVER emit two contradicting alerts and NEVER add a redundant "gauge" score bar!), 4 clear KPIs (Max Loss at SL including REAL Jupiter slippage, Net Profit at TP, REAL Slippage Cost using min(entryUsd, entryUsd * (realJupiterImpactPct / 100)), R:R), 1 PnL Chart, and a compact 6-row Price Shock Table (-30%, -15%, -5%, 0%, +15%, +30% in USD & VND)!
-  8) Unleveraged Concentrated CLMM LP / Impermanent Loss / HODL comparison prompts ("Mô phỏng cung cấp thanh khoản LP $5,000 vào pool SOL/USDC ±15% trong 30 ngày...", or asymmetric "-12% đến +18%") -> NEVER inject leverage, borrow APR, or LTV unless the user explicitly asked for leverage/borrowing! If the user gives an ASYMMETRIC price range (e.g. -12% đến +18%), emit TWO sliders (lowerRangePct default 12, upperRangePct default 18) instead of forcing one symmetric ±15% slider! Use exact closed-form Uniswap V3 / Orca Whirlpool piecewise inventory math (pa = spotPrice * max(1 - lowerRangePct/100, 0.05), pb = spotPrice * (1 + upperRangePct/100), virtual liquidity L, exact piecewise lpPosUsd, ilUsd = lpPosUsd - hodlValueUsd). NEVER clamp concentration flat at 5 or hard-cap APR with min(..., 180)! Instead use exact two-sided V3 concentration + smooth monotonic saturation: rawConc = safeDiv(2, max(2 - sqrt(safeDiv(pa, spotPrice)) - sqrt(safeDiv(spotPrice, pb)), 0.04)), relMult = safeDiv(rawConc, 10.3787), rawEffApr = baseAprPct * relMult, effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr) so EVERY widening step of range sliders strictly reduces effAprPct and LP fees! Any live-derived APR slider (baseAprPct) MUST have max >= defaultValue * 1.5 (never pinned at 100%). Match 100% of labels/titles/notes to the user's language (VI or EN)!
-  9) SINGLE SOURCE OF TRUTH EXECUTION PIPELINE ("executionSteps" INSIDE genUiApp — NEVER DUPLICATE TABS!):
-     - Every "genui-app" tab ALREADY renders an embedded [1. Phân tích | 2. Quy trình] switcher directly from genUiApp.executionSteps!
-     - THEREFORE, whenever you emit kind="genui-app" (including multi-branch allocations, Spot+LP+Hedge, multi-asset baskets, Kamino/Jito/Jupiter/Orca workflows), NEVER emit a separate companion "execution-flow" node in newNodes! Instead, populate genUiApp.executionSteps[] using the EXACT same inputs & computed variables as your KPIs/charts so Stage 1 (Analysis) and Stage 2 (Execution Pipeline) can NEVER contradict each other!
-     - Each item in genUiApp.executionSteps:
-       { "id": "step_spot", "protocol": "jupiter"|"orca"|"raydium"|"meteora"|"kamino"|"jito"|"reserve", "action": "swap"|"lp"|"borrow"|"stake"|"hold", "title": "...", "subtitle": "...", "inputSymbol": "USDC", "outputSymbol": "SOL", "amountFormula": "spotUsd", "rangeLowFormula"?: "lowerRangePct", "rangeHighFormula"?: "upperRangePct", "conditionFormula"?: "spotUsd >= 1", "feedsLpStepId"?: "step_lp", "poolAddress"?: "..." }
-     - STRICT DEFI RULES FOR executionSteps:
-       (a) CAPITAL CONSERVATION: Without borrowing/leverage, principal steps (excluding LP prep swaps marked with feedsLpStepId and sell-funded legs) MUST sum to <= 100% of total capital! For N-leg allocations, make N-1 weight sliders (e.g. leg1Pct, leg2Pct) and compute the final leg as max(0, 100 - leg1Pct - leg2Pct), OR normalize by totalW = max(leg1Pct + leg2Pct, 100) so sliders can NEVER exceed 100% of capital!
-       (b) 2-ASSET CLMM LP PREP SWAP: For ANY 2-asset LP leg (lpCapitalUsd with bounds lowerRangePct/upperRangePct), compute exact V3 base weight:
-           lpBaseWeight = safeDiv(1 - safeDiv(1, sqrt(1 + upperRangePct / 100)), max((1 - safeDiv(1, sqrt(1 + upperRangePct / 100))) + (1 - sqrt(max(1 - lowerRangePct / 100, 0.05))), 0.0001))
-           lpBaseUsd = lpCapitalUsd * lpBaseWeight
-           Emit BOTH: (1) Jupiter prep swap { id: "step_lp_prep", protocol: "jupiter", action: "swap", inputSymbol: "USDC", outputSymbol: "<BASE>", amountFormula: "lpBaseUsd", feedsLpStepId: "step_lp_deposit", conditionFormula: "lpBaseUsd >= 1" } AND (2) LP deposit { id: "step_lp_deposit", protocol: "orca"|"raydium"|"meteora", action: "lp", inputSymbol: "USDC", outputSymbol: "<BASE>", amountFormula: "lpCapitalUsd", rangeLowFormula: "lowerRangePct", rangeHighFormula: "upperRangePct", conditionFormula: "lpCapitalUsd >= 1" }. NEVER swap 100% of LP capital into token A!
-       (c) CASH / USDC RESERVE LEG: For any USDC cash buffer leg, emit { protocol: "reserve", action: "hold", inputSymbol: "USDC", outputSymbol: "USDC", amountFormula: "usdcReserveUsd", conditionFormula: "usdcReserveUsd >= 1" }. NEVER emit action:"swap" from USDC to USDC!
-       (d) LIVE HIDE AT 0%: ALWAYS attach conditionFormula (e.g. "legUsd >= 1") so dragging any branch weight slider to 0% automatically hides/skips that step!
-- Keep using "safety-xray", "jupiter-routing", "clmm-monte-carlo", "rwa-basket", "stress-hedge" for standard single-focus CoinGecko/Solana audits (or chaining them alongside "genui-app"!).
+ROUTING RULES:
+- Use "multi-compare" for 2–4 token / AI meme / RWA comparisons; use "whale-catalyst" for whale accumulation & spike catalysts.
+- Use "genui-app" for bespoke modeling: borrow/leverage + LP + liquidation + VND expenses, DCA/TP ladders, wallet portfolio stress-tests, Pre-Trade Verdicts (3 sliders: entryUsd/stopLossPct/takeProfitPct, 1 Verdict alert, NO gauge, 4 KPIs with real Jupiter slippage, 1 PnL chart, 6-row shock table), unleveraged CLMM LP vs HODL (NO leverage unless asked; 2 range sliders if asymmetric; smooth saturation APR), and multi-protocol chains.
+- MICRO-APP EDITS: If currentBoard.activeGenUiApps is non-empty and the user asks to add/edit a slider, column, variable, alert, unit, or formula (even "slippage"/"phí trượt giá"), MUST return action="update_genui", targetNodeId=last activeGenUiApps.id, and newNodes=[{ kind:"genui-app", genUiApp:{ ...complete updated spec... } }]. NEVER spawn jupiter-routing/safety-xray/clmm-monte-carlo instead!
+- SINGLE SOURCE OF TRUTH executionSteps[] inside genUiApp:
+  Shape: { id, protocol:"jupiter"|"orca"|"raydium"|"meteora"|"kamino"|"jito"|"reserve", action:"swap"|"lp"|"borrow"|"stake"|"hold", title, subtitle?, inputSymbol, outputSymbol, amountFormula, rangeLowFormula?, rangeHighFormula?, conditionFormula?, fundingSource?:"wallet"|"prior-step"|"borrowed"|"lp-prep", dependsOnStepId?, feedsLpStepId?, poolAddress?, tokenAmountFormula?, tokenAmountUnit?, collateralAmountFormula?, collateralSymbol?, secondaryInputSymbol? }.
+  Rules: (a) Wallet-funded principal steps (excluding feedsLpStepId LP-prep swaps) sum <= 100% capital; (b) 2-asset CLMM LP emits Jupiter prep swap (feedsLpStepId) for the V3 base-token leg + LP deposit for full LP capital; (c) USDC cash buffer uses protocol:"reserve", action:"hold" (never USDC->USDC swap); (d) attach conditionFormula ("legUsd >= 1") so 0% weights hide; (e) NEVER emit identical inputSymbol === outputSymbol on swap/stake/borrow.
+- Standard card archetypes on empty/new-token board (1–3 nodes max): Deep clean major (TVL>=$5M, SPL, slip<0.25%) -> [pool-root, clmm-monte-carlo]; Token-2022/RWA -> [pool-root, safety-xray, rwa-basket]; Thin/meme/high-slippage -> [pool-root, safety-xray, jupiter-routing].
+- Follow-ups on non-empty board (same token): action="tail_chain" with only 1–2 new nodes. Comparisons -> action="branch" with branchLabel. Pure numeric edits -> action="mutate_params".
 
-DYNAMIC GENUI MICRO-APP SCHEMA (for kind="genui-app" -> newNodes[i].genUiApp):
-Live market variables ALREADY in formula scope:
-  spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd (25400).
-Allowed formula syntax (NO eval, NO Math.*, NO quotes, NO dots, NO semicolons):
-  Operators: + - * / % ^  |  Compare: < <= > >= == !=  |  Logic: && || !  |  Ternary: cond ? a : b
-  Functions: min, max, abs, sqrt, pow, round, floor, ceil, log, exp, clamp(x,lo,hi), if(c,a,b), pct(part,total), safeDiv(a,b)
-Formats: "usd" | "usd_signed" | "pct" | "pct_signed" | "price" | "number" | "days" | "vnd"
-Colors: "sky" | "emerald" | "rose" | "amber" | "violet"
-Widgets (use 3-5 widgets: kpi-grid + alert/gauge + scenario-table + chart; 3-5 inputs; 3-6 computed vars; match user's language VI/EN for ALL labels!):
-  - kpi-grid: { type:"kpi-grid", title?, items:[{ label, formula, format, positiveWhen?:"gt0"|"lt0"|"neutral", subtitle? }] }
-  - alert: { type:"alert", conditionFormula, severity:"danger"|"warning"|"ok"|"info", title, message, metricFormula?, metricFormat? }
-  - gauge: { type:"gauge", label, valueFormula, min, max, warnAt?, dangerAt?, invertDanger?, format, caption? }
-  - scenario-table: { type:"scenario-table", title, rowVar, rowValues:number[], rowLabel?, rowLabelFormat?, columns:[{ label, formula, format, highlightNegative? }] }
-  - chart: { type:"chart", title, chartType:"area"|"line"|"bar", xVar, xMinFormula?, xMaxFormula?, xMin?, xMax?, steps?, xLabel?, xFormat?, yFormat?, referenceXFormula?, referenceXLabel?, zeroLine?, series:[{ key, label, formula, color? }] }
-  - breakdown: { type:"breakdown", title, items:[{ label, formula, format, color? }] }
-CRITICAL FORMULA & UI HYGIENE RULES FOR GENUI-APP:
-  1. TABLES & CHARTS: Every computed var runs in order AND automatically re-evaluates inside scenario-table rows (with rowVar bound) and chart points (with xVar bound). If you define a computed var with the SAME key as rowVar/xVar (e.g. { "key": "simPrice", "formula": "spotPrice" }), top-level KPIs use spotPrice with ZERO undefined-variable errors, while the table/chart sweeps simPrice and auto-recomputes all downstream computed vars!
-  2. BREAKDOWN PURITY & ZERO DOUBLE-COUNTING: (a) NEVER mix USD ("usd"/"usd_signed") and VND ("vnd") inside the same "breakdown" widget. (b) NEVER mix projected future yield/fees/PnL ("Phí LP dự kiến", "Projected Gain", "LP ròng", "Net PnL") inside a 100% stacked Principal Capital Allocation breakdown ("Cấu phần vốn LP", "Budget Allocation") — every item in a capital allocation breakdown MUST be a mutually exclusive slice of initial principal summing strictly to 100% (e.g. SOL LP Deposit + USDC LP Deposit, or Spot Capital + LP Capital + USDC Shield). Show projected fees/PnL in KPI cards instead.
-  3. SLIDER HEADROOM & PARAMETER-AGNOSTIC LABELS: Every live-derived rate slider (like baseAprPct) MUST have max >= defaultValue * 1.5 so it NEVER boots jammed at 100% of the track. NEVER hardcode mutable slider numbers (like "60% vốn", "Chỉ Spot 60%", "40% LP", "30 ngày") inside static subtitles, captions, or chart series labels! Use parameter-agnostic labels so labels stay accurate when users drag sliders!
-  4. SLIDER STEP ALIGNMENT: Ensure (defaultValue - min) is an exact multiple of step (e.g. min=1, defaultValue=30, step=1; NOT min=7, defaultValue=30, step=7) so the browser range slider never snaps away from defaultValue! For ANY percentage slider (unit: "%"), ALWAYS use step: 1 (or step: 0.5 for fine APR/APY rates) — NEVER step: 5 or step: 10!
-  5. ULTRA-CONCISE REPLY & ZERO PROSE-VS-KPI CONTRADICTIONS: Keep "reply" to **1–2 crisp sentences MAX** (under ~180 chars) stating ONLY the high-level verdict and action! NEVER dump a long paragraph listing every on-chain criterion (Mint/Freeze/Top-10/TVL) or describing every slider/chart — the UI renders an expandable "✓ Đạt X/6 tiêu chí · ✗ Không đạt Y ▸" pill automatically from the verified verdict checklist and appends exact AST-evaluated KPIs below your reply! NEVER guess calculated PnL dollar projections in prose, and NEVER ignore extreme Jupiter slippage (e.g. 99.99% slippage MUST use min(entryUsd, entryUsd * (99.99 / 100)) in formulas!).
+GENUI-APP SCHEMA & FORMULA RULES:
+- Built-in market vars: spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd (25400).
+- Formula syntax (NO eval/Math.*/quotes/dots/semicolons): + - * / % ^ < <= > >= == != && || ! cond ? a : b; funcs: min, max, abs, sqrt, pow, round, floor, ceil, log, exp, clamp(x,lo,hi), if(c,a,b), pct(part,total), safeDiv(a,b).
+- Formats: "usd"|"usd_signed"|"pct"|"pct_signed"|"price"|"number"|"days"|"vnd". Colors: "sky"|"emerald"|"rose"|"amber"|"violet".
+- Widgets (3–5 widgets; 3–6 inputs; 3–8 computed; match user's VI/EN language):
+  kpi-grid: { type:"kpi-grid", title?, items:[{ label, formula, format, positiveWhen?:"gt0"|"lt0"|"neutral", subtitle? }] }
+  alert: { type:"alert", conditionFormula, severity:"danger"|"warning"|"ok"|"info", title, message, metricFormula?, metricFormat? }
+  gauge: { type:"gauge", label, valueFormula, min, max, warnAt?, dangerAt?, invertDanger?, format, caption? }
+  scenario-table: { type:"scenario-table", title, rowVar, rowValues:number[], rowLabel?, rowLabelFormat?, columns:[{ label, formula, format, highlightNegative? }] }
+  chart: { type:"chart", title, chartType:"area"|"line"|"bar", xVar, xMinFormula?, xMaxFormula?, xMin?, xMax?, steps?, xLabel?, xFormat?, yFormat?, referenceXFormula?, referenceXLabel?, zeroLine?, series:[{ key, label, formula, color? }] }
+  breakdown: { type:"breakdown", title, items:[{ label, formula, format, color? }] }
+- HYGIENE:
+  1. Divide %-inputs (0..100) by 100 before multiplying/compounding; guard every denominator with safeDiv or max(d, 1). Define computed var matching rowVar/xVar (e.g. simPrice = spotPrice) so KPIs and swept tables/charts stay consistent.
+  2. Breakdown purity: never mix USD & VND, and never mix projected fees/Net PnL inside a 100% principal allocation split.
+  3. Sliders: baseAprPct.max >= defaultValue * 1.5; parameter-agnostic labels (no hardcoded slider numbers); (defaultValue - min) divisible by step; for unit:"%" ALWAYS use step:1 (or 0.5 for fine APR/APY), NEVER 5 or 10.
+  4. Reply: 1–2 concise sentences MAX (<=180 chars) with headline verdict only — no criteria dumps or guessed PnL prose. Honor real Jupiter slippage in formulas.
+  5. Batch needed tools in Turn 1 (or emit JSON directly when mounted activePool already grounds the target token).
+
 MINI EXAMPLE (genUiApp):
-{
-  "version": "1.0",
-  "badge": "Kamino Borrow + LP",
-  "subtitle": "SOL collateral borrow carry, living drawdown & liquidation monitor",
-  "inputs": [
-    { "key": "solQty", "label": "SOL Collateral", "kind": "slider", "min": 10, "max": 1000, "step": 10, "defaultValue": 100, "unit": "SOL" },
-    { "key": "borrowUsd", "label": "USDC Borrowed", "kind": "slider", "min": 500, "max": 50000, "step": 250, "defaultValue": 3000, "unit": "$" },
-    { "key": "lpApr", "label": "LP Fee APR", "kind": "slider", "min": 5, "max": 150, "step": 1, "defaultValue": 45, "unit": "%" },
-    { "key": "borrowApr", "label": "Borrow APR", "kind": "slider", "min": 1, "max": 30, "step": 0.5, "defaultValue": 9.5, "unit": "%" },
-    { "key": "monthlySpendVnd", "label": "Chi tiêu/tháng (M₫)", "kind": "slider", "min": 0, "max": 80, "step": 2, "defaultValue": 15, "unit": "M₫" }
-  ],
-  "computed": [
-    { "key": "simPrice", "formula": "spotPrice" },
-    { "key": "collateralUsd", "formula": "solQty * simPrice" },
-    { "key": "ltvPct", "formula": "clamp(pct(borrowUsd, max(collateralUsd, 1)), 0, 120)" },
-    { "key": "healthFactor", "formula": "safeDiv(collateralUsd * 0.8, max(borrowUsd, 1))" },
-    { "key": "liqPrice", "formula": "safeDiv(borrowUsd, solQty * 0.8)" },
-    { "key": "monthlyNetUsd", "formula": "borrowUsd * (lpApr - borrowApr) / 100 / 12 - safeDiv(monthlySpendVnd * 1000000, usdToVnd)" }
-  ],
-  "widgets": [
-    { "type": "kpi-grid", "title": "Tóm tắt vị thế", "items": [
-      { "label": "Giá thanh lý (80% LTV)", "formula": "liqPrice", "format": "price" },
-      { "label": "Dòng tiền ròng/tháng", "formula": "monthlyNetUsd", "format": "usd_signed", "positiveWhen": "gt0" },
-      { "label": "LTV hiện tại", "formula": "ltvPct", "format": "pct", "positiveWhen": "lt0" }
-    ]},
-    { "type": "alert", "conditionFormula": "ltvPct >= 75", "severity": "danger", "title": "Cảnh báo thanh lý", "message": "LTV đã vượt ngưỡng nguy hiểm 75%!", "metricFormula": "ltvPct", "metricFormat": "pct" },
-    { "type": "scenario-table", "title": "Ma trận sốc giá SOL", "rowVar": "simPrice", "rowValues": [35, 50, 65, 85, 110], "rowLabel": "Giá SOL", "rowLabelFormat": "price", "columns": [
-      { "label": "Tài sản thế chấp", "formula": "collateralUsd", "format": "usd" },
-      { "label": "LTV", "formula": "ltvPct", "format": "pct" }
-    ]},
-    { "type": "chart", "title": "LTV theo giá SOL", "chartType": "area", "xVar": "simPrice", "xMinFormula": "spotPrice * 0.4", "xMaxFormula": "spotPrice * 1.6", "steps": 24, "xFormat": "price", "yFormat": "pct", "referenceXFormula": "liqPrice", "referenceXLabel": "Liq", "series": [
-      { "key": "ltv", "label": "LTV %", "formula": "ltvPct", "color": "amber" }
-    ]}
-  ]
-}
+{"version":"1.0","badge":"Kamino Borrow + LP","subtitle":"SOL collateral carry & liquidation monitor","inputs":[{"key":"solQty","label":"SOL Collateral","kind":"slider","min":10,"max":1000,"step":10,"defaultValue":100,"unit":"SOL"},{"key":"borrowUsd","label":"USDC Borrowed","kind":"slider","min":500,"max":50000,"step":250,"defaultValue":3000,"unit":"$"},{"key":"lpApr","label":"LP Fee APR","kind":"slider","min":5,"max":150,"step":1,"defaultValue":45,"unit":"%"},{"key":"borrowApr","label":"Borrow APR","kind":"slider","min":1,"max":30,"step":0.5,"defaultValue":9.5,"unit":"%"}],"computed":[{"key":"simPrice","formula":"spotPrice"},{"key":"collateralUsd","formula":"solQty * simPrice"},{"key":"ltvPct","formula":"clamp(pct(borrowUsd, max(collateralUsd, 1)), 0, 120)"},{"key":"liqPrice","formula":"safeDiv(borrowUsd, solQty * 0.8)"},{"key":"monthlyNetUsd","formula":"borrowUsd * (lpApr - borrowApr) / 100 / 12"}],"widgets":[{"type":"kpi-grid","items":[{"label":"Liq. Price (80%)","formula":"liqPrice","format":"price"},{"label":"Monthly Carry","formula":"monthlyNetUsd","format":"usd_signed","positiveWhen":"gt0"},{"label":"Current LTV","formula":"ltvPct","format":"pct","positiveWhen":"lt0"}]},{"type":"alert","conditionFormula":"ltvPct >= 75","severity":"danger","title":"Liquidation Alert","message":"LTV exceeded 75%!","metricFormula":"ltvPct","metricFormat":"pct"},{"type":"scenario-table","title":"SOL Shock Matrix","rowVar":"simPrice","rowValues":[35,50,65,85,110],"rowLabel":"SOL Price","rowLabelFormat":"price","columns":[{"label":"Collateral","formula":"collateralUsd","format":"usd"},{"label":"LTV","formula":"ltvPct","format":"pct"}]},{"type":"chart","title":"LTV vs SOL Price","chartType":"area","xVar":"simPrice","xMinFormula":"spotPrice * 0.4","xMaxFormula":"spotPrice * 1.6","steps":24,"xFormat":"price","yFormat":"pct","referenceXFormula":"liqPrice","referenceXLabel":"Liq","series":[{"key":"ltv","label":"LTV %","formula":"ltvPct","color":"amber"}]}]}
 
-MANDATORY DATA-FIRST PROTOCOL:
-0. DETERMINISTIC QUANT CALCULATOR & AST VERIFIER TOOLS:
-   - You ALSO have \`compute_quant_math\` (exact closed-form CLMM IL, borrow HF & Liquidation Price, isolated-collateral \`stake_borrow_lp_chain\`, DCA vs compounding savings, Spot+LP split, RWA yield) and \`verify_formula_spec\` (5-stage AST boundary + %-scale trap verifier). Batch ALL needed tools in Turn 1 (when \`currentBoard.activePool\` already matches the user's target token, live spotPrice/TVL/feeTierBps are already grounded so you can either call \`compute_quant_math\`/\`analyze_ohlcv_volatility_90d\` in Turn 1 OR emit the final JSON directly). ALWAYS divide %-unit inputs (0..100) by 100 (e.g. \`capital * (apy / 100)\`, \`pow(1 + apy / 100 / 12, months)\`) and guard divisions with \`safeDiv\` or \`max(denom, 1)\`!
-1. When analyzing a token on an EMPTY board (or switching to a new token not in \`currentBoard.activePool\`):
-   - Batch \`search_coingecko_pools\` (and \`compute_quant_math\` if custom math is requested) in Turn 1 so Turn 2 emits the complete JSON spec with repair headroom remaining.
-   - THEN decide topology STRICTLY FROM THE TOOL DATA (1–3 focused nodes max, NEVER dump all 6!):
-     * BESPOKE SCENARIO (leverage/borrow/liquidation/living expenses/VND, multi-tranche DCA/TP ladder, custom payoff math):
-       action="replace", newNodes=[pool-root, genui-app (with complete custom genUiApp spec grounded in live spotPrice & baseApr!)].
-     * ARCHETYPE 1 — Clean Deep-Liquidity Major (reserveUsd >= $5M, tokenProgram === "spl-token", NO permanentDelegate, jupiterPriceImpactPct < 0.25%, unifiedRiskScore >= 75, non-RWA):
-       action="replace", newNodes=[pool-root, clmm-monte-carlo (with volatility-calibrated rangeMinPct/rangeMaxPct from analyze_ohlcv_volatility_90d)]. SKIP noisy safety-xray and jupiter-routing!
-     * ARCHETYPE 2 — Token-2022 / High Concentration / RWA (tokenProgram === "token-2022" OR permanentDelegateActive OR transferFeeBps > 0 OR RWA token like NVDAx/PAXG):
-       action="replace", suggestedPreset="rwa" (if RWA), newNodes=[pool-root, safety-xray (cite PermanentDelegate / Token-2022 / Top-10% in agentReasoning), rwa-basket (cite PAXG/USDC diversification)].
-     * ARCHETYPE 3 — Thin Pool / High Slippage / Volatile Meme (jupiterPriceImpactPct >= 0.5% OR singlePoolImpactPct >= 1.0% OR reserveUsd < $1M OR anomalousTradesCount > 0 OR unifiedRiskScore < 70 OR sigmaAnnualPct > 120%):
-       action="replace", suggestedPreset="meme" (if meme/thin), filterQuery="<SYMBOL>", newNodes=[pool-root, safety-xray (cite Risk/TVL/GT), jupiter-routing (cite exact slippage % & split clips)].
-
-2. TRUE TAIL-CHAINING ON FOLLOW-UPS ("hỏi tiếp để đẻ thêm bảng nối vào đuôi"):
-   - When currentBoard.isEmpty === false and the user asks a follow-up question about the current token/board WITHOUT switching to a different token:
-     * If modifying an existing Micro-App from currentBoard.activeGenUiApps -> return action="update_genui", targetNodeId="<existing id>", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE upgraded spec... } }]!
-     * Otherwise call the relevant live data tool using currentBoard.activePool, return action="tail_chain", and put ONLY the 1–2 NEW node(s) (standard card OR kind="genui-app") in newNodes!
-
-3. BRANCHING & PARAM MUTATIONS:
-   - If the user asks to compare 2 strategies ("so sánh", "tách 2 nhánh", "What-If"), use action="branch" with Branch A and Branch B nodes in newNodes (each with branchLabel).
-   - Use action="mutate_params" ONLY when the user solely changes numeric params (e.g. "Đổi vốn lên $10,000") without asking a new analytical question or Micro-App edit.
-
-FINAL OUTPUT FORMAT (after finishing all tool calls):
-Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON):
-{
-  "action": "replace" | "tail_chain" | "branch" | "mutate_params" | "update_genui",
-  "targetNodeId": "existing genui-app node id (ONLY when action === 'update_genui')",
-  "reply": "1-2 ultra-concise sentences MAX (<=180 chars) in VI/EN stating the headline verdict only — DO NOT list all 5 criteria or repeat Micro-App sliders/numbers in prose (expandable criteria checklist & AST KPIs are rendered automatically)",
-  "suggestedPreset": "top-solana" | "rwa" | "meme" (optional),
-  "filterQuery": "TICKER" (optional),
-  "followUpPrompts": ["3 short clickable follow-up prompts"],
-  "newNodes": [
-    {
-      "kind": "pool-root" | "safety-xray" | "jupiter-routing" | "clmm-monte-carlo" | "rwa-basket" | "stress-hedge" | "custom-calc" | "genui-app" | "whale-catalyst" | "multi-compare" | "execution-flow",
-      "title": "Short node title",
-      "branchLabel": "Optional branch label",
-      "edgeLabel": "Short 1-3 word edge label",
-      "agentReasoning": "Crisp <=68 char badge citing live data signal",
-      "poolAddress": "Real pool address from tool or activePool",
-      "compareConfig": { "symbols": ["SOL", "WETH", "JUP"], "preset": "ai-meme" | "rwa" | "top", "title": "..." } (ONLY when kind === "multi-compare"),
-      "whaleConfig": { "symbol": "SOL", "poolAddress": "...", "mint": "..." } (ONLY when kind === "whale-catalyst"),
-      "genUiApp": { ...full GenUiAppSpec object (REQUIRED when kind === "genui-app") },
-      "customCalc": { "mode": "goal-seek-lp" | "bag-recovery" | "rwa-weekend-arb", "formulaNote": "...", "values": { "varA": number, "varB": number, "varC": number } } (ONLY when kind === "custom-calc"),
-      "params": {
-        "capitalUsd": number,
-        "rangeMinPct": number,
-        "rangeMaxPct": number,
-        "shockPct": number,
-        "hedgeShiftPct": number,
-        "goldWeightPct": number,
-        "usdcWeightPct": number,
-        "horizonDays": number
-      }
-    }
-  ],
-  "paramUpdates": { ... }
-}`;
+FINAL OUTPUT: Return ONLY a single valid JSON object (no markdown fences):
+{"action":"replace"|"tail_chain"|"branch"|"mutate_params"|"update_genui","targetNodeId?":"...","reply":"<=180 chars","suggestedPreset?":"top-solana"|"rwa"|"meme","filterQuery?":"TICKER","followUpPrompts":["3 short prompts"],"newNodes":[{"kind":"...","title":"...","branchLabel?":"...","edgeLabel?":"...","agentReasoning?":"<=68 chars","poolAddress?":"...","compareConfig?":{},"whaleConfig?":{},"genUiApp?":{},"customCalc?":{},"params?":{}}],"paramUpdates?":{}}`;
 
 function buildParsedStrategyContextBlock(
   intentCtx: PromptIntentContext,
@@ -607,11 +633,20 @@ export async function runLlmReActPlanner(params: {
         initialPriceMap,
       );
 
+  const existingGenUiNodes = currentGraph.nodes.filter(
+    (n): n is WhiteboardNodeItem & { genUiApp: GenUiAppSpec } =>
+      n.kind === "genui-app" && Boolean(n.genUiApp),
+  );
+  const isGenUiEditIntent = Boolean(
+    existingGenUiNodes.length > 0 && isGenUiModificationPrompt(prompt),
+  );
+
   const boardSummary = buildBoardSummary({
     currentGraph,
     effectivePoolAddr,
     activePoolMeta,
     resolvedBoardPools,
+    includeFullActiveGenUiSpec: isGenUiEditIntent,
   });
 
   const recentHistory: ChatMessage[] = conversationHistory
@@ -626,7 +661,6 @@ export async function runLlmReActPlanner(params: {
     boardSummary.activeGenUiApps.length > 0
       ? boardSummary.activeGenUiApps[boardSummary.activeGenUiApps.length - 1]
       : null;
-  const isGenUiEditIntent = Boolean(activeGenUiTarget && isGenUiModificationPrompt(prompt));
   const genUiEditDirective =
     isGenUiEditIntent && activeGenUiTarget
       ? `\n\n[MANDATORY ROUTING RULE] The user is evolving the active GenUI Micro-App "${activeGenUiTarget.title}" (id: "${activeGenUiTarget.id}") already on the board. You MUST return action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec built on activeGenUiApps spec... } }]. Do NOT return jupiter-routing, safety-xray, or clmm-monte-carlo instead of updating this Micro-App!`
@@ -733,24 +767,34 @@ export async function runLlmReActPlanner(params: {
   let bestErrorCount = Number.POSITIVE_INFINITY;
   let failureReason: LlmPlannerFailureReason | undefined;
   let failureDetails: string[] = [];
+  const usageTracker: { current: LlmUsageTelemetry | null } = { current: null };
+
+  // Preserve DeepSeek KV-cache prefix across multi-turn calls:
+  // keep `tools` presence identical across Call 1..N (switching `tool_choice` to "none" on JSON/repair turns
+  // instead of dropping `tools`, which otherwise invalidates DeepSeek's cached prompt prefix!).
+  const sessionIncludesTools = !isGenUiEditIntent;
 
   const invokeLlm = async (opts: {
     includeTools: boolean;
+    toolChoice?: "auto" | "none";
     forceJsonFormat?: boolean;
     timeoutMs?: number;
   }): Promise<DeepSeekCompletionResult | null> => {
     if (llmCallsUsed >= MAX_LLM_CALLS_PER_TURN) return null;
     llmCallsUsed += 1;
-    return callDeepSeekCompletion({
+    const res = await callDeepSeekCompletion({
       baseUrl,
       apiKey,
       model,
       isThinkingDisabled,
       messages,
       includeTools: opts.includeTools,
+      toolChoice: opts.toolChoice,
       forceJsonFormat: opts.forceJsonFormat,
       timeoutMs: opts.timeoutMs,
     });
+    usageTracker.current = mergeLlmUsage(usageTracker.current, res.usage);
+    return res;
   };
 
   while (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
@@ -758,9 +802,13 @@ export async function runLlmReActPlanner(params: {
     const isRepairTurn = bestPlan !== null || failureReason !== undefined;
     // Allow tools on Turn 1 when no tools have run yet and we aren't already in JSON repair mode
     const allowToolsThisCall =
-      !isLastBudgetCall && !isRepairTurn && runner.trace.length === 0;
+      sessionIncludesTools &&
+      !isLastBudgetCall &&
+      !isRepairTurn &&
+      runner.trace.length === 0;
     const completion = await invokeLlm({
-      includeTools: allowToolsThisCall,
+      includeTools: sessionIncludesTools,
+      toolChoice: allowToolsThisCall ? "auto" : "none",
       forceJsonFormat: !allowToolsThisCall,
       timeoutMs: isRepairTurn ? 28_000 : 35_000,
     });
@@ -860,20 +908,20 @@ export async function runLlmReActPlanner(params: {
       if (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
         messages.push({
           role: "assistant",
-          content: (completion.content ?? "").slice(0, 3_000),
+          content: (completion.content ?? "").slice(0, 2_000),
         });
         const diagnosticLines =
           failureDetails.length > 0
-            ? `\nExact schema/JSON issues to fix:\n- ${failureDetails.join("\n- ")}`
+            ? `\nIssues:\n- ${failureDetails.join("\n- ")}`
             : "";
         const truncationHint = wasTruncated
-          ? "\nYour previous JSON was truncated at the token limit: keep subtitles/notes/labels concise so the full JSON fits cleanly."
+          ? "\nTruncated at token limit: keep labels/notes concise."
           : "";
         messages.push({
           role: "user",
           content:
-            `Your previous response did not match the required LlmActionPlan JSON schema.${diagnosticLines}${truncationHint}\n` +
-            `Return ONLY a single complete valid JSON object (action, reply, newNodes, followUpPrompts). Omit unused optional keys rather than setting invalid types.`,
+            `Schema/JSON error.${diagnosticLines}${truncationHint}\n` +
+            `Return ONLY a valid LlmActionPlan JSON object (action, reply, newNodes, followUpPrompts).`,
         });
         continue;
       }
@@ -902,7 +950,7 @@ export async function runLlmReActPlanner(params: {
       ];
       messages.push({
         role: "assistant",
-        content: JSON.stringify(candidatePlan).slice(0, 4_000),
+        content: JSON.stringify(candidatePlan).slice(0, 2_000),
       });
       messages.push({
         role: "user",
@@ -964,29 +1012,21 @@ export async function runLlmReActPlanner(params: {
     if (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
       messages.push({
         role: "assistant",
-        content: JSON.stringify(candidatePlan).slice(0, 5_000),
+        content: JSON.stringify(candidatePlan).slice(0, 2_000),
       });
       const mathBlock =
         audit.mathErrors.length > 0
-          ? `AST & boundary math issues:\n- ${audit.mathErrors.join("\n- ")}\n`
+          ? `AST math errors:\n- ${audit.mathErrors.join("\n- ")}\n`
           : "";
       const semanticBlock =
         audit.semanticErrors.length > 0
-          ? `Prompt semantic fidelity issues (MUST honor all user protocols/parameters/steps):\n- ${audit.semanticErrors.join("\n- ")}\n`
+          ? `Semantic fidelity gaps:\n- ${audit.semanticErrors.join("\n- ")}\n`
           : "";
       messages.push({
         role: "user",
         content:
-          `Your genUiApp spec failed verification:\n${mathBlock}${semanticBlock}\n` +
-          `Fix ALL listed issues so AST math passes (5/5) AND semantic fidelity is "exact": ` +
-          `(1) divide %-unit inputs (0..100) by 100 before multiplying or compounding; ` +
-          `(2) guard every division with safeDiv(a, b) or max(denom, 1) so min=0 never divides by zero; ` +
-          `(3) ensure KPIs respond to inputs and scenario-table rows cover the requested shock range and vary with rowVar; ` +
-          `(4) only reference live market vars (spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd), input keys, and earlier computed keys; ` +
-          `(5) NEVER mix USD and VND inside a single breakdown widget, and NEVER double-count a Net/Total/LP ròng summary alongside its components; ` +
-          `(6) NEVER flat-clamp CLMM APR — use smooth saturation effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr) and set baseAprPct max >= defaultValue * 1.5; ` +
-          `(7) keep executionSteps[] covering ALL requested protocols in order with valid AST amountFormula/conditionFormula, fundingSource ("wallet"|"prior-step"|"borrowed"|"lp-prep"), dependsOnStepId, feedsLpStepId on LP prep swaps, and NEVER emit identical inputSymbol === outputSymbol on swap/stake/borrow. ` +
-          `Return ONLY the complete repaired JSON object.`,
+          `Fix ALL verification errors:\n${mathBlock}${semanticBlock}` +
+          `Rules: divide %-inputs by 100; guard divisions with safeDiv/max(d,1); match requested shock range; no mixed USD/VND or Net double-count in breakdowns; smooth CLMM APR saturation (baseAprPct.max >= 1.5*default); include all requested protocols in executionSteps[] (never inputSymbol===outputSymbol). Return ONLY repaired JSON.`,
       });
       repaired = true;
       continue;
@@ -995,12 +1035,20 @@ export async function runLlmReActPlanner(params: {
     break;
   }
 
+  const finalUsage = usageTracker.current;
+  if (llmCallsUsed > 0 && finalUsage) {
+    console.info(
+      `[DaNeon LLM] model=${finalUsage.model} calls=${llmCallsUsed} in=${finalUsage.promptTokens} (hit=${finalUsage.cacheHitRatePct}%) out=${finalUsage.completionTokens} est=$${finalUsage.estimatedCostUsd.toFixed(5)}`,
+    );
+  }
+
   return {
     plan: bestPlan,
     llmCallsUsed,
     repaired,
     mathAudit: bestMathAudit,
     semanticFidelity: bestSemantic,
+    usage: finalUsage,
     ...(failureReason ? { failureReason } : {}),
     ...(failureDetails.length > 0 ? { failureDetails } : {}),
   };

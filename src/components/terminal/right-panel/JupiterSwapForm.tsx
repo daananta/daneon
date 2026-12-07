@@ -8,7 +8,13 @@ import {
   ShieldAlert,
   Wallet,
 } from "lucide-react";
+import {
+  formatSignedPct,
+  formatSignedUsd,
+  formatTokenPrice,
+} from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import type { PaperPosition } from "@/lib/paper-wallet";
 import type { JupiterLiveQuote } from "@/lib/solana-onchain";
 import type { PriorityFeeTier } from "@/lib/swap-utils";
 import type { TradingMode } from "@/store/workbenchStore";
@@ -62,6 +68,7 @@ export interface JupiterSwapFormProps {
   isRealSellOverBalance: boolean;
   isDemoZeroSellBalance: boolean;
   hasHeldDemoPosition: boolean;
+  heldActivePosition?: PaperPosition | null;
   availableSellBalance: number | null;
 
   // Quote & route popover
@@ -141,6 +148,7 @@ export function JupiterSwapForm({
   isRealSellOverBalance,
   isDemoZeroSellBalance,
   hasHeldDemoPosition,
+  heldActivePosition = null,
   availableSellBalance,
   jupiterQuote,
   jupiterError,
@@ -179,6 +187,35 @@ export function JupiterSwapForm({
   onOpenWalletConnect,
 }: JupiterSwapFormProps) {
   const { t } = useLanguage();
+
+  const showSellEntryPnlStrip =
+    !isBuySide &&
+    swapMode === "demo" &&
+    Boolean(heldActivePosition && heldActivePosition.avgEntryPriceUsd > 0);
+  const sellTokenQty = !isBuySide ? activeInputAmountUi : 0;
+  const estProceedsUsd =
+    quoteIsFreshForAmount &&
+    jupiterQuote &&
+    typeof jupiterQuote.outAmountUi === "number" &&
+    jupiterQuote.outAmountUi > 0
+      ? activeQuoteAsset === "SOL"
+        ? solPriceUsd > 0
+          ? jupiterQuote.outAmountUi * solPriceUsd
+          : 0
+        : jupiterQuote.outAmountUi
+      : 0;
+  const sellCostBasisUsd =
+    heldActivePosition && sellTokenQty > 0
+      ? heldActivePosition.avgEntryPriceUsd * sellTokenQty
+      : 0;
+  const estRealizedPnlUsd =
+    showSellEntryPnlStrip && estProceedsUsd > 0 && sellCostBasisUsd > 0
+      ? estProceedsUsd - sellCostBasisUsd
+      : null;
+  const estRealizedPnlPct =
+    estRealizedPnlUsd !== null && sellCostBasisUsd > 0
+      ? (estRealizedPnlUsd / sellCostBasisUsd) * 100
+      : null;
 
   return (
     <>
@@ -541,6 +578,41 @@ export function JupiterSwapForm({
       {/* Action CTA Row */}
       {swapMode === "demo" ? (
         <div className="mt-2 space-y-1.5">
+          {showSellEntryPnlStrip && heldActivePosition && (
+            <div
+              data-testid="sell-entry-pnl-strip"
+              className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border/80 bg-surface-0/80 px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
+            >
+              <span className="truncate text-[var(--ink-muted)]">
+                <span className="font-sans">
+                  {t("Giá vốn TB:", "Avg Entry:")}
+                </span>{" "}
+                <span className="font-semibold text-zinc-200">
+                  {formatTokenPrice(heldActivePosition.avgEntryPriceUsd)}
+                </span>
+              </span>
+              {estRealizedPnlUsd !== null && estRealizedPnlPct !== null && (
+                <span className="shrink-0 text-[var(--ink-muted)]">
+                  <span className="font-sans">
+                    {t("PnL chốt:", "Est. PnL:")}
+                  </span>{" "}
+                  <span
+                    className={`font-semibold ${
+                      estRealizedPnlUsd >= 0.005
+                        ? "text-up"
+                        : estRealizedPnlUsd <= -0.005
+                          ? "text-down"
+                          : "text-zinc-300"
+                    }`}
+                  >
+                    {formatSignedUsd(estRealizedPnlUsd)} (
+                    {formatSignedPct(estRealizedPnlPct)})
+                  </span>
+                </span>
+              )}
+            </div>
+          )}
+
           {isDemoSolQuoteMode ? (
             <div className="grid grid-cols-2 gap-1.5">
               <button

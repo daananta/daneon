@@ -8,9 +8,16 @@ import {
   parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
+import { runAgentGenUi } from "@/lib/agent-genui";
 import { buildComposableDeFiChainSpec } from "@/lib/genui/composable-chain";
 import { classifyPromptIntent, resolveIntentWithMarketPrices } from "@/lib/genui/intent";
-import { MAX_LLM_CALLS_PER_TURN, runLlmReActPlanner } from "@/lib/genui/llm-planner";
+import {
+  MAX_LLM_CALLS_PER_TURN,
+  PLANNER_SYSTEM_PROMPT,
+  buildBoardSummary,
+  callDeepSeekCompletion,
+  runLlmReActPlanner,
+} from "@/lib/genui/llm-planner";
 import {
   buildClmmLpVsHodlSpec,
   buildWalletPortfolioStressSpec,
@@ -1176,5 +1183,337 @@ describe("harness session-store & strict LLM call budget guard", () => {
     expect(
       doubleCountAudit.issues.some((i) => i.includes("Borrowed-equity double-count")),
     ).toBe(true);
+  });
+
+  it("compresses PLANNER_SYSTEM_PROMPT <= 9,500 chars, trims board summaries on new prompts, preserves KV-cache tools & parses usage telemetry", async () => {
+    // (a) Compressed system prompt <= 9,500 chars (< 10,000 test guard) while retaining critical rules
+    expect(PLANNER_SYSTEM_PROMPT.length).toBeLessThanOrEqual(9_500);
+    expect(PLANNER_SYSTEM_PROMPT).toContain("update_genui");
+    expect(PLANNER_SYSTEM_PROMPT).toContain("executionSteps");
+    expect(PLANNER_SYSTEM_PROMPT).toContain("step:1");
+
+    // (b) buildBoardSummary omits full activeGenUiApps spec by default, and includes ONLY the last 1 stripped spec when includeFullActiveGenUiSpec=true
+    const specA = verifyAndAttachMathAudit(
+      makeBaseSpec({
+        badge: "App A",
+        widgets: [
+          { type: "kpi-grid", items: [{ label: "Yield", formula: "annualYield", format: "usd" }] },
+          {
+            type: "historical-backtest",
+            title: "90d Backtest",
+            symbol: "SOL",
+            strategy: "clmm-lp",
+            candles: [
+              { t: 1_704_067_200, d: "2026-01-01", c: 100 },
+              { t: 1_704_153_600, d: "2026-01-02", c: 105 },
+            ],
+            goldCandles: [{ t: 1_704_067_200, c: 2800 }],
+          },
+        ],
+      }),
+      MOCK_SOL_POOL,
+    );
+    const specB = verifyAndAttachMathAudit(
+      makeBaseSpec({
+        badge: "App B",
+        widgets: [
+          { type: "kpi-grid", items: [{ label: "Yield", formula: "annualYield", format: "usd" }] },
+          {
+            type: "historical-backtest",
+            title: "90d Backtest B",
+            symbol: "SOL",
+            strategy: "clmm-lp",
+            candles: [{ t: 1_704_067_200, d: "2026-01-01", c: 100 }],
+            goldCandles: [{ t: 1_704_067_200, c: 2800 }],
+          },
+        ],
+      }),
+      MOCK_SOL_POOL,
+    );
+    const graphWithTwoApps = {
+      nodes: [
+        {
+          id: "node_genui_1",
+          kind: "genui-app" as const,
+          title: "First App",
+          poolAddress: MOCK_SOL_POOL.address,
+          collapsed: false,
+          params: {
+            capitalUsd: 5000,
+            rangeMinPct: -15,
+            rangeMaxPct: 15,
+            shockPct: 0,
+            hedgeShiftPct: 0,
+            goldWeightPct: 0,
+            usdcWeightPct: 0,
+            horizonDays: 30,
+          },
+          genUiApp: specA,
+        },
+        {
+          id: "node_genui_2",
+          kind: "genui-app" as const,
+          title: "Second App",
+          poolAddress: MOCK_SOL_POOL.address,
+          collapsed: false,
+          params: {
+            capitalUsd: 5000,
+            rangeMinPct: -15,
+            rangeMaxPct: 15,
+            shockPct: 0,
+            hedgeShiftPct: 0,
+            goldWeightPct: 0,
+            usdcWeightPct: 0,
+            horizonDays: 30,
+          },
+          genUiApp: specB,
+        },
+      ],
+      edges: [],
+    };
+
+    const compactSummary = buildBoardSummary({
+      currentGraph: graphWithTwoApps,
+      effectivePoolAddr: MOCK_SOL_POOL.address,
+      activePoolMeta: MOCK_SOL_POOL,
+      resolvedBoardPools: [MOCK_SOL_POOL],
+    });
+    expect(compactSummary.activeGenUiApps).toHaveLength(2);
+    expect("spec" in compactSummary.activeGenUiApps[0]).toBe(false);
+    expect(compactSummary.activeGenUiApps[1]).toMatchObject({
+      id: "node_genui_2",
+      badge: "App B",
+      inputKeys: ["capital", "apy", "years"],
+    });
+
+    const editSummary = buildBoardSummary({
+      currentGraph: graphWithTwoApps,
+      effectivePoolAddr: MOCK_SOL_POOL.address,
+      activePoolMeta: MOCK_SOL_POOL,
+      resolvedBoardPools: [MOCK_SOL_POOL],
+      includeFullActiveGenUiSpec: true,
+    });
+    expect(editSummary.activeGenUiApps).toHaveLength(1);
+    expect(editSummary.activeGenUiApps[0].id).toBe("node_genui_2");
+    const includedSpec = (
+      editSummary.activeGenUiApps[0] as { spec?: Record<string, unknown> }
+    ).spec;
+    expect(includedSpec).toBeDefined();
+    expect(includedSpec?.mathAudit).toBeUndefined();
+    const backtestWidget = (
+      includedSpec?.widgets as Array<Record<string, unknown>>
+    )?.find((w) => w.type === "historical-backtest");
+    expect(backtestWidget?.candles).toBeUndefined();
+    expect(backtestWidget?.candleCount).toBe(1);
+
+    // (c) callDeepSeekCompletion parses usage + cacheHitRatePct + estimatedCostUsd (both DeepSeek & OpenAI cached_tokens shapes)
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: "{}" } }],
+          usage: {
+            prompt_tokens: 4_000,
+            completion_tokens: 1_000,
+            total_tokens: 5_000,
+            prompt_cache_hit_tokens: 3_200,
+            prompt_cache_miss_tokens: 800,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const completion = await callDeepSeekCompletion({
+      baseUrl: "https://mock.local/v1",
+      apiKey: "test-key",
+      model: "deepseek-chat",
+      isThinkingDisabled: true,
+      messages: [{ role: "user", content: "hi" }],
+      includeTools: true,
+      toolChoice: "none",
+      forceJsonFormat: true,
+    });
+    expect(completion.usage).not.toBeNull();
+    expect(completion.usage?.promptTokens).toBe(4_000);
+    expect(completion.usage?.completionTokens).toBe(1_000);
+    expect(completion.usage?.totalTokens).toBe(5_000);
+    expect(completion.usage?.cacheHitTokens).toBe(3_200);
+    expect(completion.usage?.cacheMissTokens).toBe(800);
+    expect(completion.usage?.cacheHitRatePct).toBe(80);
+    // 3200/1e6 * 0.028 + 800/1e6 * 0.28 + 1000/1e6 * 0.42 = 0.0000896 + 0.000224 + 0.00042 = 0.000734
+    expect(completion.usage?.estimatedCostUsd).toBeCloseTo(0.000734, 5);
+
+    // Also verifies KV-cache tools prefix consistency across Turn 1 (auto) -> Turn 2 (none) in runLlmReActPlanner
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    let turn = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      turn += 1;
+      sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      if (turn === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "tc_kv",
+                      type: "function",
+                      function: {
+                        name: "compute_quant_math",
+                        arguments: JSON.stringify({ mode: "rwa_yield", capitalUsd: 5000 }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: {
+              prompt_tokens: 3_000,
+              completion_tokens: 150,
+              total_tokens: 3_150,
+              prompt_cache_hit_tokens: 1_500,
+              prompt_cache_miss_tokens: 1_500,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: JSON.stringify({
+                  action: "replace",
+                  reply: "Yield model ready.",
+                  newNodes: [
+                    {
+                      kind: "genui-app",
+                      title: "Yield Model",
+                      genUiApp: makeBaseSpec({}),
+                    },
+                  ],
+                  followUpPrompts: ["Stress test APY"],
+                }),
+              },
+            },
+          ],
+          usage: {
+            prompt_tokens: 3_500,
+            completion_tokens: 600,
+            total_tokens: 4_100,
+            prompt_tokens_details: { cached_tokens: 3_000 },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const kvRunner = new AgentToolRunner(undefined, "ses_kv_cache");
+    const kvRes = await runLlmReActPlanner({
+      prompt: "Model custom yield curve",
+      currentGraph: { nodes: [], edges: [] },
+      effectivePoolAddr: MOCK_SOL_POOL.address,
+      activePoolMeta: MOCK_SOL_POOL,
+      resolvedBoardPools: [MOCK_SOL_POOL],
+      conversationHistory: [],
+      runner: kvRunner,
+      overrides: {},
+      baseUrl: "https://mock.local/v1",
+      apiKey: "test-key",
+      model: "deepseek-chat",
+      isThinkingDisabled: true,
+    });
+    expect(sentPayloads).toHaveLength(2);
+    expect(Array.isArray(sentPayloads[0].tools)).toBe(true);
+    expect(sentPayloads[0].tool_choice).toBe("auto");
+    expect(Array.isArray(sentPayloads[1].tools)).toBe(true);
+    expect(sentPayloads[1].tool_choice).toBe("none");
+    expect(kvRes.usage?.promptTokens).toBe(6_500);
+    expect(kvRes.usage?.cacheHitTokens).toBe(4_500);
+    expect(kvRes.usage?.completionTokens).toBe(750);
+    expect(kvRes.usage?.totalTokens).toBe(7_250);
+  });
+
+  it("routes supported multi-protocol chains through the 0-LLM deterministic fast-path unless forceLlmRetry is true", async () => {
+    const prevKey = process.env.LLM_API_KEY;
+    const prevBase = process.env.LLM_BASE_URL;
+    process.env.LLM_API_KEY = "test-deepseek-key";
+    process.env.LLM_BASE_URL = "https://mock-deepseek.local/v1";
+
+    const fourStepPrompt =
+      "Tôi có 100 SOL muốn chạy chuỗi 4 bước liên kết: Bước 1 stake 100 SOL qua Jito nhận jitoSOL (lãi 7%/năm), Bước 2 thế chấp toàn bộ jitoSOL trên Kamino vay USDC ở LTV 40% (lãi vay 8%/năm), Bước 3 dùng 50% số USDC vay được đổi sang SOL qua Jupiter, Bước 4 ghép cặp SOL và phần USDC còn lại nạp LP trên Orca khung ±15% trong 30 ngày. Tính giá thanh lý Kamino, lợi nhuận ròng 30 ngày, bảng sốc giá SOL -30% đến +40% và dựng chuỗi quy trình thực thi 4 bước nối tiếp.";
+
+    let llmEndpointHits = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("mock-deepseek.local/v1/chat/completions")) {
+        llmEndpointHits += 1;
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: { content: "{}" },
+              },
+            ],
+            usage: {
+              prompt_tokens: 2_000,
+              completion_tokens: 100,
+              total_tokens: 2_100,
+              prompt_cache_hit_tokens: 1_500,
+              prompt_cache_miss_tokens: 500,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      // Return empty pool/market JSON for background lookups so fallback uses bundled SOL pool cleanly
+      return new Response(JSON.stringify({ data: [], included: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    try {
+      // 1. Default run -> deterministic fast-path: 0 LLM calls, non-fallback verified composable engine
+      const fastRes = await runAgentGenUi({
+        prompt: fourStepPrompt,
+        currentGraph: { nodes: [], edges: [] },
+        activePoolAddress: "",
+        activeSpotPriceUsd: 62,
+        locale: "vi",
+      });
+      expect(llmEndpointHits).toBe(0);
+      expect(fastRes.llmCallsUsed).toBe(0);
+      expect(fastRes.llmUsage).toBeNull();
+      expect(fastRes.fallbackNotice).toEqual({
+        isFallback: false,
+        tier: "composable-fallback",
+        reason: "deterministic-fast-path",
+      });
+      expect(fastRes.mathAudit?.verified).toBe(true);
+      expect(fastRes.mathAudit?.semanticFidelity?.status).toBe("exact");
+
+      // 2. Explicit forceLlmRetry: true -> bypasses fast-path and calls the LLM endpoint
+      const retryRes = await runAgentGenUi({
+        prompt: fourStepPrompt,
+        currentGraph: { nodes: [], edges: [] },
+        activePoolAddress: "",
+        activeSpotPriceUsd: 62,
+        locale: "vi",
+        forceLlmRetry: true,
+      });
+      expect(llmEndpointHits).toBeGreaterThan(0);
+      expect(retryRes.llmCallsUsed).toBeGreaterThan(0);
+      expect(retryRes.llmUsage?.totalTokens).toBeGreaterThan(0);
+    } finally {
+      if (prevKey === undefined) delete process.env.LLM_API_KEY;
+      else process.env.LLM_API_KEY = prevKey;
+      if (prevBase === undefined) delete process.env.LLM_BASE_URL;
+      else process.env.LLM_BASE_URL = prevBase;
+    }
   });
 });

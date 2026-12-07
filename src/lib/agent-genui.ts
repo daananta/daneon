@@ -57,6 +57,7 @@ import type {
   AgentGenUiResponse,
   ConversationTurn,
   FallbackNotice,
+  LlmUsageTelemetry,
 } from "./genui/types";
 
 export type {
@@ -66,6 +67,7 @@ export type {
   ExecutionFlowConfig,
   ExecutionStepSpec,
   GenUiMathAudit,
+  LlmUsageTelemetry,
   PreTradeCheckItem,
   PreTradeVerdictSummary,
 };
@@ -88,6 +90,17 @@ export {
 
 const TOLY_WALLET_ADDRESS = "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY";
 
+const COMPOSABLE_CHAIN_FASTPATH_PROTOCOLS = new Set<string>([
+  "jito",
+  "marinade",
+  "kamino",
+  "marginfi",
+  "jupiter",
+  "orca",
+  "raydium",
+  "meteora",
+]);
+
 export async function runAgentGenUi(
   req: AgentGenUiRequest
 ): Promise<AgentGenUiResponse> {
@@ -101,6 +114,7 @@ export async function runAgentGenUi(
     conversationHistory = [],
     walletAddress: connectedWalletAddress,
     demoPortfolio,
+    forceLlmRetry = false,
     onTrace,
   } = req;
   const resolvedIsVi =
@@ -218,6 +232,7 @@ export async function runAgentGenUi(
   const finalize = (
     response: AgentGenUiResponse,
     llmCallsUsed: number,
+    llmUsage: LlmUsageTelemetry | null = null,
   ): AgentGenUiResponse => {
     recordSessionEvidence(session.sessionId, runner.evidence);
     const resolvedAudit = response.mathAudit ?? null;
@@ -245,6 +260,7 @@ export async function runAgentGenUi(
       toolTrace: runner.trace,
       sessionId: session.sessionId,
       llmCallsUsed,
+      llmUsage: llmUsage ?? response.llmUsage ?? null,
       mathAudit: resolvedAudit,
       verdictChecklist: resolvedChecklist,
     };
@@ -583,6 +599,7 @@ export async function runAgentGenUi(
   const runLocalFallbackOrGenUiUpdate = async (
     llmCallsUsed: number,
     fallbackNotice?: FallbackNotice | null,
+    llmUsage: LlmUsageTelemetry | null = null,
   ) => {
     if (isGenUiEdit) {
       const targetGenUi = [...currentGraph.nodes]
@@ -625,7 +642,7 @@ export async function runAgentGenUi(
           toolTrace: runner.trace,
           isVi,
         });
-        return finalize(materialized, llmCallsUsed);
+        return finalize(materialized, llmCallsUsed, llmUsage);
       }
     }
 
@@ -735,7 +752,7 @@ export async function runAgentGenUi(
         toolTrace: runner.trace,
         isVi,
       });
-      return finalize(materialized, llmCallsUsed);
+      return finalize(materialized, llmCallsUsed, llmUsage);
     }
 
     const localResp = await runDataFirstLocalFallback({
@@ -748,7 +765,7 @@ export async function runAgentGenUi(
       fallbackNotice,
       isVi: resolvedIsVi,
     });
-    return finalize(localResp, llmCallsUsed);
+    return finalize(localResp, llmCallsUsed, llmUsage);
   };
 
   const resolveLocalFallbackTier = (): FallbackNotice["tier"] => {
@@ -770,14 +787,6 @@ export async function runAgentGenUi(
     return "generic-fallback";
   };
 
-  if (!apiKey) {
-    return runLocalFallbackOrGenUiUpdate(0, {
-      isFallback: true,
-      tier: resolveLocalFallbackTier(),
-      reason: "no_api_key",
-    });
-  }
-
   // Seed runner.evidence.primaryPool with the active board pool when the prompt targets that
   // same primary asset (prevents secondary hedge lookups like PAXG from hijacking primaryPool!).
   const promptPrimarySym = intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
@@ -793,6 +802,42 @@ export async function runAgentGenUi(
     if (!runner.evidence.pools.some((p) => p.address === activePoolMeta.address)) {
       runner.evidence.pools = [activePoolMeta, ...runner.evidence.pools];
     }
+  }
+
+  // Deterministic Composable Chain Fast-Path:
+  // When a multi-protocol chain uses natively supported Solana protocols, route directly to our
+  // 5/5 AST + 5/5 Semantic verified composable engine with 0 wasted LLM calls unless user explicitly
+  // requested LLM synthesis via forceLlmRetry.
+  const canUseComposableFastPath =
+    !isGenUiEdit &&
+    !forceLlmRetry &&
+    intentCtx.primaryIntent === "multi-protocol-chain" &&
+    intentCtx.params.protocolSteps.length >= 2 &&
+    intentCtx.params.protocolSteps.every((step) =>
+      Boolean(step.protocol && COMPOSABLE_CHAIN_FASTPATH_PROTOCOLS.has(step.protocol)),
+    );
+  if (canUseComposableFastPath) {
+    return runLocalFallbackOrGenUiUpdate(
+      0,
+      {
+        isFallback: false,
+        tier: "composable-fallback",
+        reason: "deterministic-fast-path",
+      },
+      null,
+    );
+  }
+
+  if (!apiKey) {
+    return runLocalFallbackOrGenUiUpdate(
+      0,
+      {
+        isFallback: true,
+        tier: resolveLocalFallbackTier(),
+        reason: "no_api_key",
+      },
+      null,
+    );
   }
 
   // Stage C: Run ReAct LLM Planner grounded in resolved intentCtx + live pool telemetry
@@ -916,7 +961,7 @@ export async function runAgentGenUi(
       mathAuditRepaired: llmRes.repaired,
       isVi: resolvedIsVi,
     });
-    return finalize(materialized, llmRes.llmCallsUsed);
+    return finalize(materialized, llmRes.llmCallsUsed, llmRes.usage ?? null);
   }
 
   const fallbackReason = multiProtocolMathFailed
@@ -930,12 +975,16 @@ export async function runAgentGenUi(
         ? "routing_rejected"
         : (llmRes.failureReason ?? "llm_unavailable");
 
-  return runLocalFallbackOrGenUiUpdate(llmRes.llmCallsUsed, {
-    isFallback: true,
-    tier: resolveLocalFallbackTier(),
-    reason: fallbackReason,
-    ...(llmRes.semanticFidelity?.missingProtocols.length
-      ? { droppedElements: llmRes.semanticFidelity.missingProtocols }
-      : {}),
-  });
+  return runLocalFallbackOrGenUiUpdate(
+    llmRes.llmCallsUsed,
+    {
+      isFallback: true,
+      tier: resolveLocalFallbackTier(),
+      reason: fallbackReason,
+      ...(llmRes.semanticFidelity?.missingProtocols.length
+        ? { droppedElements: llmRes.semanticFidelity.missingProtocols }
+        : {}),
+    },
+    llmRes.usage ?? null,
+  );
 }

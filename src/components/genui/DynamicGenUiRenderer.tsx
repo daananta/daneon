@@ -2394,7 +2394,44 @@ export function DynamicGenUiRenderer({
     evaluated.values.positionUsd ??
     null;
 
+  // Detect multi-branch portfolio allocation sliders whose raw sum exceeds 100%
+  const ALLOCATION_WEIGHT_KEY_RE =
+    /(?:spot|lp|hedge|paxg|gold|usdc|cash|stake|reserve|branch\d*|leg\d*)(?:alloc|weight)?pct$/i;
+  const allocationWeightInputs = spec.inputs.filter(
+    (inp) =>
+      inp.kind === "slider" &&
+      inp.unit === "%" &&
+      ALLOCATION_WEIGHT_KEY_RE.test(inp.key) &&
+      !/share|depeg|apy|apr|ltv|shock|range|drop/i.test(inp.key)
+  );
+  const allocationWeightKeys = new Set(allocationWeightInputs.map((i) => i.key));
+  const allocationWeightSum =
+    allocationWeightInputs.length >= 2
+      ? allocationWeightInputs.reduce(
+          (acc, inp) => acc + Math.max(0, evaluated.values[inp.key] ?? inp.defaultValue),
+          0
+        )
+      : 0;
+  const isWeightNormalized =
+    allocationWeightInputs.length >= 2 && allocationWeightSum > 100.05;
+  const formattedWeightSum = allocationWeightSum.toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 1,
+  });
+
   const getInputHelperText = (inp: GenUiInputSpec, val: number): string | null => {
+    if (isWeightNormalized && allocationWeightKeys.has(inp.key)) {
+      const effComputedKey = `eff${inp.key.charAt(0).toUpperCase()}${inp.key.slice(1)}`;
+      const computedEffVal = evaluated.computed[effComputedKey];
+      const effPct =
+        typeof computedEffVal === "number" && Number.isFinite(computedEffVal)
+          ? Math.max(0, computedEffVal)
+          : (Math.max(0, val) / allocationWeightSum) * 100;
+      return t(
+        `≈ ${effPct.toFixed(1)}% thực tế`,
+        `≈ ${effPct.toFixed(1)}% effective`
+      );
+    }
     if (
       /range/i.test(inp.key) &&
       inp.unit === "%" &&
@@ -2757,6 +2794,25 @@ export function DynamicGenUiRenderer({
               )}
             </div>
           </div>
+
+          {isWeightNormalized && (
+            <div
+              role="status"
+              data-testid="genui-weight-norm-notice"
+              className="flex shrink-0 items-start gap-1.5 border-b border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-[10.5px] leading-snug text-amber-200"
+            >
+              <AlertTriangle
+                className="mt-0.5 h-3 w-3 shrink-0 text-amber-300"
+                aria-hidden="true"
+              />
+              <span>
+                {t(
+                  `Tổng tỷ trọng ${formattedWeightSum}% → chuẩn hóa về 100%`,
+                  `Weights sum to ${formattedWeightSum}% → auto-normalized to 100%`
+                )}
+              </span>
+            </div>
+          )}
 
           <div className="flex flex-col">
             {spec.inputs.map((inp) => {

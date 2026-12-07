@@ -16,6 +16,7 @@ import {
   localizeGenUiSpecForLocale,
   localizeGenUiTitle,
 } from "@/lib/genui/localize-spec";
+import { buildMultiBranchAllocationFallbackSpec } from "@/lib/genui/presets";
 import type { SolanaPool } from "@/lib/types";
 
 const MOCK_SOL_ORCA_POOL: SolanaPool = {
@@ -110,11 +111,22 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     expect(eval0.computed.ilPct).toBe(0);
     expect(eval0.computed.lpFeesUsd).toBeGreaterThan(0);
     expect(eval0.computed.effAprPct).toBeLessThan(260);
+    expect(eval0.computed.txFrictionUsd).toBeCloseTo(
+      eval0.computed.swapToBaseUsd * 0.0012 + 1.5,
+      3,
+    );
     expect(eval0.computed.netPnlUsd).toBeCloseTo(
-      eval0.computed.stakingYieldUsd + eval0.computed.lpFeesUsd - borrowCost,
+      eval0.computed.stakingYieldUsd +
+        eval0.computed.lpFeesUsd -
+        borrowCost -
+        eval0.computed.txFrictionUsd,
       2,
     );
     expect(eval0.computed.netPnlUsd).toBeGreaterThan(0);
+    expect(eval0.computed.netRoeAprPct).toBeCloseTo(
+      (eval0.computed.netPnlUsd / E0) * (365 / 30) * 100,
+      2,
+    );
 
     // 3. Shock checks: -30% (HF ~ 1.40 safe > 1, out-of-range 0% LP fees, IL < 0) & +40%
     const evalMinus30 = evaluateGenUiApp(spec, { shockPct: -30 }, marketCtx);
@@ -136,12 +148,12 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     expect(eval0.computed.effAprPct).toBeGreaterThan(evalRange30.computed.effAprPct);
     expect(evalRange30.computed.effAprPct).toBeGreaterThan(evalRange50.computed.effAprPct);
 
-    // 5. Dynamic slider scaling: 100 -> 200 SOL doubles USD legs & Net PnL, preserves Liq. Price & HF
+    // 5. Dynamic slider scaling: 100 -> 200 SOL doubles USD legs & Net PnL (+ fixed $1.50 gas), preserves Liq. Price & HF
     const eval200 = evaluateGenUiApp(spec, { solQty: 200 }, marketCtx);
     expect(eval200.formulaErrors).toEqual([]);
     expect(eval200.computed.initialCollateralUsd).toBeCloseTo(E0 * 2, 1);
     expect(eval200.computed.borrowUsd).toBeCloseTo(D0 * 2, 1);
-    expect(eval200.computed.netPnlUsd).toBeCloseTo(eval0.computed.netPnlUsd * 2, 1);
+    expect(eval200.computed.netPnlUsd).toBeCloseTo(eval0.computed.netPnlUsd * 2 + 1.5, 1);
     expect(eval200.computed.liquidationPrice).toBeCloseTo(expectedLiqPrice, 3);
     expect(eval200.computed.healthFactor).toBeCloseTo(expectedHf0, 3);
     for (let i = 0; i < 4; i += 1) {
@@ -192,12 +204,18 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     expect(spec.executionSteps![1].tokenAmountFormula).toBeUndefined();
     expect(spec.executionSteps![1].tokenAmountUnit).toBeUndefined();
 
-    // Clarified KPI subtitles distinguish Horizon Net PnL vs Net Carry at 0% shock
+    // KPI #4 is annualized Net ROE (%/yr) — distinct from KPI #2 Horizon Net PnL ($)
     const kpiGrid = spec.widgets.find((w) => w.type === "kpi-grid");
     expect(kpiGrid?.type).toBe("kpi-grid");
     if (kpiGrid?.type === "kpi-grid") {
       expect(kpiGrid.items[1].subtitle).toBe("Gồm biến động giá & IL");
-      expect(kpiGrid.items[3].subtitle).toBe("Staking + Phí LP − Lãi vay (0% sốc)");
+      expect(kpiGrid.items[3]).toMatchObject({
+        label: "ROE ròng quy năm",
+        formula: "netRoeAprPct",
+        format: "pct_signed",
+        positiveWhen: "gt0",
+        subtitle: "Trên vốn tự có · sau phí",
+      });
     }
 
     // Compact slider label fits 1280x760 cleanly
@@ -432,6 +450,8 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
       isVi: true,
     });
 
+    expect(GenUiAppSpecSchema.safeParse(resLevPaxg.spec).success).toBe(true);
+    expect(resLevPaxg.spec.inputs.length).toBeLessThanOrEqual(12);
     expect(
       resLevPaxg.spec.mathAudit?.verified,
       `Borrowed PAXG AST: ${resLevPaxg.spec.mathAudit?.issues.join("; ")}`,
@@ -505,7 +525,7 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     const VI_DIACRITICS_RE =
       /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
     const EN_LEFTOVERS_RE =
-      /\b(Initial \w+ Principal|Staking APY|Borrow LTV|Borrow APR|Liquidation Threshold|Swap Split|CLMM LP Range|LP Lower Bound|LP Upper Bound|Pool Reference APR|Simulation Horizon|Price Shock|Composable Chain|Liquidation Price|Isolated \w+ collateral|Horizon Net PnL|Net Carry|Liquidation Risk Alert|Accrued Collateral LTV|Liquidation triggers|Net PnL Curve|Hold \w+ Only|Full-Chain Capital Structure|Net Unencumbered Collateral|Borrowed \w+ Deployed|Collateral & Debt Structure|Price Shock Matrix|vs Hold|Stake \w+ via|Earn liquid staking|Collateralize|Post isolated|Swap \w+ to \w+ via|Convert the chosen share|Deposit \S+ CLMM LP on|Pair \w+ and remaining|strictly isolated from|Step Chain)\b/i;
+      /\b(Initial \w+ Principal|Staking APY|Borrow LTV|Borrow APR|Liquidation Threshold|Depeg Stress|Time in Range|Swap Split|CLMM LP Range|LP Lower Bound|LP Upper Bound|Pool Reference APR|Simulation Horizon|Price Shock|Composable Chain|Liquidation Price|Isolated \w+ collateral|Horizon Net PnL|Net ROE|On equity|Net Carry|Liquidation Risk Alert|Borrowed Capital Idle Outside LP|Over 20% of borrowed|Total Weights Exceed 100%|Combined Spot \+ LP weights|Accrued Collateral LTV|Liquidation triggers|Net PnL Curve|Hold \w+ Only|Full-Chain Capital Structure|Net Unencumbered Collateral|Borrowed \w+ Deployed|Collateral & Debt Structure|Price Shock Matrix|vs Hold|Stake \w+ via|Earn liquid staking|Collateralize|Post isolated|Swap \w+ to \w+ via|Convert the chosen share|Deposit \S+ CLMM LP on|Pair \w+ and remaining|strictly isolated from|Step Chain)\b/i;
 
     // 1. VI -> EN on 4-step Jito -> Kamino -> Jupiter -> Orca chain
     const viCtx4 = classifyPromptIntent(FOUR_STEP_VI_PROMPT, undefined, {
@@ -596,5 +616,214 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     expect(paxgTitleEn).toBe("3-Step Chain + 25% PAXG Gold Shield");
     expect(paxgTitleEn).not.toMatch(VI_DIACRITICS_RE);
     expect(localizeGenUiTitle(paxgTitleEn, "vi")).toBe("Chuỗi 3 bước + Khiên vàng PAXG 25%");
+
+    // 7. Multi-branch preset (>100% alert included) VI <-> EN round-trip
+    const mbVi = buildMultiBranchAllocationFallbackSpec({
+      prompt: "Chia $5,000: 60% Spot SOL và 40% LP Orca ±15% trong 30 ngày",
+      pool: MOCK_SOL_ORCA_POOL,
+      capitalUsd: 5_000,
+      rangeMinPct: -15,
+      rangeMaxPct: 15,
+      horizonDays: 30,
+      isVi: true,
+    });
+    const mbEnFromVi = localizeGenUiSpecForLocale(mbVi.spec, "en");
+    for (const txt of collectVisibleText(mbEnFromVi, localizeGenUiTitle(mbVi.title, "en"))) {
+      expect(txt, `Unexpected VI diacritic in multi-branch EN text: "${txt}"`).not.toMatch(
+        VI_DIACRITICS_RE,
+      );
+    }
+    const mbViRoundTrip = localizeGenUiSpecForLocale(mbEnFromVi, "vi");
+    for (const txt of collectVisibleText(mbViRoundTrip, localizeGenUiTitle(mbVi.title, "vi"))) {
+      expect(txt, `Unexpected EN UI phrase in multi-branch VI text: "${txt}"`).not.toMatch(
+        EN_LEFTOVERS_RE,
+      );
+    }
+  });
+
+  it("models Wave 4 pro-trader quant realism: Time-in-Range %, LST depeg stress, 50% borrow APR stress, tx friction, idle borrow alert, Net ROE KPI, and multi-branch >100% alert", () => {
+    const intentCtx = classifyPromptIntent(FOUR_STEP_VI_PROMPT, undefined, {
+      locale: "vi",
+      priceBySymbol: { SOL: MOCK_SOL_ORCA_POOL.priceUsd },
+    });
+    const { spec } = buildComposableDeFiChainSpec({
+      intentCtx,
+      pool: MOCK_SOL_ORCA_POOL,
+      isVi: true,
+    });
+    const marketCtx = buildGenUiMarketContext(MOCK_SOL_ORCA_POOL);
+
+    // 1. Time-in-Range % slider defaults to 75% (step 1) and scales LP fees linearly
+    const tirInput = spec.inputs.find((i) => i.key === "timeInRangePct");
+    expect(tirInput).toMatchObject({
+      label: "Thời gian trong khung (%)",
+      min: 10,
+      max: 100,
+      step: 1,
+      defaultValue: 75,
+      unit: "%",
+    });
+    const evalTir50 = evaluateGenUiApp(spec, { timeInRangePct: 50 }, marketCtx);
+    const evalTir100 = evaluateGenUiApp(spec, { timeInRangePct: 100 }, marketCtx);
+    expect(evalTir50.formulaErrors).toEqual([]);
+    expect(evalTir100.formulaErrors).toEqual([]);
+    expect(evalTir100.computed.lpFeesUsd).toBeGreaterThan(0);
+    expect(evalTir50.computed.lpFeesUsd).toBeCloseTo(evalTir100.computed.lpFeesUsd * 0.5, 4);
+
+    // 2. LST Depeg Stress slider (0..10%, step 0.5) raises liquidationPrice & lowers healthFactor
+    const depegInput = spec.inputs.find((i) => i.key === "lstDepegPct");
+    expect(depegInput).toMatchObject({
+      label: "Lệch neo jitoSOL (%)",
+      min: 0,
+      max: 10,
+      step: 0.5,
+      defaultValue: 0,
+      unit: "%",
+    });
+    const evalDepeg0 = evaluateGenUiApp(spec, { lstDepegPct: 0 }, marketCtx);
+    const evalDepeg5 = evaluateGenUiApp(spec, { lstDepegPct: 5 }, marketCtx);
+    expect(evalDepeg5.formulaErrors).toEqual([]);
+    expect(evalDepeg5.computed.liquidationPrice).toBeCloseTo(
+      evalDepeg0.computed.liquidationPrice / 0.95,
+      4,
+    );
+    expect(evalDepeg5.computed.healthFactor).toBeCloseTo(
+      evalDepeg0.computed.healthFactor * 0.95,
+      4,
+    );
+    expect(evalDepeg5.computed.liquidationPrice).toBeGreaterThan(
+      evalDepeg0.computed.liquidationPrice,
+    );
+    expect(evalDepeg5.computed.healthFactor).toBeLessThan(evalDepeg0.computed.healthFactor);
+
+    // Dynamic symbol adaptation for Marinade mSOL
+    const msolPrompt =
+      "Stake 100 SOL via Marinade for mSOL at 7% APY, collateralize mSOL on Kamino to borrow USDC at 40% LTV (8% borrow APR), swap 50% via Jupiter and LP on Orca ±15% for 30 days.";
+    const msolBuilt = buildComposableDeFiChainSpec({
+      intentCtx: classifyPromptIntent(msolPrompt, undefined, {
+        locale: "en",
+        priceBySymbol: { SOL: MOCK_SOL_ORCA_POOL.priceUsd },
+      }),
+      pool: MOCK_SOL_ORCA_POOL,
+      isVi: false,
+    });
+    expect(msolBuilt.spec.inputs.find((i) => i.key === "lstDepegPct")?.label).toBe(
+      "mSOL Depeg Stress (%)",
+    );
+    expect(msolBuilt.spec.mathAudit?.verified).toBe(true);
+
+    // 3. Kamino Borrow APR ceiling raised to >= 50% (step 0.5) for utilization-kink stress
+    const borrowAprInput = spec.inputs.find((i) => i.key === "borrowAprPct");
+    expect(borrowAprInput?.max).toBeGreaterThanOrEqual(50);
+    expect(borrowAprInput?.step).toBe(0.5);
+    const evalBorrow35 = evaluateGenUiApp(spec, { borrowAprPct: 35 }, marketCtx);
+    expect(evalBorrow35.formulaErrors).toEqual([]);
+    expect(evalBorrow35.computed.borrowCostUsd).toBeGreaterThan(
+      evalDepeg0.computed.borrowCostUsd * 4,
+    );
+
+    // 4. Tx friction (0.12% swap/PAXG + $1.50 gas/Jito tip) deducted cleanly from netPnlUsd
+    expect(evalDepeg0.computed.txFrictionUsd).toBeCloseTo(
+      evalDepeg0.computed.swapToBaseUsd * 0.0012 + 1.5,
+      4,
+    );
+    const grossEquity0 =
+      evalDepeg0.computed.kaminoNetEquityUsd + evalDepeg0.computed.lpNetValUsd;
+    expect(evalDepeg0.computed.totalEquityUsd).toBeCloseTo(
+      grossEquity0 - evalDepeg0.computed.txFrictionUsd,
+      4,
+    );
+
+    // 5. Idle Borrowed Capital warning alert triggers at swapPct = 95% and stays off at swapPct = 50%
+    const findIdleAlert = (ev: ReturnType<typeof evaluateGenUiApp>) =>
+      ev.widgets.find(
+        (w) => w.type === "alert" && w.title === "Vốn vay nằm ngoài pool LP",
+      );
+    const idleAlertDefault = findIdleAlert(evalDepeg0);
+    expect(idleAlertDefault?.type).toBe("alert");
+    if (idleAlertDefault?.type === "alert") {
+      expect(idleAlertDefault.active).toBe(false);
+      expect(idleAlertDefault.severity).toBe("warning");
+    }
+    const evalSwap95 = evaluateGenUiApp(spec, { swapPct: 95 }, marketCtx);
+    expect(evalSwap95.formulaErrors).toEqual([]);
+    expect(evalSwap95.computed.idleBorrowPct).toBeGreaterThan(80);
+    const idleAlertSpec = spec.widgets.find(
+      (w) => w.type === "alert" && w.conditionFormula === "idleBorrowPct >= 20",
+    );
+    expect(idleAlertSpec).toMatchObject({
+      type: "alert",
+      severity: "warning",
+      metricFormula: "idleBorrowPct",
+      metricFormat: "pct",
+    });
+    const idleAlertSwap95 = findIdleAlert(evalSwap95);
+    expect(idleAlertSwap95?.type).toBe("alert");
+    if (idleAlertSwap95?.type === "alert") {
+      expect(idleAlertSwap95.active).toBe(true);
+      expect(idleAlertSwap95.metricValue).toBeCloseTo(evalSwap95.computed.idleBorrowPct, 2);
+      expect(idleAlertSwap95.metricFormatted).toMatch(/%$/);
+    }
+
+    // 6. KPI #4 is annualized Net ROE (pct_signed) in both VI and EN
+    const enBuilt4 = buildComposableDeFiChainSpec({
+      intentCtx,
+      pool: MOCK_SOL_ORCA_POOL,
+      isVi: false,
+    });
+    const enKpi = enBuilt4.spec.widgets.find((w) => w.type === "kpi-grid");
+    expect(enKpi?.type).toBe("kpi-grid");
+    if (enKpi?.type === "kpi-grid") {
+      expect(enKpi.items[3]).toMatchObject({
+        label: "Net ROE (%/yr)",
+        formula: "netRoeAprPct",
+        format: "pct_signed",
+        positiveWhen: "gt0",
+        subtitle: "On equity · net of fees",
+      });
+    }
+
+    // 7. Multi-branch preset >100% auto-normalization warning alert
+    const multiBranch = buildMultiBranchAllocationFallbackSpec({
+      prompt: "Chia $5,000: 60% Spot SOL và 40% LP Orca ±15% trong 30 ngày",
+      pool: MOCK_SOL_ORCA_POOL,
+      capitalUsd: 5_000,
+      rangeMinPct: -15,
+      rangeMaxPct: 15,
+      horizonDays: 30,
+      isVi: true,
+    });
+    expect(GenUiAppSpecSchema.safeParse(multiBranch.spec).success).toBe(true);
+    expect(
+      multiBranch.spec.mathAudit?.verified,
+      `Multi-branch AST issues: ${multiBranch.spec.mathAudit?.issues.join("; ")}`,
+    ).toBe(true);
+    expect(multiBranch.spec.mathAudit?.checksPassed).toBe(5);
+
+    const mbOk = evaluateGenUiApp(multiBranch.spec, { spotPct: 60, lpPct: 40 }, marketCtx);
+    const mbOver = evaluateGenUiApp(multiBranch.spec, { spotPct: 70, lpPct: 50 }, marketCtx);
+    expect(mbOk.formulaErrors).toEqual([]);
+    expect(mbOver.formulaErrors).toEqual([]);
+
+    const mbAlertSpec = multiBranch.spec.widgets.find(
+      (w) => w.type === "alert" && w.conditionFormula === "spotPct + lpPct > 100",
+    );
+    expect(mbAlertSpec).toMatchObject({
+      type: "alert",
+      severity: "warning",
+      metricFormula: "spotPct + lpPct",
+      metricFormat: "pct",
+    });
+    const mbAlertOk = mbOk.widgets.find((w) => w.type === "alert");
+    const mbAlertOver = mbOver.widgets.find((w) => w.type === "alert");
+    expect(mbAlertOk?.type).toBe("alert");
+    expect(mbAlertOver?.type).toBe("alert");
+    if (mbAlertOk?.type === "alert" && mbAlertOver?.type === "alert") {
+      expect(mbAlertOk.active).toBe(false);
+      expect(mbAlertOver.active).toBe(true);
+      expect(mbAlertOver.severity).toBe("warning");
+      expect(mbAlertOver.metricValue).toBe(120);
+      expect(mbAlertOver.metricFormatted).toMatch(/^120(?:\.0)?%$/);
+    }
   });
 });

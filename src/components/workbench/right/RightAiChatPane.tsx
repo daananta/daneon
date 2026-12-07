@@ -18,7 +18,7 @@ import {
 import { toast } from "sonner";
 import type { PoolPreset } from "@/lib/types";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
-import type { FallbackNotice } from "@/lib/genui/types";
+import type { FallbackNotice, LlmUsageTelemetry } from "@/lib/genui/types";
 import type {
   PreTradeCheckItem,
   PreTradeVerdictSummary,
@@ -62,6 +62,7 @@ export interface WhiteboardPlanResponse {
   plannerSource: "llm" | "local";
   sessionId?: string;
   llmCallsUsed?: number;
+  llmUsage?: LlmUsageTelemetry | null;
   mathAudit?: HarnessMathAudit | null;
   verdictChecklist?: PreTradeVerdictSummary | null;
   fallbackNotice?: FallbackNotice | null;
@@ -79,10 +80,32 @@ interface PlannerTurn {
   newlyAddedCount?: number;
   sessionId?: string;
   llmCallsUsed?: number;
+  llmUsage?: LlmUsageTelemetry | null;
   mathAudit?: HarnessMathAudit | null;
   verdictChecklist?: PreTradeVerdictSummary | null;
   fallbackNotice?: FallbackNotice | null;
   timestamp: string;
+}
+
+function isLlmUsageTelemetry(val: unknown): val is LlmUsageTelemetry {
+  if (!val || typeof val !== "object") return false;
+  const r = val as Record<string, unknown>;
+  return (
+    typeof r.promptTokens === "number" &&
+    typeof r.completionTokens === "number" &&
+    typeof r.totalTokens === "number" &&
+    typeof r.cacheHitTokens === "number" &&
+    typeof r.cacheMissTokens === "number" &&
+    typeof r.cacheHitRatePct === "number" &&
+    typeof r.estimatedCostUsd === "number" &&
+    typeof r.model === "string"
+  );
+}
+
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
+  return String(Math.round(tokens));
 }
 
 function isFallbackNotice(val: unknown): val is FallbackNotice {
@@ -399,9 +422,11 @@ export function RightAiChatPane({
     }
   }, [turns, activeTraceSteps, visible]);
 
-  const submitPrompt = useCallback(async (rawPrompt: string) => {
-    const prompt = rawPrompt.trim();
-    if (!prompt || submittingRef.current) return;
+  const submitPrompt = useCallback(
+    async (rawPrompt: string, options?: { forceLlmRetry?: boolean }) => {
+      const prompt = rawPrompt.trim();
+      if (!prompt || submittingRef.current) return;
+      const forceLlmRetry = options?.forceLlmRetry === true;
 
     // Zero-latency (<25ms) instant fast-path for explicit "/" slash commands & non-GenUI quick compare/whale prompts.
     // Never hijack Micro-App edit/evolution prompts when an active genui-app node exists on the board.
@@ -560,6 +585,7 @@ export function RightAiChatPane({
           sessionId: sessionIdRef.current || undefined,
           walletAddress: walletAddressRef.current || undefined,
           demoPortfolio,
+          ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
           stream: true,
         }),
       });
@@ -693,6 +719,9 @@ export function RightAiChatPane({
         Number.isFinite(finalPayload.llmCallsUsed)
           ? finalPayload.llmCallsUsed
           : undefined;
+      const llmUsage = isLlmUsageTelemetry(finalPayload.llmUsage)
+        ? finalPayload.llmUsage
+        : null;
 
       const mathAudit = extractMathAuditFromPayload(finalPayload);
       const verdictChecklist = isPreTradeVerdictSummary(
@@ -728,6 +757,7 @@ export function RightAiChatPane({
         plannerSource: finalPayload.plannerSource === "llm" ? "llm" : "local",
         sessionId: nextSessionId,
         llmCallsUsed,
+        llmUsage,
         mathAudit,
         verdictChecklist,
         fallbackNotice,
@@ -747,6 +777,7 @@ export function RightAiChatPane({
         newlyAddedCount: newlyAddedNodeIds.length,
         sessionId: nextSessionId,
         llmCallsUsed,
+        llmUsage,
         mathAudit,
         verdictChecklist,
         fallbackNotice,
@@ -1036,6 +1067,11 @@ export function RightAiChatPane({
                 turn.fallbackNotice?.isFallback ||
                   (turn.plannerSource === "local" && (turn.llmCallsUsed ?? 0) > 0)
               );
+              const isDeterministicFastPath = Boolean(
+                !isFallbackTurn &&
+                  turn.plannerSource === "local" &&
+                  turn.fallbackNotice?.tier === "composable-fallback"
+              );
               const retryPrompt =
                 turn.sourcePrompt ||
                 (turnIdx > 0 && turns[turnIdx - 1]?.role === "user"
@@ -1313,7 +1349,7 @@ export function RightAiChatPane({
                     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
                       <span className="font-mono tabular-nums">{turn.timestamp}</span>
                       {turn.role === "assistant" && turn.plannerSource && (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           <span
                             data-testid="chat-planner-source-badge"
                             className={`font-mono text-[11px] ${
@@ -1326,19 +1362,45 @@ export function RightAiChatPane({
                                 ? turn.fallbackNotice?.tier === "composable-fallback"
                                   ? t("Dự phòng tổ hợp", "Composable Fallback")
                                   : t("Dự phòng cục bộ", "Local Fallback")
-                                : t("Tức thì", "Instant")}
+                                : isDeterministicFastPath
+                                  ? t(
+                                      "Động cơ định lượng chuẩn · 0 token",
+                                      "Verified Quant Engine · 0 tok"
+                                    )
+                                  : t("Tức thì", "Instant")}
                             {typeof turn.newlyAddedCount === "number" &&
                             turn.newlyAddedCount > 0
                               ? ` · +${turn.newlyAddedCount}`
                               : ""}
                           </span>
-                          {isFallbackTurn && retryPrompt && (
+                          {turn.llmUsage && turn.llmUsage.totalTokens > 0 && (
+                            <span
+                              data-testid="chat-llm-usage-pill"
+                              title={t(
+                                `Ước tính: ${turn.llmUsage.promptTokens.toLocaleString("en-US")} in (${turn.llmUsage.cacheHitTokens.toLocaleString("en-US")} cache hit) · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`,
+                                `Est.: ${turn.llmUsage.promptTokens.toLocaleString("en-US")} in (${turn.llmUsage.cacheHitTokens.toLocaleString("en-US")} cache hit) · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`
+                              )}
+                              className="rounded-[3px] border border-border/70 bg-surface-2/80 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-zinc-400"
+                            >
+                              {formatCompactTokens(turn.llmUsage.totalTokens)} tok
+                              {turn.llmUsage.cacheHitTokens > 0
+                                ? ` · ${Math.round(turn.llmUsage.cacheHitRatePct)}% cache`
+                                : ""}
+                            </span>
+                          )}
+                          {(isFallbackTurn || isDeterministicFastPath) && retryPrompt && (
                             <button
                               type="button"
                               data-testid="chat-retry-ai-btn"
                               disabled={submitting}
-                              onClick={() => void submitPrompt(retryPrompt)}
-                              className="inline-flex h-5 items-center gap-1 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/10 px-1.5 text-[10.5px] font-medium text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-50"
+                              onClick={() =>
+                                void submitPrompt(retryPrompt, { forceLlmRetry: true })
+                              }
+                              className={
+                                isFallbackTurn
+                                  ? "inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/10 px-1.5 text-[10.5px] font-medium text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-50"
+                                  : "inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[10.5px] font-medium text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
+                              }
                             >
                               <RotateCcw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                               <span>{t("Thử lại AI", "Retry AI")}</span>

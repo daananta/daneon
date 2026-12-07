@@ -156,8 +156,14 @@ function mapStepStatusToRecordState(status: StepRunStatus): StrategyStepExecStat
   }
 }
 
-function isSwapSpendProtocol(protocol: ExecutionProtocol): boolean {
-  return protocol === "jupiter" || protocol === "jito";
+function isExternalProtocolStep(protocol: ExecutionProtocol): boolean {
+  return (
+    protocol === "jito" ||
+    protocol === "kamino" ||
+    protocol === "orca" ||
+    protocol === "raydium" ||
+    protocol === "meteora"
+  );
 }
 
 function suggestDemoTopUpTarget(requiredUsd: number): number {
@@ -909,7 +915,15 @@ export function ExecutionPipelineRunner({
     async (
       step: ExecutionStepSpec,
       amountUsd: number
-    ): Promise<{ ok: boolean; signature?: string; error?: string }> => {
+    ): Promise<{
+      ok: boolean;
+      signature?: string;
+      confirmationStatus?: "finalized" | "confirmed" | "processed" | "submitted" | "failed";
+      confirmedSlot?: number | null;
+      summaryVi?: string;
+      summaryEn?: string;
+      error?: string;
+    }> => {
       if (!walletAddress || !walletProvider?.signAndSendTransaction) {
         return {
           ok: false,
@@ -1026,7 +1040,68 @@ export function ExecutionPipelineRunner({
               : "";
 
         const priorRes = stepStates[step.id]?.response;
+        let confirmationStatus:
+          | "finalized"
+          | "confirmed"
+          | "processed"
+          | "submitted"
+          | "failed" = "submitted";
+        let confirmedSlot: number | null = priorRes?.slot ?? null;
+        let confirmErrText: string | null = null;
+
         if (signature) {
+          setStepStates((prev) => ({
+            ...prev,
+            [step.id]: {
+              ...(prev[step.id] ?? { status: "running" }),
+              status: "running",
+              signing: true,
+              txSignature: signature,
+              executedSummaryVi: "Đã gửi giao dịch — đang chờ xác nhận Solana Mainnet...",
+              executedSummaryEn: "Submitted — awaiting Solana Mainnet confirmation...",
+            },
+          }));
+
+          for (let attempt = 0; attempt < 6; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 1_800));
+            try {
+              const confRes = await fetch(
+                `/api/solana-confirm?signature=${encodeURIComponent(signature)}`
+              );
+              if (!confRes.ok) continue;
+              const confJson = (await confRes.json()) as {
+                status?: "finalized" | "confirmed" | "processed" | "failed" | "pending";
+                slot?: number | null;
+                err?: unknown;
+              };
+              if (typeof confJson.slot === "number") {
+                confirmedSlot = confJson.slot;
+              }
+              if (
+                confJson.status === "finalized" ||
+                confJson.status === "confirmed"
+              ) {
+                confirmationStatus = confJson.status;
+                break;
+              }
+              if (confJson.status === "processed") {
+                confirmationStatus = "processed";
+              }
+              if (confJson.status === "failed") {
+                confirmationStatus = "failed";
+                confirmErrText =
+                  typeof confJson.err === "string"
+                    ? confJson.err
+                    : confJson.err && typeof confJson.err === "object"
+                      ? JSON.stringify(confJson.err)
+                      : "On-chain transaction reverted during confirmation";
+                break;
+              }
+            } catch {
+              // Continue polling until attempts complete
+            }
+          }
+
           recordLiveTrade({
             id: `live_${Date.now().toString(36)}`,
             walletAddress,
@@ -1043,12 +1118,57 @@ export function ExecutionPipelineRunner({
             priceImpactPct: priorRes?.priceImpactPct ?? 0,
             routeLabels: priorRes?.programsInvoked ?? ["Jupiter v6"],
             signature,
-            mainnetSlot: priorRes?.slot ?? null,
+            mainnetSlot: confirmedSlot,
             unitsConsumed: priorRes?.unitsConsumed ?? null,
-            confirmationStatus: "submitted",
+            confirmationStatus,
             timestamp: new Date().toISOString(),
           });
         }
+
+        if (confirmationStatus === "failed") {
+          const failMsgVi = confirmErrText
+            ? `Giao dịch Mainnet bị revert khi xác nhận: ${confirmErrText}`
+            : "Giao dịch bị lỗi khi xác nhận trên Solana Mainnet — quy trình đã dừng để bảo vệ vốn.";
+          const failMsgEn = confirmErrText
+            ? `Mainnet transaction reverted during confirmation: ${confirmErrText}`
+            : "Transaction reverted during Solana Mainnet confirmation — pipeline halted.";
+          const failMsg = isVi ? failMsgVi : failMsgEn;
+          setStepStates((prev) => ({
+            ...prev,
+            [step.id]: {
+              ...(prev[step.id] ?? { status: "error" }),
+              status: "error",
+              signing: false,
+              txSignature: signature || undefined,
+              signError: failMsg,
+              executedSummaryVi: failMsgVi,
+              executedSummaryEn: failMsgEn,
+            },
+          }));
+          return {
+            ok: false,
+            signature: signature || undefined,
+            confirmationStatus: "failed",
+            confirmedSlot,
+            summaryVi: failMsgVi,
+            summaryEn: failMsgEn,
+            error: failMsg,
+          };
+        }
+
+        const amtStr = Math.round(amountUsd).toLocaleString("en-US");
+        const slotPart =
+          confirmedSlot !== null
+            ? ` · Slot #${confirmedSlot.toLocaleString("en-US")}`
+            : "";
+        const isConfirmedOnChain =
+          confirmationStatus === "finalized" || confirmationStatus === "confirmed";
+        const summaryVi = isConfirmedOnChain
+          ? `Đã xác nhận Swap $${amtStr} trên Solana Mainnet${slotPart}`
+          : `Đã gửi Swap $${amtStr} lên Solana Mainnet (đang xác nhận)${slotPart}`;
+        const summaryEn = isConfirmedOnChain
+          ? `Confirmed $${amtStr} swap on Solana Mainnet${slotPart}`
+          : `Submitted $${amtStr} swap to Solana Mainnet (confirming)${slotPart}`;
 
         setStepStates((prev) => ({
           ...prev,
@@ -1059,11 +1179,18 @@ export function ExecutionPipelineRunner({
             txSignature: signature || undefined,
             signError: undefined,
             executedAmountUsd: amountUsd,
-            executedSummaryVi: `Đã gửi lệnh Swap $${Math.round(amountUsd).toLocaleString("en-US")} lên Solana Mainnet`,
-            executedSummaryEn: `Submitted $${Math.round(amountUsd).toLocaleString("en-US")} swap to Solana Mainnet`,
+            executedSummaryVi: summaryVi,
+            executedSummaryEn: summaryEn,
           },
         }));
-        return { ok: true, signature };
+        return {
+          ok: true,
+          signature: signature || undefined,
+          confirmationStatus,
+          confirmedSlot,
+          summaryVi,
+          summaryEn,
+        };
       } catch (err) {
         const msg =
           err instanceof Error
@@ -1076,6 +1203,7 @@ export function ExecutionPipelineRunner({
           ...prev,
           [step.id]: {
             ...(prev[step.id] ?? { status: "error" }),
+            status: "error",
             signing: false,
             signError: msg,
           },
@@ -1089,6 +1217,7 @@ export function ExecutionPipelineRunner({
       walletProvider,
       config.baseMint,
       config.baseSymbol,
+      isVi,
       resolvedPool.baseMint,
       resolvedPool.priceUsd,
       stepStates,
@@ -1310,8 +1439,8 @@ export function ExecutionPipelineRunner({
         return { ok: true, status: "executed", response: sim.response };
       }
 
-      // Protocol B: Jupiter Swap or Jito Stake (buy OR sell leg)
-      if (isSwapSpendProtocol(step.protocol)) {
+      // Protocol B: Jupiter Swap (both Demo & Real native signing) or Jito Stake (Demo paper leg)
+      if (step.protocol === "jupiter" || (step.protocol === "jito" && isDemoMode)) {
         const stepInputMint = step.inputMint || USDC_MINT;
         const stepOutputMint = step.outputMint || config.baseMint;
         const isSellLeg =
@@ -1334,8 +1463,8 @@ export function ExecutionPipelineRunner({
               sim.response.outAmountUi !== null && sim.response.outAmountUi > 0
                 ? `~${sim.response.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sim.response.outSymbol ?? step.outputSymbol}`
                 : step.outputSymbol || "jitoSOL";
-            const summaryVi = `Đã kích hoạt Staking Demo (Jito): ${inLabel} → ${outLabel} (không trừ quỹ USDC ví Demo)`;
-            const summaryEn = `Activated Demo Staking (Jito): ${inLabel} → ${outLabel} (uses modeled ${unitLabel}, no Demo USDC debited)`;
+            const summaryVi = `Đã stake ${inLabel} → ${outLabel} (vốn gốc mô phỏng)`;
+            const summaryEn = `Staked ${inLabel} → ${outLabel} (modeled principal)`;
 
             setStepStates((prev) => ({
               ...prev,
@@ -1368,8 +1497,8 @@ export function ExecutionPipelineRunner({
           if (isSellLeg) {
             const heldPos = latestWallet.positions[stepInputMint];
             if (!heldPos || heldPos.amount <= 1e-8) {
-              const noteVi = `Đã kiểm tra thanh khoản bán $${effectiveUsd.toLocaleString("en-US")} ${step.inputSymbol} trên Mainnet (ví Demo hiện không nắm giữ ${step.inputSymbol})`;
-              const noteEn = `Verified $${effectiveUsd.toLocaleString("en-US")} ${step.inputSymbol} sell route on Mainnet (not held in Demo wallet)`;
+              const noteVi = `Đã kiểm tra thanh khoản bán $${effectiveUsd.toLocaleString("en-US")} ${step.inputSymbol} trên Mainnet (chưa nắm giữ ${step.inputSymbol})`;
+              const noteEn = `Verified $${effectiveUsd.toLocaleString("en-US")} ${step.inputSymbol} sell route on Mainnet (${step.inputSymbol} not held)`;
               setStepStates((prev) => ({
                 ...prev,
                 [step.id]: {
@@ -1442,8 +1571,8 @@ export function ExecutionPipelineRunner({
             }
 
             setPaperWallet(sellFill.state);
-            const summaryVi = `Đã bán Demo: -${sellFill.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sellFill.trade.inSymbol} → +$${sellFill.trade.outAmountUi.toLocaleString("en-US")} USDC`;
-            const summaryEn = `Demo Sold: -${sellFill.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sellFill.trade.inSymbol} → +$${sellFill.trade.outAmountUi.toLocaleString("en-US")} USDC`;
+            const summaryVi = `Đã bán -${sellFill.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sellFill.trade.inSymbol} → +$${sellFill.trade.outAmountUi.toLocaleString("en-US")} USDC`;
+            const summaryEn = `Sold -${sellFill.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sellFill.trade.inSymbol} → +$${sellFill.trade.outAmountUi.toLocaleString("en-US")} USDC`;
 
             setStepStates((prev) => ({
               ...prev,
@@ -1498,8 +1627,8 @@ export function ExecutionPipelineRunner({
               sim.response.outAmountUi !== null && sim.response.outAmountUi > 0
                 ? `${sim.response.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sim.response.outSymbol ?? step.outputSymbol}`
                 : step.outputSymbol || config.baseSymbol;
-            const summaryVi = `Đã khớp Demo từ nguồn USDC vay Kamino: $${Math.round(effectiveUsd).toLocaleString("en-US")} USDC → ~${outLabel}`;
-            const summaryEn = `Demo Filled from Kamino Borrowed USDC: $${Math.round(effectiveUsd).toLocaleString("en-US")} USDC → ~${outLabel}`;
+            const summaryVi = `Đã đổi từ vốn vay Kamino: $${Math.round(effectiveUsd).toLocaleString("en-US")} USDC → ~${outLabel}`;
+            const summaryEn = `Swapped from Kamino borrowed USDC: $${Math.round(effectiveUsd).toLocaleString("en-US")} USDC → ~${outLabel}`;
 
             setStepStates((prev) => ({
               ...prev,
@@ -1608,8 +1737,8 @@ export function ExecutionPipelineRunner({
           }
 
           setPaperWallet(fill.state);
-          const summaryVi = `Đã khớp Demo: -$${fill.trade.inAmountUi.toLocaleString("en-US")} USDC → +${fill.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 6 })} ${fill.trade.outSymbol}`;
-          const summaryEn = `Demo Filled: -$${fill.trade.inAmountUi.toLocaleString("en-US")} USDC → +${fill.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 6 })} ${fill.trade.outSymbol}`;
+          const summaryVi = `Đã khớp: -$${fill.trade.inAmountUi.toLocaleString("en-US")} USDC → +${fill.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 6 })} ${fill.trade.outSymbol}`;
+          const summaryEn = `Filled: -$${fill.trade.inAmountUi.toLocaleString("en-US")} USDC → +${fill.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 6 })} ${fill.trade.outSymbol}`;
 
           setStepStates((prev) => ({
             ...prev,
@@ -1638,13 +1767,14 @@ export function ExecutionPipelineRunner({
           return { ok: true, status: "executed", response: sim.response };
         }
 
-        // Real wallet mode -> sign actual Mainnet Jupiter transaction
+        // Real wallet mode -> sign actual Mainnet Jupiter transaction + poll /api/solana-confirm
         if (canSignSwap) {
           const signed = await signMainnetSwapStep(step, effectiveUsd);
           setStepStates((prev) => ({
             ...prev,
             [step.id]: {
               ...(prev[step.id] ?? { status: signed.ok ? "executed" : "error" }),
+              status: signed.ok ? "executed" : "error",
               executing: false,
             },
           }));
@@ -1656,14 +1786,31 @@ export function ExecutionPipelineRunner({
                 amountUsd: effectiveUsd,
                 response: sim.response,
                 txSignature: signed.signature,
-                summaryVi: `Đã gửi Swap $${Math.round(effectiveUsd).toLocaleString("en-US")} lên Mainnet`,
-                summaryEn: `Submitted $${Math.round(effectiveUsd).toLocaleString("en-US")} swap on Mainnet`,
+                summaryVi:
+                  signed.summaryVi ??
+                  `Đã gửi Swap $${Math.round(effectiveUsd).toLocaleString("en-US")} lên Mainnet`,
+                summaryEn:
+                  signed.summaryEn ??
+                  `Submitted $${Math.round(effectiveUsd).toLocaleString("en-US")} swap on Mainnet`,
               },
               modeUsed,
               runScaleFactor
             );
             return { ok: true, status: "executed", response: sim.response };
           }
+          persistStepUpdateToRun(
+            step.id,
+            {
+              status: "error",
+              amountUsd: effectiveUsd,
+              response: sim.response,
+              txSignature: signed.signature,
+              summaryVi: signed.summaryVi ?? signed.error,
+              summaryEn: signed.summaryEn ?? signed.error,
+            },
+            modeUsed,
+            runScaleFactor
+          );
           return {
             ok: false,
             status: "error",
@@ -1694,7 +1841,7 @@ export function ExecutionPipelineRunner({
         };
       }
 
-      // Protocol C: LP (Orca / Raydium / Meteora) or Lending (Kamino)
+      // Protocol C: External protocols — LP (Orca / Raydium / Meteora), Lending (Kamino), or Real-mode Jito Stake
       const protoLabel = PROTOCOL_DISPLAY_LABELS[step.protocol];
       const isKaminoBorrowStep =
         step.protocol === "kamino" &&
@@ -1713,9 +1860,27 @@ export function ExecutionPipelineRunner({
           ? "USDC"
           : step.outputSymbol;
 
+      const jitoRealSplit =
+        step.protocol === "jito"
+          ? (() => {
+              const qtyUi = live.tokenAmountUi ?? step.tokenAmountUi;
+              const unitLabel =
+                live.tokenAmountUnit || step.tokenAmountUnit || step.inputSymbol || "SOL";
+              const inLabel =
+                qtyUi && qtyUi > 0
+                  ? `${qtyUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${unitLabel}`
+                  : `$${Math.round(effectiveUsd).toLocaleString("en-US")} ${step.inputSymbol || "SOL"}`;
+              const outLabel =
+                sim.response.outAmountUi !== null && sim.response.outAmountUi > 0
+                  ? `~${sim.response.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sim.response.outSymbol ?? step.outputSymbol}`
+                  : step.outputSymbol || "jitoSOL";
+              return `${inLabel} → ${outLabel}`;
+            })()
+          : null;
+
       const splitTextBase = sim.response.lpDepositSplit
         ? `${sim.response.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 3 })} ${cleanLpBaseSymbol(sim.response.lpDepositSplit.baseSymbol, step.inputSymbol)} + ${formatUsdCompact(sim.response.lpDepositSplit.quoteUsdAmount)} USDC [${formatTokenPrice(sim.response.lpDepositSplit.lowerPriceUsd)} – ${formatTokenPrice(sim.response.lpDepositSplit.upperPriceUsd)}]`
-        : null;
+        : jitoRealSplit;
       const splitTextVi =
         splitTextBase ??
         (isKaminoBorrowStep && kaminoCollateralUsd && kaminoCollateralUsd > 0
@@ -1727,16 +1892,17 @@ export function ExecutionPipelineRunner({
           ? `collateral ~$${Math.round(kaminoCollateralUsd).toLocaleString("en-US")} ${kaminoCollateralSym} → borrow $${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`
           : `$${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`);
 
+      const shortProtoLabel = PROTOCOL_SHORT_BADGE_LABELS[step.protocol];
       const summaryVi = isDemoMode
         ? isKaminoBorrowStep
-          ? `Đã kích hoạt vị thế Demo trên ${protoLabel} · ${splitTextVi} (đã ghi có USDC vay cho bước kế tiếp)`
-          : `Đã kích hoạt vị thế Demo trên ${protoLabel} · ${splitTextVi} (theo dõi trong Danh mục)`
-        : `Đã xác minh RPC ${protoLabel} · Sẵn sàng nạp ${splitTextVi} trên trang giao thức`;
+          ? `Đã mở vị thế Kamino · ${splitTextVi} (ghi có cho bước kế tiếp)`
+          : `Đã mở vị thế ${protoLabel} · ${splitTextVi} (theo dõi trong Danh mục)`
+        : `Đã xác minh RPC ${protoLabel} · Sẵn sàng thực thi ${splitTextVi} trên ${shortProtoLabel}`;
       const summaryEn = isDemoMode
         ? isKaminoBorrowStep
-          ? `Activated Demo position on ${protoLabel} · ${splitTextEn} (borrowed USDC credited for downstream steps)`
-          : `Activated Demo position on ${protoLabel} · ${splitTextEn} (tracked in Portfolio)`
-        : `RPC verified ${protoLabel} · Ready to deposit ${splitTextEn} on protocol UI`;
+          ? `Opened Kamino position · ${splitTextEn} (credited downstream)`
+          : `Opened ${protoLabel} position · ${splitTextEn} (tracked in Portfolio)`
+        : `RPC verified ${protoLabel} · Ready to finalize ${splitTextEn} on ${shortProtoLabel}`;
 
       setStepStates((prev) => ({
         ...prev,
@@ -1929,8 +2095,8 @@ export function ExecutionPipelineRunner({
         toast.success(
           isDemoMode
             ? t(
-                `Hoàn tất trọn quy trình ${executedCount}/${resolvedSteps.length} bước (Demo)`,
-                `Completed all ${executedCount}/${resolvedSteps.length} steps (Demo)`
+                `Hoàn tất trọn quy trình ${executedCount}/${resolvedSteps.length} bước`,
+                `Completed all ${executedCount}/${resolvedSteps.length} steps`
               )
             : t(
                 `Đã xử lý ${executedCount}/${resolvedSteps.length} bước Mainnet`,
@@ -1939,12 +2105,12 @@ export function ExecutionPipelineRunner({
           {
             description: isDemoMode
               ? t(
-                  `${cuText}Đã cập nhật ví Demo và lưu vào Danh mục`,
-                  `${cuText}Demo wallet & Portfolio tracker updated`
+                  `${cuText}Trình theo dõi chiến lược trong Danh mục đã cập nhật`,
+                  `${cuText}Portfolio strategy tracker updated`
                 )
               : t(
-                  `${cuText}Kiểm tra liên kết giao thức để hoàn tất nạp thanh khoản nếu có`,
-                  `${cuText}Review protocol links to finalize any external LP legs`
+                  `${cuText}Kiểm tra liên kết giao thức để hoàn tất các bước ngoài ví`,
+                  `${cuText}Review protocol links to finalize external protocol legs`
                 ),
           }
         );
@@ -2331,12 +2497,12 @@ export function ExecutionPipelineRunner({
             <span>
               {isDemoMode
                 ? t(
-                    `Hoàn tất ${resolvedSteps.length}/${resolvedSteps.length} bước · Ví Demo và trình theo dõi chiến lược trong Danh mục đã được cập nhật.`,
-                    `Completed ${resolvedSteps.length}/${resolvedSteps.length} steps · Demo wallet & Portfolio strategy tracker updated.`
+                    `Hoàn tất ${resolvedSteps.length}/${resolvedSteps.length} bước · Trình theo dõi chiến lược trong Danh mục đã cập nhật.`,
+                    `Completed ${resolvedSteps.length}/${resolvedSteps.length} steps · Portfolio strategy tracker updated.`
                   )
                 : t(
-                    `Đã xử lý ${resolvedSteps.length}/${resolvedSteps.length} bước Mainnet · Kiểm tra liên kết giao thức để hoàn tất nếu có nhánh LP/Lend.`,
-                    `Processed ${resolvedSteps.length}/${resolvedSteps.length} Mainnet steps · Finalize any external LP/Lend legs via protocol links.`
+                    `Đã xử lý ${resolvedSteps.length}/${resolvedSteps.length} bước Mainnet · Mở liên kết giao thức để hoàn tất các bước ngoài ví.`,
+                    `Processed ${resolvedSteps.length}/${resolvedSteps.length} Mainnet steps · Open protocol links to finalize external legs.`
                   )}
             </span>
           </div>
@@ -2506,6 +2672,11 @@ export function ExecutionPipelineRunner({
                     ? t("✗ Bị chặn an toàn", "✗ Safety Blocked")
                     : t("✗ Lỗi mô phỏng", "✗ Error");
 
+          const isExternalRealStep =
+            !isDemoMode && isExternalProtocolStep(step.protocol);
+          const isNativeRealSwapStep =
+            !isDemoMode && step.protocol === "jupiter";
+
           const amtRoundedStr = Math.round(live.amountUsd).toLocaleString("en-US");
           const stepExecButtonLabel = (() => {
             if (live.amountUsd < 1) {
@@ -2520,15 +2691,17 @@ export function ExecutionPipelineRunner({
               if (isAuditStep) {
                 return t("Chạy lại", "Re-run");
               }
+              if (isNativeRealSwapStep) {
+                return t("Ký lại trên ví", "Sign Again");
+              }
+              if (isExternalRealStep) {
+                return t("Xác minh lại", "Re-verify");
+              }
               if (step.protocol === "jito") {
-                return isDemoMode
-                  ? t("Stake lại", "Stake Again")
-                  : t("Ký Stake lại", "Sign Stake Again");
+                return t("Stake lại", "Stake Again");
               }
               if (step.protocol === "jupiter") {
-                return isDemoMode
-                  ? t("Đổi lại", "Swap Again")
-                  : t("Ký lại Swap", "Sign Again");
+                return t("Đổi lại", "Swap Again");
               }
               if (isLpStep) {
                 return t("Cập nhật LP", "Update LP");
@@ -2538,50 +2711,37 @@ export function ExecutionPipelineRunner({
             if (isAuditStep) {
               return t("Kiểm toán", "Run Audit");
             }
-            if (step.protocol === "jito") {
-              if (isDemoMode) {
-                return tokenQty && tokenQty > 0 && tokenUnit
-                  ? `Stake ${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${tokenUnit}`
-                  : `Stake $${amtRoundedStr}`;
-              }
+            if (isNativeRealSwapStep) {
               return canSignSwap
-                ? t("Ký Stake", "Sign Stake")
+                ? t("Ký trực tiếp trên ví", "Sign on Wallet")
                 : t("Kết nối ví", "Connect Wallet");
+            }
+            if (isExternalRealStep) {
+              const shortLabel = PROTOCOL_SHORT_BADGE_LABELS[step.protocol];
+              return t(`Xác minh & Mở ${shortLabel}`, `Verify & Open ${shortLabel}`);
+            }
+            if (step.protocol === "jito") {
+              return tokenQty && tokenQty > 0 && tokenUnit
+                ? `Stake ${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${tokenUnit}`
+                : `Stake $${amtRoundedStr}`;
             }
             if (step.protocol === "jupiter") {
-              if (isDemoMode) {
-                if (step.actionKind === "sell") {
-                  return t(`Bán $${amtRoundedStr}`, `Sell $${amtRoundedStr}`);
-                }
-                return t(`Đổi $${amtRoundedStr}`, `Swap $${amtRoundedStr}`);
+              if (step.actionKind === "sell") {
+                return t(`Bán $${amtRoundedStr}`, `Sell $${amtRoundedStr}`);
               }
-              return canSignSwap
-                ? t("Ký Swap", "Sign Swap")
-                : t("Kết nối ví", "Connect Wallet");
+              return t(`Đổi $${amtRoundedStr}`, `Swap $${amtRoundedStr}`);
             }
             if (isBorrowStep) {
-              return isDemoMode
-                ? t(`Vay $${amtRoundedStr}`, `Borrow $${amtRoundedStr}`)
-                : t("Xác minh Kamino", "Verify Kamino");
+              return t(`Vay $${amtRoundedStr}`, `Borrow $${amtRoundedStr}`);
             }
             if (isLpStep) {
               const rangeSuffix = rangeTagCompact ? ` ${rangeTagCompact}` : "";
-              return isDemoMode
-                ? t(`Nạp LP${rangeSuffix}`, `Deposit LP${rangeSuffix}`)
-                : t(
-                    `Xác minh ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
-                    `Verify ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
-                  );
+              return t(`Nạp LP${rangeSuffix}`, `Deposit LP${rangeSuffix}`);
             }
-            return isDemoMode
-              ? t(
-                  `Thực thi ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
-                  `Run ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
-                )
-              : t(
-                  `Xác minh ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
-                  `Verify ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
-                );
+            return t(
+              `Thực thi ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
+              `Run ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
+            );
           })();
 
           const hasTechnicalDetails = Boolean(
@@ -2869,8 +3029,7 @@ export function ExecutionPipelineRunner({
                         disabled={isRunning || runAllBusy}
                         onClick={() => {
                           if (
-                            isSwapSpendProtocol(step.protocol) &&
-                            !isDemoMode &&
+                            isNativeRealSwapStep &&
                             !canSignSwap &&
                             onOpenWalletConnect
                           ) {
@@ -2890,8 +3049,10 @@ export function ExecutionPipelineRunner({
                           </>
                         ) : (
                           <>
-                            {isSwapSpendProtocol(step.protocol) && !isDemoMode ? (
+                            {isNativeRealSwapStep ? (
                               <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : isExternalRealStep ? (
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
                             ) : (
                               <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                             )}
@@ -3250,6 +3411,26 @@ export function ExecutionPipelineRunner({
                           Solscan <ExternalLink className="h-3 w-3" aria-hidden="true" />
                         </a>
                       )}
+                      {isExternalRealStep &&
+                        state.status === "executed" &&
+                        !state.signError &&
+                        !state.error && (
+                          <a
+                            href={res?.deepLinkUrl || step.deepLinkUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid={`exec-step-open-proto-${displayNum}`}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-up/35 bg-up/15 px-2 py-0.5 font-medium text-up transition-colors hover:bg-up/25"
+                          >
+                            <span>
+                              {t(
+                                `Mở ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
+                                `Open ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
+                              )}
+                            </span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
                     </div>
                   )}
                 </section>

@@ -21,6 +21,17 @@ export interface ConversationTurn {
   content: string;
 }
 
+export interface LlmUsageTelemetry {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cacheHitTokens: number;
+  cacheMissTokens: number;
+  cacheHitRatePct: number;
+  estimatedCostUsd: number;
+  model: string;
+}
+
 export interface AgentGenUiRequest {
   prompt: string;
   currentGraph: WhiteboardGraphState;
@@ -31,6 +42,7 @@ export interface AgentGenUiRequest {
   conversationHistory?: ConversationTurn[];
   walletAddress?: string | null;
   demoPortfolio?: SolanaWalletPortfolio | null;
+  forceLlmRetry?: boolean;
   onTrace?: (step: AgentToolStep) => void;
 }
 
@@ -81,6 +93,7 @@ export interface AgentGenUiResponse {
   plannerSource: "llm" | "local";
   sessionId?: string;
   llmCallsUsed?: number;
+  llmUsage?: LlmUsageTelemetry | null;
   mathAudit?: GenUiMathAudit | null;
   verdictChecklist?: PreTradeVerdictSummary | null;
   fallbackNotice?: FallbackNotice | null;

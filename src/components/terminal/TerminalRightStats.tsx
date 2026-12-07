@@ -763,6 +763,58 @@ export function TerminalRightStats({
       ? jupiterQuote.priceImpactPct
       : null;
 
+  const change24hPct =
+    poolDetail?.priceChangePct.h24 ?? pool?.priceChange24h ?? null;
+  const stressDropPct = useMemo(() => {
+    const clean = baseSymbol.trim().replace(/^\$+/, "");
+    const upper = clean.toUpperCase();
+    if (
+      upper === "USDC" ||
+      upper === "USDT" ||
+      upper === "PYUSD" ||
+      upper === "USDS" ||
+      upper === "USDG"
+    ) {
+      return 1;
+    }
+    if (upper === "PAXG" || upper === "XAUT") {
+      return 5;
+    }
+    if (
+      upper === "NVDAX" ||
+      upper === "TSLAX" ||
+      upper === "AAPLX" ||
+      upper === "SPYX" ||
+      upper === "QQQX" ||
+      /^[A-Z]{2,6}x$/.test(clean)
+    ) {
+      return 10;
+    }
+    if (
+      typeof change24hPct === "number" &&
+      Number.isFinite(change24hPct) &&
+      Math.abs(change24hPct) >= 15
+    ) {
+      return 30;
+    }
+    if (
+      upper === "SOL" ||
+      upper === "WSOL" ||
+      upper === "WETH" ||
+      upper === "ETH" ||
+      upper === "CBBTC" ||
+      upper === "WBTC" ||
+      upper === "BTC" ||
+      upper === "JITOSOL" ||
+      upper === "MSOL" ||
+      upper === "BSOL" ||
+      upper === "JUP"
+    ) {
+      return 15;
+    }
+    return 30;
+  }, [baseSymbol, change24hPct]);
+
   const verdict = useMemo(
     () =>
       evaluatePreTradeVerdict({
@@ -787,7 +839,7 @@ export function TerminalRightStats({
         isHoneypot: cgSafety?.isHoneypot ?? null,
         noSellLiquidity: isUnroutableQuote,
         tradeAmountUsd: effectiveRiskAmountUsd > 0 ? effectiveRiskAmountUsd : 200,
-        stopLossPct: 20,
+        stopLossPct: stressDropPct,
       }),
     [
       baseMint,
@@ -811,6 +863,7 @@ export function TerminalRightStats({
       cgSafety?.isHoneypot,
       isUnroutableQuote,
       effectiveRiskAmountUsd,
+      stressDropPct,
     ],
   );
 
@@ -1091,6 +1144,8 @@ export function TerminalRightStats({
           verdict={verdict}
           effectiveRiskAmountUsd={effectiveRiskAmountUsd}
           hasValidOrderAmount={effectiveRiskAmountUsd > 0}
+          stressDropPct={stressDropPct}
+          baseSymbol={baseSymbol}
           isBuySide={isBuySide}
           quoteSymbol={quoteSymbol}
           liveImpactPct={liveJupiterImpactPct}
@@ -1154,6 +1209,7 @@ export function TerminalRightStats({
             isRealSellOverBalance={isRealSellOverBalance}
             isDemoZeroSellBalance={isDemoZeroSellBalance}
             hasHeldDemoPosition={Boolean(heldActivePosition)}
+            heldActivePosition={heldActivePosition}
             availableSellBalance={availableSellBalance}
             jupiterQuote={jupiterQuote}
             jupiterError={jupiterError}

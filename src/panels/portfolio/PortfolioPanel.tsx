@@ -1240,9 +1240,9 @@ export function PortfolioPanel({
                 data-testid="portfolio-strategy-workflows"
                 className="shrink-0 rounded-[var(--radius-panel)] border border-border bg-surface-0"
               >
-                <div className="flex items-center justify-between gap-2 rounded-t-[calc(var(--radius-panel)-1px)] border-b border-border bg-surface-2 px-3 py-2">
-                  <div className="flex items-center gap-1.5">
-                    <Workflow className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-[calc(var(--radius-panel)-1px)] border-b border-border bg-surface-2 px-3 py-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Workflow className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                     <span className="text-xs font-semibold text-zinc-100">
                       {t(
                         `Quy trình & Chiến lược đang theo dõi (${filteredStrategyRuns.length})`,
@@ -1250,9 +1250,15 @@ export function PortfolioPanel({
                       )}
                     </span>
                   </div>
-                  <span className="font-mono text-[10.5px] text-zinc-400">
+                  <span
+                    data-testid="portfolio-strategy-isolation-note"
+                    className="text-[11px] leading-snug text-zinc-400"
+                  >
                     {sourceMode === "demo"
-                      ? t("Đồng bộ ví Demo", "Synced with Demo Wallet")
+                      ? t(
+                          `Kịch bản mô phỏng (tách biệt với số dư giao ngay ${formatUsdCompact(paperWallet.depositedUsdc ?? 1_000)})`,
+                          `Simulated strategy scenarios (tracked separately from ${formatUsdCompact(paperWallet.depositedUsdc ?? 1_000)} spot balance)`
+                        )
                       : t("Đồng bộ Mainnet", "Mainnet Linked")}
                   </span>
                 </div>

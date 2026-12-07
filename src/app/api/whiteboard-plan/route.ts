@@ -298,6 +298,7 @@ export async function POST(request: NextRequest) {
     const demoPortfolio = parseDemoPortfolio(body?.demoPortfolio);
     const locale: "vi" | "en" | undefined =
       body?.locale === "en" ? "en" : body?.locale === "vi" ? "vi" : undefined;
+    const forceLlmRetry = body?.forceLlmRetry === true;
     const wantsStream = body?.stream === true;
 
     if (wantsStream) {
@@ -319,6 +320,7 @@ export async function POST(request: NextRequest) {
               conversationHistory,
               walletAddress,
               demoPortfolio,
+              ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
               onTrace: (step: AgentToolStep) => {
                 emit({ type: "trace", step });
               },
@@ -364,6 +366,7 @@ export async function POST(request: NextRequest) {
       conversationHistory,
       walletAddress,
       demoPortfolio,
+      ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
     });
 
     return NextResponse.json({

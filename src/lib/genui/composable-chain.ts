@@ -252,8 +252,8 @@ export function buildComposableDeFiChainSpec(
     75,
   );
   const borrowAprDefault =
-    Math.round(clamp(params.lending?.borrowAprPct ?? 8, 0.5, 30) * 2) / 2;
-  const borrowAprMax = Math.max(30, Math.ceil(borrowAprDefault * 2));
+    Math.round(clamp(params.lending?.borrowAprPct ?? 8, 0.5, 50) * 2) / 2;
+  const borrowAprMax = Math.max(50, Math.ceil(borrowAprDefault * 2));
   const liqThresholdDefault = clamp(
     Math.round(params.lending?.liquidationLtvPct ?? 80),
     65,
@@ -314,6 +314,40 @@ export function buildComposableDeFiChainSpec(
 
   const rangeLowExpr = isAsymmetricRange ? "lowerRangePct" : "rangePct";
   const rangeHighExpr = isAsymmetricRange ? "upperRangePct" : "rangePct";
+  const hasLstDepeg = hasStake && hasBorrow;
+
+  // Guarantee total slider count <= 12 (GenUiAppSpecSchema cap) across every chain topology
+  const coreInputCount =
+    3 +
+    (hasStake ? 1 : 0) +
+    (hasBorrow ? 2 : 0) +
+    (hasLstDepeg ? 1 : 0) +
+    (hasPaxgShield ? 1 : 0) +
+    (useExplicitSwapSlider ? 1 : 0) +
+    (hasLp ? (isAsymmetricRange ? 3 : 2) : 0);
+  let optionalSlots = Math.max(0, 12 - coreInputCount);
+  const preferLiqThresholdSlider =
+    hasBorrow && params.lending?.liquidationLtvPct !== undefined;
+  let includeLiqThresholdSlider = false;
+  let includeBaseAprSlider = false;
+  if (preferLiqThresholdSlider && optionalSlots > 0) {
+    includeLiqThresholdSlider = true;
+    optionalSlots -= 1;
+  }
+  if (hasLp && optionalSlots > 0) {
+    includeBaseAprSlider = true;
+    optionalSlots -= 1;
+  }
+  if (hasBorrow && !includeLiqThresholdSlider && optionalSlots > 0) {
+    includeLiqThresholdSlider = true;
+    optionalSlots -= 1;
+  }
+  const liqThresholdExpr = includeLiqThresholdSlider
+    ? "liqThresholdPct"
+    : String(liqThresholdDefault);
+  const baseAprExpr = includeBaseAprSlider
+    ? "baseAprPct"
+    : String(baseAprDefault);
 
   // ── 1. Inputs (strictly <= 12 sliders, exact step alignment) ───────────
   const inputs: GenUiInputSpec[] = [
@@ -364,7 +398,9 @@ export function buildComposableDeFiChainSpec(
         defaultValue: borrowAprDefault,
         unit: "%",
       },
-      {
+    );
+    if (includeLiqThresholdSlider) {
+      inputs.push({
         key: "liqThresholdPct",
         label: isVi ? `Ngưỡng thanh lý ${lendName} (%)` : `${lendName} Liq. Threshold (%)`,
         kind: "slider",
@@ -373,8 +409,21 @@ export function buildComposableDeFiChainSpec(
         step: 1,
         defaultValue: liqThresholdDefault,
         unit: "%",
-      },
-    );
+      });
+    }
+  }
+
+  if (hasLstDepeg) {
+    inputs.push({
+      key: "lstDepegPct",
+      label: isVi ? `Lệch neo ${lstSym} (%)` : `${lstSym} Depeg Stress (%)`,
+      kind: "slider",
+      min: 0,
+      max: 10,
+      step: 0.5,
+      defaultValue: 0,
+      unit: "%",
+    });
   }
 
   if (hasPaxgShield) {
@@ -442,14 +491,27 @@ export function buildComposableDeFiChainSpec(
       });
     }
 
+    if (includeBaseAprSlider) {
+      inputs.push({
+        key: "baseAprPct",
+        label: isVi ? `APR nền pool ${lpDexName} (%)` : `${lpDexName} Pool Reference APR (%)`,
+        kind: "slider",
+        min: 5,
+        max: baseAprMax,
+        step: 1,
+        defaultValue: baseAprDefault,
+        unit: "%",
+      });
+    }
+
     inputs.push({
-      key: "baseAprPct",
-      label: isVi ? `APR nền pool ${lpDexName} (%)` : `${lpDexName} Pool Reference APR (%)`,
+      key: "timeInRangePct",
+      label: isVi ? "Thời gian trong khung (%)" : "Time in Range (%)",
       kind: "slider",
-      min: 5,
-      max: baseAprMax,
+      min: 10,
+      max: 100,
       step: 1,
-      defaultValue: baseAprDefault,
+      defaultValue: 75,
       unit: "%",
     });
   }
@@ -487,8 +549,21 @@ export function buildComposableDeFiChainSpec(
         ? "1 + (stakeApyPct / 100) * (holdDays / 365)"
         : "1",
     },
-    { key: "collateralValUsd", formula: "solQty * jitoGrowth * simPrice" },
-    { key: "stakingYieldUsd", formula: "solQty * (jitoGrowth - 1) * simPrice" },
+    ...(hasLstDepeg
+      ? [{ key: "lstPegFactor", formula: "max(1 - lstDepegPct / 100, 0.5)" }]
+      : []),
+    {
+      key: "collateralValUsd",
+      formula: hasLstDepeg
+        ? "solQty * jitoGrowth * simPrice * lstPegFactor"
+        : "solQty * jitoGrowth * simPrice",
+    },
+    {
+      key: "stakingYieldUsd",
+      formula: hasLstDepeg
+        ? "solQty * (jitoGrowth - 1) * simPrice * lstPegFactor"
+        : "solQty * (jitoGrowth - 1) * simPrice",
+    },
   ];
 
   if (hasBorrow) {
@@ -505,13 +580,13 @@ export function buildComposableDeFiChainSpec(
       },
       {
         key: "healthFactor",
-        formula:
-          "if(totalDebtUsd > 0.01, safeDiv(collateralValUsd * (liqThresholdPct / 100), totalDebtUsd), 99)",
+        formula: `if(totalDebtUsd > 0.01, safeDiv(collateralValUsd * (${liqThresholdExpr} / 100), totalDebtUsd), 99)`,
       },
       {
         key: "liquidationPrice",
-        formula:
-          "if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(solQty * jitoGrowth * (liqThresholdPct / 100), 0.000001)), 0)",
+        formula: hasLstDepeg
+          ? `if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(solQty * jitoGrowth * lstPegFactor * (${liqThresholdExpr} / 100), 0.000001)), 0)`
+          : `if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(solQty * jitoGrowth * (${liqThresholdExpr} / 100), 0.000001)), 0)`,
       },
       {
         key: "dropBufferPct",
@@ -624,6 +699,14 @@ export function buildComposableDeFiChainSpec(
         key: "residualIdleUsd0",
         formula: "max(lpBudgetUsd - lpPrincipalUsd, 0)",
       },
+      ...(hasBorrow
+        ? [
+            {
+              key: "idleBorrowPct",
+              formula: "if(borrowUsd > 0.01, pct(residualIdleUsd0, borrowUsd), 0)",
+            },
+          ]
+        : []),
       { key: "liqL", formula: "safeDiv(lpPrincipalUsd, unitVal0)" },
       { key: "x0", formula: "liqL * unitBase0" },
       { key: "y0", formula: "liqL * unitQuote0" },
@@ -646,7 +729,7 @@ export function buildComposableDeFiChainSpec(
         formula:
           "safeDiv(2, max(2 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))) - sqrt(safeDiv(spotPrice, max(pb, 0.000001))), 0.04))",
       },
-      { key: "rawEffApr", formula: "baseAprPct * safeDiv(rawConc, 10.3787)" },
+      { key: "rawEffApr", formula: `${baseAprExpr} * safeDiv(rawConc, 10.3787)` },
       {
         key: "effAprPct",
         formula:
@@ -655,7 +738,7 @@ export function buildComposableDeFiChainSpec(
       {
         key: "lpFeesUsd",
         formula:
-          "if(simPrice <= pa || simPrice >= pb, 0, lpPrincipalUsd * (effAprPct / 100) * (holdDays / 365))",
+          "if(simPrice <= pa || simPrice >= pb, 0, lpPrincipalUsd * (effAprPct / 100) * (holdDays / 365) * (timeInRangePct / 100))",
       },
       {
         key: "residualValUsd",
@@ -676,30 +759,34 @@ export function buildComposableDeFiChainSpec(
     );
   }
 
+  const grossEquityExpr = hasBorrow
+    ? hasPaxgShield
+      ? "kaminoNetEquityUsd + lpNetValUsd + paxgValUsd"
+      : "kaminoNetEquityUsd + lpNetValUsd"
+    : hasLp
+      ? hasPaxgShield
+        ? "lpNetValUsd + paxgValUsd + (stakingYieldUsd * (max(100 - paxgPct, 0) / 100) * wBase)"
+        : "lpNetValUsd + (stakingYieldUsd * wBase)"
+      : hasPaxgShield
+        ? "(collateralValUsd * (max(100 - paxgPct, 0) / 100)) + paxgValUsd"
+        : "collateralValUsd";
+
   computed.push(
     {
+      key: "txFrictionUsd",
+      formula: hasLp
+        ? "swapToBaseUsd * 0.0012 + paxgCapUsd * 0.0012 + 1.5"
+        : "paxgCapUsd * 0.0012 + 1.5",
+    },
+    {
       key: "totalEquityUsd",
-      formula: hasBorrow
-        ? hasPaxgShield
-          ? "kaminoNetEquityUsd + lpNetValUsd + paxgValUsd"
-          : "kaminoNetEquityUsd + lpNetValUsd"
-        : hasLp
-          ? hasPaxgShield
-            ? "lpNetValUsd + paxgValUsd + (stakingYieldUsd * (max(100 - paxgPct, 0) / 100) * wBase)"
-            : "lpNetValUsd + (stakingYieldUsd * wBase)"
-          : hasPaxgShield
-            ? "(collateralValUsd * (max(100 - paxgPct, 0) / 100)) + paxgValUsd"
-            : "collateralValUsd",
+      formula: `max((${grossEquityExpr}) - txFrictionUsd, 0)`,
     },
     { key: "netPnlUsd", formula: "totalEquityUsd - initialCollateralUsd" },
     {
-      key: "netCarryUsd",
+      key: "netRoeAprPct",
       formula:
-        !hasBorrow && hasLp
-          ? hasPaxgShield
-            ? "stakingYieldUsd * (max(100 - paxgPct, 0) / 100) * wBase + lpFeesUsd - borrowCostUsd"
-            : "stakingYieldUsd * wBase + lpFeesUsd - borrowCostUsd"
-          : "stakingYieldUsd + lpFeesUsd - borrowCostUsd",
+        "safeDiv(netPnlUsd, max(initialCollateralUsd, 1)) * safeDiv(365, max(holdDays, 1)) * 100",
     },
     {
       key: "holdBasePnlUsd",
@@ -763,21 +850,13 @@ export function buildComposableDeFiChainSpec(
               },
             ]),
         {
-          label: isVi ? "Lãi ròng Carry" : "Net Carry",
-          formula: "netCarryUsd",
-          format: "usd_signed",
+          label: isVi ? "ROE ròng quy năm" : "Net ROE (%/yr)",
+          formula: "netRoeAprPct",
+          format: "pct_signed",
           positiveWhen: "gt0",
           subtitle: isVi
-            ? hasStake && hasBorrow
-              ? "Staking + Phí LP − Lãi vay (0% sốc)"
-              : hasBorrow
-                ? "Phí LP − Lãi vay (0% sốc)"
-                : "Staking + Phí LP (0% sốc)"
-            : hasStake && hasBorrow
-              ? "Staking + LP fees − borrow (0% shock)"
-              : hasBorrow
-                ? "LP fees − borrow (0% shock)"
-                : "Staking + LP fees (0% shock)",
+            ? "Trên vốn tự có · sau phí"
+            : "On equity · net of fees",
         },
       ],
     },
@@ -798,6 +877,23 @@ export function buildComposableDeFiChainSpec(
         metricFormula: "healthFactor",
         metricFormat: "number",
       },
+      ...(hasLp
+        ? [
+            {
+              type: "alert" as const,
+              conditionFormula: "idleBorrowPct >= 20",
+              severity: "warning" as const,
+              title: isVi
+                ? "Vốn vay nằm ngoài pool LP"
+                : "Borrowed Capital Idle Outside LP",
+              message: isVi
+                ? `Hơn 20% vốn vay ${borrowSym} đang nằm ngoài pool LP do tỷ lệ đổi không khớp khung V3 — hãy điều chỉnh tỷ lệ đổi Jupiter để tối ưu vốn.`
+                : `Over 20% of borrowed ${borrowSym} sits idle outside the LP pool due to swap split mismatch — adjust Jupiter swap split for higher efficiency.`,
+              metricFormula: "idleBorrowPct",
+              metricFormat: "pct" as const,
+            },
+          ]
+        : []),
       {
         type: "gauge",
         label: isVi

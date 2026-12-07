@@ -191,6 +191,30 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Chuỗi DeFi Solana đa giao thức", "Composable Solana DeFi Chain"],
   ["Tóm tắt chuỗi chiến lược liên kết", "Composable Chain Summary"],
   ["Lợi nhuận ròng kỳ hạn", "Horizon Net PnL"],
+  ["ROE ròng quy năm", "Net ROE (%/yr)"],
+  ["Trên vốn tự có · sau phí", "On equity · net of fees"],
+  ["Thời gian trong khung (%)", "Time in Range (%)"],
+  ["Vốn vay nằm ngoài pool LP", "Borrowed Capital Idle Outside LP"],
+  [
+    "Tổng tỷ trọng vượt 100% — tự động chuẩn hóa",
+    "Total Weights Exceed 100% — Auto-Normalized",
+  ],
+  [
+    "Tổng tỷ trọng Spot + LP đang vượt 100%; nhánh LP tự động giới hạn theo phần vốn còn lại để bảo toàn 100% tổng vốn.",
+    "Combined Spot + LP weights exceed 100%; the LP leg is automatically capped to remaining capital so total principal stays conserved at 100%.",
+  ],
+  [
+    "Khung giá thanh khoản tập trung đồng bộ trực tiếp theo thanh trượt",
+    "Concentrated liquidity bounds synced live with your sliders",
+  ],
+  [
+    "Phòng thủ biến động bằng RWA Vàng token hóa trên Solana",
+    "Tokenized Gold RWA hedge on Solana",
+  ],
+  [
+    "Phần vốn không phân bổ giữ bằng USDC dự phòng",
+    "Unallocated reserve kept in USDC",
+  ],
   ["Lãi ròng Carry (Lãi − Phí vay)", "Net Carry (Yield − Borrow)"],
   ["Lãi ròng Carry", "Net Carry"],
   ["Gồm biến động giá & IL", "Includes price move & IL"],
@@ -385,6 +409,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Tỷ lệ vay LTV\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Borrow LTV (%)")
       .replace(/^Lãi vay\s+([A-Za-z0-9x]+)\s+([A-Za-z0-9]+)\s*\(%\/năm\)$/i, "$2 $1 Borrow APR (%)")
       .replace(/^Ngưỡng thanh lý\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Liq. Threshold (%)")
+      .replace(/^Lệch neo\s+([A-Za-z0-9x]+)\s*\(%\)$/i, "$1 Depeg Stress (%)")
       .replace(
         /^Tỷ lệ đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s*\(([A-Za-z0-9]+)\)$/i,
         "$1 → $2 Swap Split ($3)"
@@ -405,6 +430,41 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(
         /^Health Factor giảm xuống dưới ([\d.]+) ở kịch bản sốc này — hãy giảm LTV hoặc bổ sung\s+([A-Za-z0-9x]+)\s+thế chấp\.$/i,
         "Health Factor dropped below $1 in this shock scenario — lower LTV or add $2 collateral."
+      )
+      .replace(
+        /^Hơn 20% vốn vay\s+([A-Za-z0-9x]+)\s+đang nằm ngoài pool LP do tỷ lệ đổi không khớp khung V3 — hãy điều chỉnh tỷ lệ đổi Jupiter để tối ưu vốn\.$/i,
+        "Over 20% of borrowed $1 sits idle outside the LP pool due to swap split mismatch — adjust Jupiter swap split for higher efficiency."
+      )
+      .replace(
+        /^Phân bổ đa nhánh\s+([A-Za-z0-9x]+)\s*\((\d+)% Spot \/ (\d+)% LP ([A-Za-z0-9]+)(.*)\) — đồng bộ công thức AST & chuỗi thực thi$/i,
+        "Multi-branch $1 allocation ($2% Spot / $3% $4 LP$5) — Single-Source-of-Truth AST model & workflow"
+      )
+      .replace(
+        /^Lãi\/Lỗ ròng:\s*Chiến lược đa nhánh vs 100% Spot\s+([A-Za-z0-9x]+)$/i,
+        "Net PnL: Multi-Branch Plan vs 100% Spot $1"
+      )
+      .replace(
+        /^LP\s+([A-Za-z0-9]+)\s*\(([A-Za-z0-9x]+\+[A-Za-z0-9x]+)\)$/i,
+        "$1 LP ($2)"
+      )
+      .replace(/^Spot\s+([A-Za-z0-9x]+)$/i, "$1 Spot")
+      .replace(/^Mua Spot\s+([A-Za-z0-9x]+)\s+giữ dài hạn$/i, "Swap USDC → Spot $1")
+      .replace(
+        /^Nhánh Spot\s+([A-Za-z0-9x]+)\s+độc lập, khớp đúng tỷ trọng thanh trượt$/i,
+        "Standalone Spot $1 allocation synced with your slider"
+      )
+      .replace(/^Đổi phần\s+([A-Za-z0-9x]+)\s+nạp LP V3$/i, "Prep Swap USDC → $1 for V3 LP")
+      .replace(
+        /^Chỉ đổi đúng nửa\s+([A-Za-z0-9x]+)\s+cần thiết theo khung giá, giữ lại\s+([A-Za-z0-9x]+)\s+ghép cặp LP$/i,
+        "Converts only the exact V3 LP $1 side, keeping $2 for LP pairing"
+      )
+      .replace(
+        /^Nạp LP CLMM\s+([A-Za-z0-9x/]+)\s+trên\s+([A-Za-z0-9]+)$/i,
+        "Open $1 CLMM LP on $2"
+      )
+      .replace(
+        /^Mô hình đa nhánh bảo toàn 100% tổng vốn\s+(\$[\d,]+):\s*công thức CLMM V3 chính xác, chỉ swap đúng phần\s+([A-Za-z0-9x]+)\s+cần thiết cho LP\.$/i,
+        "Capital-conserving multi-branch model ($1): closed-form V3 CLMM math, swapping only the exact $2 leg needed for LP."
       )
       .replace(/^Tỷ lệ LTV sau lãi vay\s*\(([A-Za-z0-9]+)\)$/i, "Accrued Collateral LTV ($1)")
       .replace(
@@ -628,6 +688,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^([A-Za-z0-9]+)\s+Borrow LTV \(%\)$/i, "Tỷ lệ vay LTV $1 (%)")
     .replace(/^([A-Za-z0-9]+)\s+([A-Za-z0-9x]+)\s+Borrow APR \(%\)$/i, "Lãi vay $2 $1 (%/năm)")
     .replace(/^([A-Za-z0-9]+)\s+(?:Liq\.|Liquidation)\s+Threshold \(%\)$/i, "Ngưỡng thanh lý $1 (%)")
+    .replace(/^([A-Za-z0-9x]+)\s+Depeg Stress \(%\)$/i, "Lệch neo $1 (%)")
     .replace(
       /^([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+Swap Split\s*\(([A-Za-z0-9]+)\)$/i,
       "Tỷ lệ đổi $1 → $2 ($3)"
@@ -650,6 +711,41 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(
       /^Health Factor dropped below ([\d.]+) in this shock scenario — lower LTV or add\s+([A-Za-z0-9x]+)\s+collateral\.$/i,
       "Health Factor giảm xuống dưới $1 ở kịch bản sốc này — hãy giảm LTV hoặc bổ sung $2 thế chấp."
+    )
+    .replace(
+      /^Over 20% of borrowed\s+([A-Za-z0-9x]+)\s+sits idle outside the LP pool due to swap split mismatch — adjust Jupiter swap split for higher efficiency\.$/i,
+      "Hơn 20% vốn vay $1 đang nằm ngoài pool LP do tỷ lệ đổi không khớp khung V3 — hãy điều chỉnh tỷ lệ đổi Jupiter để tối ưu vốn."
+    )
+    .replace(
+      /^Multi-branch\s+([A-Za-z0-9x]+)\s+allocation\s*\((\d+)% Spot \/ (\d+)% ([A-Za-z0-9]+) LP(.*)\) — Single-Source-of-Truth AST model & workflow$/i,
+      "Phân bổ đa nhánh $1 ($2% Spot / $3% LP $4$5) — đồng bộ công thức AST & chuỗi thực thi"
+    )
+    .replace(
+      /^Net PnL:\s*Multi-Branch Plan vs 100% Spot\s+([A-Za-z0-9x]+)$/i,
+      "Lãi/Lỗ ròng: Chiến lược đa nhánh vs 100% Spot $1"
+    )
+    .replace(
+      /^([A-Za-z0-9]+)\s+LP\s*\(([A-Za-z0-9x]+\+[A-Za-z0-9x]+)\)$/i,
+      "LP $1 ($2)"
+    )
+    .replace(/^([A-Za-z0-9x]+)\s+Spot$/i, "Spot $1")
+    .replace(/^Swap USDC → Spot\s+([A-Za-z0-9x]+)$/i, "Mua Spot $1 giữ dài hạn")
+    .replace(
+      /^Standalone Spot\s+([A-Za-z0-9x]+)\s+allocation synced with your slider$/i,
+      "Nhánh Spot $1 độc lập, khớp đúng tỷ trọng thanh trượt"
+    )
+    .replace(/^Prep Swap USDC →\s*([A-Za-z0-9x]+)\s+for V3 LP$/i, "Đổi phần $1 nạp LP V3")
+    .replace(
+      /^Converts only the exact V3 LP\s+([A-Za-z0-9x]+)\s+side, keeping\s+([A-Za-z0-9x]+)\s+for LP pairing$/i,
+      "Chỉ đổi đúng nửa $1 cần thiết theo khung giá, giữ lại $2 ghép cặp LP"
+    )
+    .replace(
+      /^Open\s+([A-Za-z0-9x/]+)\s+CLMM LP on\s+([A-Za-z0-9]+)$/i,
+      "Nạp LP CLMM $1 trên $2"
+    )
+    .replace(
+      /^Capital-conserving multi-branch model\s*\((\$[\d,]+)\):\s*closed-form V3 CLMM math, swapping only the exact\s+([A-Za-z0-9x]+)\s+leg needed for LP\.$/i,
+      "Mô hình đa nhánh bảo toàn 100% tổng vốn $1: công thức CLMM V3 chính xác, chỉ swap đúng phần $2 cần thiết cho LP."
     )
     .replace(/^Accrued Collateral LTV\s*\(([A-Za-z0-9]+)\)$/i, "Tỷ lệ LTV sau lãi vay ($1)")
     .replace(

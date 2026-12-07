@@ -12,6 +12,8 @@ export interface VerdictChecklistCardProps {
   verdict: PreTradeVerdictSummary;
   effectiveRiskAmountUsd: number;
   hasValidOrderAmount: boolean;
+  stressDropPct?: number;
+  baseSymbol?: string;
   isBuySide?: boolean;
   quoteSymbol?: string;
   liveImpactPct: number | null;
@@ -23,6 +25,8 @@ export function VerdictChecklistCard({
   verdict,
   effectiveRiskAmountUsd,
   hasValidOrderAmount,
+  stressDropPct = 15,
+  baseSymbol = "TOKEN",
   isBuySide = true,
   quoteSymbol = "USDC",
   liveImpactPct,
@@ -36,17 +40,47 @@ export function VerdictChecklistCard({
   const unsafeChecks = verdict.checks.filter((c) => c.status !== "pass");
   const unsafeFailCount = unsafeChecks.filter((c) => c.status === "fail").length;
   const hasRiskWarnings = unsafeChecks.length > 0;
-  const rawMaxLossUsd = Number.isFinite(verdict.maxLossUsd)
-    ? Math.max(0, verdict.maxLossUsd)
-    : 0;
-  const maxLossUsd = Math.round(rawMaxLossUsd);
-  const formattedMaxLoss = !hasValidOrderAmount
+  const resolvedStressDropPct =
+    typeof stressDropPct === "number" &&
+    Number.isFinite(stressDropPct) &&
+    stressDropPct > 0
+      ? stressDropPct
+      : 15;
+  const stressLossUsd =
+    hasValidOrderAmount &&
+    Number.isFinite(effectiveRiskAmountUsd) &&
+    effectiveRiskAmountUsd > 0
+      ? effectiveRiskAmountUsd * (resolvedStressDropPct / 100)
+      : 0;
+  const formattedStressLoss = !hasValidOrderAmount
     ? "—"
-    : rawMaxLossUsd === 0
+    : stressLossUsd === 0
       ? "$0"
-      : maxLossUsd === 0
-        ? "<$1"
-        : `-$${maxLossUsd.toLocaleString("en-US")}`;
+      : stressLossUsd < 0.01
+        ? "<$0.01"
+        : stressLossUsd < 10
+          ? `-$${stressLossUsd.toFixed(2)}`
+          : `-$${Math.round(stressLossUsd).toLocaleString("en-US")}`;
+  const volatilityTierVi =
+    resolvedStressDropPct <= 1
+      ? `nhóm stablecoin (${baseSymbol}, biến động rất thấp)`
+      : resolvedStressDropPct <= 5
+        ? `nhóm vàng token hóa (${baseSymbol}, biến động thấp)`
+        : resolvedStressDropPct <= 10
+          ? `nhóm cổ phiếu RWA (${baseSymbol}, biến động trung bình)`
+          : resolvedStressDropPct <= 15
+            ? `nhóm tài sản lớn blue-chip (${baseSymbol})`
+            : `nhóm altcoin/biến động cao (${baseSymbol})`;
+  const volatilityTierEn =
+    resolvedStressDropPct <= 1
+      ? `stablecoin tier (${baseSymbol}, very low volatility)`
+      : resolvedStressDropPct <= 5
+        ? `tokenized gold tier (${baseSymbol}, low volatility)`
+        : resolvedStressDropPct <= 10
+          ? `RWA equity tier (${baseSymbol}, moderate volatility)`
+          : resolvedStressDropPct <= 15
+            ? `major blue-chip tier (${baseSymbol})`
+            : `high-volatility alt/meme tier (${baseSymbol})`;
 
   const isHighRisk = verdictTier === "danger" || unsafeFailCount > 0;
   const isSafeVerdict = verdictTier === "safe" && !hasRiskWarnings;
@@ -174,24 +208,30 @@ export function VerdictChecklistCard({
             content={
               hasValidOrderAmount
                 ? t(
-                    `Ước tính mức lỗ nếu giá giảm 20% với lệnh $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")}`,
-                    `Estimated loss if price drops 20% on a $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")} order`,
+                    `Ước tính mức lỗ nếu ${baseSymbol} giảm ${resolvedStressDropPct}% với lệnh $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")} — hiệu chuẩn theo ${volatilityTierVi}.`,
+                    `Estimated loss if ${baseSymbol} drops ${resolvedStressDropPct}% on a $${Math.round(effectiveRiskAmountUsd).toLocaleString("en-US")} order — calibrated for ${volatilityTierEn}.`,
                   )
                 : t(
-                    "Nhập số tiền lệnh để tính mức lỗ khi giảm 20%",
-                    "Enter an order amount to estimate -20% downside loss",
+                    `Nhập số tiền lệnh để ước tính mức lỗ khi ${baseSymbol} giảm ${resolvedStressDropPct}% (${volatilityTierVi}).`,
+                    `Enter an order amount to estimate -${resolvedStressDropPct}% downside loss (${volatilityTierEn}).`,
                   )
             }
             side="top"
           >
-            <span className="cursor-help text-[var(--ink-muted)]">
-              {t("Nếu giảm 20%:", "-20% drop:")}{" "}
+            <span
+              data-testid="verdict-stress-risk"
+              className="cursor-help text-[var(--ink-muted)]"
+            >
+              {t(
+                `Nếu giảm ${resolvedStressDropPct}%:`,
+                `-${resolvedStressDropPct}% drop:`,
+              )}{" "}
               <span
                 className={`font-semibold ${
                   hasValidOrderAmount ? "text-down" : "text-zinc-400"
                 }`}
               >
-                {formattedMaxLoss}
+                {formattedStressLoss}
               </span>
             </span>
           </UiTooltip>
