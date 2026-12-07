@@ -322,7 +322,6 @@ export function TradingViewChart({
   baseMint,
   baseSymbol: baseSymbolProp,
   symbolLabel,
-  dexLabel,
   spotPrice,
   onLivePriceTick,
   enableWheelZoom = true,
@@ -2073,14 +2072,6 @@ export function TradingViewChart({
           {/* Live Floating OHLCV & Active Indicator Legend — crisp 2-line translucent pill so candles & digits never collide */}
           <div className="pointer-events-none absolute top-1.5 left-2.5 right-[78px] z-10 flex w-fit max-w-[calc(100%-88px)] flex-col gap-0.5 rounded-[var(--radius-control)] bg-surface-1/80 px-1.5 py-0.5 font-mono text-[11px] tabular-nums backdrop-blur-[2px]">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span className="shrink-0 font-sans text-xs font-semibold text-zinc-100">
-                {symbolLabel}
-              </span>
-              {dexLabel && (
-                <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-2/90 px-1.5 py-0.2 font-sans text-[10.5px] text-zinc-400">
-                  {dexLabel}
-                </span>
-              )}
               {displayedCandle ? (
                 <>
                   {!isNarrowLegend && (

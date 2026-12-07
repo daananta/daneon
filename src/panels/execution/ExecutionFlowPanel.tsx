@@ -8,7 +8,6 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   ChevronDown,
-  Circle,
   CornerDownRight,
   ExternalLink,
   FlaskConical,
@@ -24,7 +23,6 @@ import {
   ShieldCheck,
   Wallet,
   Workflow,
-  XCircle,
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -126,55 +124,20 @@ const PROTOCOL_DISPLAY_LABELS: Record<ExecutionProtocol, string> = {
   reserve: "USDC Reserve",
 };
 
+const PROTOCOL_SHORT_BADGE_LABELS: Record<ExecutionProtocol, string> = {
+  "solana-audit": "Solana RPC",
+  jupiter: "Jupiter",
+  orca: "Orca",
+  raydium: "Raydium",
+  meteora: "Meteora",
+  kamino: "Kamino",
+  jito: "Jito",
+  reserve: "USDC",
+};
+
 function shortenProgramId(id: string): string {
   if (!id || id.length <= 12) return id;
   return `${id.slice(0, 4)}…${id.slice(-4)}`;
-}
-
-function StepStatusIcon({
-  status,
-  className = "h-3.5 w-3.5 shrink-0",
-}: {
-  status: StepRunStatus;
-  className?: string;
-}) {
-  switch (status) {
-    case "running":
-      return (
-        <Loader2
-          className={`${className} animate-spin text-accent`}
-          aria-hidden="true"
-        />
-      );
-    case "executed":
-      return (
-        <CheckCircle2 className={`${className} text-up`} aria-hidden="true" />
-      );
-    case "ok":
-      return (
-        <CheckCircle2
-          className={`${className} text-accent`}
-          aria-hidden="true"
-        />
-      );
-    case "warn":
-      return (
-        <AlertTriangle
-          className={`${className} text-amber-300`}
-          aria-hidden="true"
-        />
-      );
-    case "blocked":
-      return (
-        <ShieldAlert className={`${className} text-down`} aria-hidden="true" />
-      );
-    case "error":
-      return <XCircle className={`${className} text-down`} aria-hidden="true" />;
-    default:
-      return (
-        <Circle className={`${className} text-zinc-500`} aria-hidden="true" />
-      );
-  }
 }
 
 function mapStepStatusToRecordState(status: StepRunStatus): StrategyStepExecState {
@@ -513,7 +476,6 @@ export function ExecutionPipelineRunner({
 
   const activeRunRef = useRef<StrategyRunRecord | null>(initialMatchedRun);
   const borrowedUsdcCreditRef = useRef<number>(0);
-  const stepCardRefs = useRef<Record<string, HTMLLIElement | null>>({});
 
   useEffect(() => {
     activeRunRef.current = initialMatchedRun;
@@ -2093,244 +2055,167 @@ export function ExecutionPipelineRunner({
             )}
           </div>
 
-          <span
-            data-testid="exec-sim-signer-badge"
-            className={`inline-flex shrink-0 items-center rounded-[3px] border px-1.5 py-0.5 font-mono text-[10.5px] font-medium ${
-              isDemoMode
-                ? "border-accent-solid/35 bg-accent-solid/12 text-accent"
-                : walletProvider
-                  ? "border-up/35 bg-up/10 text-up"
-                  : "border-border bg-surface-2 text-zinc-300"
-            }`}
-          >
-            {isDemoMode
-              ? t("Ví Demo · Khớp thử thật", "Demo Wallet · Paper Exec")
-              : walletProvider
-                ? t("Ví thật đã kết nối", "Connected Wallet")
-                : walletAddress
-                  ? t("Xem ví (Chỉ đọc)", "Watch-Only")
-                  : t("Mainnet · Chưa nối ví", "Mainnet · No Wallet")}
-          </span>
-        </div>
-      )}
-
-      {/* Control Strip: Explicit User Choice [Từng bước | Chạy 1 lần trọn gói] + Primary Action */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/65 px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="group"
-            aria-label={t("Chọn cách chạy quy trình", "Execution mode")}
-            className="inline-flex h-7 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px] font-medium"
-          >
-            <button
-              type="button"
-              data-testid="exec-mode-step"
-              aria-pressed={execMode === "step-by-step"}
-              onClick={() => setExecMode("step-by-step")}
-              className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
-                execMode === "step-by-step"
-                  ? "bg-accent-solid font-semibold text-white"
-                  : "text-zinc-400 hover:text-zinc-100"
-              }`}
-            >
-              <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("Từng bước", "Step-by-Step")}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="exec-mode-batch"
-              aria-pressed={execMode === "batch"}
-              onClick={() => setExecMode("batch")}
-              className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
-                execMode === "batch"
-                  ? "bg-accent-solid font-semibold text-white"
-                  : "text-zinc-400 hover:text-zinc-100"
-              }`}
-            >
-              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("Chạy 1 lần trọn gói", "1-Click Batch")}</span>
-            </button>
-          </div>
-
-          {embedded && (
+          {!isDemoMode && !walletProvider && (
             <span
               data-testid="exec-sim-signer-badge"
-              className={`hidden items-center rounded-[3px] border px-1.5 py-0.5 font-mono text-[10.5px] font-medium sm:inline-flex ${
-                isDemoMode
-                  ? "border-accent-solid/30 bg-accent-solid/10 text-accent"
-                  : walletProvider
-                    ? "border-up/30 bg-up/10 text-up"
-                    : "border-border bg-surface-0 text-zinc-400"
-              }`}
+              className="inline-flex shrink-0 items-center rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-zinc-300"
             >
-              {isDemoMode
-                ? t(
-                    `Ví Demo: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
-                    `Demo: $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
-                  )
-                : walletProvider
-                  ? t("Ví thật Mainnet", "Mainnet Wallet")
-                  : t("Chưa kết nối ví", "No Wallet")}
+              {walletAddress
+                ? t("Xem ví (Chỉ đọc)", "Watch-Only")
+                : t("Chưa nối ví", "No Wallet")}
             </span>
           )}
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="exec-simulate-all-btn"
-            disabled={runAllBusy || resolvedSteps.length === 0}
-            onClick={() => void handleSimulateAll()}
-            className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {runAllBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
-            ) : (
-              <FlaskConical className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-            )}
-            <span>{t("Kiểm tra thử (Dry-Run)", "Dry-Run All")}</span>
-          </button>
-
-          {execMode === "batch" && (
-            <button
-              type="button"
-              data-testid="exec-run-batch-btn"
-              disabled={
-                runAllBusy ||
-                resolvedSteps.length === 0 ||
-                allStepsExecuted ||
-                (isDemoMode && demoShortfallUsd > 0.01)
-              }
-              onClick={() => void handleRunBatch()}
-              className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:bg-up/90 disabled:cursor-not-allowed disabled:opacity-50"
+      {/* Single 42px Control Bar + Flush 2px Native <progress> */}
+      <div className="shrink-0 border-b border-border bg-surface-2/65">
+        <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-2 px-3.5 py-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label={t("Chọn cách chạy quy trình", "Execution mode")}
+              className="inline-flex h-7 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px] font-medium"
             >
-              {runAllBusy ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>{t("Đang chạy quy trình...", "Running Pipeline...")}</span>
-                </>
-              ) : allStepsExecuted ? (
-                <>
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {t(
-                      `Đã hoàn tất ${resolvedSteps.length}/${resolvedSteps.length}`,
-                      `Completed ${resolvedSteps.length}/${resolvedSteps.length}`
-                    )}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  <span>
-                    {t(
-                      `Chạy trọn ${resolvedSteps.length} bước`,
-                      `Run All ${resolvedSteps.length} Steps`
-                    )}
-                  </span>
-                </>
-              )}
-            </button>
-          )}
+              <button
+                type="button"
+                data-testid="exec-mode-step"
+                aria-pressed={execMode === "step-by-step"}
+                onClick={() => setExecMode("step-by-step")}
+                className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
+                  execMode === "step-by-step"
+                    ? "bg-accent-solid font-semibold text-white"
+                    : "text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("Từng bước", "Step-by-Step")}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="exec-mode-batch"
+                aria-pressed={execMode === "batch"}
+                onClick={() => setExecMode("batch")}
+                className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
+                  execMode === "batch"
+                    ? "bg-accent-solid font-semibold text-white"
+                    : "text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("Chạy 1 lần", "1-Click Batch")}</span>
+              </button>
+            </div>
 
-          {completedStepsCount > 0 && (
-            <button
-              type="button"
-              onClick={handleResetProgress}
-              data-testid="exec-reset-progress-btn"
-              title={t("Đặt lại trạng thái phiên chạy", "Reset run state")}
-              className="nodrag nopan inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-100"
+            <span
+              data-testid="exec-progress-count"
+              className="font-mono text-[11px] font-medium tabular-nums text-zinc-400"
             >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          )}
+              {completedStepsCount}/{resolvedSteps.length}
+            </span>
 
-          {onPopOutTab && (
-            <button
-              type="button"
-              data-testid="exec-popout-tab-btn"
-              onClick={onPopOutTab}
-              title={t("Mở quy trình ra tab riêng", "Pop out to separate tab")}
-              className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-50"
-            >
-              <Layers className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-              <span className="hidden md:inline">
-                {t("Tab riêng", "Pop-out")}
+            {embedded && !isDemoMode && !walletProvider && (
+              <span
+                data-testid="exec-sim-signer-badge"
+                className="hidden items-center rounded-[3px] border border-border bg-surface-0 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-zinc-400 sm:inline-flex"
+              >
+                {walletAddress
+                  ? t("Chỉ đọc", "Watch-Only")
+                  : t("Chưa nối ví", "No Wallet")}
               </span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Interactive Connected Top Stepper Progress Rail + Native <progress> */}
-      <div className="space-y-1.5 border-b border-border bg-surface-0 px-3.5 py-2 text-[11px]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-0.5">
-            {resolvedSteps.map(({ step }, idx) => {
-              const st = stepStates[step.id]?.status ?? "idle";
-              const prevSt =
-                idx > 0
-                  ? (stepStates[resolvedSteps[idx - 1].step.id]?.status ?? "idle")
-                  : "idle";
-              const isNextActive = idx === firstNonExecutedIdx;
-              const segClass =
-                prevSt === "executed"
-                  ? "bg-up"
-                  : prevSt === "running"
-                    ? "bg-accent-solid/75"
-                    : "bg-border";
-              const railClass =
-                st === "executed"
-                  ? "border-up/45 bg-up/12 text-up hover:bg-up/20"
-                  : st === "ok"
-                    ? "border-accent-solid/45 bg-accent-solid/12 text-accent hover:bg-accent-solid/20"
-                    : st === "warn"
-                      ? "border-amber-400/40 bg-amber-400/10 text-amber-300 hover:bg-amber-400/20"
-                      : st === "blocked" || st === "error"
-                        ? "border-down/45 bg-down/10 text-down hover:bg-down/20"
-                        : st === "running"
-                          ? "border-accent-solid/60 bg-accent-solid/18 text-accent"
-                          : isNextActive
-                            ? "border-accent-solid/45 bg-surface-2 text-zinc-100 hover:border-accent-solid"
-                            : "border-border bg-surface-2/80 text-zinc-400 hover:border-border-focus hover:text-zinc-200";
-              return (
-                <div key={step.id} className="inline-flex items-center">
-                  {idx > 0 && (
-                    <span
-                      aria-hidden="true"
-                      className={`h-[2px] w-3.5 shrink-0 transition-colors ${segClass}`}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    data-testid={`exec-rail-step-${idx + 1}`}
-                    onClick={() => {
-                      stepCardRefs.current[step.id]?.scrollIntoView({
-                        behavior: "smooth",
-                        block: "nearest",
-                      });
-                    }}
-                    className={`nodrag nopan inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-medium transition-colors ${railClass}`}
-                  >
-                    <StepStatusIcon status={st} className="h-3 w-3 shrink-0" />
-                    <span className="font-mono text-[10.5px]">
-                      {idx + 1}. {PROTOCOL_DISPLAY_LABELS[step.protocol]}
-                    </span>
-                  </button>
-                </div>
-              );
-            })}
+            )}
           </div>
 
-          <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-400">
-            {completedStepsCount}/{resolvedSteps.length}{" "}
-            {t("bước hoàn tất", "steps done")}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="exec-simulate-all-btn"
+              disabled={runAllBusy || resolvedSteps.length === 0}
+              onClick={() => void handleSimulateAll()}
+              className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-border-focus hover:text-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {runAllBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+              ) : (
+                <FlaskConical className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+              )}
+              <span>{t("Kiểm tra thử", "Dry-Run")}</span>
+            </button>
+
+            {execMode === "batch" && (
+              <button
+                type="button"
+                data-testid="exec-run-batch-btn"
+                disabled={
+                  runAllBusy ||
+                  resolvedSteps.length === 0 ||
+                  allStepsExecuted ||
+                  (isDemoMode && demoShortfallUsd > 0.01)
+                }
+                onClick={() => void handleRunBatch()}
+                className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:bg-up/90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {runAllBusy ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>{t("Đang chạy...", "Running...")}</span>
+                  </>
+                ) : allStepsExecuted ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {t(
+                        `Hoàn tất ${resolvedSteps.length}/${resolvedSteps.length}`,
+                        `Done ${resolvedSteps.length}/${resolvedSteps.length}`
+                      )}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span>
+                      {t(
+                        `Chạy ${resolvedSteps.length} bước`,
+                        `Run ${resolvedSteps.length} Steps`
+                      )}
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {completedStepsCount > 0 && (
+              <button
+                type="button"
+                onClick={handleResetProgress}
+                data-testid="exec-reset-progress-btn"
+                title={t("Đặt lại trạng thái phiên chạy", "Reset run state")}
+                className="nodrag nopan inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 text-zinc-400 transition-colors hover:border-border-focus hover:text-zinc-100"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            {onPopOutTab && (
+              <button
+                type="button"
+                data-testid="exec-popout-tab-btn"
+                onClick={onPopOutTab}
+                title={t("Mở quy trình ra tab riêng", "Pop out to separate tab")}
+                className="nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-50"
+              >
+                <Layers className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                <span className="hidden md:inline">
+                  {t("Tab riêng", "Pop-out")}
+                </span>
+              </button>
+            )}
+          </div>
         </div>
 
         <progress
           data-testid="exec-pipeline-progress"
-          className="daneon-progress block h-1 w-full"
+          className="daneon-progress block h-[2px] w-full"
           value={completedStepsCount}
           max={Math.max(resolvedSteps.length, 1)}
           aria-label={t(
@@ -2629,79 +2514,73 @@ export function ExecutionPipelineRunner({
             if (isReserveStep) {
               return state.status === "executed"
                 ? t("Đã giữ dự phòng", "Reserved")
-                : t(
-                    `Giữ dự phòng $${amtRoundedStr}`,
-                    `Hold Reserve $${amtRoundedStr}`
-                  );
+                : t(`Giữ $${amtRoundedStr}`, `Hold $${amtRoundedStr}`);
             }
             if (state.status === "executed") {
               if (isAuditStep) {
-                return t("Kiểm toán lại", "Re-run Audit");
+                return t("Chạy lại", "Re-run");
               }
               if (step.protocol === "jito") {
                 return isDemoMode
-                  ? t("Stake lại Demo", "Stake Again")
+                  ? t("Stake lại", "Stake Again")
                   : t("Ký Stake lại", "Sign Stake Again");
               }
               if (step.protocol === "jupiter") {
                 return isDemoMode
-                  ? t("Đổi lại Demo", "Swap Again")
+                  ? t("Đổi lại", "Swap Again")
                   : t("Ký lại Swap", "Sign Again");
               }
               if (isLpStep) {
                 return t("Cập nhật LP", "Update LP");
               }
-              return t("Cập nhật vị thế", "Update Position");
+              return t("Cập nhật", "Update");
             }
             if (isAuditStep) {
-              return t("Chạy kiểm toán", "Run Audit");
+              return t("Kiểm toán", "Run Audit");
             }
             if (step.protocol === "jito") {
               if (isDemoMode) {
                 return tokenQty && tokenQty > 0 && tokenUnit
-                  ? t(
-                      `Stake Demo ${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${tokenUnit}`,
-                      `Stake Demo ${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${tokenUnit}`
-                    )
-                  : t(`Stake Demo $${amtRoundedStr}`, `Stake Demo $${amtRoundedStr}`);
+                  ? `Stake ${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${tokenUnit}`
+                  : `Stake $${amtRoundedStr}`;
               }
               return canSignSwap
-                ? t("Ký Stake trên ví", "Sign Stake")
-                : t("Kết nối ví để ký", "Connect Wallet");
+                ? t("Ký Stake", "Sign Stake")
+                : t("Kết nối ví", "Connect Wallet");
             }
             if (step.protocol === "jupiter") {
               if (isDemoMode) {
                 if (step.actionKind === "sell") {
-                  return t(`Bán Demo $${amtRoundedStr}`, `Sell Demo $${amtRoundedStr}`);
+                  return t(`Bán $${amtRoundedStr}`, `Sell $${amtRoundedStr}`);
                 }
-                return t(`Đổi Demo $${amtRoundedStr}`, `Swap Demo $${amtRoundedStr}`);
+                return t(`Đổi $${amtRoundedStr}`, `Swap $${amtRoundedStr}`);
               }
               return canSignSwap
-                ? t("Ký Swap trên ví", "Sign Swap")
-                : t("Kết nối ví để ký", "Connect Wallet");
+                ? t("Ký Swap", "Sign Swap")
+                : t("Kết nối ví", "Connect Wallet");
             }
             if (isBorrowStep) {
               return isDemoMode
-                ? t(`Vay Demo $${amtRoundedStr}`, `Borrow Demo $${amtRoundedStr}`)
+                ? t(`Vay $${amtRoundedStr}`, `Borrow $${amtRoundedStr}`)
                 : t("Xác minh Kamino", "Verify Kamino");
             }
             if (isLpStep) {
               const rangeSuffix = rangeTagCompact ? ` ${rangeTagCompact}` : "";
               return isDemoMode
-                ? t(`Nạp LP Demo${rangeSuffix}`, `Deposit LP Demo${rangeSuffix}`)
+                ? t(`Nạp LP${rangeSuffix}`, `Deposit LP${rangeSuffix}`)
                 : t(
-                    `Xác minh ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`,
-                    `Verify ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`
+                    `Xác minh ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
+                    `Verify ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
                   );
             }
             return isDemoMode
               ? t(
-                  `Kích hoạt ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`,
-                  `Activate ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`
+                  `Thực thi ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
+                  `Run ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
                 )
               : t(
-                  `Xác minh ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`,
-                  `Verify ${PROTOCOL_DISPLAY_LABELS[step.protocol]}`
+                  `Xác minh ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
+                  `Verify ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
                 );
           })();
 
@@ -2808,9 +2687,6 @@ export function ExecutionPipelineRunner({
           return (
             <li
               key={step.id}
-              ref={(el) => {
-                stepCardRefs.current[step.id] = el;
-              }}
               data-testid={`exec-step-card-${displayNum}`}
               aria-current={isActiveNext ? "step" : undefined}
               className="relative"
@@ -2851,39 +2727,8 @@ export function ExecutionPipelineRunner({
                           {isVi ? step.titleVi : step.titleEn}
                         </h3>
                         <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-accent">
-                          {PROTOCOL_DISPLAY_LABELS[step.protocol]}
+                          {PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}
                         </span>
-                        {upstreamStepIdx >= 0 && (
-                          <span
-                            data-testid={`exec-step-dep-${displayNum}`}
-                            className="rounded-[3px] border border-accent-solid/30 bg-accent-solid/10 px-1.5 py-0.5 font-mono text-[10px] text-accent"
-                          >
-                            ← {t(`Từ Bước ${upstreamStepIdx + 1}`, `From Step ${upstreamStepIdx + 1}`)}
-                          </span>
-                        )}
-                        {step.fundingSource === "borrowed" && (
-                          <span className="rounded-[3px] border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                            {t("Vốn vay Kamino", "Borrowed Funds")}
-                          </span>
-                        )}
-                        {rangeTagCompact && (
-                          <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-200">
-                            {rangeTagCompact}
-                          </span>
-                        )}
-                        {step.feedsLpStepId && (() => {
-                          const pairedLp = resolvedSteps.find(
-                            (e) => e.step.id === step.feedsLpStepId
-                          );
-                          const lpUsd = pairedLp?.live.amountUsd ?? 0;
-                          if (lpUsd <= 0 || live.amountUsd <= 0) return null;
-                          const sharePct = Math.round((live.amountUsd / lpUsd) * 1000) / 10;
-                          return (
-                            <span className="rounded-[3px] border border-up/25 bg-up/10 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-up">
-                              {t(`V3: ${sharePct}% vốn LP`, `V3: ${sharePct}% of LP`)}
-                            </span>
-                          );
-                        })()}
                       </div>
                       {subtitleText && (
                         <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">

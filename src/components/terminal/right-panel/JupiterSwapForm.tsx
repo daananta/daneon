@@ -643,7 +643,7 @@ export function JupiterSwapForm({
             href={jupiterSwapUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="nodrag nopan inline-flex w-full items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1 text-[11px] font-medium text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+            className="nodrag nopan inline-flex w-full items-center justify-center gap-1 py-1 text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-200"
           >
             <span>{t("Mở trên Jupiter", "Open on Jupiter")}</span>
             <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -778,17 +778,9 @@ export function JupiterSwapForm({
               href={jupiterSwapUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className={`nodrag nopan inline-flex w-full items-center justify-center gap-1 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                canSignWithWallet
-                  ? "border border-border bg-surface-1 text-zinc-200 hover:border-border-focus hover:bg-surface-3"
-                  : "bg-accent text-zinc-950 hover:bg-accent/90"
-              }`}
+              className="nodrag nopan inline-flex w-full items-center justify-center gap-1 py-1 text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-200"
             >
-              <span>
-                {canSignWithWallet
-                  ? t("Mở trên Jupiter", "Open on Jupiter")
-                  : t("Mở Jupiter", "Open Jupiter")}
-              </span>
+              <span>{t("Mở trên Jupiter", "Open on Jupiter")}</span>
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </a>
           )}

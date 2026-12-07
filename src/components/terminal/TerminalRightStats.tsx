@@ -5,10 +5,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Loader2, PieChart, Route } from "lucide-react";
 import { toast } from "sonner";
 import { PanelState } from "@/components/ui/PanelState";
-import {
-  ProvenancePopover,
-  type ProvenancePopoverSource,
-} from "@/components/ui/ProvenancePopover";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintPrices, useLiveMintTick } from "@/lib/live-tick-hub";
 import { computePaperPortfolioStats } from "@/lib/paper-wallet";
@@ -94,7 +90,6 @@ export function TerminalRightStats({
   allPools,
   className,
   updatedAt = null,
-  isStale = false,
   onRetry,
   error = null,
 }: TerminalRightStatsProps) {
@@ -106,7 +101,6 @@ export function TerminalRightStats({
   const swapMode = useWorkbenchStore((s) => s.tradingMode);
   const paperWallet = useWorkbenchStore((s) => s.paperWallet);
   const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
-  const resetPaperWalletState = useWorkbenchStore((s) => s.resetPaperWalletState);
   const recordLiveTrade = useWorkbenchStore((s) => s.recordLiveTrade);
   const requestWalletRefresh = useWorkbenchStore((s) => s.requestWalletRefresh);
 
@@ -921,16 +915,6 @@ export function TerminalRightStats({
     paperExecuting,
   ]);
 
-  const handleResetPaperWallet = () => {
-    resetPaperWalletState();
-    setSellInputByMint({ mint: "", value: "" });
-    setPaperDangerConfirmScope(null);
-    setSwapAmountInput("200");
-    toast.success(
-      t("Đã đặt lại số dư Demo về $1,000", "Demo balance reset to $1,000"),
-    );
-  };
-
   const effectiveUpdatedAt =
     updatedAt ?? (intelQuery.dataUpdatedAt || lastFetchedAt || null);
   const formattedCreatedDate = formatUtcShortDate(poolCreatedAt, locale);
@@ -946,37 +930,6 @@ export function TerminalRightStats({
     }
     return poolDetail?.dexName ?? pool?.dexName ?? t("Trực tiếp", "Direct");
   })();
-
-  const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
-    return [
-      {
-        label: "CoinGecko",
-        href: coingeckoUrl,
-        detail: t("Định giá, vốn hóa & nguồn cung", "Valuation, MCap & supply"),
-      },
-      {
-        label: "GeckoTerminal",
-        href: geckoTerminalUrl,
-        detail: t("Thanh khoản & dòng lệnh 24H", "Liquidity & 24H order flow"),
-      },
-      {
-        label: "Solscan / Solana RPC",
-        href: solscanTokenUrl,
-        detail: t(
-          "Kiểm toán quyền Mint/Freeze & Token-2022",
-          "Mint/Freeze & Token-2022 audit",
-        ),
-      },
-      {
-        label: "Jupiter Swap",
-        href: jupiterSwapUrl,
-        detail: t(
-          "Báo giá định tuyến & mô phỏng Mainnet",
-          "Multi-hop quote & Mainnet dry-run",
-        ),
-      },
-    ];
-  }, [coingeckoUrl, geckoTerminalUrl, solscanTokenUrl, jupiterSwapUrl, t]);
 
   if (!pool && !poolDetail) {
     return (
@@ -1075,10 +1028,7 @@ export function TerminalRightStats({
         <div className="flex min-w-0 items-center gap-1.5">
           <Route className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
           <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">
-            <span className="hidden @[315px]:inline">
-              {t("Hoán đổi Jupiter", "Jupiter Swap")}
-            </span>
-            <span className="@[315px]:hidden">{t("Hoán đổi", "Swap")}</span>
+            {t("Hoán đổi", "Swap")}
           </span>
           {(isQuoteFetching || detailLoading || intelLoading) && (
             <Loader2
@@ -1119,20 +1069,6 @@ export function TerminalRightStats({
               persistSwapSettings(slippageBps, priorityFeeTier, next);
             }}
             stopEventPropagation={stopEventPropagation}
-          />
-
-          {swapMode === "demo" && (
-            <span
-              data-testid="swap-demo-tag"
-              className="rounded-[var(--radius-control)] border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-accent"
-            >
-              Demo
-            </span>
-          )}
-          <ProvenancePopover
-            sources={provenanceSources}
-            updatedAt={effectiveUpdatedAt}
-            isStale={isStale}
           />
         </div>
       </div>
@@ -1268,7 +1204,6 @@ export function TerminalRightStats({
               trades={paperWallet.trades}
               baseMint={baseMint}
               onOpenPortfolioTab={onOpenPortfolioTab}
-              onResetPaperWallet={handleResetPaperWallet}
               onQuickSellPosition={(pos) => {
                 if (pos.mint === baseMint) {
                   setTradeSide("sell");

@@ -3,9 +3,7 @@
 import { useMemo, useState } from "react";
 import {
   ArrowRight,
-  GitBranch,
   Lock,
-  Radio,
   SlidersHorizontal,
   Sparkles,
   Workflow,
@@ -14,10 +12,6 @@ import {
   DynamicGenUiRenderer,
   MathVerifiedPopoverBadge,
 } from "@/components/genui/DynamicGenUiRenderer";
-import {
-  ProvenancePopover,
-  type ProvenancePopoverSource,
-} from "@/components/ui/ProvenancePopover";
 import {
   buildContextualDrillDowns,
   buildExecutionFlowFromGenUi,
@@ -36,7 +30,6 @@ import {
 } from "@/lib/genui/localize-spec";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
-import type { ExecutionProtocol } from "@/lib/protocol-simulate";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
 import { ExecutionPipelineRunner } from "@/panels/execution/ExecutionFlowPanel";
@@ -67,81 +60,17 @@ export interface GenUiPanelProps {
   headerActions?: React.ReactNode;
 }
 
-function formatCompactUsdTag(amountUsd: number): string {
-  const abs = Math.abs(amountUsd);
-  if (abs >= 1_000_000) {
-    return `$${(amountUsd / 1_000_000).toFixed(1)}M`;
-  }
-  if (abs >= 1_000) {
-    const k = amountUsd / 1_000;
-    const isWholeK = Math.abs(k - Math.round(k)) < 0.05;
-    return `$${isWholeK ? Math.round(k) : k.toFixed(1)}K`;
-  }
-  return `$${Math.round(amountUsd).toLocaleString("en-US")}`;
-}
-
-function shortProtocolStepTag(
-  protocol: ExecutionProtocol,
-  outputSymbol: string,
-  amountUsd: number,
-  rangePct: number | undefined,
-  lowerRangePct: number | undefined,
-  upperRangePct: number | undefined,
-  actionKind: string | undefined,
-  inputSymbol: string,
-  isVi: boolean,
-  tokenAmountUi?: number,
-  tokenAmountUnit?: string
+function compactDrillDownLabel(
+  act: { id: string; label: string },
+  isVi: boolean
 ): string {
-  const amt = formatCompactUsdTag(amountUsd);
-  const safeOut =
-    (protocol === "kamino" || protocol === "jito") &&
-    outputSymbol.trim().toUpperCase() === inputSymbol.trim().toUpperCase()
-      ? protocol === "jito"
-        ? "jitoSOL"
-        : "USDC"
-      : outputSymbol;
-  const fmtPct = (v: number) =>
-    v.toLocaleString("en-US", { maximumFractionDigits: 2 });
-  const rangeTag =
-    lowerRangePct !== undefined &&
-    upperRangePct !== undefined &&
-    Math.abs(lowerRangePct - upperRangePct) > 0.05
-      ? `-${fmtPct(lowerRangePct)}%/+${fmtPct(upperRangePct)}%`
-      : rangePct
-        ? `±${fmtPct(rangePct)}%`
-        : amt;
-  switch (protocol) {
-    case "solana-audit":
-      return isVi ? `Kiểm toán ${outputSymbol}` : `Audit ${outputSymbol}`;
-    case "jupiter": {
-      if (actionKind === "sell") {
-        return `${isVi ? "Bán" : "Sell"} ${amt} ${inputSymbol}`;
-      }
-      if (outputSymbol.trim().toUpperCase() === "PAXG") {
-        return `Jupiter ${amt} PAXG`;
-      }
-      return `Jupiter ${amt}`;
-    }
-    case "orca":
-      return `Orca LP ${rangeTag}`;
-    case "raydium":
-      return `Raydium LP ${rangeTag}`;
-    case "meteora":
-      return `Meteora LP ${rangeTag}`;
-    case "kamino":
-      return isVi ? `Kamino vay ${amt}` : `Kamino ${amt}`;
-    case "jito":
-      if (tokenAmountUi && tokenAmountUi > 0 && tokenAmountUnit) {
-        const qtyStr = tokenAmountUi.toLocaleString("en-US", {
-          maximumFractionDigits: 2,
-        });
-        return `Jito ${qtyStr} ${tokenAmountUnit}`;
-      }
-      return `Jito ${amt} ${safeOut}`;
-    case "reserve":
-      return isVi ? `Giữ ${amt}` : `Hold ${amt}`;
+  if (act.id === "drill-paxg-hedge") {
+    return isVi ? "+ Vàng PAXG" : "+ PAXG Shield";
   }
+  if (act.id === "drill-liquidation-stress") {
+    return "+ Stress -50%";
+  }
+  return act.label;
 }
 
 export function GenUiPanel({
@@ -368,127 +297,53 @@ export function GenUiPanel({
     ? latestLinkedRun.steps.filter((s) => s.state === "executed").length
     : 0;
 
-  const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
-    const list: ProvenancePopoverSource[] = [
-      {
-        label: "CoinGecko API",
-        href: "https://www.coingecko.com/en/api",
-        detail: t(
-          "Dữ liệu giá & thanh khoản thị trường Solana",
-          "Live Solana market price & liquidity data"
-        ),
-      },
-      {
-        label: "GeckoTerminal",
-        href:
-          pool?.geckoTerminalUrl ??
-          "https://www.geckoterminal.com/solana/pools",
-        detail: t("Dữ liệu pool & APR trực tiếp", "Live pool telemetry & APR"),
-      },
-      {
-        label: "Solana RPC / Solscan",
-        href: pool?.baseMint
-          ? `https://solscan.io/token/${pool.baseMint}`
-          : "https://solscan.io",
-        detail: pool?.baseMint
-          ? `${pool.baseSymbol} SPL mint`
-          : t("Dữ liệu on-chain Solana", "Solana on-chain telemetry"),
-      },
-    ];
-    return list;
-  }, [pool, t]);
-
-  // Docked Stage 1 Footer: Live Connected Pipeline Strip + Drill-Down Chain Actions
+  // Docked Stage 1 Footer: Single clean 40px bar (Quick Drill-Down Chips + Primary Pipeline CTA)
   const stage1Footer = (
     <div
       data-testid="genui-workflow-footer"
-      className="nodrag nopan shrink-0 border-t border-border bg-surface-0 px-3.5 py-2"
+      className="nodrag nopan flex min-h-[40px] shrink-0 items-center justify-between gap-2 border-t border-border bg-surface-0 px-3.5 py-1.5"
     >
-      {/* Row 1: Single Compact Horizontal Row — Live Slider-Synced Pipeline Strip + Primary Emerald CTA */}
-      <div className="flex flex-nowrap items-center justify-between gap-2">
-        <div className="daneon-scroll flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap text-[11px]">
-          <span className="inline-flex shrink-0 items-center gap-1 font-semibold uppercase tracking-[0.04em] text-zinc-400">
-            <Workflow className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-            <span>{t("Chuỗi liên kết:", "Linked Chain:")}</span>
-          </span>
-          {liveStepsPreview.map(({ step, live }, idx) => (
-            <div key={step.id} className="inline-flex shrink-0 items-center gap-0.5">
-              {idx > 0 && (
-                <ArrowRight
-                  className="h-2.5 w-2.5 shrink-0 text-zinc-600"
-                  aria-hidden="true"
-                />
-              )}
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-200">
-                <span className="text-accent">{idx + 1}.</span>
-                <span>
-                  {shortProtocolStepTag(
-                    step.protocol,
-                    step.outputSymbol,
-                    live.amountUsd,
-                    live.rangePct,
-                    live.lowerRangePct,
-                    live.upperRangePct,
-                    step.actionKind,
-                    step.inputSymbol,
-                    isVi,
-                    live.tokenAmountUi ?? step.tokenAmountUi,
-                    live.tokenAmountUnit ?? step.tokenAmountUnit
-                  )}
-                </span>
-              </span>
-            </div>
+      <div className="daneon-scroll flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap text-[11px]">
+        {onRunPrompt &&
+          drillDownActions.map((act) => (
+            <button
+              key={act.id}
+              type="button"
+              data-testid={act.id}
+              title={act.label}
+              onClick={() => onRunPrompt(act.prompt)}
+              className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-[3px] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-accent-solid/50 hover:bg-accent-solid/10 hover:text-zinc-50"
+            >
+              {compactDrillDownLabel(act, isVi)}
+            </button>
           ))}
-        </div>
-
-        <button
-          type="button"
-          data-testid="genui-open-workflow-cta"
-          onClick={() => setActiveStage("execute")}
-          className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:brightness-105"
-        >
-          <span>
-            {t(
-              `Chạy quy trình (${liveStepsPreview.length} bước)`,
-              `Run Pipeline (${liveStepsPreview.length} steps)`
-            )}
-          </span>
-          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
+        {onEvolveGenUi && (
+          <button
+            type="button"
+            data-testid="genui-evolve-ai-btn"
+            onClick={onEvolveGenUi}
+            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[3px] border border-accent-solid/35 bg-accent-solid/12 px-2 text-[11px] font-medium text-accent transition-colors hover:bg-accent-solid/20 hover:text-zinc-50"
+          >
+            <Sparkles className="h-3 w-3" aria-hidden="true" />
+            <span>{t("Tùy chỉnh AI", "Evolve AI")}</span>
+          </button>
+        )}
       </div>
 
-      {/* Row 2: Contextual Drill-Down & Chaining Actions */}
-      {(onRunPrompt || onEvolveGenUi) && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-1.5 text-[11px]">
-          <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-zinc-500">
-            <GitBranch className="h-3 w-3 text-accent" aria-hidden="true" />
-            <span>{t("Đào sâu & nối bước:", "Drill down & chain:")}</span>
-          </span>
-          {onRunPrompt &&
-            drillDownActions.map((act) => (
-              <button
-                key={act.id}
-                type="button"
-                data-testid={act.id}
-                onClick={() => onRunPrompt(act.prompt)}
-                className="inline-flex h-6 cursor-pointer items-center rounded-[3px] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-accent-solid/50 hover:bg-accent-solid/10 hover:text-zinc-50"
-              >
-                {act.label}
-              </button>
-            ))}
-          {onEvolveGenUi && (
-            <button
-              type="button"
-              data-testid="genui-evolve-ai-btn"
-              onClick={onEvolveGenUi}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[3px] border border-accent-solid/35 bg-accent-solid/12 px-2 text-[11px] font-medium text-accent transition-colors hover:bg-accent-solid/20 hover:text-zinc-50"
-            >
-              <Sparkles className="h-3 w-3" aria-hidden="true" />
-              <span>{t("Tùy chỉnh bằng AI", "Evolve with AI")}</span>
-            </button>
+      <button
+        type="button"
+        data-testid="genui-open-workflow-cta"
+        onClick={() => setActiveStage("execute")}
+        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-up px-3 text-xs font-semibold text-[#0b090e] transition-colors hover:brightness-105"
+      >
+        <span>
+          {t(
+            `Quy trình ${liveStepsPreview.length} bước`,
+            `${liveStepsPreview.length}-Step Pipeline`
           )}
-        </div>
-      )}
+        </span>
+        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
     </div>
   );
 
@@ -514,21 +369,25 @@ export function GenUiPanel({
       data-panel-mode={mode}
       className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
     >
-      {/* Crisp 38px Flat Hairline Sub-Header with 2-Stage Switcher */}
+      {/* Crisp 36px Flat Hairline Sub-Header: 3 Calm Groups */}
       <div
-        className={`flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-3 ${
+        className={`flex h-[36px] shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-3 ${
           mode === "board" ? "cursor-grab active:cursor-grabbing" : ""
         }`}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-accent-solid/35 bg-accent-solid/15 text-accent">
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
-          <h3 className="hidden min-w-0 truncate text-xs font-semibold tracking-tight text-zinc-50 @[540px]:block">
-            {localizedTitle}
-          </h3>
+          {mode === "board" && (
+            <>
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-accent-solid/35 bg-accent-solid/15 text-accent">
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <h3 className="hidden min-w-0 truncate text-xs font-semibold tracking-tight text-zinc-50 @[540px]:block">
+                {localizedTitle}
+              </h3>
+            </>
+          )}
 
-          {/* 2-Stage Segmented Flow Switcher: [1. Phân tích] -> [2. Quy trình · N bước] */}
+          {/* 2-Stage Segmented Switcher: [1. Phân tích | 2. Quy trình · N] */}
           <div
             role="tablist"
             aria-label={t("Các giai đoạn chiến lược", "Strategy workflow stages")}
@@ -564,8 +423,8 @@ export function GenUiPanel({
               <Workflow className="h-3 w-3" aria-hidden="true" />
               <span>
                 {t(
-                  `2. Quy trình · ${liveStepsPreview.length} bước`,
-                  `2. Pipeline · ${liveStepsPreview.length} steps`
+                  `2. Quy trình · ${liveStepsPreview.length}`,
+                  `2. Pipeline · ${liveStepsPreview.length}`
                 )}
               </span>
               {latestLinkedRun && latestRunDoneSteps > 0 && (
@@ -575,62 +434,48 @@ export function GenUiPanel({
               )}
             </button>
           </div>
-
-          {livePool && (
-            <div className="hidden shrink-0 items-center gap-1 @5xl:inline-flex">
-              <span
-                data-testid="genui-spot-readout"
-                className="rounded-[3px] border border-border bg-surface-2 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300"
-              >
-                {livePool.baseSymbol}/{livePool.quoteSymbol}{" "}
-                {formatTokenPrice(livePool.priceUsd)}
-              </span>
-              <button
-                type="button"
-                data-testid="genui-live-spot-toggle"
-                aria-pressed={useLiveSpot}
-                onClick={() => setUseLiveSpot((prev) => !prev)}
-                title={
-                  useLiveSpot
-                    ? t(
-                        "Đang cập nhật theo giá trực tiếp mỗi giây · Bấm để khóa giá theo báo cáo AI",
-                        "Streaming live 1s ticks · Click to lock to analysis snapshot price"
-                      )
-                    : t(
-                        "Đang khóa giá tại thời điểm phân tích (khớp báo cáo AI) · Bấm để bật cập nhật trực tiếp",
-                        "Locked to analysis snapshot price (matches AI summary) · Click to enable Live ticks"
-                      )
-                }
-                className={`nodrag nopan inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-[3px] border px-1.5 font-mono text-[10px] font-medium transition-colors ${
-                  useLiveSpot
-                    ? "border-up/40 bg-up/12 text-up hover:bg-up/20"
-                    : "border-border bg-surface-2 text-zinc-400 hover:border-border-focus hover:text-zinc-200"
-                }`}
-              >
-                {useLiveSpot ? (
-                  <>
-                    <Radio className="h-2.5 w-2.5 animate-pulse" aria-hidden="true" />
-                    <span>{t("Trực tiếp", "Live")}</span>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                    <span>{t("Khóa giá", "Snapshot")}</span>
-                  </>
-                )}
-              </button>
-            </div>
-          )}
         </div>
 
         <div className="nodrag nopan flex min-w-0 shrink-0 items-center gap-1.5">
+          {livePool && (
+            <button
+              type="button"
+              data-testid="genui-live-spot-toggle"
+              aria-pressed={useLiveSpot}
+              onClick={() => setUseLiveSpot((prev) => !prev)}
+              title={
+                useLiveSpot
+                  ? t(
+                      "Đang cập nhật giá trực tiếp mỗi giây · Bấm để khóa giá theo báo cáo AI",
+                      "Streaming live 1s ticks · Click to lock to analysis snapshot price"
+                    )
+                  : t(
+                      "Đang khóa giá tại thời điểm phân tích (khớp báo cáo AI) · Bấm để bật giá trực tiếp",
+                      "Locked to analysis snapshot price (matches AI summary) · Click to enable Live ticks"
+                    )
+              }
+              className={`inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[3px] border px-2 font-mono text-[10.5px] font-medium tabular-nums transition-colors ${
+                useLiveSpot
+                  ? "border-up/40 bg-up/12 text-up hover:bg-up/20"
+                  : "border-border bg-surface-2 text-zinc-300 hover:border-border-focus hover:text-zinc-100"
+              }`}
+            >
+              {useLiveSpot ? (
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-up"
+                />
+              ) : (
+                <Lock className="h-2.5 w-2.5 shrink-0 text-zinc-400" aria-hidden="true" />
+              )}
+              <span>
+                {livePool.baseSymbol} {formatTokenPrice(livePool.priceUsd)}
+              </span>
+            </button>
+          )}
           <MathVerifiedPopoverBadge
             spec={effectiveSpec}
             evaluatedComputed={evaluatedComputed}
-          />
-          <ProvenancePopover
-            sources={provenanceSources}
-            updatedAt={liveTick.updatedAt}
           />
           {headerActions}
         </div>

@@ -14,16 +14,11 @@ import {
   Filter,
   Layers,
   Loader2,
-  RefreshCw,
   Users,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PanelState } from "@/components/ui/PanelState";
-import {
-  ProvenancePopover,
-  type ProvenancePopoverSource,
-} from "@/components/ui/ProvenancePopover";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import {
   formatSignedPct,
@@ -208,11 +203,8 @@ export function TerminalBottomTabs({
   poolAddress,
   baseMint,
   baseSymbol,
-  poolDetail,
-  coinOverview,
   onSelectPoolAddress,
   updatedAt = null,
-  isStale = false,
   onRetry,
   error: externalError = null,
   collapsed = false,
@@ -479,47 +471,6 @@ export function TerminalBottomTabs({
 
   const effectiveUpdatedAt = updatedAt ?? (poolDataFetchedAt || null);
 
-  const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
-    const gtUrl =
-      poolDetail?.geckoTerminalUrl ||
-      (poolAddress
-        ? `https://www.geckoterminal.com/solana/pools/${poolAddress}`
-        : "https://www.geckoterminal.com/");
-    const cgId = coinOverview?.coingeckoCoinId;
-    const cgUrl = cgId
-      ? `https://www.coingecko.com/en/coins/${encodeURIComponent(
-          cgId === "wrapped-solana" ? "solana" : cgId
-        )}`
-      : "https://www.coingecko.com/en/categories/solana-ecosystem";
-    const solscanUrl =
-      poolDetail?.solscanTokenUrl ||
-      (baseMint ? `https://solscan.io/token/${baseMint}` : "https://solscan.io/");
-
-    return [
-      {
-        label: "GeckoTerminal",
-        href: gtUrl,
-        detail: t(
-          "Băng lệnh trực tiếp & các pool DEX",
-          "Live trade tape & DEX pools"
-        ),
-      },
-      {
-        label: "CoinGecko Pro",
-        href: cgUrl,
-        detail: t("Top Holders & dữ liệu Solana", "Top holders & Solana data"),
-      },
-      {
-        label: "Solscan",
-        href: solscanUrl,
-        detail: t(
-          "Xác minh giao dịch & ví on-chain",
-          "Verify on-chain txs & holders"
-        ),
-      },
-    ];
-  }, [poolDetail, coinOverview, poolAddress, baseMint, t]);
-
   const tabs: Array<{
     key: BottomTabKey;
     label: string;
@@ -762,51 +713,38 @@ export function TerminalBottomTabs({
           </div>
         )}
 
-        <div className="flex shrink-0 items-center gap-1 border-l border-border/60 pl-2">
-          {poolDataLoading && (
-            <Loader2
-              className="h-3.5 w-3.5 animate-spin text-accent"
-              aria-hidden="true"
-            />
-          )}
-          <ProvenancePopover
-            sources={provenanceSources}
-            updatedAt={effectiveUpdatedAt}
-            isStale={isStale}
-          />
-          <UiTooltip content={t("Tải lại dữ liệu", "Refresh data")}>
-            <button
-              type="button"
-              onClick={handleRefresh}
-              aria-label={t("Tải lại dữ liệu", "Refresh data")}
-              className="nodrag nopan flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition-colors hover:bg-surface-2 hover:text-zinc-100"
-            >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </UiTooltip>
-          {onSnap && (
-            <UiTooltip content={snapLabel}>
-              <button
-                type="button"
-                data-testid="bottom-pane-snap-btn"
-                data-snap-stage={snapStage}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSnap();
-                }}
-                aria-label={snapLabel}
-                className="nodrag nopan flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition-colors hover:bg-surface-2 hover:text-accent"
-              >
-                {isTallSnap ? (
-                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-              </button>
-            </UiTooltip>
-          )}
-        </div>
+        {(poolDataLoading || onSnap) && (
+          <div className="flex shrink-0 items-center gap-1 border-l border-border/60 pl-2">
+            {poolDataLoading && (
+              <Loader2
+                className="h-3.5 w-3.5 animate-spin text-accent"
+                aria-hidden="true"
+              />
+            )}
+            {onSnap && (
+              <UiTooltip content={snapLabel}>
+                <button
+                  type="button"
+                  data-testid="bottom-pane-snap-btn"
+                  data-snap-stage={snapStage}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSnap();
+                  }}
+                  aria-label={snapLabel}
+                  className="nodrag nopan flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition-colors hover:bg-surface-2 hover:text-accent"
+                >
+                  {isTallSnap ? (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              </UiTooltip>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Collapsed state keeps only the sleek 36px toolbar above */}

@@ -1,11 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { Minimize2, Sparkles, Star } from "lucide-react";
-import {
-  ProvenancePopover,
-  type ProvenancePopoverSource,
-} from "@/components/ui/ProvenancePopover";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import { formatSignedPct, formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
@@ -58,27 +54,10 @@ export function TerminalHeaderStrip({
   inCanvas = false,
   livePriceUsd,
   liveTickDirection,
-  updatedAt = null,
-  isStale = false,
   compact = false,
 }: TerminalHeaderStripProps) {
   const { t } = useLanguage();
   const [failedImgSrc, setFailedImgSrc] = useState<string | null>(null);
-  const [fallbackUpdatedAt, setFallbackUpdatedAt] = useState<number | null>(null);
-
-  const trackedPoolAddress = poolDetail?.address ?? pool?.address ?? "";
-  useEffect(() => {
-    if (!trackedPoolAddress && !livePriceUsd) return;
-    let active = true;
-    queueMicrotask(() => {
-      if (active) setFallbackUpdatedAt(Date.now());
-    });
-    return () => {
-      active = false;
-    };
-  }, [trackedPoolAddress, poolDetail, livePriceUsd]);
-
-  const effectiveUpdatedAt = updatedAt ?? fallbackUpdatedAt;
 
   const handleCollapse = onClose ?? onShrink;
 
@@ -118,59 +97,6 @@ export function TerminalHeaderStrip({
   const rank = coinOverview?.marketCapRank ?? null;
 
   const isPositive = change24h >= 0;
-
-  const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
-    const sources: ProvenancePopoverSource[] = [];
-    const poolAddr = poolDetail?.address ?? pool?.address ?? "";
-    const baseMint = poolDetail?.baseToken.address ?? pool?.baseMint ?? "";
-    const gtUrl =
-      poolDetail?.geckoTerminalUrl ??
-      pool?.geckoTerminalUrl ??
-      (poolAddr ? `https://www.geckoterminal.com/solana/pools/${poolAddr}` : "");
-    const cgId = coinOverview?.coingeckoCoinId ?? pool?.coingeckoCoinId ?? null;
-    const cgUrl = cgId
-      ? `https://www.coingecko.com/en/coins/${encodeURIComponent(
-          cgId === "wrapped-solana" ? "solana" : cgId
-        )}`
-      : gtUrl;
-    const solscanUrl =
-      poolDetail?.solscanTokenUrl ??
-      (baseMint ? `https://solscan.io/token/${baseMint}` : "");
-    const jupUrl =
-      poolDetail?.jupiterSwapUrl ??
-      pool?.jupiterSwapUrl ??
-      (baseMint ? `https://jup.ag/swap/USDC-${baseMint}` : "");
-
-    if (cgUrl) {
-      sources.push({
-        label: "CoinGecko",
-        href: cgUrl,
-        detail: t("Giá tham chiếu, vốn hóa & OHLCV", "Spot price, market cap & OHLCV"),
-      });
-    }
-    if (gtUrl) {
-      sources.push({
-        label: "GeckoTerminal",
-        href: gtUrl,
-        detail: `${shortenDex(dexName)} · ${feePctLabel}`,
-      });
-    }
-    if (solscanUrl) {
-      sources.push({
-        label: "Solscan",
-        href: solscanUrl,
-        detail: t("Kiểm chứng token mint trên Solana", "Verify token mint on Solana"),
-      });
-    }
-    if (jupUrl) {
-      sources.push({
-        label: "Jupiter",
-        href: jupUrl,
-        detail: t("Giá slot trực tiếp 1s & hoán đổi", "Live 1s slot quotes & swap"),
-      });
-    }
-    return sources;
-  }, [pool, poolDetail, coinOverview, dexName, feePctLabel, t]);
 
   return (
     <div
@@ -343,39 +269,33 @@ export function TerminalHeaderStrip({
           </div>
         )}
 
-        <div className="nodrag nopan flex items-center gap-1.5 border-l border-border pl-2.5">
-          {provenanceSources.length > 0 && (
-            <ProvenancePopover
-              sources={provenanceSources}
-              updatedAt={effectiveUpdatedAt}
-              isStale={isStale}
-            />
-          )}
-
-          {handleCollapse ? (
-            <UiTooltip content={t("Thu gọn", "Collapse")}>
-              <button
-                type="button"
-                onClick={handleCollapse}
-                aria-label={t("Thu gọn", "Collapse")}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
-              >
-                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </UiTooltip>
-          ) : onAnalyzeInWhiteboard ? (
-            <UiTooltip content={t("Phân tích AI", "AI Analysis")}>
-              <button
-                type="button"
-                onClick={onAnalyzeInWhiteboard}
-                aria-label={t("Phân tích AI", "AI Analysis")}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-accent transition-colors hover:border-border-focus hover:bg-surface-3"
-              >
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </UiTooltip>
-          ) : null}
-        </div>
+        {(handleCollapse || onAnalyzeInWhiteboard) && (
+          <div className="nodrag nopan flex items-center gap-1.5 border-l border-border pl-2.5">
+            {handleCollapse ? (
+              <UiTooltip content={t("Thu gọn", "Collapse")}>
+                <button
+                  type="button"
+                  onClick={handleCollapse}
+                  aria-label={t("Thu gọn", "Collapse")}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </UiTooltip>
+            ) : onAnalyzeInWhiteboard ? (
+              <UiTooltip content={t("Phân tích AI", "AI Analysis")}>
+                <button
+                  type="button"
+                  onClick={onAnalyzeInWhiteboard}
+                  aria-label={t("Phân tích AI", "AI Analysis")}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-accent transition-colors hover:border-border-focus hover:bg-surface-3"
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </UiTooltip>
+            ) : null}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { PieChart, RotateCcw } from "lucide-react";
 import {
   formatSignedPct,
   formatSignedUsd,
@@ -27,7 +26,6 @@ export interface DemoPortfolioMiniProps {
   trades: PaperTradeRecord[];
   baseMint: string;
   onOpenPortfolioTab?: () => void;
-  onResetPaperWallet: () => void;
   onQuickSellPosition: (pos: QuickSellPositionPayload) => void;
 }
 
@@ -36,11 +34,18 @@ export function DemoPortfolioMini({
   trades,
   baseMint,
   onOpenPortfolioTab,
-  onResetPaperWallet,
   onQuickSellPosition,
 }: DemoPortfolioMiniProps) {
   const { t } = useLanguage();
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const hasPositions = paperStats.positions.length > 0;
+  const hasNonZeroPnl = Math.abs(paperStats.totalPnlUsd) >= 0.005;
+
+  const formatCompactUsd = (val: number) =>
+    `$${val.toLocaleString("en-US", {
+      minimumFractionDigits: Math.abs(val - Math.round(val)) < 0.005 ? 0 : 2,
+      maximumFractionDigits: 2,
+    })}`;
 
   return (
     <div
@@ -51,80 +56,67 @@ export function DemoPortfolioMini({
         <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
           {t("Tài sản", "Holdings")}
         </span>
-        <div className="flex items-center gap-1">
-          {onOpenPortfolioTab && (
-            <button
-              type="button"
-              data-testid="sidebar-open-portfolio-btn"
-              onClick={onOpenPortfolioTab}
-              title={t("Mở tab Danh mục đầy đủ", "Open full Portfolio tab")}
-              className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent-solid/40 bg-accent-solid/15 px-1.5 py-0.5 text-[11px] font-medium text-accent transition-colors hover:border-accent-solid hover:bg-accent-solid/25 hover:text-zinc-50"
-            >
-              <PieChart className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">{t("Mở tab", "Full View")}</span>
-            </button>
-          )}
+        {onOpenPortfolioTab && (
           <button
             type="button"
-            data-testid="paper-reset-btn"
-            onClick={onResetPaperWallet}
-            title={t("Đặt lại về $1,000 USDC", "Reset to $1,000 USDC")}
-            className="nodrag nopan inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-zinc-400 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100"
+            data-testid="sidebar-open-portfolio-btn"
+            onClick={onOpenPortfolioTab}
+            title={t("Mở tab Danh mục đầy đủ", "Open full Portfolio tab")}
+            className="nodrag nopan inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-accent transition-colors hover:text-zinc-100"
           >
-            <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            <span>{t("Đặt lại", "Reset")}</span>
+            <span className="whitespace-nowrap">
+              {t("Danh mục", "Portfolio")} →
+            </span>
           </button>
-        </div>
+        )}
       </div>
 
       {/* Flat Hairline Key-Value Holdings Rows (Mẫu 1 — zero nested cards) */}
       <div className="divide-y divide-border/70 border-y border-border/70 font-mono text-[11.5px] tabular-nums">
-        <div className="flex items-center justify-between gap-2 py-1.5">
-          <span className="font-sans text-[var(--ink-muted)]">
-            {t("Tổng vốn", "Total Equity")}
-          </span>
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-zinc-50">
-              $
-              {paperStats.totalEquityUsd.toLocaleString("en-US", {
-                minimumFractionDigits:
-                  Math.abs(
-                    paperStats.totalEquityUsd - Math.round(paperStats.totalEquityUsd),
-                  ) < 0.005
-                    ? 0
-                    : 2,
-                maximumFractionDigits: 2,
-              })}
+        {hasPositions && (
+          <div className="flex items-center justify-between gap-2 py-1.5">
+            <span className="font-sans text-[var(--ink-muted)]">
+              {t("Tổng vốn", "Total Equity")}
             </span>
-            <span
-              className={`text-[11px] font-semibold ${
-                paperStats.totalPnlUsd > 0
-                  ? "text-up"
-                  : paperStats.totalPnlUsd < 0
-                    ? "text-down"
-                    : "text-zinc-400"
-              }`}
-            >
-              {formatSignedUsd(paperStats.totalPnlUsd)}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-zinc-50">
+                {formatCompactUsd(paperStats.totalEquityUsd)}
+              </span>
+              {hasNonZeroPnl && (
+                <span
+                  className={`text-[11px] font-semibold ${
+                    paperStats.totalPnlUsd > 0 ? "text-up" : "text-down"
+                  }`}
+                >
+                  {formatSignedUsd(paperStats.totalPnlUsd)}
+                </span>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="flex items-center justify-between gap-2 py-1.5">
           <span className="font-sans text-[var(--ink-muted)]">
             {t("USDC khả dụng", "Available USDC")}
           </span>
-          <span className="font-semibold text-zinc-200">
-            $
-            {paperStats.usdcBalance.toLocaleString("en-US", {
-              minimumFractionDigits:
-                Math.abs(paperStats.usdcBalance - Math.round(paperStats.usdcBalance)) <
-                0.005
-                  ? 0
-                  : 2,
-              maximumFractionDigits: 2,
-            })}
-          </span>
+          <div className="flex items-center gap-2">
+            <span
+              className={`font-semibold ${
+                hasPositions ? "text-zinc-200" : "text-zinc-50"
+              }`}
+            >
+              {formatCompactUsd(paperStats.usdcBalance)}
+            </span>
+            {!hasPositions && hasNonZeroPnl && (
+              <span
+                className={`text-[11px] font-semibold ${
+                  paperStats.totalPnlUsd > 0 ? "text-up" : "text-down"
+                }`}
+              >
+                {formatSignedUsd(paperStats.totalPnlUsd)}
+              </span>
+            )}
+          </div>
         </div>
 
         {paperStats.positions.map((pos) => (
