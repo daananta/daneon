@@ -1232,8 +1232,8 @@ export function RightAiChatPane({
                                 />
                                 <span className="truncate font-medium text-amber-300">
                                   {t(
-                                    `Khớp một phần (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`,
-                                    `Partial Match (${turn.mathAudit.checksPassed}/${turn.mathAudit.checksTotal})`
+                                    `Khớp một phần${turn.mathAudit.semanticFidelity ? ` (${turn.mathAudit.semanticFidelity.checksPassed}/${turn.mathAudit.semanticFidelity.checksTotal})` : ""}`,
+                                    `Partial Match${turn.mathAudit.semanticFidelity ? ` (${turn.mathAudit.semanticFidelity.checksPassed}/${turn.mathAudit.semanticFidelity.checksTotal})` : ""}`
                                   )}
                                 </span>
                               </>

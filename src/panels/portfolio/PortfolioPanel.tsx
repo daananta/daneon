@@ -19,8 +19,10 @@ import { useLanguage } from "@/lib/i18n";
 import { useLiveMintPrices } from "@/lib/live-tick-hub";
 import {
   INITIAL_PAPER_USDC,
+  buildSafePoolPricesByMint,
   executePaperSell,
   rawAmountToUi,
+  sanitizePositionPoolAddress,
   type PaperTradeRecord,
 } from "@/lib/paper-wallet";
 import { KNOWN_MINT_DECIMALS } from "@/lib/solana-onchain";
@@ -263,11 +265,26 @@ export function PortfolioPanel({
   );
 
   const poolAddressByMint = useMemo(() => {
-    const map: Record<string, string> = {};
+    const best = new Map<
+      string,
+      { address: string; reserveUsd: number; suspicious: boolean }
+    >();
     for (const p of pools) {
-      if (p.baseMint && p.address && !map[p.baseMint]) {
-        map[p.baseMint] = p.address;
+      if (!p.baseMint || !p.address) continue;
+      const suspicious = Boolean(p.suspiciousFlags && p.suspiciousFlags.length > 0);
+      const reserveUsd = Number.isFinite(p.reserveUsd) ? p.reserveUsd : 0;
+      const cur = best.get(p.baseMint);
+      if (
+        !cur ||
+        (cur.suspicious && !suspicious) ||
+        (cur.suspicious === suspicious && reserveUsd > cur.reserveUsd)
+      ) {
+        best.set(p.baseMint, { address: p.address, reserveUsd, suspicious });
       }
+    }
+    const map: Record<string, string> = {};
+    for (const [mint, entry] of best.entries()) {
+      map[mint] = entry.address;
     }
     return map;
   }, [pools]);
@@ -279,9 +296,14 @@ export function PortfolioPanel({
     for (const pos of Object.values(paperWallet.positions)) {
       if (pos.mint && !seen.has(pos.mint)) {
         seen.add(pos.mint);
+        const safePool = sanitizePositionPoolAddress(
+          pos.mint,
+          pos.poolAddress,
+          poolsByAddress
+        );
         list.push({
           mint: pos.mint,
-          poolAddress: pos.poolAddress || poolAddressByMint[pos.mint],
+          poolAddress: safePool ?? poolAddressByMint[pos.mint],
         });
       }
     }
@@ -301,7 +323,7 @@ export function PortfolioPanel({
         seen.add(trackMint);
         list.push({
           mint: trackMint,
-          poolAddress: refPool?.address || run.poolAddress || poolAddressByMint[trackMint],
+          poolAddress: refPool?.address || poolAddressByMint[trackMint],
         });
       }
     }
@@ -317,12 +339,7 @@ export function PortfolioPanel({
   const liveTickPrices = useLiveMintPrices(liveEntries);
 
   const livePricesByMint = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const p of pools) {
-      if (p.baseMint && Number.isFinite(p.priceUsd) && p.priceUsd > 0 && !map[p.baseMint]) {
-        map[p.baseMint] = p.priceUsd;
-      }
-    }
+    const map = buildSafePoolPricesByMint(pools);
     for (const [mint, price] of Object.entries(liveTickPrices)) {
       if (Number.isFinite(price) && price > 0) {
         map[mint] = price;

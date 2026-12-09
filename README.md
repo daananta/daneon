@@ -136,7 +136,7 @@ docker run --rm -p 3000:3000 --env-file .env.local daneon:latest
 ```bash
 pnpm exec tsc --noEmit # Strict TypeScript check (0 errors)
 pnpm run lint          # ESLint across full codebase (0 errors, 0 warnings)
-pnpm test              # Vitest: 27 suites, 241/241 deterministic tests
+pnpm test              # Vitest: 28 suites, 249/249 deterministic tests
 pnpm run build         # Production Next.js 16 Turbopack build (22/22 routes)
 ```
 

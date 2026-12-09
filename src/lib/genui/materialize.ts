@@ -3,8 +3,12 @@ import { formatUsdCompact } from "@/lib/format";
 import {
   buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
+  formatGenUiValue,
+  parseAndNormalizeGenUiAppSpec,
+  type EvaluatedGenUiApp,
   type GenUiAppSpec,
   type GenUiMathAudit,
+  type GenUiValueFormat,
 } from "@/lib/genui-engine";
 import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
 import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
@@ -163,15 +167,603 @@ function evidenceForGenUiResolution(
   evidence: GatheredEvidence,
   intentCtx: PromptIntentContext,
 ): GatheredEvidence {
-  // Prevent auto-appending an unleveraged 90d CLMM backtest onto leveraged / isolated-collateral chains
-  // unless the user explicitly asked for a historical backtest (keeps requested Shock Matrix visible).
-  if (intentCtx.flags.hasLeverageOrBorrow && !intentCtx.flags.hasHistoricalBacktest) {
+  // Prevent auto-appending an unrequested 90d CLMM backtest onto leveraged chains, Kamino supply,
+  // DCA/TP ladders, or bespoke portfolio specs unless the user explicitly requested a backtest
+  // (or it's a pure unleveraged CLMM LP analysis).
+  if (
+    !intentCtx.flags.hasHistoricalBacktest &&
+    (intentCtx.flags.hasLeverageOrBorrow || !intentCtx.flags.isPureUnleveragedClmmLp)
+  ) {
     return {
       ...evidence,
       ohlcvCandles: undefined,
     };
   }
   return evidence;
+}
+
+interface KpiLookupEntry {
+  label: string;
+  varKey: string | null;
+  value: number;
+  formatted: string;
+  format: GenUiValueFormat;
+  isUsdFamily: boolean;
+  isPctFamily: boolean;
+}
+
+const KPI_CONCEPT_GROUPS: Array<{ id: string; re: RegExp }> = [
+  {
+    id: "liq_price",
+    re: /gi[aá]\s*thanh\s*l[yý]|liq(?:uidation)?\s*price|thanh\s*l[yý]/i,
+  },
+  {
+    id: "lp_fees",
+    re: /ph[ií]\s*lp|lp\s*fees?|ph[ií]\s*d[uự]\s*ki[eế]n|fee\s*(?:income|revenue|earned)/i,
+  },
+  {
+    id: "borrow_cost",
+    re: /chi\s*ph[ií]\s*vay|l[aã]i\s*(?:su[aấ]t\s*)?vay|borrow\s*(?:cost|interest)/i,
+  },
+  {
+    id: "monthly_carry",
+    re: /d[oò]ng\s*ti[eề]n|monthly\s*carry|m[oỗ]i\s*th[aá]ng|\/th[aá]ng/i,
+  },
+  {
+    id: "il",
+    re: /impermanent\s*loss|\bil\b|t[oổ]n\s*th[aấ]t\s*t[aạ]m\s*th[oờ]i/i,
+  },
+  {
+    id: "max_loss",
+    re: /l[oỗ]\s*t[oố]i\s*đ[a]|max\s*loss|c[aắ]t\s*l[oỗ]|stop[\s-]*loss/i,
+  },
+  {
+    id: "final_value",
+    re: /t[oổ]ng\s*(?:cu[oố]i\s*k[yỳ]|gi[aá]\s*tr[iị]|nh[aậ]n|v[oố]n)|v[oố]n\s*r[oò]ng|final\s*value|net\s*equity|total\s*value|exit\s*value|cu[oố]i\s*k[yỳ]/i,
+  },
+  {
+    id: "interest_yield",
+    re: /l[aã]i(?:\s+\d+\s*(?:ng[aà]y|d|th[aá]ng)|\s*d[uự]\s*ki[eế]n|\s*thu\s*đ[uư][oợ]c|\s*nh[aậ]n|\s*r[oò]ng)?|ti[eề]n\s*l[aã]i|interest|yield|staking\s*yield/i,
+  },
+  {
+    id: "net_pnl",
+    re: /\bpnl\b|l[oợ]i\s*nhu[aậ]n|l[aã]i\s*\/\s*l[oỗ]|net\s*profit|projected\s*pnl/i,
+  },
+  {
+    id: "roi",
+    re: /\broi\b|t[yỷ]\s*su[aấ]t\s*l[oợ]i\s*nhu[aậ]n|net\s*return/i,
+  },
+  {
+    id: "eff_apr",
+    re: /apr\s*hi[eệ]u\s*d[uụ]ng|effective\s*(?:apr|apy)|\bapr\b|\bapy\b/i,
+  },
+  {
+    id: "avg_entry",
+    re: /gi[aá]\s*trung\s*b[iì]nh|avg\s*entry|b[iì]nh\s*qu[aâ]n/i,
+  },
+  {
+    id: "breakeven",
+    re: /h[oò]a\s*v[oố]n|breakeven/i,
+  },
+];
+
+const LABEL_STOPWORDS = new Set([
+  "the",
+  "of",
+  "in",
+  "at",
+  "to",
+  "for",
+  "and",
+  "or",
+  "vs",
+  "is",
+  "của",
+  "và",
+  "ở",
+  "là",
+  "trong",
+  "sau",
+  "với",
+  "cho",
+  "ước",
+  "tính",
+  "dự",
+  "kiến",
+]);
+
+function inferFormatForVarKey(varKey: string): GenUiValueFormat {
+  if (/vnd/i.test(varKey)) return "vnd";
+  if (
+    /(?:price|liqPrice|^pa$|^pb$|breakevenPrice|entryPrice|targetPrice|stopPrice|slPrice|tp\d*Price)$/i.test(
+      varKey,
+    )
+  ) {
+    return "price";
+  }
+  if (
+    /(?:pnl|profit|carry|net(?:Return|Gain|Yield)|interest|reward|diff|delta|advantage)/i.test(
+      varKey,
+    )
+  ) {
+    return "usd_signed";
+  }
+  if (
+    /(?:usd|capital|equity|debt|borrow|fee|value|balance|budget|cost|loss|collateral|notional)/i.test(
+      varKey,
+    )
+  ) {
+    return "usd";
+  }
+  if (/(?:roi|change|shock|return|ilPct|drawdown|move)/i.test(varKey)) {
+    return "pct_signed";
+  }
+  if (/(?:pct|apr|apy|ltv|rate|ratio|weight|share|prob|slippage)/i.test(varKey)) {
+    return "pct";
+  }
+  if (/(?:days|horizon)/i.test(varKey)) return "days";
+  return "number";
+}
+
+function isDecimalSlipFactor(absLit: number, absTarget: number): boolean {
+  if (absLit <= 0 || absTarget <= 0.01) return false;
+  const ratio = absLit / absTarget;
+  return (
+    Math.abs(ratio - 10) / 10 <= 0.12 ||
+    Math.abs(ratio - 100) / 100 <= 0.12 ||
+    Math.abs(ratio - 0.1) / 0.1 <= 0.12 ||
+    Math.abs(ratio - 0.01) / 0.01 <= 0.12
+  );
+}
+
+function tokenizeLabelWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\u00C0-\u1EF9]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !LABEL_STOPWORDS.has(w));
+}
+
+function scoreKpiLabelMatch(localPrefix: string, kpi: KpiLookupEntry): number {
+  let score = 0;
+  const prefixNorm = localPrefix.toLowerCase();
+  const labelNorm = kpi.label.toLowerCase();
+
+  // Direct substring match of KPI label right before the figure
+  if (labelNorm.length >= 4 && prefixNorm.includes(labelNorm)) {
+    score += 6;
+  }
+
+  // Shared semantic concept group
+  const kpiConceptText = `${kpi.label} ${kpi.varKey ?? ""}`;
+  for (const grp of KPI_CONCEPT_GROUPS) {
+    if (grp.re.test(localPrefix) && grp.re.test(kpiConceptText)) {
+      // Bonus if the concept appears near the end of localPrefix (immediately preceding the number)
+      const tail24 = localPrefix.slice(-28);
+      score += grp.re.test(tail24) ? 5 : 3;
+    }
+  }
+
+  // Word token overlap
+  const kpiWords = tokenizeLabelWords(kpi.label);
+  if (kpiWords.length > 0) {
+    const prefixWords = new Set(tokenizeLabelWords(localPrefix));
+    let shared = 0;
+    for (const w of kpiWords) {
+      if (prefixWords.has(w)) shared += 1;
+    }
+    if (shared > 0) {
+      score += Math.min(4, shared * 1.5);
+    }
+  }
+
+  return score;
+}
+
+/**
+ * Reconciles an LLM-generated chat reply against the exact AST-evaluated `GenUiAppSpec`:
+ * 1. Interpolates `{{varKey}}` tokens directly from AST-evaluated KPIs/inputs/computed vars.
+ * 2. Detects 10x/100x decimal slips (e.g. `+$555` vs `+$55.48`) or labeled KPI contradictions
+ *    and surgically patches them in-place with the exact evaluated string.
+ * 3. When `resolveNodeGenUiApp` substituted a fallback spec (or multiple irreconcilable
+ *    contradictions remain), synthesizes a crisp 1-line trader summary from title + top 2–3 KPIs.
+ */
+export function reconcileReplyWithEvaluatedApp(
+  reply: string,
+  finalSpec: GenUiAppSpec,
+  evaluated: EvaluatedGenUiApp,
+  marketCtx: Record<string, number>,
+  wasFallbackSubstituted: boolean,
+  isVi: boolean,
+  nodeTitle?: string,
+): string {
+  const buildGroundedSummary = (): string => {
+    const title = (
+      nodeTitle ||
+      finalSpec.badge ||
+      (isVi ? "Mô hình chiến lược" : "Strategy Model")
+    ).trim();
+    const topKpis = evaluated.summaryKpis.slice(0, 3);
+    if (topKpis.length === 0) return `${title}.`;
+    const kpiStr = topKpis.map((k) => `${k.label}: ${k.formatted}`).join(" · ");
+    return `${title} — ${kpiStr}.`;
+  };
+
+  if (wasFallbackSubstituted) {
+    return buildGroundedSummary();
+  }
+
+  // Build KPI catalog matching spec formulas to evaluated formatted KPIs
+  const kpiEntries: KpiLookupEntry[] = [];
+  const varFormattedMap = new Map<string, string>();
+  const varFormattedLowerMap = new Map<string, string>();
+
+  const registerVar = (key: string, formatted: string) => {
+    if (!varFormattedMap.has(key)) varFormattedMap.set(key, formatted);
+    const lower = key.toLowerCase();
+    if (!varFormattedLowerMap.has(lower)) varFormattedLowerMap.set(lower, formatted);
+  };
+
+  const specKpiGrids = finalSpec.widgets.filter((w) => w.type === "kpi-grid");
+  const evalKpiGrids = evaluated.widgets.filter((w) => w.type === "kpi-grid");
+  for (let g = 0; g < Math.min(specKpiGrids.length, evalKpiGrids.length); g += 1) {
+    const sg = specKpiGrids[g];
+    const eg = evalKpiGrids[g];
+    if (sg.type !== "kpi-grid" || eg.type !== "kpi-grid") continue;
+    for (let i = 0; i < Math.min(sg.items.length, eg.items.length); i += 1) {
+      const si = sg.items[i];
+      const ei = eg.items[i];
+      const simpleVar = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(si.formula.trim())
+        ? si.formula.trim()
+        : null;
+      kpiEntries.push({
+        label: ei.label,
+        varKey: simpleVar,
+        value: ei.value,
+        formatted: ei.formatted,
+        format: ei.format,
+        isUsdFamily: ei.format === "usd" || ei.format === "usd_signed" || ei.format === "price",
+        isPctFamily: ei.format === "pct" || ei.format === "pct_signed",
+      });
+      if (simpleVar) {
+        registerVar(simpleVar, ei.formatted);
+      }
+    }
+  }
+
+  for (const inp of finalSpec.inputs) {
+    const v = evaluated.values[inp.key];
+    if (typeof v !== "number" || !Number.isFinite(v)) continue;
+    const u = (inp.unit ?? "").trim();
+    const uUpper = u.toUpperCase();
+    let formatted: string;
+    if (uUpper === "$" || uUpper === "USD" || uUpper === "USDC") {
+      formatted = formatGenUiValue(v, "usd");
+    } else if (u.includes("%")) {
+      formatted = formatGenUiValue(v, "pct");
+    } else if (uUpper === "D" || uUpper === "DAY" || uUpper === "DAYS" || u.toLowerCase() === "ngày") {
+      formatted = formatGenUiValue(v, "days");
+    } else if (uUpper === "VND" || u === "₫") {
+      formatted = formatGenUiValue(v, "vnd");
+    } else {
+      formatted = u ? `${formatGenUiValue(v, "number")} ${u}` : formatGenUiValue(v, "number");
+    }
+    registerVar(inp.key, formatted);
+  }
+
+  for (const source of [evaluated.computed, evaluated.scope, marketCtx]) {
+    for (const [k, v] of Object.entries(source)) {
+      if (typeof v !== "number" || !Number.isFinite(v)) continue;
+      if (!varFormattedMap.has(k)) {
+        registerVar(k, formatGenUiValue(v, inferFormatForVarKey(k)));
+      }
+    }
+  }
+
+  // Stage 1: Interpolate {{varKey}} tokens and track interpolated ranges
+  let unresolvedPlaceholders = 0;
+  const interpolatedRanges: Array<{ start: number; end: number }> = [];
+  let working = "";
+  let lastIdx = 0;
+  const placeholderRe = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g;
+  for (const m of reply.matchAll(placeholderRe)) {
+    if (m.index === undefined) continue;
+    working += reply.slice(lastIdx, m.index);
+    const key = m[1];
+    const resolved =
+      varFormattedMap.get(key) ?? varFormattedLowerMap.get(key.toLowerCase()) ?? null;
+    if (resolved !== null) {
+      const start = working.length;
+      working += resolved;
+      interpolatedRanges.push({ start, end: working.length });
+    } else {
+      unresolvedPlaceholders += 1;
+      working += key;
+    }
+    lastIdx = m.index + m[0].length;
+  }
+  working += reply.slice(lastIdx);
+
+  if (unresolvedPlaceholders > 0) {
+    return buildGroundedSummary();
+  }
+
+  // Stage 2: Build Known Grounded Numbers Pool from evaluated inputs, marketCtx, KPIs, tables & steps
+  const groundedUsd: number[] = [];
+  const groundedPct: number[] = [];
+  const pushNum = (arr: number[], v: unknown) => {
+    if (typeof v === "number" && Number.isFinite(v)) arr.push(v);
+  };
+
+  for (const v of Object.values(evaluated.values)) {
+    pushNum(groundedUsd, v);
+    pushNum(groundedPct, v);
+  }
+  for (const v of Object.values(evaluated.computed)) {
+    pushNum(groundedUsd, v);
+    pushNum(groundedPct, v);
+  }
+  for (const v of Object.values(marketCtx)) {
+    pushNum(groundedUsd, v);
+    pushNum(groundedPct, v);
+  }
+  if (Number.isFinite(marketCtx.sigmaAnnual)) {
+    pushNum(groundedPct, marketCtx.sigmaAnnual * 100);
+  }
+  if (Number.isFinite(marketCtx.feeRate)) {
+    pushNum(groundedPct, marketCtx.feeRate * 100);
+  }
+  for (const w of evaluated.widgets) {
+    if (w.type === "kpi-grid") {
+      for (const it of w.items) {
+        if (it.format === "pct" || it.format === "pct_signed") pushNum(groundedPct, it.value);
+        else pushNum(groundedUsd, it.value);
+      }
+    } else if (w.type === "alert") {
+      pushNum(groundedUsd, w.metricValue);
+      pushNum(groundedPct, w.metricValue);
+    } else if (w.type === "gauge") {
+      pushNum(groundedUsd, w.value);
+      pushNum(groundedPct, w.value);
+      pushNum(groundedPct, w.warnAt);
+      pushNum(groundedPct, w.dangerAt);
+    } else if (w.type === "scenario-table") {
+      for (const r of w.rows) {
+        pushNum(groundedUsd, r.rowValue);
+        pushNum(groundedPct, r.rowValue);
+        for (const c of r.cells) {
+          if (c.format === "pct" || c.format === "pct_signed") pushNum(groundedPct, c.value);
+          else pushNum(groundedUsd, c.value);
+        }
+      }
+    } else if (w.type === "breakdown") {
+      for (const it of w.items) {
+        pushNum(groundedUsd, it.value);
+        pushNum(groundedPct, it.sharePct);
+      }
+    } else if (w.type === "chart") {
+      pushNum(groundedUsd, w.xMin);
+      pushNum(groundedUsd, w.xMax);
+      pushNum(groundedPct, w.xMin);
+      pushNum(groundedPct, w.xMax);
+      pushNum(groundedUsd, w.referenceX);
+      pushNum(groundedPct, w.referenceX);
+      pushNum(groundedUsd, w.secondaryReferenceX);
+      pushNum(groundedPct, w.secondaryReferenceX);
+    } else if (w.type === "strategy-cards") {
+      for (const o of w.options) {
+        pushNum(groundedPct, o.lpWeightPct);
+        pushNum(groundedPct, o.goldWeightPct);
+        pushNum(groundedPct, o.usdcWeightPct);
+        pushNum(groundedPct, o.effectiveAprPct);
+        pushNum(groundedUsd, o.expectedYieldUsd);
+        pushNum(groundedUsd, o.crashLossUsd);
+        pushNum(groundedUsd, o.swapAmountUsd);
+      }
+    } else if (w.type === "historical-backtest") {
+      pushNum(groundedUsd, w.netReturnUsd);
+      pushNum(groundedUsd, w.alphaVsHodlUsd);
+      pushNum(groundedUsd, w.finalStrategyUsd);
+      pushNum(groundedUsd, w.finalBenchmarkUsd);
+      pushNum(groundedUsd, w.lowerBoundPrice);
+      pushNum(groundedUsd, w.upperBoundPrice);
+      pushNum(groundedPct, w.netReturnPct);
+      pushNum(groundedPct, w.inRangePct);
+      pushNum(groundedPct, w.maxDrawdownPct);
+      pushNum(groundedPct, w.benchmarkMaxDrawdownPct);
+    } else if (w.type === "holdings-audit") {
+      for (const it of w.items) {
+        pushNum(groundedUsd, it.valueUsd);
+        pushNum(groundedPct, it.weightPct);
+        pushNum(groundedPct, it.exitSlippagePct);
+      }
+    }
+  }
+  for (const st of evaluated.executionSteps) {
+    pushNum(groundedUsd, st.amountUsd);
+    pushNum(groundedUsd, st.collateralAmountUsd);
+    pushNum(groundedPct, st.rangeLowPct);
+    pushNum(groundedPct, st.rangeHighPct);
+  }
+
+  const isGrounded = (
+    val: number,
+    hasExplicitSign: boolean,
+    pool: number[],
+    absFloorTol: number,
+  ): boolean => {
+    const absV = Math.abs(val);
+    return pool.some((g) => {
+      const absG = Math.abs(g);
+      const tol = Math.max(absFloorTol, absG * 0.03);
+      if (Math.abs(absV - absG) > tol) return false;
+      if (hasExplicitSign && absG > absFloorTol && Math.sign(val) !== Math.sign(g)) {
+        return false;
+      }
+      return true;
+    });
+  };
+
+  // Stage 3: Scan remaining literal dollar/percent figures and surgically patch slips/contradictions
+  interface LiteralMatch {
+    start: number;
+    end: number;
+    kind: "usd" | "pct";
+    signedVal: number;
+    absVal: number;
+    hasExplicitSign: boolean;
+    compactScale: string;
+  }
+
+  const literals: LiteralMatch[] = [];
+  const usdLiteralRe =
+    /(?<![a-zA-Z0-9_])([+-])?\$\s*(\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*([kKmMbB])?(?!\p{L})/gu;
+  for (const m of working.matchAll(usdLiteralRe)) {
+    if (m.index === undefined) continue;
+    const signStr = m[1] ?? "";
+    const rawNum = Number((m[2] ?? "").replace(/,/g, ""));
+    if (!Number.isFinite(rawNum)) continue;
+    const suffix = (m[3] ?? "").toLowerCase();
+    const mult = suffix === "b" ? 1e9 : suffix === "m" ? 1e6 : suffix === "k" ? 1e3 : 1;
+    const absVal = rawNum * mult;
+    literals.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      kind: "usd",
+      signedVal: signStr === "-" ? -absVal : absVal,
+      absVal,
+      hasExplicitSign: signStr === "+" || signStr === "-",
+      compactScale: suffix,
+    });
+  }
+
+  const pctLiteralRe = /(?<![a-zA-Z0-9_.$])([+-])?(\d+(?:\.\d+)?)\s*%/gu;
+  for (const m of working.matchAll(pctLiteralRe)) {
+    if (m.index === undefined) continue;
+    const signStr = m[1] ?? "";
+    const absVal = Number(m[2] ?? "");
+    if (!Number.isFinite(absVal)) continue;
+    literals.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      kind: "pct",
+      signedVal: signStr === "-" ? -absVal : absVal,
+      absVal,
+      hasExplicitSign: signStr === "+" || signStr === "-",
+      compactScale: "",
+    });
+  }
+
+  literals.sort((a, b) => a.start - b.start);
+
+  const replacements: Array<{ start: number; end: number; text: string }> = [];
+  let irreconcilableCount = 0;
+
+  const isInsideInterpolated = (s: number, e: number): boolean =>
+    interpolatedRanges.some((r) => s >= r.start && e <= r.end);
+
+  const computedResultCueRe =
+    /(?:l[aã]i|l[oỗ]|pnl|l[oợ]i\s*nhu[aậ]n|thanh\s*l[yý]|t[oổ]ng\s*(?:cu[oố]i\s*k[yỳ]|nh[aậ]n|gi[aá]\s*tr[iị])|v[oố]n\s*r[oò]ng|net\s*profit|liquidation|interest|fees?|ph[ií]|roi|apr\s*hi[eệ]u\s*d[uụ]ng)\s*[:=≈~]?\s*$/i;
+
+  for (const lit of literals) {
+    if (isInsideInterpolated(lit.start, lit.end)) continue;
+    if (lit.kind === "usd" && (lit.compactScale === "m" || lit.compactScale === "b")) continue;
+
+    const grounded =
+      lit.kind === "usd"
+        ? isGrounded(lit.signedVal, lit.hasExplicitSign, groundedUsd, 1.5)
+        : isGrounded(lit.signedVal, lit.hasExplicitSign, groundedPct, 0.25);
+    if (grounded) continue;
+
+    const compatibleKpis = kpiEntries.filter((k) =>
+      lit.kind === "usd" ? k.isUsdFamily : k.isPctFamily,
+    );
+    const localPrefix = working.slice(Math.max(0, lit.start - 50), lit.start);
+
+    // Method A: 10x / 100x decimal slip detector (e.g. +$555 vs +$55.48)
+    const decimalSlipMatches = compatibleKpis.filter((k) => {
+      if (!isDecimalSlipFactor(lit.absVal, Math.abs(k.value))) return false;
+      if (lit.hasExplicitSign && Math.abs(k.value) > 0.01 && Math.sign(lit.signedVal) !== Math.sign(k.value)) {
+        return false;
+      }
+      return true;
+    });
+
+    if (decimalSlipMatches.length === 1) {
+      replacements.push({
+        start: lit.start,
+        end: lit.end,
+        text: decimalSlipMatches[0].formatted,
+      });
+      continue;
+    }
+    if (decimalSlipMatches.length > 1) {
+      const scored = decimalSlipMatches
+        .map((k) => ({ k, score: scoreKpiLabelMatch(localPrefix, k) }))
+        .sort((a, b) => b.score - a.score);
+      if (scored[0].score > 0) {
+        replacements.push({
+          start: lit.start,
+          end: lit.end,
+          text: scored[0].k.formatted,
+        });
+        continue;
+      }
+    }
+
+    // Method B: Labeled KPI contradiction detector
+    // Never overwrite a shocked-scenario outcome (e.g. "SOL -40% → $8,255") with a 0%-baseline KPI
+    const isShockedScenarioOutcome =
+      /(?:[-+]\s*\d+(?:\.\d+)?\s*%)\s*(?:→|->|:|còn|lên|về|giảm\s*còn|tăng\s*lên|to|at)\s*$/i.test(
+        localPrefix.slice(-32),
+      );
+    if (isShockedScenarioOutcome) continue;
+
+    const labelScored = compatibleKpis
+      .map((k) => ({ k, score: scoreKpiLabelMatch(localPrefix, k) }))
+      .filter((item) => item.score >= 3)
+      .sort((a, b) => b.score - a.score);
+
+    if (labelScored.length > 0) {
+      const best = labelScored[0].k;
+      const tol =
+        lit.kind === "usd"
+          ? Math.max(1.5, Math.abs(best.value) * 0.03)
+          : Math.max(0.25, Math.abs(best.value) * 0.03);
+      if (Math.abs(lit.absVal - Math.abs(best.value)) > tol) {
+        replacements.push({
+          start: lit.start,
+          end: lit.end,
+          text: best.formatted,
+        });
+        continue;
+      }
+    }
+
+    // Method C: Track irreconcilable computed claims
+    const tailPrefix = working.slice(Math.max(0, lit.start - 32), lit.start);
+    if (
+      (lit.kind === "usd" && lit.hasExplicitSign) ||
+      computedResultCueRe.test(tailPrefix)
+    ) {
+      irreconcilableCount += 1;
+    }
+  }
+
+  if (irreconcilableCount >= 2) {
+    return buildGroundedSummary();
+  }
+
+  if (replacements.length > 0) {
+    let patched = working;
+    for (let i = replacements.length - 1; i >= 0; i -= 1) {
+      const rep = replacements[i];
+      patched = patched.slice(0, rep.start) + rep.text + patched.slice(rep.end);
+    }
+    return patched;
+  }
+
+  return working;
 }
 
 function attachSemanticFidelityIfMissing(
@@ -248,6 +840,8 @@ function buildNodeItemFromSpec(args: {
   mathAuditRepaired?: boolean;
   linkedGenUiNode?: WhiteboardNodeItem | null;
   isVi?: boolean;
+  plannerSource?: "llm" | "local";
+  fallbackTracker?: { substituted: boolean };
 }): WhiteboardNodeItem {
   const {
     id,
@@ -261,6 +855,8 @@ function buildNodeItemFromSpec(args: {
     mathAuditRepaired,
     linkedGenUiNode = null,
     isVi = true,
+    plannerSource,
+    fallbackTracker,
   } = args;
   const nodePool: SolanaPool | null =
     (resolvedPool
@@ -274,13 +870,36 @@ function buildNodeItemFromSpec(args: {
       : evidence;
 
   const resolvedCalc = resolveNodeCustomCalc(spec, prompt, nodePool);
+  const incomingNormalizedGenUi =
+    spec.kind === "genui-app" && spec.genUiApp
+      ? parseAndNormalizeGenUiAppSpec(spec.genUiApp)
+      : null;
   const rawResolvedGenUi = resolveNodeGenUiApp(
     spec,
     prompt,
     nodePool,
     Boolean(mathAuditRepaired),
     evidenceForGenUiResolution(nodeEvidence, intentCtx),
+    intentCtx,
   );
+  if (
+    fallbackTracker &&
+    plannerSource === "llm" &&
+    spec.kind === "genui-app" &&
+    rawResolvedGenUi
+  ) {
+    const incomingInputSig = incomingNormalizedGenUi
+      ? incomingNormalizedGenUi.inputs.map((i) => i.key).join("|")
+      : "";
+    const resolvedInputSig = rawResolvedGenUi.inputs.map((i) => i.key).join("|");
+    if (
+      !incomingNormalizedGenUi ||
+      rawResolvedGenUi.badge !== incomingNormalizedGenUi.badge ||
+      resolvedInputSig !== incomingInputSig
+    ) {
+      fallbackTracker.substituted = true;
+    }
+  }
   const evalSpotPriceUsd = buildEvidenceMarketContext(
     nodeEvidence,
     nodePool,
@@ -487,16 +1106,62 @@ export function materializeActionPlan(params: {
       ));
 
   const lower = prompt.toLowerCase();
-  const quickVerdictPrompt = isQuickVerdictPrompt(prompt);
+  const quickVerdictPrompt = isQuickVerdictPrompt(prompt, resolvedIntent.params);
+  const resolvedStopLossPct = overrides.stopLossPct ?? resolvedIntent.params.stopLossPct ?? 20;
   const verdictChecklist =
     evidence.risk || evidence.jupiter || quickVerdictPrompt
       ? buildVerdictChecklistFromEvidence(
           evidence,
           evidence.primaryPool,
           overrides.capitalUsd ?? evidence.jupiter?.quote.amountUsd ?? baseParams.capitalUsd,
-          20,
+          resolvedStopLossPct,
         )
       : null;
+
+  const reconcileFinalReply = (
+    rawReply: string,
+    graphNodes: WhiteboardNodeItem[],
+    addedIds: string[],
+    wasFallbackSubstituted: boolean,
+  ): string => {
+    const addedSet = new Set(addedIds);
+    const primaryGenUiNode = [...graphNodes]
+      .reverse()
+      .find(
+        (n) =>
+          n.kind === "genui-app" &&
+          Boolean(n.genUiApp) &&
+          (addedSet.size === 0 || addedSet.has(n.id)),
+      );
+    let grounded = rawReply;
+    if (
+      primaryGenUiNode?.genUiApp &&
+      (plannerSource === "llm" || wasFallbackSubstituted || rawReply.includes("{{"))
+    ) {
+      const nodePool =
+        (primaryGenUiNode.poolAddress
+          ? evidence.pools.find((p) => p.address === primaryGenUiNode.poolAddress) ??
+            poolMetadataCache.get(primaryGenUiNode.poolAddress) ??
+            null
+          : null) ?? evidence.primaryPool;
+      const marketCtx = buildEvidenceMarketContext(evidence, nodePool);
+      const evaluated = evaluateGenUiApp(
+        primaryGenUiNode.genUiApp,
+        primaryGenUiNode.genUiValues,
+        marketCtx,
+      );
+      grounded = reconcileReplyWithEvaluatedApp(
+        rawReply,
+        primaryGenUiNode.genUiApp,
+        evaluated,
+        marketCtx,
+        wasFallbackSubstituted,
+        isVi,
+        primaryGenUiNode.title,
+      );
+    }
+    return condenseReplyIfBloated(grounded, quickVerdictPrompt, isVi);
+  };
   const promptGenUiFallback = detectBespokeGenUiFallback(prompt, evidence.primaryPool, evidence);
   const promptCustomCalc = detectCustomCalcFromPrompt(prompt, evidence.primaryPool);
   const asksNewAnalyticalAngle =
@@ -597,6 +1262,8 @@ export function materializeActionPlan(params: {
     if (targetNode) {
       const incomingSpec =
         effectiveNewNodes.find((s) => s.kind === "genui-app") ?? effectiveNewNodes[0];
+      const incomingNormalizedUpdate =
+        incomingSpec?.genUiApp ? parseAndNormalizeGenUiAppSpec(incomingSpec.genUiApp) : null;
       const resolvedIncoming = incomingSpec
         ? resolveNodeGenUiApp(
             { ...incomingSpec, kind: "genui-app" },
@@ -604,6 +1271,7 @@ export function materializeActionPlan(params: {
             evidence.primaryPool,
             mathAuditRepaired,
             evidenceForGenUiResolution(evidence, resolvedIntent),
+            resolvedIntent,
           )
         : null;
       const auditedIncoming = resolvedIncoming
@@ -624,6 +1292,15 @@ export function materializeActionPlan(params: {
           evidence.primaryPool,
           mathAuditRepaired,
         );
+      const updateWasFallbackSubstituted = Boolean(
+        plannerSource === "llm" &&
+          incomingSpec &&
+          (!incomingNormalizedUpdate ||
+            !auditedIncoming?.mathAudit?.verified ||
+            baseNormalizedSpec.badge !== incomingNormalizedUpdate.badge ||
+            baseNormalizedSpec.inputs.map((i) => i.key).join("|") !==
+              incomingNormalizedUpdate.inputs.map((i) => i.key).join("|")),
+      );
       const updateEvalSpotUsd = buildEvidenceMarketContext(
         evidence,
         evidence.primaryPool,
@@ -678,7 +1355,12 @@ export function materializeActionPlan(params: {
 
       return {
         action: "update_genui",
-        reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt, isVi),
+        reply: reconcileFinalReply(
+          plan.reply,
+          nextGraph.nodes,
+          [targetNode.id],
+          updateWasFallbackSubstituted,
+        ),
         toolTrace,
         followUpPrompts,
         newlyAddedNodeIds: [targetNode.id],
@@ -806,6 +1488,7 @@ export function materializeActionPlan(params: {
       ]);
     }
 
+    const branchFallbackTracker = { substituted: false };
     for (const [label, specs] of grouped.entries()) {
       let prevId = rootId;
       for (let i = 0; i < specs.length; i += 1) {
@@ -828,6 +1511,8 @@ export function materializeActionPlan(params: {
             branchLabel: label,
             mathAuditRepaired,
             isVi,
+            plannerSource,
+            fallbackTracker: branchFallbackTracker,
           })
         );
 
@@ -851,7 +1536,12 @@ export function materializeActionPlan(params: {
 
     return {
       action: "branch",
-      reply: sanitizeUserFacingReply(plan.reply, { isVi, symbol: resolvedSymbol }),
+      reply: reconcileFinalReply(
+        plan.reply,
+        nextGraph.nodes,
+        newlyAddedNodeIds,
+        branchFallbackTracker.substituted,
+      ),
       toolTrace,
       followUpPrompts,
       newlyAddedNodeIds,
@@ -954,6 +1644,7 @@ export function materializeActionPlan(params: {
     let latestGenUiNode: WhiteboardNodeItem | null =
       [...nodes].reverse().find((n) => n.kind === "genui-app") ?? null;
 
+    const tailFallbackTracker = { substituted: false };
     for (const spec of specsToAppend) {
       const newId = createUniqueNodeId(NODE_KIND_META[spec.kind].idPrefix, usedNodeIds);
       usedNodeIds.add(newId);
@@ -977,6 +1668,8 @@ export function materializeActionPlan(params: {
         mathAuditRepaired,
         linkedGenUiNode: spec.kind === "execution-flow" ? latestGenUiNode : null,
         isVi,
+        plannerSource,
+        fallbackTracker: tailFallbackTracker,
       });
       if (builtNode.kind === "genui-app") {
         latestGenUiNode = builtNode;
@@ -1016,7 +1709,12 @@ export function materializeActionPlan(params: {
 
     return {
       action: "tail_chain",
-      reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt, isVi),
+      reply: reconcileFinalReply(
+        plan.reply,
+        nextGraph.nodes,
+        newlyAddedNodeIds,
+        tailFallbackTracker.substituted,
+      ),
       toolTrace,
       followUpPrompts,
       newlyAddedNodeIds,
@@ -1075,6 +1773,7 @@ export function materializeActionPlan(params: {
   const newlyAddedNodeIds: string[] = [];
 
   let latestReplaceGenUiNode: WhiteboardNodeItem | null = null;
+  const replaceFallbackTracker = { substituted: false };
 
   for (let i = 0; i < specs.length; i += 1) {
     const spec = specs[i];
@@ -1104,6 +1803,8 @@ export function materializeActionPlan(params: {
       mathAuditRepaired,
       linkedGenUiNode: spec.kind === "execution-flow" ? latestReplaceGenUiNode : null,
       isVi,
+      plannerSource,
+      fallbackTracker: replaceFallbackTracker,
     });
     if (builtNode.kind === "genui-app") {
       latestReplaceGenUiNode = builtNode;
@@ -1144,7 +1845,12 @@ export function materializeActionPlan(params: {
 
   return {
     action: "replace",
-    reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt, isVi),
+    reply: reconcileFinalReply(
+      plan.reply,
+      nextGraph.nodes,
+      newlyAddedNodeIds,
+      replaceFallbackTracker.substituted,
+    ),
     toolTrace,
     followUpPrompts,
     newlyAddedNodeIds,

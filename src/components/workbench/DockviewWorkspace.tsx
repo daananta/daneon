@@ -22,7 +22,11 @@ import type {
   SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
 import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
-import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
+import type {
+  WhiteboardGraphState,
+  WhiteboardNodeItem,
+  WhiteboardNodeKind,
+} from "@/whiteboard/types";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import { useLanguage } from "@/lib/i18n";
 import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
@@ -132,21 +136,40 @@ function formatCloseTabAriaLabel(titleText: string, locale: "vi" | "en"): string
 
 class LocalizedDefaultTab extends DefaultTab {
   private readonly getLocale: () => "vi" | "en";
+  private panelId = "";
 
   constructor(getLocale: () => "vi" | "en") {
     super();
     this.getLocale = getLocale;
   }
 
+  private stampPanelId(): void {
+    if (!this.panelId) return;
+    this.element.setAttribute("data-panel-id", this.panelId);
+    const outerTab = this.element.closest(".dv-tab");
+    if (outerTab) {
+      outerTab.setAttribute("data-panel-id", this.panelId);
+    } else {
+      requestAnimationFrame(() => {
+        this.element
+          .closest(".dv-tab")
+          ?.setAttribute("data-panel-id", this.panelId);
+      });
+    }
+  }
+
   private syncCloseLabel(): void {
+    const titleEl = this.element.querySelector<HTMLElement>(
+      ".dv-default-tab-content"
+    );
+    const titleText = (titleEl?.textContent ?? "").trim();
+    if (titleEl && titleText) {
+      titleEl.title = titleText;
+    }
     const actionEl = this.element.querySelector<HTMLElement>(
       ".dv-default-tab-action"
     );
     if (!actionEl) return;
-    const titleText =
-      this.element
-        .querySelector<HTMLElement>(".dv-default-tab-content")
-        ?.textContent ?? "";
     actionEl.setAttribute(
       "aria-label",
       formatCloseTabAriaLabel(titleText, this.getLocale())
@@ -155,6 +178,8 @@ class LocalizedDefaultTab extends DefaultTab {
 
   override init(params: GroupPanelPartInitParameters): void {
     super.init(params);
+    this.panelId = params.api.id;
+    this.stampPanelId();
     this.syncCloseLabel();
     this.addDisposables(
       params.api.onDidTitleChange(() => {
@@ -591,6 +616,72 @@ export function DockviewWorkspace({
   const hydrated = useWorkbenchStore((s) => s.hydrated);
   const selectedNodeId = useWorkbenchStore((s) => s.selectedNodeId);
   const didRestoreSelectedAfterHydrationRef = useRef(false);
+  const prevNodeKindsRef = useRef<Map<string, WhiteboardNodeKind>>(new Map());
+  const arrivalTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map()
+  );
+
+  useEffect(() => {
+    const timers = arrivalTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const flashTabArrival = useCallback((panelId: string) => {
+    const triggerOnElement = (tabEl: HTMLElement) => {
+      const existingTimer = arrivalTimersRef.current.get(panelId);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+      }
+      if (tabEl.getAttribute("data-tab-arrived") === "true") {
+        tabEl.removeAttribute("data-tab-arrived");
+        void tabEl.offsetWidth;
+      }
+      tabEl.setAttribute("data-tab-arrived", "true");
+      try {
+        tabEl.scrollIntoView({ inline: "nearest", block: "nearest" });
+      } catch {
+        // Ignore scroll errors on detached elements
+      }
+      const timer = setTimeout(() => {
+        tabEl.removeAttribute("data-tab-arrived");
+        if (arrivalTimersRef.current.get(panelId) === timer) {
+          arrivalTimersRef.current.delete(panelId);
+        }
+      }, 3_600);
+      arrivalTimersRef.current.set(panelId, timer);
+    };
+
+    const findTab = (): HTMLElement | null => {
+      const container = containerRef.current;
+      if (!container) return null;
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(panelId)
+          : panelId.replace(/["\\]/g, "\\$&");
+      return container.querySelector<HTMLElement>(
+        `.dv-tab[data-panel-id="${escaped}"]`
+      );
+    };
+
+    requestAnimationFrame(() => {
+      const tabEl = findTab();
+      if (tabEl) {
+        triggerOnElement(tabEl);
+        return;
+      }
+      requestAnimationFrame(() => {
+        const retryEl = findTab();
+        if (retryEl) {
+          triggerOnElement(retryEl);
+        }
+      });
+    });
+  }, []);
   const isPortfolioTabActive = useMemo(() => {
     if (!selectedNodeId) return false;
     return (
@@ -1555,11 +1646,13 @@ export function DockviewWorkspace({
     const container = containerRef.current;
     if (container) {
       container.querySelectorAll<HTMLElement>(".dv-default-tab").forEach((tabEl) => {
+        const titleEl = tabEl.querySelector<HTMLElement>(".dv-default-tab-content");
+        const titleText = (titleEl?.textContent ?? "").trim();
+        if (titleEl && titleText) {
+          titleEl.title = titleText;
+        }
         const actionEl = tabEl.querySelector<HTMLElement>(".dv-default-tab-action");
         if (!actionEl) return;
-        const titleText =
-          tabEl.querySelector<HTMLElement>(".dv-default-tab-content")?.textContent ??
-          "";
         actionEl.setAttribute("aria-label", formatCloseTabAriaLabel(titleText, locale));
       });
     }
@@ -1569,6 +1662,10 @@ export function DockviewWorkspace({
   useEffect(() => {
     const api = apiRef.current;
     if (!api) return;
+
+    const wasHydratedBeforeSync = didRestoreSelectedAfterHydrationRef.current;
+    const prevKinds = prevNodeKindsRef.current;
+    const arrivedPanelIds: string[] = [];
 
     const currentIds = new Set(graph.nodes.map((n) => n.id));
     let lastAddedPanelId: string | null = null;
@@ -1581,6 +1678,14 @@ export function DockviewWorkspace({
       if (existing) {
         if (existing.title !== localizedTitle) {
           existing.api.setTitle(localizedTitle);
+        }
+        const prevKind = prevKinds.get(node.id);
+        if (
+          wasHydratedBeforeSync &&
+          prevKind === "new-tab" &&
+          node.kind !== "new-tab"
+        ) {
+          arrivedPanelIds.push(pid);
         }
       } else {
         const anchor = findCenterAnchor(api);
@@ -1607,8 +1712,13 @@ export function DockviewWorkspace({
             : {}),
         });
         lastAddedPanelId = pid;
+        if (wasHydratedBeforeSync) {
+          arrivedPanelIds.push(pid);
+        }
       }
     }
+
+    prevNodeKindsRef.current = new Map(graph.nodes.map((n) => [n.id, n.kind]));
 
     suppressRemoveRef.current = true;
     try {
@@ -1699,6 +1809,12 @@ export function DockviewWorkspace({
         syncTradesAutoCollapseForNode(api, activeId);
       }
     }
+
+    if (wasHydratedBeforeSync && arrivedPanelIds.length > 0) {
+      for (const arrivedPid of arrivedPanelIds) {
+        flashTabArrival(arrivedPid);
+      }
+    }
   }, [
     hydrated,
     graph.nodes,
@@ -1707,6 +1823,7 @@ export function DockviewWorkspace({
     applyCoreConstraints,
     syncGroupHeaderState,
     syncTradesAutoCollapseForNode,
+    flashTabArrival,
   ]);
 
   // Honor explicit focus requests (e.g. clicking a coin, creating a tab, or running a command)

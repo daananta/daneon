@@ -7,7 +7,11 @@ import { toast } from "sonner";
 import { PanelState } from "@/components/ui/PanelState";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintPrices, useLiveMintTick } from "@/lib/live-tick-hub";
-import { computePaperPortfolioStats } from "@/lib/paper-wallet";
+import {
+  buildSafePoolPricesByMint,
+  computePaperPortfolioStats,
+  sanitizePositionPoolAddress,
+} from "@/lib/paper-wallet";
 import {
   evaluatePreTradeVerdict,
   parseCoinGeckoAuthorityFlag,
@@ -342,30 +346,27 @@ export function TerminalRightStats({
         ? "Security audit unavailable"
         : null;
 
+  const allPoolsByAddress = useMemo(
+    () => new Map((allPools ?? []).map((p) => [p.address, p])),
+    [allPools],
+  );
+
   const heldPaperEntries = useMemo(
     () =>
       Object.values(paperWallet.positions).map((pos) => ({
         mint: pos.mint,
-        poolAddress: pos.poolAddress,
+        poolAddress: sanitizePositionPoolAddress(
+          pos.mint,
+          pos.poolAddress,
+          allPoolsByAddress,
+        ),
       })),
-    [paperWallet.positions],
+    [paperWallet.positions, allPoolsByAddress],
   );
   const livePaperTickPrices = useLiveMintPrices(heldPaperEntries);
 
   const livePricesByMint = useMemo(() => {
-    const map: Record<string, number> = {};
-    if (allPools) {
-      for (const p of allPools) {
-        if (
-          p.baseMint &&
-          Number.isFinite(p.priceUsd) &&
-          p.priceUsd > 0 &&
-          !map[p.baseMint]
-        ) {
-          map[p.baseMint] = p.priceUsd;
-        }
-      }
-    }
+    const map = allPools ? buildSafePoolPricesByMint(allPools) : {};
     for (const [mint, price] of Object.entries(livePaperTickPrices)) {
       if (Number.isFinite(price) && price > 0) {
         map[mint] = price;

@@ -117,13 +117,13 @@ function estimateLivePoolBaseApr(pool: SolanaPool | null): number {
     Number.isFinite(pool.estimatedBaseApr) &&
     pool.estimatedBaseApr >= 5
   ) {
-    return clamp(Math.round(pool.estimatedBaseApr / 5) * 5, 10, 140);
+    return clamp(Math.round(pool.estimatedBaseApr / 5) * 5, 10, 120);
   }
   if (pool.reserveUsd > 0 && pool.volume24hUsd > 0) {
     const feeRate = (pool.feeTierBps || 25) / 10_000;
     const raw = ((pool.volume24hUsd * feeRate) / pool.reserveUsd) * 365 * 100;
     if (Number.isFinite(raw) && raw >= 5) {
-      return clamp(Math.round(raw / 5) * 5, 10, 140);
+      return clamp(Math.round(raw / 5) * 5, 10, 120);
     }
   }
   return 35;
@@ -529,7 +529,7 @@ export function buildComposableDeFiChainSpec(
     },
     {
       key: "shockPct",
-      label: isVi ? `Biến động giá ${baseSym} (%)` : `${baseSym} Price Shock (%)`,
+      label: isVi ? `Kịch bản giá ${baseSym} (%)` : `${baseSym} Price Shock (%)`,
       kind: "slider",
       min: shockSliderMin,
       max: shockSliderMax,
@@ -729,11 +729,15 @@ export function buildComposableDeFiChainSpec(
         formula:
           "safeDiv(2, max(2 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))) - sqrt(safeDiv(spotPrice, max(pb, 0.000001))), 0.04))",
       },
-      { key: "rawEffApr", formula: `${baseAprExpr} * safeDiv(rawConc, 10.3787)` },
+      { key: "relMult", formula: "safeDiv(rawConc, 10.3787)" },
+      {
+        key: "anchoredBaseApr",
+        formula: `if(${baseAprExpr} <= 200, ${baseAprExpr}, 200 + safeDiv(40 * (${baseAprExpr} - 200), 40 + (${baseAprExpr} - 200)))`,
+      },
       {
         key: "effAprPct",
         formula:
-          "if(lpPrincipalUsd > 0.01, safeDiv(260 * rawEffApr, 260 + rawEffApr), 0)",
+          "if(lpPrincipalUsd > 0.01, safeDiv(260 * anchoredBaseApr * relMult, max((260 - anchoredBaseApr) + anchoredBaseApr * relMult, 0.01)), 0)",
       },
       {
         key: "lpFeesUsd",
@@ -910,7 +914,7 @@ export function buildComposableDeFiChainSpec(
     xMin: chartMin,
     xMax: chartMax,
     steps: 23,
-    xLabel: isVi ? `Biến động giá ${baseSym}` : `${baseSym} Price Shock`,
+    xLabel: isVi ? `Kịch bản giá ${baseSym}` : `${baseSym} Price Shock`,
     xFormat: "pct_signed",
     yFormat: "usd_signed",
     referenceXFormula: "shockPct",

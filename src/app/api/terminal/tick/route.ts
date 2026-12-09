@@ -170,10 +170,9 @@ function isExcessiveJupiterImpact(
   const n = Number(rawImpact);
   if (!Number.isFinite(n)) return false;
   const abs = Math.abs(n);
-  // Jupiter swap/v1/quote returns fractional priceImpactPct (e.g. "0.35" = 35%);
-  // reject >25% whether represented as a decimal fraction (>0.25) or percentage points (>25).
-  const pct = abs <= 1 ? abs * 100 : abs;
-  return pct > 25;
+  // Jupiter swap/v1/quote always returns fractional priceImpactPct (e.g. "0.35" = 35%, "1.05" = 105%);
+  // reject any impact above 25%.
+  return abs * 100 > 25;
 }
 
 async function fetchJupiterSlotPrice(
@@ -380,11 +379,8 @@ export async function GET(request: NextRequest) {
     (symbol ? KNOWN_SYMBOL_TO_MINT[symbol] : undefined) ||
     "";
 
-  if (pool && rawMint) {
-    setBoundedMap(poolToMintCache, pool, rawMint);
-    setBoundedMap(mintToPoolCache, rawMint, pool);
-  }
-
+  // Never trust client-supplied (pool, mint) pairs blindly into global caches;
+  // only verified on-chain CoinGecko/GeckoTerminal pool metadata populates poolToMintCache/mintToPoolCache.
   const effectivePool =
     pool || (resolvedMint ? mintToPoolCache.get(resolvedMint) : undefined) || "";
 
@@ -421,7 +417,10 @@ export async function GET(request: NextRequest) {
       // Fallback / pool-to-mint discovery via CoinGecko Pro Onchain or public GeckoTerminal
       if (!result && effectivePool) {
         const cg = await fetchCoinGeckoPoolPrice(effectivePool);
-        if (cg) {
+        const mintMatches =
+          !resolvedMint ||
+          (Boolean(cg?.baseMint) && cg!.baseMint === resolvedMint);
+        if (cg && mintMatches) {
           result = buildTickPayload(cacheKey, cg.priceUsd, cg.source);
         }
       }

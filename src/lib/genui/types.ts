@@ -176,6 +176,8 @@ export interface ExtractedOverrides {
   goldWeightPct?: number;
   usdcWeightPct?: number;
   horizonDays?: number;
+  stopLossPct?: number;
+  takeProfitPct?: number;
 }
 
 export interface BespokeGenUiFallbackMatch {

@@ -37,9 +37,24 @@ export const EMPTY_TICK_STATE: LiveMintTickState = Object.freeze({
 });
 
 const channels = new Map<string, MintTickChannel>();
+const lastKnownStateByMint = new Map<string, LiveMintTickState>();
+const MAX_LAST_KNOWN_MINTS = 250;
 let visibilityHooked = false;
 let activityHooked = false;
 let lastActivityAt = Date.now();
+
+function rememberValidMintState(mint: string, state: LiveMintTickState): void {
+  if (state.priceUsd === null || !Number.isFinite(state.priceUsd) || state.priceUsd <= 0) {
+    return;
+  }
+  if (lastKnownStateByMint.size >= MAX_LAST_KNOWN_MINTS && !lastKnownStateByMint.has(mint)) {
+    const oldestKey = lastKnownStateByMint.keys().next().value;
+    if (oldestKey !== undefined) {
+      lastKnownStateByMint.delete(oldestKey);
+    }
+  }
+  lastKnownStateByMint.set(mint, state);
+}
 
 function isTabVisible(): boolean {
   if (typeof document === "undefined") return true;
@@ -108,6 +123,18 @@ async function pollChannel(channel: MintTickChannel): Promise<void> {
       typeof data.source === "string" && data.source.trim()
         ? data.source
         : null;
+    const prevValidPrice = channel.state.priceUsd;
+    const isJupiterSource = source === "Jupiter · Solana";
+    if (
+      !isJupiterSource &&
+      prevValidPrice !== null &&
+      prevValidPrice > 0 &&
+      Math.abs(price - prevValidPrice) / prevValidPrice > 0.6
+    ) {
+      // Reject single-tick >60% non-Jupiter fallback spikes to prevent equity flicker
+      return;
+    }
+
     const prevPriceUsd =
       typeof data.prevPriceUsd === "number" && Number.isFinite(data.prevPriceUsd)
         ? data.prevPriceUsd
@@ -129,6 +156,7 @@ async function pollChannel(channel: MintTickChannel): Promise<void> {
       direction,
       prevPriceUsd,
     };
+    rememberValidMintState(channel.mint, channel.state);
     notifyChannel(channel);
   } catch (err) {
     if (controller.signal.aborted) return;
@@ -234,7 +262,7 @@ function normalizePool(poolAddress?: string | null): string | null {
 export function getMintTickSnapshot(mint?: string | null): LiveMintTickState {
   const key = normalizeMint(mint);
   if (!key) return EMPTY_TICK_STATE;
-  return channels.get(key)?.state ?? EMPTY_TICK_STATE;
+  return channels.get(key)?.state ?? lastKnownStateByMint.get(key) ?? EMPTY_TICK_STATE;
 }
 
 export function subscribeMintTick(
@@ -257,7 +285,7 @@ export function subscribeMintTick(
     channel = {
       mint: key,
       poolAddress: cleanPool,
-      state: EMPTY_TICK_STATE,
+      state: lastKnownStateByMint.get(key) ?? EMPTY_TICK_STATE,
       listeners: new Set(),
       timer: null,
       inFlight: false,
@@ -281,6 +309,7 @@ export function subscribeMintTick(
     if (!ch) return;
     ch.listeners.delete(listener);
     if (ch.listeners.size === 0) {
+      rememberValidMintState(key, ch.state);
       stopChannelTimer(ch);
       channels.delete(key);
     }
@@ -331,24 +360,41 @@ export function useLiveMintPrices(
     .sort()
     .join("|");
 
-  const [prices, setPrices] = useState<Record<string, number>>({});
+  const [prices, setPrices] = useState<Record<string, number>>(() => {
+    if (!key) return {};
+    const initial: Record<string, number> = {};
+    for (const part of key.split("|")) {
+      const [mint] = part.split(":");
+      if (!mint) continue;
+      const snap = getMintTickSnapshot(mint);
+      if (snap.priceUsd !== null && snap.priceUsd > 0) {
+        initial[mint] = snap.priceUsd;
+      }
+    }
+    return initial;
+  });
 
   useEffect(() => {
     if (!key) return;
     const parts = key.split("|");
+    const activeMints = new Set<string>();
+    for (const part of parts) {
+      const [mint] = part.split(":");
+      if (mint) activeMints.add(mint);
+    }
     const unsubs: Array<() => void> = [];
 
     const syncFromChannels = () => {
-      const next: Record<string, number> = {};
-      for (const part of parts) {
-        const [mint] = part.split(":");
-        if (!mint) continue;
-        const snap = getMintTickSnapshot(mint);
-        if (snap.priceUsd !== null && snap.priceUsd > 0) {
-          next[mint] = snap.priceUsd;
-        }
-      }
       setPrices((prev) => {
+        const next: Record<string, number> = {};
+        for (const mint of activeMints) {
+          const snap = getMintTickSnapshot(mint);
+          if (snap.priceUsd !== null && snap.priceUsd > 0) {
+            next[mint] = snap.priceUsd;
+          } else if (prev[mint] !== undefined && prev[mint] > 0) {
+            next[mint] = prev[mint];
+          }
+        }
         const prevKeys = Object.keys(prev);
         const nextKeys = Object.keys(next);
         if (

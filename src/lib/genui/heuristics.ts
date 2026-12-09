@@ -393,6 +393,12 @@ export async function runDataFirstLocalFallback(params: {
               pool,
               evidence: runner.evidence,
               capitalUsd,
+              stopLossPct:
+                effectiveOverrides.stopLossPct ?? resolvedIntentCtx.params.stopLossPct ?? undefined,
+              takeProfitPct:
+                effectiveOverrides.takeProfitPct ??
+                resolvedIntentCtx.params.takeProfitPct ??
+                undefined,
               isVi,
             }),
             title: isVi
@@ -410,8 +416,9 @@ export async function runDataFirstLocalFallback(params: {
       if (
         pool &&
         !runner.evidence.volatility &&
-        (!resolvedIntentCtx.flags.hasLeverageOrBorrow ||
-          resolvedIntentCtx.flags.hasHistoricalBacktest)
+        (resolvedIntentCtx.flags.hasHistoricalBacktest ||
+          (!resolvedIntentCtx.flags.hasLeverageOrBorrow &&
+            isUnleveragedLpVsHodlPrompt(prompt, resolvedIntentCtx.params)))
       ) {
         await runner.analyzeOhlcvVolatility90d({
           poolAddress: pool.address,
@@ -639,6 +646,12 @@ export async function runDataFirstLocalFallback(params: {
             pool,
             evidence: runner.evidence,
             capitalUsd,
+            stopLossPct:
+              effectiveOverrides.stopLossPct ?? resolvedIntentCtx.params.stopLossPct ?? undefined,
+            takeProfitPct:
+              effectiveOverrides.takeProfitPct ??
+              resolvedIntentCtx.params.takeProfitPct ??
+              undefined,
             isVi,
           }),
           title: isVi ? `Chiến lược ${sym}` : `${sym} Strategy Model`,

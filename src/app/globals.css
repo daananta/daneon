@@ -322,7 +322,7 @@ details.daneon-disclosure:not([open])::details-content {
 }
 
 .dockview-theme-daneon .dv-tabs-container .dv-tab {
-  max-width: 232px;
+  max-width: 268px;
   border: 1px solid transparent;
   border-bottom: none;
   border-radius: 4px 4px 0 0;
@@ -351,11 +351,70 @@ details.daneon-disclosure:not([open])::details-content {
 }
 
 .dockview-theme-daneon .dv-tabs-container .dv-tab.dv-active-tab {
+  max-width: 320px;
   background-color: var(--surface-1);
   border-color: var(--border);
   box-shadow: inset 0 2px 0 0 #e4e4e7;
   color: #f4f4f5;
   font-weight: 600;
+}
+
+@keyframes daneon-tab-arrive {
+  0% {
+    background-color: rgba(96, 165, 250, 0.22);
+    border-color: rgba(96, 165, 250, 0.65);
+    box-shadow: inset 0 2px 0 0 #60a5fa;
+    color: #ffffff;
+  }
+  20% {
+    background-color: rgba(96, 165, 250, 0.16);
+    border-color: rgba(96, 165, 250, 0.5);
+    box-shadow: inset 0 2px 0 0 #60a5fa;
+    color: #f4f4f5;
+  }
+  100% {
+    background-color: var(--surface-1);
+    border-color: var(--border);
+    box-shadow: inset 0 2px 0 0 #e4e4e7;
+    color: #f4f4f5;
+  }
+}
+
+@keyframes daneon-tab-arrive-inactive {
+  0% {
+    background-color: rgba(96, 165, 250, 0.2);
+    border-color: rgba(96, 165, 250, 0.6);
+    box-shadow: inset 0 2px 0 0 #60a5fa;
+    color: #ffffff;
+  }
+  20% {
+    background-color: rgba(96, 165, 250, 0.14);
+    border-color: rgba(96, 165, 250, 0.45);
+    box-shadow: inset 0 2px 0 0 #60a5fa;
+    color: #e4e4e7;
+  }
+  100% {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: inset 0 2px 0 0 transparent;
+    color: #a1a1aa;
+  }
+}
+
+.dockview-theme-daneon .dv-tabs-container .dv-tab.dv-active-tab[data-tab-arrived="true"] {
+  animation: daneon-tab-arrive 3.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.dockview-theme-daneon .dv-tabs-container .dv-tab:not(.dv-active-tab)[data-tab-arrived="true"] {
+  animation: daneon-tab-arrive-inactive 3.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dockview-theme-daneon .dv-tabs-container .dv-tab.dv-active-tab[data-tab-arrived="true"],
+  .dockview-theme-daneon .dv-tabs-container .dv-tab:not(.dv-active-tab)[data-tab-arrived="true"] {
+    animation: none;
+    box-shadow: inset 0 2px 0 0 #60a5fa;
+  }
 }
 
 .dockview-theme-daneon .dv-tab[data-core-panel="true"] .dv-default-tab-action,

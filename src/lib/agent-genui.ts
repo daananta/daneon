@@ -278,6 +278,8 @@ export async function runAgentGenUi(
       }
     }
     recordSessionAudit(session.sessionId, resolvedAudit, llmCallsUsed);
+    const resolvedStopLossPct =
+      overrides.stopLossPct ?? intentCtx.params.stopLossPct ?? 20;
     const resolvedChecklist =
       response.verdictChecklist ??
       (runner.evidence.risk || runner.evidence.jupiter
@@ -285,7 +287,7 @@ export async function runAgentGenUi(
             runner.evidence,
             runner.evidence.primaryPool ?? activePoolMeta,
             overrides.capitalUsd ?? runner.evidence.jupiter?.quote.amountUsd,
-            20,
+            resolvedStopLossPct,
           )
         : null);
     return {
@@ -603,7 +605,7 @@ export async function runAgentGenUi(
   };
 
   // Flagship Route 3: Real 90-Day Historical OHLCV Backtest (CLMM LP vs HODL)
-  if (!isGenUiEdit && isHistoricalBacktestPrompt(prompt)) {
+  if (!isGenUiEdit && isHistoricalBacktestPrompt(prompt, intentCtx.params)) {
     const isVi = resolvedIsVi;
     const pairPrimary = intentCtx.params.lp?.pairSymbols?.[0] ?? null;
     const mentioned = pairPrimary ?? intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
@@ -760,12 +762,21 @@ export async function runAgentGenUi(
     const isVi = resolvedIsVi;
     const { pool, capitalUsd, mentioned } = await groundQuickVerdictEvidence();
     const sym = pool?.baseSymbol ?? mentioned ?? "SOL";
-    // Unified stopLossPct=20 and exact live Jupiter priceImpactPct across verdict, alert banner, KPI & chat summary
-    const verdict = buildVerdictChecklistFromEvidence(runner.evidence, pool, capitalUsd, 20);
+    const stopLossPct = overrides.stopLossPct ?? intentCtx.params.stopLossPct ?? 20;
+    const takeProfitPct = overrides.takeProfitPct ?? intentCtx.params.takeProfitPct ?? 25;
+    // Unified extracted stopLossPct/takeProfitPct and exact live Jupiter priceImpactPct across verdict, alert banner, KPI & chat summary
+    const verdict = buildVerdictChecklistFromEvidence(
+      runner.evidence,
+      pool,
+      capitalUsd,
+      stopLossPct,
+    );
     const spec = buildQuickVerdictGenUiSpec({
       pool,
       evidence: runner.evidence,
       capitalUsd,
+      stopLossPct,
+      takeProfitPct,
       isVi,
     });
     const mintCheck = verdict.checks.find((c) => c.id === "mint");
@@ -1268,13 +1279,14 @@ export async function runAgentGenUi(
         runner.evidence.pools = [activePoolMeta];
       }
     }
-    // Enrich unleveraged LP / hedge / DCA GenUI responses with real 90d CoinGecko Pro candles
-    // (skip auto-appending unleveraged 90d backtests on leveraged/isolated-collateral chains unless asked)
+    // Only fetch 90d historical candles when explicitly requested for a backtest or for
+    // pure unleveraged CLMM LP vs HODL — NEVER unconditionally fetch 90d candles for bespoke
+    // DCA/TP ladders, Kamino supply, or multi-branch portfolio specs when no backtest was asked!
     const poolForOhlcv = runner.evidence.primaryPool ?? activePoolMeta;
     const shouldEnrichOhlcv =
-      (!intentCtx.flags.hasLeverageOrBorrow || intentCtx.flags.hasHistoricalBacktest) &&
-      (isUnleveragedLpVsHodlPrompt(prompt, intentCtx.params) ||
-        llmRes.plan.newNodes.some((n) => n.kind === "genui-app"));
+      Boolean(intentCtx.flags.hasHistoricalBacktest) ||
+      (!intentCtx.flags.hasLeverageOrBorrow &&
+        isUnleveragedLpVsHodlPrompt(prompt, intentCtx.params));
     if (
       poolForOhlcv &&
       (!runner.evidence.ohlcvCandles || runner.evidence.ohlcvCandles.length < 3) &&

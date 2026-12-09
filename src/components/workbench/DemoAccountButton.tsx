@@ -7,7 +7,11 @@ import { toast } from "sonner";
 import { formatSignedUsd } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintPrices } from "@/lib/live-tick-hub";
-import { computePaperPortfolioStats } from "@/lib/paper-wallet";
+import {
+  buildSafePoolPricesByMint,
+  computePaperPortfolioStats,
+  sanitizePositionPoolAddress,
+} from "@/lib/paper-wallet";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 
 export interface DemoAccountButtonProps {
@@ -43,23 +47,27 @@ export function DemoAccountButton({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
+  const poolsByAddress = useMemo(
+    () => new Map(pools.map((p) => [p.address, p])),
+    [pools]
+  );
+
   const heldEntries = useMemo(
     () =>
       Object.values(paperWallet.positions).map((pos) => ({
         mint: pos.mint,
-        poolAddress: pos.poolAddress,
+        poolAddress: sanitizePositionPoolAddress(
+          pos.mint,
+          pos.poolAddress,
+          poolsByAddress
+        ),
       })),
-    [paperWallet.positions]
+    [paperWallet.positions, poolsByAddress]
   );
   const liveTickPrices = useLiveMintPrices(heldEntries);
 
   const livePricesByMint = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const p of pools) {
-      if (p.baseMint && Number.isFinite(p.priceUsd) && p.priceUsd > 0 && !map[p.baseMint]) {
-        map[p.baseMint] = p.priceUsd;
-      }
-    }
+    const map = buildSafePoolPricesByMint(pools);
     for (const [mint, price] of Object.entries(liveTickPrices)) {
       if (Number.isFinite(price) && price > 0) {
         map[mint] = price;

@@ -42,6 +42,13 @@ const AGGREGATE_BREAKDOWN_LABEL_RE =
   /(?:^|[\s(])(?:lp\s*ròng|lãi\/?lỗ\s*ròng|kết\s*quả\s*ròng|ròng|tổng\s*cộng|tổng\s*(?:giá\s*trị|lãi|lỗ|vốn|pnl)|net\s*(?:pnl|profit|equity|value|return|lp|carry|yield)|total\s*(?:value|pnl|equity|return|lp))(?:$|[\s):])/i;
 const AGGREGATE_BREAKDOWN_FORMULA_RE =
   /^(?:lpNetPnl|netPnl|netProfit|netEquity|lpTotal|totalValue|totalEquity|lpVsHodl|hedgedValueUsd|exitValueUsd)/i;
+const STABLE_STEP_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USD"]);
+const STEP_TOKEN_QTY_VAR_RE =
+  /(?:qty|quantity|tokens?|units?|sol(?:Qty|Sold|ToSell|Amount|Units?|Tokens?)|(?:tp\d*|sell|buy|stake|trim)[a-zA-Z0-9_]*Sol\b)/i;
+const STEP_USD_NOTIONAL_RE =
+  /(?:usd|dollar|notional|capital|equity|budget|value|val\b|cost|proceeds|borrow|debt|collateralUsd|legUsd|allocUsd)/i;
+const STEP_PRICE_MULT_RE =
+  /(?:\*\s*(?:[a-zA-Z0-9_]*(?:price|spotPrice|tp\d*Price|slPrice|entryPrice|exitPrice|targetPrice|simPrice|avgPrice|markPrice)|tp\d+)\b|\b(?:[a-zA-Z0-9_]*(?:price|spotPrice|tp\d*Price|slPrice|entryPrice|exitPrice|targetPrice|simPrice|avgPrice|markPrice)|tp\d+)\s*\*)/i;
 
 type ExtendedStepFundingSource = "wallet" | "prior-step" | "borrowed" | "lp-prep";
 
@@ -1205,17 +1212,20 @@ function detectExecutionStepsInvariantIssues(
     }
   }
 
-  // 2. Self-transfer & LP range validity checks at defaults
+  // 2. Self-transfer, Kamino supply-vs-borrow, token-qty-as-USD unit guard & LP range validity checks at defaults
   const evalById = new Map(defaultEval.executionSteps.map((s) => [s.id, s]));
   const specById = new Map(
     steps.map((s) => [s.id, s as (typeof steps)[number] & ExtendedExecutionStepFields]),
   );
+  const spotPrice = marketCtx.spotPrice > 0 ? marketCtx.spotPrice : 100;
   for (const step of steps) {
     const evStep = evalById.get(step.id);
     if (!evStep) continue;
+    const inSymUpper = step.inputSymbol.trim().toUpperCase();
+    const outSymUpper = step.outputSymbol.trim().toUpperCase();
     if (
       (step.action === "swap" || step.action === "stake" || step.action === "borrow") &&
-      step.inputSymbol.trim().toUpperCase() === step.outputSymbol.trim().toUpperCase()
+      inSymUpper === outSymUpper
     ) {
       const hint =
         step.action === "swap"
@@ -1226,6 +1236,42 @@ function detectExecutionStepsInvariantIssues(
       issues.push(
         `Execution step '${step.id}' (${step.action}) uses identical token '${step.inputSymbol} → ${step.outputSymbol}' — ${hint}`,
       );
+    }
+    if (
+      step.protocol === "kamino" &&
+      step.action === "borrow" &&
+      STABLE_STEP_SYMBOLS.has(inSymUpper)
+    ) {
+      issues.push(
+        `Execution step '${step.id}' uses protocol:"kamino", action:"borrow" with stablecoin input '${step.inputSymbol}' — use action:"supply" for Kamino lending/earn deposits (reserve action:"borrow" for volatile collateral → debt)`,
+      );
+    }
+    const isNonStableSingleInput =
+      !STABLE_STEP_SYMBOLS.has(inSymUpper) &&
+      !step.inputSymbol.includes("+") &&
+      !step.inputSymbol.includes("/");
+    if (evStep.active && isNonStableSingleInput && step.action !== "lp") {
+      const formulaLooksLikeTokenQty =
+        STEP_TOKEN_QTY_VAR_RE.test(step.amountFormula) &&
+        !STEP_USD_NOTIONAL_RE.test(step.amountFormula) &&
+        !STEP_PRICE_MULT_RE.test(step.amountFormula);
+      const valueEqualsTokenQty =
+        evStep.tokenAmountUi !== undefined &&
+        evStep.tokenAmountUi > 0 &&
+        evStep.amountUsd > 0 &&
+        Math.abs(spotPrice - 1) > 0.15 &&
+        Math.abs(evStep.amountUsd - evStep.tokenAmountUi) /
+          Math.max(evStep.tokenAmountUi, 1) <=
+          0.05;
+      if (formulaLooksLikeTokenQty) {
+        issues.push(
+          `Execution step '${step.id}' unit mismatch: amountFormula ('${step.amountFormula}') evaluates native ${step.inputSymbol} token quantity without multiplying by a price var — put token qty in tokenAmountFormula and multiply by price in amountFormula`,
+        );
+      } else if (valueEqualsTokenQty) {
+        issues.push(
+          `Execution step '${step.id}' unit mismatch: amountUsd ($${evStep.amountUsd.toFixed(2)}) equals tokenAmountUi (${evStep.tokenAmountUi} ${step.inputSymbol}) on non-stable asset — multiply token quantity by price in amountFormula`,
+        );
+      }
     }
     if (step.action === "lp" && evStep.active) {
       if (
@@ -1301,9 +1347,10 @@ function detectExecutionStepsInvariantIssues(
   }
 
   // 4. Bucketed Capital Conservation (supports both unleveraged allocations & chained borrow pipelines)
+  // Kamino supply/withdraw/repay is unleveraged lending, NOT borrow leverage.
   const hasLeverage =
     spec.inputs.some((i) => /leverage|borrow|ltv/i.test(i.key)) ||
-    steps.some((s) => s.action === "borrow" || s.protocol === "kamino");
+    steps.some((s) => s.action === "borrow");
 
   const capKey = [
     "initialCollateralUsd",
@@ -1451,9 +1498,7 @@ function detectBorrowedEquityDoubleCountIssues(
   const issues: string[] = [];
   const hasBorrowOrLeverage =
     spec.inputs.some((i) => /leverage|borrow|ltv/i.test(i.key)) ||
-    (spec.executionSteps?.some(
-      (s) => s.action === "borrow" || s.protocol === "kamino",
-    ) ?? false);
+    (spec.executionSteps?.some((s) => s.action === "borrow") ?? false);
   if (!hasBorrowOrLeverage) return issues;
 
   // Evaluate at 0% price shock so spot price PnL = 0 and IL = 0; any net profit at 0% shock
@@ -1568,6 +1613,198 @@ function detectBorrowedEquityDoubleCountIssues(
     issues.push(
       `Borrowed-equity double-count at 0% shock (${holdDays}d): netPnl ($${netPnlUsd.toFixed(0)}) exceeds plausible carry ceiling ($${carryCeiling.toFixed(0)} = max(20% equity, lpFees+stakingYield+$50)) — verify totalDebtUsd is subtracted from netEquityUsd and borrowed USDC is never added as free profit`,
     );
+  }
+
+  return issues;
+}
+
+export function detectTakeProfitPiecewiseCapIssues(
+  spec: GenUiAppSpec,
+  marketCtx: Record<string, number>,
+  defaultEval: EvaluatedGenUiApp,
+): string[] {
+  const issues: string[] = [];
+  const spotPrice = marketCtx.spotPrice > 0 ? marketCtx.spotPrice : 100;
+
+  // 1. Detect tiered Take-Profit levels (tp1, tp2, ...) across inputs & computed vars
+  const inputByKey = new Map(spec.inputs.map((inp) => [inp.key, inp]));
+  const tierPrices = new Map<string, number>();
+
+  for (const [key, val] of Object.entries(defaultEval.scope)) {
+    if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) continue;
+    // Skip sell-share / quantity / weight / amount vars
+    if (/(?:share|weight|sell|sold|portion|alloc|qty|size|amount|usd|pnl|profit|proceeds|gain_?usd|value)/i.test(key)) {
+      continue;
+    }
+    const tierMatch =
+      /^(?:tp|take_?profit|tier)_?([1-4])(?:_?(price|target|pct|percent|gain|move|upside))?$/i.exec(
+        key,
+      ) ??
+      /^target_?price_?([1-4])$/i.exec(key);
+    if (!tierMatch) continue;
+
+    const tierIdx = tierMatch[1];
+    const suffix = (tierMatch[2] ?? "").toLowerCase();
+    const inp = inputByKey.get(key);
+    const isPct =
+      suffix === "pct" ||
+      suffix === "percent" ||
+      suffix === "gain" ||
+      suffix === "move" ||
+      suffix === "upside" ||
+      Boolean(inp?.unit && inp.unit.includes("%"));
+
+    if (isPct) {
+      if (val > 1 && val <= 500) {
+        const tpPrice = spotPrice * (1 + val / 100);
+        if (!tierPrices.has(tierIdx)) tierPrices.set(tierIdx, tpPrice);
+      }
+    } else if (val > spotPrice * 1.01) {
+      tierPrices.set(tierIdx, val);
+    }
+  }
+
+  if (tierPrices.size < 2) return issues;
+
+  // 2. Skip if strategy intentionally holds an active moonbag / unsold remainder
+  const moonbagInput = spec.inputs.find((inp) =>
+    /moonbag|runner|hold_?rem|keep_?rem|unsold/i.test(`${inp.key} ${inp.label}`),
+  );
+  if (moonbagInput && moonbagInput.defaultValue > 1) return issues;
+  const specNarrative = `${spec.badge} ${spec.subtitle} ${spec.notes ?? ""}`;
+  if (!moonbagInput && /moonbag|runner|gi[uữ]\s*l[aạ]i\s*\d+%/i.test(specNarrative)) {
+    return issues;
+  }
+
+  const sellShareInputs = spec.inputs.filter((inp) =>
+    /^(?:tp_?[1-4]_?(?:sell|share|weight|portion|alloc|pct_?sold|size_?pct)|sell_?pct_?[1-4]|tranche_?[1-4]_?(?:sell|pct)|tier_?[1-4]_?(?:sell|share|weight))$/i.test(
+      inp.key,
+    ),
+  );
+  if (sellShareInputs.length >= 2) {
+    const sellSum = sellShareInputs.reduce((acc, inp) => acc + inp.defaultValue, 0);
+    if (sellSum > 0 && sellSum < 95) {
+      return issues;
+    }
+  }
+
+  const tpMaxPrice = Math.max(...tierPrices.values());
+  if (!Number.isFinite(tpMaxPrice) || tpMaxPrice <= spotPrice * 1.02) {
+    return issues;
+  }
+
+  const benchmarkRe =
+    /hodl|spot\s*only|unhedged|lump|benchmark|hold\s*100|gi[uữ]\s*(?:th[aẳ]ng|100)|kh[oô]ng\s*ch[oố]t/i;
+
+  const inferAxisMode = (
+    axisVar: string,
+    axisFmt?: GenUiValueFormat,
+  ): "price" | "ratio" | "pct" => {
+    if (/ratio|mult/i.test(axisVar)) return "ratio";
+    if (
+      axisFmt === "price" ||
+      (/price/i.test(axisVar) && !/pct|percent|shock|change/i.test(axisVar))
+    ) {
+      return "price";
+    }
+    return "pct";
+  };
+
+  const priceToAxisVal = (price: number, mode: "price" | "ratio" | "pct"): number => {
+    if (mode === "price") return price;
+    if (mode === "ratio") return price / spotPrice;
+    return ((price - spotPrice) / spotPrice) * 100;
+  };
+
+  const axisValToPrice = (axisVal: number, mode: "price" | "ratio" | "pct"): number => {
+    if (mode === "price") return axisVal;
+    if (mode === "ratio") return spotPrice * axisVal;
+    return spotPrice * (1 + axisVal / 100);
+  };
+
+  const evalFormulaAtPrice = (
+    axisVar: string,
+    mode: "price" | "ratio" | "pct",
+    formula: string,
+    targetPrice: number,
+  ): number | null => {
+    const axisVal = priceToAxisVal(targetPrice, mode);
+    const computedAtPt = evalComputedAtSweep(spec, marketCtx, axisVar, axisVal);
+    const ptScope: Record<string, number> = {
+      ...marketCtx,
+      ...defaultEval.values,
+      [axisVar]: axisVal,
+      ...computedAtPt,
+    };
+    const r = evaluateSafeFormula(formula, ptScope);
+    return r.ok && Number.isFinite(r.value) ? r.value : null;
+  };
+
+  const p0 = spotPrice;
+  const pMid = tpMaxPrice;
+  const p1 = tpMaxPrice * 1.25;
+  const p2 = tpMaxPrice * 1.6;
+
+  // 3. Check charts sweeping well above tpMaxPrice
+  for (const w of spec.widgets) {
+    if (w.type !== "chart") continue;
+    if (!/price|shock|change|ratio|move|delta|target|exit/i.test(w.xVar)) continue;
+    const mode = inferAxisMode(w.xVar, w.xFormat);
+    const xMaxRes = w.xMaxFormula
+      ? evaluateSafeFormula(w.xMaxFormula, defaultEval.scope)
+      : { ok: true, value: w.xMax ?? 100 };
+    if (!xMaxRes.ok || !Number.isFinite(xMaxRes.value)) continue;
+    const maxSweptPrice = axisValToPrice(xMaxRes.value, mode);
+    if (maxSweptPrice <= tpMaxPrice * 1.08) continue;
+
+    for (const s of w.series) {
+      if (benchmarkRe.test(`${s.key} ${s.label} ${s.formula}`)) continue;
+      const v0 = evalFormulaAtPrice(w.xVar, mode, s.formula, p0);
+      const vMid = evalFormulaAtPrice(w.xVar, mode, s.formula, pMid);
+      const v1 = evalFormulaAtPrice(w.xVar, mode, s.formula, p1);
+      const v2 = evalFormulaAtPrice(w.xVar, mode, s.formula, p2);
+      if (v0 === null || vMid === null || v1 === null || v2 === null) continue;
+
+      const slopeBelow = (vMid - v0) / Math.max(pMid - p0, 1e-6);
+      const slopeAbove = (v2 - v1) / Math.max(p2 - p1, 1e-6);
+      if (slopeBelow > 1e-6 && slopeAbove > 1e-6 && slopeAbove / slopeBelow >= 0.85) {
+        issues.push(
+          `Tiered Take-Profit cap missing in chart '${w.title}.${s.key}': above max TP ($${tpMaxPrice.toFixed(2)}), payoff slope remains ${Math.round((slopeAbove / slopeBelow) * 100)}% of linear unhedged HODL — use piecewise if(simPrice < tp1Price, ..., if(simPrice < tp2Price, ..., cappedTpValue))`,
+        );
+        return issues;
+      }
+    }
+  }
+
+  // 4. Also check scenario-tables sweeping well above tpMaxPrice
+  for (const w of spec.widgets) {
+    if (w.type !== "scenario-table" || w.rowValues.length < 2) continue;
+    if (!/price|shock|change|ratio|move|delta|target|exit/i.test(w.rowVar)) continue;
+    const mode = inferAxisMode(w.rowVar, w.rowLabelFormat);
+    const maxRowPrice = Math.max(...w.rowValues.map((rv) => axisValToPrice(rv, mode)));
+    if (maxRowPrice <= tpMaxPrice * 1.08) continue;
+
+    for (const col of w.columns) {
+      if (col.format === "price") continue;
+      if (benchmarkRe.test(`${col.label} ${col.formula}`)) continue;
+      if (!/pnl|profit|l[aã]i|value|gi[aá]\s*tr[iị]|roi|return/i.test(`${col.label} ${col.formula}`)) {
+        continue;
+      }
+      const v0 = evalFormulaAtPrice(w.rowVar, mode, col.formula, p0);
+      const vMid = evalFormulaAtPrice(w.rowVar, mode, col.formula, pMid);
+      const v1 = evalFormulaAtPrice(w.rowVar, mode, col.formula, p1);
+      const v2 = evalFormulaAtPrice(w.rowVar, mode, col.formula, p2);
+      if (v0 === null || vMid === null || v1 === null || v2 === null) continue;
+
+      const slopeBelow = (vMid - v0) / Math.max(pMid - p0, 1e-6);
+      const slopeAbove = (v2 - v1) / Math.max(p2 - p1, 1e-6);
+      if (slopeBelow > 1e-6 && slopeAbove > 1e-6 && slopeAbove / slopeBelow >= 0.85) {
+        issues.push(
+          `Tiered Take-Profit cap missing in table '${w.title}.${col.label}': above max TP ($${tpMaxPrice.toFixed(2)}), payoff slope remains ${Math.round((slopeAbove / slopeBelow) * 100)}% of linear unhedged HODL — use piecewise if(simPrice < tp1Price, ..., if(simPrice < tp2Price, ..., cappedTpValue))`,
+        );
+        return issues;
+      }
+    }
   }
 
   return issues;
@@ -1909,6 +2146,12 @@ export function verifyGenUiSpecMath(
   if (execStepIssues.length > 0) {
     failedChecks.add(5);
     issues.push(...execStepIssues.slice(0, 4));
+  }
+
+  const tpCapIssues = detectTakeProfitPiecewiseCapIssues(spec, marketCtx, defaultEval);
+  if (tpCapIssues.length > 0) {
+    failedChecks.add(5);
+    issues.push(...tpCapIssues.slice(0, 2));
   }
 
   const dedupedIssues = Array.from(new Set(issues)).slice(0, 10);

@@ -123,6 +123,85 @@ function gaugeFillClass(tone: GenUiTone): string {
   }
 }
 
+const EN_MONTH_TO_VI: Readonly<Record<string, string>> = {
+  jan: "Th1",
+  feb: "Th2",
+  mar: "Th3",
+  apr: "Th4",
+  may: "Th5",
+  jun: "Th6",
+  jul: "Th7",
+  aug: "Th8",
+  sep: "Th9",
+  oct: "Th10",
+  nov: "Th11",
+  dec: "Th12",
+};
+
+const VI_MONTH_INDEX_TO_EN = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+function localizeBacktestDateLabel(raw: string, locale: "vi" | "en"): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+  const enMatch =
+    /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b(.*)$/i.exec(trimmed);
+  if (enMatch) {
+    if (locale === "vi") {
+      const viMon = EN_MONTH_TO_VI[enMatch[1].toLowerCase()];
+      if (viMon) {
+        const rest = enMatch[2].trim().replace(/^0/, "");
+        return rest ? `${rest} ${viMon}` : viMon;
+      }
+    }
+    return trimmed;
+  }
+  const isoMatch = /^\d{4}-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (isoMatch) {
+    const mIdx = Number(isoMatch[1]) - 1;
+    const day = Number(isoMatch[2]);
+    if (mIdx >= 0 && mIdx < 12 && day >= 1 && day <= 31) {
+      return locale === "vi"
+        ? `${day} Th${mIdx + 1}`
+        : `${VI_MONTH_INDEX_TO_EN[mIdx]} ${day}`;
+    }
+  }
+  return trimmed;
+}
+
+function resolveSecondaryRefStyle(rawColor?: string): {
+  stroke: string;
+  barClass: string;
+  textClass: string;
+} {
+  const key = (rawColor ?? "emerald").trim().toLowerCase();
+  if (key === "rose" || key === "red") {
+    return { stroke: COLOR_HEX.rose, barClass: COLOR_BAR_CLASS.rose, textClass: "text-down" };
+  }
+  if (key === "amber" || key === "yellow" || key === "orange") {
+    return { stroke: COLOR_HEX.amber, barClass: COLOR_BAR_CLASS.amber, textClass: "text-amber-400" };
+  }
+  if (key === "sky" || key === "blue" || key === "cyan") {
+    return { stroke: COLOR_HEX.sky, barClass: COLOR_BAR_CLASS.sky, textClass: "text-accent" };
+  }
+  if (key.startsWith("#")) {
+    return { stroke: rawColor!, barClass: COLOR_BAR_CLASS.emerald, textClass: "text-up" };
+  }
+  return { stroke: COLOR_HEX.emerald, barClass: COLOR_BAR_CLASS.emerald, textClass: "text-up" };
+}
+
 function formatDisplayValue(value: number, format: GenUiValueFormat): string {
   if (format === "price" && Number.isFinite(value) && value > 0 && value < 0.01) {
     return formatTokenPrice(value);
@@ -671,7 +750,7 @@ function AlertBanner({
 
   return (
     <div
-      className={`flex items-start gap-2 border-b border-border px-3.5 ${compact ? "py-1.5" : "py-2"} ${styles}`}
+      className={`flex items-start gap-2 border-b border-border px-3.5 py-1.5 ${styles}`}
     >
       <Icon className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${iconTone}`} aria-hidden="true" />
       <div className="min-w-0 flex-1">
@@ -790,6 +869,18 @@ function ExpandedChartWidgetView({
     Number.isFinite(chart.referenceX) &&
     chart.referenceX >= chart.xMin &&
     chart.referenceX <= chart.xMax;
+  const hasSecondaryRef =
+    chart.secondaryReferenceX !== undefined &&
+    Number.isFinite(chart.secondaryReferenceX) &&
+    chart.secondaryReferenceX >= chart.xMin &&
+    chart.secondaryReferenceX <= chart.xMax;
+  const isStopLossRef = Boolean(
+    hasRef &&
+      /cắt\s*lỗ|\bstop\b/i.test(chart.referenceXLabel ?? "")
+  );
+  const primaryRefStroke = isStopLossRef ? COLOR_HEX.rose : "#71717a";
+  const primaryRefLabelFill = isStopLossRef ? COLOR_HEX.rose : "#c9c4cc";
+  const secondaryRefStyle = resolveSecondaryRefStyle(chart.secondaryReferenceColor);
   const activeBand =
     chart.xFormat === "price" &&
     rangeBounds &&
@@ -902,7 +993,7 @@ function ExpandedChartWidgetView({
 
   return (
     <div className="flex h-full flex-col bg-surface-1">
-      <div className="flex min-h-[34px] flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3.5 py-1.5">
+      <div className="flex min-h-[30px] flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3.5 py-1">
         <div className="text-xs font-semibold text-zinc-100">{chart.title}</div>
         <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
           {chart.series.map((s) => (
@@ -917,18 +1008,38 @@ function ExpandedChartWidgetView({
             </span>
           ))}
           {hasRef && chart.referenceXLabel && (
-            <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+            <span
+              className={`inline-flex items-center gap-1 font-mono text-[11px] tabular-nums ${
+                isStopLossRef ? "text-down" : "text-zinc-400"
+              }`}
+            >
+              {isStopLossRef && (
+                <span className="h-[2px] w-2 rounded-full bg-down" aria-hidden="true" />
+              )}
               {chart.referenceXLabel === "Mức sốc"
                 ? "Kịch bản"
                 : chart.referenceXLabel}{" "}
               {formatDisplayValue(chart.referenceX!, chart.xFormat)}
             </span>
           )}
+          {hasSecondaryRef && chart.secondaryReferenceXLabel && (
+            <span
+              data-testid="chart-secondary-ref-pill"
+              className={`inline-flex items-center gap-1 font-mono text-[11px] tabular-nums ${secondaryRefStyle.textClass}`}
+            >
+              <span
+                className={`h-[2px] w-2 rounded-full ${secondaryRefStyle.barClass}`}
+                aria-hidden="true"
+              />
+              {chart.secondaryReferenceXLabel}{" "}
+              {formatDisplayValue(chart.secondaryReferenceX!, chart.xFormat)}
+            </span>
+          )}
         </div>
       </div>
 
-      <div className="min-h-[192px] flex-1 px-2.5 py-2">
-        <ResponsiveContainer width="100%" height={192} minWidth={1}>
+      <div className="min-h-[172px] flex-1 px-2.5 py-1.5">
+        <ResponsiveContainer width="100%" height={172} minWidth={1}>
           {chart.chartType === "bar" ? (
             <BarChart
               data={barPoints}
@@ -1015,15 +1126,32 @@ function ExpandedChartWidgetView({
               {hasRef && (
                 <ReferenceLine
                   x={chart.referenceX}
-                  stroke="#71717a"
+                  stroke={primaryRefStroke}
                   strokeDasharray="4 3"
                   label={
                     chart.referenceXLabel
                       ? {
                           value: chart.referenceXLabel,
-                          fill: "#c9c4cc",
+                          fill: primaryRefLabelFill,
                           fontSize: 10.5,
                           position: "insideTopRight",
+                        }
+                      : undefined
+                  }
+                />
+              )}
+              {hasSecondaryRef && (
+                <ReferenceLine
+                  x={chart.secondaryReferenceX}
+                  stroke={secondaryRefStyle.stroke}
+                  strokeDasharray="4 3"
+                  label={
+                    chart.secondaryReferenceXLabel
+                      ? {
+                          value: chart.secondaryReferenceXLabel,
+                          fill: secondaryRefStyle.stroke,
+                          fontSize: 10.5,
+                          position: "insideTopLeft",
                         }
                       : undefined
                   }
@@ -1112,15 +1240,32 @@ function ExpandedChartWidgetView({
               {hasRef && (
                 <ReferenceLine
                   x={chart.referenceX}
-                  stroke="#71717a"
+                  stroke={primaryRefStroke}
                   strokeDasharray="4 3"
                   label={
                     chart.referenceXLabel
                       ? {
                           value: chart.referenceXLabel,
-                          fill: "#c9c4cc",
+                          fill: primaryRefLabelFill,
                           fontSize: 10.5,
                           position: "insideTopRight",
+                        }
+                      : undefined
+                  }
+                />
+              )}
+              {hasSecondaryRef && (
+                <ReferenceLine
+                  x={chart.secondaryReferenceX}
+                  stroke={secondaryRefStyle.stroke}
+                  strokeDasharray="4 3"
+                  label={
+                    chart.secondaryReferenceXLabel
+                      ? {
+                          value: chart.secondaryReferenceXLabel,
+                          fill: secondaryRefStyle.stroke,
+                          fontSize: 10.5,
+                          position: "insideTopLeft",
                         }
                       : undefined
                   }
@@ -1156,10 +1301,10 @@ function ScenarioTableView({
   const displayRows = compact ? table.rows.slice(0, 3) : table.rows.slice(0, 10);
   const isDense = table.columns.length >= 5;
   const cellPad = isDense
-    ? "px-2.5 py-2"
+    ? "px-2.5 py-1.5"
     : table.columns.length >= 4
-      ? "px-3 py-2"
-      : "px-3.5 py-2";
+      ? "px-3 py-1.5"
+      : "px-3.5 py-1.5";
 
   // Precompute max absolute magnitude for signed PnL columns to render inline strength bars (Hearted Design #2)
   const signedColIndices = table.columns
@@ -1169,8 +1314,25 @@ function ScenarioTableView({
     }))
     .filter((c) => c.isSigned)
     .map((c) => c.idx);
-  const strengthBarColSet = new Set<number>(signedColIndices.slice(-2));
-  const colMaxAbs = table.columns.map((_, cIdx) => {
+  const strengthBarColSet = new Set<number>(
+    signedColIndices.length <= 3 ? signedColIndices : signedColIndices.slice(-3)
+  );
+  // Share maxAbs across all bar columns of the same format (e.g. usd_signed)
+  // so inline bar lengths stay faithfully proportional across strategies.
+  const formatSharedMaxAbs = new Map<GenUiValueFormat, number>();
+  table.columns.forEach((col, cIdx) => {
+    if (!strengthBarColSet.has(cIdx)) return;
+    let maxAbs = formatSharedMaxAbs.get(col.format) ?? 0;
+    for (const row of displayRows) {
+      const v = Math.abs(row.cells[cIdx]?.value ?? 0);
+      if (Number.isFinite(v) && v > maxAbs) maxAbs = v;
+    }
+    formatSharedMaxAbs.set(col.format, maxAbs);
+  });
+  const colMaxAbs = table.columns.map((col, cIdx) => {
+    if (strengthBarColSet.has(cIdx)) {
+      return formatSharedMaxAbs.get(col.format) ?? 0;
+    }
     let maxAbs = 0;
     for (const row of displayRows) {
       const v = Math.abs(row.cells[cIdx]?.value ?? 0);
@@ -1188,7 +1350,7 @@ function ScenarioTableView({
           : "overflow-x-clip border-b border-border"
       }`}
     >
-      <div className="flex h-8 items-center justify-between border-b border-border/80 bg-surface-0/70 px-3.5 text-xs font-semibold text-zinc-100">
+      <div className="flex h-7 items-center justify-between border-b border-border/80 bg-surface-0/70 px-3.5 text-xs font-semibold text-zinc-100">
         <span className="truncate">{table.title}</span>
       </div>
       <div
@@ -1323,8 +1485,23 @@ function BreakdownWidgetView({
   );
   const summaryRows = breakdown.items.filter((i) => !componentItems.includes(i));
 
-  const positiveItems = componentItems.filter((i) => i.value > 0);
-  const positiveSum = positiveItems.reduce((acc, i) => acc + i.value, 0);
+  // Ensure primary breakdown slice #1 (e.g. Spot SOL) always uses crisp sky-blue instead of dull grey
+  const resolvedSliceColors: GenUiColor[] = componentItems.map((item) => item.color);
+  if (resolvedSliceColors[0] === "violet") {
+    const otherSkyIdx = resolvedSliceColors.indexOf("sky", 1);
+    resolvedSliceColors[0] = "sky";
+    if (otherSkyIdx !== -1) {
+      const fallbackColor = (["emerald", "amber", "rose", "violet"] as const).find(
+        (c) => !resolvedSliceColors.includes(c)
+      );
+      resolvedSliceColors[otherSkyIdx] = fallbackColor ?? "violet";
+    }
+  }
+
+  const positiveItems = componentItems
+    .map((item, idx) => ({ item, color: resolvedSliceColors[idx] }))
+    .filter((entry) => entry.item.value > 0);
+  const positiveSum = positiveItems.reduce((acc, entry) => acc + entry.item.value, 0);
 
   return (
     <div
@@ -1333,32 +1510,33 @@ function BreakdownWidgetView({
       }`}
     >
       <div
-        className={`flex min-h-[34px] items-center justify-between text-xs font-semibold text-zinc-100 ${
-          compact ? "mb-2" : "border-b border-border/70 px-3.5 py-1.5"
+        className={`flex min-h-[30px] items-center justify-between text-xs font-semibold text-zinc-100 ${
+          compact ? "mb-2" : "border-b border-border/70 px-3.5 py-1"
         }`}
       >
         <span className="truncate">{breakdown.title}</span>
       </div>
 
-      <div className={compact ? "" : "flex flex-1 flex-col justify-between p-3.5"}>
+      <div className={compact ? "" : "flex flex-1 flex-col justify-between px-3.5 py-2.5"}>
         <div>
           <div className="flex h-2 w-full overflow-hidden rounded-[2px] bg-surface-3">
-            {positiveItems.map((item, idx) => {
+            {positiveItems.map(({ item, color }, idx) => {
               const barPct = positiveSum > 0 ? (item.value / positiveSum) * 100 : 0;
               return (
                 <div
                   key={`${item.label}_${idx}`}
                   title={`${item.label}: ${item.formatted} (${barPct.toFixed(1)}%)`}
-                  className={`h-full ${COLOR_BAR_CLASS[item.color]}`}
+                  className={`h-full ${COLOR_BAR_CLASS[color]}`}
                   style={{ width: `${Math.max(barPct, 0)}%` }}
                 />
               );
             })}
           </div>
 
-          <div className="mt-3 divide-y divide-border/60">
+          <div className="mt-2.5 divide-y divide-border/60">
             {componentItems.map((item, idx) => {
               const isDeduction = item.value < 0;
+              const sliceColor = resolvedSliceColors[idx];
               const displayPct =
                 !isDeduction && positiveSum > 0
                   ? `${((item.value / positiveSum) * 100).toFixed(1)}%`
@@ -1366,12 +1544,12 @@ function BreakdownWidgetView({
               return (
                 <div
                   key={`${item.label}_${idx}`}
-                  className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5 py-2 text-[11.5px] first:pt-0 last:pb-0"
+                  className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-1.5 text-[11.5px] first:pt-0 last:pb-0"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <span
                       className={`h-2 w-2 shrink-0 rounded-[2px] ${
-                        isDeduction ? "bg-down" : COLOR_BAR_CLASS[item.color]
+                        isDeduction ? "bg-down" : COLOR_BAR_CLASS[sliceColor]
                       }`}
                     />
                     <span className="min-w-0 leading-snug text-zinc-300">
@@ -1431,7 +1609,7 @@ function HistoricalBacktestWidgetView({
 }: {
   backtest: EvaluatedHistoricalBacktestWidget;
 }) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
   const safeId = backtest.title.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 20) || "bt";
   const inRangeLabel =
     backtest.strategy === "wallet-rebalance"
@@ -1467,6 +1645,14 @@ function HistoricalBacktestWidgetView({
     ).realizedFeesUsd;
     if (typeof direct === "number" && Number.isFinite(direct) && direct > 0.01) {
       return direct;
+    }
+    if (
+      backtest.strategy === "clmm-lp" &&
+      typeof backtest.totalFeesUsd === "number" &&
+      Number.isFinite(backtest.totalFeesUsd) &&
+      backtest.totalFeesUsd > 0.01
+    ) {
+      return backtest.totalFeesUsd;
     }
     if (
       backtest.strategy === "clmm-lp" &&
@@ -1508,9 +1694,9 @@ function HistoricalBacktestWidgetView({
   return (
     <div
       data-testid="genui-historical-backtest"
-      className="shrink-0 border-b border-border bg-surface-1 p-3.5"
+      className="shrink-0 border-b border-border bg-surface-1 px-3.5 py-2.5"
     >
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <TrendingUp className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
           <span className="truncate text-xs font-semibold text-zinc-100">
@@ -1534,8 +1720,8 @@ function HistoricalBacktestWidgetView({
             {backtest.isSyntheticFallback
               ? `${backtest.source} · ${backtest.daysCount}${t(" ngày", "d")}`
               : /coingecko/i.test(backtest.source)
-                ? `CoinGecko · ${backtest.daysCount} ${t("ngày", "d")}`
-                : `${backtest.source} · ${backtest.daysCount} ${t("ngày", "d")}`}
+                ? `CoinGecko · ${backtest.daysCount}${t(" ngày", "d")}`
+                : `${backtest.source} · ${backtest.daysCount}${t(" ngày", "d")}`}
           </span>
         </div>
       </div>
@@ -1544,7 +1730,7 @@ function HistoricalBacktestWidgetView({
         <div
           role="alert"
           data-testid="backtest-synthetic-warning"
-          className="mb-2.5 flex items-start gap-1.5 border-l-2 border-l-amber-400/70 bg-surface-2/80 px-2.5 py-1.5 text-[11px] leading-snug text-zinc-300"
+          className="mb-2 flex items-start gap-1.5 border-l-2 border-l-amber-400/70 bg-surface-2/80 px-2.5 py-1.5 text-[11px] leading-snug text-zinc-300"
         >
           <AlertTriangle
             className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400"
@@ -1560,8 +1746,8 @@ function HistoricalBacktestWidgetView({
       )}
 
       {/* 4 90-Day Historical (or Synthetic Fallback) Metrics — flat hairline strip */}
-      <div className="mb-3 grid grid-cols-2 divide-y divide-border border border-border bg-surface-0/60 @xl:grid-cols-4 @xl:divide-x @xl:divide-y-0">
-        <div className="px-3 py-2">
+      <div className="mb-2 grid grid-cols-2 divide-y divide-border border border-border bg-surface-0/60 @xl:grid-cols-4 @xl:divide-x @xl:divide-y-0">
+        <div className="px-3 py-1.5">
           <div className="truncate text-[10.5px] text-zinc-400">{inRangeLabel}</div>
           <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-zinc-100">
             {backtest.inRangePct.toFixed(1)}%
@@ -1571,11 +1757,17 @@ function HistoricalBacktestWidgetView({
           </div>
         </div>
 
-        <div className="px-3 py-2">
+        <div className="px-3 py-1.5">
           <div className="truncate text-[10.5px] text-zinc-400">
             {backtest.isSyntheticFallback
-              ? t("Lợi nhuận 90d (mô phỏng)", "90d Net Return (Synthetic)")
-              : t("Lợi nhuận ròng 90d thật", "Real 90d Net Return")}
+              ? t(
+                  `Lợi nhuận ${backtest.daysCount} ngày (mô phỏng)`,
+                  `${backtest.daysCount}d Net Return (Synthetic)`
+                )
+              : t(
+                  `Lợi nhuận ròng ${backtest.daysCount} ngày`,
+                  `Real ${backtest.daysCount}d Net Return`
+                )}
           </div>
           <div className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${netTone}`}>
             {formatGenUiValue(backtest.netReturnUsd, "usd_signed")}
@@ -1587,14 +1779,18 @@ function HistoricalBacktestWidgetView({
                 data-testid="backtest-realized-fees"
                 className="font-medium text-up"
               >
-                · {t(`Phí ${backtest.daysCount}d:`, `${backtest.daysCount}d Fees:`)}{" "}
+                ·{" "}
+                {t(
+                  `Phí ${backtest.daysCount} ngày:`,
+                  `${backtest.daysCount}d Fees:`
+                )}{" "}
                 +{formatGenUiValue(realizedFeesUsd, "usd")}
               </span>
             )}
           </div>
         </div>
 
-        <div className="px-3 py-2">
+        <div className="px-3 py-1.5">
           <div className="truncate text-[10.5px] text-zinc-400">
             {t("Max Drawdown lịch sử", "Historical Max DD")}
           </div>
@@ -1609,7 +1805,7 @@ function HistoricalBacktestWidgetView({
           </div>
         </div>
 
-        <div className="px-3 py-2">
+        <div className="px-3 py-1.5">
           <div className="truncate text-[10.5px] text-zinc-400">
             {backtest.strategy === "wallet-rebalance"
               ? t("Hơn ví cũ (+/- $)", "vs Original (+/- $)")
@@ -1625,8 +1821,8 @@ function HistoricalBacktestWidgetView({
       </div>
 
       {/* Real Daily Equity Comparison Chart */}
-      <div className="h-[195px] w-full min-w-0">
-        <ResponsiveContainer width="100%" height={195} minWidth={1}>
+      <div className="h-[172px] w-full min-w-0">
+        <ResponsiveContainer width="100%" height={172} minWidth={1}>
           <AreaChart
             data={backtest.points}
             margin={{ top: 6, right: 18, left: 4, bottom: 2 }}
@@ -1648,6 +1844,9 @@ function HistoricalBacktestWidgetView({
               axisLine={{ stroke: "#23232a" }}
               tickLine={false}
               minTickGap={36}
+              tickFormatter={(v: string) =>
+                localizeBacktestDateLabel(String(v ?? ""), locale)
+              }
             />
             <YAxis
               tick={{ fill: "#71717a", fontSize: 11 }}
@@ -1675,7 +1874,7 @@ function HistoricalBacktestWidgetView({
                   pt?.price !== undefined
                     ? ` · ${backtest.symbol} ${formatDisplayValue(pt.price, "price")}`
                     : "";
-                return `${String(label ?? "")}${pxStr}`;
+                return `${localizeBacktestDateLabel(String(label ?? ""), locale)}${pxStr}`;
               }}
             />
             <Area
@@ -1706,11 +1905,13 @@ function HistoricalBacktestWidgetView({
 
 function StrategyCardsWidgetView({
   widget,
+  targetSymbol,
   onApplyAmountToSwap,
   onOpenExecutionFlow,
 }: {
   widget: EvaluatedStrategyCardsWidget;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string) => void;
+  targetSymbol?: string;
+  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
   onOpenExecutionFlow?: () => void;
 }) {
   const { t } = useLanguage();
@@ -1719,7 +1920,7 @@ function StrategyCardsWidgetView({
   return (
     <div
       data-testid="genui-strategy-cards"
-      className="border-b border-border bg-surface-1 p-3.5"
+      className="shrink-0 border-b border-border bg-surface-1 px-3.5 py-2.5"
     >
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-zinc-100">{widget.title}</span>
@@ -1858,9 +2059,12 @@ function StrategyCardsWidgetView({
                       e.stopPropagation();
                       if (opt.swapAmountUsd < 1) return;
                       setSelectedId(opt.id);
+                      const cardSymbol =
+                        opt.poolsSummary.split("/")[0]?.trim() || targetSymbol;
                       onApplyAmountToSwap(
                         Math.round(opt.swapAmountUsd),
-                        opt.targetPoolAddress
+                        opt.targetPoolAddress,
+                        cardSymbol
                       );
                     }}
                     className={`inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
@@ -1872,8 +2076,11 @@ function StrategyCardsWidgetView({
                     <ArrowRightLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span className="truncate font-mono tabular-nums">
                       {opt.swapAmountUsd < 1
-                        ? t("Giữ $0 Swap", "$0 Swap")
-                        : `Swap ${formatGenUiValue(opt.swapAmountUsd, "usd")}`}
+                        ? t("Giữ $0", "$0 Swap")
+                        : t(
+                            `Đổi ${formatGenUiValue(opt.swapAmountUsd, "usd")}`,
+                            `Swap ${formatGenUiValue(opt.swapAmountUsd, "usd")}`
+                          )}
                     </span>
                   </button>
                 )}
@@ -2040,11 +2247,16 @@ export function MathVerifiedPopoverBadge({
     : "border-amber-400/35 bg-amber-400/10 text-amber-300 hover:border-amber-400/55 hover:bg-amber-400/15";
 
   const pillLabel = isSemanticMismatch
-    ? t("⚠ Chưa khớp đủ đề bài", "⚠ Spec Mismatch")
-    : isMathVerified && isSemanticPartial && audit
+    ? semantic
       ? t(
-          `⚠ Khớp một phần (${audit.checksPassed}/${audit.checksTotal})`,
-          `⚠ Partial Match (${audit.checksPassed}/${audit.checksTotal})`
+          `⚠ Chưa khớp đề bài (${semantic.checksPassed}/${semantic.checksTotal})`,
+          `⚠ Spec Mismatch (${semantic.checksPassed}/${semantic.checksTotal})`
+        )
+      : t("⚠ Chưa khớp đủ đề bài", "⚠ Spec Mismatch")
+    : isMathVerified && isSemanticPartial && semantic
+      ? t(
+          `⚠ Khớp một phần (${semantic.checksPassed}/${semantic.checksTotal})`,
+          `⚠ Partial Match (${semantic.checksPassed}/${semantic.checksTotal})`
         )
       : t("Cảnh báo công thức", "Formula Notice");
 
@@ -2604,10 +2816,25 @@ export function DynamicGenUiRenderer({
       inp.unit === "%"
     ) {
       const paxgTarget =
+        evaluated.computed.balGoldCapitalUsd ??
         evaluated.computed.paxgTargetUsd ??
         evaluated.computed.goldAfterUsd ??
         null;
+      const totalGoldPct =
+        evaluated.computed.balGoldWeightPct ??
+        (typeof paxgTarget === "number" &&
+        Number.isFinite(paxgTarget) &&
+        activeCapitalVal !== null &&
+        activeCapitalVal > 0
+          ? (paxgTarget / activeCapitalVal) * 100
+          : null);
       if (typeof paxgTarget === "number" && Number.isFinite(paxgTarget)) {
+        if (typeof totalGoldPct === "number" && Number.isFinite(totalGoldPct)) {
+          return t(
+            `≈ ${Math.round(totalGoldPct)}% tổng vốn (${formatGenUiValue(paxgTarget, "usd")})`,
+            `≈ ${Math.round(totalGoldPct)}% of total (${formatGenUiValue(paxgTarget, "usd")})`
+          );
+        }
         return `≈ ${formatGenUiValue(paxgTarget, "usd")}`;
       }
       return null;
@@ -2660,7 +2887,7 @@ export function DynamicGenUiRenderer({
               return (
                 <div
                   key={kpi.label}
-                  className={`flex min-w-0 flex-col justify-between px-3.5 py-2 ${
+                  className={`flex min-w-0 flex-col justify-between px-3.5 py-1.5 ${
                     isTrailingOrphanIn2Col ? "col-span-2 @[720px]:col-span-1" : ""
                   }`}
                 >
@@ -2668,7 +2895,7 @@ export function DynamicGenUiRenderer({
                     {kpi.label}
                   </div>
                   <div
-                    className={`mt-1 break-words font-mono leading-tight font-semibold tabular-nums ${
+                    className={`mt-0.5 break-words font-mono leading-tight font-semibold tabular-nums ${
                       isHero ? "text-base @[560px]:text-lg" : "text-sm"
                     } ${toneTextClass(kpi.tone)}`}
                   >
@@ -2689,7 +2916,7 @@ export function DynamicGenUiRenderer({
 
     if (widget.type === "gauge") {
       return (
-        <div key={`${keyPrefix}_gauge_${idx}`} className="shrink-0 border-b border-border px-3.5 py-2">
+        <div key={`${keyPrefix}_gauge_${idx}`} className="shrink-0 border-b border-border px-3.5 py-1.5">
           <GaugeWidgetView gauge={widget} compact />
         </div>
       );
@@ -2737,16 +2964,13 @@ export function DynamicGenUiRenderer({
 
     if (widget.type === "strategy-cards") {
       return (
-        <div
+        <StrategyCardsWidgetView
           key={`${keyPrefix}_strategies_${idx}`}
-          className="shrink-0 border-b border-border p-3.5"
-        >
-          <StrategyCardsWidgetView
-            widget={widget}
-            onApplyAmountToSwap={onApplyAmountToSwap}
-            onOpenExecutionFlow={onOpenExecutionFlow}
-          />
-        </div>
+          widget={widget}
+          targetSymbol={spec.swapTargetSymbol ?? pool?.baseSymbol}
+          onApplyAmountToSwap={onApplyAmountToSwap}
+          onOpenExecutionFlow={onOpenExecutionFlow}
+        />
       );
     }
 

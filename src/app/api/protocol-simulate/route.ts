@@ -695,6 +695,33 @@ function buildHighImpactWarning(
   return { warningVi: null, warningEn: null };
 }
 
+function formatSimulatedInputText(params: {
+  inputMint: string;
+  inSymbol: string;
+  amountUsd: number;
+  simInAmountUi: number | null;
+  inputAmountUi?: number;
+}): string {
+  const { inputMint, inSymbol, amountUsd, simInAmountUi, inputAmountUi } = params;
+  if (USD_PEGGED_INPUT_MINTS.has(inputMint)) {
+    return `$${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol}`;
+  }
+  const qty =
+    typeof inputAmountUi === "number" &&
+    Number.isFinite(inputAmountUi) &&
+    inputAmountUi > 0
+      ? inputAmountUi
+      : typeof simInAmountUi === "number" &&
+          Number.isFinite(simInAmountUi) &&
+          simInAmountUi > 0
+        ? simInAmountUi
+        : null;
+  if (qty !== null) {
+    return `${qty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${inSymbol}`;
+  }
+  return `~$${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol}`;
+}
+
 export async function POST(request: NextRequest) {
   const startedAt = Date.now();
 
@@ -749,6 +776,13 @@ export async function POST(request: NextRequest) {
     rawInputAmountUi <= 1_000_000_000
       ? rawInputAmountUi
       : undefined;
+  const rawActionKind =
+    typeof rawBody === "object" &&
+    rawBody !== null &&
+    "actionKind" in rawBody &&
+    typeof (rawBody as Record<string, unknown>).actionKind === "string"
+      ? ((rawBody as Record<string, unknown>).actionKind as string).trim()
+      : "";
 
   const data = parsed.data;
   const {
@@ -1033,6 +1067,13 @@ export async function POST(request: NextRequest) {
           ? `${sim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol}`
           : outSymbol;
       const inSymbol = KNOWN_MINT_SYMBOLS[inputMint] ?? "TOKEN";
+      const inDisplayText = formatSimulatedInputText({
+        inputMint,
+        inSymbol,
+        amountUsd,
+        simInAmountUi: sim.inAmountUi,
+        inputAmountUi,
+      });
       const impactSuffix =
         sim.priceImpactPct !== null ? ` · trượt giá ${sim.priceImpactPct.toFixed(2)}%` : "";
       const impactSuffixEn =
@@ -1064,10 +1105,10 @@ export async function POST(request: NextRequest) {
         verifiedProgramId: PROTOCOL_PROGRAM_IDS.jupiter.programId,
         verifiedProgramName: PROTOCOL_PROGRAM_IDS.jupiter.label,
         summaryVi: effectiveOk
-          ? `✓ Đã xác thực tuyến Jupiter ($${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}${impactSuffix}).`
+          ? `✓ Đã xác thực tuyến Jupiter (${inDisplayText} → ~${outText}${impactSuffix}).`
           : `Mô phỏng Jupiter gặp cảnh báo/lỗi trên Solana Mainnet.`,
         summaryEn: effectiveOk
-          ? `✓ Jupiter route verified ($${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}${impactSuffixEn}).`
+          ? `✓ Jupiter route verified (${inDisplayText} → ~${outText}${impactSuffixEn}).`
           : `Jupiter simulation flagged an on-chain error or warning.`,
         warningVi,
         warningEn,
@@ -1289,6 +1330,13 @@ export async function POST(request: NextRequest) {
           ? `${sim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${targetSymbol}`
           : targetSymbol;
       const inSymbol = KNOWN_MINT_SYMBOLS[inputMint] ?? "USDC";
+      const jitoInText = formatSimulatedInputText({
+        inputMint,
+        inSymbol,
+        amountUsd,
+        simInAmountUi: sim.inAmountUi,
+        inputAmountUi,
+      });
 
       const jitoDryRunNote =
         !sim.ok &&
@@ -1314,6 +1362,7 @@ export async function POST(request: NextRequest) {
         slot: sim.slot ?? programCheck.slot,
         unitsConsumed: sim.unitsConsumed,
         priceImpactPct: sim.priceImpactPct,
+        inAmountUi: sim.inAmountUi,
         outAmountUi: sim.outAmountUi,
         outSymbol: targetSymbol,
         routeLabels: sim.routeLabels,
@@ -1331,8 +1380,8 @@ export async function POST(request: NextRequest) {
         logs: jitoLogs,
         verifiedProgramId: PROTOCOL_PROGRAM_IDS.jito.programId,
         verifiedProgramName: PROTOCOL_PROGRAM_IDS.jito.label,
-        summaryVi: `Xác minh program Jito Stake Pool (getAccountInfo) + mô phỏng swap Jupiter Mainnet: $${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}.`,
-        summaryEn: `Verified Jito Stake Pool program (getAccountInfo) + Jupiter swap dry-run: $${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol} → ~${outText}.`,
+        summaryVi: `Xác minh program Jito Stake Pool (getAccountInfo) + mô phỏng swap Jupiter Mainnet: ${jitoInText} → ~${outText}.`,
+        summaryEn: `Verified Jito Stake Pool program (getAccountInfo) + Jupiter swap dry-run: ${jitoInText} → ~${outText}.`,
         warningVi,
         warningEn,
         deepLinkUrl: deepLink.url,
@@ -1351,8 +1400,27 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     }
 
-    // 5. KAMINO LEND (KLend Program Executable Verify + Optional Collateral Swap Sim only when swapping from USDC)
-    const shouldSimCollateralSwap = inputMint === USDC_MINT && outputMint !== USDC_MINT;
+    // 5. KAMINO LEND (KLend Program Executable Verify + Optional Collateral Swap Sim only when swapping from USDC into a real collateral mint)
+    const explicitOutSym = data.outputSymbol?.trim() ?? "";
+    const isKaminoVaultSymbol =
+      /^k(?:usdc|usdt|sol|pyusd|jitosol|msol|usds)$/i.test(explicitOutSym) ||
+      /\b(?:vault|earn|supply|lend)\b/i.test(explicitOutSym);
+    const isKaminoSupply =
+      rawActionKind === "kamino-supply" ||
+      (isKaminoVaultSymbol && USD_PEGGED_INPUT_MINTS.has(inputMint)) ||
+      (Boolean(explicitOutSym) &&
+        !data.outputMint &&
+        USD_PEGGED_INPUT_MINTS.has(inputMint));
+    const isKaminoRepay = rawActionKind === "kamino-repay";
+    const isKaminoWithdraw = rawActionKind === "lp-withdraw";
+    const shouldSimCollateralSwap =
+      !isKaminoSupply &&
+      !isKaminoRepay &&
+      !isKaminoWithdraw &&
+      !isKaminoVaultSymbol &&
+      !USD_PEGGED_INPUT_MINTS.has(outputMint) &&
+      inputMint === USDC_MINT &&
+      outputMint !== USDC_MINT;
     const [kaminoCheck, collateralSim] = await Promise.all([
       verifySolanaAccountOnChain(PROTOCOL_PROGRAM_IDS.kamino.programId),
       shouldSimCollateralSwap
@@ -1397,8 +1465,19 @@ export async function POST(request: NextRequest) {
           : null);
 
     const isBorrowFromCollateral =
-      inputMint !== USDC_MINT && outputMint === USDC_MINT;
+      !isKaminoSupply &&
+      !isKaminoRepay &&
+      !isKaminoWithdraw &&
+      inputMint !== USDC_MINT &&
+      outputMint === USDC_MINT;
     const collateralInSymbol = KNOWN_MINT_SYMBOLS[inputMint] ?? "SOL";
+    const kaminoInDisplay = formatSimulatedInputText({
+      inputMint,
+      inSymbol: KNOWN_MINT_SYMBOLS[inputMint] ?? (USD_PEGGED_INPUT_MINTS.has(inputMint) ? "USDC" : "SOL"),
+      amountUsd,
+      simInAmountUi: null,
+      inputAmountUi,
+    });
     const outText =
       collateralSim?.outAmountUi !== null &&
       collateralSim?.outAmountUi !== undefined
@@ -1430,16 +1509,28 @@ export async function POST(request: NextRequest) {
       logs: collateralSim?.logs ?? [],
       verifiedProgramId: PROTOCOL_PROGRAM_IDS.kamino.programId,
       verifiedProgramName: PROTOCOL_PROGRAM_IDS.kamino.label,
-      summaryVi: shouldSimCollateralSwap
-        ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) + mô phỏng swap nhánh thế chấp ~${outText} (chưa gọi CPI deposit/borrow trực tiếp).`
-        : isBorrowFromCollateral
-          ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho lệnh thế chấp ${collateralInSymbol} & vay ~${outText} (sẵn sàng mở Kamino Lend).`
-          : `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho nhánh nạp thế chấp ~${outText} (sẵn sàng mở Kamino Lend).`,
-      summaryEn: shouldSimCollateralSwap
-        ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) + collateral swap dry-run ~${outText} (deposit/borrow CPI not executed).`
-        : isBorrowFromCollateral
-          ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ${collateralInSymbol} collateral & ~${outText} borrow leg (ready on Kamino Lend).`
-          : `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ~${outText} collateral deposit leg (ready on Kamino Lend).`,
+      summaryVi: isKaminoSupply
+        ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho lệnh gửi sinh lời ${kaminoInDisplay} (sẵn sàng mở Kamino Lend).`
+        : isKaminoRepay
+          ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho lệnh trả nợ ${kaminoInDisplay} (sẵn sàng mở Kamino Lend).`
+          : isKaminoWithdraw
+            ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho lệnh rút ${kaminoInDisplay} (sẵn sàng mở Kamino Lend).`
+            : shouldSimCollateralSwap
+              ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) + mô phỏng swap nhánh thế chấp ~${outText} (chưa gọi CPI deposit/borrow trực tiếp).`
+              : isBorrowFromCollateral
+                ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho lệnh thế chấp ${collateralInSymbol} & vay ~${outText} (sẵn sàng mở Kamino Lend).`
+                : `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho nhánh nạp thế chấp ~${outText} (sẵn sàng mở Kamino Lend).`,
+      summaryEn: isKaminoSupply
+        ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ${kaminoInDisplay} supply deposit (ready on Kamino Lend).`
+        : isKaminoRepay
+          ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ${kaminoInDisplay} debt repayment (ready on Kamino Lend).`
+          : isKaminoWithdraw
+            ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ${kaminoInDisplay} withdrawal (ready on Kamino Lend).`
+            : shouldSimCollateralSwap
+              ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) + collateral swap dry-run ~${outText} (deposit/borrow CPI not executed).`
+              : isBorrowFromCollateral
+                ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ${collateralInSymbol} collateral & ~${outText} borrow leg (ready on Kamino Lend).`
+                : `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ~${outText} collateral deposit leg (ready on Kamino Lend).`,
       warningVi,
       warningEn,
       deepLinkUrl: deepLink.url,

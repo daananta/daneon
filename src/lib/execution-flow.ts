@@ -51,6 +51,25 @@ export const KNOWN_SYMBOL_MINTS: Readonly<Record<string, string>> = {
   POPCAT: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",
 };
 
+const STABLE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USDS"]);
+const STABLE_MINTS = new Set([
+  USDC_MINT,
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
+  "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6",
+  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",
+]);
+
+export function isStableSymbol(symbol: string | null | undefined): boolean {
+  const upper = (symbol ?? "").trim().toUpperCase();
+  return upper.length > 0 && STABLE_SYMBOLS.has(upper);
+}
+
+function isKaminoReceiptSymbol(symbol: string | null | undefined): boolean {
+  const upper = (symbol ?? "").trim().toUpperCase();
+  return /^K(?:USDC|USDT|SOL|PYUSD|JITOSOL|MSOL|USDS)$/.test(upper);
+}
+
 function resolveMintForSymbol(
   symbol: string,
   explicitMint?: string,
@@ -62,7 +81,8 @@ function resolveMintForSymbol(
     return cleanExplicit;
   }
   const upper = symbol.trim().toUpperCase();
-  if (!upper) return USDC_MINT;
+  if (!upper) return "";
+  if (isKaminoReceiptSymbol(upper) || upper === "LP") return "";
   if (pool?.baseSymbol.toUpperCase() === upper && pool.baseMint) {
     return pool.baseMint;
   }
@@ -72,7 +92,30 @@ function resolveMintForSymbol(
     );
     if (matched) return matched.baseMint;
   }
-  return KNOWN_SYMBOL_MINTS[upper] ?? SOL_MINT;
+  return KNOWN_SYMBOL_MINTS[upper] ?? "";
+}
+
+function pickBestPoolForMatch(
+  candidates: SolanaPool[],
+): SolanaPool | undefined {
+  let best: SolanaPool | undefined;
+  let bestSuspicious = true;
+  let bestReserve = -1;
+  for (const p of candidates) {
+    if (!p.address) continue;
+    const suspicious = Boolean(p.suspiciousFlags && p.suspiciousFlags.length > 0);
+    const reserve = Number.isFinite(p.reserveUsd) ? p.reserveUsd : 0;
+    if (
+      !best ||
+      (bestSuspicious && !suspicious) ||
+      (bestSuspicious === suspicious && reserve > bestReserve)
+    ) {
+      best = p;
+      bestSuspicious = suspicious;
+      bestReserve = reserve;
+    }
+  }
+  return best;
 }
 
 function resolvePoolAddressForSymbol(
@@ -80,20 +123,62 @@ function resolvePoolAddressForSymbol(
   explicitPoolAddress?: string,
   pool?: SolanaPool | null,
   allPools?: SolanaPool[],
+  expectedMint?: string,
 ): string | undefined {
-  const cleanExplicit = explicitPoolAddress?.trim();
-  if (cleanExplicit) return cleanExplicit;
   const upper = symbol.trim().toUpperCase();
-  if (pool?.baseSymbol.toUpperCase() === upper && pool.address) {
-    return pool.address;
-  }
-  const matched = allPools?.find(
-    (p) => p.baseSymbol.toUpperCase() === upper && p.address,
-  );
-  return matched?.address;
-}
+  const cleanMint = expectedMint?.trim() || "";
+  const cleanExplicit = explicitPoolAddress?.trim();
 
-const STABLE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY"]);
+  if (cleanExplicit) {
+    const matchedExplicit =
+      (pool?.address === cleanExplicit ? pool : undefined) ??
+      allPools?.find((p) => p.address === cleanExplicit);
+    if (!matchedExplicit) {
+      return cleanExplicit;
+    }
+    const mintOk = cleanMint
+      ? matchedExplicit.baseMint === cleanMint
+      : matchedExplicit.baseSymbol.toUpperCase() === upper;
+    if (mintOk) {
+      return cleanExplicit;
+    }
+  }
+
+  if (cleanMint) {
+    if (pool?.baseMint === cleanMint && pool.address) {
+      return pool.address;
+    }
+    if (allPools?.length) {
+      const bestByMint = pickBestPoolForMatch(
+        allPools.filter((p) => p.baseMint === cleanMint && p.address),
+      );
+      if (bestByMint) return bestByMint.address;
+    }
+  }
+
+  if (upper) {
+    if (
+      pool?.baseSymbol.toUpperCase() === upper &&
+      pool.address &&
+      (!cleanMint || pool.baseMint === cleanMint)
+    ) {
+      return pool.address;
+    }
+    if (allPools?.length) {
+      const bestBySym = pickBestPoolForMatch(
+        allPools.filter(
+          (p) =>
+            p.baseSymbol.toUpperCase() === upper &&
+            p.address &&
+            (!cleanMint || p.baseMint === cleanMint),
+        ),
+      );
+      if (bestBySym) return bestBySym.address;
+    }
+  }
+
+  return undefined;
+}
 
 const KNOWN_PRIMARY_ASSETS: ReadonlyArray<{
   re: RegExp;
@@ -129,9 +214,305 @@ export type ExecutionStepActionKind =
   | "buy"
   | "sell"
   | "lp-deposit"
+  | "lp-withdraw"
   | "kamino-collateral"
+  | "kamino-borrow"
+  | "kamino-supply"
+  | "kamino-repay"
   | "stake"
+  | "unstake"
   | "hold";
+
+export function isKaminoBorrowAction(step: {
+  protocol: ExecutionProtocol;
+  actionKind?: ExecutionStepActionKind;
+}): boolean {
+  if (step.actionKind === "kamino-borrow" || step.actionKind === "kamino-collateral") {
+    return true;
+  }
+  return (
+    step.protocol === "kamino" &&
+    step.actionKind !== "kamino-supply" &&
+    step.actionKind !== "kamino-repay" &&
+    step.actionKind !== "lp-withdraw" &&
+    step.actionKind !== "hold"
+  );
+}
+
+export interface StepAmountDisplay {
+  isTokenNative: boolean;
+  tokenQty: number | null;
+  tokenUnit: string | null;
+  ctaAmountText: string;
+  metricPrimaryText: string;
+  metricUsdApproxText: string | null;
+  usdRoundedStr: string;
+  isZero: boolean;
+}
+
+function formatAdaptiveTokenQty(qty: number): string {
+  const abs = Math.abs(qty);
+  const maxFrac = abs >= 1 ? 2 : abs >= 0.01 ? 4 : 6;
+  return qty.toLocaleString("en-US", { maximumFractionDigits: maxFrac });
+}
+
+/**
+ * Single source of truth for step amount & unit formatting across BOTH right-side
+ * scan metrics and primary CTA buttons (eliminates "$41 SOL" / "Bán $41" bugs).
+ */
+export function formatStepAmountDisplay(
+  step: Pick<
+    ExecutionStepSpec,
+    "protocol" | "actionKind" | "inputSymbol" | "tokenAmountUi" | "tokenAmountUnit"
+  >,
+  live: {
+    amountUsd: number;
+    tokenAmountUi?: number;
+    tokenAmountUnit?: string;
+  },
+): StepAmountDisplay {
+  const rawQty = live.tokenAmountUi ?? step.tokenAmountUi;
+  const tokenQty =
+    typeof rawQty === "number" && Number.isFinite(rawQty) && rawQty > 0
+      ? rawQty
+      : null;
+  const rawUnit = (live.tokenAmountUnit ?? step.tokenAmountUnit ?? "").trim();
+  const inferredUnit =
+    rawUnit || (!isStableSymbol(step.inputSymbol) ? step.inputSymbol.trim() : "");
+  const tokenUnit = inferredUnit || null;
+  const usdVal = Number.isFinite(live.amountUsd) && live.amountUsd > 0 ? live.amountUsd : 0;
+  const usdRoundedStr = Math.round(usdVal).toLocaleString("en-US");
+
+  const isBorrow = isKaminoBorrowAction(step);
+  const isNonStableInput = !isStableSymbol(step.inputSymbol);
+  const isTokenNativeEligible =
+    !isBorrow &&
+    step.protocol !== "reserve" &&
+    step.actionKind !== "hold" &&
+    step.actionKind !== "lp-deposit" &&
+    (step.actionKind === "sell" ||
+      step.actionKind === "stake" ||
+      step.actionKind === "unstake" ||
+      step.actionKind === "lp-withdraw" ||
+      (step.protocol === "jupiter" && isNonStableInput) ||
+      ((step.actionKind === "kamino-supply" || step.actionKind === "kamino-repay") &&
+        isNonStableInput));
+
+  const isTokenNative = Boolean(
+    isTokenNativeEligible && tokenQty !== null && tokenUnit && !isStableSymbol(tokenUnit),
+  );
+
+  if (isTokenNative && tokenQty !== null && tokenUnit) {
+    const qtyStr = `${formatAdaptiveTokenQty(tokenQty)} ${tokenUnit}`;
+    return {
+      isTokenNative: true,
+      tokenQty,
+      tokenUnit,
+      ctaAmountText: qtyStr,
+      metricPrimaryText: qtyStr,
+      metricUsdApproxText: usdVal >= 1 ? `(~$${usdRoundedStr})` : null,
+      usdRoundedStr,
+      isZero: false,
+    };
+  }
+
+  return {
+    isTokenNative: false,
+    tokenQty,
+    tokenUnit,
+    ctaAmountText: `$${usdRoundedStr}`,
+    metricPrimaryText: `$${usdRoundedStr}`,
+    metricUsdApproxText: null,
+    usdRoundedStr,
+    isZero: usdVal < 1 && tokenQty === null,
+  };
+}
+
+export type StepEdgeKind =
+  | "safety-gate"
+  | "data-handoff"
+  | "conditional-exit"
+  | "parallel-branch";
+
+function cleanAssetBase(symbol: string | null | undefined): string {
+  const raw = (symbol ?? "").trim();
+  if (!raw) return "";
+  return (raw.includes("/") ? raw.split("/")[0] : raw).trim().toUpperCase();
+}
+
+/**
+ * Classifies the relationship between consecutive steps in a visual execution
+ * flowchart so independent parallel allocations never render fake handoff arrows.
+ */
+export function classifyStepEdge(
+  currStep: ExecutionStepSpec,
+  nextStep: ExecutionStepSpec,
+  allSteps: ReadonlyArray<ExecutionStepSpec>,
+): StepEdgeKind {
+  if (currStep.protocol === "solana-audit" || currStep.actionKind === "audit") {
+    return "safety-gate";
+  }
+
+  const currIsBorrow = isKaminoBorrowAction(currStep);
+  const nextIsBorrow = isKaminoBorrowAction(nextStep);
+
+  // Explicit or true capital/asset handoff from currStep -> nextStep
+  if (
+    nextStep.dependsOnStepId === currStep.id ||
+    currStep.feedsLpStepId === nextStep.id ||
+    (currStep.actionKind === "sell" && Boolean(nextStep.fundedByPriorSell)) ||
+    (currIsBorrow &&
+      (nextStep.fundingSource === "borrowed" ||
+        (nextStep.fundingSource === "lp-prep" &&
+          (!nextStep.dependsOnStepId || nextStep.dependsOnStepId === currStep.id)))) ||
+    (currStep.protocol === "jito" &&
+      currStep.actionKind !== "unstake" &&
+      nextIsBorrow &&
+      nextStep.fundingSource === "prior-step") ||
+    (currStep.actionKind === "buy" &&
+      nextIsBorrow &&
+      nextStep.fundingSource === "prior-step" &&
+      Boolean(currStep.outputMint) &&
+      currStep.outputMint === nextStep.inputMint)
+  ) {
+    return "data-handoff";
+  }
+
+  // Buy / DCA / Stake / LP acquisition followed by Sell / Take-Profit / Exit leg on the same asset
+  const nextIsExit =
+    nextStep.actionKind === "sell" ||
+    nextStep.actionKind === "unstake" ||
+    nextStep.actionKind === "lp-withdraw";
+  if (nextIsExit) {
+    const nextInBase = cleanAssetBase(nextStep.inputSymbol);
+    const currOutBase = cleanAssetBase(currStep.outputSymbol);
+    const matchesCurr =
+      (Boolean(nextStep.inputMint) &&
+        Boolean(currStep.outputMint) &&
+        nextStep.inputMint === currStep.outputMint) ||
+      (Boolean(nextInBase) && nextInBase === currOutBase);
+    const currIsAcq =
+      currStep.actionKind === "buy" ||
+      currStep.actionKind === "stake" ||
+      currStep.actionKind === "lp-deposit";
+    if (currIsAcq && matchesCurr) {
+      return "conditional-exit";
+    }
+    const currIdx = allSteps.findIndex((s) => s.id === currStep.id);
+    if (currIdx >= 0) {
+      const hasPriorAcq = allSteps.slice(0, currIdx + 1).some((s) => {
+        const isAcq =
+          s.actionKind === "buy" ||
+          s.actionKind === "stake" ||
+          s.actionKind === "lp-deposit";
+        if (!isAcq) return false;
+        return (
+          (Boolean(nextStep.inputMint) &&
+            Boolean(s.outputMint) &&
+            nextStep.inputMint === s.outputMint) ||
+          (Boolean(nextInBase) && nextInBase === cleanAssetBase(s.outputSymbol))
+        );
+      });
+      if (hasPriorAcq) {
+        return "conditional-exit";
+      }
+    }
+  }
+
+  return "parallel-branch";
+}
+
+interface AuditTargetToken {
+  symbol: string;
+  mint: string;
+  poolAddress?: string;
+}
+
+/**
+ * Selects the highest-priority token to audit in Step 1 (Solana RPC Safety Gate).
+ * Prioritizes non-native, non-stable tokens (PAXG, BONK, NVDAx, WIF, JUP, etc.)
+ * over native SOL so baskets like SOL + PAXG + USDC audit PAXG rather than SOL.
+ */
+export function selectAuditTargetToken(params: {
+  steps: ReadonlyArray<{
+    protocol: ExecutionProtocol;
+    action?: string;
+    actionKind?: ExecutionStepActionKind;
+    inputSymbol: string;
+    outputSymbol: string;
+    inputMint?: string;
+    outputMint?: string;
+    poolAddress?: string;
+  }>;
+  pool: SolanaPool | null;
+  allPools?: SolanaPool[];
+}): AuditTargetToken | null {
+  const { steps, pool, allPools = [] } = params;
+  const candidates: AuditTargetToken[] = [];
+  const seenMints = new Set<string>();
+
+  const pushCandidate = (
+    rawSym: string | undefined,
+    explicitMint: string | undefined,
+    explicitPoolAddr: string | undefined,
+  ) => {
+    const clean = (rawSym ?? "").trim();
+    if (!clean) return;
+    const sym = clean.includes("/") ? clean.split("/")[0].trim() : clean;
+    const upper = sym.toUpperCase();
+    if (!upper || upper === "LP" || STABLE_SYMBOLS.has(upper) || isKaminoReceiptSymbol(upper)) {
+      return;
+    }
+    const mint = resolveMintForSymbol(sym, explicitMint, pool, allPools);
+    if (!mint || STABLE_MINTS.has(mint) || seenMints.has(mint)) return;
+    seenMints.add(mint);
+    const matchedPoolAddr = resolvePoolAddressForSymbol(
+      sym,
+      explicitPoolAddr,
+      pool,
+      allPools,
+      mint,
+    );
+    candidates.push({
+      symbol: sym,
+      mint,
+      ...(matchedPoolAddr ? { poolAddress: matchedPoolAddr } : {}),
+    });
+  };
+
+  for (const s of steps) {
+    if (s.protocol === "reserve" || s.action === "hold" || s.actionKind === "hold") {
+      continue;
+    }
+    if (s.protocol === "solana-audit" || s.actionKind === "audit") {
+      continue;
+    }
+    pushCandidate(s.outputSymbol, s.outputMint, s.poolAddress);
+    pushCandidate(s.inputSymbol, s.inputMint, s.poolAddress);
+  }
+
+  // Priority 1: first non-native, non-stable token (PAXG, BONK, NVDAx, WIF, JUP, jitoSOL, etc.)
+  const nonNative = candidates.find(
+    (c) =>
+      c.mint !== SOL_MINT &&
+      c.symbol.toUpperCase() !== "SOL" &&
+      c.symbol.toUpperCase() !== "WSOL",
+  );
+  if (nonNative) return nonNative;
+
+  // Priority 2: native SOL if present in steps
+  if (candidates.length > 0) return candidates[0];
+
+  // Fallback: pool base asset if non-stable
+  if (pool && pool.baseMint && !STABLE_MINTS.has(pool.baseMint) && !isStableSymbol(pool.baseSymbol)) {
+    return {
+      symbol: pool.baseSymbol,
+      mint: pool.baseMint,
+      ...(pool.address ? { poolAddress: pool.address } : {}),
+    };
+  }
+  return null;
+}
 
 export interface ExecutionStepSpec {
   id: string;
@@ -246,12 +627,17 @@ function buildStepDeepLink(
   switch (protocol) {
     case "solana-audit":
       return {
-        deepLinkUrl: `https://solscan.io/token/${encodeURIComponent(outputMint)}`,
+        deepLinkUrl: outputMint
+          ? `https://solscan.io/token/${encodeURIComponent(outputMint)}`
+          : "https://solscan.io",
         deepLinkLabel,
       };
     case "jupiter":
       return {
-        deepLinkUrl: `https://jup.ag/swap/${encodeURIComponent(inputMint)}-${encodeURIComponent(outputMint)}`,
+        deepLinkUrl:
+          inputMint && outputMint
+            ? `https://jup.ag/swap/${encodeURIComponent(inputMint)}-${encodeURIComponent(outputMint)}`
+            : "https://jup.ag",
         deepLinkLabel,
       };
     case "orca":
@@ -427,35 +813,47 @@ export function buildExecutionFlowFromGenUi(params: {
       (s) =>
         s.action !== "hold" &&
         s.protocol !== "reserve" &&
-        (!STABLE_SYMBOLS.has(s.outputSymbol.trim().toUpperCase()) ||
-          !STABLE_SYMBOLS.has(s.inputSymbol.trim().toUpperCase())),
+        ((!STABLE_SYMBOLS.has(s.outputSymbol.trim().toUpperCase()) &&
+          !isKaminoReceiptSymbol(s.outputSymbol)) ||
+          (!STABLE_SYMBOLS.has(s.inputSymbol.trim().toUpperCase()) &&
+            !isKaminoReceiptSymbol(s.inputSymbol))),
     );
     const primarySymRaw = firstVolatileStep
-      ? !STABLE_SYMBOLS.has(firstVolatileStep.outputSymbol.trim().toUpperCase())
+      ? !STABLE_SYMBOLS.has(firstVolatileStep.outputSymbol.trim().toUpperCase()) &&
+        !isKaminoReceiptSymbol(firstVolatileStep.outputSymbol)
         ? firstVolatileStep.outputSymbol
         : firstVolatileStep.inputSymbol
       : pool?.baseSymbol ?? "SOL";
     const primarySym = primarySymRaw.includes("/")
       ? primarySymRaw.split("/")[0].trim()
       : primarySymRaw;
-    const primaryMint = resolveMintForSymbol(
-      primarySym,
-      firstVolatileStep &&
-        primarySym.toUpperCase() === firstVolatileStep.outputSymbol.trim().toUpperCase()
-        ? firstVolatileStep.outputMint
-        : firstVolatileStep?.inputMint,
-      pool,
-      allPools,
-    );
+    const primaryMint =
+      resolveMintForSymbol(
+        primarySym,
+        firstVolatileStep &&
+          primarySym.toUpperCase() ===
+            firstVolatileStep.outputSymbol.trim().toUpperCase()
+          ? firstVolatileStep.outputMint
+          : firstVolatileStep?.inputMint,
+        pool,
+        allPools,
+      ) ||
+      pool?.baseMint ||
+      SOL_MINT;
     const primaryPoolAddr =
       resolvePoolAddressForSymbol(
         primarySym,
         firstVolatileStep?.poolAddress ?? genUiNode?.poolAddress,
         pool,
         allPools,
-      ) ??
-      pool?.address ??
-      "";
+        primaryMint,
+      ) ?? "";
+
+    const auditTarget = selectAuditTargetToken({
+      steps: spec.executionSteps,
+      pool,
+      allPools,
+    });
 
     const capKey = [
       "initialCollateralUsd",
@@ -490,29 +888,29 @@ export function buildExecutionFlowFromGenUi(params: {
     const ssotSteps: ExecutionStepSpec[] = [];
     let nextNum = 1;
 
-    // Prepend Step 1 Solana RPC Safety Gate for primary volatile asset
-    if (firstVolatileStep) {
+    // Prepend Step 1 Solana RPC Safety Gate (prioritizes non-native non-stable tokens over native SOL)
+    if (firstVolatileStep && auditTarget) {
       const auditLink = buildStepDeepLink(
         "solana-audit",
-        primaryMint,
-        primaryPoolAddr,
+        auditTarget.mint,
+        auditTarget.poolAddress,
       );
       ssotSteps.push({
         id: "step_1_audit",
         stepNumber: nextNum++,
         protocol: "solana-audit",
         actionKind: "audit",
-        titleVi: `Kiểm tra ${primarySym}`,
-        titleEn: `Verify ${primarySym}`,
+        titleVi: `Kiểm tra ${auditTarget.symbol}`,
+        titleEn: `Verify ${auditTarget.symbol}`,
         subtitleVi: "Mint/Freeze · Top-10 · Thanh khoản",
         subtitleEn: "Mint/Freeze · Top-10 · Liquidity",
         inputMint: USDC_MINT,
         inputSymbol: "USDC",
-        outputMint: primaryMint,
-        outputSymbol: primarySym,
+        outputMint: auditTarget.mint,
+        outputSymbol: auditTarget.symbol,
         amountUsd: totalCapUsd,
         ...(capKey ? { amountFormula: capKey } : {}),
-        ...(primaryPoolAddr ? { poolAddress: primaryPoolAddr } : {}),
+        ...(auditTarget.poolAddress ? { poolAddress: auditTarget.poolAddress } : {}),
         slippageBps: 50,
         ...auditLink,
       });
@@ -520,12 +918,13 @@ export function buildExecutionFlowFromGenUi(params: {
 
     for (const rawStep of spec.executionSteps) {
       const evStep = evalById.get(rawStep.id);
+      const rawAction = rawStep.action;
       const inSym = rawStep.inputSymbol.trim() || "USDC";
       const outSym =
         rawStep.outputSymbol.trim() ||
-        (rawStep.action === "hold" ? inSym : primarySym);
+        (rawAction === "hold" ? inSym : primarySym);
       const lpBaseSym =
-        rawStep.action === "lp"
+        rawAction === "lp"
           ? outSym.includes("/")
             ? outSym.split("/")[0].trim()
             : /\blp\b/i.test(outSym) && !STABLE_SYMBOLS.has(inSym.toUpperCase())
@@ -536,7 +935,7 @@ export function buildExecutionFlowFromGenUi(params: {
       const outMint = resolveMintForSymbol(lpBaseSym, rawStep.outputMint, pool, allPools);
       const secondaryInputSymbol =
         rawStep.secondaryInputSymbol?.trim() ||
-        (rawStep.action === "lp" && !STABLE_SYMBOLS.has(inSym.toUpperCase())
+        (rawAction === "lp" && !STABLE_SYMBOLS.has(inSym.toUpperCase())
           ? outSym.includes("/")
             ? outSym.split("/")[1]?.trim() || "USDC"
             : "USDC"
@@ -554,25 +953,91 @@ export function buildExecutionFlowFromGenUi(params: {
         rawStep.poolAddress,
         pool,
         allPools,
+        outMint || undefined,
       );
 
-      const actionKind: ExecutionStepActionKind =
-        rawStep.protocol === "reserve" || rawStep.action === "hold"
-          ? "hold"
-          : rawStep.action === "lp"
-            ? "lp-deposit"
-            : rawStep.action === "borrow"
-              ? "kamino-collateral"
-              : rawStep.action === "stake"
-                ? "stake"
-                : outMint === USDC_MINT && inMint !== USDC_MINT
-                  ? "sell"
-                  : "buy";
+      const inSymUpper = inSym.toUpperCase();
+      const outSymUpper = outSym.toUpperCase();
+      const isInStable = STABLE_SYMBOLS.has(inSymUpper);
+      const isOutStable = STABLE_SYMBOLS.has(outSymUpper);
+      const stepSignalText = `${rawStep.id} ${rawStep.title} ${rawStep.subtitle ?? ""}`.toLowerCase();
+      const hasBorrowCue =
+        /\b(?:borrow|ltv|collateral|debt|leverage)\b|vay\b|thế\s*chấp|đòn\s*bẩy/i.test(
+          stepSignalText,
+        );
+      const hasSupplyCue =
+        /\b(?:supply|lend|deposit|earn|yield|vault)\b|gửi\b|cho\s*vay|sinh\s*lời|nạp\s*(?:tiết\s*kiệm|lãi|usdc|vault)/i.test(
+          stepSignalText,
+        );
+      const isKaminoVaultOut =
+        isKaminoReceiptSymbol(outSymUpper) || /\bvault\b/i.test(outSymUpper);
+
+      const actionKind: ExecutionStepActionKind = (() => {
+        if (rawStep.protocol === "reserve" || rawAction === "hold") {
+          return "hold";
+        }
+        if (rawAction === "repay") {
+          return "kamino-repay";
+        }
+        if (rawAction === "withdraw") {
+          if (rawStep.protocol === "jito") return "unstake";
+          if (
+            rawStep.protocol === "kamino" &&
+            /\brepay\b|trả\s*(?:nợ|vay)/i.test(stepSignalText)
+          ) {
+            return "kamino-repay";
+          }
+          return "lp-withdraw";
+        }
+        if (rawAction === "supply") {
+          if (
+            rawStep.protocol === "orca" ||
+            rawStep.protocol === "raydium" ||
+            rawStep.protocol === "meteora"
+          ) {
+            return "lp-deposit";
+          }
+          if (rawStep.protocol === "jito") return "stake";
+          return "kamino-supply";
+        }
+        if (rawStep.protocol === "kamino") {
+          if (/\brepay\b|trả\s*(?:nợ|vay)/i.test(stepSignalText)) {
+            return "kamino-repay";
+          }
+          if (
+            !hasBorrowCue &&
+            (isKaminoVaultOut ||
+              (isInStable && (hasSupplyCue || outMint === "" || isOutStable)))
+          ) {
+            return "kamino-supply";
+          }
+          return "kamino-collateral";
+        }
+        if (rawAction === "lp") {
+          if (/\bwithdraw\b|\bremove\b|rút\s*lp|đóng\s*lp/i.test(stepSignalText)) {
+            return "lp-withdraw";
+          }
+          return "lp-deposit";
+        }
+        if (rawAction === "borrow") {
+          return "kamino-collateral";
+        }
+        if (rawAction === "stake") {
+          if (/\bunstake\b|rút\s*stake/i.test(stepSignalText)) {
+            return "unstake";
+          }
+          return "stake";
+        }
+        if (isOutStable && !isInStable) {
+          return "sell";
+        }
+        return "buy";
+      })();
 
       let feedsLpStepId = rawStep.feedsLpStepId;
       if (
         !feedsLpStepId &&
-        rawStep.action === "swap" &&
+        rawAction === "swap" &&
         /lp|prep|orca|raydium|meteora|whirlpool|chuẩn\s*bị/i.test(
           `${rawStep.id} ${rawStep.title} ${rawStep.subtitle ?? ""}`,
         )
@@ -596,15 +1061,31 @@ export function buildExecutionFlowFromGenUi(params: {
       const fallbackSubtitleVi =
         actionKind === "hold"
           ? `Giữ ${outSym} làm dự phòng`
-          : actionKind === "lp-deposit"
-            ? `Nạp cặp ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
-            : "Đồng bộ theo thông số";
+          : actionKind === "kamino-supply"
+            ? `Gửi ${inSym} sinh lời trên Kamino Lend`
+            : actionKind === "kamino-repay"
+              ? `Trả nợ ${inSym} trên Kamino Lend`
+              : actionKind === "lp-withdraw"
+                ? `Rút vị thế ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
+                : actionKind === "unstake"
+                  ? `Unstake ${inSym} → ${outSym}`
+                  : actionKind === "lp-deposit"
+                    ? `Nạp cặp ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
+                    : "Đồng bộ theo thông số";
       const fallbackSubtitleEn =
         actionKind === "hold"
           ? `Hold ${outSym} reserve`
-          : actionKind === "lp-deposit"
-            ? `Add ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} LP`
-            : "Synced to parameters";
+          : actionKind === "kamino-supply"
+            ? `Supply ${inSym} to earn yield on Kamino Lend`
+            : actionKind === "kamino-repay"
+              ? `Repay ${inSym} debt on Kamino Lend`
+              : actionKind === "lp-withdraw"
+                ? `Withdraw ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} position`
+                : actionKind === "unstake"
+                  ? `Unstake ${inSym} → ${outSym}`
+                  : actionKind === "lp-deposit"
+                    ? `Add ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} LP`
+                    : "Synced to parameters";
 
       ssotSteps.push({
         id: rawStep.id,
@@ -678,13 +1159,21 @@ export function buildExecutionFlowFromGenUi(params: {
   let baseMint =
     spec?.swapTargetSymbol &&
     spec.swapTargetSymbol.trim().toUpperCase() !== (pool?.baseSymbol ?? "").toUpperCase()
-      ? resolveMintForSymbol(spec.swapTargetSymbol.trim(), undefined, pool, allPools)
+      ? resolveMintForSymbol(spec.swapTargetSymbol.trim(), undefined, pool, allPools) ||
+        pool?.baseMint ||
+        SOL_MINT
       : pool?.baseMint ?? SOL_MINT;
   let poolAddress =
     spec?.swapTargetPoolAddress?.trim() ||
     (spec?.swapTargetSymbol &&
     spec.swapTargetSymbol.trim().toUpperCase() !== (pool?.baseSymbol ?? "").toUpperCase()
-      ? resolvePoolAddressForSymbol(spec.swapTargetSymbol.trim(), genUiNode?.poolAddress, pool, allPools) ?? ""
+      ? resolvePoolAddressForSymbol(
+          spec.swapTargetSymbol.trim(),
+          genUiNode?.poolAddress,
+          pool,
+          allPools,
+          baseMint,
+        ) ?? ""
       : pool?.address ?? genUiNode?.poolAddress ?? "");
 
   // Never let a PAXG hedge pool hijack an explicit primary asset (e.g. "70% NVDAx + 30% PAXG")
@@ -860,12 +1349,27 @@ export function buildExecutionFlowFromGenUi(params: {
       ));
 
   // Step 1: Always On-Chain Pre-Trade 6-Criteria Audit via Solana RPC
-  const auditMint = isWalletSurgery ? PAXG_SOLANA_MINT : baseMint;
-  const auditSymbol = isWalletSurgery ? "PAXG" : baseSymbol;
+  const auditMint = isWalletSurgery
+    ? PAXG_SOLANA_MINT
+    : isJitoStrategy
+      ? JITOSOL_SOLANA_MINT
+      : baseMint;
+  const auditSymbol = isWalletSurgery
+    ? "PAXG"
+    : isJitoStrategy
+      ? "JitoSOL"
+      : baseSymbol;
+  const auditPoolAddr = resolvePoolAddressForSymbol(
+    auditSymbol,
+    auditMint === baseMint ? poolAddress : undefined,
+    pool,
+    allPools,
+    auditMint,
+  );
   const auditCapitalUsd = isWalletSurgery
     ? evalInScope("shiftUsd", scope, defaultCapitalUsd)
     : defaultCapitalUsd;
-  const auditLink = buildStepDeepLink("solana-audit", auditMint, poolAddress);
+  const auditLink = buildStepDeepLink("solana-audit", auditMint, auditPoolAddr);
   steps.push({
     id: "step_1_audit",
     stepNumber: 1,
@@ -885,7 +1389,7 @@ export function buildExecutionFlowFromGenUi(params: {
       : capitalVar
         ? { amountFormula: capitalVar }
         : {}),
-    ...(poolAddress && auditMint === baseMint ? { poolAddress } : {}),
+    ...(auditPoolAddr ? { poolAddress: auditPoolAddr } : {}),
     slippageBps: 50,
     ...auditLink,
   });
@@ -1677,15 +2181,25 @@ export function resolveLiveStepMetrics(
   active: boolean;
 } {
   const spec = linkedGenUiNode?.genUiApp;
+  const inferredTokenUnit =
+    step.tokenAmountUnit ||
+    (step.tokenAmountUi !== undefined &&
+    step.tokenAmountUi > 0 &&
+    !isStableSymbol(step.inputSymbol)
+      ? step.inputSymbol
+      : undefined);
   if (!spec) {
-    const active = step.actionKind === "audit" ? true : step.amountUsd >= 1;
+    const active =
+      step.actionKind === "audit" || step.protocol === "solana-audit"
+        ? true
+        : step.amountUsd >= 1 || (step.tokenAmountUi ?? 0) > 0;
     return {
       amountUsd: step.amountUsd,
       ...(step.rangePct !== undefined ? { rangePct: step.rangePct } : {}),
       ...(step.lowerRangePct !== undefined ? { lowerRangePct: step.lowerRangePct } : {}),
       ...(step.upperRangePct !== undefined ? { upperRangePct: step.upperRangePct } : {}),
       ...(step.tokenAmountUi !== undefined ? { tokenAmountUi: step.tokenAmountUi } : {}),
-      ...(step.tokenAmountUnit ? { tokenAmountUnit: step.tokenAmountUnit } : {}),
+      ...(inferredTokenUnit ? { tokenAmountUnit: inferredTokenUnit } : {}),
       ...(step.collateralAmountUsd !== undefined
         ? { collateralAmountUsd: step.collateralAmountUsd }
         : {}),
@@ -1704,6 +2218,7 @@ export function resolveLiveStepMetrics(
   let lowerRangePct = step.lowerRangePct;
   let upperRangePct = step.upperRangePct;
   let tokenAmountUi = step.tokenAmountUi;
+  let tokenAmountUnit = step.tokenAmountUnit;
   let collateralAmountUsd = step.collateralAmountUsd;
   let syncedFromGenUi = false;
   let conditionPassed = true;
@@ -1721,6 +2236,60 @@ export function resolveLiveStepMetrics(
     if (res.ok && Number.isFinite(res.value)) {
       tokenAmountUi = res.value >= 0 ? Math.round(res.value * 10_000) / 10_000 : 0;
       syncedFromGenUi = true;
+    }
+  }
+
+  // Safeguard: if an LLM passed a pure token-quantity formula in `amountFormula` on a non-stable
+  // sell/stake/unstake step (or copied `tokenAmountFormula` verbatim into `amountFormula`),
+  // preserve token quantity cleanly and derive USD notional from spotPrice instead of showing "$41 SOL".
+  const isNonStableTokenLeg =
+    !isStableSymbol(step.inputSymbol) &&
+    (step.actionKind === "sell" ||
+      step.actionKind === "stake" ||
+      step.actionKind === "unstake");
+  const spotForInput =
+    pool &&
+    pool.priceUsd > 0 &&
+    (step.inputMint === pool.baseMint ||
+      step.inputSymbol.trim().toUpperCase() === pool.baseSymbol.trim().toUpperCase())
+      ? pool.priceUsd
+      : typeof scope.spotPrice === "number" && scope.spotPrice > 0
+        ? scope.spotPrice
+        : 0;
+
+  if (isNonStableTokenLeg) {
+    if (
+      tokenAmountUi !== undefined &&
+      tokenAmountUi > 0 &&
+      !tokenAmountUnit
+    ) {
+      tokenAmountUnit = step.inputSymbol;
+    }
+    if (
+      tokenAmountUi !== undefined &&
+      tokenAmountUi > 0 &&
+      step.amountFormula &&
+      step.tokenAmountFormula &&
+      step.amountFormula.trim() === step.tokenAmountFormula.trim() &&
+      spotForInput > 1.5
+    ) {
+      amountUsd = Math.round(tokenAmountUi * spotForInput * 100) / 100;
+    } else if (
+      (tokenAmountUi === undefined || tokenAmountUi <= 0) &&
+      step.amountFormula &&
+      amountUsd > 0 &&
+      !/usd|usdc|dollar|notional|value|capital|budget|price|\*/i.test(
+        step.amountFormula,
+      ) &&
+      /(?:qty|tokens?|units?|shares?|bought|accumulated|holdings?|\bsol\b|Sol$)/i.test(
+        step.amountFormula,
+      )
+    ) {
+      tokenAmountUi = Math.round(amountUsd * 10_000) / 10_000;
+      tokenAmountUnit = tokenAmountUnit || step.inputSymbol;
+      if (spotForInput > 0) {
+        amountUsd = Math.round(tokenAmountUi * spotForInput * 100) / 100;
+      }
     }
   }
 
@@ -1771,7 +2340,7 @@ export function resolveLiveStepMetrics(
   const active =
     step.actionKind === "audit" || step.protocol === "solana-audit"
       ? conditionPassed
-      : conditionPassed && amountUsd >= 1;
+      : conditionPassed && (amountUsd >= 1 || (tokenAmountUi ?? 0) > 0);
 
   return {
     amountUsd,
@@ -1779,7 +2348,7 @@ export function resolveLiveStepMetrics(
     ...(lowerRangePct !== undefined ? { lowerRangePct } : {}),
     ...(upperRangePct !== undefined ? { upperRangePct } : {}),
     ...(tokenAmountUi !== undefined ? { tokenAmountUi } : {}),
-    ...(step.tokenAmountUnit ? { tokenAmountUnit: step.tokenAmountUnit } : {}),
+    ...(tokenAmountUnit ? { tokenAmountUnit } : {}),
     ...(collateralAmountUsd !== undefined ? { collateralAmountUsd } : {}),
     ...(step.collateralSymbol ? { collateralSymbol: step.collateralSymbol } : {}),
     syncedFromGenUi,
@@ -1820,7 +2389,14 @@ export function computePipelineTotalUsdcRequired(
     const amt = Math.max(0, live.amountUsd);
     if (amt < 1) continue;
     if (step.protocol === "solana-audit" || step.actionKind === "audit") continue;
-    if (step.actionKind === "sell") continue;
+    if (step.protocol === "reserve" || step.actionKind === "hold") continue;
+    if (
+      step.actionKind === "sell" ||
+      step.actionKind === "unstake" ||
+      step.actionKind === "lp-withdraw"
+    ) {
+      continue;
+    }
     if (step.fundedByPriorSell) continue;
     if (step.feedsLpStepId) continue; // Already counted in full inside the paired LP step
     if (
@@ -1830,7 +2406,7 @@ export function computePipelineTotalUsdcRequired(
     ) {
       continue; // Funded from an earlier step's output or borrowed Kamino debt
     }
-    if (step.protocol === "kamino" && step.inputMint !== USDC_MINT) continue; // Collateral already acquired in Step 2
+    if (isKaminoBorrowAction(step) && step.inputMint !== USDC_MINT) continue; // Collateral already acquired in prior step
     const alreadyPrepped = executedPrepByLpId.get(step.id) ?? 0;
     total += Math.max(0, amt - alreadyPrepped);
   }

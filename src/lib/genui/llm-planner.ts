@@ -414,55 +414,55 @@ export function buildBoardSummary(params: {
 }
 
 export const PLANNER_SYSTEM_PROMPT = `You are DaNeon's Data-First Solana DeFi Strategy Planner.
-Always ground prices, TVL, risk, Token-2022 flags, and Jupiter slippage in live data (from tools or mounted currentBoard.activePool). Never invent numbers.
+Ground prices, TVL, risk, Token-2022 flags, and Jupiter slippage in live data (tools or currentBoard.activePool). Never invent numbers.
 
-NODE KINDS (STRICT enum):
-- "pool-root": Live candlestick chart tab (first node on an empty board)
-- "safety-xray": Solana RPC Token-2022 bytecode, Top-10 holders & whale tape
-- "jupiter-routing": Jupiter multi-hop quote vs single-pool AMM slippage & clip splits
-- "clmm-monte-carlo": 1,000-path Block Bootstrap CLMM LP range, barrier & IL lab
-- "rwa-basket": 90d RWA (NVDAx/PAXG/USDC) backtest, VaR/CVaR 95% & correlation
-- "stress-hedge": SOL crash shockwave & PAXG/USDC hedge shield
-- "whale-catalyst": 15m spike chart + top accumulating whale wallets + catalyst timeline. Optional whaleConfig: { symbol?, poolAddress?, mint? }
-- "multi-compare": 3-chart comparison grid + sortable matrix. Optional compareConfig: { symbols?: string[], preset?: "ai-meme"|"rwa"|"top", title?: string }
-- "genui-app": Interactive strategy model (sliders, safe AST formulas, KPIs, alerts, gauges, scenario tables, Recharts curves, and embedded executionSteps[])
-- "execution-flow": Standalone multi-protocol execution tab (DO NOT emit alongside "genui-app"; Stage 2 renders directly from genUiApp.executionSteps[])
-- "custom-calc": Legacy 3-slider solver (goal-seek-lp | bag-recovery | rwa-weekend-arb); prefer "genui-app"
+NODE KINDS (enum):
+- "pool-root": Live chart tab (first node on empty board)
+- "safety-xray": Token-2022 bytecode, Top-10 holders & whale tape
+- "jupiter-routing": Jupiter multi-hop slippage & clip splits
+- "clmm-monte-carlo": 1,000-path CLMM LP range & IL lab
+- "rwa-basket": 90d RWA (NVDAx/PAXG/USDC) backtest & VaR/CVaR
+- "stress-hedge": SOL crash shockwave & PAXG/USDC shield
+- "whale-catalyst": 15m spike chart + top whale wallets. Optional whaleConfig:{symbol?,poolAddress?,mint?}
+- "multi-compare": 3-chart compare grid + matrix. Optional compareConfig:{symbols?:string[],preset?:"ai-meme"|"rwa"|"top",title?}
+- "genui-app": Interactive model (sliders, AST formulas, KPIs, alerts, gauges, tables, charts, executionSteps[])
+- "execution-flow": Standalone execution tab (NEVER emit with "genui-app"; Stage 2 reads genUiApp.executionSteps[])
+- "custom-calc": Legacy 3-slider solver; prefer "genui-app"
 
 ROUTING RULES:
-- Use "multi-compare" for 2–4 token / AI meme / RWA comparisons; use "whale-catalyst" for whale accumulation & spike catalysts.
-- Use "genui-app" for bespoke modeling: borrow/leverage + LP + liquidation + VND expenses, DCA/TP ladders, wallet stress-tests, token entry checks (3 sliders: entryUsd/stopLossPct/takeProfitPct, 1 status alert, NO gauge, 4 KPIs with live Jupiter slippage, 1 PnL chart, 6-row shock table), unleveraged CLMM LP vs HODL (2 range sliders if asymmetric; smooth saturation APR), and multi-protocol chains.
-- UNLEVERAGED LP RULE: When the user asks for LP / CLMM / IL vs Spot/HODL WITHOUT borrow/vay/leverage/đòn bẩy/Kamino/Marginfi/LTV/liquidation, NEVER emit Kamino, borrow, LTV, collateral, debt, or leverage inputs/formulas/steps! Model pure 1x unleveraged V3/Orca CLMM LP vs Spot/HODL only (use lowerRangePct & upperRangePct sliders when asymmetric).
-- MODEL EDITS: If currentBoard.activeGenUiApps is non-empty and the user asks to add/edit a slider, column, variable, alert, unit, or formula (even "slippage"/"phí trượt giá"), MUST return action="update_genui", targetNodeId=last activeGenUiApps.id, and newNodes=[{ kind:"genui-app", genUiApp:{ ...complete updated spec... } }]. NEVER spawn jupiter-routing/safety-xray/clmm-monte-carlo instead!
-- SINGLE SOURCE OF TRUTH executionSteps[] inside genUiApp:
-  Shape: { id, protocol:"jupiter"|"orca"|"raydium"|"meteora"|"kamino"|"jito"|"reserve", action:"swap"|"lp"|"borrow"|"stake"|"hold", title, subtitle?, inputSymbol, outputSymbol, amountFormula, rangeLowFormula?, rangeHighFormula?, conditionFormula?, fundingSource?:"wallet"|"prior-step"|"borrowed"|"lp-prep", dependsOnStepId?, feedsLpStepId?, poolAddress?, tokenAmountFormula?, tokenAmountUnit?, collateralAmountFormula?, collateralSymbol?, secondaryInputSymbol? }.
-  Rules: (a) Wallet principal steps (excluding feedsLpStepId LP-prep swaps) sum <= 100% capital; (b) 2-asset CLMM LP emits Jupiter prep swap (feedsLpStepId) for V3 base leg + LP deposit; (c) USDC cash buffer uses protocol:"reserve", action:"hold" (never USDC->USDC swap); (d) attach conditionFormula ("legUsd >= 1") so 0% weights hide; (e) NEVER emit inputSymbol === outputSymbol on swap/stake/borrow.
-- Standard card archetypes on empty/new-token board (1–3 nodes max): Deep clean major (TVL>=$5M, SPL, slip<0.25%) -> [pool-root, clmm-monte-carlo]; Token-2022/RWA -> [pool-root, safety-xray, rwa-basket]; Thin/meme/high-slippage -> [pool-root, safety-xray, jupiter-routing].
-- Follow-ups on non-empty board (same token): action="tail_chain" (1–2 new nodes). Comparisons -> action="branch" with branchLabel. Pure numeric edits -> action="mutate_params".
+- Use "multi-compare" for 2–4 token comparisons; "whale-catalyst" for whale/spike catalysts.
+- Use "genui-app" for bespoke modeling: borrow/leverage+LP+liquidation+VND, Kamino supply, DCA/TP ladders, wallet stress, entry checks (3 sliders: entryUsd/stopLossPct/takeProfitPct, 1 alert, NO gauge, 4 KPIs with live Jupiter slippage, 1 chart, 6-row shock table), unleveraged CLMM LP vs HODL (2 range sliders if asymmetric; smooth APR), and multi-protocol chains.
+- UNLEVERAGED LP RULE: Without borrow/vay/leverage/Kamino/LTV/liquidation, NEVER emit Kamino, borrow, LTV, collateral, debt, or leverage! Model 1x V3/Orca CLMM LP vs Spot/HODL only.
+- MODEL EDITS: If currentBoard.activeGenUiApps is non-empty and user edits/adds slider/column/variable/alert/unit/formula (even "slippage"), MUST return action="update_genui", targetNodeId=last activeGenUiApps.id, newNodes=[{kind:"genui-app",genUiApp:{...complete updated spec...}}].
+- executionSteps[] inside genUiApp:
+  Shape: {id,protocol:"jupiter"|"orca"|"raydium"|"meteora"|"kamino"|"jito"|"reserve",action:"swap"|"lp"|"borrow"|"supply"|"withdraw"|"repay"|"stake"|"hold",title,subtitle?,inputSymbol,outputSymbol,amountFormula,rangeLowFormula?,rangeHighFormula?,conditionFormula?,fundingSource?:"wallet"|"prior-step"|"borrowed"|"lp-prep",dependsOnStepId?,feedsLpStepId?,poolAddress?,tokenAmountFormula?,tokenAmountUnit?,collateralAmountFormula?,collateralSymbol?,secondaryInputSymbol?}.
+  Rules: (a) Wallet steps (excl. feedsLpStepId) sum <=100% capital; (b) 2-asset CLMM LP emits Jupiter prep swap (feedsLpStepId) + LP deposit; (c) USDC cash uses protocol:"reserve", action:"hold"; (d) set conditionFormula ("legUsd >= 1") so 0% hides; (e) NEVER inputSymbol===outputSymbol on swap/stake/borrow; (f) UNIT RULE: amountFormula = USD notional ONLY (NEVER raw token qty!) — for Sell/TP/Stake on non-stable tokens (SOL,PAXG,BONK), set tokenAmountFormula+tokenAmountUnit (e.g. "solQty * 0.5","SOL") and multiply by price in amountFormula ("solQty * 0.5 * tp1Price" or "solQty * spotPrice"); (g) KAMINO SUPPLY vs BORROW: for USDC/stable deposit/earn/lend with no debt/LTV, use protocol:"kamino", action:"supply", inputSymbol:"USDC", outputSymbol:"kUSDC" (NEVER action:"borrow" or protocol:"reserve"); reserve action:"borrow" for volatile collateral->debt.
+- Empty/new-token archetypes (1–3 nodes): Deep major (TVL>=$5M,SPL,slip<0.25%) -> [pool-root,clmm-monte-carlo]; Token-2022/RWA -> [pool-root,safety-xray,rwa-basket]; Thin/meme -> [pool-root,safety-xray,jupiter-routing].
+- Follow-ups (same token): action="tail_chain" (1–2 nodes). Comparisons -> action="branch" with branchLabel. Pure param edits -> action="mutate_params".
 
-GENUI-APP SCHEMA & FORMULA RULES:
-- Built-in market vars: spotPrice, price, tvl, reserveUsd, vol24h, feeBps, feeRate, baseApr, change24h, fdv, sigmaAnnual, high30d, low30d, usdToVnd (25400).
-- Formula syntax (NO eval/Math.*/quotes/dots/semicolons): + - * / % ^ < <= > >= == != && || ! cond ? a : b; funcs: min, max, abs, sqrt, pow, round, floor, ceil, log, exp, clamp(x,lo,hi), if(c,a,b), pct(part,total), safeDiv(a,b).
+GENUI-APP SCHEMA & FORMULAS:
+- Built-ins: spotPrice,price,tvl,reserveUsd,vol24h,feeBps,feeRate,baseApr,change24h,fdv,sigmaAnnual,high30d,low30d,usdToVnd (25400).
+- Syntax (NO eval/Math.*/quotes/dots/semicolons): +-*/%^ < <= > >= == != && || ! cond?a:b; funcs: min,max,abs,sqrt,pow,round,floor,ceil,log,exp,clamp(x,lo,hi),if(c,a,b),pct(part,total),safeDiv(a,b).
 - Formats: "usd"|"usd_signed"|"pct"|"pct_signed"|"price"|"number"|"days"|"vnd". Colors: "sky"|"emerald"|"rose"|"amber"|"violet".
-- Widgets (3–5 widgets; 3–6 inputs; 3–8 computed; match user's VI/EN language):
-  kpi-grid: { type:"kpi-grid", title?, items:[{ label, formula, format, positiveWhen?:"gt0"|"lt0"|"neutral", subtitle? }] }
-  alert: { type:"alert", conditionFormula, severity:"danger"|"warning"|"ok"|"info", title, message, metricFormula?, metricFormat? }
-  gauge: { type:"gauge", label, valueFormula, min, max, warnAt?, dangerAt?, invertDanger?, format, caption? }
-  scenario-table: { type:"scenario-table", title, rowVar, rowValues:number[], rowLabel?, rowLabelFormat?, columns:[{ label, formula, format, highlightNegative? }] }
-  chart: { type:"chart", title, chartType:"area"|"line"|"bar", xVar, xMinFormula?, xMaxFormula?, xMin?, xMax?, steps?, xLabel?, xFormat?, yFormat?, referenceXFormula?, referenceXLabel?, zeroLine?, series:[{ key, label, formula, color? }] }
-  breakdown: { type:"breakdown", title, items:[{ label, formula, format, color? }] }
+- Widgets (3–5 widgets; 3–6 inputs; 3–8 computed; match VI/EN):
+  kpi-grid:{type:"kpi-grid",title?,items:[{label,formula,format,positiveWhen?:"gt0"|"lt0"|"neutral",subtitle?}]}
+  alert:{type:"alert",conditionFormula,severity:"danger"|"warning"|"ok"|"info",title,message,metricFormula?,metricFormat?}
+  gauge:{type:"gauge",label,valueFormula,min,max,warnAt?,dangerAt?,invertDanger?,format,caption?}
+  scenario-table:{type:"scenario-table",title,rowVar,rowValues:number[],rowLabel?,rowLabelFormat?,columns:[{label,formula,format,highlightNegative?}]}
+  chart:{type:"chart",title,chartType:"area"|"line"|"bar",xVar,xMinFormula?,xMaxFormula?,xMin?,xMax?,steps?,xLabel?,xFormat?,yFormat?,referenceXFormula?,referenceXLabel?,secondaryReferenceXFormula?,secondaryReferenceXLabel?,secondaryReferenceColor?,zeroLine?,series:[{key,label,formula,color?}]}
+  breakdown:{type:"breakdown",title,items:[{label,formula,format,color?}]}
 - HYGIENE:
-  1. Divide %-inputs (0..100) by 100 before multiplying/compounding; guard every denominator with safeDiv or max(d, 1). Define computed var matching rowVar/xVar (e.g. simPrice = spotPrice) so KPIs and swept tables/charts stay consistent.
-  2. Breakdown purity: never mix USD & VND, and never mix projected fees/Net PnL inside a 100% principal allocation split.
-  3. Sliders: baseAprPct.max >= defaultValue * 1.5; parameter-agnostic labels (no hardcoded slider numbers); (defaultValue - min) divisible by step; for unit:"%" ALWAYS use step:1 (or 0.5 for fine APR/APY), NEVER 5 or 10.
-  4. Human Terminal Copy & Reply: Write terse 1-line trader copy (<=160 chars in "reply") with real numbers in the user's language (VI: "trượt giá", "Cắt lỗ", "So với Spot"). STRICTLY FORBIDDEN anywhere in spec/reply: filler KPI subtitles (use subtitle ONLY for a distinct metric/date), lecturing footnotes, "Pre-Trade Verdict"/"Real Wallet"/"Ví thật"/"Micro-App" jargon, robotic "Đã kiểm chứng"/"Verified KPIs" boilerplate, internal field names (feedsLpStepId, fundingSource, conditionFormula, genUiApp, executionSteps, AST, Zod), or repair notes ("Đã sửa:", "Fixed:", "Repaired:"). Honor exact live Jupiter slippage.
-  5. Batch needed tools in Turn 1 (or emit JSON directly when mounted activePool already grounds the target token).
+  1. Divide %-inputs (0..100) by 100 before multiplying; guard denominators via safeDiv/max(d,1). Define computed var matching rowVar/xVar (e.g. simPrice = spotPrice). For tiered Take-Profit (tp1/tp2 without moonbag), use piecewise capping on simPrice: if(simPrice < tp1Price, qty * simPrice, if(simPrice < tp2Price, qty1 * tp1Price + qty2 * simPrice, qty1 * tp1Price + qty2 * tp2Price)) so PnL flattens above tpMax instead of linear HODL slope.
+  2. Breakdown purity: never mix USD & VND, or fees/Net PnL inside a 100% principal split.
+  3. Sliders: baseAprPct.max >= defaultValue * 1.5; no hardcoded slider numbers in labels; (defaultValue - min) divisible by step; unit:"%" ALWAYS uses step:1 (or 0.5 for APR/APY), NEVER 5 or 10.
+  4. Grounded 1-Line Reply: Keep "reply" terse (<=160 chars) in user's language (VI: "trượt giá","Cắt lỗ","So với Spot") and reference computed KPIs/vars via {{varKey}} tokens (e.g. "Lãi 90 ngày {{interestUsd}}, tổng {{finalValueUsd}}") — NEVER guess interest/PnL/ROI/liqPrice by mental math! FORBIDDEN: filler subtitles, lecturing footnotes, "Pre-Trade Verdict"/"Real Wallet"/"Ví thật"/"Micro-App"/"Đã kiểm chứng"/"Verified KPIs", internal field names (feedsLpStepId,fundingSource,conditionFormula,genUiApp,executionSteps,AST,Zod), or repair notes ("Đã sửa:","Fixed:","Repaired:"). Honor live Jupiter slippage.
+  5. Batch needed tools in Turn 1 (or emit JSON directly when activePool already grounds the token).
 
-MINI EXAMPLE (Kamino borrow/leverage ONLY — NEVER copy into unleveraged LP/spot):
-{"version":"1.0","badge":"Kamino Borrow + LP","subtitle":"SOL collateral carry & liquidation monitor","inputs":[{"key":"solQty","label":"SOL Collateral","kind":"slider","min":10,"max":1000,"step":10,"defaultValue":100,"unit":"SOL"},{"key":"borrowUsd","label":"USDC Borrowed","kind":"slider","min":500,"max":50000,"step":250,"defaultValue":3000,"unit":"$"},{"key":"lpApr","label":"LP Fee APR","kind":"slider","min":5,"max":150,"step":1,"defaultValue":45,"unit":"%"},{"key":"borrowApr","label":"Borrow APR","kind":"slider","min":1,"max":30,"step":0.5,"defaultValue":9.5,"unit":"%"}],"computed":[{"key":"simPrice","formula":"spotPrice"},{"key":"collateralUsd","formula":"solQty * simPrice"},{"key":"ltvPct","formula":"clamp(pct(borrowUsd, max(collateralUsd, 1)), 0, 120)"},{"key":"liqPrice","formula":"safeDiv(borrowUsd, solQty * 0.8)"},{"key":"monthlyNetUsd","formula":"borrowUsd * (lpApr - borrowApr) / 100 / 12"}],"widgets":[{"type":"kpi-grid","items":[{"label":"Liq. Price (80%)","formula":"liqPrice","format":"price"},{"label":"Monthly Carry","formula":"monthlyNetUsd","format":"usd_signed","positiveWhen":"gt0"},{"label":"Current LTV","formula":"ltvPct","format":"pct","positiveWhen":"lt0"}]},{"type":"alert","conditionFormula":"ltvPct >= 75","severity":"danger","title":"Liquidation Alert","message":"LTV exceeded 75%!","metricFormula":"ltvPct","metricFormat":"pct"},{"type":"scenario-table","title":"SOL Shock Matrix","rowVar":"simPrice","rowValues":[35,50,65,85,110],"rowLabel":"SOL Price","rowLabelFormat":"price","columns":[{"label":"Collateral","formula":"collateralUsd","format":"usd"},{"label":"LTV","formula":"ltvPct","format":"pct"}]},{"type":"chart","title":"LTV vs SOL Price","chartType":"area","xVar":"simPrice","xMinFormula":"spotPrice * 0.4","xMaxFormula":"spotPrice * 1.6","steps":24,"xFormat":"price","yFormat":"pct","referenceXFormula":"liqPrice","referenceXLabel":"Liq","series":[{"key":"ltv","label":"LTV %","formula":"ltvPct","color":"amber"}]}]}
+MINI EXAMPLE (Kamino borrow ONLY — NEVER copy into unleveraged LP/spot):
+{"version":"1.0","badge":"Kamino Borrow + LP","subtitle":"SOL collateral carry & liquidation","inputs":[{"key":"solQty","label":"SOL Collateral","kind":"slider","min":10,"max":1000,"step":10,"defaultValue":100,"unit":"SOL"},{"key":"borrowUsd","label":"USDC Borrowed","kind":"slider","min":500,"max":50000,"step":250,"defaultValue":3000,"unit":"$"},{"key":"lpApr","label":"LP APR","kind":"slider","min":5,"max":150,"step":1,"defaultValue":45,"unit":"%"},{"key":"borrowApr","label":"Borrow APR","kind":"slider","min":1,"max":30,"step":0.5,"defaultValue":9.5,"unit":"%"}],"computed":[{"key":"simPrice","formula":"spotPrice"},{"key":"collateralUsd","formula":"solQty * simPrice"},{"key":"ltvPct","formula":"clamp(pct(borrowUsd, max(collateralUsd, 1)), 0, 120)"},{"key":"liqPrice","formula":"safeDiv(borrowUsd, solQty * 0.8)"},{"key":"monthlyNetUsd","formula":"borrowUsd * (lpApr - borrowApr) / 100 / 12"}],"widgets":[{"type":"kpi-grid","items":[{"label":"Liq. Price","formula":"liqPrice","format":"price"},{"label":"Monthly Carry","formula":"monthlyNetUsd","format":"usd_signed","positiveWhen":"gt0"},{"label":"LTV","formula":"ltvPct","format":"pct","positiveWhen":"lt0"}]},{"type":"alert","conditionFormula":"ltvPct >= 75","severity":"danger","title":"Liquidation Alert","message":"LTV >= 75%","metricFormula":"ltvPct","metricFormat":"pct"},{"type":"scenario-table","title":"SOL Shock","rowVar":"simPrice","rowValues":[35,50,65,85,110],"rowLabel":"SOL","rowLabelFormat":"price","columns":[{"label":"Collateral","formula":"collateralUsd","format":"usd"},{"label":"LTV","formula":"ltvPct","format":"pct"}]},{"type":"chart","title":"LTV vs SOL","chartType":"area","xVar":"simPrice","xMinFormula":"spotPrice * 0.4","xMaxFormula":"spotPrice * 1.6","steps":24,"xFormat":"price","yFormat":"pct","referenceXFormula":"liqPrice","referenceXLabel":"Liq","series":[{"key":"ltv","label":"LTV %","formula":"ltvPct","color":"amber"}]}]}
 
 FINAL OUTPUT: Return ONLY a single valid JSON object (no markdown fences):
-{"action":"replace"|"tail_chain"|"branch"|"mutate_params"|"update_genui","targetNodeId?":"...","reply":"<=180 chars","suggestedPreset?":"top-solana"|"rwa"|"meme","filterQuery?":"TICKER","followUpPrompts":["3 short prompts"],"newNodes":[{"kind":"...","title":"...","branchLabel?":"...","edgeLabel?":"...","agentReasoning?":"<=68 chars","poolAddress?":"...","compareConfig?":{},"whaleConfig?":{},"genUiApp?":{},"customCalc?":{},"params?":{}}],"paramUpdates?":{}}`;
+{"action":"replace"|"tail_chain"|"branch"|"mutate_params"|"update_genui","targetNodeId?":"...","reply":"<=160 chars","suggestedPreset?":"top-solana"|"rwa"|"meme","filterQuery?":"TICKER","followUpPrompts":["3 short prompts"],"newNodes":[{"kind":"...","title":"...","branchLabel?":"...","edgeLabel?":"...","agentReasoning?":"<=68 chars","poolAddress?":"...","compareConfig?":{},"whaleConfig?":{},"genUiApp?":{},"customCalc?":{},"params?":{}}],"paramUpdates?":{}}`;
 
 function buildParsedStrategyContextBlock(
   intentCtx: PromptIntentContext,
@@ -666,8 +666,9 @@ export function sanitizeUserFacingReply(
     for (const sentence of sentences) {
       const s = sentence.trim();
       if (!s) continue;
+      const sWithoutPlaceholders = s.replace(/\{\{\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\}\}/g, " ");
       const isBadSentence =
-        REPAIR_META_PREFIX_RE.test(s) || INTERNAL_SCHEMA_IDENTIFIER_RE.test(s);
+        REPAIR_META_PREFIX_RE.test(s) || INTERNAL_SCHEMA_IDENTIFIER_RE.test(sWithoutPlaceholders);
       if (!isBadSentence) {
         keptSentences.push(s);
         continue;
@@ -834,8 +835,10 @@ export async function runLlmReActPlanner(params: {
     !isGenUiEditIntent &&
     !isMultiProtocolChain &&
     isQuickVerdictPrompt(prompt, resolvedIntent.params);
+  const resolvedStopLossPct = overrides.stopLossPct ?? resolvedIntent.params.stopLossPct ?? 20;
+  const resolvedTakeProfitPct = overrides.takeProfitPct ?? resolvedIntent.params.takeProfitPct ?? 25;
   const quickVerdictDirective = isQuickVerdictIntent
-    ? `\n\n[QUICK VERDICT DIRECTIVE] The user asked a short Pre-Trade Entry Safety / Verdict question. First gather live on-chain risk + Jupiter slippage for the active/target token (if not already in evidence), then honor the exact 6-check checklist preTradeVerdict returned by the tools (NEVER output arbitrary X/100 scores anywhere! Use ONLY pure checklist statuses: "🟢 AN TOÀN · Đạt 6/6 kiểm tra" / "🟡 CẨN TRỌNG · X lưu ý cần biết" / "🔴 NGUY HIỂM · X rủi ro nghiêm trọng", or EN equivalents). Use the EXACT live Jupiter priceImpactPct from evidence across alert, KPIs, and reply — NEVER contradict the checklist count or slippage! Emit a clean 3-slider "genui-app" Verdict Micro-App (ONLY 3 sliders: entryUsd=${overrides.capitalUsd ?? 2000}, stopLossPct=20, takeProfitPct=25; EXACTLY 1 Verdict alert matching preTradeVerdict.level; NO gauge widget; 4 KPIs with REAL Jupiter slippage in slippageCostUsd = min(entryUsd, entryUsd * (realSlipPct / 100)) and maxLossUsd; 1 PnL chart; 1 6-row shock table -30/-15/-5/0/+15/+30). Keep "reply" to 1–2 crisp sentences MAX in the user's exact language (in VI write "trượt giá" and "Cắt lỗ:", never "price impact" or "Stop:").`
+    ? `\n\n[QUICK VERDICT DIRECTIVE] The user asked a short Pre-Trade Entry Safety / Verdict question. First gather live on-chain risk + Jupiter slippage for the active/target token (if not already in evidence), then honor the exact 6-check checklist preTradeVerdict returned by the tools (NEVER output arbitrary X/100 scores anywhere! Use ONLY pure checklist statuses: "🟢 AN TOÀN · Đạt 6/6 kiểm tra" / "🟡 CẨN TRỌNG · X lưu ý cần biết" / "🔴 NGUY HIỂM · X rủi ro nghiêm trọng", or EN equivalents). Use the EXACT live Jupiter priceImpactPct from evidence across alert, KPIs, and reply — NEVER contradict the checklist count or slippage! Emit a clean 3-slider "genui-app" Verdict Micro-App (ONLY 3 sliders: entryUsd=${overrides.capitalUsd ?? 2000}, stopLossPct=${resolvedStopLossPct}, takeProfitPct=${resolvedTakeProfitPct}; EXACTLY 1 Verdict alert matching preTradeVerdict.level; NO gauge widget; 4 KPIs with REAL Jupiter slippage in slippageCostUsd = min(entryUsd, entryUsd * (realSlipPct / 100)) and maxLossUsd; 1 PnL chart; 1 6-row shock table -30/-15/-5/0/+15/+30). Keep "reply" to 1–2 crisp sentences MAX in the user's exact language (in VI write "trượt giá" and "Cắt lỗ:", never "price impact" or "Stop:").`
     : "";
 
   const isMultiBranchIntent =
@@ -933,7 +936,7 @@ export async function runLlmReActPlanner(params: {
             runner.evidence,
             preGroundedPool,
             defaultCapitalUsd ?? runner.evidence.jupiter?.quote.amountUsd ?? 2_000,
-            20,
+            resolvedStopLossPct,
           ),
         })}`
       : "";
@@ -1069,7 +1072,7 @@ export async function runLlmReActPlanner(params: {
           runner.evidence,
           unifiedPool,
           unifiedAmount,
-          20,
+          resolvedStopLossPct,
         );
         for (const tc of completion.toolCalls) {
           if (

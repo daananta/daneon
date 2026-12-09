@@ -1817,6 +1817,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       const rawFlowConfig = buildExecutionFlowFromGenUi({
         genUiNode,
         pool: resolvedPool,
+        allPools: pools,
         isVi,
       });
       const flowConfig = {
@@ -1883,7 +1884,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       }));
       requestFocusNode(flowId);
     },
-    [poolsByAddress, activePool, locale, setGraph, requestFocusNode]
+    [poolsByAddress, pools, activePool, locale, setGraph, requestFocusNode]
   );
 
   const handleEvolveGenUi = useCallback(

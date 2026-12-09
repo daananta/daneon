@@ -34,8 +34,10 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Thời gian giữ", "Holding Period"],
   ["Mức cắt lỗ (%)", "Stop Loss (%)"],
   ["Cắt lỗ (%)", "Stop Loss (%)"],
+  ["Cắt lỗ", "Stop"],
   ["Mức chốt lời (%)", "Take Profit (%)"],
   ["Chốt lời (%)", "Take Profit (%)"],
+  ["Chốt lời", "Target"],
   ["Phí trượt giá (%)", "Slippage Fee (%)"],
   ["Phí trượt giá", "Slippage Fee"],
   ["Biên khung giá (±%)", "Range Width (±%)"],
@@ -67,8 +69,10 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Chuyển sang phòng thủ", "Shift to Defense"],
   ["Phân bổ sang SOL+PAXG", "Deploy to SOL+PAXG"],
   ["Tỷ trọng PAXG (%)", "PAXG Share (%)"],
+  ["Tỷ lệ PAXG trong khiên (%)", "PAXG % of Shield"],
   ["Kịch bản sốc giá", "Market Shock"],
   ["Biến động giá (%)", "Price Shock (%)"],
+  ["Kịch bản giá (%)", "Price Shock (%)"],
   ["Kịch bản biến động SOL", "SOL Shock Scenario"],
   ["Tổng giá trị ví ($)", "Wallet Value"],
   ["Tỷ trọng CLMM LP (%)", "CLMM LP Allocation"],
@@ -113,6 +117,10 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   [
     "Giá ra ngoài biên độ tập trung: vị thế chuyển về một tài sản và giảm tích phí.",
     "Price left your range: position shifted 100% into one asset and fee accrual slowed.",
+  ],
+  [
+    "Giá ra ngoài biên độ tập trung: vị thế chuyển 100% sang một tài sản và tạm dừng tích phí LP (0%).",
+    "Price left your range: position shifted 100% into one asset and LP fee accrual paused (0%).",
   ],
   ["Stress-test danh mục", "Portfolio Stress Test"],
   ["LP + Phòng vệ vs Giữ Spot", "Hedged + LP vs Spot"],
@@ -165,12 +173,24 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
     "Wide ±35% band, caps -30% crash loss under 62% of budget",
   ],
   [
+    "Khung rộng ±35%, giữ lỗ sập -30% dưới 60% ngân sách",
+    "Wide ±35% band, caps -30% crash loss under 60% of budget",
+  ],
+  [
     "Tối ưu dòng tiền LP ±22% ngay sát trần lỗ cho phép",
     "Maximizes ±22% LP cashflow right inside your loss cap",
   ],
   [
+    "Cân bằng dòng tiền LP ±22% trong ~88% trần chịu lỗ",
+    "Balances ±22% LP cashflow within ~88% of your loss cap",
+  ],
+  [
     "Tập trung khung ±12% lấy phí cao nhất, rủi ro vượt trần lỗ",
     "Concentrated ±12% band for max fees, higher crash drawdown",
+  ],
+  [
+    "Tập trung khung ±12% tối đa phí ngay sát trần lỗ",
+    "Concentrated ±12% band for max fees right at your loss cap",
   ],
   [
     "⚠ Chuỗi mô phỏng dự phòng (OHLCV không khả dụng)",
@@ -196,6 +216,7 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
 
   // Table headers & axis labels
   ["Biến động giá", "Price Shock"],
+  ["Kịch bản giá", "Price Shock"],
   ["Sốc giá", "Shock"],
   ["Sốc thị trường", "Market Shock"],
   ["Kịch bản", "Shock"],
@@ -579,7 +600,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
         /^Đường cong Lợi nhuận ròng:\s*Chuỗi liên kết vs Giữ\s+([A-Za-z0-9x]+)$/i,
         "Net PnL Curve: Composable Chain vs Hold $1"
       )
-      .replace(/^Biến động giá\s+([A-Za-z0-9x]+)$/i, "$1 Price Shock")
+      .replace(/^(?:Kịch bản giá|Biến động giá)\s+([A-Za-z0-9x]+)$/i, "$1 Price Shock")
       .replace(/^Chỉ giữ\s+([A-Za-z0-9x]+)$/i, "Hold $1 Only")
       .replace(
         /^Phân bổ vốn vay\s+([A-Za-z0-9x]+)\s*\(LP\s+([A-Za-z0-9]+)\s*\+\s*Khiên PAXG\)$/i,
@@ -715,7 +736,8 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Lãi\/Lỗ ròng:\s*(.+)$/i, "Net PnL: $1")
       .replace(/^Net PnL:\s*LP \+ Phí vs Mua Spot\s+([A-Za-z0-9x]+)$/i, "Net PnL: LP + Fees vs Spot $1")
       .replace(/^Đường cong Lời\s*\/\s*Lỗ\s+(.+)$/i, "$1 Net PnL Payoff Curve")
-      .replace(/^Biến động giá\s+([A-Za-z0-9x]+)\s*\(%\)$/i, "$1 Price Shock (%)")
+      .replace(/^(?:Kịch bản giá|Biến động giá)\s+([A-Za-z0-9x]+)\s*\(%\)$/i, "$1 Price Shock (%)")
+      .replace(/^Tỷ lệ\s+([A-Za-z0-9x]+)\s+trong khiên\s*\(%\)$/i, "$1 % of Shield")
       .replace(/^Giá trị\s+([A-Za-z0-9x]+)$/i, "$1 Value")
       .replace(/^Vốn Spot\s+([A-Za-z0-9x/]+)$/i, "$1 Spot Capital")
       .replace(/^Vốn LP\s+([A-Za-z0-9x/]+)$/i, "$1 LP Capital")
@@ -727,6 +749,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Phần\s+([A-Za-z0-9x]+)\s+nạp LP$/i, "$1 LP Deposit")
       .replace(/^HODL rổ LP đầu kỳ\s*\((.+)\)$/i, "Initial LP Inventory HODL ($1)")
       .replace(/^Mua Spot\s+([A-Za-z0-9x]+)$/i, "Buy Spot $1")
+      .replace(/^Mua\s+([A-Za-z0-9x]+)$/i, "Buy $1")
       .replace(/^Giữ nguyên Spot\s+([A-Za-z0-9x]+)$/i, "Hold Spot $1")
       .replace(/^Chuẩn bị phần\s+([A-Za-z0-9x]+)\s+cho LP$/i, "Prep $1 Leg for V3 LP")
       .replace(/^Nạp LP\s+([A-Za-z0-9x/]+)\s*(?:±khung|±\d+%)?$/i, "Deposit $1 CLMM LP")
@@ -757,8 +780,8 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/(\d+) rủi ro nghiêm trọng/g, (_, n: string) =>
         `${n} critical ${Number(n) === 1 ? "risk" : "risks"}`
       )
-      .replace(/Trượt giá thật (\d+(?:\.\d+)?%)/g, "Live slippage $1")
-      .replace(/Trượt giá (\d+(?:\.\d+)?%)/g, "Slippage $1")
+      .replace(/Trượt giá thật (<?\d+(?:\.\d+)?%)/g, "Live slippage $1")
+      .replace(/Trượt giá (<?\d+(?:\.\d+)?%)/g, "Slippage $1")
       .replace(/🟢 AN TOÀN/g, "🟢 SAFE")
       .replace(/🟡 CẨN TRỌNG/g, "🟡 CAUTION")
       .replace(/🔴 NGUY HIỂM/g, "🔴 HIGH RISK");
@@ -810,8 +833,9 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^([A-Za-z0-9]+)\s+LP Upper Bound \(%\)$/i, "Biên trên LP $1 (%)")
     .replace(/^([A-Za-z0-9]+)\s+CLMM LP Range \(±%\)$/i, "Khung giá LP $1 (±%)")
     .replace(/^([A-Za-z0-9]+)\s+Pool Reference APR \(%\)$/i, "APR nền pool $1 (%)")
-    .replace(/^([A-Za-z0-9x]+)\s+Price Shock \(%\)$/i, "Biến động giá $1 (%)")
-    .replace(/^([A-Za-z0-9x]+)\s+Price Shock$/i, "Biến động giá $1")
+    .replace(/^([A-Za-z0-9x]+)\s+Price Shock \(%\)$/i, "Kịch bản giá $1 (%)")
+    .replace(/^([A-Za-z0-9x]+)\s+Price Shock$/i, "Kịch bản giá $1")
+    .replace(/^([A-Za-z0-9x]+)\s*%\s+of Shield$/i, "Tỷ lệ $1 trong khiên (%)")
     .replace(/^([A-Za-z0-9]+)\s+Liquidation Price$/i, "Giá thanh lý $1")
     .replace(/^Isolated\s+([A-Za-z0-9x]+)\s+collateral$/i, "Tài sản thế chấp tách biệt ($1)")
     .replace(/^Position Value\s*\(([A-Za-z0-9x]+)\)$/i, "Giá trị vị thế ($1)")
@@ -1081,6 +1105,9 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/(\d+\/\d+) passed/g, "Đạt $1")
     .replace(/(\d+) warnings? to note/gi, "$1 lưu ý cần biết")
     .replace(/(\d+) critical risks?/gi, "$1 rủi ro nghiêm trọng")
+    .replace(/^Buy\s+([A-Za-z0-9x]+)$/i, "Mua $1")
+    .replace(/Live slippage (<?\d+(?:\.\d+)?%)/gi, "Trượt giá thật $1")
+    .replace(/Slippage (<?\d+(?:\.\d+)?%)/gi, "Trượt giá $1")
     .replace(/🟢 SAFE/g, "🟢 AN TOÀN")
     .replace(/🟡 CAUTION/g, "🟡 CẨN TRỌNG")
     .replace(/🔴 HIGH RISK/g, "🔴 NGUY HIỂM");
@@ -1131,6 +1158,14 @@ function localizeWidget(widget: GenUiWidgetSpec, locale: "vi" | "en"): GenUiWidg
         ...(widget.xLabel ? { xLabel: translateText(widget.xLabel, locale) } : {}),
         ...(widget.referenceXLabel
           ? { referenceXLabel: translateText(widget.referenceXLabel, locale) }
+          : {}),
+        ...(widget.secondaryReferenceXLabel
+          ? {
+              secondaryReferenceXLabel: translateText(
+                widget.secondaryReferenceXLabel,
+                locale,
+              ),
+            }
           : {}),
         series: widget.series.map((s) => ({
           ...s,

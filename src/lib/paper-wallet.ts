@@ -570,3 +570,57 @@ export function computePaperPortfolioStats(
     positions,
   };
 }
+
+export interface PoolPriceCandidate {
+  address: string;
+  baseMint: string;
+  priceUsd: number;
+  reserveUsd?: number;
+  suspiciousFlags?: string[];
+}
+
+/**
+ * Picks the highest-TVL non-suspicious pool per `baseMint` for fallback spot valuation,
+ * preventing thin/manipulated duplicate pools from flickering Demo equity.
+ */
+export function buildSafePoolPricesByMint(
+  pools: ReadonlyArray<PoolPriceCandidate>
+): Record<string, number> {
+  const bestByMint = new Map<
+    string,
+    { priceUsd: number; reserveUsd: number; suspicious: boolean }
+  >();
+  for (const p of pools) {
+    if (!p.baseMint || !Number.isFinite(p.priceUsd) || p.priceUsd <= 0) continue;
+    const suspicious = Boolean(p.suspiciousFlags && p.suspiciousFlags.length > 0);
+    const reserveUsd = Number.isFinite(p.reserveUsd ?? NaN) ? (p.reserveUsd ?? 0) : 0;
+    const existing = bestByMint.get(p.baseMint);
+    if (
+      !existing ||
+      (existing.suspicious && !suspicious) ||
+      (existing.suspicious === suspicious && reserveUsd > existing.reserveUsd)
+    ) {
+      bestByMint.set(p.baseMint, { priceUsd: p.priceUsd, reserveUsd, suspicious });
+    }
+  }
+  const map: Record<string, number> = {};
+  for (const [mint, best] of bestByMint.entries()) {
+    map[mint] = best.priceUsd;
+  }
+  return map;
+}
+
+/**
+ * Sanitizes a stored `PaperPosition.poolAddress` against known pools so legacy
+ * cross-mint poisoned addresses (e.g. SOL/USDC pool stamped on PAXG) are never
+ * forwarded to `/api/terminal/tick`.
+ */
+export function sanitizePositionPoolAddress(
+  mint: string,
+  poolAddress: string | null | undefined,
+  poolsByAddress: ReadonlyMap<string, Pick<PoolPriceCandidate, "baseMint">>
+): string | undefined {
+  const trimmed = poolAddress?.trim();
+  if (!trimmed) return undefined;
+  return poolsByAddress.get(trimmed)?.baseMint === mint ? trimmed : undefined;
+}

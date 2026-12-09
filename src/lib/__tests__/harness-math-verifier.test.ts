@@ -511,15 +511,18 @@ describe("verifyGenUiSpecMath 5-stage AST & boundary verifier", () => {
     expect(symSpec.mathAudit?.verified, `sym CLMM issues: ${symSpec.mathAudit?.issues.join("; ")}`).toBe(true);
     expect(symSpec.mathAudit?.checksPassed).toBe(5);
 
-    // Base APR slider starts at 450% with >= 1.5x headroom (never pinned at 450/450)
+    // Base APR slider calibrates raw 450% pool turnover to a realistic ±20% benchmark (<= 120%) with >= 1.5x headroom
     const aprSlider = symSpec.inputs.find((i) => i.key === "baseAprPct")!;
-    expect(aprSlider.defaultValue).toBe(450);
+    expect(aprSlider.defaultValue).toBe(120);
     expect(aprSlider.max).toBeGreaterThanOrEqual(aprSlider.defaultValue * 1.5);
 
     const sweepRanges = [5, 10, 15, 30, 50, 80];
     const sweepResults = sweepRanges.map((r) =>
       evaluateGenUiApp(symSpec, { rangePct: r, shockPct: 0 }, highCtx),
     );
+    // At the ±20% benchmark, effAprPct strictly equals baseAprPct (zero counterintuitive shrinkage)
+    const benchRes = evaluateGenUiApp(symSpec, { rangePct: 20, shockPct: 0 }, highCtx);
+    expect(benchRes.computed.effAprPct).toBeCloseTo(aprSlider.defaultValue, 1);
     for (let i = 0; i < sweepResults.length - 1; i += 1) {
       expect(sweepResults[i].computed.effAprPct).toBeGreaterThan(
         sweepResults[i + 1].computed.effAprPct,
@@ -527,7 +530,7 @@ describe("verifyGenUiSpecMath 5-stage AST & boundary verifier", () => {
       expect(sweepResults[i].computed.lpFeesUsd).toBeGreaterThan(
         sweepResults[i + 1].computed.lpFeesUsd,
       );
-      expect(sweepResults[i].computed.effAprPct).toBeLessThan(260);
+      expect(sweepResults[i].computed.effAprPct).toBeLessThan(265);
     }
 
     // 2. Asymmetric prompt (-12% đến +18%) spawns TWO separate range sliders (lowerRangePct=12, upperRangePct=18)

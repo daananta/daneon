@@ -113,6 +113,8 @@ const fin = (v: number | undefined, fallback: number): number =>
 // 2 / (2 - sqrt(0.8) - sqrt(1 / 1.2)) ~= 10.378726
 export const CLMM_REF_CONC_20PCT = 2 / (2 - Math.sqrt(0.8) - Math.sqrt(1 / 1.2));
 export const CLMM_APR_SMOOTH_CAP = 260;
+export const CLMM_APR_ANCHOR_KNEE = 200;
+export const CLMM_APR_KNEE_HEADROOM = 40;
 
 /**
  * Exact scale-invariant Uniswap V3 / Orca Whirlpool / Raydium CLMM initial base-token
@@ -155,10 +157,22 @@ export function computeClmmSmoothEffectiveApr(params: {
   const rawConcentration = 2 / denom;
   const relativeMultiplier = rawConcentration / CLMM_REF_CONC_20PCT;
   const rawEffectiveAprPct = baseApr * relativeMultiplier;
-  // Strictly monotonic smooth hyperbolic saturation bounded below CLMM_APR_SMOOTH_CAP (260%)
+  // C1-smooth anchored hyperbolic saturation:
+  // - Exact identity at ±20% (relMult = 1): effAprPct(±20%) === baseApr for all baseApr <= 200%
+  // - Strictly monotonic in both baseApr and range width, bounded below CLMM_APR_SMOOTH_CAP (260%)
+  const anchoredBase =
+    baseApr <= CLMM_APR_ANCHOR_KNEE
+      ? baseApr
+      : CLMM_APR_ANCHOR_KNEE +
+        (CLMM_APR_KNEE_HEADROOM * (baseApr - CLMM_APR_ANCHOR_KNEE)) /
+          (CLMM_APR_KNEE_HEADROOM + (baseApr - CLMM_APR_ANCHOR_KNEE));
   const effectiveAprPct =
-    rawEffectiveAprPct > 0
-      ? (CLMM_APR_SMOOTH_CAP * rawEffectiveAprPct) / (CLMM_APR_SMOOTH_CAP + rawEffectiveAprPct)
+    anchoredBase > 0
+      ? (CLMM_APR_SMOOTH_CAP * anchoredBase * relativeMultiplier) /
+        Math.max(
+          CLMM_APR_SMOOTH_CAP - anchoredBase + anchoredBase * relativeMultiplier,
+          1e-6,
+        )
       : 0;
 
   return {
@@ -230,7 +244,7 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
   const scenarios = shocks.map((shockPct) => {
     const price = Math.max(p0 * (1 + shockPct / 100), 1e-12);
     const { lpValueUsd, hodlValueUsd, ilPct, inRange } = evalAtPrice(price);
-    const feeIncomeUsd = inRange ? fullHorizonFeeUsd : fullHorizonFeeUsd * 0.35;
+    const feeIncomeUsd = inRange ? fullHorizonFeeUsd : 0;
     const totalValueUsd = lpValueUsd + feeIncomeUsd;
     const netPnlUsd = totalValueUsd - capitalUsd;
     const netRoiPct = (netPnlUsd / capitalUsd) * 100;
@@ -267,7 +281,7 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
     scenarios,
     formulasUsed: [
       "rawConc = 2 / max(2 - sqrt(p_a / p_0) - sqrt(p_0 / p_b), 0.04)",
-      "relMult = rawConc / 10.3787; effAprPct = (260 * baseApr * relMult) / (260 + baseApr * relMult)",
+      "relMult = rawConc / 10.3787; effAprPct = (260 * baseApr * relMult) / ((260 - baseApr) + baseApr * relMult)",
       "V_lp(p) = L * (2*sqrt(p) - sqrt(p_a) - p/sqrt(p_b)) for p in [p_a, p_b]",
       "IL(p, p_a, p_b) = (V_lp(p) - V_hodl(p)) / V_hodl(p) * 100",
     ],
@@ -491,11 +505,11 @@ function computeSpotLpSplit(input: QuantMathInput): QuantMathResult {
     lpSlPrincipalUsd = lpCapitalUsd * Math.sqrt(slRatio);
   }
 
-  const lpTpValueUsd = lpTpPrincipalUsd + (lpTpInRange ? lpFeesUsd : lpFeesUsd * 0.35);
+  const lpTpValueUsd = lpTpPrincipalUsd + (lpTpInRange ? lpFeesUsd : 0);
   const combinedTpValueUsd = spotTpValueUsd + lpTpValueUsd;
   const combinedTpPnlUsd = combinedTpValueUsd - totalCapitalUsd;
 
-  const lpSlValueUsd = lpSlPrincipalUsd + (lpSlInRange ? lpFeesUsd : lpFeesUsd * 0.35);
+  const lpSlValueUsd = lpSlPrincipalUsd + (lpSlInRange ? lpFeesUsd : 0);
   const combinedSlValueUsd = spotSlValueUsd + lpSlValueUsd;
   const combinedSlPnlUsd = combinedSlValueUsd - totalCapitalUsd;
 
@@ -694,7 +708,7 @@ function computeStakeBorrowLpChain(input: QuantMathInput): QuantMathResult {
     const hodlLpUsd = x0 * price + y0;
     const ilUsd = Math.abs(shockPct) < 1e-4 ? 0 : Math.min(lpPosUsd - hodlLpUsd, 0);
     const ilPct = hodlLpUsd > 0 ? (ilUsd / hodlLpUsd) * 100 : 0;
-    const lpFeesUsd = inRange ? fullHorizonLpFeeUsd : fullHorizonLpFeeUsd * 0.35;
+    const lpFeesUsd = inRange ? fullHorizonLpFeeUsd : 0;
     const residualValUsd = residualSolUsd0 * (price / p0) + residualUsdcUsd0;
 
     const netEquityUsd = kaminoNetEquityUsd + lpPosUsd + lpFeesUsd + residualValUsd;

@@ -87,6 +87,7 @@ export interface SemanticIntentContextInput {
       aprPct?: number;
       ltvPct?: number;
       range?: { lowerPct: number; upperPct: number; symmetric: boolean };
+      clauseText?: string;
     }>;
     requestedOutputs?: {
       liquidationPrice?: boolean;
@@ -323,7 +324,10 @@ export function verifySpecSemanticFidelity(
       ),
     );
     const hasUnrequestedBorrowStep = evaluated.executionSteps.some(
-      (s) => s.active && (s.action === "borrow" || s.protocol === "kamino"),
+      (s) =>
+        s.active &&
+        (s.action === "borrow" ||
+          (s.protocol === "kamino" && s.action !== "supply" && s.action !== "withdraw")),
     );
     if (hasUnrequestedLevInput || hasUnrequestedBorrowStep) {
       unrequestedLeverageViolation = true;
@@ -371,7 +375,9 @@ export function verifySpecSemanticFidelity(
           u === "$" ||
           u === "USD" ||
           u === "USDC" ||
-          /(?:capital|equity|collateral|budget|entry|portfolio|position)/i.test(inp.key)
+          /(?:capital|equity|collateral|budget|entry|portfolio|position|principal|invest|fund|alloc|deposit|supply|total(?:Usd)?)/i.test(
+            inp.key,
+          )
         ) {
           usdCapCandidates.push(inp.defaultValue);
         }
@@ -384,6 +390,15 @@ export function verifySpecSemanticFidelity(
         "capitalUsd",
         "totalCapitalUsd",
         "equityUsd",
+        "principalUsd",
+        "investUsd",
+        "investmentUsd",
+        "fundUsd",
+        "allocUsd",
+        "depositUsd",
+        "supplyUsd",
+        "totalUsd",
+        "amountUsd",
       ]) {
         const v = evaluated.scope[k];
         if (typeof v === "number" && Number.isFinite(v) && v > 0) {
@@ -415,7 +430,9 @@ export function verifySpecSemanticFidelity(
             u === "$" ||
             u === "USD" ||
             u === "USDC" ||
-            /(?:capital|equity|collateral|budget|entry|portfolio|position)/i.test(inp.key)
+            /(?:capital|equity|collateral|budget|entry|portfolio|position|principal|invest|fund|alloc|deposit|supply|total(?:Usd)?)/i.test(
+              inp.key,
+            )
           );
         })
         .map((inp) => inp.defaultValue);
@@ -427,6 +444,15 @@ export function verifySpecSemanticFidelity(
         "portfolioUsd",
         "entryUsd",
         "initialCollateralUsd",
+        "principalUsd",
+        "investUsd",
+        "investmentUsd",
+        "fundUsd",
+        "allocUsd",
+        "depositUsd",
+        "supplyUsd",
+        "totalUsd",
+        "amountUsd",
       ]) {
         const v = evaluated.scope[k];
         if (typeof v === "number" && Number.isFinite(v) && v > 0) {
@@ -481,14 +507,24 @@ export function verifySpecSemanticFidelity(
   ) {
     const expected = params.lending.ltvPct;
     const candidates: number[] = [];
+    const liqLtvKeyRe = /liq(?:uidation)?[\s_-]*(?:ltv|thresh)|lltv|max[\s_-]*ltv/i;
     for (const inp of spec.inputs) {
-      if (/\bltv\b|loan[\s_-]*to[\s_-]*value/i.test(`${inp.key} ${inp.label}`)) {
+      const text = `${inp.key} ${inp.label}`;
+      if (
+        /(?:ltv|loan[\s_-]*to[\s_-]*value|t[yỷ][\s_-]*l[eệ][\s_-]*vay)/i.test(text) &&
+        !liqLtvKeyRe.test(text)
+      ) {
         candidates.push(inp.defaultValue);
       }
     }
-    for (const k of ["ltvPct", "initialLtvPct", "horizonLtvPct", "borrowLtvPct"]) {
-      const v = evaluated.scope[k];
-      if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+    for (const [k, v] of Object.entries(evaluated.scope)) {
+      if (
+        /ltv/i.test(k) &&
+        !liqLtvKeyRe.test(k) &&
+        typeof v === "number" &&
+        Number.isFinite(v) &&
+        v > 0
+      ) {
         candidates.push(v);
       }
     }
@@ -520,15 +556,17 @@ export function verifySpecSemanticFidelity(
     const expected = params.lending.borrowAprPct;
     const candidates: number[] = [];
     for (const inp of spec.inputs) {
+      const text = `${inp.key} ${inp.label}`;
       if (
-        /(?:borrow|debt|loan|vay|l[aã]i[\s_-]*vay)/i.test(`${inp.key} ${inp.label}`) &&
-        (inp.unit === "%" || /(?:apr|apy|rate|pct)/i.test(`${inp.key} ${inp.label}`))
+        /(?:borrow|debt|loan|vay|l[aã]i(?:\s+su[aấ]t)?[\s_-]*vay)/i.test(text) &&
+        (Boolean(inp.unit?.includes("%")) ||
+          /(?:apr|apy|rate|pct|l[aã]i)/i.test(text))
       ) {
         candidates.push(inp.defaultValue);
       }
     }
     for (const c of spec.computed ?? []) {
-      if (/(?:borrow|debt|interest)/i.test(`${c.key} ${c.label ?? ""}`)) {
+      if (/(?:borrow|debt|interest|vay|l[aã]i)/i.test(`${c.key} ${c.label ?? ""}`)) {
         for (const lit of extractNumericLiterals(c.formula)) {
           candidates.push(lit, lit * 100);
         }
@@ -690,21 +728,54 @@ export function verifySpecSemanticFidelity(
     const candidates: number[] = [];
     for (const inp of spec.inputs) {
       const u = (inp.unit ?? "").trim().toLowerCase();
+      const text = `${inp.key} ${inp.label}`;
       if (
+        !u.includes("%") &&
+        (/(?:th[aá]ng|months?|mos?)/i.test(u) ||
+          /(?:months?|th[aá]ng)/i.test(text))
+      ) {
+        candidates.push(inp.defaultValue * 30);
+      } else if (
+        !u.includes("%") &&
+        (/(?:tu[aầ]n|weeks?|wks?)/i.test(u) ||
+          /(?:weeks?|tu[aầ]n)/i.test(text))
+      ) {
+        candidates.push(inp.defaultValue * 7);
+      } else if (
+        !u.includes("%") &&
+        !/(?:apr|apy|rate|yield|l[aã]i)/i.test(text) &&
+        (/(?:^n[aă]m$|^years?$|^yrs?$)/i.test(u) ||
+          /(?:horizon|hold|term)[\s_-]*(?:years?|yrs?)/i.test(text))
+      ) {
+        candidates.push(inp.defaultValue * 365);
+      } else if (
         u === "d" ||
         u === "day" ||
         u === "days" ||
         u === "ngày" ||
-        /(?:day|days|horizon|hold|term|ng[aà]y|k[yỳ][\s_-]*h[aạ]n)/i.test(
-          `${inp.key} ${inp.label}`,
-        )
+        /(?:day|days|horizon|hold|term|ng[aà]y|k[yỳ][\s_-]*h[aạ]n)/i.test(text)
       ) {
         candidates.push(inp.defaultValue);
       }
     }
+    for (const [k, v] of Object.entries(evaluated.scope)) {
+      if (
+        /^(?:horizon|hold|term|period|sim)?_?days$/i.test(k) &&
+        typeof v === "number" &&
+        Number.isFinite(v) &&
+        v > 0
+      ) {
+        candidates.push(v);
+      }
+    }
     for (const c of spec.computed ?? []) {
-      if (/\/\s*365\b/.test(c.formula)) {
+      if (/(?:\/\s*(?:365|36500)\b|safeDiv\s*\([^,]+,\s*(?:365|36500)\b)/.test(c.formula)) {
         candidates.push(...extractNumericLiterals(c.formula));
+      }
+      if (/(?:\/\s*(?:12|1200)\b|safeDiv\s*\([^,]+,\s*(?:12|1200)\b)/.test(c.formula)) {
+        for (const lit of extractNumericLiterals(c.formula)) {
+          if (lit >= 1 && lit <= 12) candidates.push(lit * 30);
+        }
       }
     }
     if (!matchesNumber(candidates, expected, 2, 0.1)) {
@@ -722,8 +793,30 @@ export function verifySpecSemanticFidelity(
   // ── Check 4 (S4): Requested Analytical Deliverables & Shock Matrix ─────────
   const deliverablesBefore = missingDeliverables.length;
 
-  // 4a. Liquidation Price
-  if (requested.liquidationPrice || flags.hasLiquidationRequest) {
+  // 4a. Liquidation Price (ignore negated liquidation phrases and supply-only lending specs)
+  const negatedLiqRe =
+    /(?:không\s*(?:bị\s*|có\s*(?:rủi\s*ro\s*)?|lo\s*)?thanh\s*lý|0\s*(?:rủi\s*ro\s*)?thanh\s*lý|\b(?:no|zero|without)\s+liquidation(?:\s+risk)?\b)/i;
+  const isSupplyOnlyWithoutBorrow =
+    !flags.hasLeverageOrBorrow &&
+    !params.lending &&
+    Boolean(params.protocolSteps?.some((s) => s.action === "supply"));
+  const clausesHaveOnlyNegatedLiq = Boolean(
+    params.protocolSteps?.length &&
+      params.protocolSteps.some((s) => s.clauseText && negatedLiqRe.test(s.clauseText)) &&
+      !params.protocolSteps.some(
+        (s) =>
+          s.clauseText &&
+          /giá\s*thanh\s*lý|liquidation\s*price|ngưỡng\s*thanh\s*lý|thanh\s*lý/i.test(
+            s.clauseText.replace(new RegExp(negatedLiqRe.source, "gi"), " "),
+          ),
+      ),
+  );
+  if (
+    (requested.liquidationPrice || flags.hasLiquidationRequest) &&
+    !isSupplyOnlyWithoutBorrow &&
+    !clausesHaveOnlyNegatedLiq &&
+    !negatedLiqRe.test(specText)
+  ) {
     const liqRe =
       /liq(?:uidation)?[\s_-]*price|liqPrice|gi[aá][\s_-]*thanh[\s_-]*l[yý]/i;
     const hasLiqComputed = (spec.computed ?? []).some((c) =>
@@ -749,7 +842,7 @@ export function verifySpecSemanticFidelity(
   // 4b. Net PnL
   if (requested.netPnl) {
     const pnlRe =
-      /net[\s_-]*(?:pnl|profit|return|roi)|l[oợ]i[\s_-]*nhu[aậ]n[\s_-]*r[oò]ng|l[aã]i[\s/]*l[oỗ][\s_-]*r[oò]ng|pnl[\s_-]*r[oò]ng/i;
+      /(?:net|total|shock|projected|est(?:imated)?)?[\s_-]*(?:pnl|profit|return|roi|yield|interest)|t[oổ]ng[\s_-]*pnl|l[oợ]i[\s_-]*nhu[aậ]n|l[aã]i\s*\/\s*l[oỗ]|l[aã]i[\s_-]*\d+\s*(?:ng[aà]y|d|th[aá]ng)|l[aã]i[\s_-]*(?:r[oò]ng|d[uự]\s*ki[eế]n|thu\s*đ[uư][oợ]c|nh[aậ]n\s*đ[uư][oợ]c|k[yỳ]\s*h[aạ]n)|pnl[\s_-]*(?:r[oò]ng|usd|pct)?/i;
     const hasPnl =
       (spec.computed ?? []).some((c) => pnlRe.test(`${c.key} ${c.label ?? ""}`)) ||
       spec.widgets.some((w) => {
@@ -758,6 +851,9 @@ export function verifySpecSemanticFidelity(
         }
         if (w.type === "scenario-table") {
           return w.columns.some((col) => pnlRe.test(`${col.label} ${col.formula}`));
+        }
+        if (w.type === "chart") {
+          return w.series.some((s) => pnlRe.test(`${s.key} ${s.label} ${s.formula}`));
         }
         return false;
       });
@@ -784,9 +880,21 @@ export function verifySpecSemanticFidelity(
         if (tbl.rowValues.length < 2) return false;
         const isPriceAxis =
           tbl.rowLabelFormat === "price" ||
-          (/price/i.test(tbl.rowVar) && !/pct|percent|shock|change/i.test(tbl.rowVar));
+          (/price/i.test(tbl.rowVar) && !/pct|percent|shock|change|ratio/i.test(tbl.rowVar));
+        const isRatioAxis =
+          !isPriceAxis &&
+          tbl.rowLabelFormat !== "pct" &&
+          tbl.rowLabelFormat !== "pct_signed" &&
+          (/ratio|mult|factor/i.test(tbl.rowVar) ||
+            (tbl.rowValues.every((rv) => rv > 0 && rv <= 5) &&
+              Math.min(...tbl.rowValues) < 1 &&
+              Math.max(...tbl.rowValues) > 1));
         const pctRows = tbl.rowValues.map((rv) =>
-          isPriceAxis ? ((rv - spotPrice) / spotPrice) * 100 : rv,
+          isPriceAxis
+            ? ((rv - spotPrice) / spotPrice) * 100
+            : isRatioAxis
+              ? (rv - 1) * 100
+              : rv,
         );
         const minRow = Math.min(...pctRows);
         const maxRow = Math.max(...pctRows);

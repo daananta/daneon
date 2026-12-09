@@ -283,14 +283,35 @@ export function isWalletSurgeryPrompt(prompt: string): boolean {
   );
 }
 
+const NEGATED_LIQ_CUE_RE =
+  /(?:không\s*(?:bị\s*|có\s*(?:rủi\s*ro\s*)?|lo\s*)?thanh\s*lý|0\s*(?:rủi\s*ro\s*)?thanh\s*lý|\b(?:no|zero|without)\s+liquidation(?:\s+risk)?\b)/gi;
+
 function hasLeverageOrBorrowCue(prompt: string, params: ParsedPromptParameters): boolean {
-  return (
+  if (
     params.lending !== null ||
-    params.protocolSteps.some((s) => s.action === "collateral_borrow") ||
-    /vay\s|borrow|đòn\s*bẩy|leverage|kamino|marginfi|\bdrift\b|thế\s*chấp|collateral(?:ize)?|thanh\s*lý|liquidation|chi\s*tiêu|sinh\s*hoạt|living\s*expense|\bltv\b|health\s*factor/i.test(
-      prompt,
+    params.protocolSteps.some((s) => s.action === "collateral_borrow")
+  ) {
+    return true;
+  }
+  const stripped = prompt.replace(NEGATED_LIQ_CUE_RE, " ");
+  if (
+    /(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|đòn\s*bẩy|\bleverage\b|thế\s*chấp|collateral(?:ize)?|thanh\s*lý|liquidation|chi\s*tiêu|sinh\s*hoạt|living\s*expense|\bltv\b|\blltv\b|health\s*factor/i.test(
+      stripped,
     )
-  );
+  ) {
+    return true;
+  }
+  const hasSupplyOnlyStep = params.protocolSteps.some((s) => s.action === "supply");
+  if (
+    !hasSupplyOnlyStep &&
+    /\b(?:kamino|marginfi|drift)\b/i.test(stripped) &&
+    !/(?:gửi|nạp|supply|deposit|earn|lend|cho\s*vay|kiếm\s*lãi|vault|savings|tiết\s*kiệm)/i.test(
+      stripped,
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function hasLiquidStakingCue(prompt: string, params: ParsedPromptParameters): boolean {
@@ -481,7 +502,13 @@ export function isUnleveragedLpVsHodlPrompt(
 }
 
 function isDcaLadderPrompt(prompt: string): boolean {
-  return /\bdca\b|rải\s*lệnh|chia\s*lệnh|bắt\s*đáy|dip\s*ladder|\bladder\b|\btranche\b|nhiều\s*mức\s*giá|take[\s-]?profit|chốt\s*lời|\btp1\b|moonbag|bình\s*quân\s*giá/i.test(
+  return /\bdca\b|rải\s*lệnh|chia\s*lệnh|bắt\s*đáy|dip\s*ladder|\bladder\b|\btranche\b|nhiều\s*mức\s*giá|\btp\s*1\b|\btp1\b|chốt\s*lời\s*\d+\s*tầng|chốt\s*lời\s*từng\s*phần|scaled?\s*(?:exit|take[\s-]?profit)|tiered?\s*(?:tp|take[\s-]?profit)|moonbag|bình\s*quân\s*giá/i.test(
+    prompt,
+  );
+}
+
+function hasSafetyVerdictKeyword(prompt: string): boolean {
+  return /(?:an\s+toàn\s*(?:không|ko|chưa|k\b|\?)|kiểm\s*tra\s+(?:độ\s+)?an\s+toàn|có\s+nên\s+(?:vào|mua|xuống\s+tiền)|rủi\s+ro\s*(?:không|ko|cao\s+không|\?)|phán\s+quyết(?:\s+nhanh)?|\bsafe\s+to\s+(?:buy|enter|ape)\b|\bis\s+(?:it|this|\$?\s*[\d.,]+k?\b[^?.!]{0,24}|\$?[A-Za-z][A-Za-z0-9]{1,10}(?:\s+(?:token|coin))?)\s+safe\b|\bshould\s+i\s+(?:buy|enter)\b|\bverdict\b|\b(?:check|verify|audit)\s+(?:[A-Za-z0-9$]{2,12}\s+)?(?:safety|risk)\b|\bsafety\s+(?:check|verdict|audit)\b|\b(?:token|coin)\s+safety\b)/i.test(
     prompt,
   );
 }
@@ -535,9 +562,10 @@ export function classifyPromptIntent(
   const hasMultiStepExecution =
     isMultiProtocolChain ||
     params.requestedOutputs.executionPipeline ||
-    /(?:luồng|nhiều\s*tab|từng\s*bước|mô\s*phỏng\s*giao\s*dịch|thực\s*thi|execution\s*flow|step[\s-]*by[\s-]*step|multi[\s-]*tab|\bpipeline\b|kết\s*nối[^?.!]{0,36}(?:jupiter|orca|raydium|meteora|kamino|jito)|\bkamino\b|\bjito(?:sol)?\b)/i.test(
+    /(?:luồng|nhiều\s*tab|từng\s*bước|mô\s*phỏng\s*giao\s*dịch|thực\s*thi|execution\s*flow|step[\s-]*by[\s-]*step|multi[\s-]*tab|\bpipeline\b|kết\s*nối[^?.!]{0,36}(?:jupiter|orca|raydium|meteora|kamino|jito)|\bjito(?:sol)?\b)/i.test(
       prompt,
-    );
+    ) ||
+    (hasLeverageOrBorrow && /\bkamino\b/i.test(prompt));
 
   let primaryIntent: StrategyIntentKind = "general-analysis";
   if (isGenUiEdit) {
@@ -558,6 +586,8 @@ export function classifyPromptIntent(
     primaryIntent = "historical-backtest";
   } else if (isUnleveragedLpVsHodlPrompt(prompt, params)) {
     primaryIntent = "unleveraged-clmm-lp";
+  } else if (hasSafetyVerdictKeyword(prompt) && isQuickVerdictPrompt(prompt, params)) {
+    primaryIntent = "quick-verdict";
   } else if (isDcaLadderPrompt(prompt)) {
     primaryIntent = "dca-ladder";
   } else if (isQuickVerdictPrompt(prompt, params)) {

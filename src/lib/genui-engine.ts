@@ -387,6 +387,9 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
     yFormat: GenUiValueFormatSchema.optional(),
     referenceXFormula: z.string().max(300).optional(),
     referenceXLabel: z.string().max(40).optional(),
+    secondaryReferenceXFormula: z.string().max(300).optional(),
+    secondaryReferenceXLabel: z.string().max(40).optional(),
+    secondaryReferenceColor: z.string().max(32).optional(),
     zeroLine: z.boolean().optional(),
     series: z.array(z.object({
       key: z.string().min(1).max(40),
@@ -481,6 +484,7 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type GenUiWidgetSpec = z.infer<typeof GenUiWidgetSpecSchema>;
+export type ChartWidgetSpec = Extract<GenUiWidgetSpec, { type: "chart" }>;
 
 export const GenUiExecutionStepProtocolSchema = z.enum([
   "jupiter",
@@ -499,6 +503,9 @@ export const GenUiExecutionStepActionSchema = z.enum([
   "swap",
   "lp",
   "borrow",
+  "supply",
+  "withdraw",
+  "repay",
   "stake",
   "hold",
 ]);
@@ -731,6 +738,9 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
       yFormat: raw.yFormat ? normFmt(raw.yFormat) : undefined,
       referenceXFormula: str(raw.referenceXFormula).slice(0, 300) || undefined,
       referenceXLabel: str(raw.referenceXLabel).slice(0, 40) || undefined,
+      secondaryReferenceXFormula: str(raw.secondaryReferenceXFormula).slice(0, 300) || undefined,
+      secondaryReferenceXLabel: str(raw.secondaryReferenceXLabel).slice(0, 40) || undefined,
+      secondaryReferenceColor: str(raw.secondaryReferenceColor).slice(0, 32) || undefined,
       zeroLine: typeof raw.zeroLine === "boolean" ? raw.zeroLine : undefined,
     };
   }
@@ -987,12 +997,26 @@ const EXEC_ACTION_ALIASES: Record<string, GenUiExecutionStepAction> = {
   "lp-deposit": "lp",
   deposit: "lp",
   borrow: "borrow",
-  lend: "borrow",
   collateral: "borrow",
+  supply: "supply",
+  lend: "supply",
+  earn: "supply",
+  withdraw: "withdraw",
+  redeem: "withdraw",
+  repay: "repay",
+  payback: "repay",
   stake: "stake",
   hold: "hold",
   reserve: "hold",
 };
+
+const STABLE_EXEC_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USD"]);
+const TOKEN_QTY_FORMULA_RE =
+  /(?:qty|quantity|tokens?|units?|sol(?:Qty|Sold|ToSell|Amount|Units?|Tokens?)|(?:tp\d*|sell|buy|stake|trim)[a-zA-Z0-9_]*Sol\b)/i;
+const USD_NOTIONAL_FORMULA_RE =
+  /(?:usd|dollar|notional|capital|equity|budget|value|val\b|cost|proceeds|borrow|debt|collateralUsd|legUsd|allocUsd)/i;
+const PRICE_MULT_FORMULA_RE =
+  /(?:\*\s*(?:[a-zA-Z0-9_]*(?:price|spotPrice|tp\d*Price|slPrice|entryPrice|exitPrice|targetPrice|simPrice|avgPrice|markPrice)|tp\d+)\b|\b(?:[a-zA-Z0-9_]*(?:price|spotPrice|tp\d*Price|slPrice|entryPrice|exitPrice|targetPrice|simPrice|avgPrice|markPrice)|tp\d+)\s*\*)/i;
 
 const EXEC_FUNDING_SOURCE_ALIASES: Record<string, GenUiExecutionStepFundingSource> = {
   wallet: "wallet",
@@ -1016,7 +1040,7 @@ function normalizeExecutionStep(
   seenIds: Set<string>,
 ): GenUiExecutionStepSpec | null {
   if (!isRec(raw)) return null;
-  const amountFormula = str(raw.amountFormula ?? raw.amountUsdFormula);
+  let amountFormula = str(raw.amountFormula ?? raw.amountUsdFormula);
   const title = str(raw.title);
   if (!amountFormula || !title) return null;
 
@@ -1038,35 +1062,75 @@ function normalizeExecutionStep(
                 : "jupiter");
 
   const rawAct = str(raw.action ?? raw.actionKind).toLowerCase();
+  const rawInSym = str(raw.inputSymbol);
+  const rawOutSym = str(raw.outputSymbol);
+  const stepMetaText = `${title} ${str(raw.subtitle)} ${rawInSym} ${rawOutSym}`;
+  const isStableInputHint = STABLE_EXEC_SYMBOLS.has(rawInSym.toUpperCase());
+  const isKaminoVaultOutputHint = /^k(?:USDC|USDT|PYUSD|SOL|USDY)$/i.test(rawOutSym);
+  const hasBorrowOrCollateralCue =
+    /(?:\bborrow\b|\bdebt\b|\bltv\b|collateral|th[eế]\s*ch[aấ]p|(?<!\bcho\s+)\bvay\b)/i.test(
+      stepMetaText,
+    ) || Boolean(str(raw.collateralAmountFormula) || str(raw.collateralSymbol));
+
   const defaultAction: GenUiExecutionStepAction =
     protocol === "orca" || protocol === "raydium" || protocol === "meteora"
       ? "lp"
       : protocol === "kamino"
-        ? "borrow"
+        ? (isStableInputHint || isKaminoVaultOutputHint) && !hasBorrowOrCollateralCue
+          ? "supply"
+          : "borrow"
         : protocol === "jito"
           ? "stake"
           : protocol === "reserve"
             ? "hold"
             : "swap";
-  const action: GenUiExecutionStepAction =
+
+  let action: GenUiExecutionStepAction =
     EXEC_ACTION_ALIASES[rawAct] ?? defaultAction;
 
+  // Map Kamino deposit/hold (with stablecoin input / vault output and no borrow cue) -> action:"supply"
+  // so Kamino supply/earn steps are NEVER rewritten to "reserve" or "borrow" or "lp"!
+  if (
+    protocol === "kamino" &&
+    !hasBorrowOrCollateralCue &&
+    ((rawAct === "deposit" && (isStableInputHint || isKaminoVaultOutputHint)) ||
+      rawAct === "hold" ||
+      rawAct === "supply" ||
+      rawAct === "lend" ||
+      rawAct === "earn")
+  ) {
+    action = "supply";
+  }
+
   // All spot token swaps execute via Jupiter v6 (which routes across Orca/Raydium/Meteora liquidity);
-  // keep DEX protocols strictly for 2-asset LP deposits, and self-swap USDC->USDC as reserve/hold!
+  // keep DEX protocols strictly for 2-asset LP deposits, keep Kamino supply/hold on "kamino",
+  // and keep non-Kamino cash holds on "reserve".
   const defaultInSym =
-    action === "borrow" ? "jitoSOL" : action === "stake" ? "SOL" : "USDC";
+    action === "borrow"
+      ? "jitoSOL"
+      : action === "stake"
+        ? "SOL"
+        : action === "withdraw" && protocol === "kamino"
+          ? "kUSDC"
+          : "USDC";
   const inSymNorm = str(raw.inputSymbol, defaultInSym).slice(0, 20);
   const defaultOutSym =
-    action === "hold"
+    action === "hold" || action === "repay"
       ? inSymNorm
-      : action === "borrow"
-        ? "USDC"
-        : protocol === "jito" && action === "stake"
-          ? "jitoSOL"
-          : "SOL";
+      : action === "supply"
+        ? protocol === "kamino"
+          ? `k${inSymNorm}`
+          : inSymNorm
+        : action === "withdraw"
+          ? "USDC"
+          : action === "borrow"
+            ? "USDC"
+            : protocol === "jito" && action === "stake"
+              ? "jitoSOL"
+              : "SOL";
   const outSymNorm = str(raw.outputSymbol, defaultOutSym).slice(0, 20);
   const effectiveProtocol: GenUiExecutionStepProtocol =
-    action === "hold"
+    action === "hold" && protocol !== "kamino"
       ? "reserve"
       : action === "swap" &&
           (protocol === "orca" || protocol === "raydium" || protocol === "meteora")
@@ -1094,9 +1158,30 @@ function normalizeExecutionStep(
     EXEC_FUNDING_SOURCE_ALIASES[rawFunding] ??
     (feedsLpStepId ? "lp-prep" : undefined);
   const dependsOnStepId = str(raw.dependsOnStepId).slice(0, 60) || undefined;
-  const tokenAmountFormula =
+  let tokenAmountFormula =
     str(raw.tokenAmountFormula ?? raw.inputQtyFormula).slice(0, 500) || undefined;
-  const tokenAmountUnit = str(raw.tokenAmountUnit).slice(0, 20) || undefined;
+  let tokenAmountUnit = str(raw.tokenAmountUnit).slice(0, 20) || undefined;
+
+  // Unit sanitizer: if inputSymbol is non-stable and tokenAmountFormula is missing while
+  // amountFormula clearly evaluates a token-quantity var without multiplying by a price var,
+  // migrate the raw expression to tokenAmountFormula + tokenAmountUnit and synthesize USD notional!
+  const isNonStableSingleInput =
+    !STABLE_EXEC_SYMBOLS.has(inputSymbol.trim().toUpperCase()) &&
+    !inputSymbol.includes("+") &&
+    !inputSymbol.includes("/");
+  if (
+    isNonStableSingleInput &&
+    action !== "lp" &&
+    !tokenAmountFormula &&
+    TOKEN_QTY_FORMULA_RE.test(amountFormula) &&
+    !USD_NOTIONAL_FORMULA_RE.test(amountFormula) &&
+    !PRICE_MULT_FORMULA_RE.test(amountFormula)
+  ) {
+    const rawQtyExpr = amountFormula.slice(0, 480);
+    tokenAmountFormula = rawQtyExpr;
+    tokenAmountUnit = tokenAmountUnit ?? inputSymbol;
+    amountFormula = `(${rawQtyExpr}) * spotPrice`.slice(0, 500);
+  }
   const collateralAmountFormula =
     str(raw.collateralAmountFormula).slice(0, 500) || undefined;
   const collateralSymbol = str(raw.collateralSymbol).slice(0, 20) || undefined;
@@ -1342,7 +1427,9 @@ export interface EvaluatedScenarioTableWidget {
 export interface EvaluatedChartWidget {
   type: "chart"; title: string; chartType: "area" | "line" | "bar"; xVar: string; xLabel?: string;
   xFormat: GenUiValueFormat; yFormat: GenUiValueFormat; xMin: number; xMax: number;
-  referenceX?: number; referenceXLabel?: string; zeroLine: boolean;
+  referenceX?: number; referenceXLabel?: string;
+  secondaryReferenceX?: number; secondaryReferenceXLabel?: string; secondaryReferenceColor?: string;
+  zeroLine: boolean;
   series: Array<{ key: string; label: string; color: GenUiColor }>;
   points: Array<{ x: number; xFormatted: string; [seriesKey: string]: number | string }>;
 }
@@ -1489,22 +1576,36 @@ export function evaluateGenUiApp(
   let activeDangerCount = 0;
   let firstDanger: EvaluatedAlertWidget | null = null;
 
+  const interpolateLabel = (text: string): string => {
+    if (!text.includes("{{")) return text;
+    return text.replace(/\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g, (full, key: string) => {
+      const val = scope[key];
+      if (typeof val !== "number" || !Number.isFinite(val)) return full;
+      return Math.abs(val - Math.round(val)) < 0.005
+        ? String(Math.round(val))
+        : Number(val.toFixed(2)).toString();
+    });
+  };
+  const interpolateOptLabel = (text: string | undefined): string | undefined =>
+    text !== undefined ? interpolateLabel(text) : undefined;
+
   for (const w of spec.widgets) {
     if (w.type === "kpi-grid") {
       const items = w.items.map((it) => {
-        const value = ev(`kpi.${it.label}`, it.formula, scope);
-        const tv = it.toneFormula ? ev(`kpi.${it.label}.tone`, it.toneFormula, scope) : undefined;
+        const label = interpolateLabel(it.label);
+        const value = ev(`kpi.${label}`, it.formula, scope);
+        const tv = it.toneFormula ? ev(`kpi.${label}.tone`, it.toneFormula, scope) : undefined;
         const fmtOpts =
-          it.format === "number" && isRatioOrHealthFactorMetric(it.label, it.formula)
+          it.format === "number" && isRatioOrHealthFactorMetric(label, it.formula)
             ? { fixedDecimals: 2 }
             : undefined;
         return {
-          label: it.label, value, formatted: formatGenUiValue(value, it.format, fmtOpts),
-          format: it.format, tone: resolveTone(value, it.format, it.positiveWhen, tv), subtitle: it.subtitle,
+          label, value, formatted: formatGenUiValue(value, it.format, fmtOpts),
+          format: it.format, tone: resolveTone(value, it.format, it.positiveWhen, tv), subtitle: interpolateOptLabel(it.subtitle),
         };
       });
       allKpis.push(...items);
-      widgets.push({ type: "kpi-grid", title: w.title, items });
+      widgets.push({ type: "kpi-grid", title: interpolateOptLabel(w.title), items });
     } else if (w.type === "alert") {
       const active = ev(`alert.${w.title}`, w.conditionFormula, scope) !== 0;
       const metricValue = w.metricFormula ? ev(`alert.${w.title}.metric`, w.metricFormula, scope) : undefined;
@@ -1514,7 +1615,7 @@ export function evaluateGenUiApp(
           ? { fixedDecimals: 2 }
           : undefined;
       const item: EvaluatedAlertWidget = {
-        type: "alert", active, severity: w.severity, title: w.title, message: w.message, metricValue,
+        type: "alert", active, severity: w.severity, title: interpolateLabel(w.title), message: interpolateLabel(w.message), metricValue,
         metricFormatted: metricValue !== undefined ? formatGenUiValue(metricValue, alertFmt, alertFmtOpts) : undefined,
       };
       if (active && w.severity === "danger") { activeDangerCount++; firstDanger ??= item; }
@@ -1529,8 +1630,8 @@ export function evaluateGenUiApp(
           : (w.dangerAt !== undefined && value >= w.dangerAt ? "negative" : w.warnAt !== undefined && value >= w.warnAt ? "warning" : "positive");
       }
       widgets.push({
-        type: "gauge", label: w.label, value, formatted: formatGenUiValue(value, w.format), format: w.format,
-        min: w.min, max: w.max, pct, tone, warnAt: w.warnAt, dangerAt: w.dangerAt, invertDanger: w.invertDanger, caption: w.caption,
+        type: "gauge", label: interpolateLabel(w.label), value, formatted: formatGenUiValue(value, w.format), format: w.format,
+        min: w.min, max: w.max, pct, tone, warnAt: w.warnAt, dangerAt: w.dangerAt, invertDanger: w.invertDanger, caption: interpolateOptLabel(w.caption),
       });
     } else if (w.type === "scenario-table") {
       const rowFmt = w.rowLabelFormat ?? "number";
@@ -1570,8 +1671,8 @@ export function evaluateGenUiApp(
         }),
       }));
       widgets.push({
-        type: "scenario-table", title: w.title, rowVar: w.rowVar, rowLabel: w.rowLabel ?? w.rowVar,
-        columns: w.columns.map((c) => ({ label: c.label, format: c.format, highlightNegative: c.highlightNegative })), rows,
+        type: "scenario-table", title: interpolateLabel(w.title), rowVar: w.rowVar, rowLabel: interpolateLabel(w.rowLabel ?? w.rowVar),
+        columns: w.columns.map((c) => ({ label: interpolateLabel(c.label), format: c.format, highlightNegative: c.highlightNegative })), rows,
       });
     } else if (w.type === "chart") {
       const xFormat = w.xFormat ?? "number", yFormat = w.yFormat ?? "number";
@@ -1580,7 +1681,7 @@ export function evaluateGenUiApp(
       if (xMin > xMax) [xMin, xMax] = [xMax, xMin];
       if (xMin === xMax) xMax = xMin + 1;
       const steps = Math.min(Math.max(Math.round(w.steps ?? 25), 2), 60);
-      const series = w.series.map((s, idx) => ({ key: s.key, label: s.label, color: s.color ?? PALETTE[idx % PALETTE.length] }));
+      const series = w.series.map((s, idx) => ({ key: s.key, label: interpolateLabel(s.label), color: s.color ?? PALETTE[idx % PALETTE.length] }));
       const points = Array.from({ length: steps }, (_, idx) => {
         const x = finite(xMin + ((xMax - xMin) * idx) / (steps - 1));
         const { scope: ps } = runComputed({ ...baseScope, [w.xVar]: x }, spec.computed, errs, w.xVar);
@@ -1589,19 +1690,27 @@ export function evaluateGenUiApp(
         return pt;
       });
       widgets.push({
-        type: "chart", title: w.title, chartType: w.chartType, xVar: w.xVar, xLabel: w.xLabel,
+        type: "chart", title: interpolateLabel(w.title), chartType: w.chartType, xVar: w.xVar, xLabel: interpolateOptLabel(w.xLabel),
         xFormat, yFormat, xMin, xMax, zeroLine: Boolean(w.zeroLine), series, points,
         referenceX: w.referenceXFormula ? ev(`chart.${w.title}.refX`, w.referenceXFormula, scope) : undefined,
-        referenceXLabel: w.referenceXLabel,
+        referenceXLabel: interpolateOptLabel(w.referenceXLabel),
+        secondaryReferenceX: w.secondaryReferenceXFormula
+          ? ev(`chart.${w.title}.refX2`, w.secondaryReferenceXFormula, scope)
+          : undefined,
+        secondaryReferenceXLabel: interpolateOptLabel(w.secondaryReferenceXLabel),
+        secondaryReferenceColor: w.secondaryReferenceColor,
       });
     } else if (w.type === "breakdown") {
-      const raw = w.items.map((it, idx) => ({
-        label: it.label, value: ev(`breakdown.${w.title}.${it.label}`, it.formula, scope),
-        format: it.format, color: it.color ?? PALETTE[idx % PALETTE.length],
-      }));
+      const raw = w.items.map((it, idx) => {
+        const label = interpolateLabel(it.label);
+        return {
+          label, value: ev(`breakdown.${w.title}.${label}`, it.formula, scope),
+          format: it.format, color: it.color ?? PALETTE[idx % PALETTE.length],
+        };
+      });
       const totalAbs = raw.reduce((acc, it) => acc + Math.abs(it.value), 0);
       widgets.push({
-        type: "breakdown", title: w.title, totalAbs,
+        type: "breakdown", title: interpolateLabel(w.title), totalAbs,
         items: raw.map((it) => ({ ...it, formatted: formatGenUiValue(it.value, it.format), sharePct: totalAbs > 0 ? (Math.abs(it.value) / totalAbs) * 100 : 0 })),
       });
     } else if (w.type === "historical-backtest") {

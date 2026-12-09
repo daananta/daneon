@@ -70,6 +70,9 @@ export interface EvaluatedHistoricalBacktestWidget {
   inRangeDays: number;
   netReturnUsd: number;
   netReturnPct: number;
+  benchmarkReturnUsd: number;
+  benchmarkReturnPct: number;
+  totalFeesUsd: number;
   maxDrawdownPct: number;
   benchmarkMaxDrawdownPct: number;
   alphaVsHodlUsd: number;
@@ -245,6 +248,9 @@ export function evaluateHistoricalBacktest(
       inRangeDays: 0,
       netReturnUsd: 0,
       netReturnPct: 0,
+      benchmarkReturnUsd: 0,
+      benchmarkReturnPct: 0,
+      totalFeesUsd: 0,
       maxDrawdownPct: 0,
       benchmarkMaxDrawdownPct: 0,
       alphaVsHodlUsd: 0,
@@ -339,6 +345,9 @@ export function evaluateHistoricalBacktest(
     cleanCandles[0].t,
   );
 
+  let hasActiveLpBounds = widget.strategy === "clmm-lp";
+  let totalAccruedFees = 0;
+
   if (widget.strategy === "clmm-lp") {
     const unitBase0 = 1 / sqrtP0 - 1 / sqrtPb;
     const unitQuote0 = sqrtP0 - sqrtPa;
@@ -383,12 +392,14 @@ export function evaluateHistoricalBacktest(
         inRange,
       });
     }
+    totalAccruedFees = cumFees;
   } else if (widget.strategy === "spot-lp-hedge") {
     const lpWeightPct = clamp(
-      readVar(widget.lpWeightVar, finiteOr(scope.balLpWeightPct ?? scope.lpAllocPct, 40)),
+      readVar(widget.lpWeightVar, finiteOr(scope.balLpWeightPct ?? scope.lpAllocPct, 0)),
       0,
       100,
     );
+    hasActiveLpBounds = lpWeightPct > 0;
     const hedgeWeightPct = clamp(
       readVar(
         widget.hedgeWeightVar,
@@ -454,6 +465,7 @@ export function evaluateHistoricalBacktest(
         inRange,
       });
     }
+    totalAccruedFees = cumFees;
   } else if (widget.strategy === "wallet-rebalance") {
     const riskyBefore = Math.max(0, finiteOr(widget.riskyBeforeUsd, capital * 0.85));
     const goldBefore = Math.max(0, finiteOr(widget.goldBeforeUsd, capital * 0.05));
@@ -586,6 +598,9 @@ export function evaluateHistoricalBacktest(
   const finalBenchmarkUsd = last?.benchmarkUsd ?? capital;
   const netReturnUsd = r2(finalStrategyUsd - capital);
   const netReturnPct = r2((netReturnUsd / Math.max(capital, 1)) * 100);
+  const benchmarkReturnUsd = r2(finalBenchmarkUsd - capital);
+  const benchmarkReturnPct = r2((benchmarkReturnUsd / Math.max(capital, 1)) * 100);
+  const totalFeesUsd = r2(totalAccruedFees);
   const alphaVsHodlUsd = r2(finalStrategyUsd - finalBenchmarkUsd);
   const inRangePct = r2((inRangeDays / Math.max(daysCount, 1)) * 100);
 
@@ -607,19 +622,16 @@ export function evaluateHistoricalBacktest(
     inRangeDays,
     netReturnUsd,
     netReturnPct,
+    benchmarkReturnUsd,
+    benchmarkReturnPct,
+    totalFeesUsd,
     maxDrawdownPct: r2(maxDrawdownPct),
     benchmarkMaxDrawdownPct: r2(benchMaxDrawdownPct),
     alphaVsHodlUsd,
     finalStrategyUsd: r2(finalStrategyUsd),
     finalBenchmarkUsd: r2(finalBenchmarkUsd),
-    lowerBoundPrice:
-      widget.strategy === "clmm-lp" || widget.strategy === "spot-lp-hedge"
-        ? rPrice(pa)
-        : null,
-    upperBoundPrice:
-      widget.strategy === "clmm-lp" || widget.strategy === "spot-lp-hedge"
-        ? rPrice(pb)
-        : null,
+    lowerBoundPrice: hasActiveLpBounds ? rPrice(pa) : null,
+    upperBoundPrice: hasActiveLpBounds ? rPrice(pb) : null,
     points,
   };
 }

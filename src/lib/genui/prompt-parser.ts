@@ -17,6 +17,7 @@ export type DetectedProtocol =
 export type DetectedDeFiAction =
   | "stake"
   | "collateral_borrow"
+  | "supply"
   | "swap"
   | "lp_deposit"
   | "hold"
@@ -90,6 +91,8 @@ export interface ParsedPromptParameters {
   lpRangeUpperPct: number | null;
   shockRange: ShockRangeSpec | null;
   pointShockPct: number | null;
+  stopLossPct: number | null;
+  takeProfitPct: number | null;
   horizonDays: number | null;
   staking: {
     protocol: DetectedProtocol | null;
@@ -441,10 +444,19 @@ function extractExplicitPairSymbols(text: string): [string, string] | null {
 }
 
 function parseNumericAmount(rawStr: string, hasK: boolean): number {
-  const cleaned = rawStr.replace(/,/g, "");
+  const trimmed = rawStr.trim();
+  let cleaned: string;
+  if (!trimmed.includes(",") && /^[1-9]\d{0,2}(?:\.\d{3})+$/.test(trimmed)) {
+    cleaned = trimmed.replace(/\./g, "");
+  } else {
+    cleaned = trimmed.replace(/,/g, "");
+  }
   const val = Number(cleaned) * (hasK ? 1_000 : 1);
   return Number.isFinite(val) ? val : NaN;
 }
+
+const NEGATED_LIQUIDATION_PHRASE_RE =
+  /(?:không\s*(?:bị\s*|có\s*(?:rủi\s*ro\s*)?|lo\s*)?thanh\s*lý|0\s*(?:rủi\s*ro\s*)?thanh\s*lý|\b(?:no|zero|without)\s+liquidation(?:\s+risk)?\b)/gi;
 
 /**
  * Pure two-pass clause-scoped semantic parser with non-overlapping span masking.
@@ -464,6 +476,34 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     walletAddress = "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY";
   } else if (/binance\s*(?:solana\s*)?vault/i.test(prompt)) {
     walletAddress = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+  }
+
+  // ── Pass 0: Stop-Loss / Take-Profit % Extraction (mask BEFORE Pass 1/3h/4!) ─
+  let stopLossPct: number | null = null;
+  const stopLossRe =
+    /(?:(?:cắt\s*lỗ|dừng\s*lỗ|stop[\s-]*loss|\bsl\b)\s*(?:ở|tại|mức|là|=|:|at|of)?\s*-?\s*(\d{1,2}(?:\.\d+)?)\s*%|(?<!\d)-?\s*(\d{1,2}(?:\.\d+)?)\s*%\s*(?:cắt\s*lỗ|dừng\s*lỗ|stop[\s-]*loss|\bsl\b))/gi;
+  for (const m of maskedBuf.join("").matchAll(stopLossRe)) {
+    if (m.index === undefined) continue;
+    const rawVal = Number(m[1] ?? m[2]);
+    if (!Number.isFinite(rawVal)) continue;
+    const absVal = Math.abs(rawVal);
+    if (absVal >= 1 && absVal <= 95) {
+      if (stopLossPct === null) stopLossPct = clampNum(absVal, 1, 95);
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    }
+  }
+
+  let takeProfitPct: number | null = null;
+  const takeProfitRe =
+    /(?:(?:chốt\s*lời|chốt\s*lãi|take[\s-]*profit|\btp\b)\s*(?:ở|tại|mức|là|=|:|at|of)?\s*\+?\s*(\d{1,3}(?:\.\d+)?)\s*%|(?<!\d)\+?\s*(\d{1,3}(?:\.\d+)?)\s*%\s*(?:chốt\s*lời|chốt\s*lãi|take[\s-]*profit|\btp\b))/gi;
+  for (const m of maskedBuf.join("").matchAll(takeProfitRe)) {
+    if (m.index === undefined) continue;
+    const rawVal = Number(m[1] ?? m[2]);
+    if (!Number.isFinite(rawVal)) continue;
+    if (rawVal >= 1 && rawVal <= 200) {
+      if (takeProfitPct === null) takeProfitPct = clampNum(rawVal, 1, 200);
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    }
   }
 
   // ── Pass 1: Range Spans (CLMM LP Range vs Shock-Table Sweep Bounds) ───
@@ -556,9 +596,11 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   };
 
   // 1a. Asymmetric ranges: "-30% đến +40%", "-12% to +24%", "-15%/+25%", "-12%, +24%"
+  // Run on SL/TP-masked buffer so "-18% ... +40%" from SL/TP is NEVER misread as a range!
+  const maskedAfterSlTp = maskedBuf.join("");
   const asymRangeRe =
     /(-\d{1,2}(?:\.\d+)?)\s*%?\s*(?:(?:đến|tới|to|\/|~|-|–|→|->)\s*\+?(\d{1,3}(?:\.\d+)?)|,\s*\+(\d{1,3}(?:\.\d+)?))\s*%/gi;
-  for (const m of prompt.matchAll(asymRangeRe)) {
+  for (const m of maskedAfterSlTp.matchAll(asymRangeRe)) {
     if (m.index === undefined) continue;
     const minVal = Number(m[1]);
     const maxVal = Number(m[2] ?? m[3]);
@@ -578,7 +620,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
 
   // 1b. Symmetric ranges: "±15%", "+/-15%"
   const symRangeRe = /(?:±|\+\/-)\s*(\d{1,2}(?:\.\d+)?)\s*%/gi;
-  for (const m of prompt.matchAll(symRangeRe)) {
+  for (const m of maskedAfterSlTp.matchAll(symRangeRe)) {
     if (m.index === undefined) continue;
     const pct = Number(m[1]);
     if (!Number.isFinite(pct) || pct < 1) continue;
@@ -600,12 +642,14 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   let shockRange: ShockRangeSpec | null = null;
   let bestShockScore = -1;
   const lpRangeByClause = new Map<number, PriceRangeSpec>();
+  const promptHasExplicitLpCue =
+    /\b(?:clmm|whirlpool|dlmm|impermanent\s*loss)\b|pool\s*lp|lp\s*pool|cung\s*cấp\s*thanh\s*khoản|provide\s+liquidity|(?:nạp|rải|gửi|add|open|deposit)\s+[^.!?;]{0,24}\blp\b/i.test(
+      prompt,
+    );
 
   for (const cand of rangeCandidates) {
-    // Mask every range span so downstream rate / weight / shock parsers never collide with it
-    maskSpan(maskedBuf, cand.start, cand.end);
-
     if (cand.shockScore > cand.lpScore && cand.shockScore >= 2) {
+      maskSpan(maskedBuf, cand.start, cand.end);
       if (cand.shockScore > bestShockScore) {
         bestShockScore = cand.shockScore;
         shockRange = {
@@ -613,7 +657,8 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
           maxPct: clampNum(cand.maxVal, 1, 300),
         };
       }
-    } else {
+    } else if (cand.lpScore > 0 || promptHasExplicitLpCue) {
+      maskSpan(maskedBuf, cand.start, cand.end);
       const spec: PriceRangeSpec = {
         lowerPct: clampNum(Math.abs(cand.minVal), 1, 75),
         upperPct: clampNum(Math.abs(cand.maxVal), 1, 150),
@@ -674,7 +719,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
 
   // 2a. Max-loss budget
   const maxLossRe =
-    /(?:không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)|lỗ\s*tối\s*đa|ngưỡng\s*lỗ(?:\s*tối\s*đa)?|chịu\s*lỗ\s*(?:tối\s*đa|quá)?|max\s*(?:loss|drawdown)(?:\s*budget)?|loss\s*budget|lose\s*(?:no\s*)?more\s*than)\s*(?:là|<=|<|:|=)?\s*\$?\s*([\d,]+(?:\.\d+)?)\s*(k)?\b(?:\s*(?:usd|usdc|dollars?))?/gi;
+    /(?:không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)|lỗ\s*(?:không\s*quá|tối\s*đa)|ngưỡng\s*lỗ(?:\s*tối\s*đa)?|chịu\s*lỗ\s*(?:tối\s*đa|quá|không\s*quá)?|rủi\s*ro\s*tối\s*đa|max\s*(?:loss|drawdown)(?:\s*budget)?|loss\s*budget|lose\s*(?:no\s*)?more\s*than)\s*(?:là|<=|<|:|=|of|at)?\s*\$?\s*(\d+(?:[.,]\d+)*)\s*(k)?(?:\s*(?:\$|(?:usd|usdc|dollars?|đô)(?!\p{L})))?/giu;
   let maxLossUsd: number | null = null;
   for (const m of qtyBuf.join("").matchAll(maxLossRe)) {
     if (m.index === undefined) continue;
@@ -736,40 +781,44 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     }
   }
 
-  // 2c. Explicit USD / stablecoin quantities FIRST ("$6,193", "$5,000", "$15k", "$4,000 USDC", "5000 USDC")
-  // Mask ALL currency-prefixed amounts BEFORE scanning for token-denominated quantities so "$6,193 jitoSOL"
+  // 2c. Explicit USD / stablecoin quantities FIRST ("$6,193", "$1.500", "1500$", "5k$", "500 đô", "$25 BONK", "$4,000 USDC")
+  // Mask ALL currency-prefixed/suffixed amounts BEFORE scanning for token-denominated quantities so "$6,193 jitoSOL"
   // can NEVER have its post-comma "193 jitoSOL" misparsed as 193 tokens!
   const explicitUsdRe =
-    /(?:\$\s*([\d,]+(?:\.\d+)?)\s*(k|m)?(?!\p{L})(?:\s*(usd|usdc|usdt|pyusd|dollars?)(?!\p{L}))?|(?<![\d.,$])([\d,]+(?:\.\d+)?)\s*(k|m)?\s*(usd|usdc|usdt|pyusd|dollars?)(?!\p{L}))/giu;
+    /(?:\$\s*(\d+(?:[.,]\d+)*)\s*(k|m)?(?!\p{L})(?:\s*(usd|usdc|usdt|pyusd|dollars?|đô)(?!\p{L}))?|(?<![\d.,$])(\d+(?:[.,]\d+)*)\s*(k|m)?\s*\$(?!\p{L})|(?<![\d.,$])(\d+(?:[.,]\d+)*)\s*(k|m)?\s*(usd|usdc|usdt|pyusd|dollars?|đô)(?!\p{L}))/giu;
   for (const m of qtyBuf.join("").matchAll(explicitUsdRe)) {
     if (m.index === undefined) continue;
-    const rawStr = m[1] || m[4] || "";
-    const suffix = (m[2] || m[5] || "").toLowerCase();
-    const unitRaw = (m[3] || m[6] || "USD").toUpperCase();
+    const rawStr = m[1] || m[4] || m[6] || "";
+    const suffix = (m[2] || m[5] || m[7] || "").toLowerCase();
+    const unitRaw = (m[3] || m[8] || "USD").toUpperCase();
     const baseNum = parseNumericAmount(rawStr, false);
     const parsed =
       baseNum * (suffix === "m" ? 1_000_000 : suffix === "k" ? 1_000 : 1);
-    if (!Number.isFinite(parsed) || parsed < 50) continue;
+    if (!Number.isFinite(parsed) || parsed < 1) continue;
 
     const matchStart = m.index;
     const matchEnd = m.index + m[0].length;
     const clause = findOwningClause(clauses, matchStart);
     const prefix = prompt.slice(Math.max(clause.start, matchStart - 40), matchStart);
 
-    // Skip reference spot/entry prices (e.g. "đu đỉnh giá $220", "close at $130")
-    if (/(?:giá|entry|mua\s*ở|đóng\s*cửa|close|ref|price)\s*(?:ở|at|=|:)?\s*$/i.test(prefix)) {
+    // Skip reference spot/entry/TP/SL target prices (e.g. "đu đỉnh giá $220", "TP ở $250", "SL ở $120", "close at $130")
+    if (
+      /(?:giá(?:\s*(?:mục\s*tiêu|chốt\s*lời|chốt\s*lãi|cắt\s*lỗ|dừng\s*lỗ|thanh\s*lý|vào|mua|bán|hiện\s*tại))?|entry(?:\s*price)?|mua\s*ở|bán\s*ở|đóng\s*cửa|close|ref|price|target(?:\s*price)?|mục\s*tiêu|\btp\d*\b|\bsl\b|take[\s-]*profit|stop[\s-]*loss|chốt\s*lời|chốt\s*lãi|cắt\s*lỗ|dừng\s*lỗ|liq(?:uidation)?\s*price|giá\s*thanh\s*lý|chạm|hits?|reaches?)\s*(?:ở|tại|mức|at|to|=|:|là)?\s*$/i.test(
+        prefix,
+      )
+    ) {
       maskSpan(qtyBuf, matchStart, matchEnd);
       continue;
     }
 
     const isBorrowRole =
-      /(?:vay(?:\s*thêm)?|borrow(?:\s*extra|\s*additional)?|mượn|nợ|debt|loan)\s*(?:khoảng|tầm|thêm|lên|là|=|:)?\s*$/i.test(
+      /(?:(?<!\bcho\s+)vay(?:\s*thêm)?|borrow(?:\s*extra|\s*additional)?|mượn|nợ|debt|loan)\s*(?:khoảng|tầm|thêm|lên|là|=|:)?\s*$/i.test(
         prefix,
       );
     const clamped = Math.round(Math.min(parsed, 1_000_000));
     typedAmounts.push({
       amount: clamped,
-      unit: unitRaw.startsWith("DOLLAR") ? "USD" : unitRaw,
+      unit: unitRaw.startsWith("DOLLAR") || unitRaw === "ĐÔ" ? "USD" : unitRaw,
       denomination: "usd",
       role: isBorrowRole ? "borrow" : "principal",
       clauseIndex: clause.index,
@@ -885,13 +934,14 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   const ltvByClause = new Map<number, number>();
   const stakingAprByClause = new Map<number, number>();
   const borrowAprByClause = new Map<number, number>();
+  const supplyAprByClause = new Map<number, number>();
 
   // 3a. Liquidation Threshold % (check BEFORE general LTV so "liquidation LTV 80%" doesn't overwrite borrow LTV!)
   const liqThreshRe =
-    /(?:ngưỡng\s*thanh\s*lý|liquidation\s*(?:threshold|ltv)|max\s*ltv)\s*(?:là|ở|mức|=|:)?\s*(\d{1,2}(?:\.\d+)?)\s*%/gi;
+    /(?:(?:ngưỡng\s*thanh\s*lý(?:\s+[^.,;%\n\d]{0,24})?|(?:liquidation|liq\.?)\s*(?:threshold|ltv)|\blltv\b|max\s*ltv)\s*(?:là|ở|mức|tại|=|:|at|of)?\s*(\d{1,2}(?:\.\d+)?)\s*%|(\d{1,2}(?:\.\d+)?)\s*%\s*(?:lltv|liq\.?\s*(?:threshold|ltv)|liquidation\s*(?:threshold|ltv)))/gi;
   for (const m of maskedBuf.join("").matchAll(liqThreshRe)) {
     if (m.index === undefined) continue;
-    const val = Number(m[1]);
+    const val = Number(m[1] ?? m[2]);
     if (Number.isFinite(val)) {
       if (liquidationLtvPct === undefined) {
         liquidationLtvPct = clampNum(val, 50, 95);
@@ -902,10 +952,10 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
 
   // 3b. Borrow LTV %
   const ltvRe =
-    /(?:(?:ltv|loan[\s-]*to[\s-]*value|tỷ\s*lệ\s*vay)\s*(?:là|ở|mức|=|:|tại|khoảng|tầm)?\s*(\d{1,2}(?:\.\d+)?)\s*%|(\d{1,2}(?:\.\d+)?)\s*%\s*ltv\b)/gi;
+    /(?:(?:ltv|loan[\s-]*to[\s-]*value|tỷ\s*lệ\s*vay)\s*(?:là|ở|mức|=|:|tại|khoảng|tầm|of|at)?\s*(\d{1,2}(?:\.\d+)?)\s*%|(\d{1,2}(?:\.\d+)?)\s*%\s*ltv\b|(?<!\bcho\s+)\bvay\s+(?:tối\s*đa\s*|khoảng\s*|tầm\s*|mức\s*)?(\d{1,2}(?:\.\d+)?)\s*%(?!\s*(?:\/\s*năm|\/\s*yr|\/\s*year|apr\b|apy\b|lãi)))/gi;
   for (const m of maskedBuf.join("").matchAll(ltvRe)) {
     if (m.index === undefined) continue;
-    const val = Number(m[1] ?? m[2]);
+    const val = Number(m[1] ?? m[2] ?? m[3]);
     if (Number.isFinite(val)) {
       const clamped = clampNum(val, 5, 90);
       const clause = findOwningClause(clauses, m.index);
@@ -927,14 +977,14 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     }
   }
 
-  // 3d. Explicit Borrow APR (supports both "borrow APR 8%" / "lãi vay 8%/năm" and "6.5% borrow APR")
+  // 3d. Explicit Borrow APR (supports both "borrow APR 8%" / "lãi vay 8%/năm" and "6.5% borrow APR", up to 3-digit APRs)
   const explicitBorrowAprRe =
-    /(?:(?:lãi\s*(?:suất\s*)?vay|borrow(?:ing)?\s*(?:apr|apy|rate|interest)|phí\s*vay|lending\s*rate)\s*(?:là|ở|mức|=|:|khoảng|at|of)?\s*(\d{1,2}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr|\/\s*year|per\s*year|apr|apy))?|(\d{1,2}(?:\.\d+)?)\s*%\s*(?:borrow(?:ing)?\s*(?:apr|apy|rate|interest)|lãi\s*vay))/gi;
+    /(?:(?:lãi\s*(?:suất\s*)?vay|borrow(?:ing)?\s*(?:apr|apy|rate|interest)|phí\s*vay|lending\s*rate)\s*(?:là|ở|mức|=|:|khoảng|at|of)?\s*(\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr|\/\s*year|per\s*year|apr|apy))?|(\d{1,3}(?:\.\d+)?)\s*%\s*(?:borrow(?:ing)?\s*(?:apr|apy|rate|interest)|lãi\s*vay))/gi;
   for (const m of maskedBuf.join("").matchAll(explicitBorrowAprRe)) {
     if (m.index === undefined) continue;
     const val = Number(m[1] ?? m[2]);
     if (Number.isFinite(val)) {
-      const clamped = clampNum(val, 0.1, 100);
+      const clamped = clampNum(val, 0.1, 200);
       const clause = findOwningClause(clauses, m.index);
       borrowAprByClause.set(clause.index, clamped);
       if (borrowAprPct === undefined) borrowAprPct = clamped;
@@ -944,12 +994,12 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
 
   // 3e. Explicit Staking APR (supports both "staking APY 7%" and "7.5% staking APY")
   const explicitStakeAprRe =
-    /(?:(?:staking\s*(?:apr|apy|yield|rate)|stake\s*(?:apr|apy|yield)|lãi\s*(?:suất\s*)?stake)\s*(?:là|ở|mức|=|:|khoảng|at|of)?\s*(\d{1,2}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr|\/\s*year|per\s*year))?|(\d{1,2}(?:\.\d+)?)\s*%\s*(?:staking\s*(?:apr|apy|yield|rate)|stake\s*(?:apr|apy|yield)))/gi;
+    /(?:(?:staking\s*(?:apr|apy|yield|rate)|stake\s*(?:apr|apy|yield)|lãi\s*(?:suất\s*)?stake)\s*(?:là|ở|mức|=|:|khoảng|at|of)?\s*(\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr|\/\s*year|per\s*year))?|(\d{1,3}(?:\.\d+)?)\s*%\s*(?:staking\s*(?:apr|apy|yield|rate)|stake\s*(?:apr|apy|yield)))/gi;
   for (const m of maskedBuf.join("").matchAll(explicitStakeAprRe)) {
     if (m.index === undefined) continue;
     const val = Number(m[1] ?? m[2]);
     if (Number.isFinite(val)) {
-      const clamped = clampNum(val, 0.1, 50);
+      const clamped = clampNum(val, 0.1, 100);
       const clause = findOwningClause(clauses, m.index);
       stakingAprByClause.set(clause.index, clamped);
       if (stakingAprPct === undefined) stakingAprPct = clamped;
@@ -957,9 +1007,9 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     }
   }
 
-  // 3f. Explicit LP Fee APR (supports both "LP APR 45%" and "45% LP APR")
+  // 3f. Explicit LP Fee APR (supports "LP APR 45%", "45% LP APR", and "120% APR LP")
   const explicitLpAprRe =
-    /(?:(?:lp\s*(?:fee\s*)?(?:apr|apy)|phí\s*lp\s*(?:apr|apy)?)\s*(?:là|ở|mức|=|:|at|of)?\s*(\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr))?|(\d{1,3}(?:\.\d+)?)\s*%\s*(?:lp\s*(?:fee\s*)?(?:apr|apy)|phí\s*lp))/gi;
+    /(?:(?:lp\s*(?:fee\s*)?(?:apr|apy)|phí\s*lp\s*(?:apr|apy)?)\s*(?:là|ở|mức|=|:|at|of)?\s*(\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr))?|(\d{1,3}(?:\.\d+)?)\s*%\s*(?:lp\s*(?:fee\s*)?(?:apr|apy)|(?:apr|apy)\s*lp\b|phí\s*lp))/gi;
   for (const m of maskedBuf.join("").matchAll(explicitLpAprRe)) {
     if (m.index === undefined) continue;
     const val = Number(m[1] ?? m[2]);
@@ -969,33 +1019,46 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     }
   }
 
-  // 3g. Clause-contextual generic APR/APY/lãi (e.g. "stake 100 SOL qua Jito (lãi 7%/năm)" or "trên Kamino lãi 12%/năm")
+  // 3g. Clause-contextual generic APR/APY/lãi (supports 3-digit APRs; cleanly separates Kamino supply from borrow!)
   const genericRateRe =
-    /(?:(?:lãi(?:\s*suất)?|yield|apr|apy|rate)\s*(?:là|ở|mức|=|:|khoảng)?\s*(\d{1,2}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr|\/\s*year))?|(\d{1,2}(?:\.\d+)?)\s*%\s*(?:\/\s*năm|\/\s*yr|\/\s*year|\s*apr\b|\s*apy\b))/gi;
+    /(?:(?:lãi(?:\s*suất)?|yield|apr|apy|rate)\s*(?:là|ở|mức|=|:|khoảng|at|of)?\s*(\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?:\/\s*năm|\/\s*yr|\/\s*year))?|(\d{1,3}(?:\.\d+)?)\s*%\s*(?:\/\s*năm|\/\s*yr|\/\s*year|\s*apr\b|\s*apy\b|\s*yield\b))/gi;
   for (const m of maskedBuf.join("").matchAll(genericRateRe)) {
     if (m.index === undefined) continue;
     const val = Number(m[1] ?? m[2]);
     if (!Number.isFinite(val)) continue;
     const clause = findOwningClause(clauses, m.index);
+    const hasExplicitBorrowInClause =
+      /(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|thế\s*chấp|collateral(?:ize)?|đòn\s*bẩy|\bleverage\b|\bltv\b|\blltv\b|\bdebt\b|\bloan\b/i.test(
+        clause.text,
+      );
+    const hasLendingProtoInClause = detectLendingProtocolInText(clause.text) !== null;
+    const hasSupplyCueInClause =
+      !hasExplicitBorrowInClause &&
+      hasLendingProtoInClause &&
+      /(?:gửi|nạp|supply|deposit|earn|lend|cho\s*vay|kiếm\s*lãi|vault|savings|tiết\s*kiệm|usdc|usdt|pyusd|stable)/i.test(
+        clause.text,
+      );
     const hasStakeCue =
       /\bstak(?:e|ing)\b|\bjito(?:sol)?\b|\bmarinade\b|\bmsol\b|liquid\s*stak/i.test(
         clause.text,
-      ) && !/\bvay\b|\bborrow\b|thế\s*chấp|collateral|\bkamino\b|\bmarginfi\b/i.test(clause.text);
+      ) && !hasExplicitBorrowInClause && !hasLendingProtoInClause;
     const hasBorrowCue =
-      /\bvay\b|\bborrow\b|thế\s*chấp|collateral|\bkamino\b|\bmarginfi\b|\bdrift\b/i.test(
-        clause.text,
-      );
+      hasExplicitBorrowInClause || (hasLendingProtoInClause && !hasSupplyCueInClause);
     const hasLpCue = /\blp\b|\bclmm\b|\borca\b|\braydium\b|\bmeteora\b|whirlpool/i.test(
       clause.text,
     );
 
     if (hasStakeCue) {
-      const clamped = clampNum(val, 0.1, 50);
+      const clamped = clampNum(val, 0.1, 100);
       stakingAprByClause.set(clause.index, clamped);
       if (stakingAprPct === undefined) stakingAprPct = clamped;
       maskSpan(maskedBuf, m.index, m.index + m[0].length);
+    } else if (hasSupplyCueInClause) {
+      const clamped = clampNum(val, 0.1, 200);
+      supplyAprByClause.set(clause.index, clamped);
+      maskSpan(maskedBuf, m.index, m.index + m[0].length);
     } else if (hasBorrowCue) {
-      const clamped = clampNum(val, 0.1, 100);
+      const clamped = clampNum(val, 0.1, 200);
       borrowAprByClause.set(clause.index, clamped);
       if (borrowAprPct === undefined) borrowAprPct = clamped;
       maskSpan(maskedBuf, m.index, m.index + m[0].length);
@@ -1056,28 +1119,52 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   }
 
   const usdcMatch = maskedForWeights.match(
-    /(?:usdc|stable|tiền\s*mặt)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%/i,
+    /(?:usdc|stable|tiền\s*mặt)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%|(\d{1,2})\s*%\s*(?:sang\s+|vào\s+|cho\s+|giữ\s+(?:lại\s+)?|mua\s+|into\s+|to\s+|in\s+)?(?:usdc|usdt|stable(?:coin)?|tiền\s*mặt|cash(?:\s*reserve)?)\b/i,
   );
   if (usdcMatch) {
-    const val = Number(usdcMatch[1]);
+    const val = Number(usdcMatch[1] ?? usdcMatch[2]);
     if (Number.isFinite(val)) usdcWeightPct = Math.round(clampNum(val, 0, 70));
   }
 
-  // 3j. Horizon Days (Unicode-safe lookahead so "3 dùng" never matches "3 d"!)
+  // 3j. Horizon Days: 1–365 days, weeks ("2 tuần", "4 weeks"), bare months ("3 tháng", "6 months"), and years ("1 năm", "1 year")
   let horizonDays: number | null = null;
   for (const m of prompt.matchAll(/\b(\d{1,3})\s*(?:ngày|days?|d)(?!\p{L})/giu)) {
     const val = Number(m[1]);
-    if (Number.isFinite(val) && val >= 7 && val <= 180) {
+    if (Number.isFinite(val) && val >= 1 && val <= 365) {
       horizonDays = Math.round(val);
       break;
     }
   }
   if (horizonDays === null) {
-    const horizonMonthMatch = prompt.match(/(?:trong|for|over)\s+(\d{1,2})\s*(?:tháng|months?)(?!\p{L})/iu);
+    const weekMatch =
+      prompt.match(/\b(\d{1,2})\s*(?:tuần|weeks?|wks?)(?!\p{L})/iu) ??
+      prompt.match(/(?:trong|for|over|kỳ\s*hạn|horizon)\s+(\d{1,2})\s*w(?!\p{L})/iu);
+    if (weekMatch) {
+      const val = Number(weekMatch[1]) * 7;
+      if (Number.isFinite(val) && val >= 1 && val <= 365) {
+        horizonDays = Math.round(val);
+      }
+    }
+  }
+  if (horizonDays === null) {
+    const horizonMonthMatch = prompt.match(
+      /(?<!\/|\bmỗi\s+|\bper\s+|\bevery\s+|\bhàng\s+)\b(\d{1,2})\s*(?:tháng|months?|mos?)(?!\p{L})/iu,
+    );
     if (horizonMonthMatch) {
       const val = Number(horizonMonthMatch[1]) * 30;
-      if (Number.isFinite(val) && val >= 7 && val <= 180) {
+      if (Number.isFinite(val) && val >= 1 && val <= 365) {
         horizonDays = Math.round(val);
+      }
+    }
+  }
+  if (horizonDays === null) {
+    const horizonYearMatch = prompt.match(
+      /(?<!\/|\bmỗi\s+|\bper\s+|\bevery\s+|\bhàng\s+)\b(\d{1,2})\s*(?:năm|years?|yrs?)(?!\p{L})/iu,
+    );
+    if (horizonYearMatch) {
+      const rawYears = Number(horizonYearMatch[1]);
+      if (Number.isFinite(rawYears) && rawYears >= 1 && rawYears <= 5) {
+        horizonDays = Math.min(365, Math.round(rawYears * 365));
       }
     }
   }
@@ -1310,9 +1397,16 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       " ",
     );
 
-    // 5a. Collateral + Borrow step (check before stake because collateral may be jitoSOL!)
+    // 5a. Collateral + Borrow vs Lending Supply (check before stake because collateral may be jitoSOL!)
     const hasExplicitBorrowAction =
-      /thế\s*chấp|collateral(?:ize)?|\bvay\b|\bborrow\b|\bltv\b/i.test(
+      /thế\s*chấp|collateral(?:ize)?|(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|\bltv\b|\blltv\b|đòn\s*bẩy|\bleverage\b/i.test(
+        textWithoutPriorBorrowRef,
+      );
+    const lendingProtoInClause = detectLendingProtocolInText(textWithoutPriorBorrowRef);
+    const hasExplicitSupplyAction =
+      !hasExplicitBorrowAction &&
+      lendingProtoInClause !== null &&
+      /(?:gửi|nạp|supply|deposit|earn|lend|cho\s*vay|kiếm\s*lãi|vault|savings|tiết\s*kiệm|usdc|usdt|pyusd|stable)/i.test(
         textWithoutPriorBorrowRef,
       );
     const hasExplicitStakeAction =
@@ -1360,7 +1454,30 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       continue;
     }
 
-    if (hasExplicitBorrowAction || detectLendingProtocolInText(text) !== null) {
+    if (hasExplicitSupplyAction && lendingProtoInClause !== null) {
+      const supplySym = /\busdt\b/i.test(text)
+        ? "USDT"
+        : /\bpyusd\b/i.test(text)
+          ? "PYUSD"
+          : /\busdc\b|stable/i.test(text)
+            ? "USDC"
+            : fallbackBaseSym;
+      const supplyOutSym =
+        lendingProtoInClause === "kamino" ? `k${supplySym}` : supplySym;
+      const supplyApr = supplyAprByClause.get(clause.index);
+      protocolSteps.push({
+        order: protocolSteps.length + 1,
+        protocol: lendingProtoInClause,
+        action: "supply",
+        inputSymbol: supplySym,
+        outputSymbol: supplyOutSym,
+        ...(supplyApr !== undefined ? { aprPct: supplyApr } : {}),
+        clauseText: text,
+      });
+      continue;
+    }
+
+    if (hasExplicitBorrowAction || (lendingProtoInClause !== null && !hasExplicitSupplyAction)) {
       const protocol: DetectedProtocol | null =
         detectLendingProtocolInText(text) ?? lastLendingProtocol;
       lastLendingProtocol = protocol;
@@ -1532,10 +1649,14 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   if (lpInfo && borrowSwapToBasePct !== undefined && lpInfo.borrowSwapToBasePct === undefined) {
     lpInfo.borrowSwapToBasePct = borrowSwapToBasePct;
   }
-  if (!lpInfo && (lpRange !== null || detectLpProtocolInText(prompt) !== null)) {
+  if (
+    !lpInfo &&
+    (lpRange !== null || lpAprPct !== undefined || detectLpProtocolInText(prompt) !== null)
+  ) {
     const lpProto = detectLpProtocolInText(prompt);
     if (
       lpRange !== null ||
+      lpAprPct !== undefined ||
       /\blp\b|\bclmm\b|whirlpool|\bdlmm\b|thanh\s*khoản|liquidity/i.test(prompt)
     ) {
       const explicitPair = extractExplicitPairSymbols(prompt);
@@ -1556,10 +1677,11 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     ? Number(stepCountMatch[1] ?? stepCountMatch[2])
     : null;
 
+  const promptWithoutNegatedLiq = prompt.replace(NEGATED_LIQUIDATION_PHRASE_RE, " ");
   const requestedOutputs: RequestedOutputs = {
     liquidationPrice:
       /giá\s*thanh\s*lý|liquidation\s*price|liq\.?\s*price|ngưỡng\s*thanh\s*lý|thanh\s*lý/i.test(
-        prompt,
+        promptWithoutNegatedLiq,
       ),
     netPnl:
       /lợi\s*nhuận\s*ròng|lãi\s*(?:\/|\s*)?lỗ\s*ròng|\bnet\s*pnl\b|\bnet\s*profit\b|\bpnl\b|dòng\s*tiền\s*ròng/i.test(
@@ -1593,6 +1715,8 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     lpRangeUpperPct: lpRange?.upperPct ?? null,
     shockRange,
     pointShockPct,
+    stopLossPct,
+    takeProfitPct,
     horizonDays,
     staking: stakingInfo,
     lending: lendingInfo,
@@ -1773,7 +1897,7 @@ export function projectLegacyOverrides(
     params.capital.resolvedUsd ??
     (params.capital.principal === null ? params.capital.explicitBorrowUsd : null);
 
-  if (effectiveCapitalUsd !== null && Number.isFinite(effectiveCapitalUsd) && effectiveCapitalUsd >= 50) {
+  if (effectiveCapitalUsd !== null && Number.isFinite(effectiveCapitalUsd) && effectiveCapitalUsd >= 1) {
     overrides.capitalUsd = Math.round(Math.min(effectiveCapitalUsd, 1_000_000));
   }
 
@@ -1808,6 +1932,14 @@ export function projectLegacyOverrides(
 
   if (params.horizonDays !== null) {
     overrides.horizonDays = params.horizonDays;
+  }
+
+  if (params.stopLossPct !== null) {
+    overrides.stopLossPct = params.stopLossPct;
+  }
+
+  if (params.takeProfitPct !== null) {
+    overrides.takeProfitPct = params.takeProfitPct;
   }
 
   return overrides;
