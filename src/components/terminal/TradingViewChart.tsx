@@ -2161,7 +2161,7 @@ export function TradingViewChart({
                     </span>
                   )}
                   {showRsi && activeRsi14 !== undefined && (
-                    <span className="shrink-0 text-violet-300">
+                    <span className="shrink-0 text-sky-300">
                       RSI {activeRsi14.toFixed(1)}
                     </span>
                   )}

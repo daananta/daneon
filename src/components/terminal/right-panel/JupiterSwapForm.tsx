@@ -407,7 +407,7 @@ export function JupiterSwapForm({
           <button
             type="button"
             onClick={() => onSelectQuoteAsset("USDC")}
-            className="nodrag nopan shrink-0 rounded border border-border bg-surface-3 px-2 py-0.5 font-semibold text-zinc-100 hover:border-border-focus hover:bg-zinc-100 hover:text-zinc-950"
+            className="nodrag nopan shrink-0 rounded border border-border bg-surface-3 px-2 py-0.5 font-semibold text-zinc-100 hover:border-border-focus hover:bg-[#f4f4f5] hover:text-[#09090b]"
           >
             {t("Dùng USDC", "Use USDC")}
           </button>
@@ -803,7 +803,7 @@ export function JupiterSwapForm({
                   href={jupiterSwapUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-accent/90"
+                  className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-semibold text-[#09090b] transition-colors hover:bg-accent/90"
                 >
                   <span>{t("Mở Jupiter", "Open Jupiter")}</span>
                   <ExternalLink className="h-3 w-3" aria-hidden="true" />

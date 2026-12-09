@@ -95,10 +95,24 @@ export function LanguageProvider({
     let active = true;
     try {
       const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-      if (saved === "en") {
-        queueMicrotask(() => {
-          if (active) setLocaleState("en");
-        });
+      if (saved === "en" || saved === "vi") {
+        if (saved === "en") {
+          queueMicrotask(() => {
+            if (active) setLocaleState("en");
+          });
+        }
+      } else {
+        // Auto-detect browser language on cold start so international judges see English immediately
+        const browserLang = (
+          window.navigator?.language ||
+          window.navigator?.languages?.[0] ||
+          "en"
+        ).toLowerCase();
+        if (!browserLang.startsWith("vi")) {
+          queueMicrotask(() => {
+            if (active) setLocaleState("en");
+          });
+        }
       }
     } catch {
       // Ignore storage access failures in restricted environments

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { classifyPoolHygiene } from "@/lib/coingecko";
+import { classifyPoolHygiene, getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { setBoundedMap } from "@/lib/rate-limit";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type {
   TerminalRelatedPool,
   TerminalTopHolder,
@@ -29,26 +31,11 @@ const holdersCache = new Map<string, CacheEntry<TerminalTopHolder[]>>();
 const relatedPoolsCache = new Map<string, CacheEntry<TerminalRelatedPool[]>>();
 
 function getOnchainApiConfig() {
-  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
-  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
-
-  if (apiKey && (tier === "pro" || tier === "auto")) {
-    return {
-      isPro: true,
-      baseUrl: "https://pro-api.coingecko.com/api/v3/onchain",
-      headers: {
-        Accept: "application/json",
-        "x-cg-pro-api-key": apiKey,
-      } as Record<string, string>,
-    };
-  }
-
+  const cfg = getCoinGeckoApiConfig();
   return {
-    isPro: false,
-    baseUrl: "https://api.geckoterminal.com/api/v2",
-    headers: {
-      Accept: "application/json;version=20230302",
-    } as Record<string, string>,
+    isPro: cfg.tierMode === "pro",
+    baseUrl: cfg.onchainBaseUrl,
+    headers: cfg.onchainHeaders,
   };
 }
 
@@ -409,7 +396,7 @@ async function getPoolTrades(pool: string): Promise<{
   );
   const trades = normalizeTrades(json);
   if (trades.length > 0) {
-    tradesCache.set(pool, {
+    setBoundedMap(tradesCache, pool, {
       data: trades,
       source,
       expiresAt: Date.now() + TRADES_TTL_MS,
@@ -436,7 +423,7 @@ async function getTokenTopHolders(mint: string): Promise<{
       );
       const proHolders = normalizeProHolders(json);
       if (proHolders.length > 0) {
-        holdersCache.set(mint, {
+        setBoundedMap(holdersCache, mint, {
           data: proHolders,
           source: "coingecko-pro",
           expiresAt: Date.now() + HOLDERS_TTL_MS,
@@ -460,7 +447,7 @@ async function getTokenTopHolders(mint: string): Promise<{
   }));
 
   if (rpcHolders.length > 0) {
-    holdersCache.set(mint, {
+    setBoundedMap(holdersCache, mint, {
       data: rpcHolders,
       source: "solana-rpc",
       expiresAt: Date.now() + HOLDERS_TTL_MS,
@@ -485,7 +472,7 @@ async function getTokenRelatedPools(mint: string): Promise<{
   );
   const relatedPools = normalizeRelatedPools(json, mint);
   if (relatedPools.length > 0) {
-    relatedPoolsCache.set(mint, {
+    setBoundedMap(relatedPoolsCache, mint, {
       data: relatedPools,
       source,
       expiresAt: Date.now() + RELATED_POOLS_TTL_MS,
@@ -501,6 +488,18 @@ export async function GET(request: NextRequest) {
   if (!pool && !mint) {
     return NextResponse.json(
       { error: "Missing required query parameter: pool or mint" },
+      { status: 400 }
+    );
+  }
+  if (pool && !isValidSolanaPubkey(pool)) {
+    return NextResponse.json(
+      { error: "pool query parameter must be a valid Solana address" },
+      { status: 400 }
+    );
+  }
+  if (mint && !isValidSolanaPubkey(mint)) {
+    return NextResponse.json(
+      { error: "mint query parameter must be a valid Solana address" },
       { status: 400 }
     );
   }

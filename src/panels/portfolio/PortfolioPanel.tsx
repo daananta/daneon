@@ -572,7 +572,7 @@ export function PortfolioPanel({
               onClick={() => setSourceMode("demo")}
               className={`rounded-[calc(var(--radius-control)-2px)] px-2.5 py-0.5 font-medium transition-colors ${
                 sourceMode === "demo"
-                  ? "bg-zinc-100 font-semibold text-zinc-950"
+                  ? "bg-[#f4f4f5] font-semibold text-[#09090b]"
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
@@ -586,7 +586,7 @@ export function PortfolioPanel({
               onClick={() => setSourceMode("live")}
               className={`inline-flex items-center gap-1 rounded-[calc(var(--radius-control)-2px)] px-2.5 py-0.5 font-medium transition-colors ${
                 sourceMode === "live"
-                  ? "bg-zinc-100 font-semibold text-zinc-950"
+                  ? "bg-[#f4f4f5] font-semibold text-[#09090b]"
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
@@ -636,7 +636,7 @@ export function PortfolioPanel({
               <button
                 type="button"
                 onClick={onOpenWalletConnect}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-zinc-100 px-3.5 text-xs font-semibold text-zinc-950 transition hover:bg-white"
+                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3.5 text-xs font-semibold text-[#09090b] transition hover:bg-[#ffffff]"
               >
                 <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("Kết nối ví", "Connect Wallet")}</span>

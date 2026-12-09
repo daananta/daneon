@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fetchSolanaPools } from "@/lib/coingecko";
+import { fetchSolanaPools, getCoinGeckoApiConfig } from "@/lib/coingecko";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import type { TerminalMarketCoin } from "@/terminal/types";
 
@@ -176,27 +176,24 @@ async function fetchCategoryMarkets(category: MarketCategory): Promise<{
     cgCategory
   )}&order=market_cap_desc&per_page=40&page=1&sparkline=true&price_change_percentage=1h,24h,7d`;
 
-  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
-  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
-  const usePro = Boolean(apiKey) && (tier === "pro" || tier === "auto");
+  const cgCfg = getCoinGeckoApiConfig();
 
-  if (usePro) {
+  if (cgCfg.tierMode === "pro" || cgCfg.tierMode === "demo") {
     try {
       const json = await fetchMarketsJson(
-        `https://pro-api.coingecko.com/api/v3${queryPath}`,
-        {
-          Accept: "application/json",
-          "x-cg-pro-api-key": apiKey,
-        }
+        `${cgCfg.coinsBaseUrl}${queryPath}`,
+        cgCfg.coinsHeaders
       );
       const coins = normalizeMarketCoins(json);
       if (coins.length > 0) {
+        const source: MarketsSource =
+          cgCfg.tierMode === "pro" ? "coingecko-pro" : "coingecko-public";
         marketsCache.set(category, {
           data: coins,
-          source: "coingecko-pro",
+          source,
           expiresAt: Date.now() + MARKETS_TTL_MS,
         });
-        return { coins, source: "coingecko-pro" };
+        return { coins, source };
       }
     } catch {
       // Automatic fallback to public CoinGecko markets API
@@ -272,6 +269,12 @@ function pickBestPoolForSymbol(
 
   const candidates = exactMatches.length > 0 ? exactMatches : pools;
   const scored = [...candidates].sort((a, b) => {
+    const aTx = Math.max(0, (a.buys24h || 0) + (a.sells24h || 0));
+    const bTx = Math.max(0, (b.buys24h || 0) + (b.sells24h || 0));
+    const aActive = a.volume24hUsd > 0 && aTx > 0 ? 1 : 0;
+    const bActive = b.volume24hUsd > 0 && bTx > 0 ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+
     const aStable = ["USDC", "USDT"].includes(a.quoteSymbol.toUpperCase()) ? 1 : 0;
     const bStable = ["USDC", "USDT"].includes(b.quoteSymbol.toUpperCase()) ? 1 : 0;
     const aScore = a.volume24hUsd + a.reserveUsd * 0.5 + aStable * 100_000;

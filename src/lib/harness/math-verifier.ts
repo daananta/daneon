@@ -1262,20 +1262,23 @@ function detectExecutionStepsInvariantIssues(
     }
     if (pairedLp && pairedLp.action === "lp" && pairedLp.amountUsd >= 10) {
       const ratio = step.amountUsd / pairedLp.amountUsd;
-      if (ratio >= 0.92) {
-        issues.push(
-          `2-asset CLMM LP violation on '${step.id}': swaps $${step.amountUsd.toFixed(0)} (${(ratio * 100).toFixed(0)}% of $${pairedLp.amountUsd.toFixed(0)} LP capital) into ${step.outputSymbol}. Only swap the exact V3 base-token fraction (~35–60%), leaving the USDC leg untouched.`,
-        );
-      } else if (
+      const hasBounds =
         pairedLp.rangeLowPct !== undefined &&
         pairedLp.rangeHighPct !== undefined &&
         pairedLp.rangeLowPct > 0 &&
-        pairedLp.rangeHighPct > 0
-      ) {
-        const expectedW = computeClmmBaseWeight(
-          pairedLp.rangeLowPct,
-          pairedLp.rangeHighPct,
+        pairedLp.rangeHighPct > 0;
+      const expectedW = hasBounds
+        ? computeClmmBaseWeight(pairedLp.rangeLowPct!, pairedLp.rangeHighPct!)
+        : null;
+      const maxAllowedRatio =
+        expectedW !== null
+          ? Math.min(0.99, Math.max(0.92, expectedW + 0.04))
+          : 0.92;
+      if (ratio >= 0.99 || ratio >= maxAllowedRatio) {
+        issues.push(
+          `2-asset CLMM LP violation on '${step.id}': swaps $${step.amountUsd.toFixed(0)} (${(ratio * 100).toFixed(0)}% of $${pairedLp.amountUsd.toFixed(0)} LP capital) into ${step.outputSymbol}. Only swap the exact V3 base-token fraction${expectedW !== null ? ` (~${(expectedW * 100).toFixed(1)}%)` : " (~35–60%)"}, leaving the USDC leg untouched.`,
         );
+      } else if (hasBounds && expectedW !== null) {
         const upstreamStep = rawStep?.dependsOnStepId
           ? specById.get(rawStep.dependsOnStepId)
           : undefined;

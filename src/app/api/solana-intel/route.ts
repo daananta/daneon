@@ -1,21 +1,47 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchTokenSafetyAndTrades } from "@/lib/coingecko";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   evaluateUnifiedSolanaRisk,
   fetchSolanaMintOnChainIntel,
 } from "@/lib/solana-onchain";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
 export const maxDuration = 60;
 
 export async function GET(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`solana-intel:${clientIp}`, {
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many Solana intel requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rl.retryAfterSec),
+        },
+      }
+    );
+  }
+
   const sp = request.nextUrl.searchParams;
   const mint = (sp.get("mint") || "").trim();
   const pool = (sp.get("pool") || "").trim();
-  const symbol = (sp.get("symbol") || "TOKEN").trim() || "TOKEN";
+  const symbol = ((sp.get("symbol") || "TOKEN").trim() || "TOKEN").slice(0, 24);
 
-  if (!mint) {
+  if (!mint || !isValidSolanaPubkey(mint)) {
     return NextResponse.json(
-      { error: "mint query parameter is required" },
+      { error: "mint query parameter must be a valid Solana address" },
+      { status: 400 }
+    );
+  }
+  if (pool && !isValidSolanaPubkey(pool)) {
+    return NextResponse.json(
+      { error: "pool query parameter must be a valid Solana address" },
       { status: 400 }
     );
   }

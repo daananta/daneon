@@ -1,17 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { fetchPoolOhlcv90d, fetchSolanaPools } from "@/lib/coingecko";
+import {
+  comparePoolsActiveFirst,
+  fetchPoolOhlcv90d,
+  fetchSolanaPools,
+} from "@/lib/coingecko";
 import {
   alignMultiAssetCandles,
   computeProPortfolioAnalytics,
   runMonteCarloSimulation,
 } from "@/lib/quant-pro";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type { OhlcvCandle, SolanaPool } from "@/lib/types";
 
 const FALLBACK_SOL_USDC_POOL = "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
 
 const QuantRequestSchema = z.object({
-  poolAddress: z.string().trim().min(1, "poolAddress is required"),
+  poolAddress: z
+    .string()
+    .trim()
+    .refine(isValidSolanaPubkey, "poolAddress must be a valid Solana address"),
   baseSymbol: z.string().trim().min(1).max(24).optional(),
   spotPrice: z.coerce.number().positive("spotPrice must be positive"),
   capitalUsd: z.coerce.number().positive().max(100_000_000).default(10_000),
@@ -36,7 +45,7 @@ function selectBestPaxgPool(pools: SolanaPool[]): SolanaPool | null {
   if (pools.length === 0) return null;
   const exactBase = pools
     .filter((p) => p.baseSymbol.toUpperCase() === "PAXG")
-    .sort((a, b) => b.reserveUsd - a.reserveUsd);
+    .sort(comparePoolsActiveFirst);
   if (exactBase.length > 0) return exactBase[0];
 
   const mentionsPaxg = pools
@@ -45,7 +54,7 @@ function selectBestPaxgPool(pools: SolanaPool[]): SolanaPool | null {
         p.baseSymbol.toUpperCase().includes("PAXG") ||
         p.name.toUpperCase().includes("PAXG")
     )
-    .sort((a, b) => b.reserveUsd - a.reserveUsd);
+    .sort(comparePoolsActiveFirst);
   if (mentionsPaxg.length > 0) return mentionsPaxg[0];
 
   return null;
@@ -59,7 +68,7 @@ function selectBestSolPool(pools: SolanaPool[]): SolanaPool | null {
       const quote = p.quoteSymbol.toUpperCase();
       return (base === "SOL" || base === "WSOL") && (quote === "USDC" || quote === "USDT");
     })
-    .sort((a, b) => b.reserveUsd - a.reserveUsd);
+    .sort(comparePoolsActiveFirst);
   if (solStable.length > 0) return solStable[0];
 
   const solBase = pools
@@ -67,7 +76,7 @@ function selectBestSolPool(pools: SolanaPool[]): SolanaPool | null {
       const base = p.baseSymbol.toUpperCase();
       return base === "SOL" || base === "WSOL";
     })
-    .sort((a, b) => b.reserveUsd - a.reserveUsd);
+    .sort(comparePoolsActiveFirst);
   if (solBase.length > 0) return solBase[0];
 
   return null;
@@ -119,6 +128,24 @@ function computeInRangeFeeAprPct(params: {
 }
 
 export async function POST(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`quant:${clientIp}`, {
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many quant simulation requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rl.retryAfterSec),
+        },
+      }
+    );
+  }
+
   let rawBody: unknown;
   try {
     rawBody = await request.json();

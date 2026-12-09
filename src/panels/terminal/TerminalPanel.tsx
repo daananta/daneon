@@ -19,7 +19,10 @@ import { PanelState } from "@/components/ui/PanelState";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
 import { useWorkbenchStore } from "@/store/workbenchStore";
-import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
+import type {
+  SolanaInjectedProvider,
+  SolanaWalletPortfolio,
+} from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
 import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
 
@@ -37,6 +40,7 @@ const TradingViewChart = dynamic(
 
 export interface TerminalPanelProps {
   pool: SolanaPool;
+  allPools?: SolanaPool[];
   mode: "dock" | "board";
   isWatchlisted: boolean;
   onToggleWatchlist: () => void;
@@ -47,9 +51,13 @@ export interface TerminalPanelProps {
   }) => void;
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;
+  walletPortfolio?: SolanaWalletPortfolio | null;
   onOpenWalletConnect?: () => void;
+  onOpenPortfolioTab?: () => void;
   onSelectRelatedPool?: (poolAddress: string, name?: string) => void;
   onSelectMarketCoin?: (symbol: string) => void;
+  onSelectPoolForSell?: (poolAddress: string, symbol: string) => void;
+  externalSwapAmount?: { amountUsd: number; seq: number } | null;
   headerActions?: React.ReactNode;
 }
 
@@ -77,6 +85,7 @@ async function fetchPoolFull(poolAddress: string): Promise<PoolFullPayload> {
 
 export function TerminalPanel({
   pool,
+  allPools,
   mode,
   isWatchlisted,
   onToggleWatchlist,
@@ -84,12 +93,18 @@ export function TerminalPanel({
   onLiveTickChange,
   walletAddress,
   walletProvider,
+  walletPortfolio = null,
   onOpenWalletConnect,
+  onOpenPortfolioTab,
   onSelectRelatedPool,
   onSelectMarketCoin,
+  onSelectPoolForSell,
+  externalSwapAmount,
   headerActions,
 }: TerminalPanelProps) {
   const { t, tk } = useLanguage();
+  const storePools = useWorkbenchStore((s) => s.pools);
+  const storeSwapAmountPrefill = useWorkbenchStore((s) => s.swapAmountPrefill);
   const lastToastedErrorRef = useRef<string | null>(null);
   const leftColumnRef = useRef<HTMLDivElement | null>(null);
   const [bottomHeightPct, setBottomHeightPct] = useState<number>(38);
@@ -395,7 +410,21 @@ export function TerminalPanel({
             detailLoading={detailLoading}
             walletAddress={walletAddress}
             walletProvider={walletProvider}
+            walletPortfolio={walletPortfolio}
             onOpenWalletConnect={onOpenWalletConnect}
+            onOpenPortfolioTab={onOpenPortfolioTab}
+            onSelectPoolForSell={
+              onSelectPoolForSell ??
+              ((poolAddr, sym) => {
+                if (poolAddr) {
+                  onSelectRelatedPool?.(poolAddr, sym);
+                } else if (sym) {
+                  onSelectMarketCoin?.(sym);
+                }
+              })
+            }
+            externalSwapAmount={externalSwapAmount ?? storeSwapAmountPrefill}
+            allPools={allPools ?? storePools}
           />
         </div>
       </div>

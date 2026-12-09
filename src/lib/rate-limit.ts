@@ -125,6 +125,54 @@ export function getRateLimitBucketCount(): number {
   return buckets.size;
 }
 
+/**
+ * Bounded Map insertion helper: refreshes existing keys and evicts the oldest
+ * inserted entry when the map reaches `maxSize`, preventing unbounded memory growth.
+ */
+export function setBoundedMap<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxSize = 500
+): void {
+  const cap = Math.max(1, Math.floor(maxSize));
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= cap) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
+function isPrivateOrLoopbackIp(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  if (lower === "::1" || lower === "localhost") return true;
+  if (
+    lower.startsWith("fc") ||
+    lower.startsWith("fd") ||
+    lower.startsWith("fe80:")
+  ) {
+    return true;
+  }
+  const ipv4 = lower.startsWith("::ffff:") ? lower.slice(7) : lower;
+  const octets = ipv4.split(".");
+  if (octets.length !== 4) return false;
+  const a = Number(octets[0]);
+  const b = Number(octets[1]);
+  if (!Number.isInteger(a) || !Number.isInteger(b)) return false;
+  return (
+    a === 10 ||
+    a === 127 ||
+    a === 0 ||
+    (a === 192 && b === 168) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 169 && b === 254)
+  );
+}
+
 function sanitizeIpCandidate(raw: string): string | null {
   const cleaned = raw.trim().replace(/^"|"$/g, "");
   if (!cleaned || cleaned.length > 64) return null;
@@ -146,15 +194,15 @@ function sanitizeIpCandidate(raw: string): string | null {
 }
 
 /**
- * Safely extracts the client IP from standard reverse-proxy headers.
+ * Safely extracts the client IP from reverse-proxy headers:
+ * prefers platform-verified `cf-connecting-ip` / `x-real-ip` and falls back to
+ * the rightmost non-private (untrusted client) entry in `x-forwarded-for`.
  */
 export function getClientIp(req: Pick<Request, "headers">): string {
-  const xff = req.headers.get("x-forwarded-for");
-  if (xff) {
-    for (const part of xff.split(",")) {
-      const candidate = sanitizeIpCandidate(part);
-      if (candidate) return candidate;
-    }
+  const cfIp = req.headers.get("cf-connecting-ip");
+  if (cfIp) {
+    const candidate = sanitizeIpCandidate(cfIp);
+    if (candidate) return candidate;
   }
 
   const realIp = req.headers.get("x-real-ip");
@@ -163,10 +211,22 @@ export function getClientIp(req: Pick<Request, "headers">): string {
     if (candidate) return candidate;
   }
 
-  const cfIp = req.headers.get("cf-connecting-ip");
-  if (cfIp) {
-    const candidate = sanitizeIpCandidate(cfIp);
-    if (candidate) return candidate;
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) {
+    const candidates: string[] = [];
+    for (const part of xff.split(",")) {
+      const candidate = sanitizeIpCandidate(part);
+      if (candidate) candidates.push(candidate);
+    }
+    // Walk right-to-left to avoid trusting client-spoofed leftmost X-Forwarded-For entries
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+      if (!isPrivateOrLoopbackIp(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    if (candidates.length > 0) {
+      return candidates[candidates.length - 1];
+    }
   }
 
   return "unknown";

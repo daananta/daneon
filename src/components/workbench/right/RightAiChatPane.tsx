@@ -200,6 +200,9 @@ function formatToolPillLabel(
     return isVi ? "Kiểm toán AST" : "AST Verifier";
   }
   if (tool.includes("coingecko") || tool.includes("pool") || tool.includes("market")) {
+    if (coingeckoModeLabel === "Offline snapshot") {
+      return isVi ? "Dữ liệu dự phòng" : "Offline snapshot";
+    }
     return coingeckoModeLabel;
   }
   if (tool.includes("solana") || tool.includes("token") || tool.includes("wallet")) {
@@ -1129,13 +1132,13 @@ export function RightAiChatPane({
                       return (
                         <details
                           data-testid="chat-criteria-summary"
-                          className={`daneon-disclosure mt-2 rounded-[var(--radius-control)] border-l-2 bg-surface-2/80 px-2.5 py-1.5 text-[11px] ${
+                          className={`relative z-10 daneon-disclosure mt-2 rounded-[var(--radius-control)] border-l-2 bg-surface-2/80 px-2.5 py-1.5 text-[11px] ${
                             failCount > 0
                               ? "border-l-down"
                               : "border-l-amber-400/75"
                           }`}
                         >
-                          <summary className="font-medium text-zinc-200">
+                          <summary className="relative z-10 font-medium text-zinc-200">
                             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
                               {failCount > 0 && (
                                 <span className="inline-flex items-center gap-1.5 font-medium text-down">
@@ -1201,9 +1204,9 @@ export function RightAiChatPane({
                         data-testid="chat-math-verified-badge"
                         data-verified="false"
                         data-fidelity-status={semantic?.status ?? "unscored"}
-                        className="daneon-disclosure mt-1.5 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/[0.06] px-2.5 py-1.5 text-[11px]"
+                        className="relative z-10 daneon-disclosure mt-1.5 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/[0.06] px-2.5 py-1.5 text-[11px]"
                       >
-                        <summary className="text-zinc-300">
+                        <summary className="relative z-10 text-zinc-300">
                           <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
                             {turn.mathAudit && isSemanticMismatch ? (
                               <>
@@ -1349,7 +1352,7 @@ export function RightAiChatPane({
                               onClick={() =>
                                 void submitPrompt(retryPrompt, { forceLlmRetry: true })
                               }
-                              className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[10.5px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
+                              className="relative z-10 inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[10.5px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               <RotateCcw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                               <span>{t("Thử lại", "Retry")}</span>
@@ -1468,7 +1471,7 @@ export function RightAiChatPane({
                 disabled={submitting || input.trim().length === 0}
                 title={t("Gửi (Enter)", "Send (Enter)")}
                 aria-label={t("Gửi", "Send")}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-zinc-950 transition hover:bg-white disabled:bg-surface-3 disabled:text-zinc-500"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#f4f4f5] text-[#09090b] transition hover:bg-[#ffffff] disabled:bg-surface-3 disabled:text-zinc-500"
               >
                 {submitting ? (
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />

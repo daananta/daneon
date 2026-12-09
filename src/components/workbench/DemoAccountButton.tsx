@@ -246,7 +246,7 @@ export function DemoAccountButton({
                   setOpen(false);
                   onOpenPortfolioTab();
                 }}
-                className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-zinc-100 px-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-white"
+                className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-2.5 text-xs font-semibold text-[#09090b] transition hover:bg-[#ffffff]"
               >
                 <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("Danh mục", "Portfolio")}</span>

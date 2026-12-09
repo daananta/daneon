@@ -506,7 +506,7 @@ describe("POST /api/quant route", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        poolAddress: "NVDAX_POOL_1",
+        poolAddress: "7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm",
         baseSymbol: "NVDAx",
         spotPrice: 145.2,
         capitalUsd: 10_000,
@@ -682,7 +682,7 @@ describe("GET /api/terminal/trades-holders & /api/terminal/markets routes", () =
     try {
       const { GET } = await import("@/app/api/terminal/trades-holders/route");
       const req = new NextRequest(
-        "http://localhost:3000/api/terminal/trades-holders?pool=POOL_TEST_1&mint=JUP_TEST_MINT"
+        "http://localhost:3000/api/terminal/trades-holders?pool=Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE&mint=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
       );
       const res = await GET(req);
       expect(res.status).toBe(200);

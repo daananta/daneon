@@ -218,7 +218,7 @@ export const NODE_KIND_META: Record<
     shortLabel: string;
     defaultTitle: string;
     idPrefix: string;
-    accent?: "sky" | "amber" | "cyan" | "emerald" | "violet" | "rose" | "fuchsia";
+    accent?: "sky" | "amber" | "cyan" | "emerald" | "rose";
     description: string;
   }
 > = {
@@ -254,7 +254,7 @@ export const NODE_KIND_META: Record<
     shortLabel: "RWA Basket",
     defaultTitle: "RWA & Gold Basket",
     idPrefix: "node_rwa",
-    accent: "violet",
+    accent: "amber",
     description: "Multi-asset 90d correlation, VaR/CVaR & Gold hedge",
   },
   "stress-hedge": {
@@ -268,15 +268,15 @@ export const NODE_KIND_META: Record<
     shortLabel: "Custom Calc",
     defaultTitle: "Bespoke Quant Calculator",
     idPrefix: "node_calc",
-    accent: "fuchsia",
+    accent: "cyan",
     description: "AI-synthesized Goal-Seek, Recovery & RWA Spread calculator",
   },
   "genui-app": {
-    shortLabel: "GenUI App",
-    defaultTitle: "AI Micro-App",
+    shortLabel: "Simulation",
+    defaultTitle: "Simulation",
     idPrefix: "node_genui",
-    accent: "violet",
-    description: "AI-synthesized interactive calculator, formula engine, tables & charts",
+    accent: "sky",
+    description: "Interactive calculator, formula engine, tables & charts",
   },
   "whale-catalyst": {
     shortLabel: "Whale & Catalyst",
@@ -297,14 +297,14 @@ export const NODE_KIND_META: Record<
     defaultTitle: "Tab mới",
     idPrefix: "node_newtab",
     accent: "sky",
-    description: "Arc/Raycast minimalist launcher for Solana charts, slash commands & AI Micro-Apps",
+    description: "Arc/Raycast minimalist launcher for Solana charts, slash commands & simulations",
   },
   portfolio: {
     shortLabel: "Danh mục",
     defaultTitle: "Danh mục",
     idPrefix: "node_portfolio",
     accent: "emerald",
-    description: "Visual Solana portfolio allocation, live positions PnL, order history & AI Surgery",
+    description: "Visual Solana portfolio allocation, live positions PnL, order history & Rebalance",
   },
   "execution-flow": {
     shortLabel: "Execution Flow",

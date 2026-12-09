@@ -33,8 +33,10 @@ import {
   isMultiBranchAllocationPrompt,
   isMultiPoolStrategyPrompt,
   isMultiProtocolChainPrompt,
+  isMultiTokenComparePrompt,
   isPureUnleveragedClmmLp,
   isQuickVerdictPrompt,
+  isRwaTokenSymbol,
   isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
   isWalletSurgeryPrompt,
@@ -90,6 +92,34 @@ export {
 };
 
 const TOLY_WALLET_ADDRESS = "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY";
+
+const MEME_TOKEN_SYMBOLS = new Set([
+  "BONK",
+  "WIF",
+  "POPCAT",
+  "PENGU",
+  "FARTCOIN",
+  "TRUMP",
+  "BOME",
+  "MEW",
+  "PNUT",
+  "AI16Z",
+  "GOAT",
+  "PIPPIN",
+  "ZEREBRO",
+  "GRIFFAIN",
+  "ALCH",
+  "ACT",
+  "FIGHT",
+]);
+
+function inferPresetForSymbol(symbol?: string | null): "rwa" | "meme" | "top-solana" {
+  const clean = symbol?.trim();
+  if (!clean) return "top-solana";
+  if (isRwaTokenSymbol(clean)) return "rwa";
+  if (MEME_TOKEN_SYMBOLS.has(clean.toUpperCase())) return "meme";
+  return "top-solana";
+}
 
 const COMPOSABLE_CHAIN_FASTPATH_PROTOCOLS = new Set<string>([
   "jito",
@@ -149,7 +179,8 @@ export async function runAgentGenUi(
     };
   };
 
-  const apiKey = process.env.LLM_API_KEY?.trim();
+  const apiKey =
+    process.env.LLM_API_KEY?.trim() || process.env.DEEPSEEK_API_KEY?.trim();
   const baseUrl = (
     process.env.LLM_BASE_URL?.trim() || "https://api.deepseek.com/v1"
   ).replace(/\/+$/, "");
@@ -455,14 +486,16 @@ export async function runAgentGenUi(
     });
 
     const nodeTitle = isVi
-      ? `Phẫu thuật ${report.label}`
-      : `Surgery · ${report.label}`;
+      ? `Tái cân bằng ${report.label}`
+      : `Rebalance · ${report.label}`;
     const dedupedGraph = pruneDuplicatePresetGraph(
       (n) =>
         n.kind === "genui-app" &&
         (n.title.trim().toLowerCase() === nodeTitle.toLowerCase() ||
           (useDemoPortfolio &&
-            /phẫu thuật ví demo|demo \$1k wallet surgery|surgery · demo/i.test(n.title))),
+            /(?:phẫu thuật|tái cân bằng) ví demo|demo \$1k wallet (?:surgery|rebalance)|(?:surgery|rebalance) · demo/i.test(
+              n.title,
+            ))),
     );
     const action = dedupedGraph.nodes.length > 0 ? "tail_chain" : "replace";
     const poolAddr = rebalanceTargetPool?.address || activePoolMeta?.address || effectivePoolAddr;
@@ -488,7 +521,7 @@ export async function runAgentGenUi(
           {
             kind: "genui-app" as const,
             title: nodeTitle,
-            edgeLabel: isVi ? "Phẫu thuật Ví" : "Wallet Surgery",
+            edgeLabel: isVi ? "Tái cân bằng Ví" : "Wallet Rebalance",
             poolAddress: poolAddr,
             params: { capitalUsd: Math.round(report.totalValueUsd) },
             genUiApp: spec,
@@ -507,24 +540,74 @@ export async function runAgentGenUi(
     return finalize(materialized, 0);
   }
 
-  // Flagship Route 3: Real 90-Day Historical OHLCV Backtest (CLMM LP vs HODL)
-  if (!isGenUiEdit && isHistoricalBacktestPrompt(prompt)) {
-    const isVi = resolvedIsVi;
-    const mentioned = extractTargetTokenSymbol(prompt);
+  const resolveFastPathTargetPool = async (
+    targetSymbol: string | null | undefined,
+  ): Promise<SolanaPool | null> => {
+    const cleanSym = targetSymbol?.trim() || null;
+    const upper = cleanSym?.toUpperCase() ?? null;
+    const pickBestExact = (list: SolanaPool[]): SolanaPool | null => {
+      if (!upper) return null;
+      return (
+        list.find(
+          (p) =>
+            p.baseSymbol.toUpperCase() === upper &&
+            !(p.suspiciousFlags && p.suspiciousFlags.length > 0),
+        ) ??
+        list.find((p) => p.baseSymbol.toUpperCase() === upper) ??
+        null
+      );
+    };
+
     let pool: SolanaPool | null = activePoolMeta;
-    if (mentioned && (!pool || pool.baseSymbol.toUpperCase() !== mentioned.toUpperCase())) {
-      await runner.searchCoinGeckoPools({ query: mentioned });
-      pool = runner.evidence.primaryPool ?? pool;
+    if (upper && (!pool || pool.baseSymbol.toUpperCase() !== upper)) {
+      const existingMatch =
+        pickBestExact(runner.evidence.pools) ??
+        pickBestExact(resolvedBoardPools) ??
+        null;
+      if (existingMatch) {
+        pool = existingMatch;
+      } else {
+        const searchRes = await runner.searchCoinGeckoPools({
+          query: cleanSym!,
+          preset: inferPresetForSymbol(cleanSym),
+        });
+        const topPools = Array.isArray(searchRes.topPools)
+          ? (searchRes.topPools as Array<{ address?: string }>)
+          : [];
+        const firstSearchedAddr = topPools[0]?.address;
+        const matchedSearchedPool = firstSearchedAddr
+          ? runner.evidence.pools.find((p) => p.address === firstSearchedAddr) ?? null
+          : null;
+        pool =
+          pickBestExact(runner.evidence.pools) ??
+          matchedSearchedPool ??
+          runner.evidence.primaryPool ??
+          pool;
+      }
     } else if (!pool) {
       await runner.searchCoinGeckoPools({ query: "SOL" });
       pool = runner.evidence.primaryPool ?? null;
     }
-    if (pool && !runner.evidence.primaryPool) {
+    if (pool) {
       runner.evidence.primaryPool = pool;
-      if (runner.evidence.pools.length === 0) {
-        runner.evidence.pools = [pool];
+      runner.evidence.pools = [
+        pool,
+        ...runner.evidence.pools.filter((p) => p.address !== pool!.address),
+      ];
+      if (!runner.evidence.poolsByMint) runner.evidence.poolsByMint = {};
+      if (pool.baseMint) {
+        runner.evidence.poolsByMint[pool.baseMint] = pool;
       }
     }
+    return pool;
+  };
+
+  // Flagship Route 3: Real 90-Day Historical OHLCV Backtest (CLMM LP vs HODL)
+  if (!isGenUiEdit && isHistoricalBacktestPrompt(prompt)) {
+    const isVi = resolvedIsVi;
+    const pairPrimary = intentCtx.params.lp?.pairSymbols?.[0] ?? null;
+    const mentioned = pairPrimary ?? intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
+    const pool = await resolveFastPathTargetPool(mentioned);
 
     const capitalUsd = overrides.capitalUsd ?? 5_000;
     if (pool) {
@@ -563,6 +646,8 @@ export async function runAgentGenUi(
     const materialized = materializeActionPlan({
       plan: {
         action,
+        suggestedPreset: inferPresetForSymbol(sym),
+        filterQuery: sym,
         reply: isVi
           ? `Backtest 90 ngày ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${backtestLower !== undefined && backtestUpper !== undefined && Math.abs(backtestLower - backtestUpper) >= 1 ? `-${backtestLower}%/+${backtestUpper}%` : `±${rangePct}%`}): ${runner.evidence.ohlcvCandles?.length ?? 0} nến ngày CoinGecko${vol ? `, σ ${vol.sigmaAnnualPct}%/năm, Max DD ${vol.maxDrawdown90dPct}%` : ""}.`
           : `90d backtest ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${backtestLower !== undefined && backtestUpper !== undefined && Math.abs(backtestLower - backtestUpper) >= 1 ? `-${backtestLower}%/+${backtestUpper}%` : `±${rangePct}%`}): ${runner.evidence.ohlcvCandles?.length ?? 0} CoinGecko daily bars${vol ? `, σ ${vol.sigmaAnnualPct}%/yr, Max DD ${vol.maxDrawdown90dPct}%` : ""}.`,
@@ -601,43 +686,6 @@ export async function runAgentGenUi(
     });
     return finalize(materialized, 0);
   }
-
-  const resolveFastPathTargetPool = async (
-    targetSymbol: string | null | undefined,
-  ): Promise<SolanaPool | null> => {
-    const cleanSym = targetSymbol?.trim() || null;
-    const upper = cleanSym?.toUpperCase() ?? null;
-    let pool: SolanaPool | null = activePoolMeta;
-    if (upper && (!pool || pool.baseSymbol.toUpperCase() !== upper)) {
-      const existingMatch =
-        runner.evidence.pools.find((p) => p.baseSymbol.toUpperCase() === upper) ??
-        resolvedBoardPools.find((p) => p.baseSymbol.toUpperCase() === upper) ??
-        null;
-      if (existingMatch) {
-        pool = existingMatch;
-      } else {
-        await runner.searchCoinGeckoPools({ query: cleanSym! });
-        pool =
-          runner.evidence.pools.find((p) => p.baseSymbol.toUpperCase() === upper) ??
-          runner.evidence.primaryPool ??
-          pool;
-      }
-    } else if (!pool) {
-      await runner.searchCoinGeckoPools({ query: "SOL" });
-      pool = runner.evidence.primaryPool ?? null;
-    }
-    if (pool) {
-      runner.evidence.primaryPool = pool;
-      if (!runner.evidence.pools.some((p) => p.address === pool!.address)) {
-        runner.evidence.pools = [pool, ...runner.evidence.pools];
-      }
-      if (!runner.evidence.poolsByMint) runner.evidence.poolsByMint = {};
-      if (pool.baseMint && !runner.evidence.poolsByMint[pool.baseMint]) {
-        runner.evidence.poolsByMint[pool.baseMint] = pool;
-      }
-    }
-    return pool;
-  };
 
   const resolveQuickVerdictCapitalUsd = (): number => {
     const demoUsdc =
@@ -755,9 +803,12 @@ export async function runAgentGenUi(
     const formattedCap = `$${Math.round(capitalUsd).toLocaleString("en-US")}`;
     const conciseReply = `${sym} (${formattedCap}): ${facts}.${findingTail}`;
     const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
+    const targetPoolAddr = pool?.address || effectivePoolAddr;
     const materialized = materializeActionPlan({
       plan: {
         action,
+        suggestedPreset: inferPresetForSymbol(sym),
+        filterQuery: sym,
         reply: conciseReply,
         newNodes: [
           ...(action === "replace"
@@ -765,7 +816,7 @@ export async function runAgentGenUi(
                 {
                   kind: "pool-root" as const,
                   title: `${sym}/${pool?.quoteSymbol ?? "USDC"} Chart`,
-                  poolAddress: pool?.address || effectivePoolAddr,
+                  poolAddress: targetPoolAddr,
                   params: { capitalUsd },
                 },
               ]
@@ -774,7 +825,7 @@ export async function runAgentGenUi(
             kind: "genui-app" as const,
             title: isVi ? `Đánh giá ${sym}` : `${sym} Check`,
             edgeLabel: isVi ? "Đánh giá" : "Check",
-            poolAddress: pool?.address || effectivePoolAddr,
+            poolAddress: targetPoolAddr,
             params: { capitalUsd },
             genUiApp: spec,
           },
@@ -865,6 +916,8 @@ export async function runAgentGenUi(
     const materialized = materializeActionPlan({
       plan: {
         action,
+        suggestedPreset: inferPresetForSymbol(sym),
+        filterQuery: sym,
         reply: isVi
           ? `LP ${sym}/${quoteSym} ${rangeBadge} (${formattedCap}, ${horizonDays} ngày): dự kiến ${feesText ? `${feesText} phí` : "tích phí theo khung"}${boundsText ? `, khung ${boundsText}` : ""}.`
           : `${sym}/${quoteSym} LP ${rangeBadge} (${formattedCap}, ${horizonDays}d): ${feesText ? `est. ${feesText} fees` : "fee projection"}${boundsText ? `, range ${boundsText}` : ""}.`,
@@ -1192,11 +1245,18 @@ export async function runAgentGenUi(
     isMultiProtocolChain &&
     llmRes.semanticFidelity?.status !== "exact";
 
+  const multiCompareMisrouted =
+    Boolean(llmRes.plan) &&
+    isMultiTokenComparePrompt(prompt) &&
+    (llmRes.plan!.action === "branch" ||
+      !llmRes.plan!.newNodes.some((n) => n.kind === "multi-compare"));
+
   if (
     llmRes.plan &&
     !lpMisroutedWithoutGenUi &&
     !lpSemanticMismatch &&
     !multiBranchMisrouted &&
+    !multiCompareMisrouted &&
     !multiProtocolChainMisrouted &&
     !multiStepMisrouted &&
     !multiProtocolMathFailed &&
@@ -1252,6 +1312,7 @@ export async function runAgentGenUi(
       ? "semantic-mismatch"
       : lpMisroutedWithoutGenUi ||
           multiBranchMisrouted ||
+          multiCompareMisrouted ||
           multiProtocolChainMisrouted ||
           multiStepMisrouted
         ? "routing_rejected"

@@ -16,13 +16,16 @@ import {
   sanitizeNodeId,
 } from "@/whiteboard/layout";
 import type { ExecutionFlowConfig } from "@/lib/execution-flow";
-import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
+import {
+  isValidSolanaPubkey,
+  type SolanaWalletPortfolio,
+} from "@/lib/solana-wallet-client";
 import type {
   AgentToolStep,
   WhiteboardGraphState,
 } from "@/whiteboard/types";
 
-export const maxDuration = 90;
+export const maxDuration = 60;
 
 const NodeKindSchema = z.enum([
   "pool-root",
@@ -100,7 +103,13 @@ const NodeItemSchema = z.object({
   params: NodeParamsSchema.partial().optional(),
   customCalc: CustomCalcConfigSchema.optional(),
   genUiApp: z.unknown().optional(),
-  genUiValues: z.record(z.number()).optional(),
+  genUiValues: z
+    .record(z.number())
+    .refine(
+      (obj) => Object.keys(obj).length <= 60,
+      "genUiValues cannot exceed 60 keys"
+    )
+    .optional(),
   compareConfig: MultiCompareConfigSchema.optional(),
   whaleConfig: WhaleCatalystConfigSchema.optional(),
   executionFlowConfig: z.unknown().optional(),
@@ -122,8 +131,8 @@ const EdgeItemSchema = z.object({
 });
 
 const GraphStateSchema = z.object({
-  nodes: z.array(NodeItemSchema).default([]),
-  edges: z.array(EdgeItemSchema).default([]),
+  nodes: z.array(NodeItemSchema).max(40).default([]),
+  edges: z.array(EdgeItemSchema).max(80).default([]),
 });
 
 const ConversationTurnSchema = z.object({
@@ -232,6 +241,7 @@ function parseConversationHistory(raw: unknown): ConversationTurn[] {
 const PLAN_RATE_LIMIT = 24;
 const PLAN_RATE_WINDOW_MS = 60_000;
 const MAX_PROMPT_LENGTH = 2_000;
+const MAX_PAYLOAD_BYTES = 256 * 1024;
 
 export async function POST(request: NextRequest) {
   const clientIp = getClientIp(request);
@@ -257,8 +267,27 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declaredLength = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_PAYLOAD_BYTES) {
+      return NextResponse.json(
+        { error: "Request payload exceeds 256KB limit" },
+        { status: 413, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+  }
+
   try {
-    const body = await request.json();
+    const rawText = await request.text();
+    if (Buffer.byteLength(rawText, "utf8") > MAX_PAYLOAD_BYTES) {
+      return NextResponse.json(
+        { error: "Request payload exceeds 256KB limit" },
+        { status: 413, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const body = JSON.parse(rawText);
     const guarded = validatePromptLength(body?.prompt, MAX_PROMPT_LENGTH);
     if (!guarded.ok) {
       return NextResponse.json(
@@ -268,10 +297,18 @@ export async function POST(request: NextRequest) {
     }
     const prompt = guarded.value;
 
-    const activePoolAddress =
+    const rawActivePool =
       typeof body?.activePoolAddress === "string"
         ? body.activePoolAddress.trim()
         : "";
+    if (rawActivePool && !isValidSolanaPubkey(rawActivePool)) {
+      return NextResponse.json(
+        { error: "Invalid activePoolAddress: must be a valid Solana address" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+    const activePoolAddress = rawActivePool;
+
     const rawActiveSpotPrice = body?.activeSpotPriceUsd;
     const activeSpotPriceUsd =
       typeof rawActiveSpotPrice === "number" &&
@@ -291,10 +328,15 @@ export async function POST(request: NextRequest) {
     const conversationHistory = parseConversationHistory(
       body?.conversationHistory
     );
-    const walletAddress =
-      typeof body?.walletAddress === "string" && body.walletAddress.trim().length >= 32
-        ? body.walletAddress.trim().slice(0, 64)
-        : null;
+    const rawWalletAddress =
+      typeof body?.walletAddress === "string" ? body.walletAddress.trim() : "";
+    if (rawWalletAddress && !isValidSolanaPubkey(rawWalletAddress)) {
+      return NextResponse.json(
+        { error: "Invalid walletAddress: must be a valid Solana address" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+    const walletAddress = rawWalletAddress || null;
     const demoPortfolio = parseDemoPortfolio(body?.demoPortfolio);
     const locale: "vi" | "en" | undefined =
       body?.locale === "en" ? "en" : body?.locale === "vi" ? "vi" : undefined;
@@ -303,10 +345,16 @@ export async function POST(request: NextRequest) {
 
     if (wantsStream) {
       const encoder = new TextEncoder();
+      let closed = false;
       const readableStream = new ReadableStream<Uint8Array>({
         async start(controller) {
           const emit = (payload: unknown) => {
-            controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+            } catch {
+              closed = true;
+            }
           };
 
           try {
@@ -343,8 +391,18 @@ export async function POST(request: NextRequest) {
                   : "Agent whiteboard planner failed",
             });
           } finally {
-            controller.close();
+            if (!closed) {
+              closed = true;
+              try {
+                controller.close();
+              } catch {
+                // Stream already closed or cancelled by client
+              }
+            }
           }
+        },
+        cancel() {
+          closed = true;
         },
       });
 

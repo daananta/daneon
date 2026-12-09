@@ -201,7 +201,7 @@ export function buildWalletGenUiPrompt(
       portfolio.token2022Count > 0
         ? ` (${portfolio.token2022Count} Token-2022 account${portfolio.token2022Count === 1 ? "" : "s"})`
         : "";
-    return `Analyze Solana wallet portfolio ${shortAddr} with total value ${totalUsdText}${t22NoteEn} holding: ${holdingsText}. Build an AI Micro-App simulating SOL crash stress-tests (-50% to +80%), CLMM LP fee yield + USDC/PAXG Gold hedge allocation, USD & VND scenario PnL matrix, and drawdown chart.`;
+    return `Analyze Solana wallet portfolio ${shortAddr} with total value ${totalUsdText}${t22NoteEn} holding: ${holdingsText}. Simulate SOL crash stress-tests (-50% to +80%), CLMM LP fee yield + USDC/PAXG Gold hedge allocation, scenario PnL matrix, and drawdown chart.`;
   }
 
   const t22Note =
@@ -209,7 +209,7 @@ export function buildWalletGenUiPrompt(
       ? ` (có ${portfolio.token2022Count} tài khoản Token-2022)`
       : "";
 
-  return `Phân tích danh mục ví Solana ${shortAddr} tổng giá trị ${totalUsdText}${t22Note} gồm: ${holdingsText}. Tạo AI Micro-App mô phỏng Stress-Test sập giá SOL (-50% đến +80%), tính lợi nhuận rải LP + tỷ trọng phòng vệ USDC/Vàng PAXG, ma trận kịch bản lãi/lỗ (USD & VND) và biểu đồ drawdown.`;
+  return `Phân tích danh mục ví Solana ${shortAddr} tổng giá trị ${totalUsdText}${t22Note} gồm: ${holdingsText}. Mô phỏng Stress-Test sập giá SOL (-50% đến +80%), tính lợi nhuận rải LP + tỷ trọng phòng vệ USDC/Vàng PAXG, ma trận kịch bản lãi/lỗ (USD & VND) và biểu đồ drawdown.`;
 }
 
 export function buildWalletSurgeryPrompt(
@@ -220,9 +220,9 @@ export function buildWalletSurgeryPrompt(
   const cleanAddr = address.trim();
   const displayLabel = label.trim() || shortenSolanaAddress(cleanAddr);
   if (locale === "en") {
-    return `Run Wallet Surgery on ${displayLabel} (${cleanAddr}): audit Token-2022 bytecode flags, live Jupiter exit slippage, and build a Before → After rebalance simulator with PAXG Gold + USDC.`;
+    return `Audit & rebalance wallet ${displayLabel} (${cleanAddr}): check Token-2022 bytecode flags, live Jupiter exit slippage, and simulate Before → After rebalance with PAXG Gold + USDC.`;
   }
-  return `Kiểm toán & tái cân bằng ví thật ${displayLabel} (${cleanAddr}): kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC.`;
+  return `Kiểm toán & tái cân bằng ví ${displayLabel} (${cleanAddr}): kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với Vàng PAXG + USDC.`;
 }
 
 export function buildDemoWalletPortfolioSnapshot(

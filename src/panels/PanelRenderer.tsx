@@ -1,7 +1,10 @@
 "use client";
 
 import React from "react";
-import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
+import type {
+  SolanaInjectedProvider,
+  SolanaWalletPortfolio,
+} from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardNodeItem } from "@/whiteboard/types";
 import { ComparePanel } from "./compare/ComparePanel";
@@ -31,6 +34,8 @@ export interface PanelRendererProps {
   onOpenPortfolio?: () => void;
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;
+  walletPortfolio?: SolanaWalletPortfolio | null;
+  externalSwapAmount?: { amountUsd: number; seq: number } | null;
   onOpenWalletConnect?: () => void;
   isWatchlisted?: (poolAddress: string) => boolean;
   onToggleWatchlist?: (pool: SolanaPool) => void;
@@ -58,6 +63,8 @@ export function PanelRenderer({
   onOpenPortfolio,
   walletAddress,
   walletProvider,
+  walletPortfolio,
+  externalSwapAmount,
   onOpenWalletConnect,
   isWatchlisted,
   onToggleWatchlist,
@@ -77,15 +84,26 @@ export function PanelRenderer({
       return (
         <TerminalPanel
           pool={resolvedPool}
+          allPools={allPools}
           mode={mode}
           isWatchlisted={Boolean(isWatchlisted?.(resolvedPool.address))}
           onToggleWatchlist={() => onToggleWatchlist?.(resolvedPool)}
           onCollapseToCompact={onCollapseToCompact}
           walletAddress={walletAddress}
           walletProvider={walletProvider}
+          walletPortfolio={walletPortfolio}
           onOpenWalletConnect={onOpenWalletConnect}
+          onOpenPortfolioTab={onOpenPortfolio}
           onSelectRelatedPool={onSelectRelatedPool}
           onSelectMarketCoin={onSelectMarketCoin}
+          onSelectPoolForSell={(poolAddr, sym) => {
+            if (poolAddr) {
+              onSelectRelatedPool?.(poolAddr, sym);
+            } else if (sym) {
+              onSelectMarketCoin?.(sym);
+            }
+          }}
+          externalSwapAmount={externalSwapAmount}
           headerActions={headerActions}
         />
       );

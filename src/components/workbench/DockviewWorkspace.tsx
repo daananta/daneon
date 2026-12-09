@@ -54,6 +54,7 @@ const LEGACY_DOCK_LAYOUT_V2_KEY = "daneon_dock_layout_v2";
 
 const CORE_STATS_ID = "dock_stats";
 const CORE_TRADES_ID = "dock_trades";
+const CORE_BOOT_ID = "dock_boot";
 const LEGACY_CORE_CHART_ID = "dock_chart";
 const DYNAMIC_PANEL_PREFIX = "node:";
 // Exact 36px single-row toolbar height when bottom Trades pane is collapsed
@@ -62,7 +63,7 @@ const TRADES_COLLAPSED_HEIGHT = 36;
 type BottomSnapStage = "compact" | "normal" | "tall";
 
 function isCorePanelId(id: string): boolean {
-  return id === CORE_STATS_ID || id === CORE_TRADES_ID;
+  return id === CORE_STATS_ID || id === CORE_TRADES_ID || id === CORE_BOOT_ID;
 }
 
 function readDockLayoutV3(): Record<string, unknown> | null {
@@ -339,6 +340,10 @@ function findCenterAnchor(api: DockviewApi): {
   );
   if (existingCenter) {
     return { referencePanel: existingCenter, direction: "within" };
+  }
+  const bootPanel = api.getPanel(CORE_BOOT_ID);
+  if (bootPanel) {
+    return { referencePanel: bootPanel, direction: "within" };
   }
   const tradesPanel = api.getPanel(CORE_TRADES_ID);
   if (tradesPanel) {
@@ -737,7 +742,10 @@ export function DockviewWorkspace({
       const isUtilityOnly =
         grp.panels.length > 0 &&
         grp.panels.every(
-          (p) => p.id === CORE_TRADES_ID || p.id === CORE_STATS_ID
+          (p) =>
+            p.id === CORE_TRADES_ID ||
+            p.id === CORE_STATS_ID ||
+            p.id === CORE_BOOT_ID
         );
       if (isUtilityOnly) {
         nextUtility.add(grp.id);
@@ -973,23 +981,33 @@ export function DockviewWorkspace({
             : null;
           (selectedPanel ?? firstPanel).api.setActive();
         } else {
-          // Clean boot before topPoolsQuery hydrates root: mount locked utility panes first;
-          // center node mounts cleanly above dock_trades the moment graph.nodes populates.
-          tradesPanel = api.addPanel({
-            id: CORE_TRADES_ID,
-            component: "trades",
-            title: tradesTitle,
+          // Clean boot before topPoolsQuery hydrates root: mount a lightweight boot surface
+          // above a compact 36px dock_trades bar so Trades & Holders NEVER flashes full-height.
+          const bootPanel = api.addPanel({
+            id: CORE_BOOT_ID,
+            component: "boot",
+            title: "",
             minimumWidth: 320,
-            minimumHeight: TRADES_COLLAPSED_HEIGHT,
+            minimumHeight: 150,
           });
 
           statsPanel = api.addPanel({
             id: CORE_STATS_ID,
             component: "stats",
             title: statsTitle,
-            position: { referencePanel: tradesPanel, direction: "right" },
+            position: { referencePanel: bootPanel, direction: "right" },
             initialWidth: statsW,
             minimumWidth: 292,
+          });
+
+          tradesPanel = api.addPanel({
+            id: CORE_TRADES_ID,
+            component: "trades",
+            title: tradesTitle,
+            position: { referencePanel: bootPanel, direction: "below" },
+            initialHeight: TRADES_COLLAPSED_HEIGHT,
+            minimumWidth: 320,
+            minimumHeight: TRADES_COLLAPSED_HEIGHT,
           });
         }
 
@@ -1002,6 +1020,9 @@ export function DockviewWorkspace({
             statsPanel.group.api.setSize({ width: statsW });
             if (api.panels.some((p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX))) {
               tradesPanel.group.api.setSize({ height: tradesH });
+            } else {
+              tradesPanel.group.api.setSize({ height: TRADES_COLLAPSED_HEIGHT });
+              setBottomSnapStage("compact");
             }
             syncGroupHeaderState(api);
           } catch {
@@ -1148,7 +1169,10 @@ export function DockviewWorkspace({
             const isUtilityOnly =
               group.panels.length > 0 &&
               group.panels.every(
-                (p) => p.id === CORE_TRADES_ID || p.id === CORE_STATS_ID
+                (p) =>
+                  p.id === CORE_TRADES_ID ||
+                  p.id === CORE_STATS_ID ||
+                  p.id === CORE_BOOT_ID
               );
             hostEl.style.display = isUtilityOnly ? "none" : "flex";
             setHeaderActionHosts((prev) => [
@@ -1247,6 +1271,33 @@ export function DockviewWorkspace({
                 });
               }
             }
+            if (graphNodesRef.current.length > 0) {
+              const staleBoot = api.getPanel(CORE_BOOT_ID);
+              if (staleBoot) {
+                api.removePanel(staleBoot);
+              }
+            } else if (!api.getPanel(CORE_BOOT_ID)) {
+              const tradesPanel = api.getPanel(CORE_TRADES_ID);
+              const statsPanel = api.getPanel(CORE_STATS_ID);
+              const refPanel = tradesPanel ?? statsPanel;
+              if (refPanel) {
+                api.addPanel({
+                  id: CORE_BOOT_ID,
+                  component: "boot",
+                  title: "",
+                  minimumWidth: 320,
+                  minimumHeight: 150,
+                  position: {
+                    referencePanel: refPanel,
+                    direction: tradesPanel ? "above" : "left",
+                  },
+                });
+                tradesPanel?.group.api.setSize({
+                  height: TRADES_COLLAPSED_HEIGHT,
+                });
+                setBottomSnapStage("compact");
+              }
+            }
           }
         } catch {
           restoredOk = false;
@@ -1303,7 +1354,7 @@ export function DockviewWorkspace({
           const hasCenter = api.panels.some((p) =>
             p.id.startsWith(DYNAMIC_PANEL_PREFIX)
           );
-          if (!hasUtilities || !hasCenter) return;
+          if (!hasUtilities || !hasCenter || api.getPanel(CORE_BOOT_ID)) return;
           const json = api.toJSON() as unknown as Record<string, unknown>;
           writeDockLayoutV3(json);
           onLayoutChangeRef.current(json);
@@ -1343,6 +1394,7 @@ export function DockviewWorkspace({
     const removeDisp = api.onDidRemovePanel((panel) => {
       if (suppressRemoveRef.current) return;
       if (isCorePanelId(panel.id)) {
+        if (panel.id === CORE_BOOT_ID) return;
         queueMicrotask(() => {
           if (apiRef.current !== api) return;
           const missingUtility =
@@ -1386,7 +1438,7 @@ export function DockviewWorkspace({
           const hasCenter = api.panels.some((p) =>
             p.id.startsWith(DYNAMIC_PANEL_PREFIX)
           );
-          if (hasUtilities && hasCenter) {
+          if (hasUtilities && hasCenter && !api.getPanel(CORE_BOOT_ID)) {
             writeDockLayoutV3(api.toJSON() as unknown as Record<string, unknown>);
           }
         } catch {
@@ -1532,7 +1584,10 @@ export function DockviewWorkspace({
         }
       } else {
         const anchor = findCenterAnchor(api);
-        if (anchor?.direction === "above") {
+        if (
+          anchor?.direction === "above" ||
+          anchor?.referencePanel.id === CORE_BOOT_ID
+        ) {
           recreatedCenterAboveTrades = true;
         }
         api.addPanel({
@@ -1557,6 +1612,12 @@ export function DockviewWorkspace({
 
     suppressRemoveRef.current = true;
     try {
+      if (graph.nodes.length > 0) {
+        const bootPanel = api.getPanel(CORE_BOOT_ID);
+        if (bootPanel) {
+          api.removePanel(bootPanel);
+        }
+      }
       for (const panel of [...api.panels]) {
         const nid = extractNodeIdFromPanelId(panel.id);
         if (nid && !currentIds.has(nid)) {
@@ -1587,6 +1648,9 @@ export function DockviewWorkspace({
           applyCoreConstraints(api);
           requestAnimationFrame(() => {
             if (apiRef.current !== api) return;
+            if (recreatedCenterAboveTrades) {
+              lastAutoTradesContextRef.current = "";
+            }
             syncTradesAutoCollapseForNode(api, preferredNodeId);
             syncGroupHeaderState(api);
           });
@@ -1661,6 +1725,20 @@ export function DockviewWorkspace({
   const baseMint = poolDetail?.baseToken.address ?? activePool?.baseMint ?? "";
 
   const renderPanelContent = (entry: PortalPanelEntry) => {
+    if (entry.component === "boot") {
+      return (
+        <div
+          data-testid="dock-boot-loading"
+          className="flex h-full w-full items-center justify-center bg-surface-1 p-4"
+        >
+          <PanelState
+            status="loading"
+            title={t("Đang tải thị trường Solana...", "Loading Solana markets...")}
+          />
+        </div>
+      );
+    }
+
     if (entry.component === "stats") {
       if (!activePool) {
         return (
@@ -1703,8 +1781,13 @@ export function DockviewWorkspace({
       }
       if (!activePool) {
         return (
-          <div className="flex h-full w-full items-center px-3 bg-surface-1">
-            <PanelState status="loading" compact />
+          <div className="flex h-9 w-full items-center justify-between gap-2 bg-surface-1 px-3 text-[11px] text-zinc-400">
+            <span className="truncate font-medium text-zinc-300">
+              {t("Giao dịch & Ví", "Trades & Holders")}
+            </span>
+            <span className="shrink-0 font-mono text-[10.5px] text-zinc-500">
+              {t("Đang đồng bộ...", "Syncing...")}
+            </span>
           </div>
         );
       }
@@ -1844,6 +1927,8 @@ export function DockviewWorkspace({
             onOpenPortfolio={onOpenPortfolioTab}
             walletAddress={walletAddress}
             walletProvider={walletProvider}
+            walletPortfolio={walletPortfolio}
+            externalSwapAmount={externalSwapAmount}
             onOpenWalletConnect={onOpenWalletConnect}
             isWatchlisted={isWatchlisted}
             onToggleWatchlist={onToggleWatchlist}

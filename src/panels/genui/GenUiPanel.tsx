@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, Lock } from "lucide-react";
 import {
   DynamicGenUiRenderer,
@@ -138,12 +138,24 @@ export function GenUiPanel({
     priceUsd: preferredSnapshotSpot,
   }));
 
-  if (
-    lockedSpot.key !== snapshotKey ||
-    (lockedSpot.priceUsd === null && preferredSnapshotSpot !== null)
-  ) {
-    setLockedSpot({ key: snapshotKey, priceUsd: preferredSnapshotSpot });
-  }
+  useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setLockedSpot((prev) => {
+        if (
+          prev.key === snapshotKey &&
+          (prev.priceUsd !== null || preferredSnapshotSpot === null)
+        ) {
+          return prev;
+        }
+        return { key: snapshotKey, priceUsd: preferredSnapshotSpot };
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshotKey, preferredSnapshotSpot]);
 
   const effectiveLockedPrice =
     specEvaluatedSpot ??
@@ -353,7 +365,7 @@ export function GenUiPanel({
         type="button"
         data-testid="genui-open-workflow-cta"
         onClick={() => setActiveStage("execute")}
-        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-zinc-100 px-3 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white"
+        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3 text-xs font-semibold text-[#09090b] transition-colors hover:bg-[#ffffff]"
       >
         <span>
           {t(
@@ -423,7 +435,7 @@ export function GenUiPanel({
                 aria-hidden="true"
                 className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-semibold transition-colors ${
                   activeStage === "analyze"
-                    ? "bg-zinc-100 text-zinc-950"
+                    ? "bg-[#f4f4f5] text-[#09090b]"
                     : "border border-up/45 bg-up/15 text-up"
                 }`}
               >
@@ -468,7 +480,7 @@ export function GenUiPanel({
                   allPipelineStepsDone
                     ? "border border-up/45 bg-up/15 text-up"
                     : activeStage === "execute"
-                      ? "bg-zinc-100 text-zinc-950"
+                      ? "bg-[#f4f4f5] text-[#09090b]"
                       : "border border-zinc-700 bg-surface-1 text-zinc-400"
                 }`}
               >

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   SOL_MINT,
   USDC_MINT,
@@ -10,6 +11,9 @@ import {
 } from "@/lib/solana-onchain";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
+export const maxDuration = 30;
+
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -22,10 +26,15 @@ const JupiterSwapRequestSchema = z.object({
     .refine(isValidSolanaPubkey, "Invalid outputMint"),
   amountRaw: z
     .union([
-      z.string().trim().regex(/^\d+$/, "amountRaw must be a positive integer string"),
+      z
+        .string()
+        .trim()
+        .max(30, "amountRaw must be at most 30 digits")
+        .regex(/^\d+$/, "amountRaw must be a positive integer string"),
       z.number().int().positive(),
     ])
-    .transform((v) => String(v)),
+    .transform((v) => String(v))
+    .refine((v) => v.length <= 30, "amountRaw must be at most 30 digits"),
   slippageBps: z.number().int().min(1).max(5000).optional().default(50),
   priorityFeeTier: z.enum(["auto", "fast", "turbo"]).optional().default("auto"),
   jitoMev: z.boolean().optional().default(false),
@@ -72,6 +81,24 @@ async function fetchWithTimeout(
 }
 
 export async function POST(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`jupiter-swap:${clientIp}`, {
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many swap build requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          ...NO_STORE_HEADERS,
+          "Retry-After": String(rl.retryAfterSec),
+        },
+      }
+    );
+  }
+
   let rawBody: unknown;
   try {
     rawBody = await request.json();

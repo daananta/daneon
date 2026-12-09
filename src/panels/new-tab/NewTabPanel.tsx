@@ -270,13 +270,26 @@ export function NewTabPanel({
 
     if (isSlashQuery) {
       if (parsedSlash) {
+        if (parsedSlash.kind === "load" && !parsedSlash.name.trim()) {
+          setQuery("/load ");
+          inputRef.current?.focus();
+          return;
+        }
         onRunSlashCommand(parsedSlash);
         return;
       }
       const firstCatalog = filteredSlashCatalog[0];
       if (firstCatalog) {
+        if (firstCatalog.command === "/load" || firstCatalog.command === "/save") {
+          setQuery(`${firstCatalog.command} `);
+          inputRef.current?.focus();
+          return;
+        }
         const fallbackCmd = parseSlashCommand(firstCatalog.example);
-        if (fallbackCmd) {
+        if (
+          fallbackCmd &&
+          !(fallbackCmd.kind === "load" && !fallbackCmd.name.trim())
+        ) {
           onRunSlashCommand(fallbackCmd);
           return;
         }
@@ -460,7 +473,7 @@ export function NewTabPanel({
           {/* Dynamic Slash Command Preview */}
           {isSlashQuery && (
             <div className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-2 p-1.5">
-              {parsedSlash && (
+              {parsedSlash && !(parsedSlash.kind === "load" && !parsedSlash.name.trim()) && (
                 <button
                   type="button"
                   onClick={() => onRunSlashCommand(parsedSlash)}
@@ -490,6 +503,11 @@ export function NewTabPanel({
                       key={item.command}
                       type="button"
                       onClick={() => {
+                        if (item.command === "/load" || item.command === "/save") {
+                          setQuery(`${item.command} `);
+                          inputRef.current?.focus();
+                          return;
+                        }
                         if (cmd) {
                           onRunSlashCommand(cmd);
                         } else {
@@ -612,57 +630,86 @@ export function NewTabPanel({
           )}
         </div>
 
-        {/* Top Solana Markets (Flat Terminal Grid) */}
-        {trimmed.length === 0 && curatedTopCoins.length > 0 && (
+        {/* Top Solana Markets (Flat Terminal Grid + 6-card cold-start skeleton) */}
+        {trimmed.length === 0 && (curatedTopCoins.length > 0 || pools.length === 0) && (
           <section className="space-y-2">
             <div className="flex items-center justify-between text-[11px] font-medium text-zinc-400">
               <span>{t("Thị trường Solana", "Solana Markets")}</span>
-              <span className="font-mono text-zinc-500">{coingeckoModeLabel}</span>
+              <span className="font-mono text-zinc-500">
+                {String(coingeckoModeLabel) === "Offline snapshot"
+                  ? t("Dữ liệu dự phòng", "Offline snapshot")
+                  : coingeckoModeLabel}
+              </span>
             </div>
-            <div
-              data-testid="new-tab-top-coins"
-              className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
-            >
-              {curatedTopCoins.map((pool) => (
-                <button
-                  key={pool.address}
-                  type="button"
-                  onClick={() => onSelectCoin(pool)}
-                  className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2 text-left transition-colors hover:border-border-focus hover:bg-surface-2"
-                >
-                  <div className="flex items-center gap-1.5">
-                    {pool.baseImageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={pool.baseImageUrl}
-                        alt={pool.baseSymbol}
-                        referrerPolicy="no-referrer"
-                        className="h-4 w-4 shrink-0 rounded-full border border-border bg-surface-0 object-cover"
-                      />
-                    ) : (
-                      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-border bg-surface-1 font-mono text-[10px] font-semibold text-zinc-300">
-                        {pool.baseSymbol.slice(0, 2)}
+            {pools.length === 0 ? (
+              <div
+                data-testid="new-tab-top-coins-skeleton"
+                aria-busy="true"
+                aria-label={t("Đang tải thị trường Solana", "Loading Solana markets")}
+                className="grid grid-cols-2 gap-1.5 sm:grid-cols-3"
+              >
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="flex animate-pulse flex-col gap-2 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="h-4 w-4 shrink-0 rounded-full bg-surface-3" />
+                      <span className="h-3 w-16 rounded bg-surface-3" />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="h-3 w-14 rounded bg-surface-2" />
+                      <span className="h-3 w-10 rounded bg-surface-2" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div
+                data-testid="new-tab-top-coins"
+                className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+              >
+                {curatedTopCoins.map((pool) => (
+                  <button
+                    key={pool.address}
+                    type="button"
+                    onClick={() => onSelectCoin(pool)}
+                    className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-2 text-left transition-colors hover:border-border-focus hover:bg-surface-2"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      {pool.baseImageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={pool.baseImageUrl}
+                          alt={pool.baseSymbol}
+                          referrerPolicy="no-referrer"
+                          className="h-4 w-4 shrink-0 rounded-full border border-border bg-surface-0 object-cover"
+                        />
+                      ) : (
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-border bg-surface-1 font-mono text-[10px] font-semibold text-zinc-300">
+                          {pool.baseSymbol.slice(0, 2)}
+                        </span>
+                      )}
+                      <span className="truncate text-xs font-semibold text-zinc-100">
+                        {pool.baseSymbol}/{pool.quoteSymbol}
                       </span>
-                    )}
-                    <span className="truncate text-xs font-semibold text-zinc-100">
-                      {pool.baseSymbol}/{pool.quoteSymbol}
-                    </span>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-1 font-mono tabular-nums">
-                    <span className="truncate text-xs font-medium text-zinc-200">
-                      {formatTokenPrice(pool.priceUsd)}
-                    </span>
-                    <span
-                      className={`shrink-0 text-[11px] font-medium ${
-                        pool.priceChange24h >= 0 ? "text-up" : "text-down"
-                      }`}
-                    >
-                      {formatSignedPct(pool.priceChange24h)}
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-1 font-mono tabular-nums">
+                      <span className="truncate text-xs font-medium text-zinc-200">
+                        {formatTokenPrice(pool.priceUsd)}
+                      </span>
+                      <span
+                        className={`shrink-0 text-[11px] font-medium ${
+                          pool.priceChange24h >= 0 ? "text-up" : "text-down"
+                        }`}
+                      >
+                        {formatSignedPct(pool.priceChange24h)}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
         )}
 

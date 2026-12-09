@@ -145,9 +145,27 @@ export function extractCompareSymbolsFromPrompt(prompt: string): string[] {
   return Array.from(dedup);
 }
 
+export function isMultiTokenComparePrompt(prompt: string): boolean {
+  if (isGenUiModificationPrompt(prompt)) return false;
+  const compareSyms = extractCompareSymbolsFromPrompt(prompt).filter(
+    (s) => !["USDC", "USDT", "PYUSD", "USDY"].includes(s.toUpperCase()),
+  );
+  if (compareSyms.length < 2) return false;
+  const hasCompareCue =
+    /(?:so\s*sánh|đọ|\bcompare\b|\bvs\.?\b|\bversus\b)/i.test(prompt);
+  if (!hasCompareCue) return false;
+  // Never hijack explicit portfolio splits, multi-protocol chains, LP/borrow strategies, or wallet audits
+  const hasStrategyOrAllocationCue =
+    /\b(?:clmm|whirlpool|dlmm|borrow|leverage|ltv|kamino|marginfi|jito\s*stake|backtest|dca|ladder|portfolio|chia\s*vốn|phân\s*bổ|allocate|split\s*\$|\d+\s*\/\s*\d+|\d+\s*%)\b/i.test(
+      prompt,
+    );
+  return !hasStrategyOrAllocationCue;
+}
+
 export function resolveNodeCompareConfig(
   spec: DeclarativeNodeSpec,
-  prompt: string
+  prompt: string,
+  isVi: boolean = isVietnamesePrompt(prompt),
 ): MultiCompareNodeConfig | undefined {
   if (spec.kind !== "multi-compare") return undefined;
 
@@ -172,20 +190,34 @@ export function resolveNodeCompareConfig(
     }
   }
 
-  const lower = prompt.toLowerCase();
-  if (/ai[\s-]?meme|memecoin.*ai|hệ\s*ai|meme\s*hot|memecoin/i.test(lower)) {
-    return { preset: "ai-meme", title: spec.title || "Top 3 Memecoin AI Solana" };
-  }
-  if (/rwa|vàng|gold|paxg|nvdax|cổ\s*phiếu/i.test(lower)) {
-    return { preset: "rwa", title: spec.title || "Top 3 RWA & Vàng Solana" };
-  }
-
   const symbols = extractCompareSymbolsFromPrompt(prompt);
   if (symbols.length >= 2) {
-    return { symbols, title: spec.title || `So sánh ${symbols.join(" · ")}` };
+    return {
+      symbols,
+      title:
+        spec.title ||
+        (isVi ? `So sánh ${symbols.join(" · ")}` : `Compare ${symbols.join(" · ")}`),
+    };
   }
 
-  return { preset: "top", title: spec.title || "Top 3 Pool Solana Live" };
+  const lower = prompt.toLowerCase();
+  if (/ai[\s-]?meme|memecoin.*ai|hệ\s*ai|meme\s*hot|memecoin/i.test(lower)) {
+    return {
+      preset: "ai-meme",
+      title: spec.title || (isVi ? "Top 3 Memecoin AI Solana" : "Top 3 Solana AI Memecoins"),
+    };
+  }
+  if (/rwa|vàng|gold|paxg|nvdax|cổ\s*phiếu/i.test(lower)) {
+    return {
+      preset: "rwa",
+      title: spec.title || (isVi ? "Top 3 RWA & Vàng Solana" : "Top 3 Solana RWA & Gold"),
+    };
+  }
+
+  return {
+    preset: "top",
+    title: spec.title || (isVi ? "Top 3 Pool Solana Live" : "Top 3 Live Solana Pools"),
+  };
 }
 
 export function resolveNodeWhaleConfig(
@@ -246,7 +278,7 @@ export function isMultiPoolStrategyPrompt(prompt: string): boolean {
 
 export function isWalletSurgeryPrompt(prompt: string): boolean {
   if (isGenUiModificationPrompt(prompt)) return false;
-  return /(?:phẫu\s*thuật|tái\s*cân\s*bằng\s*(?:ví|danh\s*mục)|wallet\s*surgery|rebalance\s*(?:my\s*)?wallet|quét\s*toàn\s*bộ\s*(?:token|ví)|danh\s*mục\s*ví|ví\s*solana|ví\s*demo|toly\.sol|binance\s*solana\s*vault|wallet.*portfolio|wallet.*holdings|connected\s*wallet|stress[\s-]?test.*ví|mô\s*phỏng.*ví)/i.test(
+  return /(?:phẫu\s*thuật|tái\s*cân\s*bằng\s*(?:ví|danh\s*mục)|wallet\s*surgery|rebalance\s*(?:my\s*)?wallet|(?:audit|check|scan|inspect|analyze|review)\s+(?:my\s+|this\s+|connected\s+)?wallet|wallet\s+(?:audit|check|scan|health|risk|review|rebalance)|kiểm\s*(?:tra|toán)\s*ví|đánh\s*giá\s*ví|quét\s*toàn\s*bộ\s*(?:token|ví)|danh\s*mục\s*ví|ví\s*solana|ví\s*demo|toly\.sol|binance\s*solana\s*vault|wallet.*portfolio|wallet.*holdings|connected\s*wallet|stress[\s-]?test.*ví|mô\s*phỏng.*ví)/i.test(
     prompt,
   );
 }
@@ -358,7 +390,9 @@ export function isMultiBranchAllocationPrompt(
   }
 
   const hasSplitVerb =
-    /\b(?:chia|phân\s*bổ|tỷ\s*trọng|split|allocate|allocation)\b/i.test(prompt);
+    /\b(?:chia|phân\s*bổ|tỷ\s*trọng|xây(?:\s*dựng)?\s*(?:danh\s*mục)?|lập\s*danh\s*mục|split|allocate|allocation)\b|\b(?:build|create)\b[^?.!]{0,40}\bportfolio\b/i.test(
+      prompt,
+    );
   if (!hasSplitVerb) return false;
 
   const hasSpotAndLp =
@@ -381,7 +415,7 @@ export function isMultiBranchAllocationPrompt(
 
 export function hasHistoricalBacktestRequest(prompt: string): boolean {
   if (isGenUiModificationPrompt(prompt)) return false;
-  return /(?:backtest\s*(?:lịch\s*sử\s*)?90|lịch\s*sử\s*90\s*ngày|90[\s-]*(?:ngày|d|days?)\s*(?:thật|lịch\s*sử|historical|backtest)|90[\s-]*day[^?.!]{0,40}\bbacktest\b|\bbacktest\b[^?.!]{0,40}90[\s-]*(?:ngày|d|days?)|nến\s*thật\s*90|historical[\s-]?backtest)/i.test(
+  return /(?:backtest\s*(?:lịch\s*sử\s*)?90|lịch\s*sử\s*90\s*ngày|90[\s-]*(?:ngày|d|days?)\s*(?:thật|lịch\s*sử|historical|backtest)|90[\s-]*(?:ngày|days?|d)\b[^?.!]{0,40}\bbacktest\b|\bbacktest\b[^?.!]{0,40}90[\s-]*(?:ngày|d|days?)|nến\s*thật\s*90|historical[\s-]?backtest)/i.test(
     prompt,
   );
 }
@@ -416,7 +450,7 @@ export function isQuickVerdictPrompt(
   ) {
     return false;
   }
-  return /(?:vào\s+\$?\s*[\d,]+|vào\s+(?:lệnh|con\s+này|kèo\s+này)|an\s+toàn\s*(?:không|ko|chưa|k\b|\?)|ổn\s*(?:không|ko|chưa|\?)|có\s+nên\s+(?:vào|mua|xuống\s+tiền)|rủi\s+ro\s*(?:không|ko|cao\s+không|\?)|lỗ\s+tối\s+đa|phán\s+quyết(?:\s+nhanh)?|\bis\s+(?:it|this|\$?\s*[\d,]+(?:\.\d+)?k?\b[^?.!]{0,24})\s+safe\b|\bsafe\s+to\s+(?:buy|enter|ape)\b|\bshould\s+i\s+(?:buy|enter)\b|\bmax\s+loss\b|\bverdict\b|\bcheck\s+risk\b)/i.test(
+  return /(?:vào\s+\$?\s*[\d,]+|vào\s+(?:lệnh|con\s+này|kèo\s+này)|an\s+toàn\s*(?:không|ko|chưa|k\b|\?)|kiểm\s*tra\s+(?:độ\s+)?an\s+toàn|ổn\s*(?:không|ko|chưa|\?)|có\s+nên\s+(?:vào|mua|xuống\s+tiền)|rủi\s+ro\s*(?:không|ko|cao\s+không|\?)|lỗ\s+tối\s+đa|phán\s+quyết(?:\s+nhanh)?|\bis\s+(?:it|this|\$?\s*[\d,]+(?:\.\d+)?k?\b[^?.!]{0,24}|\$?[A-Za-z][A-Za-z0-9]{1,10}(?:\s+(?:token|coin))?)\s+safe\b|\bsafe\s+to\s+(?:buy|enter|ape)\b|\bshould\s+i\s+(?:buy|enter)\b|\bmax\s+loss\b|\bverdict\b|\b(?:check|verify|audit)\s+(?:[A-Za-z0-9$]{2,12}\s+)?(?:safety|risk)\b|\bsafety\s+(?:check|verdict|audit)\b|\b(?:token|coin)\s+safety\b)/i.test(
     prompt,
   );
 }
@@ -610,11 +644,22 @@ export function classifyOutOfScopeOrInvalidPrompt(
     if (/^0x[a-fA-F0-9]{6,}$/i.test(candidateToken)) {
       return "evm-address";
     }
-    const hasInvalidAddrChars = /[^1-9A-HJ-NP-Za-km-z]/.test(candidateToken);
-    const looksLikeMalformedIdentifier =
+    const explicitlyMalformed =
       /(?:not_?a_?valid|invalid|fake|bad).*(?:mint|addr|address|wallet|token|pool)/i.test(
         candidateToken,
-      ) ||
+      );
+    const spacedCandidate = candidateToken.replace(/[_-]+/g, " ");
+    const isReadableTokenSlug =
+      !explicitlyMalformed &&
+      /^[A-Za-z0-9_-]+$/.test(candidateToken) &&
+      (extractTargetTokenSymbol(spacedCandidate) !== null ||
+        extractCompareSymbolsFromPrompt(spacedCandidate).length > 0);
+    if (isReadableTokenSlug) {
+      return null;
+    }
+    const hasInvalidAddrChars = /[^1-9A-HJ-NP-Za-km-z]/.test(candidateToken);
+    const looksLikeMalformedIdentifier =
+      explicitlyMalformed ||
       (candidateToken.length >= 12 &&
         /[0-9_!@#$%^&*+=~`|\\<>?]/.test(candidateToken) &&
         hasInvalidAddrChars) ||
@@ -627,6 +672,7 @@ export function classifyOutOfScopeOrInvalidPrompt(
   }
 
   // 3. Completely off-topic / non-financial chatter (no Solana/DeFi/trading/quant/numeric signals)
+  const normalizedForDomain = trimmed.replace(/_/g, " ");
   if (
     isMultiPoolStrategyPrompt(trimmed) ||
     isWalletSurgeryPrompt(trimmed) ||
@@ -639,11 +685,13 @@ export function classifyOutOfScopeOrInvalidPrompt(
     hasValidSolanaPubkey ||
     hasValidSolDomain ||
     extractTargetTokenSymbol(trimmed) !== null ||
+    extractTargetTokenSymbol(normalizedForDomain) !== null ||
     extractCompareSymbolsFromPrompt(trimmed).length > 0 ||
     /\$\s*\d/.test(trimmed) ||
     /\d\s*%/.test(trimmed) ||
     /\b\d+k\b/i.test(trimmed) ||
-    SOLANA_DOMAIN_SIGNAL_RE.test(trimmed)
+    SOLANA_DOMAIN_SIGNAL_RE.test(trimmed) ||
+    SOLANA_DOMAIN_SIGNAL_RE.test(normalizedForDomain)
   ) {
     return null;
   }
@@ -685,6 +733,7 @@ export function inferFollowUpNodeKind(
     return "whale-catalyst";
   }
   if (
+    isMultiTokenComparePrompt(lower) ||
     /(?:so\s*sánh|compare)\s+.*(?:volume|vol|holders|memecoin|hệ\s*ai|ai[\s-]?meme|biểu\s*đồ|chart|3\s*con|top\s*3|rsi)|(?:3\s*(?:con\s*)?memecoin|ai[\s-]?meme)/i.test(
       lower
     )
@@ -698,7 +747,7 @@ export function inferFollowUpNodeKind(
   ) {
     return "custom-calc";
   }
-  if (/sập|crash|shock|stress|phòng vệ|hedge|shield|domino|lỗ bao nhiêu/i.test(lower)) {
+  if (/sập|crash|shock|stress|drops?|falls?|plunge|tanks?|dumps?|phòng vệ|hedge|shield|domino|lỗ bao nhiêu/i.test(lower)) {
     return "stress-hedge";
   }
   if (/jupiter|trượt giá|slippage|đường đi|route|routing|mua thẳng|split/i.test(lower)) {

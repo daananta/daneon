@@ -244,12 +244,12 @@ export function buildComposableDeFiChainSpec(
     params.lending?.ltvPct === undefined &&
     params.lending?.explicitBorrowUsd &&
     qtyDefault * spotRef > 0
-      ? clamp((params.lending.explicitBorrowUsd / (qtyDefault * spotRef)) * 100, 5, 75)
+      ? clamp((params.lending.explicitBorrowUsd / (qtyDefault * spotRef)) * 100, 5, 80)
       : undefined;
   const ltvDefault = clamp(
     Math.round(params.lending?.ltvPct ?? inferredLtvFromExplicitBorrow ?? 40),
     5,
-    75,
+    80,
   );
   const borrowAprDefault =
     Math.round(clamp(params.lending?.borrowAprPct ?? 8, 0.5, 50) * 2) / 2;
@@ -268,7 +268,7 @@ export function buildComposableDeFiChainSpec(
   const upperRangeDefault = clamp(
     Math.round(params.lpRange?.upperPct ?? lowerRangeDefault),
     5,
-    100,
+    120,
   );
   const isAsymmetricRange =
     Boolean(params.lpRange && !params.lpRange.symmetric) ||
@@ -383,7 +383,7 @@ export function buildComposableDeFiChainSpec(
         label: isVi ? `Tỷ lệ vay LTV ${lendName} (%)` : `${lendName} Borrow LTV (%)`,
         kind: "slider",
         min: 0,
-        max: 75,
+        max: 80,
         step: 1,
         defaultValue: ltvDefault,
         unit: "%",
@@ -472,7 +472,7 @@ export function buildComposableDeFiChainSpec(
           label: isVi ? `Biên trên LP ${lpDexName} (%)` : `${lpDexName} LP Upper Bound (%)`,
           kind: "slider",
           min: 5,
-          max: 100,
+          max: 120,
           step: 1,
           defaultValue: upperRangeDefault,
           unit: "%",
@@ -899,7 +899,7 @@ export function buildComposableDeFiChainSpec(
   }
 
   const chartMin = Math.min(-50, shockSliderMin);
-  const chartMax = Math.max(60, Math.min(100, shockSliderMax));
+  const chartMax = Math.max(60, Math.min(300, shockSliderMax));
   widgets.push({
     type: "chart",
     title: isVi

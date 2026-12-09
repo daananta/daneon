@@ -64,7 +64,20 @@ export async function GET(request: NextRequest) {
   const amountRaw = (sp.get("amountRaw") || "").trim();
 
   // Fast 2-way exact quote mode (used by live Buy & Sell Swap UI for exact fractional amounts)
-  if (/^\d+$/.test(amountRaw) && BigInt(amountRaw) > BigInt(0)) {
+  if (amountRaw) {
+    if (amountRaw.length > 30 || !/^\d+$/.test(amountRaw)) {
+      return NextResponse.json(
+        { error: "amountRaw must be a positive integer string up to 30 digits" },
+        { status: 400 }
+      );
+    }
+    if (BigInt(amountRaw) <= BigInt(0)) {
+      return NextResponse.json(
+        { error: "amountRaw must be greater than zero" },
+        { status: 400 }
+      );
+    }
+
     const bundle = await fetchJupiterDirectSwapQuote({
       inputMint,
       outputMint,

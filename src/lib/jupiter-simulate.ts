@@ -93,10 +93,12 @@ export const JupiterSimulateRequestSchema = z
         z
           .string()
           .trim()
+          .max(30, "amountRaw must be at most 30 digits")
           .regex(/^\d+$/, "amountRaw must be a positive integer string"),
         z.number().int().positive(),
       ])
       .transform((value) => String(value))
+      .refine((value) => value.length <= 30, "amountRaw must be at most 30 digits")
       .refine((value) => {
         try {
           return BigInt(value) > BigInt(0);

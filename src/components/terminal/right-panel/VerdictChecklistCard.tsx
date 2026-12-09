@@ -3,7 +3,201 @@
 import { RefreshCw } from "lucide-react";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import { useLanguage } from "@/lib/i18n";
-import type { PreTradeVerdictSummary } from "@/lib/solana-onchain";
+import type {
+  PreTradeCheckItem,
+  PreTradeVerdictSummary,
+} from "@/lib/solana-onchain";
+
+function buildConciseVerdictHeadline(
+  unsafeChecks: PreTradeCheckItem[],
+  isVi: boolean,
+): { summary: string; tooltip: string } {
+  if (unsafeChecks.length === 0) {
+    const clearText = isVi
+      ? "Mint/Freeze đã hủy · An toàn"
+      : "Mint/Freeze revoked · Clear";
+    return { summary: clearText, tooltip: clearText };
+  }
+
+  const failChecks = unsafeChecks.filter((c) => c.status === "fail");
+  const primary = failChecks[0] ?? unsafeChecks[0];
+  const primaryDetail =
+    (isVi ? primary.detailVi : primary.detailEn) ||
+    (isVi ? primary.labelVi : primary.labelEn);
+  const fullTooltip =
+    unsafeChecks.length > 1
+      ? `${primaryDetail} (+${unsafeChecks.length - 1})`
+      : primaryDetail;
+
+  // Combine institutional Mint + Freeze warnings cleanly when neither is a critical fail
+  const mintWarn = unsafeChecks.find(
+    (c) => c.id === "mint" && c.status === "warn",
+  );
+  const freezeWarn = unsafeChecks.find(
+    (c) => c.id === "freeze" && c.status === "warn",
+  );
+  if (failChecks.length === 0 && mintWarn && freezeWarn) {
+    const combinedRaw = `${mintWarn.detailEn} ${freezeWarn.detailEn} ${mintWarn.detailVi} ${freezeWarn.detailVi}`;
+    const isUnverified = /unverified|chưa xác minh/i.test(combinedRaw);
+    const hasT22 = unsafeChecks.some((c) => c.id === "token2022");
+    const isRwaOrStable =
+      hasT22 || /rwa|stablecoin|pháp lý/i.test(combinedRaw);
+    const base = isUnverified
+      ? isVi
+        ? "Mint/Freeze chưa xác minh RPC"
+        : "Mint/Freeze unverified via RPC"
+      : isRwaOrStable
+        ? isVi
+          ? "Mint/Freeze tổ chức · RWA"
+          : "Institutional Mint/Freeze · RWA"
+        : isVi
+          ? "Mint/Freeze tổ chức · Cầu nối"
+          : "Institutional Mint/Freeze · Bridged";
+    const extra = unsafeChecks.length - 2;
+    return {
+      summary: extra > 0 ? `${base} (+${extra})` : base,
+      tooltip: fullTooltip,
+    };
+  }
+
+  const detailAll = `${primary.detailEn} ${primary.detailVi}`;
+  const pctMatch = detailAll.match(/(\d+(?:\.\d+)?%)/);
+  const tvlMatch = detailAll.match(/(\$[\d.,]+[KMB]?)/i);
+
+  let headline = primaryDetail;
+  if (primary.id === "mint") {
+    if (primary.status === "fail") {
+      headline = isVi
+        ? "Quyền Mint đang bật · Rủi ro cao"
+        : "Mint authority active · High risk";
+    } else if (/unverified|chưa xác minh/i.test(detailAll)) {
+      headline = isVi ? "Mint chưa xác minh RPC" : "Mint unverified via RPC";
+    } else if (/rwa|stablecoin/i.test(detailAll)) {
+      headline = isVi
+        ? "Mint tổ chức · RWA"
+        : "Institutional Mint · RWA";
+    } else {
+      headline = isVi
+        ? "Mint tổ chức · Token cầu nối"
+        : "Institutional Mint · Bridged";
+    }
+  } else if (primary.id === "freeze") {
+    if (primary.status === "fail") {
+      headline = isVi
+        ? "Quyền Freeze đang bật · Rủi ro cao"
+        : "Freeze authority active · High risk";
+    } else if (/unverified|chưa xác minh/i.test(detailAll)) {
+      headline = isVi ? "Freeze chưa xác minh RPC" : "Freeze unverified via RPC";
+    } else if (/rwa|stablecoin/i.test(detailAll)) {
+      headline = isVi
+        ? "Freeze tổ chức · RWA"
+        : "Institutional Freeze · RWA";
+    } else {
+      headline = isVi
+        ? "Freeze lưu ký tổ chức"
+        : "Institutional Freeze custody";
+    }
+  } else if (primary.id === "token2022") {
+    if (primary.status === "fail") {
+      if (/giả mạo|impersonat/i.test(detailAll)) {
+        headline = isVi ? "Cảnh báo token giả mạo" : "Spoofed token warning";
+      } else if (/paused|tạm dừng/i.test(detailAll)) {
+        headline = isVi
+          ? "Token-2022 đang tạm dừng"
+          : "Token-2022 transfers paused";
+      } else if (/frozen|đóng băng/i.test(detailAll)) {
+        headline = isVi
+          ? "Tài khoản mặc định bị đóng băng"
+          : "Default account frozen";
+      } else if (/transferhook/i.test(detailAll)) {
+        headline = isVi
+          ? "Token-2022 gắn TransferHook"
+          : "Custom Token-2022 TransferHook";
+      } else if (/permanentdelegate/i.test(detailAll)) {
+        headline = isVi
+          ? "Bật PermanentDelegate · Rủi ro"
+          : "PermanentDelegate · High risk";
+      } else if (pctMatch) {
+        headline = isVi
+          ? `Thuế chuyển ẩn ${pctMatch[1]}`
+          : `High transfer tax ${pctMatch[1]}`;
+      }
+    } else if (/permanentdelegate/i.test(detailAll)) {
+      headline = isVi
+        ? "Token-2022 RWA · Lưu ký tổ chức"
+        : "RWA Token-2022 · Custody";
+    } else if (/transferhook/i.test(detailAll)) {
+      headline = isVi
+        ? "Token-2022 RWA · TransferHook"
+        : "RWA Token-2022 · Hook";
+    } else if (pctMatch) {
+      headline = isVi
+        ? `Phí chuyển Token-2022 ${pctMatch[1]}`
+        : `Token-2022 fee ${pctMatch[1]}`;
+    } else {
+      headline = isVi
+        ? "Token-2022 có quyền mở rộng"
+        : "Mutable Token-2022 authority";
+    }
+  } else if (primary.id === "top10") {
+    if (pctMatch) {
+      headline =
+        primary.status === "fail"
+          ? isVi
+            ? `Top 10 giữ ${pctMatch[1]} · Rủi ro xả`
+            : `Top 10 hold ${pctMatch[1]} · Dump risk`
+          : isVi
+            ? `Top 10 giữ ${pctMatch[1]}`
+            : `Top 10 hold ${pctMatch[1]}`;
+    } else {
+      headline = isVi
+        ? "Chưa có dữ liệu Top 10"
+        : "Top-10 share unavailable";
+    }
+  } else if (primary.id === "liquidity") {
+    if (primary.status === "fail") {
+      headline = /wash-trade/i.test(detailAll)
+        ? isVi
+          ? "Ít giao dịch thật (wash-trade)"
+          : "Thin activity · wash-trade risk"
+        : isVi
+          ? `Thanh khoản mỏng (${tvlMatch?.[1] ?? "< $10K"})`
+          : `Thin liquidity (${tvlMatch?.[1] ?? "< $10K"})`;
+    } else {
+      headline = tvlMatch
+        ? isVi
+          ? `Thanh khoản TVL ${tvlMatch[1]}`
+          : `Moderate TVL ${tvlMatch[1]}`
+        : isVi
+          ? "Chưa có dữ liệu TVL"
+          : "Pool TVL unavailable";
+    }
+  } else if (primary.id === "slippage") {
+    if (primary.status === "fail") {
+      headline = /honeypot/i.test(detailAll)
+        ? isVi
+          ? "Cảnh báo Honeypot"
+          : "Honeypot flagged"
+        : isVi
+          ? `Trượt giá cao ${pctMatch?.[1] ?? "≥10%"}`
+          : `High slippage ${pctMatch?.[1] ?? "≥10%"}`;
+    } else {
+      headline = pctMatch
+        ? isVi
+          ? `Trượt giá ${pctMatch[1]}`
+          : `Price impact ${pctMatch[1]}`
+        : isVi
+          ? "Chưa có báo giá Jupiter"
+          : "Jupiter quote pending";
+    }
+  }
+
+  const extra = unsafeChecks.length - 1;
+  return {
+    summary: extra > 0 ? `${headline} (+${extra})` : headline,
+    tooltip: fullTooltip,
+  };
+}
 
 export interface VerdictChecklistCardProps {
   verdict: PreTradeVerdictSummary;
@@ -95,16 +289,8 @@ export function VerdictChecklistCard({
     ...unsafeChecks,
     ...verdict.checks.filter((c) => c.status === "pass"),
   ];
-  const topFinding =
-    unsafeChecks.find((c) => c.status === "fail") ?? unsafeChecks[0] ?? null;
-  const rawFindingText = topFinding
-    ? (isVi ? topFinding.detailVi : topFinding.detailEn) ||
-      (isVi ? topFinding.labelVi : topFinding.labelEn)
-    : t("Mint/Freeze đã hủy · An toàn", "Mint/Freeze revoked · Clear");
-  const primaryFindingText =
-    topFinding && unsafeChecks.length > 1
-      ? `${rawFindingText} (+${unsafeChecks.length - 1})`
-      : rawFindingText;
+  const { summary: primaryFindingText, tooltip: primaryFindingTooltip } =
+    buildConciseVerdictHeadline(unsafeChecks, isVi);
 
   return (
     <section
@@ -125,7 +311,7 @@ export function VerdictChecklistCard({
             />
             <span
               data-testid="pretrade-verdict-summary"
-              title={primaryFindingText}
+              title={primaryFindingTooltip}
               className={`truncate font-medium ${summaryTextClass}`}
             >
               {primaryFindingText}

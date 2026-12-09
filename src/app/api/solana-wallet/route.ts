@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { PublicKey } from "@solana/web3.js";
 import { NextRequest, NextResponse } from "next/server";
 import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   isValidSolDomain,
   isValidSolanaPubkey,
@@ -10,6 +11,8 @@ import {
 import { fetchSolanaWalletPortfolio } from "@/lib/solana-wallet-rpc";
 
 export const maxDuration = 60;
+
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 
 const SNS_HASH_PREFIX = "SPL Name Service";
 const SNS_NAME_PROGRAM_ID = new PublicKey("namesLPneVptA9Z5rqUDD9tMTWEJwofgaYwp8cawRkX");
@@ -89,12 +92,30 @@ async function resolveSolDomainOnChain(domain: string): Promise<string | null> {
 }
 
 export async function GET(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`solana-wallet:${clientIp}`, {
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many wallet requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          ...NO_STORE_HEADERS,
+          "Retry-After": String(rl.retryAfterSec),
+        },
+      }
+    );
+  }
+
   const rawInput = (request.nextUrl.searchParams.get("address") || "").trim();
 
   if (!rawInput) {
     return NextResponse.json(
       { error: "Valid base58 Solana wallet address or .sol domain is required" },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -107,7 +128,7 @@ export async function GET(request: NextRequest) {
       if (!resolved) {
         return NextResponse.json(
           { error: `Could not resolve Solana domain "${rawInput}"` },
-          { status: 404 }
+          { status: 404, headers: NO_STORE_HEADERS }
         );
       }
       resolvedAddress = resolved;
@@ -115,7 +136,7 @@ export async function GET(request: NextRequest) {
     } else {
       return NextResponse.json(
         { error: "Valid base58 Solana wallet address or .sol domain is required" },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
   }
@@ -123,7 +144,8 @@ export async function GET(request: NextRequest) {
   try {
     const portfolio = await fetchSolanaWalletPortfolio(resolvedAddress);
     return NextResponse.json(
-      snsDomain ? { ...portfolio, snsDomain } : portfolio
+      snsDomain ? { ...portfolio, snsDomain } : portfolio,
+      { headers: NO_STORE_HEADERS }
     );
   } catch (err) {
     return NextResponse.json(
@@ -133,7 +155,7 @@ export async function GET(request: NextRequest) {
             ? err.message
             : "Failed to fetch Solana wallet portfolio",
       },
-      { status: 502 }
+      { status: 502, headers: NO_STORE_HEADERS }
     );
   }
 }

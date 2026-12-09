@@ -91,7 +91,7 @@ const SYMBOL_COLOR_MAP: Record<string, string> = {
   JUP: "#10b981",
   PAXG: "#f59e0b",
   XAUT: "#eab308",
-  NVDAX: "#a855f7",
+  NVDAX: "#60a5fa",
   TSLAX: "#ec4899",
   AAPLX: "#f472b6",
   BONK: "#facc15",
@@ -101,7 +101,7 @@ const SYMBOL_COLOR_MAP: Record<string, string> = {
 };
 
 const FALLBACK_PALETTE = [
-  "#a855f7",
+  "#60a5fa",
   "#14b8a6",
   "#f43f5e",
   "#6366f1",

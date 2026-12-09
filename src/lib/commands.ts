@@ -49,7 +49,7 @@ export interface SlashCommandCatalogItem {
   example: string;
   labelVi: string;
   labelEn: string;
-  accent: "sky" | "emerald" | "violet" | "amber";
+  accent: "sky" | "emerald" | "amber";
 }
 
 export const SLASH_COMMAND_CATALOG: ReadonlyArray<SlashCommandCatalogItem> = [
@@ -65,7 +65,7 @@ export const SLASH_COMMAND_CATALOG: ReadonlyArray<SlashCommandCatalogItem> = [
     example: "/ai-meme",
     labelVi: "So sánh Top 3 Memecoin hệ AI Solana hot nhất",
     labelEn: "Compare Top 3 trending Solana AI meme tokens",
-    accent: "violet",
+    accent: "emerald",
   },
   {
     command: "/compare rwa",
@@ -93,7 +93,7 @@ export const SLASH_COMMAND_CATALOG: ReadonlyArray<SlashCommandCatalogItem> = [
     example: "/load ChienLuocSOL",
     labelVi: "Mở lại Workspace đã lưu theo tên",
     labelEn: "Load a previously saved Workspace by name",
-    accent: "violet",
+    accent: "sky",
   },
   {
     command: "/reset",

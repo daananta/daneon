@@ -427,7 +427,9 @@ export function buildWalletPortfolioStressSpec(
         columns: [
           { label: isVi ? "Giá SOL" : "SOL Price", formula: "simPrice", format: "price" },
           { label: isVi ? "Lãi/Lỗ có phòng vệ" : "Hedged PnL", formula: "netPnlUsd", format: "usd_signed", highlightNegative: true },
-          { label: isVi ? "Lãi/Lỗ (VND)" : "PnL (VND)", formula: "netPnlVnd", format: "vnd", highlightNegative: true },
+          isVi
+            ? { label: "Lãi/Lỗ (VND)", formula: "netPnlVnd", format: "vnd", highlightNegative: true }
+            : { label: "PnL (%)", formula: "drawdownPct", format: "pct_signed", highlightNegative: true },
           { label: isVi ? "Tiết kiệm so với Spot" : "Saved vs Spot", formula: "drawdownSavedUsd", format: "usd_signed" },
         ],
       },
@@ -582,6 +584,8 @@ export function buildClmmLpVsHodlSpec(
     subtitle: isVi
       ? `Thanh khoản tập trung ${sym}/${quoteSym} so với giữ Spot`
       : `Concentrated ${sym}/${quoteSym} liquidity vs holding Spot`,
+    swapTargetSymbol: sym,
+    ...(pool?.address ? { swapTargetPoolAddress: pool.address } : {}),
     inputs: [
       {
         key: "capitalUsd",
@@ -889,6 +893,7 @@ export function buildClmmLpVsHodlSpec(
         amountFormula: "baseEntryUsd",
         fundingSource: "lp-prep",
         feedsLpStepId: "step_clmm_lp",
+        ...(pool?.quoteMint ? { inputMint: pool.quoteMint } : {}),
         ...(pool?.baseMint ? { outputMint: pool.baseMint } : {}),
         ...(pool?.address ? { poolAddress: pool.address } : {}),
       },
@@ -913,6 +918,7 @@ export function buildClmmLpVsHodlSpec(
         ...(pool?.baseMint
           ? { inputMint: pool.baseMint, outputMint: pool.baseMint }
           : {}),
+        ...(pool?.quoteMint ? { secondaryInputMint: pool.quoteMint } : {}),
         ...(pool?.address ? { poolAddress: pool.address } : {}),
       },
     ],
@@ -1069,7 +1075,7 @@ export function buildQuickVerdictGenUiSpec(
   options: BuildQuickVerdictGenUiOptions,
 ): GenUiAppSpec {
   const { pool, evidence, capitalUsd, stopLossPct = 20, isVi = true } = options;
-  const resolvedPool = evidence?.primaryPool ?? pool ?? null;
+  const resolvedPool = pool ?? evidence?.primaryPool ?? null;
   const sym = resolvedPool?.baseSymbol ?? evidence?.risk?.symbol ?? "SOL";
 
   const rawEntry =
@@ -1156,6 +1162,8 @@ export function buildQuickVerdictGenUiSpec(
     subtitle: isVi
       ? `Kiểm tra on-chain, trượt giá & cắt lỗ ${sym}`
       : `On-chain check, live slippage & stop-loss for ${sym}`,
+    swapTargetSymbol: sym,
+    ...(resolvedPool?.address ? { swapTargetPoolAddress: resolvedPool.address } : {}),
     inputs: [
       {
         key: "entryUsd",
@@ -1313,6 +1321,28 @@ export function buildQuickVerdictGenUiSpec(
         ],
       },
     ],
+    ...(sym.toUpperCase() !== "USDC"
+      ? {
+          executionSteps: [
+            {
+              id: "step_swap_entry",
+              protocol: "jupiter" as const,
+              action: "swap" as const,
+              title: isVi ? `Đổi USDC → ${sym}` : `Swap USDC → ${sym}`,
+              subtitle: isVi
+                ? `Mua ${sym} qua Jupiter theo vốn đã chọn`
+                : `Buy ${sym} via Jupiter at selected position size`,
+              inputSymbol: "USDC",
+              outputSymbol: sym,
+              amountFormula: "entryUsd",
+              fundingSource: "wallet" as const,
+              conditionFormula: "entryUsd >= 1",
+              ...(targetMint ? { outputMint: targetMint } : {}),
+              ...(resolvedPool?.address ? { poolAddress: resolvedPool.address } : {}),
+            },
+          ],
+        }
+      : {}),
   };
 
   return verifyAndAttachMathAudit(spec, resolvedPool, false, {
@@ -1894,7 +1924,7 @@ export function buildWalletSurgerySpec(
 
   const spec: GenUiAppSpec = {
     version: "1.0",
-    badge: isVi ? `Phẫu thuật Ví · ${report.label}` : `Wallet Surgery · ${report.label}`,
+    badge: isVi ? `Tái cân bằng Ví · ${report.label}` : `Wallet Rebalance · ${report.label}`,
     subtitle: isVi
       ? `Chẩn đoán ${report.tokenCount} token (${formatUsdCompact(total0)}) qua Solana RPC Token-2022 & Jupiter · Mô phỏng tái cân bằng Trước → Sau`
       : `Audited ${report.tokenCount} holdings (${formatUsdCompact(total0)}) via Solana RPC Token-2022 & Jupiter · Before → After Rebalance`,
@@ -2335,23 +2365,59 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
   };
 
   const rawSpotPct = extractLabeledPct(
-    /(\d{1,2})\s*%\s*(?:mua\s*)?(?:spot|giữ\s*thẳng|hold)|(?:spot|giữ\s*thẳng)\s*(?:sol|[a-z0-9x]+)?\s*(\d{1,2})\s*%/i,
+    /\b(100|\d{1,2}(?:\.\d+)?)\s*%\s*(?:mua\s*)?(?:spot|giữ\s*thẳng|hold)|(?:spot|giữ\s*thẳng)\s*(?:sol|[a-z0-9x]+)?\s*\b(100|\d{1,2}(?:\.\d+)?)\s*%/i,
   );
   const rawLpPct = extractLabeledPct(
-    /(\d{1,2})\s*%\s*(?:gửi\s*|rải\s*|nạp\s*)?(?:lp|clmm|whirlpool|orca|raydium|meteora|thanh\s*khoản)|(?:lp|clmm|whirlpool|orca|raydium|meteora)\s*(?:[a-z0-9/]+)?\s*(\d{1,2})\s*%/i,
+    /\b(100|\d{1,2}(?:\.\d+)?)\s*%\s*(?:gửi\s*|rải\s*|nạp\s*)?(?:lp|clmm|whirlpool|orca|raydium|meteora|thanh\s*khoản)|(?:lp|clmm|whirlpool|orca|raydium|meteora)\s*(?:[a-z0-9/]+)?\s*\b(100|\d{1,2}(?:\.\d+)?)\s*%/i,
   );
   const rawPaxgPct = extractLabeledPct(
-    /(\d{1,2})\s*%\s*(?:vàng\s*)?(?:paxg|gold|rwa|vàng)|(?:paxg|gold|vàng)\s*(\d{1,2})\s*%/i,
+    /\b(100|\d{1,2}(?:\.\d+)?)\s*%\s*(?:vàng\s*)?(?:paxg|gold|rwa|vàng)|(?:paxg|gold|vàng)\s*\b(100|\d{1,2}(?:\.\d+)?)\s*%/i,
   );
   const hasPaxgBranch =
     /\b(?:paxg|gold|vàng)\b/i.test(withoutRanges) || (rawPaxgPct !== null && rawPaxgPct > 0);
   const hasLpBranch =
     /\b(?:lp|clmm|whirlpool|orca|raydium|meteora)\b|thanh\s*khoản/i.test(prompt);
 
-  let spotPct = rawSpotPct ?? (hasLpBranch ? 50 : 60);
-  let lpPct = rawLpPct ?? (hasLpBranch ? (hasPaxgBranch ? 30 : 100 - spotPct) : 0);
+  // Support slash weight shorthand (e.g. "Build a 50/50 SOL + PAXG portfolio" or "50/30/20 SOL + LP + PAXG")
+  let slashSpotPct: number | null = null;
+  let slashLpPct: number | null = null;
+  let slashPaxgPct: number | null = null;
+  if (rawSpotPct === null && rawLpPct === null && rawPaxgPct === null) {
+    const slashMatch = withoutRanges.match(
+      /\b(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{1,2}))?\b/,
+    );
+    if (slashMatch) {
+      const a = Number(slashMatch[1]);
+      const b = Number(slashMatch[2]);
+      const c = slashMatch[3] ? Number(slashMatch[3]) : null;
+      const total = a + b + (c ?? 0);
+      if (Number.isFinite(total) && Math.abs(total - 100) < 0.01 && a > 0 && b > 0) {
+        if (c !== null && c > 0) {
+          slashSpotPct = a;
+          slashLpPct = hasLpBranch ? b : 0;
+          slashPaxgPct = hasPaxgBranch ? c : 0;
+        } else if (hasLpBranch && !hasPaxgBranch) {
+          slashSpotPct = a;
+          slashLpPct = b;
+        } else if (!hasLpBranch && hasPaxgBranch) {
+          slashSpotPct = a;
+          slashLpPct = 0;
+          slashPaxgPct = b;
+        } else {
+          slashSpotPct = a;
+          slashLpPct = hasLpBranch ? b : 0;
+        }
+      }
+    }
+  }
+
+  let spotPct = rawSpotPct ?? slashSpotPct ?? (hasLpBranch ? 50 : 60);
+  let lpPct =
+    rawLpPct ??
+    slashLpPct ??
+    (hasLpBranch ? (hasPaxgBranch ? 30 : 100 - spotPct) : 0);
   let hedgePct = hasPaxgBranch
-    ? (rawPaxgPct ?? Math.max(0, 100 - spotPct - lpPct))
+    ? (rawPaxgPct ?? slashPaxgPct ?? Math.max(0, 100 - spotPct - lpPct))
     : Math.max(0, 100 - spotPct - lpPct);
 
   // Normalize cleanly if user supplied weights summing != 100
@@ -2366,7 +2432,7 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
   }
 
   const lowerRangeDefault = clamp(Math.round(Math.abs(rangeMinPct ?? 15)), 5, 60);
-  const upperRangeDefault = clamp(Math.round(Math.abs(rangeMaxPct ?? 15)), 5, 100);
+  const upperRangeDefault = clamp(Math.round(Math.abs(rangeMaxPct ?? 15)), 5, 120);
   const hasAsymmetricRange = lowerRangeDefault !== upperRangeDefault;
   const rawBaseApr =
     pool && pool.reserveUsd > 0 && pool.volume24hUsd > 0
@@ -2390,12 +2456,12 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
   const spec: GenUiAppSpec = {
     version: "1.0",
     badge: hasPaxgBranch
-      ? isVi
+      ? lpPct > 0
         ? `Spot + LP + ${hedgeSymbol}`
-        : `Spot + LP + ${hedgeSymbol}`
-      : isVi
+        : `${sym} + ${hedgeSymbol}`
+      : lpPct > 0
         ? `Spot + CLMM LP · ${sym}`
-        : `Spot + CLMM LP · ${sym}`,
+        : `Spot · ${sym}`,
     subtitle: isVi
       ? `${sym} (${spotPct}% Spot / ${lpPct}% LP ${lpDexName}${hedgePct > 0 ? ` / ${hedgePct}% ${hedgeSymbol}` : ""})`
       : `${sym} (${spotPct}% Spot / ${lpPct}% ${lpDexName} LP${hedgePct > 0 ? ` / ${hedgePct}% ${hedgeSymbol}` : ""})`,
@@ -2447,7 +2513,7 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
               label: isVi ? "Biên trên LP (%)" : "LP Upper Bound (%)",
               kind: "slider" as const,
               min: 5,
-              max: 100,
+              max: 120,
               step: 1,
               defaultValue: upperRangeDefault,
               unit: "%",
@@ -2852,9 +2918,9 @@ export function detectBespokeGenUiFallback(
         isVi,
       }),
       title: isVi
-        ? `Phẫu thuật Ví ${evidence.walletSurgery.label}`
-        : `Wallet Surgery · ${evidence.walletSurgery.label}`,
-      edgeLabel: isVi ? "Phẫu thuật Ví" : "Wallet Surgery",
+        ? `Tái cân bằng ${evidence.walletSurgery.label}`
+        : `Rebalance · ${evidence.walletSurgery.label}`,
+      edgeLabel: isVi ? "Tái cân bằng Ví" : "Wallet Rebalance",
     };
   }
 
@@ -2877,7 +2943,7 @@ export function detectBespokeGenUiFallback(
         buildWalletPortfolioStressSpec(pool, initialUsd, isVi),
         pool,
       ),
-      title: isVi ? "Stress-Test Danh mục Ví Solana" : "Solana Wallet Stress & Yield App",
+      title: isVi ? "Stress-Test Danh mục Ví Solana" : "Solana Wallet Stress & Yield",
       edgeLabel: isVi ? "Danh mục Ví" : "Wallet Stress",
     };
   }
@@ -2925,7 +2991,7 @@ export function detectBespokeGenUiFallback(
     return {
       spec: verifyAndAttachMathAudit(spec, pool),
       title: isVi ? `LP Đòn Bẩy & Vay ${sym}` : `${sym} Borrow + LP Cashflow Lab`,
-      edgeLabel: isVi ? "Đòn bẩy & Vay" : "Leverage App",
+      edgeLabel: isVi ? "Đòn bẩy & Vay" : "Leverage",
     };
   }
 
@@ -2935,7 +3001,7 @@ export function detectBespokeGenUiFallback(
       lower
     )
   ) {
-    const baseSpec = buildDcaLadderFallbackSpec(pool);
+    const baseSpec = buildDcaLadderFallbackSpec(pool, isVi);
     const resolvedCapUsd =
       resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd;
     const spec: GenUiAppSpec =
@@ -2959,7 +3025,7 @@ export function detectBespokeGenUiFallback(
         : baseSpec;
     return {
       spec: verifyAndAttachMathAudit(spec, pool),
-      title: `${sym} DCA & Exit Ladder App`,
+      title: `${sym} DCA & Exit Ladder`,
       edgeLabel: "DCA Ladder",
     };
   }

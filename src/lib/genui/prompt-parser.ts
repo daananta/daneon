@@ -488,8 +488,16 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     const clause = findOwningClause(clauses, start);
     const prefixStart = Math.max(clause.start, start - 60);
     const suffixEnd = Math.min(clause.end, end + 36);
-    const localPrefix = prompt.slice(prefixStart, start);
-    const localSuffix = prompt.slice(end, suffixEnd);
+    const rawLocalPrefix = prompt.slice(prefixStart, start);
+    // Scope prefix to the segment after any prior '%' range so an earlier LP clause cannot bleed into a following shock range
+    const lastPctIdx = rawLocalPrefix.lastIndexOf("%");
+    const localPrefix =
+      lastPctIdx >= 0 ? rawLocalPrefix.slice(lastPctIdx + 1) : rawLocalPrefix;
+    const rawLocalSuffix = prompt.slice(end, suffixEnd);
+    // Stop suffix scan before a new conjunction introducing a subsequent range (e.g. "with shock table -50% to +180%")
+    const localSuffix = rawLocalSuffix.split(
+      /\b(?:with|and|plus|kèm|cùng|và)\b|(?=-\d{1,2}\s*%)/i,
+    )[0] ?? "";
     const localWindow = `${localPrefix} ${localSuffix}`;
 
     let shockScore = 0;
@@ -517,6 +525,12 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       )
     ) {
       lpScore += 5;
+    } else if (
+      /\blp\b|\bclmm\b|whirlpool|\borca\b|\braydium\b|\bmeteora\b|\bdlmm\b|thanh\s*khoản|liquidity/i.test(
+        localPrefix,
+      )
+    ) {
+      lpScore += 3;
     } else if (
       /khung|bất\s*đối\s*xứng|asymmetric|biên|khoảng|\brange\b|\bband\b|\bbounds?\b/i.test(
         localWindow,
@@ -1076,9 +1090,9 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   for (const clause of clauses) {
     if (isOutputSummaryClause(clause.text)) continue;
     const unmaskedClause = maskedBuf.slice(clause.start, clause.end).join("");
-    const pctMatches = Array.from(unmaskedClause.matchAll(/\b(\d{1,2}(?:\.\d+)?)\s*%/g));
-    if (pctMatches.length === 0) continue;
-
+    const pctMatches = Array.from(
+      unmaskedClause.matchAll(/\b(100|\d{1,2}(?:\.\d+)?)\s*%/g),
+    );
     const isSequentialStepClause =
       /^(?:bước|step)\s*\d+\b/i.test(clause.text) ||
       /số\s*(?:usdc|usdt|sol|jitosol|tiền)?\s*vay\s*được|borrowed\s*(?:usdc|usdt|funds|amount|proceeds)|proceeds|nhận\s*được|received|từ\s*bước|from\s*step|phần\s*(?:usdc|sol)?\s*còn\s*lại/i.test(
@@ -1090,6 +1104,107 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       /stop[\s-]*loss|take[\s-]*profit|cắt\s*lỗ|chốt\s*lời|trượt\s*giá|slippage|văng\s*khung|rủi\s*ro\s*(?:dưới|under|<|<=)|tăng\s*\d+%|giảm\s*\d+%/i.test(
         clause.text,
       );
+
+    if (pctMatches.length === 0) {
+      if (!isSequentialStepClause && !isRiskOrOrderThreshold) {
+        const slashMatch = unmaskedClause.match(
+          /\b(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{1,2}))?\b/,
+        );
+        if (slashMatch) {
+          const weights = [
+            Number(slashMatch[1]),
+            Number(slashMatch[2]),
+            ...(slashMatch[3] ? [Number(slashMatch[3])] : []),
+          ];
+          const weightSum = weights.reduce((acc, w) => acc + w, 0);
+          if (
+            weights.every((w) => Number.isFinite(w) && w > 0 && w < 100) &&
+            Math.abs(weightSum - 100) < 0.01
+          ) {
+            const strippedClause = stripProtocolVenuePhrases(unmaskedClause);
+            const legCandidates: Array<{
+              index: number;
+              kind: AllocationLegSpec["kind"];
+              symbol?: string;
+            }> = [];
+            const seenKeys = new Set<string>();
+            const addCandidate = (
+              index: number,
+              kind: AllocationLegSpec["kind"],
+              symbol?: string,
+            ) => {
+              const dedupKey = `${kind}:${(symbol ?? "").toUpperCase()}`;
+              if (seenKeys.has(dedupKey)) return;
+              seenKeys.add(dedupKey);
+              legCandidates.push({ index, kind, ...(symbol ? { symbol } : {}) });
+            };
+
+            for (const m of strippedClause.matchAll(
+              new RegExp(`\\b(${KNOWN_NON_USD_TOKENS_PATTERN}|USDC|USDT|PYUSD)\\b`, "gi"),
+            )) {
+              if (m.index === undefined) continue;
+              const sym = normalizeCanonicalSymbol(m[1]);
+              const upper = sym.toUpperCase();
+              const around = strippedClause.slice(
+                Math.max(0, m.index - 12),
+                m.index + m[0].length + 18,
+              );
+              if (/\blp\b|\bclmm\b|whirlpool|thanh\s*khoản/i.test(around)) {
+                addCandidate(m.index, "lp", sym);
+              } else if (upper === "PAXG" || upper === "XAUT") {
+                addCandidate(m.index, "hedge", sym);
+              } else if (STABLE_SYMBOLS.has(upper)) {
+                addCandidate(m.index, "reserve", sym);
+              } else {
+                addCandidate(m.index, "spot", sym);
+              }
+            }
+            for (const m of strippedClause.matchAll(
+              /\b(?:lp|clmm|whirlpool)\b|thanh\s*khoản/gi,
+            )) {
+              if (m.index === undefined) continue;
+              if (!legCandidates.some((c) => c.kind === "lp")) {
+                addCandidate(m.index, "lp");
+              }
+            }
+            for (const m of strippedClause.matchAll(/\b(?:gold|vàng)\b/gi)) {
+              if (m.index === undefined) continue;
+              if (!legCandidates.some((c) => c.kind === "hedge")) {
+                addCandidate(m.index, "hedge", "PAXG");
+              }
+            }
+            for (const m of strippedClause.matchAll(
+              /\b(?:spot)\b|giữ\s*thẳng/gi,
+            )) {
+              if (m.index === undefined) continue;
+              if (!legCandidates.some((c) => c.kind === "spot")) {
+                addCandidate(m.index, "spot");
+              }
+            }
+            for (const m of strippedClause.matchAll(
+              /\b(?:cash|stable|reserve)\b|tiền\s*mặt|dự\s*phòng/gi,
+            )) {
+              if (m.index === undefined) continue;
+              if (!legCandidates.some((c) => c.kind === "reserve")) {
+                addCandidate(m.index, "reserve", "USDC");
+              }
+            }
+
+            legCandidates.sort((a, b) => a.index - b.index);
+            if (legCandidates.length >= 2) {
+              for (let i = 0; i < Math.min(weights.length, legCandidates.length); i += 1) {
+                allocationLegs.push({
+                  kind: legCandidates[i].kind,
+                  ...(legCandidates[i].symbol ? { symbol: legCandidates[i].symbol } : {}),
+                  weightPct: weights[i],
+                });
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
 
     if (isSequentialStepClause) {
       const firstPct = Number(pctMatches[0][1]);
@@ -1466,7 +1581,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
           ? protocolSteps.length
           : null,
     historicalBacktest:
-      /(?:backtest\s*(?:lịch\s*sử\s*)?90|lịch\s*sử\s*90\s*ngày|90[\s-]*(?:ngày|d|days?)\s*(?:thật|lịch\s*sử|historical|backtest)|90[\s-]*day[^?.!]{0,40}\bbacktest\b|\bbacktest\b[^?.!]{0,40}90[\s-]*(?:ngày|d|days?)|nến\s*thật\s*90|historical[\s-]?backtest)/i.test(
+      /(?:backtest\s*(?:lịch\s*sử\s*)?90|lịch\s*sử\s*90\s*ngày|90[\s-]*(?:ngày|d|days?)\s*(?:thật|lịch\s*sử|historical|backtest)|90[\s-]*(?:ngày|days?|d)\b[^?.!]{0,40}\bbacktest\b|\bbacktest\b[^?.!]{0,40}90[\s-]*(?:ngày|d|days?)|nến\s*thật\s*90|historical[\s-]?backtest)/i.test(
         prompt,
       ),
   };
@@ -1514,7 +1629,7 @@ export function isPureUnleveragedClmmLp(
     /(?:3\s*(?:phương\s*án|chiến\s*lược|option|strateg)|bàn\s*so\s*sánh|tự\s*quét\s*(?:các\s*)?pool|quét\s*(?:các\s*)?pool\s*uy\s*tín|ngân\s*sách\s*chịu\s*lỗ|không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)\s*\$?\s*\d|lỗ\s*tối\s*đa\s*\$?\s*\d|max\s*loss\s*(?:budget\s*)?\$?\s*\d|loss\s*budget|scan\s*(?:trusted\s*)?pools|propose\s*3\s*(?:strategies|options))/i.test(
       prompt,
     ) ||
-    /(?:phẫu\s*thuật|tái\s*cân\s*bằng\s*(?:ví|danh\s*mục)|wallet\s*surgery|rebalance\s*(?:my\s*)?wallet|quét\s*toàn\s*bộ\s*(?:token|ví)|danh\s*mục\s*ví|ví\s*solana|ví\s*demo|toly\.sol|binance\s*solana\s*vault|wallet.*portfolio|wallet.*holdings|connected\s*wallet|stress[\s-]?test.*ví|mô\s*phỏng.*ví)/i.test(
+    /(?:phẫu\s*thuật|tái\s*cân\s*bằng\s*(?:ví|danh\s*mục)|wallet\s*surgery|rebalance\s*(?:my\s*)?wallet|(?:audit|check|scan|inspect|analyze|review)\s+(?:my\s+|this\s+|connected\s+)?wallet|wallet\s+(?:audit|check|scan|health|risk|review|rebalance)|kiểm\s*(?:tra|toán)\s*ví|đánh\s*giá\s*ví|quét\s*toàn\s*bộ\s*(?:token|ví)|danh\s*mục\s*ví|ví\s*solana|ví\s*demo|toly\.sol|binance\s*solana\s*vault|wallet.*portfolio|wallet.*holdings|connected\s*wallet|stress[\s-]?test.*ví|mô\s*phỏng.*ví)/i.test(
       prompt,
     ) ||
     /cần\s*(?:tối\s*thiểu\s*)?bao\s*nhiêu\s*vốn|kiếm\s*\$?\s*[\d,]+.*(?:tháng|month|mo)|target\s+monthly|goal[\s-]?seek|mục\s*tiêu.*(?:tháng|phí)|tiền\s*phí.*tháng|rủi\s*ro\s*văng\s*khung|đu\s*đỉnh|kẹp\s*hàng|gỡ\s*lỗ|về\s*bờ|bag\s*recovery|lệch\s*giá|depeg|chênh\s*lệch\s*(?:nasdaq|tradfi|giá)|tradfi|\barbitrage\b|\barb\b/i.test(

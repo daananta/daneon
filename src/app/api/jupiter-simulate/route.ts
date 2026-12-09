@@ -10,6 +10,7 @@ import {
   type JupiterSimulateResponse,
   type JupiterSimulationMode,
 } from "@/lib/jupiter-simulate";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { normalizeJupiterPriceImpactPct } from "@/lib/solana-onchain";
 
 export type { JupiterSimulateResponse };
@@ -113,6 +114,24 @@ function isPublicDryRunSignerBalanceError(
 
 export async function POST(request: NextRequest) {
   const startedAt = Date.now();
+
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`jupiter-simulate:${clientIp}`, {
+    limit: 40,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many simulation requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          ...NO_STORE_HEADERS,
+          "Retry-After": String(rl.retryAfterSec),
+        },
+      }
+    );
+  }
 
   let rawBody: unknown;
   try {

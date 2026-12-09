@@ -26,7 +26,11 @@ import {
 } from "@/lib/harness/quant-calculator";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
 import { recordSessionCalculation } from "@/lib/harness/session-store";
-import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
+import {
+  KNOWN_SOL_DOMAINS,
+  isValidSolanaPubkey,
+  type SolanaWalletPortfolio,
+} from "@/lib/solana-wallet-client";
 import { runWalletSurgeryAudit } from "@/lib/solana-wallet-surgery";
 import { clamp, isRwaTokenSymbol } from "./intent";
 import type {
@@ -179,6 +183,10 @@ export class AgentToolRunner {
     this.isVi = locale === "vi";
   }
 
+  private cgProviderLabel(): string {
+    return process.env.COINGECKO_API_KEY?.trim() ? "CoinGecko Pro" : "CoinGecko";
+  }
+
   private startStep(tool: string, label: string): AgentToolStep {
     this.stepSeq += 1;
     const step: AgentToolStep = {
@@ -210,19 +218,22 @@ export class AgentToolRunner {
           ? "rwa"
           : "top-solana";
 
+    const cgLabel = this.cgProviderLabel();
     const step = this.startStep(
       "search_coingecko_pools",
       this.isVi
         ? cleanQuery
-          ? `CoinGecko Pro: Đang tìm pool Solana cho ${cleanQuery}`
-          : `CoinGecko Pro: Đang quét nhóm pool ${preset}`
+          ? `${cgLabel}: Đang tìm pool Solana cho ${cleanQuery}`
+          : `${cgLabel}: Đang quét nhóm pool ${preset}`
         : cleanQuery
-          ? `CoinGecko Pro: Searching Solana pools for ${cleanQuery}`
-          : `CoinGecko Pro: Scanning ${preset} Solana pools`
+          ? `${cgLabel}: Searching Solana pools for ${cleanQuery}`
+          : `${cgLabel}: Scanning ${preset} Solana pools`
     );
 
     let pools: SolanaPool[] = [];
-    let source = "coingecko-pro";
+    let source = process.env.COINGECKO_API_KEY?.trim()
+      ? "coingecko-pro"
+      : "geckoterminal-public";
 
     if (/^w?sol$/i.test(cleanQuery)) {
       const top = await fetchSolanaPools("", "top-solana");
@@ -620,11 +631,12 @@ export class AgentToolRunner {
         ? args.spotPrice
         : this.evidence.primaryPool?.priceUsd || 100;
 
+    const cgLabel = this.cgProviderLabel();
     const step = this.startStep(
       "analyze_ohlcv_volatility_90d",
       this.isVi
-        ? "CoinGecko Pro OHLCV: Tính biến động 90 ngày, VaR95 & biên khung CLMM"
-        : "CoinGecko Pro OHLCV: Computing 90d volatility, VaR95 & calibrated CLMM range"
+        ? `${cgLabel} OHLCV: Tính biến động 90 ngày, VaR95 & biên khung CLMM`
+        : `${cgLabel} OHLCV: Computing 90d volatility, VaR95 & calibrated CLMM range`
     );
 
     const { candles, source } = await fetchPoolOhlcv90d(args.poolAddress, spot);
@@ -657,11 +669,12 @@ export class AgentToolRunner {
     horizonDays?: number;
   }): Promise<MultiPoolScanEvidence> {
     const capitalUsd = Math.max(250, Math.round(args.capitalUsd ?? 3_000));
+    const cgLabel = this.cgProviderLabel();
     const step = this.startStep(
       "scan_multi_pool_strategies",
       this.isVi
-        ? "CoinGecko Pro + Jupiter: Quét đa pool Crypto & RWA cùng nến 90 ngày"
-        : "CoinGecko Pro + Jupiter: Scanning Crypto & RWA Solana pools with 90d OHLCV"
+        ? `${cgLabel} + Jupiter: Quét đa pool Crypto & RWA cùng nến 90 ngày`
+        : `${cgLabel} + Jupiter: Scanning Crypto & RWA Solana pools with 90d OHLCV`
     );
 
     const [topRes, rwaRes] = await Promise.all([
@@ -859,18 +872,21 @@ export class AgentToolRunner {
     const targetLabel =
       args.label ||
       (args.portfolioOverride
-        ? "Ví Demo $1K"
+        ? this.isVi
+          ? "Ví Demo $1K"
+          : "Demo $1K"
         : args.address === "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY"
           ? "toly.sol"
           : args.address
             ? `${args.address.slice(0, 4)}…${args.address.slice(-4)}`
             : "toly.sol");
 
+    const cgLabel = this.cgProviderLabel();
     const step = this.startStep(
       "audit_wallet_surgery",
       this.isVi
-        ? `Solana RPC + Jupiter: Phẫu thuật ${targetLabel}, Token-2022 & trượt giá thoát lệnh`
-        : `Solana RPC + CoinGecko Pro + Jupiter: Auditing ${targetLabel} holdings, Token-2022 & exit slippage`,
+        ? `Solana RPC + Jupiter: Tái cân bằng ${targetLabel}, kiểm tra Token-2022 & trượt giá thoát lệnh`
+        : `Solana RPC + ${cgLabel} + Jupiter: Auditing ${targetLabel} holdings, Token-2022 & exit slippage`,
     );
 
     const report = await runWalletSurgeryAudit({
@@ -882,7 +898,7 @@ export class AgentToolRunner {
     this.evidence.walletSurgery = report;
     if (report.solCandles90d.length >= 3) {
       this.evidence.ohlcvCandles = report.solCandles90d;
-      this.evidence.ohlcvSource = "coingecko-pro";
+      this.evidence.ohlcvSource = report.ohlcvSource ?? "fallback";
     }
     if (report.goldCandles90d.length >= 2) {
       this.evidence.goldOhlcvCandles = report.goldCandles90d;
@@ -1175,29 +1191,69 @@ export async function executeToolCall(
               : undefined,
         });
 
-      case "inspect_token_and_onchain_risk":
+      case "inspect_token_and_onchain_risk": {
+        const rawMint = typeof args.mint === "string" ? args.mint.trim() : "";
+        const rawPool = typeof args.poolAddress === "string" ? args.poolAddress.trim() : "";
+        const mint = isValidSolanaPubkey(rawMint)
+          ? rawMint
+          : runner.evidence.primaryPool?.baseMint &&
+              isValidSolanaPubkey(runner.evidence.primaryPool.baseMint)
+            ? runner.evidence.primaryPool.baseMint
+            : "";
+        const poolAddress = isValidSolanaPubkey(rawPool)
+          ? rawPool
+          : runner.evidence.primaryPool?.address &&
+              isValidSolanaPubkey(runner.evidence.primaryPool.address)
+            ? runner.evidence.primaryPool.address
+            : "";
+        if (!mint) {
+          return { error: "Invalid Solana mint address (expected 32–44 Base58 characters)" };
+        }
         return await runner.inspectTokenAndOnChainRisk({
-          mint: String(args.mint || runner.evidence.primaryPool?.baseMint || ""),
-          poolAddress: String(args.poolAddress || runner.evidence.primaryPool?.address || ""),
+          mint,
+          poolAddress,
           symbol: typeof args.symbol === "string" ? args.symbol : undefined,
         });
+      }
 
-      case "check_jupiter_execution":
+      case "check_jupiter_execution": {
+        const rawOutMint = typeof args.outputMint === "string" ? args.outputMint.trim() : "";
+        const outputMint = isValidSolanaPubkey(rawOutMint)
+          ? rawOutMint
+          : runner.evidence.primaryPool?.baseMint &&
+              isValidSolanaPubkey(runner.evidence.primaryPool.baseMint)
+            ? runner.evidence.primaryPool.baseMint
+            : "";
+        if (!outputMint) {
+          return { error: "Invalid Solana outputMint address (expected 32–44 Base58 characters)" };
+        }
         return await runner.checkJupiterExecution({
-          outputMint: String(args.outputMint || runner.evidence.primaryPool?.baseMint || ""),
+          outputMint,
           amountUsd: Number(args.amountUsd || context?.defaultCapitalUsd || 2_000),
           poolReserveUsd: Number(
             args.poolReserveUsd || runner.evidence.primaryPool?.reserveUsd || 250_000
           ),
           feeBps: args.feeBps !== undefined ? Number(args.feeBps) : undefined,
         });
+      }
 
-      case "analyze_ohlcv_volatility_90d":
+      case "analyze_ohlcv_volatility_90d": {
+        const rawPool = typeof args.poolAddress === "string" ? args.poolAddress.trim() : "";
+        const poolAddress = isValidSolanaPubkey(rawPool)
+          ? rawPool
+          : runner.evidence.primaryPool?.address &&
+              isValidSolanaPubkey(runner.evidence.primaryPool.address)
+            ? runner.evidence.primaryPool.address
+            : "";
+        if (!poolAddress) {
+          return { error: "Invalid Solana poolAddress (expected 32–44 Base58 characters)" };
+        }
         return await runner.analyzeOhlcvVolatility90d({
-          poolAddress: String(args.poolAddress || runner.evidence.primaryPool?.address || ""),
+          poolAddress,
           spotPrice: Number(args.spotPrice || runner.evidence.primaryPool?.priceUsd || 100),
           capitalUsd: args.capitalUsd !== undefined ? Number(args.capitalUsd) : undefined,
         });
+      }
 
       case "compute_quant_math": {
         const modeRaw = String(args.mode || "clmm_lp");
@@ -1281,8 +1337,20 @@ export async function executeToolCall(
       }
 
       case "audit_wallet_surgery": {
+        const rawAddr = typeof args.address === "string" ? args.address.trim() : "";
+        let resolvedAddr: string | undefined;
+        if (rawAddr) {
+          const knownDomainAddr = KNOWN_SOL_DOMAINS[rawAddr.toLowerCase()];
+          if (knownDomainAddr) {
+            resolvedAddr = knownDomainAddr;
+          } else if (isValidSolanaPubkey(rawAddr)) {
+            resolvedAddr = rawAddr;
+          } else {
+            return { error: "Invalid Solana wallet address (expected 32–44 Base58 characters or known .sol domain)" };
+          }
+        }
         const report = await runner.auditWalletSurgery({
-          address: typeof args.address === "string" ? args.address : undefined,
+          address: resolvedAddr,
           label: typeof args.label === "string" ? args.label : undefined,
         });
         return {

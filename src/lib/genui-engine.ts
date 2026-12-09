@@ -1205,7 +1205,7 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
       : undefined;
   const parsed = GenUiAppSpecSchema.safeParse({
     version: "1.0",
-    badge: str(raw.badge, "Dynamic Micro-App").slice(0, 60),
+    badge: str(raw.badge, "Strategy Model").slice(0, 60),
     subtitle: str(raw.subtitle, "Interactive simulation powered by live pool telemetry").slice(0, 180),
     inputs,
     computed: computed?.length ? computed : undefined,
@@ -1766,10 +1766,13 @@ export function buildLeverageLpCashflowFallbackSpec(
       // Strict Kamino/DeFi collateral LTV & Health Factor (NEVER pad collateral with unearned future fees!)
       { key: "ltvPct", formula: "clamp(pct(totalDebtUsd, max(lpAssetValueUsd, 1)), 0, 150)" },
       { key: "healthFactor", formula: "if(totalDebtUsd > 0.01, safeDiv(lpAssetValueUsd * 0.80, totalDebtUsd), 99)" },
-      // Exact base-asset liquidation price below range (where LP is 100% base asset = liqL*(1/sqrtPa - 1/sqrtPb))
+      // Exact piecewise V3 CLMM liquidation price: handles both below-range (P <= pa) and high-LTV in-range [pa, pb] (e.g. 5x)
+      { key: "reqCollatUsd", formula: "safeDiv(totalDebtUsd, 0.80)" },
       { key: "baseAtPa", formula: "max(liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)), 0.000001)" },
-      { key: "liquidationPrice", formula: "if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, baseAtPa * 0.80), 0)" },
-      { key: "netEquityUsd", formula: "lpAssetValueUsd + grossFeesUsd - totalDebtUsd" },
+      { key: "lpValAtPa", formula: "baseAtPa * pa" },
+      { key: "sqrtLiqInRange", formula: "sqrtPb - sqrt(max(pb - sqrtPb * (sqrtPa + safeDiv(reqCollatUsd, max(liqL, 0.000001))), 0))" },
+      { key: "liquidationPrice", formula: "if(totalDebtUsd > 0.01, if(reqCollatUsd <= lpValAtPa, safeDiv(reqCollatUsd, baseAtPa), sqrtLiqInRange * sqrtLiqInRange), 0)" },
+      { key: "netEquityUsd", formula: "max(lpAssetValueUsd + grossFeesUsd - totalDebtUsd, 0)" },
       { key: "netPnlUsd", formula: "netEquityUsd - equityUsd" },
       { key: "netRoiPct", formula: "pct(netPnlUsd, equityUsd)" },
       { key: "monthlyCashflowUsd", formula: "(grossFeesUsd - borrowCostUsd) * safeDiv(30, holdDays)" },
@@ -1908,7 +1911,10 @@ export function buildLeverageLpCashflowFallbackSpec(
   };
 }
 
-export function buildDcaLadderFallbackSpec(pool: SolanaPool | null): GenUiAppSpec {
+export function buildDcaLadderFallbackSpec(
+  pool: SolanaPool | null,
+  isVi = false,
+): GenUiAppSpec {
   const symbol = pool?.baseSymbol ?? "SOL";
   return {
     version: "1.0",
@@ -1947,7 +1953,9 @@ export function buildDcaLadderFallbackSpec(pool: SolanaPool | null): GenUiAppSpe
           { label: "Net ROI", formula: "netRoiPct", format: "pct_signed", positiveWhen: "gt0" },
           { label: "Spot Discount", formula: "discountVsSpotPct", format: "pct", positiveWhen: "gt0" },
           { label: "Tokens Bought", formula: "tokensAccumulated", format: "number" },
-          { label: "PnL (VND)", formula: "profitVnd", format: "vnd", positiveWhen: "gt0" },
+          ...(isVi
+            ? [{ label: "PnL (VND)", formula: "profitVnd", format: "vnd" as const, positiveWhen: "gt0" as const }]
+            : [{ label: "Breakeven Move", formula: "breakevenMovePct", format: "pct_signed" as const, positiveWhen: "lt0" as const }]),
         ],
       },
       {

@@ -127,10 +127,10 @@ function shortenAddress(addr: string): string {
   return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
 }
 
-function formatShortTime(ts: string | number): string {
+function formatShortTime(ts: string | number, locale: "vi" | "en" = "en"): string {
   const date = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
   if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleTimeString("en-US", {
+  return date.toLocaleTimeString(locale === "vi" ? "vi-VN" : "en-US", {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
@@ -146,7 +146,7 @@ function SpikeCandlestickChart({
   selectedSpikeId: number | null;
   onSelectSpike: (spikeId: number) => void;
 }) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
   const geom = useMemo(() => {
     const candles = data.candles.slice(-48);
     if (candles.length < 2) return null;
@@ -239,7 +239,10 @@ function SpikeCandlestickChart({
             viewBox={`0 0 ${geom.width} ${geom.height}`}
             className="h-full w-full overflow-hidden"
             role="img"
-            aria-label={`${data.pairName} 15m spike candlestick chart`}
+            aria-label={t(
+              `Biểu đồ nến 15m đột biến ${data.pairName}`,
+              `${data.pairName} 15m spike candlestick chart`
+            )}
           >
             {[0.25, 0.5, 0.75].map((r) => {
               const y = 26 + r * (geom.chartBottom - 26);
@@ -341,7 +344,7 @@ function SpikeCandlestickChart({
               fill="#64748b"
               fontFamily="monospace"
             >
-              {geom.bars.length > 0 ? formatShortTime(geom.bars[0].time) : ""}
+              {geom.bars.length > 0 ? formatShortTime(geom.bars[0].time, locale) : ""}
             </text>
             <text
               x={geom.width / 2}
@@ -352,7 +355,7 @@ function SpikeCandlestickChart({
               fontFamily="monospace"
             >
               {geom.bars.length > 2
-                ? formatShortTime(geom.bars[Math.floor(geom.bars.length / 2)].time)
+                ? formatShortTime(geom.bars[Math.floor(geom.bars.length / 2)].time, locale)
                 : ""}
             </text>
             <text
@@ -432,7 +435,7 @@ function TimelineCard({
         <div className="flex shrink-0 items-center gap-1.5">
           <span className="font-mono text-[11px] tabular-nums text-zinc-400">
             {isSpikeEvent
-              ? formatShortTime(ev.timestamp)
+              ? formatShortTime(ev.timestamp, locale)
               : t("Trực tiếp", "Live")}
           </span>
           {ev.href.startsWith("http") && (
@@ -441,7 +444,7 @@ function TimelineCard({
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => e.stopPropagation()}
-              aria-label={ev.source}
+              aria-label={t(`Mở nguồn ${ev.source}`, `Open ${ev.source}`)}
               className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition-colors hover:bg-surface-3 hover:text-accent"
             >
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -463,7 +466,7 @@ function WhaleRankCard({
   whale: WhaleBuyerItem;
   onInspect?: (address: string) => void;
 }) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
   const shareClamped = Math.min(100, Math.max(4, whale.shareOfBuyFlowPct));
 
   return (
@@ -482,7 +485,7 @@ function WhaleRankCard({
             </div>
             <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-400">
               {whale.buyCount} {t("mua", "B")} · {whale.sellCount} {t("bán", "S")} ·{" "}
-              {formatShortTime(whale.lastTradeAt)}
+              {formatShortTime(whale.lastTradeAt, locale)}
             </div>
           </div>
         </div>
@@ -558,7 +561,7 @@ export function WhalePanel({
   onInspectWalletAddress,
   headerActions,
 }: WhalePanelProps) {
-  const { t, tk } = useLanguage();
+  const { locale, t, tk } = useLanguage();
   const effectivePool = poolAddress || fallbackPool?.address || "";
   const effectiveMint = mint || fallbackPool?.baseMint || "";
   const effectiveSym = symbol || fallbackPool?.baseSymbol || "";
@@ -633,7 +636,10 @@ export function WhalePanel({
         ? `${symbol.toUpperCase()} / USDC`
         : "SOL / USDC");
 
-  const liveTick = useLiveMintTick(effectiveMint || null, effectivePool || null);
+  const liveTick = useLiveMintTick(
+    data?.baseMint || effectiveMint || null,
+    data?.poolAddress || effectivePool || null
+  );
   const displayPrice =
     liveTick.priceUsd ?? data?.priceUsd ?? fallbackPool?.priceUsd ?? 0;
   const displayChange24h =
@@ -687,7 +693,7 @@ export function WhalePanel({
       await refetch();
     } catch (err) {
       toast.error(
-        `${tk("apiError")}: ${err instanceof Error ? err.message : "Refresh failed"}`
+        `${tk("apiError")}: ${err instanceof Error ? err.message : t("Tải lại thất bại", "Refresh failed")}`
       );
     }
   };
@@ -811,7 +817,7 @@ export function WhalePanel({
                             #{sp.id}
                           </span>
                           <span className="text-zinc-400">
-                            {formatShortTime(sp.time)}
+                            {formatShortTime(sp.time, locale)}
                           </span>
                         </div>
                         <div className="mt-1 flex items-center justify-between font-mono text-[11px] font-semibold tabular-nums">

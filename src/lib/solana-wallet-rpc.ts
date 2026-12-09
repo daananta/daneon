@@ -1,3 +1,6 @@
+import { getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
+import { setBoundedMap } from "@/lib/rate-limit";
 import {
   SOL_MINT,
   TOKEN_2022_PROGRAM_ID,
@@ -9,8 +12,6 @@ import type {
   SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
 
-const DEFAULT_SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com";
-const FALLBACK_PUBLIC_RPC_URL = "https://solana-rpc.publicnode.com";
 const WALLET_CACHE_TTL_MS = 30_000;
 const RPC_TIMEOUT_MS = 6_000;
 const PRICE_TIMEOUT_MS = 6_000;
@@ -188,12 +189,7 @@ function getSanitizedRpcHost(url: string): string {
 }
 
 function getRpcCandidates(): string[] {
-  const envUrl = process.env.SOLANA_RPC_URL?.trim();
-  const list: string[] = [];
-  if (envUrl) list.push(envUrl);
-  if (!list.includes(DEFAULT_SOLANA_RPC_URL)) list.push(DEFAULT_SOLANA_RPC_URL);
-  if (!list.includes(FALLBACK_PUBLIC_RPC_URL)) list.push(FALLBACK_PUBLIC_RPC_URL);
-  return list;
+  return resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
 }
 
 interface JsonRpcResult<T> {
@@ -380,20 +376,20 @@ async function fetchBatchTokenPricesUsd(
 
   if (missing.length === 0) return prices;
 
-  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
-  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
-  const usePro = Boolean(apiKey && (tier === "pro" || tier === "auto"));
+  const cgCfg = getCoinGeckoApiConfig();
+  const usePro = cgCfg.tierMode === "pro";
+  const hasCoinsKey = cgCfg.tierMode === "pro" || cgCfg.tierMode === "demo";
   const batch = missing.slice(0, 30);
 
-  // 1. CoinGecko Pro /simple/token_price/solana (supports batching on Pro!)
-  if (usePro) {
-    const proUrl = `https://pro-api.coingecko.com/api/v3/simple/token_price/solana?contract_addresses=${encodeURIComponent(
+  // 1. CoinGecko Pro or Demo /simple/token_price/solana (supports batching on Pro & Demo!)
+  if (hasCoinsKey) {
+    const tokenPriceUrl = `${cgCfg.coinsBaseUrl}/simple/token_price/solana?contract_addresses=${encodeURIComponent(
       batch.join(",")
     )}&vs_currencies=usd`;
-    const json = (await fetchJsonWithTimeout(proUrl, {
-      Accept: "application/json",
-      "x-cg-pro-api-key": apiKey,
-    })) as Record<string, { usd?: number }> | null;
+    const json = (await fetchJsonWithTimeout(
+      tokenPriceUrl,
+      cgCfg.coinsHeaders
+    )) as Record<string, { usd?: number }> | null;
 
     if (json && typeof json === "object") {
       const lowerMap = new Map<string, number>();
@@ -407,7 +403,7 @@ async function fetchBatchTokenPricesUsd(
         const usd = lowerMap.get(m.toLowerCase());
         if (usd !== undefined) {
           prices.set(m, usd);
-          priceCache.set(m, { data: usd, expiresAt: now + 45_000 });
+          setBoundedMap(priceCache, m, { data: usd, expiresAt: now + 45_000 });
         }
       }
     }
@@ -419,8 +415,8 @@ async function fetchBatchTokenPricesUsd(
     const encoded = stillMissing.map((m) => encodeURIComponent(m)).join(",");
     const onchainJson = (usePro
       ? await fetchJsonWithTimeout(
-          `https://pro-api.coingecko.com/api/v3/onchain/simple/networks/solana/token_price/${encoded}`,
-          { Accept: "application/json", "x-cg-pro-api-key": apiKey }
+          `${cgCfg.onchainBaseUrl}/simple/networks/solana/token_price/${encoded}`,
+          cgCfg.onchainHeaders
         )
       : null) ??
       (await fetchJsonWithTimeout(
@@ -446,7 +442,7 @@ async function fetchBatchTokenPricesUsd(
         const usd = lowerMap.get(m.toLowerCase());
         if (usd !== undefined) {
           prices.set(m, usd);
-          priceCache.set(m, { data: usd, expiresAt: now + 45_000 });
+          setBoundedMap(priceCache, m, { data: usd, expiresAt: now + 45_000 });
         }
       }
     }
@@ -484,9 +480,8 @@ async function fetchUnknownTokenMetadata(
 
   if (toFetch.length === 0) return out;
 
-  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
-  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
-  const usePro = Boolean(apiKey && (tier === "pro" || tier === "auto"));
+  const cgCfg = getCoinGeckoApiConfig();
+  const usePro = cgCfg.tierMode === "pro";
   const encoded = toFetch
     .slice(0, 12)
     .map((m) => encodeURIComponent(m))
@@ -494,8 +489,8 @@ async function fetchUnknownTokenMetadata(
 
   const json = (usePro
     ? await fetchJsonWithTimeout(
-        `https://pro-api.coingecko.com/api/v3/onchain/networks/solana/tokens/multi/${encoded}`,
-        { Accept: "application/json", "x-cg-pro-api-key": apiKey }
+        `${cgCfg.onchainBaseUrl}/networks/solana/tokens/multi/${encoded}`,
+        cgCfg.onchainHeaders
       )
     : null) ??
     (await fetchJsonWithTimeout(
@@ -526,7 +521,7 @@ async function fetchUnknownTokenMetadata(
         logoUrl: a.image_url || null,
       };
       out.set(a.address, meta);
-      tokenMetaCache.set(a.address, { data: meta, expiresAt: now + 300_000 });
+      setBoundedMap(tokenMetaCache, a.address, { data: meta, expiresAt: now + 300_000 });
     }
   }
 
@@ -543,11 +538,12 @@ export async function fetchSolanaWalletPortfolio(
   }
 
   const candidates = getRpcCandidates();
-  let usedRpcUrl = candidates[0];
+  let usedRpcUrl = candidates[0] || "https://api.mainnet-beta.solana.com";
   let lamports = 0;
   let balanceOk = false;
   let splAccounts: RawParsedTokenAccount[] | null = null;
   let t22Accounts: RawParsedTokenAccount[] | null = null;
+  let lastRpcError = "All Solana Mainnet RPC endpoints failed";
 
   for (const rpcUrl of candidates) {
     const [balRes, splRes, t22Res] = await Promise.all([
@@ -579,7 +575,19 @@ export async function fetchSolanaWalletPortfolio(
       if (splRes.ok) splAccounts = splRes.value;
       if (t22Res.ok) t22Accounts = t22Res.value;
       if (!hitRateLimit) break;
+    } else {
+      lastRpcError =
+        balRes.errorMessage ||
+        splRes.errorMessage ||
+        t22Res.errorMessage ||
+        lastRpcError;
     }
+  }
+
+  if (!balanceOk && splAccounts === null && t22Accounts === null) {
+    throw new Error(
+      `Solana Mainnet RPC unavailable across all endpoints (${lastRpcError})`
+    );
   }
 
   const aggregated = new Map<string, AggregatedMintBalance>();
@@ -697,7 +705,7 @@ export async function fetchSolanaWalletPortfolio(
   };
 
   if (balanceOk || allEntries.length > 0) {
-    portfolioCache.set(cleanAddr, {
+    setBoundedMap(portfolioCache, cleanAddr, {
       data: portfolio,
       expiresAt: Date.now() + WALLET_CACHE_TTL_MS,
     });

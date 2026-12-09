@@ -180,16 +180,19 @@ describe("Fresh-Eyes Blind Audit root-cause invariants", () => {
 
     expect(viSpec.swapTargetSymbol).toBe("PAXG");
     expect(viSpec.swapTargetPoolAddress).toBe("paxg-pool-address");
-    const enTitle = localizeGenUiTitle("Phẫu thuật Ví Demo $1K", "en");
+    const enTitle = localizeGenUiTitle("Tái cân bằng Ví Demo $1K", "en");
     expect(enTitle).toContain("Demo");
-    expect(enTitle).toContain("Surgery");
-    expect(localizeGenUiTitle(enTitle, "vi")).toBe("Phẫu thuật Ví Demo $1K");
+    expect(enTitle).toContain("Rebalance");
+    expect(localizeGenUiTitle(enTitle, "vi")).toBe("Tái cân bằng Ví Demo $1K");
+    expect(localizeGenUiTitle("Phẫu thuật Ví Demo $1K", "en")).toBe("Rebalance · Demo $1K");
     expect(localizeGenUiTitle("Surgery · Demo $1K Wallet", "vi")).toBe(
-      "Phẫu thuật Ví Demo $1K"
+      "Tái cân bằng Ví Demo $1K"
     );
 
     const enSpec = localizeGenUiSpecForLocale(viSpec, "en");
     expect(enSpec.badge).not.toContain("PHẪU THUẬT");
+    expect(enSpec.badge).not.toContain("Surgery");
+    expect(enSpec.badge).toContain("Rebalance");
     expect(enSpec.subtitle).not.toContain("tài sản");
     expect(enSpec.swapTargetSymbol).toBe("PAXG");
     expect(enSpec.swapTargetPoolAddress).toBe("paxg-pool-address");

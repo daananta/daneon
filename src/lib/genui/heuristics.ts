@@ -15,10 +15,12 @@ import {
   inferFollowUpNodeKind,
   isMultiBranchAllocationPrompt,
   isMultiProtocolChainPrompt,
+  isMultiTokenComparePrompt,
   isRwaTokenSymbol,
   isUnleveragedLpVsHodlPrompt,
   isVietnamesePrompt,
   resolveIntentWithMarketPrices,
+  resolveNodeCompareConfig,
   type PromptIntentContext,
 } from "./intent";
 import { materializeActionPlan } from "./materialize";
@@ -102,15 +104,20 @@ export async function runDataFirstLocalFallback(params: {
     matchedExistingBoardPool === null &&
     currentPoolMeta !== null &&
     mentionedToken!.toUpperCase() !== currentPoolMeta.baseSymbol.toUpperCase() &&
-    !/sập|crash|shock|phòng vệ/i.test(lower);
+    !/sập|crash|shock|drops?|falls?|plunge|phòng vệ/i.test(lower);
 
   const isEmptyOrNewAnalysis = currentGraph.nodes.length === 0 || isSwitchingToken;
 
+  const isMultiCompare =
+    isMultiTokenComparePrompt(prompt) ||
+    inferFollowUpNodeKind(lower) === "multi-compare";
   const explicitForkIntent =
-    /tách\s*(?:thêm\s*)?2\s*nhánh|2\s*nhánh|rẽ nhánh|what[\s-]?if|\bbranch(?:es)?\b|\bfork\b|tight\s+vs\s+wide|spot\s+vs\s+lp|mua thẳng\s+vs|đọ\s+mua/i.test(
+    !isMultiCompare &&
+    /tách\s*(?:thêm\s*)?2\s*nhánh|2\s*nhánh|rẽ nhánh|what[\s-]?if\s+(?:branch|compare|comparison|fork|scenarios?)|\bbranch(?:es)?\b|\bfork\b|tight\s+vs\s+wide|spot\s+vs\s+lp|mua thẳng\s+vs|đọ\s+mua/i.test(
       lower
     );
-  const rawBranchIntent = explicitForkIntent || /so sánh|\bcompare\b/i.test(lower);
+  const rawBranchIntent =
+    !isMultiCompare && (explicitForkIntent || /so sánh|\bcompare\b/i.test(lower));
 
   // 1. Ensure live pool data is fetched first (and prefer primary mentionedToken over secondary hedge pools like PAXG)
   if (
@@ -204,6 +211,11 @@ export async function runDataFirstLocalFallback(params: {
           ? `${opts.title} (${opts.pillSummary}).`
           : `${opts.title} (${opts.pillSummary}).`;
       }
+      if (notice.reason === "no_api_key") {
+        return isVi
+          ? `${opts.title} (${opts.pillSummary}) — đang dùng mô hình tính toán cục bộ.`
+          : `${opts.title} (${opts.pillSummary}) — loaded local quant model.`;
+      }
       return isVi
         ? `${opts.title} (${opts.pillSummary}) — mở cấu hình cục bộ, bấm Thử lại nếu cần tính lại.`
         : `${opts.title} (${opts.pillSummary}) — loaded local model; click Retry to regenerate.`;
@@ -219,6 +231,7 @@ export async function runDataFirstLocalFallback(params: {
   );
   const isBranchIntent =
     rawBranchIntent &&
+    !isMultiCompare &&
     !isUnleveragedLpVsHodlPrompt(prompt, resolvedIntentCtx.params) &&
     !isMultiProtocolChain &&
     !isMultiBranch &&
@@ -256,8 +269,8 @@ export async function runDataFirstLocalFallback(params: {
               title: "Spot Crash Shield",
               branchLabel: "Branch A · Spot Buy",
               edgeLabel: "Shock",
-              agentReasoning: `Stress ${overrides.shockPct ?? -25}% SOL · 30% Hedge`,
-              params: { capitalUsd, shockPct: overrides.shockPct ?? -25, hedgeShiftPct: 30 },
+              agentReasoning: `Stress ${effectiveOverrides.shockPct ?? -25}% SOL · 30% Hedge`,
+              params: { capitalUsd, shockPct: effectiveOverrides.shockPct ?? -25, hedgeShiftPct: 30 },
             },
             {
               kind: "clmm-monte-carlo",
@@ -278,8 +291,8 @@ export async function runDataFirstLocalFallback(params: {
               title: "LP Shockwave Shield",
               branchLabel: "Branch B · CLMM LP",
               edgeLabel: "Shock",
-              agentReasoning: `Stress ${overrides.shockPct ?? -25}% SOL · 20% Hedge`,
-              params: { capitalUsd, shockPct: overrides.shockPct ?? -25, hedgeShiftPct: 20 },
+              agentReasoning: `Stress ${effectiveOverrides.shockPct ?? -25}% SOL · 20% Hedge`,
+              params: { capitalUsd, shockPct: effectiveOverrides.shockPct ?? -25, hedgeShiftPct: 20 },
             },
           ]
         : [
@@ -296,7 +309,13 @@ export async function runDataFirstLocalFallback(params: {
               title: "Tight LP Shockwave",
               branchLabel: "Branch A · Tight LP",
               edgeLabel: "Shock",
-              params: { capitalUsd, rangeMinPct: -8, rangeMaxPct: 10, hedgeShiftPct: 20 },
+              params: {
+                capitalUsd,
+                rangeMinPct: -8,
+                rangeMaxPct: 10,
+                shockPct: effectiveOverrides.shockPct ?? -25,
+                hedgeShiftPct: 20,
+              },
             },
             {
               kind: "clmm-monte-carlo",
@@ -311,7 +330,13 @@ export async function runDataFirstLocalFallback(params: {
               title: "Wide LP Shockwave",
               branchLabel: "Branch B · Wide LP",
               edgeLabel: "Shock",
-              params: { capitalUsd, rangeMinPct: -25, rangeMaxPct: 35, hedgeShiftPct: 35 },
+              params: {
+                capitalUsd,
+                rangeMinPct: -25,
+                rangeMaxPct: 35,
+                shockPct: effectiveOverrides.shockPct ?? -25,
+                hedgeShiftPct: 35,
+              },
             },
           ],
     };
@@ -508,10 +533,16 @@ export async function runDataFirstLocalFallback(params: {
     }
 
     const vol = runner.evidence.volatility;
+    const compareCfg =
+      followKind === "multi-compare"
+        ? resolveNodeCompareConfig({ kind: "multi-compare", title: "" }, prompt, isVi)
+        : undefined;
     const nodeTitle =
-      followKind === "clmm-monte-carlo"
-        ? "30d CLMM Barrier Lab"
-        : NODE_KIND_META[followKind].defaultTitle;
+      followKind === "multi-compare"
+        ? compareCfg?.title || NODE_KIND_META["multi-compare"].defaultTitle
+        : followKind === "clmm-monte-carlo"
+          ? "30d CLMM Barrier Lab"
+          : NODE_KIND_META[followKind].defaultTitle;
 
     const tailPlan: LlmActionPlan = {
       action: "tail_chain",
@@ -524,22 +555,25 @@ export async function runDataFirstLocalFallback(params: {
           title: nodeTitle,
           edgeLabel:
             followKind === "stress-hedge"
-              ? `Shock ${overrides.shockPct ?? -25}%`
+              ? `Shock ${effectiveOverrides.shockPct ?? -25}%`
               : NODE_KIND_META[followKind].shortLabel,
           poolAddress: pool?.address || currentRootAddress,
+          ...(compareCfg ? { compareConfig: compareCfg } : {}),
           params: {
             capitalUsd,
             ...(vol
               ? {
-                  rangeMinPct: overrides.rangeMinPct ?? vol.suggestedRangeMinPct,
-                  rangeMaxPct: overrides.rangeMaxPct ?? vol.suggestedRangeMaxPct,
+                  rangeMinPct: effectiveOverrides.rangeMinPct ?? vol.suggestedRangeMinPct,
+                  rangeMaxPct: effectiveOverrides.rangeMaxPct ?? vol.suggestedRangeMaxPct,
                 }
               : {}),
-            ...(overrides.shockPct !== undefined ? { shockPct: overrides.shockPct } : {}),
-            ...(overrides.hedgeShiftPct !== undefined
-              ? { hedgeShiftPct: overrides.hedgeShiftPct }
+            ...(effectiveOverrides.shockPct !== undefined
+              ? { shockPct: effectiveOverrides.shockPct }
               : {}),
-            horizonDays: overrides.horizonDays ?? 30,
+            ...(effectiveOverrides.hedgeShiftPct !== undefined
+              ? { hedgeShiftPct: effectiveOverrides.hedgeShiftPct }
+              : {}),
+            horizonDays: effectiveOverrides.horizonDays ?? 30,
           },
         },
       ],
@@ -710,11 +744,27 @@ export async function runDataFirstLocalFallback(params: {
   }
 
   const emptyFollowKind = inferFollowUpNodeKind(lower);
-  if (emptyFollowKind === "whale-catalyst" || emptyFollowKind === "multi-compare") {
+  if (
+    emptyFollowKind === "whale-catalyst" ||
+    emptyFollowKind === "multi-compare" ||
+    emptyFollowKind === "stress-hedge"
+  ) {
     const isWhale = emptyFollowKind === "whale-catalyst";
+    const isStress = emptyFollowKind === "stress-hedge";
+    const compareCfg =
+      emptyFollowKind === "multi-compare"
+        ? resolveNodeCompareConfig({ kind: "multi-compare", title: "" }, prompt, isVi)
+        : undefined;
+    const shockVal = effectiveOverrides.shockPct ?? -25;
     const nodeTitle = isWhale
-      ? `Cá voi & Nến đột biến · ${sym}`
-      : NODE_KIND_META["multi-compare"].defaultTitle;
+      ? isVi
+        ? `Cá voi & Nến đột biến · ${sym}`
+        : `Whale Activity · ${sym}`
+      : isStress
+        ? isVi
+          ? `Sốc giá ${sym} (${shockVal}%)`
+          : `${sym} Shock Stress (${shockVal}%)`
+        : compareCfg?.title || NODE_KIND_META["multi-compare"].defaultTitle;
     return materializeActionPlan({
       plan: {
         action: "replace",
@@ -722,23 +772,43 @@ export async function runDataFirstLocalFallback(params: {
           ? isVi
             ? `Cá voi & nến đột biến ${sym}: Top 3 ví gom ròng và các mốc biến động 15m.`
             : `${sym} whale & 15m spike activity loaded.`
-          : isVi
-            ? `So sánh đa token Solana: biểu đồ nến, RSI-14, Vol/TVL và Top 10 ví.`
-            : `Multi-token Solana comparison loaded (charts, RSI-14, Vol/TVL, Top-10 holders).`,
+          : isStress
+            ? isVi
+              ? `Mô phỏng cú sốc ${sym} ${shockVal}% và khiên phòng vệ PAXG/USDC.`
+              : `Loaded ${sym} ${shockVal}% shock stress & PAXG/USDC shield model.`
+            : isVi
+              ? `So sánh đa token Solana: biểu đồ nến, RSI-14, Vol/TVL và Top 10 ví.`
+              : `Multi-token Solana comparison loaded (charts, RSI-14, Vol/TVL, Top-10 holders).`,
         newNodes: [
           {
             kind: "pool-root",
             title: `${sym}/${pool?.quoteSymbol ?? "USDC"} Chart`,
             agentReasoning: `Live CoinGecko: TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}`,
             poolAddress: pool?.address,
-            params: { capitalUsd },
+            params: {
+              capitalUsd,
+              ...(effectiveOverrides.shockPct !== undefined
+                ? { shockPct: effectiveOverrides.shockPct }
+                : {}),
+            },
           },
           {
             kind: emptyFollowKind,
             title: nodeTitle,
-            edgeLabel: NODE_KIND_META[emptyFollowKind].shortLabel,
+            edgeLabel: isStress
+              ? `Shock ${shockVal}%`
+              : NODE_KIND_META[emptyFollowKind].shortLabel,
             poolAddress: pool?.address,
-            params: { capitalUsd },
+            ...(compareCfg ? { compareConfig: compareCfg } : {}),
+            params: {
+              capitalUsd,
+              ...(effectiveOverrides.shockPct !== undefined
+                ? { shockPct: effectiveOverrides.shockPct }
+                : {}),
+              ...(effectiveOverrides.hedgeShiftPct !== undefined
+                ? { hedgeShiftPct: effectiveOverrides.hedgeShiftPct }
+                : {}),
+            },
           },
         ],
       },
@@ -797,7 +867,7 @@ export async function runDataFirstLocalFallback(params: {
           kind: "safety-xray",
           title: `${sym} Token-2022 X-Ray`,
           edgeLabel: "Bytecode Audit",
-          agentReasoning: `Auto-spawned: ${delegateNote}${top10Note}`,
+          agentReasoning: `${delegateNote}${top10Note}`,
           poolAddress: pool?.address,
           params: { capitalUsd },
         },
@@ -805,7 +875,7 @@ export async function runDataFirstLocalFallback(params: {
           kind: "rwa-basket",
           title: `${sym} + PAXG RWA Basket`,
           edgeLabel: "90d Basket",
-          agentReasoning: `Auto-spawned: RWA hedge 30% PAXG / 20% USDC`,
+          agentReasoning: "RWA hedge 30% PAXG / 20% USDC",
           poolAddress: pool?.address,
           params: { capitalUsd, goldWeightPct: 30, usdcWeightPct: 20 },
         },
@@ -834,7 +904,7 @@ export async function runDataFirstLocalFallback(params: {
           kind: "safety-xray",
           title: `${sym} Safety & Whale X-Ray`,
           edgeLabel: "Risk X-Ray",
-          agentReasoning: `Auto-spawned: ${risk?.unified.verdict ?? "Caution"} · TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}`,
+          agentReasoning: `${risk?.unified.verdict ?? "Caution"} · TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)}`,
           poolAddress: pool?.address,
           params: { capitalUsd },
         },
@@ -842,7 +912,7 @@ export async function runDataFirstLocalFallback(params: {
           kind: "jupiter-routing",
           title: `Jupiter Route (${formatUsdCompact(capitalUsd)})`,
           edgeLabel: `Impact ${jupPct.toFixed(2)}%`,
-          agentReasoning: `Auto-spawned: Slippage ${jupPct.toFixed(2)}% (pool ${poolPct.toFixed(2)}%)${splits > 1 ? ` · Split ${splits}x` : ""}`,
+          agentReasoning: `Slippage ${jupPct.toFixed(2)}% (pool ${poolPct.toFixed(2)}%)${splits > 1 ? ` · Split ${splits}x` : ""}`,
           poolAddress: pool?.address,
           params: { capitalUsd },
         },
@@ -864,15 +934,30 @@ export async function runDataFirstLocalFallback(params: {
           title: `${sym}/${pool?.quoteSymbol ?? "USDC"} Anchor`,
           agentReasoning: `Clean SPL · TVL ${formatUsdCompact(pool?.reserveUsd ?? 0)} · Impact ${jupPct.toFixed(2)}%`,
           poolAddress: pool?.address,
-          params: { capitalUsd, rangeMinPct: minPct, rangeMaxPct: maxPct },
+          params: {
+            capitalUsd,
+            rangeMinPct: minPct,
+            rangeMaxPct: maxPct,
+            ...(effectiveOverrides.shockPct !== undefined
+              ? { shockPct: effectiveOverrides.shockPct }
+              : {}),
+          },
         },
         {
           kind: "clmm-monte-carlo",
           title: `${sym} CLMM Monte Carlo Lab`,
           edgeLabel: `${minPct}%/+${maxPct}% LP`,
-          agentReasoning: `Auto-spawned: Clean deep major · 90d σ ${vol?.sigmaAnnualPct ?? 72}% → [${minPct}%, +${maxPct}%]`,
+          agentReasoning: `Clean deep major · 90d σ ${vol?.sigmaAnnualPct ?? 72}% → [${minPct}%, +${maxPct}%]`,
           poolAddress: pool?.address,
-          params: { capitalUsd, rangeMinPct: minPct, rangeMaxPct: maxPct, horizonDays: 30 },
+          params: {
+            capitalUsd,
+            rangeMinPct: minPct,
+            rangeMaxPct: maxPct,
+            horizonDays: 30,
+            ...(effectiveOverrides.shockPct !== undefined
+              ? { shockPct: effectiveOverrides.shockPct }
+              : {}),
+          },
         },
       ],
     };

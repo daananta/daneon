@@ -74,6 +74,36 @@ const r4 = (n: number): number => {
   const v = Math.round(n * 10_000) / 10_000;
   return v === 0 ? 0 : v;
 };
+const rPrice = (n: number): number => {
+  if (!Number.isFinite(n) || n === 0) return 0;
+  const abs = Math.abs(n);
+  if (abs < 0.01) {
+    const v = Number(n.toPrecision(4));
+    return Object.is(v, -0) ? 0 : v;
+  }
+  if (abs < 1) return r4(n);
+  return r2(n);
+};
+const rPriceMetric = (n: number): number => {
+  if (!Number.isFinite(n) || n === 0) return 0;
+  const abs = Math.abs(n);
+  if (abs < 0.01) {
+    const v = Number(n.toPrecision(4));
+    return Object.is(v, -0) ? 0 : v;
+  }
+  return r4(n);
+};
+const fmtPrice = (n: number): string => {
+  const v = rPrice(n);
+  if (v === 0) return "0";
+  const abs = Math.abs(v);
+  if (abs < 0.01) {
+    const exp = Math.floor(Math.log10(abs));
+    const decimals = Math.min(12, Math.max(4, 3 - exp));
+    return v.toFixed(decimals).replace(/0+$/, "").replace(/\.$/, "");
+  }
+  return String(v);
+};
 const pos = (v: number | undefined, fallback: number): number =>
   v !== undefined && Number.isFinite(v) && v > 0 ? v : fallback;
 const fin = (v: number | undefined, fallback: number): number =>
@@ -114,8 +144,8 @@ export function computeClmmSmoothEffectiveApr(params: {
   rawEffectiveAprPct: number;
   effectiveAprPct: number;
 } {
-  const p0 = Math.max(params.spotPrice, 1e-6);
-  const pa = Math.min(Math.max(params.lowerPrice, 1e-6), p0 * 0.999);
+  const p0 = Math.max(params.spotPrice, 1e-12);
+  const pa = Math.min(Math.max(params.lowerPrice, 1e-12), p0 * 0.999);
   const pb = Math.max(params.upperPrice, p0 * 1.001);
   const baseApr = Math.max(0, Number.isFinite(params.baseAprPct) ? params.baseAprPct : 0);
 
@@ -142,9 +172,9 @@ export function computeClmmSmoothEffectiveApr(params: {
 function computeClmmLp(input: QuantMathInput): QuantMathResult {
   const capitalUsd = pos(input.capitalUsd, 10_000);
   const p0 = pos(input.spotPrice, 150);
-  const minPct = fin(input.rangeMinPct, -20);
-  const maxPct = fin(input.rangeMaxPct, 30);
-  const pa = pos(input.lowerPrice, p0 * Math.max(1 + minPct / 100, 0.05));
+  const minPct = Math.abs(fin(input.rangeMinPct, 20));
+  const maxPct = Math.abs(fin(input.rangeMaxPct, 30));
+  const pa = pos(input.lowerPrice, p0 * Math.max(1 - minPct / 100, 0.05));
   const pb = pos(input.upperPrice, p0 * Math.max(1 + maxPct / 100, 1.05));
   const lower = Math.min(pa, p0 * 0.99);
   const upper = Math.max(pb, p0 * 1.01);
@@ -173,12 +203,12 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
 
   // Solve exact virtual liquidity L from V(p0) = capitalUsd
   const unitValueAtEntry = (sqrtP0 - sqrtPa) + p0 * (1 / sqrtP0 - 1 / sqrtPb);
-  const L = capitalUsd / Math.max(unitValueAtEntry, 1e-9);
+  const L = capitalUsd / Math.max(unitValueAtEntry, 1e-12);
   const x0 = L * (1 / sqrtP0 - 1 / sqrtPb);
   const y0 = L * (sqrtP0 - sqrtPa);
 
   const evalAtPrice = (p: number) => {
-    const safeP = Math.max(p, 1e-6);
+    const safeP = Math.max(p, 1e-12);
     const hodlValueUsd = x0 * safeP + y0;
     let lpValueUsd: number;
     let inRange = false;
@@ -198,7 +228,7 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
   const fullHorizonFeeUsd = capitalUsd * (effectiveAprPct / 100) * (horizonDays / 365);
 
   const scenarios = shocks.map((shockPct) => {
-    const price = Math.max(p0 * (1 + shockPct / 100), 1e-6);
+    const price = Math.max(p0 * (1 + shockPct / 100), 1e-12);
     const { lpValueUsd, hodlValueUsd, ilPct, inRange } = evalAtPrice(price);
     const feeIncomeUsd = inRange ? fullHorizonFeeUsd : fullHorizonFeeUsd * 0.35;
     const totalValueUsd = lpValueUsd + feeIncomeUsd;
@@ -206,7 +236,7 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
     const netRoiPct = (netPnlUsd / capitalUsd) * 100;
     return {
       shockPct: r2(shockPct),
-      price: r4(price),
+      price: rPriceMetric(price),
       inRange,
       lpValueUsd: r2(lpValueUsd),
       hodlValueUsd: r2(hodlValueUsd),
@@ -221,12 +251,12 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
 
   return {
     mode: "clmm_lp",
-    summary: `CLMM [${r2(lower)}..${r2(upper)}] on $${r2(capitalUsd)}: efficiency ${r2(capitalEfficiency)}x (${r2(relativeMultiplier)}x vs ±20%), smooth eff APR ${r2(effectiveAprPct)}%, est ${horizonDays}d fees $${r2(fullHorizonFeeUsd)}, IL@2x ${r2(at2x.ilPct)}% (full-range ${r2(fullRangeIlAt2xPct)}%).`,
+    summary: `CLMM [${fmtPrice(lower)}..${fmtPrice(upper)}] on $${r2(capitalUsd)}: efficiency ${r2(capitalEfficiency)}x (${r2(relativeMultiplier)}x vs ±20%), smooth eff APR ${r2(effectiveAprPct)}%, est ${horizonDays}d fees $${r2(fullHorizonFeeUsd)}, IL@2x ${r2(at2x.ilPct)}% (full-range ${r2(fullRangeIlAt2xPct)}%).`,
     metrics: {
       capitalUsd: r2(capitalUsd),
-      spotPrice: r4(p0),
-      lowerPrice: r4(lower),
-      upperPrice: r4(upper),
+      spotPrice: rPriceMetric(p0),
+      lowerPrice: rPriceMetric(lower),
+      upperPrice: rPriceMetric(upper),
       capitalEfficiency: r4(capitalEfficiency),
       relativeMultiplier: r4(relativeMultiplier),
       effectiveAprPct: r2(effectiveAprPct),
@@ -286,7 +316,7 @@ function computeBorrowLiquidation(input: QuantMathInput): QuantMathResult {
 
   return {
     mode: "borrow_liquidation",
-    summary: `Collateral $${r2(collateralUsd)} vs Debt $${r2(debtUsd)} (${horizonDays}d w/ interest $${r2(horizonDebtUsd)}): Spot HF ${r2(healthFactor)}, ${horizonDays}d HF ${r2(horizonHealthFactor)}, Liq Price $${r2(horizonLiquidationPriceUsd)} (${bufferSummary}), ${horizonDays}d net carry $${r2(netCarryUsd)}.`,
+    summary: `Collateral $${r2(collateralUsd)} vs Debt $${r2(debtUsd)} (${horizonDays}d w/ interest $${r2(horizonDebtUsd)}): Spot HF ${r2(healthFactor)}, ${horizonDays}d HF ${r2(horizonHealthFactor)}, Liq Price $${fmtPrice(horizonLiquidationPriceUsd)} (${bufferSummary}), ${horizonDays}d net carry $${r2(netCarryUsd)}.`,
     metrics: {
       collateralUsd: r2(collateralUsd),
       debtUsd: r2(debtUsd),
@@ -296,8 +326,8 @@ function computeBorrowLiquidation(input: QuantMathInput): QuantMathResult {
       liquidationThresholdPct: r2(liqThreshold * 100),
       healthFactor: r4(healthFactor),
       horizonHealthFactor: r4(horizonHealthFactor),
-      liquidationPriceUsd: r4(liquidationPriceUsd),
-      horizonLiquidationPriceUsd: r4(horizonLiquidationPriceUsd),
+      liquidationPriceUsd: rPriceMetric(liquidationPriceUsd),
+      horizonLiquidationPriceUsd: rPriceMetric(horizonLiquidationPriceUsd),
       safetyDropBufferPct: r2(safetyDropBufferPct),
       horizonSafetyDropBufferPct: r2(horizonSafetyDropBufferPct),
       isLiquidated: isLiquidated ? 1 : 0,
@@ -366,15 +396,15 @@ function computeDcaVsSavings(input: QuantMathInput): QuantMathResult {
 
   return {
     mode: "dca_vs_savings",
-    summary: `DCA $${r2(totalInvestedUsd)} over ${months}m: avg entry $${r2(averageEntryPriceUsd)}, final $${r2(dcaFinalValueUsd)} (${r2(dcaRoiPct)}% ROI) vs ${savingsAprPct}% savings $${r2(savingsRecurringFinalUsd)}.`,
+    summary: `DCA $${r2(totalInvestedUsd)} over ${months}m: avg entry $${fmtPrice(averageEntryPriceUsd)}, final $${r2(dcaFinalValueUsd)} (${r2(dcaRoiPct)}% ROI) vs ${savingsAprPct}% savings $${r2(savingsRecurringFinalUsd)}.`,
     metrics: {
       months,
       monthlyContributionUsd: r2(contribution),
       totalInvestedUsd: r2(totalInvestedUsd),
       totalShares: r4(totalShares),
-      averageEntryPriceUsd: r4(averageEntryPriceUsd),
-      breakevenPriceUsd: r4(averageEntryPriceUsd),
-      finalPriceUsd: r4(finalPrice),
+      averageEntryPriceUsd: rPriceMetric(averageEntryPriceUsd),
+      breakevenPriceUsd: rPriceMetric(averageEntryPriceUsd),
+      finalPriceUsd: rPriceMetric(finalPrice),
       dcaFinalValueUsd: r2(dcaFinalValueUsd),
       dcaNetPnlUsd: r2(dcaNetPnlUsd),
       dcaRoiPct: r2(dcaRoiPct),
@@ -428,13 +458,15 @@ function computeSpotLpSplit(input: QuantMathInput): QuantMathResult {
   let lpSlInRange = true;
 
   if (hasClmmBounds && lpCapitalUsd > 0) {
+    const minPct = Math.abs(fin(input.rangeMinPct, 20));
+    const maxPct = Math.abs(fin(input.rangeMaxPct, 20));
     const pa = pos(
       input.lowerPrice,
-      spotPrice * Math.max(1 + fin(input.rangeMinPct, -20) / 100, 0.05),
+      spotPrice * Math.max(1 - minPct / 100, 0.05),
     );
     const pb = pos(
       input.upperPrice,
-      spotPrice * Math.max(1 + fin(input.rangeMaxPct, 20) / 100, 1.05),
+      spotPrice * Math.max(1 + maxPct / 100, 1.05),
     );
     const lower = Math.min(pa, spotPrice * 0.99);
     const upper = Math.max(pb, spotPrice * 1.01);
@@ -443,7 +475,7 @@ function computeSpotLpSplit(input: QuantMathInput): QuantMathResult {
     const sqrtPb = Math.sqrt(upper);
     const L =
       lpCapitalUsd /
-      Math.max(sqrtP0 - sqrtPa + spotPrice * (1 / sqrtP0 - 1 / sqrtPb), 1e-9);
+      Math.max(sqrtP0 - sqrtPa + spotPrice * (1 / sqrtP0 - 1 / sqrtPb), 1e-12);
     const valV3 = (p: number) =>
       p <= lower
         ? L * (1 / sqrtPa - 1 / sqrtPb) * p
@@ -475,8 +507,8 @@ function computeSpotLpSplit(input: QuantMathInput): QuantMathResult {
       spotCapitalUsd: r2(spotCapitalUsd),
       lpCapitalUsd: r2(lpCapitalUsd),
       lpFeesUsd: r2(lpFeesUsd),
-      tpPriceUsd: r4(tpPrice),
-      slPriceUsd: r4(slPrice),
+      tpPriceUsd: rPriceMetric(tpPrice),
+      slPriceUsd: rPriceMetric(slPrice),
       combinedTpValueUsd: r2(combinedTpValueUsd),
       combinedTpPnlUsd: r2(combinedTpPnlUsd),
       combinedTpPnlVnd: Math.round(combinedTpPnlUsd * usdToVnd),
@@ -625,14 +657,14 @@ function computeStakeBorrowLpChain(input: QuantMathInput): QuantMathResult {
   });
 
   const unitVal0 = (sqrtP0 - sqrtPa) + p0 * (1 / sqrtP0 - 1 / sqrtPb);
-  const L = lpPrincipalUsd / Math.max(unitVal0, 1e-9);
+  const L = lpPrincipalUsd / Math.max(unitVal0, 1e-12);
   const x0 = L * (1 / sqrtP0 - 1 / sqrtPb);
   const y0 = L * (sqrtP0 - sqrtPa);
   const fullHorizonLpFeeUsd =
     lpPrincipalUsd * (effectiveAprPct / 100) * (horizonDays / 365);
 
   const evalShock = (shockPct: number) => {
-    const price = Math.max(p0 * (1 + shockPct / 100), 1e-6);
+    const price = Math.max(p0 * (1 + shockPct / 100), 1e-12);
     const collateralValUsd = solQty * jitoGrowthFactor * price;
     const stakingYieldUsd = solQty * (jitoGrowthFactor - 1) * price;
     const ltvAtShockPct =
@@ -674,7 +706,7 @@ function computeStakeBorrowLpChain(input: QuantMathInput): QuantMathResult {
 
     return {
       shockPct: r2(shockPct),
-      price: r4(price),
+      price: rPriceMetric(price),
       inRange,
       isLiquidated,
       collateralValUsd: r2(collateralValUsd),
@@ -699,10 +731,10 @@ function computeStakeBorrowLpChain(input: QuantMathInput): QuantMathResult {
 
   return {
     mode: "stake_borrow_lp_chain",
-    summary: `Chain ${r2(solQty)} SOL ($${r2(initialCollateralUsd)}) → Jito ${stakeApyPct}% → Kamino ${r2(effectiveLtvPct)}% LTV ($${r2(borrowUsd)} USDC @ ${borrowAprPct}%, LT ${r2(liqThreshold * 100)}%) → ${swapToBasePct}% Swap → CLMM [-${r2(lowerPct)}%/+${r2(upperPct)}%]: Kamino Liq Price $${r2(liquidationPriceUsd)} (-${r2(dropBufferPct)}% buffer, HF ${r2(baseCase.healthFactor)}), ${horizonDays}d Net PnL $${r2(baseCase.netPnlUsd)} (${r2(baseCase.netRoiPct)}% ROI).`,
+    summary: `Chain ${r2(solQty)} SOL ($${r2(initialCollateralUsd)}) → Jito ${stakeApyPct}% → Kamino ${r2(effectiveLtvPct)}% LTV ($${r2(borrowUsd)} USDC @ ${borrowAprPct}%, LT ${r2(liqThreshold * 100)}%) → ${swapToBasePct}% Swap → CLMM [-${r2(lowerPct)}%/+${r2(upperPct)}%]: Kamino Liq Price $${fmtPrice(liquidationPriceUsd)} (-${r2(dropBufferPct)}% buffer, HF ${r2(baseCase.healthFactor)}), ${horizonDays}d Net PnL $${r2(baseCase.netPnlUsd)} (${r2(baseCase.netRoiPct)}% ROI).`,
     metrics: {
       collateralQty: r4(solQty),
-      spotPrice: r4(p0),
+      spotPrice: rPriceMetric(p0),
       initialCollateralUsd: r2(initialCollateralUsd),
       jitoGrowthFactor: r4(jitoGrowthFactor),
       stakingYieldUsd: baseCase.stakingYieldUsd,
@@ -712,8 +744,8 @@ function computeStakeBorrowLpChain(input: QuantMathInput): QuantMathResult {
       ltvPct: r2(effectiveLtvPct),
       liquidationThresholdPct: r2(liqThreshold * 100),
       healthFactor: baseCase.healthFactor,
-      spotLiquidationPriceUsd: r4(spotLiquidationPriceUsd),
-      liquidationPriceUsd: r4(liquidationPriceUsd),
+      spotLiquidationPriceUsd: rPriceMetric(spotLiquidationPriceUsd),
+      liquidationPriceUsd: rPriceMetric(liquidationPriceUsd),
       dropBufferPct: r2(dropBufferPct),
       v3BaseWeightPct: r2(wBase * 100),
       swapToSolUsd: r2(swapToSolUsd),
@@ -723,8 +755,8 @@ function computeStakeBorrowLpChain(input: QuantMathInput): QuantMathResult {
       lpQuoteUsedUsd: r2(lpQuoteUsedUsd),
       residualSolUsd0: r2(residualSolUsd0),
       residualUsdcUsd0: r2(residualUsdcUsd0),
-      lowerPrice: r4(lower),
-      upperPrice: r4(upper),
+      lowerPrice: rPriceMetric(lower),
+      upperPrice: rPriceMetric(upper),
       capitalEfficiency: r4(capitalEfficiency),
       relativeMultiplier: r4(relativeMultiplier),
       effectiveAprPct: r2(effectiveAprPct),

@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { setBoundedMap } from "@/lib/rate-limit";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type { ChartTimeframe, TerminalCandle } from "@/terminal/types";
 
 type DataSource = "coingecko-pro" | "geckoterminal-public" | "fallback";
@@ -21,26 +24,18 @@ const VALID_TIMEFRAMES: ReadonlySet<ChartTimeframe> = new Set([
 ]);
 
 function getOnchainApiConfig() {
-  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
-  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
-
-  if (apiKey && (tier === "pro" || tier === "auto")) {
+  const cfg = getCoinGeckoApiConfig();
+  if (cfg.tierMode === "pro") {
     return {
       mode: "coingecko-pro" as const,
-      baseUrl: "https://pro-api.coingecko.com/api/v3/onchain",
-      headers: {
-        Accept: "application/json",
-        "x-cg-pro-api-key": apiKey,
-      } as Record<string, string>,
+      baseUrl: cfg.onchainBaseUrl,
+      headers: cfg.onchainHeaders,
     };
   }
-
   return {
     mode: "geckoterminal-public" as const,
-    baseUrl: "https://api.geckoterminal.com/api/v2",
-    headers: {
-      Accept: "application/json;version=20230302",
-    } as Record<string, string>,
+    baseUrl: cfg.onchainBaseUrl,
+    headers: cfg.onchainHeaders,
   };
 }
 
@@ -186,9 +181,9 @@ const CANDLES_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=30";
 export async function GET(request: NextRequest) {
   const sp = request.nextUrl.searchParams;
   const pool = (sp.get("pool") || "").trim();
-  if (!pool) {
+  if (!pool || !isValidSolanaPubkey(pool)) {
     return NextResponse.json(
-      { error: "pool query parameter is required" },
+      { error: "pool query parameter must be a valid Solana address" },
       { status: 400 }
     );
   }
@@ -239,7 +234,7 @@ export async function GET(request: NextRequest) {
         : normalized;
 
     if (candles.length > 0) {
-      candlesCache.set(cacheKey, {
+      setBoundedMap(candlesCache, cacheKey, {
         data: candles,
         source,
         expiresAt: Date.now() + ttlMs,

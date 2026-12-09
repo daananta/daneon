@@ -353,13 +353,13 @@ export function resolveEffectiveMints(
 }
 
 const EXPECTED_PUBLIC_DRY_RUN_ERR_RE =
-  /(?:custom(?:\s+error)?\s*(?:6024|0x1788|6001|0x1771|1\b|0x1\b)|insufficient\s*funds|account\s*not\s*found|token\s*account|not\s*enough|balance|slippage\s*tolerance\s*exceeded|0x1788|0x1771)/i;
+  /(?:custom(?:\s+error)?\s*(?:6024|0x1788|1\b|0x1\b)|insufficient\s*funds|account\s*not\s*found|token\s*account|not\s*enough|balance|0x1788)/i;
 
 /**
  * Returns true when a public unfunded dry-run signer failed on-chain balance /
- * ATA / slippage checks (e.g. Jupiter Custom 6024 / 0x1788) DESPITE returning
- * a valid live Mainnet quote (`outAmountUi > 0`). In that case, the swap route
- * itself is verified and must NOT dump a raw red Custom 6024 error in the UI.
+ * ATA checks (e.g. Jupiter Custom 6024 / 0x1788) DESPITE returning
+ * a valid live Mainnet quote (`outAmountUi > 0`). Genuine slippage failures
+ * (Custom 6001 / 0x1771 / SlippageToleranceExceeded) are NEVER softened.
  */
 export function isExpectedPublicDryRunQuoteVerified(params: {
   simulationMode: "connected-wallet" | "public-dry-run" | "rpc-verify";

@@ -204,11 +204,28 @@ export async function callDeepSeekCompletion(params: {
     includeTools,
     toolChoice,
     forceJsonFormat,
-    timeoutMs = 35_000,
+    timeoutMs = 22_000,
   } = params;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const sleepWithAbort = (ms: number): Promise<void> =>
+    new Promise((resolve, reject) => {
+      if (controller.signal.aborted) {
+        reject(new Error("AbortError"));
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(delayTimer);
+        reject(new Error("AbortError"));
+      };
+      const delayTimer = setTimeout(() => {
+        controller.signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
 
   try {
     const payload: Record<string, unknown> = {
@@ -223,24 +240,37 @@ export async function callDeepSeekCompletion(params: {
       ...(isThinkingDisabled ? { thinking: { type: "disabled" } } : {}),
     };
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
+    let res: Response | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      res = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (res.status === 429 && attempt === 0) {
+        const retryAfterRaw = res.headers?.get?.("retry-after");
+        const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
+        const backoffMs = Number.isFinite(retryAfterSec)
+          ? Math.max(300, Math.min(1_500, Math.round(retryAfterSec * 1_000)))
+          : 750;
+        await sleepWithAbort(backoffMs);
+        continue;
+      }
+      break;
+    }
 
-    if (!res.ok) {
+    if (!res || !res.ok) {
       return {
         content: null,
         toolCalls: [],
         finishReason: null,
         usage: null,
         errorKind: "api_error",
-        errorMessage: `LLM HTTP ${res.status}`,
+        errorMessage: `LLM HTTP ${res?.status ?? "unknown"}`,
       };
     }
     const json = (await res.json()) as {
@@ -983,7 +1013,7 @@ export async function runLlmReActPlanner(params: {
       includeTools: sessionIncludesTools,
       toolChoice: allowToolsThisCall ? "auto" : "none",
       forceJsonFormat: !allowToolsThisCall,
-      timeoutMs: isRepairTurn ? 28_000 : 35_000,
+      timeoutMs: isRepairTurn ? 18_000 : 22_000,
     });
 
     if (!completion) break;
@@ -1291,11 +1321,6 @@ export async function runLlmReActPlanner(params: {
   }
 
   const finalUsage = usageTracker.current;
-  if (llmCallsUsed > 0 && finalUsage) {
-    console.info(
-      `[DaNeon LLM] model=${finalUsage.model} calls=${llmCallsUsed} in=${finalUsage.promptTokens} (hit=${finalUsage.cacheHitRatePct}%) out=${finalUsage.completionTokens} est=$${finalUsage.estimatedCostUsd.toFixed(5)}`,
-    );
-  }
 
   return {
     plan: bestPlan,

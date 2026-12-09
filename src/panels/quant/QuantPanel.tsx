@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import {
   Activity,
+  AlertTriangle,
   Calculator,
   Flame,
   PieChart,
@@ -31,6 +32,7 @@ import {
 } from "@/lib/quant";
 import type { OhlcvCandle, SolanaPool } from "@/lib/types";
 import {
+  NODE_KIND_META,
   createDefaultCustomCalcConfig,
   evaluateCustomCalc,
 } from "@/whiteboard/layout";
@@ -66,6 +68,59 @@ function kpiToneClass(tone: QuantKpiTone): string {
     default:
       return "text-zinc-100";
   }
+}
+
+function sliderFillStyle(
+  value: number,
+  min: number,
+  max: number
+): React.CSSProperties {
+  const span = Math.max(max - min, 1e-9);
+  const pct = Math.min(100, Math.max(0, ((value - min) / span) * 100));
+  return { "--slider-pct": `${pct.toFixed(2)}%` } as React.CSSProperties;
+}
+
+const CUSTOM_CALC_LABELS_VI: Record<string, string> = {
+  "Entry Price": "Giá vào lệnh",
+  "Stuck Size": "Quy mô đang kẹt",
+  "Fresh USDC": "USDC bổ sung",
+  "TradFi Ref Close": "Giá đóng cửa TradFi",
+  "Trade Size": "Quy mô lệnh",
+  "Target Monthly Fee": "Phí mục tiêu / tháng",
+  "Max Out-of-Range Risk": "Rủi ro lệch khung tối đa",
+  "DCA Avg Entry": "Giá TB sau DCA",
+  "LP Breakeven": "Hòa vốn phí LP",
+  "Pump Needed": "Cần tăng thêm",
+  Spread: "Chênh lệch",
+  "Fee + Slip": "Phí + Trượt giá",
+  "Net Arb": "Lãi ròng Arb",
+  "Min Capital": "Vốn tối thiểu",
+  "Optimal Range": "Khung tối ưu",
+  "Eff. Fee APR": "APR phí hiệu dụng",
+};
+
+function localizeCustomCalcText(text: string, isVi: boolean): string {
+  if (!isVi) return text;
+  if (CUSTOM_CALC_LABELS_VI[text]) return CUSTOM_CALC_LABELS_VI[text];
+  if (text === "In Profit") return "Đang lãi";
+  return text;
+}
+
+function localizeCustomCalcDetail(detail: string, isVi: boolean): string {
+  if (!isVi) return detail;
+  return detail
+    .replace("Unrealized gap ", "Lỗ chưa thực hiện ")
+    .replace("Est. LP yield ", "Phí LP ước tính ")
+    .replace("On-Chain Premium", "Cao hơn TradFi")
+    .replace("On-Chain Discount", "Thấp hơn TradFi")
+    .replace("At Parity", "Ngang giá TradFi")
+    .replace(" ref · ", " tham chiếu · ")
+    .replace("Positive net edge", "Biên lợi nhuận ròng dương")
+    .replace("Below fee/slippage hurdle", "Thấp hơn phí & trượt giá")
+    .replace(/^Goal /, "Mục tiêu ")
+    .replace("/mo at ≤", "/tháng ở mức ≤")
+    .replace("% OOR risk (Base APR ", "% lệch khung (APR cơ sở ")
+    .replace("x eff)", "x hiệu suất)");
 }
 
 function formatSliderUnit(
@@ -138,7 +193,8 @@ export function QuantPanel({
   onUpdateNode,
   headerActions,
 }: QuantPanelProps) {
-  const { locale, t, tk } = useLanguage();
+  const { locale, t } = useLanguage();
+  const isVi = locale === "vi";
   const liveTick = useLiveMintTick(pool?.baseMint ?? null);
 
   const effectivePool = useMemo(() => {
@@ -151,6 +207,22 @@ export function QuantPanel({
 
   const kindLabel =
     NODE_KIND_LABELS_I18N[node.kind]?.[locale] ?? node.title;
+  const customModeTitle =
+    node.kind === "custom-calc"
+      ? node.customCalc?.mode === "bag-recovery"
+        ? t("Kế hoạch về bờ DCA/LP", "Bag Recovery Plan")
+        : node.customCalc?.mode === "rwa-weekend-arb"
+          ? t("Chênh lệch RWA cuối tuần", "RWA Weekend Spread")
+          : t("Tính vốn LP mục tiêu", "Goal-Seek LP")
+      : null;
+  const defaultMetaTitle = NODE_KIND_META[node.kind]?.defaultTitle;
+  const headerTitle =
+    node.kind === "custom-calc" &&
+    (!node.title || node.title === defaultMetaTitle || node.title === "Custom Calc")
+      ? (customModeTitle ?? kindLabel)
+      : node.title === defaultMetaTitle
+        ? kindLabel
+        : node.title;
 
   const updateParam = <K extends keyof WhiteboardNodeParams>(
     key: K,
@@ -217,8 +289,12 @@ export function QuantPanel({
         createDefaultCustomCalcConfig("goal-seek-lp", effectivePool);
       const evaluated = evaluateCustomCalc(cfg, effectivePool);
       return {
-        kpis: evaluated.kpis,
-        detail: evaluated.detailLine,
+        kpis: evaluated.kpis.map((kpi) => ({
+          ...kpi,
+          label: localizeCustomCalcText(kpi.label, isVi),
+          value: localizeCustomCalcText(kpi.value, isVi),
+        })),
+        detail: localizeCustomCalcDetail(evaluated.detailLine, isVi),
         customCfg: cfg,
       };
     }
@@ -238,6 +314,17 @@ export function QuantPanel({
             : effectivePool.reserveUsd >= 10_000
               ? "warning"
               : "negative";
+        const rawHealth: string = effectivePool.healthLabel;
+        const localizedHealthLabel =
+          rawHealth === "Strong"
+            ? t("Mạnh", "Strong")
+            : rawHealth === "Moderate"
+              ? t("Trung bình", "Moderate")
+              : rawHealth === "Thin"
+                ? t("Mỏng", "Thin")
+                : rawHealth === "Risky"
+                  ? t("Rủi ro", "Risky")
+                  : rawHealth;
         return {
           kpis: [
             {
@@ -265,7 +352,7 @@ export function QuantPanel({
                   : "negative") as QuantKpiTone,
             },
           ],
-          detail: `${effectivePool.healthLabel} · ${effectivePool.dexName} · ${t("Phí pool", "Pool fee")} ${(effectivePool.feeTierBps / 100).toFixed(2)}%`,
+          detail: `${localizedHealthLabel} · ${effectivePool.dexName} · ${t("Phí pool", "Pool fee")} ${(effectivePool.feeTierBps / 100).toFixed(2)}%`,
           buySharePct: buyShare,
         };
       }
@@ -389,6 +476,10 @@ export function QuantPanel({
             },
           ],
           detail: `${t("Kỳ hạn mô phỏng", "Horizon")}: ${params.horizonDays}d · ${effectivePool.baseSymbol} ${activeWeight}% + PAXG ${effGoldWeight}% + USDC ${effUsdcWeight}%`,
+          syntheticNotice: t(
+            "Mô phỏng rổ RWA sử dụng chuỗi giá nội suy tổng hợp từ biến động 24h (không phải dữ liệu OHLCV lịch sử đầy đủ).",
+            "RWA basket backtest uses synthetic price interpolation from 24h change (not full historical OHLCV candles)."
+          ),
         };
       }
 
@@ -441,7 +532,7 @@ export function QuantPanel({
       default:
         return null;
     }
-  }, [node, effectivePool, t]);
+  }, [node, effectivePool, isVi, t]);
 
   return (
     <div
@@ -459,7 +550,7 @@ export function QuantPanel({
             <QuantKindIcon kind={node.kind} className="h-3.5 w-3.5" />
           </span>
           <h3 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
-            {node.title}
+            {headerTitle}
           </h3>
           <span className="hidden shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 @sm:inline-block">
             {kindLabel}
@@ -484,7 +575,14 @@ export function QuantPanel({
       {/* Body */}
       {!analysis ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-4">
-          <PanelState status="loading" title={tk("loadingData")} />
+          <PanelState
+            status="empty"
+            title={t("Chưa chọn pool Solana", "No Solana pool selected")}
+            description={t(
+              "Chọn một cặp giao dịch ở thanh trên để chạy phân tích định lượng.",
+              "Select a Solana trading pair in the top bar to run quant analysis."
+            )}
+          />
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 daneon-scroll">
@@ -546,11 +644,15 @@ export function QuantPanel({
                   const val =
                     analysis.customCfg?.values?.[slider.key] ??
                     slider.defaultValue;
+                  const localizedSliderLabel = localizeCustomCalcText(
+                    slider.label,
+                    isVi
+                  );
                   return (
                     <label key={slider.key} className="flex flex-col gap-1">
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="truncate text-zinc-400">
-                          {slider.label}
+                          {localizedSliderLabel}
                         </span>
                         <span className="font-mono font-semibold tabular-nums text-zinc-100">
                           {formatSliderUnit(val, slider.unit)}
@@ -562,6 +664,8 @@ export function QuantPanel({
                         max={slider.max}
                         step={slider.step}
                         value={val}
+                        aria-valuetext={formatSliderUnit(val, slider.unit)}
+                        style={sliderFillStyle(val, slider.min, slider.max)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           e.stopPropagation();
@@ -588,6 +692,8 @@ export function QuantPanel({
                     max={100_000}
                     step={500}
                     value={node.params.capitalUsd}
+                    aria-valuetext={`$${node.params.capitalUsd.toLocaleString("en-US")}`}
+                    style={sliderFillStyle(node.params.capitalUsd, 500, 100_000)}
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => {
                       e.stopPropagation();
@@ -612,6 +718,8 @@ export function QuantPanel({
                         max={-2}
                         step={1}
                         value={node.params.rangeMinPct}
+                        aria-valuetext={`${node.params.rangeMinPct}%`}
+                        style={sliderFillStyle(node.params.rangeMinPct, -50, -2)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           e.stopPropagation();
@@ -633,6 +741,8 @@ export function QuantPanel({
                         max={80}
                         step={1}
                         value={node.params.rangeMaxPct}
+                        aria-valuetext={`+${node.params.rangeMaxPct}%`}
+                        style={sliderFillStyle(node.params.rangeMaxPct, 2, 80)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           e.stopPropagation();
@@ -659,6 +769,8 @@ export function QuantPanel({
                         max={-5}
                         step={1}
                         value={node.params.shockPct}
+                        aria-valuetext={formatSignedPct(node.params.shockPct)}
+                        style={sliderFillStyle(node.params.shockPct, -50, -5)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           e.stopPropagation();
@@ -680,6 +792,8 @@ export function QuantPanel({
                         max={75}
                         step={5}
                         value={node.params.hedgeShiftPct}
+                        aria-valuetext={`${node.params.hedgeShiftPct}%`}
+                        style={sliderFillStyle(node.params.hedgeShiftPct, 0, 75)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           e.stopPropagation();
@@ -706,6 +820,8 @@ export function QuantPanel({
                         max={60}
                         step={5}
                         value={node.params.goldWeightPct}
+                        aria-valuetext={`${node.params.goldWeightPct}%`}
+                        style={sliderFillStyle(node.params.goldWeightPct, 0, 60)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           e.stopPropagation();
@@ -745,6 +861,18 @@ export function QuantPanel({
                           node.params.usdcWeightPct,
                           Math.max(0, 100 - node.params.goldWeightPct)
                         )}
+                        aria-valuetext={`${Math.min(
+                          node.params.usdcWeightPct,
+                          Math.max(0, 100 - node.params.goldWeightPct)
+                        )}%`}
+                        style={sliderFillStyle(
+                          Math.min(
+                            node.params.usdcWeightPct,
+                            Math.max(0, 100 - node.params.goldWeightPct)
+                          ),
+                          0,
+                          60
+                        )}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           e.stopPropagation();
@@ -769,6 +897,20 @@ export function QuantPanel({
               </div>
             )}
           </div>
+
+          {"syntheticNotice" in analysis && analysis.syntheticNotice && (
+            <div
+              role="status"
+              data-testid="quant-rwa-synthetic-notice"
+              className="flex items-start gap-1.5 rounded-[var(--radius-control)] border-l-2 border-l-amber-400/70 bg-surface-2/80 px-2.5 py-1.5 text-[11px] leading-snug text-zinc-300"
+            >
+              <AlertTriangle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400"
+                aria-hidden="true"
+              />
+              <span>{analysis.syntheticNotice}</span>
+            </div>
+          )}
 
           <p className="text-[11px] leading-relaxed text-zinc-400">
             {analysis.detail}

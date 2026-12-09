@@ -36,6 +36,7 @@ import {
   inferFollowUpNodeKind,
   isGenUiModificationPrompt,
   isQuickVerdictPrompt,
+  isRwaTokenSymbol,
   isVietnamesePrompt,
   resolveIntentWithMarketPrices,
   resolveNodeCompareConfig,
@@ -92,37 +93,37 @@ export function buildReasoningForKind(
             risk.effectiveTop10Pct !== null
               ? ` · Top-10 ${risk.effectiveTop10Pct.toFixed(0)}%`
               : "";
-          return `Auto-spawned: Token-2022 PermanentDelegate${top10}`;
+          return `Token-2022 PermanentDelegate${top10}`;
         }
         if (risk.onChain.transferFeeBps && risk.onChain.transferFeeBps > 0) {
-          return `Auto-spawned: Token-2022 TransferFee ${risk.onChain.transferFeeBps} bps`;
+          return `Token-2022 TransferFee ${risk.onChain.transferFeeBps} bps`;
         }
-        return `Auto-spawned: ${risk.unified.verdict} · ${risk.coingecko.anomalousTradesCount} anomalies`;
+        return `${risk.unified.verdict} · ${risk.coingecko.anomalousTradesCount} anomalies`;
       }
-      return "Auto-spawned: Solana RPC Token-2022 & whale audit";
+      return "Solana RPC Token-2022 & whale audit";
     }
     case "jupiter-routing": {
       if (jup) {
         const splitStr = jup.recommendedSplits > 1 ? ` · Split ${jup.recommendedSplits}x` : "";
-        return `Auto-spawned: Slippage ${jup.quote.jupiterPriceImpactPct.toFixed(2)}% (pool ${jup.quote.singlePoolImpactPct.toFixed(2)}%)${splitStr}`;
+        return `Slippage ${jup.quote.jupiterPriceImpactPct.toFixed(2)}% (pool ${jup.quote.singlePoolImpactPct.toFixed(2)}%)${splitStr}`;
       }
-      return `Auto-spawned: Jupiter multi-hop audit for ${formatUsdCompact(params.capitalUsd)}`;
+      return `Jupiter multi-hop audit for ${formatUsdCompact(params.capitalUsd)}`;
     }
     case "clmm-monte-carlo": {
       if (vol) {
-        return `Auto-spawned: 90d σ ${vol.sigmaAnnualPct}%/yr → [${params.rangeMinPct}%, +${params.rangeMaxPct}%]`;
+        return `90d σ ${vol.sigmaAnnualPct}%/yr → [${params.rangeMinPct}%, +${params.rangeMaxPct}%]`;
       }
-      return `Tail-chained: ${params.horizonDays}d CLMM Monte Carlo [${params.rangeMinPct}%, +${params.rangeMaxPct}%]`;
+      return `${params.horizonDays}d CLMM Monte Carlo [${params.rangeMinPct}%, +${params.rangeMaxPct}%]`;
     }
     case "rwa-basket": {
       const top10 =
         risk?.effectiveTop10Pct !== null && risk?.effectiveTop10Pct !== undefined
           ? ` · Top-10 ${risk.effectiveTop10Pct.toFixed(0)}%`
           : "";
-      return `Auto-spawned: RWA diversification (${params.goldWeightPct}% PAXG / ${params.usdcWeightPct}% USDC)${top10}`;
+      return `RWA diversification (${params.goldWeightPct}% PAXG / ${params.usdcWeightPct}% USDC)${top10}`;
     }
     case "stress-hedge": {
-      return `Tail-chained: SOL ${params.shockPct}% shockwave · ${params.hedgeShiftPct}% PAXG/USDC shield`;
+      return `SOL ${params.shockPct}% shockwave · ${params.hedgeShiftPct}% PAXG/USDC shield`;
     }
     case "custom-calc": {
       const cfg = customCalc ?? createDefaultCustomCalcConfig("goal-seek-lp", pool);
@@ -134,9 +135,9 @@ export function buildReasoningForKind(
       const marketCtx = buildEvidenceMarketContext(evidence, pool);
       const evaluated = evaluateGenUiApp(spec, undefined, marketCtx);
       if (evaluated.primaryPill) {
-        return `AI Micro-App: ${evaluated.primaryPill.label} ${evaluated.primaryPill.value} · ${spec.inputs.length} controls`;
+        return `${evaluated.primaryPill.label} ${evaluated.primaryPill.value} · ${spec.inputs.length} controls`;
       }
-      return `AI Micro-App: ${spec.badge} · ${spec.inputs.length} inputs · ${spec.widgets.length} widgets`;
+      return `${spec.badge} · ${spec.inputs.length} inputs · ${spec.widgets.length} widgets`;
     }
     case "whale-catalyst": {
       const sym = pool?.baseSymbol ?? "SOL";
@@ -208,6 +209,33 @@ function attachSemanticFidelityIfMissing(
   };
 }
 
+const MEME_TOKEN_SYMBOLS = new Set([
+  "BONK",
+  "WIF",
+  "POPCAT",
+  "PENGU",
+  "FARTCOIN",
+  "TRUMP",
+  "BOME",
+  "MEW",
+  "PNUT",
+  "AI16Z",
+  "GOAT",
+  "PIPPIN",
+  "ZEREBRO",
+  "GRIFFAIN",
+  "ALCH",
+  "ACT",
+  "FIGHT",
+]);
+
+function inferPresetForPool(pool: SolanaPool | null): "rwa" | "meme" | "top-solana" {
+  if (!pool) return "top-solana";
+  if (isRwaTokenSymbol(pool.baseSymbol)) return "rwa";
+  if (MEME_TOKEN_SYMBOLS.has(pool.baseSymbol.trim().toUpperCase())) return "meme";
+  return "top-solana";
+}
+
 function buildNodeItemFromSpec(args: {
   id: string;
   spec: DeclarativeNodeSpec;
@@ -234,35 +262,47 @@ function buildNodeItemFromSpec(args: {
     linkedGenUiNode = null,
     isVi = true,
   } = args;
-  const resolvedCalc = resolveNodeCustomCalc(spec, prompt, evidence.primaryPool);
+  const nodePool: SolanaPool | null =
+    (resolvedPool
+      ? evidence.pools.find((p) => p.address === resolvedPool) ??
+        poolMetadataCache.get(resolvedPool) ??
+        null
+      : null) ?? evidence.primaryPool;
+  const nodeEvidence: GatheredEvidence =
+    nodePool && nodePool.address !== evidence.primaryPool?.address
+      ? { ...evidence, primaryPool: nodePool }
+      : evidence;
+
+  const resolvedCalc = resolveNodeCustomCalc(spec, prompt, nodePool);
   const rawResolvedGenUi = resolveNodeGenUiApp(
     spec,
     prompt,
-    evidence.primaryPool,
+    nodePool,
     Boolean(mathAuditRepaired),
-    evidenceForGenUiResolution(evidence, intentCtx),
+    evidenceForGenUiResolution(nodeEvidence, intentCtx),
   );
   const evalSpotPriceUsd = buildEvidenceMarketContext(
-    evidence,
-    evidence.primaryPool,
+    nodeEvidence,
+    nodePool,
   ).spotPrice;
   const resolvedGenUi = attachSemanticFidelityIfMissing(
     rawResolvedGenUi,
     intentCtx,
-    evidence.primaryPool,
+    nodePool,
     Boolean(mathAuditRepaired),
     evalSpotPriceUsd,
   );
   const resolvedGenUiValues = resolvedGenUi
     ? mergeCompatibleGenUiValues(resolvedGenUi, spec.genUiValues)
     : undefined;
-  const resolvedCompare = resolveNodeCompareConfig(spec, prompt);
-  const resolvedWhale = resolveNodeWhaleConfig(spec, evidence, resolvedPool);
+  const resolvedCompare = resolveNodeCompareConfig(spec, prompt, isVi);
+  const resolvedWhale = resolveNodeWhaleConfig(spec, nodeEvidence, resolvedPool);
   const resolvedExecutionFlow =
     spec.kind === "execution-flow"
       ? buildExecutionFlowFromGenUi({
           genUiNode: linkedGenUiNode,
-          pool: evidence.primaryPool,
+          pool: nodePool,
+          allPools: evidence.pools,
           prompt,
           isVi,
         })
@@ -285,7 +325,7 @@ function buildNodeItemFromSpec(args: {
     ...(effectiveBranch ? { branchLabel: effectiveBranch } : {}),
     agentReasoning:
       spec.agentReasoning?.trim() ||
-      buildReasoningForKind(spec.kind, evidence, nodeParams, resolvedCalc, resolvedGenUi),
+      buildReasoningForKind(spec.kind, nodeEvidence, nodeParams, resolvedCalc, resolvedGenUi),
     poolAddress: resolvedPool,
     collapsed: false,
     ...(isExpandedByDefault ? { expanded: true } : {}),
@@ -407,6 +447,17 @@ export function materializeActionPlan(params: {
     evidence.risk?.symbol ||
     extractTargetTokenSymbol(prompt) ||
     "SOL";
+  const isTargetingDifferentPool = Boolean(
+    evidence.primaryPool?.address &&
+      evidence.primaryPool.address !== activePoolAddress &&
+      evidence.primaryPool.baseSymbol,
+  );
+  const effectiveFilterQuery =
+    plan.filterQuery ??
+    (isTargetingDifferentPool ? evidence.primaryPool!.baseSymbol : undefined);
+  const effectiveSuggestedPreset =
+    plan.suggestedPreset ??
+    (isTargetingDifferentPool ? inferPresetForPool(evidence.primaryPool) : undefined);
 
   const baseParams = normalizeNodeParams({
     ...(currentGraph.nodes[0]?.params ?? DEFAULT_NODE_PARAMS),
@@ -632,8 +683,8 @@ export function materializeActionPlan(params: {
         followUpPrompts,
         newlyAddedNodeIds: [targetNode.id],
         nextGraph,
-        ...(plan.suggestedPreset ? { suggestedPreset: plan.suggestedPreset } : {}),
-        ...(plan.filterQuery ? { filterQuery: plan.filterQuery } : {}),
+        ...(effectiveSuggestedPreset ? { suggestedPreset: effectiveSuggestedPreset } : {}),
+        ...(effectiveFilterQuery ? { filterQuery: effectiveFilterQuery } : {}),
         plannerSource,
         mathAudit: extractPrimaryMathAudit(nextGraph.nodes, [targetNode.id]),
         verdictChecklist,
@@ -822,6 +873,8 @@ export function materializeActionPlan(params: {
     const usedNodeIds = new Set(nodes.map((n) => n.id));
     const usedEdgeIds = new Set(edges.map((e) => e.id));
     const newlyAddedNodeIds: string[] = [];
+    const anchorPool =
+      evidence.primaryPool?.address || resolvedPoolAddress || tailLeaf?.poolAddress || "";
 
     let specsToAppend = effectiveNewNodes.filter((s) => s.kind !== "pool-root").slice(0, 2);
     // Deduplicate: when a genui-app is already being added, drop redundant companion execution-flow tabs
@@ -866,7 +919,7 @@ export function materializeActionPlan(params: {
               undefined,
               promptGenUiFallback.spec
             ),
-            poolAddress: tailLeaf?.poolAddress || resolvedPoolAddress,
+            poolAddress: anchorPool,
             params: baseParams,
             genUiApp: promptGenUiFallback.spec,
           },
@@ -889,7 +942,7 @@ export function materializeActionPlan(params: {
               baseParams,
               promptCustomCalc ?? undefined
             ),
-            poolAddress: tailLeaf?.poolAddress || resolvedPoolAddress,
+            poolAddress: anchorPool,
             params: baseParams,
             ...(promptCustomCalc ? { customCalc: promptCustomCalc } : {}),
           },
@@ -898,7 +951,6 @@ export function materializeActionPlan(params: {
     }
 
     let anchorId = tailLeaf?.id ?? nodes[nodes.length - 1].id;
-    const anchorPool = tailLeaf?.poolAddress || resolvedPoolAddress;
     let latestGenUiNode: WhiteboardNodeItem | null =
       [...nodes].reverse().find((n) => n.kind === "genui-app") ?? null;
 

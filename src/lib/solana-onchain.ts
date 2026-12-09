@@ -1,3 +1,5 @@
+import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
+import { setBoundedMap } from "@/lib/rate-limit";
 import type { TokenSafetyIntel } from "./types";
 
 export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -5,7 +7,6 @@ export const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuE
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 
-const DEFAULT_SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com";
 const JUPITER_QUOTE_BASE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 
 const ONCHAIN_CACHE_TTL_MS = 90_000;
@@ -183,19 +184,16 @@ export const KNOWN_MINT_DECIMALS: Readonly<Record<string, number>> = {
   Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: 8, // NVDAx
   XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB: 8, // TSLAx
   XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp: 8, // AAPLx
+  XspzcW1PRtgf6Wj92HCiZdjzKCyFekVD8P5Ueh3dRMX: 8, // MSFTx
   XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN: 8, // GOOGLx
   XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W: 8, // SPYx
+  Xs8S1uUs1zvS2p7iwtsG3b6fkhpvmwz4GYU3gWAmWHZ: 8, // QQQx
   XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ: 8, // MSTRx
   "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW": 6, // PAXG (Token-2022, 6 decimals on-chain)
   C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe: 8, // PAXG Wormhole
   "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": 6, // JLP
   A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS: 8, // ZEC (OmniBridge wrapped Zcash)
 };
-
-function getSolanaRpcUrl(): string {
-  const envUrl = process.env.SOLANA_RPC_URL?.trim();
-  return envUrl || DEFAULT_SOLANA_RPC_URL;
-}
 
 function getSanitizedHost(url: string): string {
   try {
@@ -489,6 +487,32 @@ export function identifyTokenProgram(
   return "unknown";
 }
 
+function isRetryableRpcFailure(res: {
+  ok: boolean;
+  status: number;
+  errorCode: number | null;
+  errorMessage: string | null;
+}): boolean {
+  if (res.ok) return false;
+  if (
+    res.status === 0 ||
+    res.status === 429 ||
+    res.status >= 500 ||
+    res.errorCode === 429 ||
+    res.errorCode === 408
+  ) {
+    return true;
+  }
+  const msg = (res.errorMessage || "").toLowerCase();
+  return (
+    msg.includes("too many requests") ||
+    msg.includes("rate limit") ||
+    msg.includes("timeout") ||
+    msg.includes("fetch failed") ||
+    msg.includes("network")
+  );
+}
+
 export async function fetchSolanaMintOnChainIntel(
   mint: string
 ): Promise<SolanaMintOnChainIntel> {
@@ -498,8 +522,11 @@ export async function fetchSolanaMintOnChainIntel(
     return cached.data;
   }
 
-  const rpcUrl = getSolanaRpcUrl();
-  const rpcHost = getSanitizedHost(rpcUrl);
+  const rpcCandidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
+  let rpcHost =
+    rpcCandidates.length > 0
+      ? getSanitizedHost(rpcCandidates[0])
+      : "solana-mainnet-rpc";
   const fetchedAt = new Date().toISOString();
 
   if (!cleanMint || cleanMint.length < 32 || cleanMint.length > 48) {
@@ -533,15 +560,66 @@ export async function fetchSolanaMintOnChainIntel(
     };
   }
 
-  const [accountRes, largestRes] = await Promise.all([
-    solanaRpcCall<RawParsedMintAccount>(rpcUrl, "getAccountInfo", [
-      cleanMint,
-      { encoding: "jsonParsed" },
-    ]),
-    solanaRpcCall<RawLargestAccountEntry[]>(rpcUrl, "getTokenLargestAccounts", [
-      cleanMint,
-    ]),
-  ]);
+  let accountRes: Awaited<ReturnType<typeof solanaRpcCall<RawParsedMintAccount>>> = {
+    ok: false,
+    status: 0,
+    value: null,
+    slot: null,
+    errorCode: null,
+    errorMessage: "No Solana RPC endpoints available",
+  };
+  let largestRes: Awaited<ReturnType<typeof solanaRpcCall<RawLargestAccountEntry[]>>> = {
+    ok: false,
+    status: 0,
+    value: null,
+    slot: null,
+    errorCode: null,
+    errorMessage: "No Solana RPC endpoints available",
+  };
+  let accountResolved = false;
+  let largestResolved = false;
+
+  for (const rpcUrl of rpcCandidates) {
+    const needAccount = !accountResolved;
+    const needLargest = !largestResolved;
+    if (!needAccount && !needLargest) break;
+
+    const [nextAccountRes, nextLargestRes] = await Promise.all([
+      needAccount
+        ? solanaRpcCall<RawParsedMintAccount>(rpcUrl, "getAccountInfo", [
+            cleanMint,
+            { encoding: "jsonParsed" },
+          ])
+        : Promise.resolve(null),
+      needLargest
+        ? solanaRpcCall<RawLargestAccountEntry[]>(rpcUrl, "getTokenLargestAccounts", [
+            cleanMint,
+          ])
+        : Promise.resolve(null),
+    ]);
+
+    if (nextAccountRes) {
+      accountRes = nextAccountRes;
+      if (nextAccountRes.ok || !isRetryableRpcFailure(nextAccountRes)) {
+        accountResolved = true;
+        rpcHost = getSanitizedHost(rpcUrl);
+      }
+    }
+
+    if (nextLargestRes) {
+      if (nextLargestRes.ok && Array.isArray(nextLargestRes.value)) {
+        largestRes = nextLargestRes;
+        largestResolved = true;
+      } else {
+        largestRes = nextLargestRes;
+        if (!isRetryableRpcFailure(nextLargestRes)) {
+          largestResolved = true;
+        }
+      }
+    }
+
+    if (accountResolved && largestResolved) break;
+  }
 
   const acc = accountRes.value;
   const parsedInfo = acc?.data?.parsed?.info;
@@ -643,7 +721,7 @@ export async function fetchSolanaMintOnChainIntel(
   };
 
   if (ok) {
-    onChainCache.set(cleanMint, {
+    setBoundedMap(onChainCache, cleanMint, {
       data: intel,
       expiresAt: Date.now() + ONCHAIN_CACHE_TTL_MS,
     });
@@ -762,7 +840,7 @@ async function fetchRawJupiterDirectQuote(
     if (!res.ok) return null;
     const json = (await res.json()) as RawJupiterQuoteResponse;
     if (!json || !json.outAmount) return null;
-    jupiterRawQuoteCache.set(cacheKey, {
+    setBoundedMap(jupiterRawQuoteCache, cacheKey, {
       data: json,
       expiresAt: Date.now() + JUPITER_CACHE_TTL_MS,
     });
@@ -1166,7 +1244,7 @@ export async function fetchJupiterLiveQuote(params: {
       fetchedAt,
     };
 
-    jupiterBundleCache.set(bundleKey, {
+    setBoundedMap(jupiterBundleCache, bundleKey, {
       data: bundle,
       expiresAt: Date.now() + JUPITER_CACHE_TTL_MS,
     });
@@ -1322,7 +1400,7 @@ export async function fetchJupiterLiveQuote(params: {
       fetchedAt,
     };
 
-    jupiterBundleCache.set(bundleKey, {
+    setBoundedMap(jupiterBundleCache, bundleKey, {
       data: bundle,
       expiresAt: Date.now() + JUPITER_CACHE_TTL_MS,
     });
@@ -1604,7 +1682,9 @@ export const CANONICAL_SOLANA_MINTS: Readonly<Record<string, ReadonlySet<string>
   NVDAX: new Set(["Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"]),
   TSLAX: new Set(["XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB"]),
   AAPLX: new Set(["XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp"]),
+  MSFTX: new Set(["XspzcW1PRtgf6Wj92HCiZdjzKCyFekVD8P5Ueh3dRMX"]),
   SPYX: new Set(["XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W"]),
+  QQQX: new Set(["Xs8S1uUs1zvS2p7iwtsG3b6fkhpvmwz4GYU3gWAmWHZ"]),
   BONK: new Set(["DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"]),
   WIF: new Set(["EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"]),
   RAY: new Set(["4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R"]),
@@ -1625,8 +1705,10 @@ export const REGULATED_RWA_MINTS: ReadonlySet<string> = new Set([
   "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6", // USDY (Ondo Treasury RWA)
   "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", // TSLAx
   "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", // AAPLx
+  "XspzcW1PRtgf6Wj92HCiZdjzKCyFekVD8P5Ueh3dRMX", // MSFTx
   "XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN", // GOOGLx
   "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", // SPYx
+  "Xs8S1uUs1zvS2p7iwtsG3b6fkhpvmwz4GYU3gWAmWHZ", // QQQx
   "XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ", // MSTRx
 ]);
 
@@ -1667,6 +1749,10 @@ export const REGULATED_CUSTODY_FREEZE_MINTS: ReadonlySet<string> = new Set([
   ...REGULATED_STABLE_AND_RWA_MINTS,
   "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", // cbBTC (Coinbase regulated institutional custody)
   "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", // WBTC (BitGo / Wormhole institutional custody)
+  "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E", // WBTC (Sollet)
+  "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", // jitoSOL
+  "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", // mSOL
+  "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1", // bSOL
 ]);
 
 export interface TokenImpersonationResult {
@@ -2229,8 +2315,22 @@ export function evaluatePreTradeVerdict(input: {
   }
 
   // 5. Pool Liquidity & Wash-Trade (Thanh khoản TVL & Giao dịch 24h)
-  const isThinTvlFail = tvl !== null && tvl < 10_000;
-  const isWashTradeFail = txns24h !== null && txns24h < 30;
+  const hasLiveJupiterCleanRoute =
+    hasExplicitJupiterImpact &&
+    effectiveSlippagePct < 2.0 &&
+    input.noSellLiquidity !== true &&
+    input.isHoneypot !== true;
+  const isLowSinglePoolActivity = txns24h !== null && txns24h < 30;
+  const isInstitutionalQuietPoolWithCleanJupiter =
+    isInstitutionalOrBridged &&
+    isLowSinglePoolActivity &&
+    hasLiveJupiterCleanRoute;
+  const isThinTvlFail =
+    tvl !== null &&
+    tvl < 10_000 &&
+    !(isInstitutionalOrBridged && hasLiveJupiterCleanRoute);
+  const isWashTradeFail =
+    isLowSinglePoolActivity && !isInstitutionalQuietPoolWithCleanJupiter;
   if (isThinTvlFail || isWashTradeFail) {
     const tvlText = tvl !== null ? formatCompactTvl(tvl) : "N/A";
     checks.push({
@@ -2245,6 +2345,19 @@ export function evaluatePreTradeVerdict(input: {
       detailEn: isThinTvlFail
         ? `Critically thin liquidity (TVL ${tvlText} < $10K)${txns24h !== null ? ` · ${txns24h.toLocaleString("en-US")} txns/24h` : ""}`
         : `Possible wash-trade / thin activity (${txns24h} txns/24h < 30 · TVL ${tvlText})`,
+    });
+  } else if (
+    isInstitutionalQuietPoolWithCleanJupiter ||
+    (isInstitutionalOrBridged && hasLiveJupiterCleanRoute && tvl !== null && tvl < 10_000)
+  ) {
+    const tvlText = tvl !== null ? formatCompactTvl(tvl) : "N/A";
+    checks.push({
+      id: "liquidity",
+      status: "warn",
+      labelVi: "Thanh khoản & Wash-trade",
+      labelEn: "Liquidity & Activity",
+      detailVi: `Pool đơn lẻ ít giao dịch (${txns24h ?? 0} GD/24h · TVL ${tvlText}) — Jupiter định tuyến đa pool mượt (${effectiveSlippagePct.toFixed(2)}% trượt giá)`,
+      detailEn: `Single pool has low 24h activity (${txns24h ?? 0} txns/24h · TVL ${tvlText}) — Jupiter routes cleanly across Solana liquidity (${effectiveSlippagePct.toFixed(2)}% impact)`,
     });
   } else if (tvl === null || tvl < 100_000) {
     const tvlText = tvl !== null ? formatCompactTvl(tvl) : "N/A";

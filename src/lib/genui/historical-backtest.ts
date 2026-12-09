@@ -94,6 +94,26 @@ function r2(n: number): number {
   return Object.is(v, -0) ? 0 : v;
 }
 
+/**
+ * Precision-preserving price rounding:
+ * - < 0.01 (e.g. BONK $0.00001885): 4 significant figures (never rounds to $0.00)
+ * - < 1: 4 decimal places
+ * - >= 1: 2 decimal places
+ */
+function rPrice(n: number): number {
+  if (!Number.isFinite(n) || n === 0) return 0;
+  const abs = Math.abs(n);
+  if (abs < 0.01) {
+    const v = Number(n.toPrecision(4));
+    return Object.is(v, -0) ? 0 : v;
+  }
+  if (abs < 1) {
+    const v = Math.round(n * 10_000) / 10_000;
+    return Object.is(v, -0) ? 0 : v;
+  }
+  return r2(n);
+}
+
 function findGoldPriceAtTimestamp(
   sortedGold: HistoricalGoldPoint[],
   targetTs: number,
@@ -169,7 +189,7 @@ function computeDailyInRangeFraction(
   if (high <= pa || low >= pb) {
     return { inRange: false, feeFraction: 0 };
   }
-  const span = Math.max(high - low, 1e-9);
+  const span = Math.max(high - low, 1e-12);
   const overlap = Math.max(0, Math.min(high, pb) - Math.max(low, pa));
   const frac = clamp(overlap / span, 0, 1);
   return { inRange: frac >= 0.5 && p > pa && p < pb, feeFraction: frac };
@@ -183,7 +203,7 @@ function computeV3LpPositionValue(
   sqrtPb: number,
   L: number,
 ): number {
-  const safeP = Math.max(p, 1e-6);
+  const safeP = Math.max(p, 1e-12);
   if (safeP <= pa) {
     return L * (1 / sqrtPa - 1 / sqrtPb) * safeP;
   }
@@ -323,7 +343,7 @@ export function evaluateHistoricalBacktest(
     const unitBase0 = 1 / sqrtP0 - 1 / sqrtPb;
     const unitQuote0 = sqrtP0 - sqrtPa;
     const unitVal0 = unitQuote0 + p0 * unitBase0;
-    const L = capital / Math.max(unitVal0, 1e-9);
+    const L = capital / Math.max(unitVal0, 1e-12);
     // Exact initial V3 LP inventory (x0 base + y0 quote) so benchmark is true initial-inventory HODL (not 100% Spot!)
     const x0 = L * unitBase0;
     const y0 = L * unitQuote0;
@@ -356,7 +376,7 @@ export function evaluateHistoricalBacktest(
       points.push({
         t: bar.t,
         d: bar.d,
-        price: r2(p),
+        price: rPrice(p),
         strategyUsd: r2(strategyUsd),
         benchmarkUsd: r2(benchmarkUsd),
         diffUsd: r2(strategyUsd - benchmarkUsd),
@@ -389,7 +409,7 @@ export function evaluateHistoricalBacktest(
     const usdcCapital = hedgeCapital * (1 - goldShare);
 
     const unitVal0 = sqrtP0 - sqrtPa + p0 * (1 / sqrtP0 - 1 / sqrtPb);
-    const L = lpCapital > 0 ? lpCapital / Math.max(unitVal0, 1e-9) : 0;
+    const L = lpCapital > 0 ? lpCapital / Math.max(unitVal0, 1e-12) : 0;
     const dailyFeeUsd = (lpCapital * (effectiveAprPct / 100)) / 365;
     let cumFees = 0;
 
@@ -427,7 +447,7 @@ export function evaluateHistoricalBacktest(
       points.push({
         t: bar.t,
         d: bar.d,
-        price: r2(p),
+        price: rPrice(p),
         strategyUsd: r2(strategyUsd),
         benchmarkUsd: r2(benchmarkUsd),
         diffUsd: r2(strategyUsd - benchmarkUsd),
@@ -513,7 +533,7 @@ export function evaluateHistoricalBacktest(
       points.push({
         t: bar.t,
         d: bar.d,
-        price: r2(p),
+        price: rPrice(p),
         strategyUsd: r2(afterUsd),
         benchmarkUsd: r2(beforeUsd),
         diffUsd: r2(afterUsd - beforeUsd),
@@ -552,7 +572,7 @@ export function evaluateHistoricalBacktest(
       points.push({
         t: bar.t,
         d: bar.d,
-        price: r2(p),
+        price: rPrice(p),
         strategyUsd: r2(strategyUsd),
         benchmarkUsd: r2(benchmarkUsd),
         diffUsd: r2(strategyUsd - benchmarkUsd),
@@ -594,11 +614,11 @@ export function evaluateHistoricalBacktest(
     finalBenchmarkUsd: r2(finalBenchmarkUsd),
     lowerBoundPrice:
       widget.strategy === "clmm-lp" || widget.strategy === "spot-lp-hedge"
-        ? r2(pa)
+        ? rPrice(pa)
         : null,
     upperBoundPrice:
       widget.strategy === "clmm-lp" || widget.strategy === "spot-lp-hedge"
-        ? r2(pb)
+        ? rPrice(pb)
         : null,
     points,
   };

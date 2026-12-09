@@ -1,3 +1,4 @@
+import { setBoundedMap } from "./rate-limit";
 import {
   CANONICAL_SOLANA_MINTS,
   detectTokenImpersonation,
@@ -30,38 +31,97 @@ const INTEL_TTL_MS = 120_000; // 2m cache for token safety + recent trades
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
-function getApiConfig() {
+export type CoinGeckoTierMode = "pro" | "demo" | "public";
+
+export interface CoinGeckoApiConfig {
+  tierMode: CoinGeckoTierMode;
+  apiKey: string;
+  coinsBaseUrl: string;
+  coinsHeaders: Record<string, string>;
+  onchainBaseUrl: string;
+  onchainHeaders: Record<string, string>;
+}
+
+export function getCoinGeckoApiConfig(): CoinGeckoApiConfig {
   const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
-  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
+  const tier = (process.env.COINGECKO_API_TIER || "auto").trim().toLowerCase();
+
+  if (apiKey && tier === "demo") {
+    return {
+      tierMode: "demo",
+      apiKey,
+      coinsBaseUrl: "https://api.coingecko.com/api/v3",
+      coinsHeaders: {
+        Accept: "application/json",
+        "x-cg-demo-api-key": apiKey,
+      },
+      onchainBaseUrl: "https://api.geckoterminal.com/api/v2",
+      onchainHeaders: {
+        Accept: "application/json;version=20230302",
+      },
+    };
+  }
 
   if (apiKey && (tier === "pro" || tier === "auto")) {
     return {
-      mode: "coingecko-pro" as const,
-      baseUrl: "https://pro-api.coingecko.com/api/v3/onchain",
-      headers: {
+      tierMode: "pro",
+      apiKey,
+      coinsBaseUrl: "https://pro-api.coingecko.com/api/v3",
+      coinsHeaders: {
         Accept: "application/json",
         "x-cg-pro-api-key": apiKey,
-      } as Record<string, string>,
+      },
+      onchainBaseUrl: "https://pro-api.coingecko.com/api/v3/onchain",
+      onchainHeaders: {
+        Accept: "application/json",
+        "x-cg-pro-api-key": apiKey,
+      },
     };
   }
 
   return {
-    mode: "geckoterminal-public" as const,
-    baseUrl: "https://api.geckoterminal.com/api/v2",
-    headers: {
+    tierMode: "public",
+    apiKey: "",
+    coinsBaseUrl: "https://api.coingecko.com/api/v3",
+    coinsHeaders: {
+      Accept: "application/json",
+    },
+    onchainBaseUrl: "https://api.geckoterminal.com/api/v2",
+    onchainHeaders: {
       Accept: "application/json;version=20230302",
-    } as Record<string, string>,
+    },
+  };
+}
+
+function getApiConfig() {
+  const cfg = getCoinGeckoApiConfig();
+  if (cfg.tierMode === "pro") {
+    return {
+      mode: "coingecko-pro" as const,
+      baseUrl: cfg.onchainBaseUrl,
+      headers: cfg.onchainHeaders,
+    };
+  }
+  return {
+    mode: "geckoterminal-public" as const,
+    baseUrl: cfg.onchainBaseUrl,
+    headers: cfg.onchainHeaders,
   };
 }
 
 export function getCoinGeckoModeLabel(): {
-  tier: "Analyst Pro API" | "Public Onchain API";
+  tier: "Analyst Pro API" | "Demo API" | "Public Onchain API";
   hasKey: boolean;
 } {
-  const hasKey = Boolean(process.env.COINGECKO_API_KEY?.trim());
+  const cfg = getCoinGeckoApiConfig();
   return {
-    tier: hasKey ? "Analyst Pro API" : "Public Onchain API",
-    hasKey,
+    tier:
+      cfg.tierMode === "pro"
+        ? "Analyst Pro API"
+        : cfg.tierMode === "demo"
+          ? "Demo API"
+          : "Public Onchain API",
+    hasKey: cfg.tierMode === "pro",
   };
 }
 
@@ -110,6 +170,7 @@ function computePoolHealth(
   const totalTx = buys + sells;
   if (totalTx >= 500) score += 10;
   else if (totalTx >= 100) score += 5;
+  else if (totalTx === 0 || volume24hUsd <= 0) score -= 25;
 
   const clamped = Math.max(15, Math.min(99, Math.round(score)));
   const label: "Strong" | "Moderate" | "Thin" =
@@ -229,8 +290,8 @@ function normalizePools(payload: {
       healthScore: health.score,
       healthLabel: health.label,
       isSolPaired,
-      geckoTerminalUrl: `https://www.geckoterminal.com/solana/pools/${attr.address}`,
-      jupiterSwapUrl: `https://jup.ag/swap/USDC-${baseMint}`,
+      geckoTerminalUrl: `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(attr.address)}`,
+      jupiterSwapUrl: `https://jup.ag/swap/USDC-${encodeURIComponent(baseMint)}`,
     });
   }
 
@@ -402,6 +463,33 @@ function isCanonicalMintMatch(pool: SolanaPool): boolean {
   return Boolean(set && set.has(pool.baseMint.trim()));
 }
 
+/**
+ * Ranks Solana DEX pools so active liquid pools with real 24h volume & trade counts
+ * (e.g. Orca / Raydium / Meteora) ALWAYS outrank dead $0-volume / 0-trade pools (e.g. ZeroFi).
+ */
+export function comparePoolsActiveFirst(a: SolanaPool, b: SolanaPool): number {
+  const aTx = Math.max(0, (a.buys24h || 0) + (a.sells24h || 0));
+  const bTx = Math.max(0, (b.buys24h || 0) + (b.sells24h || 0));
+  const aVol = Number.isFinite(a.volume24hUsd) ? Math.max(0, a.volume24hUsd) : 0;
+  const bVol = Number.isFinite(b.volume24hUsd) ? Math.max(0, b.volume24hUsd) : 0;
+
+  // Tier 2: genuine active pool (both volume > 0 AND trades > 0)
+  // Tier 1: partial activity (only one of volume or trades > 0)
+  // Tier 0: dead pool ($0 volume AND 0 trades)
+  const aActivityTier = aVol > 0 && aTx > 0 ? 2 : aVol > 0 || aTx > 0 ? 1 : 0;
+  const bActivityTier = bVol > 0 && bTx > 0 ? 2 : bVol > 0 || bTx > 0 ? 1 : 0;
+  if (aActivityTier !== bActivityTier) return bActivityTier - aActivityTier;
+
+  // Strongly prefer pools with meaningful real trading flow (>= 5 txns & >= $1K vol)
+  const aMeaningful = aTx >= 5 && aVol >= 1_000 ? 1 : 0;
+  const bMeaningful = bTx >= 5 && bVol >= 1_000 ? 1 : 0;
+  if (aMeaningful !== bMeaningful) return bMeaningful - aMeaningful;
+
+  if (bVol !== aVol) return bVol - aVol;
+  if (bTx !== aTx) return bTx - aTx;
+  return b.reserveUsd - a.reserveUsd;
+}
+
 function mergeUniquePools(lists: SolanaPool[][]): SolanaPool[] {
   const seen = new Set<string>();
   const merged: SolanaPool[] = [];
@@ -503,7 +591,7 @@ export async function fetchSolanaPools(
       if (isAddressSearch) {
         // Explicit Solana mint/pool address paste: preserve all matching pools (tagged with suspiciousFlags) so judges can audit scam mints
         pools = taggedPools
-          .sort((a, b) => b.volume24hUsd - a.volume24hUsd)
+          .sort(comparePoolsActiveFirst)
           .slice(0, 18);
       } else {
         const cleanPools = taggedPools.filter(
@@ -516,13 +604,13 @@ export async function fetchSolanaPools(
           const canonDiff =
             Number(isCanonicalMintMatch(b)) - Number(isCanonicalMintMatch(a));
           if (canonDiff !== 0) return canonDiff;
-          return b.volume24hUsd - a.volume24hUsd;
+          return comparePoolsActiveFirst(a, b);
         };
         if (cleanPools.length >= 1) {
           pools = cleanPools.sort(sortCleanFirst).slice(0, 18);
         } else {
           pools = suspiciousPools
-            .sort((a, b) => b.volume24hUsd - a.volume24hUsd)
+            .sort(comparePoolsActiveFirst)
             .slice(0, 18);
         }
       }
@@ -538,13 +626,13 @@ export async function fetchSolanaPools(
           }
           return true;
         })
-        .sort((a, b) => b.volume24hUsd - a.volume24hUsd);
+        .sort(comparePoolsActiveFirst);
       const maxPerPair = preset === "rwa" ? 2 : preset === "meme" ? 1 : 2;
       pools = deduplicateCuratedPairs(cleanCurated, maxPerPair, 18);
     }
 
     if (pools.length > 0) {
-      poolCache.set(cacheKey, {
+      setBoundedMap(poolCache, cacheKey, {
         data: pools,
         expiresAt: Date.now() + POOLS_TTL_MS,
         source,
@@ -609,7 +697,7 @@ export async function fetchPoolOhlcv90d(
         .filter((c) => Number.isFinite(c.close) && c.close > 0);
 
       if (candles.length >= 3) {
-        ohlcvCache.set(poolAddress, {
+        setBoundedMap(ohlcvCache, poolAddress, {
           data: candles,
           expiresAt: Date.now() + OHLCV_TTL_MS,
           source,
@@ -874,7 +962,7 @@ export async function fetchTokenSafetyAndTrades(
   };
 
   if (source !== "fallback") {
-    tokenIntelCache.set(cacheKey, {
+    setBoundedMap(tokenIntelCache, cacheKey, {
       data: intel,
       expiresAt: Date.now() + INTEL_TTL_MS,
       source,

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fetchTokenSafetyAndTrades } from "@/lib/coingecko";
+import { fetchTokenSafetyAndTrades, getCoinGeckoApiConfig } from "@/lib/coingecko";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import {
   extractInvokedProgramsFromLogs,
@@ -21,7 +21,7 @@ import {
   resolveEffectiveMints,
   type ProtocolSimulateResponse,
 } from "@/lib/protocol-simulate";
-import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { uiAmountToRawString } from "@/lib/swap-utils";
 import {
   evaluatePreTradeVerdict,
@@ -172,7 +172,7 @@ async function resolveMintDecimals(mint: string): Promise<number> {
       intel.decimals >= 0 &&
       intel.decimals <= 18
     ) {
-      liveDecimalsCache.set(mint, intel.decimals);
+      setBoundedMap(liveDecimalsCache, mint, intel.decimals);
       return intel.decimals;
     }
   } catch {
@@ -282,16 +282,14 @@ async function fetchPoolLiveMeta(
   if (!poolAddress) {
     return { tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
   }
-  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
-  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
-  const usePro = Boolean(apiKey && (tier === "pro" || tier === "auto"));
+  const cgCfg = getCoinGeckoApiConfig();
   const path = `/networks/solana/pools/${encodeURIComponent(poolAddress)}`;
 
   const urls: Array<{ url: string; headers: Record<string, string> }> = [];
-  if (usePro) {
+  if (cgCfg.tierMode === "pro") {
     urls.push({
-      url: `https://pro-api.coingecko.com/api/v3/onchain${path}`,
-      headers: { Accept: "application/json", "x-cg-pro-api-key": apiKey },
+      url: `${cgCfg.onchainBaseUrl}${path}`,
+      headers: cgCfg.onchainHeaders,
     });
   }
   urls.push({

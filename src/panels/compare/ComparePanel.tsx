@@ -142,6 +142,7 @@ function CompareMiniChartCard({
   livePriceUsd: number | null;
   liveDirection?: "up" | "down" | "flat";
 }) {
+  const { t } = useLanguage();
   const { pool } = item;
   const livePrice = livePriceUsd ?? pool.priceUsd;
   const priceTone =
@@ -267,7 +268,10 @@ function CompareMiniChartCard({
             viewBox={`0 0 ${geom.width} ${geom.height}`}
             className="h-full w-full overflow-visible"
             role="img"
-            aria-label={`${pool.baseSymbol} 15m chart`}
+            aria-label={t(
+              `Biểu đồ 15m ${pool.baseSymbol}`,
+              `${pool.baseSymbol} 15m chart`
+            )}
           >
             <path
               d={geom.areaPath}
@@ -301,7 +305,9 @@ function CompareMiniChartCard({
       </div>
 
       <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 font-mono text-[11px] tabular-nums text-zinc-400">
-        <span>Vol {formatUsdCompact(pool.volume24hUsd)}</span>
+        <span>
+          {t("KL 24h", "24h Vol")} {formatUsdCompact(pool.volume24hUsd)}
+        </span>
         <span>TVL {formatUsdCompact(pool.reserveUsd)}</span>
       </div>
     </div>
@@ -316,7 +322,9 @@ export function ComparePanel({
   headerActions,
 }: ComparePanelProps) {
   const { t, tk } = useLanguage();
+  void title;
   const symbolsKey = symbols && symbols.length > 0 ? symbols.join(",") : "";
+  const hasCustomSymbols = Boolean(symbolsKey);
   const [selectedPreset, setSelectedPreset] = useState<
     "top" | "rwa" | "ai-meme" | null
   >(null);
@@ -515,15 +523,26 @@ export function ComparePanel({
     }
   };
 
-  const headerTitle = selectedPreset
-    ? selectedPreset === "rwa"
+  const isShowingCustom = hasCustomSymbols && selectedPreset === null;
+  const headerTitle = isShowingCustom
+    ? `${t("So sánh", "Compare")}: ${symbolsKey.split(",").join(" · ")}`
+    : activePreset === "rwa"
       ? t("So sánh RWA & Vàng Solana", "Solana RWA & Gold Compare")
-      : selectedPreset === "ai-meme"
+      : activePreset === "ai-meme"
         ? t("So sánh Top Memecoin AI", "Solana AI Memes Compare")
-        : t("So sánh Top Solana", "Top Solana Compare")
-    : title ||
-      data?.title ||
-      t("So sánh thị trường Solana", "Solana Multi-Token Compare");
+        : t("So sánh Top Solana", "Top Solana Compare");
+
+  const presetOptions = useMemo(
+    () => [
+      ...(hasCustomSymbols
+        ? [{ key: "custom" as const, label: t("Tùy chọn", "Custom") }]
+        : []),
+      { key: "top" as const, label: "Top" },
+      { key: "rwa" as const, label: "RWA" },
+      { key: "ai-meme" as const, label: "AI Meme" },
+    ],
+    [hasCustomSymbols, t]
+  );
 
   const columns: ReadonlyArray<{
     key: CompareSortKey;
@@ -546,56 +565,54 @@ export function ComparePanel({
       data-panel-mode={mode}
       className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
     >
-      {/* Clean Compact Header Bar */}
+      {/* Clean Compact Header Bar (preset tabs wrap cleanly below 560px instead of disappearing) */}
       <div
-        className={`flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2/80 px-3 ${
+        className={`flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border bg-surface-2/80 px-3 py-1 ${
           mode === "board" ? "cursor-grab active:cursor-grabbing" : ""
         }`}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 @[560px]:flex-initial">
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-3 text-zinc-200">
             <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
           </span>
           <h3 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
             {headerTitle}
           </h3>
-          <div
-            role="tablist"
-            aria-label={t("Chọn nhóm so sánh", "Select comparison preset")}
-            className="nodrag nopan hidden items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px] @[560px]:inline-flex"
-          >
-            {(
-              [
-                { key: "top", label: "Top" },
-                { key: "rwa", label: "RWA" },
-                { key: "ai-meme", label: "AI Meme" },
-              ] as const
-            ).map((opt) => {
-              const isAct = (!symbolsKey || Boolean(selectedPreset)) && activePreset === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={isAct}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedPreset(opt.key);
-                  }}
-                  className={`rounded-[calc(var(--radius-control)-2px)] px-2 py-0.5 font-medium transition-colors ${
-                    isAct
-                      ? "bg-surface-3 text-accent"
-                      : "text-zinc-400 hover:text-zinc-100"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
         </div>
 
-        <div className="nodrag nopan flex shrink-0 items-center gap-1">
+        <div
+          role="tablist"
+          aria-label={t("Chọn nhóm so sánh", "Select comparison preset")}
+          className="nodrag nopan order-3 inline-flex w-fit max-w-full basis-auto items-center overflow-x-auto rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px] @[560px]:order-2"
+        >
+          {presetOptions.map((opt) => {
+            const isAct =
+              opt.key === "custom"
+                ? isShowingCustom
+                : !isShowingCustom && activePreset === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                role="tab"
+                aria-selected={isAct}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedPreset(opt.key === "custom" ? null : opt.key);
+                }}
+                className={`shrink-0 whitespace-nowrap rounded-[calc(var(--radius-control)-2px)] px-2 py-0.5 font-medium transition-colors ${
+                  isAct
+                    ? "bg-surface-3 text-accent"
+                    : "text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="nodrag nopan order-2 flex shrink-0 items-center gap-1 @[560px]:order-3 @[560px]:ml-auto">
           <ProvenancePopover
             sources={provenanceSources}
             updatedAt={updatedAtMs}

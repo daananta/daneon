@@ -93,13 +93,20 @@ describe("rate-limit sliding-window limiter", () => {
 
 describe("getClientIp & validatePromptLength helpers", () => {
   it("parses x-forwarded-for, x-real-ip, port suffixes, and fallback safely", () => {
-    const reqXff = {
+    const reqRealPriority = {
       headers: new Headers({
         "x-forwarded-for": "203.0.113.42:51234, 10.0.0.1",
         "x-real-ip": "198.51.100.10",
       }),
     };
-    expect(getClientIp(reqXff)).toBe("203.0.113.42");
+    expect(getClientIp(reqRealPriority)).toBe("198.51.100.10");
+
+    const reqXffOnly = {
+      headers: new Headers({
+        "x-forwarded-for": "203.0.113.42:51234, 10.0.0.1",
+      }),
+    };
+    expect(getClientIp(reqXffOnly)).toBe("203.0.113.42");
 
     const reqIpv6 = {
       headers: new Headers({

@@ -661,10 +661,11 @@ export function buildExecutionFlowFromGenUi(params: {
       });
     }
 
-    const flowTitle = genUiNode?.title || spec.badge || `Quy trình ${primarySym}`;
+    const flowTitleVi = genUiNode?.title || spec.badge || `Quy trình ${primarySym}`;
+    const flowTitleEn = genUiNode?.title || spec.badge || `${primarySym} Execution Flow`;
     return {
-      titleVi: flowTitle,
-      titleEn: flowTitle,
+      titleVi: flowTitleVi,
+      titleEn: flowTitleEn,
       ...(genUiNode?.id ? { sourceGenUiNodeId: genUiNode.id } : {}),
       baseSymbol: primarySym,
       baseMint: primaryMint,
@@ -673,9 +674,18 @@ export function buildExecutionFlowFromGenUi(params: {
     };
   }
 
-  let baseSymbol = pool?.baseSymbol ?? "SOL";
-  let baseMint = pool?.baseMint ?? SOL_MINT;
-  let poolAddress = pool?.address ?? genUiNode?.poolAddress ?? "";
+  let baseSymbol = spec?.swapTargetSymbol?.trim() || pool?.baseSymbol || "SOL";
+  let baseMint =
+    spec?.swapTargetSymbol &&
+    spec.swapTargetSymbol.trim().toUpperCase() !== (pool?.baseSymbol ?? "").toUpperCase()
+      ? resolveMintForSymbol(spec.swapTargetSymbol.trim(), undefined, pool, allPools)
+      : pool?.baseMint ?? SOL_MINT;
+  let poolAddress =
+    spec?.swapTargetPoolAddress?.trim() ||
+    (spec?.swapTargetSymbol &&
+    spec.swapTargetSymbol.trim().toUpperCase() !== (pool?.baseSymbol ?? "").toUpperCase()
+      ? resolvePoolAddressForSymbol(spec.swapTargetSymbol.trim(), genUiNode?.poolAddress, pool, allPools) ?? ""
+      : pool?.address ?? genUiNode?.poolAddress ?? "");
 
   // Never let a PAXG hedge pool hijack an explicit primary asset (e.g. "70% NVDAx + 30% PAXG")
   const poolIsPaxg =
@@ -1261,7 +1271,7 @@ export function buildExecutionFlowFromGenUi(params: {
     const isPurePaxgOnly =
       baseMint === PAXG_SOLANA_MINT || baseSymbol.toUpperCase() === "PAXG";
     const paxgPctMatch = prompt.match(
-      /(\d{1,2})\s*%\s*(?:vàng\s*)?(?:paxg|gold|vàng)/i,
+      /\b(100|\d{1,2}(?:\.\d+)?)\s*%\s*(?:vàng\s*)?(?:paxg|gold|vàng)/i,
     );
     // When user explicitly specifies X% PAXG -> honor X%; when pure PAXG prompt omits %, default 70% PAXG / 30% SOL
     const parsedPaxgFrac = paxgPctMatch

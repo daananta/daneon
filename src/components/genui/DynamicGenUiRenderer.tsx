@@ -242,7 +242,7 @@ function GenUiInputControl({
               onChange(clampVal(value - input.step));
             }}
             className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300 hover:bg-surface-3"
-            aria-label={`Decrease ${input.label}`}
+            aria-label={t(`Giảm ${input.label}`, `Decrease ${input.label}`)}
           >
             <Minus className="h-3 w-3" aria-hidden="true" />
           </button>
@@ -267,7 +267,7 @@ function GenUiInputControl({
               onChange(clampVal(value + input.step));
             }}
             className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-2 text-zinc-300 hover:bg-surface-3"
-            aria-label={`Increase ${input.label}`}
+            aria-label={t(`Tăng ${input.label}`, `Increase ${input.label}`)}
           >
             <Plus className="h-3 w-3" aria-hidden="true" />
           </button>
@@ -870,6 +870,11 @@ function ExpandedChartWidgetView({
     const formatted = Number.isFinite(rawVal)
       ? formatDisplayValue(rawVal, chart.xFormat)
       : String(props.payload?.value ?? "");
+    const isFirst =
+      typeof props.index === "number" &&
+      typeof props.visibleTicksCount === "number" &&
+      props.visibleTicksCount > 1 &&
+      props.index === 0;
     const isLast =
       typeof props.index === "number" &&
       typeof props.visibleTicksCount === "number" &&
@@ -881,7 +886,7 @@ function ExpandedChartWidgetView({
         y={yNum + 11}
         fill="#71717a"
         fontSize={11}
-        textAnchor={isLast ? "end" : "middle"}
+        textAnchor={isFirst ? "start" : isLast ? "end" : "middle"}
       >
         {formatted}
       </text>
@@ -936,7 +941,7 @@ function ExpandedChartWidgetView({
               <XAxis
                 dataKey="xFormatted"
                 {...commonAxisProps}
-                minTickGap={18}
+                minTickGap={36}
               />
               <YAxis
                 {...commonAxisProps}
@@ -978,6 +983,10 @@ function ExpandedChartWidgetView({
                 domain={[chart.xMin, chart.xMax]}
                 axisLine={{ stroke: "#23232a" }}
                 tickLine={false}
+                minTickGap={36}
+                tickFormatter={(v: number) =>
+                  formatDisplayValue(v, chart.xFormat)
+                }
                 tick={renderNumericXAxisTick}
               />
               <YAxis
@@ -1071,6 +1080,10 @@ function ExpandedChartWidgetView({
                 domain={[chart.xMin, chart.xMax]}
                 axisLine={{ stroke: "#23232a" }}
                 tickLine={false}
+                minTickGap={36}
+                tickFormatter={(v: number) =>
+                  formatDisplayValue(v, chart.xFormat)
+                }
                 tick={renderNumericXAxisTick}
               />
               <YAxis
@@ -1353,7 +1366,7 @@ function BreakdownWidgetView({
               return (
                 <div
                   key={`${item.label}_${idx}`}
-                  className="flex items-center justify-between gap-2 py-2 text-[11.5px] first:pt-0 last:pb-0"
+                  className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5 py-2 text-[11.5px] first:pt-0 last:pb-0"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <span
@@ -1361,9 +1374,11 @@ function BreakdownWidgetView({
                         isDeduction ? "bg-down" : COLOR_BAR_CLASS[item.color]
                       }`}
                     />
-                    <span className="truncate text-zinc-300">{item.label}</span>
+                    <span className="min-w-0 leading-snug text-zinc-300">
+                      {item.label}
+                    </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
+                  <div className="ml-auto flex shrink-0 items-baseline gap-2 font-mono tabular-nums">
                     <span
                       className={
                         isDeduction
@@ -1388,11 +1403,11 @@ function BreakdownWidgetView({
             {summaryRows.map((item, idx) => (
               <div
                 key={`sum_${item.label}_${idx}`}
-                className="flex items-center justify-between gap-2 text-xs font-semibold"
+                className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs font-semibold"
               >
-                <span className="truncate text-zinc-200">{item.label}</span>
+                <span className="min-w-0 leading-snug text-zinc-200">{item.label}</span>
                 <span
-                  className={`shrink-0 font-mono tabular-nums ${
+                  className={`ml-auto shrink-0 font-mono tabular-nums ${
                     item.value > 0
                       ? "text-up"
                       : item.value < 0
@@ -1632,7 +1647,7 @@ function HistoricalBacktestWidgetView({
               tick={{ fill: "#71717a", fontSize: 11 }}
               axisLine={{ stroke: "#23232a" }}
               tickLine={false}
-              minTickGap={24}
+              minTickGap={36}
             />
             <YAxis
               tick={{ fill: "#71717a", fontSize: 11 }}
@@ -3042,7 +3057,7 @@ export function DynamicGenUiRenderer({
 
               {/* Band 2: Hero Visual Row — Payoff Chart (65%) paired with Capital Split (35%) */}
               {primaryHeroChart && pairedBreakdown ? (
-                <div className="grid shrink-0 grid-cols-1 divide-y divide-border border-b border-border @[580px]:grid-cols-[minmax(0,1.75fr)_minmax(215px,1fr)] @[580px]:divide-x @[580px]:divide-y-0">
+                <div className="grid shrink-0 grid-cols-1 divide-y divide-border border-b border-border @[640px]:grid-cols-[minmax(0,1.65fr)_minmax(240px,1fr)] @[640px]:divide-x @[640px]:divide-y-0">
                   <div className="min-w-0">
                     {renderWidget(primaryHeroChart, "hero_chart", 0)}
                   </div>

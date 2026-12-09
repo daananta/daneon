@@ -10,10 +10,10 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Bàn 3 Chiến Lược", "3-Strategy Desk"],
   ["Bàn 3 Chiến Lược · Ngân Sách Lỗ", "3-Strategy Loss-Budget Desk"],
   ["3 Phương án", "3 Options"],
-  ["Phẫu thuật Ví Demo $1K", "Demo $1K Wallet Surgery"],
-  ["Phẫu thuật Ví", "Wallet Surgery"],
-  ["Phẫu thuật toly.sol", "Surgery · toly.sol"],
-  ["Ví Demo $1K", "Demo $1K Wallet"],
+  ["Tái cân bằng Ví Demo $1K", "Rebalance · Demo $1K"],
+  ["Tái cân bằng Ví", "Wallet Rebalance"],
+  ["Tái cân bằng toly.sol", "Rebalance · toly.sol"],
+  ["Ví Demo $1K", "Demo $1K"],
   ["RWA & Phòng vệ Vàng", "RWA & Gold Hedge"],
   ["Phòng vệ RWA", "RWA Hedge"],
   ["Backtest 90 ngày", "90d Backtest"],
@@ -412,9 +412,9 @@ function translateText(text: string, locale: "vi" | "en"): string {
     const exact = VI_TO_EN.get(trimmed);
     if (exact) return exact;
     return trimmed
-      .replace(/^Phẫu thuật\s+Ví Demo \$1K$/i, "Demo $1K Wallet Surgery")
-      .replace(/^Phẫu thuật\s+(.+)$/i, "Surgery · $1")
-      .replace(/^Phẫu thuật Ví\s*·\s*(.+)$/i, "Wallet Surgery · $1")
+      .replace(/^(?:Phẫu thuật|Tái cân bằng)\s+Ví Demo \$1K$/i, "Rebalance · Demo $1K")
+      .replace(/^(?:Phẫu thuật|Tái cân bằng) Ví\s*·\s*(.+)$/i, "Wallet Rebalance · $1")
+      .replace(/^(?:Phẫu thuật|Tái cân bằng)\s+(.+)$/i, "Rebalance · $1")
       // Composable DeFi Chain dynamic templates (VI -> EN)
       .replace(
         /^Chuỗi\s+(\d+)\s+bước\s*\+\s*Khiên\s+vàng\s+PAXG\s+(\d+(?:\.\d+)?)%(.*)$/i,
@@ -682,7 +682,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
         "$1 exact V3 CLMM carry, borrow interest, Health Factor & liquidation simulator"
       )
       .replace(/^Phòng thí nghiệm Vay & Dòng tiền LP\s+([A-Za-z0-9x/]+)$/i, "$1 Borrow + LP Cashflow Lab")
-      .replace(/^Bậc thang DCA & Chốt lời\s+([A-Za-z0-9x/]+)$/i, "$1 DCA & Exit Ladder App")
+      .replace(/^Bậc thang DCA & Chốt lời\s+([A-Za-z0-9x/]+)$/i, "$1 DCA & Exit Ladder")
       .replace(
         /^Mô phỏng dòng tiền CLMM V3, lãi vay, Health Factor & giá thanh lý\s+([A-Za-z0-9x/]+)$/i,
         "$1 exact V3 CLMM carry, borrow interest, Health Factor & liquidation simulator"
@@ -767,11 +767,11 @@ function translateText(text: string, locale: "vi" | "en"): string {
   const exact = EN_TO_VI.get(trimmed);
   if (exact) return exact;
   return trimmed
-    .replace(/^Demo \$1K Wallet Surgery$/i, "Phẫu thuật Ví Demo $1K")
-    .replace(/^Surgery\s*·\s*Demo \$1K Wallet$/i, "Phẫu thuật Ví Demo $1K")
-    .replace(/^Surgery\s*·\s*(.+)$/i, "Phẫu thuật $1")
+    .replace(/^Demo \$1K Wallet (?:Surgery|Rebalance)$/i, "Tái cân bằng Ví Demo $1K")
+    .replace(/^(?:Surgery|Rebalance)\s*·\s*Demo \$1K(?:\s+Wallet)?$/i, "Tái cân bằng Ví Demo $1K")
+    .replace(/^(?:Surgery|Rebalance)\s*·\s*(.+)$/i, "Tái cân bằng $1")
     .replace(/Demo \$1K Wallet/gi, "Ví Demo $1K")
-    .replace(/^Wallet Surgery\s*·\s*(.+)$/i, "Phẫu thuật Ví · $1")
+    .replace(/^Wallet (?:Surgery|Rebalance)\s*·\s*(.+)$/i, "Tái cân bằng Ví · $1")
     // Composable DeFi Chain dynamic templates (EN -> VI)
     .replace(
       /^(\d+)-Step\s+Chain\s*\+\s*(\d+(?:\.\d+)?)%\s+PAXG\s+Gold\s+Shield(.*)$/i,

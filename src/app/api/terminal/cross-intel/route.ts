@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fetchSolanaPools } from "@/lib/coingecko";
+import {
+  comparePoolsActiveFirst,
+  fetchSolanaPools,
+  getCoinGeckoApiConfig,
+} from "@/lib/coingecko";
+import { setBoundedMap } from "@/lib/rate-limit";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type { TerminalCandle } from "@/terminal/types";
 
 export const maxDuration = 60;
@@ -105,28 +111,14 @@ const SYMBOL_ALIAS_MAP: Record<string, string> = {
 };
 
 function getApiConfig() {
-  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
-  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
-
-  if (apiKey && (tier === "pro" || tier === "auto")) {
-    return {
-      isPro: true,
-      onchainBaseUrl: "https://pro-api.coingecko.com/api/v3/onchain",
-      coinsBaseUrl: "https://pro-api.coingecko.com/api/v3",
-      headers: {
-        Accept: "application/json",
-        "x-cg-pro-api-key": apiKey,
-      } as Record<string, string>,
-    };
-  }
-
+  const cfg = getCoinGeckoApiConfig();
   return {
-    isPro: false,
-    onchainBaseUrl: "https://api.geckoterminal.com/api/v2",
-    coinsBaseUrl: "https://api.coingecko.com/api/v3",
-    headers: {
-      Accept: "application/json;version=20230302",
-    } as Record<string, string>,
+    isPro: cfg.tierMode === "pro",
+    tierMode: cfg.tierMode,
+    onchainBaseUrl: cfg.onchainBaseUrl,
+    onchainHeaders: cfg.onchainHeaders,
+    coinsBaseUrl: cfg.coinsBaseUrl,
+    coinsHeaders: cfg.coinsHeaders,
   };
 }
 
@@ -164,7 +156,7 @@ async function fetchOnchain(
     try {
       const json = await fetchJsonTimed(
         `${cfg.onchainBaseUrl}${path}`,
-        cfg.headers,
+        cfg.onchainHeaders,
         timeoutMs
       );
       return { json, source: "coingecko-pro" };
@@ -180,7 +172,7 @@ async function fetchOnchain(
 
   const json = await fetchJsonTimed(
     `${cfg.onchainBaseUrl}${path}`,
-    cfg.headers,
+    cfg.onchainHeaders,
     timeoutMs
   );
   return { json, source: "geckoterminal-public" };
@@ -210,11 +202,11 @@ async function fetchCoinDetail(coinId: string): Promise<RawCoinDetail | null> {
   )}?localization=false&tickers=false&community_data=false&developer_data=false`;
 
   try {
-    if (cfg.isPro) {
+    if (cfg.tierMode === "pro" || cfg.tierMode === "demo") {
       try {
         return (await fetchJsonTimed(
           `${cfg.coinsBaseUrl}${path}`,
-          cfg.headers,
+          cfg.coinsHeaders,
           COIN_TIMEOUT_MS
         )) as RawCoinDetail;
       } catch {
@@ -503,7 +495,7 @@ function aggregateTopWhales(trades: NormalizedTrade[]): {
       avgPriceUsd: Number(avgPriceUsd.toPrecision(6)),
       shareOfBuyFlowPct,
       lastTradeAt: m.lastTradeAt,
-      solscanUrl: `https://solscan.io/account/${m.address}`,
+      solscanUrl: `https://solscan.io/account/${encodeURIComponent(m.address)}`,
     };
   });
 
@@ -715,8 +707,8 @@ async function resolvePoolFromSymbol(symbolInput: string): Promise<{
     return sym === normalized || sym === clean;
   });
   if (exact.length > 0) {
-    // Prefer USDC/SOL quoted highest-volume pool
-    exact.sort((a, b) => b.volume24hUsd - a.volume24hUsd);
+    // Prefer active liquid pools above dead $0-volume / 0-trade pools
+    exact.sort(comparePoolsActiveFirst);
     const pick = exact[0];
     return {
       poolAddress: pick.address,
@@ -1038,14 +1030,14 @@ async function computeCrossIntel(params: {
 
   const finalSymbol = (baseSymbol || "SOL").replace(/^\$+/, "") || "SOL";
   const finalMint = baseMint || SOL_MINT;
-  const geckoTerminalUrl = `https://www.geckoterminal.com/solana/pools/${poolAddress}`;
+  const geckoTerminalUrl = `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(poolAddress)}`;
   const canonicalCoinId =
     coingeckoCoinId === "wrapped-solana" ? "solana" : coingeckoCoinId;
   const links: CrossTabIntelResponse["links"] = {
     xLiveUrl: `https://x.com/search?q=${encodeURIComponent(
       `$${finalSymbol} solana`
     )}&f=live`,
-    solscanTokenUrl: `https://solscan.io/token/${finalMint}`,
+    solscanTokenUrl: `https://solscan.io/token/${encodeURIComponent(finalMint)}`,
     geckoTerminalUrl,
     coingeckoUrl: canonicalCoinId
       ? `https://www.coingecko.com/en/coins/${encodeURIComponent(canonicalCoinId)}`
@@ -1111,6 +1103,24 @@ export async function GET(request: NextRequest) {
       { status: 400 }
     );
   }
+  if (poolParam && !isValidSolanaPubkey(poolParam)) {
+    return NextResponse.json(
+      { error: "pool query parameter must be a valid Solana address" },
+      { status: 400 }
+    );
+  }
+  if (mintParam && !isValidSolanaPubkey(mintParam)) {
+    return NextResponse.json(
+      { error: "mint query parameter must be a valid Solana address" },
+      { status: 400 }
+    );
+  }
+  if (symbolParam.length > 24) {
+    return NextResponse.json(
+      { error: "symbol query parameter must be at most 24 characters" },
+      { status: 400 }
+    );
+  }
 
   const cacheKey = `${poolParam}::${mintParam}::${symbolParam.toUpperCase()}`;
   const cached = crossIntelCache.get(cacheKey);
@@ -1128,7 +1138,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const data = await promise;
-    crossIntelCache.set(cacheKey, {
+    setBoundedMap(crossIntelCache, cacheKey, {
       data,
       expiresAt: Date.now() + CACHE_TTL_MS,
     });

@@ -143,7 +143,7 @@ class WorkbenchErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.handleRecover}
-              className="inline-flex h-8 items-center justify-center rounded-[var(--radius-control)] bg-zinc-100 px-4 text-xs font-semibold text-zinc-950 transition hover:bg-white"
+              className="inline-flex h-8 items-center justify-center rounded-[var(--radius-control)] bg-[#f4f4f5] px-4 text-xs font-semibold text-[#09090b] transition hover:bg-[#ffffff]"
             >
               {this.props.resetLabel}
             </button>
@@ -171,9 +171,16 @@ async function fetchPoolsPreset(
   }
   const data = (await res.json()) as {
     pools?: SolanaPool[];
+    source?: string;
     apiMode?: { hasKey?: boolean; label?: string };
   };
-  if (data.apiMode) {
+  if (data.source === "fallback") {
+    useWorkbenchStore
+      .getState()
+      .setCoingeckoModeLabel(
+        "Offline snapshot" as unknown as "CoinGecko API"
+      );
+  } else if (data.apiMode) {
     useWorkbenchStore
       .getState()
       .setCoingeckoModeLabel(
@@ -244,6 +251,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     (s) => s.requestSwapAmountPrefill
   );
   const setTradingMode = useWorkbenchStore((s) => s.setTradingMode);
+  const coingeckoModeLabel = useWorkbenchStore((s) => s.coingeckoModeLabel);
+  const isFallbackPools = String(coingeckoModeLabel) === "Offline snapshot";
   const hydrated = useWorkbenchStore((s) => s.hydrated);
   const hydrateFromStorage = useWorkbenchStore((s) => s.hydrateFromStorage);
 
@@ -1252,6 +1261,14 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
       if (cmd.kind === "load") {
         const query = cmd.name.trim().toLowerCase();
+        if (!query) {
+          const err = t(
+            "Nhập tên workspace sau lệnh /load (vd: /load ChienLuocSOL).",
+            "Enter a workspace name after /load (e.g. /load ChienLuocSOL)."
+          );
+          toast.error(err);
+          return err;
+        }
         const list = useWorkbenchStore.getState().savedWorkspaces;
         const match =
           list.find((w) => w.name.toLowerCase() === query) ??
@@ -1566,8 +1583,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
   const executeQuickAskSlashItem = useCallback(
     (item: (typeof SLASH_COMMAND_CATALOG)[number]) => {
-      if (item.command === "/save") {
-        setQuickAskInput("/save ");
+      if (item.command === "/save" || item.command === "/load") {
+        setQuickAskInput(`${item.command} `);
         setQuickAskFocused(true);
         return;
       }
@@ -2113,7 +2130,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               disabled={!quickAskInput.trim() || aiRunning}
               title={t("Gửi (Enter)", "Submit (Enter)")}
               aria-label={t("Gửi", "Submit")}
-              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] bg-zinc-100 text-zinc-950 transition hover:bg-white disabled:bg-surface-3 disabled:text-zinc-500"
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] bg-[#f4f4f5] text-[#09090b] transition hover:bg-[#ffffff] disabled:bg-surface-3 disabled:text-zinc-500"
             >
               {aiRunning ? (
                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -2295,7 +2312,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               aria-label={t("Bật/tắt Trợ lý", "Toggle Assistant")}
               className={`relative inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[11.5px] font-medium transition ${
                 rightOpen
-                  ? "border-zinc-100 bg-zinc-100 text-zinc-950 hover:bg-white"
+                  ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b] hover:bg-[#ffffff]"
                   : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
               }`}
             >
@@ -2421,8 +2438,23 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         <div className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden="true"
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-up"
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              isFallbackPools ? "bg-amber-400" : "bg-up"
+            }`}
           />
+          {isFallbackPools && (
+            <span
+              data-testid="workbench-fallback-badge"
+              className="shrink-0 font-mono text-[10.5px] font-medium text-amber-300"
+            >
+              {t("Dữ liệu dự phòng", "Offline snapshot")}
+            </span>
+          )}
+          {isFallbackPools && (
+            <span aria-hidden="true" className="text-zinc-600">
+              ·
+            </span>
+          )}
           <a
             href="https://www.coingecko.com/en/api"
             target="_blank"

@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fetchSolanaPools } from "@/lib/coingecko";
+import {
+  comparePoolsActiveFirst,
+  fetchSolanaPools,
+  getCoinGeckoApiConfig,
+} from "@/lib/coingecko";
+import { setBoundedMap } from "@/lib/rate-limit";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
 import type { TerminalCandle } from "@/terminal/types";
@@ -125,28 +130,14 @@ function computeRsi14(closes: number[]): number | null {
 }
 
 function getApiConfig() {
-  const apiKey = process.env.COINGECKO_API_KEY?.trim() || "";
-  const tier = (process.env.COINGECKO_API_TIER || "auto").toLowerCase();
-
-  if (apiKey && (tier === "pro" || tier === "auto")) {
-    return {
-      isPro: true,
-      onchainBaseUrl: "https://pro-api.coingecko.com/api/v3/onchain",
-      coinsBaseUrl: "https://pro-api.coingecko.com/api/v3",
-      headers: {
-        Accept: "application/json",
-        "x-cg-pro-api-key": apiKey,
-      } as Record<string, string>,
-    };
-  }
-
+  const cfg = getCoinGeckoApiConfig();
   return {
-    isPro: false,
-    onchainBaseUrl: "https://api.geckoterminal.com/api/v2",
-    coinsBaseUrl: "https://api.coingecko.com/api/v3",
-    headers: {
-      Accept: "application/json;version=20230302",
-    } as Record<string, string>,
+    isPro: cfg.tierMode === "pro",
+    tierMode: cfg.tierMode,
+    onchainBaseUrl: cfg.onchainBaseUrl,
+    onchainHeaders: cfg.onchainHeaders,
+    coinsBaseUrl: cfg.coinsBaseUrl,
+    coinsHeaders: cfg.coinsHeaders,
   };
 }
 
@@ -185,7 +176,7 @@ async function fetchOhlcv15m(
       try {
         json = await fetchJsonTimed(
           `${cfg.onchainBaseUrl}${path}`,
-          cfg.headers,
+          cfg.onchainHeaders,
           OHLCV_TIMEOUT_MS
         );
       } catch {
@@ -198,7 +189,7 @@ async function fetchOhlcv15m(
     } else {
       json = await fetchJsonTimed(
         `${cfg.onchainBaseUrl}${path}`,
-        cfg.headers,
+        cfg.onchainHeaders,
         OHLCV_TIMEOUT_MS
       );
     }
@@ -257,17 +248,29 @@ async function fetchCategoryTopSymbols(category: string): Promise<string[]> {
     category
   )}&order=volume_desc&per_page=15&page=1`;
   try {
-    const json = cfg.isPro
-      ? await fetchJsonTimed(
+    let json: unknown;
+    if (cfg.tierMode === "pro" || cfg.tierMode === "demo") {
+      try {
+        json = await fetchJsonTimed(
           `${cfg.coinsBaseUrl}${path}`,
-          cfg.headers,
+          cfg.coinsHeaders,
           CATEGORY_TIMEOUT_MS
-        )
-      : await fetchJsonTimed(
+        );
+      } catch {
+        // Fall back cleanly to public CoinGecko v3 when Pro/Demo fails or rate-limits
+        json = await fetchJsonTimed(
           `https://api.coingecko.com/api/v3${path}`,
           { Accept: "application/json" },
           CATEGORY_TIMEOUT_MS
         );
+      }
+    } else {
+      json = await fetchJsonTimed(
+        `https://api.coingecko.com/api/v3${path}`,
+        { Accept: "application/json" },
+        CATEGORY_TIMEOUT_MS
+      );
+    }
     if (!Array.isArray(json)) return [];
     return (json as Array<{ symbol?: string }>)
       .map((item) => (item?.symbol || "").trim().toUpperCase())
@@ -311,8 +314,13 @@ async function resolvePoolForSymbol(rawSym: string): Promise<SolanaPool | null> 
   );
 
   if (exactMatches.length > 0) {
-    // Prefer USDC/SOL quoted pool with top liquidity/volume
+    // Prefer active liquid pools above $0-volume/0-trade pools, then USDC/SOL quote
     exactMatches.sort((a, b) => {
+      const aActive =
+        a.volume24hUsd > 0 && (a.buys24h || 0) + (a.sells24h || 0) > 0 ? 1 : 0;
+      const bActive =
+        b.volume24hUsd > 0 && (b.buys24h || 0) + (b.sells24h || 0) > 0 ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
       const aPreferred =
         a.quoteSymbol.toUpperCase() === "USDC" ||
         a.quoteSymbol.toUpperCase() === "SOL"
@@ -324,7 +332,7 @@ async function resolvePoolForSymbol(rawSym: string): Promise<SolanaPool | null> 
           ? 1
           : 0;
       if (aPreferred !== bPreferred) return bPreferred - aPreferred;
-      return b.volume24hUsd - a.volume24hUsd;
+      return comparePoolsActiveFirst(a, b);
     });
     return exactMatches[0];
   }
@@ -413,7 +421,7 @@ async function resolveRwaPools(): Promise<SolanaPool[]> {
   const cleanQuotes = new Set(["USDC", "USDT", "SOL", "WSOL", "USDG", "PYUSD"]);
   const merged = [...basePools, ...extras]
     .filter((p) => cleanQuotes.has(p.quoteSymbol.trim().toUpperCase()))
-    .sort((a, b) => b.volume24hUsd - a.volume24hUsd);
+    .sort(comparePoolsActiveFirst);
 
   // Ensure flagship tokenized gold (PAXG) is always represented alongside top tokenized equities
   const topPaxg = merged.find((p) => p.baseSymbol.toUpperCase() === "PAXG");
@@ -462,7 +470,7 @@ async function fetchTokenMetaLight(mint: string): Promise<{
       try {
         json = await fetchJsonTimed(
           `${cfg.onchainBaseUrl}${path}`,
-          cfg.headers,
+          cfg.onchainHeaders,
           OHLCV_TIMEOUT_MS
         );
       } catch {
@@ -475,7 +483,7 @@ async function fetchTokenMetaLight(mint: string): Promise<{
     } else {
       json = await fetchJsonTimed(
         `${cfg.onchainBaseUrl}${path}`,
-        cfg.headers,
+        cfg.onchainHeaders,
         OHLCV_TIMEOUT_MS
       );
     }
@@ -554,7 +562,7 @@ async function enrichPoolForCompare(pool: SolanaPool): Promise<MultiCompareItem>
         ? `https://www.coingecko.com/en/coins/${encodeURIComponent(canonicalCoinId)}`
         : pool.geckoTerminalUrl,
       geckoTerminalUrl: pool.geckoTerminalUrl,
-      solscanUrl: `https://solscan.io/token/${pool.baseMint}`,
+      solscanUrl: `https://solscan.io/token/${encodeURIComponent(pool.baseMint)}`,
     },
   };
 }
@@ -641,7 +649,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const data = await promise;
-    compareCache.set(cacheKey, {
+    setBoundedMap(compareCache, cacheKey, {
       data,
       expiresAt: Date.now() + CACHE_TTL_MS,
     });

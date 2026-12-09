@@ -424,7 +424,7 @@ export function WalletConnectPopover({
                 <button
                   type="submit"
                   disabled={loading || addressInput.trim().length === 0}
-                  className="h-8 shrink-0 rounded-[var(--radius-control)] bg-zinc-100 px-3 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:bg-surface-3 disabled:text-zinc-500"
+                  className="h-8 shrink-0 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3 text-xs font-semibold text-[#09090b] transition hover:bg-[#ffffff] disabled:bg-surface-3 disabled:text-zinc-500"
                 >
                   {t("Xem", "Watch")}
                 </button>
@@ -462,7 +462,7 @@ export function WalletConnectPopover({
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-300" aria-hidden="true" />
                 <span>
                   {t(
-                    `Đang tải số dư (${coingeckoModeLabel})...`,
+                    `Đang tải số dư (${String(coingeckoModeLabel) === "Offline snapshot" ? "Dữ liệu dự phòng" : coingeckoModeLabel})...`,
                     `Loading balances (${coingeckoModeLabel})...`
                   )}
                 </span>
@@ -587,7 +587,7 @@ export function WalletConnectPopover({
                   type="button"
                   data-testid="wallet-surgery-live-btn"
                   onClick={handleSimulateClick}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3 py-2 text-xs font-semibold text-[#09090b] transition hover:bg-[#ffffff]"
                 >
                   <span>{t("Kiểm tra & tái cân bằng", "Review & Rebalance")}</span>
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

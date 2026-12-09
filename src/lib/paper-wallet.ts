@@ -101,6 +101,14 @@ function roundUsd(value: number): number {
   return Number(value.toFixed(4));
 }
 
+function roundCostBasisUsd(value: number): number {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  if (Math.abs(value) < 0.01) {
+    return Number(value.toPrecision(6));
+  }
+  return roundUsd(value);
+}
+
 function roundQty(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Number(value.toFixed(8));
@@ -309,7 +317,9 @@ export function executePaperBuy(
 
   const existing = state.positions[mint];
   const nextAmount = roundQty((existing?.amount ?? 0) + tokenQty);
-  const nextCostBasisUsd = roundUsd((existing?.costBasisUsd ?? 0) + actualSpent);
+  const nextCostBasisUsd = roundCostBasisUsd(
+    (existing?.costBasisUsd ?? 0) + actualSpent,
+  );
   const nextAvgEntryPriceUsd =
     nextAmount > 0 ? nextCostBasisUsd / nextAmount : effectivePriceUsd;
 
@@ -413,7 +423,9 @@ export function executePaperSell(
     nextPositions[mint] = {
       ...existing,
       amount: remainingAmount,
-      costBasisUsd: roundUsd(Math.max(0, existing.costBasisUsd - soldCostBasis)),
+      costBasisUsd: roundCostBasisUsd(
+        Math.max(0, existing.costBasisUsd - soldCostBasis),
+      ),
       lastPriceUsd: effectivePriceUsd,
       updatedAt: timestamp,
     };

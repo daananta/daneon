@@ -2190,7 +2190,7 @@ export function ExecutionPipelineRunner({
   return (
     <div
       data-testid="execution-flow-panel"
-      className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
+      className="@container flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
     >
       {/* Standalone Top Header Bar (omitted when embedded inside GenUiPanel Stage 2) */}
       {!embedded && (
@@ -2250,7 +2250,7 @@ export function ExecutionPipelineRunner({
                 onClick={() => setExecMode("step-by-step")}
                 className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
                   execMode === "step-by-step"
-                    ? "bg-zinc-100 font-semibold text-zinc-950"
+                    ? "bg-[#f4f4f5] font-semibold text-[#09090b]"
                     : "text-zinc-400 hover:text-zinc-100"
                 }`}
               >
@@ -2264,7 +2264,7 @@ export function ExecutionPipelineRunner({
                 onClick={() => setExecMode("batch")}
                 className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
                   execMode === "batch"
-                    ? "bg-zinc-100 font-semibold text-zinc-950"
+                    ? "bg-[#f4f4f5] font-semibold text-[#09090b]"
                     : "text-zinc-400 hover:text-zinc-100"
                 }`}
               >
@@ -2322,7 +2322,7 @@ export function ExecutionPipelineRunner({
                 className={`nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                   allStepsExecuted
                     ? "border border-up/35 bg-up/10 text-up disabled:opacity-85"
-                    : "bg-zinc-100 text-zinc-950 hover:bg-white disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-45 disabled:hover:bg-surface-1/60"
+                    : "bg-[#f4f4f5] text-[#09090b] hover:bg-[#ffffff] disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-45 disabled:hover:bg-surface-1/60"
                 }`}
               >
                 {runAllBusy ? (
@@ -2435,7 +2435,7 @@ export function ExecutionPipelineRunner({
                   }
                 );
               }}
-              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-zinc-100 px-2 text-[11px] font-semibold text-zinc-950 transition-colors hover:bg-white"
+              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[#f4f4f5] px-2 text-[11px] font-semibold text-[#09090b] transition-colors hover:bg-[#ffffff]"
             >
               <PlusCircle className="h-3 w-3" aria-hidden="true" />
               <span>
@@ -2735,7 +2735,7 @@ export function ExecutionPipelineRunner({
               return t("Cập nhật", "Update");
             }
             if (isAuditStep) {
-              return t("Kiểm toán", "Run Audit");
+              return t("Kiểm tra", "Verify");
             }
             if (isNativeRealSwapStep) {
               return canSignSwap
@@ -2831,9 +2831,9 @@ export function ExecutionPipelineRunner({
               : state.status === "blocked" || state.status === "error"
                 ? "border-down/50 bg-down/12 text-down"
                 : isRunning
-                  ? "border-zinc-300 bg-zinc-100 text-zinc-950"
+                  ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b]"
                   : isActiveNext
-                    ? "border-zinc-300 bg-zinc-100 text-zinc-950"
+                    ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b]"
                     : "border-border bg-surface-2 text-zinc-500";
 
           const cardSurfaceClass =
@@ -2849,7 +2849,7 @@ export function ExecutionPipelineRunner({
             state.status === "executed"
               ? "border border-up/35 bg-up/10 font-medium text-up hover:bg-up/20"
               : isActiveNext
-                ? "bg-zinc-100 font-semibold text-zinc-950 hover:bg-white"
+                ? "bg-[#f4f4f5] font-semibold text-[#09090b] hover:bg-[#ffffff]"
                 : "border border-zinc-700 bg-surface-2 font-medium text-zinc-200 hover:border-zinc-500 hover:bg-surface-3 hover:text-zinc-50";
 
           const nextEntry = !isLastStep ? resolvedSteps[stepIdx + 1] : null;
@@ -2906,7 +2906,7 @@ export function ExecutionPipelineRunner({
                   className={`min-w-0 flex-1 rounded-[var(--radius-panel)] border px-3 py-2.5 transition-all ${cardSurfaceClass}`}
                 >
                   {/* Row 1: Action Title, Badges & Subtitle | Right Scan Metric */}
-                  <div className="flex flex-wrap items-start justify-between gap-2.5">
+                  <div className="flex flex-col gap-1.5 @[600px]:flex-row @[600px]:items-start @[600px]:justify-between @[600px]:gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                         <h3 className="text-[13px] font-semibold text-zinc-100">
@@ -2924,8 +2924,8 @@ export function ExecutionPipelineRunner({
                     </div>
 
                     {/* Right Scan Metric: Audit / Dual-Leg Borrow / 2-Asset LP / Token-Native / Swap */}
-                    <div className="min-w-0 max-w-full text-right font-mono tabular-nums">
-                      <div className="flex flex-wrap items-baseline justify-end gap-x-1.5 gap-y-0.5 text-xs font-semibold text-zinc-100">
+                    <div className="min-w-0 max-w-full text-left font-mono tabular-nums @[600px]:shrink-0 @[600px]:text-right">
+                      <div className="flex flex-wrap items-baseline justify-start gap-x-1.5 gap-y-0.5 text-xs font-semibold text-zinc-100 @[600px]:justify-end">
                         {isAuditStep ? (
                           <span className="text-zinc-200">
                             {t("Kiểm tra Mint & Pool", "Mint & Pool Audit")} ·{" "}
