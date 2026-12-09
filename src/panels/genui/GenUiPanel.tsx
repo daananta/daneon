@@ -30,6 +30,7 @@ import {
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
+import { findLatestStrategyRunForNode } from "@/lib/strategy-runs";
 import type { SolanaPool } from "@/lib/types";
 import { ExecutionPipelineRunner } from "@/panels/execution/ExecutionFlowPanel";
 import { useWorkbenchStore } from "@/store/workbenchStore";
@@ -327,26 +328,30 @@ export function GenUiPanel({
     });
   }, [effectiveSpec, localizedTitle, values, livePool, flowConfig, isVi]);
 
-  const nodeId = node?.id;
+  const nodeId = node?.id ?? flowConfig.sourceGenUiNodeId;
+  const liveStepIds = useMemo(
+    () => liveStepsPreview.map((entry) => entry.step.id),
+    [liveStepsPreview]
+  );
   const latestLinkedRun = useMemo(() => {
     if (!nodeId) return null;
-    return (
-      strategyRuns.find(
-        (r) =>
-          r.sourceGenUiNodeId === nodeId &&
-          r.status !== "closed" &&
-          r.baseSymbol.toUpperCase() === flowConfig.baseSymbol.toUpperCase() &&
-          r.steps.length === liveStepsPreview.length
-      ) ?? null
-    );
-  }, [nodeId, strategyRuns, flowConfig.baseSymbol, liveStepsPreview.length]);
+    return findLatestStrategyRunForNode(strategyRuns, {
+      nodeId,
+      stepIds: liveStepIds,
+    });
+  }, [nodeId, strategyRuns, liveStepIds]);
 
   const latestRunDoneSteps = latestLinkedRun
     ? latestLinkedRun.steps.filter((s) => s.state === "executed").length
     : 0;
   const totalFlowSteps = liveStepsPreview.length;
+  const latestRunTotalSteps = latestLinkedRun
+    ? latestLinkedRun.steps.length
+    : totalFlowSteps;
   const allPipelineStepsDone = Boolean(
-    latestLinkedRun && totalFlowSteps > 0 && latestRunDoneSteps >= totalFlowSteps
+    latestLinkedRun &&
+      latestRunTotalSteps > 0 &&
+      latestRunDoneSteps >= latestRunTotalSteps
   );
   const isConnectorActive =
     activeStage === "execute" || latestRunDoneSteps > 0;

@@ -2216,7 +2216,7 @@ export function TradingViewChart({
           {loadingOlder && (
             <div
               data-testid="chart-loading-older"
-              className="pointer-events-none absolute top-9 left-3 z-10 inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2/95 px-2 py-0.5 text-[11px] text-zinc-300 shadow"
+              className="pointer-events-none absolute bottom-8 left-3 z-10 inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2/95 px-2 py-0.5 text-[11px] text-zinc-300 shadow"
             >
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
               <span>{t("Đang tải lịch sử cũ hơn...", "Loading older history...")}</span>

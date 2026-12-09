@@ -12,6 +12,7 @@ import {
   Eye,
   Loader2,
   LogOut,
+  PieChart,
   Search,
   Wallet,
   X,
@@ -41,12 +42,33 @@ export interface ConnectedWalletState {
   portfolio: SolanaWalletPortfolio | null;
 }
 
+function formatHeaderUsdCompact(value: number): string {
+  if (!Number.isFinite(value)) return "$0";
+  const clean = Math.abs(value) < 0.005 ? 0 : value;
+  const abs = Math.abs(clean);
+  const sign = clean < 0 ? "-" : "";
+  if (abs >= 1_000_000_000) {
+    const scaled = abs / 1_000_000_000;
+    return `${sign}$${scaled >= 10 ? Math.round(scaled) : Number(scaled.toFixed(1))}B`;
+  }
+  if (abs >= 1_000_000) {
+    const scaled = abs / 1_000_000;
+    return `${sign}$${scaled >= 10 ? Math.round(scaled) : Number(scaled.toFixed(1))}M`;
+  }
+  if (abs >= 1_000) {
+    const scaled = abs / 1_000;
+    return `${sign}$${scaled >= 10 ? Math.round(scaled) : Number(scaled.toFixed(1))}K`;
+  }
+  return `${sign}$${Math.round(abs)}`;
+}
+
 interface WalletConnectPopoverProps {
   wallet: ConnectedWalletState | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onWalletChange: (next: ConnectedWalletState | null) => void;
   onSimulateWallet: (prompt: string) => void;
+  onOpenPortfolio?: () => void;
   externalInspectAddress?: { address: string; seq: number } | null;
 }
 
@@ -56,6 +78,7 @@ export function WalletConnectPopover({
   onOpenChange,
   onWalletChange,
   onSimulateWallet,
+  onOpenPortfolio,
   externalInspectAddress,
 }: WalletConnectPopoverProps) {
   const { locale, t } = useLanguage();
@@ -305,38 +328,31 @@ export function WalletConnectPopover({
           title={
             wallet?.mode === "watch"
               ? t(
-                  "Địa chỉ theo dõi (chỉ xem) — lệnh Hoán đổi thực hiện trên tài khoản Demo",
-                  "Read-only watch address — Swap orders execute on your Demo account"
+                  "Ví theo dõi (chỉ xem) · Giao dịch thực thi trên Demo",
+                  "Watch-only wallet · Trades execute on Demo"
                 )
               : wallet?.mode === "connected"
                 ? t("Ví Solana đã kết nối", "Connected Solana wallet")
                 : t("Kết nối ví Solana hoặc theo dõi địa chỉ", "Connect a Solana wallet or watch an address")
           }
-          className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[11.5px] font-medium transition ${
+          className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-[11.5px] font-medium transition ${
             wallet?.mode === "connected"
               ? "border-zinc-700 bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
               : wallet?.mode === "watch"
-                ? "border-border bg-surface-1 text-zinc-300 hover:border-border-focus hover:bg-surface-2 hover:text-zinc-100"
+                ? "border-border bg-surface-0 text-zinc-400 hover:border-border-focus hover:bg-surface-2 hover:text-zinc-200"
                 : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
           }`}
         >
           {wallet ? (
             wallet.mode === "watch" ? (
               <>
-                <Eye className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
-                <span
-                  data-testid="wallet-watch-only-badge"
-                  className="text-[11px] font-medium text-zinc-400"
-                >
-                  {t("Theo dõi", "Watch")}
-                </span>
-                <span className="text-zinc-600" aria-hidden="true">·</span>
-                <span className="font-mono text-[11px] tabular-nums text-zinc-200">
+                <Eye className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                <span className="font-mono text-[11px] tabular-nums text-zinc-300">
                   {shortenSolanaAddress(wallet.address)}
                 </span>
                 {portfolio && (
                   <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
-                    · {formatUsdCompact(portfolio.totalValueUsd)}
+                    · {formatHeaderUsdCompact(portfolio.totalValueUsd)}
                   </span>
                 )}
                 <ChevronDown className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
@@ -349,7 +365,7 @@ export function WalletConnectPopover({
                 </span>
                 {portfolio && (
                   <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
-                    · {formatUsdCompact(portfolio.totalValueUsd)}
+                    · {formatHeaderUsdCompact(portfolio.totalValueUsd)}
                   </span>
                 )}
                 <ChevronDown className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
@@ -379,9 +395,25 @@ export function WalletConnectPopover({
         >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-border bg-surface-1 px-3.5 py-2.5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
-              <Wallet className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-              <span>{t("Kết nối ví", "Connect Wallet")}</span>
+            <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-zinc-100">
+              {wallet?.mode === "watch" ? (
+                <Eye className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+              ) : (
+                <Wallet className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+              )}
+              <span className="truncate">
+                {wallet?.mode === "watch"
+                  ? t("Ví theo dõi", "Watched Wallet")
+                  : t("Kết nối ví", "Connect Wallet")}
+              </span>
+              {wallet?.mode === "watch" && (
+                <span
+                  data-testid="wallet-watch-only-badge"
+                  className="shrink-0 rounded-[3px] border border-zinc-600/80 bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300"
+                >
+                  {t("Theo dõi", "Watch-only")}
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -619,18 +651,58 @@ export function WalletConnectPopover({
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  data-testid="wallet-surgery-live-btn"
-                  onClick={handleSimulateClick}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3 py-2 text-xs font-semibold text-[#09090b] transition hover:bg-[#ffffff]"
-                >
-                  <span>{t("Kiểm tra & tái cân bằng", "Review & Rebalance")}</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
+                <div className="flex flex-col gap-1.5 pt-0.5">
+                  {onOpenPortfolio && (
+                    <button
+                      type="button"
+                      data-testid="wallet-open-portfolio-btn"
+                      onClick={() => {
+                        onOpenChange(false);
+                        onOpenPortfolio();
+                      }}
+                      className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3 text-xs font-semibold text-[#09090b] transition hover:bg-[#ffffff]"
+                    >
+                      <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("Mở Danh mục", "Open Portfolio")}</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="wallet-surgery-live-btn"
+                    onClick={handleSimulateClick}
+                    className={`inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs transition ${
+                      onOpenPortfolio
+                        ? "border border-border bg-surface-1 font-medium text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
+                        : "bg-[#f4f4f5] font-semibold text-[#09090b] hover:bg-[#ffffff]"
+                    }`}
+                  >
+                    <span>{t("Kiểm tra & tái cân bằng", "Review & Rebalance")}</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               </section>
             )}
           </div>
+
+          {!wallet && onOpenPortfolio && (
+            <div className="border-t border-border bg-surface-1/70 px-3 py-2">
+              <button
+                type="button"
+                data-testid="wallet-open-portfolio-btn"
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenPortfolio();
+                }}
+                className="inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 text-[11.5px] font-medium text-zinc-200 transition hover:border-border-focus hover:bg-surface-3 hover:text-white"
+              >
+                <PieChart className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                <span>{t("Mở Danh mục", "Open Portfolio")}</span>
+                <ArrowRight className="h-3 w-3 text-zinc-400" aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

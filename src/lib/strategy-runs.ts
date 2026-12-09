@@ -302,3 +302,197 @@ export function computeStrategyRunLiveStatus(
     rangeState,
   };
 }
+
+export interface StrategyStepSyncDescriptor {
+  stepId: string;
+  stepNumber: number;
+  protocol: ExecutionProtocol;
+  titleVi: string;
+  titleEn: string;
+  amountUsd: number;
+  inputSymbol: string;
+  outputSymbol: string;
+  rangePct?: number;
+}
+
+export interface StrategyStepUpdatePatch {
+  state: StrategyStepExecState;
+  amountUsd?: number;
+  slot?: number | null;
+  unitsConsumed?: number | null;
+  outAmountUi?: number | null;
+  priceImpactPct?: number | null;
+  txSignature?: string;
+  summaryVi?: string;
+  summaryEn?: string;
+}
+
+/**
+ * Matches the freshest non-closed StrategyRunRecord for a GenUI node, resilient
+ * to DEX renames, step edits, or multiple runs in store order.
+ */
+export function findLatestStrategyRunForNode(
+  runs: ReadonlyArray<StrategyRunRecord>,
+  params: {
+    nodeId?: string;
+    stepIds?: ReadonlyArray<string>;
+  }
+): StrategyRunRecord | null {
+  const { nodeId, stepIds } = params;
+  if (!nodeId) return null;
+
+  const candidates = runs.filter(
+    (r) =>
+      r.sourceGenUiNodeId === nodeId &&
+      r.status !== "closed" &&
+      r.steps.length > 0
+  );
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0];
+
+  const stepIdSet = stepIds && stepIds.length > 0 ? new Set(stepIds) : null;
+  const parseTs = (iso: string): number => {
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const overlapCount = (run: StrategyRunRecord): number => {
+    if (!stepIdSet) return 0;
+    let count = 0;
+    for (const s of run.steps) {
+      if (stepIdSet.has(s.stepId)) count += 1;
+    }
+    return count;
+  };
+
+  let best = candidates[0];
+  let bestTs = parseTs(best.updatedAt);
+  let bestOverlap = overlapCount(best);
+
+  for (let i = 1; i < candidates.length; i += 1) {
+    const cur = candidates[i];
+    const curTs = parseTs(cur.updatedAt);
+    const curOverlap = overlapCount(cur);
+    if (
+      curTs > bestTs ||
+      (curTs === bestTs && curOverlap > bestOverlap)
+    ) {
+      best = cur;
+      bestTs = curTs;
+      bestOverlap = curOverlap;
+    }
+  }
+  return best;
+}
+
+/**
+ * Applies a single step execution update onto a StrategyRunRecord while preserving
+ * all previously executed steps and optionally reconciling active step metadata
+ * (e.g. after DEX rename or step edits).
+ */
+export function applyStepUpdateToStrategyRun(
+  run: StrategyRunRecord,
+  stepId: string,
+  patch: StrategyStepUpdatePatch,
+  options?: {
+    executionMode?: StrategyRunMode;
+    syncSteps?: ReadonlyArray<StrategyStepSyncDescriptor>;
+    titleVi?: string;
+    titleEn?: string;
+    nowIso?: string;
+  }
+): StrategyRunRecord {
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const existingById = new Map(run.steps.map((s) => [s.stepId, s]));
+
+  const baseSteps: StrategyStepExecutionRecord[] =
+    options?.syncSteps && options.syncSteps.length > 0
+      ? options.syncSteps.map((desc) => {
+          const prev = existingById.get(desc.stepId);
+          if (prev) {
+            return {
+              ...prev,
+              stepNumber: desc.stepNumber,
+              protocol: desc.protocol,
+              titleVi: desc.titleVi,
+              titleEn: desc.titleEn,
+              inputSymbol: desc.inputSymbol,
+              outputSymbol: desc.outputSymbol,
+              ...(desc.rangePct !== undefined ? { rangePct: desc.rangePct } : {}),
+            };
+          }
+          return {
+            stepId: desc.stepId,
+            stepNumber: desc.stepNumber,
+            protocol: desc.protocol,
+            titleVi: desc.titleVi,
+            titleEn: desc.titleEn,
+            amountUsd: Number(desc.amountUsd.toFixed(2)),
+            inputSymbol: desc.inputSymbol,
+            outputSymbol: desc.outputSymbol,
+            ...(desc.rangePct !== undefined ? { rangePct: desc.rangePct } : {}),
+            state: "pending",
+            updatedAt: nowIso,
+          };
+        })
+      : run.steps;
+
+  const nextSteps = baseSteps.map((s) => {
+    if (s.stepId !== stepId) return s;
+    return {
+      ...s,
+      ...(typeof patch.amountUsd === "number"
+        ? { amountUsd: Number(patch.amountUsd.toFixed(2)) }
+        : {}),
+      state: patch.state,
+      ...(patch.slot !== undefined ? { slot: patch.slot } : {}),
+      ...(patch.unitsConsumed !== undefined
+        ? { unitsConsumed: patch.unitsConsumed }
+        : {}),
+      ...(patch.outAmountUi !== undefined ? { outAmountUi: patch.outAmountUi } : {}),
+      ...(patch.priceImpactPct !== undefined
+        ? { priceImpactPct: patch.priceImpactPct }
+        : {}),
+      ...(patch.txSignature ? { txSignature: patch.txSignature } : {}),
+      ...(patch.summaryVi ? { summaryVi: patch.summaryVi } : {}),
+      ...(patch.summaryEn ? { summaryEn: patch.summaryEn } : {}),
+      updatedAt: nowIso,
+    };
+  });
+
+  return {
+    ...run,
+    ...(options?.titleVi ? { titleVi: options.titleVi } : {}),
+    ...(options?.titleEn ? { titleEn: options.titleEn } : {}),
+    executionMode: options?.executionMode ?? run.executionMode,
+    steps: nextSteps,
+    status: deriveStrategyRunStatus(nextSteps, run.status),
+    updatedAt: nowIso,
+  };
+}
+
+/**
+ * Resets all step execution states on a StrategyRunRecord back to "pending".
+ */
+export function resetStrategyRunSteps(
+  run: StrategyRunRecord,
+  nowIso = new Date().toISOString()
+): StrategyRunRecord {
+  return {
+    ...run,
+    status: "in_progress",
+    steps: run.steps.map((s) => ({
+      stepId: s.stepId,
+      stepNumber: s.stepNumber,
+      protocol: s.protocol,
+      titleVi: s.titleVi,
+      titleEn: s.titleEn,
+      amountUsd: s.amountUsd,
+      inputSymbol: s.inputSymbol,
+      outputSymbol: s.outputSymbol,
+      ...(s.rangePct !== undefined ? { rangePct: s.rangePct } : {}),
+      state: "pending",
+      updatedAt: nowIso,
+    })),
+    updatedAt: nowIso,
+  };
+}

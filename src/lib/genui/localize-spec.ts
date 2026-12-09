@@ -239,6 +239,12 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Lời / Lỗ (USD)", "Net PnL (USD)"],
   ["Lời / Lỗ ròng (USD)", "Net PnL (USD)"],
   ["Lời / Lỗ (VND)", "Net PnL (VND)"],
+  ["Lãi/Lỗ ròng (USD)", "Net PnL (USD)"],
+  ["Lãi/Lỗ ròng (VND)", "Net PnL (VND)"],
+  ["LP ròng (USD)", "LP Net (USD)"],
+  ["LP ròng (VND)", "LP Net (VND)"],
+  ["Phí LP (VND)", "LP Fees (VND)"],
+  ["PnL Danh mục (VND)", "Portfolio PnL (VND)"],
   ["PnL ròng (USD)", "Net PnL (USD)"],
   ["PnL ròng (VND)", "Net PnL (VND)"],
   ["PnL Trước ($)", "Before PnL ($)"],
@@ -586,6 +592,25 @@ function translateText(text: string, locale: "vi" | "en"): string {
       )
       .replace(/(\b0(?:\.0+)?%)\s*\(Hiện tại\)/gi, "$1 (Spot)")
       .replace(/^Lãi\/Lỗ ròng$/i, "Net PnL")
+      .replace(/^LP\s*ròng\s*\((VND|USD)\)$/i, "LP Net ($1)")
+      .replace(/^PnL\s*ròng\s*\((VND|USD)\)$/i, "Net PnL ($1)")
+      .replace(/^Lãi\s*\/\s*Lỗ\s*ròng(?:\s+LP)?\s*\((VND|USD)\)$/i, "Net PnL ($1)")
+      .replace(/^Lời\s*\/\s*Lỗ\s*ròng\s*\((VND|USD)\)$/i, "Net PnL ($1)")
+      .replace(/^Lợi\s*nhuận\s*ròng\s*\((VND|USD)\)$/i, "Net Profit ($1)")
+      .replace(/^Phí\s*LP\s*\((VND|USD)\)$/i, "LP Fees ($1)")
+      .replace(/^So\s*với\s+(HODL|Spot|100%\s*Spot)\s*\((VND|USD)\)$/i, "vs $1 ($2)")
+      .replace(
+        /^Tỷ trọng Stake\s+([A-Za-z0-9]+)\s*\(([A-Za-z0-9x]+)\)\s*\(%\)$/i,
+        "$1 Stake ($2) Share (%)"
+      )
+      .replace(/^Lãi Stake\s+([A-Za-z0-9]+)$/i, "$1 Staking Yield")
+      .replace(/^Stake\s+([A-Za-z0-9]+)\s*\(([A-Za-z0-9x]+)\)$/i, "$1 Stake ($2)")
+      .replace(/^PnL Stake\s+([A-Za-z0-9x]+)$/i, "$1 Stake PnL")
+      .replace(/^Mua\s+([A-Za-z0-9x]+)\s*\(cho\s+([A-Za-z0-9]+)\)$/i, "Buy $1 (for $2)")
+      .replace(
+        /^Đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)\s+để stake\s+([A-Za-z0-9]+)$/i,
+        "Swap $1 → $2 via $3 for $4 staking"
+      )
       .replace(/^Cắt lỗ\s+([A-Za-z0-9x]+)\s*\(%\)$/i, "$1 Stop Loss (%)")
       .replace(/^Chốt lời\s+([A-Za-z0-9x]+)\s*\(%\)$/i, "$1 Take Profit (%)")
       .replace(/^So với 100% Spot\s+([A-Za-z0-9x]+)$/i, "vs 100% Spot $1")
@@ -597,7 +622,9 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(
         /^Danh mục không đòn bẩy\s+(\$[\d.,A-Za-z]+)(.*)$/i,
         (_, cap: string, rest: string) =>
-          `Unleveraged ${cap} portfolio${rest.replace(/%\/năm/gi, "% APR")}`
+          `Unleveraged ${cap} portfolio${rest
+            .replace(/Stake\s+([A-Za-z0-9]+)\s+(\d+(?:\.\d+)?)%\/năm/gi, "$1 Stake $2% APY")
+            .replace(/%\/năm/gi, "% APR")}`
       )
       .replace(
         /^Đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)\s*\((.+)\)$/i,
@@ -999,6 +1026,23 @@ function translateText(text: string, locale: "vi" | "en"): string {
       "Lãi/Lỗ ròng: Chiến lược đa nhánh vs 100% Spot $1"
     )
     .replace(/(\b0(?:\.0+)?%)\s*\(Spot\)/gi, "$1 (Hiện tại)")
+    .replace(/^LP\s*Net\s*\((VND|USD)\)$/i, "LP ròng ($1)")
+    .replace(/^Net\s*PnL\s*\((VND|USD)\)$/i, "PnL ròng ($1)")
+    .replace(/^Net\s*Profit\s*\((VND|USD)\)$/i, "Lợi nhuận ròng ($1)")
+    .replace(/^LP\s*Fees\s*\((VND|USD)\)$/i, "Phí LP ($1)")
+    .replace(/^vs\s+(HODL|Spot|100%\s*Spot)\s*\((VND|USD)\)$/i, "So với $1 ($2)")
+    .replace(
+      /^([A-Za-z0-9]+)\s+Stake\s*\(([A-Za-z0-9x]+)\)\s+Share\s*\(%\)$/i,
+      "Tỷ trọng Stake $1 ($2) (%)"
+    )
+    .replace(/^([A-Za-z0-9]+)\s+Staking Yield$/i, "Lãi Stake $1")
+    .replace(/^([A-Za-z0-9]+)\s+Stake\s*\(([A-Za-z0-9x]+)\)$/i, "Stake $1 ($2)")
+    .replace(/^([A-Za-z0-9x]+)\s+Stake PnL$/i, "PnL Stake $1")
+    .replace(/^Buy\s+([A-Za-z0-9x]+)\s*\(for\s+([A-Za-z0-9]+)\)$/i, "Mua $1 (cho $2)")
+    .replace(
+      /^Swap\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)\s+for\s+([A-Za-z0-9]+)\s+staking$/i,
+      "Đổi $1 → $2 qua $3 để stake $4"
+    )
     .replace(/^([A-Za-z0-9x]+)\s+Stop Loss \(%\)$/i, "Cắt lỗ $1 (%)")
     .replace(/^([A-Za-z0-9x]+)\s+Take Profit \(%\)$/i, "Chốt lời $1 (%)")
     .replace(/^vs 100% Spot\s+([A-Za-z0-9x]+)$/i, "So với 100% Spot $1")
@@ -1010,7 +1054,9 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(
       /^Unleveraged\s+(\$[\d.,A-Za-z]+)\s+portfolio(.*)$/i,
       (_, cap: string, rest: string) =>
-        `Danh mục không đòn bẩy ${cap}${rest.replace(/%\s*APR/gi, "%/năm")}`
+        `Danh mục không đòn bẩy ${cap}${rest
+          .replace(/([A-Za-z0-9]+)\s+Stake\s+(\d+(?:\.\d+)?)%\s*APY/gi, "Stake $1 $2%/năm")
+          .replace(/%\s*(?:APR|APY)/gi, "%/năm")}`
     )
     .replace(
       /^Swap\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)\s*\((.+)\)$/i,

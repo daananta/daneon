@@ -28,8 +28,11 @@ import { reconcileReplyWithEvaluatedApp } from "@/lib/genui/materialize";
 import {
   buildExecutionFlowFromGenUi,
   classifyStepEdge,
+  computePipelineDemoFundingCheck,
   selectAuditTargetToken,
 } from "@/lib/execution-flow";
+import { buildComposableDeFiChainSpec } from "@/lib/genui/composable-chain";
+import { evaluatePreTradeVerdict } from "@/lib/solana-onchain";
 import {
   buildSafePoolPricesByMint,
   sanitizePositionPoolAddress,
@@ -681,5 +684,133 @@ describe("Systemic logic cockroach-nest regressions", () => {
     expect(localizeExecutionError("This operation was aborted", true)).not.toContain("aborted");
     expect(localizeExecutionError("HTTP 502 Bad Gateway", false)).toContain("retry");
     expect(localizeExecutionError("InsufficientFunds (0x1)", true)).toBe("InsufficientFunds (0x1)");
+  });
+
+  it("routes parallel 40% Jito / 40% LP / 20% USDC portfolio to multi-branch (never 100% Jito->Orca chain) and catches hijack", () => {
+    const prompt =
+      "Tôi có $6,000 muốn chia 40% stake SOL qua Jito lãi 7.5%/năm, 40% nạp LP SOL/USDC khung -12% đến +18% trong 60 ngày, 20% giữ USDC dự phòng. Tính lợi nhuận ròng 60 ngày, bảng sốc giá -35% đến +45% so với giữ 100% Spot SOL, và dựng chuỗi bước thực thi.";
+    const intent = classifyPromptIntent(prompt);
+    expect(intent.primaryIntent).toBe("multi-branch-allocation");
+    expect(intent.flags.hasLeverageOrBorrow).toBe(false);
+
+    const spec = buildUnleveragedMultiBranchFallbackSpec({
+      prompt,
+      pool: SOL_POOL,
+      intentCtx: intent,
+      isVi: true,
+    }).spec;
+    const math = verifyGenUiSpecMath(spec, SOL_POOL);
+    expect(math.verified, math.issues.join("; ")).toBe(true);
+
+    const semantic = verifySpecSemanticFidelity(intent, spec, SOL_POOL);
+    expect(semantic.status, semantic.issues.join("; ")).toBe("exact");
+
+    const ctx = buildGenUiMarketContext(SOL_POOL);
+    const eval0 = evaluateGenUiApp(spec, undefined, ctx);
+    expect(eval0.computed.stakeCapUsd).toBeCloseTo(2400, 1);
+    expect(eval0.computed.lpCapUsd).toBeCloseTo(2400, 1);
+    expect(eval0.computed.usdcCapUsd).toBeCloseTo(1200, 1);
+    expect(eval0.computed.stakeYieldUsd).toBeCloseTo(2400 * 0.075 * (60 / 365), 1);
+
+    const evalCrash = evaluateGenUiApp(spec, { shockPct: -35 }, ctx);
+    expect(evalCrash.computed.spot100PnlUsd).toBeCloseTo(-2100, 1);
+
+    const evalRally = evaluateGenUiApp(spec, { shockPct: 45 }, ctx);
+    expect(evalRally.computed.spot100PnlUsd).toBeCloseTo(2700, 1);
+
+    // Anti-hijack: sequential 100% Jito->Orca chain MUST score mismatch against a 40/40/20 prompt
+    const wrongSequential = buildComposableDeFiChainSpec({
+      pool: SOL_POOL,
+      intentCtx: intent,
+      isVi: true,
+    });
+    if (wrongSequential) {
+      const badSemantic = verifySpecSemanticFidelity(intent, wrongSequential.spec, SOL_POOL);
+      expect(badSemantic.status).toBe("mismatch");
+    }
+  });
+
+  it("blocks underfunded Demo non-USDC SOL stake pipelines and treats native jitoSOL LST accurately", () => {
+    const funding = computePipelineDemoFundingCheck(
+      [
+        {
+          step: {
+            id: "step_stake",
+            stepNumber: 2,
+            protocol: "jito",
+            actionKind: "stake",
+            titleVi: "Stake 97 SOL",
+            titleEn: "Stake 97 SOL",
+            subtitleVi: "Stake SOL -> jitoSOL",
+            subtitleEn: "Stake SOL -> jitoSOL",
+            inputSymbol: "SOL",
+            outputSymbol: "jitoSOL",
+            inputMint: SOL_MINT,
+            outputMint: "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+            amountUsd: 6013,
+            tokenAmountUi: 97,
+            tokenAmountUnit: "SOL",
+            fundingSource: "wallet",
+            deepLinkUrl: "https://www.jito.network/staking/",
+            deepLinkLabel: "Jito",
+          },
+          live: {
+            active: true,
+            amountUsd: 6013,
+            tokenAmountUi: 97,
+            tokenAmountUnit: "SOL",
+          },
+        },
+      ],
+      {
+        usdcBalance: 925.06,
+        positions: {
+          [SOL_MINT]: {
+            mint: SOL_MINT,
+            symbol: "SOL",
+            decimals: 9,
+            amount: 1.2101,
+            avgEntryPriceUsd: 61.98,
+            costBasisUsd: 75.0,
+            lastPriceUsd: 61.99,
+            updatedAt: "2026-12-09T12:00:00Z",
+            poolAddress: SOL_POOL.address,
+          },
+        },
+      },
+      61.99,
+    );
+    expect(funding.hasShortfall).toBe(true);
+    expect(funding.shortfallUsd).toBeGreaterThan(5000);
+    expect(funding.tokenShortfalls.length).toBe(1);
+    expect(funding.tokenShortfalls[0].symbol).toBe("SOL");
+
+    const jitoVerdict = evaluatePreTradeVerdict({
+      baseMint: "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+      baseSymbol: "jitoSOL",
+      isToken2022: false,
+      mintAuthorityActive: true,
+      freezeAuthorityActive: false,
+      hasPermanentDelegate: false,
+      hasTransferHook: false,
+      transferFeeBps: 0,
+      defaultAccountStateFrozen: false,
+      hasMintCloseAuthority: false,
+      hasConfigurableTransferFeeAuthority: false,
+      top10Pct: 24,
+      tvlUsd: null,
+      volume24hUsd: 25_000_000,
+      txns24h: 12_000,
+      jupiterImpactPct: 0.03,
+      isHoneypot: false,
+      noSellLiquidity: false,
+      tradeAmountUsd: 2400,
+      stopLossPct: 20,
+    });
+    expect(jitoVerdict.level).toBe("safe");
+    const mintCheck = jitoVerdict.checks.find((c) => c.id === "mint");
+    expect(mintCheck?.status).toBe("pass");
+    expect(mintCheck?.detailVi).toContain("Stake Pool PDA");
+    expect(mintCheck?.detailVi).not.toContain("cầu nối");
   });
 });

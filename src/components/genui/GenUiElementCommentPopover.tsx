@@ -382,15 +382,27 @@ export function InspectableGenUiBlock({
 
       {/* Instant Patch Confirmation Pill */}
       {isJustPatched && !isUpdating && inspect?.lastPatchedNotice && (
-        <span
-          data-inspect-chrome="true"
-          data-testid="genui-inspect-patched-pill"
-          role="status"
-          className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex max-w-[260px] items-center gap-1 rounded-[3px] border border-up/50 bg-[#09090b]/95 px-2 py-0.5 text-[10.5px] font-medium text-up shadow-sm"
-        >
-          <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span className="truncate">{inspect.lastPatchedNotice.summary}</span>
-        </span>
+        target.kind === "input" ? (
+          <div
+            data-inspect-chrome="true"
+            data-testid="genui-inspect-patched-pill"
+            role="status"
+            className="pointer-events-none mx-3 mt-1 mb-1.5 flex items-center gap-1 rounded-[3px] border border-up/45 bg-up/10 px-2 py-0.5 text-[10.5px] font-medium text-up"
+          >
+            <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{inspect.lastPatchedNotice.summary}</span>
+          </div>
+        ) : (
+          <span
+            data-inspect-chrome="true"
+            data-testid="genui-inspect-patched-pill"
+            role="status"
+            className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex max-w-[260px] items-center gap-1 rounded-[3px] border border-up/50 bg-[#09090b]/95 px-2 py-0.5 text-[10.5px] font-medium text-up shadow-sm"
+          >
+            <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{inspect.lastPatchedNotice.summary}</span>
+          </span>
+        )
       )}
     </div>
   );

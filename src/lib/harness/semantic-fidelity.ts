@@ -75,7 +75,7 @@ export interface SemanticIntentContextInput {
       lpAprPct?: number;
     } | null;
     allocationLegs?: Array<{
-      kind: "spot" | "lp" | "hedge" | "reserve";
+      kind: "spot" | "stake" | "lp" | "hedge" | "reserve";
       symbol?: string;
       weightPct: number;
     }>;
@@ -623,6 +623,135 @@ export function verifySpecSemanticFidelity(
           `Capital mismatch: prompt specified $${Math.round(expectedUsd).toLocaleString("en-US")}, but spec defaults do not match`,
         );
       }
+    }
+  }
+
+  // ── Allocation-Leg Branch Fidelity (Parallel Multi-Branch Guard) ───────────
+  let allocationBranchMismatch = false;
+  if (params.allocationLegs && params.allocationLegs.length >= 2) {
+    const specDefinedKeys = new Set<string>([
+      ...spec.inputs.map((inp) => inp.key),
+      ...(spec.computed ?? []).map((c) => c.key),
+    ]);
+    const totalCapVal =
+      [
+        "capitalUsd",
+        "totalCapitalUsd",
+        "initialCollateralUsd",
+        "collateralUsd0",
+        "equityUsd",
+        "totalBudgetUsd",
+        "portfolioUsd",
+        "principalUsd",
+      ]
+        .filter((k) => specDefinedKeys.has(k))
+        .map((k) => evaluated.scope[k])
+        .find((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0) ?? 0;
+
+    // (a) Reserve leg check: if prompt requested >= 10% USDC/cash reserve, verify spec models a >$0 reserve/cash buffer
+    const reserveLeg = params.allocationLegs.find(
+      (l) => l.kind === "reserve" && l.weightPct >= 10,
+    );
+    if (reserveLeg) {
+      const hasReserveScopeVar = Object.entries(evaluated.scope).some(([k, v]) => {
+        if (!specDefinedKeys.has(k)) return false;
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0.01) return false;
+        if (/^(?:lpQuote|usdcKept|residual|borrow|debt|drop|liq|safety)/i.test(k)) return false;
+        return /^(?:usdc|usdt|stable|cash|reserve|buffer|dry[_-]?powder|kamino[_-]?usdc)(?:[_-]?(?:usdc|usdt|reserve|buffer|cap|leg|alloc|budget|val|value|usd|amt|amount|pct|weight|share|supply))*$/i.test(
+          k,
+        );
+      });
+      const hasReserveStep = evaluated.executionSteps.some(
+        (s) =>
+          s.active &&
+          s.amountUsd > 1 &&
+          (s.protocol === "reserve" ||
+            s.action === "hold" ||
+            (s.protocol === "kamino" &&
+              s.action === "supply" &&
+              STABLE_OR_QUOTE_SYMBOLS.has(s.inputSymbol.trim().toUpperCase()))),
+      );
+      const hasReserveBreakdown = evaluated.widgets.some(
+        (w) =>
+          w.type === "breakdown" &&
+          w.items.some(
+            (it) =>
+              Number.isFinite(it.value) &&
+              it.value > 0.01 &&
+              /(?:usdc|usdt|tiền\s*mặt|dự\s*phòng|reserve|cash|buffer|kamino)/i.test(it.label) &&
+              !/(?:lp|nợ|debt|vay|borrow|ngoài\s*lp|residual)/i.test(it.label),
+          ),
+      );
+      if (!hasReserveScopeVar && !hasReserveStep && !hasReserveBreakdown) {
+        allocationBranchMismatch = true;
+        failedChecks.add(2);
+        failedChecks.add(4);
+        missingDeliverables.push(`reserveBuffer (${reserveLeg.weightPct}% USDC)`);
+        issues.push(
+          `Allocation mismatch: prompt requested ${reserveLeg.weightPct}% USDC reserve buffer, but spec models $0 reserve`,
+        );
+      }
+    }
+
+    // (b) Anti-100%-collapse check: LP leg must NOT consume ~100% of total principal when LP weight <= 85%
+    const lpLeg = params.allocationLegs.find((l) => l.kind === "lp");
+    if (lpLeg && lpLeg.weightPct <= 85 && totalCapVal > 0) {
+      const lpCapVal =
+        ["lpCapUsd", "lpBudgetUsd", "lpPrincipalUsd", "lpUsd", "lpCapitalUsd"]
+          .filter((k) => specDefinedKeys.has(k))
+          .map((k) => evaluated.scope[k])
+          .find((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0) ?? 0;
+      if (lpCapVal > 0 && lpCapVal / totalCapVal >= 0.94) {
+        allocationBranchMismatch = true;
+        failedChecks.add(2);
+        failedChecks.add(4);
+        missingDeliverables.push(`allocationSplit (LP ${lpLeg.weightPct}%)`);
+        issues.push(
+          `Allocation mismatch: LP leg consumes ${Math.round((lpCapVal / totalCapVal) * 100)}% of total capital instead of ~${lpLeg.weightPct}%`,
+        );
+      }
+    }
+
+    // (c) Distinct branch weight sliders / partial capital-leg allocations check
+    const weightSliderCount = spec.inputs.filter((inp) => {
+      const isPct = inp.unit === "%" || /(?:pct|weight|share|alloc)/i.test(inp.key);
+      if (!isPct) return false;
+      if (
+        /(?:apr|apy|ltv|liq|range|lower|upper|shock|depeg|timeInRange|swap|slippage|stopLoss|takeProfit|slPct|tpPct|fee)/i.test(
+          inp.key,
+        )
+      ) {
+        return false;
+      }
+      return /(?:weight|share|alloc|pct|spot|stake|lp|paxg|gold|usdc|sol|jup|nvdax|reserve|hedge|shield)/i.test(
+        inp.key,
+      );
+    }).length;
+
+    const partialBranchCapKeys = Object.entries(evaluated.scope).filter(([k, v]) => {
+      if (!specDefinedKeys.has(k)) return false;
+      if (typeof v !== "number" || !Number.isFinite(v) || v <= 0.01) return false;
+      if (totalCapVal > 0 && v / totalCapVal >= 0.95) return false;
+      if (
+        /(?:lpBase|lpQuote|usdcKept|residual|borrow|debt|fee|yield|interest|pnl|il|friction)/i.test(
+          k,
+        )
+      ) {
+        return false;
+      }
+      return /(?:capUsd|legCapUsd|allocUsd|budgetUsd|legUsd|^(?:sol|jup|wif|bonk|paxg|nvdax|usdc|stake|spot|lp)Usd)$/i.test(
+        k,
+      );
+    }).length;
+
+    if (weightSliderCount === 0 && partialBranchCapKeys < 2) {
+      allocationBranchMismatch = true;
+      failedChecks.add(2);
+      failedChecks.add(4);
+      missingDeliverables.push(`branchAllocations (${params.allocationLegs.length} legs)`);
+      issues.push(
+        `Allocation mismatch: prompt specified ${params.allocationLegs.length} parallel allocation legs, but spec models a single 100% principal without branch weights`,
+      );
     }
   }
 
@@ -1249,6 +1378,7 @@ export function verifySpecSemanticFidelity(
   if (
     missingProtocols.length > 0 ||
     unrequestedLeverageViolation ||
+    allocationBranchMismatch ||
     missingTargetAsset ||
     capitalMismatch ||
     pipelineSevereFailure ||

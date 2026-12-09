@@ -315,7 +315,7 @@ function formatInputReadout(val: number, unit?: string): string {
   });
   if (!unit) return numStr;
   if (unit === "$") return `$${numStr}`;
-  if (unit === "%" || unit === "x" || unit === "d") return `${numStr}${unit}`;
+  if (unit === "%" || unit === "x") return `${numStr}${unit}`;
   return `${numStr} ${unit}`;
 }
 
@@ -407,7 +407,7 @@ function GenUiInputControl({
         className="nodrag nopan flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2.5 py-1.5"
       >
         <span className="truncate text-xs text-zinc-300">{input.label}</span>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={(e) => {
@@ -431,7 +431,7 @@ function GenUiInputControl({
               const parsed = Number(e.target.value);
               if (Number.isFinite(parsed)) onChange(clampVal(parsed));
             }}
-            className="h-6 w-20 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 text-right font-mono text-xs tabular-nums text-zinc-100 focus:border-border-focus"
+            className="h-6 w-20 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-right font-mono text-xs tabular-nums text-zinc-100 focus:border-border-focus"
           />
           <button
             type="button"
@@ -445,7 +445,9 @@ function GenUiInputControl({
             <Plus className="h-3 w-3" aria-hidden="true" />
           </button>
           {input.unit && (
-            <span className="text-[11px] text-zinc-400">{input.unit}</span>
+            <span className="pl-0.5 text-[11px] font-medium whitespace-nowrap text-zinc-400">
+              {input.unit}
+            </span>
           )}
         </div>
       </div>
@@ -530,12 +532,7 @@ function GenUiInputControl({
       displayDraftOrValue.length + 1
     )
   );
-  const isWordUnit =
-    Boolean(input.unit) &&
-    input.unit !== "$" &&
-    input.unit !== "%" &&
-    input.unit !== "x" &&
-    input.unit !== "d";
+  const hasSuffixUnit = Boolean(input.unit && input.unit !== "$");
 
   return (
     <div
@@ -597,12 +594,14 @@ function GenUiInputControl({
           ) : (
             <div
               title={`${formatInputReadout(input.min, input.unit)} – ${formatInputReadout(input.max, input.unit)}`}
-              className="inline-flex h-6 shrink-0 items-center rounded-[3px] border border-border bg-surface-0 px-1.5 transition-colors hover:border-zinc-600 focus-within:border-zinc-400"
+              className={`inline-flex h-6 shrink-0 items-center rounded-[3px] border border-border bg-surface-0 px-2 transition-colors hover:border-zinc-600 focus-within:border-zinc-400 ${
+                hasSuffixUnit ? "gap-1.5" : "gap-0.5"
+              }`}
             >
               {input.unit === "$" && (
                 <span
                   aria-hidden="true"
-                  className="mr-0.5 shrink-0 font-mono text-[10.5px] font-medium text-zinc-500"
+                  className="shrink-0 font-mono text-[10.5px] leading-none font-medium text-zinc-500"
                 >
                   $
                 </span>
@@ -674,14 +673,14 @@ function GenUiInputControl({
                   `Nhập giá trị tùy chỉnh cho ${input.label}`,
                   `Enter custom value for ${input.label}`
                 )}
-                className="h-full bg-transparent text-right font-mono text-[11px] font-semibold tabular-nums text-zinc-50 focus:outline-none focus-visible:outline-none"
+                className={`h-full bg-transparent text-right font-mono text-[11px] leading-none font-semibold tabular-nums text-zinc-50 focus:outline-none focus-visible:outline-none ${
+                  hasSuffixUnit ? "pr-0.5" : ""
+                }`}
               />
-              {input.unit && input.unit !== "$" && (
+              {hasSuffixUnit && (
                 <span
                   aria-hidden="true"
-                  className={`shrink-0 font-mono text-[10.5px] font-medium text-zinc-400 ${
-                    isWordUnit ? "ml-1" : "ml-0.5"
-                  }`}
+                  className="shrink-0 whitespace-nowrap font-mono text-[10.5px] leading-none font-medium text-zinc-400"
                 >
                   {input.unit}
                 </span>
@@ -1216,12 +1215,12 @@ function ExpandedChartWidgetView({
         </div>
       </div>
 
-      <div className="min-h-[164px] flex-1 px-2.5 py-1">
-        <ResponsiveContainer width="100%" height={164} minWidth={1}>
+      <div className="min-h-[168px] flex-1 px-2.5 pt-1.5 pb-1">
+        <ResponsiveContainer width="100%" height={168} minWidth={1}>
           {chart.chartType === "bar" ? (
             <BarChart
               data={barPoints}
-              margin={{ top: 12, right: 18, left: 4, bottom: 4 }}
+              margin={{ top: 18, right: 18, left: 4, bottom: 4 }}
               onMouseMove={handleChartMouseMove}
               onMouseLeave={handleChartMouseLeave}
             >
@@ -1264,7 +1263,7 @@ function ExpandedChartWidgetView({
           ) : chart.chartType === "line" ? (
             <LineChart
               data={chart.points}
-              margin={{ top: 18, right: 20, left: 4, bottom: 4 }}
+              margin={{ top: 22, right: 20, left: 4, bottom: 4 }}
               onMouseMove={handleChartMouseMove}
               onMouseLeave={handleChartMouseLeave}
             >
@@ -1361,7 +1360,7 @@ function ExpandedChartWidgetView({
           ) : (
             <AreaChart
               data={chart.points}
-              margin={{ top: 18, right: 20, left: 4, bottom: 4 }}
+              margin={{ top: 22, right: 20, left: 4, bottom: 4 }}
               onMouseMove={handleChartMouseMove}
               onMouseLeave={handleChartMouseLeave}
             >
@@ -3666,7 +3665,7 @@ export function DynamicGenUiRenderer({
           </div>
         ) : (
           <div className="order-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:h-full">
-            <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto pb-12 daneon-scroll">
+            <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto pb-16 daneon-scroll">
               {spec.mathAudit?.semanticFidelity?.status === "mismatch" && (
                 <div
                   role="status"

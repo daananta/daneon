@@ -20,6 +20,7 @@ import {
   Loader2,
   MessageSquare,
   Monitor,
+  PieChart,
   Search,
   X,
 } from "lucide-react";
@@ -239,6 +240,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const setGraph = useWorkbenchStore((s) => s.setGraph);
   const updateNode = useWorkbenchStore((s) => s.updateNode);
   const removeNode = useWorkbenchStore((s) => s.removeNode);
+  const selectedNodeId = useWorkbenchStore((s) => s.selectedNodeId);
   const setSelectedNodeId = useWorkbenchStore((s) => s.setSelectedNodeId);
   const pools = useWorkbenchStore((s) => s.pools);
   const setPools = useWorkbenchStore((s) => s.setPools);
@@ -582,6 +584,11 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       // Ignore storage read errors
     }
   }, [hydrated]);
+
+  const isPortfolioActive = useMemo(() => {
+    if (!selectedNodeId) return false;
+    return graph.nodes.find((n) => n.id === selectedNodeId)?.kind === "portfolio";
+  }, [graph.nodes, selectedNodeId]);
 
   const poolsByAddress = useMemo(
     () => new Map(pools.map((p) => [p.address, p])),
@@ -2245,7 +2252,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           )}
         </div>
 
-        {/* Zone 3 (Right): Swap Toggle | Demo | Wallet | VI | EN | Assistant */}
+        {/* Zone 3 (Right): Swap Toggle | Portfolio | Demo | Wallet | Lang | Assistant */}
         <div className="flex shrink-0 items-center gap-1.5 min-[900px]:gap-2">
           <UiTooltip
             side="bottom"
@@ -2271,6 +2278,31 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden min-[1120px]:inline">
                 {t("Hoán đổi", "Swap")}
+              </span>
+            </button>
+          </UiTooltip>
+
+          <UiTooltip
+            side="bottom"
+            content={t(
+              "Mở danh mục tài sản & lịch sử lệnh",
+              "Open portfolio holdings & order history"
+            )}
+          >
+            <button
+              type="button"
+              data-testid="header-portfolio-btn"
+              aria-current={isPortfolioActive ? "page" : undefined}
+              onClick={handleOpenPortfolioTab}
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-[11px] transition ${
+                isPortfolioActive
+                  ? "border-zinc-600 bg-surface-2 font-semibold text-zinc-50"
+                  : "border-border bg-surface-0 font-medium text-zinc-300 hover:border-border-focus hover:bg-surface-2 hover:text-zinc-100"
+              }`}
+            >
+              <PieChart className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden min-[1024px]:inline">
+                {t("Danh mục", "Portfolio")}
               </span>
             </button>
           </UiTooltip>
@@ -2303,49 +2335,35 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               }
             }}
             onSimulateWallet={handleRunPrompt}
+            onOpenPortfolio={handleOpenPortfolioTab}
             externalInspectAddress={externalInspectWallet}
           />
 
-          <div
-            role="group"
-            aria-label={t("Chọn ngôn ngữ", "Select language")}
-            className="inline-flex h-7 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px] font-medium"
+          <UiTooltip
+            side="bottom"
+            content={
+              locale === "vi"
+                ? "Chuyển sang English"
+                : "Switch to Tiếng Việt"
+            }
           >
             <button
               type="button"
+              data-testid="lang-toggle-btn"
               onClick={() => {
-                if (locale !== "vi") {
-                  toast.dismiss();
-                  setLocale("vi");
-                }
+                toast.dismiss();
+                setLocale(locale === "vi" ? "en" : "vi");
               }}
-              aria-pressed={locale === "vi"}
-              className={`inline-flex h-full items-center rounded-[3px] px-1.5 transition ${
+              aria-label={
                 locale === "vi"
-                  ? "bg-surface-3 font-semibold text-zinc-50"
-                  : "text-zinc-500 hover:text-zinc-200"
-              }`}
+                  ? "Ngôn ngữ: Tiếng Việt — Chuyển sang English"
+                  : "Language: English — Switch to Tiếng Việt"
+              }
+              className="inline-flex h-7 min-w-[32px] shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 font-mono text-[11px] font-semibold tracking-wide text-zinc-200 transition hover:border-border-focus hover:bg-surface-2 hover:text-white"
             >
-              VI
+              {locale === "vi" ? "VI" : "EN"}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (locale !== "en") {
-                  toast.dismiss();
-                  setLocale("en");
-                }
-              }}
-              aria-pressed={locale === "en"}
-              className={`inline-flex h-full items-center rounded-[3px] px-1.5 transition ${
-                locale === "en"
-                  ? "bg-surface-3 font-semibold text-zinc-50"
-                  : "text-zinc-500 hover:text-zinc-200"
-              }`}
-            >
-              EN
-            </button>
-          </div>
+          </UiTooltip>
 
           <UiTooltip
             side="bottom"

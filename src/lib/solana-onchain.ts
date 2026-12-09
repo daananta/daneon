@@ -165,6 +165,9 @@ export const KNOWN_MINT_DECIMALS: Readonly<Record<string, number>> = {
   J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: 9, // JitoSOL
   mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 9, // mSOL
   bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: 9, // bSOL
+  "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm": 9, // INF (Sanctum Infinity)
+  jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v: 9, // jupSOL (Jupiter Staked SOL)
+  Dso1bDeDjCQxTrWHqUUi63oBvV7Mdm6WaobLbQ7gnPQ: 9, // dSOL (Drift Staked SOL)
   cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij: 8, // cbBTC
   "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh": 8, // WBTC (Wormhole)
   "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs": 8, // WETH
@@ -1694,6 +1697,9 @@ export const CANONICAL_SOLANA_MINTS: Readonly<Record<string, ReadonlySet<string>
   JITOSOL: new Set(["J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn"]),
   MSOL: new Set(["mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So"]),
   BSOL: new Set(["bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1"]),
+  INF: new Set(["5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm"]),
+  JUPSOL: new Set(["jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v"]),
+  DSOL: new Set(["Dso1bDeDjCQxTrWHqUUi63oBvV7Mdm6WaobLbQ7gnPQ"]),
   JLP: new Set(["27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4"]),
 };
 
@@ -1722,15 +1728,22 @@ export const REGULATED_STABLE_AND_RWA_MINTS: ReadonlySet<string> = new Set([
   ...REGULATED_RWA_MINTS,
 ]);
 
+export const NATIVE_SOLANA_LST_MINTS: ReadonlySet<string> = new Set([
+  "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", // jitoSOL
+  "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", // mSOL
+  "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1", // bSOL
+  "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm", // INF (Sanctum Infinity)
+  "jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v", // jupSOL (Jupiter Staked SOL)
+  "Dso1bDeDjCQxTrWHqUUi63oBvV7Mdm6WaobLbQ7gnPQ", // dSOL (Drift Staked SOL)
+]);
+
 export const TRUSTED_BRIDGED_AND_LST_MINTS: ReadonlySet<string> = new Set([
   "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS", // ZEC (OmniBridge)
   "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", // cbBTC
   "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", // WBTC (Wormhole)
   "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E", // WBTC (Sollet)
   "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs", // WETH (Wormhole)
-  "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", // mSOL
-  "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", // jitoSOL
-  "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1", // bSOL
+  ...NATIVE_SOLANA_LST_MINTS,
   "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4", // JLP
 ]);
 
@@ -1992,6 +2005,12 @@ export function evaluatePreTradeVerdict(input: {
     looksLikeRealMint &&
     REGULATED_CUSTODY_FREEZE_MINTS.has(cleanMint);
 
+  const isNativeSolanaLst =
+    !hasImpersonation &&
+    input.isHoneypot !== true &&
+    looksLikeRealMint &&
+    NATIVE_SOLANA_LST_MINTS.has(cleanMint);
+
   const isTrustedBridgedOrLst =
     !hasImpersonation &&
     input.isHoneypot !== true &&
@@ -2022,7 +2041,18 @@ export function evaluatePreTradeVerdict(input: {
       detailEn: isNativeSol ? "Native Wrapped SOL" : "Revoked on-chain",
     });
   } else if (input.mintAuthorityActive === true) {
-    if (isInstitutionalOrBridged) {
+    if (isNativeSolanaLst) {
+      checks.push({
+        id: "mint",
+        status: "pass",
+        labelVi: "Quyền phát hành (Mint)",
+        labelEn: "Mint Authority",
+        detailVi:
+          "Đang bật — Stake Pool PDA gốc của Solana (tự động phát hành/đốt theo SOL stake on-chain, không phải lưu ký tập trung)",
+        detailEn:
+          "Enabled — native Solana Stake Pool PDA (programmatically mints/burns against staked SOL, non-custodial)",
+      });
+    } else if (isInstitutionalOrBridged) {
       checks.push({
         id: "mint",
         status: "warn",
@@ -2031,7 +2061,7 @@ export function evaluatePreTradeVerdict(input: {
         detailVi:
           "Đang bật — đặc trưng của token cầu nối/bảo chứng tổ chức (lưu ý rủi ro cầu nối/lưu ký, không phải rug thanh khoản)",
         detailEn:
-          "Active — standard for bridged/institutional/RWA/LST assets (bridge/custody risk, not a liquidity rug)",
+          "Active — standard for bridged/institutional/RWA assets (bridge/custody risk, not a liquidity rug)",
       });
     } else {
       checks.push({
@@ -2359,6 +2389,22 @@ export function evaluatePreTradeVerdict(input: {
       detailVi: `Pool đơn lẻ ít giao dịch (${txns24h ?? 0} GD/24h · TVL ${tvlText}) — Jupiter định tuyến đa pool mượt (${effectiveSlippagePct.toFixed(2)}% trượt giá)`,
       detailEn: `Single pool has low 24h activity (${txns24h ?? 0} txns/24h · TVL ${tvlText}) — Jupiter routes cleanly across Solana liquidity (${effectiveSlippagePct.toFixed(2)}% impact)`,
     });
+  } else if (
+    isNativeSolanaLst &&
+    tvl === null &&
+    hasExplicitJupiterImpact &&
+    effectiveSlippagePct < 0.5 &&
+    input.noSellLiquidity !== true &&
+    input.isHoneypot !== true
+  ) {
+    checks.push({
+      id: "liquidity",
+      status: "pass",
+      labelVi: "Thanh khoản & Wash-trade",
+      labelEn: "Liquidity & Activity",
+      detailVi: `LST gốc Solana — thanh khoản đa pool & Stake Pool sâu qua Jupiter (trượt giá ${effectiveSlippagePct.toFixed(2)}%)`,
+      detailEn: `Native Solana LST — deep multi-pool & Stake Pool liquidity via Jupiter (${effectiveSlippagePct.toFixed(2)}% impact)`,
+    });
   } else if (tvl === null || tvl < 100_000) {
     const tvlText = tvl !== null ? formatCompactTvl(tvl) : "N/A";
     checks.push({
@@ -2369,11 +2415,15 @@ export function evaluatePreTradeVerdict(input: {
       detailVi:
         tvl !== null
           ? `Thanh khoản trung bình (TVL ${tvlText} trong vùng $10K–$100K)${txns24h !== null ? ` · ${txns24h.toLocaleString("en-US")} GD/24h` : ""}`
-          : "Chưa có dữ liệu thanh khoản (TVL) của pool",
+          : isNativeSolanaLst
+            ? "LST gốc Solana — chưa tải TVL pool đơn lẻ (kiểm tra báo giá Jupiter)"
+            : "Chưa có dữ liệu thanh khoản (TVL) của pool",
       detailEn:
         tvl !== null
           ? `Moderate liquidity (TVL ${tvlText} in $10K–$100K range)${txns24h !== null ? ` · ${txns24h.toLocaleString("en-US")} txns/24h` : ""}`
-          : "Pool TVL data unavailable",
+          : isNativeSolanaLst
+            ? "Native Solana LST — single-pool TVL unavailable (verify via Jupiter quote)"
+            : "Pool TVL data unavailable",
     });
   } else {
     checks.push({
@@ -2525,6 +2575,11 @@ export function evaluateUnifiedSolanaRisk(
     coingecko.isHoneypot !== true &&
     looksLikeRealMint &&
     REGULATED_CUSTODY_FREEZE_MINTS.has(cleanMint);
+  const isNativeSolanaLst =
+    !hasImpersonation &&
+    coingecko.isHoneypot !== true &&
+    looksLikeRealMint &&
+    NATIVE_SOLANA_LST_MINTS.has(cleanMint);
   const isTrustedBridgedOrLst =
     !hasImpersonation &&
     coingecko.isHoneypot !== true &&
@@ -2673,15 +2728,23 @@ export function evaluateUnifiedSolanaRisk(
       : null;
 
   if (effectiveMintAuth && !isNativeSolMint) {
-    alerts.push({
-      level: isInstitutionalOrBridged ? "warn" : "danger",
-      title: isInstitutionalOrBridged
-        ? "Mint Authority Active (Bridged / Institutional)"
-        : "Mint Authority Active",
-      detail: isInstitutionalOrBridged
-        ? `Authority ${shortAddress(effectiveMintAuth)} manages bridged/institutional mint & burn (custody/bridge risk, not a liquidity rug).`
-        : `Authority ${shortAddress(effectiveMintAuth)} can mint unlimited token supply and dilute holders.`,
-    });
+    if (isNativeSolanaLst) {
+      alerts.push({
+        level: "ok",
+        title: "Mint Authority: Native Solana Stake Pool PDA",
+        detail: `Programmatic Stake Pool PDA (${shortAddress(effectiveMintAuth)}) mints/burns strictly against staked SOL on-chain (non-custodial).`,
+      });
+    } else {
+      alerts.push({
+        level: isInstitutionalOrBridged ? "warn" : "danger",
+        title: isInstitutionalOrBridged
+          ? "Mint Authority Active (Bridged / Institutional)"
+          : "Mint Authority Active",
+        detail: isInstitutionalOrBridged
+          ? `Authority ${shortAddress(effectiveMintAuth)} manages bridged/institutional mint & burn (custody/bridge risk, not a liquidity rug).`
+          : `Authority ${shortAddress(effectiveMintAuth)} can mint unlimited token supply and dilute holders.`,
+      });
+    }
   } else {
     alerts.push({
       level: "ok",

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { ChevronDown, PieChart, RotateCcw } from "lucide-react";
+import { ArrowRight, ChevronDown, PieChart, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { formatSignedUsd } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
@@ -99,7 +99,7 @@ export function DemoAccountButton({
 
   const isDemo = tradingMode === "demo";
   const equityLabel = formatUsdClean(stats.totalEquityUsd);
-  const hasVisiblePnl = Math.abs(stats.totalPnlUsd) >= 0.005;
+  const hasVisiblePnl = Math.abs(stats.totalPnlUsd) >= 0.01;
   const topPositions = useMemo(
     () =>
       [...stats.positions]
@@ -258,6 +258,7 @@ export function DemoAccountButton({
               >
                 <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("Danh mục", "Portfolio")}</span>
+                <ArrowRight className="h-3 w-3" aria-hidden="true" />
               </button>
             )}
 

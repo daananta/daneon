@@ -70,7 +70,7 @@ export interface ExtractedProtocolStep {
 }
 
 export interface AllocationLegSpec {
-  kind: "spot" | "lp" | "hedge" | "reserve";
+  kind: "spot" | "stake" | "lp" | "hedge" | "reserve";
   symbol?: string;
   weightPct: number;
 }
@@ -1281,6 +1281,21 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
               );
               if (/\blp\b|\bclmm\b|whirlpool|thanh\s*khoản/i.test(around)) {
                 addCandidate(m.index, "lp", sym);
+              } else if (
+                upper === "JITOSOL" ||
+                upper === "MSOL" ||
+                upper === "BSOL" ||
+                /\bstak(?:e|ing)\b|\bjito\b|\bmarinade\b/i.test(around)
+              ) {
+                const stakeSym =
+                  upper === "MSOL" || /\bmarinade\b/i.test(around)
+                    ? "mSOL"
+                    : upper === "BSOL"
+                      ? "bSOL"
+                      : upper === "JITOSOL" || /\bjito\b/i.test(around)
+                        ? "jitoSOL"
+                        : sym;
+                addCandidate(m.index, "stake", stakeSym);
               } else if (upper === "PAXG" || upper === "XAUT") {
                 addCandidate(m.index, "hedge", sym);
               } else if (STABLE_SYMBOLS.has(upper)) {
@@ -1295,6 +1310,20 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
               if (m.index === undefined) continue;
               if (!legCandidates.some((c) => c.kind === "lp")) {
                 addCandidate(m.index, "lp");
+              }
+            }
+            for (const m of unmaskedClause.matchAll(
+              /\bstak(?:e|ing)\b|\bjito(?:sol)?\b|\bmarinade\b|\bmsol\b|\bbsol\b/gi,
+            )) {
+              if (m.index === undefined) continue;
+              if (!legCandidates.some((c) => c.kind === "stake")) {
+                const tok = m[0];
+                const stakeSym = /\bmarinade\b|\bmsol\b/i.test(tok)
+                  ? "mSOL"
+                  : /\bbsol\b/i.test(tok)
+                    ? "bSOL"
+                    : "jitoSOL";
+                addCandidate(m.index, "stake", stakeSym);
               }
             }
             for (const m of strippedClause.matchAll(/\b(?:gold|vàng)\b/gi)) {
@@ -1356,13 +1385,26 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     if (isRiskOrOrderThreshold) continue;
 
     // Inspect remaining unmasked % tokens as parallel portfolio allocation weights
-    for (const pm of pctMatches) {
+    for (let pmIdx = 0; pmIdx < pctMatches.length; pmIdx += 1) {
+      const pm = pctMatches[pmIdx];
       if (pm.index === undefined) continue;
       const weightPct = Number(pm[1]);
       if (!Number.isFinite(weightPct) || weightPct <= 0 || weightPct > 100) continue;
 
-      const after = unmaskedClause.slice(pm.index + pm[0].length, pm.index + pm[0].length + 42);
-      const before = unmaskedClause.slice(Math.max(0, pm.index - 28), pm.index);
+      const prevEnd =
+        pmIdx > 0 && pctMatches[pmIdx - 1].index !== undefined
+          ? pctMatches[pmIdx - 1].index! + pctMatches[pmIdx - 1][0].length
+          : 0;
+      const nextStart =
+        pmIdx + 1 < pctMatches.length && pctMatches[pmIdx + 1].index !== undefined
+          ? pctMatches[pmIdx + 1].index!
+          : unmaskedClause.length;
+
+      const after = unmaskedClause.slice(
+        pm.index + pm[0].length,
+        Math.min(nextStart, pm.index + pm[0].length + 48),
+      );
+      const before = unmaskedClause.slice(Math.max(prevEnd, pm.index - 28), pm.index);
       const local = `${before} ${after}`;
 
       // Skip stop-loss / take-profit / slippage / risk thresholds and benchmark comparisons locally too
@@ -1371,7 +1413,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         /stop[\s-]*loss|take[\s-]*profit|cắt\s*lỗ|chốt\s*lời|slippage|trượt\s*giá|văng\s*khung|dưới\s*$|under\s*$/i.test(
           before,
         ) ||
-        /(?:so\s*sánh|đối\s*chiếu|compare|vs\.?|versus|benchmark)\b/i.test(wideBefore)
+        /(?:so\s*sánh|so\s*với|đối\s*chiếu|compare|vs\.?|versus|benchmark)\b/i.test(wideBefore)
       ) {
         continue;
       }
@@ -1387,6 +1429,19 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       ) {
         kind = "lp";
         symbol = extractVenueAwareTargetTokenSymbol(local) ?? undefined;
+      } else if (
+        /\bstak(?:e|ing)\b|liquid\s*stak|\bjito(?:sol)?\b|\bmarinade\b|\bmsol\b|\bbsol\b/i.test(
+          local,
+        )
+      ) {
+        kind = "stake";
+        symbol = /\bmarinade\b|\bmsol\b/i.test(local)
+          ? "mSOL"
+          : /\bbsol\b/i.test(local)
+            ? "bSOL"
+            : /\bjito(?:sol)?\b/i.test(local)
+              ? "jitoSOL"
+              : (extractVenueAwareTargetTokenSymbol(local) ?? "SOL");
       } else if (/\bpaxg\b|\bgold\b|vàng|phòng\s*vệ|khiên|\bhedge\b/i.test(local)) {
         kind = "hedge";
         symbol = "PAXG";
@@ -1464,7 +1519,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     const hasExplicitSwapAction =
       /\bđổi(?:\s*sang)?\b|\bswap\b|\bconvert\b|\bhoán\s*đổi\b|\bjupiter\b/i.test(text);
     const hasExplicitHoldAction =
-      /giữ\s*(?:tiền\s*mặt|lại\s*(?:\d+%\s*)?usdc|đệm)|hold\s*(?:usdc|cash|stable)|cash\s*reserve|stable\s*buffer/i.test(
+      /giữ\s*(?:tiền\s*mặt|(?:lại\s*)?(?:\d+(?:\.\d+)?%\s*)?(?:usdc|usdt|pyusd|stable(?:coin)?)|đệm|dự\s*phòng)|(?:usdc|usdt|tiền\s*mặt)\s*dự\s*phòng|hold\s*(?:usdc|usdt|cash|stable)|cash\s*reserve|stable\s*buffer/i.test(
         text,
       );
 

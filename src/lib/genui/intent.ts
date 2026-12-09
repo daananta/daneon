@@ -366,6 +366,13 @@ export function isMultiProtocolChainPrompt(
       prompt,
     );
 
+  // Parallel unleveraged multi-branch portfolio splits (e.g. "chia 40% stake SOL qua Jito,
+  // 40% nạp LP SOL/USDC, 20% giữ USDC dự phòng") MUST route to multi-branch-allocation,
+  // NEVER hijacked into a 100% sequential Jito -> Orca composable chain!
+  if (params.allocationLegs.length >= 2 && !hasBorrow && !hasExplicitStepChain) {
+    return false;
+  }
+
   // Chained liquid staking + lending/LP, OR lending + explicit multi-protocol LP chain
   if (hasStake && (hasBorrow || hasLp)) return true;
   if (hasBorrow && hasLp && (distinctNonReserveProtocols.size >= 2 || hasExplicitStepChain)) {
@@ -401,8 +408,7 @@ export function isMultiBranchAllocationPrompt(
   const params = parsedParams ?? parsePromptParameters(prompt);
   if (
     isMultiProtocolChainPrompt(prompt, params) ||
-    hasLeverageOrBorrowCue(prompt, params) ||
-    hasLiquidStakingCue(prompt, params)
+    hasLeverageOrBorrowCue(prompt, params)
   ) {
     return false;
   }
@@ -419,7 +425,8 @@ export function isMultiBranchAllocationPrompt(
   if (!hasSplitVerb) return false;
 
   const hasSpotAndLp =
-    /\bspot\b/i.test(prompt) && /\blp\b|thanh\s*khoản|whirlpool|orca|raydium|meteora/i.test(prompt);
+    /\bspot\b|\bstak(?:e|ing)\b|\bjito(?:sol)?\b|\bmarinade\b|\bmsol\b/i.test(prompt) &&
+    /\blp\b|thanh\s*khoản|whirlpool|orca|raydium|meteora/i.test(prompt);
   const { primarySymbol, secondarySymbols } = extractPromptSymbols(prompt);
   const distinctSymbols = new Set<string>(
     [...(primarySymbol ? [primarySymbol] : []), ...secondarySymbols].map((s) => s.toUpperCase()),

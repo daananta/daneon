@@ -19,6 +19,8 @@ import {
 } from "@/lib/harness/math-verifier";
 import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
 import {
+  SOL_MINT,
+  USDC_MINT,
   evaluatePreTradeVerdict,
   type PreTradeVerdictSummary,
 } from "@/lib/solana-onchain";
@@ -3197,10 +3199,22 @@ function buildDynamicShockRows(
   shockRange?: { minPct: number; maxPct: number } | null,
   extraPoints: number[] = [],
 ): number[] {
-  const set = new Set<number>([...baseRows, 0]);
-  if (shockRange) {
-    set.add(Math.round(shockRange.minPct));
-    set.add(Math.round(shockRange.maxPct));
+  const minBound = shockRange ? Math.round(shockRange.minPct) : null;
+  const maxBound = shockRange ? Math.round(shockRange.maxPct) : null;
+  const scopedBaseRows =
+    minBound !== null && maxBound !== null
+      ? baseRows.filter((v) => v >= minBound && v <= maxBound)
+      : baseRows;
+  const set = new Set<number>([...scopedBaseRows, 0]);
+  if (minBound !== null && maxBound !== null) {
+    set.add(minBound);
+    set.add(maxBound);
+    if (set.size < 5) {
+      const midNeg = -Math.round((Math.abs(minBound) * 0.5) / 5) * 5;
+      const midPos = Math.round((Math.abs(maxBound) * 0.5) / 5) * 5;
+      if (midNeg < 0 && midNeg > minBound) set.add(midNeg);
+      if (midPos > 0 && midPos < maxBound) set.add(midPos);
+    }
   }
   for (const pt of extraPoints) {
     if (Number.isFinite(pt)) set.add(Math.round(pt));
@@ -3212,7 +3226,7 @@ function buildDynamicShockRows(
     sorted[0],
     0,
     sorted[sorted.length - 1],
-    ...(shockRange ? [Math.round(shockRange.minPct), Math.round(shockRange.maxPct)] : []),
+    ...(minBound !== null && maxBound !== null ? [minBound, maxBound] : []),
   ]);
   const kept = sorted.filter((v) => mustKeep.has(v));
   const others = sorted.filter((v) => !mustKeep.has(v));
@@ -3265,6 +3279,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
   const maxDays = Math.max(180, daysDefault);
 
   const lpLegSpec = params.allocationLegs.find((l) => l.kind === "lp");
+  const stakeLegSpec = params.allocationLegs.find((l) => l.kind === "stake");
   const spotLegSpec = params.allocationLegs.find((l) => l.kind === "spot");
   const hedgeLegSpec = params.allocationLegs.find((l) => l.kind === "hedge");
   const reserveLegSpec = params.allocationLegs.find((l) => l.kind === "reserve");
@@ -3273,6 +3288,40 @@ export function buildUnleveragedMultiBranchFallbackSpec(
     Boolean(lpLegSpec) ||
     params.lp !== null ||
     params.protocolSteps.some((s) => s.action === "lp_deposit");
+
+  const stakeStepSpec = params.protocolSteps.find((s) => s.action === "stake");
+  const hasStakeLeg =
+    Boolean(stakeLegSpec) ||
+    params.staking !== null ||
+    Boolean(stakeStepSpec) ||
+    /\b(?:jitosol|msol|bsol)\b|liquid\s*stak|\bstak(?:e|ing)\b[^?.!]{0,30}(?:jito|marinade|sol)/i.test(
+      prompt,
+    );
+  const stakeProtocol: "jito" | "marinade" =
+    params.staking?.protocol === "marinade" || /\bmarinade\b|\bmsol\b/i.test(prompt)
+      ? "marinade"
+      : "jito";
+  const stakeProtocolName = stakeProtocol === "marinade" ? "Marinade" : "Jito";
+  const stakeBaseSym = params.staking?.inputSymbol ?? "SOL";
+  const stakeLstSym =
+    params.staking?.outputSymbol ??
+    (stakeProtocol === "marinade"
+      ? "mSOL"
+      : /\bbsol\b/i.test(prompt)
+        ? "bSOL"
+        : "jitoSOL");
+  const stakeLstMint =
+    stakeLstSym === "mSOL"
+      ? "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So"
+      : stakeLstSym === "bSOL"
+        ? "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1"
+        : "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn";
+  const stakeApyDefault = clamp(
+    Math.round((params.staking?.aprPct ?? stakeStepSpec?.aprPct ?? 7) * 2) / 2,
+    0.5,
+    25,
+  );
+  const stakeApyMax = Math.max(25, Math.ceil(stakeApyDefault * 2));
 
   const kaminoSupplyStep = params.protocolSteps.find(
     (s) => s.protocol === "kamino" && s.action === "supply",
@@ -3310,11 +3359,13 @@ export function buildUnleveragedMultiBranchFallbackSpec(
     (s) =>
       s.toUpperCase() !== lpBaseSym.toUpperCase() &&
       s.toUpperCase() !== "PAXG" &&
-      s.toUpperCase() !== "XAUT",
+      s.toUpperCase() !== "XAUT" &&
+      (!hasStakeLeg || !/^(?:JITOSOL|MSOL|BSOL)$/i.test(s)),
   );
-  const spotSym =
-    spotLegSpec?.symbol ??
-    (hasLpLeg ? (externalSpotSym ?? lpBaseSym) : (primarySymbol ?? pool?.baseSymbol ?? "SOL"));
+  const spotSym = hasStakeLeg
+    ? stakeBaseSym
+    : (spotLegSpec?.symbol ??
+      (hasLpLeg ? (externalSpotSym ?? lpBaseSym) : (primarySymbol ?? pool?.baseSymbol ?? "SOL")));
 
   const benchmarkSym =
     /100\s*%\s*spot\s+([A-Za-z0-9x]+)/i.exec(prompt)?.[1]?.toUpperCase() ??
@@ -3350,7 +3401,9 @@ export function buildUnleveragedMultiBranchFallbackSpec(
 
   // Resolve branch weights conserving <= 100%
   let lpWeightDefault = hasLpLeg ? (lpLegSpec?.weightPct ?? 50) : 0;
-  let spotWeightDefault = spotLegSpec?.weightPct ?? (hasLpLeg ? 30 : 50);
+  let spotWeightDefault =
+    (hasStakeLeg ? (stakeLegSpec?.weightPct ?? spotLegSpec?.weightPct) : spotLegSpec?.weightPct) ??
+    (hasLpLeg ? 30 : 50);
   let paxgWeightDefault = hasPaxgLeg ? (hedgeLegSpec?.weightPct ?? 30) : 0;
   let thirdWeightDefault = hasLpLeg
     ? reserveLegSpec?.weightPct ??
@@ -3444,8 +3497,9 @@ export function buildUnleveragedMultiBranchFallbackSpec(
     ? `-${lowerRangeDefault}%/+${upperRangeDefault}%`
     : `±${lowerRangeDefault}%`;
   const badgeParts = [
+    ...(hasStakeLeg ? [`${spotWeightDefault}% Stake ${stakeProtocolName}`] : []),
     ...(hasLpLeg ? [`${lpWeightDefault}% LP ${lpBaseSym}/${lpQuoteSym}`] : []),
-    `${spotWeightDefault}% Spot ${spotSym}`,
+    ...(!hasStakeLeg ? [`${spotWeightDefault}% Spot ${spotSym}`] : []),
     ...(hasLpLeg
       ? thirdWeightDefault > 0
         ? [
@@ -3465,8 +3519,8 @@ export function buildUnleveragedMultiBranchFallbackSpec(
   ];
   const badge = badgeParts.join(" · ").slice(0, 60);
   const subtitle = isVi
-    ? `Danh mục không đòn bẩy ${formatUsdCompact(capDefault)}${hasLpLeg ? ` · LP ${rangeText}` : ""}${hasSlTp ? ` · SL -${stopLossDefault}% / TP +${takeProfitDefault}%` : ""}${hasKaminoSupply ? ` · Kamino ${kaminoSupplyAprDefault}%/năm` : ""}`
-    : `Unleveraged ${formatUsdCompact(capDefault)} portfolio${hasLpLeg ? ` · LP ${rangeText}` : ""}${hasSlTp ? ` · SL -${stopLossDefault}% / TP +${takeProfitDefault}%` : ""}${hasKaminoSupply ? ` · Kamino ${kaminoSupplyAprDefault}% APR` : ""}`;
+    ? `Danh mục không đòn bẩy ${formatUsdCompact(capDefault)}${hasStakeLeg ? ` · Stake ${stakeProtocolName} ${stakeApyDefault}%/năm` : ""}${hasLpLeg ? ` · LP ${rangeText}` : ""}${hasSlTp ? ` · SL -${stopLossDefault}% / TP +${takeProfitDefault}%` : ""}${hasKaminoSupply ? ` · Kamino ${kaminoSupplyAprDefault}%/năm` : ""}`
+    : `Unleveraged ${formatUsdCompact(capDefault)} portfolio${hasStakeLeg ? ` · ${stakeProtocolName} Stake ${stakeApyDefault}% APY` : ""}${hasLpLeg ? ` · LP ${rangeText}` : ""}${hasSlTp ? ` · SL -${stopLossDefault}% / TP +${takeProfitDefault}%` : ""}${hasKaminoSupply ? ` · Kamino ${kaminoSupplyAprDefault}% APR` : ""}`;
 
   const inputs: GenUiAppSpec["inputs"] = [
     {
@@ -3479,6 +3533,34 @@ export function buildUnleveragedMultiBranchFallbackSpec(
       defaultValue: capDefault,
       unit: "$",
     },
+    ...(hasStakeLeg
+      ? [
+          {
+            key: "stakeWeightPct",
+            label: isVi
+              ? `Tỷ trọng Stake ${stakeProtocolName} (${stakeLstSym}) (%)`
+              : `${stakeProtocolName} Stake (${stakeLstSym}) Share (%)`,
+            kind: "slider" as const,
+            min: 0,
+            max: 100,
+            step: 1,
+            defaultValue: spotWeightDefault,
+            unit: "%",
+          },
+          {
+            key: "stakeApyPct",
+            label: isVi
+              ? `Lãi suất Stake ${stakeProtocolName} (%/năm)`
+              : `${stakeProtocolName} Staking APY (%)`,
+            kind: "slider" as const,
+            min: 0,
+            max: stakeApyMax,
+            step: 0.5,
+            defaultValue: stakeApyDefault,
+            unit: "%",
+          },
+        ]
+      : []),
     ...(hasLpLeg
       ? [
           {
@@ -3495,16 +3577,20 @@ export function buildUnleveragedMultiBranchFallbackSpec(
           },
         ]
       : []),
-    {
-      key: "spotLegWeightPct",
-      label: isVi ? `Tỷ trọng Spot ${spotSym} (%)` : `${spotSym} Spot Share (%)`,
-      kind: "slider",
-      min: 0,
-      max: 100,
-      step: 1,
-      defaultValue: spotWeightDefault,
-      unit: "%",
-    },
+    ...(!hasStakeLeg
+      ? [
+          {
+            key: "spotLegWeightPct",
+            label: isVi ? `Tỷ trọng Spot ${spotSym} (%)` : `${spotSym} Spot Share (%)`,
+            kind: "slider" as const,
+            min: 0,
+            max: 100,
+            step: 1,
+            defaultValue: spotWeightDefault,
+            unit: "%",
+          },
+        ]
+      : []),
     ...(!hasLpLeg && hasPaxgLeg
       ? [
           {
@@ -3634,11 +3720,21 @@ export function buildUnleveragedMultiBranchFallbackSpec(
     ...(hasLpLeg
       ? [
           { key: "effLpPct", formula: "min(lpWeightPct, 100)" },
-          { key: "effSpotPct", formula: "min(spotLegWeightPct, max(100 - effLpPct, 0))" },
-          { key: "usdcWeightPct", formula: "max(100 - effLpPct - effSpotPct, 0)" },
-          { key: "lpCapUsd", formula: "capitalUsd * (effLpPct / 100)" },
-          { key: "spotLegCapUsd", formula: "capitalUsd * (effSpotPct / 100)" },
-          { key: "usdcCapUsd", formula: "capitalUsd * (usdcWeightPct / 100)" },
+          ...(hasStakeLeg
+            ? [
+                { key: "effStakePct", formula: "min(stakeWeightPct, max(100 - effLpPct, 0))" },
+                { key: "usdcWeightPct", formula: "max(100 - effLpPct - effStakePct, 0)" },
+                { key: "lpCapUsd", formula: "capitalUsd * (effLpPct / 100)" },
+                { key: "stakeCapUsd", formula: "capitalUsd * (effStakePct / 100)" },
+                { key: "usdcCapUsd", formula: "capitalUsd * (usdcWeightPct / 100)" },
+              ]
+            : [
+                { key: "effSpotPct", formula: "min(spotLegWeightPct, max(100 - effLpPct, 0))" },
+                { key: "usdcWeightPct", formula: "max(100 - effLpPct - effSpotPct, 0)" },
+                { key: "lpCapUsd", formula: "capitalUsd * (effLpPct / 100)" },
+                { key: "spotLegCapUsd", formula: "capitalUsd * (effSpotPct / 100)" },
+                { key: "usdcCapUsd", formula: "capitalUsd * (usdcWeightPct / 100)" },
+              ]),
           { key: "pa", formula: `spotPrice * max(1 - ${rangeFormulaLow} / 100, 0.05)` },
           { key: "pb", formula: `spotPrice * (1 + ${rangeFormulaHigh} / 100)` },
           { key: "sqrtP0", formula: "sqrt(max(spotPrice, 0.000001))" },
@@ -3695,13 +3791,25 @@ export function buildUnleveragedMultiBranchFallbackSpec(
           },
         ]
       : [
-          { key: "effSpotPct", formula: "min(spotLegWeightPct, 100)" },
-          {
-            key: "effPaxgPct",
-            formula: hasPaxgLeg ? "min(paxgWeightPct, max(100 - effSpotPct, 0))" : "0",
-          },
-          { key: "usdcWeightPct", formula: "max(100 - effSpotPct - effPaxgPct, 0)" },
-          { key: "spotLegCapUsd", formula: "capitalUsd * (effSpotPct / 100)" },
+          ...(hasStakeLeg
+            ? [
+                { key: "effStakePct", formula: "min(stakeWeightPct, 100)" },
+                {
+                  key: "effPaxgPct",
+                  formula: hasPaxgLeg ? "min(paxgWeightPct, max(100 - effStakePct, 0))" : "0",
+                },
+                { key: "usdcWeightPct", formula: "max(100 - effStakePct - effPaxgPct, 0)" },
+                { key: "stakeCapUsd", formula: "capitalUsd * (effStakePct / 100)" },
+              ]
+            : [
+                { key: "effSpotPct", formula: "min(spotLegWeightPct, 100)" },
+                {
+                  key: "effPaxgPct",
+                  formula: hasPaxgLeg ? "min(paxgWeightPct, max(100 - effSpotPct, 0))" : "0",
+                },
+                { key: "usdcWeightPct", formula: "max(100 - effSpotPct - effPaxgPct, 0)" },
+                { key: "spotLegCapUsd", formula: "capitalUsd * (effSpotPct / 100)" },
+              ]),
           { key: "paxgCapUsd", formula: "capitalUsd * (effPaxgPct / 100)" },
           { key: "usdcCapUsd", formula: "capitalUsd * (usdcWeightPct / 100)" },
           { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
@@ -3710,14 +3818,30 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             formula: "paxgCapUsd * (1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25))",
           },
         ]),
-    {
-      key: "spotLegRetRatio",
-      formula: hasSlTp
-        ? "max(-stopLossPct / 100, min(takeProfitPct / 100, shockPct / 100))"
-        : "max(shockPct / 100, -0.95)",
-    },
-    { key: "spotLegValUsd", formula: "spotLegCapUsd * (1 + spotLegRetRatio)" },
-    { key: "spotLegPnlUsd", formula: "spotLegValUsd - spotLegCapUsd" },
+    ...(hasStakeLeg
+      ? [
+          { key: "shockRatio", formula: "max(1 + shockPct / 100, 0.05)" },
+          {
+            key: "stakeYieldUsd",
+            formula: "stakeCapUsd * (stakeApyPct / 100) * (horizonDays / 365)",
+          },
+          {
+            key: "stakeValUsd",
+            formula:
+              "stakeCapUsd * (1 + (stakeApyPct / 100) * (horizonDays / 365)) * shockRatio",
+          },
+          { key: "stakePnlUsd", formula: "stakeValUsd - stakeCapUsd" },
+        ]
+      : [
+          {
+            key: "spotLegRetRatio",
+            formula: hasSlTp
+              ? "max(-stopLossPct / 100, min(takeProfitPct / 100, shockPct / 100))"
+              : "max(shockPct / 100, -0.95)",
+          },
+          { key: "spotLegValUsd", formula: "spotLegCapUsd * (1 + spotLegRetRatio)" },
+          { key: "spotLegPnlUsd", formula: "spotLegValUsd - spotLegCapUsd" },
+        ]),
     {
       key: "kaminoInterestUsd",
       formula: hasKaminoSupply
@@ -3735,8 +3859,12 @@ export function buildUnleveragedMultiBranchFallbackSpec(
     {
       key: "totalPortValUsd",
       formula: hasLpLeg
-        ? "lpPosUsd + lpFeesUsd + spotLegValUsd + thirdLegValUsd"
-        : "spotLegValUsd + paxgValUsd + thirdLegValUsd",
+        ? hasStakeLeg
+          ? "lpPosUsd + lpFeesUsd + stakeValUsd + thirdLegValUsd"
+          : "lpPosUsd + lpFeesUsd + spotLegValUsd + thirdLegValUsd"
+        : hasStakeLeg
+          ? "stakeValUsd + paxgValUsd + thirdLegValUsd"
+          : "spotLegValUsd + paxgValUsd + thirdLegValUsd",
     },
     { key: "netPnlUsd", formula: "totalPortValUsd - capitalUsd" },
     {
@@ -3746,11 +3874,12 @@ export function buildUnleveragedMultiBranchFallbackSpec(
     { key: "vsSpot100Usd", formula: "netPnlUsd - spot100PnlUsd" },
   ];
 
+  const secondWeightVar = hasStakeLeg ? "stakeWeightPct" : "spotLegWeightPct";
   const weightSumFormula = hasLpLeg
-    ? "lpWeightPct + spotLegWeightPct"
+    ? `lpWeightPct + ${secondWeightVar}`
     : hasPaxgLeg
-      ? "spotLegWeightPct + paxgWeightPct"
-      : "spotLegWeightPct";
+      ? `${secondWeightVar} + paxgWeightPct`
+      : secondWeightVar;
 
   const widgets: GenUiAppSpec["widgets"] = [
     {
@@ -3786,32 +3915,41 @@ export function buildUnleveragedMultiBranchFallbackSpec(
               },
             ]
           : []),
-        ...(hasKaminoSupply
+        ...(hasStakeLeg
           ? [
               {
-                label: isVi ? "Lãi Kamino" : "Kamino Yield",
-                formula: "kaminoInterestUsd",
+                label: isVi ? `Lãi Stake ${stakeProtocolName}` : `${stakeProtocolName} Staking Yield`,
+                formula: "stakeYieldUsd",
                 format: "usd" as const,
                 positiveWhen: "gt0" as const,
               },
             ]
-          : hasLpLeg
+          : hasKaminoSupply
             ? [
                 {
-                  label: isVi ? "APR hiệu dụng LP" : "Effective LP APR",
-                  formula: "effAprPct",
-                  format: "pct" as const,
+                  label: isVi ? "Lãi Kamino" : "Kamino Yield",
+                  formula: "kaminoInterestUsd",
+                  format: "usd" as const,
                   positiveWhen: "gt0" as const,
                 },
               ]
-            : [
-                {
-                  label: isVi ? `Vốn Spot ${spotSym}` : `${spotSym} Spot Capital`,
-                  formula: "spotLegCapUsd",
-                  format: "usd" as const,
-                  positiveWhen: "neutral" as const,
-                },
-              ]),
+            : hasLpLeg
+              ? [
+                  {
+                    label: isVi ? "APR hiệu dụng LP" : "Effective LP APR",
+                    formula: "effAprPct",
+                    format: "pct" as const,
+                    positiveWhen: "gt0" as const,
+                  },
+                ]
+              : [
+                  {
+                    label: isVi ? `Vốn Spot ${spotSym}` : `${spotSym} Spot Capital`,
+                    formula: "spotLegCapUsd",
+                    format: "usd" as const,
+                    positiveWhen: "neutral" as const,
+                  },
+                ]),
         {
           label: isVi
             ? `So với 100% Spot ${benchmarkSym}`
@@ -3897,8 +4035,14 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             ]
           : [
               {
-                label: isVi ? `PnL ${spotSym}` : `${spotSym} PnL`,
-                formula: "spotLegPnlUsd",
+                label: hasStakeLeg
+                  ? isVi
+                    ? `PnL Stake ${stakeLstSym}`
+                    : `${stakeLstSym} Stake PnL`
+                  : isVi
+                    ? `PnL ${spotSym}`
+                    : `${spotSym} PnL`,
+                formula: hasStakeLeg ? "stakePnlUsd" : "spotLegPnlUsd",
                 format: "usd_signed" as const,
                 highlightNegative: true,
               },
@@ -3914,6 +4058,18 @@ export function buildUnleveragedMultiBranchFallbackSpec(
       type: "breakdown",
       title: isVi ? "Phân bổ vốn" : "Capital Split",
       items: [
+        ...(hasStakeLeg
+          ? [
+              {
+                label: isVi
+                  ? `Stake ${stakeProtocolName} (${stakeLstSym})`
+                  : `${stakeProtocolName} Stake (${stakeLstSym})`,
+                formula: "stakeCapUsd",
+                format: "usd" as const,
+                color: "sky" as const,
+              },
+            ]
+          : []),
         ...(hasLpLeg
           ? [
               {
@@ -3926,12 +4082,16 @@ export function buildUnleveragedMultiBranchFallbackSpec(
               },
             ]
           : []),
-        {
-          label: isVi ? `Spot ${spotSym}` : `${spotSym} Spot`,
-          formula: "spotLegCapUsd",
-          format: "usd",
-          color: "sky",
-        },
+        ...(!hasStakeLeg
+          ? [
+              {
+                label: isVi ? `Spot ${spotSym}` : `${spotSym} Spot`,
+                formula: "spotLegCapUsd",
+                format: "usd" as const,
+                color: "sky" as const,
+              },
+            ]
+          : []),
         ...(!hasLpLeg && hasPaxgLeg
           ? [
               {
@@ -3953,6 +4113,52 @@ export function buildUnleveragedMultiBranchFallbackSpec(
   ];
 
   const executionSteps: NonNullable<GenUiAppSpec["executionSteps"]> = [
+    ...(hasStakeLeg
+      ? [
+          {
+            id: "step_buy_stake_sol",
+            protocol: "jupiter" as const,
+            action: "swap" as const,
+            title: isVi
+              ? `Mua ${stakeBaseSym} (cho ${stakeProtocolName})`
+              : `Buy ${stakeBaseSym} (for ${stakeProtocolName})`,
+            subtitle: isVi
+              ? `Đổi USDC → ${stakeBaseSym} qua Jupiter để stake ${stakeProtocolName}`
+              : `Swap USDC → ${stakeBaseSym} via Jupiter for ${stakeProtocolName} staking`,
+            inputSymbol: "USDC",
+            outputSymbol: stakeBaseSym,
+            amountFormula: "stakeCapUsd",
+            fundingSource: "wallet" as const,
+            conditionFormula: "stakeCapUsd >= 1",
+            inputMint: USDC_MINT,
+            outputMint: SOL_MINT,
+            ...(lpPool?.address && lpBaseSym.toUpperCase() === stakeBaseSym.toUpperCase()
+              ? { poolAddress: lpPool.address }
+              : {}),
+          },
+          {
+            id: "step_stake_lst",
+            protocol: "jito" as const,
+            action: "stake" as const,
+            title: isVi
+              ? `Stake ${stakeBaseSym} → ${stakeLstSym} trên ${stakeProtocolName}`
+              : `Stake ${stakeBaseSym} → ${stakeLstSym} on ${stakeProtocolName}`,
+            subtitle: isVi
+              ? `Tích lũy lợi suất staking thanh khoản trên ${stakeProtocolName} cho phần vốn ${stakeBaseSym}`
+              : `Earn liquid staking yield on ${stakeProtocolName} across your ${stakeBaseSym} leg`,
+            inputSymbol: stakeBaseSym,
+            outputSymbol: stakeLstSym,
+            amountFormula: "stakeCapUsd",
+            tokenAmountFormula: "safeDiv(stakeCapUsd, max(spotPrice, 0.0001))",
+            tokenAmountUnit: stakeBaseSym,
+            dependsOnStepId: "step_buy_stake_sol",
+            fundingSource: "prior-step" as const,
+            conditionFormula: "stakeCapUsd >= 1",
+            inputMint: SOL_MINT,
+            outputMint: stakeLstMint,
+          },
+        ]
+      : []),
     ...(hasLpLeg
       ? [
           {
@@ -4002,26 +4208,30 @@ export function buildUnleveragedMultiBranchFallbackSpec(
           },
         ]
       : []),
-    {
-      id: "step_swap_spot",
-      protocol: "jupiter",
-      action: "swap",
-      title: isVi ? `Mua Spot ${spotSym}` : `Buy Spot ${spotSym}`,
-      subtitle: isVi
-        ? hasSlTp
-          ? `Đổi USDC → ${spotSym} qua Jupiter (SL -${stopLossDefault}% / TP +${takeProfitDefault}%)`
-          : `Đổi USDC → ${spotSym} qua Jupiter`
-        : hasSlTp
-          ? `Swap USDC → ${spotSym} via Jupiter (SL -${stopLossDefault}% / TP +${takeProfitDefault}%)`
-          : `Swap USDC → ${spotSym} via Jupiter`,
-      inputSymbol: "USDC",
-      outputSymbol: spotSym,
-      amountFormula: "spotLegCapUsd",
-      fundingSource: "wallet",
-      conditionFormula: "spotLegCapUsd >= 1",
-      ...(spotPool?.baseMint ? { outputMint: spotPool.baseMint } : {}),
-      ...(spotPool?.address ? { poolAddress: spotPool.address } : {}),
-    },
+    ...(!hasStakeLeg
+      ? [
+          {
+            id: "step_swap_spot",
+            protocol: "jupiter" as const,
+            action: "swap" as const,
+            title: isVi ? `Mua Spot ${spotSym}` : `Buy Spot ${spotSym}`,
+            subtitle: isVi
+              ? hasSlTp
+                ? `Đổi USDC → ${spotSym} qua Jupiter (SL -${stopLossDefault}% / TP +${takeProfitDefault}%)`
+                : `Đổi USDC → ${spotSym} qua Jupiter`
+              : hasSlTp
+                ? `Swap USDC → ${spotSym} via Jupiter (SL -${stopLossDefault}% / TP +${takeProfitDefault}%)`
+                : `Swap USDC → ${spotSym} via Jupiter`,
+            inputSymbol: "USDC",
+            outputSymbol: spotSym,
+            amountFormula: "spotLegCapUsd",
+            fundingSource: "wallet" as const,
+            conditionFormula: "spotLegCapUsd >= 1",
+            ...(spotPool?.baseMint ? { outputMint: spotPool.baseMint } : {}),
+            ...(spotPool?.address ? { poolAddress: spotPool.address } : {}),
+          },
+        ]
+      : []),
     ...(!hasLpLeg && hasPaxgLeg
       ? [
           {
@@ -5127,7 +5337,9 @@ export function resolveNodeGenUiApp(
       !isInPlaceModification &&
       liveSemantic.status === "mismatch" &&
       (liveSemantic.issues.some((iss) =>
-        /unrequested leverage|missing requested target asset/i.test(iss),
+        /unrequested leverage|missing requested target asset|allocation|reserve buffer/i.test(
+          iss,
+        ),
       ) ||
         !audited.mathAudit?.verified);
     if (!hasSevereSemanticMismatch && audited.mathAudit?.verified) {

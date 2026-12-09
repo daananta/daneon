@@ -493,6 +493,7 @@ export function tryApplyLocalGenUiPatch(
       /(?:đổi|chuyển|\bswitch\b|\bchange\b|\buse\b).{0,32}\b(orca|raydium|meteora)\b/i
     );
     if (dexSwitch?.[1] && (step.action === "lp" || step.protocol === "orca" || step.protocol === "raydium" || step.protocol === "meteora")) {
+      const prevProto = step.protocol;
       const nextProto = dexSwitch[1].toLowerCase() as "orca" | "raydium" | "meteora";
       const displayDex =
         nextProto === "orca" ? "Orca" : nextProto === "raydium" ? "Raydium" : "Meteora";
@@ -502,15 +503,65 @@ export function tryApplyLocalGenUiPatch(
           : nextProto === "raydium"
             ? "Raydium CLMM"
             : "Meteora DLMM";
+      const pairBaseUpper = step.inputSymbol.trim().toUpperCase();
       const replaceDexText = (txt: string): string =>
         txt
           .replace(/\b(?:Orca\s+Whirlpool|Raydium\s+CLMM|Meteora\s+DLMM)\b/gi, displayVenue)
-          .replace(/\b(?:Orca|Raydium|Meteora)\b/gi, displayDex)
+          .replace(/(?<!\/)\b(Orca|Raydium|Meteora)\b(?!\/)/gi, (match) =>
+            match.toUpperCase() === pairBaseUpper && prevProto !== match.toLowerCase()
+              ? match
+              : displayDex,
+          )
           .replace(/\bWhirlpool\b/gi, nextProto === "orca" ? "Whirlpool" : nextProto === "raydium" ? "CLMM" : "DLMM");
       step.protocol = nextProto;
       step.title = replaceDexText(step.title);
       if (step.subtitle) {
         step.subtitle = replaceDexText(step.subtitle);
+      }
+      // Keep tab badge, subtitle, notes, sliders, widgets, and paired prep-swap 100% synced with the new LP DEX
+      clone.badge = replaceDexText(clone.badge);
+      clone.subtitle = replaceDexText(clone.subtitle);
+      if (clone.notes) {
+        clone.notes = replaceDexText(clone.notes);
+      }
+      for (const inp of clone.inputs) {
+        inp.label = replaceDexText(inp.label);
+      }
+      for (const w of clone.widgets) {
+        if ("title" in w && typeof w.title === "string") {
+          w.title = replaceDexText(w.title);
+        }
+        if (w.type === "kpi-grid") {
+          for (const it of w.items) {
+            it.label = replaceDexText(it.label);
+            if (it.subtitle) it.subtitle = replaceDexText(it.subtitle);
+          }
+        } else if (w.type === "breakdown") {
+          for (const it of w.items) {
+            it.label = replaceDexText(it.label);
+          }
+        } else if (w.type === "chart") {
+          for (const s of w.series) {
+            s.label = replaceDexText(s.label);
+          }
+        } else if (w.type === "scenario-table") {
+          for (const col of w.columns) {
+            col.label = replaceDexText(col.label);
+          }
+        } else if (w.type === "alert") {
+          w.message = replaceDexText(w.message);
+        } else if (w.type === "gauge") {
+          w.label = replaceDexText(w.label);
+          if (w.caption) w.caption = replaceDexText(w.caption);
+        }
+      }
+      for (const otherStep of clone.executionSteps) {
+        if (otherStep.id !== step.id && otherStep.feedsLpStepId === step.id) {
+          otherStep.title = replaceDexText(otherStep.title);
+          if (otherStep.subtitle) {
+            otherStep.subtitle = replaceDexText(otherStep.subtitle);
+          }
+        }
       }
       return finalizeLocalPatch(
         spec,
