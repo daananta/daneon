@@ -110,6 +110,22 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Giữ phần vốn dự phòng bằng USDC", "Keep reserve capital in USDC"],
   ["So với 100% Spot", "vs 100% Spot"],
   ["So với Spot", "vs Spot"],
+  ["0.0% (Hiện tại)", "0.0% (Spot)"],
+  ["0% (Hiện tại)", "0% (Spot)"],
+  ["Lãi suất gửi Kamino (%)", "Kamino Supply APR (%)"],
+  ["Lãi Kamino", "Kamino Yield"],
+  ["USDC gửi Kamino", "Kamino USDC Supply"],
+  ["Gửi USDC vào Kamino", "Supply USDC on Kamino"],
+  [
+    "Gửi USDC kiếm lãi trên Kamino Lend (không vay, không thanh lý)",
+    "Supply USDC to earn yield on Kamino Lend (no debt, no liquidation)",
+  ],
+  [
+    "Tổng tỷ trọng các nhánh đang vượt 100%; hệ thống tự giới hạn theo phần vốn còn lại để bảo toàn 100% tổng vốn.",
+    "Combined branch weights exceed 100%; allocations are automatically capped to remaining capital so total principal stays conserved at 100%.",
+  ],
+  ["PnL Danh mục", "Portfolio PnL"],
+  ["Lãi kỳ vọng 0% (LP)", "Expected 0% Yield (LP)"],
   ["HODL đầu kỳ", "Initial HODL"],
   ["LP + Phí", "LP + Fees"],
   ["Dữ liệu dự phòng", "Fallback Series"],
@@ -568,8 +584,66 @@ function translateText(text: string, locale: "vi" | "en"): string {
         /^Lãi\/Lỗ ròng:\s*Chiến lược đa nhánh vs 100% Spot\s+([A-Za-z0-9x]+)$/i,
         "Net PnL: Multi-Branch Plan vs 100% Spot $1"
       )
+      .replace(/(\b0(?:\.0+)?%)\s*\(Hiện tại\)/gi, "$1 (Spot)")
+      .replace(/^Lãi\/Lỗ ròng$/i, "Net PnL")
+      .replace(/^Cắt lỗ\s+([A-Za-z0-9x]+)\s*\(%\)$/i, "$1 Stop Loss (%)")
+      .replace(/^Chốt lời\s+([A-Za-z0-9x]+)\s*\(%\)$/i, "$1 Take Profit (%)")
+      .replace(/^So với 100% Spot\s+([A-Za-z0-9x]+)$/i, "vs 100% Spot $1")
       .replace(
-        /^LP\s+([A-Za-z0-9]+)\s*\(([A-Za-z0-9x]+\+[A-Za-z0-9x]+)\)$/i,
+        /^Sốc giá thị trường\s*\(([+-]?\d+(?:\.\d+)?)%\s*đến\s*([+-]?\d+(?:\.\d+)?)%\)$/i,
+        "Market Shock Matrix ($1% to $2%)"
+      )
+      .replace(/^PnL\s+([A-Za-z0-9x]+)$/i, "$1 PnL")
+      .replace(
+        /^Danh mục không đòn bẩy\s+(\$[\d.,A-Za-z]+)(.*)$/i,
+        (_, cap: string, rest: string) =>
+          `Unleveraged ${cap} portfolio${rest.replace(/%\/năm/gi, "% APR")}`
+      )
+      .replace(
+        /^Đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)\s*\((.+)\)$/i,
+        "Swap $1 → $2 via $3 ($4)"
+      )
+      .replace(
+        /^Spot\s+([A-Za-z0-9x]+)\s+vs\s+LP\s+([A-Za-z0-9x/]+)$/i,
+        "Spot $1 vs $2 LP"
+      )
+      .replace(
+        /^So sánh Spot\s+([A-Za-z0-9x]+)\s+vs\s+LP\s+([A-Za-z0-9x/]+)$/i,
+        "Spot $1 vs $2 LP"
+      )
+      .replace(
+        /^Đường cong PnL:\s*Spot\s+([A-Za-z0-9x]+)\s+vs\s+LP\s+([A-Za-z0-9x/]+)$/i,
+        "PnL Curve: Spot $1 vs $2 LP"
+      )
+      .replace(
+        /^So sánh\s+(\$[\d.,A-Za-z]+)\s+vào Spot\s+([A-Za-z0-9x]+)\s+hay LP\s+([A-Za-z0-9x/]+)\s*\((.+?),\s*(\d+)\s*ngày\)$/i,
+        "Head-to-head $1: 100% Spot $2 vs $3 CLMM LP ($4, $5d)"
+      )
+      .replace(
+        /^Phương án thực thi\s*\(0=Spot\s+([A-Za-z0-9x]+),\s*1=LP\s+([A-Za-z0-9x]+)\)$/i,
+        "Execution Mode (0=Spot $1, 1=$2 LP)"
+      )
+      .replace(
+        /^Giá\s+([A-Za-z0-9x]+)\s+ra ngoài khung\s+([^:]+):\s*vị thế LP chuyển 100% sang một tài sản và tạm dừng tích phí \(0%\)\.?$/i,
+        "$1 price exited $2: LP shifted 100% into one asset and fee accrual paused (0%)."
+      )
+      .replace(/^Lỗ tối đa\s*(-?\d+%)\s*\(LP\s+([A-Za-z0-9x]+)\)$/i, "Max Loss $1 ($2 LP)")
+      .replace(/^Lỗ tối đa\s*(-?\d+%)\s*\(([A-Za-z0-9x]+)\)$/i, "Max Loss $1 ($2)")
+      .replace(/^Chênh lệch LP vs\s+([A-Za-z0-9x]+)$/i, "LP vs $1 Delta")
+      .replace(
+        /^Phương án A:\s*Đổi\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)$/i,
+        "Option A: Swap $1 → $2 via $3"
+      )
+      .replace(
+        /^Phương án B:\s*Đổi phần\s+([A-Za-z0-9x]+)\s+nạp LP qua\s+([A-Za-z0-9]+)$/i,
+        "Option B: Swap $1 leg for LP via $2"
+      )
+      .replace(
+        /^Phương án B:\s*Nạp cặp\s+([A-Za-z0-9x/]+)\s+trên\s+([A-Za-z0-9\s]+)$/i,
+        "Option B: Add $1 LP on $2"
+      )
+      .replace(
+        /^LP\s+([A-Za-z0-9]+)\s*\(([A-Za-z0-9x]+[+/][A-Za-z0-9x]+)\)$/i,
         "$1 LP ($2)"
       )
       .replace(/^Spot\s+([A-Za-z0-9x]+)$/i, "$1 Spot")
@@ -924,8 +998,61 @@ function translateText(text: string, locale: "vi" | "en"): string {
       /^Net PnL:\s*Multi-Branch Plan vs 100% Spot\s+([A-Za-z0-9x]+)$/i,
       "Lãi/Lỗ ròng: Chiến lược đa nhánh vs 100% Spot $1"
     )
+    .replace(/(\b0(?:\.0+)?%)\s*\(Spot\)/gi, "$1 (Hiện tại)")
+    .replace(/^([A-Za-z0-9x]+)\s+Stop Loss \(%\)$/i, "Cắt lỗ $1 (%)")
+    .replace(/^([A-Za-z0-9x]+)\s+Take Profit \(%\)$/i, "Chốt lời $1 (%)")
+    .replace(/^vs 100% Spot\s+([A-Za-z0-9x]+)$/i, "So với 100% Spot $1")
     .replace(
-      /^([A-Za-z0-9]+)\s+LP\s*\(([A-Za-z0-9x]+\+[A-Za-z0-9x]+)\)$/i,
+      /^Market Shock Matrix\s*\(([+-]?\d+(?:\.\d+)?)%\s*to\s*([+-]?\d+(?:\.\d+)?)%\)$/i,
+      "Sốc giá thị trường ($1% đến $2%)"
+    )
+    .replace(/^([A-Za-z0-9x]+)\s+PnL$/i, "PnL $1")
+    .replace(
+      /^Unleveraged\s+(\$[\d.,A-Za-z]+)\s+portfolio(.*)$/i,
+      (_, cap: string, rest: string) =>
+        `Danh mục không đòn bẩy ${cap}${rest.replace(/%\s*APR/gi, "%/năm")}`
+    )
+    .replace(
+      /^Swap\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)\s*\((.+)\)$/i,
+      "Đổi $1 → $2 qua $3 ($4)"
+    )
+    .replace(
+      /^Spot\s+([A-Za-z0-9x]+)\s+vs\s+([A-Za-z0-9x/]+)\s+LP(?:\s+Shocks)?$/i,
+      "So sánh Spot $1 vs LP $2"
+    )
+    .replace(
+      /^PnL Curve:\s*Spot\s+([A-Za-z0-9x]+)\s+vs\s+([A-Za-z0-9x/]+)\s+LP$/i,
+      "Đường cong PnL: Spot $1 vs LP $2"
+    )
+    .replace(
+      /^Head-to-head\s+(\$[\d.,A-Za-z]+):\s*100%\s+Spot\s+([A-Za-z0-9x]+)\s+vs\s+([A-Za-z0-9x/]+)\s+CLMM LP\s*\((.+?),\s*(\d+)d\)$/i,
+      "So sánh $1 vào Spot $2 hay LP $3 ($4, $5 ngày)"
+    )
+    .replace(
+      /^Execution Mode\s*\(0=Spot\s+([A-Za-z0-9x]+),\s*1=([A-Za-z0-9x]+)\s+LP\)$/i,
+      "Phương án thực thi (0=Spot $1, 1=LP $2)"
+    )
+    .replace(
+      /^([A-Za-z0-9x]+)\s+price exited\s+([^:]+):\s*LP shifted 100% into one asset and fee accrual paused \(0%\)\.?$/i,
+      "Giá $1 ra ngoài khung $2: vị thế LP chuyển 100% sang một tài sản và tạm dừng tích phí (0%)."
+    )
+    .replace(/^Max Loss\s*(-?\d+%)\s*\(([A-Za-z0-9x]+)\s+LP\)$/i, "Lỗ tối đa $1 (LP $2)")
+    .replace(/^Max Loss\s*(-?\d+%)\s*\(([A-Za-z0-9x]+)\)$/i, "Lỗ tối đa $1 ($2)")
+    .replace(/^LP vs\s+([A-Za-z0-9x]+)\s+Delta$/i, "Chênh lệch LP vs $1")
+    .replace(
+      /^Option A:\s*Swap\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)$/i,
+      "Phương án A: Đổi $1 → $2 qua $3"
+    )
+    .replace(
+      /^Option B:\s*Swap\s+([A-Za-z0-9x]+)\s+leg for LP via\s+([A-Za-z0-9]+)$/i,
+      "Phương án B: Đổi phần $1 nạp LP qua $2"
+    )
+    .replace(
+      /^Option B:\s*Add\s+([A-Za-z0-9x/]+)\s+LP on\s+([A-Za-z0-9\s]+)$/i,
+      "Phương án B: Nạp cặp $1 trên $2"
+    )
+    .replace(
+      /^([A-Za-z0-9]+)\s+LP\s*\(([A-Za-z0-9x]+[+/][A-Za-z0-9x]+)\)$/i,
       "LP $1 ($2)"
     )
     .replace(/^([A-Za-z0-9x]+)\s+Spot$/i, "Spot $1")
@@ -1081,8 +1208,8 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^Net PnL vs ([A-Za-z0-9x]+) Price$/i, "PnL ròng theo giá $1")
     .replace(/^([A-Za-z0-9x]+)\s+Value$/i, "Giá trị $1")
     .replace(/^([A-Za-z0-9x]+)\s+Price$/i, "Giá $1")
-    .replace(/^([A-Za-z0-9x]+)\s+Spot Share \(%\)$/i, "Tỷ trọng Spot $1 (%)")
-    .replace(/^([A-Za-z0-9x]+)\s+LP Share \(%\)$/i, "Tỷ trọng LP $1 (%)")
+    .replace(/^([A-Za-z0-9x/]+)\s+Spot Share \(%\)$/i, "Tỷ trọng Spot $1 (%)")
+    .replace(/^([A-Za-z0-9x/]+)\s+LP Share \(%\)$/i, "Tỷ trọng LP $1 (%)")
     .replace(/^([A-Z0-9x]+)\s+Net PnL Payoff Curve$/i, "Đường cong Lời / Lỗ $1")
     .replace(/^90d Backtest\s*·\s*(.+)$/i, "Backtest 90d · $1")
     .replace(/^90d Backtest:\s*Balanced vs\s+(.+?)\s+HODL$/i, "Backtest 90 ngày: Cân bằng vs HODL $1")

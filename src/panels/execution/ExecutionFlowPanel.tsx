@@ -180,6 +180,26 @@ function suggestDemoTopUpTarget(requiredUsd: number): number {
   return Math.ceil(requiredUsd / 10_000) * 10_000;
 }
 
+function roundToCents(amountUsd: number): number {
+  if (!Number.isFinite(amountUsd)) return 0;
+  return Math.round(Math.max(0, amountUsd) * 100) / 100;
+}
+
+function computeUsdcShortfall(requiredUsd: number, availableUsd: number): number {
+  const reqCents = Math.round(Math.max(0, requiredUsd) * 100);
+  const availCents = Math.round(Math.max(0, availableUsd) * 100);
+  return Math.max(0, reqCents - availCents) / 100;
+}
+
+function formatExactUsdc(amountUsd: number): string {
+  const clean = roundToCents(amountUsd);
+  const hasCents = Math.abs(clean - Math.round(clean)) >= 0.005;
+  return clean.toLocaleString("en-US", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0,
+  });
+}
+
 function cleanLpBaseSymbol(symbol: string | null | undefined, fallback = "SOL"): string {
   const raw = (symbol ?? "").trim();
   if (!raw) return fallback;
@@ -746,8 +766,10 @@ export function ExecutionPipelineRunner({
     );
   }, [resolvedSteps, stepStates]);
 
+  const cleanTotalSwapUsdcNeeded = roundToCents(totalSwapUsdcNeeded);
+  const cleanAvailableDemoUsdc = roundToCents(paperWallet.usdcBalance);
   const demoShortfallUsd = isDemoMode
-    ? Math.max(0, totalSwapUsdcNeeded - paperWallet.usdcBalance)
+    ? computeUsdcShortfall(cleanTotalSwapUsdcNeeded, cleanAvailableDemoUsdc)
     : 0;
   const suggestedTopUpTarget = useMemo(
     () => suggestDemoTopUpTarget(totalSwapUsdcNeeded),
@@ -2623,8 +2645,8 @@ export function ExecutionPipelineRunner({
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
             <span>
               {t(
-                `Cần $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Hiện có $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC (thiếu $${Math.ceil(demoShortfallUsd).toLocaleString("en-US")} USDC)`,
-                `Needs $${Math.round(totalSwapUsdcNeeded).toLocaleString("en-US")} USDC · Available $${paperWallet.usdcBalance.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC (short $${Math.ceil(demoShortfallUsd).toLocaleString("en-US")} USDC)`
+                `Cần $${formatExactUsdc(cleanTotalSwapUsdcNeeded)} USDC · Hiện có $${formatExactUsdc(cleanAvailableDemoUsdc)} USDC (thiếu $${formatExactUsdc(demoShortfallUsd)} USDC)`,
+                `Needs $${formatExactUsdc(cleanTotalSwapUsdcNeeded)} USDC · Available $${formatExactUsdc(cleanAvailableDemoUsdc)} USDC (short $${formatExactUsdc(demoShortfallUsd)} USDC)`
               )}
             </span>
           </div>
@@ -2953,11 +2975,14 @@ export function ExecutionPipelineRunner({
             requiredWalletUsdcForStep >= 1;
 
           // Step-by-step mode uses per-step USDC balance check (never blocks a $500 step because pipeline total is $5,000!)
-          const stepInsufficientBalance =
-            isDemoMode &&
-            state.status !== "executed" &&
-            isWalletUsdcSpendStep &&
-            requiredWalletUsdcForStep > paperWallet.usdcBalance + 0.01;
+          const stepShortfallUsd =
+            isDemoMode && state.status !== "executed" && isWalletUsdcSpendStep
+              ? computeUsdcShortfall(
+                  requiredWalletUsdcForStep,
+                  cleanAvailableDemoUsdc
+                )
+              : 0;
+          const stepInsufficientBalance = stepShortfallUsd > 0.01;
 
           // Strict DAG Per-Step Dependency Gating
           const stepLockReason = ((): string | null => {
@@ -3067,6 +3092,15 @@ export function ExecutionPipelineRunner({
 
             return null;
           })();
+
+          const stepShortfallReason =
+            !stepLockReason && stepInsufficientBalance
+              ? t(
+                  `Thiếu $${formatExactUsdc(stepShortfallUsd)} USDC`,
+                  `Need $${formatExactUsdc(stepShortfallUsd)} more USDC`
+                )
+              : null;
+          const effectiveLockReason = stepLockReason ?? stepShortfallReason;
 
           const amtRoundedStr = amtDisplay.usdRoundedStr;
           const stepExecButtonLabel = (() => {
@@ -3243,9 +3277,11 @@ export function ExecutionPipelineRunner({
                 ? "border-down/50 bg-down/12 text-down"
                 : isRunning
                   ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b]"
-                  : isActiveNext && !stepLockReason
+                  : isActiveNext && !effectiveLockReason
                     ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b]"
-                    : "border-border bg-surface-2 text-zinc-500";
+                    : isActiveNext && stepShortfallReason
+                      ? "border-amber-400/50 bg-amber-400/10 text-amber-300"
+                      : "border-border bg-surface-2 text-zinc-500";
 
           // Executed card: clean neutral obsidian (NO green border/background wash!)
           const cardSurfaceClass =
@@ -3253,7 +3289,7 @@ export function ExecutionPipelineRunner({
               ? "border-border bg-surface-0/60"
               : state.status === "blocked"
                 ? "border-down/35 bg-down/[0.04]"
-                : isActiveNext && !stepLockReason
+                : isActiveNext && !effectiveLockReason
                   ? "border-zinc-500/70 bg-surface-0"
                   : "border-border bg-surface-0/70 hover:border-zinc-700";
 
@@ -3261,7 +3297,7 @@ export function ExecutionPipelineRunner({
           const ctaButtonClass =
             state.status === "executed"
               ? "border border-border bg-surface-2 font-medium text-zinc-300 hover:bg-surface-3 hover:text-zinc-100"
-              : isActiveNext && !stepLockReason
+              : isActiveNext && !effectiveLockReason
                 ? "bg-[#f4f4f5] font-semibold text-[#09090b] hover:bg-[#ffffff]"
                 : "border border-zinc-700 bg-surface-2 font-medium text-zinc-200 hover:border-zinc-500 hover:bg-surface-3 hover:text-zinc-50";
 
@@ -3501,10 +3537,10 @@ export function ExecutionPipelineRunner({
                         }
                         title={
                           stepLockReason ??
-                          (stepInsufficientBalance
+                          (stepShortfallReason
                             ? t(
-                                "Số dư USDC không đủ — hãy bấm Nạp lên ở thanh cảnh báo phía trên",
-                                "Insufficient USDC balance — top up using the banner above"
+                                `${stepShortfallReason} — hãy bấm Nạp lên ở thanh cảnh báo phía trên`,
+                                `${stepShortfallReason} — top up using the banner above`
                               )
                             : undefined)
                         }
@@ -3528,7 +3564,7 @@ export function ExecutionPipelineRunner({
                             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                             <span>{t("Đang chạy...", "Running...")}</span>
                           </>
-                        ) : stepLockReason ? (
+                        ) : effectiveLockReason ? (
                           <>
                             <Lock className="h-3 w-3" aria-hidden="true" />
                             <span>{stepExecButtonLabel}</span>
@@ -3634,15 +3670,21 @@ export function ExecutionPipelineRunner({
                         )}
                       </div>
 
-                      {stepLockReason && state.status === "idle" && (
-                        <span
-                          data-testid={`exec-step-lock-${displayNum}`}
-                          className="inline-flex items-center gap-1 text-[10.5px] text-zinc-500"
-                        >
-                          <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          <span>{stepLockReason}</span>
-                        </span>
-                      )}
+                      {effectiveLockReason &&
+                        state.status !== "executed" &&
+                        !isRunning && (
+                          <span
+                            data-testid={`exec-step-lock-${displayNum}`}
+                            className={`inline-flex items-center gap-1 text-[10.5px] ${
+                              stepShortfallReason
+                                ? "font-medium text-amber-300/90"
+                                : "text-zinc-500"
+                            }`}
+                          >
+                            <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span>{effectiveLockReason}</span>
+                          </span>
+                        )}
 
                       {state.status !== "idle" && state.status !== "running" && (
                         receiptIsCompactPositive ? (

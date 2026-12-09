@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import { toast } from "sonner";
-import { formatSignedUsd } from "@/lib/format";
+import { formatSignedUsd, formatTokenPrice } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
 import {
@@ -21,6 +21,7 @@ import type { PriorityFeeTier } from "@/lib/swap-utils";
 import { useWorkbenchStore, type LiveTradeRecord } from "@/store/workbenchStore";
 import {
   formatSwapOutputAmount,
+  localizeExecutionError,
   MIN_DEMO_BUY_USD,
   MIN_DEMO_SELL_USD,
   normalizeSimulateReceipt,
@@ -29,6 +30,88 @@ import {
   USDC_MINT,
   type SwapStatusNotice,
 } from "./helpers";
+
+export { localizeExecutionError };
+
+const CLIENT_SIMULATE_TIMEOUT_MS = 14_000;
+const CLIENT_SIMULATE_MAX_ATTEMPTS = 2;
+
+async function fetchJupiterSimulateWithRetry(
+  payload: Record<string, unknown>,
+  options?: {
+    externalSignal?: AbortSignal;
+    timeoutMs?: number;
+    maxAttempts?: number;
+  },
+): Promise<{
+  res: Response;
+  data: Partial<JupiterSimulateResponse> & { error?: string };
+}> {
+  const timeoutMs = options?.timeoutMs ?? CLIENT_SIMULATE_TIMEOUT_MS;
+  const maxAttempts = options?.maxAttempts ?? CLIENT_SIMULATE_MAX_ATTEMPTS;
+  const externalSignal = options?.externalSignal;
+
+  let lastErr: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (externalSignal?.aborted) {
+      const abortErr = new Error("Scope aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
+    const attemptController = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => attemptController.abort();
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      attemptController.abort();
+    }, timeoutMs);
+
+    try {
+      const res = await fetch("/api/jupiter-simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: attemptController.signal,
+        body: JSON.stringify(payload),
+      });
+
+      const data = (await res
+        .json()
+        .catch(() => ({}))) as Partial<JupiterSimulateResponse> & {
+        error?: string;
+      };
+
+      const isTransientHttp = res.status === 502 || res.status === 504;
+      if (isTransientHttp && attempt < maxAttempts && !externalSignal?.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        continue;
+      }
+
+      return { res, data };
+    } catch (err) {
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+      lastErr = timedOut
+        ? new Error("Solana RPC / Jupiter upstream timed out")
+        : err;
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    }
+  }
+
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error("Solana RPC / Jupiter upstream timed out");
+}
 
 export interface UseSwapExecutionParams {
   poolAddress: string;
@@ -109,7 +192,8 @@ export function useSwapExecution({
   requestWalletRefresh,
   onClearSellInput,
 }: UseSwapExecutionParams) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
+  const isVi = locale === "vi";
 
   const [paperExecuting, setPaperExecuting] = useState(false);
   const [swapSigning, setSwapSigning] = useState(false);
@@ -153,11 +237,8 @@ export function useSwapExecution({
     setSimErrorState((prev) => (prev?.key === targetScope ? null : prev));
 
     try {
-      const res = await fetch("/api/jupiter-simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
+      const { res, data } = await fetchJupiterSimulateWithRetry(
+        {
           inputMint: activeInputMint,
           outputMint: activeOutputMint,
           amountRaw: activeAmountRaw,
@@ -165,19 +246,31 @@ export function useSwapExecution({
           priorityFeeTier,
           jitoMev,
           ...(walletAddress ? { userPublicKey: walletAddress } : {}),
-        }),
-      });
-
-      const data = (await res.json()) as Partial<JupiterSimulateResponse> & {
-        error?: string;
-      };
+        },
+        { externalSignal: controller.signal },
+      );
       if (controller.signal.aborted) return;
 
       if (
         typeof data.ok === "boolean" &&
         typeof data.simulatedSigner === "string"
       ) {
-        const receipt = normalizeSimulateReceipt(data);
+        const rawReceipt = normalizeSimulateReceipt(data);
+        const hasOnChainSignal =
+          rawReceipt.slot !== null ||
+          rawReceipt.unitsConsumed !== null ||
+          rawReceipt.logs.length > 0;
+        const localizedErr =
+          !rawReceipt.ok && !hasOnChainSignal
+            ? localizeExecutionError(
+                rawReceipt.errSummary ?? data.error ?? `HTTP ${res.status}`,
+                isVi,
+              )
+            : rawReceipt.errSummary;
+        const receipt: JupiterSimulateResponse =
+          localizedErr !== rawReceipt.errSummary
+            ? { ...rawReceipt, errSummary: localizedErr }
+            : rawReceipt;
         setSimResultState({ key: targetScope, data: receipt });
 
         if (receipt.ok) {
@@ -212,11 +305,7 @@ export function useSwapExecution({
               },
             );
           }
-        } else if (
-          receipt.slot !== null ||
-          receipt.unitsConsumed !== null ||
-          receipt.logs.length > 0
-        ) {
+        } else if (hasOnChainSignal) {
           toast.warning(
             t(
               "Mô phỏng phát hiện cảnh báo on-chain",
@@ -232,21 +321,30 @@ export function useSwapExecution({
           toast.error(
             t("Mô phỏng Mainnet thất bại", "Mainnet simulation failed"),
             {
-              description:
+              description: localizeExecutionError(
                 receipt.errSummary ?? data.error ?? `HTTP ${res.status}`,
+                isVi,
+              ),
             },
           );
         }
         return;
       }
 
-      throw new Error(data.error || `Simulation returned HTTP ${res.status}`);
+      throw new Error(
+        localizeExecutionError(
+          data.errSummary || data.error || `Simulation returned HTTP ${res.status}`,
+          isVi,
+        ),
+      );
     } catch (err) {
-      if ((err as { name?: string })?.name === "AbortError") return;
-      const msg =
+      if (controller.signal.aborted) return;
+      const rawMsg =
         err instanceof Error
           ? err.message
           : t("Không thể gọi RPC mô phỏng Mainnet", "Mainnet RPC simulation failed");
+      const msg = localizeExecutionError(rawMsg, isVi);
+      setSimResultState((prev) => (prev?.key === targetScope ? null : prev));
       setSimErrorState({ key: targetScope, message: msg });
       toast.error(t("Mô phỏng Mainnet thất bại", "Mainnet simulation failed"), {
         description: msg,
@@ -293,10 +391,8 @@ export function useSwapExecution({
     const targetScope = quoteScopeKey;
     const targetSimScope = simScopeKey;
     try {
-      const simRes = await fetch("/api/jupiter-simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const { res: simRes, data: simData } =
+        await fetchJupiterSimulateWithRetry({
           inputMint: activeInputMint,
           outputMint: activeOutputMint,
           amountRaw: activeAmountRaw,
@@ -304,25 +400,35 @@ export function useSwapExecution({
           priorityFeeTier,
           jitoMev,
           userPublicKey: walletAddress,
-        }),
-      });
-      const simData = (await simRes.json()) as Partial<JupiterSimulateResponse> & {
-        error?: string;
-      };
-      const preflightReceipt = normalizeSimulateReceipt(simData, {
+        });
+      const rawPreflightReceipt = normalizeSimulateReceipt(simData, {
         simulationMode: "connected-wallet",
         fallbackSigner: walletAddress,
         fallbackAmountRaw: activeAmountRaw,
         isDownscaledDryRun: false,
       });
+      const preflightReceipt: JupiterSimulateResponse =
+        !rawPreflightReceipt.ok && rawPreflightReceipt.errSummary
+          ? {
+              ...rawPreflightReceipt,
+              errSummary: localizeExecutionError(
+                rawPreflightReceipt.errSummary,
+                isVi,
+              ),
+            }
+          : rawPreflightReceipt;
       setSimResultState({ key: targetSimScope, data: preflightReceipt });
 
       if (!simRes.ok || !preflightReceipt.ok) {
         throw new Error(
           preflightReceipt.errSummary ||
-            t(
-              "Mô phỏng tiền kiểm Mainnet thất bại — đã chặn ký giao dịch để bảo vệ ví",
-              "Pre-flight Mainnet simulation failed — signing blocked to protect wallet",
+            localizeExecutionError(
+              simData.error ||
+                t(
+                  "Mô phỏng tiền kiểm Mainnet thất bại — đã chặn ký giao dịch để bảo vệ ví",
+                  "Pre-flight Mainnet simulation failed — signing blocked to protect wallet",
+                ),
+              isVi,
             ),
         );
       }
@@ -529,13 +635,14 @@ export function useSwapExecution({
         }${cuSuffix}`,
       });
     } catch (err) {
-      const msg =
+      const rawMsg =
         err instanceof Error
           ? err.message
           : t(
               "Đã hủy hoặc từ chối ký trên ví",
               "Swap cancelled or rejected in wallet",
             );
+      const msg = localizeExecutionError(rawMsg, isVi);
       setSwapStatusState({ key: targetScope, kind: "error", message: msg });
       toast.error(t("Hoán đổi Jupiter thất bại", "Jupiter swap failed"), {
         description: msg,
@@ -655,24 +762,22 @@ export function useSwapExecution({
         );
       }
 
-      const res = await fetch("/api/jupiter-simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          inputMint: activeInputMint,
-          outputMint: activeOutputMint,
-          amountRaw,
-          slippageBps,
-          priorityFeeTier,
-          jitoMev,
-        }),
+      const { res, data } = await fetchJupiterSimulateWithRetry({
+        inputMint: activeInputMint,
+        outputMint: activeOutputMint,
+        amountRaw,
+        slippageBps,
+        priorityFeeTier,
+        jitoMev,
       });
-      const data = (await res.json()) as Partial<JupiterSimulateResponse> & {
-        error?: string;
-      };
 
       if (!res.ok) {
-        throw new Error(data.error || `Simulation returned HTTP ${res.status}`);
+        throw new Error(
+          localizeExecutionError(
+            data.errSummary || data.error || `Simulation returned HTTP ${res.status}`,
+            isVi,
+          ),
+        );
       }
 
       const receipt = normalizeSimulateReceipt(data);
@@ -694,11 +799,14 @@ export function useSwapExecution({
 
       if (!acceptedByMainnet || !receipt.outAmount) {
         throw new Error(
-          receipt.errSummary ||
-            t(
-              "Mô phỏng Solana Mainnet không xác nhận được tuyến hoán đổi",
-              "Solana Mainnet simulation did not verify a valid swap route",
-            ),
+          localizeExecutionError(
+            receipt.errSummary ||
+              t(
+                "Mô phỏng Solana Mainnet không xác nhận được tuyến hoán đổi",
+                "Solana Mainnet simulation did not verify a valid swap route",
+              ),
+            isVi,
+          ),
         );
       }
 
@@ -728,13 +836,17 @@ export function useSwapExecution({
         }
         setPaperWallet(exec.state);
         setPaperDangerConfirmScope(null);
+        const execPricePart =
+          exec.trade.effectivePriceUsd > 0
+            ? ` @ ${formatTokenPrice(exec.trade.effectivePriceUsd)}`
+            : "";
         toast.success(
           t(
             `Đã mua ${formatSwapOutputAmount(exec.trade.outAmountUi, false)} ${baseSymbol}`,
             `Bought ${formatSwapOutputAmount(exec.trade.outAmountUi, false)} ${baseSymbol}`,
           ),
           {
-            description: `$${exec.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC · ${slotText}`,
+            description: `$${exec.trade.inAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC${execPricePart} · ${slotText}`,
           },
         );
       } else {
@@ -760,21 +872,28 @@ export function useSwapExecution({
           typeof exec.trade.realizedPnlUsd === "number"
             ? ` · PnL ${formatSignedUsd(exec.trade.realizedPnlUsd)}`
             : "";
+        const soldQtyPart = `${formatSwapOutputAmount(exec.trade.inAmountUi, false)} ${baseSymbol}`;
+        const execPricePart =
+          exec.trade.effectivePriceUsd > 0
+            ? ` @ ${formatTokenPrice(exec.trade.effectivePriceUsd)}`
+            : "";
         toast.success(
           t(
-            `Đã bán ${baseSymbol} · +$${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
-            `Sold ${baseSymbol} · +$${exec.trade.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`,
+            `Đã bán ${baseSymbol} · +$${exec.trade.outAmountUi.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`,
+            `Sold ${baseSymbol} · +$${exec.trade.outAmountUi.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`,
           ),
           {
-            description: `${slotText}${pnlStr}`,
+            description: `${soldQtyPart}${execPricePart} · ${slotText}${pnlStr}`,
           },
         );
       }
     } catch (err) {
-      const msg =
+      const rawMsg =
         err instanceof Error
           ? err.message
           : t("Lỗi thực thi lệnh Demo", "Paper trade execution failed");
+      const msg = localizeExecutionError(rawMsg, isVi);
+      setSimResultState((prev) => (prev?.key === targetScope ? null : prev));
       setSimErrorState({ key: targetScope, message: msg });
       toast.error(t("Lệnh Demo thất bại", "Paper trade failed"), {
         description: msg,

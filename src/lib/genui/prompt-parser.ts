@@ -134,6 +134,7 @@ export type StrategyIntentKind =
   | "multi-branch-allocation"
   | "leveraged-borrow"
   | "historical-backtest"
+  | "cross-asset-spot-vs-lp"
   | "unleveraged-clmm-lp"
   | "dca-ladder"
   | "quick-verdict"
@@ -238,16 +239,21 @@ function maskSpan(buf: string[], start: number, end: number): void {
  * hijack primary token extraction when trading another asset (e.g. WIF/USDC on Orca).
  */
 function stripProtocolVenuePhrases(text: string): string {
-  return text.replace(
-    /\b(?:trên|qua|tại|từ|bằng|on|via|using|through|from)\s+(?:pool\s+)?(?:orca(?:\s+whirlpool)?|raydium(?:\s+clmm)?|meteora(?:\s+dlmm)?|kamino(?:\s+lend)?|marginfi|drift|jito(?:\s+stake(?:\s+pool)?)?|jupiter(?:\s+v6)?|marinade)\b/gi,
-    " ",
-  );
+  return text
+    .replace(
+      /\b(?:trên|qua|tại|từ|bằng|on|via|using|through|from)\s+(?:pool\s+)?(?:orca(?:\s+whirlpool)?|raydium(?:\s+clmm)?|meteora(?:\s+dlmm)?|kamino(?:\s+lend)?|marginfi|drift|jito(?:\s+stake(?:\s+pool)?)?|jupiter(?:\s+v6)?|marinade)\b/gi,
+      " ",
+    )
+    .replace(
+      /\b(?:orca\s+(?:whirlpool|clmm|lp|pool)|raydium\s+(?:clmm|lp|pool)|meteora\s+(?:dlmm|lp|pool))\b/gi,
+      " ",
+    );
 }
 
 export function extractVenueAwareTargetTokenSymbol(prompt: string): string | null {
   const stripped = stripProtocolVenuePhrases(prompt);
   const tokenRe = new RegExp(
-    `\\b(NVDAx|AAPLx|TSLAx|SPYx|PAXG|FIGHT|SOL|JUP|WIF|BONK|RAY|RENDER|PYTH|TRUMP|PENGU|FARTCOIN|JTO|ORCA|POPCAT|MEW|BOME|PNUT|KMNO|DRIFT|PYUSD|WETH|cbBTC|WBTC|ZEC|mSOL|jitoSOL|JLP)\\b`,
+    `\\b(${KNOWN_NON_USD_TOKENS_PATTERN}|PYUSD)\\b`,
     "gi",
   );
 
@@ -709,6 +715,43 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
           explicitHighMatch.index,
           explicitHighMatch.index + explicitHighMatch[0].length,
         );
+      }
+    }
+  }
+
+  // 1d. Dual-endpoint explicit shock scenarios ("sập -35% hoặc tăng +50%", "drops -35% or rallies +50%", "giảm -30% hoặc đi ngang 0%")
+  if (shockRange === null) {
+    const afterLpMask = maskedBuf.join("");
+    const crashVsRallyRe =
+      /(?:sập|giảm|rớt|drops?|falls?|crashes?|down)\s*(?:mạnh\s*|xuống\s*|by\s*)?(-?\d{1,2}(?:\.\d+)?)\s*%[^.;!?\n]{0,36}?(?:hoặc|hay|or|và|and|đến|tới|to)\s*(?:tăng|bật|pump|rall(?:y|ies)|rises?|up)\s*(?:mạnh\s*|lên\s*|by\s*)?\+?(\d{1,3}(?:\.\d+)?)\s*%/gi;
+    for (const m of afterLpMask.matchAll(crashVsRallyRe)) {
+      if (m.index === undefined) continue;
+      const minAbs = Math.abs(Number(m[1]));
+      const maxAbs = Math.abs(Number(m[2]));
+      if (Number.isFinite(minAbs) && Number.isFinite(maxAbs) && minAbs >= 1 && maxAbs >= 1) {
+        shockRange = {
+          minPct: clampNum(-minAbs, -90, -1),
+          maxPct: clampNum(maxAbs, 1, 300),
+        };
+        maskSpan(maskedBuf, m.index, m.index + m[0].length);
+        break;
+      }
+    }
+  }
+  if (shockRange === null) {
+    const afterLpMask = maskedBuf.join("");
+    const crashVsFlatRe =
+      /(?:sập|giảm|rớt|drops?|falls?|crashes?|down)\s*(?:mạnh\s*|xuống\s*|by\s*)?(-?\d{1,2}(?:\.\d+)?)\s*%[^.;!?\n]{0,36}?(?:hoặc|hay|or)\s*(?:đi\s*ngang|sideways|flat|không\s*đổi)\s*(?:ở\s*)?0(?:\.0+)?\s*%/gi;
+    for (const m of afterLpMask.matchAll(crashVsFlatRe)) {
+      if (m.index === undefined) continue;
+      const minAbs = Math.abs(Number(m[1]));
+      if (Number.isFinite(minAbs) && minAbs >= 1) {
+        shockRange = {
+          minPct: clampNum(-minAbs, -90, -1),
+          maxPct: 0,
+        };
+        maskSpan(maskedBuf, m.index, m.index + m[0].length);
+        break;
       }
     }
   }
@@ -1189,7 +1232,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       /\bđổi(?:\s*sang)?\b|\bswap\b|\bconvert\b|\bhoán\s*đổi\b|\bjupiter\b/i.test(clause.text);
     const isRiskOrOrderThreshold =
       /stop[\s-]*loss|take[\s-]*profit|cắt\s*lỗ|chốt\s*lời|trượt\s*giá|slippage|văng\s*khung|rủi\s*ro\s*(?:dưới|under|<|<=)|tăng\s*\d+%|giảm\s*\d+%/i.test(
-        clause.text,
+        unmaskedClause,
       );
 
     if (pctMatches.length === 0) {
@@ -1322,11 +1365,13 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       const before = unmaskedClause.slice(Math.max(0, pm.index - 28), pm.index);
       const local = `${before} ${after}`;
 
-      // Skip stop-loss / take-profit / slippage / risk thresholds locally too
+      // Skip stop-loss / take-profit / slippage / risk thresholds and benchmark comparisons locally too
+      const wideBefore = unmaskedClause.slice(Math.max(0, pm.index - 44), pm.index);
       if (
         /stop[\s-]*loss|take[\s-]*profit|cắt\s*lỗ|chốt\s*lời|slippage|trượt\s*giá|văng\s*khung|dưới\s*$|under\s*$/i.test(
           before,
-        )
+        ) ||
+        /(?:so\s*sánh|đối\s*chiếu|compare|vs\.?|versus|benchmark)\b/i.test(wideBefore)
       ) {
         continue;
       }
@@ -1684,7 +1729,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         promptWithoutNegatedLiq,
       ),
     netPnl:
-      /lợi\s*nhuận\s*ròng|lãi\s*(?:\/|\s*)?lỗ\s*ròng|\bnet\s*pnl\b|\bnet\s*profit\b|\bpnl\b|dòng\s*tiền\s*ròng/i.test(
+      /lợi\s*nhuận\s*ròng|(?:lãi\s*(?:\/|\s*)?lỗ|lỗ\s*(?:\/|\s*)?lãi)\s*ròng|\bnet\s*pnl\b|\bnet\s*profit\b|\bpnl\b|dòng\s*tiền\s*ròng/i.test(
         prompt,
       ),
     shockTable:
@@ -1693,7 +1738,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         prompt,
       ),
     executionPipeline:
-      /chuỗi\s*(?:quy\s*trình|thực\s*thi|\d+\s*bước)|quy\s*trình\s*thực\s*thi|luồng(?:\s*thực\s*thi)?|từng\s*bước|mô\s*phỏng\s*giao\s*dịch|execution\s*(?:flow|pipeline)|step[\s-]*by[\s-]*step|multi[\s-]*tab|\bpipeline\b/i.test(
+      /chuỗi\s*(?:quy\s*trình|thực\s*thi|\d+\s*bước)|quy\s*trình\s*thực\s*thi|(?:dựng\s+)?(?:các\s+)?bước\s*thực\s*thi|luồng(?:\s*thực\s*thi)?|từng\s*bước|mô\s*phỏng\s*giao\s*dịch|execution\s*(?:flow|pipeline|steps?)|step[\s-]*by[\s-]*step|multi[\s-]*tab|\bpipeline\b/i.test(
         prompt,
       ) || protocolSteps.length >= 2,
     expectedStepCount:
@@ -1732,18 +1777,100 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
 }
 
 /**
+ * Pure intent helper detecting cross-asset Spot vs CLMM LP comparisons where the user compares
+ * entering a distinct non-quote asset (e.g. memecoin WIF, BONK, JUP) against deploying into a
+ * CLMM LP pool on another base asset (e.g. LP SOL/USDC ±8% for 14 days).
+ * Prevents pure same-asset CLMM LP fast-paths and single-token Quick Verdict from dropping the altcoin.
+ */
+export function isCrossAssetSpotVsLpPrompt(
+  prompt: string,
+  parsedParams?: ParsedPromptParameters,
+): boolean {
+  const params = parsedParams ?? parsePromptParameters(prompt);
+
+  // Exclude edits, multi-pool loss-budget scans, wallet surgery, goal-seek, backtest, leverage/borrow, staking, and multi-branch splits
+  if (
+    /(?:thêm\s+(?:thanh\s*trượt|biến|cột|cảnh\s*báo|biểu\s*đồ|kịch\s*bản|dòng|slider|input)|cập\s*nhật\s*(?:công\s*thức|micro[\s-]?app|bảng\s*tính|thanh\s*trượt)|sửa\s*(?:công\s*thức|micro[\s-]?app|thanh\s*trượt|bảng\s*tính)|chỉnh\s*sửa\s*(?:micro[\s-]?app|công\s*thức)|nâng\s*cấp\s*micro[\s-]?app|add\s+(?:a\s+|an\s+)?(?:slider|input|variable|column|alert|chart|scenario|fee\s+slider|slippage\s+slider)|(?:update|edit|modify|evolve)\s+(?:the\s+)?(?:formula|micro[\s-]?app|calculator|slider|app|model))/i.test(
+      prompt,
+    ) ||
+    /(?:3\s*(?:phương\s*án|chiến\s*lược|option|strateg)|bàn\s*so\s*sánh|tự\s*quét\s*(?:các\s*)?pool|quét\s*(?:các\s*)?pool\s*uy\s*tín|ngân\s*sách\s*chịu\s*lỗ|không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)\s*\$?\s*\d|lỗ\s*tối\s*đa\s*\$?\s*\d|max\s*loss\s*(?:budget\s*)?\$?\s*\d|loss\s*budget|scan\s*(?:trusted\s*)?pools|propose\s*3\s*(?:strategies|options))/i.test(
+      prompt,
+    ) ||
+    /(?:phẫu\s*thuật|tái\s*cân\s*bằng\s*(?:ví|danh\s*mục)|wallet\s*surgery|rebalance\s*(?:my\s*)?wallet|(?:audit|check|scan|inspect|analyze|review)\s+(?:my\s+|this\s+|connected\s+)?wallet|wallet\s+(?:audit|check|scan|health|risk|review|rebalance)|kiểm\s*(?:tra|toán)\s*ví|đánh\s*giá\s*ví|quét\s*toàn\s*bộ\s*(?:token|ví)|danh\s*mục\s*ví|ví\s*solana|ví\s*demo|toly\.sol|binance\s*solana\s*vault|wallet.*portfolio|wallet.*holdings|connected\s*wallet|stress[\s-]?test.*ví|mô\s*phỏng.*ví)/i.test(
+      prompt,
+    ) ||
+    params.requestedOutputs.historicalBacktest ||
+    params.lending !== null ||
+    params.staking !== null ||
+    params.allocationLegs.length >= 2 ||
+    params.protocolSteps.some(
+      (s) => s.action === "collateral_borrow" || s.action === "stake",
+    ) ||
+    /(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|đòn\s*bẩy|\bleverage\b|kamino|marginfi|\bdrift\b|thế\s*chấp|collateral(?:ize)?|thanh\s*lý|liquidation|\bltv\b|health\s*factor/i.test(
+      prompt.replace(NEGATED_LIQUIDATION_PHRASE_RE, " "),
+    )
+  ) {
+    return false;
+  }
+
+  // Must explicitly reference a CLMM LP option
+  const hasLpSignal =
+    params.lp !== null ||
+    params.lpRange !== null ||
+    params.protocolSteps.some((s) => s.action === "lp_deposit") ||
+    /\b(?:clmm|whirlpool|dlmm)\b|\blp\b\s+[A-Za-z0-9]{2,10}\s*\/\s*[A-Za-z0-9]{2,10}|(?:bỏ|nạp|rải|gửi|vào|put|deposit)\s+(?:[^?.!]{0,24}\s+)?\blp\b/i.test(
+      prompt,
+    );
+  if (!hasLpSignal) return false;
+
+  // Must explicitly express a choice or comparison between two options
+  const hasComparisonCue =
+    /(?:\bhay\b|\bhoặc\b|\bvs\.?\b|\bversus\b|so\s*sánh|\bcompare\b|\bor\b)/i.test(
+      prompt,
+    );
+  if (!hasComparisonCue) return false;
+
+  // Extract all distinct non-quote asset symbols mentioned in the prompt
+  const { primarySymbol, secondarySymbols } = extractPromptSymbols(prompt);
+  const distinctNonQuote = Array.from(
+    new Set(
+      [...(primarySymbol ? [primarySymbol] : []), ...secondarySymbols]
+        .map((s) => s.toUpperCase())
+        .filter((s) => !STABLE_SYMBOLS.has(s)),
+    ),
+  );
+  if (distinctNonQuote.length < 2) return false;
+
+  // Exclude single non-stable LP pairs like "WIF/SOL" when no third external asset is being compared
+  const pairUpper = new Set(
+    (params.lp?.pairSymbols ?? []).map((s) => s.toUpperCase()),
+  );
+  if (pairUpper.size >= 2) {
+    const externalNonQuote = distinctNonQuote.filter((s) => !pairUpper.has(s));
+    return externalNonQuote.length >= 1;
+  }
+
+  return true;
+}
+
+/**
  * Pure intent helper identifying unleveraged single-pool CLMM LP vs Spot/HODL simulation prompts
  * (symmetric or asymmetric range, e.g. "Mô phỏng nạp $5,000 vào pool LP SOL/USDC khung bất đối xứng
  * -12% đến +20% trong 30 ngày, so sánh với giữ Spot").
  * Strictly returns `false` when leverage/borrow/Kamino, liquid staking/Jito, multi-branch allocations,
- * multi-protocol chains, 90d historical backtest, wallet surgery, loss-budget scans, goal-seek solvers,
- * GenUI edits, or verdict-only checks are requested.
+ * cross-asset Spot vs LP comparisons, multi-protocol chains, 90d historical backtest, wallet surgery,
+ * loss-budget scans, goal-seek solvers, GenUI edits, or verdict-only checks are requested.
  */
 export function isPureUnleveragedClmmLp(
   prompt: string,
   parsedParams?: ParsedPromptParameters,
 ): boolean {
   const params = parsedParams ?? parsePromptParameters(prompt);
+
+  // Never hijack cross-asset Spot vs LP comparisons (e.g. "WIF hay LP SOL/USDC ±8%")
+  if (isCrossAssetSpotVsLpPrompt(prompt, params)) {
+    return false;
+  }
 
   // Exclude GenUI in-place edit, multi-pool loss budget, wallet surgery, and goal-seek custom calculators
   if (

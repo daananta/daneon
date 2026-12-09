@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { parsePromptParameters } from "@/lib/genui/prompt-parser";
-import { classifyPromptIntent } from "@/lib/genui/intent";
+import {
+  classifyPromptIntent,
+  isCrossAssetSpotVsLpPrompt,
+  isUnleveragedLpVsHodlPrompt,
+} from "@/lib/genui/intent";
 import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
@@ -11,10 +15,15 @@ import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
 import {
   attachHistoricalBacktestIfAvailable,
+  buildCalibratedLeverageFallbackSpec,
   buildClmmLpVsHodlSpec,
+  buildCrossAssetSpotVsLpSpec,
   buildMultiPoolLossBudgetSpec,
   buildQuickVerdictGenUiSpec,
+  buildUnleveragedMultiBranchFallbackSpec,
+  detectBespokeGenUiFallback,
 } from "@/lib/genui/presets";
+import { localizeExecutionError } from "@/components/terminal/right-panel/helpers";
 import { reconcileReplyWithEvaluatedApp } from "@/lib/genui/materialize";
 import {
   buildExecutionFlowFromGenUi,
@@ -570,5 +579,107 @@ describe("Systemic logic cockroach-nest regressions", () => {
     expect(serialized).toContain("Giải ngân 15% vốn");
     expect(serialized).toContain("Cơ cấu 15%");
     expect(serialized).toContain("Giải ngân 15% ngay ở giá hiện tại.");
+  });
+
+  it("models unleveraged 3-branch LP + Spot JUP (SL/TP) + Kamino USDC supply without ever inverting into 2x debt", () => {
+    const prompt =
+      "Tôi có $8,000: 50% nạp LP SOL/USDC khung -10% đến +20% trong 45 ngày, 30% mua spot JUP đặt cắt lỗ 15% chốt lời 35%, 20% USDC gửi Kamino lãi 7%/năm. Tính lỗ/lãi ròng khi thị trường sập -35% hoặc tăng +50%, so sánh với giữ 100% Spot SOL và dựng các bước thực thi.";
+    const intent = classifyPromptIntent(prompt);
+    expect(intent.flags.hasLeverageOrBorrow).toBe(false);
+    expect(intent.params.capital.resolvedUsd).toBe(8000);
+    expect(intent.params.horizonDays).toBe(45);
+    expect(intent.params.stopLossPct).toBe(15);
+    expect(intent.params.takeProfitPct).toBe(35);
+
+    const spec = buildUnleveragedMultiBranchFallbackSpec({
+      prompt,
+      pool: SOL_POOL,
+      intentCtx: intent,
+      isVi: true,
+    }).spec;
+    const math = verifyGenUiSpecMath(spec, SOL_POOL);
+    expect(math.verified, math.issues.join("; ")).toBe(true);
+
+    const semantic = verifySpecSemanticFidelity(intent, spec, SOL_POOL);
+    expect(semantic.status, semantic.issues.join("; ")).toBe("exact");
+    expect(semantic.checksPassed).toBe(semantic.checksTotal);
+
+    const ctx = buildGenUiMarketContext(SOL_POOL);
+    const eval0 = evaluateGenUiApp(spec, undefined, ctx);
+    expect(eval0.formulaErrors).toEqual([]);
+    expect(eval0.computed.kaminoInterestUsd).toBeCloseTo(1600 * 0.07 * (45 / 365), 1);
+
+    const evalCrash = evaluateGenUiApp(spec, { shockPct: -35 }, ctx);
+    expect(evalCrash.computed.spotLegPnlUsd).toBeCloseTo(-360, 1);
+
+    const evalRally = evaluateGenUiApp(spec, { shockPct: 50 }, ctx);
+    expect(evalRally.computed.spotLegPnlUsd).toBeCloseTo(840, 1);
+
+    // Must include Kamino supply (NOT borrow) and JUP swap
+    const kaminoStep = spec.executionSteps?.find((s) => s.protocol === "kamino");
+    expect(kaminoStep?.action).toBe("supply");
+    expect(spec.executionSteps?.some((s) => s.outputSymbol.toUpperCase() === "JUP")).toBe(true);
+
+    // Negative anti-spoofing test: slapping the prompt's title onto a 2x leverage fallback MUST score mismatch
+    const badLeverage = buildCalibratedLeverageFallbackSpec(SOL_POOL, true, intent);
+    const spoofed: GenUiAppSpec = {
+      ...badLeverage,
+      badge: "$8K: 50% LP SOL/USDC ±10/20 · 30% JUP spot · 20% USDC Kamino",
+    };
+    const badSemantic = verifySpecSemanticFidelity(intent, spoofed, SOL_POOL);
+    expect(badSemantic.status).toBe("mismatch");
+    expect(badSemantic.checksPassed).toBeLessThanOrEqual(2);
+    // Calibrated leverage APR must stay realistic even on 450% raw pool APR
+    const levEval = evaluateGenUiApp(badLeverage, undefined, ctx);
+    expect(levEval.computed.effectiveFeeApr).toBeLessThan(120);
+  });
+
+  it("routes cross-asset WIF vs SOL/USDC LP comparison cleanly without dropping WIF or certifying 5/5 on SOL-only LP", () => {
+    const prompt =
+      "Nên vào $2,500 vào memecoin WIF hay bỏ vào LP SOL/USDC ±8% trong 14 ngày? So sánh lỗ tối đa và lãi kỳ vọng khi giá giảm -30% hoặc đi ngang 0%.";
+    const intent = classifyPromptIntent(prompt);
+    expect(isCrossAssetSpotVsLpPrompt(prompt, intent.params)).toBe(true);
+    expect(isUnleveragedLpVsHodlPrompt(prompt, intent.params)).toBe(false);
+    expect(intent.primaryIntent).toBe("cross-asset-spot-vs-lp");
+
+    const fallback = detectBespokeGenUiFallback(prompt, SOL_POOL, undefined, intent);
+    expect(fallback).not.toBeNull();
+    const spec =
+      fallback?.spec ??
+      buildCrossAssetSpotVsLpSpec({
+        prompt,
+        pool: SOL_POOL,
+        intentCtx: intent,
+        isVi: true,
+      }).spec;
+
+    const math = verifyGenUiSpecMath(spec, SOL_POOL);
+    expect(math.verified, math.issues.join("; ")).toBe(true);
+    const semantic = verifySpecSemanticFidelity(intent, spec, SOL_POOL);
+    expect(semantic.status, semantic.issues.join("; ")).toBe("exact");
+    expect(JSON.stringify(spec.widgets)).toContain("WIF");
+
+    const ctx = buildGenUiMarketContext(SOL_POOL);
+    const evalCrash = evaluateGenUiApp(spec, { shockPct: -30 }, ctx);
+    expect(evalCrash.computed.altNetPnlUsd).toBeCloseTo(-750, 1);
+
+    // Negative check: SOL-only CLMM LP that omits WIF MUST be rejected as mismatch (never 5/5)
+    const solOnlySpec = buildClmmLpVsHodlSpec({
+      pool: SOL_POOL,
+      capitalUsd: 2500,
+      rangePct: 8,
+      horizonDays: 14,
+      isVi: true,
+    });
+    const droppedWifSemantic = verifySpecSemanticFidelity(intent, solOnlySpec, SOL_POOL);
+    expect(droppedWifSemantic.status).toBe("mismatch");
+    expect(droppedWifSemantic.issues.join(" ")).toContain("WIF");
+  });
+
+  it("localizes raw AbortError and transient 502 messages without leaking English internals", () => {
+    expect(localizeExecutionError("This operation was aborted", true)).toContain("RPC Solana");
+    expect(localizeExecutionError("This operation was aborted", true)).not.toContain("aborted");
+    expect(localizeExecutionError("HTTP 502 Bad Gateway", false)).toContain("retry");
+    expect(localizeExecutionError("InsufficientFunds (0x1)", true)).toBe("InsufficientFunds (0x1)");
   });
 });

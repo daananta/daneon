@@ -1,7 +1,6 @@
 import { buildExecutionFlowFromGenUi } from "@/lib/execution-flow";
 import { formatUsdCompact } from "@/lib/format";
 import {
-  buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
   formatGenUiValue,
   parseAndNormalizeGenUiAppSpec,
@@ -49,8 +48,11 @@ import {
 } from "./intent";
 import { sanitizeUserFacingReply } from "./llm-planner";
 import {
+  buildCalibratedLeverageFallbackSpec,
+  buildClmmLpVsHodlSpec,
   buildDynamicFollowUpPrompts,
   buildEvidenceMarketContext,
+  buildQuickVerdictGenUiSpec,
   buildVerdictChecklistFromEvidence,
   detectBespokeGenUiFallback,
   detectCustomCalcFromPrompt,
@@ -135,7 +137,10 @@ export function buildReasoningForKind(
       return `Bespoke Solver: ${solved.primaryPill}`;
     }
     case "genui-app": {
-      const spec = genUiApp ?? buildLeverageLpCashflowFallbackSpec(pool);
+      if (!genUiApp) {
+        return "Strategy Model";
+      }
+      const spec = genUiApp;
       const marketCtx = buildEvidenceMarketContext(evidence, pool);
       const evaluated = evaluateGenUiApp(spec, undefined, marketCtx);
       if (evaluated.primaryPill) {
@@ -882,12 +887,8 @@ function buildNodeItemFromSpec(args: {
     evidenceForGenUiResolution(nodeEvidence, intentCtx),
     intentCtx,
   );
-  if (
-    fallbackTracker &&
-    plannerSource === "llm" &&
-    spec.kind === "genui-app" &&
-    rawResolvedGenUi
-  ) {
+  let wasSpecSubstituted = false;
+  if (spec.kind === "genui-app" && rawResolvedGenUi) {
     const incomingInputSig = incomingNormalizedGenUi
       ? incomingNormalizedGenUi.inputs.map((i) => i.key).join("|")
       : "";
@@ -897,7 +898,10 @@ function buildNodeItemFromSpec(args: {
       rawResolvedGenUi.badge !== incomingNormalizedGenUi.badge ||
       resolvedInputSig !== incomingInputSig
     ) {
-      fallbackTracker.substituted = true;
+      wasSpecSubstituted = true;
+      if (fallbackTracker && plannerSource === "llm") {
+        fallbackTracker.substituted = true;
+      }
     }
   }
   const evalSpotPriceUsd = buildEvidenceMarketContext(
@@ -937,13 +941,18 @@ function buildNodeItemFromSpec(args: {
       : resolvedExecutionFlow.titleEn
     : NODE_KIND_META[spec.kind].defaultTitle;
 
+  const resolvedTitle =
+    wasSpecSubstituted && resolvedGenUi?.badge
+      ? resolvedGenUi.badge
+      : spec.title || fallbackTitle;
+
   return {
     id,
     kind: spec.kind,
-    title: spec.title || fallbackTitle,
+    title: resolvedTitle,
     ...(effectiveBranch ? { branchLabel: effectiveBranch } : {}),
     agentReasoning:
-      spec.agentReasoning?.trim() ||
+      (!wasSpecSubstituted && spec.agentReasoning?.trim()) ||
       buildReasoningForKind(spec.kind, nodeEvidence, nodeParams, resolvedCalc, resolvedGenUi),
     poolAddress: resolvedPool,
     collapsed: false,
@@ -1162,7 +1171,12 @@ export function materializeActionPlan(params: {
     }
     return condenseReplyIfBloated(grounded, quickVerdictPrompt, isVi);
   };
-  const promptGenUiFallback = detectBespokeGenUiFallback(prompt, evidence.primaryPool, evidence);
+  const promptGenUiFallback = detectBespokeGenUiFallback(
+    prompt,
+    evidence.primaryPool,
+    evidence,
+    resolvedIntent,
+  );
   const promptCustomCalc = detectCustomCalcFromPrompt(prompt, evidence.primaryPool);
   const asksNewAnalyticalAngle =
     Boolean(promptGenUiFallback) ||
@@ -1281,6 +1295,32 @@ export function materializeActionPlan(params: {
             mathAuditRepaired || Boolean(resolvedIncoming.mathAudit?.repaired),
           )
         : null;
+      const lastResortUpdateFallback = resolvedIntent.flags.hasLeverageOrBorrow
+        ? buildCalibratedLeverageFallbackSpec(evidence.primaryPool, isVi, resolvedIntent)
+        : resolvedIntent.params.lp || resolvedIntent.params.lpRange
+          ? buildClmmLpVsHodlSpec({
+              pool: evidence.primaryPool,
+              capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? baseParams.capitalUsd,
+              rangeMinPct:
+                resolvedIntent.params.lpRangeLowerPct ??
+                resolvedIntent.params.lpRange?.lowerPct ??
+                overrides.rangeMinPct,
+              rangeMaxPct:
+                resolvedIntent.params.lpRangeUpperPct ??
+                resolvedIntent.params.lpRange?.upperPct ??
+                overrides.rangeMaxPct,
+              horizonDays: resolvedIntent.params.horizonDays ?? baseParams.horizonDays,
+              isVi,
+              repaired: mathAuditRepaired,
+            })
+          : buildQuickVerdictGenUiSpec({
+              pool: evidence.primaryPool,
+              evidence,
+              capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? baseParams.capitalUsd,
+              stopLossPct: resolvedIntent.params.stopLossPct ?? 20,
+              takeProfitPct: resolvedIntent.params.takeProfitPct ?? 25,
+              isVi,
+            });
       const baseNormalizedSpec =
         (auditedIncoming?.mathAudit?.verified ? auditedIncoming : null) ??
         (targetNode.genUiApp
@@ -1288,18 +1328,20 @@ export function materializeActionPlan(params: {
           : null) ??
         promptGenUiFallback?.spec ??
         verifyAndAttachMathAudit(
-          buildLeverageLpCashflowFallbackSpec(evidence.primaryPool, isVi),
+          lastResortUpdateFallback,
           evidence.primaryPool,
           mathAuditRepaired,
         );
-      const updateWasFallbackSubstituted = Boolean(
-        plannerSource === "llm" &&
-          incomingSpec &&
+      const updateWasSpecSubstituted = Boolean(
+        incomingSpec &&
           (!incomingNormalizedUpdate ||
             !auditedIncoming?.mathAudit?.verified ||
             baseNormalizedSpec.badge !== incomingNormalizedUpdate.badge ||
             baseNormalizedSpec.inputs.map((i) => i.key).join("|") !==
               incomingNormalizedUpdate.inputs.map((i) => i.key).join("|")),
+      );
+      const updateWasFallbackSubstituted = Boolean(
+        plannerSource === "llm" && updateWasSpecSubstituted,
       );
       const updateEvalSpotUsd = buildEvidenceMarketContext(
         evidence,
@@ -1331,9 +1373,12 @@ export function materializeActionPlan(params: {
         if (node.id !== targetNode.id) return node;
         return {
           ...node,
-          title: incomingSpec?.title?.trim() || node.title,
+          title:
+            updateWasSpecSubstituted && normalizedSpec.badge
+              ? normalizedSpec.badge
+              : incomingSpec?.title?.trim() || node.title,
           agentReasoning:
-            incomingSpec?.agentReasoning?.trim() ||
+            (!updateWasSpecSubstituted && incomingSpec?.agentReasoning?.trim()) ||
             buildReasoningForKind("genui-app", evidence, updatedParams, undefined, normalizedSpec),
           params: updatedParams,
           genUiApp: normalizedSpec,

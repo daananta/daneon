@@ -47,6 +47,7 @@ export interface PortfolioPanelProps {
   pools: SolanaPool[];
   walletAddress: string | null;
   walletName?: string | null;
+  walletMode?: "connected" | "watch" | null;
   walletPortfolio: SolanaWalletPortfolio | null;
   onOpenWalletConnect: () => void;
   onOpenPoolChart: (poolAddress: string, symbol: string) => void;
@@ -87,11 +88,40 @@ function formatPositionPrice(val: number): string {
 function formatOrderTime(iso: string, locale: "vi" | "en"): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleTimeString(locale === "vi" ? "vi-VN" : "en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const dd = pad(d.getDate());
+  const mm = pad(d.getMonth() + 1);
+  const hh = pad(d.getHours());
+  const min = pad(d.getMinutes());
+  const sec = pad(d.getSeconds());
+  const datePart = locale === "vi" ? `${dd}/${mm}` : `${mm}/${dd}`;
+  return `${datePart} ${hh}:${min}:${sec}`;
+}
+
+function computeTradeUnitPrice(tr: {
+  side: "buy" | "sell";
+  inAmountUi: number;
+  outAmountUi: number;
+  notionalUsd: number;
+  effectivePriceUsd?: number;
+}): number | null {
+  if (
+    typeof tr.effectivePriceUsd === "number" &&
+    Number.isFinite(tr.effectivePriceUsd) &&
+    tr.effectivePriceUsd > 0
+  ) {
+    return tr.effectivePriceUsd;
+  }
+  const tokenQty = tr.side === "buy" ? tr.outAmountUi : tr.inAmountUi;
+  if (
+    Number.isFinite(tr.notionalUsd) &&
+    tr.notionalUsd > 0 &&
+    Number.isFinite(tokenQty) &&
+    tokenQty > 0
+  ) {
+    return tr.notionalUsd / tokenQty;
+  }
+  return null;
 }
 
 function formatLiveOrderStatus(
@@ -111,6 +141,7 @@ export function PortfolioPanel({
   pools,
   walletAddress,
   walletName,
+  walletMode = null,
   walletPortfolio,
   onOpenWalletConnect,
   onOpenPoolChart,
@@ -175,6 +206,7 @@ export function PortfolioPanel({
       "InSymbol",
       "OutAmount",
       "OutSymbol",
+      "FillPriceUSD",
       "NotionalUSD",
       "PriceImpactPct",
       "Route",
@@ -191,6 +223,10 @@ export function PortfolioPanel({
       tr.inSymbol,
       String(tr.outAmountUi),
       tr.outSymbol,
+      (() => {
+        const px = computeTradeUnitPrice(tr);
+        return px !== null ? String(px) : "";
+      })(),
       tr.notionalUsd.toFixed(2),
       tr.priceImpactPct.toFixed(4),
       `"${(tr.routeLabels.join(" -> ") || "Jupiter Direct").replace(/"/g, '""')}"`,
@@ -223,6 +259,7 @@ export function PortfolioPanel({
       "InSymbol",
       "OutAmount",
       "OutSymbol",
+      "FillPriceUSD",
       "NotionalUSD",
       "RealizedPnLUSD",
       "PriceImpactPct",
@@ -237,6 +274,10 @@ export function PortfolioPanel({
       tr.inSymbol,
       String(tr.outAmountUi),
       tr.outSymbol,
+      (() => {
+        const px = computeTradeUnitPrice(tr);
+        return px !== null ? String(px) : "";
+      })(),
       tr.notionalUsd.toFixed(2),
       typeof tr.realizedPnlUsd === "number" ? tr.realizedPnlUsd.toFixed(2) : "",
       tr.priceImpactPct.toFixed(4),
@@ -359,7 +400,12 @@ export function PortfolioPanel({
     return buildDemoPortfolioAnalytics(paperWallet, livePricesByMint);
   }, [sourceMode, walletPortfolio, paperWallet, livePricesByMint, poolAddressByMint]);
 
+  const isWatchOnlyWallet = Boolean(walletAddress && walletMode === "watch");
+
   const handleRunAiSurgery = () => {
+    if (sourceMode === "live" && isWatchOnlyWallet) {
+      return;
+    }
     if (sourceMode === "live" && walletAddress) {
       const prompt = buildWalletSurgeryPrompt(
         walletAddress,
@@ -562,6 +608,8 @@ export function PortfolioPanel({
   );
 
   const showLiveEmptyState = sourceMode === "live" && !walletPortfolio;
+  const isViewingWatchOnly = sourceMode === "live" && isWatchOnlyWallet;
+  const disableRebalance = showLiveEmptyState || isViewingWatchOnly;
 
   return (
     <div
@@ -575,7 +623,7 @@ export function PortfolioPanel({
             {t("Danh mục", "Portfolio")}
           </h2>
 
-          {/* Paper vs Wallet Segmented Switcher */}
+          {/* Demo vs Wallet Segmented Switcher */}
           <div
             role="tablist"
             aria-label={t("Chọn nguồn ví", "Select wallet source")}
@@ -593,7 +641,7 @@ export function PortfolioPanel({
                   : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              Paper
+              Demo
             </button>
             <button
               type="button"
@@ -608,9 +656,20 @@ export function PortfolioPanel({
               }`}
             >
               {walletAddress ? (
-                <span className="font-mono text-[11px]">
-                  {shortenSolanaAddress(walletAddress)}
-                </span>
+                <>
+                  {isWatchOnlyWallet && (
+                    <span
+                      className={`text-[10.5px] font-normal ${
+                        sourceMode === "live" ? "text-zinc-600" : "text-zinc-500"
+                      }`}
+                    >
+                      {t("Theo dõi", "Watch")} ·
+                    </span>
+                  )}
+                  <span className="font-mono text-[11px]">
+                    {shortenSolanaAddress(walletAddress)}
+                  </span>
+                </>
               ) : (
                 <span>{t("Ví", "Wallet")}</span>
               )}
@@ -622,9 +681,17 @@ export function PortfolioPanel({
           <button
             type="button"
             data-testid="portfolio-ai-surgery-btn"
-            disabled={showLiveEmptyState}
+            disabled={disableRebalance}
+            title={
+              isViewingWatchOnly
+                ? t(
+                    "Chỉ xem — chuyển sang Demo để mô phỏng tái cân bằng",
+                    "Watch-only — switch to Demo to simulate rebalancing"
+                  )
+                : undefined
+            }
             onClick={handleRunAiSurgery}
-            className="inline-flex h-7 items-center rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-surface-3 hover:text-white disabled:opacity-45"
+            className="inline-flex h-7 items-center rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-surface-3 hover:text-white disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-border disabled:hover:bg-surface-2 disabled:hover:text-zinc-200"
           >
             {t("Tái cân bằng", "Rebalance")}
           </button>
@@ -663,7 +730,7 @@ export function PortfolioPanel({
                 onClick={() => setSourceMode("demo")}
                 className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 text-xs font-medium text-zinc-200 transition hover:border-zinc-500 hover:bg-surface-3"
               >
-                <span>{t("Quay lại Paper", "Back to Paper")}</span>
+                <span>{t("Quay lại Demo", "Back to Demo")}</span>
               </button>
             </div>
           </div>
@@ -736,9 +803,9 @@ export function PortfolioPanel({
                     </div>
                     <div className="mt-0.5 text-[11px] text-zinc-400">
                       {displayedToken2022Count > 0
-                        ? `${displayedToken2022Count}/${snapshot.rows.length} Token-2022 · ${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`
+                        ? `${snapshot.rows.length.toLocaleString("en-US")} ${t("token", "tokens")} (${displayedToken2022Count.toLocaleString("en-US")} Token-2022) · ${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`
                         : snapshot.token2022Count > 0
-                          ? `${snapshot.token2022Count}/${walletPortfolio?.tokenCount ?? snapshot.token2022Count} ${t("mint T22", "T22 mints")} · ${snapshot.riskySharePct.toFixed(1)}%`
+                          ? `${(walletPortfolio?.tokenCount ?? snapshot.token2022Count).toLocaleString("en-US")} ${t("token", "tokens")} (${snapshot.token2022Count.toLocaleString("en-US")} Token-2022) · ${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`
                           : `${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`}
                     </div>
                   </>
@@ -971,8 +1038,11 @@ export function PortfolioPanel({
                                 {row.symbol}
                               </span>
                               {row.tokenProgram === "token-2022" && (
-                                <span className="rounded border border-amber-400/35 bg-amber-400/10 px-1 py-0.2 text-[9.5px] font-semibold text-amber-300">
-                                  T22
+                                <span
+                                  title="Token-2022"
+                                  className="rounded border border-amber-400/35 bg-amber-400/10 px-1 py-0.2 text-[9.5px] font-semibold text-amber-300"
+                                >
+                                  Token-2022
                                 </span>
                               )}
                             </div>
@@ -1282,6 +1352,9 @@ export function PortfolioPanel({
                               {t("Chi tiết", "Details")}
                             </th>
                             <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
+                              {t("Giá khớp", "Fill Price")}
+                            </th>
+                            <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
                               {t("Giá trị", "Value")}
                             </th>
                             <th scope="col" className="hidden whitespace-nowrap px-2 py-2 font-medium @[640px]:table-cell">
@@ -1294,6 +1367,7 @@ export function PortfolioPanel({
                         </thead>
                         <tbody className="divide-y divide-border">
                           {filteredLiveTrades.slice(0, 20).map((tr: LiveTradeRecord) => {
+                            const unitPrice = computeTradeUnitPrice(tr);
                             const statusTone =
                               tr.confirmationStatus === "finalized" ||
                               tr.confirmationStatus === "confirmed"
@@ -1328,6 +1402,9 @@ export function PortfolioPanel({
                                     })}{" "}
                                     {tr.outSymbol}
                                   </strong>
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-300">
+                                  {unitPrice !== null ? formatPositionPrice(unitPrice) : "—"}
                                 </td>
                                 <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
                                   {formatUsdExact(tr.notionalUsd)}
@@ -1404,6 +1481,9 @@ export function PortfolioPanel({
                           {t("Chi tiết", "Details")}
                         </th>
                         <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
+                          {t("Giá khớp", "Fill Price")}
+                        </th>
+                        <th scope="col" className="whitespace-nowrap px-2 py-2 text-right font-medium">
                           {t("Giá trị", "Value")}
                         </th>
                         <th scope="col" className="whitespace-nowrap px-2.5 py-2 text-right font-medium">
@@ -1414,6 +1494,7 @@ export function PortfolioPanel({
                     <tbody className="divide-y divide-border">
                       {paperWallet.trades.slice(0, 20).map((tr: PaperTradeRecord) => {
                         const isExpanded = expandedTradeId === tr.id;
+                        const unitPrice = computeTradeUnitPrice(tr);
                         const routeStr =
                           tr.routeLabels.length > 0
                             ? tr.routeLabels.slice(0, 2).join(" → ")
@@ -1469,6 +1550,9 @@ export function PortfolioPanel({
                                     : ""}
                                 </div>
                               )}
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-300">
+                              {unitPrice !== null ? formatPositionPrice(unitPrice) : "—"}
                             </td>
                             <td className="whitespace-nowrap px-2 py-2 text-right text-zinc-100">
                               <div>{formatUsdExact(tr.notionalUsd)}</div>

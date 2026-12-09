@@ -49,6 +49,8 @@ export interface SemanticIntentContextInput {
     lpRangeUpperPct?: number | null;
     shockRange?: { minPct: number; maxPct: number } | null;
     pointShockPct?: number | null;
+    stopLossPct?: number | null;
+    takeProfitPct?: number | null;
     horizonDays?: number | null;
     staking?: {
       protocol?: string | null;
@@ -109,7 +111,6 @@ const PROTOCOL_NORMALIZE_MAP: Record<string, string> = {
   marginfi: "marginfi",
   drift: "drift",
   jupiter: "jupiter",
-  jup: "jupiter",
   orca: "orca",
   whirlpool: "orca",
   raydium: "raydium",
@@ -123,11 +124,27 @@ const PROTOCOL_TEXT_PATTERNS: Record<string, RegExp> = {
   kamino: /\bkamino\b/i,
   marginfi: /\bmarginfi\b/i,
   drift: /\bdrift\b/i,
-  jupiter: /\b(?:jupiter|jup)\b/i,
+  jupiter: /\bjupiter\b/i,
   orca: /\b(?:orca|whirlpool)\b/i,
   raydium: /\braydium\b/i,
   meteora: /\b(?:meteora|dlmm)\b/i,
 };
+
+const STABLE_OR_QUOTE_SYMBOLS = new Set([
+  "USDC",
+  "USDT",
+  "PYUSD",
+  "USDY",
+  "USD",
+  "VND",
+]);
+
+const NEGATED_LEVERAGE_TEXT_RE =
+  /\b(?:unleveraged|non[\s-]?leveraged|no\s+(?:leverage|borrow|debt|liquidation)|zero\s+(?:leverage|debt|liquidation)|without\s+(?:leverage|borrow|debt|liquidation))\b|không\s+(?:dùng\s+|có\s+|bị\s+|lo\s*)?(?:đòn\s*bẩy|vay|nợ|thanh\s*lý|margin)|0\s*(?:rủi\s*ro\s*)?thanh\s*lý/gi;
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 const EXECUTABLE_PROTOCOLS = new Set([
   "jito",
@@ -166,8 +183,13 @@ function collectRequiredProtocols(intentCtx: SemanticIntentContextInput): string
   return ordered;
 }
 
-function buildSpecSearchText(spec: GenUiAppSpec): string {
-  const parts: string[] = [spec.badge, spec.subtitle, spec.notes ?? ""];
+/**
+ * Builds searchable text strictly from the spec BODY (inputs, computed, widgets, executionSteps) —
+ * explicitly EXCLUDING `badge`, `subtitle`, and `notes` so slapping a prompt-derived title onto
+ * an unrelated canned fallback can NEVER satisfy protocol, asset, or deliverable checks.
+ */
+function buildSpecBodySearchText(spec: GenUiAppSpec): string {
+  const parts: string[] = [];
   for (const inp of spec.inputs) {
     parts.push(inp.key, inp.label, inp.unit ?? "");
   }
@@ -177,16 +199,27 @@ function buildSpecSearchText(spec: GenUiAppSpec): string {
   for (const w of spec.widgets) {
     if ("title" in w && typeof w.title === "string") parts.push(w.title);
     if ("label" in w && typeof w.label === "string") parts.push(w.label);
+    if ("caption" in w && typeof w.caption === "string") parts.push(w.caption);
     if (w.type === "kpi-grid") {
       for (const it of w.items) parts.push(it.label, it.subtitle ?? "", it.formula);
     } else if (w.type === "alert") {
       parts.push(w.title, w.message);
     } else if (w.type === "scenario-table") {
+      if (w.rowLabel) parts.push(w.rowLabel);
       for (const col of w.columns) parts.push(col.label, col.formula);
     } else if (w.type === "chart") {
+      if (w.xLabel) parts.push(w.xLabel);
+      if (w.referenceXLabel) parts.push(w.referenceXLabel);
+      if (w.secondaryReferenceXLabel) parts.push(w.secondaryReferenceXLabel);
       for (const s of w.series) parts.push(s.key, s.label, s.formula);
     } else if (w.type === "breakdown") {
       for (const it of w.items) parts.push(it.label, it.formula);
+    } else if (w.type === "strategy-cards") {
+      for (const opt of w.options) parts.push(opt.name, opt.tagline, opt.poolsSummary);
+    } else if (w.type === "historical-backtest") {
+      parts.push(w.symbol, w.strategyLabel ?? "", w.benchmarkLabel ?? "");
+    } else if (w.type === "holdings-audit") {
+      for (const it of w.items) parts.push(it.symbol);
     }
   }
   for (const step of spec.executionSteps ?? []) {
@@ -198,9 +231,85 @@ function buildSpecSearchText(spec: GenUiAppSpec): string {
       step.subtitle ?? "",
       step.inputSymbol,
       step.outputSymbol,
+      step.secondaryInputSymbol ?? "",
+      step.collateralSymbol ?? "",
+      step.tokenAmountUnit ?? "",
     );
   }
   return parts.join(" ");
+}
+
+function buildSpecWidgetVisibleText(spec: GenUiAppSpec): string {
+  const parts: string[] = [];
+  for (const w of spec.widgets) {
+    if ("title" in w && typeof w.title === "string") parts.push(w.title);
+    if ("label" in w && typeof w.label === "string") parts.push(w.label);
+    if ("caption" in w && typeof w.caption === "string") parts.push(w.caption);
+    if (w.type === "kpi-grid") {
+      for (const it of w.items) parts.push(it.label, it.subtitle ?? "");
+    } else if (w.type === "alert") {
+      parts.push(w.title, w.message);
+    } else if (w.type === "scenario-table") {
+      for (const col of w.columns) parts.push(col.label);
+    } else if (w.type === "chart") {
+      for (const s of w.series) parts.push(s.label);
+    } else if (w.type === "breakdown") {
+      for (const it of w.items) parts.push(it.label);
+    }
+  }
+  return parts.join(" ");
+}
+
+function symbolAppearsInSpecBody(
+  symbol: string,
+  bodySearchText: string,
+  identifierKeys: string[],
+): boolean {
+  const clean = symbol.trim();
+  if (!clean) return true;
+  const escaped = escapeRegExp(clean);
+  // Exact standalone token occurrence (e.g. "WIF", "JUP", "SOL/USDC", "Spot JUP", "jitoSOL")
+  const standaloneRe = new RegExp(`(?:^|[^A-Za-z0-9])${escaped}(?:$|[^A-Za-z0-9])`, "i");
+  if (standaloneRe.test(bodySearchText)) return true;
+
+  // CamelCase / snake_case identifier segment match (e.g. "jupCapUsd", "wifNetPnlUsd", "spotJupPct")
+  // Requires uppercase / underscore / end immediately after the symbol so "jupiter" NEVER matches "jup"!
+  const lowerSym = clean.toLowerCase();
+  const titleSym = lowerSym.charAt(0).toUpperCase() + lowerSym.slice(1);
+  const camelRe = new RegExp(
+    `(?:^|_)${escapeRegExp(lowerSym)}(?=[A-Z0-9_]|$)|${escapeRegExp(titleSym)}(?=[A-Z0-9_]|$)`,
+  );
+  return identifierKeys.some((k) => camelRe.test(k));
+}
+
+function collectRequiredNonQuoteSymbols(intentCtx: SemanticIntentContextInput): string[] {
+  if (intentCtx.primaryIntent === "wallet-surgery") {
+    return [];
+  }
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | null | undefined) => {
+    if (!raw) return;
+    const clean = raw.replace(/^\$+/, "").trim();
+    if (!clean) return;
+    const upper = clean.toUpperCase();
+    if (STABLE_OR_QUOTE_SYMBOLS.has(upper) || seen.has(upper)) return;
+    seen.add(upper);
+    ordered.push(clean);
+  };
+
+  add(intentCtx.primarySymbol);
+  for (const s of intentCtx.secondarySymbols ?? []) {
+    add(s);
+  }
+  for (const leg of intentCtx.params?.allocationLegs ?? []) {
+    add(leg.symbol);
+  }
+  for (const sym of intentCtx.params?.lp?.pairSymbols ?? []) {
+    add(sym);
+  }
+
+  return ordered;
 }
 
 function extractNumericLiterals(formula: string): number[] {
@@ -228,9 +337,15 @@ function stepMatchesProtocol(
     outputSymbol: string;
   },
   proto: string,
+  opts?: { requireKaminoSupply?: boolean },
 ): boolean {
   const stepProto = step.protocol.toLowerCase();
-  if (stepProto === proto) return true;
+  if (stepProto === proto) {
+    if (opts?.requireKaminoSupply && proto === "kamino") {
+      return step.action === "supply" || step.action === "withdraw";
+    }
+    return true;
+  }
   // For first-class executable protocols (jito, kamino, jupiter, orca, raydium, meteora),
   // require an exact protocol match on the step — NEVER let an input/output token mention
   // (e.g. `inputSymbol: "jitoSOL"` on a Kamino borrow step) falsely satisfy a missing Jito stake step!
@@ -278,7 +393,12 @@ export function verifySpecSemanticFidelity(
   const marketCtx = buildGenUiMarketContext(pool ?? null);
   const evaluated = evaluateGenUiApp(spec, undefined, marketCtx);
   const spotPrice = marketCtx.spotPrice > 0 ? marketCtx.spotPrice : 100;
-  const specText = buildSpecSearchText(spec);
+  const bodySearchText = buildSpecBodySearchText(spec);
+  const widgetVisibleText = buildSpecWidgetVisibleText(spec);
+  const bodyIdentifierKeys = [
+    ...spec.inputs.map((inp) => inp.key),
+    ...(spec.computed ?? []).map((c) => c.key),
+  ];
 
   const failedChecks = new Set<number>();
   const missingProtocols: string[] = [];
@@ -287,6 +407,14 @@ export function verifySpecSemanticFidelity(
   const issues: string[] = [];
 
   const requiredProtocols = collectRequiredProtocols(intentCtx);
+  const hasKaminoSupplyOnly =
+    !flags.hasLeverageOrBorrow &&
+    !params.lending &&
+    Boolean(
+      params.protocolSteps?.some(
+        (s) => normalizeProtocolName(s.protocol) === "kamino" && s.action === "supply",
+      ),
+    );
   const pipelineRequested = Boolean(
     requested.executionPipeline ||
       flags.hasMultiStepExecution ||
@@ -294,12 +422,12 @@ export function verifySpecSemanticFidelity(
       (requested.expectedStepCount && requested.expectedStepCount >= 2),
   );
 
-  // ── Check 1 (S1): Protocol Coverage & Unrequested Leverage Guard ───────────
+  // ── Check 1 (S1): Protocol Coverage & Universal Unrequested Leverage Guard ─
   for (const proto of requiredProtocols) {
-    const re = PROTOCOL_TEXT_PATTERNS[proto] ?? new RegExp(`\\b${proto}\\b`, "i");
-    const presentInText = re.test(specText);
+    const re = PROTOCOL_TEXT_PATTERNS[proto] ?? new RegExp(`\\b${escapeRegExp(proto)}\\b`, "i");
+    const presentInText = re.test(bodySearchText);
     const presentInSteps = (spec.executionSteps ?? []).some((s) =>
-      stepMatchesProtocol(s, proto),
+      stepMatchesProtocol(s, proto, { requireKaminoSupply: hasKaminoSupplyOnly }),
     );
     if (!presentInText && !presentInSteps) {
       missingProtocols.push(proto);
@@ -313,27 +441,54 @@ export function verifySpecSemanticFidelity(
   }
 
   let unrequestedLeverageViolation = false;
-  if (
-    flags.isPureUnleveragedClmmLp === true &&
-    !flags.hasLeverageOrBorrow &&
-    !params.lending
-  ) {
-    const hasUnrequestedLevInput = spec.inputs.some((inp) =>
-      /\b(?:leverage|leverageX|borrow(?:Apr|Rate|Usd)?|ltv(?:Pct)?|liq(?:uidation)?[\s_-]*threshold)\b/i.test(
-        inp.key,
-      ),
+  if (!flags.hasLeverageOrBorrow && !params.lending) {
+    const hasUnrequestedLevInput = spec.inputs.some(
+      (inp) =>
+        /\b(?:leverage|leverageX|borrow(?:Apr|Rate|Usd|Pct)?|debt(?:Usd)?|ltv(?:Pct)?|liq(?:uidation)?[\s_-]*(?:threshold|ltv|price))\b/i.test(
+          inp.key,
+        ) ||
+        /(?:đòn\s*bẩy|lãi\s*(?:suất\s*)?vay|tỷ\s*lệ\s*vay|ngưỡng\s*thanh\s*lý|\bleverage\b|\bborrow\s*(?:apr|rate|usd)\b|\bltv\b)/i.test(
+          inp.label.replace(NEGATED_LEVERAGE_TEXT_RE, " "),
+        ),
     );
+    const hasUnrequestedDebtComputed = (spec.computed ?? []).some((c) => {
+      const val = evaluated.computed[c.key];
+      if (!Number.isFinite(val)) return false;
+      if (/^healthFactor$/i.test(c.key)) {
+        // Sentinels >= 50 (e.g. 99 for zero-debt unleveraged chains) indicate no debt
+        return val > 0 && val < 50;
+      }
+      if (
+        /^(?:debtUsd|borrowUsd|borrowedUsd|totalDebtUsd|borrowCostUsd|liquidationPrice|liqPrice|ltvPct)$/i.test(
+          c.key,
+        )
+      ) {
+        return Math.abs(val) > 0.01;
+      }
+      return false;
+    });
+    const cleanWidgetText = widgetVisibleText.replace(NEGATED_LEVERAGE_TEXT_RE, " ");
+    const hasUnrequestedLevWidget =
+      /(?:nợ\s*vay|borrowed\s*debt|health\s*factor|giá\s*thanh\s*lý|liq(?:uidation)?\.?\s*price|tỷ\s*lệ\s*(?:vay\s*)?ltv|collateral\s*ltv|cảnh\s*báo\s*thanh\s*lý|liquidation\s*alert|đòn\s*bẩy|\bleverage\b)/i.test(
+        cleanWidgetText,
+      );
     const hasUnrequestedBorrowStep = evaluated.executionSteps.some(
       (s) =>
         s.active &&
         (s.action === "borrow" ||
           (s.protocol === "kamino" && s.action !== "supply" && s.action !== "withdraw")),
     );
-    if (hasUnrequestedLevInput || hasUnrequestedBorrowStep) {
+    if (
+      hasUnrequestedLevInput ||
+      hasUnrequestedDebtComputed ||
+      hasUnrequestedLevWidget ||
+      hasUnrequestedBorrowStep
+    ) {
       unrequestedLeverageViolation = true;
       failedChecks.add(1);
+      failedChecks.add(2);
       issues.push(
-        "Unrequested leverage/borrow template injected into an unleveraged CLMM LP prompt",
+        "Unrequested leverage/borrow/debt contamination injected into an unleveraged strategy",
       );
     }
   }
@@ -783,6 +938,83 @@ export function verifySpecSemanticFidelity(
     }
   }
 
+  // 3g. Stop-Loss % & Take-Profit %
+  if (
+    typeof params.stopLossPct === "number" &&
+    Number.isFinite(params.stopLossPct) &&
+    params.stopLossPct > 0
+  ) {
+    const expected = Math.abs(params.stopLossPct);
+    const candidates: number[] = [];
+    for (const inp of spec.inputs) {
+      if (
+        /(?:stop[\s_-]*loss|c[aắ]t[\s_-]*l[oỗ]|d[uừ]ng[\s_-]*l[oỗ]|\bsl(?:Pct|_?pct)?\b)/i.test(
+          `${inp.key} ${inp.label}`,
+        )
+      ) {
+        candidates.push(Math.abs(inp.defaultValue));
+      }
+    }
+    for (const [k, v] of Object.entries(evaluated.scope)) {
+      if (
+        /(?:stop[\s_-]*loss|(?:^|_)sl(?:Pct|_?pct)?$)/i.test(k) &&
+        typeof v === "number" &&
+        Number.isFinite(v) &&
+        v !== 0
+      ) {
+        candidates.push(Math.abs(v));
+      }
+    }
+    for (const c of spec.computed ?? []) {
+      if (/(?:stop[\s_-]*loss|\bsl\b|slPct|spotLegRet|maxLoss|clamped)/i.test(`${c.key} ${c.label ?? ""}`)) {
+        for (const lit of extractNumericLiterals(c.formula)) {
+          candidates.push(lit, lit * 100);
+        }
+      }
+    }
+    if (!matchesNumber(candidates, expected, 2, 0.12)) {
+      missingParams.push(`stopLossPct (${expected}%)`);
+    }
+  }
+
+  if (
+    typeof params.takeProfitPct === "number" &&
+    Number.isFinite(params.takeProfitPct) &&
+    params.takeProfitPct > 0
+  ) {
+    const expected = Math.abs(params.takeProfitPct);
+    const candidates: number[] = [];
+    for (const inp of spec.inputs) {
+      if (
+        /(?:take[\s_-]*profit|ch[oố]t[\s_-]*l[oờ]i|ch[oố]t[\s_-]*l[aã]i|\btp(?:Pct|_?pct)?\b)/i.test(
+          `${inp.key} ${inp.label}`,
+        )
+      ) {
+        candidates.push(Math.abs(inp.defaultValue));
+      }
+    }
+    for (const [k, v] of Object.entries(evaluated.scope)) {
+      if (
+        /(?:take[\s_-]*profit|(?:^|_)tp(?:Pct|_?pct)?$)/i.test(k) &&
+        typeof v === "number" &&
+        Number.isFinite(v) &&
+        v !== 0
+      ) {
+        candidates.push(Math.abs(v));
+      }
+    }
+    for (const c of spec.computed ?? []) {
+      if (/(?:take[\s_-]*profit|\btp\b|tpPct|spotLegRet|targetProfit|clamped)/i.test(`${c.key} ${c.label ?? ""}`)) {
+        for (const lit of extractNumericLiterals(c.formula)) {
+          candidates.push(lit, lit * 100);
+        }
+      }
+    }
+    if (!matchesNumber(candidates, expected, 2, 0.12)) {
+      missingParams.push(`takeProfitPct (${expected}%)`);
+    }
+  }
+
   if (missingParams.length > paramMissesBefore) {
     failedChecks.add(3);
     issues.push(
@@ -815,7 +1047,7 @@ export function verifySpecSemanticFidelity(
     (requested.liquidationPrice || flags.hasLiquidationRequest) &&
     !isSupplyOnlyWithoutBorrow &&
     !clausesHaveOnlyNegatedLiq &&
-    !negatedLiqRe.test(specText)
+    !negatedLiqRe.test(bodySearchText)
   ) {
     const liqRe =
       /liq(?:uidation)?[\s_-]*price|liqPrice|gi[aá][\s_-]*thanh[\s_-]*l[yý]/i;
@@ -908,11 +1140,38 @@ export function verifySpecSemanticFidelity(
     }
   }
 
+  // 4d. Required Non-Quote Target Symbols (checked strictly in spec BODY, never just badge/subtitle)
+  let missingTargetAsset = false;
+  const requiredAssets = collectRequiredNonQuoteSymbols(intentCtx);
+  const missingAssets = requiredAssets.filter(
+    (sym) => !symbolAppearsInSpecBody(sym, bodySearchText, bodyIdentifierKeys),
+  );
+  if (missingAssets.length > 0) {
+    missingTargetAsset = true;
+    for (const sym of missingAssets) {
+      missingDeliverables.push(`asset:${sym}`);
+    }
+    issues.push(
+      `Missing requested target asset(s) in spec body: ${missingAssets.join(", ")}`,
+    );
+  }
+
   if (missingDeliverables.length > deliverablesBefore) {
     failedChecks.add(4);
-    issues.push(
-      `Missing requested deliverable(s): ${missingDeliverables.slice(deliverablesBefore).join(", ")}`,
-    );
+    if (missingAssets.length === 0) {
+      issues.push(
+        `Missing requested deliverable(s): ${missingDeliverables.slice(deliverablesBefore).join(", ")}`,
+      );
+    } else {
+      const nonAssetDeliverables = missingDeliverables
+        .slice(deliverablesBefore)
+        .filter((d) => !d.startsWith("asset:"));
+      if (nonAssetDeliverables.length > 0) {
+        issues.push(
+          `Missing requested deliverable(s): ${nonAssetDeliverables.join(", ")}`,
+        );
+      }
+    }
   }
 
   // ── Check 5 (S5): Execution Pipeline Completeness & Token Semantics ────────
@@ -949,7 +1208,9 @@ export function verifySpecSemanticFidelity(
       // Verify ALL explicitly requested protocols in the chain appear in active executionSteps
       const missingStepProtocols: string[] = [];
       for (const proto of requiredProtocols) {
-        const found = activeSteps.some((s) => stepMatchesProtocol(s, proto));
+        const found = activeSteps.some((s) =>
+          stepMatchesProtocol(s, proto, { requireKaminoSupply: hasKaminoSupplyOnly }),
+        );
         if (!found) {
           missingStepProtocols.push(proto);
           if (!missingProtocols.includes(proto)) {
@@ -988,6 +1249,7 @@ export function verifySpecSemanticFidelity(
   if (
     missingProtocols.length > 0 ||
     unrequestedLeverageViolation ||
+    missingTargetAsset ||
     capitalMismatch ||
     pipelineSevereFailure ||
     checksPassed <= 2

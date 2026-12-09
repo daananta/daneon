@@ -46,6 +46,42 @@ function isGenUiModificationPrompt(prompt: string): boolean {
   return GENUI_MODIFICATION_PROMPT_RE.test(prompt);
 }
 
+const CHAT_SEMANTIC_KEY_LABELS: Record<string, { vi: string; en: string }> = {
+  lprange: { vi: "Khung LP", en: "LP Range" },
+  horizondays: { vi: "Kỳ hạn", en: "Horizon" },
+  stoplosspct: { vi: "Cắt lỗ", en: "Stop Loss" },
+  takeprofitpct: { vi: "Chốt lời", en: "Take Profit" },
+  capital: { vi: "Vốn", en: "Capital" },
+  shocktablerange: { vi: "Bảng sốc giá", en: "Shock Table Range" },
+  shocktable: { vi: "Bảng sốc giá", en: "Shock Table" },
+  executionsteps: { vi: "Các bước thực thi", en: "Execution Steps" },
+  stakingapr: { vi: "Lãi Staking", en: "Staking APR" },
+  ltvpct: { vi: "Tỷ lệ LTV", en: "LTV Ratio" },
+  borrowapr: { vi: "Lãi vay", en: "Borrow APR" },
+  swapsharepct: { vi: "Tỷ lệ hoán đổi", en: "Swap Share" },
+  liquidationprice: { vi: "Giá thanh lý", en: "Liquidation Price" },
+  netpnl: { vi: "Lãi/Lỗ ròng", en: "Net PnL" },
+};
+
+function humanizeChatSemanticItem(raw: string, locale: "vi" | "en"): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  const match = /^([a-zA-Z0-9_]+)(\s*\((.*)\))?$/.exec(trimmed);
+  if (!match) return trimmed;
+  const mapped = CHAT_SEMANTIC_KEY_LABELS[match[1].toLowerCase()];
+  if (!mapped) return trimmed;
+  const label = locale === "vi" ? mapped.vi : mapped.en;
+  if (!match[2]) return label;
+  let detail = match[3].trim();
+  if (locale === "vi") {
+    detail = detail
+      .replace(/^(\d+(?:\.\d+)?)d$/i, "$1 ngày")
+      .replace(/expected\s*>=\s*(\d+),\s*got\s*(\d+)/i, "cần ≥ $1, hiện có $2")
+      .replace(/expected\s*(\d+),\s*got\s*(\d+)/i, "cần $1, hiện có $2");
+  }
+  return `${label} (${detail})`;
+}
+
 export type HarnessMathAudit = GenUiMathAudit;
 
 export interface WhiteboardPlanResponse {
@@ -1204,25 +1240,33 @@ export function RightAiChatPane({
                         data-testid="chat-math-verified-badge"
                         data-verified="false"
                         data-fidelity-status={semantic?.status ?? "unscored"}
-                        className="relative z-10 daneon-disclosure mt-1.5 rounded-[var(--radius-control)] border border-amber-400/35 bg-amber-400/[0.06] px-2.5 py-1.5 text-[11px]"
+                        className={`relative z-10 daneon-disclosure mt-1.5 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
+                          isSemanticMismatch
+                            ? "border-down/40 bg-down/[0.08]"
+                            : "border-amber-400/35 bg-amber-400/[0.06]"
+                        }`}
                       >
                         <summary className="relative z-10 text-zinc-300">
                           <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
                             {turn.mathAudit && isSemanticMismatch ? (
                               <>
                                 <AlertTriangle
-                                  className="h-3 w-3 shrink-0 text-amber-300"
+                                  className="h-3 w-3 shrink-0 text-down"
                                   aria-hidden="true"
                                 />
-                                <span className="truncate font-medium text-amber-300">
-                                  {t("Chưa khớp đủ đề bài", "Spec Mismatch")}
+                                <span className="truncate font-medium text-down">
+                                  {t("Không khớp đề bài", "Mismatch")}
                                 </span>
-                                <span aria-hidden="true" className="text-zinc-500">
-                                  ·
-                                </span>
-                                <span className="shrink-0 font-mono text-zinc-300">
-                                  {turn.mathAudit.checksPassed}/{turn.mathAudit.checksTotal}
-                                </span>
+                                {semantic && (
+                                  <>
+                                    <span aria-hidden="true" className="text-zinc-500">
+                                      ·
+                                    </span>
+                                    <span className="shrink-0 font-mono text-red-200">
+                                      {semantic.checksPassed}/{semantic.checksTotal}
+                                    </span>
+                                  </>
+                                )}
                               </>
                             ) : turn.mathAudit && isMathVerified && isSemanticPartial ? (
                               <>
@@ -1267,14 +1311,21 @@ export function RightAiChatPane({
                               className={`rounded-[var(--radius-control)] border px-2 py-1.5 ${
                                 semantic.status === "exact"
                                   ? "border-up/25 bg-up/[0.06] text-up"
-                                  : "border-amber-400/30 bg-amber-400/10 text-amber-200"
+                                  : semantic.status === "mismatch"
+                                    ? "border-down/35 bg-down/10 text-red-200"
+                                    : "border-amber-400/30 bg-amber-400/10 text-amber-200"
                               }`}
                             >
                               <div className="font-medium tabular-nums">
-                                {t(
-                                  `Khớp ngữ nghĩa đề bài: ${semantic.checksPassed}/${semantic.checksTotal}`,
-                                  `Prompt Semantic Fidelity: ${semantic.checksPassed}/${semantic.checksTotal}`
-                                )}
+                                {semantic.status === "mismatch"
+                                  ? t(
+                                      `Không khớp đề bài: ${semantic.checksPassed}/${semantic.checksTotal}`,
+                                      `Mismatch: ${semantic.checksPassed}/${semantic.checksTotal}`
+                                    )
+                                  : t(
+                                      `Khớp ngữ nghĩa đề bài: ${semantic.checksPassed}/${semantic.checksTotal}`,
+                                      `Prompt Semantic Fidelity: ${semantic.checksPassed}/${semantic.checksTotal}`
+                                    )}
                               </div>
                               {semantic.missingProtocols.length > 0 && (
                                 <div className="mt-0.5 font-mono text-[10.5px]">
@@ -1283,9 +1334,23 @@ export function RightAiChatPane({
                                 </div>
                               )}
                               {semantic.missingParams.length > 0 && (
-                                <div className="mt-0.5 font-mono text-[10.5px]">
+                                <div className="mt-0.5 text-[10.5px]">
                                   {t("Thiếu thông số:", "Missing params:")}{" "}
-                                  {semantic.missingParams.join(", ")}
+                                  <span className="font-medium">
+                                    {semantic.missingParams
+                                      .map((p) => humanizeChatSemanticItem(p, locale))
+                                      .join(", ")}
+                                  </span>
+                                </div>
+                              )}
+                              {semantic.missingDeliverables.length > 0 && (
+                                <div className="mt-0.5 text-[10.5px]">
+                                  {t("Thiếu đầu ra:", "Missing deliverables:")}{" "}
+                                  <span className="font-medium">
+                                    {semantic.missingDeliverables
+                                      .map((d) => humanizeChatSemanticItem(d, locale))
+                                      .join(", ")}
+                                  </span>
                                 </div>
                               )}
                             </div>

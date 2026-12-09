@@ -255,8 +255,13 @@ export function JupiterSwapForm({
           data-testid="pool-quote-asset-selector"
           className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 py-1 text-[11px]"
         >
-          <span className="truncate text-zinc-400">
-            {t("Trả bằng", "Pay with")}
+          <span
+            data-testid="pool-quote-asset-label"
+            className="truncate text-zinc-400"
+          >
+            {isBuySide
+              ? t("Trả bằng", "Pay with")
+              : t("Nhận bằng", "Receive in")}
           </span>
           <div className="nodrag nopan inline-flex items-center gap-0.5 rounded bg-surface-2 p-0.5 font-mono">
             {(["USDC", "SOL"] as const).map((asset) => {

@@ -2398,6 +2398,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               onSelectNode={handleSelectNode}
               walletAddress={wallet?.address ?? null}
               walletName={wallet?.walletName ?? null}
+              walletMode={wallet?.mode ?? null}
               walletPortfolio={wallet?.portfolio ?? null}
               walletProvider={
                 wallet?.mode === "connected" ? wallet.provider : null

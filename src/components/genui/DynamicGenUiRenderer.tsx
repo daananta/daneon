@@ -78,6 +78,68 @@ export interface DynamicGenUiRendererProps {
   rightFooter?: React.ReactNode;
 }
 
+const SEMANTIC_KEY_LABELS: Record<string, { vi: string; en: string }> = {
+  lprange: { vi: "Khung LP", en: "LP Range" },
+  horizondays: { vi: "Kỳ hạn", en: "Horizon" },
+  stoplosspct: { vi: "Cắt lỗ", en: "Stop Loss" },
+  takeprofitpct: { vi: "Chốt lời", en: "Take Profit" },
+  capital: { vi: "Vốn", en: "Capital" },
+  shocktablerange: { vi: "Bảng sốc giá", en: "Shock Table Range" },
+  shocktable: { vi: "Bảng sốc giá", en: "Shock Table" },
+  executionsteps: { vi: "Các bước thực thi", en: "Execution Steps" },
+  stakingapr: { vi: "Lãi Staking", en: "Staking APR" },
+  ltvpct: { vi: "Tỷ lệ LTV", en: "LTV Ratio" },
+  borrowapr: { vi: "Lãi vay", en: "Borrow APR" },
+  swapsharepct: { vi: "Tỷ lệ hoán đổi", en: "Swap Share" },
+  liquidationprice: { vi: "Giá thanh lý", en: "Liquidation Price" },
+  netpnl: { vi: "Lãi/Lỗ ròng", en: "Net PnL" },
+};
+
+function humanizeSemanticDiagnosticItem(raw: string, locale: "vi" | "en"): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  const match = /^([a-zA-Z0-9_]+)(\s*\((.*)\))?$/.exec(trimmed);
+  if (!match) return trimmed;
+  const mapped = SEMANTIC_KEY_LABELS[match[1].toLowerCase()];
+  if (!mapped) return trimmed;
+  const label = locale === "vi" ? mapped.vi : mapped.en;
+  if (!match[2]) return label;
+  let detail = match[3].trim();
+  if (locale === "vi") {
+    detail = detail
+      .replace(/^(\d+(?:\.\d+)?)d$/i, "$1 ngày")
+      .replace(/expected\s*>=\s*(\d+),\s*got\s*(\d+)/i, "cần ≥ $1, hiện có $2")
+      .replace(/expected\s*(\d+),\s*got\s*(\d+)/i, "cần $1, hiện có $2");
+  }
+  return `${label} (${detail})`;
+}
+
+function humanizeSemanticIssue(raw: string, locale: "vi" | "en"): string {
+  let text = raw.trim();
+  if (!text) return text;
+  text = text.replace(
+    /\b(lpRange|horizonDays|stopLossPct|takeProfitPct|capital|shockTableRange|shockTable|executionSteps|stakingApr|ltvPct|borrowApr|swapSharePct|liquidationPrice|netPnl)\b(\s*\([^)]*\))?/g,
+    (full) => humanizeSemanticDiagnosticItem(full, locale)
+  );
+  if (locale === "vi") {
+    text = text
+      .replace(/^Parameter mismatch\(es\):/i, "Thông số chưa khớp:")
+      .replace(/^Missing requested deliverable\(s\):/i, "Thiếu đầu ra yêu cầu:")
+      .replace(/^Missing execution pipeline:/i, "Thiếu quy trình thực thi:")
+      .replace(/^Incomplete execution pipeline:/i, "Quy trình thực thi chưa đủ bước:")
+      .replace(/^Capital mismatch:/i, "Vốn chưa khớp:");
+  }
+  return text;
+}
+
+function localizeGenUiInlineLabel(text: string, locale: "vi" | "en"): string {
+  if (locale !== "vi" || !text) return text;
+  return text
+    .replace(/\(Spot\)/gi, "(Hiện tại)")
+    .replace(/\bHealth Factor\s*\(([^)]+)\)/gi, "Hệ số sức khỏe ($1)")
+    .replace(/\bHealth Factor\b/gi, "Hệ số sức khỏe (HF)");
+}
+
 // Neutral obsidian/graphite terminal palette with crisp semantic hues (zero purple slop)
 const COLOR_HEX: Record<GenUiColor, string> = {
   sky: "#38bdf8",
@@ -789,6 +851,7 @@ function GaugeWidgetView({
   gauge: EvaluatedGaugeWidget;
   compact: boolean;
 }) {
+  const { locale } = useLanguage();
   const span = gauge.max > gauge.min ? gauge.max - gauge.min : 1;
   const warnPos =
     gauge.warnAt !== undefined
@@ -807,7 +870,7 @@ function GaugeWidgetView({
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-xs font-medium text-zinc-300">
-          {gauge.label}
+          {localizeGenUiInlineLabel(gauge.label, locale)}
         </span>
         <span
           className={`font-mono text-xs font-semibold tabular-nums ${toneTextClass(gauge.tone)}`}
@@ -863,6 +926,8 @@ function ExpandedChartWidgetView({
   rangeBounds?: { pa: number; pb: number } | null;
   rangePctBounds?: { lowPct: number; highPct: number } | null;
 }) {
+  const { locale, t } = useLanguage();
+  const [hoveredX, setHoveredX] = useState<number | null>(null);
   const safeId = chart.title.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 24) || "g";
   const hasRef =
     chart.referenceX !== undefined &&
@@ -874,13 +939,65 @@ function ExpandedChartWidgetView({
     Number.isFinite(chart.secondaryReferenceX) &&
     chart.secondaryReferenceX >= chart.xMin &&
     chart.secondaryReferenceX <= chart.xMax;
+  const primaryRefLabel =
+    chart.referenceXLabel === "Mức sốc"
+      ? "Kịch bản"
+      : chart.referenceXLabel
+        ? localizeGenUiInlineLabel(chart.referenceXLabel, locale)
+        : undefined;
+  const secondaryRefLabel = chart.secondaryReferenceXLabel
+    ? localizeGenUiInlineLabel(chart.secondaryReferenceXLabel, locale)
+    : undefined;
   const isStopLossRef = Boolean(
     hasRef &&
-      /cắt\s*lỗ|\bstop\b/i.test(chart.referenceXLabel ?? "")
+      /cắt\s*lỗ|\bstop\b/i.test(primaryRefLabel ?? "")
   );
   const primaryRefStroke = isStopLossRef ? COLOR_HEX.rose : "#71717a";
   const primaryRefLabelFill = isStopLossRef ? COLOR_HEX.rose : "#c9c4cc";
   const secondaryRefStyle = resolveSecondaryRefStyle(chart.secondaryReferenceColor);
+  const refsAreClose = Boolean(
+    hasRef &&
+      hasSecondaryRef &&
+      Math.abs(chart.secondaryReferenceX! - chart.referenceX!) <
+        Math.max(1e-6, (chart.xMax - chart.xMin) * 0.22)
+  );
+
+  const handleChartMouseMove = (state: {
+    isTooltipActive?: boolean;
+    activeLabel?: string | number;
+    activeTooltipIndex?: number | string | null;
+  }) => {
+    if (!state?.isTooltipActive) {
+      setHoveredX(null);
+      return;
+    }
+    const idx =
+      typeof state.activeTooltipIndex === "number"
+        ? state.activeTooltipIndex
+        : typeof state.activeTooltipIndex === "string"
+          ? Number(state.activeTooltipIndex)
+          : -1;
+    if (
+      Number.isInteger(idx) &&
+      idx >= 0 &&
+      idx < chart.points.length &&
+      Number.isFinite(chart.points[idx]?.x)
+    ) {
+      setHoveredX(chart.points[idx].x);
+      return;
+    }
+    const numLabel =
+      typeof state.activeLabel === "number"
+        ? state.activeLabel
+        : typeof state.activeLabel === "string"
+          ? Number(state.activeLabel)
+          : NaN;
+    setHoveredX(Number.isFinite(numLabel) ? numLabel : null);
+  };
+
+  const handleChartMouseLeave = () => {
+    setHoveredX(null);
+  };
   const activeBand =
     chart.xFormat === "price" &&
     rangeBounds &&
@@ -924,9 +1041,12 @@ function ExpandedChartWidgetView({
     name: unknown
   ): [string, string] => {
     const numVal = typeof value === "number" ? value : Number(value ?? 0);
-    const labelStr =
+    const rawLabelStr =
       chart.series.find((s) => s.key === String(name))?.label ?? String(name);
-    return [formatDisplayValue(numVal, chart.yFormat), labelStr];
+    return [
+      formatDisplayValue(numVal, chart.yFormat),
+      localizeGenUiInlineLabel(rawLabelStr, locale),
+    ];
   };
 
   const tooltipLabelFormatter = (label: unknown): string => {
@@ -991,10 +1111,22 @@ function ExpandedChartWidgetView({
     fontSize: 11,
   };
 
+  const tooltipWrapperStyle = {
+    zIndex: 20,
+    pointerEvents: "none" as const,
+  };
+
+  const activeScenarioX =
+    !isStopLossRef && hoveredX !== null ? hoveredX : chart.referenceX;
+  const showSeparateHoverReadout =
+    hoveredX !== null && (!hasRef || !primaryRefLabel || isStopLossRef);
+
   return (
     <div className="flex h-full flex-col bg-surface-1">
       <div className="flex min-h-[30px] flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3.5 py-1">
-        <div className="text-xs font-semibold text-zinc-100">{chart.title}</div>
+        <div className="text-xs font-semibold text-zinc-100">
+          {localizeGenUiInlineLabel(chart.title, locale)}
+        </div>
         <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
           {chart.series.map((s) => (
             <span
@@ -1004,25 +1136,39 @@ function ExpandedChartWidgetView({
               <span
                 className={`h-[2px] w-2.5 rounded-full ${COLOR_BAR_CLASS[s.color]}`}
               />
-              {s.label}
+              {localizeGenUiInlineLabel(s.label, locale)}
             </span>
           ))}
-          {hasRef && chart.referenceXLabel && (
+          {hasRef && primaryRefLabel && activeScenarioX !== undefined && (
             <span
-              className={`inline-flex items-center gap-1 font-mono text-[11px] tabular-nums ${
-                isStopLossRef ? "text-down" : "text-zinc-400"
+              data-testid="chart-primary-ref-pill"
+              className={`inline-flex items-center gap-1 font-mono text-[11px] tabular-nums transition-colors ${
+                isStopLossRef
+                  ? "text-down"
+                  : hoveredX !== null
+                    ? "text-zinc-100"
+                    : "text-zinc-400"
               }`}
             >
               {isStopLossRef && (
                 <span className="h-[2px] w-2 rounded-full bg-down" aria-hidden="true" />
               )}
-              {chart.referenceXLabel === "Mức sốc"
-                ? "Kịch bản"
-                : chart.referenceXLabel}{" "}
-              {formatDisplayValue(chart.referenceX!, chart.xFormat)}
+              {primaryRefLabel}{" "}
+              {formatDisplayValue(activeScenarioX, chart.xFormat)}
             </span>
           )}
-          {hasSecondaryRef && chart.secondaryReferenceXLabel && (
+          {showSeparateHoverReadout && (
+            <span
+              data-testid="chart-hover-readout-pill"
+              className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-zinc-100"
+            >
+              {chart.xLabel
+                ? localizeGenUiInlineLabel(chart.xLabel, locale)
+                : t("Kịch bản", "Scenario")}{" "}
+              {formatDisplayValue(hoveredX, chart.xFormat)}
+            </span>
+          )}
+          {hasSecondaryRef && secondaryRefLabel && (
             <span
               data-testid="chart-secondary-ref-pill"
               className={`inline-flex items-center gap-1 font-mono text-[11px] tabular-nums ${secondaryRefStyle.textClass}`}
@@ -1031,19 +1177,21 @@ function ExpandedChartWidgetView({
                 className={`h-[2px] w-2 rounded-full ${secondaryRefStyle.barClass}`}
                 aria-hidden="true"
               />
-              {chart.secondaryReferenceXLabel}{" "}
+              {secondaryRefLabel}{" "}
               {formatDisplayValue(chart.secondaryReferenceX!, chart.xFormat)}
             </span>
           )}
         </div>
       </div>
 
-      <div className="min-h-[172px] flex-1 px-2.5 py-1.5">
-        <ResponsiveContainer width="100%" height={172} minWidth={1}>
+      <div className="min-h-[164px] flex-1 px-2.5 py-1">
+        <ResponsiveContainer width="100%" height={164} minWidth={1}>
           {chart.chartType === "bar" ? (
             <BarChart
               data={barPoints}
-              margin={{ top: 8, right: 18, left: 4, bottom: 4 }}
+              margin={{ top: 12, right: 18, left: 4, bottom: 4 }}
+              onMouseMove={handleChartMouseMove}
+              onMouseLeave={handleChartMouseLeave}
             >
               <CartesianGrid
                 stroke="rgba(255,255,255,0.06)"
@@ -1063,6 +1211,8 @@ function ExpandedChartWidgetView({
               />
               <Tooltip
                 contentStyle={tooltipContentStyle}
+                wrapperStyle={tooltipWrapperStyle}
+                offset={14}
                 formatter={tooltipFormatter}
               />
               {chart.zeroLine && (
@@ -1082,7 +1232,9 @@ function ExpandedChartWidgetView({
           ) : chart.chartType === "line" ? (
             <LineChart
               data={chart.points}
-              margin={{ top: 8, right: 20, left: 4, bottom: 4 }}
+              margin={{ top: 18, right: 20, left: 4, bottom: 4 }}
+              onMouseMove={handleChartMouseMove}
+              onMouseLeave={handleChartMouseLeave}
             >
               <CartesianGrid
                 stroke="rgba(255,255,255,0.06)"
@@ -1109,6 +1261,8 @@ function ExpandedChartWidgetView({
               />
               <Tooltip
                 contentStyle={tooltipContentStyle}
+                wrapperStyle={tooltipWrapperStyle}
+                offset={14}
                 formatter={tooltipFormatter}
                 labelFormatter={tooltipLabelFormatter}
               />
@@ -1129,12 +1283,13 @@ function ExpandedChartWidgetView({
                   stroke={primaryRefStroke}
                   strokeDasharray="4 3"
                   label={
-                    chart.referenceXLabel
+                    primaryRefLabel
                       ? {
-                          value: chart.referenceXLabel,
+                          value: primaryRefLabel,
                           fill: primaryRefLabelFill,
-                          fontSize: 10.5,
-                          position: "insideTopRight",
+                          fontSize: 10,
+                          position: "top",
+                          offset: 5,
                         }
                       : undefined
                   }
@@ -1146,12 +1301,13 @@ function ExpandedChartWidgetView({
                   stroke={secondaryRefStyle.stroke}
                   strokeDasharray="4 3"
                   label={
-                    chart.secondaryReferenceXLabel
+                    secondaryRefLabel
                       ? {
-                          value: chart.secondaryReferenceXLabel,
+                          value: secondaryRefLabel,
                           fill: secondaryRefStyle.stroke,
-                          fontSize: 10.5,
-                          position: "insideTopLeft",
+                          fontSize: 10,
+                          position: refsAreClose ? "insideBottomLeft" : "top",
+                          offset: 5,
                         }
                       : undefined
                   }
@@ -1173,7 +1329,9 @@ function ExpandedChartWidgetView({
           ) : (
             <AreaChart
               data={chart.points}
-              margin={{ top: 8, right: 20, left: 4, bottom: 4 }}
+              margin={{ top: 18, right: 20, left: 4, bottom: 4 }}
+              onMouseMove={handleChartMouseMove}
+              onMouseLeave={handleChartMouseLeave}
             >
               <defs>
                 {chart.series.map((s) => (
@@ -1223,6 +1381,8 @@ function ExpandedChartWidgetView({
               />
               <Tooltip
                 contentStyle={tooltipContentStyle}
+                wrapperStyle={tooltipWrapperStyle}
+                offset={14}
                 formatter={tooltipFormatter}
                 labelFormatter={tooltipLabelFormatter}
               />
@@ -1243,12 +1403,13 @@ function ExpandedChartWidgetView({
                   stroke={primaryRefStroke}
                   strokeDasharray="4 3"
                   label={
-                    chart.referenceXLabel
+                    primaryRefLabel
                       ? {
-                          value: chart.referenceXLabel,
+                          value: primaryRefLabel,
                           fill: primaryRefLabelFill,
-                          fontSize: 10.5,
-                          position: "insideTopRight",
+                          fontSize: 10,
+                          position: "top",
+                          offset: 5,
                         }
                       : undefined
                   }
@@ -1260,12 +1421,13 @@ function ExpandedChartWidgetView({
                   stroke={secondaryRefStyle.stroke}
                   strokeDasharray="4 3"
                   label={
-                    chart.secondaryReferenceXLabel
+                    secondaryRefLabel
                       ? {
-                          value: chart.secondaryReferenceXLabel,
+                          value: secondaryRefLabel,
                           fill: secondaryRefStyle.stroke,
-                          fontSize: 10.5,
-                          position: "insideTopLeft",
+                          fontSize: 10,
+                          position: refsAreClose ? "insideBottomLeft" : "top",
+                          offset: 5,
                         }
                       : undefined
                   }
@@ -1298,13 +1460,14 @@ function ScenarioTableView({
   table: EvaluatedScenarioTableWidget;
   compact: boolean;
 }) {
-  const displayRows = compact ? table.rows.slice(0, 3) : table.rows.slice(0, 10);
+  const { locale, t } = useLanguage();
+  const displayRows = compact ? table.rows.slice(0, 3) : table.rows.slice(0, 16);
   const isDense = table.columns.length >= 5;
   const cellPad = isDense
-    ? "px-2.5 py-1.5"
+    ? "px-2.5 py-1"
     : table.columns.length >= 4
-      ? "px-3 py-1.5"
-      : "px-3.5 py-1.5";
+      ? "px-3 py-1"
+      : "px-3.5 py-1";
 
   // Precompute max absolute magnitude for signed PnL columns to render inline strength bars (Hearted Design #2)
   const signedColIndices = table.columns
@@ -1351,7 +1514,7 @@ function ScenarioTableView({
       }`}
     >
       <div className="flex h-7 items-center justify-between border-b border-border/80 bg-surface-0/70 px-3.5 text-xs font-semibold text-zinc-100">
-        <span className="truncate">{table.title}</span>
+        <span className="truncate">{localizeGenUiInlineLabel(table.title, locale)}</span>
       </div>
       <div
         role="region"
@@ -1374,7 +1537,7 @@ function ScenarioTableView({
                   scope="col"
                   className={`whitespace-nowrap border-b border-border ${cellPad} text-right font-medium leading-tight`}
                 >
-                  {c.label}
+                  {localizeGenUiInlineLabel(c.label, locale)}
                 </th>
               ))}
             </tr>
@@ -1403,12 +1566,13 @@ function ScenarioTableView({
                     row.rowValue < 0.01 &&
                     /^\$[\d.]+e-\d+$/i.test(row.rowLabelFormatted)
                       ? formatTokenPrice(row.rowValue)
-                      : row.rowLabelFormatted}
-                    {isSpotBaseline && !/spot/i.test(row.rowLabelFormatted) && (
-                      <span className="ml-1.5 font-sans text-[10px] font-medium text-zinc-400">
-                        (Spot)
-                      </span>
-                    )}
+                      : localizeGenUiInlineLabel(row.rowLabelFormatted, locale)}
+                    {isSpotBaseline &&
+                      !/spot|hiện tại/i.test(row.rowLabelFormatted) && (
+                        <span className="ml-1.5 font-sans text-[10px] font-medium text-zinc-400">
+                          ({t("Hiện tại", "Spot")})
+                        </span>
+                      )}
                   </th>
                   {row.cells.map((cell, cIdx) => {
                     const isSigned =
@@ -2223,7 +2387,7 @@ export function MathVerifiedPopoverBadge({
   evaluatedComputed,
   className = "",
 }: MathVerifiedPopoverBadgeProps) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
   const audit: GenUiMathAudit | undefined = spec.mathAudit;
   const semantic = audit?.semanticFidelity;
   const isMathVerified = audit ? audit.verified : false;
@@ -2243,16 +2407,16 @@ export function MathVerifiedPopoverBadge({
   };
 
   const pillClass = isSemanticMismatch
-    ? "border-amber-400/45 bg-amber-400/12 text-amber-300 hover:border-amber-400/65 hover:bg-amber-400/18"
+    ? "border-down/45 bg-down/12 text-down hover:border-down/65 hover:bg-down/18"
     : "border-amber-400/35 bg-amber-400/10 text-amber-300 hover:border-amber-400/55 hover:bg-amber-400/15";
 
   const pillLabel = isSemanticMismatch
     ? semantic
       ? t(
-          `⚠ Chưa khớp đề bài (${semantic.checksPassed}/${semantic.checksTotal})`,
-          `⚠ Spec Mismatch (${semantic.checksPassed}/${semantic.checksTotal})`
+          `⚠ Không khớp đề bài (${semantic.checksPassed}/${semantic.checksTotal})`,
+          `⚠ Mismatch (${semantic.checksPassed}/${semantic.checksTotal})`
         )
-      : t("⚠ Chưa khớp đủ đề bài", "⚠ Spec Mismatch")
+      : t("⚠ Không khớp đề bài", "⚠ Mismatch")
     : isMathVerified && isSemanticPartial && semantic
       ? t(
           `⚠ Khớp một phần (${semantic.checksPassed}/${semantic.checksTotal})`,
@@ -2260,7 +2424,7 @@ export function MathVerifiedPopoverBadge({
         )
       : t("Cảnh báo công thức", "Formula Notice");
 
-  const headerIconTone = "text-amber-300";
+  const headerIconTone = isSemanticMismatch ? "text-down" : "text-amber-300";
 
   return (
     <Popover.Root>
@@ -2397,7 +2561,9 @@ export function MathVerifiedPopoverBadge({
                   className={`mt-2 rounded-[var(--radius-control)] border p-2.5 text-[11px] ${
                     semantic.status === "exact"
                       ? "border-up/25 bg-up/[0.06]"
-                      : "border-amber-400/35 bg-amber-400/10"
+                      : semantic.status === "mismatch"
+                        ? "border-down/35 bg-down/10"
+                        : "border-amber-400/35 bg-amber-400/10"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -2411,26 +2577,36 @@ export function MathVerifiedPopoverBadge({
                       className={`shrink-0 rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                         semantic.status === "exact"
                           ? "border-up/35 bg-up/12 text-up"
-                          : "border-amber-400/40 bg-amber-400/15 text-amber-200"
+                          : semantic.status === "mismatch"
+                            ? "border-down/40 bg-down/15 text-down"
+                            : "border-amber-400/40 bg-amber-400/15 text-amber-200"
                       }`}
                     >
                       {semantic.status === "exact"
                         ? t("Khớp đầy đủ", "Exact")
                         : semantic.status === "partial"
                           ? t("Khớp một phần", "Partial")
-                          : t("Chưa khớp", "Mismatch")}
+                          : t("Không khớp đề bài", "Mismatch")}
                     </span>
                   </div>
 
                   {semantic.missingProtocols.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1 text-amber-200">
+                    <div
+                      className={`mt-1.5 flex flex-wrap items-center gap-1 ${
+                        semantic.status === "mismatch" ? "text-red-200" : "text-amber-200"
+                      }`}
+                    >
                       <span className="text-zinc-300">
                         {t("Thiếu giao thức:", "Missing protocols:")}
                       </span>
                       {semantic.missingProtocols.map((proto) => (
                         <span
                           key={proto}
-                          className="rounded-[3px] border border-amber-400/35 bg-surface-0/70 px-1.5 py-0.5 font-mono text-[10px] text-amber-200"
+                          className={`rounded-[3px] border bg-surface-0/70 px-1.5 py-0.5 font-mono text-[10px] ${
+                            semantic.status === "mismatch"
+                              ? "border-down/35 text-red-200"
+                              : "border-amber-400/35 text-amber-200"
+                          }`}
                         >
                           {proto}
                         </span>
@@ -2439,30 +2615,54 @@ export function MathVerifiedPopoverBadge({
                   )}
 
                   {semantic.missingParams.length > 0 && (
-                    <div className="mt-1 text-amber-200/95 leading-snug">
+                    <div
+                      className={`mt-1 leading-snug ${
+                        semantic.status === "mismatch"
+                          ? "text-red-200/95"
+                          : "text-amber-200/95"
+                      }`}
+                    >
                       <span className="text-zinc-300">
                         {t("Thiếu thông số:", "Missing params:")}{" "}
                       </span>
-                      <span className="font-mono text-[10.5px]">
-                        {semantic.missingParams.join(", ")}
+                      <span className="font-medium">
+                        {semantic.missingParams
+                          .map((p) => humanizeSemanticDiagnosticItem(p, locale))
+                          .join(", ")}
                       </span>
                     </div>
                   )}
 
                   {semantic.missingDeliverables.length > 0 && (
-                    <div className="mt-1 text-amber-200/95 leading-snug">
+                    <div
+                      className={`mt-1 leading-snug ${
+                        semantic.status === "mismatch"
+                          ? "text-red-200/95"
+                          : "text-amber-200/95"
+                      }`}
+                    >
                       <span className="text-zinc-300">
                         {t("Thiếu đầu ra:", "Missing deliverables:")}{" "}
                       </span>
-                      <span>{semantic.missingDeliverables.join(", ")}</span>
+                      <span className="font-medium">
+                        {semantic.missingDeliverables
+                          .map((d) => humanizeSemanticDiagnosticItem(d, locale))
+                          .join(", ")}
+                      </span>
                     </div>
                   )}
 
                   {semantic.issues.length > 0 && (
-                    <ul className="mt-1.5 space-y-0.5 border-t border-amber-400/20 pt-1.5 text-amber-200/95">
+                    <ul
+                      className={`mt-1.5 space-y-0.5 border-t pt-1.5 ${
+                        semantic.status === "mismatch"
+                          ? "border-down/25 text-red-200/95"
+                          : "border-amber-400/20 text-amber-200/95"
+                      }`}
+                    >
                       {semantic.issues.slice(0, 4).map((iss, idx) => (
                         <li key={idx} className="leading-snug">
-                          • {iss}
+                          • {humanizeSemanticIssue(iss, locale)}
                         </li>
                       ))}
                     </ul>
@@ -2558,7 +2758,7 @@ export function DynamicGenUiRenderer({
   rightContentOverride,
   rightFooter,
 }: DynamicGenUiRendererProps) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
   const [formulaAuditOpen, setFormulaAuditOpen] = useState(false);
 
   useEffect(() => {
@@ -2892,7 +3092,7 @@ export function DynamicGenUiRenderer({
                   }`}
                 >
                   <div className="truncate text-[11px] leading-snug font-medium text-[var(--ink-muted)]">
-                    {kpi.label}
+                    {localizeGenUiInlineLabel(kpi.label, locale)}
                   </div>
                   <div
                     className={`mt-0.5 break-words font-mono leading-tight font-semibold tabular-nums ${
@@ -3015,18 +3215,28 @@ export function DynamicGenUiRenderer({
               className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
                 spec.mathAudit.semanticFidelity.status === "exact"
                   ? "border-up/25 bg-up/[0.06] text-up"
-                  : "border-amber-400/35 bg-amber-400/10 text-amber-200"
+                  : spec.mathAudit.semanticFidelity.status === "mismatch"
+                    ? "border-down/35 bg-down/10 text-red-200"
+                    : "border-amber-400/35 bg-amber-400/10 text-amber-200"
               }`}
             >
               <span className="font-medium">
-                {t("Khớp ngữ nghĩa đề bài:", "Prompt Semantic Fidelity:")}{" "}
+                {spec.mathAudit.semanticFidelity.status === "mismatch"
+                  ? t("Không khớp đề bài:", "Mismatch:")
+                  : t("Khớp ngữ nghĩa đề bài:", "Prompt Semantic Fidelity:")}{" "}
                 {spec.mathAudit.semanticFidelity.checksPassed}/
                 {spec.mathAudit.semanticFidelity.checksTotal}
               </span>
-              {spec.mathAudit.semanticFidelity.missingProtocols.length > 0 && (
-                <span className="font-mono text-[10.5px]">
+              {(spec.mathAudit.semanticFidelity.missingProtocols.length > 0 ||
+                spec.mathAudit.semanticFidelity.missingParams.length > 0) && (
+                <span className="text-[10.5px]">
                   {t("Thiếu:", "Missing:")}{" "}
-                  {spec.mathAudit.semanticFidelity.missingProtocols.join(", ")}
+                  {[
+                    ...spec.mathAudit.semanticFidelity.missingProtocols,
+                    ...spec.mathAudit.semanticFidelity.missingParams.map((p) =>
+                      humanizeSemanticDiagnosticItem(p, locale)
+                    ),
+                  ].join(", ")}
                 </span>
               )}
             </div>
@@ -3131,7 +3341,7 @@ export function DynamicGenUiRenderer({
 
   return (
     <div className="@container relative flex min-h-full w-full flex-col bg-surface-1 @[520px]:h-full">
-      <div className="grid min-h-0 flex-1 grid-cols-1 @[520px]:grid-cols-[232px_minmax(0,1fr)] @[520px]:overflow-hidden @3xl:grid-cols-[264px_minmax(0,1fr)] @5xl:grid-cols-[272px_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 @[520px]:h-full @[520px]:grid-cols-[232px_minmax(0,1fr)] @[520px]:grid-rows-[minmax(0,1fr)] @[520px]:overflow-hidden @3xl:grid-cols-[264px_minmax(0,1fr)] @5xl:grid-cols-[272px_minmax(0,1fr)]">
         {/* LEFT RAIL: Edge-to-Edge Flat Hairline Parameter Rail (Hearted Design #2) */}
         <aside className="order-2 flex min-w-0 flex-col border-t border-border bg-surface-1 @[520px]:order-1 @[520px]:min-h-0 @[520px]:border-r @[520px]:border-t-0 @[520px]:overflow-y-auto daneon-scroll">
           <div className="sticky top-0 z-10 flex h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-1 px-3">
@@ -3226,30 +3436,37 @@ export function DynamicGenUiRenderer({
 
         {/* RIGHT QUANT CANVAS (Stage 1 Analysis + optional Docked Footer, OR Stage 2 Embedded Workflow Runner) */}
         {rightContentOverride ? (
-          <div className="@container order-1 flex min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:min-h-0">
+          <div className="@container order-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:h-full">
             {rightContentOverride}
           </div>
         ) : (
-          <div className="order-1 flex min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:min-h-0">
-            <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto pb-3 daneon-scroll">
+          <div className="order-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:h-full">
+            <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto pb-12 daneon-scroll">
               {spec.mathAudit?.semanticFidelity?.status === "mismatch" && (
                 <div
                   role="status"
                   data-testid="semantic-mismatch-banner"
-                  className="flex shrink-0 items-start gap-2 border-b border-border border-l-2 border-l-amber-400/70 bg-surface-2/80 px-3.5 py-2 text-[11px] leading-snug text-zinc-300"
+                  className="flex shrink-0 items-start gap-2 border-b border-border border-l-2 border-l-down bg-down/[0.08] px-3.5 py-2 text-[11px] leading-snug text-zinc-200"
                 >
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-down" aria-hidden="true" />
                   <div className="min-w-0 flex-1">
-                    <span className="font-medium text-zinc-100">
+                    <span className="font-medium text-red-200">
                       {t(
-                        "Mô hình dự phòng chưa khớp đầy đủ đề bài",
-                        "Fallback model does not fully match your prompt"
+                        "Không khớp đề bài — mô hình dự phòng chưa đáp ứng đủ yêu cầu",
+                        "Mismatch — fallback model does not fully match your prompt"
                       )}
                     </span>
-                    {spec.mathAudit.semanticFidelity.missingProtocols.length > 0 && (
-                      <span className="ml-1.5 font-mono text-[10.5px] text-zinc-400">
+                    {(spec.mathAudit.semanticFidelity.missingProtocols.length > 0 ||
+                      spec.mathAudit.semanticFidelity.missingParams.length > 0) && (
+                      <span className="ml-1.5 text-[10.5px] text-zinc-300">
                         ({t("Thiếu:", "Missing:")}{" "}
-                        {spec.mathAudit.semanticFidelity.missingProtocols.join(", ")})
+                        {[
+                          ...spec.mathAudit.semanticFidelity.missingProtocols,
+                          ...spec.mathAudit.semanticFidelity.missingParams.map((p) =>
+                            humanizeSemanticDiagnosticItem(p, locale)
+                          ),
+                        ].join(", ")}
+                        )
                       </span>
                     )}
                   </div>
@@ -3339,7 +3556,9 @@ export function DynamicGenUiRenderer({
                 </div>
               )}
             </div>
-            {rightFooter}
+            {rightFooter && (
+              <div className="relative z-10 shrink-0">{rightFooter}</div>
+            )}
           </div>
         )}
       </div>

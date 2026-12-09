@@ -197,3 +197,24 @@ export function normalizeSimulateReceipt(
     latencyMs: typeof data.latencyMs === "number" ? data.latencyMs : 0,
   };
 }
+
+const TRANSIENT_EXECUTION_ERROR_RE =
+  /this operation was aborted|the operation was aborted|aborterror|timed?\s*out|timeout|upstream timed out|http\s*(?:502|503|504)|bad gateway|gateway timeout|failed to fetch|networkerror|load failed|fetch failed|all solana mainnet rpc endpoints failed/i;
+
+/**
+ * Translates raw AbortError / upstream timeout / transient gateway failures into
+ * clean trader-facing localized copy so raw browser strings like
+ * "This operation was aborted" never leak into toasts or inline RPC cards.
+ */
+export function localizeExecutionError(
+  rawMsg: string | null | undefined,
+  isVi: boolean,
+): string {
+  const trimmed = typeof rawMsg === "string" ? rawMsg.trim() : "";
+  if (!trimmed || TRANSIENT_EXECUTION_ERROR_RE.test(trimmed)) {
+    return isVi
+      ? "Mạng RPC Solana phản hồi chậm — vui lòng bấm thử lại"
+      : "Solana RPC timed out — please retry";
+  }
+  return trimmed;
+}

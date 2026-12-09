@@ -11,6 +11,7 @@ import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/type
 import {
   classifyPromptIntent,
   getTailLeafNode,
+  isCrossAssetSpotVsLpPrompt,
   isGenUiModificationPrompt,
   isMultiBranchAllocationPrompt,
   isMultiProtocolChainPrompt,
@@ -473,6 +474,9 @@ function buildParsedStrategyContextBlock(
     locale: intentCtx.locale,
     primaryIntent: intentCtx.primaryIntent,
     primarySymbol: intentCtx.primarySymbol ?? pool?.baseSymbol ?? "SOL",
+    ...(intentCtx.secondarySymbols.length > 0
+      ? { secondarySymbols: intentCtx.secondarySymbols }
+      : {}),
     spotPriceUsd: pool?.priceUsd ?? p.capital.valuationPriceUsd ?? null,
     poolBaseAprPct: pool?.estimatedBaseApr ?? null,
     principal: p.capital.principal
@@ -483,6 +487,17 @@ function buildParsedStrategyContextBlock(
           resolvedUsd: p.capital.resolvedUsd,
         }
       : null,
+    ...(p.allocationLegs.length > 0
+      ? {
+          allocationLegs: p.allocationLegs.map((leg) => ({
+            kind: leg.kind,
+            ...(leg.symbol ? { symbol: leg.symbol } : {}),
+            weightPct: leg.weightPct,
+          })),
+        }
+      : {}),
+    ...(p.stopLossPct !== null ? { stopLossPct: p.stopLossPct } : {}),
+    ...(p.takeProfitPct !== null ? { takeProfitPct: p.takeProfitPct } : {}),
     ...(p.staking ? { staking: p.staking } : {}),
     ...(p.lending
       ? {
@@ -707,12 +722,19 @@ export function sanitizeUserFacingReply(
   return result;
 }
 
-function hasUnrequestedLeverageHallucination(plan: LlmActionPlan): boolean {
+function hasUnrequestedLeverageHallucination(
+  plan: LlmActionPlan,
+  opts?: { allowKaminoSupply?: boolean },
+): boolean {
+  const allowKaminoSupply = opts?.allowKaminoSupply ?? false;
   const negatedLeverageRe =
-    /\b(?:unleveraged|non[\s-]?leveraged|no\s+(?:leverage|borrow)|zero\s+leverage|without\s+(?:leverage|borrow))\b|không\s+(?:dùng\s+)?(?:đòn\s*bẩy|vay|margin)/gi;
-  const leverageTextRe =
-    /\b(?:kamino|marginfi|borrow(?:ed|ing)?|leverag(?:e|ed)|ltv|debt|collateral|liquidation)\b|đòn\s*bẩy|vay\s|thế\s*chấp|thanh\s*lý/i;
-  const leverageKeyRe = /kamino|marginfi|borrow|leverage|ltv|debt|collateral|liquidation|liqPrice|liqThreshold/i;
+    /\b(?:unleveraged|non[\s-]?leveraged|no\s+(?:leverage|borrow|debt|liquidation)|zero\s+leverage|without\s+(?:leverage|borrow|debt))\b|không\s+(?:dùng\s+)?(?:đòn\s*bẩy|vay|nợ|margin|thanh\s*lý)/gi;
+  const leverageTextRe = allowKaminoSupply
+    ? /\b(?:marginfi|borrow(?:ed|ing)?|leverag(?:e|ed)|ltv|debt|collateral|liquidation|health\s*factor)\b|đòn\s*bẩy|nợ\s*vay|vay\s+(?:usdc|sol|kamino|thêm)|thế\s*chấp|thanh\s*lý/i
+    : /\b(?:kamino|marginfi|borrow(?:ed|ing)?|leverag(?:e|ed)|ltv|debt|collateral|liquidation|health\s*factor)\b|đòn\s*bẩy|nợ\s*vay|vay\s|thế\s*chấp|thanh\s*lý/i;
+  const leverageKeyRe = allowKaminoSupply
+    ? /marginfi|borrow|leverage|ltv|debt|collateral|liquidation|liqPrice|liqThreshold|healthFactor/i
+    : /kamino|marginfi|borrow|leverage|ltv|debt|collateral|liquidation|liqPrice|liqThreshold|healthFactor/i;
 
   for (const node of plan.newNodes) {
     if (node.kind !== "genui-app" || !node.genUiApp || typeof node.genUiApp !== "object") {
@@ -735,8 +757,20 @@ function hasUnrequestedLeverageHallucination(plan: LlmActionPlan): boolean {
       return true;
     }
     if (
+      (spec.computed ?? []).some(
+        (c) =>
+          leverageKeyRe.test(c.key) &&
+          !(allowKaminoSupply && /kamino.*(?:supply|interest|yield|apr|apy|usdc)/i.test(c.key)),
+      )
+    ) {
+      return true;
+    }
+    if (
       (spec.executionSteps ?? []).some(
-        (st) => st.protocol === "kamino" || st.action === "borrow",
+        (st) =>
+          st.action === "borrow" ||
+          (st.protocol === "kamino" &&
+            (!allowKaminoSupply || (st.action !== "supply" && st.action !== "withdraw"))),
       )
     ) {
       return true;
@@ -848,11 +882,20 @@ export async function runLlmReActPlanner(params: {
     (resolvedIntent.primaryIntent === "multi-branch-allocation" ||
       isMultiBranchAllocationPrompt(prompt, resolvedIntent.params));
 
+  const isCrossAssetCompareIntent =
+    !isGenUiEditIntent &&
+    !isQuickVerdictIntent &&
+    !isMultiProtocolChain &&
+    !isMultiBranchIntent &&
+    (resolvedIntent.primaryIntent === "cross-asset-spot-vs-lp" ||
+      isCrossAssetSpotVsLpPrompt(prompt, resolvedIntent.params));
+
   const isClmmLpIntent =
     !isGenUiEditIntent &&
     !isQuickVerdictIntent &&
     !isMultiProtocolChain &&
     !isMultiBranchIntent &&
+    !isCrossAssetCompareIntent &&
     (resolvedIntent.flags.isPureUnleveragedClmmLp ||
       isPureUnleveragedClmmLp(prompt, resolvedIntent.params) ||
       isUnleveragedLpVsHodlPrompt(prompt, resolvedIntent.params));
@@ -871,9 +914,10 @@ export async function runLlmReActPlanner(params: {
     ? `\n\n[CLMM LP VS HODL DIRECTIVE] The user asked for an UNLEVERAGED 1x concentrated CLMM LP + Impermanent Loss + Spot/HODL comparison (capital=${resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd ?? 5000}, range=${clmmRangeDesc}, horizon=${resolvedIntent.params.horizonDays ?? overrides.horizonDays ?? 30}d). You MUST emit 1 single kind="genui-app" node with action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}" — NEVER action="branch" and NEVER spawn clmm-monte-carlo/stress-hedge! STRICTLY FORBIDDEN: NEVER copy Kamino, borrow, leverage, LTV, collateral, debt, or liquidation templates! Use EXACT Uniswap V3 initial-inventory math (NEVER 100% SOL HODL for IL, which falsely gives positive IL!): pa = spotPrice * max(1 - lower/100, 0.05); pb = spotPrice * (1 + upper/100); unitVal0 = (sqrt(spotPrice) - sqrt(pa)) + spotPrice * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); L = safeDiv(capitalUsd, max(unitVal0, 0.000001)); x0 = L * (safeDiv(1, sqrt(spotPrice)) - safeDiv(1, sqrt(pb))); y0 = L * (sqrt(spotPrice) - sqrt(pa)); hodlValueUsd = x0 * simPrice + y0; lpPosUsd piecewise exact V3; ilUsd = lpPosUsd - hodlValueUsd (MUST be 0 at 0% shock and strictly < 0 at all non-zero shocks!). NEVER use clamp(..., 1, 5) or min(..., 180) — use smooth monotonic V3 saturation: rawConc = safeDiv(2, max(2 - sqrt(safeDiv(pa, spotPrice)) - sqrt(safeDiv(spotPrice, pb)), 0.04)); relMult = safeDiv(rawConc, 10.3787); rawEffApr = baseAprPct * relMult; effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr). Give baseAprPct slider max >= defaultValue * 1.5! In any breakdown widget, ONLY include mutually exclusive components (e.g. SOL inventory + USDC inventory), NEVER include Net/LP ròng alongside LP fees! Write 100% of labels/titles/notes in the user's exact language (in VI use "So với Spot", never "Spot vs").`
     : "";
 
-  const parsedStrategyContextJson = isMultiProtocolChain
-    ? buildParsedStrategyContextBlock(resolvedIntent, activePoolMeta)
-    : "";
+  const parsedStrategyContextJson =
+    isMultiProtocolChain || isMultiBranchIntent || isCrossAssetCompareIntent
+      ? buildParsedStrategyContextBlock(resolvedIntent, activePoolMeta)
+      : "";
   const multiProtocolChainDirective = isMultiProtocolChain
     ? `\n\n[PARSED STRATEGY CONTEXT]\n${parsedStrategyContextJson}\n\n[MULTI-PROTOCOL CHAIN DIRECTIVE] The user requested a linked multi-protocol Solana DeFi chain. Emit ONE single unified "genui-app" node with action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}" (NEVER action="branch", and NEVER emit a separate "execution-flow" node!). STRICT MODEL CONTRACT:
 1. PRINCIPAL & ISOLATED COLLATERAL: If principal is token-denominated (e.g. 100 SOL), make a token-quantity slider (solQty=100, unit:"SOL") — NEVER treat 100 SOL as $100 USD! Compute initialCollateralUsd = solQty * spotPrice; jitoGrowth = 1 + (stakeApyPct / 100) * (holdDays / 365); simPrice = spotPrice * max(1 + shockPct / 100, 0.05); collateralValUsd = solQty * jitoGrowth * simPrice; stakingYieldUsd = solQty * (jitoGrowth - 1) * simPrice.
@@ -883,23 +927,18 @@ export async function runLlmReActPlanner(params: {
 5. LINKED EXECUTION STEPS (genUiApp.executionSteps[]): MUST include ALL requested protocols in exact order (when Jito is requested, Step 1 MUST be protocol:"jito", action:"stake", inputSymbol:"SOL", outputSymbol:"jitoSOL" — NEVER skip Jito and start at Kamino!). Use fundingSource ("wallet"|"prior-step"|"borrowed"|"lp-prep"), dependsOnStepId, tokenAmountFormula/tokenAmountUnit (for SOL stake), collateralAmountFormula/collateralSymbol (for Kamino borrow: inputSymbol="jitoSOL", outputSymbol="USDC" — NEVER SOL->SOL!), feedsLpStepId on the Jupiter swap step, and secondaryInputSymbol="USDC" on the Orca/Raydium/Meteora LP step!`
     : "";
 
+  const crossAssetCompareDirective = isCrossAssetCompareIntent
+    ? `\n\n[PARSED STRATEGY CONTEXT]\n${parsedStrategyContextJson}\n\n[CROSS-ASSET SPOT VS LP DIRECTIVE] The user is comparing Option A (100% Spot altcoin, e.g. WIF) head-to-head against Option B (100% unleveraged CLMM LP, e.g. SOL/USDC ±R% for D days) with capital=${resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd ?? 2500}. Emit ONE single "genui-app" node (action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}", NEVER action="branch"). STRICTLY FORBIDDEN: NEVER drop the compared Spot altcoin (e.g. WIF), and NEVER add Kamino, borrow, debt, LTV, or leverage! Model BOTH options cleanly in inputs, computed, KPIs (Expected 0% LP Yield, -30% Max Loss of Spot Altcoin, -30% Max Loss of LP, LP vs Altcoin Delta), dual-series payoff chart, scenario-table covering the exact requested shocks (including -30% and 0%), LP deposit split breakdown, and executionSteps[]. Use scale-invariant closed-form V3 CLMM math (IL(0%)=0, IL<=0 everywhere, 0% fees outside [pa, pb], calibrated baseAprPct default <= 120% with max >= 1.5*default). Write 100% of labels/titles in ${resolvedIntent.locale.toUpperCase()}.`
+    : "";
+
   const multiBranchDirective = isMultiBranchIntent
-    ? `\n\n[BESPOKE MULTI-BRANCH SINGLE-SOURCE-OF-TRUTH DIRECTIVE] The user specified a custom multi-branch portfolio allocation (capital=${resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd ?? 5000}). Do NOT force this into a 100% single-leg LP or 70/30 preset! Emit ONE single "genui-app" node (using action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}", NEVER action="branch", and NEVER emit a separate "execution-flow" tab!). Model EVERY branch the user requested with exact live sliders (capitalUsd, branch weight sliders normalized via wSum = max(leg1Pct + leg2Pct, 100) and remainder max(0, 100 - effLeg1Pct - effLeg2Pct), plus lowerRangePct/upperRangePct & horizonDays if an LP leg is requested). Populate genUiApp.executionSteps[] using AST formulas referencing the EXACT same computed USD variables (spotUsd, lpBaseUsd with feedsLpStepId, lpCapitalUsd, hedge/asset USD legs, or protocol:"reserve" action:"hold" for USDC cash legs) + conditionFormula ("<legUsd> >= 1") so KPIs, Breakdown, Chart, and Stage 2 Execution Pipeline stay 100% synchronized as sliders move! If an LP leg (lpCapitalUsd) is present, ALWAYS use exact closed-form Uniswap V3 piecewise math so IL(0%) === 0 and IL <= 0 at all shocks:
-  simPrice = spotPrice; pa = spotPrice * max(1 - lowerRangePct / 100, 0.05); pb = spotPrice * (1 + upperRangePct / 100);
-  sqrtP0 = sqrt(max(spotPrice, 0.000001)); sqrtPa = sqrt(max(pa, 0.000001)); sqrtPb = sqrt(max(pb, 0.000001));
-  unitBase0 = safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb); unitQuote0 = sqrtP0 - sqrtPa; unitVal0 = max(unitQuote0 + spotPrice * unitBase0, 0.000001);
-  liqL = safeDiv(lpCapitalUsd, unitVal0); x0 = liqL * unitBase0; y0 = liqL * unitQuote0;
-  lpBaseUsd = x0 * spotPrice; lpUsdcUsd = y0;
-  lpHodlUsd = x0 * simPrice + y0;
-  lpPosUsd = if(simPrice <= pa, liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, liqL * (sqrtPb - sqrtPa), liqL * (2 * sqrt(max(simPrice, 0.000001)) - sqrtPa - safeDiv(simPrice, sqrtPb))));
-  ilUsd = lpPosUsd - lpHodlUsd;
-  rawConc = safeDiv(2, max(2 - sqrt(safeDiv(pa, spotPrice)) - sqrt(safeDiv(spotPrice, pb)), 0.04)); rawEffApr = baseAprPct * safeDiv(rawConc, 10.3787); effAprPct = safeDiv(260 * rawEffApr, 260 + rawEffApr);
-  Set baseAprPct slider max >= defaultValue * 1.5, and wrap any remainder weights with max(0, ...).`
+    ? `\n\n[PARSED STRATEGY CONTEXT]\n${parsedStrategyContextJson}\n\n[BESPOKE MULTI-BRANCH SINGLE-SOURCE-OF-TRUTH DIRECTIVE] The user specified a custom UNLEVERAGED multi-branch portfolio allocation (capital=${resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd ?? 5000}). Do NOT force this into a 100% single-leg LP or leveraged borrow template! Emit ONE single "genui-app" node (action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}", NEVER action="branch", and NEVER emit a separate "execution-flow" tab!). STRICTLY FORBIDDEN when no borrow/leverage is requested: NEVER add borrow, leverage, LTV, debt, Health Factor, or liquidation price! If the user asks to SUPPLY USDC on Kamino for yield (e.g. 7%/yr), model positive lending interest kaminoInterestUsd = usdcCapUsd * (kaminoSupplyAprPct / 100) * (horizonDays / 365) and emit executionStep { protocol:"kamino", action:"supply", inputSymbol:"USDC", outputSymbol:"kUSDC" } — ZERO debt, ZERO borrow! Model EVERY requested asset/branch (e.g. LP SOL/USDC, Spot JUP, Kamino USDC) with exact live sliders (capitalUsd, branch weight sliders conserving <= 100%, lowerRangePct/upperRangePct or rangePct, stopLossPct/takeProfitPct with clamped payoff max(-stopLossPct/100, min(takeProfitPct/100, shockPct/100)), kaminoSupplyAprPct, horizonDays, baseAprPct <= 120% default with max >= 1.5*default, shockPct). Cover the exact requested shock bounds in scenario-table and include 100% Spot benchmark comparison if requested. Populate genUiApp.executionSteps[] for EVERY branch with conditionFormula ("<legUsd> >= 1"), feedsLpStepId on the LP prep swap, and exact V3 piecewise CLMM math (IL(0%)=0, IL<=0 everywhere, 0% fees outside [pa, pb]). Write 100% of labels/titles in ${resolvedIntent.locale.toUpperCase()}.`
     : "";
 
   const isMultiStepFlowIntent =
     !isGenUiEditIntent &&
     !isMultiBranchIntent &&
+    !isCrossAssetCompareIntent &&
     !isMultiProtocolChain &&
     isMultiStepExecutionPrompt(prompt);
   const multiStepFlowDirective = isMultiStepFlowIntent
@@ -947,7 +986,7 @@ export async function runLlmReActPlanner(params: {
     ...recentHistory,
     {
       role: "user",
-      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${preGroundedEvidenceBlock}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}${multiProtocolChainDirective}${multiBranchDirective}${multiStepFlowDirective}`,
+      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${preGroundedEvidenceBlock}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}${crossAssetCompareDirective}${multiProtocolChainDirective}${multiBranchDirective}${multiStepFlowDirective}`,
     },
   ];
 
@@ -1191,13 +1230,22 @@ export async function runLlmReActPlanner(params: {
       (candidatePlan.action !== "update_genui" ||
         !candidatePlan.newNodes.some((n) => n.kind === "genui-app"));
     const misroutedStrategyAsBranch =
-      (isMultiProtocolChain || isMultiBranchIntent || isClmmLpIntent) &&
+      (isMultiProtocolChain ||
+        isMultiBranchIntent ||
+        isCrossAssetCompareIntent ||
+        isClmmLpIntent) &&
       (candidatePlan.action === "branch" ||
         !candidatePlan.newNodes.some((n) => n.kind === "genui-app"));
+    const allowKaminoSupply =
+      resolvedIntent.params.protocolSteps.some(
+        (s) => s.protocol === "kamino" && s.action === "supply",
+      ) ||
+      (!resolvedIntent.flags.hasLeverageOrBorrow && /\bkamino\b/i.test(prompt));
     const hallucinatedKaminoOnUnleveragedLp =
       !resolvedIntent.flags.hasLeverageOrBorrow &&
-      isClmmLpIntent &&
-      hasUnrequestedLeverageHallucination(candidatePlan);
+      !resolvedIntent.params.lending &&
+      (isClmmLpIntent || isMultiBranchIntent || isCrossAssetCompareIntent) &&
+      hasUnrequestedLeverageHallucination(candidatePlan, { allowKaminoSupply });
 
     if (
       (misroutedGenUiEdit || misroutedStrategyAsBranch || hallucinatedKaminoOnUnleveragedLp) &&
@@ -1210,7 +1258,9 @@ export async function runLlmReActPlanner(params: {
         misroutedGenUiEdit
           ? `Expected action="update_genui" targeting "${activeGenUiTarget?.id}"`
           : hallucinatedKaminoOnUnleveragedLp
-            ? "Unleveraged CLMM LP prompt must NOT include Kamino, borrow, LTV, collateral, or leverage templates"
+            ? allowKaminoSupply
+              ? "Unleveraged prompt must NOT include borrow, LTV, debt, collateral, leverage, or liquidation (use Kamino action:\"supply\" yield only)"
+              : "Unleveraged prompt must NOT include Kamino, borrow, LTV, collateral, debt, or leverage templates"
             : `Expected single unified "genui-app" node (got action="${candidatePlan.action}", kinds=[${candidatePlan.newNodes.map((n) => n.kind).join(",")}])`,
       ];
       messages.push({
@@ -1225,8 +1275,9 @@ export async function runLlmReActPlanner(params: {
             `Return ONLY valid JSON with action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec incorporating the requested change... } }]. ` +
             `Keep "reply" strictly trader-facing — NEVER write "Đã sửa:", "Fixed:", or internal field names in "reply".`
           : hallucinatedKaminoOnUnleveragedLp
-            ? `MODEL CORRECTION: The user asked for UNLEVERAGED 1x CLMM LP vs Spot/HODL — NEVER emit Kamino, borrow, leverage, LTV, collateral, or debt inputs/formulas/steps! ` +
-              `Rebuild ONE pure 1x unleveraged Uniswap V3/Orca CLMM LP vs Spot/HODL "genui-app" honoring the exact range (${clmmRangeDesc}), capital, and horizon. ` +
+            ? (allowKaminoSupply
+                ? `MODEL CORRECTION: The user asked for an UNLEVERAGED strategy — NEVER emit borrow, leverage, LTV, collateral, debt, Health Factor, or liquidation inputs/formulas/steps! Model Kamino strictly as lending SUPPLY yield (action:"supply", USDC -> kUSDC, zero debt) alongside every requested asset/branch. `
+                : `MODEL CORRECTION: The user asked for an UNLEVERAGED strategy — NEVER emit Kamino, borrow, leverage, LTV, collateral, debt, Health Factor, or liquidation inputs/formulas/steps! Rebuild ONE pure 1x unleveraged "genui-app" honoring every requested asset, range (${clmmRangeDesc}), capital, and horizon. `) +
               `Keep "reply" strictly trader-facing — NEVER write "Đã sửa:", "Fixed:", or internal field names in "reply". Return ONLY valid JSON.`
             : `ROUTING CORRECTION: Do NOT use action="${candidatePlan.action}" or omit kind="genui-app". ` +
               `Emit ONE unified kind="genui-app" node (action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}") with all requested protocols, inputs, formulas, widgets, and executionSteps[]. ` +

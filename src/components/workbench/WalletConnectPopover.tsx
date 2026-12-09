@@ -9,6 +9,7 @@ import {
   ChevronDown,
   Copy,
   ExternalLink,
+  Eye,
   Loader2,
   LogOut,
   Search,
@@ -300,25 +301,60 @@ export function WalletConnectPopover({
           type="button"
           aria-expanded={open}
           aria-haspopup="dialog"
+          data-wallet-mode={wallet?.mode ?? "none"}
+          title={
+            wallet?.mode === "watch"
+              ? t(
+                  "Địa chỉ theo dõi (chỉ xem) — lệnh Hoán đổi thực hiện trên tài khoản Demo",
+                  "Read-only watch address — Swap orders execute on your Demo account"
+                )
+              : wallet?.mode === "connected"
+                ? t("Ví Solana đã kết nối", "Connected Solana wallet")
+                : t("Kết nối ví Solana hoặc theo dõi địa chỉ", "Connect a Solana wallet or watch an address")
+          }
           className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[11.5px] font-medium transition ${
-            wallet
+            wallet?.mode === "connected"
               ? "border-zinc-700 bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
-              : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
+              : wallet?.mode === "watch"
+                ? "border-border bg-surface-1 text-zinc-300 hover:border-border-focus hover:bg-surface-2 hover:text-zinc-100"
+                : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
           }`}
         >
           {wallet ? (
-            <>
-              <Wallet className="h-3.5 w-3.5 shrink-0 text-zinc-300" aria-hidden="true" />
-              <span className="font-mono text-[11px] tabular-nums">
-                {shortenSolanaAddress(wallet.address)}
-              </span>
-              {portfolio && (
-                <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
-                  · {formatUsdCompact(portfolio.totalValueUsd)}
+            wallet.mode === "watch" ? (
+              <>
+                <Eye className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                <span
+                  data-testid="wallet-watch-only-badge"
+                  className="text-[11px] font-medium text-zinc-400"
+                >
+                  {t("Theo dõi", "Watch")}
                 </span>
-              )}
-              <ChevronDown className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-            </>
+                <span className="text-zinc-600" aria-hidden="true">·</span>
+                <span className="font-mono text-[11px] tabular-nums text-zinc-200">
+                  {shortenSolanaAddress(wallet.address)}
+                </span>
+                {portfolio && (
+                  <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
+                    · {formatUsdCompact(portfolio.totalValueUsd)}
+                  </span>
+                )}
+                <ChevronDown className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+              </>
+            ) : (
+              <>
+                <Wallet className="h-3.5 w-3.5 shrink-0 text-up" aria-hidden="true" />
+                <span className="font-mono text-[11px] tabular-nums">
+                  {shortenSolanaAddress(wallet.address)}
+                </span>
+                {portfolio && (
+                  <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
+                    · {formatUsdCompact(portfolio.totalValueUsd)}
+                  </span>
+                )}
+                <ChevronDown className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+              </>
+            )
           ) : (
             <>
               <Wallet className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />

@@ -1302,9 +1302,16 @@ function detectExecutionStepsInvariantIssues(
     const rawStep = specById.get(step.id);
     let pairedLp = step.feedsLpStepId ? evalById.get(step.feedsLpStepId) : undefined;
     if (!pairedLp && /lp|prep|orca|raydium|meteora|whirlpool/i.test(`${step.id} ${step.title}`)) {
-      pairedLp = lpSteps.find(
-        (lp) => lp.outputSymbol.toUpperCase() === step.outputSymbol.toUpperCase(),
-      );
+      const swapOutUpper = step.outputSymbol.trim().toUpperCase();
+      pairedLp = lpSteps.find((lp) => {
+        const lpOut = lp.outputSymbol.trim().toUpperCase();
+        const lpIn = lp.inputSymbol.trim().toUpperCase();
+        return (
+          lpOut === swapOutUpper ||
+          lpIn === swapOutUpper ||
+          lpOut.startsWith(`${swapOutUpper}/`)
+        );
+      });
     }
     if (pairedLp && pairedLp.action === "lp" && pairedLp.amountUsd >= 10) {
       const ratio = step.amountUsd / pairedLp.amountUsd;

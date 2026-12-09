@@ -1,7 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { formatSignedPct, formatSignedUsd } from "@/lib/format";
+import {
+  formatSignedPct,
+  formatSignedUsd,
+  formatTokenPrice,
+} from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import type {
   PaperPortfolioStats,
@@ -39,6 +43,7 @@ function tokenDotColor(symbol: string): string {
 function formatWalletQty(amount: number): string {
   if (!Number.isFinite(amount) || amount <= 0) return "0";
   const abs = Math.abs(amount);
+  if (abs >= 1_000_000_000) return `${(amount / 1_000_000_000).toFixed(2)}B`;
   if (abs >= 1_000_000) return `${(amount / 1_000_000).toFixed(2)}M`;
   if (abs >= 10_000) return `${(amount / 1_000).toFixed(2)}K`;
   if (abs >= 100) return amount.toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -64,7 +69,20 @@ export function DemoPortfolioMini({
 }: DemoPortfolioMiniProps) {
   const { locale, t } = useLanguage();
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
-  const hasNonZeroTotalPnl = Math.abs(paperStats.totalPnlUsd) >= 0.005;
+
+  // Align Total Equity & Total PnL to exact displayed cent rows (Available USDC + Σ Position $)
+  // so sub-cent rounding tails never create a confusing 1¢ mismatch between Total Equity and its breakdown.
+  const usdcCents = Math.round(paperStats.usdcBalance * 100);
+  const displayedUsdcBalance = usdcCents / 100;
+  const positionsCents = paperStats.positions.reduce(
+    (sum, pos) => sum + Math.round(pos.marketValueUsd * 100),
+    0,
+  );
+  const displayedEquityCents = usdcCents + positionsCents;
+  const displayedEquityUsd = displayedEquityCents / 100;
+  const depositedCents = Math.round(paperStats.depositedUsdc * 100);
+  const displayedTotalPnlUsd = (displayedEquityCents - depositedCents) / 100;
+  const hasNonZeroTotalPnl = Math.abs(displayedTotalPnlUsd) >= 0.005;
 
   const formatCompactUsd = (val: number) =>
     `$${val.toLocaleString("en-US", {
@@ -101,15 +119,15 @@ export function DemoPortfolioMini({
             {t("Tổng tài sản", "Total Equity")}
           </div>
           <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-zinc-50">
-            {formatCompactUsd(paperStats.totalEquityUsd)}
+            {formatCompactUsd(displayedEquityUsd)}
           </div>
           {hasNonZeroTotalPnl && (
             <div
               className={`mt-0.5 font-mono text-[10.5px] font-medium tabular-nums ${
-                paperStats.totalPnlUsd > 0 ? "text-up" : "text-down"
+                displayedTotalPnlUsd > 0 ? "text-up" : "text-down"
               }`}
             >
-              {formatSignedUsd(paperStats.totalPnlUsd)}
+              {formatSignedUsd(displayedTotalPnlUsd)}
             </div>
           )}
         </div>
@@ -119,7 +137,7 @@ export function DemoPortfolioMini({
             {t("USDC khả dụng", "Available USDC")}
           </div>
           <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-zinc-100">
-            {formatCompactUsd(paperStats.usdcBalance)}
+            {formatCompactUsd(displayedUsdcBalance)}
           </div>
         </div>
       </div>
@@ -129,6 +147,7 @@ export function DemoPortfolioMini({
         <div className="divide-y divide-border/70">
           {paperStats.positions.map((pos) => {
             const hasPositionPnl = Math.abs(pos.unrealizedPnlUsd) >= 0.005;
+            const displayedPosValueUsd = Math.round(pos.marketValueUsd * 100) / 100;
             return (
               <div
                 key={pos.mint}
@@ -154,7 +173,7 @@ export function DemoPortfolioMini({
                   <div className="text-right font-mono tabular-nums leading-tight">
                     <div className="text-xs font-semibold text-zinc-100">
                       $
-                      {pos.marketValueUsd.toLocaleString("en-US", {
+                      {displayedPosValueUsd.toLocaleString("en-US", {
                         minimumFractionDigits: 2,
                         maximumFractionDigits: 2,
                       })}
@@ -226,6 +245,7 @@ export function DemoPortfolioMini({
               const isExpanded = expandedOrderId === tr.id;
               const inSym = tr.side === "buy" ? "USDC" : tr.symbol;
               const outSym = tr.side === "buy" ? tr.symbol : "USDC";
+              const tokenQty = tr.side === "buy" ? tr.outAmountUi : tr.inAmountUi;
               const shortTime = formatShortTime(tr.timestamp, locale);
               return (
                 <div key={tr.id}>
@@ -240,18 +260,22 @@ export function DemoPortfolioMini({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`font-sans font-semibold ${
+                        className={`shrink-0 font-sans font-semibold ${
                           tr.side === "buy" ? "text-up" : "text-down"
                         }`}
                       >
-                        {tr.side === "buy" ? t("Mua", "Buy") : t("Bán", "Sell")}{" "}
-                        {tr.symbol}
+                        {tr.side === "buy" ? t("Mua", "Buy") : t("Bán", "Sell")}
                       </span>
-                      <span className="font-semibold text-zinc-100">
-                        $
-                        {tr.notionalUsd.toLocaleString("en-US", {
-                          maximumFractionDigits: 2,
-                        })}
+                      <span className="min-w-0 truncate text-right font-mono text-[11px] tabular-nums">
+                        <span className="text-zinc-300">
+                          {formatWalletQty(tokenQty)} {tr.symbol}
+                        </span>
+                        <span className="mx-1 text-zinc-500" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="font-semibold text-zinc-100">
+                          {formatCompactUsd(tr.notionalUsd)}
+                        </span>
                       </span>
                     </div>
                     <div className="mt-0.5 flex items-center justify-between gap-2 text-[10.5px] text-zinc-400">
@@ -288,6 +312,16 @@ export function DemoPortfolioMini({
                           {outSym}
                         </span>
                       </div>
+                      {tr.effectivePriceUsd > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-sans text-zinc-400">
+                            {t("Giá khớp", "Exec. Price")}
+                          </span>
+                          <span className="truncate text-zinc-100">
+                            {formatTokenPrice(tr.effectivePriceUsd)}
+                          </span>
+                        </div>
+                      )}
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-sans text-zinc-400">
                           {t("Tuyến DEX", "Route")}

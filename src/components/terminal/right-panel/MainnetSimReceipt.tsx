@@ -3,6 +3,7 @@
 import { ExternalLink } from "lucide-react";
 import { useLanguage } from "@/lib/i18n";
 import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
+import { localizeExecutionError } from "./helpers";
 
 export interface MainnetSimReceiptProps {
   simResult: JupiterSimulateResponse | null;
@@ -17,7 +18,8 @@ export function MainnetSimReceipt({
   fallbackImpactPct,
   hasWalletProvider,
 }: MainnetSimReceiptProps) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
+  const isVi = locale === "vi";
 
   const isOk = Boolean(simResult?.ok);
   const effectiveSimImpact = simResult?.priceImpactPct ?? fallbackImpactPct ?? 0;
@@ -49,7 +51,10 @@ export function MainnetSimReceipt({
       : isRouteWarn
         ? t("⚠ Kiểm tra số dư / Route", "⚠ Check Balance / Route")
         : t("✗ Lỗi RPC", "✗ RPC Error");
-  const errorDetailText = !isOk ? (simResult?.errSummary ?? simError) : null;
+  const rawErrorDetail = !isOk ? (simResult?.errSummary ?? simError) : null;
+  const errorDetailText = rawErrorDetail
+    ? localizeExecutionError(rawErrorDetail, isVi)
+    : null;
 
   return (
     <div

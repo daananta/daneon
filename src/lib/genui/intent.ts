@@ -9,6 +9,7 @@ import type {
 import {
   extractPromptSymbols,
   extractVenueAwareTargetTokenSymbol,
+  isCrossAssetSpotVsLpPrompt,
   isPureUnleveragedClmmLp,
   parsePromptParameters,
   projectLegacyOverrides,
@@ -54,6 +55,7 @@ export type {
 export {
   extractPromptSymbols,
   extractVenueAwareTargetTokenSymbol,
+  isCrossAssetSpotVsLpPrompt,
   isPureUnleveragedClmmLp,
   parsePromptParameters,
   projectLegacyOverrides,
@@ -146,7 +148,7 @@ export function extractCompareSymbolsFromPrompt(prompt: string): string[] {
 }
 
 export function isMultiTokenComparePrompt(prompt: string): boolean {
-  if (isGenUiModificationPrompt(prompt)) return false;
+  if (isGenUiModificationPrompt(prompt) || isCrossAssetSpotVsLpPrompt(prompt)) return false;
   const compareSyms = extractCompareSymbolsFromPrompt(prompt).filter(
     (s) => !["USDC", "USDT", "PYUSD", "USDY"].includes(s.toUpperCase()),
   );
@@ -467,6 +469,7 @@ export function isQuickVerdictPrompt(
     isWalletSurgeryPrompt(prompt) ||
     isMultiProtocolChainPrompt(prompt, params) ||
     isMultiBranchAllocationPrompt(prompt, params) ||
+    isCrossAssetSpotVsLpPrompt(prompt, params) ||
     isUnleveragedLpVsHodlPrompt(prompt, params)
   ) {
     return false;
@@ -486,7 +489,8 @@ export function isUnleveragedLpVsHodlPrompt(
     isMultiPoolStrategyPrompt(prompt) ||
     isWalletSurgeryPrompt(prompt) ||
     isMultiProtocolChainPrompt(prompt, params) ||
-    isMultiBranchAllocationPrompt(prompt, params)
+    isMultiBranchAllocationPrompt(prompt, params) ||
+    isCrossAssetSpotVsLpPrompt(prompt, params)
   ) {
     return false;
   }
@@ -551,12 +555,14 @@ export function classifyPromptIntent(
   const hasLiquidStaking = hasLiquidStakingCue(prompt, params);
   const hasClmmLp = hasClmmLpCue(prompt, params);
   const hasHistoricalBacktest = params.requestedOutputs.historicalBacktest;
+  const isCrossAssetSpotVsLp = isCrossAssetSpotVsLpPrompt(prompt, params);
   const isPureClmmLp =
     !isGenUiEdit &&
     !isMultiProtocolChain &&
     !isMultiPoolStrategyPrompt(prompt) &&
     !isWalletSurgeryPrompt(prompt) &&
     !isMultiBranchAllocationPrompt(prompt, params) &&
+    !isCrossAssetSpotVsLp &&
     !hasHistoricalBacktest &&
     isPureUnleveragedClmmLp(prompt, params);
   const hasMultiStepExecution =
@@ -584,6 +590,8 @@ export function classifyPromptIntent(
     primaryIntent = "leveraged-borrow";
   } else if (isHistoricalBacktestPrompt(prompt, params)) {
     primaryIntent = "historical-backtest";
+  } else if (isCrossAssetSpotVsLp) {
+    primaryIntent = "cross-asset-spot-vs-lp";
   } else if (isUnleveragedLpVsHodlPrompt(prompt, params)) {
     primaryIntent = "unleveraged-clmm-lp";
   } else if (hasSafetyVerdictKeyword(prompt) && isQuickVerdictPrompt(prompt, params)) {
@@ -710,6 +718,7 @@ export function classifyOutOfScopeOrInvalidPrompt(
     isMultiBranchAllocationPrompt(trimmed) ||
     isHistoricalBacktestPrompt(trimmed) ||
     isQuickVerdictPrompt(trimmed) ||
+    isCrossAssetSpotVsLpPrompt(trimmed) ||
     isUnleveragedLpVsHodlPrompt(trimmed) ||
     isGenUiModificationPrompt(trimmed) ||
     hasValidSolanaPubkey ||
@@ -739,7 +748,11 @@ export function inferFollowUpNodeKind(
   lower: string,
   hasActiveGenUi = false,
 ): Exclude<WhiteboardNodeKind, "new-tab" | "portfolio"> {
-  if (isGenUiModificationPrompt(lower) || isQuickVerdictPrompt(lower)) {
+  if (
+    isGenUiModificationPrompt(lower) ||
+    isQuickVerdictPrompt(lower) ||
+    isCrossAssetSpotVsLpPrompt(lower)
+  ) {
     return "genui-app";
   }
   if (

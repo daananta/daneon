@@ -226,6 +226,7 @@ export interface DockviewWorkspaceProps {
   onSelectNode: (nodeId: string | null) => void;
   walletAddress?: string | null;
   walletName?: string | null;
+  walletMode?: "connected" | "watch" | null;
   walletPortfolio?: SolanaWalletPortfolio | null;
   walletProvider?: SolanaInjectedProvider | null;
   onOpenWalletConnect?: () => void;
@@ -263,6 +264,121 @@ function extractNodeIdFromPanelId(panelId: string): string | null {
     : null;
 }
 
+function localizePersistedTabTitle(
+  rawTitle: string,
+  locale: "vi" | "en"
+): string {
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return trimmed;
+  let text = localizeGenUiTitle(trimmed, locale);
+
+  if (locale === "en") {
+    if (/^Danh mục$/i.test(text)) return "Portfolio";
+    if (/^Tab mới$/i.test(text)) return "New Tab";
+    if (/^Biểu đồ$/i.test(text)) return "Chart";
+
+    // Handle "DCA SOL 4 lệnh ..." -> "SOL 4-Tranche DCA ..."
+    const dcaMatch = /^DCA\s+([A-Za-z0-9x]+)\s+(\d+)\s*lệnh(?:\s+(.*))?$/i.exec(
+      text
+    );
+    if (dcaMatch) {
+      const sym = dcaMatch[1];
+      const count = dcaMatch[2];
+      const rawSuffix = (dcaMatch[3] ?? "").trim();
+      const suffix = rawSuffix
+        ? rawSuffix
+            .replace(/\bbắt đáy\b/gi, "Dip")
+            .replace(/\btheo bậc\b/gi, "Ladder")
+            .replace(/\bmỗi ngày\b/gi, "Daily")
+            .replace(/\bmỗi tuần\b/gi, "Weekly")
+            .replace(/\bchốt lời\b/gi, "TP")
+            .replace(/\bcắt lỗ\b/gi, "SL")
+        : "";
+      return suffix
+        ? `${sym} ${count}-Tranche DCA ${suffix}`
+        : `${sym} ${count}-Tranche DCA`;
+    }
+
+    // Handle "Đánh giá <asset> ..." -> "<asset> Check ..."
+    const checkMatch = /^Đánh giá\s+([^·:]+?)(\s*[·:]\s*(.+))?$/i.exec(text);
+    if (checkMatch) {
+      const target = checkMatch[1]
+        .trim()
+        .replace(/^rủi ro\s+/i, "");
+      const hasRisk = /^rủi ro\s+/i.test(checkMatch[1].trim());
+      const tail = (checkMatch[3] ?? "")
+        .trim()
+        .replace(/\bTrước giao dịch\b/gi, "Pre-Trade")
+        .replace(/\bKiểm tra rủi ro\b/gi, "Risk Audit");
+      const base = hasRisk ? `${target} Risk Check` : `${target} Check`;
+      return tail ? `${base} · ${tail}` : base;
+    }
+
+    text = text
+      .replace(/\bVay\s+([A-Za-z0-9x]+)\b/gi, "Borrow $1")
+      .replace(/\bThế chấp\s+([A-Za-z0-9x]+)\b/gi, "$1 Collateral")
+      .replace(/\b(\d+)\s*lệnh\b/gi, "$1-Tranche")
+      .replace(/\bTrước giao dịch\b/gi, "Pre-Trade")
+      .replace(/\bTái cân bằng\b/gi, "Rebalance")
+      .replace(/\bChiến lược\b/gi, "Strategy")
+      .replace(/\bPhòng vệ\b/gi, "Hedge")
+      .replace(/\bBậc thang\b/gi, "Ladder")
+      .replace(/\bBắt đáy\b/gi, "Dip")
+      .replace(/\bChốt lời\b/gi, "Take Profit")
+      .replace(/\bCắt lỗ\b/gi, "Stop Loss")
+      .replace(/\bVí\s+Demo\b/gi, "Demo Wallet")
+      .replace(/\bDanh mục\b/gi, "Portfolio")
+      .replace(/\bVàng\b/gi, "Gold");
+    return text;
+  }
+
+  if (/^Portfolio$/i.test(text)) return "Danh mục";
+  if (/^New Tab$/i.test(text)) return "Tab mới";
+  if (/^Chart$/i.test(text)) return "Biểu đồ";
+
+  const enDcaMatch =
+    /^([A-Za-z0-9x]+)\s+(\d+)-Tranche\s+DCA(?:\s+(.*))?$/i.exec(text);
+  if (enDcaMatch) {
+    const sym = enDcaMatch[1];
+    const count = enDcaMatch[2];
+    const rawSuffix = (enDcaMatch[3] ?? "").trim();
+    const suffix = rawSuffix
+      ? rawSuffix
+          .replace(/\bDip\b/gi, "bắt đáy")
+          .replace(/\bLadder\b/gi, "bậc thang")
+          .replace(/\bDaily\b/gi, "mỗi ngày")
+          .replace(/\bWeekly\b/gi, "mỗi tuần")
+      : "";
+    return suffix ? `DCA ${sym} ${count} lệnh ${suffix}` : `DCA ${sym} ${count} lệnh`;
+  }
+
+  text = text.replace(/\bBorrow\s+([A-Za-z0-9x]+)\b/gi, "Vay $1");
+  return text;
+}
+
+function applyTabStripOverflowMask(tabsEl: HTMLElement): void {
+  tabsEl.style.paddingRight = "14px";
+  tabsEl.style.scrollPaddingRight = "18px";
+  const maxScroll = tabsEl.scrollWidth - tabsEl.clientWidth;
+  if (maxScroll <= 2) {
+    tabsEl.style.maskImage = "";
+    tabsEl.style.webkitMaskImage = "";
+    return;
+  }
+  const canScrollLeft = tabsEl.scrollLeft > 2;
+  const canScrollRight = tabsEl.scrollLeft < maxScroll - 2;
+  const mask =
+    canScrollLeft && canScrollRight
+      ? "linear-gradient(to right, transparent 0px, black 14px, black calc(100% - 26px), transparent 100%)"
+      : canScrollRight
+        ? "linear-gradient(to right, black 0px, black calc(100% - 26px), transparent 100%)"
+        : canScrollLeft
+          ? "linear-gradient(to right, transparent 0px, black 14px, black 100%)"
+          : "";
+  tabsEl.style.maskImage = mask;
+  tabsEl.style.webkitMaskImage = mask;
+}
+
 function formatExecutionFlowTabTitle(
   rawTitle: string,
   locale: "vi" | "en"
@@ -281,7 +397,7 @@ function formatExecutionFlowTabTitle(
   if (!stripped) {
     return isVi ? "Quy trình thực thi" : "Execution Flow";
   }
-  const localizedBody = localizeGenUiTitle(stripped, locale);
+  const localizedBody = localizePersistedTabTitle(stripped, locale);
   if (
     isVi
       ? /^(?:quy trình|luồng thực thi)\b/i.test(localizedBody)
@@ -350,10 +466,10 @@ function localizeNodeTitle(
   }
 
   if (node.kind === "genui-app") {
-    return localizeGenUiTitle(node.title, locale);
+    return localizePersistedTabTitle(node.title, locale);
   }
 
-  return node.title;
+  return localizePersistedTabTitle(node.title, locale);
 }
 
 function findCenterAnchor(api: DockviewApi): {
@@ -568,6 +684,7 @@ export function DockviewWorkspace({
   onSelectNode,
   walletAddress,
   walletName = null,
+  walletMode = null,
   walletPortfolio = null,
   walletProvider,
   onOpenWalletConnect,
@@ -856,6 +973,13 @@ export function DockviewWorkspace({
       if (leftHostEl) {
         leftHostEl.style.display = isUtilityOnly ? "none" : "flex";
       }
+    }
+
+    const rootEl = containerRef.current;
+    if (rootEl) {
+      rootEl
+        .querySelectorAll<HTMLElement>(".dv-tabs-container")
+        .forEach((tabsEl) => applyTabStripOverflowMask(tabsEl));
     }
 
     if (tradesPanel && tradesPanel.group.api.isVisible) {
@@ -1251,7 +1375,7 @@ export function DockviewWorkspace({
         const hostId = `hdr_add_${headerActionSeqRef.current}`;
         const groupId = group.id;
         const hostEl = document.createElement("div");
-        hostEl.className = "flex h-full items-center";
+        hostEl.className = "flex h-full items-center pl-1 pr-0.5";
 
         const renderer: IHeaderActionsRenderer = {
           element: hostEl,
@@ -1565,6 +1689,20 @@ export function DockviewWorkspace({
     };
     window.addEventListener("resize", handleWindowResize);
 
+    const handleTabStripScroll = (ev: Event) => {
+      const target = ev.target;
+      if (
+        target instanceof HTMLElement &&
+        target.classList.contains("dv-tabs-container")
+      ) {
+        applyTabStripOverflowMask(target);
+      }
+    };
+    el.addEventListener("scroll", handleTabStripScroll, {
+      capture: true,
+      passive: true,
+    });
+
     const handle: DockviewWorkspaceHandle = {
       getLayoutJson: () => {
         try {
@@ -1607,6 +1745,7 @@ export function DockviewWorkspace({
         cancelAnimationFrame(resizeRafId);
       }
       el.removeEventListener("pointerdown", handleSashPointerDown, true);
+      el.removeEventListener("scroll", handleTabStripScroll, true);
       window.removeEventListener("resize", handleWindowResize);
       onHandleReadyRef.current?.(null);
       ro.disconnect();
@@ -1654,6 +1793,11 @@ export function DockviewWorkspace({
         const actionEl = tabEl.querySelector<HTMLElement>(".dv-default-tab-action");
         if (!actionEl) return;
         actionEl.setAttribute("aria-label", formatCloseTabAriaLabel(titleText, locale));
+      });
+      requestAnimationFrame(() => {
+        container
+          .querySelectorAll<HTMLElement>(".dv-tabs-container")
+          .forEach((tabsEl) => applyTabStripOverflowMask(tabsEl));
       });
     }
   }, [locale, graph.nodes, poolsByAddress, getUtilityTitles]);
@@ -1966,6 +2110,10 @@ export function DockviewWorkspace({
             pools={pools}
             walletAddress={walletAddress ?? null}
             walletName={walletName}
+            walletMode={
+              walletMode ??
+              (walletProvider ? "connected" : walletAddress ? "watch" : null)
+            }
             walletPortfolio={walletPortfolio}
             onOpenWalletConnect={() => onOpenWalletConnect?.()}
             onOpenPoolChart={(poolAddr, sym) => {

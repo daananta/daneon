@@ -86,6 +86,12 @@ function formatCompactAmount(val: number | null | undefined): string {
   return val.toLocaleString("en-US", { maximumFractionDigits: 5 });
 }
 
+function formatTradeTotalUsd(totalUsd: number): string {
+  if (!Number.isFinite(totalUsd) || totalUsd <= 0) return "$0.00";
+  if (totalUsd < 0.01) return "<$0.01";
+  return formatUsdCompact(totalUsd);
+}
+
 const NATIVE_WSOL_MINT = "So11111111111111111111111111111111111111112";
 
 function formatRelativeAge(
@@ -922,7 +928,7 @@ export function TerminalBottomTabs({
                                   {t("Cá voi", "Whale")}
                                 </span>
                               )}
-                              {formatUsdCompact(trade.volumeUsd)}
+                              {formatTradeTotalUsd(trade.volumeUsd)}
                             </span>
                           </td>
                           <td className="whitespace-nowrap px-2.5 py-1.5 text-right">

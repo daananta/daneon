@@ -185,16 +185,33 @@ function getPricePrecision(price: number): { precision: number; minMove: number 
   if (!Number.isFinite(price) || price <= 0) {
     return { precision: 4, minMove: 0.0001 };
   }
-  if (price < 0.0001) return { precision: 8, minMove: 0.00000001 };
-  if (price < 0.01) return { precision: 6, minMove: 0.000001 };
+  if (price < 0.0001) {
+    const sigPrecision = Math.min(
+      10,
+      Math.max(2, Math.floor(-Math.log10(Math.abs(price))) + 4)
+    );
+    const minMove = Number((10 ** -sigPrecision).toFixed(sigPrecision));
+    return { precision: sigPrecision, minMove };
+  }
+  if (price < 0.01) {
+    const sigPrecision = Math.min(
+      8,
+      Math.max(6, Math.floor(-Math.log10(Math.abs(price))) + 4)
+    );
+    const minMove = Number((10 ** -sigPrecision).toFixed(sigPrecision));
+    return { precision: sigPrecision, minMove };
+  }
   if (price < 1) return { precision: 4, minMove: 0.0001 };
   return { precision: 2, minMove: 0.01 };
 }
 
 function formatAdaptivePrice(price: number, precision: number): string {
   if (!Number.isFinite(price)) return "—";
+  if (price > 0 && price < 0.0001) {
+    return `$${price.toFixed(precision)}`;
+  }
   return `$${price.toLocaleString("en-US", {
-    minimumFractionDigits: Math.min(precision, 2),
+    minimumFractionDigits: precision,
     maximumFractionDigits: precision,
   })}`;
 }
@@ -458,10 +475,6 @@ export function TradingViewChart({
   }, [candles]);
 
   useEffect(() => {
-    poolAddressRef.current = poolAddress;
-  }, [poolAddress]);
-
-  useEffect(() => {
     timeframeRef.current = timeframe;
   }, [timeframe]);
 
@@ -558,6 +571,24 @@ export function TradingViewChart({
     candleByTimeRef.current = candleByTime;
   }, [candleByTime]);
 
+  // Clear stale crosshair hover & pool-scoped refs immediately whenever active poolAddress changes
+  useEffect(() => {
+    const prevPool = poolAddressRef.current;
+    poolAddressRef.current = poolAddress;
+    if (prevPool !== poolAddress) {
+      candlesRef.current = [];
+      candleByTimeRef.current = new Map();
+      lastBarRef.current = null;
+      loadedCandlesScopeRef.current = "";
+      chartRef.current?.clearCrosshairPosition();
+      queueMicrotask(() => {
+        if (poolAddressRef.current !== poolAddress) return;
+        setHoveredCandleState(null);
+        setLiveLatestBarState(null);
+      });
+    }
+  }, [poolAddress]);
+
   // Anchor series precision strictly on loaded candles / spotPrice (NEVER liveLatestBar)
   const referencePrice = useMemo(() => {
     if (candles.length > 0) return candles[candles.length - 1].close;
@@ -589,15 +620,12 @@ export function TradingViewChart({
       setLiveLatestBarState(null);
       setHoveredCandleState(null);
       setLiveDirection("flat");
+      chartRef.current?.clearCrosshairPosition();
       setCandlePayload((prev) =>
         prev.poolAddress === poolAddress
           ? prev
           : { poolAddress: "", timeframe, items: [] }
       );
-      if (poolAddressRef.current !== poolAddress) {
-        candlesRef.current = [];
-        candleByTimeRef.current = new Map();
-      }
       try {
         const apiTf: ChartTimeframe = timeframe === "1s" ? "1m" : timeframe;
         const apiLimit = timeframe === "1s" ? 30 : timeframe === "1d" ? 365 : 500;
@@ -839,6 +867,15 @@ export function TradingViewChart({
     const handleCrosshair = (param: MouseEventParams<Time>) => {
       if (!param.point || param.time === undefined) {
         setHoveredCandleState(null);
+        return;
+      }
+      const expectedScope = `${poolAddressRef.current}:${timeframeRef.current}`;
+      if (loadedCandlesScopeRef.current !== expectedScope) {
+        setHoveredCandleState(null);
+        return;
+      }
+      // Ignore synthetic crosshair notifications fired during setData/resize without active pointer movement
+      if (!param.sourceEvent) {
         return;
       }
       if (typeof param.time === "number") {
@@ -1136,6 +1173,7 @@ export function TradingViewChart({
       priceLineVisible: false,
       lastValueVisible: false,
       crosshairMarkerVisible: false,
+      priceFormat,
     };
 
     if (showMa7 && indicators.ma7.length > 0) {
@@ -1295,6 +1333,7 @@ export function TradingViewChart({
         });
       } else if (shouldResetViewportRef.current) {
         shouldResetViewportRef.current = false;
+        chart.clearCrosshairPosition();
         const defaultWindow = timeframe === "1s" ? 30 : 140;
         if (candles.length > defaultWindow) {
           chart.timeScale().setVisibleLogicalRange({
@@ -1304,6 +1343,11 @@ export function TradingViewChart({
         } else {
           chart.timeScale().fitContent();
         }
+        queueMicrotask(() => {
+          if (!cancelled) {
+            setHoveredCandleState(null);
+          }
+        });
       }
     }
 
@@ -2182,6 +2226,7 @@ export function TradingViewChart({
           {/* TradingView Lightweight-Charts Canvas Container */}
           <div
             ref={containerRef}
+            onMouseLeave={() => setHoveredCandleState(null)}
             className={
               effectiveWheelZoom
                 ? "nodrag nowheel overscroll-contain min-h-0 flex-1 w-full"
