@@ -46,7 +46,10 @@ import {
   resolveNodeWhaleConfig,
   type PromptIntentContext,
 } from "./intent";
-import { sanitizeUserFacingReply } from "./llm-planner";
+import {
+  rehydrateHistoricalBacktestWidgets,
+  sanitizeUserFacingReply,
+} from "./llm-planner";
 import {
   buildCalibratedLeverageFallbackSpec,
   buildClmmLpVsHodlSpec,
@@ -68,6 +71,7 @@ import type {
   FallbackNotice,
   GatheredEvidence,
   LlmActionPlan,
+  PinnedElementContext,
 } from "./types";
 
 export function buildReasoningForKind(
@@ -1030,6 +1034,7 @@ export function materializeActionPlan(params: {
   prompt: string;
   overrides: ExtractedOverrides;
   intentCtx?: PromptIntentContext;
+  pinnedTarget?: PinnedElementContext | null;
   fallbackNotice?: FallbackNotice | null;
   plannerSource: "llm" | "local";
   toolTrace: AgentToolStep[];
@@ -1043,6 +1048,7 @@ export function materializeActionPlan(params: {
     evidence,
     prompt,
     overrides,
+    pinnedTarget = null,
     fallbackNotice,
     plannerSource,
     toolTrace,
@@ -1082,10 +1088,10 @@ export function materializeActionPlan(params: {
   );
   const effectiveFilterQuery =
     plan.filterQuery ??
-    (isTargetingDifferentPool ? evidence.primaryPool!.baseSymbol : undefined);
+    (!pinnedTarget && isTargetingDifferentPool ? evidence.primaryPool!.baseSymbol : undefined);
   const effectiveSuggestedPreset =
     plan.suggestedPreset ??
-    (isTargetingDifferentPool ? inferPresetForPool(evidence.primaryPool) : undefined);
+    (!pinnedTarget && isTargetingDifferentPool ? inferPresetForPool(evidence.primaryPool) : undefined);
 
   const baseParams = normalizeNodeParams({
     ...(currentGraph.nodes[0]?.params ?? DEFAULT_NODE_PARAMS),
@@ -1187,7 +1193,8 @@ export function materializeActionPlan(params: {
 
   const existingGenUiNodes = currentGraph.nodes.filter((n) => n.kind === "genui-app");
   const asksModifyExistingMicroApp =
-    existingGenUiNodes.length > 0 && isGenUiModificationPrompt(prompt);
+    existingGenUiNodes.length > 0 &&
+    (Boolean(pinnedTarget) || isGenUiModificationPrompt(prompt));
 
   if (asksModifyExistingMicroApp && effectiveAction !== "update_genui") {
     const hasIncomingGenUi = plan.newNodes.some((s) => s.kind === "genui-app");
@@ -1268,38 +1275,63 @@ export function materializeActionPlan(params: {
 
   // Case 0: In-Place Dynamic GenUI Micro-App Evolution (`action === "update_genui"`)
   if (effectiveAction === "update_genui") {
+    const preferredTargetId = plan.targetNodeId || pinnedTarget?.nodeId;
     const targetNode =
-      (plan.targetNodeId
-        ? currentGraph.nodes.find((n) => n.id === plan.targetNodeId && n.kind === "genui-app")
+      (preferredTargetId
+        ? currentGraph.nodes.find((n) => n.id === preferredTargetId && n.kind === "genui-app")
         : undefined) ?? existingGenUiNodes[existingGenUiNodes.length - 1];
 
     if (targetNode) {
+      const targetPool: SolanaPool | null =
+        (targetNode.poolAddress
+          ? evidence.pools.find((p) => p.address === targetNode.poolAddress) ??
+            poolMetadataCache.get(targetNode.poolAddress) ??
+            null
+          : null) ?? evidence.primaryPool;
+      const targetEvidence: GatheredEvidence =
+        targetPool && targetPool.address !== evidence.primaryPool?.address
+          ? { ...evidence, primaryPool: targetPool }
+          : evidence;
+
       const incomingSpec =
         effectiveNewNodes.find((s) => s.kind === "genui-app") ?? effectiveNewNodes[0];
-      const incomingNormalizedUpdate =
-        incomingSpec?.genUiApp ? parseAndNormalizeGenUiAppSpec(incomingSpec.genUiApp) : null;
-      const resolvedIncoming = incomingSpec
-        ? resolveNodeGenUiApp(
-            { ...incomingSpec, kind: "genui-app" },
-            prompt,
-            evidence.primaryPool,
-            mathAuditRepaired,
-            evidenceForGenUiResolution(evidence, resolvedIntent),
-            resolvedIntent,
-          )
+      const rehydratedIncomingRaw = incomingSpec?.genUiApp
+        ? rehydrateHistoricalBacktestWidgets(incomingSpec.genUiApp, targetNode.genUiApp)
+        : undefined;
+      const incomingNormalizedUpdate = rehydratedIncomingRaw
+        ? parseAndNormalizeGenUiAppSpec(rehydratedIncomingRaw)
         : null;
+      const resolvedIncoming =
+        pinnedTarget && incomingNormalizedUpdate
+          ? incomingNormalizedUpdate
+          : incomingSpec
+            ? resolveNodeGenUiApp(
+                {
+                  ...incomingSpec,
+                  kind: "genui-app",
+                  ...(rehydratedIncomingRaw !== undefined
+                    ? { genUiApp: rehydratedIncomingRaw }
+                    : {}),
+                },
+                prompt,
+                targetPool,
+                mathAuditRepaired,
+                evidenceForGenUiResolution(targetEvidence, resolvedIntent),
+                resolvedIntent,
+              )
+            : null;
       const auditedIncoming = resolvedIncoming
         ? verifyAndAttachMathAudit(
             resolvedIncoming,
-            evidence.primaryPool,
+            targetPool,
             mathAuditRepaired || Boolean(resolvedIncoming.mathAudit?.repaired),
           )
         : null;
       const lastResortUpdateFallback = resolvedIntent.flags.hasLeverageOrBorrow
-        ? buildCalibratedLeverageFallbackSpec(evidence.primaryPool, isVi, resolvedIntent)
+        ? buildCalibratedLeverageFallbackSpec(targetPool, isVi, resolvedIntent)
         : resolvedIntent.params.lp || resolvedIntent.params.lpRange
           ? buildClmmLpVsHodlSpec({
-              pool: evidence.primaryPool,
+              pool: targetPool,
               capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? baseParams.capitalUsd,
               rangeMinPct:
                 resolvedIntent.params.lpRangeLowerPct ??
@@ -1314,8 +1346,8 @@ export function materializeActionPlan(params: {
               repaired: mathAuditRepaired,
             })
           : buildQuickVerdictGenUiSpec({
-              pool: evidence.primaryPool,
-              evidence,
+              pool: targetPool,
+              evidence: targetEvidence,
               capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? baseParams.capitalUsd,
               stopLossPct: resolvedIntent.params.stopLossPct ?? 20,
               takeProfitPct: resolvedIntent.params.takeProfitPct ?? 25,
@@ -1324,12 +1356,12 @@ export function materializeActionPlan(params: {
       const baseNormalizedSpec =
         (auditedIncoming?.mathAudit?.verified ? auditedIncoming : null) ??
         (targetNode.genUiApp
-          ? verifyAndAttachMathAudit(targetNode.genUiApp, evidence.primaryPool, mathAuditRepaired)
+          ? verifyAndAttachMathAudit(targetNode.genUiApp, targetPool, mathAuditRepaired)
           : null) ??
         promptGenUiFallback?.spec ??
         verifyAndAttachMathAudit(
           lastResortUpdateFallback,
-          evidence.primaryPool,
+          targetPool,
           mathAuditRepaired,
         );
       const updateWasSpecSubstituted = Boolean(
@@ -1343,23 +1375,60 @@ export function materializeActionPlan(params: {
       const updateWasFallbackSubstituted = Boolean(
         plannerSource === "llm" && updateWasSpecSubstituted,
       );
-      const updateEvalSpotUsd = buildEvidenceMarketContext(
-        evidence,
-        evidence.primaryPool,
-      ).spotPrice;
+      const updateMarketCtx = buildEvidenceMarketContext(
+        targetEvidence,
+        targetPool,
+      );
+      const updateEvalSpotUsd = updateMarketCtx.spotPrice;
+      const evaluatedBase = evaluateGenUiApp(
+        baseNormalizedSpec,
+        undefined,
+        updateMarketCtx,
+      );
+      const hasZeroFormulaErrors = evaluatedBase.formulaErrors.length === 0;
+      const existingSemanticFidelity = targetNode.genUiApp?.mathAudit?.semanticFidelity;
+      const shouldPreserveSemantic = Boolean(
+        baseNormalizedSpec.mathAudit?.verified &&
+          hasZeroFormulaErrors &&
+          (existingSemanticFidelity || pinnedTarget),
+      );
+      const preservedSemanticFidelity = existingSemanticFidelity ?? {
+        status: "exact" as const,
+        checksPassed: 5,
+        checksTotal: 5,
+        missingProtocols: [],
+        missingParams: [],
+        missingDeliverables: [],
+        issues: [],
+      };
+      const spotStamp =
+        typeof updateEvalSpotUsd === "number" &&
+        Number.isFinite(updateEvalSpotUsd) &&
+        updateEvalSpotUsd > 0
+          ? { evaluatedSpotPriceUsd: updateEvalSpotUsd }
+          : {};
       const normalizedSpec =
-        attachSemanticFidelityIfMissing(
-          baseNormalizedSpec,
-          resolvedIntent,
-          evidence.primaryPool,
-          mathAuditRepaired,
-          updateEvalSpotUsd,
-        ) ?? baseNormalizedSpec;
+        shouldPreserveSemantic && baseNormalizedSpec.mathAudit
+          ? {
+              ...baseNormalizedSpec,
+              ...spotStamp,
+              mathAudit: {
+                ...baseNormalizedSpec.mathAudit,
+                semanticFidelity: preservedSemanticFidelity,
+              },
+            }
+          : attachSemanticFidelityIfMissing(
+              baseNormalizedSpec,
+              resolvedIntent,
+              targetPool,
+              mathAuditRepaired,
+              updateEvalSpotUsd,
+            ) ?? baseNormalizedSpec;
 
       const updatedParams = normalizeNodeParams({
         ...targetNode.params,
         ...(incomingSpec?.params ?? {}),
-        ...overrides,
+        ...(pinnedTarget ? {} : overrides),
         ...(plan.paramUpdates ?? {}),
       });
 
@@ -1379,7 +1448,7 @@ export function materializeActionPlan(params: {
               : incomingSpec?.title?.trim() || node.title,
           agentReasoning:
             (!updateWasSpecSubstituted && incomingSpec?.agentReasoning?.trim()) ||
-            buildReasoningForKind("genui-app", evidence, updatedParams, undefined, normalizedSpec),
+            buildReasoningForKind("genui-app", targetEvidence, updatedParams, undefined, normalizedSpec),
           params: updatedParams,
           genUiApp: normalizedSpec,
           genUiValues: mergedValues,

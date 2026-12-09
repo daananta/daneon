@@ -4,6 +4,7 @@ import {
   runAgentGenUi,
   type ConversationTurn,
 } from "@/lib/agent-genui";
+import type { PinnedElementContext } from "@/lib/genui/types";
 import { parseAndNormalizeGenUiAppSpec } from "@/lib/genui-engine";
 import {
   checkRateLimit,
@@ -139,6 +140,30 @@ const ConversationTurnSchema = z.object({
   role: z.enum(["user", "assistant"]),
   content: z.string().max(1200),
 });
+
+const PinnedElementContextSchema = z.object({
+  nodeId: z.string().min(1).max(64),
+  targetId: z.string().min(1).max(96),
+  kind: z.string().min(1).max(40),
+  label: z.string().min(1).max(160),
+  widgetIndex: z.number().int().min(0).max(40).optional(),
+  itemIndex: z.number().int().min(0).max(40).optional(),
+  inputKey: z.string().max(64).optional(),
+  stepId: z.string().max(64).optional(),
+  formula: z.string().max(400).optional(),
+  currentValueText: z.string().max(120).optional(),
+  contextSnippet: z.string().max(1600).optional(),
+});
+
+function parsePinnedTarget(raw: unknown): PinnedElementContext | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const parsed = PinnedElementContextSchema.safeParse(raw);
+  if (!parsed.success) return undefined;
+  return {
+    ...parsed.data,
+    nodeId: sanitizeNodeId(parsed.data.nodeId, "node"),
+  };
+}
 
 const DemoHoldingSchema = z.object({
   mint: z.string().min(1).max(64),
@@ -341,6 +366,7 @@ export async function POST(request: NextRequest) {
     const locale: "vi" | "en" | undefined =
       body?.locale === "en" ? "en" : body?.locale === "vi" ? "vi" : undefined;
     const forceLlmRetry = body?.forceLlmRetry === true;
+    const pinnedTarget = parsePinnedTarget(body?.pinnedTarget);
     const wantsStream = body?.stream === true;
 
     if (wantsStream) {
@@ -369,6 +395,7 @@ export async function POST(request: NextRequest) {
               walletAddress,
               demoPortfolio,
               ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
+              ...(pinnedTarget ? { pinnedTarget } : {}),
               onTrace: (step: AgentToolStep) => {
                 emit({ type: "trace", step });
               },
@@ -425,6 +452,7 @@ export async function POST(request: NextRequest) {
       walletAddress,
       demoPortfolio,
       ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
+      ...(pinnedTarget ? { pinnedTarget } : {}),
     });
 
     return NextResponse.json({

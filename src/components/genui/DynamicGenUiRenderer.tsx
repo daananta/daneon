@@ -35,6 +35,10 @@ import {
   X,
 } from "lucide-react";
 import {
+  InspectableGenUiBlock,
+  type GenUiInspectProps,
+} from "@/components/genui/GenUiElementCommentPopover";
+import {
   ProvenancePopover,
   type ProvenancePopoverSource,
 } from "@/components/ui/ProvenancePopover";
@@ -58,9 +62,35 @@ import {
   type GenUiMathAudit,
   type GenUiTone,
   type GenUiValueFormat,
+  type GenUiWidgetSpec,
 } from "@/lib/genui-engine";
+import type { PinnedGenUiTarget } from "@/lib/genui/element-patch";
 import { useLanguage } from "@/lib/i18n";
 import type { SolanaPool } from "@/lib/types";
+
+export { InspectableGenUiBlock, type GenUiInspectProps };
+
+function buildCompactContextSnippet(obj: unknown): string {
+  try {
+    const json = JSON.stringify(obj);
+    return json.length > 1080 ? `${json.slice(0, 1077)}...` : json;
+  } catch {
+    return "";
+  }
+}
+
+function buildWidgetContextSnippet(specWidget: GenUiWidgetSpec | undefined): string {
+  if (!specWidget) return "";
+  if (specWidget.type === "historical-backtest") {
+    const { candles, goldCandles, ...rest } = specWidget;
+    return buildCompactContextSnippet({
+      ...rest,
+      candlesCount: candles?.length ?? 0,
+      goldCandlesCount: goldCandles?.length ?? 0,
+    });
+  }
+  return buildCompactContextSnippet(specWidget);
+}
 
 export interface DynamicGenUiRendererProps {
   spec: GenUiAppSpec;
@@ -76,6 +106,8 @@ export interface DynamicGenUiRendererProps {
   rightContentOverride?: React.ReactNode;
   /** Optional docked footer pinned cleanly below the scrollable right analysis canvas. */
   rightFooter?: React.ReactNode;
+  /** Optional Inspect-to-Edit state & handlers for picking and commenting on elements. */
+  inspect?: GenUiInspectProps;
 }
 
 const SEMANTIC_KEY_LABELS: Record<string, { vi: string; en: string }> = {
@@ -2757,8 +2789,10 @@ export function DynamicGenUiRenderer({
   onOpenExecutionFlow,
   rightContentOverride,
   rightFooter,
+  inspect,
 }: DynamicGenUiRendererProps) {
   const { locale, t } = useLanguage();
+  const isVi = locale === "vi";
   const [formulaAuditOpen, setFormulaAuditOpen] = useState(false);
 
   useEffect(() => {
@@ -2897,34 +2931,46 @@ export function DynamicGenUiRenderer({
   }
 
   // EXPANDED MODE (Clean breathable 2-col layout: 240px Sliders Left + Uncluttered Results Right)
-  const alertWidgets = evaluated.widgets.filter(
-    (w): w is EvaluatedAlertWidget => w.type === "alert"
+  const indexedWidgets = evaluated.widgets.map((widget, origIdx) => ({
+    widget,
+    origIdx,
+  }));
+  const alertWidgets = indexedWidgets.filter(
+    (entry): entry is { widget: EvaluatedAlertWidget; origIdx: number } =>
+      entry.widget.type === "alert"
   );
-  const rawActiveAlerts = alertWidgets.filter((a) => a.active);
+  const rawActiveAlerts = alertWidgets.filter((entry) => entry.widget.active);
   const hasDangerOrWarnAlert = rawActiveAlerts.some(
-    (a) => a.severity === "danger" || a.severity === "warning"
+    (entry) =>
+      entry.widget.severity === "danger" || entry.widget.severity === "warning"
   );
   // Never display contradictory "ok" banner alongside an active danger/warning verdict
   const activeAlerts = (
     hasDangerOrWarnAlert
-      ? rawActiveAlerts.filter((a) => a.severity !== "ok")
+      ? rawActiveAlerts.filter((entry) => entry.widget.severity !== "ok")
       : rawActiveAlerts
   ).sort((a, b) => {
     const rank = { danger: 0, warning: 1, ok: 2, info: 3 } as const;
-    return rank[a.severity] - rank[b.severity];
+    return rank[a.widget.severity] - rank[b.widget.severity];
   });
 
-  const nonAlertWidgets = evaluated.widgets.filter((w) => w.type !== "alert");
-  const kpiWidgets = nonAlertWidgets.filter((w) => w.type === "kpi-grid");
-  const gaugeWidgets = nonAlertWidgets.filter((w) => w.type === "gauge");
+  const nonAlertWidgets = indexedWidgets.filter(
+    (entry) => entry.widget.type !== "alert"
+  );
+  const kpiWidgets = nonAlertWidgets.filter(
+    (entry) => entry.widget.type === "kpi-grid"
+  );
+  const gaugeWidgets = nonAlertWidgets.filter(
+    (entry) => entry.widget.type === "gauge"
+  );
   const dataWidgets = nonAlertWidgets.filter(
-    (w) =>
-      w.type === "chart" ||
-      w.type === "scenario-table" ||
-      w.type === "breakdown" ||
-      w.type === "historical-backtest" ||
-      w.type === "strategy-cards" ||
-      w.type === "holdings-audit"
+    (entry) =>
+      entry.widget.type === "chart" ||
+      entry.widget.type === "scenario-table" ||
+      entry.widget.type === "breakdown" ||
+      entry.widget.type === "historical-backtest" ||
+      entry.widget.type === "strategy-cards" ||
+      entry.widget.type === "holdings-audit"
   );
 
   const rangeBounds =
@@ -3052,10 +3098,13 @@ export function DynamicGenUiRenderer({
   };
 
   const renderWidget = (
-    widget: (typeof nonAlertWidgets)[number],
+    entry: (typeof nonAlertWidgets)[number],
     keyPrefix: string,
     idx: number
   ) => {
+    const { widget, origIdx } = entry;
+    const specWidget = spec.widgets[origIdx];
+
     if (widget.type === "kpi-grid") {
       const count = widget.items.length;
       const kpiGridCols =
@@ -3072,7 +3121,7 @@ export function DynamicGenUiRenderer({
                   : "grid-cols-2 @[460px]:grid-cols-3";
       return (
         <div
-          key={`${keyPrefix}_kpi_${idx}`}
+          key={`${keyPrefix}_kpi_${origIdx}_${idx}`}
           className="shrink-0 border-b border-border bg-surface-1"
         >
           <div className={`grid ${kpiGridCols} divide-y divide-border @[460px]:divide-y-0 @[460px]:divide-x`}>
@@ -3084,29 +3133,58 @@ export function DynamicGenUiRenderer({
                 kpi.format === "price"
                   ? formatDisplayValue(kpi.value, "price")
                   : kpi.formatted;
+              const displayLabel = localizeGenUiInlineLabel(kpi.label, locale);
+              const specItem =
+                specWidget?.type === "kpi-grid"
+                  ? specWidget.items[kIdx]
+                  : undefined;
+              const kpiTarget: PinnedGenUiTarget = {
+                id: `kpi:${origIdx}:${kIdx}`,
+                kind: "kpi-item",
+                widgetIndex: origIdx,
+                itemIndex: kIdx,
+                label: displayLabel,
+                shortTypeLabel: t("Thẻ KPI", "KPI Card"),
+                formula: specItem?.formula,
+                currentValueText: formattedKpi,
+                contextSnippet: buildCompactContextSnippet({
+                  widgetIndex: origIdx,
+                  itemIndex: kIdx,
+                  item: specItem ?? { label: kpi.label },
+                  currentValue: formattedKpi,
+                }),
+              };
+              const orphanSpanClass = isTrailingOrphanIn2Col
+                ? "col-span-2 @[720px]:col-span-1"
+                : "";
               return (
-                <div
-                  key={kpi.label}
-                  className={`flex min-w-0 flex-col justify-between px-3.5 py-1.5 ${
-                    isTrailingOrphanIn2Col ? "col-span-2 @[720px]:col-span-1" : ""
-                  }`}
+                <InspectableGenUiBlock
+                  key={`${kpi.label}_${kIdx}`}
+                  target={kpiTarget}
+                  inspect={inspect}
+                  isVi={isVi}
+                  className={`flex min-w-0 ${orphanSpanClass}`.trim()}
                 >
-                  <div className="truncate text-[11px] leading-snug font-medium text-[var(--ink-muted)]">
-                    {localizeGenUiInlineLabel(kpi.label, locale)}
-                  </div>
                   <div
-                    className={`mt-0.5 break-words font-mono leading-tight font-semibold tabular-nums ${
-                      isHero ? "text-base @[560px]:text-lg" : "text-sm"
-                    } ${toneTextClass(kpi.tone)}`}
+                    className={`flex w-full min-w-0 flex-col justify-between px-3.5 py-1.5 ${orphanSpanClass}`}
                   >
-                    {formattedKpi}
-                  </div>
-                  {kpi.subtitle && (
-                    <div className="mt-0.5 truncate text-[10.5px] leading-snug text-[var(--ink-muted)]">
-                      {kpi.subtitle}
+                    <div className="truncate text-[11px] leading-snug font-medium text-[var(--ink-muted)]">
+                      {displayLabel}
                     </div>
-                  )}
-                </div>
+                    <div
+                      className={`mt-0.5 break-words font-mono leading-tight font-semibold tabular-nums ${
+                        isHero ? "text-base @[560px]:text-lg" : "text-sm"
+                      } ${toneTextClass(kpi.tone)}`}
+                    >
+                      {formattedKpi}
+                    </div>
+                    {kpi.subtitle && (
+                      <div className="mt-0.5 truncate text-[10.5px] leading-snug text-[var(--ink-muted)]">
+                        {kpi.subtitle}
+                      </div>
+                    )}
+                  </div>
+                </InspectableGenUiBlock>
               );
             })}
           </div>
@@ -3115,73 +3193,185 @@ export function DynamicGenUiRenderer({
     }
 
     if (widget.type === "gauge") {
+      const displayLabel = localizeGenUiInlineLabel(widget.label, locale);
+      const currentValText =
+        widget.format === "price"
+          ? formatDisplayValue(widget.value, "price")
+          : widget.formatted;
+      const gaugeTarget: PinnedGenUiTarget = {
+        id: `widget:${origIdx}`,
+        kind: "gauge",
+        widgetIndex: origIdx,
+        label: displayLabel,
+        shortTypeLabel: t("Thước đo", "Gauge"),
+        formula:
+          specWidget?.type === "gauge" ? specWidget.valueFormula : undefined,
+        currentValueText: currentValText,
+        contextSnippet: buildWidgetContextSnippet(specWidget),
+      };
       return (
-        <div key={`${keyPrefix}_gauge_${idx}`} className="shrink-0 border-b border-border px-3.5 py-1.5">
-          <GaugeWidgetView gauge={widget} compact />
-        </div>
+        <InspectableGenUiBlock
+          key={`${keyPrefix}_gauge_${origIdx}_${idx}`}
+          target={gaugeTarget}
+          inspect={inspect}
+          isVi={isVi}
+          className="shrink-0"
+        >
+          <div className="shrink-0 border-b border-border px-3.5 py-1.5">
+            <GaugeWidgetView gauge={widget} compact />
+          </div>
+        </InspectableGenUiBlock>
       );
     }
 
     if (widget.type === "chart") {
+      const displayTitle = localizeGenUiInlineLabel(widget.title, locale);
+      const chartTarget: PinnedGenUiTarget = {
+        id: `widget:${origIdx}`,
+        kind: "chart",
+        widgetIndex: origIdx,
+        label: displayTitle,
+        shortTypeLabel: t("Biểu đồ", "Chart"),
+        currentValueText: `${formatDisplayValue(widget.xMin, widget.xFormat)}..${formatDisplayValue(widget.xMax, widget.xFormat)}`,
+        contextSnippet: buildWidgetContextSnippet(specWidget),
+      };
       return (
-        <ExpandedChartWidgetView
-          key={`${keyPrefix}_chart_${idx}`}
-          chart={widget}
-          rangeBounds={rangeBounds}
-          rangePctBounds={rangePctBounds}
-        />
+        <InspectableGenUiBlock
+          key={`${keyPrefix}_chart_${origIdx}_${idx}`}
+          target={chartTarget}
+          inspect={inspect}
+          isVi={isVi}
+          className="h-full min-w-0"
+        >
+          <ExpandedChartWidgetView
+            chart={widget}
+            rangeBounds={rangeBounds}
+            rangePctBounds={rangePctBounds}
+          />
+        </InspectableGenUiBlock>
       );
     }
 
     if (widget.type === "scenario-table") {
+      const displayTitle = localizeGenUiInlineLabel(widget.title, locale);
+      const tableTarget: PinnedGenUiTarget = {
+        id: `widget:${origIdx}`,
+        kind: "scenario-table",
+        widgetIndex: origIdx,
+        label: displayTitle,
+        shortTypeLabel: t("Bảng sốc giá", "Shock Table"),
+        currentValueText: `${widget.rows.length}×${widget.columns.length}`,
+        contextSnippet: buildWidgetContextSnippet(specWidget),
+      };
       return (
-        <ScenarioTableView
-          key={`${keyPrefix}_table_${idx}`}
-          table={widget}
-          compact={false}
-        />
+        <InspectableGenUiBlock
+          key={`${keyPrefix}_table_${origIdx}_${idx}`}
+          target={tableTarget}
+          inspect={inspect}
+          isVi={isVi}
+          className="shrink-0"
+        >
+          <ScenarioTableView table={widget} compact={false} />
+        </InspectableGenUiBlock>
       );
     }
 
     if (widget.type === "breakdown") {
+      const breakdownTarget: PinnedGenUiTarget = {
+        id: `widget:${origIdx}`,
+        kind: "breakdown",
+        widgetIndex: origIdx,
+        label: widget.title,
+        shortTypeLabel: t("Phân bổ vốn", "Breakdown"),
+        currentValueText: `${widget.items.length} ${t("mục", "items")}`,
+        contextSnippet: buildWidgetContextSnippet(specWidget),
+      };
       return (
-        <BreakdownWidgetView
-          key={`${keyPrefix}_breakdown_${idx}`}
-          breakdown={widget}
-          compact={false}
-        />
+        <InspectableGenUiBlock
+          key={`${keyPrefix}_breakdown_${origIdx}_${idx}`}
+          target={breakdownTarget}
+          inspect={inspect}
+          isVi={isVi}
+          className="h-full min-w-0"
+        >
+          <BreakdownWidgetView breakdown={widget} compact={false} />
+        </InspectableGenUiBlock>
       );
     }
 
     if (widget.type === "historical-backtest") {
+      const backtestTarget: PinnedGenUiTarget = {
+        id: `widget:${origIdx}`,
+        kind: "historical-backtest",
+        widgetIndex: origIdx,
+        label: widget.title,
+        shortTypeLabel: t("Backtest 90 ngày", "90d Backtest"),
+        currentValueText: `${formatGenUiValue(widget.netReturnUsd, "usd_signed")} · ${widget.daysCount}${t("n", "d")}`,
+        contextSnippet: buildWidgetContextSnippet(specWidget),
+      };
       return (
-        <HistoricalBacktestWidgetView
-          key={`${keyPrefix}_backtest_${idx}`}
-          backtest={widget}
-        />
+        <InspectableGenUiBlock
+          key={`${keyPrefix}_backtest_${origIdx}_${idx}`}
+          target={backtestTarget}
+          inspect={inspect}
+          isVi={isVi}
+          className="shrink-0"
+        >
+          <HistoricalBacktestWidgetView backtest={widget} />
+        </InspectableGenUiBlock>
       );
     }
 
     if (widget.type === "strategy-cards") {
+      const strategyTarget: PinnedGenUiTarget = {
+        id: `widget:${origIdx}`,
+        kind: "strategy-cards",
+        widgetIndex: origIdx,
+        label: widget.title,
+        shortTypeLabel: t("Phương án", "Strategies"),
+        currentValueText: `${widget.options.length} ${t("gói", "tiers")}`,
+        contextSnippet: buildWidgetContextSnippet(specWidget),
+      };
       return (
-        <StrategyCardsWidgetView
-          key={`${keyPrefix}_strategies_${idx}`}
-          widget={widget}
-          targetSymbol={spec.swapTargetSymbol ?? pool?.baseSymbol}
-          onApplyAmountToSwap={onApplyAmountToSwap}
-          onOpenExecutionFlow={onOpenExecutionFlow}
-        />
+        <InspectableGenUiBlock
+          key={`${keyPrefix}_strategies_${origIdx}_${idx}`}
+          target={strategyTarget}
+          inspect={inspect}
+          isVi={isVi}
+          className="shrink-0"
+        >
+          <StrategyCardsWidgetView
+            widget={widget}
+            targetSymbol={spec.swapTargetSymbol ?? pool?.baseSymbol}
+            onApplyAmountToSwap={onApplyAmountToSwap}
+            onOpenExecutionFlow={onOpenExecutionFlow}
+          />
+        </InspectableGenUiBlock>
       );
     }
 
     if (widget.type === "holdings-audit") {
+      const holdingsTarget: PinnedGenUiTarget = {
+        id: `widget:${origIdx}`,
+        kind: "holdings-audit",
+        widgetIndex: origIdx,
+        label: widget.title,
+        shortTypeLabel: t("Kiểm toán ví", "Holdings Audit"),
+        currentValueText: `${widget.items.length} tokens`,
+        contextSnippet: buildWidgetContextSnippet(specWidget),
+      };
       return (
-        <div
-          key={`${keyPrefix}_holdings_${idx}`}
-          className="shrink-0 border-b border-border p-3.5"
+        <InspectableGenUiBlock
+          key={`${keyPrefix}_holdings_${origIdx}_${idx}`}
+          target={holdingsTarget}
+          inspect={inspect}
+          isVi={isVi}
+          className="shrink-0"
         >
-          <HoldingsAuditWidgetView widget={widget} />
-        </div>
+          <div className="shrink-0 border-b border-border p-3.5">
+            <HoldingsAuditWidgetView widget={widget} />
+          </div>
+        </InspectableGenUiBlock>
       );
     }
 
@@ -3309,14 +3499,22 @@ export function DynamicGenUiRenderer({
   // Semantic Visual Hierarchy (Hearted Design #2):
   // 1) Interactive strategy/holdings cards -> 2) Hero Visual Row (Charts paired 65%/35% with Breakdown) -> 3) Full-width Shock Matrix Tables at bottom
   const topCardWidgets = dataWidgets.filter(
-    (w) => w.type === "strategy-cards" || w.type === "holdings-audit"
+    (entry) =>
+      entry.widget.type === "strategy-cards" ||
+      entry.widget.type === "holdings-audit"
   );
-  const chartWidgets = dataWidgets.filter((w) => w.type === "chart");
+  const chartWidgets = dataWidgets.filter(
+    (entry) => entry.widget.type === "chart"
+  );
   const backtestWidgets = dataWidgets.filter(
-    (w) => w.type === "historical-backtest"
+    (entry) => entry.widget.type === "historical-backtest"
   );
-  const breakdownWidgets = dataWidgets.filter((w) => w.type === "breakdown");
-  const tableWidgets = dataWidgets.filter((w) => w.type === "scenario-table");
+  const breakdownWidgets = dataWidgets.filter(
+    (entry) => entry.widget.type === "breakdown"
+  );
+  const tableWidgets = dataWidgets.filter(
+    (entry) => entry.widget.type === "scenario-table"
+  );
 
   const primaryHeroChart = chartWidgets[0] ?? null;
   const remainingCharts = chartWidgets.slice(1);
@@ -3325,11 +3523,13 @@ export function DynamicGenUiRenderer({
     ? breakdownWidgets.slice(1)
     : breakdownWidgets;
   const firstBacktestIdx = dataWidgets.findIndex(
-    (w) => w.type === "historical-backtest"
+    (entry) => entry.widget.type === "historical-backtest"
   );
-  const firstChartIdx = dataWidgets.findIndex((w) => w.type === "chart");
+  const firstChartIdx = dataWidgets.findIndex(
+    (entry) => entry.widget.type === "chart"
+  );
   const firstTableIdx = dataWidgets.findIndex(
-    (w) => w.type === "scenario-table"
+    (entry) => entry.widget.type === "scenario-table"
   );
   const showBacktestAsHero =
     firstBacktestIdx >= 0 &&
@@ -3414,15 +3614,40 @@ export function DynamicGenUiRenderer({
           <div className="flex flex-col">
             {spec.inputs.map((inp) => {
               const curVal = evaluated.values[inp.key] ?? inp.defaultValue;
+              const inputTarget: PinnedGenUiTarget = {
+                id: `input:${inp.key}`,
+                kind: "input",
+                inputKey: inp.key,
+                label: inp.label,
+                shortTypeLabel: t("Thanh trượt", "Parameter"),
+                currentValueText: formatInputReadout(curVal, inp.unit),
+                contextSnippet: buildCompactContextSnippet({
+                  key: inp.key,
+                  label: inp.label,
+                  kind: inp.kind,
+                  min: inp.min,
+                  max: inp.max,
+                  step: inp.step,
+                  defaultValue: inp.defaultValue,
+                  currentValue: curVal,
+                  unit: inp.unit,
+                }),
+              };
               return (
-                <GenUiInputControl
+                <InspectableGenUiBlock
                   key={inp.key}
-                  input={inp}
-                  value={curVal}
-                  compact={false}
-                  helperText={getInputHelperText(inp, curVal)}
-                  onChange={(val) => onChangeValue(inp.key, val)}
-                />
+                  target={inputTarget}
+                  inspect={inspect}
+                  isVi={isVi}
+                >
+                  <GenUiInputControl
+                    input={inp}
+                    value={curVal}
+                    compact={false}
+                    helperText={getInputHelperText(inp, curVal)}
+                    onChange={(val) => onChangeValue(inp.key, val)}
+                  />
+                </InspectableGenUiBlock>
               );
             })}
           </div>
@@ -3474,9 +3699,30 @@ export function DynamicGenUiRenderer({
               )}
               {activeAlerts.length > 0 && (
                 <div className="flex shrink-0 flex-col">
-                  {activeAlerts.slice(0, 1).map((alert) => (
-                    <AlertBanner key={alert.title} alert={alert} compact={false} />
-                  ))}
+                  {activeAlerts.slice(0, 1).map(({ widget: alert, origIdx }) => {
+                    const alertTarget: PinnedGenUiTarget = {
+                      id: `widget:${origIdx}`,
+                      kind: "alert",
+                      widgetIndex: origIdx,
+                      label: stripLeadingAlertGlyph(alert.title),
+                      shortTypeLabel: t("Cảnh báo", "Alert"),
+                      currentValueText: alert.metricFormatted,
+                      contextSnippet: buildWidgetContextSnippet(
+                        spec.widgets[origIdx]
+                      ),
+                    };
+                    return (
+                      <InspectableGenUiBlock
+                        key={`${alert.title}_${origIdx}`}
+                        target={alertTarget}
+                        inspect={inspect}
+                        isVi={isVi}
+                        className="shrink-0"
+                      >
+                        <AlertBanner alert={alert} compact={false} />
+                      </InspectableGenUiBlock>
+                    );
+                  })}
                 </div>
               )}
 

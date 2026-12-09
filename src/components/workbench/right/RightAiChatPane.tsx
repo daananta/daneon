@@ -16,7 +16,11 @@ import {
 import { toast } from "sonner";
 import type { PoolPreset } from "@/lib/types";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
-import type { FallbackNotice, LlmUsageTelemetry } from "@/lib/genui/types";
+import type {
+  FallbackNotice,
+  LlmUsageTelemetry,
+  PinnedElementContext,
+} from "@/lib/genui/types";
 import type {
   PreTradeCheckItem,
   PreTradeVerdictSummary,
@@ -108,6 +112,7 @@ interface PlannerTurn {
   textVi?: string;
   textEn?: string;
   sourcePrompt?: string;
+  pinnedTarget?: PinnedElementContext | null;
   toolTrace?: AgentToolStep[];
   plannerSource?: "llm" | "local";
   newlyAddedCount?: number;
@@ -273,7 +278,11 @@ export interface RightAiChatPaneProps {
   activePoolAddress: string;
   walletAddress?: string | null;
   externalPromptRequest?: { text: string; seq: number } | null;
-  externalPrompt?: { id: number; text: string } | null;
+  externalPrompt?: {
+    id: number;
+    text: string;
+    pinnedTarget?: PinnedElementContext | null;
+  } | null;
   prefillPrompt?: { id: number; text: string } | null;
   clearRequestSeq?: number;
   onTurnsCountChange?: (count: number) => void;
@@ -491,20 +500,28 @@ export function RightAiChatPane({
   }, [turns, activeTraceSteps, visible]);
 
   const submitPrompt = useCallback(
-    async (rawPrompt: string, options?: { forceLlmRetry?: boolean }) => {
+    async (
+      rawPrompt: string,
+      options?: {
+        forceLlmRetry?: boolean;
+        pinnedTarget?: PinnedElementContext | null;
+      }
+    ) => {
       const prompt = rawPrompt.trim();
       if (!prompt || submittingRef.current) return;
       const forceLlmRetry = options?.forceLlmRetry === true;
+      const pinnedTarget = options?.pinnedTarget ?? null;
 
     // Zero-latency (<25ms) instant fast-path for explicit "/" slash commands & non-GenUI quick compare/whale prompts.
-    // Never hijack Micro-App edit/evolution prompts when an active genui-app node exists on the board.
+    // Never hijack Micro-App edit/evolution prompts or pinned surgical edits when an active genui-app node exists on the board.
     const hasActiveGenUi = graphRef.current.nodes.some(
       (n) => n.kind === "genui-app"
     );
     const isGenUiEdit = hasActiveGenUi && isGenUiModificationPrompt(prompt);
-    const instantCmd =
-      parseSlashCommand(prompt) ??
-      (isGenUiEdit ? null : detectInstantCommandFromNaturalPrompt(prompt));
+    const instantCmd = pinnedTarget
+      ? null
+      : (parseSlashCommand(prompt) ??
+          (isGenUiEdit ? null : detectInstantCommandFromNaturalPrompt(prompt)));
     if (instantCmd && onRunSlashCommandRef.current) {
       setErrorMsg(null);
       setInput("");
@@ -654,6 +671,7 @@ export function RightAiChatPane({
           walletAddress: walletAddressRef.current || undefined,
           demoPortfolio,
           ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
+          ...(pinnedTarget ? { pinnedTarget } : {}),
           stream: true,
         }),
       });
@@ -840,6 +858,7 @@ export function RightAiChatPane({
         role: "assistant",
         text: result.reply,
         sourcePrompt: prompt,
+        ...(pinnedTarget ? { pinnedTarget } : {}),
         toolTrace: mergedTrace,
         plannerSource: result.plannerSource,
         newlyAddedCount: newlyAddedNodeIds.length,
@@ -901,7 +920,9 @@ export function RightAiChatPane({
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (!cancelled) {
-        void submitPrompt(externalPrompt.text);
+        void submitPrompt(externalPrompt.text, {
+          pinnedTarget: externalPrompt.pinnedTarget,
+        });
       }
     });
     return () => {
@@ -1415,7 +1436,12 @@ export function RightAiChatPane({
                               data-testid="chat-retry-ai-btn"
                               disabled={submitting}
                               onClick={() =>
-                                void submitPrompt(retryPrompt, { forceLlmRetry: true })
+                                void submitPrompt(retryPrompt, {
+                                  forceLlmRetry: true,
+                                  ...(turn.pinnedTarget
+                                    ? { pinnedTarget: turn.pinnedTarget }
+                                    : {}),
+                                })
                               }
                               className="relative z-10 inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 text-[10.5px] font-medium text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
                             >

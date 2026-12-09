@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { MessageSquare, Plus, X } from "lucide-react";
 import type { WhiteboardGraphState } from "@/whiteboard/types";
 import type { ParsedSlashCommand } from "@/lib/commands";
+import type { PinnedElementContext } from "@/lib/genui/types";
 import { useLanguage } from "@/lib/i18n";
 import {
   RightAiChatPane,
@@ -19,7 +20,11 @@ export interface RightSidebarProps {
   activePoolAddress: string;
   walletAddress?: string | null;
   externalPromptRequest?: { text: string; seq: number } | null;
-  externalPrompt?: { id: number; text: string } | null;
+  externalPrompt?: {
+    id: number;
+    text: string;
+    pinnedTarget?: PinnedElementContext | null;
+  } | null;
   prefillPrompt?: { id: number; text: string } | null;
   onPlanApplied: (result: WhiteboardPlanResponse, prompt: string) => void;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => string | boolean | void;

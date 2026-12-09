@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Lock } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, Crosshair, Lock } from "lucide-react";
 import {
   DynamicGenUiRenderer,
   MathVerifiedPopoverBadge,
 } from "@/components/genui/DynamicGenUiRenderer";
+import type { GenUiInspectProps } from "@/components/genui/GenUiElementCommentPopover";
 import {
   buildContextualDrillDowns,
   buildExecutionFlowFromGenUi,
@@ -18,6 +19,10 @@ import {
   evaluateGenUiApp,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
+import {
+  tryApplyLocalGenUiPatch,
+  type PinnedGenUiTarget,
+} from "@/lib/genui/element-patch";
 import {
   localizeGenUiSpecForLocale,
   localizeGenUiTitle,
@@ -52,6 +57,9 @@ export interface GenUiPanelProps {
   walletProvider?: SolanaInjectedProvider | null;
   onOpenWalletConnect?: () => void;
   headerActions?: React.ReactNode;
+  isAiRunning?: boolean;
+  onPatchGenUiSpec?: (nextSpec: GenUiAppSpec) => void;
+  onSubmitPinnedEdit?: (target: PinnedGenUiTarget, comment: string) => void;
 }
 
 function compactDrillDownLabel(
@@ -85,6 +93,9 @@ export function GenUiPanel({
   walletProvider,
   onOpenWalletConnect,
   headerActions,
+  isAiRunning = false,
+  onPatchGenUiSpec,
+  onSubmitPinnedEdit,
 }: GenUiPanelProps) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
@@ -92,6 +103,17 @@ export function GenUiPanel({
     "analyze"
   );
   const [useLiveSpot, setUseLiveSpot] = useState(false);
+  const [inspectMode, setInspectMode] = useState(false);
+  const [pinnedTarget, setPinnedTarget] = useState<PinnedGenUiTarget | null>(
+    null
+  );
+  const [updatingTargetId, setUpdatingTargetId] = useState<string | null>(null);
+  const [lastPatchedNotice, setLastPatchedNotice] = useState<{
+    targetId: string;
+    summary: string;
+  } | null>(null);
+  const updatingSpecRef = useRef<GenUiAppSpec | undefined>(spec);
+  const prevAiRunningRef = useRef<boolean>(isAiRunning);
 
   const strategyRuns = useWorkbenchStore((s) => s.strategyRuns);
   const allPools = useWorkbenchStore((s) => s.pools);
@@ -329,6 +351,144 @@ export function GenUiPanel({
   const isConnectorActive =
     activeStage === "execute" || latestRunDoneSteps > 0;
 
+  // Escape dismisses open comment popover first, then exits Inspect Mode (without closing AI sidebar)
+  useEffect(() => {
+    if (!inspectMode && !pinnedTarget) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (pinnedTarget) {
+        e.preventDefault();
+        e.stopPropagation();
+        setPinnedTarget(null);
+      } else if (inspectMode) {
+        e.preventDefault();
+        e.stopPropagation();
+        setInspectMode(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [inspectMode, pinnedTarget]);
+
+  // Clear updating pill once spec updates or AI run finishes
+  useEffect(() => {
+    const aiJustFinished = prevAiRunningRef.current && !isAiRunning;
+    prevAiRunningRef.current = isAiRunning;
+    if (!updatingTargetId) return;
+    const specChanged = spec !== updatingSpecRef.current;
+    if (!specChanged && !aiJustFinished) return;
+
+    const completedTargetId = updatingTargetId;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setUpdatingTargetId(null);
+      if (specChanged) {
+        setLastPatchedNotice({
+          targetId: completedTargetId,
+          summary: isVi ? "Đã cập nhật bằng AI AST" : "Updated via AI AST",
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [spec, isAiRunning, updatingTargetId, isVi]);
+
+  // Auto-clear confirmation badge after 3.2s
+  useEffect(() => {
+    if (!lastPatchedNotice) return;
+    const timer = setTimeout(() => {
+      setLastPatchedNotice(null);
+    }, 3_200);
+    return () => clearTimeout(timer);
+  }, [lastPatchedNotice]);
+
+  const handleSubmitElementComment = useCallback(
+    (target: PinnedGenUiTarget, rawComment: string) => {
+      const comment = rawComment.trim();
+      if (!comment) return;
+
+      // 1. Try 0ms deterministic local patcher first
+      const localPatched = tryApplyLocalGenUiPatch(
+        effectiveSpec,
+        target,
+        comment,
+        livePool,
+        isVi
+      );
+      if (localPatched.applied) {
+        onPatchGenUiSpec?.(localPatched.nextSpec);
+        if (target.kind === "input" && target.inputKey) {
+          const updatedInp = localPatched.nextSpec.inputs.find(
+            (i) => i.key === target.inputKey
+          );
+          const prevInp = effectiveSpec.inputs.find(
+            (i) => i.key === target.inputKey
+          );
+          if (updatedInp) {
+            const curVal =
+              values[updatedInp.key] ??
+              prevInp?.defaultValue ??
+              updatedInp.defaultValue;
+            if (prevInp && updatedInp.defaultValue !== prevInp.defaultValue) {
+              onChangeValue(updatedInp.key, updatedInp.defaultValue);
+            } else if (curVal < updatedInp.min || curVal > updatedInp.max) {
+              const clamped = Math.min(
+                updatedInp.max,
+                Math.max(updatedInp.min, curVal)
+              );
+              onChangeValue(updatedInp.key, clamped);
+            }
+          }
+        }
+        setPinnedTarget(null);
+        setInspectMode(false);
+        setLastPatchedNotice({
+          targetId: target.id,
+          summary: localPatched.summary,
+        });
+        return;
+      }
+
+      // 2. Escalate cleanly to surgical LLM update_genui
+      setPinnedTarget(null);
+      setInspectMode(false);
+      updatingSpecRef.current = spec;
+      setUpdatingTargetId(target.id);
+      onSubmitPinnedEdit?.(target, comment);
+    },
+    [
+      effectiveSpec,
+      livePool,
+      isVi,
+      onPatchGenUiSpec,
+      values,
+      onChangeValue,
+      spec,
+      onSubmitPinnedEdit,
+    ]
+  );
+
+  const inspectProps = useMemo<GenUiInspectProps>(
+    () => ({
+      inspectMode,
+      pinnedTarget,
+      updatingTargetId,
+      lastPatchedNotice,
+      onSelectInspectTarget: (target) => setPinnedTarget(target),
+      onDismissPinnedTarget: () => setPinnedTarget(null),
+      onSubmitElementComment: handleSubmitElementComment,
+    }),
+    [
+      inspectMode,
+      pinnedTarget,
+      updatingTargetId,
+      lastPatchedNotice,
+      handleSubmitElementComment,
+    ]
+  );
+
   // Docked Stage 1 Footer: Single clean 40px bar (Quick Drill-Down Chips + Primary Pipeline CTA)
   const stage1Footer = (
     <div
@@ -364,7 +524,10 @@ export function GenUiPanel({
       <button
         type="button"
         data-testid="genui-open-workflow-cta"
-        onClick={() => setActiveStage("execute")}
+        onClick={() => {
+          setPinnedTarget(null);
+          setActiveStage("execute");
+        }}
         className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3 text-xs font-semibold text-[#09090b] transition-colors hover:bg-[#ffffff]"
       >
         <span>
@@ -392,6 +555,7 @@ export function GenUiPanel({
         onApplyAmountToSwap={onApplyAmountToSwap}
         onOpenPortfolio={onOpenPortfolio}
         onPopOutTab={onOpenExecutionFlow}
+        inspect={inspectProps}
       />
     ) : undefined;
 
@@ -424,7 +588,10 @@ export function GenUiPanel({
               role="tab"
               aria-selected={activeStage === "analyze"}
               data-testid="genui-stage-analyze"
-              onClick={() => setActiveStage("analyze")}
+              onClick={() => {
+                setPinnedTarget(null);
+                setActiveStage("analyze");
+              }}
               className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium transition-colors @[680px]:text-[13px] ${
                 activeStage === "analyze"
                   ? "border-zinc-600 bg-surface-2 font-semibold text-zinc-50"
@@ -467,7 +634,10 @@ export function GenUiPanel({
               role="tab"
               aria-selected={activeStage === "execute"}
               data-testid="genui-stage-execute"
-              onClick={() => setActiveStage("execute")}
+              onClick={() => {
+                setPinnedTarget(null);
+                setActiveStage("execute");
+              }}
               className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium transition-colors @[680px]:text-[13px] ${
                 activeStage === "execute"
                   ? "border-zinc-600 bg-surface-2 font-semibold text-zinc-50"
@@ -501,6 +671,33 @@ export function GenUiPanel({
         </div>
 
         <div className="nodrag nopan flex min-w-0 shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="genui-inspect-toggle"
+            aria-pressed={inspectMode}
+            title={t(
+              "Chọn phần tử để comment sửa trực tiếp (Esc để thoát)",
+              "Pick an element to comment & edit (Esc to exit)"
+            )}
+            aria-label={t("Chọn sửa phần tử", "Inspect element to edit")}
+            onClick={() => {
+              setInspectMode((prev) => {
+                if (prev) setPinnedTarget(null);
+                return !prev;
+              });
+            }}
+            className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-[11px] font-medium transition-colors ${
+              inspectMode
+                ? "border-sky-400/55 bg-sky-500/15 text-sky-300"
+                : "border-transparent text-zinc-400 hover:border-border hover:bg-surface-2 hover:text-zinc-100"
+            }`}
+          >
+            <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden @[640px]:inline">
+              {t("Chọn sửa", "Inspect")}
+            </span>
+          </button>
+
           {livePool && (
             <button
               type="button"
@@ -545,6 +742,39 @@ export function GenUiPanel({
         </div>
       </div>
 
+      {/* Slim 28px Inspect Mode Guide Bar */}
+      {inspectMode && (
+        <div
+          data-testid="genui-inspect-banner"
+          role="status"
+          className="nodrag nopan flex min-h-[28px] shrink-0 items-center justify-between gap-2 border-b border-sky-400/25 bg-sky-500/[0.08] px-3.5 py-1 text-[11px] text-sky-200"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400"
+            />
+            <span className="truncate">
+              {t(
+                "Nhấp vào bất kỳ thẻ KPI, bảng sốc giá, biểu đồ, thanh trượt hoặc bước thực thi để comment sửa · Esc để thoát",
+                "Click any KPI card, shock table, chart, slider, or step to comment & edit · Esc to exit"
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="genui-inspect-banner-done"
+            onClick={() => {
+              setPinnedTarget(null);
+              setInspectMode(false);
+            }}
+            className="inline-flex h-5 shrink-0 cursor-pointer items-center rounded-[3px] border border-sky-400/40 bg-surface-0/80 px-2 text-[10.5px] font-medium text-sky-200 transition-colors hover:border-sky-400/70 hover:bg-surface-2 hover:text-white"
+          >
+            {t("Thoát", "Done")}
+          </button>
+        </div>
+      )}
+
       {/* Edge-to-Edge Full-Bleed Workspace (Left Parameter Rail persists across BOTH Stage 1 & Stage 2!) */}
       <div className="min-h-0 flex-1 overflow-y-auto daneon-scroll @[520px]:overflow-hidden">
         <DynamicGenUiRenderer
@@ -555,9 +785,13 @@ export function GenUiPanel({
           onChangeValue={onChangeValue}
           onResetValues={onResetValues}
           onApplyAmountToSwap={onApplyAmountToSwap}
-          onOpenExecutionFlow={() => setActiveStage("execute")}
+          onOpenExecutionFlow={() => {
+            setPinnedTarget(null);
+            setActiveStage("execute");
+          }}
           rightContentOverride={stage2Runner}
           rightFooter={stage1Footer}
+          inspect={inspectProps}
         />
       </div>
     </div>

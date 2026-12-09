@@ -25,6 +25,13 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
+import type { GenUiAppSpec } from "@/lib/genui-engine";
+import {
+  buildPinnedElementEditPrompt,
+  toPinnedElementContext,
+  type PinnedGenUiTarget,
+} from "@/lib/genui/element-patch";
+import type { PinnedElementContext } from "@/lib/genui/types";
 import { useLanguage } from "@/lib/i18n";
 import {
   SLASH_COMMAND_CATALOG,
@@ -293,6 +300,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const [externalPromptRequest, setExternalPromptRequest] = useState<{
     text: string;
     seq: number;
+    pinnedTarget?: PinnedElementContext | null;
+  } | null>(null);
+  const [externalPrompt, setExternalPrompt] = useState<{
+    id: number;
+    text: string;
+    pinnedTarget?: PinnedElementContext | null;
   } | null>(null);
   const externalPromptSeqRef = useRef(0);
   const [prefillPrompt, setPrefillPrompt] = useState<{
@@ -1900,6 +1913,39 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     [setSelectedNodeId, setRightOpen, t]
   );
 
+  const handlePatchGenUiSpec = useCallback(
+    (nodeId: string, nextSpec: GenUiAppSpec) => {
+      setGraph((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                genUiApp: nextSpec,
+              }
+            : n
+        ),
+      }));
+    },
+    [setGraph]
+  );
+
+  const handleSubmitPinnedEdit = useCallback(
+    (nodeId: string, target: PinnedGenUiTarget, comment: string) => {
+      const trimmed = comment.trim();
+      if (!trimmed) return;
+      setSelectedNodeId(nodeId);
+      setRightOpen(true);
+      externalPromptSeqRef.current += 1;
+      setExternalPrompt({
+        id: externalPromptSeqRef.current,
+        text: buildPinnedElementEditPrompt(target, trimmed, locale === "vi"),
+        pinnedTarget: toPinnedElementContext(nodeId, target),
+      });
+    },
+    [setSelectedNodeId, setRightOpen, locale]
+  );
+
   const handlePlanApplied = useCallback(
     (result: WhiteboardPlanResponse, _prompt: string) => {
       void _prompt;
@@ -1932,7 +1978,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         null;
 
       const targetStillExists = Boolean(
-        targetNewTabId &&
+        result.action !== "update_genui" &&
+          targetNewTabId &&
           curState.graph.nodes.some(
             (n) => n.id === targetNewTabId && n.kind === "new-tab"
           )
@@ -2394,6 +2441,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               onRemoveNode={removeNode}
               onBranchNode={handleBranchFromNode}
               onEvolveGenUi={handleEvolveGenUi}
+              onPatchGenUiSpec={handlePatchGenUiSpec}
+              onSubmitPinnedEdit={handleSubmitPinnedEdit}
               onRunPrompt={handleRunPrompt}
               onSelectNode={handleSelectNode}
               walletAddress={wallet?.address ?? null}
@@ -2427,6 +2476,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             activePoolAddress={activePool?.address ?? activePoolAddress}
             walletAddress={wallet?.address ?? null}
             externalPromptRequest={externalPromptRequest}
+            externalPrompt={externalPrompt}
             prefillPrompt={prefillPrompt}
             onPlanApplied={handlePlanApplied}
             onRunSlashCommand={handleRunSlashCommand}

@@ -61,6 +61,7 @@ import type {
   ConversationTurn,
   FallbackNotice,
   LlmUsageTelemetry,
+  PinnedElementContext,
 } from "./genui/types";
 
 export type {
@@ -71,6 +72,7 @@ export type {
   ExecutionStepSpec,
   GenUiMathAudit,
   LlmUsageTelemetry,
+  PinnedElementContext,
   PreTradeCheckItem,
   PreTradeVerdictSummary,
 };
@@ -146,8 +148,10 @@ export async function runAgentGenUi(
     walletAddress: connectedWalletAddress,
     demoPortfolio,
     forceLlmRetry = false,
+    pinnedTarget = null,
     onTrace,
   } = req;
+  const hasPinnedTarget = Boolean(pinnedTarget);
   const resolvedIsVi =
     locale === "vi"
       ? true
@@ -193,10 +197,14 @@ export async function runAgentGenUi(
     activePoolAddress ||
     currentGraph.nodes.find((n) => n.poolAddress)?.poolAddress ||
     "";
+  const pinnedNode = pinnedTarget
+    ? currentGraph.nodes.find((n) => n.id === pinnedTarget.nodeId)
+    : undefined;
   const uniqueBoardPoolAddrs = Array.from(
     new Set(
       [
         effectivePoolAddr,
+        ...(pinnedNode?.poolAddress ? [pinnedNode.poolAddress] : []),
         ...currentGraph.nodes
           .filter((n) => n.kind === "pool-root" && n.poolAddress)
           .map((n) => n.poolAddress),
@@ -245,6 +253,7 @@ export async function runAgentGenUi(
   let priceMap = buildPriceMap(resolvedBoardPools);
   const principalToken = intentCtx.params.capital.principal;
   if (
+    !hasPinnedTarget &&
     principalToken?.denomination === "token" &&
     !classifyOutOfScopeOrInvalidPrompt(prompt, shouldRouteToGenUiUpdate(prompt, currentGraph))
   ) {
@@ -301,7 +310,7 @@ export async function runAgentGenUi(
     };
   };
 
-  const isGenUiEdit = shouldRouteToGenUiUpdate(prompt, currentGraph);
+  const isGenUiEdit = hasPinnedTarget || shouldRouteToGenUiUpdate(prompt, currentGraph);
 
   // Input Guardrail: reject EVM 0x addresses, malformed mint strings, and off-topic chatter
   // politely in the user's active locale without spawning tabs or attaching stale math audits.
@@ -349,7 +358,7 @@ export async function runAgentGenUi(
   }
 
   // Flagship Route 1: AI Multi-Pool Investigator (Crypto + RWA) & 3-Strategy Loss-Budget Comparison
-  if (!isGenUiEdit && isMultiPoolStrategyPrompt(prompt)) {
+  if (!hasPinnedTarget && !isGenUiEdit && isMultiPoolStrategyPrompt(prompt)) {
     const isVi = resolvedIsVi;
     const capitalUsd = overrides.capitalUsd ?? 3_000;
     const maxLossUsd = overrides.maxLossUsd ?? Math.round(capitalUsd * 0.1);
@@ -409,7 +418,7 @@ export async function runAgentGenUi(
   }
 
   // Flagship Route 2: Real Wallet Surgery (Token-2022 + Jupiter Exit Slippage + Before->After Rebalance)
-  if (!isGenUiEdit && isWalletSurgeryPrompt(prompt)) {
+  if (!hasPinnedTarget && !isGenUiEdit && isWalletSurgeryPrompt(prompt)) {
     const isVi = resolvedIsVi;
     const wantsDemo =
       /\b(?:ví\s*demo|demo\s*wallet|paper\s*(?:wallet|mode)|ví\s*giả\s*lập)\b/i.test(
@@ -605,7 +614,7 @@ export async function runAgentGenUi(
   };
 
   // Flagship Route 3: Real 90-Day Historical OHLCV Backtest (CLMM LP vs HODL)
-  if (!isGenUiEdit && isHistoricalBacktestPrompt(prompt, intentCtx.params)) {
+  if (!hasPinnedTarget && !isGenUiEdit && isHistoricalBacktestPrompt(prompt, intentCtx.params)) {
     const isVi = resolvedIsVi;
     const pairPrimary = intentCtx.params.lp?.pairSymbols?.[0] ?? null;
     const mentioned = pairPrimary ?? intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
@@ -1077,10 +1086,57 @@ export async function runAgentGenUi(
     return "generic-fallback";
   };
 
-  // Seed runner.evidence.primaryPool with the active board pool when the prompt targets that
-  // same primary asset (prevents secondary hedge lookups like PAXG from hijacking primaryPool!).
+  const buildPinnedEditFailureResponse = (
+    reason: string,
+    llmCallsUsed: number,
+    llmUsage: LlmUsageTelemetry | null,
+  ): AgentGenUiResponse => {
+    const isVi = resolvedIsVi;
+    const targetLabel = pinnedTarget?.label?.trim();
+    const reply = isVi
+      ? targetLabel
+        ? `AI chưa thể hoàn tất chỉnh sửa cho "${targetLabel}" lúc này. Hãy nhấn Thử lại hoặc thử một yêu cầu ngắn gọn hơn.`
+        : "AI chưa thể hoàn tất chỉnh sửa phần tử này lúc này. Hãy nhấn Thử lại hoặc thử một yêu cầu ngắn gọn hơn."
+      : targetLabel
+        ? `The AI editor couldn't complete the edit to "${targetLabel}" right now. Click Retry or try a simpler edit.`
+        : "The AI editor couldn't complete this element edit right now. Click Retry or try a simpler edit.";
+    return finalize(
+      {
+        action: "mutate_params",
+        reply,
+        toolTrace: runner.trace,
+        followUpPrompts: isVi
+          ? ["Thử lại chỉnh sửa này", "Đổi tên nhãn ngắn gọn hơn", "Thêm mốc -40%"]
+          : ["Retry this edit", "Shorten this label", "Add a -40% shock row"],
+        newlyAddedNodeIds: [],
+        nextGraph: currentGraph,
+        plannerSource: "local",
+        mathAudit: null,
+        fallbackNotice: {
+          isFallback: true,
+          tier: "generic-fallback",
+          reason,
+        },
+      },
+      llmCallsUsed,
+      llmUsage,
+    );
+  };
+
+  // Seed runner.evidence.primaryPool with the pinned node's pool (or active board pool when
+  // targeting the same primary asset) so formulas evaluate against accurate live telemetry.
+  const pinnedNodePool =
+    pinnedNode?.poolAddress
+      ? resolvedBoardPools.find((p) => p.address === pinnedNode.poolAddress) ?? null
+      : null;
   const promptPrimarySym = intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
-  if (
+  if (hasPinnedTarget && (pinnedNodePool ?? activePoolMeta)) {
+    const seedPool = (pinnedNodePool ?? activePoolMeta)!;
+    runner.evidence.primaryPool = seedPool;
+    if (!runner.evidence.pools.some((p) => p.address === seedPool.address)) {
+      runner.evidence.pools = [seedPool, ...runner.evidence.pools];
+    }
+  } else if (
     activePoolMeta &&
     !runner.evidence.primaryPool &&
     (!promptPrimarySym ||
@@ -1095,8 +1151,9 @@ export async function runAgentGenUi(
   }
 
   // Deterministic Fast-Path 1: Composable multi-protocol Solana DeFi chains (0 LLM tokens)
-  // Bypassed when user explicitly requests LLM synthesis via forceLlmRetry.
+  // Bypassed when user explicitly requests LLM synthesis via forceLlmRetry or pinnedTarget.
   const canUseComposableFastPath =
+    !hasPinnedTarget &&
     !isGenUiEdit &&
     !forceLlmRetry &&
     intentCtx.primaryIntent === "multi-protocol-chain" &&
@@ -1118,8 +1175,9 @@ export async function runAgentGenUi(
 
   // Deterministic Fast-Path 2: Pure unleveraged CLMM LP vs Spot/HODL (symmetric or asymmetric, 0 LLM tokens)
   // Guarantees exact V3/Orca math, zero Kamino/leverage hallucination, and 5/5 AST + semantic fidelity.
-  // Bypassed when user explicitly requests LLM synthesis via forceLlmRetry.
+  // Bypassed when user explicitly requests LLM synthesis via forceLlmRetry or pinnedTarget.
   const canUseUnleveragedClmmLpFastPath =
+    !hasPinnedTarget &&
     !isGenUiEdit &&
     !forceLlmRetry &&
     (intentCtx.primaryIntent === "unleveraged-clmm-lp" ||
@@ -1148,6 +1206,7 @@ export async function runAgentGenUi(
   // across verdict checks, warning count, alert banner, slippage KPI, and chat summary.
   // When forceLlmRetry is true, pre-grounds live risk + Jupiter evidence before calling the LLM!
   const isQuickVerdictRoute =
+    !hasPinnedTarget &&
     !isGenUiEdit &&
     (intentCtx.primaryIntent === "quick-verdict" ||
       isQuickVerdictPrompt(prompt, intentCtx.params));
@@ -1167,6 +1226,9 @@ export async function runAgentGenUi(
   }
 
   if (!apiKey) {
+    if (hasPinnedTarget) {
+      return buildPinnedEditFailureResponse("no_api_key", 0, null);
+    }
     return runLocalFallbackOrGenUiUpdate(
       0,
       {
@@ -1190,12 +1252,69 @@ export async function runAgentGenUi(
     runner,
     overrides,
     intentCtx,
+    pinnedTarget,
     baseUrl,
     apiKey,
     model,
     isThinkingDisabled,
     sessionSummary,
   });
+
+  // Pinned Element Surgical Edit Path: NEVER overwrite existing dashboard with a creation fallback!
+  if (hasPinnedTarget) {
+    const pinnedPlanValid =
+      Boolean(llmRes.plan) &&
+      llmRes.plan!.action === "update_genui" &&
+      llmRes.plan!.newNodes.some((n) => n.kind === "genui-app") &&
+      llmRes.mathAudit?.verified === true;
+
+    if (!pinnedPlanValid || !llmRes.plan) {
+      return buildPinnedEditFailureResponse(
+        llmRes.failureReason ?? "pinned_edit_failed",
+        llmRes.llmCallsUsed,
+        llmRes.usage ?? null,
+      );
+    }
+
+    if (!runner.evidence.primaryPool && (pinnedNodePool ?? activePoolMeta)) {
+      const fallbackPool = (pinnedNodePool ?? activePoolMeta)!;
+      runner.evidence.primaryPool = fallbackPool;
+      if (!runner.evidence.pools.some((p) => p.address === fallbackPool.address)) {
+        runner.evidence.pools = [fallbackPool, ...runner.evidence.pools];
+      }
+    }
+
+    const matchedPinnedTargetId =
+      currentGraph.nodes.some(
+        (n) => n.id === pinnedTarget!.nodeId && n.kind === "genui-app",
+      )
+        ? pinnedTarget!.nodeId
+        : llmRes.plan.targetNodeId;
+
+    const materialized = materializeActionPlan({
+      plan: {
+        ...llmRes.plan,
+        action: "update_genui",
+        ...(matchedPinnedTargetId ? { targetNodeId: matchedPinnedTargetId } : {}),
+      },
+      currentGraph,
+      activePoolAddress: effectivePoolAddr,
+      evidence: runner.evidence,
+      prompt,
+      overrides,
+      intentCtx,
+      pinnedTarget,
+      fallbackNotice: {
+        isFallback: false,
+        tier: "llm",
+      },
+      plannerSource: "llm",
+      toolTrace: runner.trace,
+      mathAuditRepaired: llmRes.repaired,
+      isVi: resolvedIsVi,
+    });
+    return finalize(materialized, llmRes.llmCallsUsed, llmRes.usage ?? null);
+  }
 
   // Re-value intentCtx if LLM tool calls discovered a fresher primary pool spotPrice
   if (runner.evidence.primaryPool?.priceUsd && runner.evidence.primaryPool.priceUsd > 0) {

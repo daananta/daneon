@@ -28,6 +28,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  InspectableGenUiBlock,
+  type GenUiInspectProps,
+} from "@/components/genui/GenUiElementCommentPopover";
+import {
   buildExecutionFlowFromGenUi,
   classifyStepEdge,
   computePipelineTotalUsdcRequired,
@@ -40,6 +44,7 @@ import {
   type StepEdgeKind,
 } from "@/lib/execution-flow";
 import { formatTokenPrice, formatUsdCompact } from "@/lib/format";
+import type { PinnedGenUiTarget } from "@/lib/genui/element-patch";
 import { useLanguage } from "@/lib/i18n";
 import { executePaperBuy, executePaperSell } from "@/lib/paper-wallet";
 import type {
@@ -78,6 +83,8 @@ export interface ExecutionPipelineRunnerProps {
   onPopOutTab?: () => void;
   /** When embedded inside GenUiPanel Stage 2, omit duplicate outer title bar. */
   embedded?: boolean;
+  /** Optional Inspect-to-Edit state & handlers for picking and commenting on execution steps. */
+  inspect?: GenUiInspectProps;
 }
 
 export interface ExecutionFlowPanelProps {
@@ -523,6 +530,7 @@ export function ExecutionPipelineRunner({
   onOpenPortfolio,
   onPopOutTab,
   embedded = false,
+  inspect,
 }: ExecutionPipelineRunnerProps) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
@@ -3335,41 +3343,40 @@ export function ExecutionPipelineRunner({
               (state.executedSummaryVi && state.status !== "executed")
           );
 
-          return (
-            <li
-              key={step.id}
-              data-testid={`exec-step-card-${displayNum}`}
-              aria-current={isActiveNext ? "step" : undefined}
-              className="relative"
-            >
-              <div className="flex items-stretch gap-2.5">
-                {/* Dedicated Left Vertical Flow Spine */}
-                <div className="relative flex w-10 shrink-0 flex-col items-center">
-                  {stepIdx > 0 ? (
-                    <div
-                      aria-hidden="true"
-                      className={`h-3 w-[2px] shrink-0 transition-colors ${prevConnectorClass}`}
-                    />
-                  ) : (
-                    <div aria-hidden="true" className="h-3 shrink-0" />
-                  )}
-                  <span
-                    className={`relative z-10 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-semibold transition-all ${nodeBadgeClass}`}
-                  >
-                    {state.status === "executed" ? "✓" : displayNum}
-                  </span>
-                  {!isLastStep && (
-                    <div
-                      aria-hidden="true"
-                      className={`min-h-[16px] w-[2px] flex-1 transition-colors ${outConnectorClass}`}
-                    />
-                  )}
-                </div>
+          const matchingSpecStep =
+            linkedGenUiNode?.genUiApp?.executionSteps?.find(
+              (s) => s.id === step.id
+            );
+          const stepInspectTarget: PinnedGenUiTarget | null =
+            inspect && !isAuditStep
+              ? {
+                  id: `step:${step.id}`,
+                  kind: "execution-step",
+                  stepId: step.id,
+                  label: isVi ? step.titleVi : step.titleEn,
+                  shortTypeLabel: t("Bước thực thi", "Execution Step"),
+                  formula: matchingSpecStep?.amountFormula ?? step.amountFormula,
+                  currentValueText: amtDisplay.isTokenNative
+                    ? amtDisplay.metricPrimaryText
+                    : `$${amtRoundedStr}`,
+                  contextSnippet: JSON.stringify(
+                    matchingSpecStep ?? {
+                      id: step.id,
+                      protocol: step.protocol,
+                      actionKind: step.actionKind,
+                      title: isVi ? step.titleVi : step.titleEn,
+                      inputSymbol: step.inputSymbol,
+                      outputSymbol: step.outputSymbol,
+                      amountUsd: live.amountUsd,
+                    }
+                  ).slice(0, 1100),
+                }
+              : null;
 
-                {/* Elevated Flowchart Step Card */}
-                <section
-                  className={`min-w-0 flex-1 rounded-[var(--radius-panel)] border px-3 py-2.5 transition-all ${cardSurfaceClass}`}
-                >
+          const stepCardSection = (
+            <section
+              className={`min-w-0 flex-1 rounded-[var(--radius-panel)] border px-3 py-2.5 transition-all ${cardSurfaceClass}`}
+            >
                   {/* Row 1: Action Title, Badges & Subtitle | Right Scan Metric */}
                   <div className="flex flex-col gap-1.5 @[600px]:flex-row @[600px]:items-start @[600px]:justify-between @[600px]:gap-3">
                     <div className="min-w-0 flex-1">
@@ -3981,6 +3988,52 @@ export function ExecutionPipelineRunner({
                     </div>
                   )}
                 </section>
+          );
+
+          return (
+            <li
+              key={step.id}
+              data-testid={`exec-step-card-${displayNum}`}
+              aria-current={isActiveNext ? "step" : undefined}
+              className="relative"
+            >
+              <div className="flex items-stretch gap-2.5">
+                {/* Dedicated Left Vertical Flow Spine */}
+                <div className="relative flex w-10 shrink-0 flex-col items-center">
+                  {stepIdx > 0 ? (
+                    <div
+                      aria-hidden="true"
+                      className={`h-3 w-[2px] shrink-0 transition-colors ${prevConnectorClass}`}
+                    />
+                  ) : (
+                    <div aria-hidden="true" className="h-3 shrink-0" />
+                  )}
+                  <span
+                    className={`relative z-10 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-semibold transition-all ${nodeBadgeClass}`}
+                  >
+                    {state.status === "executed" ? "✓" : displayNum}
+                  </span>
+                  {!isLastStep && (
+                    <div
+                      aria-hidden="true"
+                      className={`min-h-[16px] w-[2px] flex-1 transition-colors ${outConnectorClass}`}
+                    />
+                  )}
+                </div>
+
+                {/* Elevated Flowchart Step Card */}
+                {stepInspectTarget ? (
+                  <InspectableGenUiBlock
+                    target={stepInspectTarget}
+                    inspect={inspect}
+                    isVi={isVi}
+                    className="min-w-0 flex-1 rounded-[var(--radius-panel)]"
+                  >
+                    {stepCardSection}
+                  </InspectableGenUiBlock>
+                ) : (
+                  stepCardSection
+                )}
               </div>
 
               {/* Flowchart Edge: Sequential Data Handoff / Safety Gate vs Subtle Parallel or Conditional Exit Divider */}

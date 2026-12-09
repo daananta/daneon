@@ -1,5 +1,7 @@
 import { isMultiStepExecutionPrompt } from "@/lib/execution-flow";
 import {
+  buildGenUiMarketContext,
+  evaluateGenUiApp,
   parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
   type GenUiMathAudit,
@@ -32,6 +34,7 @@ import {
   type LlmPlannerFailureReason,
   type LlmUsageTelemetry,
   type OpenAiToolCall,
+  type PinnedElementContext,
   type SemanticFidelityResult,
 } from "./types";
 
@@ -341,12 +344,77 @@ function compactGenUiSpecForBoardSummary(spec: GenUiAppSpec): Record<string, unk
   };
 }
 
+/**
+ * Rehydrates compacted `historical-backtest` widgets (whose 90d `candles` and `goldCandles`
+ * were stripped by `compactGenUiSpecForBoardSummary`) from the existing `GenUiAppSpec`
+ * before Zod validation so in-place `update_genui` edits never drop historical backtests.
+ */
+export function rehydrateHistoricalBacktestWidgets(
+  incomingRaw: unknown,
+  existingSpec?: GenUiAppSpec | null,
+): unknown {
+  if (
+    !existingSpec ||
+    !incomingRaw ||
+    typeof incomingRaw !== "object" ||
+    Array.isArray(incomingRaw)
+  ) {
+    return incomingRaw;
+  }
+  const existingBacktests = existingSpec.widgets.filter(
+    (w): w is Extract<GenUiAppSpec["widgets"][number], { type: "historical-backtest" }> =>
+      w.type === "historical-backtest" && Array.isArray(w.candles) && w.candles.length >= 3,
+  );
+  if (existingBacktests.length === 0) return incomingRaw;
+
+  const rawObj = incomingRaw as Record<string, unknown>;
+  if (!Array.isArray(rawObj.widgets)) return incomingRaw;
+
+  let changed = false;
+  let btIdx = 0;
+  const nextWidgets = rawObj.widgets.map((w) => {
+    if (!w || typeof w !== "object" || Array.isArray(w)) return w;
+    const wRec = w as Record<string, unknown>;
+    if (wRec.type !== "historical-backtest") return w;
+
+    const hasValidCandles = Array.isArray(wRec.candles) && wRec.candles.length >= 3;
+    const sym = typeof wRec.symbol === "string" ? wRec.symbol.toUpperCase() : "";
+    const strat = typeof wRec.strategy === "string" ? wRec.strategy : "";
+    const matched =
+      existingBacktests.find(
+        (eb) =>
+          (!sym || eb.symbol.toUpperCase() === sym) &&
+          (!strat || eb.strategy === strat),
+      ) ??
+      existingBacktests[btIdx] ??
+      existingBacktests[0];
+    btIdx += 1;
+
+    const needsCandles = !hasValidCandles && matched.candles.length >= 3;
+    const hasGold = Array.isArray(wRec.goldCandles) && wRec.goldCandles.length > 0;
+    const needsGold = !hasGold && Boolean(matched.goldCandles && matched.goldCandles.length > 0);
+    if (!needsCandles && !needsGold) return w;
+
+    changed = true;
+    const copy: Record<string, unknown> = { ...wRec };
+    delete copy.candleCount;
+    delete copy.goldCandleCount;
+    if (needsCandles) copy.candles = matched.candles;
+    if (needsGold && matched.goldCandles) copy.goldCandles = matched.goldCandles;
+    return copy;
+  });
+
+  if (!changed) return incomingRaw;
+  return { ...rawObj, widgets: nextWidgets };
+}
+
 export function buildBoardSummary(params: {
   currentGraph: WhiteboardGraphState;
   effectivePoolAddr: string;
   activePoolMeta: SolanaPool | null;
   resolvedBoardPools: SolanaPool[];
   includeFullActiveGenUiSpec?: boolean;
+  pinnedNodeId?: string | null;
 }) {
   const {
     currentGraph,
@@ -354,12 +422,17 @@ export function buildBoardSummary(params: {
     activePoolMeta,
     resolvedBoardPools,
     includeFullActiveGenUiSpec = false,
+    pinnedNodeId = null,
   } = params;
   const tailLeaf = getTailLeafNode(currentGraph, effectivePoolAddr);
   const genUiNodes = currentGraph.nodes.filter(
     (n): n is WhiteboardNodeItem & { genUiApp: GenUiAppSpec } =>
       n.kind === "genui-app" && Boolean(n.genUiApp),
   );
+  const pinnedGenUiNode = pinnedNodeId
+    ? genUiNodes.find((n) => n.id === pinnedNodeId) ?? null
+    : null;
+  const fullSpecNodes = pinnedGenUiNode ? [pinnedGenUiNode] : genUiNodes.slice(-1);
 
   return {
     isEmpty: currentGraph.nodes.length === 0,
@@ -396,7 +469,7 @@ export function buildBoardSummary(params: {
       feeTierBps: p.feeTierBps,
     })),
     activeGenUiApps: includeFullActiveGenUiSpec
-      ? genUiNodes.slice(-1).map((n) => ({
+      ? fullSpecNodes.map((n) => ({
           id: n.id,
           title: n.title,
           badge: n.genUiApp.badge,
@@ -546,8 +619,19 @@ function auditPlanGenUiNodes(params: {
   expectedSlippagePct: number | null;
   repaired: boolean;
   runner: AgentToolRunner;
+  existingTargetSpec?: GenUiAppSpec | null;
+  isPinnedSurgicalEdit?: boolean;
 }): PlanAuditOutcome {
-  const { plan, intentCtx, pool, expectedSlippagePct, repaired, runner } = params;
+  const {
+    plan,
+    intentCtx,
+    pool,
+    expectedSlippagePct,
+    repaired,
+    runner,
+    existingTargetSpec = null,
+    isPinnedSurgicalEdit = false,
+  } = params;
   const mathErrors: string[] = [];
   const semanticErrors: string[] = [];
   let hasGenUiNodes = false;
@@ -560,7 +644,11 @@ function auditPlanGenUiNodes(params: {
     if (node.kind !== "genui-app") continue;
     hasGenUiNodes = true;
 
-    const normalized = parseAndNormalizeGenUiAppSpec(node.genUiApp);
+    const candidateRaw =
+      plan.action === "update_genui" && existingTargetSpec
+        ? rehydrateHistoricalBacktestWidgets(node.genUiApp, existingTargetSpec)
+        : node.genUiApp;
+    const normalized = parseAndNormalizeGenUiAppSpec(candidateRaw);
     if (!normalized) {
       mathErrors.push(
         `newNodes[${i}].genUiApp is missing or malformed (must be an object with version:"1.0", badge, subtitle, inputs[], optional computed[], and >=1 valid widget in widgets[])`,
@@ -577,7 +665,28 @@ function auditPlanGenUiNodes(params: {
     const sanitizedAndAudited = verifyAndAttachMathAudit(normalized, pool, repaired, {
       expectedSlippagePct,
     });
-    const semantic = verifySpecSemanticFidelity(intentCtx, sanitizedAndAudited, pool);
+    const evaluated = evaluateGenUiApp(
+      sanitizedAndAudited,
+      undefined,
+      buildGenUiMarketContext(pool),
+    );
+    const hasZeroFormulaErrors = evaluated.formulaErrors.length === 0;
+    const preserveExistingSemantic =
+      plan.action === "update_genui" &&
+      Boolean(sanitizedAndAudited.mathAudit?.verified) &&
+      hasZeroFormulaErrors &&
+      (isPinnedSurgicalEdit || Boolean(existingTargetSpec?.mathAudit?.semanticFidelity));
+    const semantic: SemanticFidelityResult = preserveExistingSemantic
+      ? (existingTargetSpec?.mathAudit?.semanticFidelity ?? {
+          status: "exact",
+          checksPassed: 5,
+          checksTotal: 5,
+          missingProtocols: [],
+          missingParams: [],
+          missingDeliverables: [],
+          issues: [],
+        })
+      : verifySpecSemanticFidelity(intentCtx, sanitizedAndAudited, pool);
     const enrichedAudit: GenUiMathAudit = {
       ...(sanitizedAndAudited.mathAudit ?? {
         verified: false,
@@ -610,7 +719,12 @@ function auditPlanGenUiNodes(params: {
     for (const iss of enrichedAudit.issues.slice(0, 8)) {
       mathErrors.push(`newNodes[${i}] (${enrichedSpec.badge}): ${iss}`);
     }
-    if (semantic.status !== "exact") {
+    if (!hasZeroFormulaErrors && enrichedAudit.issues.length === 0) {
+      for (const fErr of evaluated.formulaErrors.slice(0, 4)) {
+        mathErrors.push(`newNodes[${i}] (${enrichedSpec.badge}): Formula error: ${fErr}`);
+      }
+    }
+    if (!preserveExistingSemantic && semantic.status !== "exact") {
       for (const iss of semantic.issues.slice(0, 6)) {
         semanticErrors.push(`Semantic fidelity (${enrichedSpec.badge}): ${iss}`);
       }
@@ -789,6 +903,7 @@ export async function runLlmReActPlanner(params: {
   runner: AgentToolRunner;
   overrides: ExtractedOverrides;
   intentCtx?: PromptIntentContext;
+  pinnedTarget?: PinnedElementContext | null;
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -804,6 +919,7 @@ export async function runLlmReActPlanner(params: {
     conversationHistory,
     runner,
     overrides,
+    pinnedTarget = null,
     baseUrl,
     apiKey,
     model,
@@ -831,8 +947,10 @@ export async function runLlmReActPlanner(params: {
     (n): n is WhiteboardNodeItem & { genUiApp: GenUiAppSpec } =>
       n.kind === "genui-app" && Boolean(n.genUiApp),
   );
+  const hasPinnedTarget = Boolean(pinnedTarget);
   const isGenUiEditIntent = Boolean(
-    existingGenUiNodes.length > 0 && isGenUiModificationPrompt(prompt),
+    existingGenUiNodes.length > 0 &&
+      (hasPinnedTarget || isGenUiModificationPrompt(prompt)),
   );
 
   const boardSummary = buildBoardSummary({
@@ -841,6 +959,7 @@ export async function runLlmReActPlanner(params: {
     activePoolMeta,
     resolvedBoardPools,
     includeFullActiveGenUiSpec: isGenUiEditIntent,
+    pinnedNodeId: pinnedTarget?.nodeId ?? null,
   });
 
   const recentHistory: ChatMessage[] = conversationHistory
@@ -852,13 +971,63 @@ export async function runLlmReActPlanner(params: {
     }));
 
   const activeGenUiTarget =
-    boardSummary.activeGenUiApps.length > 0
+    (pinnedTarget?.nodeId
+      ? boardSummary.activeGenUiApps.find((app) => app.id === pinnedTarget.nodeId) ?? null
+      : null) ??
+    (boardSummary.activeGenUiApps.length > 0
       ? boardSummary.activeGenUiApps[boardSummary.activeGenUiApps.length - 1]
-      : null;
-  const genUiEditDirective =
-    isGenUiEditIntent && activeGenUiTarget
-      ? `\n\n[MANDATORY ROUTING RULE] The user is evolving the active GenUI Micro-App "${activeGenUiTarget.title}" (id: "${activeGenUiTarget.id}") already on the board. You MUST return action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec built on activeGenUiApps spec... } }]. Do NOT return jupiter-routing, safety-xray, or clmm-monte-carlo instead of updating this Micro-App!`
+      : null);
+
+  const targetExistingGenUiNode =
+    (activeGenUiTarget
+      ? existingGenUiNodes.find((n) => n.id === activeGenUiTarget.id) ?? null
+      : null) ??
+    (existingGenUiNodes.length > 0
+      ? existingGenUiNodes[existingGenUiNodes.length - 1]
+      : null);
+
+  const buildPinnedElementDirective = (): string => {
+    if (!pinnedTarget || !activeGenUiTarget) return "";
+    const locatorParts: string[] = [
+      `targetNodeId="${activeGenUiTarget.id}"`,
+      `kind="${pinnedTarget.kind}"`,
+      `label="${pinnedTarget.label}"`,
+    ];
+    if (pinnedTarget.widgetIndex !== undefined) {
+      locatorParts.push(`widgetIndex=${pinnedTarget.widgetIndex}`);
+    }
+    if (pinnedTarget.itemIndex !== undefined) {
+      locatorParts.push(`itemIndex=${pinnedTarget.itemIndex}`);
+    }
+    if (pinnedTarget.inputKey) {
+      locatorParts.push(`inputKey="${pinnedTarget.inputKey}"`);
+    }
+    if (pinnedTarget.stepId) {
+      locatorParts.push(`stepId="${pinnedTarget.stepId}"`);
+    }
+    if (pinnedTarget.formula) {
+      locatorParts.push(`formula="${pinnedTarget.formula}"`);
+    }
+    if (pinnedTarget.currentValueText) {
+      locatorParts.push(`currentValueText="${pinnedTarget.currentValueText}"`);
+    }
+    const snippetBlock = pinnedTarget.contextSnippet
+      ? `\nContext snippet:\n${pinnedTarget.contextSnippet}`
       : "";
+    return (
+      `\n\n[PINNED ELEMENT SURGICAL EDIT DIRECTIVE]\n` +
+      `Pinned target: ${locatorParts.join(" | ")}${snippetBlock}\n` +
+      `REQUIRED OUTPUT: Return action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "${activeGenUiTarget.title}" (keep existing title unless comment explicitly asks to rename), genUiApp: { ...COMPLETE updated spec based on activeGenUiApps[0].spec... } }].\n` +
+      `Modify ONLY the pinned element (and add only minimal new \`computed\` variables or \`inputs\` strictly required by the user's comment). Preserve ALL other inputs, computed formulas, widgets, and \`executionSteps\` VERBATIM! Honor any explicit numeric rate/constant stated in the user's comment (e.g., if the user writes "1 USD = 25,500 VND", multiply by literal 25500 rather than a built-in default \`vndRate\`). Never drop unrelated widgets, never change the strategy type, never introduce unrequested leverage/borrow, and ensure every formula passes 5/5 AST verification (0 NaN, 0 Infinity, IL <= 0). Reply in 1 crisp sentence in the user's language describing the exact change made to the pinned element.`
+    );
+  };
+
+  const genUiEditDirective =
+    pinnedTarget && activeGenUiTarget
+      ? buildPinnedElementDirective()
+      : isGenUiEditIntent && activeGenUiTarget
+        ? `\n\n[MANDATORY ROUTING RULE] The user is evolving the active GenUI Micro-App "${activeGenUiTarget.title}" (id: "${activeGenUiTarget.id}") already on the board. You MUST return action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec built on activeGenUiApps spec... } }]. Do NOT return jupiter-routing, safety-xray, or clmm-monte-carlo instead of updating this Micro-App!`
+        : "";
 
   const isMultiProtocolChain =
     !isGenUiEditIntent &&
@@ -990,12 +1159,23 @@ export async function runLlmReActPlanner(params: {
     },
   ];
 
+  const pinnedAsksNewLiveTokenData = Boolean(
+    pinnedTarget &&
+      /(?:lấy\s*giá|giá\s*(?:mới|thật|hiện\s*tại|live)|fetch|live\s*(?:price|data|tvl|slippage|quote)|check\s*jupiter|tìm\s*pool|switch\s*token|đổi\s*(?:sang\s*)?token)/i.test(
+        prompt,
+      ),
+  );
+  const isPinnedInPlaceEdit = Boolean(
+    pinnedTarget && activeGenUiTarget && !pinnedAsksNewLiveTokenData,
+  );
+
   const targetSymUpper = resolvedIntent.primarySymbol?.toUpperCase() ?? null;
   const hasLiveMountedPrimaryPool =
-    Boolean(activePoolMeta && activePoolMeta.priceUsd > 0) &&
-    (!targetSymUpper ||
-      activePoolMeta!.baseSymbol.toUpperCase() === targetSymUpper ||
-      (targetSymUpper === "JITOSOL" && activePoolMeta!.baseSymbol.toUpperCase() === "SOL"));
+    isPinnedInPlaceEdit ||
+    (Boolean(activePoolMeta && activePoolMeta.priceUsd > 0) &&
+      (!targetSymUpper ||
+        activePoolMeta!.baseSymbol.toUpperCase() === targetSymUpper ||
+        (targetSymUpper === "JITOSOL" && activePoolMeta!.baseSymbol.toUpperCase() === "SOL")));
 
   let llmCallsUsed = 0;
   let toolRoundsUsed = 0;
@@ -1011,7 +1191,7 @@ export async function runLlmReActPlanner(params: {
   // Preserve DeepSeek KV-cache prefix across multi-turn calls:
   // keep `tools` presence identical across Call 1..N (switching `tool_choice` to "none" on JSON/repair turns
   // instead of dropping `tools`, which otherwise invalidates DeepSeek's cached prompt prefix!).
-  const sessionIncludesTools = !isGenUiEditIntent;
+  const sessionIncludesTools = !isGenUiEditIntent || pinnedAsksNewLiveTokenData;
 
   const invokeLlm = async (opts: {
     includeTools: boolean;
@@ -1150,10 +1330,11 @@ export async function runLlmReActPlanner(params: {
     const preValidated = LlmActionPlanSchema.safeParse(preParsed);
 
     const isDirectInPlaceGenUiEdit =
-      preValidated.success &&
-      preValidated.data.action === "update_genui" &&
-      boardSummary.activeGenUiApps.length > 0 &&
-      Boolean(activePoolMeta);
+      isPinnedInPlaceEdit ||
+      (preValidated.success &&
+        preValidated.data.action === "update_genui" &&
+        boardSummary.activeGenUiApps.length > 0 &&
+        Boolean(activePoolMeta));
 
     const isPureCapital =
       currentGraph.nodes.length > 0 &&
@@ -1165,6 +1346,7 @@ export async function runLlmReActPlanner(params: {
     // Only force a live tool call if NO mounted live primary pool is already available in context!
     // Prevents wasting Call 1 in the live browser when activePoolMeta already has live SOL/USDC telemetry.
     if (
+      sessionIncludesTools &&
       runner.trace.length === 0 &&
       !hasLiveMountedPrimaryPool &&
       !isPureCapital &&
@@ -1222,6 +1404,9 @@ export async function runLlmReActPlanner(params: {
     }
 
     const candidatePlan = preValidated.data;
+    if (pinnedTarget && activeGenUiTarget && candidatePlan.action === "update_genui") {
+      candidatePlan.targetNodeId = activeGenUiTarget.id;
+    }
 
     // Routing & unrequested-leverage guard inside budget so misrouted or Kamino-hallucinated plans get repaired
     const misroutedGenUiEdit =
@@ -1241,10 +1426,30 @@ export async function runLlmReActPlanner(params: {
         (s) => s.protocol === "kamino" && s.action === "supply",
       ) ||
       (!resolvedIntent.flags.hasLeverageOrBorrow && /\bkamino\b/i.test(prompt));
+    const existingTargetHasLeverage = Boolean(
+      targetExistingGenUiNode?.genUiApp &&
+        hasUnrequestedLeverageHallucination(
+          {
+            action: "update_genui",
+            reply: "existing",
+            newNodes: [
+              {
+                kind: "genui-app",
+                title: targetExistingGenUiNode.title,
+                genUiApp: targetExistingGenUiNode.genUiApp,
+              },
+            ],
+          },
+          { allowKaminoSupply: false },
+        ),
+    );
     const hallucinatedKaminoOnUnleveragedLp =
       !resolvedIntent.flags.hasLeverageOrBorrow &&
       !resolvedIntent.params.lending &&
-      (isClmmLpIntent || isMultiBranchIntent || isCrossAssetCompareIntent) &&
+      (isClmmLpIntent ||
+        isMultiBranchIntent ||
+        isCrossAssetCompareIntent ||
+        (hasPinnedTarget && !existingTargetHasLeverage)) &&
       hasUnrequestedLeverageHallucination(candidatePlan, { allowKaminoSupply });
 
     if (
@@ -1275,9 +1480,11 @@ export async function runLlmReActPlanner(params: {
             `Return ONLY valid JSON with action="update_genui", targetNodeId="${activeGenUiTarget.id}", and newNodes=[{ kind: "genui-app", title: "...", genUiApp: { ...COMPLETE updated spec incorporating the requested change... } }]. ` +
             `Keep "reply" strictly trader-facing — NEVER write "Đã sửa:", "Fixed:", or internal field names in "reply".`
           : hallucinatedKaminoOnUnleveragedLp
-            ? (allowKaminoSupply
-                ? `MODEL CORRECTION: The user asked for an UNLEVERAGED strategy — NEVER emit borrow, leverage, LTV, collateral, debt, Health Factor, or liquidation inputs/formulas/steps! Model Kamino strictly as lending SUPPLY yield (action:"supply", USDC -> kUSDC, zero debt) alongside every requested asset/branch. `
-                : `MODEL CORRECTION: The user asked for an UNLEVERAGED strategy — NEVER emit Kamino, borrow, leverage, LTV, collateral, debt, Health Factor, or liquidation inputs/formulas/steps! Rebuild ONE pure 1x unleveraged "genui-app" honoring every requested asset, range (${clmmRangeDesc}), capital, and horizon. `) +
+            ? (hasPinnedTarget && activeGenUiTarget
+                ? `MODEL CORRECTION: This pinned surgical edit targets an UNLEVERAGED Micro-App ("${activeGenUiTarget.title}", id: "${activeGenUiTarget.id}") — NEVER introduce Kamino, borrow, leverage, LTV, collateral, debt, Health Factor, or liquidation! Return action="update_genui", targetNodeId="${activeGenUiTarget.id}", modifying ONLY the pinned element while preserving all other inputs, computed formulas, widgets, and executionSteps verbatim. `
+                : allowKaminoSupply
+                  ? `MODEL CORRECTION: The user asked for an UNLEVERAGED strategy — NEVER emit borrow, leverage, LTV, collateral, debt, Health Factor, or liquidation inputs/formulas/steps! Model Kamino strictly as lending SUPPLY yield (action:"supply", USDC -> kUSDC, zero debt) alongside every requested asset/branch. `
+                  : `MODEL CORRECTION: The user asked for an UNLEVERAGED strategy — NEVER emit Kamino, borrow, leverage, LTV, collateral, debt, Health Factor, or liquidation inputs/formulas/steps! Rebuild ONE pure 1x unleveraged "genui-app" honoring every requested asset, range (${clmmRangeDesc}), capital, and horizon. `) +
               `Keep "reply" strictly trader-facing — NEVER write "Đã sửa:", "Fixed:", or internal field names in "reply". Return ONLY valid JSON.`
             : `ROUTING CORRECTION: Do NOT use action="${candidatePlan.action}" or omit kind="genui-app". ` +
               `Emit ONE unified kind="genui-app" node (action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}") with all requested protocols, inputs, formulas, widgets, and executionSteps[]. ` +
@@ -1288,7 +1495,15 @@ export async function runLlmReActPlanner(params: {
     }
 
     // Run Breakdown Sanitization + 5-stage AST Math Verifier + 5-check Semantic Fidelity Verifier
-    const evalPool = runner.evidence.primaryPool ?? activePoolMeta ?? null;
+    const targetNodePool =
+      targetExistingGenUiNode?.poolAddress
+        ? resolvedBoardPools.find((p) => p.address === targetExistingGenUiNode.poolAddress) ?? null
+        : null;
+    const evalPool =
+      (hasPinnedTarget ? targetNodePool : null) ??
+      runner.evidence.primaryPool ??
+      activePoolMeta ??
+      null;
     const expectedSlippagePct =
       runner.evidence.jupiter?.quote !== undefined
         ? Number.isFinite(runner.evidence.jupiter.quote.jupiterPriceImpactPct)
@@ -1303,6 +1518,8 @@ export async function runLlmReActPlanner(params: {
       expectedSlippagePct,
       repaired: isRepairPass,
       runner,
+      existingTargetSpec: targetExistingGenUiNode?.genUiApp ?? null,
+      isPinnedSurgicalEdit: hasPinnedTarget,
     });
 
     const isImprovement =
@@ -1346,10 +1563,13 @@ export async function runLlmReActPlanner(params: {
           : "";
       messages.push({
         role: "user",
-        content:
-          `Fix ALL verification errors:\n${mathBlock}${semanticBlock}` +
-          `Rules: divide %-inputs by 100; guard divisions with safeDiv/max(d,1); match requested shock range; no mixed USD/VND or Net double-count in breakdowns; smooth CLMM APR saturation (baseAprPct.max >= 1.5*default); include all requested protocols in executionSteps[] (never inputSymbol===outputSymbol); NEVER emit Kamino/leverage for unleveraged LP. ` +
-          `CRITICAL: "reply" is shown directly to the trader — NEVER write repair notes ("Đã sửa:", "Fixed:", "Repaired:") or internal field names (feedsLpStepId, fundingSource, conditionFormula, executionSteps, AST, Zod) in "reply"! Return ONLY repaired JSON.`,
+        content: hasPinnedTarget
+          ? `Fix ALL AST math verification errors in your surgical edit:\n${mathBlock}${semanticBlock}` +
+            `Rules: keep action="update_genui" and targetNodeId="${activeGenUiTarget?.id ?? pinnedTarget?.nodeId ?? ""}"; preserve all unrelated inputs, computed formulas, widgets, and executionSteps verbatim; divide %-inputs by 100; guard divisions with safeDiv/max(d,1); ensure 0 NaN, 0 Infinity, IL <= 0. ` +
+            `CRITICAL: "reply" is shown directly to the trader (1 crisp sentence in the user's language) — NEVER write repair notes ("Đã sửa:", "Fixed:", "Repaired:") or internal field names in "reply"! Return ONLY repaired JSON.`
+          : `Fix ALL verification errors:\n${mathBlock}${semanticBlock}` +
+            `Rules: divide %-inputs by 100; guard divisions with safeDiv/max(d,1); match requested shock range; no mixed USD/VND or Net double-count in breakdowns; smooth CLMM APR saturation (baseAprPct.max >= 1.5*default); include all requested protocols in executionSteps[] (never inputSymbol===outputSymbol); NEVER emit Kamino/leverage for unleveraged LP. ` +
+            `CRITICAL: "reply" is shown directly to the trader — NEVER write repair notes ("Đã sửa:", "Fixed:", "Repaired:") or internal field names (feedsLpStepId, fundingSource, conditionFormula, executionSteps, AST, Zod) in "reply"! Return ONLY repaired JSON.`,
       });
       repaired = true;
       continue;

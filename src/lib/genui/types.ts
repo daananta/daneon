@@ -32,6 +32,20 @@ export interface LlmUsageTelemetry {
   model: string;
 }
 
+export interface PinnedElementContext {
+  nodeId: string;
+  targetId: string;
+  kind: string;
+  label: string;
+  widgetIndex?: number;
+  itemIndex?: number;
+  inputKey?: string;
+  stepId?: string;
+  formula?: string;
+  currentValueText?: string;
+  contextSnippet?: string;
+}
+
 export interface AgentGenUiRequest {
   prompt: string;
   currentGraph: WhiteboardGraphState;
@@ -43,6 +57,7 @@ export interface AgentGenUiRequest {
   walletAddress?: string | null;
   demoPortfolio?: SolanaWalletPortfolio | null;
   forceLlmRetry?: boolean;
+  pinnedTarget?: PinnedElementContext | null;
   onTrace?: (step: AgentToolStep) => void;
 }
 

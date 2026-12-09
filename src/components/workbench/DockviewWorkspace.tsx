@@ -29,12 +29,15 @@ import type {
 } from "@/whiteboard/types";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import { useLanguage } from "@/lib/i18n";
+import type { GenUiAppSpec } from "@/lib/genui-engine";
+import type { PinnedGenUiTarget } from "@/lib/genui/element-patch";
 import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
 import { PanelState } from "@/components/ui/PanelState";
 import { TerminalHeaderStrip } from "@/components/terminal/TerminalHeaderStrip";
 import { TerminalRightStats } from "@/components/terminal/TerminalRightStats";
 import { TerminalBottomTabs } from "@/components/terminal/TerminalBottomTabs";
 import { PanelRenderer } from "@/panels/PanelRenderer";
+import { GenUiPanel } from "@/panels/genui/GenUiPanel";
 import { NewTabPanel } from "@/panels/new-tab/NewTabPanel";
 import { PortfolioPanel } from "@/panels/portfolio/PortfolioPanel";
 import type { LivePriceTickEvent } from "@/components/terminal/TradingViewChart";
@@ -222,6 +225,12 @@ export interface DockviewWorkspaceProps {
   onRemoveNode: (nodeId: string) => void;
   onBranchNode: (nodeId: string) => void;
   onEvolveGenUi: (nodeId: string) => void;
+  onPatchGenUiSpec?: (nodeId: string, nextSpec: GenUiAppSpec) => void;
+  onSubmitPinnedEdit?: (
+    nodeId: string,
+    target: PinnedGenUiTarget,
+    comment: string
+  ) => void;
   onRunPrompt: (prompt: string) => void;
   onSelectNode: (nodeId: string | null) => void;
   walletAddress?: string | null;
@@ -680,6 +689,8 @@ export function DockviewWorkspace({
   onRemoveNode,
   onBranchNode,
   onEvolveGenUi,
+  onPatchGenUiSpec,
+  onSubmitPinnedEdit,
   onRunPrompt,
   onSelectNode,
   walletAddress,
@@ -2167,6 +2178,60 @@ export function DockviewWorkspace({
         return (
           <div className="h-full w-full p-3">
             <PanelState status="loading" />
+          </div>
+        );
+      }
+
+      if (node.kind === "genui-app") {
+        return (
+          <div className="h-full w-full overflow-hidden bg-surface-1">
+            <GenUiPanel
+              node={node}
+              title={node.title}
+              spec={node.genUiApp}
+              values={node.genUiValues ?? {}}
+              pool={resolvedPool}
+              mode="dock"
+              onChangeValue={(key, value) =>
+                onUpdateNode(node.id, (prev) => ({
+                  ...prev,
+                  genUiValues: {
+                    ...(prev.genUiValues ?? {}),
+                    [key]: value,
+                  },
+                }))
+              }
+              onResetValues={() =>
+                onUpdateNode(node.id, (prev) => ({
+                  ...prev,
+                  genUiValues: {},
+                }))
+              }
+              onEvolveGenUi={() => onEvolveGenUi(node.id)}
+              onOpenExecutionFlow={
+                onOpenExecutionFlowForNode
+                  ? () => onOpenExecutionFlowForNode(node.id)
+                  : undefined
+              }
+              onApplyAmountToSwap={onApplyAmountToSwap}
+              onRunPrompt={onRunPrompt}
+              onOpenPortfolio={onOpenPortfolioTab}
+              walletAddress={walletAddress}
+              walletProvider={walletProvider}
+              onOpenWalletConnect={onOpenWalletConnect}
+              isAiRunning={aiRunning}
+              onPatchGenUiSpec={
+                onPatchGenUiSpec
+                  ? (nextSpec) => onPatchGenUiSpec(node.id, nextSpec)
+                  : undefined
+              }
+              onSubmitPinnedEdit={
+                onSubmitPinnedEdit
+                  ? (target, comment) =>
+                      onSubmitPinnedEdit(node.id, target, comment)
+                  : undefined
+              }
+            />
           </div>
         );
       }
