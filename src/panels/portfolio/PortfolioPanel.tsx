@@ -1,12 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { VersionedTransaction } from "@solana/web3.js";
 import {
   ArrowRight,
   BarChart2,
   Download,
   ExternalLink,
   Loader2,
+  ShieldCheck,
   Wallet,
   X,
 } from "lucide-react";
@@ -34,11 +36,13 @@ import {
   PORTFOLIO_USDC_MINT,
   buildDemoPortfolioAnalytics,
   buildLivePortfolioAnalytics,
+  isSyntheticDemoDefiMint,
   type PortfolioPositionRow,
 } from "@/lib/portfolio-analytics";
 import {
   buildWalletSurgeryPrompt,
   shortenSolanaAddress,
+  type SolanaInjectedProvider,
   type SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
 import { computeStrategyRunLiveStatus } from "@/lib/strategy-runs";
@@ -50,6 +54,7 @@ export interface PortfolioPanelProps {
   walletAddress: string | null;
   walletName?: string | null;
   walletMode?: "connected" | "watch" | null;
+  walletProvider?: SolanaInjectedProvider | null;
   walletPortfolio: SolanaWalletPortfolio | null;
   onOpenWalletConnect: () => void;
   onOpenPoolChart: (poolAddress: string, symbol: string) => void;
@@ -188,11 +193,25 @@ function formatLiveOrderStatus(
   return isVi ? "Đang xác nhận" : "Confirming";
 }
 
+const JUPITER_V6_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+const LIVE_CONFIRM_MAX_ATTEMPTS = 15;
+const LIVE_CONFIRM_POLL_INTERVAL_MS = 2_000;
+const HIGH_PRICE_IMPACT_CONFIRM_PCT = 3;
+
+function createLivePortfolioTradeMeta(): { id: string; timestamp: string } {
+  const now = Date.now();
+  return {
+    id: `live_portfolio_sell_${now.toString(36)}`,
+    timestamp: new Date(now).toISOString(),
+  };
+}
+
 export function PortfolioPanel({
   pools,
   walletAddress,
   walletName,
   walletMode = null,
+  walletProvider = null,
   walletPortfolio,
   onOpenWalletConnect,
   onOpenPoolChart,
@@ -209,6 +228,8 @@ export function PortfolioPanel({
   const closeStrategyRun = useWorkbenchStore((s) => s.closeStrategyRun);
   const removeStrategyRun = useWorkbenchStore((s) => s.removeStrategyRun);
   const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
+  const recordLiveTrade = useWorkbenchStore((s) => s.recordLiveTrade);
+  const requestWalletRefresh = useWorkbenchStore((s) => s.requestWalletRefresh);
 
   const [manualSourceOverride, setManualSourceOverride] = useState<{
     mode: "demo" | "live";
@@ -216,6 +237,8 @@ export function PortfolioPanel({
     hasWallet: boolean;
   } | null>(null);
   const [sellingMint, setSellingMint] = useState<string | null>(null);
+  const [rebalancingLive, setRebalancingLive] = useState(false);
+  const [showLiveRebalanceBar, setShowLiveRebalanceBar] = useState(false);
   const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null);
 
   // Derive Portfolio source directly from global Topbar mode & wallet state, with manual tab toggle override
@@ -386,7 +409,7 @@ export function PortfolioPanel({
     const seen = new Set<string>();
     const list: Array<{ mint: string; poolAddress?: string }> = [];
     for (const pos of Object.values(paperWallet.positions)) {
-      if (pos.mint && !seen.has(pos.mint)) {
+      if (pos.mint && !isSyntheticDemoDefiMint(pos.mint) && !seen.has(pos.mint)) {
         seen.add(pos.mint);
         const safePool = sanitizePositionPoolAddress(
           pos.mint,
@@ -452,12 +475,550 @@ export function PortfolioPanel({
   }, [sourceMode, walletPortfolio, paperWallet, livePricesByMint, poolAddressByMint]);
 
   const isWatchOnlyWallet = Boolean(walletAddress && walletMode === "watch");
+  const canSignLiveWallet = Boolean(
+    sourceMode === "live" &&
+      walletAddress &&
+      !isWatchOnlyWallet &&
+      walletProvider?.signAndSendTransaction
+  );
+
+  // Computes concrete overweight volatile legs to trim into USDC during a 1-click Live Rebalance
+  const liveRebalanceLegs = useMemo(() => {
+    if (!canSignLiveWallet) return [];
+    const legs: Array<{
+      row: PortfolioPositionRow;
+      trimFraction: number;
+      trimAmount: number;
+      trimUsd: number;
+    }> = [];
+    for (const row of snapshot.rows) {
+      if (
+        row.mint === PORTFOLIO_USDC_MINT ||
+        row.group === "stable" ||
+        row.group === "rwa" ||
+        row.valueUsd < 5
+      ) {
+        continue;
+      }
+      // Trim 25% of overweight risky positions (leaving a 0.05 SOL gas reserve if native SOL)
+      let trimAmount = row.amount * 0.25;
+      if (row.mint === PORTFOLIO_SOL_MINT) {
+        trimAmount = Math.max(0, Math.min(trimAmount, row.amount - 0.05));
+      }
+      const trimUsd = row.amount > 0 ? (trimAmount / row.amount) * row.valueUsd : 0;
+      if (trimAmount > 0 && trimUsd >= 2) {
+        legs.push({
+          row,
+          trimFraction: 0.25,
+          trimAmount,
+          trimUsd,
+        });
+      }
+      if (legs.length >= 3) break;
+    }
+    return legs;
+  }, [canSignLiveWallet, snapshot.rows]);
+
+  const executeLiveJupiterSell = async (
+    row: PortfolioPositionRow,
+    sellAmountUi: number
+  ): Promise<{
+    ok: boolean;
+    confirmed?: boolean;
+    submitted?: boolean;
+    cancelled?: boolean;
+    signature?: string;
+    usdcOutUi?: number;
+    error?: string;
+  }> => {
+    if (!walletAddress || !walletProvider?.signAndSendTransaction) {
+      return {
+        ok: false,
+        confirmed: false,
+        error: t("Chưa kết nối ví Solana để ký", "Connect a Solana wallet to sign"),
+      };
+    }
+
+    // Resolve authoritative token decimals (known registry -> on-chain holding decimals -> /api/solana-intel)
+    let decimals: number | null =
+      KNOWN_MINT_DECIMALS[row.mint] !== undefined
+        ? KNOWN_MINT_DECIMALS[row.mint]
+        : Number.isInteger(row.decimals) && row.decimals >= 0 && row.decimals <= 18
+          ? row.decimals
+          : null;
+    if (decimals === null) {
+      try {
+        const intelRes = await fetch(
+          `/api/solana-intel?mint=${encodeURIComponent(row.mint)}`
+        );
+        if (intelRes.ok) {
+          const intelJson = (await intelRes.json().catch(() => ({}))) as {
+            onChain?: { decimals?: number | null } | null;
+          };
+          const fetchedDec = intelJson.onChain?.decimals;
+          if (
+            typeof fetchedDec === "number" &&
+            Number.isInteger(fetchedDec) &&
+            fetchedDec >= 0 &&
+            fetchedDec <= 18
+          ) {
+            decimals = fetchedDec;
+          }
+        }
+      } catch {
+        // Fall through to explicit error guard below
+      }
+    }
+    if (decimals === null) {
+      return {
+        ok: false,
+        confirmed: false,
+        error: t(
+          `Không xác định được số thập phân (decimals) của ${row.symbol} — đã chặn ký để bảo vệ ví`,
+          `Unable to resolve authoritative token decimals for ${row.symbol} — signing blocked`
+        ),
+      };
+    }
+
+    const safeAmountUi =
+      row.mint === PORTFOLIO_SOL_MINT
+        ? Math.max(0, Math.min(sellAmountUi, row.amount - 0.02))
+        : Math.min(sellAmountUi, row.amount);
+    const amountRaw = uiAmountToRawString(safeAmountUi, decimals);
+    if (!amountRaw || amountRaw === "0") {
+      return {
+        ok: false,
+        confirmed: false,
+        error: t(
+          "Số lượng khả dụng quá nhỏ (cần giữ lại SOL làm phí gas)",
+          "Available quantity too small (keep SOL reserve for gas)"
+        ),
+      };
+    }
+
+    const slippageBps = 75;
+
+    // MEDIUM-2: Fetch live Jupiter quote FIRST for exact output preview, high-impact gate, & TOCTOU drift protection
+    const quoteParams = new URLSearchParams({
+      inputMint: row.mint,
+      outputMint: PORTFOLIO_USDC_MINT,
+      amountRaw,
+      slippageBps: String(slippageBps),
+      inputDecimals: String(decimals),
+      outputDecimals: "6",
+    });
+    const quoteRes = await fetch(`/api/jupiter-quote?${quoteParams.toString()}`);
+    const quoteJson = (await quoteRes.json().catch(() => ({}))) as {
+      quote?: {
+        outAmount?: string;
+        outAmountUi?: number | null;
+        priceImpactPct?: number;
+        dexLabels?: string[];
+        routePlan?: Array<{ dexLabel?: string }>;
+      } | null;
+      error?: string;
+    };
+    const liveQuote = quoteJson.quote;
+    const quoteOutAmountRaw =
+      typeof liveQuote?.outAmount === "string" && /^\d+$/.test(liveQuote.outAmount)
+        ? liveQuote.outAmount
+        : undefined;
+    if (!quoteRes.ok || !quoteOutAmountRaw || BigInt(quoteOutAmountRaw) <= BigInt(0)) {
+      return {
+        ok: false,
+        confirmed: false,
+        error:
+          quoteJson.error ||
+          t(
+            `Không lấy được báo giá Jupiter trực tiếp cho ${row.symbol}`,
+            `Unable to fetch live Jupiter quote for ${row.symbol}`
+          ),
+      };
+    }
+
+    const quoteOutUsdcUi =
+      typeof liveQuote?.outAmountUi === "number" &&
+      Number.isFinite(liveQuote.outAmountUi) &&
+      liveQuote.outAmountUi > 0
+        ? liveQuote.outAmountUi
+        : rawAmountToUi(quoteOutAmountRaw, 6);
+    const quoteImpactPct =
+      typeof liveQuote?.priceImpactPct === "number" &&
+      Number.isFinite(liveQuote.priceImpactPct)
+        ? liveQuote.priceImpactPct
+        : 0;
+    const quoteRouteLabels =
+      Array.isArray(liveQuote?.dexLabels) && liveQuote.dexLabels.length > 0
+        ? liveQuote.dexLabels
+        : Array.isArray(liveQuote?.routePlan)
+          ? liveQuote.routePlan
+              .map((hop) => hop?.dexLabel?.trim())
+              .filter((lbl): lbl is string => Boolean(lbl))
+          : [];
+
+    let highImpactConfirmed = false;
+    if (quoteImpactPct > HIGH_PRICE_IMPACT_CONFIRM_PCT) {
+      const routeLine =
+        quoteRouteLabels.length > 0
+          ? `\n${t("Tuyến", "Route")}: ${quoteRouteLabels.slice(0, 3).join(" → ")}`
+          : "";
+      const confirmPrompt = isVi
+        ? `⚠ Cảnh báo trượt giá cao (${quoteImpactPct.toFixed(2)}%)\n\nBán: ${formatQtyAdaptive(safeAmountUi)} ${row.symbol}\nƯớc tính nhận: ~${formatUsdExact(quoteOutUsdcUi)} USDC${routeLine}\n\nBạn có chắc chắn muốn tiếp tục ký giao dịch trên Solana Mainnet?`
+        : `⚠ High Price Impact Warning (${quoteImpactPct.toFixed(2)}%)\n\nSell: ${formatQtyAdaptive(safeAmountUi)} ${row.symbol}\nEstimated Output: ~${formatUsdExact(quoteOutUsdcUi)} USDC${routeLine}\n\nProceed to sign this transaction on Solana Mainnet?`;
+      if (typeof window !== "undefined" && !window.confirm(confirmPrompt)) {
+        return {
+          ok: false,
+          confirmed: false,
+          cancelled: true,
+          error: t(
+            `Đã hủy bán ${row.symbol} do trượt giá cao (${quoteImpactPct.toFixed(2)}%)`,
+            `Cancelled ${row.symbol} sell due to high price impact (${quoteImpactPct.toFixed(2)}%)`
+          ),
+        };
+      }
+      highImpactConfirmed = true;
+    }
+
+    const res = await fetch("/api/jupiter-swap", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        inputMint: row.mint,
+        outputMint: PORTFOLIO_USDC_MINT,
+        amountRaw,
+        slippageBps,
+        userPublicKey: walletAddress,
+        outputSymbol: "USDC",
+        expectedOutAmountRaw: quoteOutAmountRaw,
+      }),
+    });
+    const data = (await res.json()) as {
+      swapTransaction?: string;
+      lastValidBlockHeight?: number | null;
+      outAmount?: string;
+      priceImpactPct?: number;
+      routeLabels?: string[];
+      simulation?: {
+        slot?: number | null;
+        unitsConsumed?: number | null;
+      } | null;
+      error?: string;
+    };
+    if (!res.ok || !data.swapTransaction) {
+      return {
+        ok: false,
+        confirmed: false,
+        error: data.error || `Jupiter swap builder returned HTTP ${res.status}`,
+      };
+    }
+
+    // Secondary high-impact gate if swap builder impact jumped above 3% after quote
+    const swapImpactPct =
+      typeof data.priceImpactPct === "number" && Number.isFinite(data.priceImpactPct)
+        ? data.priceImpactPct
+        : quoteImpactPct;
+    const swapOutUsdcUi =
+      typeof data.outAmount === "string" && /^\d+$/.test(data.outAmount)
+        ? rawAmountToUi(data.outAmount, 6)
+        : quoteOutUsdcUi;
+    if (!highImpactConfirmed && swapImpactPct > HIGH_PRICE_IMPACT_CONFIRM_PCT) {
+      const confirmPrompt = isVi
+        ? `⚠ Trượt giá thực tế tăng lên ${swapImpactPct.toFixed(2)}%\n\nBán: ${formatQtyAdaptive(safeAmountUi)} ${row.symbol}\nƯớc tính nhận: ~${formatUsdExact(swapOutUsdcUi)} USDC\n\nTiếp tục ký trên ví thật?`
+        : `⚠ Live Price Impact Increased to ${swapImpactPct.toFixed(2)}%\n\nSell: ${formatQtyAdaptive(safeAmountUi)} ${row.symbol}\nEstimated Output: ~${formatUsdExact(swapOutUsdcUi)} USDC\n\nProceed to sign in wallet?`;
+      if (typeof window !== "undefined" && !window.confirm(confirmPrompt)) {
+        return {
+          ok: false,
+          confirmed: false,
+          cancelled: true,
+          error: t(
+            `Đã hủy bán ${row.symbol} do trượt giá cao (${swapImpactPct.toFixed(2)}%)`,
+            `Cancelled ${row.symbol} sell due to high price impact (${swapImpactPct.toFixed(2)}%)`
+          ),
+        };
+      }
+    }
+
+    // Client-side TOCTOU quote drift verification in addition to server-side check
+    if (
+      typeof data.outAmount === "string" &&
+      /^\d+$/.test(data.outAmount) &&
+      BigInt(data.outAmount) > BigInt(0)
+    ) {
+      const expectedBig = BigInt(quoteOutAmountRaw);
+      const liveBig = BigInt(data.outAmount);
+      const maxDriftBps = slippageBps + 50;
+      if (
+        liveBig < expectedBig &&
+        (expectedBig - liveBig) * BigInt(10_000) > expectedBig * BigInt(maxDriftBps)
+      ) {
+        return {
+          ok: false,
+          confirmed: false,
+          error: t(
+            `Báo giá thực tế cho ${row.symbol} vừa trượt vượt ngưỡng cho phép — đã chặn ký để bảo vệ ví`,
+            `Live Jupiter output for ${row.symbol} drifted beyond tolerance — signing blocked`
+          ),
+        };
+      }
+    }
+
+    const binStr = atob(data.swapTransaction);
+    const txBytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i += 1) {
+      txBytes[i] = binStr.charCodeAt(i);
+    }
+    const versionedTx = VersionedTransaction.deserialize(txBytes);
+    const signed = await walletProvider.signAndSendTransaction(versionedTx);
+    const signature =
+      typeof signed === "string"
+        ? signed
+        : signed && typeof signed === "object" && "signature" in signed
+          ? String(signed.signature)
+          : "";
+    if (!signature) {
+      return {
+        ok: false,
+        confirmed: false,
+        error: t("Ví không trả về chữ ký giao dịch", "Wallet did not return signature"),
+      };
+    }
+
+    let confirmationStatus:
+      | "finalized"
+      | "confirmed"
+      | "processed"
+      | "submitted"
+      | "failed" = "submitted";
+    let expiredOnChain = false;
+    let confirmedSlot: number | null = data.simulation?.slot ?? null;
+
+    for (let attempt = 0; attempt < LIVE_CONFIRM_MAX_ATTEMPTS; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, LIVE_CONFIRM_POLL_INTERVAL_MS));
+      try {
+        const confirmParams = new URLSearchParams({ signature });
+        if (
+          typeof data.lastValidBlockHeight === "number" &&
+          Number.isFinite(data.lastValidBlockHeight) &&
+          data.lastValidBlockHeight > 0
+        ) {
+          confirmParams.set(
+            "lastValidBlockHeight",
+            String(Math.floor(data.lastValidBlockHeight))
+          );
+        }
+        const confRes = await fetch(
+          `/api/solana-confirm?${confirmParams.toString()}`
+        );
+        if (!confRes.ok) continue;
+        const confJson = (await confRes.json()) as {
+          status?:
+            | "finalized"
+            | "confirmed"
+            | "processed"
+            | "failed"
+            | "expired"
+            | "pending";
+          slot?: number | null;
+        };
+        if (typeof confJson.slot === "number") confirmedSlot = confJson.slot;
+        if (confJson.status === "finalized" || confJson.status === "confirmed") {
+          confirmationStatus = confJson.status;
+          break;
+        }
+        if (confJson.status === "processed") confirmationStatus = "processed";
+        if (confJson.status === "expired") {
+          confirmationStatus = "failed";
+          expiredOnChain = true;
+          break;
+        }
+        if (confJson.status === "failed") {
+          confirmationStatus = "failed";
+          break;
+        }
+      } catch {
+        // Continue polling
+      }
+    }
+
+    const usdcOutUi = data.outAmount ? rawAmountToUi(data.outAmount, 6) : quoteOutUsdcUi;
+    const tradeMeta = createLivePortfolioTradeMeta();
+    recordLiveTrade({
+      id: tradeMeta.id,
+      walletAddress,
+      side: "sell",
+      mint: row.mint,
+      symbol: row.symbol,
+      inAmountUi: Number(safeAmountUi.toFixed(6)),
+      inSymbol: row.symbol,
+      outAmountUi: Number(usdcOutUi.toFixed(4)),
+      outSymbol: "USDC",
+      notionalUsd: Number((usdcOutUi || row.valueUsd).toFixed(2)),
+      priceImpactPct: swapImpactPct,
+      routeLabels:
+        Array.isArray(data.routeLabels) && data.routeLabels.length > 0
+          ? data.routeLabels
+          : quoteRouteLabels.length > 0
+            ? quoteRouteLabels
+            : ["Jupiter v6"],
+      signature,
+      mainnetSlot: confirmedSlot,
+      unitsConsumed: data.simulation?.unitsConsumed ?? null,
+      confirmationStatus,
+      timestamp: tradeMeta.timestamp,
+    });
+    requestWalletRefresh();
+
+    if (confirmationStatus === "failed") {
+      return {
+        ok: false,
+        confirmed: false,
+        signature,
+        error: expiredOnChain
+          ? t(
+              "Blockhash giao dịch đã hết hạn trước khi được xác nhận trên Solana Mainnet",
+              "Transaction blockhash expired before confirmation on Solana Mainnet"
+            )
+          : t(
+              "Giao dịch bị revert trên Solana Mainnet",
+              "Transaction reverted on Solana Mainnet"
+            ),
+      };
+    }
+
+    if (confirmationStatus !== "confirmed" && confirmationStatus !== "finalized") {
+      return {
+        ok: false,
+        confirmed: false,
+        submitted: true,
+        signature,
+        usdcOutUi,
+        error: t(
+          "Đã gửi TX (chờ xác nhận Mainnet) — hãy kiểm tra trạng thái trên Solscan trước khi thao tác tiếp",
+          "TX Submitted (awaiting finality) — verify status on Solscan before continuing"
+        ),
+      };
+    }
+
+    return { ok: true, confirmed: true, signature, usdcOutUi };
+  };
+
+  const handleQuickLiveSell = async (row: PortfolioPositionRow) => {
+    if (!canSignLiveWallet || sellingMint) return;
+    setSellingMint(row.mint);
+    try {
+      const result = await executeLiveJupiterSell(row, row.amount);
+      if (result.submitted) {
+        toast.warning(
+          t(
+            `Đã gửi TX bán ${row.symbol} (chờ xác nhận Mainnet)`,
+            `${row.symbol} sell TX Submitted (awaiting finality)`
+          ),
+          {
+            description: result.signature
+              ? `TX: ${result.signature.slice(0, 8)}…${result.signature.slice(-6)} · ${t("Kiểm tra Solscan trước khi bán lại", "Check Solscan before retrying")}`
+              : result.error,
+          }
+        );
+        return;
+      }
+      if (result.cancelled) {
+        toast.info(result.error || t("Đã hủy giao dịch", "Transaction cancelled"));
+        return;
+      }
+      if (!result.ok || !result.confirmed) {
+        throw new Error(result.error || "Live sell failed");
+      }
+      toast.success(
+        t(
+          `Đã xác nhận bán ${row.symbol} trên Mainnet (+${formatUsdExact(result.usdcOutUi ?? 0)} USDC)`,
+          `Confirmed ${row.symbol} sell on Mainnet (+${formatUsdExact(result.usdcOutUi ?? 0)} USDC)`
+        ),
+        {
+          description: result.signature
+            ? `TX: ${result.signature.slice(0, 8)}…${result.signature.slice(-6)}`
+            : undefined,
+        }
+      );
+    } catch (err) {
+      toast.error(
+        t(`Bán ${row.symbol} trên ví thật thất bại`, `Mainnet ${row.symbol} sell failed`),
+        { description: err instanceof Error ? err.message : undefined }
+      );
+    } finally {
+      setSellingMint(null);
+    }
+  };
+
+  const handleExecuteLiveRebalance = async () => {
+    if (!canSignLiveWallet || rebalancingLive || liveRebalanceLegs.length === 0) return;
+    setRebalancingLive(true);
+    let succeeded = 0;
+    let haltedOnPending = false;
+    try {
+      for (const leg of liveRebalanceLegs) {
+        const res = await executeLiveJupiterSell(leg.row, leg.trimAmount);
+        if (res.submitted) {
+          haltedOnPending = true;
+          toast.warning(
+            t(
+              `Đã gửi TX ${leg.row.symbol} (chờ xác nhận Mainnet) — dừng các lệnh tái cân bằng tiếp theo`,
+              `${leg.row.symbol} TX Submitted (awaiting finality) — halted remaining rebalance legs`
+            ),
+            {
+              description: res.signature
+                ? `TX: ${res.signature.slice(0, 8)}…${res.signature.slice(-6)}`
+                : res.error,
+            }
+          );
+          break;
+        }
+        if (res.cancelled) {
+          toast.info(
+            res.error ||
+              t(
+                `Đã dừng tái cân bằng tại ${leg.row.symbol}`,
+                `Rebalance stopped at ${leg.row.symbol}`
+              )
+          );
+          break;
+        }
+        if (!res.ok || !res.confirmed) {
+          toast.error(
+            t(
+              `Dừng tái cân bằng tại ${leg.row.symbol}`,
+              `Rebalance halted on ${leg.row.symbol}`
+            ),
+            { description: res.error }
+          );
+          break;
+        }
+        succeeded += 1;
+      }
+      if (succeeded > 0 && !haltedOnPending) {
+        toast.success(
+          t(
+            `Đã xác nhận tái cân bằng ${succeeded}/${liveRebalanceLegs.length} lệnh trên Solana Mainnet`,
+            `Confirmed ${succeeded}/${liveRebalanceLegs.length} rebalance legs on Solana Mainnet`
+          )
+        );
+        if (succeeded === liveRebalanceLegs.length) {
+          setShowLiveRebalanceBar(false);
+        }
+      }
+    } finally {
+      setRebalancingLive(false);
+    }
+  };
 
   const handleRunAiSurgery = () => {
     if (sourceMode === "live" && isWatchOnlyWallet) {
       return;
     }
     if (sourceMode === "live" && walletAddress) {
+      if (canSignLiveWallet && liveRebalanceLegs.length > 0 && !showLiveRebalanceBar) {
+        setShowLiveRebalanceBar(true);
+        return;
+      }
       const prompt = buildWalletSurgeryPrompt(
         walletAddress,
         walletName || shortenSolanaAddress(walletAddress),
@@ -511,6 +1072,9 @@ export function PortfolioPanel({
         outAmount?: string | null;
         priceImpactPct?: number | null;
         routeLabels?: string[];
+        programsInvoked?: string[];
+        programIdsInvoked?: string[];
+        targetProgramInvoked?: boolean;
         slot?: number | null;
         unitsConsumed?: number | null;
         errSummary?: string | null;
@@ -524,7 +1088,13 @@ export function PortfolioPanel({
       }
 
       // Accept strictly passing Mainnet simulations; only allow public-dry-run signer-balance fallback
-      // on non-SOL/non-USDC altcoins when the read-only vault lacks that specific token ATA/balance.
+      // on non-SOL/non-USDC altcoins when Jupiter v6 program invocation was verified in BPF logs.
+      const jupiterProgramInvoked =
+        data.targetProgramInvoked === true ||
+        (Array.isArray(data.programIdsInvoked) &&
+          data.programIdsInvoked.includes(JUPITER_V6_PROGRAM_ID)) ||
+        (Array.isArray(data.programsInvoked) &&
+          data.programsInvoked.some((p) => /Jupiter|JUP6Lkb/i.test(p)));
       const accepted =
         Boolean(data.outAmount && /^\d+$/.test(data.outAmount) && Number(data.outAmount) > 0) &&
         (Boolean(data.ok) ||
@@ -532,6 +1102,7 @@ export function PortfolioPanel({
             row.mint !== PORTFOLIO_USDC_MINT &&
             data.simulationMode === "public-dry-run" &&
             data.signerBalanceLimited === true &&
+            jupiterProgramInvoked &&
             typeof data.slot === "number"));
 
       if (!accepted || !data.outAmount) {
@@ -734,6 +1305,28 @@ export function PortfolioPanel({
               )}
             </button>
           </div>
+
+          {/* Explicit 3-State Mode Badge */}
+          <span
+            data-testid="portfolio-mode-badge"
+            className={`hidden items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-medium @[560px]:inline-flex ${
+              sourceMode === "demo"
+                ? "border-zinc-700 bg-surface-2 text-zinc-300"
+                : isWatchOnlyWallet
+                  ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                  : walletAddress && walletProvider?.signAndSendTransaction
+                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                    : "border-zinc-700 bg-surface-2 text-zinc-400"
+            }`}
+          >
+            {sourceMode === "demo"
+              ? t("Demo (Mô phỏng trên CPI thật)", "Demo (Real CPI Simulation)")
+              : isWatchOnlyWallet
+                ? t("Theo dõi (Chỉ xem)", "Watch-Only")
+                : walletAddress && walletProvider?.signAndSendTransaction
+                  ? t("Ví thật (Mainnet)", "Live Wallet (Mainnet)")
+                  : t("Chưa gắn ví", "Disconnected")}
+          </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -756,6 +1349,64 @@ export function PortfolioPanel({
           </button>
         </div>
       </div>
+
+      {/* Inline Live Mainnet Rebalance Confirmation Strip (only for connected real wallet) */}
+      {showLiveRebalanceBar && canSignLiveWallet && liveRebalanceLegs.length > 0 && (
+        <div
+          data-testid="portfolio-live-rebalance-bar"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/25 bg-emerald-950/20 px-3 py-2 text-[11px]"
+        >
+          <div className="min-w-0 flex-1 text-zinc-200">
+            <span className="font-semibold text-emerald-300">
+              {t("Tái cân bằng Mainnet (25% → USDC):", "Mainnet Rebalance (25% → USDC):")}
+            </span>{" "}
+            {liveRebalanceLegs
+              .map(
+                (l) =>
+                  `${formatQtyAdaptive(l.trimAmount)} ${l.row.symbol} (~${formatUsdCompact(l.trimUsd)})`
+              )
+              .join(" · ")}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={rebalancingLive}
+              onClick={() => void handleExecuteLiveRebalance()}
+              className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] bg-[#f4f4f5] px-2 text-[11px] font-semibold text-[#09090b] transition-colors hover:bg-white disabled:opacity-50"
+            >
+              {rebalancingLive && <Loader2 className="h-3 w-3 animate-spin" />}
+              <span>{t("Ký trên ví thật", "Sign on Wallet")}</span>
+            </button>
+            <button
+              type="button"
+              disabled={rebalancingLive}
+              onClick={() => {
+                setShowLiveRebalanceBar(false);
+                if (walletAddress) {
+                  onRunAiPrompt(
+                    buildWalletSurgeryPrompt(
+                      walletAddress,
+                      walletName || shortenSolanaAddress(walletAddress),
+                      locale
+                    )
+                  );
+                }
+              }}
+              className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] text-zinc-200 hover:bg-surface-3"
+            >
+              {t("Mở kế hoạch AI", "AI Plan")}
+            </button>
+            <button
+              type="button"
+              aria-label={t("Đóng", "Close")}
+              onClick={() => setShowLiveRebalanceBar(false)}
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-zinc-400 hover:text-zinc-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Scrollable Body */}
       <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto px-3 pt-2.5 pb-8">
@@ -814,16 +1465,23 @@ export function PortfolioPanel({
                 <div
                   title={
                     isDemo
-                      ? undefined
+                      ? (snapshot.defiDebtUsd ?? 0) > 0.01
+                        ? `${snapshot.rows.length} ${t("tài sản", "assets")} · ${t("Nợ Kamino", "Kamino Debt")}: -${formatUsdExact(snapshot.defiDebtUsd ?? 0)}`
+                        : undefined
                       : `${snapshot.rows.length} ${t("tài sản", "assets")} · ${walletPortfolio?.rpcSource || "Mainnet RPC"}`
                   }
                   className="mt-1 truncate text-[11px] text-zinc-400"
                 >
                   {isDemo
-                    ? t(
-                        `${snapshot.rows.length} tài sản`,
-                        `${snapshot.rows.length} ${snapshot.rows.length === 1 ? "asset" : "assets"}`
-                      )
+                    ? (snapshot.defiDebtUsd ?? 0) > 0.01
+                      ? t(
+                          `${snapshot.rows.length} tài sản · Nợ -${formatUsdExact(snapshot.defiDebtUsd ?? 0)}`,
+                          `${snapshot.rows.length} assets · Debt -${formatUsdExact(snapshot.defiDebtUsd ?? 0)}`
+                        )
+                      : t(
+                          `${snapshot.rows.length} tài sản`,
+                          `${snapshot.rows.length} ${snapshot.rows.length === 1 ? "asset" : "assets"}`
+                        )
                     : t(
                         `${snapshot.rows.length} tài sản · ${walletPortfolio?.rpcSource || "Mainnet RPC"}`,
                         `${snapshot.rows.length} ${snapshot.rows.length === 1 ? "asset" : "assets"} · ${walletPortfolio?.rpcSource || "Mainnet RPC"}`
@@ -1111,6 +1769,17 @@ export function PortfolioPanel({
                               <span className="font-semibold text-zinc-100">
                                 {row.symbol}
                               </span>
+                              {row.isDefiPosition && (
+                                <span
+                                  className="rounded border border-sky-400/35 bg-sky-400/10 px-1 py-0.2 text-[9.5px] font-semibold text-sky-300"
+                                >
+                                  {row.defiKind === "clmm-lp"
+                                    ? "LP"
+                                    : row.defiKind === "kamino-collateral"
+                                      ? t("Thế chấp", "Collat")
+                                      : "DeFi"}
+                                </span>
+                              )}
                               {row.tokenProgram === "token-2022" && (
                                 <span
                                   title="Token-2022"
@@ -1168,7 +1837,8 @@ export function PortfolioPanel({
                           )}
                           <td className="whitespace-nowrap px-2.5 py-1.5 text-right font-sans">
                             <div className="inline-flex items-center justify-end gap-1">
-                              {row.mint !== PORTFOLIO_USDC_MINT && (
+                              {row.mint !== PORTFOLIO_USDC_MINT &&
+                                (!row.isDefiPosition || Boolean(row.poolAddress)) && (
                                 <button
                                   type="button"
                                   data-testid={`portfolio-open-chart-${row.symbol}`}
@@ -1184,12 +1854,19 @@ export function PortfolioPanel({
                                   <span>{t("Biểu đồ", "Chart")}</span>
                                 </button>
                               )}
-                              {row.canSellDemo && (
+                              {(row.canSellDemo ||
+                                (canSignLiveWallet &&
+                                  row.mint !== PORTFOLIO_USDC_MINT &&
+                                  row.amount > 0)) && (
                                 <button
                                   type="button"
                                   data-testid={`portfolio-sell-${row.symbol}`}
-                                  disabled={Boolean(sellingMint)}
-                                  onClick={() => void handleQuickDemoSell(row)}
+                                  disabled={Boolean(sellingMint) || rebalancingLive}
+                                  onClick={() =>
+                                    void (row.canSellDemo
+                                      ? handleQuickDemoSell(row)
+                                      : handleQuickLiveSell(row))
+                                  }
                                   className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-down/40 bg-down/10 px-1.5 text-[11px] font-semibold text-down transition-colors hover:bg-down/20 disabled:opacity-50"
                                 >
                                   {isSelling && (
@@ -1207,6 +1884,148 @@ export function PortfolioPanel({
                 </table>
               </div>
             </div>
+
+            {/* Row 3.25: Demo DeFi Positions & Debt Ledger (Kamino Collateral / Supply / Debt + CLMM LP) */}
+            {sourceMode === "demo" &&
+              snapshot.demoDefiPositions &&
+              snapshot.demoDefiPositions.length > 0 && (
+                <div
+                  data-testid="portfolio-demo-defi-positions"
+                  className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+                      <ShieldCheck className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                      <span>
+                        {t("Vị thế DeFi Demo", "Demo DeFi Positions")} (
+                        {snapshot.demoDefiPositions.length})
+                      </span>
+                    </div>
+                    {(snapshot.defiDebtUsd ?? 0) > 0.01 && (
+                      <span className="font-mono text-[10.5px] font-medium text-down">
+                        {t("Nợ vay", "Debt")}: -{formatUsdExact(snapshot.defiDebtUsd ?? 0)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="divide-y divide-border">
+                    {snapshot.demoDefiPositions.map((pos) => (
+                      <div
+                        key={pos.mint}
+                        className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium text-zinc-100">
+                              {pos.symbol}
+                            </span>
+                            <span
+                              className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                                pos.defiKind === "kamino-debt"
+                                  ? "border-down/35 bg-down/10 text-down"
+                                  : "border-border bg-surface-2 text-zinc-300"
+                              }`}
+                            >
+                              {pos.defiKind === "kamino-debt"
+                                ? t("Khoản vay", "Borrow Debt")
+                                : pos.defiKind === "kamino-collateral"
+                                  ? t("Tài sản thế chấp", "Collateral")
+                                  : pos.defiKind === "kamino-supply"
+                                    ? t("Gửi sinh lời", "Lend Supply")
+                                    : "CLMM LP"}
+                            </span>
+                          </div>
+                          {pos.defiKind !== "clmm-lp" && pos.amount > 0 && (
+                            <div className="mt-0.5 font-mono text-[11px] text-zinc-400">
+                              {formatQtyAdaptive(pos.amount)}{" "}
+                              {pos.defiKind === "kamino-debt" ? "USDC" : ""}
+                            </div>
+                          )}
+                        </div>
+                        <span
+                          className={`shrink-0 font-mono text-xs font-semibold tabular-nums ${
+                            pos.valueUsd < 0 ? "text-down" : "text-zinc-100"
+                          }`}
+                        >
+                          {pos.valueUsd < 0
+                            ? `-${formatUsdExact(Math.abs(pos.valueUsd))}`
+                            : formatUsdExact(pos.valueUsd)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            {/* Row 3.25: On-Chain DeFi Positions (Kamino Lend + Orca / Raydium CLMM LP) */}
+            {sourceMode === "live" &&
+              walletPortfolio?.defiPositions &&
+              walletPortfolio.defiPositions.length > 0 && (
+                <div
+                  data-testid="portfolio-onchain-defi-positions"
+                  className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                      <span>
+                        {t("Vị thế DeFi on-chain", "On-Chain DeFi Positions")} (
+                        {walletPortfolio.defiPositions.length})
+                      </span>
+                    </div>
+                    <span className="font-mono text-[10.5px] text-zinc-400">
+                      Solana Mainnet RPC
+                    </span>
+                  </div>
+                  <div className="divide-y divide-border">
+                    {walletPortfolio.defiPositions.map((pos) => (
+                      <div
+                        key={pos.id}
+                        className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium text-zinc-100">
+                              {pos.label}
+                            </span>
+                            {pos.metaText && (
+                              <span className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                                {pos.metaText}
+                              </span>
+                            )}
+                          </div>
+                          {typeof pos.amountUi === "number" && pos.amountUi > 0 && (
+                            <div className="mt-0.5 font-mono text-[11px] text-zinc-400">
+                              {formatQtyAdaptive(pos.amountUi)} {pos.symbol}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {pos.valueUsd !== 0 && (
+                            <span
+                              className={`font-mono text-xs font-semibold ${
+                                pos.valueUsd < 0 ? "text-down" : "text-zinc-100"
+                              }`}
+                            >
+                              {pos.valueUsd < 0
+                                ? `-${formatUsdExact(Math.abs(pos.valueUsd))}`
+                                : formatUsdExact(pos.valueUsd)}
+                            </span>
+                          )}
+                          <a
+                            href={pos.solscanUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex h-6 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 text-[10.5px] text-zinc-300 hover:border-zinc-500 hover:text-white"
+                          >
+                            <span>Solscan</span>
+                            <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             {/* Row 3.5: Tracked Strategies */}
             {filteredStrategyRuns.length > 0 && (

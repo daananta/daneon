@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Crosshair, Lock } from "lucide-react";
+import { ArrowRight, Crosshair, Lock, Redo2, Undo2 } from "lucide-react";
 import {
   DynamicGenUiRenderer,
   MathVerifiedPopoverBadge,
@@ -20,7 +20,17 @@ import {
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
 import {
+  areSpecsStructurallyEqual,
+  buildPinnedElementEditPrompt,
+  createEmptySpecHistory,
+  GENUI_LOCAL_PATCH_EVENT,
+  GENUI_SPEC_HISTORY_LIMIT,
+  pushSpecHistorySnapshot,
+  redoSpecHistory,
   tryApplyLocalGenUiPatch,
+  undoSpecHistory,
+  type GenUiLocalPatchEventDetail,
+  type GenUiSpecHistoryState,
   type PinnedGenUiTarget,
 } from "@/lib/genui/element-patch";
 import {
@@ -61,6 +71,18 @@ export interface GenUiPanelProps {
   isAiRunning?: boolean;
   onPatchGenUiSpec?: (nextSpec: GenUiAppSpec) => void;
   onSubmitPinnedEdit?: (target: PinnedGenUiTarget, comment: string) => void;
+}
+
+function isEditableKeyboardTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (el.isContentEditable) return true;
+  return Boolean(
+    el.closest(
+      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'
+    )
+  );
 }
 
 function compactDrillDownLabel(
@@ -113,11 +135,52 @@ export function GenUiPanel({
     targetId: string;
     summary: string;
   } | null>(null);
+  const [historyByNode, setHistoryByNode] = useState<
+    Record<string, GenUiSpecHistoryState>
+  >({});
+  const panelContainerRef = useRef<HTMLDivElement | null>(null);
   const updatingSpecRef = useRef<GenUiAppSpec | undefined>(spec);
   const prevAiRunningRef = useRef<boolean>(isAiRunning);
 
   const strategyRuns = useWorkbenchStore((s) => s.strategyRuns);
   const allPools = useWorkbenchStore((s) => s.pools);
+  const selectedNodeId = useWorkbenchStore((s) => s.selectedNodeId);
+  const updateNode = useWorkbenchStore((s) => s.updateNode);
+
+  const nodeIdProp = node?.id;
+  const historyNodeKey = nodeIdProp ?? "inline";
+  const trackedSpecRef = useRef<{
+    nodeKey: string;
+    spec: GenUiAppSpec | undefined;
+  }>({
+    nodeKey: historyNodeKey,
+    spec,
+  });
+  const historyByNodeRef = useRef(historyByNode);
+
+  useEffect(() => {
+    historyByNodeRef.current = historyByNode;
+  });
+
+  const applySpecUpdate = useCallback(
+    (nextSpec: GenUiAppSpec) => {
+      if (onPatchGenUiSpec) {
+        onPatchGenUiSpec(nextSpec);
+      } else if (nodeIdProp) {
+        updateNode(nodeIdProp, (prev) => ({
+          ...prev,
+          genUiApp: nextSpec,
+        }));
+      }
+    },
+    [onPatchGenUiSpec, nodeIdProp, updateNode]
+  );
+
+  const nodeHistory = historyByNode[historyNodeKey] ?? createEmptySpecHistory();
+  const pastCount = nodeHistory.pastSpecs.length;
+  const futureCount = nodeHistory.futureSpecs.length;
+  const canUndo = pastCount > 0;
+  const canRedo = futureCount > 0;
 
   const baseSpec = useMemo(
     () => spec ?? buildLeverageLpCashflowFallbackSpec(pool, isVi),
@@ -356,16 +419,214 @@ export function GenUiPanel({
   const isConnectorActive =
     activeStage === "execute" || latestRunDoneSteps > 0;
 
+  // Track per-node spec history (capped at 5) for LLM update_genui & external spec mutations
+  useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const prev = trackedSpecRef.current;
+      if (prev.nodeKey !== historyNodeKey) {
+        trackedSpecRef.current = { nodeKey: historyNodeKey, spec };
+        return;
+      }
+      if (!spec) {
+        trackedSpecRef.current = { nodeKey: historyNodeKey, spec: undefined };
+        return;
+      }
+      if (!prev.spec) {
+        trackedSpecRef.current = { nodeKey: historyNodeKey, spec };
+        return;
+      }
+      if (areSpecsStructurallyEqual(prev.spec, spec)) {
+        trackedSpecRef.current = { nodeKey: historyNodeKey, spec };
+        return;
+      }
+      const snapshotToRecord = prev.spec;
+      trackedSpecRef.current = { nodeKey: historyNodeKey, spec };
+      setHistoryByNode((curr) => ({
+        ...curr,
+        [historyNodeKey]: pushSpecHistorySnapshot(
+          curr[historyNodeKey] ?? createEmptySpecHistory(),
+          snapshotToRecord,
+          GENUI_SPEC_HISTORY_LIMIT
+        ),
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [historyNodeKey, spec]);
+
+  const handleUndo = useCallback(() => {
+    const currentHistory =
+      historyByNodeRef.current[historyNodeKey] ?? createEmptySpecHistory();
+    const currentSpec = trackedSpecRef.current.spec ?? spec ?? baseSpec;
+    const transition = undoSpecHistory(
+      currentHistory,
+      currentSpec,
+      GENUI_SPEC_HISTORY_LIMIT
+    );
+    if (!transition.nextSpec) return;
+
+    const nextMap = {
+      ...historyByNodeRef.current,
+      [historyNodeKey]: transition.history,
+    };
+    historyByNodeRef.current = nextMap;
+    trackedSpecRef.current = {
+      nodeKey: historyNodeKey,
+      spec: transition.nextSpec,
+    };
+    setHistoryByNode(nextMap);
+    setPinnedTarget(null);
+    applySpecUpdate(transition.nextSpec);
+  }, [historyNodeKey, spec, baseSpec, applySpecUpdate]);
+
+  const handleRedo = useCallback(() => {
+    const currentHistory =
+      historyByNodeRef.current[historyNodeKey] ?? createEmptySpecHistory();
+    const currentSpec = trackedSpecRef.current.spec ?? spec ?? baseSpec;
+    const transition = redoSpecHistory(
+      currentHistory,
+      currentSpec,
+      GENUI_SPEC_HISTORY_LIMIT
+    );
+    if (!transition.nextSpec) return;
+
+    const nextMap = {
+      ...historyByNodeRef.current,
+      [historyNodeKey]: transition.history,
+    };
+    historyByNodeRef.current = nextMap;
+    trackedSpecRef.current = {
+      nodeKey: historyNodeKey,
+      spec: transition.nextSpec,
+    };
+    setHistoryByNode(nextMap);
+    setPinnedTarget(null);
+    applySpecUpdate(transition.nextSpec);
+  }, [historyNodeKey, spec, baseSpec, applySpecUpdate]);
+
+  // Keyboard shortcuts: Cmd/Ctrl+Z (Undo), Cmd/Ctrl+Shift+Z or Ctrl+Y (Redo) when panel is active
+  useEffect(() => {
+    if (!canUndo && !canRedo) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.altKey) return;
+      const hasMod = e.metaKey || e.ctrlKey;
+      if (!hasMod) return;
+      const key = e.key.toLowerCase();
+      const isUndoShortcut = key === "z" && !e.shiftKey;
+      const isRedoShortcut =
+        (key === "z" && e.shiftKey) ||
+        (key === "y" && e.ctrlKey && !e.metaKey && !e.shiftKey);
+      if (!isUndoShortcut && !isRedoShortcut) return;
+
+      // Never hijack typing inside editable form fields or contenteditable regions
+      if (
+        isEditableKeyboardTarget(e.target) ||
+        isEditableKeyboardTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      const containerEl = panelContainerRef.current;
+      const isPanelVisible =
+        !containerEl ||
+        typeof containerEl.checkVisibility !== "function" ||
+        containerEl.checkVisibility();
+      const isActiveNode =
+        !nodeIdProp ||
+        !selectedNodeId ||
+        selectedNodeId === nodeIdProp ||
+        Boolean(
+          containerEl &&
+            document.activeElement instanceof Node &&
+            containerEl.contains(document.activeElement)
+        );
+      if (!isPanelVisible || !isActiveNode) return;
+
+      if (isUndoShortcut && canUndo) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleUndo();
+      } else if (isRedoShortcut && canRedo) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleRedo();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [canUndo, canRedo, handleUndo, handleRedo, nodeIdProp, selectedNodeId]);
+
   // Escape dismisses open comment popover first, then exits Inspect Mode (without closing AI sidebar)
   useEffect(() => {
     if (!inspectMode && !pinnedTarget) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.isComposing) return;
+
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const activeEl =
+        document.activeElement instanceof Element ? document.activeElement : null;
+
+      const isInsideInspectPopover = Boolean(
+        targetEl?.closest('[data-genui-inspect-popover="true"]') ||
+          activeEl?.closest('[data-genui-inspect-popover="true"]')
+      );
+
+      const containerEl = panelContainerRef.current;
+      const isPanelVisible =
+        !containerEl ||
+        typeof containerEl.checkVisibility !== "function" ||
+        containerEl.checkVisibility();
+      const isActiveNode =
+        !nodeIdProp ||
+        !selectedNodeId ||
+        selectedNodeId === nodeIdProp ||
+        Boolean(
+          containerEl &&
+            document.activeElement instanceof Node &&
+            containerEl.contains(document.activeElement)
+        );
+
+      const canBypassActiveGuard =
+        Boolean(pinnedTarget) && isPanelVisible && isInsideInspectPopover;
+      if (!canBypassActiveGuard && (!isPanelVisible || !isActiveNode)) {
+        return;
+      }
+
       if (pinnedTarget) {
+        if (!isInsideInspectPopover) {
+          const inOtherOverlay = Boolean(
+            targetEl?.closest('[role="dialog"], [role="menu"], [role="listbox"]') ||
+              activeEl?.closest('[role="dialog"], [role="menu"], [role="listbox"]')
+          );
+          if (inOtherOverlay) return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setPinnedTarget(null);
-      } else if (inspectMode) {
+        return;
+      }
+
+      if (inspectMode) {
+        const targetInsidePanel = Boolean(
+          containerEl &&
+            ((e.target instanceof Node && containerEl.contains(e.target)) ||
+              (document.activeElement instanceof Node &&
+                containerEl.contains(document.activeElement)))
+        );
+        const editableOutsidePanel =
+          !targetInsidePanel &&
+          (isEditableKeyboardTarget(e.target) ||
+            isEditableKeyboardTarget(document.activeElement));
+        const inOverlay = Boolean(
+          targetEl?.closest('[role="dialog"], [role="menu"], [role="listbox"]') ||
+            activeEl?.closest('[role="dialog"], [role="menu"], [role="listbox"]')
+        );
+        if (editableOutsidePanel || inOverlay) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setInspectMode(false);
@@ -373,7 +634,7 @@ export function GenUiPanel({
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [inspectMode, pinnedTarget]);
+  }, [inspectMode, pinnedTarget, nodeIdProp, selectedNodeId]);
 
   // Clear updating pill once spec updates or AI run finishes
   useEffect(() => {
@@ -420,10 +681,27 @@ export function GenUiPanel({
         target,
         comment,
         livePool,
-        isVi
+        isVi,
+        values
       );
       if (localPatched.applied) {
-        onPatchGenUiSpec?.(localPatched.nextSpec);
+        const prevSpecSnapshot = trackedSpecRef.current.spec ?? spec ?? baseSpec;
+        const nextHistory = pushSpecHistorySnapshot(
+          historyByNodeRef.current[historyNodeKey] ?? createEmptySpecHistory(),
+          prevSpecSnapshot,
+          GENUI_SPEC_HISTORY_LIMIT
+        );
+        const nextMap = {
+          ...historyByNodeRef.current,
+          [historyNodeKey]: nextHistory,
+        };
+        historyByNodeRef.current = nextMap;
+        trackedSpecRef.current = {
+          nodeKey: historyNodeKey,
+          spec: localPatched.nextSpec,
+        };
+        setHistoryByNode(nextMap);
+        applySpecUpdate(localPatched.nextSpec);
         if (target.kind === "input" && target.inputKey) {
           const updatedInp = localPatched.nextSpec.inputs.find(
             (i) => i.key === target.inputKey
@@ -453,6 +731,21 @@ export function GenUiPanel({
           targetId: target.id,
           summary: localPatched.summary,
         });
+        if (typeof window !== "undefined") {
+          const detail: GenUiLocalPatchEventDetail = {
+            nodeId: nodeIdProp,
+            prompt: buildPinnedElementEditPrompt(target, comment, isVi),
+            summaryVi: localPatched.summaryVi ?? localPatched.summary,
+            summaryEn: localPatched.summaryEn ?? localPatched.summary,
+            mathAudit: localPatched.nextSpec.mathAudit ?? null,
+          };
+          window.dispatchEvent(
+            new CustomEvent<GenUiLocalPatchEventDetail>(
+              GENUI_LOCAL_PATCH_EVENT,
+              { detail }
+            )
+          );
+        }
         return;
       }
 
@@ -465,12 +758,15 @@ export function GenUiPanel({
     },
     [
       effectiveSpec,
+      baseSpec,
+      historyNodeKey,
       livePool,
       isVi,
-      onPatchGenUiSpec,
+      applySpecUpdate,
       values,
       onChangeValue,
       spec,
+      nodeIdProp,
       onSubmitPinnedEdit,
     ]
   );
@@ -566,6 +862,7 @@ export function GenUiPanel({
 
   return (
     <div
+      ref={panelContainerRef}
       data-panel-mode={mode}
       className="@container flex h-full w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
     >
@@ -676,6 +973,67 @@ export function GenUiPanel({
         </div>
 
         <div className="nodrag nopan flex min-w-0 shrink-0 items-center gap-1.5">
+          <div
+            role="group"
+            aria-label={t("Lịch sử chỉnh sửa", "Edit history")}
+            className="flex shrink-0 items-center gap-0.5"
+          >
+            <button
+              type="button"
+              data-testid="genui-undo-btn"
+              disabled={!canUndo}
+              onClick={handleUndo}
+              title={
+                canUndo
+                  ? t(
+                      `Hoàn tác (${pastCount}/${GENUI_SPEC_HISTORY_LIMIT}) · Cmd/Ctrl+Z`,
+                      `Undo (${pastCount}/${GENUI_SPEC_HISTORY_LIMIT}) · Cmd/Ctrl+Z`
+                    )
+                  : t("Hoàn tác (Cmd/Ctrl+Z)", "Undo (Cmd/Ctrl+Z)")
+              }
+              aria-label={
+                canUndo
+                  ? t(`Hoàn tác (${pastCount})`, `Undo (${pastCount})`)
+                  : t("Hoàn tác", "Undo")
+              }
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-1.5 text-[11px] font-medium text-zinc-400 transition-colors hover:border-border hover:bg-surface-2 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-transparent disabled:hover:bg-transparent disabled:hover:text-zinc-400"
+            >
+              <Undo2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {pastCount > 0 && (
+                <span className="font-mono text-[10px] tabular-nums text-zinc-400">
+                  {pastCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="genui-redo-btn"
+              disabled={!canRedo}
+              onClick={handleRedo}
+              title={
+                canRedo
+                  ? t(
+                      `Làm lại (${futureCount}/${GENUI_SPEC_HISTORY_LIMIT}) · Cmd/Ctrl+Shift+Z`,
+                      `Redo (${futureCount}/${GENUI_SPEC_HISTORY_LIMIT}) · Cmd/Ctrl+Shift+Z`
+                    )
+                  : t("Làm lại (Cmd/Ctrl+Shift+Z)", "Redo (Cmd/Ctrl+Shift+Z)")
+              }
+              aria-label={
+                canRedo
+                  ? t(`Làm lại (${futureCount})`, `Redo (${futureCount})`)
+                  : t("Làm lại", "Redo")
+              }
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-1.5 text-[11px] font-medium text-zinc-400 transition-colors hover:border-border hover:bg-surface-2 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-transparent disabled:hover:bg-transparent disabled:hover:text-zinc-400"
+            >
+              <Redo2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {futureCount > 0 && (
+                <span className="font-mono text-[10px] tabular-nums text-zinc-400">
+                  {futureCount}
+                </span>
+              )}
+            </button>
+          </div>
+
           <button
             type="button"
             data-testid="genui-inspect-toggle"

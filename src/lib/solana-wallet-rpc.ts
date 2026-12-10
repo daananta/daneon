@@ -1,5 +1,7 @@
 import { getCoinGeckoApiConfig } from "@/lib/coingecko";
 import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
+import { fetchKaminoUserPositions } from "@/lib/protocol-tx/kamino";
+import { fetchWalletClmmPositions } from "@/lib/protocol-tx/clmm";
 import { setBoundedMap } from "@/lib/rate-limit";
 import {
   SOL_MINT,
@@ -692,6 +694,26 @@ export async function fetchSolanaWalletPortfolio(
     holdings.reduce((sum, h) => sum + h.valueUsd, 0).toFixed(2)
   );
 
+  // Best-effort parallel on-chain DeFi scan (Kamino Lend + Orca/Raydium LP NFTs) with 3.5s cap
+  const nftMints = allEntries
+    .filter((e) => e.decimals === 0 && Math.abs(e.amount - 1) < 1e-9)
+    .map((e) => e.mint);
+  let defiPositions: SolanaWalletPortfolio["defiPositions"] = [];
+  try {
+    const withTimeout = <T,>(p: Promise<T>, fallback: T): Promise<T> =>
+      Promise.race([
+        p.catch(() => fallback),
+        new Promise<T>((resolve) => setTimeout(() => resolve(fallback), 3_500)),
+      ]);
+    const [kaminoPos, clmmPos] = await Promise.all([
+      withTimeout(fetchKaminoUserPositions(cleanAddr), []),
+      withTimeout(fetchWalletClmmPositions(nftMints), []),
+    ]);
+    defiPositions = [...kaminoPos, ...clmmPos];
+  } catch {
+    defiPositions = [];
+  }
+
   const portfolio: SolanaWalletPortfolio = {
     address: cleanAddr,
     solBalance,
@@ -700,6 +722,7 @@ export async function fetchSolanaWalletPortfolio(
     tokenCount,
     token2022Count,
     holdings: topHoldings,
+    defiPositions,
     rpcSource: getSanitizedRpcHost(usedRpcUrl),
     fetchedAt: new Date().toISOString(),
   };

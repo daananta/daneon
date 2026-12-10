@@ -308,7 +308,9 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const resolveSymbol = request.nextUrl.searchParams.get("resolveSymbol")?.trim() || "";
+  const resolveSymbol = (
+    request.nextUrl.searchParams.get("resolveSymbol")?.trim() || ""
+  ).slice(0, 64);
 
   // Mode A: Resolve a CoinGecko screener coin symbol into its highest-liquidity Solana DEX pool
   if (resolveSymbol) {
@@ -326,7 +328,9 @@ export async function GET(request: NextRequest) {
 
   // Mode B: CoinGecko Category Market Screener (with 60s TTL cache + optional search filter)
   const category = parseCategory(request.nextUrl.searchParams.get("category"));
-  const q = request.nextUrl.searchParams.get("q")?.trim().toLowerCase() || "";
+  const q = (request.nextUrl.searchParams.get("q")?.trim() || "")
+    .slice(0, 64)
+    .toLowerCase();
 
   const { coins, source } = await fetchCategoryMarkets(category);
   const filteredCoins = q

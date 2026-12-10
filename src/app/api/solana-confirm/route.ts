@@ -48,10 +48,17 @@ function sanitizeRpcErrorMessage(raw: unknown, fallback: string): string {
 }
 
 export interface SolanaConfirmResponse {
-  status: "finalized" | "confirmed" | "processed" | "failed" | "pending";
+  status:
+    | "finalized"
+    | "confirmed"
+    | "processed"
+    | "failed"
+    | "pending"
+    | "expired";
   slot: number | null;
   confirmationStatus: string | null;
   err: unknown | null;
+  currentBlockHeight?: number | null;
   rpcEndpointLabel: string;
 }
 
@@ -82,6 +89,18 @@ export async function GET(request: NextRequest) {
       { error: "Valid base58 Solana transaction signature is required" },
       { status: 400, headers: NO_STORE_HEADERS }
     );
+  }
+
+  const rawLvbh = request.nextUrl.searchParams.get("lastValidBlockHeight");
+  let lastValidBlockHeight: number | null = null;
+  if (rawLvbh !== null && rawLvbh.trim() !== "") {
+    const trimmed = rawLvbh.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed > 0) {
+        lastValidBlockHeight = parsed;
+      }
+    }
   }
 
   const candidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
@@ -131,11 +150,65 @@ export async function GET(request: NextRequest) {
 
       const entry = json.result?.value?.[0] ?? null;
       if (!entry) {
+        let currentBlockHeight: number | null = null;
+        if (lastValidBlockHeight !== null) {
+          try {
+            const bhRes = await fetch(rpcUrl, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Accept: "application/json",
+              },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 2,
+                method: "getBlockHeight",
+                params: [{ commitment: "confirmed" }],
+              }),
+              signal: controller.signal,
+              cache: "no-store",
+            });
+            if (bhRes.ok) {
+              const bhJson = (await bhRes.json()) as {
+                result?: unknown;
+              };
+              if (
+                typeof bhJson.result === "number" &&
+                Number.isFinite(bhJson.result) &&
+                bhJson.result >= 0
+              ) {
+                currentBlockHeight = bhJson.result;
+              }
+            }
+          } catch {
+            // Keep pending status if optional block-height check fails
+          }
+
+          if (
+            currentBlockHeight !== null &&
+            currentBlockHeight > lastValidBlockHeight
+          ) {
+            const expiredPayload: SolanaConfirmResponse = {
+              status: "expired",
+              slot: null,
+              confirmationStatus: null,
+              err: "Blockhash expired before transaction landed",
+              currentBlockHeight,
+              rpcEndpointLabel: rpcLabel,
+            };
+            return NextResponse.json(expiredPayload, {
+              status: 200,
+              headers: NO_STORE_HEADERS,
+            });
+          }
+        }
+
         const payload: SolanaConfirmResponse = {
           status: "pending",
           slot: null,
           confirmationStatus: null,
           err: null,
+          ...(currentBlockHeight !== null ? { currentBlockHeight } : {}),
           rpcEndpointLabel: rpcLabel,
         };
         return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });

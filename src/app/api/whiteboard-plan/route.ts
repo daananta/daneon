@@ -86,6 +86,124 @@ const CustomCalcConfigSchema = z.object({
     .optional(),
 });
 
+const ExecutionProtocolSchema = z.enum([
+  "solana-audit",
+  "jupiter",
+  "orca",
+  "raydium",
+  "meteora",
+  "kamino",
+  "jito",
+  "reserve",
+]);
+
+const ExecutionStepActionKindSchema = z.enum([
+  "audit",
+  "buy",
+  "sell",
+  "lp-deposit",
+  "lp-withdraw",
+  "kamino-collateral",
+  "kamino-borrow",
+  "kamino-supply",
+  "kamino-repay",
+  "stake",
+  "unstake",
+  "hold",
+  "external-manual",
+]);
+
+const ExecutionStepFundingSourceSchema = z.enum([
+  "wallet",
+  "prior-step",
+  "borrowed",
+  "lp-prep",
+]);
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function hasUnsafeDeepLinkInGraph(rawGraph: unknown): boolean {
+  if (!rawGraph || typeof rawGraph !== "object") return false;
+  const nodes = (rawGraph as { nodes?: unknown }).nodes;
+  if (!Array.isArray(nodes)) return false;
+  for (const node of nodes) {
+    if (!node || typeof node !== "object") continue;
+    const flow = (node as { executionFlowConfig?: unknown }).executionFlowConfig;
+    if (!flow || typeof flow !== "object") continue;
+    const steps = (flow as { steps?: unknown }).steps;
+    if (!Array.isArray(steps)) continue;
+    for (const step of steps) {
+      if (!step || typeof step !== "object") continue;
+      const url = (step as { deepLinkUrl?: unknown }).deepLinkUrl;
+      if (typeof url === "string" && !isSafeHttpUrl(url)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const ExecutionStepSpecSchema = z.object({
+  id: z.string().min(1).max(64),
+  stepNumber: z.number().int().min(1).max(32),
+  protocol: ExecutionProtocolSchema,
+  actionKind: ExecutionStepActionKindSchema.optional(),
+  isExternalManualStep: z.boolean().optional(),
+  feedsLpStepId: z.string().max(64).optional(),
+  fundedByPriorSell: z.boolean().optional(),
+  fundingSource: ExecutionStepFundingSourceSchema.optional(),
+  dependsOnStepId: z.string().max(64).optional(),
+  tokenAmountUi: z.number().finite().min(0).max(1_000_000_000_000).optional(),
+  tokenAmountFormula: z.string().max(300).optional(),
+  tokenAmountUnit: z.string().max(24).optional(),
+  collateralAmountUsd: z.number().finite().min(0).max(1_000_000_000).optional(),
+  collateralAmountFormula: z.string().max(300).optional(),
+  collateralSymbol: z.string().max(24).optional(),
+  secondaryInputSymbol: z.string().max(24).optional(),
+  secondaryInputMint: z.string().max(64).optional(),
+  titleVi: z.string().min(1).max(160),
+  titleEn: z.string().min(1).max(160),
+  subtitleVi: z.string().max(320),
+  subtitleEn: z.string().max(320),
+  inputMint: z.string().max(64),
+  inputSymbol: z.string().max(24),
+  outputMint: z.string().max(64),
+  outputSymbol: z.string().max(24),
+  amountUsd: z.number().finite().min(0).max(1_000_000_000),
+  amountFormula: z.string().max(300).optional(),
+  conditionFormula: z.string().max(300).optional(),
+  poolAddress: z.string().max(64).optional(),
+  rangePct: z.number().finite().min(0).max(500).optional(),
+  rangeFormula: z.string().max(300).optional(),
+  lowerRangePct: z.number().finite().min(0).max(500).optional(),
+  upperRangePct: z.number().finite().min(0).max(500).optional(),
+  lowerRangeFormula: z.string().max(300).optional(),
+  upperRangeFormula: z.string().max(300).optional(),
+  slippageBps: z.number().finite().min(0).max(5_000).optional(),
+  deepLinkUrl: z
+    .string()
+    .max(512)
+    .refine(isSafeHttpUrl, "deepLinkUrl must use https: or http: scheme"),
+  deepLinkLabel: z.string().max(48),
+});
+
+const ExecutionFlowConfigSchema = z.object({
+  titleVi: z.string().min(1).max(160),
+  titleEn: z.string().min(1).max(160),
+  sourceGenUiNodeId: z.string().max(64).optional(),
+  baseSymbol: z.string().max(24),
+  baseMint: z.string().max(64),
+  poolAddress: z.string().max(64),
+  steps: z.array(ExecutionStepSpecSchema).max(20),
+});
+
 const NodeParamsSchema = z.object({
   capitalUsd: z.number().default(DEFAULT_NODE_PARAMS.capitalUsd),
   rangeMinPct: z.number().default(DEFAULT_NODE_PARAMS.rangeMinPct),
@@ -111,7 +229,7 @@ const NodeItemSchema = z.object({
   customCalc: CustomCalcConfigSchema.optional(),
   genUiApp: z.unknown().optional(),
   genUiValues: z
-    .record(z.number())
+    .record(z.string(), z.number().finite())
     .refine(
       (obj) => Object.keys(obj).length <= 60,
       "genUiValues cannot exceed 60 keys"
@@ -119,7 +237,7 @@ const NodeItemSchema = z.object({
     .optional(),
   compareConfig: MultiCompareConfigSchema.optional(),
   whaleConfig: WhaleCatalystConfigSchema.optional(),
-  executionFlowConfig: z.unknown().optional(),
+  executionFlowConfig: ExecutionFlowConfigSchema.optional(),
   position: z
     .object({
       x: z.number(),
@@ -234,11 +352,9 @@ function parseIncomingGraph(
         ...(n.genUiValues ? { genUiValues: n.genUiValues } : {}),
         ...(n.compareConfig ? { compareConfig: n.compareConfig } : {}),
         ...(n.whaleConfig ? { whaleConfig: n.whaleConfig } : {}),
-        ...(n.executionFlowConfig &&
-        typeof n.executionFlowConfig === "object"
+        ...(n.executionFlowConfig
           ? {
-              executionFlowConfig:
-                n.executionFlowConfig as ExecutionFlowConfig,
+              executionFlowConfig: n.executionFlowConfig satisfies ExecutionFlowConfig,
             }
           : {}),
         ...(n.position ? { position: n.position } : {}),
@@ -347,6 +463,12 @@ export async function POST(request: NextRequest) {
     const scopeKey = hashClientKey(clientIp);
     const scopedSession = getOrCreateSession(requestedSessionId, scopeKey);
     const sessionId = scopedSession.sessionId;
+    if (hasUnsafeDeepLinkInGraph(body.currentGraph)) {
+      return NextResponse.json(
+        { error: "Invalid deepLinkUrl: must use https: or http: URL scheme" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     const currentGraph = parseIncomingGraph(
       body.currentGraph,
       activePoolAddress

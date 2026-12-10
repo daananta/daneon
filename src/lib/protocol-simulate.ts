@@ -181,6 +181,7 @@ export interface ProtocolSimulateResponse {
   outSymbol: string | null;
   routeLabels: string[];
   programsInvoked: string[];
+  programIdsInvoked?: string[];
   verifiedAccounts?: VerifiedProtocolAccount[];
   verificationScope?:
     | "bpf-tx-simulation"
@@ -262,16 +263,41 @@ export function computeClmmDepositPreview(
       : 0;
 
   const priceDecimals = safeSpot >= 100 ? 2 : safeSpot >= 1 ? 4 : 8;
+  const cleanBaseSymbol =
+    baseSymbol
+      .trim()
+      .replace(/\s+(?:LP|DLMM|CLMM)$/i, "")
+      .split("/")[0]
+      ?.trim() || "TOKEN";
 
   return {
     lowerPriceUsd: Number(pa.toFixed(priceDecimals)),
     upperPriceUsd: Number(pb.toFixed(priceDecimals)),
     baseTokenAmount,
-    baseSymbol: baseSymbol.trim() || "TOKEN",
+    baseSymbol: cleanBaseSymbol,
     quoteUsdAmount,
     poolVerifiedOnChain: Boolean(options?.poolVerifiedOnChain),
     poolOwnerProgram: options?.poolOwnerProgram ?? null,
   };
+}
+
+/**
+ * Formats a CLMM / DLMM pool pair label without duplicating `/${quoteSymbol}`
+ * when `poolSymbol` already includes a slash (e.g. `"SOL/USDC"` -> `"SOL/USDC LP"`,
+ * NEVER `"SOL/USDC/USDC LP"`).
+ */
+export function formatClmmPoolSymbol(
+  poolSymbol: string,
+  quoteSymbol = "USDC",
+  suffix?: string
+): string {
+  const cleaned = poolSymbol
+    .trim()
+    .replace(/\s+(?:LP|DLMM|CLMM)$/i, "")
+    .trim();
+  const base = cleaned || "SOL";
+  const pair = base.includes("/") ? base : `${base}/${quoteSymbol.trim() || "USDC"}`;
+  return suffix ? `${pair} ${suffix}` : pair;
 }
 
 /**

@@ -14,8 +14,17 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { PoolPreset } from "@/lib/types";
+import type { PoolPreset, SolanaPool } from "@/lib/types";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
+import {
+  detectDirectShockRowTarget,
+  fromPinnedElementContext,
+  GENUI_LOCAL_PATCH_EVENT,
+  groundShockRowUpdateReply,
+  tryApplyLocalGenUiPatch,
+  type GenUiLocalPatchEventDetail,
+  type PinnedGenUiTarget,
+} from "@/lib/genui/element-patch";
 import type {
   FallbackNotice,
   LlmUsageTelemetry,
@@ -530,6 +539,52 @@ export function RightAiChatPane({
     }
   }, [turns, activeTraceSteps, visible]);
 
+  // Reflect 0ms Inspect-to-Edit local patches from GenUiPanel in the chat feed
+  // with exact grounded confirmation metrics (e.g. newly added shock rows).
+  useEffect(() => {
+    const handleLocalPatchEvent = (event: Event) => {
+      const detail = (event as CustomEvent<GenUiLocalPatchEventDetail>).detail;
+      if (!detail || typeof detail.prompt !== "string") return;
+      const summaryVi =
+        typeof detail.summaryVi === "string" ? detail.summaryVi.trim() : "";
+      const summaryEn =
+        typeof detail.summaryEn === "string" ? detail.summaryEn.trim() : "";
+      if (!summaryVi && !summaryEn) return;
+
+      const isViNow = localeRef.current === "vi";
+      const nowTime = new Date().toLocaleTimeString(
+        isViNow ? "vi-VN" : "en-US",
+        {
+          hour: "2-digit",
+          minute: "2-digit",
+        }
+      );
+      turnSeqRef.current += 1;
+      const uTurn: PlannerTurn = {
+        id: createUniqueTurnId("u", turnSeqRef.current),
+        role: "user",
+        text: detail.prompt,
+        timestamp: nowTime,
+      };
+      turnSeqRef.current += 1;
+      const aTurn: PlannerTurn = {
+        id: createUniqueTurnId("a", turnSeqRef.current),
+        role: "assistant",
+        text: isViNow ? (summaryVi || summaryEn) : (summaryEn || summaryVi),
+        ...(summaryVi ? { textVi: summaryVi } : {}),
+        ...(summaryEn ? { textEn: summaryEn } : {}),
+        plannerSource: "local",
+        mathAudit: isHarnessMathAudit(detail.mathAudit) ? detail.mathAudit : null,
+        timestamp: nowTime,
+      };
+      setTurns((prev) => [...prev.slice(-14), uTurn, aTurn]);
+    };
+    window.addEventListener(GENUI_LOCAL_PATCH_EVENT, handleLocalPatchEvent);
+    return () => {
+      window.removeEventListener(GENUI_LOCAL_PATCH_EVENT, handleLocalPatchEvent);
+    };
+  }, []);
+
   const submitPrompt = useCallback(
     async (
       rawPrompt: string,
@@ -618,6 +673,123 @@ export function RightAiChatPane({
       };
       setTurns((prev) => [...prev.slice(-14), uTurn, aTurn]);
       return;
+    }
+
+    // Zero-latency 0ms local patch fast-path for unambiguous direct shock-row edits
+    // on an active GenUI Micro-App (e.g. "thêm dòng sốc -55%", "add -35% shock row"),
+    // returning exact computed values for the newly added shock row.
+    if (!forceLlmRetry && hasActiveGenUi) {
+      const storeSnap = useWorkbenchStore.getState();
+      const genUiNodes = graphRef.current.nodes.filter(
+        (n) => n.kind === "genui-app" && Boolean(n.genUiApp)
+      );
+      const targetNode =
+        (pinnedTarget?.nodeId
+          ? genUiNodes.find((n) => n.id === pinnedTarget.nodeId)
+          : undefined) ??
+        (storeSnap.selectedNodeId
+          ? genUiNodes.find((n) => n.id === storeSnap.selectedNodeId)
+          : undefined) ??
+        genUiNodes[genUiNodes.length - 1];
+
+      if (targetNode?.genUiApp) {
+        const isViNow = localeRef.current === "vi";
+        const localTarget: PinnedGenUiTarget | null = pinnedTarget
+          ? fromPinnedElementContext(pinnedTarget)
+          : detectDirectShockRowTarget(targetNode.genUiApp, prompt, isViNow);
+
+        if (localTarget) {
+          const basePool: SolanaPool | null =
+            (targetNode.poolAddress
+              ? storeSnap.pools.find((p) => p.address === targetNode.poolAddress)
+              : undefined) ??
+            (activePoolRef.current
+              ? storeSnap.pools.find((p) => p.address === activePoolRef.current)
+              : undefined) ??
+            storeSnap.pools[0] ??
+            null;
+          const liveTick = basePool?.baseMint
+            ? getMintTickSnapshot(basePool.baseMint)
+            : null;
+          const targetPool: SolanaPool | null =
+            basePool &&
+            liveTick &&
+            liveTick.priceUsd !== null &&
+            liveTick.priceUsd > 0 &&
+            !(
+              typeof targetNode.genUiApp.evaluatedSpotPriceUsd === "number" &&
+              targetNode.genUiApp.evaluatedSpotPriceUsd > 0
+            )
+              ? { ...basePool, priceUsd: liveTick.priceUsd }
+              : basePool;
+
+          const localPatched = tryApplyLocalGenUiPatch(
+            targetNode.genUiApp,
+            localTarget,
+            prompt,
+            targetPool,
+            isViNow,
+            targetNode.genUiValues
+          );
+          if (localPatched.applied) {
+            cancelActiveRequest();
+            setErrorMsg(null);
+            setInput("");
+            const nowTime = new Date().toLocaleTimeString(
+              isViNow ? "vi-VN" : "en-US",
+              {
+                hour: "2-digit",
+                minute: "2-digit",
+              }
+            );
+            const nextGraph: WhiteboardGraphState = {
+              ...graphRef.current,
+              nodes: graphRef.current.nodes.map((n) =>
+                n.id === targetNode.id
+                  ? { ...n, genUiApp: localPatched.nextSpec }
+                  : n
+              ),
+            };
+            const summaryVi = localPatched.summaryVi ?? localPatched.summary;
+            const summaryEn = localPatched.summaryEn ?? localPatched.summary;
+            const replyText = isViNow ? summaryVi : summaryEn;
+            const localResult: WhiteboardPlanResponse = {
+              reply: replyText,
+              toolTrace: [],
+              newlyAddedNodeIds: [targetNode.id],
+              nextGraph,
+              action: "update_genui",
+              plannerSource: "local",
+              mathAudit: localPatched.nextSpec.mathAudit ?? null,
+              fallbackNotice: null,
+            };
+            onPlanAppliedRef.current(localResult, prompt);
+            turnSeqRef.current += 1;
+            const uTurn: PlannerTurn = {
+              id: createUniqueTurnId("u", turnSeqRef.current),
+              role: "user",
+              text: prompt,
+              timestamp: nowTime,
+            };
+            turnSeqRef.current += 1;
+            const aTurn: PlannerTurn = {
+              id: createUniqueTurnId("a", turnSeqRef.current),
+              role: "assistant",
+              text: replyText,
+              textVi: summaryVi,
+              textEn: summaryEn,
+              sourcePrompt: prompt,
+              ...(pinnedTarget ? { pinnedTarget } : {}),
+              plannerSource: "local",
+              newlyAddedCount: 1,
+              mathAudit: localPatched.nextSpec.mathAudit ?? null,
+              timestamp: nowTime,
+            };
+            setTurns((prev) => [...prev.slice(-14), uTurn, aTurn]);
+            return;
+          }
+        }
+      }
     }
 
     // Abort any superseded in-flight stream before starting the new request
@@ -888,12 +1060,66 @@ export function RightAiChatPane({
         ? finalPayload.fallbackNotice
         : null;
 
+      const rawReply =
+        finalPayload.reply ||
+        (localeRef.current === "vi"
+          ? "Đã cập nhật không gian phân tích DaNeon."
+          : "Updated the DaNeon quant workspace.");
+
+      // Ground LLM `update_genui` confirmation text whenever a shock row was added
+      // so the reply ALWAYS cites the newly added shock row's exact computed values
+      // and never quotes the 0% spot baseline.
+      let groundedReply = rawReply;
+      let groundedTextVi: string | undefined;
+      let groundedTextEn: string | undefined;
+      if (
+        finalPayload.action === "update_genui" ||
+        Boolean(pinnedTarget) ||
+        isGenUiEdit
+      ) {
+        const prevNodesById = new Map(
+          graphRef.current.nodes.map((n) => [n.id, n])
+        );
+        const addedIdSet = new Set(newlyAddedNodeIds);
+        const updatedGenUiNode =
+          finalPayload.nextGraph.nodes.find(
+            (n) =>
+              n.kind === "genui-app" &&
+              Boolean(n.genUiApp) &&
+              ((pinnedTarget?.nodeId && n.id === pinnedTarget.nodeId) ||
+                addedIdSet.has(n.id))
+          ) ??
+          [...finalPayload.nextGraph.nodes]
+            .reverse()
+            .find((n) => n.kind === "genui-app" && Boolean(n.genUiApp));
+
+        if (updatedGenUiNode?.genUiApp) {
+          const prevNode = prevNodesById.get(updatedGenUiNode.id);
+          const poolForNode: SolanaPool | null =
+            (updatedGenUiNode.poolAddress
+              ? storeSnap.pools.find(
+                  (p) => p.address === updatedGenUiNode.poolAddress
+                )
+              : undefined) ??
+            activePoolObj ??
+            null;
+          const shockGrounded = groundShockRowUpdateReply({
+            prevSpec: prevNode?.genUiApp,
+            nextSpec: updatedGenUiNode.genUiApp,
+            prompt,
+            reply: rawReply,
+            pool: poolForNode,
+            isVi: localeRef.current === "vi",
+            values: updatedGenUiNode.genUiValues,
+          });
+          groundedReply = shockGrounded.reply;
+          groundedTextVi = shockGrounded.textVi;
+          groundedTextEn = shockGrounded.textEn;
+        }
+      }
+
       const result: WhiteboardPlanResponse = {
-        reply:
-          finalPayload.reply ||
-          (localeRef.current === "vi"
-            ? "Đã cập nhật không gian phân tích DaNeon."
-            : "Updated the DaNeon quant workspace."),
+        reply: groundedReply,
         toolTrace: mergedTrace,
         newlyAddedNodeIds,
         nextGraph: finalPayload.nextGraph,
@@ -930,6 +1156,8 @@ export function RightAiChatPane({
         id: createUniqueTurnId("a", turnSeqRef.current),
         role: "assistant",
         text: result.reply,
+        ...(groundedTextVi ? { textVi: groundedTextVi } : {}),
+        ...(groundedTextEn ? { textEn: groundedTextEn } : {}),
         sourcePrompt: prompt,
         ...(pinnedTarget ? { pinnedTarget } : {}),
         toolTrace: mergedTrace,

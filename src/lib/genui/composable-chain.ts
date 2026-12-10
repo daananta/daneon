@@ -9,12 +9,17 @@ import {
 import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
+import { JITOSOL_MINT } from "@/lib/protocol-simulate";
+import { SOL_MINT } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
 import {
   clamp,
   type PromptIntentContext,
   type ShockRangeSpec,
 } from "./intent";
+
+const MSOL_MINT = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So";
+const BSOL_MINT = "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1";
 
 export interface BuildComposableDeFiChainOptions {
   intentCtx: PromptIntentContext;
@@ -35,6 +40,8 @@ function protocolDisplayName(protocol: string | null | undefined): string {
       return "Jito";
     case "marinade":
       return "Marinade";
+    case "blazestake":
+      return "BlazeStake";
     case "kamino":
       return "Kamino";
     case "marginfi":
@@ -213,11 +220,40 @@ export function buildComposableDeFiChainSpec(
       : rawBaseSym;
   const quoteSym = params.lp?.pairSymbols?.[1] ?? pool?.quoteSymbol ?? "USDC";
 
-  const stakeProtocolRaw = params.staking?.protocol ?? (hasStake ? "jito" : null);
-  const stakeName = protocolDisplayName(stakeProtocolRaw);
-  const lstSym =
+  const rawLstHint =
     params.staking?.outputSymbol ??
-    (stakeProtocolRaw === "marinade" ? "mSOL" : "jitoSOL");
+    (params.staking?.protocol === "marinade"
+      ? "mSOL"
+      : (params.staking?.protocol as string | null | undefined) === "blazestake" ||
+          /^bsol$/i.test(rawBaseSym) ||
+          intentCtx.secondarySymbols.some((s) => /^bsol$/i.test(s))
+        ? "bSOL"
+        : /^msol$/i.test(rawBaseSym) ||
+            intentCtx.secondarySymbols.some((s) => /^msol$/i.test(s))
+          ? "mSOL"
+          : "jitoSOL");
+  const stakeProtocolRaw =
+    params.staking?.protocol ??
+    (hasStake
+      ? rawLstHint.toLowerCase() === "msol"
+        ? "marinade"
+        : rawLstHint.toLowerCase() === "bsol"
+          ? "blazestake"
+          : "jito"
+      : null);
+  const stakeName = protocolDisplayName(
+    rawLstHint.toLowerCase() === "bsol" ? "blazestake" : stakeProtocolRaw
+  );
+  const lstSym = rawLstHint;
+  const isJitoNativeStake =
+    (stakeProtocolRaw === "jito" || stakeProtocolRaw === null) &&
+    lstSym.toLowerCase() === "jitosol";
+  const lstMint =
+    lstSym.toLowerCase() === "msol"
+      ? MSOL_MINT
+      : lstSym.toLowerCase() === "bsol"
+        ? BSOL_MINT
+        : JITOSOL_MINT;
   const collateralSym = hasStake
     ? lstSym
     : params.lending?.collateralSymbol ?? baseSym;
@@ -225,6 +261,13 @@ export function buildComposableDeFiChainSpec(
   const lendProtocolRaw = params.lending?.protocol ?? (hasBorrow ? "kamino" : null);
   const lendName = protocolDisplayName(lendProtocolRaw);
   const borrowSym = params.lending?.borrowSymbol ?? "USDC";
+  const isKaminoLend = lendProtocolRaw === "kamino" || lendProtocolRaw === null;
+  const externalLendUrl =
+    lendProtocolRaw === "marginfi"
+      ? "https://app.marginfi.com"
+      : lendProtocolRaw === "drift"
+        ? "https://app.drift.trade"
+        : null;
 
   const lpProtocolRaw: "orca" | "raydium" | "meteora" =
     params.lp?.protocol ??
@@ -1234,17 +1277,27 @@ export function buildComposableDeFiChainSpec(
     const stakeUsesNonPaxgLeg = !hasBorrow && hasPaxgShield;
     executionSteps.push({
       id: "step_stake",
-      protocol: "jito",
-      action: "stake",
+      protocol: isJitoNativeStake ? "jito" : "jupiter",
+      action: isJitoNativeStake ? "stake" : "swap",
       fundingSource: "wallet",
-      title: isVi
-        ? `Stake ${baseSym} qua ${stakeName} nhận ${lstSym}`
-        : `Stake ${baseSym} via ${stakeName} for ${lstSym}`,
-      subtitle: isVi
-        ? `Stake ${baseSym} → ${lstSym} trên ${stakeName}`
-        : `Stake ${baseSym} → ${lstSym} on ${stakeName}`,
+      title: isJitoNativeStake
+        ? isVi
+          ? `Stake ${baseSym} qua ${stakeName} nhận ${lstSym}`
+          : `Stake ${baseSym} via ${stakeName} for ${lstSym}`
+        : isVi
+          ? `Đổi ${baseSym} → ${lstSym} (${stakeName}) qua Jupiter`
+          : `Swap ${baseSym} → ${lstSym} (${stakeName}) via Jupiter`,
+      subtitle: isJitoNativeStake
+        ? isVi
+          ? `Stake ${baseSym} → ${lstSym} trên ${stakeName}`
+          : `Stake ${baseSym} → ${lstSym} on ${stakeName}`
+        : isVi
+          ? `Đổi ${baseSym} sang ${lstSym} (${stakeName}) qua Jupiter v6`
+          : `Swap ${baseSym} into ${lstSym} (${stakeName}) via Jupiter v6`,
       inputSymbol: baseSym,
       outputSymbol: lstSym,
+      inputMint: SOL_MINT,
+      outputMint: lstMint,
       amountFormula: stakeUsesNonPaxgLeg ? "lpBudgetUsd" : collateralBaseVar,
       tokenAmountFormula: stakeUsesNonPaxgLeg
         ? "solQty * (max(100 - paxgPct, 0) / 100)"
@@ -1256,18 +1309,22 @@ export function buildComposableDeFiChainSpec(
   }
 
   if (hasBorrow) {
+    const borrowSubtitleVi = externalLendUrl
+      ? `Thực thi trực tiếp trên ${lendName} (${externalLendUrl}) — ký TX Mainnet trong ứng dụng hỗ trợ Kamino Lend`
+      : `Thế chấp ${collateralSym} · Vay ${borrowSym}`;
+    const borrowSubtitleEn = externalLendUrl
+      ? `Execute directly on ${lendName} (${externalLendUrl}) — in-app Mainnet TX signing supports Kamino Lend`
+      : `Supply ${collateralSym} · Borrow ${borrowSym}`;
     executionSteps.push({
       id: "step_borrow",
-      protocol: "kamino",
+      protocol: isKaminoLend ? "kamino" : "reserve",
       action: "borrow",
       fundingSource: hasStake ? "prior-step" : "wallet",
       ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
       title: isVi
         ? `Thế chấp ${collateralSym} trên ${lendName} vay ${borrowSym}`
         : `Collateralize ${collateralSym} on ${lendName} & Borrow ${borrowSym}`,
-      subtitle: isVi
-        ? `Thế chấp ${collateralSym} · Vay ${borrowSym}`
-        : `Supply ${collateralSym} · Borrow ${borrowSym}`,
+      subtitle: isVi ? borrowSubtitleVi : borrowSubtitleEn,
       inputSymbol: collateralSym,
       outputSymbol: borrowSym,
       amountFormula: "borrowUsd",
@@ -1277,6 +1334,7 @@ export function buildComposableDeFiChainSpec(
       ...(!hasStake
         ? { tokenAmountFormula: collateralQtyVar, tokenAmountUnit: collateralSym }
         : {}),
+      ...(externalLendUrl ? { deepLinkUrl: externalLendUrl } : {}),
       conditionFormula: "borrowUsd >= 1",
     });
     prevStepId = "step_borrow";
@@ -1304,8 +1362,41 @@ export function buildComposableDeFiChainSpec(
       hasPaxgShield ||
       params.protocolSteps.some((s) => s.action === "swap" || s.protocol === "jupiter"));
 
+  let activeSplitRebalanceStepId: string | undefined;
   if (wantsSwapStep) {
     if (isSplitPrincipal) {
+      const directSolUsd0Default =
+        qtyDefault * (Math.max(100 - stakeShareDefault, 0) / 100) * spotRef;
+      const stakedCollateralUsdDefault =
+        qtyDefault * (stakeShareDefault / 100) * spotRef;
+      const borrowUsdDefault = hasBorrow
+        ? stakedCollateralUsdDefault * (ltvDefault / 100)
+        : 0;
+      const activePoolFundingDefault = hasBorrow
+        ? borrowUsdDefault
+        : stakedCollateralUsdDefault;
+      const lpBudgetUsdDefault =
+        directSolUsd0Default +
+        activePoolFundingDefault *
+          (hasPaxgShield ? Math.max(100 - paxgPctDefault, 0) / 100 : 1);
+      const targetLpBaseUsdDefault =
+        lpBudgetUsdDefault *
+        computeClmmBaseWeight(lowerRangeDefault, upperRangeDefault);
+      const swapSolToUsdcDefault = Math.max(
+        directSolUsd0Default - targetLpBaseUsdDefault,
+        0
+      );
+      const swapUsdcToSolDefault = Math.max(
+        targetLpBaseUsdDefault - directSolUsd0Default,
+        0
+      );
+      activeSplitRebalanceStepId =
+        swapSolToUsdcDefault >= 1
+          ? "step_rebalance_sell"
+          : swapUsdcToSolDefault >= 1
+            ? "step_rebalance_buy"
+            : undefined;
+
       executionSteps.push(
         {
           id: "step_rebalance_sell",
@@ -1344,7 +1435,8 @@ export function buildComposableDeFiChainSpec(
           conditionFormula: "swapUsdcToSolUsd >= 1",
         },
       );
-      prevStepId = "step_rebalance_sell";
+      prevStepId =
+        activeSplitRebalanceStepId ?? (hasBorrow ? "step_borrow" : prevStepId);
     } else {
       executionSteps.push({
         id: "step_swap",
@@ -1371,7 +1463,7 @@ export function buildComposableDeFiChainSpec(
   if (hasLp) {
     const lpStepProtocol: GenUiExecutionStepProtocol = lpProtocolRaw;
     const lpDependsOnStepId = isSplitPrincipal
-      ? undefined
+      ? activeSplitRebalanceStepId ?? (hasBorrow ? "step_borrow" : prevStepId)
       : hasBorrow
         ? prevStepId
         : hasStake
@@ -1382,7 +1474,7 @@ export function buildComposableDeFiChainSpec(
       protocol: lpStepProtocol,
       action: "lp",
       fundingSource: isSplitPrincipal
-        ? "prior-step"
+        ? "lp-prep"
         : hasBorrow
           ? "borrowed"
           : hasStake
@@ -1406,7 +1498,11 @@ export function buildComposableDeFiChainSpec(
       rangeLowFormula: rangeLowExpr,
       rangeHighFormula: rangeHighExpr,
       conditionFormula: "lpPrincipalUsd >= 1",
-      ...(pool?.address ? { poolAddress: pool.address } : {}),
+      ...(pool?.address &&
+      pool.baseSymbol?.toUpperCase() === baseSym.toUpperCase() &&
+      (pool.quoteSymbol ?? "USDC").toUpperCase() === quoteSym.toUpperCase()
+        ? { poolAddress: pool.address }
+        : {}),
     });
   }
 

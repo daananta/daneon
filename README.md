@@ -82,7 +82,7 @@ All CoinGecko, Jupiter, and Solana RPC calls run server-side with pubkey validat
 | `GET /api/solana-intel` | Multi-RPC `getAccountInfo` (SPL & Token-2022), `getTokenLargestAccounts` & 6-check safety evaluation |
 | `GET /api/solana-wallet` | Live SPL + Token-2022 balances, `.sol` SNS resolution (`toly.sol`) & batch USD valuation (`no-store`) |
 | `GET /api/jupiter-quote` & `POST /api/jupiter-swap` | Multi-hop Jupiter quotes, server-side impersonation guard & unsigned `VersionedTransaction` |
-| `POST /api/jupiter-simulate`, `POST /api/protocol-simulate` & `GET /api/solana-confirm` | Full-size Mainnet `simulateTransaction`, 7-protocol verification & `getSignatureStatuses` polling |
+| `POST /api/jupiter-simulate`, `POST /api/protocol-simulate`, `POST /api/protocol-tx`, `POST /api/solana-send` & `GET /api/solana-confirm` | Full-size Mainnet BPF `simulateTransaction`, real 6-protocol `VersionedTransaction` builders (`Jupiter`, `Jito`, `Kamino`, `Orca`, `Raydium`, `Meteora`), signed TX broadcast & `getSignatureStatuses` finality polling |
 | `POST /api/whiteboard-plan` & `POST /api/quant` | Deterministic + LLM strategy planner (`60s` serverless-safe) & AST math verifier |
 
 ---
@@ -136,8 +136,8 @@ docker run --rm -p 3000:3000 --env-file .env.local daneon:latest
 ```bash
 pnpm exec tsc --noEmit # Strict TypeScript check (0 errors)
 pnpm run lint          # ESLint across full codebase (0 errors, 0 warnings)
-pnpm test              # Vitest: 30 suites, 262/262 deterministic tests
-pnpm run build         # Production Next.js 16 Turbopack build (22/22 routes)
+pnpm test              # Vitest: 31 suites, 281/281 deterministic tests
+pnpm run build         # Production Next.js 16 Turbopack build (24/24 routes)
 ```
 
 ---

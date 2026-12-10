@@ -1,3 +1,4 @@
+import { PublicKey } from "@solana/web3.js";
 import type { PaperWalletState } from "@/lib/paper-wallet";
 import type { SolanaPool } from "@/lib/types";
 
@@ -13,6 +14,22 @@ export interface SolanaWalletHolding {
   tokenProgram: "native-sol" | "spl-token" | "token-2022";
 }
 
+export interface SolanaWalletDefiPosition {
+  id: string;
+  protocol: "kamino" | "orca" | "raydium" | "meteora" | "jito";
+  protocolLabel: string;
+  kind: "lending-deposit" | "lending-borrow" | "clmm-lp" | "liquid-staking";
+  label: string;
+  mint?: string;
+  positionAddress?: string;
+  poolAddress?: string;
+  amountUi?: number;
+  symbol: string;
+  valueUsd: number;
+  metaText?: string;
+  solscanUrl: string;
+}
+
 export interface SolanaWalletPortfolio {
   address: string;
   solBalance: number;
@@ -21,6 +38,7 @@ export interface SolanaWalletPortfolio {
   tokenCount: number;
   token2022Count: number;
   holdings: SolanaWalletHolding[];
+  defiPositions?: SolanaWalletDefiPosition[];
   rpcSource: string;
   fetchedAt: string;
 }
@@ -71,7 +89,13 @@ const SOL_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sol$/i;
 
 export function isValidSolanaPubkey(addr: string): boolean {
   if (typeof addr !== "string") return false;
-  return BASE58_PUBKEY_RE.test(addr.trim());
+  const trimmed = addr.trim();
+  if (!BASE58_PUBKEY_RE.test(trimmed)) return false;
+  try {
+    return new PublicKey(trimmed).toBase58() === trimmed;
+  } catch {
+    return false;
+  }
 }
 
 export function isValidSolDomain(domain: string): boolean {
@@ -263,9 +287,30 @@ export function buildDemoWalletPortfolioSnapshot(
     });
   }
 
+  let defiAssetsUsd = 0;
+  let defiDebtUsd = 0;
+
   for (const pos of Object.values(paperWallet.positions)) {
     if (!pos || pos.amount <= 1e-8) continue;
-    const livePrice = priceByMint.get(pos.mint) ?? pos.lastPriceUsd ?? pos.avgEntryPriceUsd;
+    const rawLivePrice =
+      priceByMint.get(pos.mint) ?? pos.lastPriceUsd ?? pos.avgEntryPriceUsd;
+    const livePrice = Number.isFinite(rawLivePrice) ? rawLivePrice : 0;
+
+    if (typeof pos.mint === "string" && pos.mint.startsWith("defi:")) {
+      if (pos.mint.startsWith("defi:kamino-debt:") || livePrice < 0) {
+        const absDebtUsd = Math.abs(pos.amount * livePrice);
+        if (absDebtUsd > 0.01) {
+          defiDebtUsd += absDebtUsd;
+        }
+      } else {
+        const assetUsd = pos.amount * livePrice;
+        if (assetUsd > 0.01) {
+          defiAssetsUsd += assetUsd;
+        }
+      }
+      continue;
+    }
+
     const valueUsd = Number((pos.amount * livePrice).toFixed(2));
     if (valueUsd <= 0.01) continue;
     if (pos.mint === SOL_MINT) solBalance = pos.amount;
@@ -282,8 +327,9 @@ export function buildDemoWalletPortfolioSnapshot(
   }
 
   holdings.sort((a, b) => b.valueUsd - a.valueUsd);
+  const holdingsUsd = holdings.reduce((acc, h) => acc + h.valueUsd, 0);
   const totalValueUsd = Number(
-    holdings.reduce((acc, h) => acc + h.valueUsd, 0).toFixed(2),
+    Math.max(0, holdingsUsd + defiAssetsUsd - defiDebtUsd).toFixed(2),
   );
 
   return {

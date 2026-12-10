@@ -281,7 +281,7 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
     scenarios,
     formulasUsed: [
       "rawConc = 2 / max(2 - sqrt(p_a / p_0) - sqrt(p_0 / p_b), 0.04)",
-      "relMult = rawConc / 10.3787; effAprPct = (260 * baseApr * relMult) / ((260 - baseApr) + baseApr * relMult)",
+      "relMult = rawConc / 10.3787; anchoredBase = baseApr <= 200 ? baseApr : 200 + 40 * (baseApr - 200) / (40 + (baseApr - 200)); effAprPct = (260 * anchoredBase * relMult) / ((260 - anchoredBase) + anchoredBase * relMult)",
       "V_lp(p) = L * (2*sqrt(p) - sqrt(p_a) - p/sqrt(p_b)) for p in [p_a, p_b]",
       "IL(p, p_a, p_b) = (V_lp(p) - V_hodl(p)) / V_hodl(p) * 100",
     ],

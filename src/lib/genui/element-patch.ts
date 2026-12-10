@@ -2,11 +2,131 @@ import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
   parseAndNormalizeGenUiAppSpec,
+  type EvaluatedGenUiApp,
+  type EvaluatedScenarioTableWidget,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
+import { localizeGenUiSpecForLocale } from "@/lib/genui/localize-spec";
 import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
 import type { PinnedElementContext } from "@/lib/genui/types";
 import type { SolanaPool } from "@/lib/types";
+
+export const GENUI_SPEC_HISTORY_LIMIT = 5;
+export const GENUI_LOCAL_PATCH_EVENT = "daneon:genui-local-patch";
+
+export interface GenUiSpecHistoryState {
+  pastSpecs: GenUiAppSpec[];
+  futureSpecs: GenUiAppSpec[];
+}
+
+export interface SpecHistoryTransition {
+  nextSpec: GenUiAppSpec | null;
+  history: GenUiSpecHistoryState;
+}
+
+export interface GenUiLocalPatchEventDetail {
+  nodeId?: string;
+  prompt: string;
+  summaryVi: string;
+  summaryEn: string;
+  mathAudit?: GenUiAppSpec["mathAudit"] | null;
+}
+
+export function createEmptySpecHistory(): GenUiSpecHistoryState {
+  return { pastSpecs: [], futureSpecs: [] };
+}
+
+function cloneGenUiSpec(spec: GenUiAppSpec): GenUiAppSpec {
+  return JSON.parse(JSON.stringify(spec)) as GenUiAppSpec;
+}
+
+export function areSpecsStructurallyEqual(
+  a: GenUiAppSpec | undefined,
+  b: GenUiAppSpec | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pushes `previousSpec` onto `pastSpecs` (capped at `maxSnapshots`, default 5)
+ * and clears `futureSpecs` so a new edit starts a fresh forward timeline.
+ */
+export function pushSpecHistorySnapshot(
+  history: GenUiSpecHistoryState,
+  previousSpec: GenUiAppSpec,
+  maxSnapshots = GENUI_SPEC_HISTORY_LIMIT
+): GenUiSpecHistoryState {
+  const limit = Math.max(1, Math.floor(maxSnapshots));
+  const nextPast = [...history.pastSpecs, cloneGenUiSpec(previousSpec)];
+  return {
+    pastSpecs:
+      nextPast.length > limit ? nextPast.slice(nextPast.length - limit) : nextPast,
+    futureSpecs: [],
+  };
+}
+
+/**
+ * Restores the most recent snapshot from `pastSpecs` and saves `currentSpec`
+ * onto `futureSpecs` (capped at `maxSnapshots`, default 5).
+ */
+export function undoSpecHistory(
+  history: GenUiSpecHistoryState,
+  currentSpec: GenUiAppSpec,
+  maxSnapshots = GENUI_SPEC_HISTORY_LIMIT
+): SpecHistoryTransition {
+  if (history.pastSpecs.length === 0) {
+    return { nextSpec: null, history };
+  }
+  const limit = Math.max(1, Math.floor(maxSnapshots));
+  const targetSpec = cloneGenUiSpec(history.pastSpecs[history.pastSpecs.length - 1]);
+  const nextPast = history.pastSpecs.slice(0, -1);
+  const nextFuture = [cloneGenUiSpec(currentSpec), ...history.futureSpecs].slice(
+    0,
+    limit
+  );
+  return {
+    nextSpec: targetSpec,
+    history: {
+      pastSpecs: nextPast,
+      futureSpecs: nextFuture,
+    },
+  };
+}
+
+/**
+ * Restores the next snapshot from `futureSpecs` and saves `currentSpec` back
+ * onto `pastSpecs` (capped at `maxSnapshots`, default 5).
+ */
+export function redoSpecHistory(
+  history: GenUiSpecHistoryState,
+  currentSpec: GenUiAppSpec,
+  maxSnapshots = GENUI_SPEC_HISTORY_LIMIT
+): SpecHistoryTransition {
+  if (history.futureSpecs.length === 0) {
+    return { nextSpec: null, history };
+  }
+  const limit = Math.max(1, Math.floor(maxSnapshots));
+  const targetSpec = cloneGenUiSpec(history.futureSpecs[0]);
+  const nextFuture = history.futureSpecs.slice(1);
+  const nextPastRaw = [...history.pastSpecs, cloneGenUiSpec(currentSpec)];
+  const nextPast =
+    nextPastRaw.length > limit
+      ? nextPastRaw.slice(nextPastRaw.length - limit)
+      : nextPastRaw;
+  return {
+    nextSpec: targetSpec,
+    history: {
+      pastSpecs: nextPast,
+      futureSpecs: nextFuture,
+    },
+  };
+}
 
 export type PinnedGenUiTargetKind =
   | "input"
@@ -41,10 +161,49 @@ export type LocalGenUiPatchResult =
       applied: true;
       nextSpec: GenUiAppSpec;
       summary: string;
+      summaryVi?: string;
+      summaryEn?: string;
+      addedShockRows?: number[];
     }
   | {
       applied: false;
     };
+
+const PINNED_GENUI_TARGET_KINDS: ReadonlySet<PinnedGenUiTargetKind> = new Set([
+  "input",
+  "kpi-item",
+  "kpi-grid",
+  "chart",
+  "scenario-table",
+  "breakdown",
+  "gauge",
+  "alert",
+  "historical-backtest",
+  "strategy-cards",
+  "holdings-audit",
+  "execution-step",
+]);
+
+export function fromPinnedElementContext(
+  ctx: PinnedElementContext
+): PinnedGenUiTarget | null {
+  if (!PINNED_GENUI_TARGET_KINDS.has(ctx.kind as PinnedGenUiTargetKind)) {
+    return null;
+  }
+  return {
+    id: ctx.targetId,
+    kind: ctx.kind as PinnedGenUiTargetKind,
+    ...(ctx.widgetIndex !== undefined ? { widgetIndex: ctx.widgetIndex } : {}),
+    ...(ctx.itemIndex !== undefined ? { itemIndex: ctx.itemIndex } : {}),
+    ...(ctx.inputKey ? { inputKey: ctx.inputKey } : {}),
+    ...(ctx.stepId ? { stepId: ctx.stepId } : {}),
+    label: ctx.label,
+    shortTypeLabel: ctx.label,
+    ...(ctx.formula ? { formula: ctx.formula } : {}),
+    ...(ctx.currentValueText ? { currentValueText: ctx.currentValueText } : {}),
+    contextSnippet: ctx.contextSnippet ?? "",
+  };
+}
 
 export function toPinnedElementContext(
   nodeId: string,
@@ -163,25 +322,198 @@ function parsePercentValues(text: string): number[] {
   return out;
 }
 
+function resolveEffectivePoolForSpec(
+  spec: GenUiAppSpec,
+  pool: SolanaPool | null
+): SolanaPool | null {
+  if (
+    pool &&
+    typeof spec.evaluatedSpotPriceUsd === "number" &&
+    Number.isFinite(spec.evaluatedSpotPriceUsd) &&
+    spec.evaluatedSpotPriceUsd > 0
+  ) {
+    return { ...pool, priceUsd: spec.evaluatedSpotPriceUsd };
+  }
+  return pool;
+}
+
+function selectKeyScenarioCellIndices(
+  table: EvaluatedScenarioTableWidget
+): number[] {
+  const cols = table.columns;
+  if (cols.length <= 3) {
+    return cols.map((_, idx) => idx);
+  }
+  const chosen = new Set<number>();
+
+  // 1. Price column
+  const priceIdx = cols.findIndex(
+    (c) => c.format === "price" || /^(?:giá|price)\b/i.test(c.label)
+  );
+  if (priceIdx >= 0) chosen.add(priceIdx);
+
+  // 2. Primary PnL / LP Net / LP+Fees / Net Value column
+  const pnlIdx = cols.findIndex(
+    (c, idx) =>
+      !chosen.has(idx) &&
+      /\bpnl\b|lãi\s*\/\s*lỗ|lời\s*\/\s*lỗ|lợi\s*nhuận|lp\s*(?:ròng|net|\+)|net\s*(?:pnl|profit|equity)|vốn\s*ròng/i.test(
+        c.label
+      )
+  );
+  if (pnlIdx >= 0) chosen.add(pnlIdx);
+
+  // 3. Risk / Health / Return column (prioritize HF -> LTV -> ROI -> vs Spot)
+  const riskMatchers: RegExp[] = [
+    /\bhf\b|health\s*factor|sức\s*khỏe/i,
+    /\bltv\b/i,
+    /\broi\b|lợi\s*suất/i,
+    /(?:so\s*với|\bvs\b)/i,
+  ];
+  for (const re of riskMatchers) {
+    if (chosen.size >= 3) break;
+    const matchIdx = cols.findIndex((c, idx) => !chosen.has(idx) && re.test(c.label));
+    if (matchIdx >= 0) {
+      chosen.add(matchIdx);
+      break;
+    }
+  }
+
+  for (let i = 0; i < cols.length && chosen.size < 3; i += 1) {
+    chosen.add(i);
+  }
+
+  return Array.from(chosen).sort((a, b) => a - b);
+}
+
+function formatShockRowLabel(
+  rowValue: number,
+  rowLabelFormatted: string,
+  rowVar: string
+): string {
+  const trimmed = rowLabelFormatted.trim();
+  if (trimmed.includes("%")) return trimmed;
+  if (/shock|pct|percent|change|move/i.test(rowVar)) {
+    return `${rowValue > 0 ? "+" : ""}${rowValue.toFixed(1)}%`;
+  }
+  return trimmed || `${rowValue > 0 ? "+" : ""}${rowValue}%`;
+}
+
+function findEvaluatedScenarioTable(
+  evaluated: EvaluatedGenUiApp,
+  preferredWidgetIndex?: number
+): EvaluatedScenarioTableWidget | null {
+  if (preferredWidgetIndex !== undefined) {
+    const candidate = evaluated.widgets[preferredWidgetIndex];
+    if (candidate && candidate.type === "scenario-table") {
+      return candidate;
+    }
+  }
+  const first = evaluated.widgets.find(
+    (w): w is EvaluatedScenarioTableWidget => w.type === "scenario-table"
+  );
+  return first ?? null;
+}
+
+export function formatEvaluatedShockRowsOutcome(
+  evaluated: EvaluatedGenUiApp,
+  targetRowValues: number[],
+  preferredWidgetIndex?: number
+): string | null {
+  const table = findEvaluatedScenarioTable(evaluated, preferredWidgetIndex);
+  if (!table || table.rows.length === 0 || targetRowValues.length === 0) {
+    return null;
+  }
+  const selectedColIndices = selectKeyScenarioCellIndices(table);
+  const parts: string[] = [];
+
+  for (const targetRv of targetRowValues.slice(0, 2)) {
+    const row = table.rows.find((r) => Math.abs(r.rowValue - targetRv) < 0.05);
+    if (!row) continue;
+    const rowLabel = formatShockRowLabel(
+      row.rowValue,
+      row.rowLabelFormatted,
+      table.rowVar
+    );
+    const metricBits = selectedColIndices
+      .map((colIdx) => {
+        const col = table.columns[colIdx];
+        const cell = row.cells[colIdx];
+        if (!col || !cell) return null;
+        return `${col.label} ${cell.formatted}`;
+      })
+      .filter((s): s is string => Boolean(s));
+    if (metricBits.length > 0) {
+      parts.push(`${rowLabel}: ${metricBits.join(" · ")}`);
+    } else {
+      parts.push(rowLabel);
+    }
+  }
+
+  return parts.length > 0 ? parts.join(" | ") : null;
+}
+
+function buildAddedShockRowsSummaryText(
+  normalized: GenUiAppSpec,
+  addedRowValues: number[],
+  pool: SolanaPool | null,
+  isVi: boolean,
+  preferredWidgetIndex?: number,
+  values?: Record<string, number>
+): string {
+  const localized = localizeGenUiSpecForLocale(normalized, isVi ? "vi" : "en");
+  const evaluated = evaluateGenUiApp(
+    localized,
+    values,
+    buildGenUiMarketContext(resolveEffectivePoolForSpec(normalized, pool))
+  );
+  const outcome = formatEvaluatedShockRowsOutcome(
+    evaluated,
+    addedRowValues,
+    preferredWidgetIndex
+  );
+  const addedText = addedRowValues
+    .map((v) => `${v > 0 ? "+" : ""}${v}%`)
+    .join(", ");
+  if (outcome) {
+    if (addedRowValues.length === 1) {
+      return isVi
+        ? `Đã thêm dòng sốc ${outcome}`
+        : `Added shock row ${outcome}`;
+    }
+    return isVi
+      ? `Đã thêm dòng sốc ${addedText} (${outcome})`
+      : `Added shock rows ${addedText} (${outcome})`;
+  }
+  return isVi
+    ? `Đã thêm dòng sốc ${addedText}`
+    : `Added shock row(s): ${addedText}`;
+}
+
 function finalizeLocalPatch(
   originalSpec: GenUiAppSpec,
   candidateSpec: GenUiAppSpec,
   pool: SolanaPool | null,
-  summary: string
+  summary:
+    | string
+    | ((normalized: GenUiAppSpec, evaluated: EvaluatedGenUiApp) => {
+        summary: string;
+        summaryVi?: string;
+        summaryEn?: string;
+        addedShockRows?: number[];
+      }),
+  values?: Record<string, number>
 ): LocalGenUiPatchResult {
   const normalized = parseAndNormalizeGenUiAppSpec(candidateSpec);
   if (!normalized) return { applied: false };
 
-  const evaluated = evaluateGenUiApp(
-    normalized,
-    undefined,
-    buildGenUiMarketContext(pool)
-  );
+  const effectivePool = resolveEffectivePoolForSpec(originalSpec, pool);
+  const marketCtx = buildGenUiMarketContext(effectivePool);
+  const evaluated = evaluateGenUiApp(normalized, values, marketCtx);
   if (evaluated.formulaErrors.length > 0) return { applied: false };
 
   const audited = verifyAndAttachMathAudit(
     normalized,
-    pool,
+    effectivePool,
     Boolean(originalSpec.mathAudit?.repaired)
   );
   const preservedSemantic = originalSpec.mathAudit?.semanticFidelity;
@@ -195,6 +527,18 @@ function finalizeLocalPatch(
           },
         }
       : audited;
+
+  if (typeof summary === "function") {
+    const resolved = summary(nextSpec, evaluated);
+    return {
+      applied: true,
+      nextSpec,
+      summary: resolved.summary,
+      ...(resolved.summaryVi ? { summaryVi: resolved.summaryVi } : {}),
+      ...(resolved.summaryEn ? { summaryEn: resolved.summaryEn } : {}),
+      ...(resolved.addedShockRows ? { addedShockRows: resolved.addedShockRows } : {}),
+    };
+  }
 
   return { applied: true, nextSpec, summary };
 }
@@ -211,7 +555,8 @@ export function tryApplyLocalGenUiPatch(
   target: PinnedGenUiTarget,
   rawComment: string,
   pool: SolanaPool | null,
-  isVi: boolean
+  isVi: boolean,
+  values?: Record<string, number>
 ): LocalGenUiPatchResult {
   const comment = rawComment.trim();
   if (!comment || COMPLEX_EDIT_RE.test(comment)) {
@@ -255,17 +600,51 @@ export function tryApplyLocalGenUiPatch(
             : [];
       const pcts = rawRowNums.filter((n) => n >= -95 && n <= 500);
       if (pcts.length > 0) {
-        const merged = Array.from(new Set([...w.rowValues, ...pcts]))
+        const existingRows = w.rowValues;
+        const merged = Array.from(new Set([...existingRows, ...pcts]))
           .sort((a, b) => a - b)
           .slice(0, 16);
-        if (merged.length > w.rowValues.length) {
+        const addedRows = Array.from(
+          new Set(
+            pcts.filter(
+              (p) =>
+                !existingRows.some((rv) => Math.abs(rv - p) < 0.05) &&
+                merged.some((rv) => Math.abs(rv - p) < 0.05)
+            )
+          )
+        ).sort((a, b) => a - b);
+        if (merged.length > existingRows.length && addedRows.length > 0) {
           w.rowValues = merged;
-          const addedText = pcts.map((v) => `${v > 0 ? "+" : ""}${v}%`).join(", ");
+          const tableIdx = target.widgetIndex;
           return finalizeLocalPatch(
             spec,
             clone,
             pool,
-            isVi ? `Đã thêm dòng sốc ${addedText}` : `Added shock row(s): ${addedText}`
+            (nextSpec) => {
+              const summaryVi = buildAddedShockRowsSummaryText(
+                nextSpec,
+                addedRows,
+                pool,
+                true,
+                tableIdx,
+                values
+              );
+              const summaryEn = buildAddedShockRowsSummaryText(
+                nextSpec,
+                addedRows,
+                pool,
+                false,
+                tableIdx,
+                values
+              );
+              return {
+                summary: isVi ? summaryVi : summaryEn,
+                summaryVi,
+                summaryEn,
+                addedShockRows: addedRows,
+              };
+            },
+            values
           );
         }
       }
@@ -619,4 +998,286 @@ export function tryApplyLocalGenUiPatch(
   }
 
   return { applied: false };
+}
+
+export const applyLocalElementPatch = tryApplyLocalGenUiPatch;
+
+const NON_SHOCK_STRATEGY_PROMPT_RE =
+  /(?:backtest|kamino|jito|orca|raydium|meteora|paxg|tái\s*cân\s*bằng|rebalance|kiểm\s*toán|\baudit\b|\bwallet\b|(?<!\S)ví\b|so\s*sánh|compare|chiến\s*lược|strategy|\bdca\b|phương\s*án|options?|\bltv\b|đòn\s*bẩy|leverage|swap|hoán\s*đổi|chốt\s*lời|cắt\s*lỗ)/i;
+
+/**
+ * Detects an unambiguous direct chat prompt targeting an active GenUI app's
+ * scenario-table shock rows (e.g. "thêm dòng sốc -55%" or "add -35% shock row")
+ * so `RightAiChatPane` can execute it in 0ms with grounded shock-row values.
+ */
+export function detectDirectShockRowTarget(
+  spec: GenUiAppSpec,
+  rawPrompt: string,
+  isVi: boolean
+): PinnedGenUiTarget | null {
+  const comment = rawPrompt.trim();
+  if (!comment || comment.length > 140) return null;
+  if (COMPLEX_EDIT_RE.test(comment) || NON_SHOCK_STRATEGY_PROMPT_RE.test(comment)) {
+    return null;
+  }
+  const hasRowVerb =
+    /(?:thêm|bổ\s*sung|chèn|cho\s*thêm|xóa|bỏ|ẩn|\badd\b|\binsert\b|\binclude\b|\bremove\b|\bdelete\b|\bdrop\b)/i.test(
+      comment
+    );
+  const hasShockRowNoun =
+    /(?:dòng(?:\s*sốc)?|hàng|mốc(?:\s*sốc)?|sốc|kịch\s*bản|\brow\b|\bshock\b|\blevel\b)/i.test(
+      comment
+    );
+  if (!hasRowVerb || !hasShockRowNoun) return null;
+
+  const pcts = parsePercentValues(comment);
+  const nums = pcts.length > 0 ? pcts : parseNumericTokens(comment);
+  if (!nums.some((n) => n >= -95 && n <= 500)) return null;
+
+  const tableIdx = spec.widgets.findIndex((w) => w.type === "scenario-table");
+  if (tableIdx < 0) return null;
+  const tableWidget = spec.widgets[tableIdx];
+  if (!tableWidget || tableWidget.type !== "scenario-table") return null;
+
+  return {
+    id: `widget:${tableIdx}`,
+    kind: "scenario-table",
+    widgetIndex: tableIdx,
+    label: tableWidget.title,
+    shortTypeLabel: isVi ? "Bảng sốc giá" : "Shock Table",
+    contextSnippet: "{}",
+  };
+}
+
+function replyContainsNumericValue(reply: string, targetValue: number): boolean {
+  const absTarget = Math.abs(targetValue);
+  if (!Number.isFinite(absTarget)) return false;
+  const tokens = reply.match(/[-−–+]?\$?\d+(?:,\d{3})*(?:\.\d+)?/g) ?? [];
+  const tol = Math.max(0.05, absTarget * 0.02);
+  for (const tok of tokens) {
+    const cleaned = tok.replace(/[−–]/g, "-").replace(/[$,]/g, "");
+    const val = Number(cleaned);
+    if (!Number.isFinite(val)) continue;
+    if (Math.abs(Math.abs(val) - absTarget) <= tol) {
+      if (absTarget >= 1 && targetValue < 0 && tok.includes("+")) continue;
+      if (absTarget >= 1 && targetValue > 0 && cleaned.startsWith("-")) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+function replyMentionsShockPct(reply: string, rv: number): boolean {
+  const absRaw = Math.abs(rv) % 1 === 0 ? String(Math.abs(rv)) : Math.abs(rv).toFixed(1);
+  const absEscaped = absRaw.replace(".", "\\.");
+  const signPattern = rv < 0 ? "[-−–]\\s*" : rv > 0 ? "\\+?\\s*" : "";
+  const re = new RegExp(`(?<!\\d)${signPattern}${absEscaped}(?:\\.0+)?\\s*%`);
+  return re.test(reply);
+}
+
+/**
+ * Grounds an LLM `update_genui` confirmation reply whenever a shock row was
+ * added to a `scenario-table` widget so the chat pane ALWAYS reports the exact
+ * computed metrics of the newly added shock row(s) — NEVER quoting the 0% spot row.
+ */
+export function groundShockRowUpdateReply(params: {
+  prevSpec?: GenUiAppSpec;
+  nextSpec: GenUiAppSpec;
+  prompt: string;
+  reply: string;
+  pool: SolanaPool | null;
+  isVi: boolean;
+  values?: Record<string, number>;
+}): {
+  reply: string;
+  textVi?: string;
+  textEn?: string;
+  groundedShockRows: number[];
+} {
+  const { prevSpec, nextSpec, prompt, reply, pool, isVi, values } = params;
+
+  const requestedPcts = parsePercentValues(prompt).filter(
+    (n) => n >= -95 && n <= 500
+  );
+  const promptAsksAddShockRow =
+    /(?:thêm|bổ\s*sung|chèn|cho\s*thêm|\badd\b|\binsert\b|\binclude\b)/i.test(
+      prompt
+    ) &&
+    /(?:dòng(?:\s*sốc)?|hàng|mốc(?:\s*sốc)?|sốc|kịch\s*bản|\brow\b|\bshock\b|\blevel\b|%)/i.test(
+      prompt
+    );
+
+  let matchedTableIdx: number | undefined;
+  const addedRowSet = new Set<number>();
+
+  const prevTables = (prevSpec?.widgets ?? []).filter(
+    (w) => w.type === "scenario-table"
+  );
+  let nextTableOrdinal = 0;
+  for (let wi = 0; wi < nextSpec.widgets.length; wi += 1) {
+    const w = nextSpec.widgets[wi];
+    if (w.type !== "scenario-table") continue;
+    const prevTable = prevTables[nextTableOrdinal];
+    nextTableOrdinal += 1;
+    const prevVals = prevTable ? prevTable.rowValues : [];
+    const diffRows = w.rowValues.filter(
+      (rv) => !prevVals.some((pv) => Math.abs(pv - rv) < 0.05)
+    );
+    for (const rv of diffRows) {
+      // Ignore 0% baseline unless explicitly requested in the prompt
+      if (Math.abs(rv) < 0.05 && !requestedPcts.some((p) => Math.abs(p) < 0.05)) {
+        continue;
+      }
+      addedRowSet.add(rv);
+      if (matchedTableIdx === undefined) matchedTableIdx = wi;
+    }
+    if (addedRowSet.size === 0 && promptAsksAddShockRow && requestedPcts.length > 0) {
+      for (const reqP of requestedPcts) {
+        if (Math.abs(reqP) < 0.05) continue;
+        const found = w.rowValues.find((rv) => Math.abs(rv - reqP) < 0.05);
+        if (found !== undefined) {
+          addedRowSet.add(found);
+          if (matchedTableIdx === undefined) matchedTableIdx = wi;
+        }
+      }
+    }
+  }
+
+  const addedRows = Array.from(addedRowSet).sort((a, b) => a - b);
+  if (addedRows.length === 0) {
+    return { reply, groundedShockRows: [] };
+  }
+
+  const summaryVi = buildAddedShockRowsSummaryText(
+    nextSpec,
+    addedRows,
+    pool,
+    true,
+    matchedTableIdx,
+    values
+  );
+  const summaryEn = buildAddedShockRowsSummaryText(
+    nextSpec,
+    addedRows,
+    pool,
+    false,
+    matchedTableIdx,
+    values
+  );
+
+  // Verify whether the incoming LLM reply ALREADY grounds the added shock row accurately
+  const localizedNext = localizeGenUiSpecForLocale(
+    nextSpec,
+    isVi ? "vi" : "en"
+  );
+  const evaluated = evaluateGenUiApp(
+    localizedNext,
+    values,
+    buildGenUiMarketContext(resolveEffectivePoolForSpec(nextSpec, pool))
+  );
+  const table = findEvaluatedScenarioTable(evaluated, matchedTableIdx);
+  let replyQuotesSpotBaseline = false;
+  if (table) {
+    const spotRow = table.rows.find((r) => Math.abs(r.rowValue) < 0.05);
+    const keyColIndices = selectKeyScenarioCellIndices(table);
+    const addedRowsAccurateInReply = addedRows.slice(0, 2).every((rv) => {
+      if (!replyMentionsShockPct(reply, rv)) return false;
+      const row = table.rows.find((r) => Math.abs(r.rowValue - rv) < 0.05);
+      if (!row) return false;
+      const distinctRowVals = keyColIndices
+        .map((idx) => ({
+          val: row.cells[idx]?.value,
+          spotVal: spotRow?.cells[idx]?.value,
+        }))
+        .filter(
+          (entry): entry is { val: number; spotVal: number | undefined } =>
+            typeof entry.val === "number" && Number.isFinite(entry.val)
+        )
+        .filter(
+          ({ val, spotVal }) =>
+            spotVal === undefined ||
+            Math.abs(val - spotVal) > Math.max(0.05, Math.abs(spotVal) * 0.02)
+        );
+      if (distinctRowVals.length === 0) return true;
+      return distinctRowVals.some(({ val }) => replyContainsNumericValue(reply, val));
+    });
+
+    if (spotRow) {
+      const addedRowObjs = addedRows
+        .map((rv) => table.rows.find((r) => Math.abs(r.rowValue - rv) < 0.05))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r));
+      replyQuotesSpotBaseline = keyColIndices.some((idx) => {
+        const spotVal = spotRow.cells[idx]?.value;
+        if (typeof spotVal !== "number" || !Number.isFinite(spotVal) || Math.abs(spotVal) < 0.5) {
+          return false;
+        }
+        const matchesAnyAddedRow = addedRowObjs.some((r) => {
+          const rvVal = r.cells[idx]?.value;
+          return (
+            typeof rvVal === "number" &&
+            Math.abs(rvVal - spotVal) <= Math.max(0.05, Math.abs(spotVal) * 0.02)
+          );
+        });
+        return !matchesAnyAddedRow && replyContainsNumericValue(reply, spotVal);
+      });
+    }
+
+    if (addedRowsAccurateInReply && !replyQuotesSpotBaseline) {
+      return { reply, groundedShockRows: addedRows };
+    }
+  }
+
+  const hasExtraNonShockEdit = COMPLEX_EDIT_RE.test(prompt);
+  const outcome = formatEvaluatedShockRowsOutcome(
+    evaluated,
+    addedRows,
+    matchedTableIdx
+  );
+  if (
+    hasExtraNonShockEdit &&
+    outcome &&
+    reply.trim().length > 0 &&
+    !replyQuotesSpotBaseline &&
+    !reply.includes("0.0%") &&
+    !reply.includes("0%")
+  ) {
+    // Keep LLM's explanation of the companion edit (e.g. new VND column) while
+    // grounding the exact computed numbers of the added shock row.
+    const cleanBase = reply.trim().replace(/[.\s]+$/, "");
+    const outcomeVi =
+      formatEvaluatedShockRowsOutcome(
+        evaluateGenUiApp(
+          localizeGenUiSpecForLocale(nextSpec, "vi"),
+          values,
+          buildGenUiMarketContext(resolveEffectivePoolForSpec(nextSpec, pool))
+        ),
+        addedRows,
+        matchedTableIdx
+      ) ?? outcome;
+    const outcomeEn =
+      formatEvaluatedShockRowsOutcome(
+        evaluateGenUiApp(
+          localizeGenUiSpecForLocale(nextSpec, "en"),
+          values,
+          buildGenUiMarketContext(resolveEffectivePoolForSpec(nextSpec, pool))
+        ),
+        addedRows,
+        matchedTableIdx
+      ) ?? outcome;
+    const finalReply = `${cleanBase} (${outcome}).`;
+    return {
+      reply: finalReply,
+      ...(isVi
+        ? { textVi: `${cleanBase} (${outcomeVi}).` }
+        : { textEn: `${cleanBase} (${outcomeEn}).` }),
+      groundedShockRows: addedRows,
+    };
+  }
+
+  return {
+    reply: `${isVi ? summaryVi : summaryEn}.`,
+    textVi: `${summaryVi}.`,
+    textEn: `${summaryEn}.`,
+    groundedShockRows: addedRows,
+  };
 }

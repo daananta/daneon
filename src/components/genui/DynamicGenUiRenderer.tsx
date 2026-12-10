@@ -1493,12 +1493,7 @@ function ScenarioTableView({
 }) {
   const { locale, t } = useLanguage();
   const displayRows = compact ? table.rows.slice(0, 3) : table.rows.slice(0, 16);
-  const isDense = table.columns.length >= 5;
-  const cellPad = isDense
-    ? "px-2.5 py-1"
-    : table.columns.length >= 4
-      ? "px-3 py-1"
-      : "px-3.5 py-1";
+  const cellPad = table.columns.length >= 4 ? "px-3 py-1" : "px-3.5 py-1";
 
   // Precompute max absolute magnitude for signed PnL columns to render inline strength bars (Hearted Design #2)
   const signedColIndices = table.columns
@@ -1538,10 +1533,10 @@ function ScenarioTableView({
   return (
     <div
       data-testid="genui-scenario-table"
-      className={`shrink-0 bg-surface-1 text-[11.5px] ${
+      className={`w-full min-w-0 shrink-0 bg-surface-1 text-[11.5px] ${
         compact
           ? "overflow-hidden rounded-[var(--radius-panel)] border border-border"
-          : "overflow-x-clip border-b border-border"
+          : "border-b border-border"
       }`}
     >
       <div className="flex h-7 items-center justify-between border-b border-border/80 bg-surface-0/70 px-3.5 text-xs font-semibold text-zinc-100">
@@ -1551,14 +1546,14 @@ function ScenarioTableView({
         role="region"
         tabIndex={0}
         aria-label={table.title}
-        className="overflow-x-auto daneon-scroll focus-visible:outline-2 focus-visible:outline-accent"
+        className="w-full overflow-x-auto daneon-scroll focus-visible:outline-2 focus-visible:outline-accent"
       >
-        <table className="w-full border-separate border-spacing-0 text-left font-mono tabular-nums">
+        <table className="w-full min-w-max border-separate border-spacing-0 text-left font-mono tabular-nums">
           <thead className="bg-surface-1 font-sans text-[10.5px] uppercase tracking-wider text-[var(--ink-muted)]">
             <tr>
               <th
                 scope="col"
-                className={`whitespace-nowrap border-b border-border ${cellPad} font-medium leading-tight`}
+                className={`sticky left-0 z-10 whitespace-nowrap border-b border-r border-border/60 bg-surface-1 ${cellPad} font-medium leading-tight`}
               >
                 {table.rowLabel}
               </th>
@@ -1581,7 +1576,7 @@ function ScenarioTableView({
               return (
                 <tr
                   key={`${row.rowValue}_${idx}`}
-                  className={`transition-colors ${
+                  className={`group transition-colors ${
                     isSpotBaseline
                       ? "bg-surface-2/80 hover:bg-surface-2"
                       : "hover:bg-surface-2/50"
@@ -1589,8 +1584,10 @@ function ScenarioTableView({
                 >
                   <th
                     scope="row"
-                    className={`whitespace-nowrap border-b border-border/60 ${cellPad} font-medium ${
-                      isSpotBaseline ? "text-zinc-50 font-semibold" : "text-zinc-300"
+                    className={`sticky left-0 z-10 whitespace-nowrap border-b border-r border-border/60 ${cellPad} font-medium transition-colors ${
+                      isSpotBaseline
+                        ? "bg-surface-2 font-semibold text-zinc-50"
+                        : "bg-surface-1 text-zinc-300 group-hover:bg-surface-2"
                     }`}
                   >
                     {row.rowValue > 0 &&
@@ -2111,6 +2108,7 @@ function StrategyCardsWidgetView({
 }) {
   const { t } = useLanguage();
   const [selectedId, setSelectedId] = useState<string>("balanced");
+  const shockDepth = Math.round(Math.abs(widget.crashShockPct ?? -30));
 
   return (
     <div
@@ -2153,34 +2151,34 @@ function StrategyCardsWidgetView({
               }`}
             >
               <div className="space-y-2">
-                <div className="flex items-start justify-between gap-1.5">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-semibold text-zinc-100">
-                        {opt.name}
-                      </span>
-                      {isBalanced && (
-                        <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
-                          {t("Khuyên dùng", "Recommended")}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
-                      {opt.tagline}
-                    </p>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1">
+                    <span className="text-xs font-semibold leading-snug text-zinc-100">
+                      {opt.name}
+                    </span>
+                    <span
+                      data-testid={`strategy-budget-badge-${opt.id}`}
+                      className={`shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                        opt.withinBudget
+                          ? "border-up/35 bg-up/10 text-up"
+                          : "border-amber-400/35 bg-amber-400/10 text-amber-300"
+                      }`}
+                    >
+                      {opt.withinBudget
+                        ? t("✓ Đạt trần lỗ", "✓ In Budget")
+                        : t("⚠ Vượt trần", "⚠ Over Cap")}
+                    </span>
                   </div>
-                  <span
-                    data-testid={`strategy-budget-badge-${opt.id}`}
-                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                      opt.withinBudget
-                        ? "border-up/35 bg-up/10 text-up"
-                        : "border-amber-400/35 bg-amber-400/10 text-amber-300"
-                    }`}
-                  >
-                    {opt.withinBudget
-                      ? t("✓ Đạt trần lỗ", "✓ In Budget")
-                      : t("⚠ Vượt trần", "⚠ Over Cap")}
-                  </span>
+                  {isBalanced && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="shrink-0 whitespace-nowrap rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                        {t("Khuyên dùng", "Recommended")}
+                      </span>
+                    </div>
+                  )}
+                  <p className="text-[11px] leading-snug text-zinc-400">
+                    {opt.tagline}
+                  </p>
                 </div>
 
                 {/* Allocation Bar */}
@@ -2220,9 +2218,13 @@ function StrategyCardsWidgetView({
                   </div>
                   <div className="text-right">
                     <div className="font-sans text-[10px] text-zinc-400">
-                      {t("Lỗ sập -30%", "-30% Stress Loss")}
+                      {t(`Lỗ sập -${shockDepth}%`, `Crash -${shockDepth}%`)}
                     </div>
-                    <div className="font-semibold text-down">
+                    <div
+                      className={`font-semibold ${
+                        opt.crashLossUsd >= 0 ? "text-up" : "text-down"
+                      }`}
+                    >
                       {opt.crashLossFormatted}
                     </div>
                   </div>
@@ -2313,7 +2315,7 @@ function HoldingsAuditWidgetView({
   return (
     <div
       data-testid="genui-holdings-audit"
-      className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0 text-[11px]"
+      className="w-full min-w-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0 text-[11px]"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
         <span className="text-xs font-semibold text-zinc-100">{widget.title}</span>
@@ -2323,17 +2325,22 @@ function HoldingsAuditWidgetView({
           </span>
         )}
       </div>
-      <div className="overflow-x-auto daneon-scroll">
-        <table className="w-full border-collapse text-left font-mono tabular-nums">
+      <div
+        role="region"
+        tabIndex={0}
+        aria-label={widget.title}
+        className="w-full overflow-x-auto daneon-scroll focus-visible:outline-2 focus-visible:outline-accent"
+      >
+        <table className="w-full min-w-max border-collapse text-left font-mono tabular-nums">
           <thead className="bg-surface-1 font-sans text-[10.5px] uppercase text-zinc-400">
             <tr className="border-b border-border">
-              <th scope="col" className="px-2.5 py-1.5 font-medium">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-1.5 font-medium">
                 {t("Token & Chẩn đoán On-Chain", "Token & On-Chain Audit")}
               </th>
-              <th scope="col" className="whitespace-nowrap px-2 py-1.5 text-right font-medium">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-1.5 text-right font-medium">
                 {t("Giá trị", "Value")}
               </th>
-              <th scope="col" className="whitespace-nowrap px-2 py-1.5 text-right font-medium">
+              <th scope="col" className="whitespace-nowrap px-2.5 py-1.5 text-right font-medium">
                 {t("Tỷ trọng", "Wt")}
               </th>
               <th scope="col" className="whitespace-nowrap px-2.5 py-1.5 text-right font-medium">
@@ -2370,7 +2377,7 @@ function HoldingsAuditWidgetView({
                       )}
                     </div>
                     {item.flags.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1 font-sans">
+                      <div className="mt-1 flex max-w-[260px] flex-wrap gap-1 font-sans">
                         {item.flags.map((flag) => (
                           <span
                             key={flag}
@@ -2811,6 +2818,45 @@ export function DynamicGenUiRenderer({
     [spec, values, marketCtx]
   );
 
+  const domainWarnings = useMemo(() => {
+    const raw = (evaluated as { domainWarnings?: string[] }).domainWarnings;
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    return raw.filter((w): w is string => typeof w === "string" && w.trim().length > 0);
+  }, [evaluated]);
+
+  const modelAssumptionsFootnote = useMemo(() => {
+    const hasClmmLp =
+      spec.inputs.some((inp) => /range|clmm|\blp/i.test(inp.key)) ||
+      (spec.computed ?? []).some((c) =>
+        /^(?:inRange|inRangeRatio|ilPct|ilUsd|lpFeesUsd|effAprPct|effectiveAprPct)$/i.test(c.key)
+      ) ||
+      (spec.executionSteps ?? []).some((step) => step.action === "lp") ||
+      /\b(?:clmm|lp|whirlpool|dlmm)\b/i.test(`${spec.badge} ${spec.subtitle}`);
+    const hasShockTable = evaluated.widgets.some((w) => w.type === "scenario-table");
+
+    if (!hasClmmLp && !hasShockTable) return null;
+
+    if (hasClmmLp) {
+      return t(
+        "Giả định mô hình: Phí CLMM ngừng cộng dồn khi giá ra ngoài khung; sốc giá altcoin tham chiếu theo beta lịch sử với SOL.",
+        "Model assumptions: CLMM fees pause out of range; altcoin shocks follow historical SOL beta."
+      );
+    }
+
+    return t(
+      "Giả định mô hình: Sốc giá giả lập tức thời, chưa gồm phí mạng; sốc giá altcoin tham chiếu theo beta lịch sử với SOL.",
+      "Model assumptions: Price shocks are instantaneous excluding network fees; altcoin shocks follow historical SOL beta."
+    );
+  }, [
+    evaluated.widgets,
+    spec.badge,
+    spec.computed,
+    spec.executionSteps,
+    spec.inputs,
+    spec.subtitle,
+    t,
+  ]);
+
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
     const list: ProvenancePopoverSource[] = [
       {
@@ -2867,6 +2913,22 @@ export function DynamicGenUiRenderer({
               />
             </div>
           )}
+        {domainWarnings.length > 0 && (
+          <div
+            role="status"
+            data-testid="genui-domain-warnings-banner"
+            title={domainWarnings.join(" · ")}
+            className="flex items-center gap-1.5 rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/[0.08] px-2 py-1 text-[11px] text-amber-200"
+          >
+            <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">
+              <span className="font-medium">
+                {t("Cảnh báo miền tính toán:", "Math domain warning:")}
+              </span>{" "}
+              <span className="font-mono text-[10.5px]">{domainWarnings.join(" · ")}</span>
+            </span>
+          </div>
+        )}
         {activeAlert && <AlertBanner alert={activeAlert} compact />}
 
         {evaluated.summaryKpis.length > 0 && (
@@ -3268,7 +3330,7 @@ export function DynamicGenUiRenderer({
           target={tableTarget}
           inspect={inspect}
           isVi={isVi}
-          className="shrink-0"
+          className="w-full min-w-0 shrink-0"
         >
           <ScenarioTableView table={widget} compact={false} />
         </InspectableGenUiBlock>
@@ -3365,9 +3427,9 @@ export function DynamicGenUiRenderer({
           target={holdingsTarget}
           inspect={inspect}
           isVi={isVi}
-          className="shrink-0"
+          className="w-full min-w-0 shrink-0"
         >
-          <div className="shrink-0 border-b border-border p-3.5">
+          <div className="w-full min-w-0 shrink-0 border-b border-border p-3.5">
             <HoldingsAuditWidgetView widget={widget} />
           </div>
         </InspectableGenUiBlock>
@@ -3489,6 +3551,17 @@ export function DynamicGenUiRenderer({
         <div className="mt-3 rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/10 p-2 font-mono text-[11px] text-amber-200">
           {evaluated.formulaErrors.map((err, i) => (
             <div key={i}>{err}</div>
+          ))}
+        </div>
+      )}
+
+      {domainWarnings.length > 0 && (
+        <div className="mt-3 rounded-[var(--radius-control)] border border-amber-400/30 bg-amber-400/[0.08] p-2 font-mono text-[11px] text-amber-200">
+          <div className="mb-1 font-sans text-[10.5px] font-semibold text-amber-300">
+            {t("Cảnh báo miền tính toán:", "Math domain warning:")}
+          </div>
+          {domainWarnings.map((warn, i) => (
+            <div key={i}>{warn}</div>
           ))}
         </div>
       )}
@@ -3665,7 +3738,7 @@ export function DynamicGenUiRenderer({
           </div>
         ) : (
           <div className="order-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @[520px]:order-2 @[520px]:h-full">
-            <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto pb-16 daneon-scroll">
+            <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto pb-16 daneon-scroll">
               {spec.mathAudit?.semanticFidelity?.status === "mismatch" && (
                 <div
                   role="status"
@@ -3694,6 +3767,27 @@ export function DynamicGenUiRenderer({
                       </span>
                     )}
                   </div>
+                </div>
+              )}
+              {domainWarnings.length > 0 && (
+                <div
+                  role="status"
+                  data-testid="genui-domain-warnings-banner"
+                  title={domainWarnings.join(" · ")}
+                  className="flex shrink-0 items-center gap-2 border-b border-border border-l-2 border-l-amber-400/70 bg-amber-400/[0.06] px-3.5 py-1.5 text-[11px] leading-snug text-amber-200/90"
+                >
+                  <AlertTriangle
+                    className="h-3.5 w-3.5 shrink-0 text-amber-400"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-medium text-amber-200">
+                      {t("Cảnh báo miền tính toán:", "Math domain warning:")}
+                    </span>{" "}
+                    <span className="font-mono text-[10.5px] text-amber-200/85">
+                      {domainWarnings.join(" · ")}
+                    </span>
+                  </span>
                 </div>
               )}
               {activeAlerts.length > 0 && (
@@ -3799,6 +3893,15 @@ export function DynamicGenUiRenderer({
                 <div className="shrink-0 bg-surface-0/50 px-3.5 py-2.5 text-[11px] leading-snug text-[var(--ink-muted)]">
                   <p className="line-clamp-4">{spec.notes}</p>
                 </div>
+              )}
+
+              {modelAssumptionsFootnote && (
+                <p
+                  data-testid="genui-model-assumptions"
+                  className="shrink-0 border-t border-border/60 px-3.5 py-2 text-[11px] leading-relaxed text-zinc-500"
+                >
+                  {modelAssumptionsFootnote}
+                </p>
               )}
             </div>
             {rightFooter && (

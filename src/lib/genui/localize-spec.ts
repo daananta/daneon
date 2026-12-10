@@ -314,7 +314,8 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Tỷ lệ đổi sang SOL (%)", "Swap-to-SOL Share (%)"],
   ["Số lượng SOL", "SOL Quantity"],
   ["Dự phóng Dòng tiền, Health Factor & Vốn ròng", "Projected Carry, Health Factor & Equity"],
-  ["Hệ số sức khỏe (HF)", "Health Factor"],
+  ["Hệ số sức khỏe", "Health Factor"],
+  ["Hệ số sức khỏe (HF)", "Health Factor (HF)"],
   ["Giá thanh lý", "Liq. Price"],
   ["Giá thanh lý (USD)", "Liquidation Price"],
   ["Đệm giảm giá an toàn", "Liquidation Buffer"],
@@ -439,20 +440,130 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
     "Tăng tỷ trọng ở các bậc giá sâu hơn khi độ nghiêng tăng; phần chưa giải ngân giữ bằng USDC.",
     "Weights deeper rungs more heavily as Dip Weight Tilt increases; dry powder remains in USDC.",
   ],
+
+  // Dynamically added table columns & common quant labels (bidirectional VI <-> EN)
+  ["VND", "VND"],
+  ["Quy đổi VND", "VND Equivalent"],
+  ["Giá trị VND", "VND Value"],
+  ["Giá trị (VND)", "Value (VND)"],
+  ["Giá trị (USD)", "Value (USD)"],
+  ["Giá trị ($)", "Value ($)"],
+  ["Giá trị", "Value"],
+  ["Tổng (VND)", "Total (VND)"],
+  ["Tổng (USD)", "Total (USD)"],
+  ["Tổng ($)", "Total ($)"],
+  ["Tổng giá trị (VND)", "Total Value (VND)"],
+  ["Tổng giá trị (USD)", "Total Value (USD)"],
+  ["Tổng giá trị ($)", "Total Value ($)"],
+  ["Tổng", "Total"],
+  ["ROI quy năm (%)", "Annualized ROI (%)"],
+  ["ROI quy năm", "Annualized ROI"],
+  ["Lợi suất (%)", "Yield (%)"],
+  ["Lợi suất ròng (%)", "Net Yield (%)"],
+  ["Lợi suất", "Yield"],
+  ["Lợi nhuận (%)", "Profit (%)"],
+  ["Lợi nhuận ròng (%)", "Net Profit (%)"],
+  ["Lợi nhuận (VND)", "Profit (VND)"],
+  ["Lợi nhuận (USD)", "Profit (USD)"],
+  ["Lợi nhuận ($)", "Profit ($)"],
+  ["Lợi nhuận", "Profit"],
+  ["Kịch bản (%)", "Shock (%)"],
+  ["Tài sản thế chấp", "Collateral"],
+  ["Tài sản thế chấp ($)", "Collateral ($)"],
+  ["Tài sản thế chấp (USD)", "Collateral (USD)"],
+  ["Tài sản thế chấp (VND)", "Collateral (VND)"],
+  ["Dư nợ", "Debt"],
+  ["Dư nợ ($)", "Debt ($)"],
+  ["Dư nợ (USD)", "Debt (USD)"],
+  ["Dư nợ (VND)", "Debt (VND)"],
+  ["Tổng dư nợ", "Total Debt"],
+  ["Tổng dư nợ ($)", "Total Debt ($)"],
+  ["Tổng dư nợ (USD)", "Total Debt (USD)"],
+  ["Tổng dư nợ (VND)", "Total Debt (VND)"],
+  ["Cột mới", "New Column"],
+  ["Giá hòa vốn", "Breakeven Price"],
+  ["Tổn thất tạm thời", "Impermanent Loss"],
+  ["Tổn thất tạm thời (%)", "Impermanent Loss (%)"],
+  ["Đệm thanh lý", "Liquidation Buffer"],
+  ["Đệm thanh lý (%)", "Liquidation Buffer (%)"],
+  ["Giá trị danh mục (VND)", "Portfolio Value (VND)"],
+  ["Giá trị danh mục (USD)", "Portfolio Value (USD)"],
+  ["Giá trị danh mục ($)", "Portfolio Value ($)"],
+  ["Vốn ròng (VND)", "Net Equity (VND)"],
+  ["Vốn ròng (USD)", "Net Equity (USD)"],
+  ["Vốn ròng ($)", "Net Equity ($)"],
 ];
 
-const VI_TO_EN = new Map<string, string>(
-  EXACT_PHRASE_PAIRS.map(([vi, en]) => [vi, en])
-);
-const EN_TO_VI = new Map<string, string>(
-  EXACT_PHRASE_PAIRS.map(([vi, en]) => [en, vi])
-);
+const VI_TO_EN_ALIASES: ReadonlyArray<[string, string]> = [
+  ["Lãi/Lỗ (VND)", "PnL (VND)"],
+  ["Lãi / Lỗ (VND)", "PnL (VND)"],
+  ["Lãi/Lỗ VND", "PnL (VND)"],
+  ["Lãi/Lỗ (USD)", "PnL (USD)"],
+  ["Lãi / Lỗ (USD)", "PnL (USD)"],
+  ["Lãi/Lỗ USD", "PnL (USD)"],
+  ["Lãi/Lỗ ($)", "PnL ($)"],
+  ["Lãi/Lỗ", "PnL"],
+  ["Lãi / Lỗ", "PnL"],
+  ["Lời / Lỗ", "PnL"],
+  ["Quy đổi (VND)", "VND Equivalent"],
+  ["Giá trị quy đổi (VND)", "Value (VND)"],
+  ["Đổi sang VND", "VND Equivalent"],
+  ["Thế chấp", "Collateral"],
+  ["Thế chấp ($)", "Collateral ($)"],
+  ["Thế chấp (USD)", "Collateral (USD)"],
+  ["Thế chấp (VND)", "Collateral (VND)"],
+  ["Dư nợ vay", "Debt"],
+  ["Tỷ suất lợi nhuận (%)", "Return (%)"],
+  ["Tỷ suất sinh lời (%)", "Return (%)"],
+];
+
+const EN_TO_VI_ALIASES: ReadonlyArray<[string, string]> = [
+  ["Scenario", "Kịch bản"],
+  ["Scenario (%)", "Kịch bản (%)"],
+  ["Return (%)", "Lợi suất (%)"],
+  ["Net Return (%)", "Lợi suất ròng (%)"],
+  ["Return", "Lợi suất"],
+  ["Profit/Loss (VND)", "Lãi/Lỗ (VND)"],
+  ["Profit / Loss (VND)", "Lãi/Lỗ (VND)"],
+  ["Profit/Loss (USD)", "Lãi/Lỗ (USD)"],
+  ["Profit / Loss (USD)", "Lãi/Lỗ (USD)"],
+  ["Profit/Loss ($)", "Lãi/Lỗ ($)"],
+  ["Profit/Loss", "Lãi/Lỗ"],
+  ["Profit / Loss", "Lãi/Lỗ"],
+  ["Converted (VND)", "Quy đổi VND"],
+  ["Converted Value (VND)", "Giá trị (VND)"],
+];
+
+const VI_TO_EN = new Map<string, string>([
+  ...EXACT_PHRASE_PAIRS.map(([vi, en]): [string, string] => [vi, en]),
+  ...VI_TO_EN_ALIASES,
+]);
+const EN_TO_VI = new Map<string, string>([
+  ...EXACT_PHRASE_PAIRS.map(([vi, en]): [string, string] => [en, vi]),
+  ...EN_TO_VI_ALIASES,
+]);
+
+const VI_TO_EN_LOWER = new Map<string, string>();
+for (const [vi, en] of VI_TO_EN) {
+  if (vi.length >= 2) {
+    const key = vi.toLowerCase();
+    if (!VI_TO_EN_LOWER.has(key)) VI_TO_EN_LOWER.set(key, en);
+  }
+}
+
+const EN_TO_VI_LOWER = new Map<string, string>();
+for (const [en, vi] of EN_TO_VI) {
+  if (en.length >= 2) {
+    const key = en.toLowerCase();
+    if (!EN_TO_VI_LOWER.has(key)) EN_TO_VI_LOWER.set(key, vi);
+  }
+}
 
 function translateText(text: string, locale: "vi" | "en"): string {
   const trimmed = text.trim();
   if (!trimmed) return text;
   if (locale === "en") {
-    const exact = VI_TO_EN.get(trimmed);
+    const exact = VI_TO_EN.get(trimmed) ?? VI_TO_EN_LOWER.get(trimmed.toLowerCase());
     if (exact) return exact;
     return trimmed
       .replace(/^(?:Phẫu thuật|Tái cân bằng)\s+Ví Demo \$1K$/i, "Rebalance · Demo $1K")
@@ -599,13 +710,34 @@ function translateText(text: string, locale: "vi" | "en"): string {
       )
       .replace(/(\b0(?:\.0+)?%)\s*\(Hiện tại\)/gi, "$1 (Spot)")
       .replace(/^Lãi\/Lỗ ròng$/i, "Net PnL")
-      .replace(/^LP\s*ròng\s*\((VND|USD)\)$/i, "LP Net ($1)")
-      .replace(/^PnL\s*ròng\s*\((VND|USD)\)$/i, "Net PnL ($1)")
-      .replace(/^Lãi\s*\/\s*Lỗ\s*ròng(?:\s+LP)?\s*\((VND|USD)\)$/i, "Net PnL ($1)")
-      .replace(/^Lời\s*\/\s*Lỗ\s*ròng\s*\((VND|USD)\)$/i, "Net PnL ($1)")
-      .replace(/^Lợi\s*nhuận\s*ròng\s*\((VND|USD)\)$/i, "Net Profit ($1)")
-      .replace(/^Phí\s*LP\s*\((VND|USD)\)$/i, "LP Fees ($1)")
-      .replace(/^So\s*với\s+(HODL|Spot|100%\s*Spot)\s*\((VND|USD)\)$/i, "vs $1 ($2)")
+      .replace(/^LP\s*ròng\s*\((VND|USD|\$)\)$/i, "LP Net ($1)")
+      .replace(/^PnL\s*ròng\s*\((VND|USD|\$)\)$/i, "Net PnL ($1)")
+      .replace(/^Lãi\s*\/\s*Lỗ\s*ròng(?:\s+LP)?\s*\((VND|USD|\$)\)$/i, "Net PnL ($1)")
+      .replace(/^Lời\s*\/\s*Lỗ\s*ròng\s*\((VND|USD|\$)\)$/i, "Net PnL ($1)")
+      .replace(/^Lãi\s*\/\s*Lỗ(?:\s+LP)?\s*\((VND|USD|\$|%)\)$/i, "PnL ($1)")
+      .replace(/^Lời\s*\/\s*Lỗ\s*\((VND|USD|\$|%)\)$/i, "PnL ($1)")
+      .replace(/^Lãi\s*\/\s*Lỗ\s+(VND|USD)$/i, "PnL ($1)")
+      .replace(/^Lợi\s*nhuận\s*ròng\s*\((VND|USD|\$|%)\)$/i, "Net Profit ($1)")
+      .replace(/^Lợi\s*nhuận\s*\((VND|USD|\$|%)\)$/i, "Profit ($1)")
+      .replace(/^Lợi\s*suất\s*ròng\s*\((VND|USD|\$|%)\)$/i, "Net Yield ($1)")
+      .replace(/^Lợi\s*suất\s*\((VND|USD|\$|%)\)$/i, "Yield ($1)")
+      .replace(/^Giá\s*trị(?:\s*quy\s*đổi)?\s*\((VND|USD|\$)\)$/i, "Value ($1)")
+      .replace(/^Giá\s*trị\s+(VND|USD)$/i, "Value ($1)")
+      .replace(/^Quy\s*đổi\s*(?:sang\s*)?\(?(VND|USD)\)?$/i, "$1 Equivalent")
+      .replace(/^Tổng\s*giá\s*trị\s*\((VND|USD|\$)\)$/i, "Total Value ($1)")
+      .replace(/^Tổng\s*\((VND|USD|\$)\)$/i, "Total ($1)")
+      .replace(/^Tổng\s+(VND|USD)$/i, "Total ($1)")
+      .replace(/^Tài\s*sản\s*thế\s*chấp\s*\((VND|USD|\$)\)$/i, "Collateral ($1)")
+      .replace(/^Tài\s*sản\s*thế\s*chấp\s+([A-Za-z0-9x]+)$/i, "$1 Collateral")
+      .replace(/^Dư\s*nợ(?:\s*vay)?\s*\((VND|USD|\$)\)$/i, "Debt ($1)")
+      .replace(/^Dư\s*nợ\s+([A-Za-z0-9x]+)$/i, "$1 Debt")
+      .replace(/^Hệ\s*số\s*sức\s*khỏe\s*\(([^)]+)\)$/i, "Health Factor ($1)")
+      .replace(/^Kịch\s*bản(?:\s*sốc)?\s*\(%\)$/i, "Shock (%)")
+      .replace(/^Cột\s*mới(?:\s*(#?\d+|\([^)]+\)))?$/i, (_, suffix?: string) =>
+        suffix ? `New Column ${suffix}` : "New Column"
+      )
+      .replace(/^Phí\s*LP\s*\((VND|USD|\$)\)$/i, "LP Fees ($1)")
+      .replace(/^So\s*với\s+(HODL|Spot|100%\s*Spot)\s*\((VND|USD|\$)\)$/i, "vs $1 ($2)")
       .replace(
         /^Tỷ trọng Stake\s+([A-Za-z0-9]+)\s*\(([A-Za-z0-9x]+)\)\s*\(%\)$/i,
         "$1 Stake ($2) Share (%)"
@@ -849,6 +981,8 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/^Giá trị\s+([A-Za-z0-9x]+)$/i, "$1 Value")
       .replace(/^Vốn Spot\s+([A-Za-z0-9x/]+)$/i, "$1 Spot Capital")
       .replace(/^Vốn LP\s+([A-Za-z0-9x/]+)$/i, "$1 LP Capital")
+      .replace(/^Giá\s+([A-Za-z0-9x]+)\s*\((VND|USD|\$)\)$/i, "$1 Price ($2)")
+      .replace(/^Giá\s*\((VND|USD|\$)\)$/i, "Price ($1)")
       .replace(/^Giá\s+([A-Za-z0-9x]+)$/i, "$1 Price")
       .replace(/^Tỷ trọng Spot\s+([A-Za-z0-9x/]+)\s*\(%\)$/i, "$1 Spot Share (%)")
       .replace(/^Tỷ trọng LP\s+([A-Za-z0-9x/]+)\s*\(%\)$/i, "$1 LP Share (%)")
@@ -895,7 +1029,7 @@ function translateText(text: string, locale: "vi" | "en"): string {
       .replace(/🔴 NGUY HIỂM/g, "🔴 HIGH RISK");
   }
 
-  const exact = EN_TO_VI.get(trimmed);
+  const exact = EN_TO_VI.get(trimmed) ?? EN_TO_VI_LOWER.get(trimmed.toLowerCase());
   if (exact) return exact;
   return trimmed
     .replace(/^Demo \$1K Wallet (?:Surgery|Rebalance)$/i, "Tái cân bằng Ví Demo $1K")
@@ -1040,11 +1174,27 @@ function translateText(text: string, locale: "vi" | "en"): string {
       "Lãi/Lỗ ròng: Chiến lược đa nhánh vs 100% Spot $1"
     )
     .replace(/(\b0(?:\.0+)?%)\s*\(Spot\)/gi, "$1 (Hiện tại)")
-    .replace(/^LP\s*Net\s*\((VND|USD)\)$/i, "LP ròng ($1)")
-    .replace(/^Net\s*PnL\s*\((VND|USD)\)$/i, "PnL ròng ($1)")
-    .replace(/^Net\s*Profit\s*\((VND|USD)\)$/i, "Lợi nhuận ròng ($1)")
-    .replace(/^LP\s*Fees\s*\((VND|USD)\)$/i, "Phí LP ($1)")
-    .replace(/^vs\s+(HODL|Spot|100%\s*Spot)\s*\((VND|USD)\)$/i, "So với $1 ($2)")
+    .replace(/^LP\s*Net\s*\((VND|USD|\$)\)$/i, "LP ròng ($1)")
+    .replace(/^Net\s*PnL\s*\((VND|USD|\$)\)$/i, "PnL ròng ($1)")
+    .replace(/^Profit\s*\/\s*Loss\s*\((VND|USD|\$|%)\)$/i, "Lãi/Lỗ ($1)")
+    .replace(/^Net\s*Profit\s*\((VND|USD|\$|%)\)$/i, "Lợi nhuận ròng ($1)")
+    .replace(/^Profit\s*\((VND|USD|\$|%)\)$/i, "Lợi nhuận ($1)")
+    .replace(/^Net\s*(?:Yield|Return)\s*\((VND|USD|\$|%)\)$/i, "Lợi suất ròng ($1)")
+    .replace(/^(?:Yield|Return)\s*\((VND|USD|\$|%)\)$/i, "Lợi suất ($1)")
+    .replace(/^(?:Converted\s+)?Value\s*\((VND|USD|\$)\)$/i, "Giá trị ($1)")
+    .replace(/^(VND|USD)\s+(?:Equivalent|Value)$/i, "Quy đổi $1")
+    .replace(/^Total\s*Value\s*\((VND|USD|\$)\)$/i, "Tổng giá trị ($1)")
+    .replace(/^Total\s*\((VND|USD|\$)\)$/i, "Tổng ($1)")
+    .replace(/^Collateral\s*\((VND|USD|\$)\)$/i, "Tài sản thế chấp ($1)")
+    .replace(/^([A-Za-z0-9x]+)\s+Collateral$/i, "Tài sản thế chấp $1")
+    .replace(/^Debt\s*\((VND|USD|\$)\)$/i, "Dư nợ ($1)")
+    .replace(/^Health\s*Factor\s*\(HF\)$/i, "Hệ số sức khỏe (HF)")
+    .replace(/^(?:Scenario|Shock)\s*\(%\)$/i, "Kịch bản (%)")
+    .replace(/^New\s+Column(?:\s*(#?\d+|\([^)]+\)))?$/i, (_, suffix?: string) =>
+      suffix ? `Cột mới ${suffix}` : "Cột mới"
+    )
+    .replace(/^LP\s*Fees\s*\((VND|USD|\$)\)$/i, "Phí LP ($1)")
+    .replace(/^vs\s+(HODL|Spot|100%\s*Spot)\s*\((VND|USD|\$)\)$/i, "So với $1 ($2)")
     .replace(
       /^([A-Za-z0-9]+)\s+Stake\s*\(([A-Za-z0-9x]+)\)\s+Share\s*\(%\)$/i,
       "Tỷ trọng Stake $1 ($2) (%)"
@@ -1267,6 +1417,8 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^([A-Z0-9x]+)\s+Price Shock Matrix(.*)$/i, "Ma trận sốc giá $1$2")
     .replace(/^Net PnL vs ([A-Za-z0-9x]+) Price$/i, "PnL ròng theo giá $1")
     .replace(/^([A-Za-z0-9x]+)\s+Value$/i, "Giá trị $1")
+    .replace(/^([A-Za-z0-9x]+)\s+Price\s*\((VND|USD|\$)\)$/i, "Giá $1 ($2)")
+    .replace(/^Price\s*\((VND|USD|\$)\)$/i, "Giá ($1)")
     .replace(/^([A-Za-z0-9x]+)\s+Price$/i, "Giá $1")
     .replace(/^([A-Za-z0-9x/]+)\s+Spot Share \(%\)$/i, "Tỷ trọng Spot $1 (%)")
     .replace(/^([A-Za-z0-9x/]+)\s+LP Share \(%\)$/i, "Tỷ trọng LP $1 (%)")
@@ -1429,3 +1581,5 @@ export function localizeGenUiSpecForLocale(
       : {}),
   };
 }
+
+export const localizeGenUiSpec = localizeGenUiSpecForLocale;

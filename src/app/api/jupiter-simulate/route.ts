@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  extractInvokedProgramIdsFromLogs,
   extractInvokedProgramsFromLogs,
   JupiterSimulateRequestSchema,
   MAX_SIMULATION_LOG_LINES,
@@ -10,6 +11,7 @@ import {
   type JupiterSimulateResponse,
   type JupiterSimulationMode,
 } from "@/lib/jupiter-simulate";
+import { PROTOCOL_PROGRAM_IDS } from "@/lib/protocol-simulate";
 import {
   checkRateLimit,
   getClientIp,
@@ -19,6 +21,13 @@ import { normalizeJupiterPriceImpactPct } from "@/lib/solana-onchain";
 
 export type { JupiterSimulateResponse };
 export const maxDuration = 60;
+
+const JUPITER_V6_PROGRAM_ID = PROTOCOL_PROGRAM_IDS.jupiter.programId;
+
+type JupiterSimulateRouteResponse = JupiterSimulateResponse & {
+  programIdsInvoked: string[];
+  targetProgramInvoked: boolean;
+};
 
 const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
@@ -290,7 +299,7 @@ export async function POST(request: NextRequest) {
         quoteJson?.error,
         `Jupiter quote unavailable (HTTP ${quoteRes.status})`
       );
-      const payload: JupiterSimulateResponse = {
+      const payload: JupiterSimulateRouteResponse = {
         ok: false,
         rpcErr: { jupiterQuoteError: errMsg },
         errSummary: errMsg,
@@ -298,6 +307,8 @@ export async function POST(request: NextRequest) {
         unitsConsumed: null,
         logs: [],
         programsInvoked: [],
+        programIdsInvoked: [],
+        targetProgramInvoked: false,
         outAmount: null,
         priceImpactPct: null,
         routeLabels: [],
@@ -381,7 +392,7 @@ export async function POST(request: NextRequest) {
         swapJson?.error,
         `Jupiter swap transaction build failed (HTTP ${swapRes.status})`
       );
-      const payload: JupiterSimulateResponse = {
+      const payload: JupiterSimulateRouteResponse = {
         ok: false,
         rpcErr: { jupiterSwapError: errMsg },
         errSummary: errMsg,
@@ -389,6 +400,8 @@ export async function POST(request: NextRequest) {
         unitsConsumed: null,
         logs: [],
         programsInvoked: [],
+        programIdsInvoked: [],
+        targetProgramInvoked: false,
         outAmount,
         priceImpactPct,
         routeLabels,
@@ -476,6 +489,10 @@ export async function POST(request: NextRequest) {
           : [];
         const logs = fullLogs.slice(0, MAX_SIMULATION_LOG_LINES);
         const programsInvoked = extractInvokedProgramsFromLogs(fullLogs);
+        const programIdsInvoked = extractInvokedProgramIdsFromLogs(fullLogs);
+        const targetProgramInvoked = programIdsInvoked.includes(
+          JUPITER_V6_PROGRAM_ID
+        );
         const rpcErr = value.err ?? null;
         const rawErrSummary = summarizeSimulationError(rpcErr, fullLogs);
         const errSummary =
@@ -491,12 +508,14 @@ export async function POST(request: NextRequest) {
         const unitsConsumed =
           typeof value.unitsConsumed === "number" ? value.unitsConsumed : null;
 
+        // MEDIUM-1: Strictly gate `signerBalanceLimited = true` on verified Jupiter v6 CPI invocation.
         const signerBalanceLimited =
           rpcErr !== null &&
           simulationMode === "public-dry-run" &&
+          targetProgramInvoked &&
           isPublicDryRunSignerBalanceError(rpcErr, fullLogs, errSummary);
 
-        const payload: JupiterSimulateResponse = {
+        const payload: JupiterSimulateRouteResponse = {
           ok: rpcErr === null,
           rpcErr,
           errSummary,
@@ -504,6 +523,8 @@ export async function POST(request: NextRequest) {
           unitsConsumed,
           logs,
           programsInvoked,
+          programIdsInvoked,
+          targetProgramInvoked,
           outAmount,
           priceImpactPct,
           routeLabels,
@@ -540,7 +561,7 @@ export async function POST(request: NextRequest) {
       lastRpcError,
       UPSTREAM_TIMEOUT_MESSAGE
     );
-    const fallbackFailure: JupiterSimulateResponse = {
+    const fallbackFailure: JupiterSimulateRouteResponse = {
       ok: false,
       rpcErr: { rpcFailure: sanitizedFallbackError },
       errSummary: sanitizedFallbackError,
@@ -548,6 +569,8 @@ export async function POST(request: NextRequest) {
       unitsConsumed: null,
       logs: [],
       programsInvoked: [],
+      programIdsInvoked: [],
+      targetProgramInvoked: false,
       outAmount,
       priceImpactPct,
       routeLabels,
@@ -569,7 +592,7 @@ export async function POST(request: NextRequest) {
       err,
       "Solana transaction simulation request failed"
     );
-    const payload: JupiterSimulateResponse = {
+    const payload: JupiterSimulateRouteResponse = {
       ok: false,
       rpcErr: { requestError: errMsg },
       errSummary: errMsg,
@@ -577,6 +600,8 @@ export async function POST(request: NextRequest) {
       unitsConsumed: null,
       logs: [],
       programsInvoked: [],
+      programIdsInvoked: [],
+      targetProgramInvoked: false,
       outAmount,
       priceImpactPct,
       routeLabels,

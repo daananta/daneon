@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { fetchTokenSafetyAndTrades, getCoinGeckoApiConfig } from "@/lib/coingecko";
-import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import {
+  extractInvokedProgramIdsFromLogs,
   extractInvokedProgramsFromLogs,
   MAX_SIMULATION_LOG_LINES,
   PUBLIC_DRY_RUN_SIGNER,
@@ -11,8 +12,6 @@ import {
 } from "@/lib/jupiter-simulate";
 import {
   buildProtocolDeepLink,
-  computeClmmDepositPreview,
-  isExpectedPublicDryRunQuoteVerified,
   JITOSOL_MINT,
   KNOWN_PROTOCOL_OWNER_LABELS,
   PROTOCOL_LABELS,
@@ -21,6 +20,10 @@ import {
   resolveEffectiveMints,
   type ProtocolSimulateResponse,
 } from "@/lib/protocol-simulate";
+import {
+  buildProtocolTransaction,
+  type ProtocolTxActionKind,
+} from "@/lib/protocol-tx";
 import {
   checkRateLimit,
   getClientIp,
@@ -61,6 +64,17 @@ const POOL_META_TIMEOUT_MS = 4_500;
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store",
 } as const;
+
+const ProtocolSimulateRouteRequestSchema = ProtocolSimulateRequestSchema.extend({
+  collateralAmountUsd: z
+    .union([
+      z.coerce.number().finite().positive().max(100_000_000),
+      z.null(),
+      z.undefined(),
+    ])
+    .transform((value) => (typeof value === "number" ? value : undefined))
+    .optional(),
+});
 
 const CORE_IMMUTABLE_DECIMALS: Readonly<Record<string, number>> = {
   [USDC_MINT]: 6,
@@ -121,16 +135,6 @@ interface RawRpcSimulateResponse {
   };
 }
 
-interface AccountVerifyResult {
-  exists: boolean;
-  executable: boolean;
-  owner: string | null;
-  ownerLabel: string | null;
-  slot: number | null;
-  rpcEndpointLabel: string;
-  error: string | null;
-}
-
 interface JupiterMainnetSimResult {
   ok: boolean;
   slot: number | null;
@@ -140,6 +144,7 @@ interface JupiterMainnetSimResult {
   priceImpactPct: number | null;
   routeLabels: string[];
   programsInvoked: string[];
+  programIdsInvoked: string[];
   logs: string[];
   errSummary: string | null;
   rpcEndpointLabel: string;
@@ -221,98 +226,6 @@ async function resolveMintDecimals(mint: string): Promise<number> {
   }
   const fallback = KNOWN_MINT_DECIMALS[mint];
   return typeof fallback === "number" ? fallback : 6;
-}
-
-async function verifySolanaAccountOnChain(
-  address: string
-): Promise<AccountVerifyResult> {
-  const candidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
-  let lastError = "Unable to verify account on Solana Mainnet RPC";
-  let lastLabel =
-    candidates.length > 0 ? sanitizeRpcEndpointLabel(candidates[0]) : "solana-rpc";
-
-  for (const rpcUrl of candidates) {
-    const rpcLabel = sanitizeRpcEndpointLabel(rpcUrl);
-    lastLabel = rpcLabel;
-    try {
-      const res = await fetchWithTimeout(
-        rpcUrl,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "getAccountInfo",
-            params: [address, { encoding: "base64", commitment: "processed" }],
-          }),
-        },
-        RPC_TIMEOUT_MS
-      );
-      if (res.status === 429 || res.status >= 500 || !res.ok) {
-        lastError = `${rpcLabel} returned HTTP ${res.status}`;
-        continue;
-      }
-
-      const json = (await res.json()) as {
-        result?: {
-          context?: { slot?: number };
-          value?: {
-            executable?: boolean;
-            owner?: string;
-            lamports?: number;
-          } | null;
-        };
-        error?: { message?: string };
-      };
-      if (json.error && !json.result) {
-        lastError = sanitizeRpcErrorMessage(
-          json.error.message,
-          `${rpcLabel} RPC error`
-        );
-        continue;
-      }
-
-      const slot =
-        typeof json.result?.context?.slot === "number"
-          ? json.result.context.slot
-          : null;
-      const val = json.result?.value ?? null;
-      const owner = typeof val?.owner === "string" ? val.owner : null;
-      const ownerLabel = owner
-        ? KNOWN_PROTOCOL_OWNER_LABELS[owner] ??
-          `${owner.slice(0, 4)}…${owner.slice(-4)}`
-        : null;
-
-      return {
-        exists: val !== null,
-        executable: Boolean(val?.executable),
-        owner,
-        ownerLabel,
-        slot,
-        rpcEndpointLabel: rpcLabel,
-        error: val === null ? "Account not found on Solana Mainnet" : null,
-      };
-    } catch (err) {
-      lastError = `${rpcLabel}: ${sanitizeRpcErrorMessage(
-        err,
-        "RPC request failed"
-      )}`;
-    }
-  }
-
-  return {
-    exists: false,
-    executable: false,
-    owner: null,
-    ownerLabel: null,
-    slot: null,
-    rpcEndpointLabel: lastLabel,
-    error: lastError,
-  };
 }
 
 async function fetchPoolLiveMeta(
@@ -487,6 +400,7 @@ async function runRealJupiterMainnetSimulation(params: {
       priceImpactPct: null,
       routeLabels: [],
       programsInvoked: [],
+      programIdsInvoked: [],
       logs: [],
       errSummary:
         resolvedInput.error || "Unable to compute valid raw input amount for swap",
@@ -527,6 +441,7 @@ async function runRealJupiterMainnetSimulation(params: {
       priceImpactPct: null,
       routeLabels: [],
       programsInvoked: [],
+      programIdsInvoked: [],
       logs: [],
       errSummary: sanitizeRpcErrorMessage(
         quoteJson?.error,
@@ -604,6 +519,7 @@ async function runRealJupiterMainnetSimulation(params: {
       priceImpactPct,
       routeLabels,
       programsInvoked: [],
+      programIdsInvoked: [],
       logs: [],
       errSummary: sanitizeRpcErrorMessage(
         swapJson?.error,
@@ -683,6 +599,7 @@ async function runRealJupiterMainnetSimulation(params: {
           : [];
         const logs = fullLogs.slice(0, MAX_SIMULATION_LOG_LINES);
         const programsInvoked = extractInvokedProgramsFromLogs(fullLogs);
+        const programIdsInvoked = extractInvokedProgramIdsFromLogs(fullLogs);
         const rpcErr = value.err ?? null;
         const errSummary = summarizeSimulationError(rpcErr, fullLogs);
         const slot =
@@ -701,6 +618,7 @@ async function runRealJupiterMainnetSimulation(params: {
           priceImpactPct,
           routeLabels,
           programsInvoked,
+          programIdsInvoked,
           logs,
           errSummary,
           rpcEndpointLabel: rpcLabel,
@@ -724,6 +642,7 @@ async function runRealJupiterMainnetSimulation(params: {
     priceImpactPct,
     routeLabels,
     programsInvoked: [],
+    programIdsInvoked: [],
     logs: [],
     errSummary: lastRpcError,
     rpcEndpointLabel: lastRpcLabel,
@@ -801,7 +720,7 @@ export async function POST(request: NextRequest) {
   }
   const rawBody = bodyRes.data;
 
-  const parsed = ProtocolSimulateRequestSchema.safeParse(rawBody);
+  const parsed = ProtocolSimulateRouteRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json(
       {
@@ -831,6 +750,37 @@ export async function POST(request: NextRequest) {
     typeof (rawBody as Record<string, unknown>).actionKind === "string"
       ? ((rawBody as Record<string, unknown>).actionKind as string).trim()
       : "";
+  const rawCollateralAmountUi =
+    typeof rawBody === "object" &&
+    rawBody !== null &&
+    "collateralAmountUi" in rawBody
+      ? Number((rawBody as Record<string, unknown>).collateralAmountUi)
+      : NaN;
+  const collateralAmountUi =
+    Number.isFinite(rawCollateralAmountUi) &&
+    rawCollateralAmountUi >= 0 &&
+    rawCollateralAmountUi <= 1_000_000_000
+      ? rawCollateralAmountUi
+      : undefined;
+  const borrowOnly =
+    typeof rawBody === "object" &&
+    rawBody !== null &&
+    "borrowOnly" in rawBody &&
+    (rawBody as Record<string, unknown>).borrowOnly === true
+      ? true
+      : undefined;
+  const rawBorrowAmountUsd =
+    typeof rawBody === "object" &&
+    rawBody !== null &&
+    "borrowAmountUsd" in rawBody
+      ? Number((rawBody as Record<string, unknown>).borrowAmountUsd)
+      : NaN;
+  const borrowAmountUsd =
+    Number.isFinite(rawBorrowAmountUsd) &&
+    rawBorrowAmountUsd > 0 &&
+    rawBorrowAmountUsd <= 10_000_000
+      ? rawBorrowAmountUsd
+      : undefined;
 
   const data = parsed.data;
   const {
@@ -1090,12 +1040,18 @@ export async function POST(request: NextRequest) {
         inputAmountUi,
       });
 
-      const dryRunQuoteVerified = isExpectedPublicDryRunQuoteVerified({
-        simulationMode,
-        ok: sim.ok,
-        outAmountUi: sim.outAmountUi,
-        errSummary: sim.errSummary,
-      });
+      const dryRunQuoteVerified =
+        !sim.ok &&
+        simulationMode === "public-dry-run" &&
+        sim.outAmountUi !== null &&
+        Number.isFinite(sim.outAmountUi) &&
+        sim.outAmountUi > 0 &&
+        (sim.programIdsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.programId) ||
+          sim.programsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.label)) &&
+        (!sim.errSummary ||
+          /(?:custom(?:\s+error)?\s*(?:6024|0x1788|1\b|0x1\b)|insufficient\s*funds|account\s*not\s*found|token\s*account|not\s*enough|balance|0x1788)/i.test(
+            sim.errSummary
+          ));
       const effectiveOk = sim.ok || dryRunQuoteVerified;
 
       const impactWarn = buildHighImpactWarning(sim.priceImpactPct);
@@ -1148,6 +1104,7 @@ export async function POST(request: NextRequest) {
         outSymbol,
         routeLabels: sim.routeLabels,
         programsInvoked: sim.programsInvoked,
+        programIdsInvoked: sim.programIdsInvoked,
         verificationScope: "bpf-tx-simulation",
         logs: dryRunLogs,
         verifiedProgramId: PROTOCOL_PROGRAM_IDS.jupiter.programId,
@@ -1174,425 +1131,131 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     }
 
-    // 3. ORCA / RAYDIUM / METEORA CONCENTRATED LP (Pool Account Verify + Exact V3 Prep Leg Sim + V3 Split Math)
-    if (protocol === "orca" || protocol === "raydium" || protocol === "meteora") {
-      const targetAccount = poolAddress || PROTOCOL_PROGRAM_IDS[protocol].programId;
-      const effectiveRangePct = rangePct ?? 15;
-      const effectiveLowerPct = lowerRangePct ?? effectiveRangePct;
-      const effectiveUpperPct = upperRangePct ?? effectiveRangePct;
-      // Exact scale-invariant Uniswap V3 / Orca initial base-asset fraction (NOT hardcoded 50%!)
-      const exactBaseWeight = computeClmmBaseWeight(
-        effectiveLowerPct,
-        effectiveUpperPct
-      );
-      const exactBaseLegUsd = Math.max(1, amountUsd * exactBaseWeight);
-
-      const [accountCheck, poolMeta, baseLegSim] = await Promise.all([
-        verifySolanaAccountOnChain(targetAccount),
-        fetchPoolLiveMeta(poolAddress),
-        outputMint !== USDC_MINT
-          ? runRealJupiterMainnetSimulation({
-              inputMint: USDC_MINT,
-              outputMint,
-              amountUsd: exactBaseLegUsd,
-              slippageBps,
-              simulatedSigner,
-            })
-          : Promise.resolve(null),
-      ]);
-
-      const liveSpotPrice =
-        poolMeta.priceUsd ??
-        baseLegSim?.impliedSpotPriceUsd ??
-        (outputMint === USDC_MINT ? 1 : 0);
-
-      const poolVerifiedOnChain = accountCheck.exists;
-      const verifiedProgramId = poolAddress
-        ? accountCheck.owner || PROTOCOL_PROGRAM_IDS[protocol].programId
-        : PROTOCOL_PROGRAM_IDS[protocol].programId;
-      const verifiedProgramName = poolAddress
-        ? accountCheck.ownerLabel || PROTOCOL_PROGRAM_IDS[protocol].label
-        : PROTOCOL_PROGRAM_IDS[protocol].label;
-
-      const lpDepositSplit =
-        liveSpotPrice > 0
-          ? computeClmmDepositPreview(
-              amountUsd,
-              liveSpotPrice,
-              effectiveRangePct,
-              outSymbol,
-              {
-                lowerRangePct: effectiveLowerPct,
-                upperRangePct: effectiveUpperPct,
-                poolVerifiedOnChain,
-                poolOwnerProgram: verifiedProgramName,
-              }
-            )
-          : null;
-
-      const impactWarn = buildHighImpactWarning(
-        baseLegSim?.priceImpactPct ?? null
-      );
-      const baseLegSoftOk =
-        baseLegSim === null ||
-        baseLegSim.ok ||
-        isExpectedPublicDryRunQuoteVerified({
-          simulationMode,
-          ok: baseLegSim.ok,
-          outAmountUi: baseLegSim.outAmountUi,
-          errSummary: baseLegSim.errSummary,
-        });
-      const ok = poolVerifiedOnChain && baseLegSoftOk;
-
-      const warningVi =
-        impactWarn.warningVi ??
-        (!poolVerifiedOnChain
-          ? `Không xác minh được tài khoản pool/program ${protocolLabel} trên Mainnet RPC.`
-          : baseLegSim && !baseLegSoftOk && baseLegSim.errSummary
-            ? `Nhánh mua ${outSymbol} chuẩn bị nạp LP gặp cảnh báo: ${baseLegSim.errSummary}`
-            : null);
-      const warningEn =
-        impactWarn.warningEn ??
-        (!poolVerifiedOnChain
-          ? `Could not verify ${protocolLabel} pool/program account on Mainnet RPC.`
-          : baseLegSim && !baseLegSoftOk && baseLegSim.errSummary
-            ? `Base-leg ${outSymbol} prep swap warning: ${baseLegSim.errSummary}`
-            : null);
-
-      // Strictly report ONLY BPF CPI programs actually invoked by simulateTransaction (never inject unexecuted LP CPIs!)
-      const actualProgramsInvoked = baseLegSim?.programsInvoked ?? [];
-
-      const lpDryRunVerified =
-        baseLegSim !== null &&
-        !baseLegSim.ok &&
-        isExpectedPublicDryRunQuoteVerified({
-          simulationMode,
-          ok: baseLegSim.ok,
-          outAmountUi: baseLegSim.outAmountUi,
-          errSummary: baseLegSim.errSummary,
-        });
-      const lpLogs = lpDryRunVerified
-        ? [
-            "[DaNeon] Live Jupiter v6 quote and on-chain pool verified; public dry-run signer has 0 balance for BPF transfer.",
-            ...(baseLegSim?.logs ?? []).filter(
-              (line) => !/failed:\s*custom program error:\s*0x1788/i.test(line)
-            ),
-          ]
-        : (baseLegSim?.logs ?? []);
-
-      const payload: ProtocolSimulateResponse = {
-        ok,
-        protocol,
-        protocolLabel,
-        slot: baseLegSim?.slot ?? accountCheck.slot,
-        unitsConsumed: baseLegSim?.unitsConsumed ?? null,
-        priceImpactPct: baseLegSim?.priceImpactPct ?? null,
-        outAmountUi: lpDepositSplit
-          ? lpDepositSplit.baseTokenAmount
-          : (baseLegSim?.outAmountUi ?? null),
-        outSymbol,
-        routeLabels: baseLegSim?.routeLabels ?? [],
-        programsInvoked: actualProgramsInvoked,
-        verifiedAccounts: [
-          {
-            address: targetAccount,
-            label: verifiedProgramName,
-            executable: accountCheck.executable,
-            owner: accountCheck.owner,
-          },
-        ],
-        verificationScope:
-          baseLegSim === null ? "account-verify-only" : "account-verify-plus-swap-sim",
-        logs: lpLogs,
-        verifiedProgramId,
-        verifiedProgramName,
-        summaryVi: lpDepositSplit
-          ? `Xác minh tài khoản ${verifiedProgramName} (getAccountInfo) + mô phỏng swap nhánh cơ sở: tỷ lệ nạp V3 ${lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} + $${lpDepositSplit.quoteUsdAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC cho vùng ±${effectiveRangePct}% (không gọi CPI openPosition trực tiếp).`
-          : `Đã xác minh tài khoản ${verifiedProgramName} (getAccountInfo) trên Solana Mainnet cho kế hoạch LP $${Math.round(amountUsd).toLocaleString("en-US")}.`,
-        summaryEn: lpDepositSplit
-          ? `Verified ${verifiedProgramName} account (getAccountInfo) + base-leg swap dry-run: V3 split ${lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} + $${lpDepositSplit.quoteUsdAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC for ±${effectiveRangePct}% (LP deposit CPI not executed).`
-          : `Verified ${verifiedProgramName} account (getAccountInfo) on Solana Mainnet for $${Math.round(amountUsd).toLocaleString("en-US")} LP plan.`,
-        warningVi,
-        warningEn,
-        deepLinkUrl: deepLink.url,
-        deepLinkLabel: deepLink.label,
-        solscanUrl: `https://solscan.io/account/${encodeURIComponent(
-          poolAddress || PROTOCOL_PROGRAM_IDS[protocol].programId
-        )}`,
-        latencyMs: Math.max(1, Date.now() - startedAt),
-        simulationMode: baseLegSim === null ? "rpc-verify" : simulationMode,
-        simulatedSigner,
-        rpcEndpointLabel:
-          baseLegSim?.rpcEndpointLabel ?? accountCheck.rpcEndpointLabel,
-        auditVerdict: null,
-        lpDepositSplit,
-      };
-
-      return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
-    }
-
-    // 4. JITO LIQUID STAKING (Stake Pool Program Executable Verify + Live Jupiter Conversion Simulation)
-    if (protocol === "jito") {
-      const targetOutputMint = data.outputMint ?? JITOSOL_MINT;
-      const targetSymbol = data.outputSymbol || "JitoSOL";
-
-      const [programCheck, sim] = await Promise.all([
-        verifySolanaAccountOnChain(PROTOCOL_PROGRAM_IDS.jito.programId),
-        runRealJupiterMainnetSimulation({
-          inputMint,
-          outputMint: targetOutputMint,
-          amountUsd,
-          slippageBps,
-          simulatedSigner,
-          inputAmountUi,
-        }),
-      ]);
-
-      const impactWarn = buildHighImpactWarning(sim.priceImpactPct);
-      const jitoSoftOk =
-        sim.ok ||
-        isExpectedPublicDryRunQuoteVerified({
-          simulationMode,
-          ok: sim.ok,
-          outAmountUi: sim.outAmountUi,
-          errSummary: sim.errSummary,
-        });
-      const ok = programCheck.exists && programCheck.executable && jitoSoftOk;
-      const warningVi =
-        impactWarn.warningVi ??
-        (!programCheck.executable
-          ? "Không xác minh được Jito Stake Pool program trên Mainnet."
-          : !jitoSoftOk && sim.errSummary
-            ? `Lỗi mô phỏng đổi ${targetSymbol}: ${sim.errSummary}`
-            : null);
-      const warningEn =
-        impactWarn.warningEn ??
-        (!programCheck.executable
-          ? "Could not verify Jito Stake Pool executable program on Mainnet."
-          : !jitoSoftOk && sim.errSummary
-            ? `${targetSymbol} swap simulation warning: ${sim.errSummary}`
-            : null);
-
-      const outText =
-        sim.outAmountUi !== null
-          ? `${sim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${targetSymbol}`
-          : targetSymbol;
-      const inSymbol = KNOWN_MINT_SYMBOLS[inputMint] ?? "USDC";
-      const jitoInText = formatSimulatedInputText({
-        inputMint,
-        inSymbol,
-        amountUsd,
-        simInAmountUi: sim.inAmountUi,
-        inputAmountUi,
-      });
-
-      const jitoDryRunNote =
-        !sim.ok &&
-        isExpectedPublicDryRunQuoteVerified({
-          simulationMode,
-          ok: sim.ok,
-          outAmountUi: sim.outAmountUi,
-          errSummary: sim.errSummary,
-        });
-      const jitoLogs = jitoDryRunNote
-        ? [
-            "[DaNeon] Live Jupiter v6 quote and Jito Stake Pool verified; public dry-run signer has 0 balance for BPF transfer.",
-            ...sim.logs.filter(
-              (line) => !/failed:\s*custom program error:\s*0x1788/i.test(line)
-            ),
-          ]
-        : sim.logs;
-
-      const payload: ProtocolSimulateResponse = {
-        ok,
-        protocol,
-        protocolLabel,
-        slot: sim.slot ?? programCheck.slot,
-        unitsConsumed: sim.unitsConsumed,
-        priceImpactPct: sim.priceImpactPct,
-        inAmountUi: sim.inAmountUi,
-        outAmountUi: sim.outAmountUi,
-        outSymbol: targetSymbol,
-        routeLabels: sim.routeLabels,
-        // Strictly report ONLY BPF CPI programs actually invoked inside simulateTransaction
-        programsInvoked: sim.programsInvoked,
-        verifiedAccounts: [
-          {
-            address: PROTOCOL_PROGRAM_IDS.jito.programId,
-            label: PROTOCOL_PROGRAM_IDS.jito.label,
-            executable: programCheck.executable,
-            owner: programCheck.owner,
-          },
-        ],
-        verificationScope: "account-verify-plus-swap-sim",
-        logs: jitoLogs,
-        verifiedProgramId: PROTOCOL_PROGRAM_IDS.jito.programId,
-        verifiedProgramName: PROTOCOL_PROGRAM_IDS.jito.label,
-        summaryVi: `Xác minh program Jito Stake Pool (getAccountInfo) + mô phỏng swap Jupiter Mainnet: ${jitoInText} → ~${outText}.`,
-        summaryEn: `Verified Jito Stake Pool program (getAccountInfo) + Jupiter swap dry-run: ${jitoInText} → ~${outText}.`,
-        warningVi,
-        warningEn,
-        deepLinkUrl: deepLink.url,
-        deepLinkLabel: deepLink.label,
-        solscanUrl: `https://solscan.io/account/${encodeURIComponent(
-          PROTOCOL_PROGRAM_IDS.jito.programId
-        )}`,
-        latencyMs: Math.max(1, Date.now() - startedAt),
-        simulationMode,
-        simulatedSigner,
-        rpcEndpointLabel: sim.rpcEndpointLabel || programCheck.rpcEndpointLabel,
-        auditVerdict: null,
-        lpDepositSplit: null,
-      };
-
-      return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
-    }
-
-    // 5. KAMINO LEND (KLend Program Executable Verify + Optional Collateral Swap Sim only when swapping from USDC into a real collateral mint)
-    const explicitOutSym = data.outputSymbol?.trim() ?? "";
-    const isKaminoVaultSymbol =
-      /^k(?:usdc|usdt|sol|pyusd|jitosol|msol|usds)$/i.test(explicitOutSym) ||
-      /\b(?:vault|earn|supply|lend)\b/i.test(explicitOutSym);
-    const isKaminoSupply =
-      rawActionKind === "kamino-supply" ||
-      (isKaminoVaultSymbol && USD_PEGGED_INPUT_MINTS.has(inputMint)) ||
-      (Boolean(explicitOutSym) &&
-        !data.outputMint &&
-        USD_PEGGED_INPUT_MINTS.has(inputMint));
-    const isKaminoRepay = rawActionKind === "kamino-repay";
-    const isKaminoWithdraw = rawActionKind === "lp-withdraw";
-    const shouldSimCollateralSwap =
-      !isKaminoSupply &&
-      !isKaminoRepay &&
-      !isKaminoWithdraw &&
-      !isKaminoVaultSymbol &&
-      !USD_PEGGED_INPUT_MINTS.has(outputMint) &&
-      inputMint === USDC_MINT &&
-      outputMint !== USDC_MINT;
-    const [kaminoCheck, collateralSim] = await Promise.all([
-      verifySolanaAccountOnChain(PROTOCOL_PROGRAM_IDS.kamino.programId),
-      shouldSimCollateralSwap
-        ? runRealJupiterMainnetSimulation({
-            inputMint: USDC_MINT,
-            outputMint,
-            amountUsd,
-            slippageBps,
-            simulatedSigner,
-          })
-        : Promise.resolve(null),
+    // 3, 4, 5. REAL PROTOCOL CPI SIMULATION (ORCA / RAYDIUM / METEORA / JITO / KAMINO)
+    // Strictly builds a REAL VersionedTransaction via the official protocol SDK and runs
+    // Solana Mainnet `simulateTransaction` verifying the ACTUAL protocol program ID was invoked.
+    // NEVER falls back to `getAccountInfo`-only symbolic success!
+    const validActionKinds = new Set<string>([
+      "swap",
+      "buy",
+      "sell",
+      "stake",
+      "unstake",
+      "kamino-supply",
+      "kamino-borrow",
+      "kamino-repay",
+      "kamino-withdraw",
+      "lp-deposit",
+      "lp-withdraw",
     ]);
+    const normalizedRawActionKind =
+      rawActionKind === "kamino-collateral" ? "kamino-borrow" : rawActionKind;
+    let resolvedActionKind: ProtocolTxActionKind | undefined =
+      validActionKinds.has(normalizedRawActionKind)
+        ? (normalizedRawActionKind as ProtocolTxActionKind)
+        : undefined;
+    if (!resolvedActionKind) {
+      if (protocol === "jito") {
+        resolvedActionKind =
+          inputMint === JITOSOL_MINT && outputMint === SOL_MINT
+            ? "unstake"
+            : "stake";
+      } else if (protocol === "kamino") {
+        const explicitOutSym = data.outputSymbol?.trim() ?? "";
+        const isVault =
+          /^k(?:usdc|usdt|sol|pyusd|jitosol|msol|usds)$/i.test(explicitOutSym) ||
+          /\b(?:vault|earn|supply|lend)\b/i.test(explicitOutSym);
+        resolvedActionKind =
+          isVault || USD_PEGGED_INPUT_MINTS.has(inputMint)
+            ? "kamino-supply"
+            : "kamino-borrow";
+      } else {
+        resolvedActionKind = "lp-deposit";
+      }
+    } else if (protocol === "kamino" && normalizedRawActionKind === "lp-withdraw") {
+      resolvedActionKind = "kamino-withdraw";
+    }
 
-    const impactWarn = buildHighImpactWarning(
-      collateralSim?.priceImpactPct ?? null
-    );
-    const collateralSoftOk =
-      collateralSim === null ||
-      collateralSim.ok ||
-      isExpectedPublicDryRunQuoteVerified({
-        simulationMode,
-        ok: collateralSim.ok,
-        outAmountUi: collateralSim.outAmountUi,
-        errSummary: collateralSim.errSummary,
-      });
-    const ok =
-      kaminoCheck.exists && kaminoCheck.executable && collateralSoftOk;
-
-    const warningVi =
-      impactWarn.warningVi ??
-      (!kaminoCheck.executable
-        ? "Không xác minh được Kamino Lend program (KLend2…) trên Mainnet."
-        : collateralSim && !collateralSoftOk && collateralSim.errSummary
-          ? `Nhánh mua tài sản thế chấp ${outSymbol} báo cảnh báo: ${collateralSim.errSummary}`
-          : null);
-    const warningEn =
-      impactWarn.warningEn ??
-      (!kaminoCheck.executable
-        ? "Could not verify Kamino Lend executable program (KLend2…) on Mainnet."
-        : collateralSim && !collateralSoftOk && collateralSim.errSummary
-          ? `Collateral leg ${outSymbol} simulation warning: ${collateralSim.errSummary}`
-          : null);
-
-    const isBorrowFromCollateral =
-      !isKaminoSupply &&
-      !isKaminoRepay &&
-      !isKaminoWithdraw &&
-      inputMint !== USDC_MINT &&
-      outputMint === USDC_MINT;
-    const collateralInSymbol = KNOWN_MINT_SYMBOLS[inputMint] ?? "SOL";
-    const kaminoInDisplay = formatSimulatedInputText({
-      inputMint,
-      inSymbol: KNOWN_MINT_SYMBOLS[inputMint] ?? (USD_PEGGED_INPUT_MINTS.has(inputMint) ? "USDC" : "SOL"),
+    const txBuildRes = await buildProtocolTransaction({
+      protocol,
+      actionKind: resolvedActionKind,
+      userPublicKey: simulatedSigner,
+      inputMint:
+        protocol === "jito" && !data.inputMint
+          ? resolvedActionKind === "unstake"
+            ? JITOSOL_MINT
+            : SOL_MINT
+          : inputMint,
+      outputMint:
+        protocol === "jito"
+          ? data.outputMint ??
+            (resolvedActionKind === "unstake" ? SOL_MINT : JITOSOL_MINT)
+          : protocol === "kamino"
+            ? data.outputMint ?? USDC_MINT
+            : outputMint,
+      outputSymbol:
+        protocol === "orca" || protocol === "raydium" || protocol === "meteora"
+          ? rawOutSymbol.includes("/")
+            ? rawOutSymbol
+            : outSymbol
+          : data.outputSymbol ?? outSymbol,
+      poolAddress,
       amountUsd,
-      simInAmountUi: null,
       inputAmountUi,
+      collateralAmountUi,
+      collateralAmountUsd: data.collateralAmountUsd,
+      borrowOnly,
+      borrowAmountUsd,
+      rangePct,
+      lowerRangePct,
+      upperRangePct,
+      slippageBps: Math.max(50, slippageBps),
+      priorityFeeTier: "auto",
+      jitoMev: false,
+      riskOverrideConfirmed: false,
+      dryRunMode: simulationMode === "public-dry-run",
     });
-    const outText =
-      collateralSim?.outAmountUi !== null &&
-      collateralSim?.outAmountUi !== undefined
-        ? `${collateralSim.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol}`
-        : `$${Math.round(amountUsd).toLocaleString("en-US")} ${outSymbol}`;
 
+    const sim = txBuildRes.simulation;
     const payload: ProtocolSimulateResponse = {
-      ok,
-      protocol: "kamino",
-      protocolLabel,
-      slot: collateralSim?.slot ?? kaminoCheck.slot,
-      unitsConsumed: collateralSim?.unitsConsumed ?? null,
-      priceImpactPct: collateralSim?.priceImpactPct ?? null,
-      outAmountUi: collateralSim?.outAmountUi ?? null,
-      outSymbol,
-      routeLabels: collateralSim?.routeLabels ?? [],
-      // Strictly report ONLY BPF CPI programs actually invoked inside simulateTransaction (never inject unexecuted KLend CPI!)
-      programsInvoked: collateralSim?.programsInvoked ?? [],
+      ok: txBuildRes.ok && sim.targetProgramInvoked,
+      protocol,
+      protocolLabel: txBuildRes.protocolLabel,
+      slot: sim.slot,
+      unitsConsumed: sim.unitsConsumed,
+      priceImpactPct: txBuildRes.priceImpactPct,
+      inAmountUi: txBuildRes.inAmountUi,
+      outAmountUi: txBuildRes.outAmountUi,
+      outSymbol: txBuildRes.outSymbol ?? outSymbol,
+      routeLabels: txBuildRes.routeLabels,
+      // Strictly report ONLY real BPF programs invoked inside simulateTransaction!
+      programsInvoked: sim.programsInvoked,
+      programIdsInvoked: sim.programIdsInvoked ?? [],
       verifiedAccounts: [
         {
-          address: PROTOCOL_PROGRAM_IDS.kamino.programId,
-          label: PROTOCOL_PROGRAM_IDS.kamino.label,
-          executable: kaminoCheck.executable,
-          owner: kaminoCheck.owner,
+          address: txBuildRes.poolAddress || txBuildRes.verifiedProgramId,
+          label: txBuildRes.verifiedProgramName,
+          executable: !txBuildRes.poolAddress,
+          owner: txBuildRes.verifiedProgramId,
         },
       ],
-      verificationScope:
-        collateralSim === null ? "account-verify-only" : "account-verify-plus-swap-sim",
-      logs: collateralSim?.logs ?? [],
-      verifiedProgramId: PROTOCOL_PROGRAM_IDS.kamino.programId,
-      verifiedProgramName: PROTOCOL_PROGRAM_IDS.kamino.label,
-      summaryVi: isKaminoSupply
-        ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho lệnh gửi sinh lời ${kaminoInDisplay} (sẵn sàng mở Kamino Lend).`
-        : isKaminoRepay
-          ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho lệnh trả nợ ${kaminoInDisplay} (sẵn sàng mở Kamino Lend).`
-          : isKaminoWithdraw
-            ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho lệnh rút ${kaminoInDisplay} (sẵn sàng mở Kamino Lend).`
-            : shouldSimCollateralSwap
-              ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) + mô phỏng swap nhánh thế chấp ~${outText} (chưa gọi CPI deposit/borrow trực tiếp).`
-              : isBorrowFromCollateral
-                ? `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho lệnh thế chấp ${collateralInSymbol} & vay ~${outText} (sẵn sàng mở Kamino Lend).`
-                : `Xác minh program Kamino Lend (getAccountInfo: KLend2… executable) cho nhánh nạp thế chấp ~${outText} (sẵn sàng mở Kamino Lend).`,
-      summaryEn: isKaminoSupply
-        ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ${kaminoInDisplay} supply deposit (ready on Kamino Lend).`
-        : isKaminoRepay
-          ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ${kaminoInDisplay} debt repayment (ready on Kamino Lend).`
-          : isKaminoWithdraw
-            ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ${kaminoInDisplay} withdrawal (ready on Kamino Lend).`
-            : shouldSimCollateralSwap
-              ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) + collateral swap dry-run ~${outText} (deposit/borrow CPI not executed).`
-              : isBorrowFromCollateral
-                ? `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ${collateralInSymbol} collateral & ~${outText} borrow leg (ready on Kamino Lend).`
-                : `Verified Kamino Lend program (getAccountInfo: KLend2… executable) for ~${outText} collateral deposit leg (ready on Kamino Lend).`,
-      warningVi,
-      warningEn,
-      deepLinkUrl: deepLink.url,
-      deepLinkLabel: deepLink.label,
-      solscanUrl: `https://solscan.io/account/${encodeURIComponent(
-        PROTOCOL_PROGRAM_IDS.kamino.programId
-      )}`,
+      verificationScope: "bpf-tx-simulation",
+      logs: sim.logs,
+      verifiedProgramId: txBuildRes.verifiedProgramId,
+      verifiedProgramName: txBuildRes.verifiedProgramName,
+      summaryVi: txBuildRes.summaryVi,
+      summaryEn: txBuildRes.summaryEn,
+      warningVi: txBuildRes.warningVi,
+      warningEn: txBuildRes.warningEn,
+      deepLinkUrl: txBuildRes.deepLinkUrl,
+      deepLinkLabel: txBuildRes.deepLinkLabel,
+      solscanUrl: txBuildRes.solscanUrl,
       latencyMs: Math.max(1, Date.now() - startedAt),
-      simulationMode: collateralSim === null ? "rpc-verify" : simulationMode,
+      simulationMode,
       simulatedSigner,
-      rpcEndpointLabel:
-        collateralSim?.rpcEndpointLabel ?? kaminoCheck.rpcEndpointLabel,
+      rpcEndpointLabel: sim.rpcEndpointLabel,
       auditVerdict: null,
-      lpDepositSplit: null,
+      lpDepositSplit: txBuildRes.lpDepositSplit,
     };
 
     return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });

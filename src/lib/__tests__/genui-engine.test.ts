@@ -60,12 +60,30 @@ describe("evaluateSafeFormula", () => {
     expect(evaluateSafeFormula("if(x > 10, pct(25, 200), safeDiv(10, 4))", { x: 5 })).toEqual({ value: 2.5, ok: true });
   });
 
-  it("returns finite 0 for division/modulo by zero and non-finite outputs", () => {
-    expect(evaluateSafeFormula("10 / 0", {})).toEqual({ value: 0, ok: true });
-    expect(evaluateSafeFormula("10 % 0", {})).toEqual({ value: 0, ok: true });
+  it("returns finite 0 and explicit domainWarnings for division/modulo by zero and non-finite outputs", () => {
+    expect(evaluateSafeFormula("10 / 0", {})).toEqual({
+      value: 0,
+      ok: true,
+      domainWarnings: ["Division by zero"],
+    });
+    expect(evaluateSafeFormula("10 % 0", {})).toEqual({
+      value: 0,
+      ok: true,
+      domainWarnings: ["Modulo by zero"],
+    });
     expect(evaluateSafeFormula("safeDiv(10, 0) + pct(5, 0)", {})).toEqual({ value: 0, ok: true });
-    expect(evaluateSafeFormula("sqrt(-9) + log(0) + log(-5)", {})).toEqual({ value: 0, ok: true });
-    expect(evaluateSafeFormula("exp(1000) + pow(10, 400) + pow(-2, 0.5)", {})).toEqual({ value: 0, ok: true });
+    expect(evaluateSafeFormula("sqrt(-9) + log(0) + log(-5)", {})).toEqual({
+      value: 0,
+      ok: true,
+      domainWarnings: [
+        "sqrt() negative domain error",
+        "log() non-positive domain error",
+      ],
+    });
+    const overflow = evaluateSafeFormula("exp(1000) + pow(10, 400) + pow(-2, 0.5)", {});
+    expect(overflow.value).toBe(0);
+    expect(overflow.ok).toBe(true);
+    expect(overflow.domainWarnings?.length).toBeGreaterThanOrEqual(2);
   });
 
   it("enforces security blocks, token limit (300), and AST depth limit (40)", () => {

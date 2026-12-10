@@ -167,6 +167,7 @@ function isPrivateOrLoopbackIp(ip: string): boolean {
     a === 10 ||
     a === 127 ||
     a === 0 ||
+    (a === 100 && b >= 64 && b <= 127) ||
     (a === 192 && b === 168) ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 169 && b === 254)
@@ -219,13 +220,18 @@ function extractRightmostPublicXff(rawHeader: string | null): string | null {
 /**
  * Safely extracts the client IP from reverse-proxy headers without allowing
  * arbitrary header spoofing:
- * - Only trusts `cf-connecting-ip` when `TRUST_PROXY_PLATFORM === "cloudflare"`.
- * - Only trusts `x-vercel-forwarded-for` / `x-real-ip` when
+ * - Only trusts `cf-connecting-ip` (or XFF fallback) when `TRUST_PROXY_PLATFORM === "cloudflare"`.
+ * - Only trusts `x-vercel-forwarded-for` / `x-real-ip` (or XFF fallback) when
  *   `TRUST_PROXY_PLATFORM === "vercel"` or `VERCEL === "1"`.
- * - Otherwise uses the rightmost non-private hop in `x-forwarded-for`, falling
- *   back to `"127.0.0.1"` locally.
+ * - Only trusts `x-forwarded-for` / `x-real-ip` when `TRUST_PROXY_PLATFORM` is
+ *   explicitly configured (e.g. `"proxy"`, `"nginx"`, `"cloudrun"`, `"fly"`).
+ * - When `TRUST_PROXY_PLATFORM` is unset (direct Node server / untrusted proxy),
+ *   NEVER trusts client-spoofable forwarding headers — uses `req.ip` if present,
+ *   otherwise a constant direct-peer bucket (`"127.0.0.1"`).
  */
-export function getClientIp(req: Pick<Request, "headers">): string {
+export function getClientIp(
+  req: Pick<Request, "headers"> & { ip?: string }
+): string {
   const trustPlatform = (process.env.TRUST_PROXY_PLATFORM || "")
     .trim()
     .toLowerCase();
@@ -236,9 +242,9 @@ export function getClientIp(req: Pick<Request, "headers">): string {
       const candidate = sanitizeIpCandidate(cfIp);
       if (candidate) return candidate;
     }
-  }
-
-  if (trustPlatform === "vercel" || process.env.VERCEL === "1") {
+    const xffIp = extractRightmostPublicXff(req.headers.get("x-forwarded-for"));
+    if (xffIp) return xffIp;
+  } else if (trustPlatform === "vercel" || process.env.VERCEL === "1") {
     const vercelIp = extractRightmostPublicXff(
       req.headers.get("x-vercel-forwarded-for")
     );
@@ -249,10 +255,28 @@ export function getClientIp(req: Pick<Request, "headers">): string {
       const candidate = sanitizeIpCandidate(realIp);
       if (candidate) return candidate;
     }
+    const xffIp = extractRightmostPublicXff(req.headers.get("x-forwarded-for"));
+    if (xffIp) return xffIp;
+  } else if (
+    trustPlatform.length > 0 &&
+    trustPlatform !== "none" &&
+    trustPlatform !== "false" &&
+    trustPlatform !== "off"
+  ) {
+    const xffIp = extractRightmostPublicXff(req.headers.get("x-forwarded-for"));
+    if (xffIp) return xffIp;
+
+    const realIp = req.headers.get("x-real-ip");
+    if (realIp) {
+      const candidate = sanitizeIpCandidate(realIp);
+      if (candidate) return candidate;
+    }
   }
 
-  const xffIp = extractRightmostPublicXff(req.headers.get("x-forwarded-for"));
-  if (xffIp) return xffIp;
+  if (typeof req.ip === "string" && req.ip.trim()) {
+    const directPeer = sanitizeIpCandidate(req.ip);
+    if (directPeer) return directPeer;
+  }
 
   return "127.0.0.1";
 }

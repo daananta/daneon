@@ -341,8 +341,14 @@ describe("POST /api/jupiter-simulate invalid input guards (zero network)", () =>
     }
   });
 
-  it("distinguishes public-dry-run signerBalanceLimited (SPL 0x1) from real slippage failure (6001)", async () => {
+  it("distinguishes public-dry-run signerBalanceLimited (SPL 0x1 with real JUP6 CPI) from missing-CPI logs and slippage failure (6001)", async () => {
     let customCode = 1;
+    let simLogs: string[] = [
+      "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 invoke [1]",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]",
+      "Program log: Error: insufficient funds",
+      "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 failed: custom program error: 0x1",
+    ];
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (input) => {
@@ -368,7 +374,7 @@ describe("POST /api/jupiter-simulate invalid input guards (zero network)", () =>
               value: {
                 err: { InstructionError: [2, { Custom: customCode }] },
                 unitsConsumed: 50_000,
-                logs: [],
+                logs: simLogs,
               },
             },
           }),
@@ -391,9 +397,32 @@ describe("POST /api/jupiter-simulate invalid input guards (zero network)", () =>
       );
       const j1 = await r1.json();
       expect(j1.ok).toBe(false);
+      expect(j1.targetProgramInvoked).toBe(true);
       expect(j1.signerBalanceLimited).toBe(true);
 
+      // Missing Jupiter v6 CPI in logs MUST NOT set signerBalanceLimited=true
+      simLogs = [];
+      const rNoCpi = await POST(
+        new NextRequest("http://localhost:3000/api/jupiter-simulate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inputMint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+            outputMint: USDC_MINT,
+            amountRaw: "10000000",
+          }),
+        })
+      );
+      const jNoCpi = await rNoCpi.json();
+      expect(jNoCpi.ok).toBe(false);
+      expect(jNoCpi.targetProgramInvoked).toBe(false);
+      expect(jNoCpi.signerBalanceLimited).toBe(false);
+
       customCode = 6001;
+      simLogs = [
+        "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 invoke [1]",
+        "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 failed: custom program error: 0x1771",
+      ];
       const r2 = await POST(
         new NextRequest("http://localhost:3000/api/jupiter-simulate", {
           method: "POST",

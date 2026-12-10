@@ -288,11 +288,20 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return;
     }
-    const mq = window.matchMedia("(max-width: 959px)");
-    const sync = () => setIsNarrowViewport(mq.matches);
+    let cancelled = false;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const sync = () => {
+      if (cancelled) return;
+      setIsNarrowViewport(mq.matches && window.innerWidth < 1024);
+    };
     void Promise.resolve().then(sync);
     mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      cancelled = true;
+      mq.removeEventListener("change", sync);
+      window.removeEventListener("resize", sync);
+    };
   }, []);
 
   const [externalPromptRequest, setExternalPromptRequest] = useState<{
@@ -2387,11 +2396,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </div>
       </header>
 
-      {/* Dismissible <960px Desktop-Recommended Banner (never mounted at >=960px / 1280px / 1440px) */}
+      {/* Dismissible <1024px Desktop-Recommended Banner (strictly hidden at >=1024px via both JS and CSS) */}
       {isNarrowViewport && !viewportBannerDismissed && (
         <div
           role="status"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5 text-[11px] text-zinc-200"
+          data-testid="narrow-viewport-banner"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5 text-[11px] text-zinc-200 lg:hidden min-[1024px]:hidden"
         >
           <div className="flex min-w-0 items-center gap-2">
             <Monitor className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />

@@ -2162,6 +2162,7 @@ export function DockviewWorkspace({
               walletMode ??
               (walletProvider ? "connected" : walletAddress ? "watch" : null)
             }
+            walletProvider={walletProvider ?? null}
             walletPortfolio={walletPortfolio}
             onOpenWalletConnect={() => onOpenWalletConnect?.()}
             onOpenPoolChart={(poolAddr, sym) => {

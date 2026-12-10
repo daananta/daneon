@@ -216,15 +216,30 @@ function cleanDescription(raw: string | null | undefined): string | null {
   return stripped.length > 0 ? stripped : null;
 }
 
+function safeHttpUrl(raw: unknown): string | null {
+  const s = toNonEmptyStr(raw);
+  if (!s) return null;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 function normalizeSocialUrl(
   raw: string | null | undefined,
   prefix: string
 ): string | null {
   const s = toNonEmptyStr(raw);
   if (!s) return null;
-  if (/^https?:\/\//i.test(s)) return s;
+  if (/^https?:\/\//i.test(s)) return safeHttpUrl(s);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return null;
   const handle = s.replace(/^@+/, "").replace(/^\/+/, "");
-  return handle ? `${prefix}${handle}` : null;
+  return handle ? safeHttpUrl(`${prefix}${handle}`) : null;
 }
 
 function inferFeeBps(
@@ -561,13 +576,15 @@ export async function GET(request: NextRequest) {
     ).slice(0, 8);
 
     const homepageFromToken = Array.isArray(tokenInfoAttr?.websites)
-      ? tokenInfoAttr.websites.find((u) => toNonEmptyStr(u)) ?? null
+      ? tokenInfoAttr.websites.map((u) => safeHttpUrl(u)).find((u) => u !== null) ?? null
       : null;
     const homepageFromCg = Array.isArray(cgCoin?.links?.homepage)
-      ? cgCoin.links.homepage.find((u) => toNonEmptyStr(u)) ?? null
+      ? cgCoin.links.homepage.map((u) => safeHttpUrl(u)).find((u) => u !== null) ?? null
       : null;
     const discordFromCg = Array.isArray(cgCoin?.links?.chat_url)
-      ? cgCoin.links.chat_url.find((u) => /discord/i.test(u)) ?? null
+      ? cgCoin.links.chat_url
+          .map((u) => safeHttpUrl(u))
+          .find((u) => u !== null && /discord/i.test(u)) ?? null
       : null;
 
     const gtScoreRaw = toNullableNum(tokenInfoAttr?.gt_score);
@@ -618,7 +635,7 @@ export async function GET(request: NextRequest) {
       mintAuthority: toNonEmptyStr(tokenInfoAttr?.mint_authority),
       freezeAuthority: toNonEmptyStr(tokenInfoAttr?.freeze_authority),
       links: {
-        homepage: toNonEmptyStr(homepageFromToken) || toNonEmptyStr(homepageFromCg),
+        homepage: homepageFromToken || homepageFromCg,
         twitter:
           normalizeSocialUrl(tokenInfoAttr?.twitter_handle, "https://x.com/") ||
           normalizeSocialUrl(
@@ -635,8 +652,8 @@ export async function GET(request: NextRequest) {
             "https://t.me/"
           ),
         discord:
-          toNonEmptyStr(tokenInfoAttr?.discord_url) ||
-          toNonEmptyStr(discordFromCg),
+          safeHttpUrl(tokenInfoAttr?.discord_url) ||
+          discordFromCg,
       },
     };
 

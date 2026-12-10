@@ -11,6 +11,33 @@ export type PortfolioRiskLevel = "low" | "medium" | "high";
 export const PORTFOLIO_USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const PORTFOLIO_SOL_MINT = "So11111111111111111111111111111111111111112";
 
+export const DEMO_DEFI_MINT_PREFIX = "defi:";
+export const DEMO_KAMINO_COLLATERAL_PREFIX = "defi:kamino-collateral:";
+export const DEMO_KAMINO_SUPPLY_PREFIX = "defi:kamino-supply:";
+export const DEMO_KAMINO_DEBT_PREFIX = "defi:kamino-debt:";
+export const DEMO_LP_PREFIX = "defi:lp:";
+
+export type DemoDefiPositionKind =
+  | "kamino-collateral"
+  | "kamino-debt"
+  | "kamino-supply"
+  | "clmm-lp";
+
+export function classifySyntheticDemoDefiMint(
+  mint: string,
+): DemoDefiPositionKind | null {
+  if (!mint || !mint.startsWith(DEMO_DEFI_MINT_PREFIX)) return null;
+  if (mint.startsWith(DEMO_KAMINO_COLLATERAL_PREFIX)) return "kamino-collateral";
+  if (mint.startsWith(DEMO_KAMINO_DEBT_PREFIX)) return "kamino-debt";
+  if (mint.startsWith(DEMO_KAMINO_SUPPLY_PREFIX)) return "kamino-supply";
+  if (mint.startsWith(DEMO_LP_PREFIX)) return "clmm-lp";
+  return null;
+}
+
+export function isSyntheticDemoDefiMint(mint: string): boolean {
+  return Boolean(mint && mint.startsWith(DEMO_DEFI_MINT_PREFIX));
+}
+
 const STABLE_MINTS = new Set<string>([
   PORTFOLIO_USDC_MINT,
   "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
@@ -116,6 +143,20 @@ export function classifyPortfolioAssetGroup(
   mint?: string,
 ): PortfolioAssetGroup {
   const cleanSym = symbol.trim().toUpperCase();
+  if (mint && isSyntheticDemoDefiMint(mint)) {
+    const kind = classifySyntheticDemoDefiMint(mint);
+    if (
+      kind === "kamino-supply" &&
+      (mint.endsWith(`:${PORTFOLIO_USDC_MINT}`) ||
+        /^K?(?:USDC|USDT|PYUSD|USDS)\b/.test(cleanSym))
+    ) {
+      return "stable";
+    }
+    if (kind === "kamino-debt") {
+      return "stable";
+    }
+    return "crypto";
+  }
   if ((mint && STABLE_MINTS.has(mint)) || STABLE_SYMBOLS.has(cleanSym)) {
     return "stable";
   }
@@ -186,6 +227,8 @@ export interface PortfolioPositionRow {
   decimals: number;
   tokenProgram: "native-sol" | "spl-token" | "token-2022";
   canSellDemo: boolean;
+  isDefiPosition?: boolean;
+  defiKind?: DemoDefiPositionKind;
 }
 
 export interface PortfolioGroupBreakdown {
@@ -216,6 +259,8 @@ export interface PortfolioAnalyticsSnapshot {
   topAssetSymbol: string | null;
   topAssetSharePct: number;
   token2022Count: number;
+  defiDebtUsd?: number;
+  demoDefiPositions?: PortfolioPositionRow[];
   rows: PortfolioPositionRow[];
   groups: PortfolioGroupBreakdown[];
 }
@@ -230,13 +275,22 @@ function finalizeSnapshot(params: {
   realizedPnlUsd: number | null;
   unrealizedPnlUsd: number | null;
   token2022Count: number;
+  debtUsd?: number;
+  demoDefiPositions?: PortfolioPositionRow[];
 }): PortfolioAnalyticsSnapshot {
   const sorted = [...params.rawRows]
     .filter((r) => Number.isFinite(r.valueUsd) && r.valueUsd > 0.005)
     .sort((a, b) => b.valueUsd - a.valueUsd);
 
+  const grossAssetsUsd = sorted.reduce((acc, r) => acc + r.valueUsd, 0);
+  const cleanDebtUsd =
+    typeof params.debtUsd === "number" &&
+    Number.isFinite(params.debtUsd) &&
+    params.debtUsd > 0.005
+      ? Number(params.debtUsd.toFixed(2))
+      : 0;
   const totalEquityUsd = Number(
-    sorted.reduce((acc, r) => acc + r.valueUsd, 0).toFixed(2),
+    Math.max(0, grossAssetsUsd - cleanDebtUsd).toFixed(2),
   );
   const weights = normalizeAllocationPercentages(sorted.map((r) => r.valueUsd));
 
@@ -277,17 +331,17 @@ function finalizeSnapshot(params: {
   const cryptoPct = groups.find((g) => g.group === "crypto")?.weightPct ?? 0;
   const rwaSharePct = groups.find((g) => g.group === "rwa")?.weightPct ?? 0;
   const positionsValueUsd = Number(
-    Math.max(0, totalEquityUsd - stableUsd).toFixed(2),
+    Math.max(0, grossAssetsUsd - stableUsd).toFixed(2),
   );
   const riskySharePct =
-    totalEquityUsd > 0 ? Number(Math.max(0, 100 - stablePct).toFixed(1)) : 0;
+    grossAssetsUsd > 0 ? Number(Math.max(0, 100 - stablePct).toFixed(1)) : 0;
 
   const topAsset = rows[0] ?? null;
   const topVolatile = rows.find((r) => r.group !== "stable") ?? null;
   const topVolatileSharePct = topVolatile?.weightPct ?? 0;
 
   let riskLevel: PortfolioRiskLevel = "low";
-  if (totalEquityUsd > 0) {
+  if (grossAssetsUsd > 0) {
     if (cryptoPct >= 75 || topVolatileSharePct >= 60) {
       riskLevel = "high";
     } else if (cryptoPct >= 35 || topVolatileSharePct >= 30 || riskySharePct >= 50) {
@@ -315,6 +369,8 @@ function finalizeSnapshot(params: {
     topAssetSymbol: topAsset?.symbol ?? null,
     topAssetSharePct: topAsset?.weightPct ?? 0,
     token2022Count: params.token2022Count,
+    defiDebtUsd: cleanDebtUsd,
+    demoDefiPositions: params.demoDefiPositions ?? [],
     rows,
     groups,
   };
@@ -347,7 +403,40 @@ export function buildDemoPortfolioAnalytics(
   }
 
   let demoToken2022Count = 0;
+  let defiDebtUsd = 0;
+  const demoDefiPositions: PortfolioPositionRow[] = [];
+
   for (const pos of stats.positions) {
+    const defiKind = classifySyntheticDemoDefiMint(pos.mint);
+    if (defiKind === "kamino-debt") {
+      const absDebt = Math.abs(pos.marketValueUsd);
+      if (absDebt > 0.005) {
+        defiDebtUsd += absDebt;
+        demoDefiPositions.push({
+          mint: pos.mint,
+          symbol: pos.symbol,
+          name: pos.symbol,
+          group: "stable",
+          color: "#ef4444",
+          amount: pos.amount,
+          avgEntryPriceUsd: 1,
+          livePriceUsd: 1,
+          valueUsd: -Number(absDebt.toFixed(2)),
+          weightPct: 0,
+          unrealizedPnlUsd: 0,
+          unrealizedPnlPct: 0,
+          poolAddress: "",
+          decimals: pos.decimals,
+          tokenProgram: "spl-token",
+          canSellDemo: false,
+          isDefiPosition: true,
+          defiKind: "kamino-debt",
+        });
+      }
+      continue;
+    }
+
+    const isDefiPos = defiKind !== null;
     const tokenProgram: PortfolioPositionRow["tokenProgram"] =
       pos.mint === PORTFOLIO_SOL_MINT
         ? "native-sol"
@@ -355,11 +444,12 @@ export function buildDemoPortfolioAnalytics(
           ? "token-2022"
           : "spl-token";
     if (tokenProgram === "token-2022") demoToken2022Count += 1;
-    rawRows.push({
+    const group = classifyPortfolioAssetGroup(pos.symbol, pos.mint);
+    const rowBase: Omit<PortfolioPositionRow, "weightPct" | "color"> = {
       mint: pos.mint,
       symbol: pos.symbol,
       name: pos.symbol,
-      group: classifyPortfolioAssetGroup(pos.symbol, pos.mint),
+      group,
       amount: pos.amount,
       avgEntryPriceUsd: pos.avgEntryPriceUsd,
       livePriceUsd: pos.livePriceUsd,
@@ -369,8 +459,17 @@ export function buildDemoPortfolioAnalytics(
       poolAddress: pos.poolAddress,
       decimals: pos.decimals,
       tokenProgram,
-      canSellDemo: true,
-    });
+      canSellDemo: !isDefiPos,
+      ...(isDefiPos ? { isDefiPosition: true, defiKind } : {}),
+    };
+    rawRows.push(rowBase);
+    if (isDefiPos && pos.marketValueUsd > 0.005) {
+      demoDefiPositions.push({
+        ...rowBase,
+        weightPct: 0,
+        color: resolveAssetColor(pos.symbol, group, demoDefiPositions.length),
+      });
+    }
   }
 
   return finalizeSnapshot({
@@ -383,6 +482,8 @@ export function buildDemoPortfolioAnalytics(
     realizedPnlUsd: stats.realizedPnlUsd,
     unrealizedPnlUsd: stats.unrealizedPnlUsd,
     token2022Count: demoToken2022Count,
+    debtUsd: defiDebtUsd,
+    demoDefiPositions,
   });
 }
 

@@ -67,7 +67,7 @@ export function RightSidebar({
       aria-label={t("Trợ lý", "Assistant")}
       aria-hidden={!open}
       inert={!open}
-      className="daneon-ai-drawer"
+      className="daneon-ai-drawer shrink-0"
     >
       <div className="daneon-ai-drawer-inner">
         {/* Clean Minimal Assistant Header — 36px height aligned with Dockview tabs & Swap header */}

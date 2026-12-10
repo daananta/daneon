@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
 import type { GatheredEvidence } from "@/lib/genui/types";
 
@@ -87,9 +87,7 @@ export function runWithSessionClientScope<T>(
 }
 
 function generateSessionId(): string {
-  const rand = Math.random().toString(36).slice(2, 10);
-  const ts = Date.now().toString(36);
-  return `ses_${ts}_${rand}`;
+  return `ses_${randomUUID().replace(/-/g, "")}`;
 }
 
 function sanitizeSessionId(raw?: string): string {

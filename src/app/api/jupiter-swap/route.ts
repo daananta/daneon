@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { z } from "zod";
 import { getCoinGeckoApiConfig } from "@/lib/coingecko";
+import {
+  assertOnlyAllowedSigners,
+  checkQuoteDriftExceeded,
+  simulateVersionedTxBase64,
+} from "@/lib/protocol-tx";
+import { PROTOCOL_PROGRAM_IDS } from "@/lib/protocol-simulate";
 import {
   checkRateLimit,
   getClientIp,
@@ -19,7 +26,7 @@ import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
 export const maxDuration = 30;
 
-const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
+const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" } as const;
 const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -58,6 +65,12 @@ const JupiterSwapRequestSchema = z.object({
     .refine(isValidSolanaPubkey, "Invalid userPublicKey"),
   outputSymbol: z.string().trim().max(32).optional(),
   riskOverrideConfirmed: z.boolean().optional().default(false),
+  expectedOutAmountRaw: z
+    .string()
+    .trim()
+    .max(30)
+    .regex(/^\d+$/, "expectedOutAmountRaw must be a positive integer string")
+    .optional(),
 });
 
 interface RawJupiterQuote {
@@ -226,6 +239,7 @@ export async function POST(request: NextRequest) {
     userPublicKey,
     outputSymbol,
     riskOverrideConfirmed,
+    expectedOutAmountRaw,
   } = parsed.data;
 
   if (inputMint === outputMint) {
@@ -287,8 +301,28 @@ export async function POST(request: NextRequest) {
             quoteJson?.error ||
             `Jupiter quote unavailable (HTTP ${quoteRes.status})`,
         },
-        { status: 502 }
+        { status: 502, headers: NO_STORE_HEADERS }
       );
+    }
+
+    // 1a. Zero-TOCTOU drift check against previously simulated quote
+    if (expectedOutAmountRaw) {
+      const drift = checkQuoteDriftExceeded({
+        expectedOutAmountRaw,
+        liveOutAmountRaw: String(quoteJson.outAmount),
+        slippageBps,
+      });
+      if (drift.drifted) {
+        return NextResponse.json(
+          {
+            error: `Live Jupiter quote drifted -${(drift.dropBps / 100).toFixed(2)}% below simulated output (limit ${(drift.maxAllowedBps / 100).toFixed(2)}%) — aborted before wallet signing.`,
+            code: "QUOTE_DRIFT_EXCEEDED",
+            outAmount: String(quoteJson.outAmount),
+            dropBps: drift.dropBps,
+          },
+          { status: 409, headers: NO_STORE_HEADERS }
+        );
+      }
     }
 
     // 1b. Server-side Pre-Swap Danger Gate when acquiring non-USDC/non-SOL tokens
@@ -435,7 +469,30 @@ export async function POST(request: NextRequest) {
             swapJson?.error ||
             `Jupiter swap transaction build failed (HTTP ${swapRes.status})`,
         },
-        { status: 502 }
+        { status: 502, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    // 2b. Verify deserializable VersionedTransaction and strict signer/feePayer invariant
+    try {
+      const swapTx = VersionedTransaction.deserialize(
+        Buffer.from(swapJson.swapTransaction, "base64")
+      );
+      assertOnlyAllowedSigners(
+        swapTx,
+        [new PublicKey(userPublicKey)],
+        "jupiter:swap"
+      );
+    } catch (signerErr) {
+      return NextResponse.json(
+        {
+          error: sanitizeSwapErrorMessage(
+            signerErr,
+            "Upstream Jupiter swapTransaction failed signer verification"
+          ),
+          code: "UNEXPECTED_SIGNER",
+        },
+        { status: 502, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -447,6 +504,34 @@ export async function POST(request: NextRequest) {
       )
     );
 
+    // 3. ZERO-TOCTOU, ZERO-BYPASS: ALWAYS run simulateTransaction on the EXACT swapTransaction being returned!
+    const simulation = await simulateVersionedTxBase64({
+      txBase64: swapJson.swapTransaction,
+      targetProgramId: PROTOCOL_PROGRAM_IDS.jupiter.programId,
+      dryRunMode: false,
+    });
+    if (
+      !simulation.ok ||
+      simulation.rpcErr !== null ||
+      !simulation.targetProgramInvoked
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            simulation.errSummary ||
+            "Exact-transaction Mainnet preflight simulation failed — wallet signing blocked.",
+          code: "SIMULATION_FAILED",
+          simulation,
+          outAmount: String(quoteJson.outAmount),
+          priceImpactPct: normalizeJupiterPriceImpactPct(
+            quoteJson.priceImpactPct
+          ),
+          routeLabels,
+        },
+        { status: 422, headers: NO_STORE_HEADERS }
+      );
+    }
+
     return NextResponse.json(
       {
         swapTransaction: swapJson.swapTransaction,
@@ -457,6 +542,7 @@ export async function POST(request: NextRequest) {
         outAmount: String(quoteJson.outAmount),
         priceImpactPct: normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct),
         routeLabels,
+        simulation,
       },
       { headers: NO_STORE_HEADERS }
     );

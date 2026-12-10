@@ -126,10 +126,18 @@ function resolvePoolAddressForSymbol(
   pool?: SolanaPool | null,
   allPools?: SolanaPool[],
   expectedMint?: string,
+  expectedQuoteMint?: string,
 ): string | undefined {
   const upper = symbol.trim().toUpperCase();
   const cleanMint = expectedMint?.trim() || "";
+  const cleanQuoteMint = expectedQuoteMint?.trim() || "";
   const cleanExplicit = explicitPoolAddress?.trim();
+
+  const matchesQuote = (p: SolanaPool): boolean => {
+    if (!cleanQuoteMint) return true;
+    const poolQuoteMint = p.quoteMint?.trim() || USDC_MINT;
+    return poolQuoteMint === cleanQuoteMint;
+  };
 
   if (cleanExplicit) {
     const matchedExplicit =
@@ -139,20 +147,23 @@ function resolvePoolAddressForSymbol(
       return cleanExplicit;
     }
     const mintOk = cleanMint
-      ? matchedExplicit.baseMint === cleanMint
-      : matchedExplicit.baseSymbol.toUpperCase() === upper;
+      ? matchedExplicit.baseMint === cleanMint && matchesQuote(matchedExplicit)
+      : matchedExplicit.baseSymbol.toUpperCase() === upper &&
+        matchesQuote(matchedExplicit);
     if (mintOk) {
       return cleanExplicit;
     }
   }
 
   if (cleanMint) {
-    if (pool?.baseMint === cleanMint && pool.address) {
+    if (pool?.baseMint === cleanMint && matchesQuote(pool) && pool.address) {
       return pool.address;
     }
     if (allPools?.length) {
       const bestByMint = pickBestPoolForMatch(
-        allPools.filter((p) => p.baseMint === cleanMint && p.address),
+        allPools.filter(
+          (p) => p.baseMint === cleanMint && matchesQuote(p) && p.address,
+        ),
       );
       if (bestByMint) return bestByMint.address;
     }
@@ -223,7 +234,30 @@ export type ExecutionStepActionKind =
   | "kamino-repay"
   | "stake"
   | "unstake"
-  | "hold";
+  | "hold"
+  | "external-manual";
+
+export function isExternalManualExecutionStep(step: {
+  protocol: ExecutionProtocol;
+  actionKind?: ExecutionStepActionKind;
+  isExternalManualStep?: boolean;
+  titleVi?: string;
+  titleEn?: string;
+  subtitleVi?: string;
+  subtitleEn?: string;
+  deepLinkUrl?: string;
+}): boolean {
+  if (step.actionKind === "external-manual" || step.isExternalManualStep === true) {
+    return true;
+  }
+  if (step.protocol === "reserve") {
+    const text = `${step.titleVi ?? ""} ${step.titleEn ?? ""} ${step.subtitleVi ?? ""} ${step.subtitleEn ?? ""} ${step.deepLinkUrl ?? ""}`;
+    if (/\b(?:marginfi|mrgn|drift)\b/i.test(text)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function isKaminoBorrowAction(step: {
   protocol: ExecutionProtocol;
@@ -291,6 +325,7 @@ export function formatStepAmountDisplay(
     !isBorrow &&
     step.protocol !== "reserve" &&
     step.actionKind !== "hold" &&
+    step.actionKind !== "external-manual" &&
     step.actionKind !== "lp-deposit" &&
     (step.actionKind === "sell" ||
       step.actionKind === "stake" ||
@@ -540,6 +575,8 @@ export interface ExecutionStepSpec {
   stepNumber: number;
   protocol: ExecutionProtocol;
   actionKind?: ExecutionStepActionKind;
+  /** When true, this step targets an external dApp (e.g. Marginfi/Drift) that must be executed manually off-app. */
+  isExternalManualStep?: boolean;
   /** When set, this swap step prepares the base-token leg of a subsequent CLMM LP step (prevents capital double-counting). */
   feedsLpStepId?: string;
   /** When true, this swap is funded from proceeds of an earlier sell step in the same pipeline. */
@@ -638,11 +675,51 @@ function getProtocolDisplay(protocol: ExecutionProtocol): {
   }
 }
 
+function resolveExternalProtocolLink(
+  explicitUrl?: string,
+  textHint?: string,
+): { deepLinkUrl: string; deepLinkLabel: string } | null {
+  const cleanExplicit = explicitUrl?.trim();
+  const hint = `${cleanExplicit ?? ""} ${textHint ?? ""}`;
+  if (cleanExplicit) {
+    try {
+      const parsed = new URL(cleanExplicit);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        const label = /\bmarginfi\b|\bmrgn\b/i.test(hint)
+          ? "Marginfi"
+          : /\bdrift\b/i.test(hint)
+            ? "Drift"
+            : parsed.hostname.replace(/^www\./, "");
+        return { deepLinkUrl: cleanExplicit, deepLinkLabel: label };
+      }
+    } catch {
+      // Fall through to protocol name inference
+    }
+  }
+  if (/\bmarginfi\b|\bmrgn\b/i.test(hint)) {
+    return {
+      deepLinkUrl: "https://app.marginfi.com",
+      deepLinkLabel: "Marginfi",
+    };
+  }
+  if (/\bdrift\b/i.test(hint)) {
+    return {
+      deepLinkUrl: "https://app.drift.trade",
+      deepLinkLabel: "Drift",
+    };
+  }
+  return null;
+}
+
 function buildStepDeepLink(
   protocol: ExecutionProtocol,
   outputMint: string,
   poolAddress?: string,
   inputMint = USDC_MINT,
+  options?: {
+    explicitDeepLinkUrl?: string;
+    textHint?: string;
+  },
 ): { deepLinkUrl: string; deepLinkLabel: string } {
   const { deepLinkLabel } = getProtocolDisplay(protocol);
   switch (protocol) {
@@ -688,11 +765,17 @@ function buildStepDeepLink(
         deepLinkUrl: "https://www.jito.network/staking/",
         deepLinkLabel,
       };
-    case "reserve":
+    case "reserve": {
+      const externalLink = resolveExternalProtocolLink(
+        options?.explicitDeepLinkUrl,
+        options?.textHint,
+      );
+      if (externalLink) return externalLink;
       return {
         deepLinkUrl: `https://solscan.io/token/${encodeURIComponent(USDC_MINT)}`,
         deepLinkLabel,
       };
+    }
   }
 }
 
@@ -1022,6 +1105,7 @@ export function buildExecutionFlowFromGenUi(params: {
         pool,
         allPools,
         outMint || undefined,
+        secondaryInputMint || undefined,
       );
 
       const replacePairInText = (text: string): string => {
@@ -1054,7 +1138,18 @@ export function buildExecutionFlowFromGenUi(params: {
       const isKaminoVaultOut =
         isKaminoReceiptSymbol(outSymUpper) || /\bvault\b/i.test(outSymUpper);
 
+      const isExternalManualReserve =
+        rawStep.protocol === "reserve" &&
+        (rawAction === "borrow" ||
+          /\b(?:marginfi|mrgn|drift)\b/i.test(stepSignalText) ||
+          Boolean(
+            rawStep.deepLinkUrl && /\b(?:marginfi|drift)\b/i.test(rawStep.deepLinkUrl),
+          ));
+
       const actionKind: ExecutionStepActionKind = (() => {
+        if (isExternalManualReserve) {
+          return "external-manual";
+        }
         if (rawStep.protocol === "reserve" || rawAction === "hold") {
           return "hold";
         }
@@ -1139,41 +1234,50 @@ export function buildExecutionFlowFromGenUi(params: {
         outMint,
         stepPoolAddr,
         inMint,
+        {
+          explicitDeepLinkUrl: rawStep.deepLinkUrl,
+          textHint: `${rawStep.title} ${rawStep.subtitle ?? ""}`,
+        },
       );
       const fallbackSubtitleVi =
-        actionKind === "hold"
-          ? `Giữ ${outSym} làm dự phòng`
-          : actionKind === "kamino-supply"
-            ? `Gửi ${inSym} sinh lời trên Kamino Lend`
-            : actionKind === "kamino-repay"
-              ? `Trả nợ ${inSym} trên Kamino Lend`
-              : actionKind === "lp-withdraw"
-                ? `Rút vị thế ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
-                : actionKind === "unstake"
-                  ? `Unstake ${inSym} → ${outSym}`
-                  : actionKind === "lp-deposit"
-                    ? `Nạp cặp ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
-                    : "Đồng bộ theo thông số";
+        actionKind === "external-manual"
+          ? `Mở trực tiếp trên ${link.deepLinkLabel} để thực thi; DaNeon hiện ký trực tiếp on-chain với Kamino Lend`
+          : actionKind === "hold"
+            ? `Giữ ${outSym} làm dự phòng`
+            : actionKind === "kamino-supply"
+              ? `Gửi ${inSym} sinh lời trên Kamino Lend`
+              : actionKind === "kamino-repay"
+                ? `Trả nợ ${inSym} trên Kamino Lend`
+                : actionKind === "lp-withdraw"
+                  ? `Rút vị thế ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
+                  : actionKind === "unstake"
+                    ? `Unstake ${inSym} → ${outSym}`
+                    : actionKind === "lp-deposit"
+                      ? `Nạp cặp ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
+                      : "Đồng bộ theo thông số";
       const fallbackSubtitleEn =
-        actionKind === "hold"
-          ? `Hold ${outSym} reserve`
-          : actionKind === "kamino-supply"
-            ? `Supply ${inSym} to earn yield on Kamino Lend`
-            : actionKind === "kamino-repay"
-              ? `Repay ${inSym} debt on Kamino Lend`
-              : actionKind === "lp-withdraw"
-                ? `Withdraw ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} position`
-                : actionKind === "unstake"
-                  ? `Unstake ${inSym} → ${outSym}`
-                  : actionKind === "lp-deposit"
-                    ? `Add ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} LP`
-                    : "Synced to parameters";
+        actionKind === "external-manual"
+          ? `Execute directly on ${link.deepLinkLabel}; DaNeon currently signs Kamino Lend directly on-chain`
+          : actionKind === "hold"
+            ? `Hold ${outSym} reserve`
+            : actionKind === "kamino-supply"
+              ? `Supply ${inSym} to earn yield on Kamino Lend`
+              : actionKind === "kamino-repay"
+                ? `Repay ${inSym} debt on Kamino Lend`
+                : actionKind === "lp-withdraw"
+                  ? `Withdraw ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} position`
+                  : actionKind === "unstake"
+                    ? `Unstake ${inSym} → ${outSym}`
+                    : actionKind === "lp-deposit"
+                      ? `Add ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} LP`
+                      : "Synced to parameters";
 
       ssotSteps.push({
         id: rawStep.id,
         stepNumber: nextNum++,
         protocol: rawStep.protocol,
         actionKind,
+        ...(isExternalManualReserve ? { isExternalManualStep: true } : {}),
         ...(feedsLpStepId ? { feedsLpStepId } : {}),
         ...(rawStep.fundedByPriorSell ? { fundedByPriorSell: true } : {}),
         ...(rawStep.fundingSource ? { fundingSource: rawStep.fundingSource } : {}),
@@ -1360,13 +1464,18 @@ export function buildExecutionFlowFromGenUi(params: {
   const hasBalancedMultiPoolVars =
     hasVar("balLpCapitalUsd") && hasVar("balGoldCapitalUsd");
 
+  const explicitExternalLendPrompt =
+    /\bmarginfi\b|\bmrgn\b|\bdrift\b/i.test(signalText) &&
+    !/\bkamino\b/i.test(signalText);
+
   const explicitKaminoPrompt =
-    /\bkamino\b|\bmarginfi\b|\bdrift\b|\bborrow\b|vay\s|health\s*factor|\bltv\b/i.test(
+    !explicitExternalLendPrompt &&
+    (/\bkamino\b|\bborrow\b|vay\s|health\s*factor|\bltv\b/i.test(
       signalText,
     ) ||
-    hasVar("equityUsd") ||
-    hasVar("borrowUsd") ||
-    hasVar("leverage");
+      hasVar("equityUsd") ||
+      hasVar("borrowUsd") ||
+      hasVar("leverage"));
 
   // Prioritize Jito when user explicitly asks for JitoSOL liquid staking (even when comparing against leverage!)
   const wantsJitoOverBorrow =
@@ -1384,15 +1493,23 @@ export function buildExecutionFlowFromGenUi(params: {
         !hasVar("leverage") &&
         !/\bkamino\b|\bmarginfi\b|\bdrift\b|\bborrow\b|vay\s/i.test(signalText)));
 
+  const isExternalLendStrategy =
+    !isWalletSurgery &&
+    !hasBalancedMultiPoolVars &&
+    !isJitoStrategy &&
+    explicitExternalLendPrompt;
+
   const isKaminoStrategy =
     !isWalletSurgery &&
     !hasBalancedMultiPoolVars &&
     !isJitoStrategy &&
+    !explicitExternalLendPrompt &&
     (explicitKaminoPrompt || /đòn\s*bẩy|\bleverage\b/i.test(signalText));
 
   const isRwaGoldStrategy =
     !isWalletSurgery &&
     !hasBalancedMultiPoolVars &&
+    !isExternalLendStrategy &&
     !isKaminoStrategy &&
     !isJitoStrategy &&
     (/\bpaxg\b|vàng|\bgold\b|khiên|\brwa\b|\bbasket\b|rổ\s*phòng\s*thủ/i.test(
@@ -1410,6 +1527,7 @@ export function buildExecutionFlowFromGenUi(params: {
   const isSpotLpSplit =
     !isWalletSurgery &&
     !hasBalancedMultiPoolVars &&
+    !isExternalLendStrategy &&
     !isKaminoStrategy &&
     !isJitoStrategy &&
     !isRwaGoldStrategy &&
@@ -1424,6 +1542,7 @@ export function buildExecutionFlowFromGenUi(params: {
   const isPureClmmLp =
     !isWalletSurgery &&
     !hasBalancedMultiPoolVars &&
+    !isExternalLendStrategy &&
     !isKaminoStrategy &&
     !isJitoStrategy &&
     !isRwaGoldStrategy &&
@@ -1733,7 +1852,7 @@ export function buildExecutionFlowFromGenUi(params: {
       },
     );
   } else if (isJitoStrategy) {
-    const jitoLink = buildStepDeepLink("jito", JITOSOL_SOLANA_MINT, poolAddress);
+    const jitoLink = buildStepDeepLink("jito", JITOSOL_SOLANA_MINT, poolAddress, SOL_MINT);
     titleVi = "Luồng Liquid Staking · JitoSOL";
     titleEn = "Jito Liquid Staking Flow · JitoSOL";
 
@@ -1742,12 +1861,12 @@ export function buildExecutionFlowFromGenUi(params: {
       stepNumber: 2,
       protocol: "jito",
       actionKind: "stake",
-      titleVi: "Stake USDC → JitoSOL",
-      titleEn: "Stake USDC → JitoSOL",
+      titleVi: "Stake SOL → JitoSOL",
+      titleEn: "Stake SOL → JitoSOL",
       subtitleVi: "Stake SOL → jitoSOL trên Jito",
       subtitleEn: "Stake SOL → jitoSOL on Jito",
-      inputMint: USDC_MINT,
-      inputSymbol: "USDC",
+      inputMint: SOL_MINT,
+      inputSymbol: "SOL",
       outputMint: JITOSOL_SOLANA_MINT,
       outputSymbol: "JitoSOL",
       amountUsd: defaultCapitalUsd,
@@ -1755,6 +1874,68 @@ export function buildExecutionFlowFromGenUi(params: {
       ...(poolAddress ? { poolAddress } : {}),
       slippageBps: 50,
       ...jitoLink,
+    });
+  } else if (isExternalLendStrategy) {
+    const isDriftLend =
+      /\bdrift\b/i.test(signalText) && !/\bmarginfi\b|\bmrgn\b/i.test(signalText);
+    const extName = isDriftLend ? "Drift" : "Marginfi";
+    const extUrl = isDriftLend
+      ? "https://app.drift.trade"
+      : "https://app.marginfi.com";
+    const collateralVar =
+      pickVar([
+        "initialCollateralUsd",
+        "collateralUsd",
+        "equityUsd",
+        "capitalUsd",
+        "totalCapital",
+      ]) ?? capitalVar;
+    const collateralUsd = evalInScope(collateralVar, scope, defaultCapitalUsd);
+    const borrowVar = pickVar(["debtUsd", "borrowUsd", "borrowedUsd"]);
+    const borrowUsd = evalInScope(
+      borrowVar,
+      scope,
+      roundUsd(collateralUsd * 0.4, 0),
+    );
+    const usesJitoCollateral = /\bjito(?:sol)?\b/i.test(signalText);
+    const collateralSym = usesJitoCollateral
+      ? "jitoSOL"
+      : baseSymbol.toUpperCase() === "USDC"
+        ? "SOL"
+        : baseSymbol;
+    const collateralMint = usesJitoCollateral
+      ? JITOSOL_SOLANA_MINT
+      : baseMint === USDC_MINT
+        ? SOL_MINT
+        : baseMint;
+
+    titleVi = `Luồng vay & thế chấp ${collateralSym} · ${extName}`;
+    titleEn = `${collateralSym} Collateral & Borrow Flow · ${extName}`;
+
+    steps.push({
+      id: "step_2_external_lend",
+      stepNumber: 2,
+      protocol: "reserve",
+      actionKind: "external-manual",
+      isExternalManualStep: true,
+      fundingSource: "wallet",
+      titleVi: `Thế chấp ${collateralSym} trên ${extName} vay USDC`,
+      titleEn: `Collateralize ${collateralSym} on ${extName} & Borrow USDC`,
+      subtitleVi: `Mở trực tiếp trên ${extName} (${extUrl}) để thực thi; DaNeon hiện ký trực tiếp on-chain với Kamino Lend`,
+      subtitleEn: `Execute directly on ${extName} (${extUrl}); DaNeon currently signs Kamino Lend directly on-chain`,
+      inputMint: collateralMint,
+      inputSymbol: collateralSym,
+      outputMint: USDC_MINT,
+      outputSymbol: "USDC",
+      amountUsd: borrowUsd,
+      ...(borrowVar ? { amountFormula: borrowVar } : {}),
+      collateralAmountUsd: collateralUsd,
+      ...(collateralVar ? { collateralAmountFormula: collateralVar } : {}),
+      collateralSymbol: collateralSym,
+      ...(poolAddress ? { poolAddress } : {}),
+      slippageBps: 50,
+      deepLinkUrl: extUrl,
+      deepLinkLabel: extName,
     });
   } else if (isKaminoStrategy) {
     const collateralVar =

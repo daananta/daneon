@@ -93,32 +93,40 @@ describe("rate-limit sliding-window limiter", () => {
 });
 
 describe("getClientIp, readJsonBodyWithLimit & validatePromptLength helpers", () => {
-  it("ignores spoofable cf-connecting-ip / x-real-ip unless TRUST_PROXY_PLATFORM is set, and parses XFF safely", () => {
+  it("ignores spoofable proxy headers when TRUST_PROXY_PLATFORM is unset, and parses trusted headers + skips CGNAT when configured", () => {
     const prevPlatform = process.env.TRUST_PROXY_PLATFORM;
     const prevVercel = process.env.VERCEL;
     delete process.env.TRUST_PROXY_PLATFORM;
     delete process.env.VERCEL;
 
     try {
-      // Spoofed CF / x-real-ip headers MUST be ignored by default
+      // Spoofed CF / x-real-ip / x-forwarded-for headers MUST ALL be ignored when TRUST_PROXY_PLATFORM is unset
       const reqSpoofed = {
         headers: new Headers({
           "cf-connecting-ip": "1.2.3.4",
           "x-real-ip": "198.51.100.10",
-          "x-forwarded-for": "203.0.113.42:51234, 10.0.0.1",
+          "x-forwarded-for": "203.0.113.42:51234, 100.64.12.8, 10.0.0.1",
         }),
       };
-      expect(getClientIp(reqSpoofed)).toBe("203.0.113.42");
+      expect(getClientIp(reqSpoofed)).toBe("127.0.0.1");
+
+      // Direct peer req.ip is used when present and TRUST_PROXY_PLATFORM is unset
+      expect(getClientIp({ ...reqSpoofed, ip: "198.51.100.77" })).toBe("198.51.100.77");
 
       const reqIpv6 = {
         headers: new Headers({
           "x-forwarded-for": "[2001:db8::1]:443",
         }),
       };
-      expect(getClientIp(reqIpv6)).toBe("2001:db8::1");
+      expect(getClientIp(reqIpv6)).toBe("127.0.0.1");
 
       const reqNone = { headers: new Headers() };
       expect(getClientIp(reqNone)).toBe("127.0.0.1");
+
+      // Under TRUST_PROXY_PLATFORM=proxy, rightmost non-private/non-CGNAT XFF hop is trusted
+      process.env.TRUST_PROXY_PLATFORM = "proxy";
+      expect(getClientIp(reqSpoofed)).toBe("203.0.113.42");
+      expect(getClientIp(reqIpv6)).toBe("2001:db8::1");
 
       // Under TRUST_PROXY_PLATFORM=cloudflare, cf-connecting-ip IS trusted
       process.env.TRUST_PROXY_PLATFORM = "cloudflare";

@@ -601,11 +601,11 @@ details.daneon-disclosure:not([open])::details-content {
 }
 
 /* DaNeon AI Right Slide-Out / Retract Sidebar
- * - Desktop (>=1280px): smooth docked push-out / retract from right edge (never clips Swap panel)
- * - Compact (<1280px): GPU-composited slide-over drawer from right edge
+ * - Desktop (>=1024px, including 1280x800): smooth docked flex sibling from right edge (never overlays workspace)
+ * - Mobile/Tablet (<1024px): GPU-composited slide-over drawer from right edge
  */
 .daneon-ai-drawer {
-  --ai-drawer-w: min(348px, 34vw);
+  --ai-drawer-w: 340px;
   position: relative;
   z-index: 25;
   flex-shrink: 0;
@@ -613,6 +613,12 @@ details.daneon-disclosure:not([open])::details-content {
   overflow: hidden;
   border-left: 1px solid transparent;
   background-color: var(--surface-0);
+}
+
+@media (min-width: 1440px) {
+  .daneon-ai-drawer {
+    --ai-drawer-w: 380px;
+  }
 }
 
 .daneon-ai-drawer-inner {
@@ -673,7 +679,7 @@ details.daneon-disclosure:not([open])::details-content {
     opacity 180ms ease-in;
 }
 
-@media (max-width: 1279px) {
+@media (max-width: 1023px) {
   .daneon-ai-drawer {
     --ai-drawer-w: min(360px, 92vw);
     position: absolute;

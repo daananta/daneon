@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
 export interface LiveMintTickState {
   priceUsd: number | null;
@@ -105,6 +106,7 @@ function getEffectivePollIntervalMs(channel: MintTickChannel): number {
 
 async function pollChannel(channel: MintTickChannel): Promise<void> {
   if (
+    !isSubscribableMint(channel.mint) ||
     channel.inFlight ||
     channel.listeners.size === 0 ||
     !isTabVisible() ||
@@ -119,8 +121,9 @@ async function pollChannel(channel: MintTickChannel): Promise<void> {
   channel.abortController = controller;
 
   try {
-    const poolQuery = channel.poolAddress
-      ? `&pool=${encodeURIComponent(channel.poolAddress)}`
+    const validPool = normalizePool(channel.poolAddress);
+    const poolQuery = validPool
+      ? `&pool=${encodeURIComponent(validPool)}`
       : "";
     const res = await fetch(
       `/api/terminal/tick?mint=${encodeURIComponent(channel.mint)}${poolQuery}`,
@@ -293,15 +296,24 @@ function normalizeMint(mint?: string | null): string {
   return typeof mint === "string" ? mint.trim() : "";
 }
 
+function isSubscribableMint(mint: string): boolean {
+  if (!mint) return false;
+  if (mint === "defi" || mint.startsWith("defi:")) return false;
+  return isValidSolanaPubkey(mint);
+}
+
 function normalizePool(poolAddress?: string | null): string | null {
   if (typeof poolAddress !== "string") return null;
   const trimmed = poolAddress.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  if (!trimmed || trimmed === "defi" || trimmed.startsWith("defi:")) {
+    return null;
+  }
+  return isValidSolanaPubkey(trimmed) ? trimmed : null;
 }
 
 export function getMintTickSnapshot(mint?: string | null): LiveMintTickState {
   const key = normalizeMint(mint);
-  if (!key) return EMPTY_TICK_STATE;
+  if (!isSubscribableMint(key)) return EMPTY_TICK_STATE;
   return channels.get(key)?.state ?? lastKnownStateByMint.get(key) ?? EMPTY_TICK_STATE;
 }
 
@@ -312,7 +324,7 @@ export function subscribeMintTick(
   options?: SubscribeMintTickOptions
 ): () => void {
   const key = normalizeMint(mint);
-  if (!key || typeof window === "undefined") {
+  if (!isSubscribableMint(key) || typeof window === "undefined") {
     return () => {};
   }
 
@@ -374,7 +386,8 @@ export function useLiveMintTick(
   mint?: string | null,
   poolAddress?: string | null
 ): LiveMintTickState {
-  const normalized = normalizeMint(mint);
+  const rawMint = normalizeMint(mint);
+  const normalized = isSubscribableMint(rawMint) ? rawMint : "";
   const normalizedPool = normalizePool(poolAddress);
 
   const subscribe = useCallback(
@@ -410,8 +423,13 @@ export function useLiveMintPrices(
   entries: ReadonlyArray<{ mint: string; poolAddress?: string | null }>
 ): Record<string, number> {
   const key = entries
-    .map((e) => `${normalizeMint(e.mint)}:${normalizePool(e.poolAddress) ?? ""}`)
-    .filter((s) => !s.startsWith(":"))
+    .map((e) => {
+      const mint = normalizeMint(e.mint);
+      if (!isSubscribableMint(mint)) return "";
+      const pool = normalizePool(e.poolAddress) ?? "";
+      return `${mint}:${pool}`;
+    })
+    .filter((s) => s.length > 0 && !s.startsWith(":"))
     .sort()
     .join("|");
 
@@ -420,7 +438,7 @@ export function useLiveMintPrices(
     const initial: Record<string, number> = {};
     for (const part of key.split("|")) {
       const [mint] = part.split(":");
-      if (!mint) continue;
+      if (!mint || !isSubscribableMint(mint)) continue;
       const snap = getMintTickSnapshot(mint);
       if (snap.priceUsd !== null && snap.priceUsd > 0) {
         initial[mint] = snap.priceUsd;
@@ -463,10 +481,11 @@ export function useLiveMintPrices(
         const sepIdx = part.indexOf(":");
         const mint = sepIdx === -1 ? part : part.slice(0, sepIdx);
         const poolAddr = sepIdx === -1 ? "" : part.slice(sepIdx + 1);
-        if (!mint) continue;
+        if (!mint || !isSubscribableMint(mint)) continue;
+        const cleanPool = normalizePool(poolAddr);
         const existing = desiredByMint.get(mint);
-        if (existing === undefined || (!existing && poolAddr)) {
-          desiredByMint.set(mint, poolAddr || null);
+        if (existing === undefined || (!existing && cleanPool)) {
+          desiredByMint.set(mint, cleanPool);
         }
       }
     }

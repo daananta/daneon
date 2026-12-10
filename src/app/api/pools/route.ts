@@ -23,7 +23,8 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const query = request.nextUrl.searchParams.get("q") || undefined;
+  const rawQuery = request.nextUrl.searchParams.get("q")?.trim() || "";
+  const query = rawQuery ? rawQuery.slice(0, 64) : undefined;
   const rawPreset = request.nextUrl.searchParams.get("preset") || "top-solana";
   const parsedPreset = PoolPresetSchema.safeParse(rawPreset);
   const preset = parsedPreset.success ? parsedPreset.data : "top-solana";

@@ -35,6 +35,29 @@ export { localizeExecutionError };
 
 const CLIENT_SIMULATE_TIMEOUT_MS = 14_000;
 const CLIENT_SIMULATE_MAX_ATTEMPTS = 2;
+const JUPITER_V6_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+const MAINNET_CONFIRM_MAX_ATTEMPTS = 15;
+const MAINNET_CONFIRM_POLL_INTERVAL_MS = 2_000;
+
+type ExtendedJupiterSimulatePayload = Partial<JupiterSimulateResponse> & {
+  error?: string;
+  programIdsInvoked?: string[];
+  targetProgramInvoked?: boolean;
+};
+
+function isJupiterProgramInvokedInSim(sim: {
+  targetProgramInvoked?: boolean;
+  programIdsInvoked?: string[];
+  programsInvoked?: string[];
+}): boolean {
+  return (
+    sim.targetProgramInvoked === true ||
+    (Array.isArray(sim.programIdsInvoked) &&
+      sim.programIdsInvoked.includes(JUPITER_V6_PROGRAM_ID)) ||
+    (Array.isArray(sim.programsInvoked) &&
+      sim.programsInvoked.some((p) => /Jupiter|JUP6Lkb/i.test(p)))
+  );
+}
 
 async function fetchJupiterSimulateWithRetry(
   payload: Record<string, unknown>,
@@ -45,7 +68,7 @@ async function fetchJupiterSimulateWithRetry(
   },
 ): Promise<{
   res: Response;
-  data: Partial<JupiterSimulateResponse> & { error?: string };
+  data: ExtendedJupiterSimulatePayload;
 }> {
   const timeoutMs = options?.timeoutMs ?? CLIENT_SIMULATE_TIMEOUT_MS;
   const maxAttempts = options?.maxAttempts ?? CLIENT_SIMULATE_MAX_ATTEMPTS;
@@ -79,9 +102,7 @@ async function fetchJupiterSimulateWithRetry(
 
       const data = (await res
         .json()
-        .catch(() => ({}))) as Partial<JupiterSimulateResponse> & {
-        error?: string;
-      };
+        .catch(() => ({}))) as ExtendedJupiterSimulatePayload;
 
       const isTransientHttp = res.status === 502 || res.status === 504;
       if (isTransientHttp && attempt < maxAttempts && !externalSignal?.aborted) {
@@ -433,6 +454,10 @@ export function useSwapExecution({
         );
       }
 
+      const expectedOutAmountRaw =
+        preflightReceipt.outAmount?.trim() ||
+        jupiterQuote?.outAmount?.trim() ||
+        undefined;
       const res = await fetch("/api/jupiter-swap", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -446,17 +471,39 @@ export function useSwapExecution({
           userPublicKey: walletAddress,
           outputSymbol: isBuySide ? baseSymbol : quoteSymbol,
           riskOverrideConfirmed: Boolean(bypassDangerGate),
+          ...(expectedOutAmountRaw && /^\d+$/.test(expectedOutAmountRaw)
+            ? { expectedOutAmountRaw }
+            : {}),
         }),
       });
       const data = (await res.json()) as {
         swapTransaction?: string;
+        lastValidBlockHeight?: number | null;
         outAmount?: string;
         priceImpactPct?: number;
         routeLabels?: string[];
+        simulation?: {
+          ok?: boolean;
+          slot?: number | null;
+          unitsConsumed?: number | null;
+          programsInvoked?: string[];
+          logs?: string[];
+          errSummary?: string | null;
+          rpcEndpointLabel?: string;
+        } | null;
         error?: string;
       };
       if (!res.ok || !data.swapTransaction) {
         throw new Error(data.error || `Swap builder returned HTTP ${res.status}`);
+      }
+      if (data.simulation && data.simulation.ok === false) {
+        throw new Error(
+          data.simulation.errSummary ||
+            t(
+              "Mô phỏng trực tiếp giao dịch sắp ký thất bại trên Mainnet — đã hủy ký để bảo vệ ví.",
+              "Exact-transaction Mainnet simulation failed — aborted before wallet signing."
+            )
+        );
       }
 
       // TOCTOU Route Drift Guard: verify live Jupiter outAmount has not drifted below simulated preflight output
@@ -543,15 +590,34 @@ export function useSwapExecution({
           signature,
         });
 
-        for (let attempt = 0; attempt < 6; attempt += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 1_800));
+        for (let attempt = 0; attempt < MAINNET_CONFIRM_MAX_ATTEMPTS; attempt += 1) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, MAINNET_CONFIRM_POLL_INTERVAL_MS),
+          );
           try {
+            const confirmParams = new URLSearchParams({ signature });
+            if (
+              typeof data.lastValidBlockHeight === "number" &&
+              Number.isFinite(data.lastValidBlockHeight) &&
+              data.lastValidBlockHeight > 0
+            ) {
+              confirmParams.set(
+                "lastValidBlockHeight",
+                String(Math.floor(data.lastValidBlockHeight)),
+              );
+            }
             const confRes = await fetch(
-              `/api/solana-confirm?signature=${encodeURIComponent(signature)}`,
+              `/api/solana-confirm?${confirmParams.toString()}`,
             );
             if (!confRes.ok) continue;
             const confJson = (await confRes.json()) as {
-              status?: "finalized" | "confirmed" | "processed" | "failed" | "pending";
+              status?:
+                | "finalized"
+                | "confirmed"
+                | "processed"
+                | "failed"
+                | "expired"
+                | "pending";
               slot?: number | null;
               err?: unknown;
             };
@@ -567,6 +633,14 @@ export function useSwapExecution({
             }
             if (confJson.status === "processed") {
               confirmationStatus = "processed";
+            }
+            if (confJson.status === "expired") {
+              confirmationStatus = "failed";
+              confirmErrText = t(
+                "Blockhash giao dịch đã hết hạn trước khi được xác nhận trên Solana Mainnet.",
+                "Transaction blockhash expired before confirmation on Solana Mainnet.",
+              );
+              break;
             }
             if (confJson.status === "failed") {
               confirmationStatus = "failed";
@@ -655,18 +729,19 @@ export function useSwapExecution({
         preflightReceipt.unitsConsumed !== null
           ? ` · ${preflightReceipt.unitsConsumed.toLocaleString("en-US")} CU`
           : "";
-      const msg =
-        confirmationStatus === "finalized" || confirmationStatus === "confirmed"
+      const isConfirmedFinal =
+        confirmationStatus === "finalized" || confirmationStatus === "confirmed";
+      const msg = isConfirmedFinal
+        ? t(
+            `Đã xác nhận trên Solana Mainnet${slotSuffix}`,
+            `Confirmed on Solana Mainnet${slotSuffix}`,
+          )
+        : signature
           ? t(
-              `Đã xác nhận trên Solana Mainnet${slotSuffix}`,
-              `Confirmed on Solana Mainnet${slotSuffix}`,
+              `Đã gửi lên Solana Mainnet · Chờ xác nhận finality${slotSuffix}`,
+              `Submitted to Solana Mainnet · Pending finality${slotSuffix}`,
             )
-          : signature
-            ? t(
-                `Đã gửi lên Solana Mainnet (đang xác nhận)${slotSuffix}`,
-                `Submitted to Solana Mainnet (confirming)${slotSuffix}`,
-              )
-            : t("Đã ký giao dịch trên ví", "Swap signed in wallet");
+          : t("Đã ký giao dịch trên ví", "Swap signed in wallet");
 
       setSwapStatusState({
         key: targetScope,
@@ -674,13 +749,16 @@ export function useSwapExecution({
         message: msg,
         signature: signature || undefined,
       });
-      toast.success(msg, {
-        description: `${
-          isBuySide
-            ? `${activeInputAmountUi} ${quoteSymbol} → ${outUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`
-            : `${activeInputAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol} → ${outUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${quoteSymbol}`
-        }${cuSuffix}`,
-      });
+      const swapDesc = `${
+        isBuySide
+          ? `${activeInputAmountUi} ${quoteSymbol} → ${outUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`
+          : `${activeInputAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol} → ${outUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${quoteSymbol}`
+      }${cuSuffix}`;
+      if (isConfirmedFinal) {
+        toast.success(msg, { description: swapDesc });
+      } else {
+        toast.warning(msg, { description: swapDesc });
+      }
     } catch (err) {
       const rawMsg =
         err instanceof Error
@@ -830,12 +908,21 @@ export function useSwapExecution({
       const receipt = normalizeSimulateReceipt(data);
       setSimResultState({ key: targetScope, data: receipt });
 
+      const jupiterProgramInvoked = isJupiterProgramInvokedInSim({
+        targetProgramInvoked: data.targetProgramInvoked,
+        programIdsInvoked: data.programIdsInvoked,
+        programsInvoked:
+          Array.isArray(data.programsInvoked) && data.programsInvoked.length > 0
+            ? data.programsInvoked
+            : receipt.programsInvoked,
+      });
       const canUsePublicVaultSellFallback =
         !isBuySide &&
         activeInputMint !== USDC_MINT &&
         activeInputMint !== SOL_MINT &&
         receipt.simulationMode === "public-dry-run" &&
         receipt.signerBalanceLimited === true &&
+        jupiterProgramInvoked &&
         receipt.slot !== null;
       const acceptedByMainnet =
         Boolean(

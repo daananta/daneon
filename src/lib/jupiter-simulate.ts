@@ -41,6 +41,10 @@ export interface JupiterSimulateResponse {
 
 export const KNOWN_SOLANA_PROGRAMS: Readonly<Record<string, string>> = {
   JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4: "Jupiter v6",
+  KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD: "Kamino Lend",
+  FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr: "Kamino Farms",
+  SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy: "Jito Stake Pool",
+  AddressLookupTab1e1111111111111111111111111: "Address Lookup Table",
   whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc: "Orca Whirlpool",
   CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK: "Raydium CLMM",
   CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C: "Raydium CPMM",
@@ -124,6 +128,31 @@ const PROGRAM_INVOKE_RE =
 function shortenProgramId(programId: string): string {
   if (programId.length <= 10) return programId;
   return `${programId.slice(0, 4)}…${programId.slice(-4)}`;
+}
+
+/**
+ * Extracts ordered, deduplicated raw Solana base58 program IDs invoked
+ * during transaction simulation from BPF runtime logs.
+ */
+export function extractInvokedProgramIdsFromLogs(
+  logs: ReadonlyArray<string> | null | undefined
+): string[] {
+  if (!Array.isArray(logs) || logs.length === 0) return [];
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+
+  for (const line of logs) {
+    if (typeof line !== "string") continue;
+    const match = PROGRAM_INVOKE_RE.exec(line.trim());
+    if (!match) continue;
+    const programId = match[1];
+    if (!seen.has(programId)) {
+      seen.add(programId);
+      ordered.push(programId);
+    }
+  }
+
+  return ordered;
 }
 
 /**

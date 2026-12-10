@@ -44,6 +44,10 @@ import {
   shouldRouteToGenUiUpdate,
   type PromptIntentContext,
 } from "./genui/intent";
+import {
+  extractStructuredIntentWithLlm,
+  mergeStructuredIntentIntoContext,
+} from "./genui/structured-intent";
 import { runLlmReActPlanner } from "./genui/llm-planner";
 import { materializeActionPlan } from "./genui/materialize";
 import {
@@ -268,6 +272,40 @@ export async function runAgentGenUi(
     }
   }
   intentCtx = resolveIntentWithMarketPrices(intentCtx, priceMap);
+
+  // Structured Intent Extraction (JSON schema via LLM when LLM_API_KEY/DEEPSEEK_API_KEY is configured and prompt is ambiguous/general;
+  // deterministic regex remains the instant 0ms fast-path & offline fallback!)
+  if (
+    !hasPinnedTarget &&
+    intentCtx.primaryIntent === "general-analysis" &&
+    process.env.NODE_ENV !== "test" &&
+    !process.env.VITEST &&
+    !prompt.trim().startsWith("/")
+  ) {
+    const structuredRes = await extractStructuredIntentWithLlm(prompt, {
+      apiKey,
+      baseUrl,
+      model,
+    });
+    if (structuredRes.intent) {
+      intentCtx = mergeStructuredIntentIntoContext(intentCtx, structuredRes.intent);
+      const mergedPrincipal = intentCtx.params.capital.principal;
+      if (mergedPrincipal?.denomination === "token") {
+        const unitUpper = mergedPrincipal.unit.trim().toUpperCase();
+        const lookupSym =
+          unitUpper === "JITOSOL" || unitUpper === "MSOL" ? "SOL" : unitUpper;
+        if (!priceMap[unitUpper] && !priceMap[lookupSym]) {
+          await runner.searchCoinGeckoPools({ query: lookupSym });
+          priceMap = {
+            ...priceMap,
+            ...buildPriceMap(runner.evidence.pools),
+          };
+        }
+      }
+      intentCtx = resolveIntentWithMarketPrices(intentCtx, priceMap);
+    }
+  }
+
   overrides = intentCtx.overrides;
 
   const finalize = (

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { VersionedTransaction } from "@solana/web3.js";
+import { Keypair, VersionedTransaction } from "@solana/web3.js";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   ChevronDown,
+  Clock,
   ExternalLink,
   FlaskConical,
   Layers,
@@ -19,6 +20,7 @@ import {
   MoreHorizontal,
   Play,
   PlusCircle,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -37,6 +39,7 @@ import {
   computeLpPairingBreakdown,
   computePipelineDemoFundingCheck,
   formatStepAmountDisplay,
+  isExternalManualExecutionStep,
   isKaminoBorrowAction,
   isStableSymbol,
   JITOSOL_SOLANA_MINT,
@@ -53,11 +56,27 @@ import {
   executePaperAssetSwap,
   executePaperBuy,
   executePaperSell,
+  type PaperPosition,
+  type PaperTradeRecord,
+  type PaperWalletState,
 } from "@/lib/paper-wallet";
-import type {
-  ExecutionProtocol,
-  ProtocolSimulateResponse,
+import {
+  DEMO_KAMINO_COLLATERAL_PREFIX,
+  DEMO_KAMINO_DEBT_PREFIX,
+  DEMO_KAMINO_SUPPLY_PREFIX,
+  DEMO_LP_PREFIX,
+  isSyntheticDemoDefiMint,
+} from "@/lib/portfolio-analytics";
+import {
+  computeClmmDepositPreview,
+  PROTOCOL_PROGRAM_IDS,
+  type ExecutionProtocol,
+  type ProtocolSimulateResponse,
 } from "@/lib/protocol-simulate";
+import type {
+  BuiltProtocolTransaction,
+  ProtocolTxResponse,
+} from "@/lib/protocol-tx/types";
 import { KNOWN_MINT_DECIMALS, SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import { uiAmountToRawString } from "@/lib/swap-utils";
@@ -117,22 +136,216 @@ type StepRunStatus =
   | "running"
   | "ok"
   | "warn"
+  | "submitted"
   | "executed"
   | "blocked"
   | "error";
 
+type ExtendedProtocolSimulateResponse = ProtocolSimulateResponse & {
+  signerBalanceLimited?: boolean;
+  targetProgramInvoked?: boolean;
+  error?: string | null;
+  errSummary?: string | null;
+  rpcErr?: unknown;
+  outAmountRaw?: string | null;
+  outAmount?: string | null;
+  inputDecimals?: number | null;
+  outputDecimals?: number | null;
+};
+
+type SolanaInjectedProviderWithSign = SolanaInjectedProvider & {
+  signTransaction?: (
+    tx: VersionedTransaction
+  ) => Promise<VersionedTransaction | Uint8Array>;
+};
+
 interface StepRunState {
   status: StepRunStatus;
-  response?: ProtocolSimulateResponse;
+  response?: ExtendedProtocolSimulateResponse;
   error?: string;
   simulating?: boolean;
   signing?: boolean;
   executing?: boolean;
+  checkingConfirm?: boolean;
   txSignature?: string;
+  lastValidBlockHeight?: number | null;
   signError?: string;
   executedAmountUsd?: number;
   executedSummaryVi?: string;
   executedSummaryEn?: string;
+}
+
+const MAINNET_CONFIRM_MAX_ATTEMPTS = 15;
+const MAINNET_CONFIRM_POLL_INTERVAL_MS = 2_000;
+const DEMO_BALANCE_TOLERANCE = 0.02;
+const PAPER_DUST_EPSILON = 1e-8;
+const MAX_PAPER_TRADES = 100;
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binStr = atob(b64);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i += 1) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function safeExternalHttpUrl(url?: string | null): string | undefined {
+  if (typeof url !== "string") return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return trimmed;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function pollSolanaConfirmation(
+  signature: string,
+  options?: {
+    lastValidBlockHeight?: number | null;
+    maxAttempts?: number;
+    intervalMs?: number;
+    initialDelayMs?: number;
+    fallbackSlot?: number | null;
+  }
+): Promise<{
+  status: "finalized" | "confirmed" | "processed" | "submitted" | "failed" | "expired";
+  slot: number | null;
+  errText: string | null;
+}> {
+  const maxAttempts = options?.maxAttempts ?? MAINNET_CONFIRM_MAX_ATTEMPTS;
+  const intervalMs = options?.intervalMs ?? MAINNET_CONFIRM_POLL_INTERVAL_MS;
+  const initialDelayMs = options?.initialDelayMs ?? intervalMs;
+  let lastStatus: "processed" | "submitted" = "submitted";
+  let confirmedSlot: number | null = options?.fallbackSlot ?? null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const delay = attempt === 0 ? initialDelayMs : intervalMs;
+    if (delay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    try {
+      const params = new URLSearchParams({ signature });
+      if (
+        typeof options?.lastValidBlockHeight === "number" &&
+        Number.isFinite(options.lastValidBlockHeight) &&
+        options.lastValidBlockHeight > 0
+      ) {
+        params.set(
+          "lastValidBlockHeight",
+          String(Math.floor(options.lastValidBlockHeight))
+        );
+      }
+      const confRes = await fetch(`/api/solana-confirm?${params.toString()}`);
+      if (!confRes.ok) continue;
+      const confJson = (await confRes.json()) as {
+        status?:
+          | "finalized"
+          | "confirmed"
+          | "processed"
+          | "failed"
+          | "expired"
+          | "pending";
+        slot?: number | null;
+        err?: unknown;
+      };
+      if (typeof confJson.slot === "number") {
+        confirmedSlot = confJson.slot;
+      }
+      if (confJson.status === "finalized" || confJson.status === "confirmed") {
+        return { status: confJson.status, slot: confirmedSlot, errText: null };
+      }
+      if (confJson.status === "processed") {
+        lastStatus = "processed";
+      }
+      if (confJson.status === "expired") {
+        return {
+          status: "expired",
+          slot: confirmedSlot,
+          errText: "Transaction blockhash expired before confirmation",
+        };
+      }
+      if (confJson.status === "failed") {
+        const errText =
+          typeof confJson.err === "string"
+            ? confJson.err
+            : confJson.err && typeof confJson.err === "object"
+              ? JSON.stringify(confJson.err)
+              : "On-chain transaction reverted during confirmation";
+        return { status: "failed", slot: confirmedSlot, errText };
+      }
+    } catch {
+      // Continue polling until timeout
+    }
+  }
+
+  return { status: lastStatus, slot: confirmedSlot, errText: null };
+}
+
+function findDemoSpotPosition(
+  wallet: PaperWalletState,
+  mint: string | undefined,
+  symbol: string | undefined
+): PaperPosition | undefined {
+  if (mint && !isSyntheticDemoDefiMint(mint) && wallet.positions[mint]) {
+    const direct = wallet.positions[mint];
+    if (direct && direct.amount > PAPER_DUST_EPSILON) return direct;
+  }
+  const symUpper = cleanLpBaseSymbol(symbol, "").toUpperCase();
+  if (!symUpper) return undefined;
+  return Object.values(wallet.positions).find((p) => {
+    if (!p || p.amount <= PAPER_DUST_EPSILON || isSyntheticDemoDefiMint(p.mint)) {
+      return false;
+    }
+    const pSym = p.symbol.trim().toUpperCase();
+    if (pSym === symUpper) return true;
+    if ((symUpper === "SOL" || symUpper === "WSOL") && p.mint === SOL_MINT) {
+      return true;
+    }
+    if (symUpper === "JITOSOL" && p.mint === JITOSOL_SOLANA_MINT) {
+      return true;
+    }
+    return false;
+  });
+}
+
+function isPublicSignerBalanceLimitedSim(
+  res: ExtendedProtocolSimulateResponse | undefined
+): boolean {
+  if (!res) return false;
+  if (res.signerBalanceLimited === true) return true;
+  if (
+    res.simulationMode === "public-dry-run" &&
+    res.ok &&
+    Array.isArray(res.logs) &&
+    res.logs.some((line) =>
+      /public dry-run signer has 0 balance|failed:\s*custom program error:\s*0x(?:1|1788)|insufficient\s*(?:funds|lamports)|account\s*not\s*found/i.test(
+        line
+      )
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function makePaperDefiTradeId(side: "buy" | "sell"): string {
+  return `paper_${side}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 const PROTOCOL_DISPLAY_LABELS: Record<ExecutionProtocol, string> = {
@@ -166,6 +379,8 @@ function mapStepStatusToRecordState(status: StepRunStatus): StrategyStepExecStat
   switch (status) {
     case "executed":
       return "executed";
+    case "submitted":
+      return "pending";
     case "ok":
     case "warn":
       return "simulated";
@@ -176,16 +391,6 @@ function mapStepStatusToRecordState(status: StepRunStatus): StrategyStepExecStat
     default:
       return "pending";
   }
-}
-
-function isExternalProtocolStep(protocol: ExecutionProtocol): boolean {
-  return (
-    protocol === "jito" ||
-    protocol === "kamino" ||
-    protocol === "orca" ||
-    protocol === "raydium" ||
-    protocol === "meteora"
-  );
 }
 
 function suggestDemoTopUpTarget(requiredUsd: number): number {
@@ -251,13 +456,15 @@ function buildHydratedStepStatesFromRun(
     const status: StepRunStatus =
       rec.state === "executed"
         ? "executed"
-        : rec.state === "simulated"
-          ? "ok"
-          : rec.state === "blocked"
-            ? "blocked"
-            : rec.state === "error"
-              ? "error"
-              : "idle";
+        : rec.state === "pending" && rec.txSignature
+          ? "submitted"
+          : rec.state === "simulated"
+            ? "ok"
+            : rec.state === "blocked"
+              ? "blocked"
+              : rec.state === "error"
+                ? "error"
+                : "idle";
     if (status === "idle") continue;
     out[rec.stepId] = {
       status,
@@ -405,6 +612,11 @@ function buildEdgeHandoffLabel(params: {
       return isVi
         ? "Nhánh độc lập · Từ vốn vay USDC"
         : "Parallel · From borrowed USDC";
+    }
+    if (isExternalManualExecutionStep(nextStep)) {
+      return isVi
+        ? `Nhánh ngoài app · Thực thi trên ${nextStep.deepLinkLabel || "dApp"}`
+        : `External dApp · Execute on ${nextStep.deepLinkLabel || "dApp"}`;
     }
     if (nextStep.protocol === "reserve" || nextStep.actionKind === "hold") {
       return isVi
@@ -632,6 +844,7 @@ export function ExecutionPipelineRunner({
   const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
   const topUpPaperWalletUsdc = useWorkbenchStore((s) => s.topUpPaperWalletUsdc);
   const recordLiveTrade = useWorkbenchStore((s) => s.recordLiveTrade);
+  const requestWalletRefresh = useWorkbenchStore((s) => s.requestWalletRefresh);
   const upsertStrategyRun = useWorkbenchStore((s) => s.upsertStrategyRun);
   const removeStrategyRun = useWorkbenchStore((s) => s.removeStrategyRun);
 
@@ -867,10 +1080,448 @@ export function ExecutionPipelineRunner({
     (entry) => entry.live.syncedFromGenUi
   );
 
+  const providerWithSign = walletProvider as SolanaInjectedProviderWithSign | null;
   const canSignSwap = Boolean(
-    walletAddress && walletProvider?.signAndSendTransaction
+    walletAddress &&
+      (providerWithSign?.signAndSendTransaction ||
+        typeof providerWithSign?.signTransaction === "function")
   );
   const isDemoMode = tradingMode === "demo";
+  const mintDecimalsCacheRef = useRef<Map<string, number>>(new Map());
+
+  const resolveSpotPriceUsd = useCallback(
+    (
+      mint: string | undefined,
+      symbol: string | undefined,
+      heldPos?: PaperPosition
+    ): number => {
+      if (mint === USDC_MINT || isStableSymbol(symbol)) return 1;
+      if (mint && mint === resolvedPool.baseMint && resolvedPool.priceUsd > 0) {
+        return resolvedPool.priceUsd;
+      }
+      if (mint) {
+        const matched = bestPoolByMint.get(mint);
+        if (matched && matched.priceUsd > 0) return matched.priceUsd;
+      }
+      const symUpper = cleanLpBaseSymbol(symbol, "").toUpperCase();
+      if (symUpper === "SOL" || symUpper === "WSOL") {
+        const solPool = bestPoolByMint.get(SOL_MINT);
+        if (solPool && solPool.priceUsd > 0) return solPool.priceUsd;
+        if (resolvedPool.baseMint === SOL_MINT && resolvedPool.priceUsd > 0) {
+          return resolvedPool.priceUsd;
+        }
+      }
+      if (symUpper === "JITOSOL") {
+        const jitoPool = bestPoolByMint.get(JITOSOL_SOLANA_MINT);
+        if (jitoPool && jitoPool.priceUsd > 0) return jitoPool.priceUsd;
+      }
+      if (heldPos && heldPos.lastPriceUsd > 0) return heldPos.lastPriceUsd;
+      if (heldPos && heldPos.avgEntryPriceUsd > 0) return heldPos.avgEntryPriceUsd;
+      return 0;
+    },
+    [bestPoolByMint, resolvedPool.baseMint, resolvedPool.priceUsd]
+  );
+
+  const resolveAuthoritativeMintDecimals = useCallback(
+    async (
+      mint: string,
+      priorSim?: ExtendedProtocolSimulateResponse,
+      role: "input" | "output" = "input"
+    ): Promise<number | null> => {
+      const cleanMint = mint.trim();
+      if (!cleanMint) return null;
+      const known = KNOWN_MINT_DECIMALS[cleanMint];
+      if (typeof known === "number" && Number.isInteger(known)) return known;
+
+      const cached = mintDecimalsCacheRef.current.get(cleanMint);
+      if (typeof cached === "number" && Number.isInteger(cached)) return cached;
+
+      const poolWithDec = resolvedPool as SolanaPool & {
+        baseDecimals?: number;
+        quoteDecimals?: number;
+      };
+      if (
+        cleanMint === resolvedPool.baseMint &&
+        typeof poolWithDec.baseDecimals === "number" &&
+        Number.isInteger(poolWithDec.baseDecimals) &&
+        poolWithDec.baseDecimals >= 0 &&
+        poolWithDec.baseDecimals <= 18
+      ) {
+        mintDecimalsCacheRef.current.set(cleanMint, poolWithDec.baseDecimals);
+        return poolWithDec.baseDecimals;
+      }
+      if (
+        cleanMint === resolvedPool.quoteMint &&
+        typeof poolWithDec.quoteDecimals === "number" &&
+        Number.isInteger(poolWithDec.quoteDecimals) &&
+        poolWithDec.quoteDecimals >= 0 &&
+        poolWithDec.quoteDecimals <= 18
+      ) {
+        mintDecimalsCacheRef.current.set(cleanMint, poolWithDec.quoteDecimals);
+        return poolWithDec.quoteDecimals;
+      }
+
+      const matchedPool = bestPoolByMint.get(cleanMint) as
+        | (SolanaPool & { baseDecimals?: number })
+        | undefined;
+      if (
+        matchedPool &&
+        typeof matchedPool.baseDecimals === "number" &&
+        Number.isInteger(matchedPool.baseDecimals) &&
+        matchedPool.baseDecimals >= 0 &&
+        matchedPool.baseDecimals <= 18
+      ) {
+        mintDecimalsCacheRef.current.set(cleanMint, matchedPool.baseDecimals);
+        return matchedPool.baseDecimals;
+      }
+
+      const paperPos = useWorkbenchStore.getState().paperWallet.positions[cleanMint];
+      if (
+        paperPos &&
+        !isSyntheticDemoDefiMint(paperPos.mint) &&
+        Number.isInteger(paperPos.decimals) &&
+        paperPos.decimals >= 0 &&
+        paperPos.decimals <= 18
+      ) {
+        mintDecimalsCacheRef.current.set(cleanMint, paperPos.decimals);
+        return paperPos.decimals;
+      }
+
+      const simDec =
+        role === "input" ? priorSim?.inputDecimals : priorSim?.outputDecimals;
+      if (
+        typeof simDec === "number" &&
+        Number.isInteger(simDec) &&
+        simDec >= 0 &&
+        simDec <= 18
+      ) {
+        mintDecimalsCacheRef.current.set(cleanMint, simDec);
+        return simDec;
+      }
+
+      try {
+        const intelRes = await fetch(
+          `/api/solana-intel?mint=${encodeURIComponent(cleanMint)}`
+        );
+        if (intelRes.ok) {
+          const intelJson = (await intelRes.json().catch(() => ({}))) as {
+            onChain?: { decimals?: number | null } | null;
+          };
+          const onChainDec = intelJson.onChain?.decimals;
+          if (
+            typeof onChainDec === "number" &&
+            Number.isInteger(onChainDec) &&
+            onChainDec >= 0 &&
+            onChainDec <= 18
+          ) {
+            mintDecimalsCacheRef.current.set(cleanMint, onChainDec);
+            return onChainDec;
+          }
+        }
+      } catch {
+        // Fall through to null so callers fail explicitly rather than guessing 6 decimals
+      }
+
+      return null;
+    },
+    [bestPoolByMint, resolvedPool]
+  );
+
+  const resolveStepDependencyLock = useCallback(
+    (
+      stepIdx: number,
+      statesMap: Record<string, StepRunState>,
+      options?: {
+        auditPassedInBatch?: boolean;
+        walletOverride?: PaperWalletState;
+        activeRunOverride?: StrategyRunRecord | null;
+      }
+    ): string | null => {
+      const entry = resolvedSteps[stepIdx];
+      if (!entry) return null;
+      const { step } = entry;
+      const curStatus = statesMap[step.id]?.status;
+      if (curStatus === "executed") return null;
+
+      const isAuditStep =
+        step.protocol === "solana-audit" || step.actionKind === "audit";
+      const isKaminoBorrowStep = isKaminoBorrowAction(step);
+      const isKaminoRepayStep = step.actionKind === "kamino-repay";
+      const isLpStep = step.actionKind === "lp-deposit";
+      const isLpWithdrawStep = step.actionKind === "lp-withdraw";
+
+      const depBlockedLabel = (depIdx: number) => {
+        const depStatus = statesMap[resolvedSteps[depIdx].step.id]?.status;
+        if (depStatus === "submitted") {
+          return t(
+            `Chờ Bước ${depIdx + 1} xác nhận Mainnet`,
+            `Await Step ${depIdx + 1} Mainnet confirmation`
+          );
+        }
+        return t(
+          `Hoàn tất Bước ${depIdx + 1} trước`,
+          `Complete Step ${depIdx + 1} first`
+        );
+      };
+
+      // 1. MANDATORY Upstream Safety Audit Gate
+      if (!isAuditStep) {
+        const upstreamAuditIdx = resolvedSteps.findIndex(
+          (e, idx) =>
+            idx < stepIdx &&
+            (e.step.protocol === "solana-audit" || e.step.actionKind === "audit")
+        );
+        if (upstreamAuditIdx >= 0) {
+          const auditStepId = resolvedSteps[upstreamAuditIdx].step.id;
+          const auditStatus = statesMap[auditStepId]?.status;
+          const auditDone =
+            Boolean(options?.auditPassedInBatch) ||
+            auditStatus === "executed" ||
+            options?.activeRunOverride?.steps.find((s) => s.stepId === auditStepId)
+              ?.state === "executed";
+          if (auditStatus === "blocked" && !allowDangerOverride) {
+            return t(
+              `Bước ${upstreamAuditIdx + 1} đã chặn an toàn — hãy mở khóa trước`,
+              `Step ${upstreamAuditIdx + 1} safety blocked — unlock first`
+            );
+          }
+          if (!auditDone) {
+            return upstreamAuditIdx === 0
+              ? t(
+                  "Hoàn tất Bước 1 (Kiểm tra an toàn) trước",
+                  "Complete Step 1 (Safety Audit) first"
+                )
+              : t(
+                  `Hoàn tất Bước ${upstreamAuditIdx + 1} (Kiểm tra an toàn) trước`,
+                  `Complete Step ${upstreamAuditIdx + 1} (Safety Audit) first`
+                );
+          }
+        }
+      }
+
+      // 2. Explicit dependsOnStepId not yet executed (skip false locks on independent wallet branches)
+      const upstreamStepIdx = step.dependsOnStepId
+        ? resolvedSteps.findIndex((e) => e.step.id === step.dependsOnStepId)
+        : -1;
+      const upstreamEntry =
+        upstreamStepIdx >= 0 ? resolvedSteps[upstreamStepIdx] : null;
+      const upstreamIsIndependentWalletBranch =
+        step.fundingSource === "wallet" &&
+        upstreamEntry !== null &&
+        upstreamEntry.step.feedsLpStepId !== step.id &&
+        !step.fundedByPriorSell &&
+        !(
+          upstreamEntry.step.outputMint &&
+          (step.inputMint === upstreamEntry.step.outputMint ||
+            step.outputMint === upstreamEntry.step.outputMint)
+        ) &&
+        cleanLpBaseSymbol(upstreamEntry.step.outputSymbol, "").toUpperCase() !==
+          cleanLpBaseSymbol(step.inputSymbol, "").toUpperCase();
+
+      if (
+        upstreamStepIdx >= 0 &&
+        upstreamEntry &&
+        !upstreamIsIndependentWalletBranch &&
+        statesMap[upstreamEntry.step.id]?.status !== "executed"
+      ) {
+        return depBlockedLabel(upstreamStepIdx);
+      }
+
+      // 3. Any active step with feedsLpStepId === step.id not yet executed
+      const pendingPrepIdx = resolvedSteps.findIndex(
+        (e) =>
+          e.step.feedsLpStepId === step.id &&
+          statesMap[e.step.id]?.status !== "executed"
+      );
+      if (pendingPrepIdx >= 0) {
+        return depBlockedLabel(pendingPrepIdx);
+      }
+
+      // 4. fundedByPriorSell and no prior sell is executed
+      if (step.fundedByPriorSell) {
+        const priorSells = resolvedSteps
+          .map((e, idx) => ({ e, idx }))
+          .filter(({ e, idx }) => idx < stepIdx && e.step.actionKind === "sell");
+        if (
+          priorSells.length > 0 &&
+          !priorSells.some(({ e }) => statesMap[e.step.id]?.status === "executed")
+        ) {
+          return depBlockedLabel(priorSells[0].idx);
+        }
+      }
+
+      // 5. Borrow-funded step (including borrowed-funded LP / prep-swap) while Kamino borrow is not executed
+      const isBorrowFundedStep =
+        step.fundingSource === "borrowed" ||
+        (step.fundingSource === "lp-prep" &&
+          Boolean(
+            step.dependsOnStepId &&
+              resolvedSteps.some(
+                (e) =>
+                  e.step.id === step.dependsOnStepId &&
+                  isKaminoBorrowAction(e.step)
+              )
+          ));
+      if (isBorrowFundedStep) {
+        const borrowIdx = resolvedSteps.findIndex(
+          (e) =>
+            isKaminoBorrowAction(e.step) || isExternalManualExecutionStep(e.step)
+        );
+        if (
+          borrowIdx >= 0 &&
+          borrowIdx !== stepIdx &&
+          statesMap[resolvedSteps[borrowIdx].step.id]?.status !== "executed"
+        ) {
+          return depBlockedLabel(borrowIdx);
+        }
+      }
+
+      // 6. Implicit producer dependency for Kamino Borrow (e.g. Jito Stake -> Kamino Borrow, or Buy Collateral -> Kamino Borrow)
+      if (
+        isKaminoBorrowStep &&
+        step.inputMint !== USDC_MINT &&
+        !isStableSymbol(step.inputSymbol)
+      ) {
+        const collatSymUpper = cleanLpBaseSymbol(
+          entry.live.collateralSymbol ?? step.collateralSymbol ?? step.inputSymbol,
+          ""
+        ).toUpperCase();
+        const collatMint =
+          step.inputMint && step.inputMint !== USDC_MINT
+            ? step.inputMint
+            : collatSymUpper === "JITOSOL"
+              ? JITOSOL_SOLANA_MINT
+              : collatSymUpper === "SOL" || collatSymUpper === "WSOL"
+                ? SOL_MINT
+                : "";
+        const producerIdx = resolvedSteps.findIndex((e, idx) => {
+          if (idx >= stepIdx) return false;
+          if (statesMap[e.step.id]?.status === "executed") return false;
+          const produces =
+            e.step.actionKind === "stake" ||
+            e.step.actionKind === "buy" ||
+            (e.step.protocol === "jito" && e.step.actionKind !== "unstake") ||
+            (e.step.protocol === "jupiter" && e.step.actionKind !== "sell");
+          if (!produces) return false;
+          const outSymUpper = cleanLpBaseSymbol(e.step.outputSymbol, "").toUpperCase();
+          return Boolean(
+            (collatMint && e.step.outputMint === collatMint) ||
+              (collatSymUpper && outSymUpper === collatSymUpper)
+          );
+        });
+        if (producerIdx >= 0) {
+          return depBlockedLabel(producerIdx);
+        }
+      }
+
+      // 7. Implicit producer dependency for CLMM LP (e.g. prior Jupiter buy/swap or Jito stake producing the LP's base asset)
+      if (isLpStep) {
+        const lpBaseSymUpper = cleanLpBaseSymbol(
+          step.inputSymbol.trim().toUpperCase() === "USDC" &&
+            step.outputSymbol.trim().toUpperCase() !== "USDC"
+            ? step.outputSymbol
+            : step.inputSymbol,
+          ""
+        ).toUpperCase();
+        const lpBaseMint =
+          step.outputMint && step.outputMint !== USDC_MINT
+            ? step.outputMint
+            : step.inputMint && step.inputMint !== USDC_MINT
+              ? step.inputMint
+              : config.baseMint;
+        const lpProducerIdx = resolvedSteps.findIndex((e, idx) => {
+          if (idx >= stepIdx) return false;
+          if (statesMap[e.step.id]?.status === "executed") return false;
+          if (e.step.feedsLpStepId && e.step.feedsLpStepId !== step.id) return false;
+          const isPrepProducer =
+            (e.step.protocol === "jupiter" && e.step.actionKind !== "sell") ||
+            (e.step.protocol === "jito" &&
+              e.step.actionKind !== "unstake" &&
+              step.fundingSource === "prior-step");
+          if (!isPrepProducer) return false;
+          const outSymUpper = cleanLpBaseSymbol(e.step.outputSymbol, "").toUpperCase();
+          const mintMatch = Boolean(lpBaseMint && e.step.outputMint === lpBaseMint);
+          const symMatch = Boolean(lpBaseSymUpper && outSymUpper === lpBaseSymUpper);
+          if (!mintMatch && !symMatch) return false;
+          // If both steps are explicitly marked as independent wallet branches and neither links to the other, skip
+          if (
+            step.fundingSource === "wallet" &&
+            e.step.fundingSource === "wallet" &&
+            !e.step.feedsLpStepId &&
+            step.dependsOnStepId !== e.step.id
+          ) {
+            return false;
+          }
+          return true;
+        });
+        if (lpProducerIdx >= 0) {
+          return depBlockedLabel(lpProducerIdx);
+        }
+      }
+
+      // 8. Kamino Repay waits for prior Kamino Borrow; LP Withdraw waits for prior LP Deposit
+      if (isKaminoRepayStep) {
+        const priorBorrowIdx = resolvedSteps.findIndex(
+          (e, idx) =>
+            idx < stepIdx &&
+            isKaminoBorrowAction(e.step) &&
+            statesMap[e.step.id]?.status !== "executed"
+        );
+        if (priorBorrowIdx >= 0) return depBlockedLabel(priorBorrowIdx);
+      }
+      if (isLpWithdrawStep) {
+        const priorLpIdx = resolvedSteps.findIndex(
+          (e, idx) =>
+            idx < stepIdx &&
+            e.step.actionKind === "lp-deposit" &&
+            e.step.protocol === step.protocol &&
+            statesMap[e.step.id]?.status !== "executed"
+        );
+        if (priorLpIdx >= 0) return depBlockedLabel(priorLpIdx);
+      }
+
+      // 9. Demo mode sell / unstake without held token
+      if (
+        isDemoMode &&
+        (step.actionKind === "sell" || step.actionKind === "unstake")
+      ) {
+        const walletSnap = options?.walletOverride ?? paperWallet;
+        const heldPos = findDemoSpotPosition(
+          walletSnap,
+          step.inputMint,
+          step.inputSymbol
+        );
+        if (!heldPos || heldPos.amount <= PAPER_DUST_EPSILON) {
+          const priorAcqIdx = resolvedSteps.findIndex(
+            (e, idx) =>
+              idx < stepIdx &&
+              (e.step.actionKind === "buy" || e.step.actionKind === "stake") &&
+              (e.step.outputMint === step.inputMint ||
+                cleanLpBaseSymbol(e.step.outputSymbol, "").toUpperCase() ===
+                  cleanLpBaseSymbol(step.inputSymbol, "").toUpperCase()) &&
+              statesMap[e.step.id]?.status !== "executed"
+          );
+          if (priorAcqIdx >= 0) {
+            return depBlockedLabel(priorAcqIdx);
+          }
+          return t(
+            `Chưa có ${step.inputSymbol} trong Ví Demo`,
+            `No ${step.inputSymbol} held in Demo wallet`
+          );
+        }
+      }
+
+      return null;
+    },
+    [
+      allowDangerOverride,
+      config.baseMint,
+      isDemoMode,
+      paperWallet,
+      resolvedSteps,
+      t,
+    ]
+  );
 
   const demoFundingCheck = useMemo(() => {
     return computePipelineDemoFundingCheck(
@@ -1043,6 +1694,7 @@ export function ExecutionPipelineRunner({
       options?: {
         overrideAmountUsd?: number;
         overrideTokenAmountUi?: number;
+        overrideCollateralAmountUsd?: number;
         preserveExecutedStatus?: boolean;
       }
     ): Promise<{ status: StepRunStatus; response?: ProtocolSimulateResponse }> => {
@@ -1078,6 +1730,66 @@ export function ExecutionPipelineRunner({
         return { status: "ok" };
       }
       const effectiveAmountUsd = Math.max(1, rawAmountUsd);
+
+      if (isExternalManualExecutionStep(step)) {
+        const externalLabel =
+          step.deepLinkLabel && step.deepLinkLabel !== "USDC"
+            ? step.deepLinkLabel
+            : /\bdrift\b/i.test(
+                  `${step.titleVi} ${step.titleEn} ${step.subtitleVi} ${step.subtitleEn} ${step.deepLinkUrl}`
+                )
+              ? "Drift"
+              : "Marginfi";
+        const warnVi = `Mở trực tiếp trên ${externalLabel} để thực thi; DaNeon hiện ký trực tiếp on-chain với Kamino Lend.`;
+        const warnEn = `Open ${externalLabel} directly to execute; DaNeon currently signs Kamino Lend directly on-chain.`;
+        const externalResp: ProtocolSimulateResponse = {
+          ok: true,
+          protocol: "reserve",
+          protocolLabel: externalLabel,
+          slot: null,
+          unitsConsumed: 0,
+          priceImpactPct: 0,
+          inAmountUi: effectiveAmountUsd,
+          outAmountUi: effectiveAmountUsd,
+          outSymbol: step.outputSymbol || "USDC",
+          routeLabels: [externalLabel],
+          programsInvoked: [],
+          verificationScope: "account-verify-only",
+          logs: [],
+          verifiedProgramId: null,
+          verifiedProgramName: externalLabel,
+          summaryVi: warnVi,
+          summaryEn: warnEn,
+          warningVi: warnVi,
+          warningEn: warnEn,
+          deepLinkUrl: step.deepLinkUrl,
+          deepLinkLabel: externalLabel,
+          solscanUrl: step.deepLinkUrl,
+          latencyMs: 1,
+          simulationMode: "rpc-verify",
+          simulatedSigner: walletAddress ?? "external-manual",
+          rpcEndpointLabel: "external-manual",
+          auditVerdict: null,
+          lpDepositSplit: null,
+        };
+        const prevExternalRef = stepStatesRef.current[step.id];
+        const nextExternalState: StepRunState = {
+          ...(prevExternalRef ?? { status: "warn" }),
+          status: "warn",
+          simulating: false,
+          response: externalResp,
+          error: undefined,
+        };
+        stepStatesRef.current = {
+          ...stepStatesRef.current,
+          [step.id]: nextExternalState,
+        };
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: nextExternalState,
+        }));
+        return { status: "warn", response: externalResp };
+      }
 
       if (step.protocol === "reserve" || step.actionKind === "hold") {
         const reserveResp: ProtocolSimulateResponse = {
@@ -1179,32 +1891,87 @@ export function ExecutionPipelineRunner({
             upstreamJitoForSim.outputMint &&
             upstreamJitoForSim.outputMint !== step.outputMint
         );
-        const targetOutputMint = simUsesUpstreamLst
+        const isClmmProtocol =
+          step.protocol === "orca" ||
+          step.protocol === "raydium" ||
+          step.protocol === "meteora";
+        const effectiveInputMint = simUsesUpstreamLst
+          ? upstreamJitoForSim!.outputMint
+          : step.inputMint || USDC_MINT;
+        const rawTargetOutputMint = simUsesUpstreamLst
           ? upstreamJitoForSim!.outputMint
           : step.protocol === "kamino"
             ? step.outputMint || undefined
             : step.outputMint || config.baseMint;
+        const usesSecondaryMintPair = Boolean(
+          isClmmProtocol &&
+            step.secondaryInputMint &&
+            effectiveInputMint &&
+            rawTargetOutputMint === effectiveInputMint &&
+            step.secondaryInputMint !== effectiveInputMint
+        );
+        const targetOutputMint = usesSecondaryMintPair
+          ? step.secondaryInputMint
+          : rawTargetOutputMint;
         const targetOutputSymbol = simUsesUpstreamLst
           ? `${upstreamJitoForSim!.outputSymbol}/${step.secondaryInputSymbol || "USDC"}`
           : step.outputSymbol || config.baseSymbol;
-        const safeStepPoolAddress = resolveSafePoolAddressForMint(
-          targetOutputMint,
-          simUsesUpstreamLst ? undefined : step.poolAddress
+        const isNonUsdSecondaryPair =
+          usesSecondaryMintPair && step.secondaryInputMint !== USDC_MINT;
+        const explicitStepPoolMatchesPair = Boolean(
+          step.poolAddress?.trim() &&
+            (!resolvedPool.address ||
+              step.poolAddress.trim() !== resolvedPool.address ||
+              ((resolvedPool.baseMint === effectiveInputMint &&
+                (resolvedPool.quoteMint || USDC_MINT) === targetOutputMint) ||
+                (resolvedPool.baseMint === targetOutputMint &&
+                  (resolvedPool.quoteMint || USDC_MINT) === effectiveInputMint)))
         );
+        const safeStepPoolAddress = isNonUsdSecondaryPair
+          ? simUsesUpstreamLst || !explicitStepPoolMatchesPair
+            ? undefined
+            : step.poolAddress?.trim() || undefined
+          : resolveSafePoolAddressForMint(
+              usesSecondaryMintPair ? rawTargetOutputMint : targetOutputMint,
+              simUsesUpstreamLst ? undefined : step.poolAddress
+            );
+        const mappedSimActionKind =
+          step.protocol === "kamino" && step.actionKind === "lp-withdraw"
+            ? "kamino-withdraw"
+            : step.actionKind === "kamino-collateral"
+              ? "kamino-borrow"
+              : step.actionKind;
+        const effectiveCollateralUsd =
+          options?.overrideCollateralAmountUsd ??
+          live.collateralAmountUsd ??
+          step.collateralAmountUsd;
+        const kaminoBorrowSimFields =
+          step.protocol === "kamino" && isKaminoBorrowAction(step)
+            ? {
+                borrowAmountUsd: effectiveAmountUsd,
+                ...(hasPositiveTokenQty
+                  ? { collateralAmountUi: effectiveTokenQty }
+                  : {}),
+                ...(typeof effectiveCollateralUsd === "number" &&
+                Number.isFinite(effectiveCollateralUsd) &&
+                effectiveCollateralUsd > 0
+                  ? { collateralAmountUsd: effectiveCollateralUsd }
+                  : {}),
+              }
+            : {};
         const res = await fetch("/api/protocol-simulate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             protocol: step.protocol,
-            actionKind: step.actionKind,
-            inputMint: simUsesUpstreamLst
-              ? upstreamJitoForSim!.outputMint
-              : step.inputMint || USDC_MINT,
+            actionKind: mappedSimActionKind,
+            inputMint: effectiveInputMint,
             ...(targetOutputMint ? { outputMint: targetOutputMint } : {}),
             outputSymbol: targetOutputSymbol,
             ...(safeStepPoolAddress ? { poolAddress: safeStepPoolAddress } : {}),
             amountUsd: effectiveAmountUsd,
             ...(hasPositiveTokenQty ? { inputAmountUi: effectiveTokenQty } : {}),
+            ...kaminoBorrowSimFields,
             rangePct: live.rangePct ?? step.rangePct,
             lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,
             upperRangePct: live.upperRangePct ?? step.upperRangePct,
@@ -1320,6 +2087,9 @@ export function ExecutionPipelineRunner({
       config.baseMint,
       config.baseSymbol,
       isDemoMode,
+      resolvedPool.address,
+      resolvedPool.baseMint,
+      resolvedPool.quoteMint,
       resolvedSteps,
       resolveSafePoolAddressForMint,
       walletAddress,
@@ -1335,14 +2105,22 @@ export function ExecutionPipelineRunner({
       tokenAmountUi?: number
     ): Promise<{
       ok: boolean;
+      submitted?: boolean;
+      txSignature?: string;
       signature?: string;
+      lastValidBlockHeight?: number | null;
       confirmationStatus?: "finalized" | "confirmed" | "processed" | "submitted" | "failed";
       confirmedSlot?: number | null;
       summaryVi?: string;
       summaryEn?: string;
       error?: string;
     }> => {
-      if (!walletAddress || !walletProvider?.signAndSendTransaction) {
+      const provider = walletProvider as SolanaInjectedProviderWithSign | null;
+      if (
+        !walletAddress ||
+        (!provider?.signAndSendTransaction &&
+          typeof provider?.signTransaction !== "function")
+      ) {
         return {
           ok: false,
           error: t("Chưa kết nối ví Solana để ký", "Connect a Solana wallet to sign"),
@@ -1372,9 +2150,21 @@ export function ExecutionPipelineRunner({
         if (inputMint === USDC_MINT) {
           amountRaw = uiAmountToRawString(amountUsd, 6);
         } else {
-          // Non-USDC input leg (e.g. Wallet Surgery or DCA Take-Profit SOL -> USDC sell):
-          // Prefer explicit tokenAmountUi directly when provided, else priorSim.inAmountUi or live Jupiter quote.
-          const inDecimals = KNOWN_MINT_DECIMALS[inputMint] ?? 6;
+          // MEDIUM-3: Resolve authoritative token decimals (NEVER silently default unknown SPL mints to 6!)
+          const inDecimals = await resolveAuthoritativeMintDecimals(
+            inputMint,
+            priorSim,
+            "input"
+          );
+          if (inDecimals === null) {
+            throw new Error(
+              t(
+                `Không xác định được số chữ số thập phân (decimals) của ${step.inputSymbol || inputMint.slice(0, 6)} — đã dừng ký để tránh sai lệch khối lượng.`,
+                `Unable to resolve authoritative token decimals for ${step.inputSymbol || inputMint.slice(0, 6)} — signing aborted to prevent wrong amount scaling.`
+              )
+            );
+          }
+
           if (
             typeof tokenAmountUi === "number" &&
             Number.isFinite(tokenAmountUi) &&
@@ -1396,7 +2186,7 @@ export function ExecutionPipelineRunner({
                 USDC_MINT
               )}&outputMint=${encodeURIComponent(
                 inputMint
-              )}&amountRaw=${encodeURIComponent(usdcRaw)}&slippageBps=50`
+              )}&amountRaw=${encodeURIComponent(usdcRaw)}&slippageBps=50&outputDecimals=${inDecimals}`
             );
             const priceJson = (await priceRes.json().catch(() => ({}))) as {
               outAmount?: string;
@@ -1439,6 +2229,56 @@ export function ExecutionPipelineRunner({
         const sanitizedOutputSymbol =
           (step.outputSymbol || config.baseSymbol || "").trim().slice(0, 32) ||
           undefined;
+        const outDecimals = await resolveAuthoritativeMintDecimals(
+          outputMint,
+          priorSim,
+          "output"
+        );
+        // MEDIUM-3: Always forward priorSim.outAmountRaw (or live quote fallback) for zero-TOCTOU drift protection
+        let expectedOutAmountRaw: string | undefined =
+          typeof priorSim?.outAmountRaw === "string" &&
+          /^\d+$/.test(priorSim.outAmountRaw) &&
+          BigInt(priorSim.outAmountRaw) > BigInt(0)
+            ? priorSim.outAmountRaw
+            : typeof priorSim?.outAmount === "string" &&
+                /^\d+$/.test(priorSim.outAmount) &&
+                BigInt(priorSim.outAmount) > BigInt(0)
+              ? priorSim.outAmount
+              : typeof priorSim?.outAmountUi === "number" &&
+                  Number.isFinite(priorSim.outAmountUi) &&
+                  priorSim.outAmountUi > 0 &&
+                  outDecimals !== null
+                ? uiAmountToRawString(priorSim.outAmountUi, outDecimals)
+                : undefined;
+
+        if (!expectedOutAmountRaw) {
+          try {
+            const qParams = new URLSearchParams({
+              inputMint,
+              outputMint,
+              amountRaw,
+              slippageBps: String(slippageBps),
+              ...(outDecimals !== null ? { outputDecimals: String(outDecimals) } : {}),
+            });
+            const qRes = await fetch(`/api/jupiter-quote?${qParams.toString()}`);
+            const qJson = (await qRes.json().catch(() => ({}))) as {
+              outAmount?: string;
+              quote?: { outAmount?: string } | null;
+            };
+            const qOut = qJson?.quote?.outAmount ?? qJson?.outAmount;
+            if (
+              qRes.ok &&
+              typeof qOut === "string" &&
+              /^\d+$/.test(qOut) &&
+              BigInt(qOut) > BigInt(0)
+            ) {
+              expectedOutAmountRaw = qOut;
+            }
+          } catch {
+            // Proceed cleanly if quote pre-fetch fails; /api/jupiter-swap still runs exact simulation
+          }
+        }
+
         const res = await fetch("/api/jupiter-swap", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1451,11 +2291,15 @@ export function ExecutionPipelineRunner({
             ...(sanitizedOutputSymbol
               ? { outputSymbol: sanitizedOutputSymbol }
               : {}),
+            ...(expectedOutAmountRaw && /^\d+$/.test(expectedOutAmountRaw)
+              ? { expectedOutAmountRaw }
+              : {}),
             riskOverrideConfirmed: allowDangerOverride,
           }),
         });
         const swapJson = (await res.json()) as {
           swapTransaction?: string;
+          lastValidBlockHeight?: number | null;
           outAmount?: string;
           priceImpactPct?: number;
           routeLabels?: string[];
@@ -1467,21 +2311,8 @@ export function ExecutionPipelineRunner({
           );
         }
 
-        // Guard against adverse live quote drift between pre-flight simulation and signing
-        const priorSimWithRaw = priorSim as
-          | (ProtocolSimulateResponse & { outAmount?: string | null })
-          | undefined;
-        const knownOutDecimals = KNOWN_MINT_DECIMALS[outputMint];
-        const simOutRawStr =
-          typeof priorSimWithRaw?.outAmount === "string" &&
-          /^\d+$/.test(priorSimWithRaw.outAmount)
-            ? priorSimWithRaw.outAmount
-            : typeof priorSim?.outAmountUi === "number" &&
-                Number.isFinite(priorSim.outAmountUi) &&
-                priorSim.outAmountUi > 0 &&
-                knownOutDecimals !== undefined
-              ? uiAmountToRawString(priorSim.outAmountUi, knownOutDecimals)
-              : null;
+        // Client-side guard against adverse live quote drift between pre-flight simulation and signing
+        const simOutRawStr = expectedOutAmountRaw ?? null;
         const liveOutRawStr =
           typeof swapJson.outAmount === "string" && /^\d+$/.test(swapJson.outAmount)
             ? swapJson.outAmount
@@ -1506,140 +2337,157 @@ export function ExecutionPipelineRunner({
           }
         }
 
-        const binStr = atob(swapJson.swapTransaction);
-        const txBytes = new Uint8Array(binStr.length);
-        for (let i = 0; i < binStr.length; i += 1) {
-          txBytes[i] = binStr.charCodeAt(i);
+        const versionedTx = VersionedTransaction.deserialize(
+          base64ToBytes(swapJson.swapTransaction)
+        );
+        let signature = "";
+        if (provider.signAndSendTransaction) {
+          const signed = await provider.signAndSendTransaction(versionedTx);
+          signature =
+            typeof signed === "string"
+              ? signed
+              : signed && typeof signed === "object" && "signature" in signed
+                ? String(signed.signature)
+                : "";
+        } else if (typeof provider.signTransaction === "function") {
+          const walletSignedRaw = await provider.signTransaction(versionedTx);
+          const signedTx =
+            walletSignedRaw instanceof Uint8Array
+              ? VersionedTransaction.deserialize(walletSignedRaw)
+              : walletSignedRaw;
+          const sendRes = await fetch("/api/solana-send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              signedTransactionBase64: bytesToBase64(signedTx.serialize()),
+              skipPreflight: false,
+            }),
+          });
+          const sendJson = (await sendRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            signature?: string;
+            error?: string;
+          };
+          if (!sendRes.ok || !sendJson.ok || !sendJson.signature) {
+            throw new Error(
+              sendJson.error ||
+                `Mainnet transaction broadcast failed (HTTP ${sendRes.status})`
+            );
+          }
+          signature = sendJson.signature;
         }
 
-        const versionedTx = VersionedTransaction.deserialize(txBytes);
-        const signed = await walletProvider.signAndSendTransaction(versionedTx);
-        const signature =
-          typeof signed === "string"
-            ? signed
-            : signed && typeof signed === "object" && "signature" in signed
-              ? String(signed.signature)
-              : "";
+        if (!signature) {
+          throw new Error(
+            t(
+              "Ví không trả về chữ ký giao dịch Mainnet.",
+              "Wallet did not return a Mainnet transaction signature."
+            )
+          );
+        }
 
         const priorRes = stepStatesRef.current[step.id]?.response;
-        let confirmationStatus:
+        const txLastValidBh =
+          typeof swapJson.lastValidBlockHeight === "number" &&
+          Number.isFinite(swapJson.lastValidBlockHeight)
+            ? swapJson.lastValidBlockHeight
+            : null;
+
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: {
+            ...(prev[step.id] ?? { status: "running" }),
+            status: "running",
+            signing: true,
+            txSignature: signature,
+            lastValidBlockHeight: txLastValidBh,
+            executedSummaryVi: "Đã gửi giao dịch — đang chờ xác nhận Solana Mainnet...",
+            executedSummaryEn: "Submitted — awaiting Solana Mainnet confirmation...",
+          },
+        }));
+
+        // HIGH-1: Poll /api/solana-confirm up to ~30s passing lastValidBlockHeight
+        const pollRes = await pollSolanaConfirmation(signature, {
+          lastValidBlockHeight: txLastValidBh,
+          maxAttempts: MAINNET_CONFIRM_MAX_ATTEMPTS,
+          intervalMs: MAINNET_CONFIRM_POLL_INTERVAL_MS,
+          fallbackSlot: priorRes?.slot ?? null,
+        });
+        const confirmedSlot = pollRes.slot;
+        const confirmationStatus:
           | "finalized"
           | "confirmed"
           | "processed"
           | "submitted"
-          | "failed" = "submitted";
-        let confirmedSlot: number | null = priorRes?.slot ?? null;
-        let confirmErrText: string | null = null;
+          | "failed" =
+          pollRes.status === "expired" ? "failed" : pollRes.status;
+        const confirmErrText = pollRes.errText;
 
-        if (signature) {
-          setStepStates((prev) => ({
-            ...prev,
-            [step.id]: {
-              ...(prev[step.id] ?? { status: "running" }),
-              status: "running",
-              signing: true,
-              txSignature: signature,
-              executedSummaryVi: "Đã gửi giao dịch — đang chờ xác nhận Solana Mainnet...",
-              executedSummaryEn: "Submitted — awaiting Solana Mainnet confirmation...",
-            },
-          }));
+        const fallbackOutUi =
+          liveOutRawStr && outDecimals !== null
+            ? Number(liveOutRawStr) / 10 ** outDecimals
+            : 0;
+        recordLiveTrade({
+          id: `live_${Date.now().toString(36)}`,
+          walletAddress,
+          side: isSell ? "sell" : "buy",
+          mint: isSell ? inputMint : outputMint,
+          symbol: isSell
+            ? step.inputSymbol || config.baseSymbol
+            : step.outputSymbol || config.baseSymbol,
+          inAmountUi: inAmountUiForLog,
+          inSymbol: step.inputSymbol || "USDC",
+          outAmountUi: priorRes?.outAmountUi ?? fallbackOutUi,
+          outSymbol: step.outputSymbol || config.baseSymbol,
+          notionalUsd: amountUsd,
+          priceImpactPct:
+            priorRes?.priceImpactPct ?? swapJson.priceImpactPct ?? 0,
+          routeLabels:
+            priorRes?.programsInvoked && priorRes.programsInvoked.length > 0
+              ? priorRes.programsInvoked
+              : swapJson.routeLabels && swapJson.routeLabels.length > 0
+                ? swapJson.routeLabels
+                : ["Jupiter v6"],
+          signature,
+          mainnetSlot: confirmedSlot,
+          unitsConsumed: priorRes?.unitsConsumed ?? null,
+          confirmationStatus,
+          timestamp: new Date().toISOString(),
+        });
+        requestWalletRefresh();
 
-          for (let attempt = 0; attempt < 6; attempt += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 1_800));
-            try {
-              const confRes = await fetch(
-                `/api/solana-confirm?signature=${encodeURIComponent(signature)}`
-              );
-              if (!confRes.ok) continue;
-              const confJson = (await confRes.json()) as {
-                status?: "finalized" | "confirmed" | "processed" | "failed" | "pending";
-                slot?: number | null;
-                err?: unknown;
-              };
-              if (typeof confJson.slot === "number") {
-                confirmedSlot = confJson.slot;
-              }
-              if (
-                confJson.status === "finalized" ||
-                confJson.status === "confirmed"
-              ) {
-                confirmationStatus = confJson.status;
-                break;
-              }
-              if (confJson.status === "processed") {
-                confirmationStatus = "processed";
-              }
-              if (confJson.status === "failed") {
-                confirmationStatus = "failed";
-                confirmErrText =
-                  typeof confJson.err === "string"
-                    ? confJson.err
-                    : confJson.err && typeof confJson.err === "object"
-                      ? JSON.stringify(confJson.err)
-                      : "On-chain transaction reverted during confirmation";
-                break;
-              }
-            } catch {
-              // Continue polling until attempts complete
-            }
-          }
-
-          const fallbackOutUi =
-            liveOutRawStr && knownOutDecimals !== undefined
-              ? Number(liveOutRawStr) / 10 ** knownOutDecimals
-              : 0;
-          recordLiveTrade({
-            id: `live_${Date.now().toString(36)}`,
-            walletAddress,
-            side: isSell ? "sell" : "buy",
-            mint: isSell ? inputMint : outputMint,
-            symbol: isSell
-              ? step.inputSymbol || config.baseSymbol
-              : step.outputSymbol || config.baseSymbol,
-            inAmountUi: inAmountUiForLog,
-            inSymbol: step.inputSymbol || "USDC",
-            outAmountUi: priorRes?.outAmountUi ?? fallbackOutUi,
-            outSymbol: step.outputSymbol || config.baseSymbol,
-            notionalUsd: amountUsd,
-            priceImpactPct:
-              priorRes?.priceImpactPct ?? swapJson.priceImpactPct ?? 0,
-            routeLabels:
-              priorRes?.programsInvoked && priorRes.programsInvoked.length > 0
-                ? priorRes.programsInvoked
-                : swapJson.routeLabels && swapJson.routeLabels.length > 0
-                  ? swapJson.routeLabels
-                  : ["Jupiter v6"],
-            signature,
-            mainnetSlot: confirmedSlot,
-            unitsConsumed: priorRes?.unitsConsumed ?? null,
-            confirmationStatus,
-            timestamp: new Date().toISOString(),
-          });
-        }
-
-        if (confirmationStatus === "failed") {
-          const failMsgVi = confirmErrText
-            ? `Giao dịch Mainnet bị revert khi xác nhận: ${confirmErrText}`
-            : "Giao dịch bị lỗi khi xác nhận trên Solana Mainnet — quy trình đã dừng để bảo vệ vốn.";
-          const failMsgEn = confirmErrText
-            ? `Mainnet transaction reverted during confirmation: ${confirmErrText}`
-            : "Transaction reverted during Solana Mainnet confirmation — pipeline halted.";
+        if (pollRes.status === "failed" || pollRes.status === "expired") {
+          const failMsgVi =
+            pollRes.status === "expired"
+              ? "Blockhash giao dịch đã hết hạn trước khi được xác nhận trên Solana Mainnet — quy trình đã dừng."
+              : confirmErrText
+                ? `Giao dịch Mainnet bị revert khi xác nhận: ${confirmErrText}`
+                : "Giao dịch bị lỗi khi xác nhận trên Solana Mainnet — quy trình đã dừng để bảo vệ vốn.";
+          const failMsgEn =
+            pollRes.status === "expired"
+              ? "Transaction blockhash expired before Solana Mainnet confirmation — pipeline halted."
+              : confirmErrText
+                ? `Mainnet transaction reverted during confirmation: ${confirmErrText}`
+                : "Transaction reverted during Solana Mainnet confirmation — pipeline halted.";
           const failMsg = isVi ? failMsgVi : failMsgEn;
-          setStepStates((prev) => ({
-            ...prev,
-            [step.id]: {
-              ...(prev[step.id] ?? { status: "error" }),
-              status: "error",
-              signing: false,
-              txSignature: signature || undefined,
-              signError: failMsg,
-              executedSummaryVi: failMsgVi,
-              executedSummaryEn: failMsgEn,
-            },
-          }));
+          const failState: StepRunState = {
+            ...(stepStatesRef.current[step.id] ?? { status: "error" }),
+            status: "error",
+            signing: false,
+            executing: false,
+            txSignature: signature,
+            lastValidBlockHeight: txLastValidBh,
+            signError: failMsg,
+            executedSummaryVi: failMsgVi,
+            executedSummaryEn: failMsgEn,
+          };
+          stepStatesRef.current = { ...stepStatesRef.current, [step.id]: failState };
+          setStepStates((prev) => ({ ...prev, [step.id]: failState }));
           return {
             ok: false,
-            signature: signature || undefined,
+            txSignature: signature,
+            signature,
+            lastValidBlockHeight: txLastValidBh,
             confirmationStatus: "failed",
             confirmedSlot,
             summaryVi: failMsgVi,
@@ -1654,30 +2502,81 @@ export function ExecutionPipelineRunner({
             ? ` · Slot #${confirmedSlot.toLocaleString("en-US")}`
             : "";
         const isConfirmedOnChain =
-          confirmationStatus === "finalized" || confirmationStatus === "confirmed";
-        const summaryVi = isConfirmedOnChain
-          ? `Đã xác nhận Swap $${amtStr} trên Solana Mainnet${slotPart}`
-          : `Đã gửi Swap $${amtStr} lên Solana Mainnet (đang xác nhận)${slotPart}`;
-        const summaryEn = isConfirmedOnChain
-          ? `Confirmed $${amtStr} swap on Solana Mainnet${slotPart}`
-          : `Submitted $${amtStr} swap to Solana Mainnet (confirming)${slotPart}`;
+          pollRes.status === "finalized" || pollRes.status === "confirmed";
 
-        setStepStates((prev) => ({
-          ...prev,
-          [step.id]: {
-            ...(prev[step.id] ?? { status: "executed" }),
-            status: "executed",
+        // HIGH-1: NEVER mark unconfirmed "submitted"/"processed" TXs as "executed"!
+        if (!isConfirmedOnChain) {
+          const pendingVi = `Đã gửi Swap $${amtStr} lên Solana Mainnet · Chờ xác nhận finality${slotPart}`;
+          const pendingEn = `Submitted $${amtStr} swap to Solana Mainnet · Pending finality${slotPart}`;
+          const pendingErr = isVi ? pendingVi : pendingEn;
+          const submittedState: StepRunState = {
+            ...(stepStatesRef.current[step.id] ?? { status: "submitted" }),
+            status: "submitted",
             signing: false,
-            txSignature: signature || undefined,
+            executing: false,
+            txSignature: signature,
+            lastValidBlockHeight: txLastValidBh,
             signError: undefined,
-            executedAmountUsd: amountUsd,
-            executedSummaryVi: summaryVi,
-            executedSummaryEn: summaryEn,
-          },
-        }));
+            error: undefined,
+            executedSummaryVi: pendingVi,
+            executedSummaryEn: pendingEn,
+          };
+          stepStatesRef.current = {
+            ...stepStatesRef.current,
+            [step.id]: submittedState,
+          };
+          setStepStates((prev) => ({ ...prev, [step.id]: submittedState }));
+          toast.warning(
+            t(
+              "Đã gửi TX lên Mainnet · Chờ xác nhận",
+              "TX Submitted · Awaiting Mainnet Finality"
+            ),
+            {
+              description: t(
+                `TX ${signature.slice(0, 8)}…${signature.slice(-6)} chưa đạt finality sau ~30s — bấm "Kiểm tra xác nhận" hoặc kiểm tra Solscan trước khi tiếp tục.`,
+                `TX ${signature.slice(0, 8)}…${signature.slice(-6)} has not finalized after ~30s — click "Check finality" or verify on Solscan before continuing.`
+              ),
+            }
+          );
+          return {
+            ok: false,
+            submitted: true,
+            txSignature: signature,
+            signature,
+            lastValidBlockHeight: txLastValidBh,
+            confirmationStatus,
+            confirmedSlot,
+            summaryVi: pendingVi,
+            summaryEn: pendingEn,
+            error: pendingErr,
+          };
+        }
+
+        const summaryVi = `Đã xác nhận Swap $${amtStr} trên Solana Mainnet${slotPart}`;
+        const summaryEn = `Confirmed $${amtStr} swap on Solana Mainnet${slotPart}`;
+        const confirmedState: StepRunState = {
+          ...(stepStatesRef.current[step.id] ?? { status: "executed" }),
+          status: "executed",
+          signing: false,
+          executing: false,
+          txSignature: signature,
+          lastValidBlockHeight: txLastValidBh,
+          signError: undefined,
+          error: undefined,
+          executedAmountUsd: amountUsd,
+          executedSummaryVi: summaryVi,
+          executedSummaryEn: summaryEn,
+        };
+        stepStatesRef.current = {
+          ...stepStatesRef.current,
+          [step.id]: confirmedState,
+        };
+        setStepStates((prev) => ({ ...prev, [step.id]: confirmedState }));
         return {
           ok: true,
-          signature: signature || undefined,
+          txSignature: signature,
+          signature,
+          lastValidBlockHeight: txLastValidBh,
           confirmationStatus,
           confirmedSlot,
           summaryVi,
@@ -1697,6 +2596,7 @@ export function ExecutionPipelineRunner({
             ...(prev[step.id] ?? { status: "error" }),
             status: "error",
             signing: false,
+            executing: false,
             signError: msg,
           },
         }));
@@ -1712,9 +2612,767 @@ export function ExecutionPipelineRunner({
       isVi,
       resolvedPool.baseMint,
       resolvedPool.priceUsd,
+      resolveAuthoritativeMintDecimals,
       recordLiveTrade,
+      requestWalletRefresh,
       t,
     ]
+  );
+
+  /**
+   * Builds, preflight-verifies, signs, and confirms REAL Solana Mainnet transactions
+   * via `POST /api/protocol-tx` for Jito, Kamino, Orca, Raydium, and Meteora.
+   * Ephemeral LP position keypairs (Orca/Meteora/Raydium) are generated strictly client-side,
+   * signed AFTER the wallet provider's `signTransaction` (preventing Lighthouse/priority-fee
+   * mutation hazards), and submitted via `POST /api/solana-send`.
+   */
+  const signMainnetProtocolStep = useCallback(
+    async (
+      step: ExecutionStepSpec,
+      live: {
+        amountUsd: number;
+        rangePct?: number;
+        lowerRangePct?: number;
+        upperRangePct?: number;
+        tokenAmountUi?: number;
+        collateralAmountUsd?: number;
+      },
+      options?: {
+        overrideAmountUsd?: number;
+        overrideTokenAmountUi?: number;
+        overrideCollateralAmountUsd?: number;
+      }
+    ): Promise<{
+      ok: boolean;
+      submitted?: boolean;
+      txSignature?: string;
+      signature?: string;
+      lastValidBlockHeight?: number | null;
+      confirmationStatus?: "finalized" | "confirmed" | "processed" | "submitted" | "failed";
+      confirmedSlot?: number | null;
+      summaryVi?: string;
+      summaryEn?: string;
+      error?: string;
+    }> => {
+      const provider = walletProvider as SolanaInjectedProviderWithSign | null;
+      if (
+        !walletAddress ||
+        (!provider?.signAndSendTransaction &&
+          typeof provider?.signTransaction !== "function")
+      ) {
+        return {
+          ok: false,
+          error: t("Chưa kết nối ví Solana để ký", "Connect a Solana wallet to sign"),
+        };
+      }
+      if (
+        step.protocol !== "jito" &&
+        step.protocol !== "kamino" &&
+        step.protocol !== "orca" &&
+        step.protocol !== "raydium" &&
+        step.protocol !== "meteora"
+      ) {
+        return {
+          ok: false,
+          error: t("Giao thức không hỗ trợ ký trực tiếp", "Protocol does not support direct TX signing"),
+        };
+      }
+
+      setStepStates((prev) => ({
+        ...prev,
+        [step.id]: {
+          ...(prev[step.id] ?? { status: "idle" }),
+          signing: true,
+          signError: undefined,
+        },
+      }));
+
+      try {
+        const effectiveAmountUsd = Math.max(
+          1,
+          Math.round((options?.overrideAmountUsd ?? live.amountUsd) * 100) / 100
+        );
+        const tokenAmountUi =
+          options?.overrideTokenAmountUi ?? live.tokenAmountUi ?? step.tokenAmountUi;
+        const hasTokenQty =
+          typeof tokenAmountUi === "number" &&
+          Number.isFinite(tokenAmountUi) &&
+          tokenAmountUi > 0;
+
+        // HIGH-4: Generate client-side ephemeral positionMint for Orca, Meteora, AND Raydium CLMM LP deposits
+        const needsClientPositionKp =
+          (step.protocol === "orca" ||
+            step.protocol === "meteora" ||
+            step.protocol === "raydium") &&
+          step.actionKind !== "lp-withdraw";
+        const ephemeralPositionKp = needsClientPositionKp
+          ? Keypair.generate()
+          : null;
+
+        const isClmmProtocol =
+          step.protocol === "orca" ||
+          step.protocol === "raydium" ||
+          step.protocol === "meteora";
+        const effectiveInputMint = step.inputMint || USDC_MINT;
+        const rawTargetOutputMint =
+          step.protocol === "kamino"
+            ? step.outputMint || USDC_MINT
+            : step.outputMint || config.baseMint;
+        const usesSecondaryMintPair = Boolean(
+          isClmmProtocol &&
+            step.secondaryInputMint &&
+            effectiveInputMint &&
+            rawTargetOutputMint === effectiveInputMint &&
+            step.secondaryInputMint !== effectiveInputMint
+        );
+        const targetOutputMint = usesSecondaryMintPair
+          ? step.secondaryInputMint!
+          : rawTargetOutputMint;
+        const isNonUsdSecondaryPair =
+          usesSecondaryMintPair && step.secondaryInputMint !== USDC_MINT;
+        const explicitStepPoolMatchesPair = Boolean(
+          step.poolAddress?.trim() &&
+            (!resolvedPool.address ||
+              step.poolAddress.trim() !== resolvedPool.address ||
+              ((resolvedPool.baseMint === effectiveInputMint &&
+                (resolvedPool.quoteMint || USDC_MINT) === targetOutputMint) ||
+                (resolvedPool.baseMint === targetOutputMint &&
+                  (resolvedPool.quoteMint || USDC_MINT) === effectiveInputMint)))
+        );
+        const safePoolAddress = isNonUsdSecondaryPair
+          ? explicitStepPoolMatchesPair
+            ? step.poolAddress?.trim() || undefined
+            : undefined
+          : resolveSafePoolAddressForMint(
+              usesSecondaryMintPair ? rawTargetOutputMint : targetOutputMint,
+              step.poolAddress
+            );
+        const mappedActionKind =
+          step.protocol === "kamino" && step.actionKind === "lp-withdraw"
+            ? "kamino-withdraw"
+            : step.actionKind === "kamino-collateral"
+              ? "kamino-borrow"
+              : step.actionKind;
+        const effectiveCollateralUsd =
+          options?.overrideCollateralAmountUsd ??
+          live.collateralAmountUsd ??
+          step.collateralAmountUsd;
+
+        const protocolTxPayload = {
+          protocol: step.protocol,
+          ...(mappedActionKind &&
+          mappedActionKind !== "audit" &&
+          mappedActionKind !== "hold" &&
+          mappedActionKind !== "external-manual"
+            ? { actionKind: mappedActionKind }
+            : {}),
+          userPublicKey: walletAddress,
+          inputMint: effectiveInputMint,
+          outputMint: targetOutputMint,
+          outputSymbol: (step.outputSymbol || config.baseSymbol || "").trim().slice(0, 32) || undefined,
+          ...(safePoolAddress ? { poolAddress: safePoolAddress } : {}),
+          ...(ephemeralPositionKp
+            ? { positionMint: ephemeralPositionKp.publicKey.toBase58() }
+            : {}),
+          amountUsd: effectiveAmountUsd,
+          ...(hasTokenQty ? { inputAmountUi: tokenAmountUi } : {}),
+          ...(step.protocol === "kamino" && isKaminoBorrowAction(step)
+            ? {
+                borrowAmountUsd: effectiveAmountUsd,
+                ...(hasTokenQty ? { collateralAmountUi: tokenAmountUi } : {}),
+                ...(typeof effectiveCollateralUsd === "number" &&
+                Number.isFinite(effectiveCollateralUsd) &&
+                effectiveCollateralUsd > 0
+                  ? { collateralAmountUsd: effectiveCollateralUsd }
+                  : {}),
+              }
+            : {}),
+          rangePct: live.rangePct ?? step.rangePct,
+          lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,
+          upperRangePct: live.upperRangePct ?? step.upperRangePct,
+          slippageBps: Math.max(100, step.slippageBps ?? 150),
+          riskOverrideConfirmed: allowDangerOverride,
+          dryRunMode: false,
+        };
+
+        const fetchProtocolTxBundle = async (): Promise<ProtocolTxResponse> => {
+          const txRes = await fetch("/api/protocol-tx", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(protocolTxPayload),
+          });
+          const txJson = (await txRes.json()) as ProtocolTxResponse & { error?: string };
+          if (
+            !txRes.ok ||
+            !txJson.ok ||
+            !Array.isArray(txJson.transactions) ||
+            txJson.transactions.length === 0 ||
+            !txJson.simulation?.targetProgramInvoked
+          ) {
+            throw new Error(
+              txJson.error ||
+                txJson.simulation?.errSummary ||
+                txJson.warningVi ||
+                `Protocol transaction builder returned HTTP ${txRes.status}`
+            );
+          }
+          return txJson;
+        };
+
+        const isKaminoSetupTx = (tx?: BuiltProtocolTransaction): boolean => {
+          if (!tx) return false;
+          const labelCombined = `${tx.labelEn ?? ""} ${tx.labelVi ?? ""}`;
+          return /setup|khởi tạo/i.test(labelCombined) || /\b1\/2\b/.test(labelCombined);
+        };
+
+        let activeTxJson = await fetchProtocolTxBundle();
+
+        type PollStatus =
+          | "finalized"
+          | "confirmed"
+          | "processed"
+          | "submitted"
+          | "failed"
+          | "expired";
+        const execProgress: {
+          lastSignature: string;
+          lastValidBh: number | null;
+          lastPollStatus: PollStatus;
+          confirmedSlot: number | null;
+          confirmErrText: string | null;
+        } = {
+          lastSignature: "",
+          lastValidBh: null,
+          lastPollStatus: "submitted",
+          confirmedSlot: activeTxJson.simulation.slot ?? null,
+          confirmErrText: null,
+        };
+
+        const signBroadcastAndConfirmTx = async (
+          builtTx: BuiltProtocolTransaction
+        ): Promise<boolean> => {
+          const versionedTx = VersionedTransaction.deserialize(
+            base64ToBytes(builtTx.transactionBase64)
+          );
+          const needsEphemeralSign = Boolean(
+            ephemeralPositionKp &&
+              Array.isArray(builtTx.requiredClientSigners) &&
+              builtTx.requiredClientSigners.includes(
+                ephemeralPositionKp.publicKey.toBase58()
+              )
+          );
+
+          let signature = "";
+          if (needsEphemeralSign && ephemeralPositionKp) {
+            // HIGH-4: Prefer walletProvider.signTransaction FIRST, THEN ephemeralPositionKp signs,
+            // THEN broadcast via POST /api/solana-send so wallet Lighthouse/priority-fee mutations
+            // NEVER invalidate the ephemeral keypair's signature!
+            if (typeof provider.signTransaction === "function") {
+              const walletSignedRaw = await provider.signTransaction(versionedTx);
+              const walletSignedTx =
+                walletSignedRaw instanceof Uint8Array
+                  ? VersionedTransaction.deserialize(walletSignedRaw)
+                  : walletSignedRaw;
+              walletSignedTx.sign([ephemeralPositionKp]);
+              const signedTxBase64 = bytesToBase64(walletSignedTx.serialize());
+              const sendRes = await fetch("/api/solana-send", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  signedTransactionBase64: signedTxBase64,
+                  skipPreflight: false,
+                }),
+              });
+              const sendJson = (await sendRes.json().catch(() => ({}))) as {
+                ok?: boolean;
+                signature?: string;
+                endpoint?: string;
+                error?: string;
+                code?: string;
+              };
+              if (!sendRes.ok || !sendJson.ok || !sendJson.signature) {
+                throw new Error(
+                  sendJson.error ||
+                    `Mainnet transaction broadcast failed (HTTP ${sendRes.status})`
+                );
+              }
+              signature = sendJson.signature;
+            } else if (provider.signAndSendTransaction) {
+              // Fallback ONLY when wallet provider does not implement signTransaction
+              versionedTx.sign([ephemeralPositionKp]);
+              const signed = await provider.signAndSendTransaction(versionedTx);
+              signature =
+                typeof signed === "string"
+                  ? signed
+                  : signed && typeof signed === "object" && "signature" in signed
+                    ? String(signed.signature)
+                    : "";
+            }
+          } else if (provider.signAndSendTransaction) {
+            const signed = await provider.signAndSendTransaction(versionedTx);
+            signature =
+              typeof signed === "string"
+                ? signed
+                : signed && typeof signed === "object" && "signature" in signed
+                  ? String(signed.signature)
+                  : "";
+          } else if (typeof provider.signTransaction === "function") {
+            const walletSignedRaw = await provider.signTransaction(versionedTx);
+            const walletSignedTx =
+              walletSignedRaw instanceof Uint8Array
+                ? VersionedTransaction.deserialize(walletSignedRaw)
+                : walletSignedRaw;
+            const sendRes = await fetch("/api/solana-send", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                signedTransactionBase64: bytesToBase64(walletSignedTx.serialize()),
+                skipPreflight: false,
+              }),
+            });
+            const sendJson = (await sendRes.json().catch(() => ({}))) as {
+              ok?: boolean;
+              signature?: string;
+              error?: string;
+            };
+            if (!sendRes.ok || !sendJson.ok || !sendJson.signature) {
+              throw new Error(
+                sendJson.error ||
+                  `Mainnet transaction broadcast failed (HTTP ${sendRes.status})`
+              );
+            }
+            signature = sendJson.signature;
+          }
+
+          if (!signature) {
+            throw new Error(
+              t(
+                "Ví không trả về chữ ký giao dịch Mainnet.",
+                "Wallet did not return a Mainnet transaction signature."
+              )
+            );
+          }
+          execProgress.lastSignature = signature;
+          execProgress.lastValidBh =
+            typeof builtTx.lastValidBlockHeight === "number" &&
+            Number.isFinite(builtTx.lastValidBlockHeight)
+              ? builtTx.lastValidBlockHeight
+              : null;
+
+          setStepStates((prev) => ({
+            ...prev,
+            [step.id]: {
+              ...(prev[step.id] ?? { status: "running" }),
+              status: "running",
+              signing: true,
+              txSignature: signature,
+              lastValidBlockHeight: execProgress.lastValidBh,
+              executedSummaryVi: "Đã gửi giao dịch Mainnet — đang chờ xác nhận finality...",
+              executedSummaryEn: "Submitted to Solana Mainnet — awaiting finality...",
+            },
+          }));
+
+          // HIGH-1: Poll /api/solana-confirm up to ~30s passing lastValidBlockHeight
+          const pollRes = await pollSolanaConfirmation(signature, {
+            lastValidBlockHeight: execProgress.lastValidBh,
+            maxAttempts: MAINNET_CONFIRM_MAX_ATTEMPTS,
+            intervalMs: MAINNET_CONFIRM_POLL_INTERVAL_MS,
+            fallbackSlot: execProgress.confirmedSlot,
+          });
+          execProgress.lastPollStatus = pollRes.status;
+          execProgress.confirmedSlot = pollRes.slot;
+          execProgress.confirmErrText = pollRes.errText;
+
+          return pollRes.status === "confirmed" || pollRes.status === "finalized";
+        };
+
+        // MEDIUM-3: For Kamino 2-TX Setup + Action bundles, after TX #1 (Setup) confirms on-chain,
+        // rebuild & preflight-simulate the main deposit/borrow TX via POST /api/protocol-tx so it uses
+        // a FRESH recentBlockhash and fresh post-setup on-chain obligation state.
+        const isKaminoSetupSplit =
+          step.protocol === "kamino" &&
+          activeTxJson.transactions.length > 1 &&
+          isKaminoSetupTx(activeTxJson.transactions[0]);
+
+        if (isKaminoSetupSplit) {
+          const setupConfirmed = await signBroadcastAndConfirmTx(
+            activeTxJson.transactions[0]
+          );
+          if (setupConfirmed) {
+            setStepStates((prev) => ({
+              ...prev,
+              [step.id]: {
+                ...(prev[step.id] ?? { status: "running" }),
+                status: "running",
+                signing: true,
+                executedSummaryVi:
+                  "Đã khởi tạo tài khoản Kamino (1/2) — đang tạo giao dịch chính với blockhash mới...",
+                executedSummaryEn:
+                  "Kamino account setup confirmed (1/2) — rebuilding main transaction with fresh blockhash...",
+              },
+            }));
+            const rebuiltTxJson = await fetchProtocolTxBundle();
+            activeTxJson = rebuiltTxJson;
+            execProgress.confirmedSlot =
+              rebuiltTxJson.simulation.slot ?? execProgress.confirmedSlot;
+            const remainingTxs =
+              rebuiltTxJson.transactions.length > 1 &&
+              isKaminoSetupTx(rebuiltTxJson.transactions[0])
+                ? rebuiltTxJson.transactions.slice(1)
+                : rebuiltTxJson.transactions;
+            for (const nextTx of remainingTxs) {
+              const confirmed = await signBroadcastAndConfirmTx(nextTx);
+              if (!confirmed) break;
+            }
+          }
+        } else {
+          for (const builtTx of activeTxJson.transactions) {
+            // Halt immediately if a TX in a multi-TX bundle fails, expires, OR hasn't reached confirmed/finalized
+            const confirmed = await signBroadcastAndConfirmTx(builtTx);
+            if (!confirmed) break;
+          }
+        }
+
+        const {
+          lastSignature,
+          lastValidBh,
+          lastPollStatus,
+          confirmedSlot,
+          confirmErrText,
+        } = execProgress;
+
+        const confirmationStatus:
+          | "finalized"
+          | "confirmed"
+          | "processed"
+          | "submitted"
+          | "failed" =
+          lastPollStatus === "expired" ? "failed" : lastPollStatus;
+
+        recordLiveTrade({
+          id: `live_${step.protocol}_${Date.now().toString(36)}`,
+          walletAddress,
+          side: step.actionKind === "unstake" || step.actionKind === "lp-withdraw" ? "sell" : "buy",
+          mint: targetOutputMint,
+          symbol: step.outputSymbol || config.baseSymbol,
+          inAmountUi: activeTxJson.inAmountUi ?? effectiveAmountUsd,
+          inSymbol: step.inputSymbol || "SOL",
+          outAmountUi: activeTxJson.outAmountUi ?? 0,
+          outSymbol: activeTxJson.outSymbol || step.outputSymbol || config.baseSymbol,
+          notionalUsd: effectiveAmountUsd,
+          priceImpactPct: activeTxJson.priceImpactPct ?? 0,
+          routeLabels:
+            activeTxJson.simulation.programsInvoked.length > 0
+              ? activeTxJson.simulation.programsInvoked
+              : [PROTOCOL_DISPLAY_LABELS[step.protocol]],
+          signature: lastSignature,
+          mainnetSlot: confirmedSlot,
+          unitsConsumed: activeTxJson.simulation.unitsConsumed ?? null,
+          confirmationStatus,
+          timestamp: new Date().toISOString(),
+        });
+        requestWalletRefresh();
+
+        const protoName = PROTOCOL_DISPLAY_LABELS[step.protocol];
+        if (lastPollStatus === "failed" || lastPollStatus === "expired") {
+          const failMsgVi =
+            lastPollStatus === "expired"
+              ? `Blockhash giao dịch ${protoName} đã hết hạn trước khi được xác nhận trên Solana Mainnet.`
+              : confirmErrText
+                ? `Giao dịch ${protoName} bị revert: ${confirmErrText}`
+                : `Giao dịch ${protoName} thất bại trên Solana Mainnet.`;
+          const failMsgEn =
+            lastPollStatus === "expired"
+              ? `${protoName} transaction blockhash expired before Solana Mainnet confirmation.`
+              : confirmErrText
+                ? `${protoName} transaction reverted: ${confirmErrText}`
+                : `${protoName} transaction failed on Solana Mainnet.`;
+          const failMsg = isVi ? failMsgVi : failMsgEn;
+          const failState: StepRunState = {
+            ...(stepStatesRef.current[step.id] ?? { status: "error" }),
+            status: "error",
+            signing: false,
+            executing: false,
+            txSignature: lastSignature || undefined,
+            lastValidBlockHeight: lastValidBh,
+            signError: failMsg,
+            executedSummaryVi: failMsgVi,
+            executedSummaryEn: failMsgEn,
+          };
+          stepStatesRef.current = { ...stepStatesRef.current, [step.id]: failState };
+          setStepStates((prev) => ({ ...prev, [step.id]: failState }));
+          return {
+            ok: false,
+            txSignature: lastSignature || undefined,
+            signature: lastSignature || undefined,
+            lastValidBlockHeight: lastValidBh,
+            confirmationStatus: "failed",
+            confirmedSlot,
+            summaryVi: failMsgVi,
+            summaryEn: failMsgEn,
+            error: failMsg,
+          };
+        }
+
+        const slotPart =
+          confirmedSlot !== null
+            ? ` · Slot #${confirmedSlot.toLocaleString("en-US")}`
+            : "";
+        const isConfirmedOnChain =
+          lastPollStatus === "finalized" || lastPollStatus === "confirmed";
+
+        // HIGH-1: NEVER mark unconfirmed "submitted"/"processed" TXs as "executed"!
+        if (!isConfirmedOnChain) {
+          const pendingVi = `Đã gửi ${protoName} lên Solana Mainnet · Chờ xác nhận finality${slotPart}`;
+          const pendingEn = `Submitted ${protoName} to Solana Mainnet · Pending finality${slotPart}`;
+          const pendingErr = isVi ? pendingVi : pendingEn;
+          const submittedState: StepRunState = {
+            ...(stepStatesRef.current[step.id] ?? { status: "submitted" }),
+            status: "submitted",
+            signing: false,
+            executing: false,
+            txSignature: lastSignature || undefined,
+            lastValidBlockHeight: lastValidBh,
+            signError: undefined,
+            error: undefined,
+            executedSummaryVi: pendingVi,
+            executedSummaryEn: pendingEn,
+          };
+          stepStatesRef.current = {
+            ...stepStatesRef.current,
+            [step.id]: submittedState,
+          };
+          setStepStates((prev) => ({ ...prev, [step.id]: submittedState }));
+          toast.warning(
+            t(
+              `Đã gửi ${protoName} · Chờ xác nhận Mainnet`,
+              `${protoName} TX Submitted · Pending Finality`
+            ),
+            {
+              description: lastSignature
+                ? t(
+                    `TX ${lastSignature.slice(0, 8)}…${lastSignature.slice(-6)} chưa đạt finality sau ~30s — bấm "Kiểm tra xác nhận" hoặc xem Solscan trước khi chạy bước tiếp theo.`,
+                    `TX ${lastSignature.slice(0, 8)}…${lastSignature.slice(-6)} has not finalized after ~30s — click "Check finality" or inspect Solscan before continuing.`
+                  )
+                : pendingErr,
+            }
+          );
+          return {
+            ok: false,
+            submitted: true,
+            txSignature: lastSignature || undefined,
+            signature: lastSignature || undefined,
+            lastValidBlockHeight: lastValidBh,
+            confirmationStatus,
+            confirmedSlot,
+            summaryVi: pendingVi,
+            summaryEn: pendingEn,
+            error: pendingErr,
+          };
+        }
+
+        const summaryVi = `Đã xác nhận ${protoName} trên Solana Mainnet${slotPart}`;
+        const summaryEn = `Confirmed ${protoName} on Solana Mainnet${slotPart}`;
+        const confirmedState: StepRunState = {
+          ...(stepStatesRef.current[step.id] ?? { status: "executed" }),
+          status: "executed",
+          signing: false,
+          executing: false,
+          txSignature: lastSignature || undefined,
+          lastValidBlockHeight: lastValidBh,
+          signError: undefined,
+          error: undefined,
+          executedAmountUsd: effectiveAmountUsd,
+          executedSummaryVi: summaryVi,
+          executedSummaryEn: summaryEn,
+        };
+        stepStatesRef.current = {
+          ...stepStatesRef.current,
+          [step.id]: confirmedState,
+        };
+        setStepStates((prev) => ({ ...prev, [step.id]: confirmedState }));
+
+        return {
+          ok: true,
+          txSignature: lastSignature || undefined,
+          signature: lastSignature || undefined,
+          lastValidBlockHeight: lastValidBh,
+          confirmationStatus,
+          confirmedSlot,
+          summaryVi,
+          summaryEn,
+        };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : t(
+                "Đã hủy hoặc từ chối ký giao dịch trên ví",
+                "Protocol transaction cancelled or rejected in wallet"
+              );
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: {
+            ...(prev[step.id] ?? { status: "error" }),
+            status: "error",
+            signing: false,
+            executing: false,
+            signError: msg,
+          },
+        }));
+        return { ok: false, error: msg };
+      }
+    },
+    [
+      allowDangerOverride,
+      config.baseMint,
+      config.baseSymbol,
+      isVi,
+      recordLiveTrade,
+      requestWalletRefresh,
+      resolvedPool.address,
+      resolvedPool.baseMint,
+      resolvedPool.quoteMint,
+      resolveSafePoolAddressForMint,
+      t,
+      walletAddress,
+      walletProvider,
+    ]
+  );
+
+  const recheckSubmittedStepConfirmation = useCallback(
+    async (step: ExecutionStepSpec, liveAmountUsd: number) => {
+      const curState = stepStatesRef.current[step.id];
+      const signature = curState?.txSignature;
+      if (!signature || curState?.checkingConfirm) return;
+
+      setStepStates((prev) => ({
+        ...prev,
+        [step.id]: {
+          ...(prev[step.id] ?? { status: "submitted" }),
+          checkingConfirm: true,
+        },
+      }));
+
+      try {
+        const pollRes = await pollSolanaConfirmation(signature, {
+          lastValidBlockHeight: curState.lastValidBlockHeight ?? null,
+          maxAttempts: 3,
+          intervalMs: 1_500,
+          initialDelayMs: 0,
+          fallbackSlot: curState.response?.slot ?? null,
+        });
+        const protoName = PROTOCOL_DISPLAY_LABELS[step.protocol];
+        const slotPart =
+          pollRes.slot !== null
+            ? ` · Slot #${pollRes.slot.toLocaleString("en-US")}`
+            : "";
+
+        if (pollRes.status === "confirmed" || pollRes.status === "finalized") {
+          const summaryVi = `Đã xác nhận ${protoName} trên Solana Mainnet${slotPart}`;
+          const summaryEn = `Confirmed ${protoName} on Solana Mainnet${slotPart}`;
+          const doneState: StepRunState = {
+            ...(stepStatesRef.current[step.id] ?? { status: "executed" }),
+            status: "executed",
+            checkingConfirm: false,
+            signing: false,
+            executing: false,
+            signError: undefined,
+            error: undefined,
+            executedAmountUsd: liveAmountUsd,
+            executedSummaryVi: summaryVi,
+            executedSummaryEn: summaryEn,
+          };
+          stepStatesRef.current = {
+            ...stepStatesRef.current,
+            [step.id]: doneState,
+          };
+          setStepStates((prev) => ({ ...prev, [step.id]: doneState }));
+          persistStepUpdateToRun(
+            step.id,
+            {
+              status: "executed",
+              amountUsd: liveAmountUsd,
+              response: curState.response,
+              txSignature: signature,
+              summaryVi,
+              summaryEn,
+            },
+            execMode
+          );
+          requestWalletRefresh();
+          toast.success(isVi ? summaryVi : summaryEn);
+          return;
+        }
+
+        if (pollRes.status === "failed" || pollRes.status === "expired") {
+          const failMsgVi =
+            pollRes.status === "expired"
+              ? `Blockhash giao dịch ${protoName} đã hết hạn — bạn có thể ký lại giao dịch.`
+              : pollRes.errText
+                ? `Giao dịch ${protoName} bị revert: ${pollRes.errText}`
+                : `Giao dịch ${protoName} thất bại trên Solana Mainnet.`;
+          const failMsgEn =
+            pollRes.status === "expired"
+              ? `${protoName} transaction blockhash expired — you may safely sign again.`
+              : pollRes.errText
+                ? `${protoName} transaction reverted: ${pollRes.errText}`
+                : `${protoName} transaction failed on Solana Mainnet.`;
+          const failMsg = isVi ? failMsgVi : failMsgEn;
+          const errState: StepRunState = {
+            ...(stepStatesRef.current[step.id] ?? { status: "error" }),
+            status: "error",
+            checkingConfirm: false,
+            signError: failMsg,
+            executedSummaryVi: failMsgVi,
+            executedSummaryEn: failMsgEn,
+          };
+          stepStatesRef.current = {
+            ...stepStatesRef.current,
+            [step.id]: errState,
+          };
+          setStepStates((prev) => ({ ...prev, [step.id]: errState }));
+          persistStepUpdateToRun(
+            step.id,
+            {
+              status: "error",
+              amountUsd: liveAmountUsd,
+              response: curState.response,
+              txSignature: signature,
+              summaryVi: failMsgVi,
+              summaryEn: failMsgEn,
+            },
+            execMode
+          );
+          toast.error(failMsg);
+          return;
+        }
+
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: {
+            ...(prev[step.id] ?? { status: "submitted" }),
+            status: "submitted",
+            checkingConfirm: false,
+          },
+        }));
+        toast.info(
+          t(
+            `TX ${signature.slice(0, 8)}…${signature.slice(-6)} vẫn đang chờ xác nhận trên Solana Mainnet`,
+            `TX ${signature.slice(0, 8)}…${signature.slice(-6)} is still pending confirmation on Solana Mainnet`
+          )
+        );
+      } catch {
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: {
+            ...(prev[step.id] ?? { status: "submitted" }),
+            checkingConfirm: false,
+          },
+        }));
+      }
+    },
+    [execMode, isVi, persistStepUpdateToRun, requestWalletRefresh, t]
   );
 
   /**
@@ -1752,6 +3410,7 @@ export function ExecutionPipelineRunner({
       }
     ): Promise<{
       ok: boolean;
+      submitted?: boolean;
       haltedDanger?: boolean;
       status: StepRunStatus;
       response?: ProtocolSimulateResponse;
@@ -1769,38 +3428,38 @@ export function ExecutionPipelineRunner({
         Number.isFinite(stepTokenQty) &&
         stepTokenQty > 0;
 
-      // MANDATORY Step 1 Safety Gate Lock (runtime guard in addition to disabled CTA):
-      // Downstream steps can NEVER execute before an active upstream solana-audit step passes!
-      const isCurrentStepAudit =
-        step.protocol === "solana-audit" || step.actionKind === "audit";
-      if (!isCurrentStepAudit) {
-        const currentIdx = resolvedSteps.findIndex((e) => e.step.id === step.id);
-        const upstreamAuditIdx = resolvedSteps.findIndex(
-          (e, idx) =>
-            (currentIdx < 0 || idx < currentIdx) &&
-            (e.step.protocol === "solana-audit" || e.step.actionKind === "audit")
+      // Prevent double-submitting a step whose Mainnet TX is already broadcast & awaiting finality
+      if (stepStatesRef.current[step.id]?.status === "submitted") {
+        const pendingMsg = t(
+          "Giao dịch của bước này đã được gửi lên Mainnet — hãy bấm Kiểm tra xác nhận trước khi ký lại.",
+          "This step already has a submitted Mainnet transaction — check finality before signing again."
         );
-        if (upstreamAuditIdx >= 0) {
-          const auditStepId = resolvedSteps[upstreamAuditIdx].step.id;
-          const auditDone =
-            Boolean(options?.auditPassedInBatch) ||
-            stepStatesRef.current[auditStepId]?.status === "executed" ||
-            activeRunRef.current?.steps.find((s) => s.stepId === auditStepId)
-              ?.state === "executed";
-          if (!auditDone) {
-            const gateMsg =
-              upstreamAuditIdx === 0
-                ? t(
-                    "Hoàn tất Bước 1 (Kiểm tra an toàn) trước",
-                    "Complete Step 1 (Safety Audit) first"
-                  )
-                : t(
-                    `Hoàn tất Bước ${upstreamAuditIdx + 1} (Kiểm tra an toàn) trước`,
-                    `Complete Step ${upstreamAuditIdx + 1} (Safety Audit) first`
-                  );
-            toast.warning(gateMsg);
-            return { ok: false, status: "blocked", error: gateMsg };
+        toast.warning(pendingMsg);
+        return {
+          ok: false,
+          submitted: true,
+          status: "submitted",
+          error: pendingMsg,
+        };
+      }
+
+      // STRICT DAG DEPENDENCY GATE (runtime guard matching UI disabled state — Demo & Real):
+      // Blocks executing any step whose upstream safety audit, dependsOnStepId, feedsLpStepId,
+      // Kamino borrow, or implicit asset-producer step is not yet "executed"!
+      const currentIdx = resolvedSteps.findIndex((e) => e.step.id === step.id);
+      if (currentIdx >= 0) {
+        const depLockMsg = resolveStepDependencyLock(
+          currentIdx,
+          stepStatesRef.current,
+          {
+            auditPassedInBatch: options?.auditPassedInBatch,
+            walletOverride: useWorkbenchStore.getState().paperWallet,
+            activeRunOverride: activeRunRef.current,
           }
+        );
+        if (depLockMsg) {
+          toast.warning(depLockMsg);
+          return { ok: false, status: "blocked", error: depLockMsg };
         }
       }
 
@@ -1839,6 +3498,112 @@ export function ExecutionPipelineRunner({
       }
 
       const effectiveUsd = rawTargetUsd;
+
+      // External manual dApp step (e.g. Marginfi / Drift borrow):
+      // NEVER auto-mark as "executed" ("Reserved $X USDC") or advance batch into downstream steps!
+      if (isExternalManualExecutionStep(step)) {
+        const externalLabel =
+          step.deepLinkLabel && step.deepLinkLabel !== "USDC"
+            ? step.deepLinkLabel
+            : /\bdrift\b/i.test(
+                  `${step.titleVi} ${step.titleEn} ${step.subtitleVi} ${step.subtitleEn} ${step.deepLinkUrl}`
+                )
+              ? "Drift"
+              : "Marginfi";
+        const safeExtUrl = safeExternalHttpUrl(step.deepLinkUrl);
+        const msgVi = isDemoMode
+          ? `Bước thủ công ngoài app trên ${externalLabel} (mô phỏng hướng dẫn) — Mở trực tiếp trên ${externalLabel} để thực thi; DaNeon hiện ký trực tiếp on-chain với Kamino Lend.`
+          : `Mở trực tiếp trên ${externalLabel} để thực thi; DaNeon hiện ký trực tiếp on-chain với Kamino Lend.`;
+        const msgEn = isDemoMode
+          ? `External manual step on ${externalLabel} (advisory preview) — Open ${externalLabel} directly to execute; DaNeon currently signs Kamino Lend directly on-chain.`
+          : `Open ${externalLabel} directly to execute; DaNeon currently signs Kamino Lend directly on-chain.`;
+        const externalResp: ProtocolSimulateResponse = {
+          ok: true,
+          protocol: "reserve",
+          protocolLabel: externalLabel,
+          slot: null,
+          unitsConsumed: 0,
+          priceImpactPct: 0,
+          inAmountUi: effectiveUsd,
+          outAmountUi: effectiveUsd,
+          outSymbol: step.outputSymbol || "USDC",
+          routeLabels: [externalLabel],
+          programsInvoked: [],
+          verificationScope: "account-verify-only",
+          logs: [],
+          verifiedProgramId: null,
+          verifiedProgramName: externalLabel,
+          summaryVi: msgVi,
+          summaryEn: msgEn,
+          warningVi: msgVi,
+          warningEn: msgEn,
+          deepLinkUrl: step.deepLinkUrl,
+          deepLinkLabel: externalLabel,
+          solscanUrl: step.deepLinkUrl,
+          latencyMs: 1,
+          simulationMode: "rpc-verify",
+          simulatedSigner: walletAddress ?? "external-manual",
+          rpcEndpointLabel: "external-manual",
+          auditVerdict: null,
+          lpDepositSplit: null,
+        };
+        const manualState: StepRunState = {
+          ...(stepStatesRef.current[step.id] ?? { status: "warn" }),
+          status: "warn",
+          executing: false,
+          simulating: false,
+          response: externalResp,
+          error: isVi ? msgVi : msgEn,
+          executedSummaryVi: msgVi,
+          executedSummaryEn: msgEn,
+        };
+        stepStatesRef.current = { ...stepStatesRef.current, [step.id]: manualState };
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: manualState,
+        }));
+        persistStepUpdateToRun(
+          step.id,
+          {
+            status: "warn",
+            amountUsd: effectiveUsd,
+            response: externalResp,
+            summaryVi: msgVi,
+            summaryEn: msgEn,
+          },
+          modeUsed,
+          runScaleFactor,
+          runIdOverride
+        );
+        const toastTitle = t(
+          `Thực thi thủ công trên ${externalLabel}`,
+          `Manual Execution on ${externalLabel}`
+        );
+        const toastOpts = {
+          description: isVi ? msgVi : msgEn,
+          ...(safeExtUrl
+            ? {
+                action: {
+                  label: t(`Mở ${externalLabel}`, `Open ${externalLabel}`),
+                  onClick: () => {
+                    window.open(safeExtUrl, "_blank", "noopener,noreferrer");
+                  },
+                },
+              }
+            : {}),
+        };
+        if (isDemoMode) {
+          toast.info(toastTitle, toastOpts);
+        } else {
+          toast.warning(toastTitle, toastOpts);
+        }
+        return {
+          ok: false,
+          status: "warn",
+          response: externalResp,
+          error: isVi ? msgVi : msgEn,
+        };
+      }
 
       // Reserve / Cash Hold leg: zero-swap defensive cash buffer (never spends USDC!)
       if (step.protocol === "reserve" || step.actionKind === "hold") {
@@ -1887,6 +3652,7 @@ export function ExecutionPipelineRunner({
       const sim = await simulateSingleStep(step, live, {
         overrideAmountUsd: effectiveUsd,
         overrideTokenAmountUi: hasTokenQty ? stepTokenQty : undefined,
+        overrideCollateralAmountUsd: options?.overrideCollateralAmountUsd,
         preserveExecutedStatus: false,
       });
 
@@ -1910,6 +3676,78 @@ export function ExecutionPipelineRunner({
           status: "error",
           error: t("Xác minh on-chain thất bại", "On-chain verification failed"),
         };
+      }
+
+      // STRICT ZERO-SYMBOLIC & HONEST BPF EXECUTION GATE:
+      // Every non-audit, non-reserve protocol step MUST pass a REAL BPF simulateTransaction
+      // that invoked the target protocol's Solana program ID.
+      // If sim.ok === false OR (sim.error/errSummary/rpcErr && !signerBalanceLimited), NEVER mark executed!
+      if (step.protocol !== "solana-audit") {
+        const simExt = sim.response as ExtendedProtocolSimulateResponse;
+        const expectedProto = PROTOCOL_PROGRAM_IDS[step.protocol];
+        const expectedProgramId = expectedProto?.programId;
+        const expectedProgramLabel = expectedProto?.label;
+        const invokedLabels = simExt.programsInvoked ?? [];
+        const invokedIds = simExt.programIdsInvoked ?? [];
+        const matchesProtocol = (id?: string, label?: string) =>
+          Boolean(
+            (id && (invokedIds.includes(id) || invokedLabels.includes(id))) ||
+              (label && invokedLabels.includes(label))
+          );
+        const hasRealTargetCpi =
+          simExt.verificationScope === "bpf-tx-simulation" &&
+          (simExt.targetProgramInvoked === true ||
+            matchesProtocol(expectedProgramId, expectedProgramLabel) ||
+            (step.protocol === "jito" &&
+              step.actionKind === "unstake" &&
+              matchesProtocol(
+                PROTOCOL_PROGRAM_IDS.jupiter.programId,
+                PROTOCOL_PROGRAM_IDS.jupiter.label
+              )));
+        const signerBalanceLimited = isPublicSignerBalanceLimitedSim(simExt);
+        const hasUnexcusedSimError = Boolean(
+          (simExt.error || simExt.errSummary || simExt.rpcErr) &&
+            !signerBalanceLimited
+        );
+        if (
+          simExt.ok === false ||
+          !hasRealTargetCpi ||
+          hasUnexcusedSimError ||
+          (!isDemoMode && signerBalanceLimited)
+        ) {
+          const cpiErr =
+            simExt.error ||
+            simExt.errSummary ||
+            (isVi ? simExt.warningVi : simExt.warningEn) ||
+            t(
+              `Không thể mô phỏng CPI thật cho ${PROTOCOL_DISPLAY_LABELS[step.protocol]} trên Solana Mainnet — đã chặn đánh dấu thực thi.`,
+              `Real Mainnet CPI simulation failed for ${PROTOCOL_DISPLAY_LABELS[step.protocol]} — execution blocked.`
+            );
+          const errState: StepRunState = {
+            ...(stepStatesRef.current[step.id] ?? { status: "error" }),
+            status: "error",
+            executing: false,
+            simulating: false,
+            response: simExt,
+            error: cpiErr,
+          };
+          stepStatesRef.current = { ...stepStatesRef.current, [step.id]: errState };
+          setStepStates((prev) => ({ ...prev, [step.id]: errState }));
+          persistStepUpdateToRun(
+            step.id,
+            {
+              status: "error",
+              amountUsd: effectiveUsd,
+              response: simExt,
+              summaryVi: cpiErr,
+              summaryEn: cpiErr,
+            },
+            modeUsed,
+            runScaleFactor,
+            runIdOverride
+          );
+          return { ok: false, status: "error", response: simExt, error: cpiErr };
+        }
       }
 
       // Protocol A: Solana RPC Pre-Trade Audit
@@ -2013,14 +3851,11 @@ export function ExecutionPipelineRunner({
           if (step.protocol === "jito" && stepInputMint !== USDC_MINT) {
             const isUnstake = step.actionKind === "unstake";
             const inputSymUpper = step.inputSymbol.trim().toUpperCase();
-            const heldPos =
-              latestWallet.positions[stepInputMint] ??
-              Object.values(latestWallet.positions).find(
-                (p) =>
-                  p.symbol.trim().toUpperCase() === inputSymUpper ||
-                  ((inputSymUpper === "SOL" || inputSymUpper === "WSOL") &&
-                    p.mint === SOL_MINT)
-              );
+            const heldPos = findDemoSpotPosition(
+              latestWallet,
+              stepInputMint,
+              step.inputSymbol
+            );
             const heldQty = heldPos?.amount ?? 0;
 
             let settledInQty: number | null = null;
@@ -2440,12 +4275,35 @@ export function ExecutionPipelineRunner({
           }
 
           // Sell leg in Demo (e.g. Wallet Surgery or DCA Take-Profit SOL -> USDC):
-          // NEVER fake a "$0 executed" success when the Demo wallet does not hold the token!
+          // NEVER fake a "$0 executed" or partial-fill success when Demo wallet holds less than 98% of required tokens!
           if (isSellLeg) {
-            const heldPos = latestWallet.positions[stepInputMint];
-            if (!heldPos || heldPos.amount <= 1e-8) {
-              const noteVi = `Chưa nắm giữ ${step.inputSymbol} trong Ví Demo — hãy hoàn tất bước mua trước khi bán.`;
-              const noteEn = `No ${step.inputSymbol} held in Demo wallet — complete the buy step before selling.`;
+            const sellSym = cleanLpBaseSymbol(step.inputSymbol, "SOL");
+            const heldPos = findDemoSpotPosition(
+              latestWallet,
+              stepInputMint,
+              step.inputSymbol
+            );
+            const availToken = heldPos?.amount ?? 0;
+            const unitPx = resolveSpotPriceUsd(
+              heldPos?.mint ?? stepInputMint,
+              sellSym,
+              heldPos
+            );
+            const requiredToken =
+              hasTokenQty && stepTokenQty
+                ? stepTokenQty
+                : typeof sim.response.inAmountUi === "number" &&
+                    sim.response.inAmountUi > 0
+                  ? sim.response.inAmountUi
+                  : unitPx > 0
+                    ? effectiveUsd / unitPx
+                    : heldPos && heldPos.avgEntryPriceUsd > 0
+                      ? effectiveUsd / heldPos.avgEntryPriceUsd
+                      : 0;
+
+            if (!heldPos || availToken <= PAPER_DUST_EPSILON) {
+              const noteVi = `Chưa nắm giữ ${sellSym} trong Ví Demo — hãy hoàn tất bước mua trước khi bán.`;
+              const noteEn = `No ${sellSym} held in Demo Wallet — complete the buy step before selling.`;
               setStepStates((prev) => ({
                 ...prev,
                 [step.id]: {
@@ -2463,15 +4321,31 @@ export function ExecutionPipelineRunner({
               };
             }
 
-            const simInQty =
-              hasTokenQty && stepTokenQty
-                ? stepTokenQty
-                : typeof sim.response.inAmountUi === "number" &&
-                    sim.response.inAmountUi > 0
-                  ? sim.response.inAmountUi
-                  : heldPos.avgEntryPriceUsd > 0
-                    ? effectiveUsd / heldPos.avgEntryPriceUsd
-                    : 0;
+            if (
+              requiredToken > PAPER_DUST_EPSILON &&
+              availToken < requiredToken * (1 - DEMO_BALANCE_TOLERANCE)
+            ) {
+              const missingToken = Math.max(0, requiredToken - availToken);
+              const noteVi = `Thiếu ${formatAdaptiveQty(missingToken)} ${sellSym} trong Ví Demo (cần ${formatAdaptiveQty(requiredToken)}, hiện có ${formatAdaptiveQty(availToken)} ${sellSym}).`;
+              const noteEn = `Need ${formatAdaptiveQty(missingToken)} more ${sellSym} in Demo Wallet (need ${formatAdaptiveQty(requiredToken)}, held ${formatAdaptiveQty(availToken)} ${sellSym}).`;
+              setStepStates((prev) => ({
+                ...prev,
+                [step.id]: {
+                  ...(prev[step.id] ?? { status: "warn" }),
+                  status: "warn",
+                  executing: false,
+                  error: isVi ? noteVi : noteEn,
+                },
+              }));
+              return {
+                ok: false,
+                status: "warn",
+                response: sim.response,
+                error: isVi ? noteVi : noteEn,
+              };
+            }
+
+            const simInQty = requiredToken;
             const simOutUsdc =
               typeof sim.response.outAmountUi === "number" &&
               sim.response.outAmountUi > 0
@@ -2483,7 +4357,7 @@ export function ExecutionPipelineRunner({
             const usdcProceeds = Number((sellQty * impliedUnitPrice).toFixed(2));
 
             const sellFill = executePaperSell(latestWallet, {
-              mint: stepInputMint,
+              mint: heldPos.mint,
               tokenSold: sellQty,
               usdcReceived: usdcProceeds,
               priceImpactPct: sim.response.priceImpactPct ?? 0,
@@ -2633,11 +4507,15 @@ export function ExecutionPipelineRunner({
               (step.fundingSource === "lp-prep" &&
                 borrowedUsdcCreditRef.current >= effectiveUsd - 0.01));
 
+          // Because Demo Kamino Borrow now honestly credits borrowed USDC directly into
+          // `paperWallet.usdcBalance` (with an offsetting Kamino Debt entry), borrowed-funded
+          // swaps execute real `executePaperBuy` on `paperWallet` so downstream CLMM LP steps
+          // actually hold the swapped base token (SOL) + paired USDC in `paperWallet`!
           if (isFundedByBorrowedLeg) {
-            if (borrowedUsdcCreditRef.current < effectiveUsd - 0.01) {
+            if (latestWallet.usdcBalance + 0.01 < effectiveUsd) {
               const msg = t(
-                `Hạn mức vốn vay Kamino còn lại ($${formatExactUsdc(borrowedUsdcCreditRef.current)} USDC) không đủ cho bước đổi $${formatExactUsdc(effectiveUsd)} USDC.`,
-                `Remaining Kamino borrowed USDC credit ($${formatExactUsdc(borrowedUsdcCreditRef.current)}) is insufficient for this $${formatExactUsdc(effectiveUsd)} swap.`
+                `Số dư USDC khả dụng trong Ví Demo ($${formatExactUsdc(latestWallet.usdcBalance)} USDC) không đủ cho bước đổi $${formatExactUsdc(effectiveUsd)} USDC từ vốn vay Kamino.`,
+                `Available Demo USDC ($${formatExactUsdc(latestWallet.usdcBalance)}) is insufficient for this $${formatExactUsdc(effectiveUsd)} swap from borrowed funds.`
               );
               setStepStates((prev) => ({
                 ...prev,
@@ -2654,46 +4532,6 @@ export function ExecutionPipelineRunner({
               0,
               Math.round((borrowedUsdcCreditRef.current - effectiveUsd) * 100) / 100
             );
-            const outLabel =
-              sim.response.outAmountUi !== null && sim.response.outAmountUi > 0
-                ? `${sim.response.outAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${sim.response.outSymbol ?? step.outputSymbol}`
-                : step.outputSymbol || config.baseSymbol;
-            const summaryVi = `Đã đổi từ vốn vay Kamino: $${Math.round(effectiveUsd).toLocaleString("en-US")} USDC → ~${outLabel}`;
-            const summaryEn = `Swapped from Kamino borrowed USDC: $${Math.round(effectiveUsd).toLocaleString("en-US")} USDC → ~${outLabel}`;
-
-            const borrowedSwapState: StepRunState = {
-              ...(stepStatesRef.current[step.id] ?? { status: "executed" }),
-              status: "executed",
-              executing: false,
-              simulating: false,
-              response: sim.response,
-              error: undefined,
-              executedAmountUsd: effectiveUsd,
-              executedSummaryVi: summaryVi,
-              executedSummaryEn: summaryEn,
-            };
-            stepStatesRef.current = {
-              ...stepStatesRef.current,
-              [step.id]: borrowedSwapState,
-            };
-            setStepStates((prev) => ({
-              ...prev,
-              [step.id]: borrowedSwapState,
-            }));
-            persistStepUpdateToRun(
-              step.id,
-              {
-                status: "executed",
-                amountUsd: effectiveUsd,
-                response: sim.response,
-                summaryVi,
-                summaryEn,
-              },
-              modeUsed,
-              runScaleFactor,
-              runIdOverride
-            );
-            return { ok: true, status: "executed", response: sim.response };
           }
 
           if (effectiveUsd > latestWallet.usdcBalance + 0.01) {
@@ -2823,13 +4661,36 @@ export function ExecutionPipelineRunner({
             effectiveUsd,
             hasTokenQty ? stepTokenQty : undefined
           );
+          const nextStepStatus: StepRunStatus = signed.ok
+            ? "executed"
+            : signed.submitted
+              ? "submitted"
+              : "error";
           const signedNextState: StepRunState = {
-            ...(stepStatesRef.current[step.id] ?? {
-              status: signed.ok ? "executed" : "error",
-            }),
-            status: signed.ok ? "executed" : "error",
+            ...(stepStatesRef.current[step.id] ?? { status: nextStepStatus }),
+            status: nextStepStatus,
             executing: false,
             simulating: false,
+            signing: false,
+            txSignature: signed.txSignature ?? signed.signature,
+            lastValidBlockHeight: signed.lastValidBlockHeight ?? null,
+            response: sim.response,
+            ...(signed.ok
+              ? {
+                  executedAmountUsd: effectiveUsd,
+                  executedSummaryVi: signed.summaryVi,
+                  executedSummaryEn: signed.summaryEn,
+                  error: undefined,
+                  signError: undefined,
+                }
+              : signed.submitted
+                ? {
+                    executedSummaryVi: signed.summaryVi,
+                    executedSummaryEn: signed.summaryEn,
+                    error: undefined,
+                    signError: undefined,
+                  }
+                : { signError: signed.error }),
           };
           stepStatesRef.current = {
             ...stepStatesRef.current,
@@ -2837,40 +4698,15 @@ export function ExecutionPipelineRunner({
           };
           setStepStates((prev) => ({
             ...prev,
-            [step.id]: {
-              ...(prev[step.id] ?? { status: signed.ok ? "executed" : "error" }),
-              status: signed.ok ? "executed" : "error",
-              executing: false,
-            },
+            [step.id]: signedNextState,
           }));
-          if (signed.ok) {
-            persistStepUpdateToRun(
-              step.id,
-              {
-                status: "executed",
-                amountUsd: effectiveUsd,
-                response: sim.response,
-                txSignature: signed.signature,
-                summaryVi:
-                  signed.summaryVi ??
-                  `Đã gửi Swap $${Math.round(effectiveUsd).toLocaleString("en-US")} lên Mainnet`,
-                summaryEn:
-                  signed.summaryEn ??
-                  `Submitted $${Math.round(effectiveUsd).toLocaleString("en-US")} swap on Mainnet`,
-              },
-              modeUsed,
-              runScaleFactor,
-              runIdOverride
-            );
-            return { ok: true, status: "executed", response: sim.response };
-          }
           persistStepUpdateToRun(
             step.id,
             {
-              status: "error",
+              status: nextStepStatus,
               amountUsd: effectiveUsd,
               response: sim.response,
-              txSignature: signed.signature,
+              txSignature: signed.txSignature ?? signed.signature,
               summaryVi: signed.summaryVi ?? signed.error,
               summaryEn: signed.summaryEn ?? signed.error,
             },
@@ -2878,6 +4714,18 @@ export function ExecutionPipelineRunner({
             runScaleFactor,
             runIdOverride
           );
+          if (signed.ok) {
+            return { ok: true, status: "executed", response: sim.response };
+          }
+          if (signed.submitted) {
+            return {
+              ok: false,
+              submitted: true,
+              status: "submitted",
+              response: sim.response,
+              error: signed.error,
+            };
+          }
           return {
             ok: false,
             status: "error",
@@ -2908,24 +4756,12 @@ export function ExecutionPipelineRunner({
         };
       }
 
-      // Protocol C: External protocols — LP (Orca / Raydium / Meteora), Lending (Kamino Supply/Borrow/Repay), or Real-mode Jito Stake
-      const protoLabel = PROTOCOL_DISPLAY_LABELS[step.protocol];
-      const isKaminoSupplyStep = step.actionKind === "kamino-supply";
-      const isKaminoRepayStep = step.actionKind === "kamino-repay";
-      const isKaminoBorrowStep = isKaminoBorrowAction(step);
-      const isLpWithdrawStep = step.actionKind === "lp-withdraw";
-
-      // Kamino Supply spends wallet USDC cleanly (never credits borrowedUsdcCreditRef!)
-      if (
-        isDemoMode &&
-        isKaminoSupplyStep &&
-        (step.inputMint === USDC_MINT || isStableSymbol(step.inputSymbol))
-      ) {
-        const latestWallet = useWorkbenchStore.getState().paperWallet;
-        if (effectiveUsd > latestWallet.usdcBalance + 0.01) {
-          const msg = t(
-            `Số dư hiện có $${latestWallet.usdcBalance.toFixed(2)} USDC (bước gửi Kamino cần $${effectiveUsd.toLocaleString("en-US")}). Hãy nạp lên đủ số dư trước.`,
-            `Available balance is $${latestWallet.usdcBalance.toFixed(2)} USDC (Kamino supply requires $${effectiveUsd.toLocaleString("en-US")}). Top up first.`
+      // Protocol C: Real-mode signing for Jito, Kamino, Orca, Raydium, Meteora (ZERO symbolic execution!)
+      if (!isDemoMode) {
+        if (!canSignSwap) {
+          const needWalletMsg = t(
+            "Hãy kết nối ví Phantom/Solflare/Backpack để ký giao dịch Mainnet thật, hoặc chuyển sang chế độ Demo (CPI thật).",
+            "Connect Phantom/Solflare/Backpack to sign real Mainnet transactions, or switch to Demo mode (real CPI)."
           );
           setStepStates((prev) => ({
             ...prev,
@@ -2933,66 +4769,806 @@ export function ExecutionPipelineRunner({
               ...(prev[step.id] ?? { status: "warn" }),
               status: "warn",
               executing: false,
-              error: msg,
+              error: needWalletMsg,
             },
           }));
-          return { ok: false, status: "warn", response: sim.response, error: msg };
+          return {
+            ok: false,
+            status: "warn",
+            response: sim.response,
+            error: needWalletMsg,
+          };
+        }
+
+        const signed = await signMainnetProtocolStep(step, live, {
+          overrideAmountUsd: effectiveUsd,
+          overrideTokenAmountUi: hasTokenQty ? stepTokenQty : undefined,
+          overrideCollateralAmountUsd: options?.overrideCollateralAmountUsd,
+        });
+        const nextStepStatus: StepRunStatus = signed.ok
+          ? "executed"
+          : signed.submitted
+            ? "submitted"
+            : "error";
+        const signedNextState: StepRunState = {
+          ...(stepStatesRef.current[step.id] ?? { status: nextStepStatus }),
+          status: nextStepStatus,
+          executing: false,
+          simulating: false,
+          signing: false,
+          txSignature: signed.txSignature ?? signed.signature,
+          lastValidBlockHeight: signed.lastValidBlockHeight ?? null,
+          response: sim.response,
+          ...(signed.ok
+            ? {
+                executedAmountUsd: effectiveUsd,
+                executedSummaryVi: signed.summaryVi,
+                executedSummaryEn: signed.summaryEn,
+                error: undefined,
+                signError: undefined,
+              }
+            : signed.submitted
+              ? {
+                  executedSummaryVi: signed.summaryVi,
+                  executedSummaryEn: signed.summaryEn,
+                  error: undefined,
+                  signError: undefined,
+                }
+              : { signError: signed.error }),
+        };
+        stepStatesRef.current = {
+          ...stepStatesRef.current,
+          [step.id]: signedNextState,
+        };
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: signedNextState,
+        }));
+        persistStepUpdateToRun(
+          step.id,
+          {
+            status: nextStepStatus,
+            amountUsd: effectiveUsd,
+            response: sim.response,
+            txSignature: signed.txSignature ?? signed.signature,
+            summaryVi: signed.summaryVi ?? signed.error,
+            summaryEn: signed.summaryEn ?? signed.error,
+          },
+          modeUsed,
+          runScaleFactor,
+          runIdOverride
+        );
+        if (signed.ok) {
+          return { ok: true, status: "executed", response: sim.response };
+        }
+        if (signed.submitted) {
+          return {
+            ok: false,
+            submitted: true,
+            status: "submitted",
+            response: sim.response,
+            error: signed.error,
+          };
+        }
+        return {
+          ok: false,
+          status: "error",
+          response: sim.response,
+          error: signed.error,
+        };
+      }
+
+      // Protocol C (Demo Mode — AFTER real BPF CPI simulation passed above):
+      // Enforce STRICT Demo balance checks AND honest `paperWallet` ledger updates for
+      // Kamino (borrow / supply / repay) and CLMM LP (Orca / Raydium / Meteora)!
+      const protoLabel = PROTOCOL_DISPLAY_LABELS[step.protocol];
+      const protoShort = PROTOCOL_SHORT_BADGE_LABELS[step.protocol];
+      const isKaminoSupplyStep = step.actionKind === "kamino-supply";
+      const isKaminoRepayStep = step.actionKind === "kamino-repay";
+      const isKaminoBorrowStep = isKaminoBorrowAction(step);
+      const isLpDepositStep =
+        (step.protocol === "orca" ||
+          step.protocol === "raydium" ||
+          step.protocol === "meteora") &&
+        step.actionKind !== "lp-withdraw";
+      const isLpWithdrawStep = step.actionKind === "lp-withdraw";
+      const nowIso = new Date().toISOString();
+
+      const failDemoBalance = (msg: string) => {
+        setStepStates((prev) => ({
+          ...prev,
+          [step.id]: {
+            ...(prev[step.id] ?? { status: "warn" }),
+            status: "warn",
+            executing: false,
+            simulating: false,
+            response: sim.response,
+            error: msg,
+          },
+        }));
+        return { ok: false as const, status: "warn" as const, response: sim.response, error: msg };
+      };
+
+      // 1) Demo Kamino Supply: deduct USDC or spot token and record `defi:kamino-supply:<mint>`
+      if (isDemoMode && isKaminoSupplyStep) {
+        const latestWallet = useWorkbenchStore.getState().paperWallet;
+        const supplyIsStable =
+          step.inputMint === USDC_MINT || isStableSymbol(step.inputSymbol);
+        if (supplyIsStable) {
+          if (effectiveUsd > latestWallet.usdcBalance + 0.01) {
+            const missingUsd = computeUsdcShortfall(effectiveUsd, latestWallet.usdcBalance);
+            return failDemoBalance(
+              t(
+                `Thiếu $${formatExactUsdc(missingUsd)} USDC trong Ví Demo để gửi Kamino Lend (cần $${formatExactUsdc(effectiveUsd)}, hiện có $${formatExactUsdc(latestWallet.usdcBalance)} USDC).`,
+                `Short $${formatExactUsdc(missingUsd)} USDC in Demo wallet for Kamino Supply (need $${formatExactUsdc(effectiveUsd)}, held $${formatExactUsdc(latestWallet.usdcBalance)} USDC).`
+              )
+            );
+          }
+          const actualSupplyUsd = roundToCents(
+            Math.min(effectiveUsd, latestWallet.usdcBalance)
+          );
+          const supplyKey = `${DEMO_KAMINO_SUPPLY_PREFIX}${USDC_MINT}`;
+          const existingSupply = latestWallet.positions[supplyKey];
+          const nextAmount = Number(((existingSupply?.amount ?? 0) + actualSupplyUsd).toFixed(4));
+          const nextCost = Number(((existingSupply?.costBasisUsd ?? 0) + actualSupplyUsd).toFixed(4));
+          const supplyTrade: PaperTradeRecord = {
+            id: makePaperDefiTradeId("buy"),
+            side: "buy",
+            mint: supplyKey,
+            symbol: "kUSDC (Kamino)",
+            inAmountUi: actualSupplyUsd,
+            inSymbol: "USDC",
+            outAmountUi: actualSupplyUsd,
+            outSymbol: "kUSDC (Kamino)",
+            effectivePriceUsd: 1,
+            notionalUsd: actualSupplyUsd,
+            priceImpactPct: 0,
+            routeLabels: ["Kamino Lend"],
+            mainnetSlot: sim.response.slot,
+            unitsConsumed: sim.response.unitsConsumed,
+            timestamp: nowIso,
+          };
+          setPaperWallet({
+            ...latestWallet,
+            usdcBalance: roundToCents(Math.max(0, latestWallet.usdcBalance - actualSupplyUsd)),
+            positions: {
+              ...latestWallet.positions,
+              [supplyKey]: {
+                mint: supplyKey,
+                symbol: "kUSDC (Kamino)",
+                poolAddress: "",
+                decimals: 6,
+                amount: nextAmount,
+                avgEntryPriceUsd: 1,
+                costBasisUsd: nextCost,
+                lastPriceUsd: 1,
+                updatedAt: nowIso,
+              },
+            },
+            trades: [supplyTrade, ...latestWallet.trades].slice(0, MAX_PAPER_TRADES),
+          });
+        } else {
+          const supplySym = cleanLpBaseSymbol(step.inputSymbol, "SOL");
+          const heldPos = findDemoSpotPosition(latestWallet, step.inputMint, supplySym);
+          const heldQty = heldPos?.amount ?? 0;
+          const unitPx = resolveSpotPriceUsd(
+            heldPos?.mint ?? step.inputMint,
+            supplySym,
+            heldPos
+          );
+          const requiredQty =
+            hasTokenQty && stepTokenQty
+              ? stepTokenQty
+              : unitPx > 0
+                ? effectiveUsd / unitPx
+                : 0;
+          if (
+            !heldPos ||
+            heldQty <= PAPER_DUST_EPSILON ||
+            (requiredQty > PAPER_DUST_EPSILON &&
+              heldQty < requiredQty * (1 - DEMO_BALANCE_TOLERANCE))
+          ) {
+            const missingQty = Math.max(0, requiredQty - heldQty);
+            return failDemoBalance(
+              t(
+                `Thiếu ${formatAdaptiveQty(missingQty)} ${supplySym} trong Ví Demo để gửi Kamino Lend (cần ${formatAdaptiveQty(requiredQty)}, hiện có ${formatAdaptiveQty(heldQty)} ${supplySym}).`,
+                `Short ${formatAdaptiveQty(missingQty)} ${supplySym} in Demo wallet for Kamino Supply (need ${formatAdaptiveQty(requiredQty)}, held ${formatAdaptiveQty(heldQty)} ${supplySym}).`
+              )
+            );
+          }
+          const actualQty = Math.min(
+            heldQty,
+            requiredQty > PAPER_DUST_EPSILON ? requiredQty : heldQty
+          );
+          const frac = heldQty > 0 ? actualQty / heldQty : 1;
+          const movedCost = Number((heldPos.costBasisUsd * frac).toFixed(4));
+          const remQty = Number((heldQty - actualQty).toFixed(8));
+          const nextPositions: Record<string, PaperPosition> = {
+            ...latestWallet.positions,
+          };
+          if (remQty < PAPER_DUST_EPSILON) {
+            delete nextPositions[heldPos.mint];
+          } else {
+            nextPositions[heldPos.mint] = {
+              ...heldPos,
+              amount: remQty,
+              costBasisUsd: Number(Math.max(0, heldPos.costBasisUsd - movedCost).toFixed(4)),
+              updatedAt: nowIso,
+            };
+          }
+          const supplyKey = `${DEMO_KAMINO_SUPPLY_PREFIX}${heldPos.mint}`;
+          const existingSupply = nextPositions[supplyKey];
+          const nextSupplyAmt = Number(((existingSupply?.amount ?? 0) + actualQty).toFixed(8));
+          const nextSupplyCost = Number(((existingSupply?.costBasisUsd ?? 0) + movedCost).toFixed(4));
+          const finalUnitPx = unitPx > 0 ? unitPx : heldPos.lastPriceUsd;
+          const supplyLabel = `k${heldPos.symbol} (Kamino)`;
+          nextPositions[supplyKey] = {
+            mint: supplyKey,
+            symbol: supplyLabel,
+            poolAddress: "",
+            decimals: heldPos.decimals,
+            amount: nextSupplyAmt,
+            avgEntryPriceUsd: nextSupplyAmt > 0 ? nextSupplyCost / nextSupplyAmt : finalUnitPx,
+            costBasisUsd: nextSupplyCost,
+            lastPriceUsd: finalUnitPx,
+            updatedAt: nowIso,
+          };
+          const supplyTrade: PaperTradeRecord = {
+            id: makePaperDefiTradeId("buy"),
+            side: "buy",
+            mint: supplyKey,
+            symbol: supplyLabel,
+            inAmountUi: Number(actualQty.toFixed(6)),
+            inSymbol: heldPos.symbol,
+            outAmountUi: Number(actualQty.toFixed(6)),
+            outSymbol: supplyLabel,
+            effectivePriceUsd: finalUnitPx,
+            notionalUsd: roundToCents(actualQty * finalUnitPx) || effectiveUsd,
+            priceImpactPct: 0,
+            routeLabels: ["Kamino Lend"],
+            mainnetSlot: sim.response.slot,
+            unitsConsumed: sim.response.unitsConsumed,
+            timestamp: nowIso,
+          };
+          setPaperWallet({
+            ...latestWallet,
+            positions: nextPositions,
+            trades: [supplyTrade, ...latestWallet.trades].slice(0, MAX_PAPER_TRADES),
+          });
         }
       }
 
-      // Guard root wallet-funded non-USDC Kamino collateral in Demo mode so a $1,000 wallet can never borrow against phantom collateral
-      if (
-        isDemoMode &&
-        isKaminoBorrowStep &&
-        step.fundingSource === "wallet" &&
-        step.inputMint !== USDC_MINT &&
-        !isStableSymbol(step.inputSymbol)
-      ) {
+      // 2) Demo Kamino Borrow: verify real held collateral in `paperWallet`, lock it into
+      // `defi:kamino-collateral:<mint>`, credit borrowed USDC into `paperWallet.usdcBalance`,
+      // and record `defi:kamino-debt:<USDC_MINT>` so total equity & PnL stay 100% honest!
+      if (isDemoMode && isKaminoBorrowStep) {
         const latestWallet = useWorkbenchStore.getState().paperWallet;
+        const collatSym = cleanLpBaseSymbol(
+          live.collateralSymbol ?? step.collateralSymbol ?? step.inputSymbol,
+          "jitoSOL"
+        );
+        const collatIsStable =
+          step.inputMint === USDC_MINT || isStableSymbol(collatSym);
         const reqCollatUsd =
           options?.overrideCollateralAmountUsd ??
           live.collateralAmountUsd ??
           step.collateralAmountUsd ??
-          effectiveUsd;
-        const inputSymUpper = step.inputSymbol.trim().toUpperCase();
-        const heldPos =
-          latestWallet.positions[step.inputMint] ??
-          Object.values(latestWallet.positions).find(
-            (p) =>
-              p.symbol.trim().toUpperCase() === inputSymUpper ||
-              ((inputSymUpper === "SOL" || inputSymUpper === "WSOL") &&
-                p.mint === SOL_MINT)
+          (effectiveUsd > 0 ? effectiveUsd * 2 : 0);
+        const nextPositions: Record<string, PaperPosition> = {
+          ...latestWallet.positions,
+        };
+        let nextUsdcBalance = latestWallet.usdcBalance;
+        let lockedInQtyForLog = 0;
+        let lockedInSymForLog = collatSym;
+
+        if (collatIsStable) {
+          if (reqCollatUsd > latestWallet.usdcBalance * (1 + DEMO_BALANCE_TOLERANCE) + 0.01) {
+            const missingUsd = computeUsdcShortfall(reqCollatUsd, latestWallet.usdcBalance);
+            return failDemoBalance(
+              t(
+                `Thiếu $${formatExactUsdc(missingUsd)} USDC trong Ví Demo để thế chấp Kamino Lend.`,
+                `Short $${formatExactUsdc(missingUsd)} USDC in Demo wallet for Kamino collateral.`
+              )
+            );
+          }
+          const actualLockUsd = roundToCents(Math.min(reqCollatUsd, latestWallet.usdcBalance));
+          nextUsdcBalance = roundToCents(Math.max(0, nextUsdcBalance - actualLockUsd));
+          const collatKey = `${DEMO_KAMINO_COLLATERAL_PREFIX}${USDC_MINT}`;
+          const existingCollat = nextPositions[collatKey];
+          const nextCollatAmt = Number(((existingCollat?.amount ?? 0) + actualLockUsd).toFixed(4));
+          nextPositions[collatKey] = {
+            mint: collatKey,
+            symbol: "USDC (Kamino Collat)",
+            poolAddress: "",
+            decimals: 6,
+            amount: nextCollatAmt,
+            avgEntryPriceUsd: 1,
+            costBasisUsd: nextCollatAmt,
+            lastPriceUsd: 1,
+            updatedAt: nowIso,
+          };
+          lockedInQtyForLog = actualLockUsd;
+          lockedInSymForLog = "USDC";
+        } else {
+          const collatMint =
+            step.inputMint && step.inputMint !== USDC_MINT
+              ? step.inputMint
+              : collatSym.toUpperCase() === "JITOSOL"
+                ? JITOSOL_SOLANA_MINT
+                : collatSym.toUpperCase() === "SOL" || collatSym.toUpperCase() === "WSOL"
+                  ? SOL_MINT
+                  : "";
+          const heldPos = findDemoSpotPosition(latestWallet, collatMint, collatSym);
+          const heldQty = heldPos?.amount ?? 0;
+          const unitPx = resolveSpotPriceUsd(
+            heldPos?.mint ?? collatMint,
+            collatSym,
+            heldPos
           );
-        const unitPx =
-          hasTokenQty && stepTokenQty && reqCollatUsd > 0
-            ? reqCollatUsd / stepTokenQty
-            : resolvedPool.priceUsd > 0 && inputSymUpper === "SOL"
-              ? resolvedPool.priceUsd
-              : heldPos?.lastPriceUsd || heldPos?.avgEntryPriceUsd || 0;
-        const heldUsd = roundToCents((heldPos?.amount ?? 0) * unitPx);
-        const totalAvailUsd = roundToCents(latestWallet.usdcBalance + heldUsd);
-        if (reqCollatUsd > totalAvailUsd + 0.05) {
-          const shortUsd = computeUsdcShortfall(reqCollatUsd, totalAvailUsd);
-          const msg = t(
-            `Ví Demo không đủ tài sản thế chấp $${Math.round(reqCollatUsd).toLocaleString("en-US")} ${step.inputSymbol} (thiếu $${formatExactUsdc(shortUsd)}).`,
-            `Insufficient Demo balance for $${Math.round(reqCollatUsd).toLocaleString("en-US")} ${step.inputSymbol} collateral (short $${formatExactUsdc(shortUsd)}).`
+          const tokenUnitMatchesCollat =
+            Boolean(step.tokenAmountUnit) &&
+            cleanLpBaseSymbol(step.tokenAmountUnit, "").toUpperCase() ===
+              collatSym.toUpperCase();
+          const requiredQty =
+            hasTokenQty && stepTokenQty && tokenUnitMatchesCollat
+              ? stepTokenQty
+              : reqCollatUsd > 0 && unitPx > 0
+                ? reqCollatUsd / unitPx
+                : hasTokenQty && stepTokenQty
+                  ? stepTokenQty
+                  : 0;
+          const heldUsd = roundToCents(heldQty * unitPx);
+          const enoughByQty =
+            requiredQty > PAPER_DUST_EPSILON
+              ? heldQty >= requiredQty * (1 - DEMO_BALANCE_TOLERANCE)
+              : heldQty > PAPER_DUST_EPSILON;
+          const enoughByUsd =
+            reqCollatUsd > 0.01 && unitPx > 0
+              ? heldUsd >= reqCollatUsd * (1 - DEMO_BALANCE_TOLERANCE)
+              : false;
+
+          if (!heldPos || heldQty <= PAPER_DUST_EPSILON || (!enoughByQty && !enoughByUsd)) {
+            const missingQty = Math.max(0, requiredQty - heldQty);
+            const missingUsd = computeUsdcShortfall(reqCollatUsd, heldUsd);
+            return failDemoBalance(
+              missingQty > PAPER_DUST_EPSILON
+                ? t(
+                    `Thiếu ${formatAdaptiveQty(missingQty)} ${collatSym} (~$${formatExactUsdc(missingUsd)}) trong Ví Demo để thế chấp Kamino (cần ${formatAdaptiveQty(requiredQty)}, hiện có ${formatAdaptiveQty(heldQty)} ${collatSym}).`,
+                    `Short ${formatAdaptiveQty(missingQty)} ${collatSym} (~$${formatExactUsdc(missingUsd)}) in Demo wallet for Kamino collateral (need ${formatAdaptiveQty(requiredQty)}, held ${formatAdaptiveQty(heldQty)} ${collatSym}).`
+                  )
+                : t(
+                    `Thiếu $${formatExactUsdc(missingUsd)} ${collatSym} trong Ví Demo để thế chấp Kamino Lend.`,
+                    `Short $${formatExactUsdc(missingUsd)} of ${collatSym} in Demo wallet for Kamino collateral.`
+                  )
+            );
+          }
+
+          const actualLockQty = Math.min(
+            heldQty,
+            requiredQty > PAPER_DUST_EPSILON ? requiredQty : heldQty
           );
-          setStepStates((prev) => ({
-            ...prev,
-            [step.id]: {
-              ...(prev[step.id] ?? { status: "warn" }),
-              status: "warn",
-              executing: false,
-              error: msg,
-            },
-          }));
-          return { ok: false, status: "warn", response: sim.response, error: msg };
+          const lockFrac = heldQty > 0 ? actualLockQty / heldQty : 1;
+          const lockedCostBasis = Number((heldPos.costBasisUsd * lockFrac).toFixed(4));
+          const remSpotQty = Number((heldQty - actualLockQty).toFixed(8));
+          if (remSpotQty < PAPER_DUST_EPSILON) {
+            delete nextPositions[heldPos.mint];
+          } else {
+            nextPositions[heldPos.mint] = {
+              ...heldPos,
+              amount: remSpotQty,
+              costBasisUsd: Number(
+                Math.max(0, heldPos.costBasisUsd - lockedCostBasis).toFixed(4)
+              ),
+              updatedAt: nowIso,
+            };
+          }
+
+          const collatKey = `${DEMO_KAMINO_COLLATERAL_PREFIX}${heldPos.mint}`;
+          const existingCollat = nextPositions[collatKey];
+          const nextCollatAmt = Number(
+            ((existingCollat?.amount ?? 0) + actualLockQty).toFixed(8)
+          );
+          const nextCollatCost = Number(
+            ((existingCollat?.costBasisUsd ?? 0) + lockedCostBasis).toFixed(4)
+          );
+          const lockedPx = unitPx > 0 ? unitPx : heldPos.lastPriceUsd;
+          nextPositions[collatKey] = {
+            mint: collatKey,
+            symbol: `${heldPos.symbol} (Kamino Collat)`,
+            poolAddress: "",
+            decimals: heldPos.decimals,
+            amount: nextCollatAmt,
+            avgEntryPriceUsd: nextCollatAmt > 0 ? nextCollatCost / nextCollatAmt : lockedPx,
+            costBasisUsd: nextCollatCost,
+            lastPriceUsd: lockedPx,
+            updatedAt: nowIso,
+          };
+          lockedInQtyForLog = actualLockQty;
+          lockedInSymForLog = heldPos.symbol;
         }
+
+        // Credit borrowed USDC to spendable Demo balance & record offsetting liability
+        const borrowUsdc = roundToCents(effectiveUsd);
+        nextUsdcBalance = roundToCents(nextUsdcBalance + borrowUsdc);
+        const debtKey = `${DEMO_KAMINO_DEBT_PREFIX}${USDC_MINT}`;
+        const existingDebt = nextPositions[debtKey];
+        const nextDebtAmt = roundToCents((existingDebt?.amount ?? 0) + borrowUsdc);
+        nextPositions[debtKey] = {
+          mint: debtKey,
+          symbol: "Kamino USDC Debt",
+          poolAddress: "",
+          decimals: 6,
+          amount: nextDebtAmt,
+          avgEntryPriceUsd: -1,
+          costBasisUsd: -nextDebtAmt,
+          lastPriceUsd: -1,
+          updatedAt: nowIso,
+        };
+        const borrowTrade: PaperTradeRecord = {
+          id: makePaperDefiTradeId("buy"),
+          side: "buy",
+          mint: USDC_MINT,
+          symbol: "USDC",
+          inAmountUi: Number(lockedInQtyForLog.toFixed(6)),
+          inSymbol: lockedInSymForLog,
+          outAmountUi: borrowUsdc,
+          outSymbol: "USDC (Kamino Borrow)",
+          effectivePriceUsd: 1,
+          notionalUsd: borrowUsdc,
+          priceImpactPct: 0,
+          routeLabels: ["Kamino Lend"],
+          mainnetSlot: sim.response.slot,
+          unitsConsumed: sim.response.unitsConsumed,
+          timestamp: nowIso,
+        };
+        setPaperWallet({
+          ...latestWallet,
+          usdcBalance: nextUsdcBalance,
+          positions: nextPositions,
+          trades: [borrowTrade, ...latestWallet.trades].slice(0, MAX_PAPER_TRADES),
+        });
+        borrowedUsdcCreditRef.current =
+          Math.round((borrowedUsdcCreditRef.current + borrowUsdc) * 100) / 100;
       }
 
-      if (isDemoMode && isKaminoBorrowStep) {
-        borrowedUsdcCreditRef.current =
-          Math.round((borrowedUsdcCreditRef.current + effectiveUsd) * 100) / 100;
+      // 3) Demo Kamino Repay: deduct USDC, reduce debt & proportionally release collateral to spot
+      if (isDemoMode && isKaminoRepayStep) {
+        const latestWallet = useWorkbenchStore.getState().paperWallet;
+        if (effectiveUsd > latestWallet.usdcBalance + 0.01) {
+          const missingUsd = computeUsdcShortfall(effectiveUsd, latestWallet.usdcBalance);
+          return failDemoBalance(
+            t(
+              `Thiếu $${formatExactUsdc(missingUsd)} USDC trong Ví Demo để trả nợ Kamino Lend.`,
+              `Short $${formatExactUsdc(missingUsd)} USDC in Demo wallet to repay Kamino Lend.`
+            )
+          );
+        }
+        const debtKey = `${DEMO_KAMINO_DEBT_PREFIX}${USDC_MINT}`;
+        const existingDebt = latestWallet.positions[debtKey];
+        const repayUsd = roundToCents(
+          Math.min(
+            effectiveUsd,
+            latestWallet.usdcBalance,
+            existingDebt?.amount ?? effectiveUsd
+          )
+        );
+        const nextPositions: Record<string, PaperPosition> = {
+          ...latestWallet.positions,
+        };
+        let releaseFraction = 0;
+        if (existingDebt && existingDebt.amount > 0.01) {
+          releaseFraction = Math.min(1, repayUsd / existingDebt.amount);
+          const remDebt = roundToCents(existingDebt.amount - repayUsd);
+          if (remDebt < 0.01) {
+            delete nextPositions[debtKey];
+          } else {
+            nextPositions[debtKey] = {
+              ...existingDebt,
+              amount: remDebt,
+              costBasisUsd: -remDebt,
+              updatedAt: nowIso,
+            };
+          }
+        }
+        // Release proportional collateral back into spot holdings
+        let releasedUsdcCollateral = 0;
+        if (releaseFraction > 0) {
+          for (const [k, pos] of Object.entries(latestWallet.positions)) {
+            if (!k.startsWith(DEMO_KAMINO_COLLATERAL_PREFIX)) continue;
+            const origMint = k.slice(DEMO_KAMINO_COLLATERAL_PREFIX.length);
+            const relQty = Number((pos.amount * releaseFraction).toFixed(8));
+            const relCost = Number((pos.costBasisUsd * releaseFraction).toFixed(4));
+            const remCollatQty = Number((pos.amount - relQty).toFixed(8));
+            if (remCollatQty < PAPER_DUST_EPSILON) {
+              delete nextPositions[k];
+            } else {
+              nextPositions[k] = {
+                ...pos,
+                amount: remCollatQty,
+                costBasisUsd: Number(Math.max(0, pos.costBasisUsd - relCost).toFixed(4)),
+                updatedAt: nowIso,
+              };
+            }
+            if (origMint === USDC_MINT) {
+              releasedUsdcCollateral += relQty;
+              continue;
+            }
+            const curSpot = nextPositions[origMint];
+            const cleanSym = pos.symbol.replace(/\s*\(Kamino Collat\)\s*$/i, "").trim() || "TOKEN";
+            const nextSpotAmt = Number(((curSpot?.amount ?? 0) + relQty).toFixed(8));
+            const nextSpotCost = Number(((curSpot?.costBasisUsd ?? 0) + relCost).toFixed(4));
+            nextPositions[origMint] = {
+              mint: origMint,
+              symbol: curSpot?.symbol || cleanSym,
+              poolAddress:
+                curSpot?.poolAddress || resolveSafePoolAddressForMint(origMint) || "",
+              decimals: pos.decimals,
+              amount: nextSpotAmt,
+              avgEntryPriceUsd:
+                nextSpotAmt > 0 ? nextSpotCost / nextSpotAmt : pos.lastPriceUsd,
+              costBasisUsd: nextSpotCost,
+              lastPriceUsd: pos.lastPriceUsd,
+              updatedAt: nowIso,
+            };
+          }
+        }
+        setPaperWallet({
+          ...latestWallet,
+          usdcBalance: roundToCents(
+            Math.max(0, latestWallet.usdcBalance - repayUsd + releasedUsdcCollateral)
+          ),
+          positions: nextPositions,
+        });
+      }
+
+      // 4) Demo CLMM LP Deposit (Orca / Raydium / Meteora):
+      // Verify Demo `paperWallet` ACTUALLY holds sufficient base token + USDC (2% quote tolerance),
+      // deduct BOTH legs from `paperWallet`, and record an LP position entry so double-spending is impossible!
+      if (isDemoMode && isLpDepositStep) {
+        const latestWallet = useWorkbenchStore.getState().paperWallet;
+        const prepStepForThisLp = resolvedSteps.find(
+          (e) => e.step.feedsLpStepId === step.id && e.step.protocol === "jupiter"
+        )?.step;
+        const upstreamJitoForThisLp =
+          step.fundingSource === "prior-step" &&
+          step.dependsOnStepId &&
+          !prepStepForThisLp
+            ? resolvedSteps.find(
+                (e) =>
+                  e.step.id === step.dependsOnStepId &&
+                  e.step.protocol === "jito" &&
+                  e.step.actionKind !== "unstake"
+              )?.step
+            : undefined;
+        const lpBaseMint = upstreamJitoForThisLp?.outputMint
+          ? upstreamJitoForThisLp.outputMint
+          : prepStepForThisLp?.outputMint && prepStepForThisLp.outputMint !== USDC_MINT
+            ? prepStepForThisLp.outputMint
+            : step.outputMint && step.outputMint !== USDC_MINT
+              ? step.outputMint
+              : step.inputMint && step.inputMint !== USDC_MINT
+                ? step.inputMint
+                : config.baseMint || SOL_MINT;
+        const lpBaseSym = cleanLpBaseSymbol(
+          sim.response.lpDepositSplit?.baseSymbol ??
+            upstreamJitoForThisLp?.outputSymbol ??
+            prepStepForThisLp?.outputSymbol ??
+            (step.inputSymbol.trim().toUpperCase() === "USDC" &&
+            step.outputSymbol.trim().toUpperCase() !== "USDC"
+              ? step.outputSymbol
+              : step.inputSymbol),
+          "SOL"
+        );
+        const lpQuoteSym =
+          step.secondaryInputSymbol ||
+          (step.outputSymbol.includes("/")
+            ? step.outputSymbol.split("/")[1]?.trim() || "USDC"
+            : "USDC");
+
+        const heldBasePos = findDemoSpotPosition(latestWallet, lpBaseMint, lpBaseSym);
+        const heldBaseQty = heldBasePos?.amount ?? 0;
+        const heldUsdc = latestWallet.usdcBalance;
+        const basePriceUsd = resolveSpotPriceUsd(
+          heldBasePos?.mint ?? lpBaseMint,
+          lpBaseSym,
+          heldBasePos
+        );
+
+        let requiredBaseQty = sim.response.lpDepositSplit?.baseTokenAmount ?? 0;
+        let requiredQuoteUsdc = sim.response.lpDepositSplit?.quoteUsdAmount ?? 0;
+        if (requiredBaseQty <= PAPER_DUST_EPSILON && requiredQuoteUsdc <= 0.01) {
+          const fallbackPreview = computeClmmDepositPreview(
+            effectiveUsd,
+            basePriceUsd > 0 ? basePriceUsd : 1,
+            live.rangePct ?? step.rangePct ?? 15,
+            lpBaseSym,
+            {
+              lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,
+              upperRangePct: live.upperRangePct ?? step.upperRangePct,
+            }
+          );
+          requiredBaseQty = basePriceUsd > 0 ? fallbackPreview.baseTokenAmount : 0;
+          requiredQuoteUsdc = fallbackPreview.quoteUsdAmount;
+        }
+
+        const baseShort =
+          requiredBaseQty > PAPER_DUST_EPSILON &&
+          heldBaseQty < requiredBaseQty * (1 - DEMO_BALANCE_TOLERANCE);
+        const quoteShort =
+          requiredQuoteUsdc > 0.01 &&
+          heldUsdc < requiredQuoteUsdc * (1 - DEMO_BALANCE_TOLERANCE);
+
+        if (baseShort || quoteShort) {
+          const missingBaseQty = Math.max(0, requiredBaseQty - heldBaseQty);
+          const missingQuoteUsd = computeUsdcShortfall(requiredQuoteUsdc, heldUsdc);
+          const partsVi: string[] = [];
+          const partsEn: string[] = [];
+          if (baseShort) {
+            partsVi.push(
+              `${formatAdaptiveQty(missingBaseQty)} ${lpBaseSym} (cần ${formatAdaptiveQty(requiredBaseQty)}, có ${formatAdaptiveQty(heldBaseQty)})`
+            );
+            partsEn.push(
+              `${formatAdaptiveQty(missingBaseQty)} ${lpBaseSym} (need ${formatAdaptiveQty(requiredBaseQty)}, held ${formatAdaptiveQty(heldBaseQty)})`
+            );
+          }
+          if (quoteShort) {
+            partsVi.push(
+              `$${formatExactUsdc(missingQuoteUsd)} ${lpQuoteSym} (cần $${formatExactUsdc(requiredQuoteUsdc)}, có $${formatExactUsdc(heldUsdc)})`
+            );
+            partsEn.push(
+              `$${formatExactUsdc(missingQuoteUsd)} ${lpQuoteSym} (need $${formatExactUsdc(requiredQuoteUsdc)}, held $${formatExactUsdc(heldUsdc)})`
+            );
+          }
+          return failDemoBalance(
+            isVi
+              ? `Ví Demo thiếu ${partsVi.join(" & ")} để nạp LP ${protoShort}.`
+              : `Demo wallet is short ${partsEn.join(" & ")} for ${protoShort} LP deposit.`
+          );
+        }
+
+        const actualBaseDepositQty =
+          requiredBaseQty > PAPER_DUST_EPSILON && heldBasePos
+            ? Math.min(heldBasePos.amount, requiredBaseQty)
+            : 0;
+        const actualQuoteDepositUsd =
+          requiredQuoteUsdc > 0.01
+            ? roundToCents(Math.min(latestWallet.usdcBalance, requiredQuoteUsdc))
+            : 0;
+
+        const nextPositions: Record<string, PaperPosition> = {
+          ...latestWallet.positions,
+        };
+        let movedBaseCostUsd = 0;
+        let baseDepositValUsd = 0;
+        if (actualBaseDepositQty > PAPER_DUST_EPSILON && heldBasePos) {
+          const depFrac = heldBasePos.amount > 0 ? actualBaseDepositQty / heldBasePos.amount : 1;
+          movedBaseCostUsd = Number((heldBasePos.costBasisUsd * depFrac).toFixed(4));
+          const effBasePx = basePriceUsd > 0 ? basePriceUsd : heldBasePos.lastPriceUsd;
+          baseDepositValUsd = roundToCents(actualBaseDepositQty * effBasePx);
+          const remBaseQty = Number((heldBasePos.amount - actualBaseDepositQty).toFixed(8));
+          if (remBaseQty < PAPER_DUST_EPSILON) {
+            delete nextPositions[heldBasePos.mint];
+          } else {
+            nextPositions[heldBasePos.mint] = {
+              ...heldBasePos,
+              amount: remBaseQty,
+              costBasisUsd: Number(
+                Math.max(0, heldBasePos.costBasisUsd - movedBaseCostUsd).toFixed(4)
+              ),
+              updatedAt: nowIso,
+            };
+          }
+        }
+
+        const lpCostBasisUsd = Number((movedBaseCostUsd + actualQuoteDepositUsd).toFixed(4));
+        const lpValueUsd =
+          roundToCents(baseDepositValUsd + actualQuoteDepositUsd) || effectiveUsd;
+        const lpKey = `${DEMO_LP_PREFIX}${step.protocol}:${heldBasePos?.mint ?? lpBaseMint}`;
+        const lpSymbol = `${lpBaseSym}/${lpQuoteSym} LP (${protoShort})`;
+        const existingLp = nextPositions[lpKey];
+        const prevLpVal = existingLp ? existingLp.amount * existingLp.lastPriceUsd : 0;
+        const nextLpCount = (existingLp?.amount ?? 0) + 1;
+        const nextLpTotalVal = roundToCents(prevLpVal + lpValueUsd);
+        const nextLpTotalCost = Number(
+          ((existingLp?.costBasisUsd ?? 0) + lpCostBasisUsd).toFixed(4)
+        );
+        nextPositions[lpKey] = {
+          mint: lpKey,
+          symbol: lpSymbol,
+          poolAddress:
+            resolveSafePoolAddressForMint(heldBasePos?.mint ?? lpBaseMint, step.poolAddress) ??
+            "",
+          decimals: 6,
+          amount: nextLpCount,
+          avgEntryPriceUsd: nextLpCount > 0 ? nextLpTotalCost / nextLpCount : lpValueUsd,
+          costBasisUsd: nextLpTotalCost,
+          lastPriceUsd: nextLpCount > 0 ? nextLpTotalVal / nextLpCount : lpValueUsd,
+          updatedAt: nowIso,
+        };
+        const lpTrade: PaperTradeRecord = {
+          id: makePaperDefiTradeId("buy"),
+          side: "buy",
+          mint: lpKey,
+          symbol: lpSymbol,
+          inAmountUi: lpValueUsd,
+          inSymbol: `${lpBaseSym}+${lpQuoteSym}`,
+          outAmountUi: 1,
+          outSymbol: lpSymbol,
+          effectivePriceUsd: lpValueUsd,
+          notionalUsd: lpValueUsd,
+          priceImpactPct: sim.response.priceImpactPct ?? 0,
+          routeLabels: [protoLabel],
+          mainnetSlot: sim.response.slot,
+          unitsConsumed: sim.response.unitsConsumed,
+          timestamp: nowIso,
+        };
+        setPaperWallet({
+          ...latestWallet,
+          usdcBalance: roundToCents(
+            Math.max(0, latestWallet.usdcBalance - actualQuoteDepositUsd)
+          ),
+          positions: nextPositions,
+          trades: [lpTrade, ...latestWallet.trades].slice(0, MAX_PAPER_TRADES),
+        });
+      }
+
+      // 5) Demo CLMM LP Withdraw: release matching LP position back into Demo USDC
+      if (isDemoMode && isLpWithdrawStep && step.protocol !== "kamino") {
+        const latestWallet = useWorkbenchStore.getState().paperWallet;
+        const matchingLpKey = Object.keys(latestWallet.positions).find((k) =>
+          k.startsWith(`${DEMO_LP_PREFIX}${step.protocol}:`)
+        );
+        if (!matchingLpKey) {
+          return failDemoBalance(
+            t(
+              `Chưa có vị thế LP ${protoShort} trong Ví Demo để rút.`,
+              `No active ${protoShort} LP position held in Demo wallet to withdraw.`
+            )
+          );
+        }
+        const lpPos = latestWallet.positions[matchingLpKey];
+        const lpValUsd = roundToCents(lpPos.amount * lpPos.lastPriceUsd);
+        const nextPositions = { ...latestWallet.positions };
+        delete nextPositions[matchingLpKey];
+        const rawWithdrawRealizedPnl = lpValUsd - lpPos.costBasisUsd;
+        const withdrawRealizedPnlUsd = Number.isFinite(rawWithdrawRealizedPnl)
+          ? Number(rawWithdrawRealizedPnl.toFixed(4))
+          : 0;
+        const withdrawTrade: PaperTradeRecord = {
+          id: makePaperDefiTradeId("sell"),
+          side: "sell",
+          mint: matchingLpKey,
+          symbol: lpPos.symbol,
+          inAmountUi: lpPos.amount,
+          inSymbol: lpPos.symbol,
+          outAmountUi: lpValUsd,
+          outSymbol: "USDC",
+          effectivePriceUsd: lpPos.lastPriceUsd,
+          notionalUsd: lpValUsd,
+          priceImpactPct: 0,
+          routeLabels: [protoLabel],
+          mainnetSlot: sim.response.slot,
+          unitsConsumed: sim.response.unitsConsumed,
+          realizedPnlUsd: withdrawRealizedPnlUsd,
+          timestamp: nowIso,
+        };
+        const priorCumulativeRealized =
+          typeof latestWallet.cumulativeRealizedPnlUsd === "number" &&
+          Number.isFinite(latestWallet.cumulativeRealizedPnlUsd)
+            ? latestWallet.cumulativeRealizedPnlUsd
+            : latestWallet.trades.reduce(
+                (sum, tr) => sum + (tr.realizedPnlUsd ?? 0),
+                0
+              );
+        setPaperWallet({
+          ...latestWallet,
+          usdcBalance: roundToCents(latestWallet.usdcBalance + lpValUsd),
+          positions: nextPositions,
+          trades: [withdrawTrade, ...latestWallet.trades].slice(0, MAX_PAPER_TRADES),
+          cumulativeRealizedPnlUsd: Number(
+            (priorCumulativeRealized + withdrawRealizedPnlUsd).toFixed(4)
+          ),
+        });
       }
       const kaminoCollateralUsd =
         options?.overrideCollateralAmountUsd ??
@@ -3046,29 +5622,24 @@ export function ExecutionPipelineRunner({
                 ? `collateral ~$${Math.round(kaminoCollateralUsd).toLocaleString("en-US")} ${kaminoCollateralSym} → borrow $${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`
                 : `$${Math.round(effectiveUsd).toLocaleString("en-US")} ${kaminoBorrowOutSym}`);
 
-      const shortProtoLabel = PROTOCOL_SHORT_BADGE_LABELS[step.protocol];
-      const summaryVi = isDemoMode
-        ? isKaminoSupplyStep
-          ? `Đã gửi ${splitTextVi} sinh lời trên Kamino Lend (theo dõi trong Danh mục)`
-          : isKaminoRepayStep
-            ? `Đã ghi nhận ${splitTextVi} trên Kamino Lend`
-            : isKaminoBorrowStep
-              ? `Đã mở vị thế Kamino · ${splitTextVi} (ghi có cho bước kế tiếp)`
-              : `Đã mở vị thế ${protoLabel} · ${splitTextVi} (theo dõi trong Danh mục)`
-        : isKaminoSupplyStep
-          ? `Đã xác minh RPC ${protoLabel} · Sẵn sàng gửi ${splitTextVi} trên ${shortProtoLabel}`
-          : `Đã xác minh RPC ${protoLabel} · Sẵn sàng thực thi ${splitTextVi} trên ${shortProtoLabel}`;
-      const summaryEn = isDemoMode
-        ? isKaminoSupplyStep
-          ? `Supplied ${splitTextEn} on Kamino Lend (tracked in Portfolio)`
-          : isKaminoRepayStep
-            ? `Recorded ${splitTextEn} on Kamino Lend`
-            : isKaminoBorrowStep
-              ? `Opened Kamino position · ${splitTextEn} (credited downstream)`
-              : `Opened ${protoLabel} position · ${splitTextEn} (tracked in Portfolio)`
-        : isKaminoSupplyStep
-          ? `RPC verified ${protoLabel} · Ready to supply ${splitTextEn} on ${shortProtoLabel}`
-          : `RPC verified ${protoLabel} · Ready to finalize ${splitTextEn} on ${shortProtoLabel}`;
+      const cuLabel =
+        typeof sim.response.unitsConsumed === "number" && sim.response.unitsConsumed > 0
+          ? ` · ${sim.response.unitsConsumed.toLocaleString("en-US")} CU`
+          : "";
+      const summaryVi = isKaminoSupplyStep
+        ? `Đã mô phỏng CPI thật & gửi ${splitTextVi} trên Kamino Lend${cuLabel}`
+        : isKaminoRepayStep
+          ? `Đã mô phỏng CPI thật & ghi nhận ${splitTextVi} trên Kamino Lend${cuLabel}`
+          : isKaminoBorrowStep
+            ? `Đã mô phỏng CPI thật & mở vị thế Kamino · ${splitTextVi}${cuLabel}`
+            : `Đã mô phỏng CPI thật & mở vị thế ${protoLabel} · ${splitTextVi}${cuLabel}`;
+      const summaryEn = isKaminoSupplyStep
+        ? `Real CPI simulated & supplied ${splitTextEn} on Kamino Lend${cuLabel}`
+        : isKaminoRepayStep
+          ? `Real CPI simulated & recorded ${splitTextEn} on Kamino Lend${cuLabel}`
+          : isKaminoBorrowStep
+            ? `Real CPI simulated & opened Kamino position · ${splitTextEn}${cuLabel}`
+            : `Real CPI simulated & opened ${protoLabel} position · ${splitTextEn}${cuLabel}`;
 
       const protoDoneState: StepRunState = {
         ...(stepStatesRef.current[step.id] ?? { status: "executed" }),
@@ -3117,10 +5688,14 @@ export function ExecutionPipelineRunner({
       resolvedPool.priceUsd,
       resolvedSteps,
       resolveSafePoolAddressForMint,
+      resolveSpotPriceUsd,
+      resolveStepDependencyLock,
       setPaperWallet,
+      signMainnetProtocolStep,
       signMainnetSwapStep,
       simulateSingleStep,
       t,
+      walletAddress,
     ]
   );
 
@@ -3366,6 +5941,19 @@ export function ExecutionPipelineRunner({
               toast.error(
                 t("Tự dừng an toàn tại Bước 1", "Safety Gate Halted Pipeline"),
                 { description: haltMsg }
+              );
+            } else if (res.submitted) {
+              toast.warning(
+                t(
+                  `Tạm dừng tại Bước ${step.stepNumber}/${resolvedSteps.length} · Chờ xác nhận Mainnet`,
+                  `Halted at Step ${step.stepNumber}/${resolvedSteps.length} · Awaiting Finality`
+                ),
+                {
+                  description: t(
+                    "Không tự chạy bước tiếp theo khi giao dịch trước chưa đạt finality trên Mainnet.",
+                    "Next step paused until the broadcast transaction reaches confirmed/finalized status."
+                  ),
+                }
               );
             } else {
               toast.warning(
@@ -3876,8 +6464,19 @@ export function ExecutionPipelineRunner({
             Boolean(state.executing || state.signing || state.simulating);
           const isAuditStep =
             step.protocol === "solana-audit" || step.actionKind === "audit";
+          const isExternalManualStep = isExternalManualExecutionStep(step);
           const isReserveStep =
-            step.protocol === "reserve" || step.actionKind === "hold";
+            !isExternalManualStep &&
+            (step.protocol === "reserve" || step.actionKind === "hold");
+          const externalProtocolBadge = isExternalManualStep
+            ? step.deepLinkLabel && step.deepLinkLabel !== "USDC"
+              ? step.deepLinkLabel
+              : /\bdrift\b/i.test(
+                    `${step.titleVi} ${step.titleEn} ${step.subtitleVi} ${step.subtitleEn} ${step.deepLinkUrl}`
+                  )
+                ? "Drift"
+                : "Marginfi"
+            : null;
           const isKaminoSupplyStep = step.actionKind === "kamino-supply";
           const isKaminoRepayStep = step.actionKind === "kamino-repay";
           const isKaminoBorrowStep = isKaminoBorrowAction(step);
@@ -4026,10 +6625,12 @@ export function ExecutionPipelineRunner({
           const lpResidualBorrowedUsd = lpCardPairing?.idleUsd ?? 0;
           const lpResidualIdleSymbol = lpCardPairing?.idleSymbol ?? null;
 
+          const isSubmittedPending = state.status === "submitted";
           const receiptIsCompactPositive =
             state.status === "executed" || state.status === "ok";
-          const receiptPillClass =
-            state.status === "warn"
+          const receiptPillClass = isSubmittedPending
+            ? "rounded-[3px] border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-amber-200"
+            : state.status === "warn"
               ? "rounded-[3px] border border-amber-400/35 bg-amber-400/10 px-1.5 py-0.5 text-amber-300"
               : "rounded-[3px] border border-down/35 bg-down/10 px-1.5 py-0.5 text-down";
           const receiptPillLabel =
@@ -4037,34 +6638,43 @@ export function ExecutionPipelineRunner({
               ? isReserveStep
                 ? t("Đã giữ dự phòng", "Reserved")
                 : t("Đã thực thi", "Executed")
-              : state.status === "ok"
-                ? step.protocol === "jupiter"
-                  ? t("Tuyến Jupiter hợp lệ", "Jupiter Route Verified")
-                  : isAuditStep && res?.auditVerdict
-                    ? t(
-                        `Đạt ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount} tiêu chí`,
-                        `Passed ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount}`
-                      )
-                    : isReserveStep
-                      ? t("Dự phòng USDC", "USDC Reserve")
-                      : t("Đã xác thực Mainnet", "Mainnet Verified")
-                : state.status === "warn"
-                  ? isHighImpact &&
-                    res?.priceImpactPct !== null &&
-                    res?.priceImpactPct !== undefined
-                    ? t(
-                        `⚠ Trượt giá ${res.priceImpactPct.toFixed(1)}%`,
-                        `⚠ ${res.priceImpactPct.toFixed(1)}% Impact`
-                      )
-                    : t("⚠ Lưu ý kiểm tra", "⚠ Notice")
-                  : state.status === "blocked"
-                    ? t("✗ Bị chặn an toàn", "✗ Safety Blocked")
-                    : t("✗ Lỗi mô phỏng", "✗ Error");
+              : isSubmittedPending
+                ? t("Đã gửi · Chờ xác nhận", "Submitted · Pending")
+                : state.status === "ok"
+                  ? step.protocol === "jupiter"
+                    ? t("Tuyến Jupiter hợp lệ", "Jupiter Route Verified")
+                    : isAuditStep && res?.auditVerdict
+                      ? t(
+                          `Đạt ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount} tiêu chí`,
+                          `Passed ${res.auditVerdict.passedCount}/${res.auditVerdict.totalCount}`
+                        )
+                      : isReserveStep
+                        ? t("Dự phòng USDC", "USDC Reserve")
+                        : t("Đã xác thực Mainnet", "Mainnet Verified")
+                  : state.status === "warn"
+                    ? isExternalManualStep
+                      ? t("Thủ công ngoài app", "Manual External")
+                      : isHighImpact &&
+                          res?.priceImpactPct !== null &&
+                          res?.priceImpactPct !== undefined
+                        ? t(
+                            `⚠ Trượt giá ${res.priceImpactPct.toFixed(1)}%`,
+                            `⚠ ${res.priceImpactPct.toFixed(1)}% Impact`
+                          )
+                        : t("⚠ Lưu ý kiểm tra", "⚠ Notice")
+                    : state.status === "blocked"
+                      ? t("✗ Bị chặn an toàn", "✗ Safety Blocked")
+                      : t("✗ Lỗi mô phỏng", "✗ Error");
 
-          const isExternalRealStep =
-            !isDemoMode && isExternalProtocolStep(step.protocol);
+          const isExternalRealStep = false;
           const isNativeRealSwapStep =
-            !isDemoMode && step.protocol === "jupiter";
+            !isDemoMode &&
+            (step.protocol === "jupiter" ||
+              step.protocol === "jito" ||
+              step.protocol === "kamino" ||
+              step.protocol === "orca" ||
+              step.protocol === "raydium" ||
+              step.protocol === "meteora");
 
           // Borrow-funded lp-prep steps (e.g. Step 4 Jupiter prep depending on Kamino borrow)
           // draw from borrowed credit, NOT from wallet USDC!
@@ -4079,6 +6689,9 @@ export function ExecutionPipelineRunner({
                       isKaminoBorrowAction(e.step)
                   )
               ));
+
+          // Strict DAG Per-Step Dependency Gating (shared with executeSingleStep runtime guard!)
+          const stepLockReason = resolveStepDependencyLock(stepIdx, stepStates);
 
           const executedPrepUsdForThisLp = isLpStep
             ? resolvedSteps.reduce((acc, entry) => {
@@ -4098,6 +6711,7 @@ export function ExecutionPipelineRunner({
           const isWalletUsdcSpendStep =
             !isAuditStep &&
             !isReserveStep &&
+            !isExternalManualStep &&
             step.actionKind !== "sell" &&
             !isUnstakeStep &&
             !isLpWithdrawStep &&
@@ -4106,12 +6720,12 @@ export function ExecutionPipelineRunner({
             !isBorrowFundedStep &&
             !(step.actionKind === "stake" && step.inputMint !== USDC_MINT) &&
             !isKaminoBorrowStep &&
-            (isLpStep ||
-              step.inputMint === USDC_MINT ||
-              isStableSymbol(step.inputSymbol)) &&
+            !isLpStep &&
+            (step.inputMint === USDC_MINT || isStableSymbol(step.inputSymbol)) &&
             requiredWalletUsdcForStep >= 1;
 
-          // Step-by-step mode uses per-step balance check for BOTH wallet USDC AND wallet non-USDC token steps
+          // Step-by-step mode uses per-step balance checks for wallet USDC, non-USDC tokens,
+          // Kamino Borrow/Supply, AND CLMM LP (base token + quote USDC with 2% tolerance)!
           const stepShortfallUsd =
             isDemoMode && state.status !== "executed" && isWalletUsdcSpendStep
               ? computeUsdcShortfall(
@@ -4120,7 +6734,7 @@ export function ExecutionPipelineRunner({
                 )
               : 0;
           const stepTokenShortfall =
-            isDemoMode && state.status !== "executed"
+            isDemoMode && state.status !== "executed" && !isKaminoBorrowStep && !isLpStep
               ? (demoFundingCheck.tokenShortfalls.find(
                   (ts) => ts.stepId === step.id
                 ) ?? null)
@@ -4130,143 +6744,258 @@ export function ExecutionPipelineRunner({
               stepTokenShortfall.requiredUsd >
                 stepTokenShortfall.heldUsd + cleanAvailableDemoUsdc + 0.01
           );
-          const stepInsufficientBalance =
-            stepShortfallUsd > 0.01 || stepTokenInsufficient;
 
-          const upstreamIsIndependentWalletBranch =
-            step.fundingSource === "wallet" &&
-            upstreamEntry !== null &&
-            upstreamEntry.step.feedsLpStepId !== step.id &&
-            !step.fundedByPriorSell &&
-            !(
-              upstreamEntry.step.outputMint &&
-              (step.inputMint === upstreamEntry.step.outputMint ||
-                step.outputMint === upstreamEntry.step.outputMint)
-            ) &&
-            cleanLpBaseSymbol(upstreamEntry.step.outputSymbol, "").toUpperCase() !==
-              cleanLpBaseSymbol(step.inputSymbol, "").toUpperCase();
-
-          // Strict DAG Per-Step Dependency Gating
-          const stepLockReason = ((): string | null => {
-            if (state.status === "executed") return null;
-
-            // 1. MANDATORY Step 1 Safety Gate Lock:
-            // Whenever the pipeline has an active upstream solana-audit step that is NOT executed,
-            // EVERY downstream step stays hard-disabled!
-            if (!isAuditStep) {
-              const upstreamAuditIdx = resolvedSteps.findIndex(
-                (e, idx) =>
-                  idx < stepIdx &&
-                  (e.step.protocol === "solana-audit" || e.step.actionKind === "audit")
+          // Dedicated honest Demo balance check for Swap Sells (e.g. SOL -> USDC),
+          // Kamino (Borrow/Supply) & CLMM LP (Orca/Raydium/Meteora)
+          const isDemoSellSwapStep =
+            step.protocol === "jupiter" &&
+            !isAuditStep &&
+            !isReserveStep &&
+            (step.actionKind === "sell" ||
+              (step.inputMint !== USDC_MINT &&
+                !isStableSymbol(step.inputSymbol) &&
+                (step.outputMint === USDC_MINT ||
+                  isStableSymbol(step.outputSymbol))));
+          const stepDefiDemoShortfallReason = ((): string | null => {
+            if (!isDemoMode || state.status === "executed" || stepLockReason) {
+              return null;
+            }
+            if (isDemoSellSwapStep && !amtDisplay.isZero) {
+              const sellInputMint = step.inputMint || config.baseMint || SOL_MINT;
+              const sellSym = cleanLpBaseSymbol(step.inputSymbol, "SOL");
+              const heldPos = findDemoSpotPosition(
+                paperWallet,
+                sellInputMint,
+                sellSym
               );
-              if (upstreamAuditIdx >= 0) {
-                const auditStatus =
-                  stepStates[resolvedSteps[upstreamAuditIdx].step.id]?.status;
-                if (auditStatus === "blocked" && !allowDangerOverride) {
+              const availToken = heldPos?.amount ?? 0;
+              const unitPx = resolveSpotPriceUsd(
+                heldPos?.mint ?? sellInputMint,
+                sellSym,
+                heldPos
+              );
+              const rawStepTokenQty =
+                typeof live.tokenAmountUi === "number" &&
+                Number.isFinite(live.tokenAmountUi) &&
+                live.tokenAmountUi > 0
+                  ? live.tokenAmountUi
+                  : typeof step.tokenAmountUi === "number" &&
+                      Number.isFinite(step.tokenAmountUi) &&
+                      step.tokenAmountUi > 0
+                    ? step.tokenAmountUi
+                    : tokenQty !== null && tokenQty > 0
+                      ? tokenQty
+                      : null;
+              const simInQty =
+                typeof res?.inAmountUi === "number" &&
+                Number.isFinite(res.inAmountUi) &&
+                res.inAmountUi > 0
+                  ? res.inAmountUi
+                  : null;
+              const requiredToken =
+                rawStepTokenQty ??
+                simInQty ??
+                (live.amountUsd > 0 && unitPx > 0 ? live.amountUsd / unitPx : 0);
+
+              if (
+                !heldPos ||
+                availToken <= PAPER_DUST_EPSILON ||
+                (requiredToken > PAPER_DUST_EPSILON &&
+                  availToken < requiredToken * (1 - DEMO_BALANCE_TOLERANCE))
+              ) {
+                const missingToken = Math.max(0, requiredToken - availToken);
+                if (missingToken > PAPER_DUST_EPSILON) {
                   return t(
-                    `Bước ${upstreamAuditIdx + 1} đã chặn an toàn — hãy mở khóa trước`,
-                    `Step ${upstreamAuditIdx + 1} safety blocked — unlock first`
+                    `Thiếu ${formatAdaptiveQty(missingToken)} ${sellSym} trong Ví Demo`,
+                    `Need ${formatAdaptiveQty(missingToken)} more ${sellSym} in Demo Wallet`
                   );
                 }
-                if (auditStatus !== "executed") {
-                  return upstreamAuditIdx === 0
-                    ? t(
-                        "Hoàn tất Bước 1 (Kiểm tra an toàn) trước",
-                        "Complete Step 1 (Safety Audit) first"
-                      )
-                    : t(
-                        `Hoàn tất Bước ${upstreamAuditIdx + 1} (Kiểm tra an toàn) trước`,
-                        `Complete Step ${upstreamAuditIdx + 1} (Safety Audit) first`
-                      );
-                }
-              }
-            }
-
-            // 2. Explicit dependsOnStepId not yet executed (skip false locks on independent wallet branches)
-            if (
-              upstreamStepIdx >= 0 &&
-              upstreamEntry &&
-              !upstreamIsIndependentWalletBranch &&
-              stepStates[upstreamEntry.step.id]?.status !== "executed"
-            ) {
-              return t(
-                `Hoàn tất Bước ${upstreamStepIdx + 1} trước`,
-                `Complete Step ${upstreamStepIdx + 1} first`
-              );
-            }
-
-            // 3. Any active step with feedsLpStepId === step.id not yet executed
-            const pendingPrepIdx = resolvedSteps.findIndex(
-              (e) =>
-                e.step.feedsLpStepId === step.id &&
-                stepStates[e.step.id]?.status !== "executed"
-            );
-            if (pendingPrepIdx >= 0) {
-              return t(
-                `Hoàn tất Bước ${pendingPrepIdx + 1} trước`,
-                `Complete Step ${pendingPrepIdx + 1} first`
-              );
-            }
-
-            // 4. fundedByPriorSell and no prior sell is executed
-            if (step.fundedByPriorSell) {
-              const priorSells = resolvedSteps
-                .map((e, idx) => ({ e, idx }))
-                .filter(
-                  ({ e, idx }) => idx < stepIdx && e.step.actionKind === "sell"
-                );
-              if (
-                priorSells.length > 0 &&
-                !priorSells.some(
-                  ({ e }) => stepStates[e.step.id]?.status === "executed"
-                )
-              ) {
-                return t(
-                  `Hoàn tất Bước ${priorSells[0].idx + 1} trước`,
-                  `Complete Step ${priorSells[0].idx + 1} first`
-                );
-              }
-            }
-
-            // 5. Borrow-funded step while Kamino borrow step is not yet executed
-            if (isBorrowFundedStep) {
-              const borrowIdx = resolvedSteps.findIndex((e) =>
-                isKaminoBorrowAction(e.step)
-              );
-              if (
-                borrowIdx >= 0 &&
-                borrowIdx !== stepIdx &&
-                stepStates[resolvedSteps[borrowIdx].step.id]?.status !== "executed"
-              ) {
-                return t(
-                  `Hoàn tất Bước ${borrowIdx + 1} trước`,
-                  `Complete Step ${borrowIdx + 1} first`
-                );
-              }
-            }
-
-            // 6. Demo mode sell step when Demo wallet does not hold the token
-            if (isDemoMode && step.actionKind === "sell") {
-              const heldPos = step.inputMint
-                ? paperWallet.positions[step.inputMint]
-                : undefined;
-              if (!heldPos || heldPos.amount <= 1e-8) {
-                const priorBuyIdx = resolvedSteps.findIndex(
-                  (e, idx) =>
-                    idx < stepIdx &&
-                    e.step.actionKind === "buy" &&
-                    e.step.outputMint === step.inputMint &&
-                    stepStates[e.step.id]?.status !== "executed"
-                );
-                if (priorBuyIdx >= 0) {
+                if (live.amountUsd >= 1) {
                   return t(
-                    `Hoàn tất Bước ${priorBuyIdx + 1} trước`,
-                    `Complete Step ${priorBuyIdx + 1} first`
+                    `Thiếu $${formatExactUsdc(live.amountUsd)} ${sellSym} trong Ví Demo`,
+                    `Need $${formatExactUsdc(live.amountUsd)} more ${sellSym} in Demo Wallet`
                   );
                 }
                 return t(
-                  `Chưa có ${step.inputSymbol} trong Ví Demo`,
-                  `No ${step.inputSymbol} held in Demo wallet`
+                  `Chưa có ${sellSym} trong Ví Demo`,
+                  `No ${sellSym} held in Demo Wallet`
+                );
+              }
+              return null;
+            }
+            if (isKaminoBorrowStep) {
+              const collatSymClean = cleanLpBaseSymbol(collateralSym, "jitoSOL");
+              const reqCollatUsd =
+                collateralUsd ?? (live.amountUsd > 0 ? live.amountUsd * 2 : 0);
+              if (step.inputMint === USDC_MINT || isStableSymbol(collatSymClean)) {
+                if (reqCollatUsd > cleanAvailableDemoUsdc * (1 + DEMO_BALANCE_TOLERANCE) + 0.01) {
+                  const missingUsd = computeUsdcShortfall(reqCollatUsd, cleanAvailableDemoUsdc);
+                  return t(
+                    `Thiếu $${formatExactUsdc(missingUsd)} USDC trong Ví Demo`,
+                    `Need $${formatExactUsdc(missingUsd)} more USDC in Demo wallet`
+                  );
+                }
+                return null;
+              }
+              const collatMint =
+                step.inputMint && step.inputMint !== USDC_MINT
+                  ? step.inputMint
+                  : collatSymClean.toUpperCase() === "JITOSOL"
+                    ? JITOSOL_SOLANA_MINT
+                    : collatSymClean.toUpperCase() === "SOL" ||
+                        collatSymClean.toUpperCase() === "WSOL"
+                      ? SOL_MINT
+                      : "";
+              const heldPos = findDemoSpotPosition(paperWallet, collatMint, collatSymClean);
+              const heldQty = heldPos?.amount ?? 0;
+              const unitPx = resolveSpotPriceUsd(
+                heldPos?.mint ?? collatMint,
+                collatSymClean,
+                heldPos
+              );
+              const tokenUnitMatches =
+                Boolean(step.tokenAmountUnit) &&
+                cleanLpBaseSymbol(step.tokenAmountUnit, "").toUpperCase() ===
+                  collatSymClean.toUpperCase();
+              const reqQty =
+                tokenQty !== null && tokenQty > 0 && tokenUnitMatches
+                  ? tokenQty
+                  : reqCollatUsd > 0 && unitPx > 0
+                    ? reqCollatUsd / unitPx
+                    : tokenQty ?? 0;
+              const heldUsd = roundToCents(heldQty * unitPx);
+              const enoughByQty =
+                reqQty > PAPER_DUST_EPSILON
+                  ? heldQty >= reqQty * (1 - DEMO_BALANCE_TOLERANCE)
+                  : heldQty > PAPER_DUST_EPSILON;
+              const enoughByUsd =
+                reqCollatUsd > 0.01 && unitPx > 0
+                  ? heldUsd >= reqCollatUsd * (1 - DEMO_BALANCE_TOLERANCE)
+                  : false;
+              if (!heldPos || heldQty <= PAPER_DUST_EPSILON || (!enoughByQty && !enoughByUsd)) {
+                const missingQty = Math.max(0, reqQty - heldQty);
+                if (missingQty > PAPER_DUST_EPSILON) {
+                  return t(
+                    `Thiếu ${formatAdaptiveQty(missingQty)} ${collatSymClean} trong Ví Demo`,
+                    `Need ${formatAdaptiveQty(missingQty)} more ${collatSymClean} in Demo wallet`
+                  );
+                }
+                const missingUsd = computeUsdcShortfall(reqCollatUsd, heldUsd);
+                return t(
+                  `Thiếu $${formatExactUsdc(missingUsd)} ${collatSymClean} trong Ví Demo`,
+                  `Need $${formatExactUsdc(missingUsd)} ${collatSymClean} in Demo wallet`
+                );
+              }
+              return null;
+            }
+
+            if (isKaminoSupplyStep) {
+              if (step.inputMint === USDC_MINT || isStableSymbol(step.inputSymbol)) {
+                if (live.amountUsd > cleanAvailableDemoUsdc + 0.01) {
+                  const missingUsd = computeUsdcShortfall(
+                    live.amountUsd,
+                    cleanAvailableDemoUsdc
+                  );
+                  return t(
+                    `Thiếu $${formatExactUsdc(missingUsd)} USDC trong Ví Demo`,
+                    `Need $${formatExactUsdc(missingUsd)} more USDC in Demo wallet`
+                  );
+                }
+                return null;
+              }
+              const supSym = cleanLpBaseSymbol(step.inputSymbol, "SOL");
+              const heldPos = findDemoSpotPosition(paperWallet, step.inputMint, supSym);
+              const heldQty = heldPos?.amount ?? 0;
+              const unitPx = resolveSpotPriceUsd(
+                heldPos?.mint ?? step.inputMint,
+                supSym,
+                heldPos
+              );
+              const reqQty =
+                tokenQty !== null && tokenQty > 0
+                  ? tokenQty
+                  : unitPx > 0
+                    ? live.amountUsd / unitPx
+                    : 0;
+              if (
+                !heldPos ||
+                heldQty <= PAPER_DUST_EPSILON ||
+                (reqQty > PAPER_DUST_EPSILON &&
+                  heldQty < reqQty * (1 - DEMO_BALANCE_TOLERANCE))
+              ) {
+                const missingQty = Math.max(0, reqQty - heldQty);
+                return t(
+                  `Thiếu ${formatAdaptiveQty(missingQty)} ${supSym} trong Ví Demo`,
+                  `Need ${formatAdaptiveQty(missingQty)} more ${supSym} in Demo wallet`
+                );
+              }
+              return null;
+            }
+
+            if (isLpStep && live.amountUsd >= 1) {
+              const lpBaseMintUi = lpUsesUpstreamJitoLst
+                ? upstreamEntry!.step.outputMint || JITOSOL_SOLANA_MINT
+                : prepEntryForLp?.step.outputMint &&
+                    prepEntryForLp.step.outputMint !== USDC_MINT
+                  ? prepEntryForLp.step.outputMint
+                  : step.outputMint && step.outputMint !== USDC_MINT
+                    ? step.outputMint
+                    : step.inputMint && step.inputMint !== USDC_MINT
+                      ? step.inputMint
+                      : config.baseMint || SOL_MINT;
+              const heldBasePos = findDemoSpotPosition(
+                paperWallet,
+                lpBaseMintUi,
+                lpPrimarySym
+              );
+              const heldBaseQty = heldBasePos?.amount ?? 0;
+              const basePriceUsd = resolveSpotPriceUsd(
+                heldBasePos?.mint ?? lpBaseMintUi,
+                lpPrimarySym,
+                heldBasePos
+              );
+              let reqBaseQty = res?.lpDepositSplit?.baseTokenAmount ?? 0;
+              let reqQuoteUsdc = res?.lpDepositSplit?.quoteUsdAmount ?? 0;
+              if (reqBaseQty <= PAPER_DUST_EPSILON && reqQuoteUsdc <= 0.01) {
+                const preview = computeClmmDepositPreview(
+                  live.amountUsd,
+                  basePriceUsd > 0 ? basePriceUsd : 1,
+                  live.rangePct ?? step.rangePct ?? 15,
+                  lpPrimarySym,
+                  {
+                    lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,
+                    upperRangePct: live.upperRangePct ?? step.upperRangePct,
+                  }
+                );
+                reqBaseQty = basePriceUsd > 0 ? preview.baseTokenAmount : 0;
+                reqQuoteUsdc = preview.quoteUsdAmount;
+              }
+              const baseShort =
+                reqBaseQty > PAPER_DUST_EPSILON &&
+                heldBaseQty < reqBaseQty * (1 - DEMO_BALANCE_TOLERANCE);
+              const quoteShort =
+                reqQuoteUsdc > 0.01 &&
+                cleanAvailableDemoUsdc < reqQuoteUsdc * (1 - DEMO_BALANCE_TOLERANCE);
+              if (baseShort && quoteShort) {
+                const missBase = Math.max(0, reqBaseQty - heldBaseQty);
+                const missUsdc = computeUsdcShortfall(reqQuoteUsdc, cleanAvailableDemoUsdc);
+                return t(
+                  `Thiếu ${formatAdaptiveQty(missBase)} ${lpPrimarySym} & $${formatExactUsdc(missUsdc)} ${lpSecondarySym} trong Ví Demo`,
+                  `Need ${formatAdaptiveQty(missBase)} ${lpPrimarySym} & $${formatExactUsdc(missUsdc)} ${lpSecondarySym} in Demo wallet`
+                );
+              }
+              if (baseShort) {
+                const missBase = Math.max(0, reqBaseQty - heldBaseQty);
+                return t(
+                  `Thiếu ${formatAdaptiveQty(missBase)} ${lpPrimarySym} trong Ví Demo`,
+                  `Need ${formatAdaptiveQty(missBase)} more ${lpPrimarySym} in Demo wallet`
+                );
+              }
+              if (quoteShort) {
+                const missUsdc = computeUsdcShortfall(reqQuoteUsdc, cleanAvailableDemoUsdc);
+                return t(
+                  `Thiếu $${formatExactUsdc(missUsdc)} ${lpSecondarySym} trong Ví Demo`,
+                  `Need $${formatExactUsdc(missUsdc)} more ${lpSecondarySym} in Demo wallet`
                 );
               }
             }
@@ -4274,8 +7003,14 @@ export function ExecutionPipelineRunner({
             return null;
           })();
 
+          const stepInsufficientBalance =
+            stepShortfallUsd > 0.01 ||
+            stepTokenInsufficient ||
+            Boolean(stepDefiDemoShortfallReason);
+
           const stepShortfallReason = ((): string | null => {
             if (stepLockReason || !stepInsufficientBalance) return null;
+            if (stepDefiDemoShortfallReason) return stepDefiDemoShortfallReason;
             if (stepTokenInsufficient && stepTokenShortfall) {
               const missingQty = Math.max(
                 0,
@@ -4298,8 +7033,17 @@ export function ExecutionPipelineRunner({
 
           const amtRoundedStr = amtDisplay.usdRoundedStr;
           const stepExecButtonLabel = (() => {
+            if (isSubmittedPending) {
+              return t("Chờ xác nhận", "Pending Finality");
+            }
             if (amtDisplay.isZero) {
               return t("Bỏ qua ($0)", "Skip ($0)");
+            }
+            if (isExternalManualStep) {
+              return t(
+                `Mở ${externalProtocolBadge ?? "dApp"}`,
+                `Open ${externalProtocolBadge ?? "dApp"}`
+              );
             }
             if (isReserveStep) {
               return state.status === "executed"
@@ -4390,6 +7134,7 @@ export function ExecutionPipelineRunner({
           const hasTechnicalDetails = Boolean(
             res &&
               !isReserveStep &&
+              !isExternalManualStep &&
               (res.slot !== null ||
                 res.unitsConsumed !== null ||
                 res.verifiedProgramId ||
@@ -4467,25 +7212,29 @@ export function ExecutionPipelineRunner({
           const nodeBadgeClass =
             state.status === "executed"
               ? "border-up/45 bg-up/10 text-up"
-              : state.status === "blocked" || state.status === "error"
-                ? "border-down/50 bg-down/12 text-down"
-                : isRunning
-                  ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b]"
-                  : isActiveNext && !effectiveLockReason
+              : isSubmittedPending
+                ? "border-amber-400/55 bg-amber-500/15 text-amber-300"
+                : state.status === "blocked" || state.status === "error"
+                  ? "border-down/50 bg-down/12 text-down"
+                  : isRunning
                     ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b]"
-                    : isActiveNext && stepShortfallReason
-                      ? "border-amber-400/50 bg-amber-400/10 text-amber-300"
-                      : "border-border bg-surface-2 text-zinc-500";
+                    : isActiveNext && !effectiveLockReason
+                      ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b]"
+                      : isActiveNext && stepShortfallReason
+                        ? "border-amber-400/50 bg-amber-400/10 text-amber-300"
+                        : "border-border bg-surface-2 text-zinc-500";
 
           // Executed card: clean neutral obsidian (NO green border/background wash!)
           const cardSurfaceClass =
             state.status === "executed"
               ? "border-border bg-surface-0/60"
-              : state.status === "blocked"
-                ? "border-down/35 bg-down/[0.04]"
-                : isActiveNext && !effectiveLockReason
-                  ? "border-zinc-500/70 bg-surface-0"
-                  : "border-border bg-surface-0/70 hover:border-zinc-700";
+              : isSubmittedPending
+                ? "border-amber-400/40 bg-amber-500/[0.04]"
+                : state.status === "blocked"
+                  ? "border-down/35 bg-down/[0.04]"
+                  : isActiveNext && !effectiveLockReason
+                    ? "border-zinc-500/70 bg-surface-0"
+                    : "border-border bg-surface-0/70 hover:border-zinc-700";
 
           // Executed re-run button: quiet neutral outline (NO green border/tint!)
           const ctaButtonClass =
@@ -4513,11 +7262,19 @@ export function ExecutionPipelineRunner({
 
           const subtitleText = isVi ? step.subtitleVi : step.subtitleEn;
 
+          const safeStepDeepLinkUrl = safeExternalHttpUrl(
+            res?.deepLinkUrl || step.deepLinkUrl
+          );
+          const safeSolscanUrl = safeExternalHttpUrl(res?.solscanUrl);
           const showExternalLink =
-            isExternalRealStep &&
-            state.status === "executed" &&
-            !state.signError &&
-            !state.error;
+            (isExternalRealStep &&
+              Boolean(safeStepDeepLinkUrl) &&
+              state.status === "executed" &&
+              !state.signError &&
+              !state.error) ||
+            (isExternalManualStep &&
+              Boolean(safeStepDeepLinkUrl) &&
+              (state.status !== "idle" || Boolean(effectiveWarning)));
           const hasBannerAlertOrError = Boolean(
             state.signError || state.error || effectiveWarning
           );
@@ -4571,7 +7328,7 @@ export function ExecutionPipelineRunner({
                           {isVi ? step.titleVi : step.titleEn}
                         </h3>
                         <span className="text-xs font-normal text-zinc-500">
-                          · {PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}
+                          · {externalProtocolBadge ?? PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}
                         </span>
                       </div>
                       {subtitleText && (
@@ -4606,7 +7363,7 @@ export function ExecutionPipelineRunner({
                               {step.inputSymbol} → {kaminoSupplyTargetLabel}
                             </span>
                           </>
-                        ) : isKaminoBorrowStep &&
+                        ) : (isKaminoBorrowStep || isExternalManualStep) &&
                           collateralUsd !== undefined &&
                           collateralUsd > 0 ? (
                           <>
@@ -4687,6 +7444,7 @@ export function ExecutionPipelineRunner({
                         ) : res?.outAmountUi !== null &&
                           res?.outAmountUi !== undefined &&
                           !isReserveStep &&
+                          !isExternalManualStep &&
                           !isLpStep ? (
                           <>
                             <span className="text-zinc-200">
@@ -4707,6 +7465,10 @@ export function ExecutionPipelineRunner({
                               </span>
                             )}
                           </>
+                        ) : isExternalManualStep ? (
+                          <span className="font-sans text-amber-300/90">
+                            {t("Thực thi thủ công ngoài app", "Manual external dApp")}
+                          </span>
                         ) : isReserveStep ? (
                           <span className="font-sans text-zinc-400">
                             {t("Giữ tiền mặt · 0% trượt giá", "Cash reserve · 0% slippage")}
@@ -4725,17 +7487,23 @@ export function ExecutionPipelineRunner({
                         disabled={
                           isRunning ||
                           runAllBusy ||
+                          isSubmittedPending ||
                           stepInsufficientBalance ||
                           Boolean(stepLockReason)
                         }
                         title={
-                          stepLockReason ??
-                          (stepShortfallReason
+                          isSubmittedPending
                             ? t(
-                                `${stepShortfallReason} — hãy bấm Nạp lên ở thanh cảnh báo phía trên`,
-                                `${stepShortfallReason} — top up using the banner above`
+                                "Giao dịch đã gửi lên Mainnet — bấm Kiểm tra xác nhận hoặc xem Solscan trước khi ký lại",
+                                "TX already broadcast to Mainnet — click Check finality or verify on Solscan before signing again"
                               )
-                            : undefined)
+                            : stepLockReason ??
+                              (stepShortfallReason
+                                ? t(
+                                    `${stepShortfallReason} — hãy bấm Nạp lên ở thanh cảnh báo phía trên`,
+                                    `${stepShortfallReason} — top up using the banner above`
+                                  )
+                                : undefined)
                         }
                         onClick={() => {
                           if (
@@ -4756,6 +7524,11 @@ export function ExecutionPipelineRunner({
                           <>
                             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                             <span>{t("Đang chạy...", "Running...")}</span>
+                          </>
+                        ) : isSubmittedPending ? (
+                          <>
+                            <Clock className="h-3 w-3" aria-hidden="true" />
+                            <span>{stepExecButtonLabel}</span>
                           </>
                         ) : effectiveLockReason ? (
                           <>
@@ -4845,22 +7618,24 @@ export function ExecutionPipelineRunner({
                                   <span>{t("Đẩy sang Swap", "Send to Swap")}</span>
                                 </button>
                               )}
-                            <a
-                              role="menuitem"
-                              href={res?.deepLinkUrl || step.deepLinkUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={() => setOpenMenuStepId(null)}
-                              className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] text-zinc-300 transition-colors hover:bg-surface-2 hover:text-white"
-                            >
-                              <span>
-                                {t(
-                                  `Mở ${res?.deepLinkLabel || step.deepLinkLabel}`,
-                                  `Open ${res?.deepLinkLabel || step.deepLinkLabel}`
-                                )}
-                              </span>
-                              <ExternalLink className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
-                            </a>
+                            {safeStepDeepLinkUrl && (
+                              <a
+                                role="menuitem"
+                                href={safeStepDeepLinkUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={() => setOpenMenuStepId(null)}
+                                className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] text-zinc-300 transition-colors hover:bg-surface-2 hover:text-white"
+                              >
+                                <span>
+                                  {t(
+                                    `Mở ${res?.deepLinkLabel || step.deepLinkLabel}`,
+                                    `Open ${res?.deepLinkLabel || step.deepLinkLabel}`
+                                  )}
+                                </span>
+                                <ExternalLink className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                              </a>
+                            )}
                           </div>
                         )}
                       </div>
@@ -5049,41 +7824,113 @@ export function ExecutionPipelineRunner({
                             </div>
                           )}
 
-                          {/* Verified Program / CPI Badges + Solscan Link */}
+                          {/* Verified Program / CPI Badges + Balance-Limited Indicator + Solscan Link */}
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-zinc-400">
                             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                              {res.verifiedProgramId && (
-                                <span
-                                  title={res.verifiedProgramId}
-                                  className="rounded-[3px] border border-up/30 bg-up/10 px-1.5 py-0.5 font-mono text-up"
-                                >
-                                  RPC:{" "}
-                                  {res.verifiedProgramName ||
-                                    PROTOCOL_DISPLAY_LABELS[res.protocol]}{" "}
-                                  ({shortenProgramId(res.verifiedProgramId)})
-                                </span>
-                              )}
-                              {res.programsInvoked.slice(0, 3).map((prog) => (
-                                <span
-                                  key={prog}
-                                  className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-zinc-300"
-                                >
-                                  CPI: {prog}
-                                </span>
-                              ))}
+                              {(() => {
+                                const isBpfSim =
+                                  res.verificationScope === "bpf-tx-simulation";
+                                const verifiedProgramLabel =
+                                  res.verifiedProgramName ||
+                                  PROTOCOL_DISPLAY_LABELS[res.protocol];
+                                const targetPid =
+                                  res.verifiedProgramId ??
+                                  (res.protocol !== "solana-audit" &&
+                                  res.protocol !== "reserve"
+                                    ? PROTOCOL_PROGRAM_IDS[res.protocol]?.programId
+                                    : null);
+                                const rawCpiItems = res.programsInvoked.map(
+                                  (prog, idx) => ({
+                                    prog,
+                                    pid: res.programIdsInvoked?.[idx],
+                                  })
+                                );
+                                // Put target program FIRST so it is never truncated!
+                                const orderedCpiItems = [...rawCpiItems].sort(
+                                  (a, b) => {
+                                    const aIsTarget = Boolean(
+                                      (targetPid && a.pid === targetPid) ||
+                                        a.prog === verifiedProgramLabel
+                                    );
+                                    const bIsTarget = Boolean(
+                                      (targetPid && b.pid === targetPid) ||
+                                        b.prog === verifiedProgramLabel
+                                    );
+                                    if (aIsTarget && !bIsTarget) return -1;
+                                    if (!aIsTarget && bIsTarget) return 1;
+                                    return 0;
+                                  }
+                                );
+                                // Avoid duplicating the green first CPI badge in the secondary grey pills
+                                const secondaryCpiItems =
+                                  isBpfSim && res.verifiedProgramId
+                                    ? orderedCpiItems
+                                        .filter(
+                                          (item) =>
+                                            item.pid !== res.verifiedProgramId &&
+                                            item.prog !== verifiedProgramLabel
+                                        )
+                                        .slice(0, 4)
+                                    : orderedCpiItems.slice(0, 4);
+                                const showBalanceLimitedNote =
+                                  isDemoMode &&
+                                  isPublicSignerBalanceLimitedSim(res);
+
+                                return (
+                                  <>
+                                    {res.verifiedProgramId && (
+                                      <span
+                                        title={res.verifiedProgramId}
+                                        data-program-id={res.verifiedProgramId}
+                                        className="rounded-[3px] border border-up/30 bg-up/10 px-1.5 py-0.5 font-mono text-up"
+                                      >
+                                        {isBpfSim ? "CPI" : "RPC"}:{" "}
+                                        {verifiedProgramLabel} (
+                                        {shortenProgramId(res.verifiedProgramId)})
+                                      </span>
+                                    )}
+                                    {secondaryCpiItems.map((item, idx) => (
+                                      <span
+                                        key={`${item.prog}-${item.pid ?? idx}`}
+                                        title={item.pid ?? item.prog}
+                                        data-program-id={item.pid ?? undefined}
+                                        className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-zinc-300"
+                                      >
+                                        CPI: {item.prog}
+                                        {item.pid
+                                          ? ` (${shortenProgramId(item.pid)})`
+                                          : ""}
+                                      </span>
+                                    ))}
+                                    {showBalanceLimitedNote && (
+                                      <span
+                                        data-testid={`exec-step-balance-limited-${displayNum}`}
+                                        className="rounded-[3px] border border-amber-400/35 bg-amber-400/10 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-200"
+                                      >
+                                        {t(
+                                          "CPI thật · Ví công khai không đủ số dư gốc",
+                                          "Real CPI · Public dry-run signer lacks source balance"
+                                        )}
+                                      </span>
+                                    )}
+                                  </>
+                                );
+                              })()}
                               <span className="font-mono text-zinc-500">
                                 {res.latencyMs.toLocaleString("en-US")} ms
                               </span>
                             </div>
-                            <a
-                              href={res.solscanUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
-                            >
-                              <span>Solscan</span>
-                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                            </a>
+                            {safeSolscanUrl && (
+                              <a
+                                href={safeSolscanUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                              >
+                                <span>Solscan</span>
+                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </a>
+                            )}
                           </div>
 
                           {/* BPF Execution Logs */}
@@ -5128,14 +7975,14 @@ export function ExecutionPipelineRunner({
                     </div>
                   )}
 
-                  {/* Actionable Error / Warning / Mainnet Tx Link Banner (zero redundant green slop on clean executed cards!) */}
+                  {/* Actionable Error / Warning / Pending Finality / Mainnet Tx Link Banner */}
                   {showExecutionBanner && (
                     <div
                       role={hasBannerAlertOrError ? "alert" : "status"}
                       className={`mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] ${
                         state.signError || state.status === "blocked"
                           ? "border-down/30 bg-down/10 text-red-200"
-                          : state.error || effectiveWarning
+                          : isSubmittedPending || state.error || effectiveWarning
                             ? "border-amber-400/30 bg-amber-400/10 text-amber-200"
                             : "border-border bg-surface-1/80 text-zinc-200"
                       }`}
@@ -5146,33 +7993,59 @@ export function ExecutionPipelineRunner({
                           effectiveWarning ??
                           (isVi ? state.executedSummaryVi : state.executedSummaryEn)}
                       </span>
-                      {state.txSignature && (
-                        <a
-                          href={`https://solscan.io/tx/${state.txSignature}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
-                        >
-                          Solscan <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                        </a>
-                      )}
-                      {showExternalLink && (
-                        <a
-                          href={res?.deepLinkUrl || step.deepLinkUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-testid={`exec-step-open-proto-${displayNum}`}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-border bg-surface-2 px-2 py-0.5 font-medium text-zinc-100 transition-colors hover:bg-surface-3"
-                        >
-                          <span>
-                            {t(
-                              `Mở ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
-                              `Open ${PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
-                            )}
-                          </span>
-                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                        </a>
-                      )}
+                      <div className="flex shrink-0 items-center gap-2">
+                        {isSubmittedPending && state.txSignature && (
+                          <button
+                            type="button"
+                            data-testid={`exec-recheck-confirm-${displayNum}`}
+                            disabled={Boolean(state.checkingConfirm)}
+                            onClick={() =>
+                              void recheckSubmittedStepConfirmation(
+                                step,
+                                live.amountUsd
+                              )
+                            }
+                            className="nodrag nopan inline-flex h-5 cursor-pointer items-center gap-1 rounded-[3px] border border-amber-400/40 bg-amber-500/15 px-1.5 font-sans text-[10.5px] font-medium text-amber-100 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`h-2.5 w-2.5 ${state.checkingConfirm ? "animate-spin" : ""}`}
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {state.checkingConfirm
+                                ? t("Đang kiểm tra...", "Checking...")
+                                : t("Kiểm tra xác nhận", "Check finality")}
+                            </span>
+                          </button>
+                        )}
+                        {state.txSignature && (
+                          <a
+                            href={`https://solscan.io/tx/${state.txSignature}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+                          >
+                            Solscan <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                        {showExternalLink && safeStepDeepLinkUrl && (
+                          <a
+                            href={safeStepDeepLinkUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid={`exec-step-open-proto-${displayNum}`}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-border bg-surface-2 px-2 py-0.5 font-medium text-zinc-100 transition-colors hover:bg-surface-3"
+                          >
+                            <span>
+                              {t(
+                                `Mở ${externalProtocolBadge ?? PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`,
+                                `Open ${externalProtocolBadge ?? PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}`
+                              )}
+                            </span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
                     </div>
                   )}
                 </section>
@@ -5199,7 +8072,13 @@ export function ExecutionPipelineRunner({
                   <span
                     className={`relative z-10 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-semibold transition-all ${nodeBadgeClass}`}
                   >
-                    {state.status === "executed" ? "✓" : displayNum}
+                    {state.status === "executed" ? (
+                      "✓"
+                    ) : isSubmittedPending ? (
+                      <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      displayNum
+                    )}
                   </span>
                   {!isLastStep && (
                     <div

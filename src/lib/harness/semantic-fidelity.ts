@@ -107,6 +107,8 @@ const PROTOCOL_NORMALIZE_MAP: Record<string, string> = {
   jitosol: "jito",
   marinade: "marinade",
   msol: "marinade",
+  blazestake: "blazestake",
+  bsol: "blazestake",
   kamino: "kamino",
   marginfi: "marginfi",
   drift: "drift",
@@ -121,6 +123,7 @@ const PROTOCOL_NORMALIZE_MAP: Record<string, string> = {
 const PROTOCOL_TEXT_PATTERNS: Record<string, RegExp> = {
   jito: /\bjito(?:sol)?\b/i,
   marinade: /\b(?:marinade|msol)\b/i,
+  blazestake: /\b(?:blazestake|bsol)\b/i,
   kamino: /\bkamino\b/i,
   marginfi: /\bmarginfi\b/i,
   drift: /\bdrift\b/i,
@@ -355,7 +358,22 @@ function stepMatchesProtocol(
   const re = PROTOCOL_TEXT_PATTERNS[proto];
   const stepText = `${step.title} ${step.subtitle ?? ""}`;
   if (proto === "marinade") {
-    return step.action === "stake" && Boolean(re?.test(`${stepText} ${step.outputSymbol}`));
+    const isStakeToMsol =
+      step.action === "stake" && Boolean(re?.test(`${stepText} ${step.outputSymbol}`));
+    const isJupiterMsolSwap =
+      stepProto === "jupiter" &&
+      step.action === "swap" &&
+      /\bmsol\b/i.test(step.outputSymbol);
+    return isStakeToMsol || isJupiterMsolSwap;
+  }
+  if (proto === "blazestake") {
+    const isStakeToBsol =
+      step.action === "stake" && Boolean(re?.test(`${stepText} ${step.outputSymbol}`));
+    const isJupiterBsolSwap =
+      stepProto === "jupiter" &&
+      step.action === "swap" &&
+      /\bbsol\b/i.test(step.outputSymbol);
+    return isStakeToBsol || isJupiterBsolSwap;
   }
   if (proto === "marginfi" || proto === "drift") {
     return step.action === "borrow" && Boolean(re?.test(stepText));

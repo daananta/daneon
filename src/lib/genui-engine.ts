@@ -19,6 +19,7 @@ export interface FormulaEvalResult {
   value: number;
   ok: boolean;
   error?: string;
+  domainWarnings?: string[];
 }
 
 const MAX_TOKENS = 300;
@@ -178,10 +179,16 @@ class Parser {
   }
 }
 
-function evalAst(n: Ast, scope: Record<string, number>, strict = false): number {
+function evalAst(
+  n: Ast,
+  scope: Record<string, number>,
+  strict = false,
+  warnings?: Set<string>,
+): number {
   const checked = (val: number, opLabel: string): number => {
     if (!Number.isFinite(val)) {
       if (strict) throw new Error(`Non-finite result in ${opLabel}`);
+      warnings?.add(`Non-finite result in ${opLabel}`);
       return 0;
     }
     return Object.is(val, -0) ? 0 : val;
@@ -192,15 +199,15 @@ function evalAst(n: Ast, scope: Record<string, number>, strict = false): number 
     return checked(scope[n.name], n.name);
   }
   if (n.k === "un") {
-    const v = evalAst(n.a, scope, strict);
+    const v = evalAst(n.a, scope, strict, warnings);
     return n.op === "-" ? checked(-v, "unary-") : n.op === "+" ? v : v === 0 ? 1 : 0;
   }
-  if (n.k === "ter") return evalAst(n.c, scope, strict) !== 0 ? evalAst(n.a, scope, strict) : evalAst(n.b, scope, strict);
+  if (n.k === "ter") return evalAst(n.c, scope, strict, warnings) !== 0 ? evalAst(n.a, scope, strict, warnings) : evalAst(n.b, scope, strict, warnings);
   if (n.k === "bin") {
-    if (n.op === "&&") return evalAst(n.l, scope, strict) !== 0 && evalAst(n.r, scope, strict) !== 0 ? 1 : 0;
-    if (n.op === "||") return evalAst(n.l, scope, strict) !== 0 || evalAst(n.r, scope, strict) !== 0 ? 1 : 0;
-    const l = evalAst(n.l, scope, strict);
-    const r = evalAst(n.r, scope, strict);
+    if (n.op === "&&") return evalAst(n.l, scope, strict, warnings) !== 0 && evalAst(n.r, scope, strict, warnings) !== 0 ? 1 : 0;
+    if (n.op === "||") return evalAst(n.l, scope, strict, warnings) !== 0 || evalAst(n.r, scope, strict, warnings) !== 0 ? 1 : 0;
+    const l = evalAst(n.l, scope, strict, warnings);
+    const r = evalAst(n.r, scope, strict, warnings);
     switch (n.op) {
       case "+": return checked(l + r, "+");
       case "-": return checked(l - r, "-");
@@ -208,12 +215,14 @@ function evalAst(n: Ast, scope: Record<string, number>, strict = false): number 
       case "/":
         if (r === 0) {
           if (strict) throw new Error("Division by zero");
+          warnings?.add("Division by zero");
           return 0;
         }
         return checked(l / r, "/");
       case "%":
         if (r === 0) {
           if (strict) throw new Error("Modulo by zero");
+          warnings?.add("Modulo by zero");
           return 0;
         }
         return checked(l % r, "%");
@@ -229,11 +238,11 @@ function evalAst(n: Ast, scope: Record<string, number>, strict = false): number 
   }
   if (n.fn === "if") {
     if (n.args.length < 2) throw new Error("if() requires at least 2 arguments");
-    return evalAst(n.args[0], scope, strict) !== 0
-      ? evalAst(n.args[1], scope, strict)
-      : n.args.length >= 3 ? evalAst(n.args[2], scope, strict) : 0;
+    return evalAst(n.args[0], scope, strict, warnings) !== 0
+      ? evalAst(n.args[1], scope, strict, warnings)
+      : n.args.length >= 3 ? evalAst(n.args[2], scope, strict, warnings) : 0;
   }
-  const a = n.args.map((x) => evalAst(x, scope, strict));
+  const a = n.args.map((x) => evalAst(x, scope, strict, warnings));
   switch (n.fn) {
     case "min": if (!a.length) throw new Error("min() requires >=1 arg"); return checked(Math.min(...a), "min");
     case "max": if (!a.length) throw new Error("max() requires >=1 arg"); return checked(Math.max(...a), "max");
@@ -242,6 +251,7 @@ function evalAst(n: Ast, scope: Record<string, number>, strict = false): number 
       const arg = a[0] ?? 0;
       if (arg < 0) {
         if (strict) throw new Error(`sqrt() negative domain error (${arg})`);
+        warnings?.add("sqrt() negative domain error");
         return 0;
       }
       return arg === 0 ? 0 : checked(Math.sqrt(arg), "sqrt");
@@ -261,6 +271,7 @@ function evalAst(n: Ast, scope: Record<string, number>, strict = false): number 
       const arg = a[0] ?? 0;
       if (arg <= 0) {
         if (strict) throw new Error(`log() non-positive domain error (${arg})`);
+        warnings?.add("log() non-positive domain error");
         return 0;
       }
       return checked(Math.log(arg), "log");
@@ -311,13 +322,20 @@ export function evaluateSafeFormula(
   options?: { strict?: boolean },
 ): FormulaEvalResult {
   if (typeof expr !== "string") return { value: 0, ok: false, error: "Formula must be a string" };
+  if (expr.length > MAX_FORMULA_LEN * 2) {
+    return { value: 0, ok: false, error: `Exceeds max formula length (${MAX_FORMULA_LEN})` };
+  }
   const norm = normalizeExpr(expr);
   if (!norm) return { value: 0, ok: false, error: "Formula is empty" };
   const { ast, error } = parseFormula(norm);
   if (error || !ast) return { value: 0, ok: false, error: error ?? "Formula error" };
   const strict = Boolean(options?.strict);
+  const warnings = new Set<string>();
   try {
-    return { value: finite(evalAst(ast, scope, strict)), ok: true };
+    const val = finite(evalAst(ast, scope, strict, warnings));
+    return warnings.size > 0
+      ? { value: val, ok: true, domainWarnings: Array.from(warnings) }
+      : { value: val, ok: true };
   } catch (err) {
     return { value: 0, ok: false, error: err instanceof Error ? err.message : "Formula error" };
   }
@@ -477,6 +495,7 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("strategy-cards"),
     title: z.string().min(1).max(80),
+    crashShockPct: z.number().finite().min(-95).max(-1).optional(),
     options: z.array(z.object({
       id: z.string().min(1).max(32),
       tier: z.enum(["safe", "balanced", "yield"]),
@@ -577,6 +596,21 @@ export const GenUiExecutionStepSpecSchema = z.object({
   inputMint: z.string().max(64).optional(),
   outputMint: z.string().max(64).optional(),
   poolAddress: z.string().max(80).optional(),
+  deepLinkUrl: z
+    .string()
+    .max(240)
+    .refine(
+      (v) => {
+        try {
+          const parsed = new URL(v);
+          return parsed.protocol === "https:" || parsed.protocol === "http:";
+        } catch {
+          return false;
+        }
+      },
+      { message: "deepLinkUrl must use http(s)" },
+    )
+    .optional(),
   slippageBps: z.number().int().min(1).max(5000).optional(),
 });
 export type GenUiExecutionStepSpec = z.infer<
@@ -914,8 +948,20 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
         }];
       })
       .slice(0, 4);
+    const rawCrashShockPct =
+      typeof raw.crashShockPct === "number" &&
+      Number.isFinite(raw.crashShockPct) &&
+      raw.crashShockPct <= -1 &&
+      raw.crashShockPct >= -95
+        ? Math.round(raw.crashShockPct)
+        : undefined;
     return title && options.length >= 2
-      ? { type: "strategy-cards", title: title.slice(0, 80), options }
+      ? {
+          type: "strategy-cards",
+          title: title.slice(0, 80),
+          ...(rawCrashShockPct !== undefined ? { crashShockPct: rawCrashShockPct } : {}),
+          options,
+        }
       : null;
   }
   if (type === "holdings-audit" && Array.isArray(raw.items)) {
@@ -1025,6 +1071,9 @@ const EXEC_PROTOCOL_ALIASES: Record<string, GenUiExecutionStepProtocol> = {
   kamino: "kamino",
   jito: "jito",
   jitosol: "jito",
+  marginfi: "reserve",
+  mrgn: "reserve",
+  drift: "reserve",
   reserve: "reserve",
   cash: "reserve",
   usdc: "reserve",
@@ -1087,6 +1136,9 @@ function normalizeExecutionStep(
   if (!amountFormula || !title) return null;
 
   const rawProto = str(raw.protocol, "jupiter").toLowerCase();
+  const isExternalMarginfi =
+    rawProto.includes("marginfi") || rawProto.includes("mrgn");
+  const isExternalDrift = rawProto.includes("drift");
   const protocol: GenUiExecutionStepProtocol =
     EXEC_PROTOCOL_ALIASES[rawProto] ??
     (rawProto.includes("orca")
@@ -1099,7 +1151,10 @@ function normalizeExecutionStep(
             ? "kamino"
             : rawProto.includes("jito")
               ? "jito"
-              : rawProto.includes("reserve") || rawProto.includes("hold")
+              : isExternalMarginfi ||
+                  isExternalDrift ||
+                  rawProto.includes("reserve") ||
+                  rawProto.includes("hold")
                 ? "reserve"
                 : "jupiter");
 
@@ -1124,7 +1179,9 @@ function normalizeExecutionStep(
         : protocol === "jito"
           ? "stake"
           : protocol === "reserve"
-            ? "hold"
+            ? isExternalMarginfi || isExternalDrift || hasBorrowOrCollateralCue
+              ? "borrow"
+              : "hold"
             : "swap";
 
   let action: GenUiExecutionStepAction =
@@ -1231,6 +1288,26 @@ function normalizeExecutionStep(
     str(raw.secondaryInputSymbol).slice(0, 20) || undefined;
   const secondaryInputMint =
     str(raw.secondaryInputMint).slice(0, 64) || undefined;
+  const rawDeepLinkUrl = str(raw.deepLinkUrl).slice(0, 240);
+  const deepLinkUrl = (() => {
+    const candidate =
+      rawDeepLinkUrl ||
+      (isExternalMarginfi
+        ? "https://app.marginfi.com"
+        : isExternalDrift
+          ? "https://app.drift.trade"
+          : "");
+    if (!candidate) return undefined;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return candidate;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  })();
   const slippageRaw = optNum(raw.slippageBps);
   const slippageBps =
     slippageRaw !== undefined
@@ -1262,6 +1339,7 @@ function normalizeExecutionStep(
     ...(str(raw.inputMint) ? { inputMint: str(raw.inputMint).slice(0, 64) } : {}),
     ...(str(raw.outputMint) ? { outputMint: str(raw.outputMint).slice(0, 64) } : {}),
     ...(str(raw.poolAddress) ? { poolAddress: str(raw.poolAddress).slice(0, 80) } : {}),
+    ...(deepLinkUrl ? { deepLinkUrl } : {}),
     ...(slippageBps !== undefined ? { slippageBps } : {}),
   };
 }
@@ -1501,6 +1579,7 @@ export interface EvaluatedStrategyCardOption {
 export interface EvaluatedStrategyCardsWidget {
   type: "strategy-cards";
   title: string;
+  crashShockPct?: number;
   options: EvaluatedStrategyCardOption[];
 }
 export interface EvaluatedHoldingsAuditWidget {
@@ -1550,6 +1629,7 @@ export interface EvaluatedExecutionStep {
   inputMint?: string;
   outputMint?: string;
   poolAddress?: string;
+  deepLinkUrl?: string;
   slippageBps?: number;
 }
 
@@ -1563,6 +1643,7 @@ export interface EvaluatedGenUiApp {
   primaryPill: { label: string; value: string; tone: GenUiTone } | null;
   activeDangerCount: number;
   formulaErrors: string[];
+  domainWarnings: string[];
 }
 
 function resolveTone(val: number, fmt: GenUiValueFormat, posWhen?: "gt0" | "lt0" | "neutral", toneVal?: number): GenUiTone {
@@ -1578,6 +1659,7 @@ function runComputed(
   list: GenUiComputedVar[] | undefined,
   errs: Set<string>,
   skipKey?: string,
+  domainWarns?: Set<string>,
 ) {
   const scope: Record<string, number> = { ...base };
   const computed: Record<string, number> = {};
@@ -1588,6 +1670,11 @@ function runComputed(
     }
     const r = evaluateSafeFormula(c.formula, scope);
     if (!r.ok && r.error) errs.add(`computed.${c.key}: ${r.error}`);
+    if (domainWarns && r.domainWarnings?.length) {
+      for (const w of r.domainWarnings) {
+        if (domainWarns.size < 8) domainWarns.add(`computed.${c.key}: ${w}`);
+      }
+    }
     scope[c.key] = r.value;
     computed[c.key] = r.value;
   }
@@ -1607,12 +1694,18 @@ export function evaluateGenUiApp(
   }
   const baseScope: Record<string, number> = { ...marketCtx, ...values };
   const errs = new Set<string>();
+  const domainWarns = new Set<string>();
   const ev = (tag: string, expr: string, sc: Record<string, number>): number => {
     const r = evaluateSafeFormula(expr, sc);
     if (!r.ok && r.error) errs.add(`${tag}: ${r.error}`);
+    if (r.domainWarnings?.length) {
+      for (const w of r.domainWarnings) {
+        if (domainWarns.size < 8) domainWarns.add(`${tag}: ${w}`);
+      }
+    }
     return r.value;
   };
-  const { scope, computed } = runComputed(baseScope, spec.computed, errs);
+  const { scope, computed } = runComputed(baseScope, spec.computed, errs, undefined, domainWarns);
   const widgets: EvaluatedGenUiWidget[] = [];
   const allKpis: EvaluatedKpiItem[] = [];
   let activeDangerCount = 0;
@@ -1787,7 +1880,24 @@ export function evaluateGenUiApp(
           targetPoolAddress: o.targetPoolAddress,
         };
       });
-      widgets.push({ type: "strategy-cards", title: w.title, options });
+      const rawShockPct =
+        typeof w.crashShockPct === "number" && Number.isFinite(w.crashShockPct)
+          ? w.crashShockPct
+          : typeof scope.shockPct === "number" &&
+              Number.isFinite(scope.shockPct) &&
+              scope.shockPct < 0
+            ? scope.shockPct
+            : undefined;
+      const crashShockPct =
+        rawShockPct !== undefined
+          ? -Math.round(Math.min(95, Math.max(1, Math.abs(rawShockPct))))
+          : undefined;
+      widgets.push({
+        type: "strategy-cards",
+        title: w.title,
+        ...(crashShockPct !== undefined ? { crashShockPct } : {}),
+        options,
+      });
     } else if (w.type === "holdings-audit") {
       widgets.push({
         type: "holdings-audit",
@@ -1854,6 +1964,7 @@ export function evaluateGenUiApp(
         ...(step.inputMint ? { inputMint: step.inputMint } : {}),
         ...(step.outputMint ? { outputMint: step.outputMint } : {}),
         ...(step.poolAddress ? { poolAddress: step.poolAddress } : {}),
+        ...(step.deepLinkUrl ? { deepLinkUrl: step.deepLinkUrl } : {}),
         ...(step.slippageBps !== undefined ? { slippageBps: step.slippageBps } : {}),
       };
     },
@@ -1866,7 +1977,18 @@ export function evaluateGenUiApp(
       ? { label: summaryKpis[0].label, value: summaryKpis[0].formatted, tone: summaryKpis[0].tone }
       : null;
 
-  return { values, scope, computed, widgets, executionSteps, summaryKpis, primaryPill, activeDangerCount, formulaErrors: Array.from(errs) };
+  return {
+    values,
+    scope,
+    computed,
+    widgets,
+    executionSteps,
+    summaryKpis,
+    primaryPill,
+    activeDangerCount,
+    formulaErrors: Array.from(errs),
+    domainWarnings: Array.from(domainWarns),
+  };
 }
 
 // 4. Built-in Fallback Micro-App Specs

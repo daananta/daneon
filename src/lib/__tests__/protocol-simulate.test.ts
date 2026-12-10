@@ -327,50 +327,11 @@ describe("POST /api/protocol-simulate invalid input guards (zero network)", () =
     }
   });
 
-  it("never injects unexecuted protocol names into programsInvoked across orca/raydium/meteora/kamino/jito and reports honest verifiedAccounts", async () => {
+  it("refuses symbolic getAccountInfo-only success across orca/raydium/meteora/kamino/jito when real protocol TX cannot be built or target CPI is not invoked", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
-      .mockImplementation(async (input, init) => {
-        const url = typeof input === "string" ? input : input.toString();
-        if (url.includes("/swap/v1/quote")) {
-          return new Response(
-            JSON.stringify({
-              outAmount: "5000000000",
-              priceImpactPct: "0.0012",
-              routePlan: [{ swapInfo: { label: "Jupiter Direct" } }],
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        if (url.includes("/swap/v1/swap")) {
-          return new Response(
-            JSON.stringify({ swapTransaction: "AQAAAA==" }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        const bodyText = typeof init?.body === "string" ? init.body : "";
-        if (bodyText.includes("simulateTransaction")) {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: 1,
-              result: {
-                context: { slot: 480_100_000 },
-                value: {
-                  err: null,
-                  unitsConsumed: 120_000,
-                  logs: [
-                    "Program ComputeBudget111111111111111111111111111111 invoke [1]",
-                    "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 invoke [1]",
-                    "Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 success",
-                  ],
-                },
-              },
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        // getAccountInfo (executable program + pool account)
+      .mockImplementation(async () => {
+        // Stub RPC returning empty/invalid account data so real SDK TX builders cannot construct valid instructions
         return new Response(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -412,13 +373,13 @@ describe("POST /api/protocol-simulate invalid input guards (zero network)", () =
         const res = await POST(req);
         const json = await res.json();
         expect(res.status, `protocol ${tc.protocol}`).toBe(200);
-        expect(json.ok).toBe(true);
-        // Must ONLY contain programs actually invoked in simulateTransaction BPF logs!
-        expect(json.programsInvoked).toContain("Jupiter v6");
+        // Zero-symbolic invariant: MUST fail honestly (ok: false) instead of faking success via getAccountInfo!
+        expect(json.ok, `protocol ${tc.protocol} must fail honestly`).toBe(false);
+        expect(json.verificationScope).toBe("bpf-tx-simulation");
         expect(json.programsInvoked).not.toContain(tc.forbidden);
-        expect(Array.isArray(json.verifiedAccounts)).toBe(true);
-        expect(json.verifiedAccounts.length).toBeGreaterThanOrEqual(1);
-        expect(json.verificationScope).toBe("account-verify-plus-swap-sim");
+        expect(json.programIdsInvoked ?? []).not.toContain(
+          PROTOCOL_PROGRAM_IDS[tc.protocol].programId
+        );
       }
     } finally {
       fetchSpy.mockRestore();

@@ -387,6 +387,21 @@ function SpikeCandlestickChart({
   );
 }
 
+function safeExternalHttpUrl(raw?: string | null): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return trimmed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function TimelineCard({
   ev,
   highlighted,
@@ -400,6 +415,7 @@ function TimelineCard({
   const isSpikeEvent = ev.kind === "spike" && ev.spikeId !== undefined;
   const displayTitle = locale === "en" && ev.titleEn ? ev.titleEn : ev.title;
   const displayDetail = locale === "en" && ev.detailEn ? ev.detailEn : ev.detail;
+  const safeHref = safeExternalHttpUrl(ev.href);
   const sentimentLabel =
     ev.sentiment === "bullish"
       ? "text-up"
@@ -438,9 +454,9 @@ function TimelineCard({
               ? formatShortTime(ev.timestamp, locale)
               : t("Trực tiếp", "Live")}
           </span>
-          {ev.href.startsWith("http") && (
+          {safeHref && (
             <a
-              href={ev.href}
+              href={safeHref}
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => e.stopPropagation()}
