@@ -914,3 +914,87 @@ progress.daneon-progress::-moz-progress-bar {
     box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.75);
   }
 }
+
+/* Matte Obsidian Sonner Toasts — 100% opaque surface, zero bleed, clean inside top-right close */
+[data-sonner-toaster] {
+  z-index: 140 !important;
+  --normal-bg: #181b20;
+  --normal-border: #2c303a;
+  --normal-text: #cfd2d8;
+}
+
+[data-sonner-toaster] [data-sonner-toast],
+[data-sonner-toast].daneon-toast {
+  background: #181b20 !important;
+  background-color: #181b20 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid #2c303a !important;
+  color: #cfd2d8 !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65) !important;
+  border-radius: 6px !important;
+  padding: 10px 34px 10px 12px !important;
+  gap: 8px !important;
+  align-items: center !important;
+  font-size: 12.5px !important;
+  line-height: 1.4 !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-mounted="true"] {
+  opacity: 1 !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="success"] {
+  border-left: 3px solid var(--up) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="success"] [data-icon] {
+  color: var(--up) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="warning"] {
+  border-left: 3px solid #f59e0b !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="warning"] [data-icon] {
+  color: #f59e0b !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="error"] {
+  border-left: 3px solid var(--down) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="error"] [data-icon] {
+  color: var(--down) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="info"] {
+  border-left: 3px solid var(--accent) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="info"] [data-icon] {
+  color: var(--accent) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-description] {
+  color: #9a9fa8 !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-close-button] {
+  left: auto !important;
+  right: 8px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  width: 20px !important;
+  height: 20px !important;
+  border: 1px solid transparent !important;
+  border-radius: 4px !important;
+  background: transparent !important;
+  color: #9a9fa8 !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-close-button]:hover {
+  background: #242830 !important;
+  border-color: #353a46 !important;
+  color: #e4e7ec !important;
+}

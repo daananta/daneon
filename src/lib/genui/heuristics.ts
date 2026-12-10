@@ -31,7 +31,14 @@ import {
   detectBespokeGenUiFallback,
   detectCustomCalcFromPrompt,
 } from "./presets";
-import { type AgentToolRunner, resolvePoolByAddress } from "./tools";
+import {
+  type AgentToolRunner,
+  buildSafePriceMap,
+  isCrossAssetGoldOrRwaQuotedPool,
+  isTrustedPoolForBaseSymbol,
+  resolvePoolByAddress,
+  selectBestPoolForSymbol,
+} from "./tools";
 import type {
   AgentGenUiResponse,
   ExtractedOverrides,
@@ -66,13 +73,23 @@ export async function runDataFirstLocalFallback(params: {
 }): Promise<AgentGenUiResponse> {
   const { prompt, currentGraph, activePoolAddress, runner, overrides } = params;
   const lower = prompt.toLowerCase();
-  const isVi = params.isVi ?? isVietnamesePrompt(prompt);
+  const isVi =
+    params.isVi ??
+    (params.intentCtx ? params.intentCtx.locale === "vi" : isVietnamesePrompt(prompt));
 
   const baseIntentCtx =
     params.intentCtx ??
     classifyPromptIntent(prompt, currentGraph, { locale: isVi ? "vi" : "en" });
-  const mentionedToken =
+  const rawMentionedToken =
     baseIntentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
+  const mentionedToken =
+    rawMentionedToken &&
+    /^(?:jitosol|msol|bsol)$/i.test(rawMentionedToken)
+      ? "SOL"
+      : (!rawMentionedToken || rawMentionedToken.toUpperCase() === "PAXG") &&
+          baseIntentCtx.flags.hasLiquidStaking
+        ? "SOL"
+        : rawMentionedToken;
   const currentRootAddress =
     activePoolAddress ||
     currentGraph.nodes.find((n) => n.poolAddress)?.poolAddress ||
@@ -96,7 +113,7 @@ export async function runDataFirstLocalFallback(params: {
     matchedExistingBoardPool =
       resolvedRoots.find(
         (p) =>
-          p !== null && p.baseSymbol.toUpperCase() === mentionedToken.toUpperCase()
+          p !== null && isTrustedPoolForBaseSymbol(p, mentionedToken)
       ) ?? null;
   }
 
@@ -120,27 +137,35 @@ export async function runDataFirstLocalFallback(params: {
   const rawBranchIntent =
     !isMultiCompare && (explicitForkIntent || /so sánh|\bcompare\b/i.test(lower));
 
-  // 1. Ensure live pool data is fetched first (and prefer primary mentionedToken over secondary hedge pools like PAXG)
+  // 1. Ensure live pool data is fetched first (strict base-symbol match & block cross-asset gold-quoted leaks like ORCA/XAUt0)
   if (
     mentionedToken &&
     runner.evidence.primaryPool &&
-    runner.evidence.primaryPool.baseSymbol.toUpperCase() !== mentionedToken.toUpperCase()
+    !isTrustedPoolForBaseSymbol(runner.evidence.primaryPool, mentionedToken)
   ) {
-    const cachedPrimary = runner.evidence.pools.find(
-      (p) => p.baseSymbol.toUpperCase() === mentionedToken.toUpperCase(),
-    );
+    const cachedPrimary = selectBestPoolForSymbol(runner.evidence.pools, mentionedToken);
     if (cachedPrimary) {
       runner.evidence.primaryPool = cachedPrimary;
-    } else if (isSwitchingToken || isEmptyOrNewAnalysis) {
+    } else if (
+      isSwitchingToken ||
+      isEmptyOrNewAnalysis ||
+      isCrossAssetGoldOrRwaQuotedPool(runner.evidence.primaryPool) ||
+      baseIntentCtx.primaryIntent === "multi-protocol-chain"
+    ) {
       await runner.searchCoinGeckoPools({
         query: mentionedToken,
         preset: isRwaTokenSymbol(mentionedToken) ? "rwa" : "top-solana",
       });
+      const freshMatch = selectBestPoolForSymbol(runner.evidence.pools, mentionedToken);
+      runner.evidence.primaryPool = freshMatch;
     }
   }
 
   if (!runner.evidence.primaryPool) {
-    if (matchedExistingBoardPool) {
+    if (
+      matchedExistingBoardPool &&
+      (!mentionedToken || isTrustedPoolForBaseSymbol(matchedExistingBoardPool, mentionedToken))
+    ) {
       runner.evidence.primaryPool = matchedExistingBoardPool;
       runner.evidence.pools = [matchedExistingBoardPool];
     } else if (isEmptyOrNewAnalysis && mentionedToken) {
@@ -148,30 +173,50 @@ export async function runDataFirstLocalFallback(params: {
         query: mentionedToken,
         preset: isRwaTokenSymbol(mentionedToken) ? "rwa" : "top-solana",
       });
-    } else if (currentPoolMeta) {
+      const freshMatch = selectBestPoolForSymbol(runner.evidence.pools, mentionedToken);
+      if (freshMatch) {
+        runner.evidence.primaryPool = freshMatch;
+      } else if (
+        runner.evidence.primaryPool &&
+        !isTrustedPoolForBaseSymbol(runner.evidence.primaryPool, mentionedToken)
+      ) {
+        runner.evidence.primaryPool = null;
+      }
+    } else if (
+      currentPoolMeta &&
+      (!mentionedToken || isTrustedPoolForBaseSymbol(currentPoolMeta, mentionedToken))
+    ) {
       runner.evidence.primaryPool = currentPoolMeta;
       runner.evidence.pools = [currentPoolMeta];
     } else {
+      const lookupSym = mentionedToken || "SOL";
       await runner.searchCoinGeckoPools({
-        query: mentionedToken || "SOL",
-        preset: "top-solana",
+        query: lookupSym,
+        preset: isRwaTokenSymbol(lookupSym) ? "rwa" : "top-solana",
       });
+      const freshMatch = selectBestPoolForSymbol(runner.evidence.pools, lookupSym);
+      if (freshMatch) {
+        runner.evidence.primaryPool = freshMatch;
+      } else if (
+        runner.evidence.primaryPool &&
+        !isTrustedPoolForBaseSymbol(runner.evidence.primaryPool, lookupSym)
+      ) {
+        runner.evidence.primaryPool = null;
+      }
     }
   }
 
-  const pool = runner.evidence.primaryPool;
-  const priceMap: Record<string, number> = {};
-  for (const p of runner.evidence.pools) {
-    if (p.baseSymbol && Number.isFinite(p.priceUsd) && p.priceUsd > 0) {
-      priceMap[p.baseSymbol.toUpperCase()] = p.priceUsd;
-    }
-  }
-  if (currentPoolMeta?.baseSymbol && currentPoolMeta.priceUsd > 0) {
-    priceMap[currentPoolMeta.baseSymbol.toUpperCase()] = currentPoolMeta.priceUsd;
-  }
-  if (pool?.baseSymbol && pool.priceUsd > 0) {
-    priceMap[pool.baseSymbol.toUpperCase()] = pool.priceUsd;
-  }
+  const candidatePool = runner.evidence.primaryPool;
+  const pool =
+    candidatePool &&
+    (!mentionedToken || isTrustedPoolForBaseSymbol(candidatePool, mentionedToken))
+      ? candidatePool
+      : null;
+  const priceMap = buildSafePriceMap([
+    ...(pool ? [pool] : []),
+    ...(currentPoolMeta ? [currentPoolMeta] : []),
+    ...runner.evidence.pools,
+  ]);
   const resolvedIntentCtx = resolveIntentWithMarketPrices(baseIntentCtx, priceMap);
   const effectiveOverrides: ExtractedOverrides = {
     ...overrides,

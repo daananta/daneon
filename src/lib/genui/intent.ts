@@ -67,10 +67,39 @@ export function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
 
-export function isVietnamesePrompt(prompt: string): boolean {
-  return /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]|\b(thêm|so sánh|nhánh|vốn|sập|kiểm tra|trượt giá|rổ|vàng|phòng vệ|đổi|mua thẳng|đọ|phân tích|giúp|đồng|rải|lọt khung|nối thêm)\b/i.test(
+export function hasVietnameseDiacritics(prompt: string): boolean {
+  return /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(
     prompt
   );
+}
+
+export function isVietnamesePrompt(prompt: string): boolean {
+  return (
+    hasVietnameseDiacritics(prompt) ||
+    /\b(thêm|so sánh|nhánh|vốn|sập|kiểm tra|trượt giá|rổ|vàng|phòng vệ|đổi|mua thẳng|đọ|phân tích|giúp|đồng|rải|lọt khung|nối thêm)\b/i.test(
+      prompt
+    )
+  );
+}
+
+/**
+ * Enforces strict UI locale resolution:
+ * - When UI locale is `"en"` and the prompt contains NO Vietnamese diacritics, ALWAYS resolve `"en"`.
+ * - If the user explicitly types Vietnamese with Vietnamese diacritics even in `"en"` UI, respond `"vi"`.
+ * - When UI locale is `"vi"`, respond `"vi"`.
+ * - When UI locale is omitted, infer from `isVietnamesePrompt(prompt)`.
+ */
+export function resolveResponseLocale(
+  prompt: string,
+  uiLocale?: "vi" | "en",
+): "vi" | "en" {
+  if (uiLocale === "en") {
+    return hasVietnameseDiacritics(prompt) ? "vi" : "en";
+  }
+  if (uiLocale === "vi") {
+    return "vi";
+  }
+  return isVietnamesePrompt(prompt) ? "vi" : "en";
 }
 
 export function extractParamOverrides(
@@ -275,8 +304,10 @@ export function getTailLeafNode(
 }
 
 export function isGenUiModificationPrompt(prompt: string): boolean {
-  return /(?:thêm\s+(?:thanh\s*trượt|biến|cột|cảnh\s*báo|biểu\s*đồ|kịch\s*bản|dòng|slider|input)|cập\s*nhật\s*(?:công\s*thức|micro[\s-]?app|bảng\s*tính|thanh\s*trượt)|sửa\s*(?:công\s*thức|micro[\s-]?app|thanh\s*trượt|bảng\s*tính)|chỉnh\s*sửa\s*(?:micro[\s-]?app|công\s*thức)|nâng\s*cấp\s*micro[\s-]?app|đổi\s+(?:tỷ\s*lệ|hiển\s*thị|đơn\s*vị|sang\s*vnd)|add\s+(?:a\s+|an\s+)?(?:slider|input|variable|column|alert|chart|scenario|fee\s+slider|slippage\s+slider)|update\s+(?:the\s+)?(?:formula|micro[\s-]?app|calculator|slider)|edit\s+(?:the\s+)?(?:formula|micro[\s-]?app|calculator)|modify\s+(?:the\s+)?(?:formula|micro[\s-]?app|calculator)|evolve\s+(?:the\s+)?(?:micro[\s-]?app|app|model))/i.test(
-    prompt
+  return (
+    /(?:thêm\s+(?:thanh\s*trượt|biến|cột|chỉ\s*số|ô\s*kpi|kpi|cảnh\s*báo|biểu\s*đồ|kịch\s*bản|dòng|hàng|thẻ|slider|input|metric)|thêm\s+[^.!?;]{1,36}\b(?:vào\s+(?:bảng|hàng|dòng|kpi|thẻ|biểu\s*đồ|widget)|chỉ\s*số|kpi|cột|dòng|thanh\s*trượt)\b|cập\s*nhật\s*(?:công\s*thức|micro[\s-]?app|bảng\s*tính|thanh\s*trượt|chỉ\s*số|kpi|nhãn|tiêu\s*đề)|sửa\s*(?:công\s*thức|micro[\s-]?app|thanh\s*trượt|bảng\s*tính|chỉ\s*số|kpi|nhãn|tiêu\s*đề)|chỉnh\s*sửa\s*(?:micro[\s-]?app|công\s*thức|kpi|bảng|biểu\s*đồ)|nâng\s*cấp\s*micro[\s-]?app|(?:đổi\s*tên|xóa|bỏ|ẩn)\s+(?:cột|dòng|chỉ\s*số|kpi|nhãn|tiêu\s*đề|thanh\s*trượt|cảnh\s*báo|biểu\s*đồ|bảng|thẻ|widget)|đổi\s+(?:tỷ\s*lệ|hiển\s*thị|đơn\s*vị|sang\s*vnd)|(?:add|insert|append|include)\s+(?:a\s+|an\s+|the\s+)?(?:[^.!?;]{0,40}\s+)?(?:slider|input|variable|column|col\b|metric|kpi(?:\s+(?:card|tile|row|grid|item))?|alert|chart|series|scenario(?:\s+row)?|shock\s+row|gauge|breakdown|widget|fee\s+slider|slippage\s+slider)\b|(?:add|insert|append)\s+[^.!?;]{1,40}\b(?:to|into)\s+(?:this|the)\s+(?:kpi|row|table|chart|grid|card|widget|panel|dashboard|model)\b|(?:update|edit|modify|change|rename|relabel|remove|delete|hide|evolve)\s+(?:this\s+|the\s+)?(?:formula|micro[\s-]?app|calculator|slider|metric|kpi(?:\s+(?:card|tile|row|grid))?|column|row|label|title|subtitle|alert|chart|table|gauge|breakdown|widget|unit|app|model)\b)/i.test(
+      prompt
+    )
   );
 }
 
@@ -372,6 +403,9 @@ export function isMultiProtocolChainPrompt(
 
   const hasExplicitStepChain =
     /(?:bước\s*1\b[\s\S]{0,400}bước\s*2\b|step\s*1\b[\s\S]{0,400}step\s*2\b|chuỗi\s*\d+\s*bước|nối\s*tiếp|\d+[\s-]*step\s*(?:chain|workflow|pipeline|strategy))/i.test(
+      prompt,
+    ) ||
+    /\b(?:jito|marinade|kamino|marginfi|drift|jupiter|orca|raydium|meteora)\b\s*(?:->|→|=>)\s*(?:\d{1,2}\s*\/\s*\d{1,2}\s+)?(?:jito|marinade|kamino|marginfi|drift|jupiter|orca|raydium|meteora)\b/i.test(
       prompt,
     );
 
@@ -566,8 +600,7 @@ export function classifyPromptIntent(
     priceBySymbol?: Record<string, number>;
   },
 ): PromptIntentContext {
-  const locale: "vi" | "en" =
-    opts?.locale ?? (isVietnamesePrompt(prompt) ? "vi" : "en");
+  const locale: "vi" | "en" = resolveResponseLocale(prompt, opts?.locale);
   const rawParams = opts?.parsedParams ?? parsePromptParameters(prompt);
   const params = opts?.priceBySymbol
     ? resolvePromptParametersWithPrices(rawParams, opts.priceBySymbol)

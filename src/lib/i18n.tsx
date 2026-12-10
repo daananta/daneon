@@ -74,11 +74,11 @@ export const NODE_KIND_LABELS_I18N: Record<string, { vi: string; en: string }> =
 };
 
 const DEFAULT_CONTEXT: LanguageContextValue = {
-  locale: "vi",
+  locale: "en",
   setLocale: () => {},
   toggleLocale: () => {},
-  t: (vi) => vi,
-  tk: (key, vars) => formatI18nString("vi", key, vars),
+  t: (_vi, en) => en,
+  tk: (key, vars) => formatI18nString("en", key, vars),
 };
 
 const LanguageContext = createContext<LanguageContextValue>(DEFAULT_CONTEXT);
@@ -88,31 +88,18 @@ export function LanguageProvider({
 }: {
   children: React.ReactNode;
 }): React.JSX.Element {
-  // Always start in Vietnamese on SSR & first client render for zero hydration mismatch
-  const [locale, setLocaleState] = useState<Locale>("vi");
+  // Always start in English on SSR & first client render for zero hydration mismatch,
+  // then honor any explicit saved localStorage preference ("vi" | "en").
+  const [locale, setLocaleState] = useState<Locale>("en");
 
   useEffect(() => {
     let active = true;
     try {
       const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-      if (saved === "en" || saved === "vi") {
-        if (saved === "en") {
-          queueMicrotask(() => {
-            if (active) setLocaleState("en");
-          });
-        }
-      } else {
-        // Auto-detect browser language on cold start so international judges see English immediately
-        const browserLang = (
-          window.navigator?.language ||
-          window.navigator?.languages?.[0] ||
-          "en"
-        ).toLowerCase();
-        if (!browserLang.startsWith("vi")) {
-          queueMicrotask(() => {
-            if (active) setLocaleState("en");
-          });
-        }
+      if (saved === "vi") {
+        queueMicrotask(() => {
+          if (active) setLocaleState("vi");
+        });
       }
     } catch {
       // Ignore storage access failures in restricted environments

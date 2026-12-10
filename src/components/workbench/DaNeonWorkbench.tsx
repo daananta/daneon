@@ -49,6 +49,7 @@ import {
   WATCH_WALLET_STORAGE_KEY,
   safeLocalStorageSet,
   useWorkbenchStore,
+  type CoingeckoModeLabel,
   type SavedWorkspaceRecord,
 } from "@/store/workbenchStore";
 import type {
@@ -166,6 +167,39 @@ export interface DaNeonWorkbenchProps {
   initialTierLabel?: string;
 }
 
+export const AI_SIDEBAR_PREF_STORAGE_KEY = "daneon_ai_sidebar_open_v1";
+
+export type PresetPoolTelemetryState = {
+  isFallback: boolean;
+  label: CoingeckoModeLabel;
+};
+
+const presetPoolTelemetryMap = new Map<PoolPreset, PresetPoolTelemetryState>();
+
+export function resolveAggregateCoingeckoModeLabel(
+  states: ReadonlyMap<PoolPreset, PresetPoolTelemetryState>
+): CoingeckoModeLabel {
+  let hasPro = false;
+  for (const entry of states.values()) {
+    if (entry.isFallback) {
+      return "Offline snapshot";
+    }
+    if (entry.label === "CoinGecko Pro") {
+      hasPro = true;
+    }
+  }
+  return hasPro ? "CoinGecko Pro" : "CoinGecko API";
+}
+
+export function shouldAutoOpenAiSidebar(
+  innerWidth: number,
+  storedPref: string | null
+): boolean {
+  if (storedPref === "closed") return false;
+  if (innerWidth < 1024) return false;
+  return true;
+}
+
 async function fetchPoolsPreset(
   preset: PoolPreset,
   signal?: AbortSignal
@@ -181,15 +215,19 @@ async function fetchPoolsPreset(
     source?: string;
     apiMode?: { hasKey?: boolean; label?: string };
   };
-  if (data.source === "fallback") {
-    useWorkbenchStore.getState().setCoingeckoModeLabel("Offline snapshot");
-  } else if (data.apiMode) {
-    useWorkbenchStore
-      .getState()
-      .setCoingeckoModeLabel(
-        data.apiMode.hasKey ? "CoinGecko Pro" : "CoinGecko API"
-      );
-  }
+  const nextEntry: PresetPoolTelemetryState =
+    data.source === "fallback"
+      ? { isFallback: true, label: "Offline snapshot" }
+      : {
+          isFallback: false,
+          label: data.apiMode?.hasKey ? "CoinGecko Pro" : "CoinGecko API",
+        };
+  presetPoolTelemetryMap.set(preset, nextEntry);
+  useWorkbenchStore
+    .getState()
+    .setCoingeckoModeLabel(
+      resolveAggregateCoingeckoModeLabel(presetPoolTelemetryMap)
+    );
   return Array.isArray(data.pools) ? data.pools : [];
 }
 
@@ -323,12 +361,40 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const dockHandleRef = useRef<DockviewWorkspaceHandle | null>(null);
   const [swapPaneVisible, setSwapPaneVisible] = useState(true);
   const hasBootstrappedRootRef = useRef(false);
+  const hasInitializedAiSidebarRef = useRef(false);
   const poolsErrorToastedRef = useRef(false);
+
+  const handleSetRightOpenWithPref = useCallback(
+    (nextOpen: boolean) => {
+      setRightOpen(nextOpen);
+      safeLocalStorageSet(
+        AI_SIDEBAR_PREF_STORAGE_KEY,
+        nextOpen ? "open" : "closed"
+      );
+    },
+    [setRightOpen]
+  );
 
   // Hydrate Zustand store once after mount (SSR-safe)
   useEffect(() => {
     hydrateFromStorage();
   }, [hydrateFromStorage]);
+
+  // Open Assistant drawer by default on desktop (>= 1024px) unless user explicitly closed it
+  useEffect(() => {
+    if (hasInitializedAiSidebarRef.current) return;
+    hasInitializedAiSidebarRef.current = true;
+    if (typeof window === "undefined") return;
+    let storedPref: string | null = null;
+    try {
+      storedPref = window.localStorage.getItem(AI_SIDEBAR_PREF_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
+    if (shouldAutoOpenAiSidebar(window.innerWidth, storedPref)) {
+      setRightOpen(true);
+    }
+  }, [setRightOpen]);
 
   // React Query: shared preset pools (deduplicated with CoinPickerDropdown)
   const topPoolsQuery = useQuery<SolanaPool[]>({
@@ -2381,7 +2447,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             <button
               type="button"
               data-testid="toggle-ai-sidebar"
-              onClick={() => setRightOpen(!rightOpen)}
+              onClick={() => handleSetRightOpenWithPref(!rightOpen)}
               aria-expanded={rightOpen}
               aria-controls="daneon-ai-sidebar"
               aria-label={t("Bật/tắt Trợ lý", "Toggle Assistant")}
@@ -2502,7 +2568,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
           <RightSidebar
             open={rightOpen}
-            onClose={() => setRightOpen(false)}
+            onClose={() => handleSetRightOpenWithPref(false)}
             graph={graph}
             activePoolAddress={activePool?.address ?? activePoolAddress}
             walletAddress={wallet?.address ?? null}

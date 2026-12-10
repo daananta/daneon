@@ -236,13 +236,32 @@ function maskSpan(buf: string[], start: number, end: number): void {
   }
 }
 
+const CHAIN_PROTOCOL_VENUE_TOKEN =
+  "(?:jito(?:\\s+stake(?:\\s+pool)?)?|marinade|kamino(?:\\s+lend)?|marginfi|drift|jupiter(?:\\s+v6)?|orca(?:\\s+whirlpool)?|raydium(?:\\s+clmm)?|meteora(?:\\s+dlmm)?)";
+
+const PROTOCOL_CHAIN_SEQUENCE_RE = new RegExp(
+  `\\b${CHAIN_PROTOCOL_VENUE_TOKEN}(?:\\s*(?:->|→|=>|\\+|&)\\s*(?:\\d{1,2}\\s*\\/\\s*\\d{1,2}\\s+)?${CHAIN_PROTOCOL_VENUE_TOKEN})+`,
+  "gi",
+);
+
+const PROTOCOL_ARROW_CHAIN_TEST_RE = new RegExp(
+  `\\b${CHAIN_PROTOCOL_VENUE_TOKEN}\\s*(?:->|→|=>)\\s*(?:\\d{1,2}\\s*\\/\\s*\\d{1,2}\\s+)?${CHAIN_PROTOCOL_VENUE_TOKEN}\\b`,
+  "i",
+);
+
 /**
  * Strips protocol names when used purely as venue prepositional targets
- * (e.g. "trên Orca", "via Jupiter", "on Raydium") so venue names do not
- * hijack primary token extraction when trading another asset (e.g. WIF/USDC on Orca).
+ * (e.g. "trên Orca", "via Jupiter", "on Raydium") or inside shorthand DeFi protocol chains
+ * (e.g. "Jito -> Kamino -> 50/50 Jupiter+Orca") so venue names never hijack primary token
+ * extraction (e.g. matching "Orca" as the ORCA governance token).
  */
 function stripProtocolVenuePhrases(text: string): string {
   return text
+    .replace(PROTOCOL_CHAIN_SEQUENCE_RE, " ")
+    .replace(
+      /^\s*(?:->|→|=>|\+|&)\s*(?:\d{1,2}\s*\/\s*\d{1,2}\s+)?(?:orca(?:\s+whirlpool)?|raydium(?:\s+clmm)?|meteora(?:\s+dlmm)?|kamino(?:\s+lend)?|marginfi|drift|jito(?:\s+stake(?:\s+pool)?)?|jupiter(?:\s+v6)?|marinade)\b/gi,
+      " ",
+    )
     .replace(
       /\b(?:trên|qua|tại|từ|bằng|on|via|using|through|from)\s+(?:pool\s+)?(?:orca(?:\s+whirlpool)?|raydium(?:\s+clmm)?|meteora(?:\s+dlmm)?|kamino(?:\s+lend)?|marginfi|drift|jito(?:\s+stake(?:\s+pool)?)?|jupiter(?:\s+v6)?|marinade)\b/gi,
       " ",
@@ -342,6 +361,18 @@ function segmentPromptClauses(prompt: string): TextClause[] {
   // Sequential transition phrases after comma or inline conjunction
   addMatches(
     /(?:,\s*|\s+)(?=(?:rồi|sau\s*đó|tiếp\s*theo|then|next|after\s*that)\b)/gi,
+    true,
+  );
+
+  // Arrow-chained DeFi protocol shorthand (e.g. "50% Jito -> Kamino -> 50/50 Jupiter+Orca")
+  addMatches(
+    /\s*(?=(?:->|→|=>)\s*(?:\d{1,2}\s*\/\s*\d{1,2}\s+)?(?:jito\b(?!sol)|marinade\b|kamino\b|marginfi\b|drift\b|jupiter\b|orca\b|whirlpools?\b|raydium\b|meteora\b|dlmm\b))/gi,
+    false,
+  );
+
+  // Swap-aggregator + LP-DEX shorthand (e.g. "Jupiter+Orca", "Jupiter + Raydium")
+  addMatches(
+    /\bjupiter(?:\s+v6)?\b\s*(?=[+&]\s*(?:orca|whirlpool|raydium|meteora|dlmm)\b)/gi,
     true,
   );
 
@@ -1179,7 +1210,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   }
 
   const usdcMatch = maskedForWeights.match(
-    /(?:usdc|stable|tiền\s*mặt)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%|(?<!(?:đổi|swap|convert|hoán\s*đổi)\s+)(\d{1,2})\s*%\s*(?:sang\s+|vào\s+|cho\s+|giữ\s+(?:lại\s+)?|mua\s+|into\s+|to\s+|in\s+)?(?:usdc|usdt|stable(?:coin)?|tiền\s*mặt|cash(?:\s*reserve)?)(?!\s*(?:sang|to|into|→|->)\s*(?:sol|jitosol|msol|eth|btc|jup|wif|bonk|paxg))\b/i,
+    /(?<!\d\s+)(?<!\d[kKmM]\s+)(?:usdc|stable|tiền\s*mặt)\s*(?:lên|thành|=|:)?\s*(\d{1,2})\s*%(?!\s*(?:jito|marinade|kamino|marginfi|drift|jupiter|orca|raydium|meteora|sol\b|jitosol|msol|bsol|paxg|gold|vàng|spot|lp|clmm|stake|thế\s*chấp))|(?<!(?:đổi|swap|convert|hoán\s*đổi)\s+)(\d{1,2})\s*%\s*(?:sang\s+|vào\s+|cho\s+|giữ\s+(?:lại\s+)?|mua\s+|into\s+|to\s+|in\s+)?(?:usdc|usdt|stable(?:coin)?|tiền\s*mặt|cash(?:\s*reserve)?)(?!\s*(?:sang|to|into|→|->)\s*(?:sol|jitosol|msol|eth|btc|jup|wif|bonk|paxg))\b/i,
   );
   if (usdcMatch) {
     const val = Number(usdcMatch[1] ?? usdcMatch[2]);
@@ -1255,6 +1286,28 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       );
 
     if (pctMatches.length === 0) {
+      const isArrowStepClause = /^\s*(?:->|→|=>)/.test(clause.text);
+      const slashSwapMatch = unmaskedClause.match(/\b(\d{1,2})\s*\/\s*(\d{1,2})\b/);
+      if (
+        slashSwapMatch &&
+        (isConversionAction || isSequentialStepClause || isArrowStepClause)
+      ) {
+        const w1 = Number(slashSwapMatch[1]);
+        const w2 = Number(slashSwapMatch[2]);
+        if (
+          Number.isFinite(w1) &&
+          Number.isFinite(w2) &&
+          w1 > 0 &&
+          w2 > 0 &&
+          Math.abs(w1 + w2 - 100) < 0.01
+        ) {
+          stepFractionByClause.set(clause.index, w1);
+          if (isConversionAction && borrowSwapToBasePct === undefined) {
+            borrowSwapToBasePct = w1;
+          }
+          continue;
+        }
+      }
       if (!isSequentialStepClause && !isRiskOrOrderThreshold) {
         const slashMatch = unmaskedClause.match(
           /\b(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{1,2}))?\b/,
@@ -1525,6 +1578,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   }
 
   // ── Pass 5: Ordered Protocol Steps & Domain Sub-Objects ───────────────
+  const hasArrowProtocolChain = PROTOCOL_ARROW_CHAIN_TEST_RE.test(prompt);
   const { primarySymbol } = extractPromptSymbols(prompt);
   const fallbackBaseSym =
     capital.principal?.denomination === "token"
@@ -1562,20 +1616,37 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         textWithoutPriorBorrowRef,
       );
     const lendingProtoInClause = detectLendingProtocolInText(textWithoutPriorBorrowRef);
+    const hasExplicitSupplyVerb =
+      /(?:gửi|nạp|supply|deposit|earn|lend|cho\s*vay|kiếm\s*lãi|vault|savings|tiết\s*kiệm)/i.test(
+        textWithoutPriorBorrowRef,
+      );
     const hasExplicitSupplyAction =
       !hasExplicitRepayAction &&
       !hasExplicitBorrowAction &&
       lendingProtoInClause !== null &&
-      /(?:gửi|nạp|supply|deposit|earn|lend|cho\s*vay|kiếm\s*lãi|vault|savings|tiết\s*kiệm|usdc|usdt|pyusd|stable)/i.test(
-        textWithoutPriorBorrowRef,
-      );
+      (hasExplicitSupplyVerb ||
+        (!hasArrowProtocolChain &&
+          /(?:usdc|usdt|pyusd|stable)/i.test(textWithoutPriorBorrowRef)));
+    const stakingProtoInClause = detectStakingProtocolInText(text);
     const hasExplicitStakeAction =
       /\bstak(?:e|ing)\b|liquid\s*stak|gửi\s*stake/i.test(text) ||
-      (/\b(?:qua|on|via)\s*(?:jito|marinade)\b/i.test(text) && !hasExplicitBorrowAction);
+      (/\b(?:qua|on|via)\s*(?:jito|marinade)\b/i.test(text) && !hasExplicitBorrowAction) ||
+      (stakingProtoInClause !== null &&
+        !hasExplicitBorrowAction &&
+        !hasExplicitRepayAction &&
+        (hasArrowProtocolChain ||
+          stakeFractionByClause.has(clause.index) ||
+          /^\s*(?:->|→|=>)/.test(text)));
+    const lpProtoInClause = detectLpProtocolInText(text);
     const hasExplicitLpAction =
       /\b(?:nạp|rải|gửi|đưa|bỏ|add|open|deposit|deploy|enter)\s+(?:thanh\s*khoản|liquidity|lp)\b|\b(?:nạp|rải|gửi|đưa|bỏ|add|open|deposit|deploy|enter)\b[^.!?;]{0,36}\b(?:pool\s*lp|lp\s*pool|clmm\s*lp|whirlpool|dlmm|\blp\b\s+[A-Za-z0-9]{2,10}\s*\/\s*[A-Za-z0-9]{2,10})|\bpool\s*lp\b|\blp\s*pool\b|ghép\s*cặp[^.!?;]{0,40}\blp\b|cung\s*cấp\s*thanh\s*khoản|provide\s+liquidity|\blp\b[^.!?;]{0,40}(?:orca|raydium|meteora|whirlpool|clmm|dlmm|khung|range|±|bất\s*đối\s*xứng|asymmetric)|(?:orca|raydium|meteora|whirlpool)\b[^.!?;]{0,40}(?:\blp\b|khung|range|±|thanh\s*khoản)/i.test(
         text,
-      );
+      ) ||
+      (lpProtoInClause !== null &&
+        !hasExplicitBorrowAction &&
+        !hasExplicitStakeAction &&
+        !hasExplicitRepayAction &&
+        (hasArrowProtocolChain || /^\s*(?:->|→|=>|\+|&)/.test(text)));
     const hasExplicitSwapAction =
       /\bđổi(?:\s*sang)?\b|\bswap\b|\bconvert\b|\bhoán\s*đổi\b|\bjupiter\b/i.test(text);
     const hasExplicitHoldAction =

@@ -509,10 +509,15 @@ export async function resolveMintDecimalsOnChain(
       return intel.decimals;
     }
   } catch {
-    // Fallback cleanly to static table
+    // Fall back only to verified static registry below; never guess 6 decimals!
   }
   const known = KNOWN_MINT_DECIMALS[mint];
-  return typeof known === "number" ? known : 6;
+  if (typeof known === "number") {
+    return known;
+  }
+  throw new Error(
+    `Unable to verify on-chain decimals for unlisted mint ${mint.slice(0, 8)}… — refusing unsafe 6-decimal fallback`
+  );
 }
 
 /**
@@ -525,7 +530,12 @@ export async function resolveLiveSpotPriceUsd(mint: string): Promise<number> {
     return cached.price;
   }
 
-  const decimals = await resolveMintDecimalsOnChain(mint);
+  let decimals: number;
+  try {
+    decimals = await resolveMintDecimalsOnChain(mint);
+  } catch {
+    return 0;
+  }
   const oneUnitRaw = BigInt(10) ** BigInt(Math.min(decimals, 9));
   const divisor = Number(oneUnitRaw) / 10 ** decimals;
   const controller = new AbortController();

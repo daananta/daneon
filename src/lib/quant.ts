@@ -128,7 +128,7 @@ export function computeLpSimulation(params: {
     const simulatedPrice = spotPrice * (1 + pct / 100);
     const { lpValue, hodlValue, ilPct } = computeClmmValue(simulatedPrice);
     const feeWeight =
-      simulatedPrice >= minPrice && simulatedPrice <= maxPrice ? 1 : 0.45;
+      simulatedPrice >= minPrice && simulatedPrice <= maxPrice ? 1 : 0;
     return {
       priceChangePct: pct,
       simulatedPrice: Number(simulatedPrice.toPrecision(5)),

@@ -27,6 +27,12 @@ import {
   attachHistoricalBacktestIfAvailable,
   buildMultiBranchAllocationFallbackSpec,
 } from "@/lib/genui/presets";
+import {
+  buildSafePriceMap,
+  isCrossAssetGoldOrRwaQuotedPool,
+  isTrustedPoolForBaseSymbol,
+  selectBestPoolForSymbol,
+} from "@/lib/genui/tools";
 import type { SolanaPool } from "@/lib/types";
 
 const MOCK_SOL_ORCA_POOL: SolanaPool = {
@@ -1222,5 +1228,119 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     expect(spec.inputs.find((i) => i.key === "swapPct")?.defaultValue).toBe(50);
     expect(spec.mathAudit?.verified, `Split+swap AST: ${spec.mathAudit?.issues.join("; ")}`).toBe(true);
     expect(spec.mathAudit?.hardErrors).toEqual([]);
+  });
+
+  it("parses terse EN Scenario 4 arrow-chain prompt deterministically (5/5 AST, 5/5 exact semantic, 7-step 2D DAG), blocks ORCA/XAUt0 $3,757.37 gold price leak onto SOL, and drops effAprPct to 0 out-of-range", () => {
+    const terseEnPrompt =
+      "$20,000 USDC: 50% Jito -> Kamino -> 50/50 Jupiter+Orca, 30% PAXG, 20% USDC reserve to repay Kamino if SOL drops -25%";
+
+    // Polluted cross-asset ORCA/XAUt0 gold pool must NEVER be trusted for SOL or ORCA or pollute SOL's price map
+    const pollutedOrcaGoldPool: SolanaPool = {
+      ...MOCK_SOL_ORCA_POOL,
+      address: "pool_orca_xaut0_polluted",
+      name: "ORCA / XAUt0",
+      baseSymbol: "ORCA",
+      quoteSymbol: "XAUt0",
+      baseMint: "orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE",
+      quoteMint: "AymATz4TCL9sWNEEV9Kvyz45CHVhDZ6kUgjTJPzLpU9P",
+      priceUsd: 3_757.37,
+    };
+    const realSolPool: SolanaPool = { ...MOCK_SOL_ORCA_POOL, priceUsd: 80 };
+
+    expect(isCrossAssetGoldOrRwaQuotedPool(pollutedOrcaGoldPool)).toBe(true);
+    expect(isTrustedPoolForBaseSymbol(pollutedOrcaGoldPool, "SOL")).toBe(false);
+    expect(isTrustedPoolForBaseSymbol(pollutedOrcaGoldPool, "ORCA")).toBe(false);
+    expect(selectBestPoolForSymbol([pollutedOrcaGoldPool, realSolPool], "SOL")?.address).toBe(
+      realSolPool.address,
+    );
+    expect(selectBestPoolForSymbol([pollutedOrcaGoldPool], "SOL")).toBeNull();
+
+    const safePrices = buildSafePriceMap([pollutedOrcaGoldPool, realSolPool]);
+    expect(safePrices.SOL).toBe(80);
+    expect(safePrices.ORCA).toBeUndefined();
+
+    // Even if buildComposableDeFiChainSpec is handed the polluted ORCA/XAUt0 pool, SOL spotRef NEVER inherits $3,757.37
+    const ctx = classifyPromptIntent(terseEnPrompt, undefined, {
+      locale: "en",
+      priceBySymbol: safePrices,
+    });
+    expect(ctx.primaryIntent).toBe("multi-protocol-chain");
+    expect(ctx.primarySymbol).toBe("SOL");
+    expect(ctx.params.capital.principal?.amount).toBe(20_000);
+    expect(ctx.params.lp?.borrowSwapToBasePct).toBe(50);
+    expect(ctx.params.allocationLegs.map((l) => `${l.kind}:${l.weightPct}`)).toEqual([
+      "stake:50",
+      "hedge:30",
+      "reserve:20",
+    ]);
+
+    const pollutedGuard = buildComposableDeFiChainSpec({
+      intentCtx: ctx,
+      pool: pollutedOrcaGoldPool,
+      prompt: terseEnPrompt,
+      isVi: false,
+    });
+    expect(pollutedGuard.spec.swapTargetSymbol).toBe("SOL");
+    expect(pollutedGuard.spec.swapTargetPoolAddress).toBeUndefined();
+    expect(JSON.stringify(pollutedGuard.spec)).not.toMatch(/3,?757|XAUt0|ORCA\/XAUt0/i);
+    const pollutedEv = evaluateGenUiApp(
+      pollutedGuard.spec,
+      undefined,
+      buildGenUiMarketContext(null),
+    );
+    expect(pollutedEv.formulaErrors).toEqual([]);
+
+    // Full Scenario 4 build with real SOL pool
+    const { spec } = buildComposableDeFiChainSpec({
+      intentCtx: ctx,
+      pool: realSolPool,
+      prompt: terseEnPrompt,
+      isVi: false,
+    });
+    expect(GenUiAppSpecSchema.safeParse(spec).success).toBe(true);
+    expect(spec.mathAudit?.verified, `Terse EN AST: ${spec.mathAudit?.issues.join("; ")}`).toBe(true);
+    expect(spec.mathAudit?.hardErrors).toEqual([]);
+    expect(
+      spec.mathAudit?.semanticFidelity?.status,
+      `Terse EN semantic: ${spec.mathAudit?.semanticFidelity?.issues.join("; ")}`,
+    ).toBe("exact");
+    expect(spec.mathAudit?.semanticFidelity?.checksPassed).toBe(5);
+
+    expect(spec.inputs.find((i) => i.key === "capitalUsd")?.defaultValue).toBe(20_000);
+    expect(spec.inputs.find((i) => i.key === "stakeSharePct")?.defaultValue).toBe(50);
+    expect(spec.inputs.find((i) => i.key === "paxgPct")?.defaultValue).toBe(30);
+    expect(spec.inputs.find((i) => i.key === "swapPct")?.defaultValue).toBe(50);
+    expect(spec.inputs.find((i) => i.key === "repayTriggerPct")?.defaultValue).toBe(25);
+
+    const marketCtx = buildGenUiMarketContext(realSolPool);
+    const ev = evaluateGenUiApp(spec, undefined, marketCtx);
+    expect(ev.formulaErrors).toEqual([]);
+    expect(ev.computed.stakedCollateralUsd).toBeCloseTo(10_000, 1);
+    expect(ev.computed.paxgCapUsd).toBeCloseTo(6_000, 1);
+    expect(ev.computed.reserveUsdcUsd).toBeCloseTo(4_000, 1);
+    expect(ev.computed.effAprPct).toBeGreaterThan(0);
+
+    // Out-of-range shock drops effective APR cleanly to 0%
+    const evOutDown = evaluateGenUiApp(spec, { shockPct: -30 }, marketCtx);
+    const evOutUp = evaluateGenUiApp(spec, { shockPct: 35 }, marketCtx);
+    expect(evOutDown.computed.effAprPct).toBe(0);
+    expect(evOutUp.computed.effAprPct).toBe(0);
+
+    // 7-step 2D DAG: Wallet -> 3 branches + Diamond Orca LP + dashed conditional "If SOL -25%" repay edge
+    const activeSteps = ev.executionSteps.filter((s) => s.active);
+    expect(activeSteps).toHaveLength(7);
+    const graph = buildExecutionFlowGraph(activeSteps, ev.executionEdges, "en");
+    expect(detectFlowTopology(graph)).toBe("complex");
+    expect(graph.edges.filter((e) => e.from === WALLET_ROOT_NODE_ID)).toHaveLength(3);
+    expect(graph.edges.filter((e) => e.to === "step_lp" && e.kind === "merge")).toHaveLength(2);
+    expect(
+      graph.edges.some(
+        (e) =>
+          e.kind === "conditional" &&
+          e.from === "step_hold_reserve" &&
+          e.to === "step_repay_kamino" &&
+          e.conditionLabel === "If SOL -25%",
+      ),
+    ).toBe(true);
   });
 });

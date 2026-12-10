@@ -205,7 +205,7 @@ async function fetchWithTimeout(
   }
 }
 
-async function resolveMintDecimals(mint: string): Promise<number> {
+async function resolveMintDecimals(mint: string): Promise<number | null> {
   const immutable = CORE_IMMUTABLE_DECIMALS[mint];
   if (typeof immutable === "number") return immutable;
   const cached = liveDecimalsCache.get(mint);
@@ -222,10 +222,10 @@ async function resolveMintDecimals(mint: string): Promise<number> {
       return intel.decimals;
     }
   } catch {
-    // Fall back cleanly to static registry if RPC is unavailable
+    // Fall back only to verified static registry below; never guess 6 decimals!
   }
   const fallback = KNOWN_MINT_DECIMALS[mint];
-  return typeof fallback === "number" ? fallback : 6;
+  return typeof fallback === "number" ? fallback : null;
 }
 
 async function fetchPoolLiveMeta(
@@ -310,6 +310,13 @@ async function resolveInputRawAmountForUsd(
   inputAmountUi?: number
 ): Promise<{ amountRaw: string; inDecimals: number; error: string | null }> {
   const inDecimals = await resolveMintDecimals(inputMint);
+  if (inDecimals === null) {
+    return {
+      amountRaw: "0",
+      inDecimals: 0,
+      error: `Unable to verify on-chain decimals for unlisted input mint (${inputMint.slice(0, 8)}…) — refusing unsafe fallback`,
+    };
+  }
   if (
     typeof inputAmountUi === "number" &&
     Number.isFinite(inputAmountUi) &&
@@ -389,6 +396,24 @@ async function runRealJupiterMainnetSimulation(params: {
     resolveInputRawAmountForUsd(inputMint, amountUsd, slippageBps, inputAmountUi),
     resolveMintDecimals(outputMint),
   ]);
+
+  if (outDecimals === null) {
+    return {
+      ok: false,
+      slot: null,
+      unitsConsumed: null,
+      inAmountUi: null,
+      outAmountUi: null,
+      priceImpactPct: null,
+      routeLabels: [],
+      programsInvoked: [],
+      programIdsInvoked: [],
+      logs: [],
+      errSummary: `Unable to verify on-chain decimals for unlisted output mint (${outputMint.slice(0, 8)}…) — refusing unsafe fallback`,
+      rpcEndpointLabel: "solana-rpc",
+      impliedSpotPriceUsd: null,
+    };
+  }
 
   if (resolvedInput.error || resolvedInput.amountRaw === "0") {
     return {
@@ -1209,7 +1234,7 @@ export async function POST(request: NextRequest) {
       rangePct,
       lowerRangePct,
       upperRangePct,
-      slippageBps: Math.max(50, slippageBps),
+      slippageBps: Math.max(10, Math.min(500, slippageBps)),
       priorityFeeTier: "auto",
       jitoMev: false,
       riskOverrideConfirmed: false,

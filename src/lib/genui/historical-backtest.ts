@@ -604,9 +604,29 @@ export function evaluateHistoricalBacktest(
   const alphaVsHodlUsd = r2(finalStrategyUsd - finalBenchmarkUsd);
   const inRangePct = r2((inRangeDays / Math.max(daysCount, 1)) * 100);
 
+  const scopeHorizonDays =
+    typeof scope.horizonDays === "number" && Number.isFinite(scope.horizonDays)
+      ? scope.horizonDays
+      : typeof scope.holdDays === "number" && Number.isFinite(scope.holdDays)
+        ? scope.holdDays
+        : null;
+  const isViTitle =
+    /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]|\bngày\b/i.test(
+      `${widget.title} ${widget.strategyLabel ?? ""}`,
+    );
+  const hasFixedWindowTag = /fixed\s*\d+d|cố\s*định/i.test(widget.title);
+  const resolvedTitle =
+    scopeHorizonDays !== null &&
+    Math.abs(Math.round(scopeHorizonDays) - daysCount) >= 1 &&
+    !hasFixedWindowTag
+      ? isViTitle
+        ? `${widget.title} · cố định ${daysCount} ngày`
+        : `${widget.title} · fixed ${daysCount}d window`
+      : widget.title;
+
   return {
     type: "historical-backtest",
-    title: widget.title,
+    title: resolvedTitle,
     strategy: widget.strategy,
     symbol: widget.symbol,
     source: fallbackSource,

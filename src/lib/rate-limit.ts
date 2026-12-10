@@ -217,17 +217,29 @@ function extractRightmostPublicXff(rawHeader: string | null): string | null {
   return null;
 }
 
+let warnedMissingProxyTrust = false;
+
+/**
+ * Resets the one-time production proxy-trust warning flag (intended for tests).
+ */
+export function resetProxyTrustWarningForTest(): void {
+  warnedMissingProxyTrust = false;
+}
+
 /**
  * Safely extracts the client IP from reverse-proxy headers without allowing
  * arbitrary header spoofing:
- * - Only trusts `cf-connecting-ip` (or XFF fallback) when `TRUST_PROXY_PLATFORM === "cloudflare"`.
- * - Only trusts `x-vercel-forwarded-for` / `x-real-ip` (or XFF fallback) when
+ * - Only trusts `cf-connecting-ip` (or rightmost public XFF hop) when `TRUST_PROXY_PLATFORM === "cloudflare"`.
+ * - Only trusts `x-vercel-forwarded-for` / `x-real-ip` (or rightmost public XFF hop) when
  *   `TRUST_PROXY_PLATFORM === "vercel"` or `VERCEL === "1"`.
- * - Only trusts `x-forwarded-for` / `x-real-ip` when `TRUST_PROXY_PLATFORM` is
- *   explicitly configured (e.g. `"proxy"`, `"nginx"`, `"cloudrun"`, `"fly"`).
- * - When `TRUST_PROXY_PLATFORM` is unset (direct Node server / untrusted proxy),
- *   NEVER trusts client-spoofable forwarding headers — uses `req.ip` if present,
- *   otherwise a constant direct-peer bucket (`"127.0.0.1"`).
+ * - Auto-detects managed single-proxy container platforms (`K_SERVICE` Cloud Run,
+ *   `FLY_APP_NAME` Fly.io, `RENDER` Render, `RAILWAY_ENVIRONMENT` Railway) unless
+ *   explicitly disabled via `TRUST_PROXY_PLATFORM=none|false|off`.
+ * - Trusts rightmost public `x-forwarded-for` hop (or `x-real-ip`) when `TRUST_PROXY_PLATFORM`
+ *   is explicitly configured (e.g. `"proxy"`, `"nginx"`, `"cloudrun"`, `"fly"`).
+ * - When no proxy platform is configured or auto-detected, NEVER trusts client-spoofable
+ *   forwarding headers — uses `req.ip` if present, otherwise `"127.0.0.1"` (and emits a
+ *   one-time warning in production so misconfigured Docker/VPS deployments are caught).
  */
 export function getClientIp(
   req: Pick<Request, "headers"> & { ip?: string }
@@ -235,8 +247,26 @@ export function getClientIp(
   const trustPlatform = (process.env.TRUST_PROXY_PLATFORM || "")
     .trim()
     .toLowerCase();
+  const isExplicitOptOut =
+    trustPlatform === "none" ||
+    trustPlatform === "false" ||
+    trustPlatform === "off";
+
+  const isVercelEnv = !isExplicitOptOut && process.env.VERCEL === "1";
+  const isFlyEnv =
+    !isExplicitOptOut && Boolean(process.env.FLY_APP_NAME?.trim());
+  const isManagedContainerProxy =
+    !isExplicitOptOut &&
+    Boolean(
+      process.env.K_SERVICE?.trim() ||
+        process.env.RENDER?.trim() ||
+        process.env.RAILWAY_ENVIRONMENT?.trim()
+    );
+
+  let hasTrustedProxy = false;
 
   if (trustPlatform === "cloudflare") {
+    hasTrustedProxy = true;
     const cfIp = req.headers.get("cf-connecting-ip");
     if (cfIp) {
       const candidate = sanitizeIpCandidate(cfIp);
@@ -244,7 +274,8 @@ export function getClientIp(
     }
     const xffIp = extractRightmostPublicXff(req.headers.get("x-forwarded-for"));
     if (xffIp) return xffIp;
-  } else if (trustPlatform === "vercel" || process.env.VERCEL === "1") {
+  } else if (trustPlatform === "vercel" || isVercelEnv) {
+    hasTrustedProxy = true;
     const vercelIp = extractRightmostPublicXff(
       req.headers.get("x-vercel-forwarded-for")
     );
@@ -257,12 +288,26 @@ export function getClientIp(
     }
     const xffIp = extractRightmostPublicXff(req.headers.get("x-forwarded-for"));
     if (xffIp) return xffIp;
+  } else if (trustPlatform === "fly" || isFlyEnv) {
+    hasTrustedProxy = true;
+    const flyIp = req.headers.get("fly-client-ip");
+    if (flyIp) {
+      const candidate = sanitizeIpCandidate(flyIp);
+      if (candidate) return candidate;
+    }
+    const xffIp = extractRightmostPublicXff(req.headers.get("x-forwarded-for"));
+    if (xffIp) return xffIp;
+
+    const realIp = req.headers.get("x-real-ip");
+    if (realIp) {
+      const candidate = sanitizeIpCandidate(realIp);
+      if (candidate) return candidate;
+    }
   } else if (
-    trustPlatform.length > 0 &&
-    trustPlatform !== "none" &&
-    trustPlatform !== "false" &&
-    trustPlatform !== "off"
+    (trustPlatform.length > 0 && !isExplicitOptOut) ||
+    isManagedContainerProxy
   ) {
+    hasTrustedProxy = true;
     const xffIp = extractRightmostPublicXff(req.headers.get("x-forwarded-for"));
     if (xffIp) return xffIp;
 
@@ -276,6 +321,18 @@ export function getClientIp(
   if (typeof req.ip === "string" && req.ip.trim()) {
     const directPeer = sanitizeIpCandidate(req.ip);
     if (directPeer) return directPeer;
+  }
+
+  if (
+    !warnedMissingProxyTrust &&
+    process.env.NODE_ENV === "production" &&
+    !hasTrustedProxy &&
+    !isExplicitOptOut
+  ) {
+    warnedMissingProxyTrust = true;
+    console.warn(
+      "[rate-limit] TRUST_PROXY_PLATFORM is unset and no managed proxy platform (Vercel/Cloud Run/Fly/Render/Railway) was detected while req.ip is absent; all clients will share the 127.0.0.1 rate-limit bucket. Set TRUST_PROXY_PLATFORM=proxy (or cloudflare/vercel) when running behind a reverse proxy."
+    );
   }
 
   return "127.0.0.1";

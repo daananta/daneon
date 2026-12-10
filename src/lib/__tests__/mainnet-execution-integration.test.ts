@@ -4,6 +4,7 @@ import {
   Keypair,
   PublicKey,
   SystemProgram,
+  TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
 } from "@solana/web3.js";
@@ -47,11 +48,21 @@ import {
   checkQuoteDriftExceeded,
   computeClmmDepositTokenASpotUsd,
   computeClmmTokenADepositWeight,
+  computeMeteoraDlmmBinRange,
   MSOL_MINT,
+  normalizeClmmSlippageBps,
   ProtocolTxRequestSchema,
+  resolveDesiredClmmTokenAUi,
+  resolveMintDecimalsOnChain,
+  simulateMultiTxBundle,
   simulateVersionedTxBase64,
+  verifyKaminoSplitTransactions,
 } from "@/lib/protocol-tx";
-import { resetRateLimitStore } from "@/lib/rate-limit";
+import {
+  getClientIp,
+  resetProxyTrustWarningForTest,
+  resetRateLimitStore,
+} from "@/lib/rate-limit";
 import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
 
 const VALID_USER_PUBKEY = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
@@ -1284,6 +1295,379 @@ describe("Mainnet Backend Hardening Regressions (HIGH-1/2/3/4 & MEDIUM-1/2/4)", 
       expect(simulateCalls).toBe(0);
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe("Track B Wave 2/4 Hardening: Multi-TX Sim, Meteora Clamping, Fail-Closed Decimals, Slippage & Proxy Rate-Limit", () => {
+  it("P0-5: computeMeteoraDlmmBinRange computes exact clamped [-3.15%, +2.74%] bounds at maxSpan=60 with honest warnings", () => {
+    const clamped = computeMeteoraDlmmBinRange({
+      activeBinId: 1_000,
+      binStep: 10,
+      lowerPct: 15,
+      upperPct: 15,
+      isInvertedStableBase: false,
+      maxBinsPerPosition: 69,
+    });
+    expect(clamped.wasClamped).toBe(true);
+    expect(clamped.maxSpan).toBe(60);
+    expect(clamped.lowerBins).toBe(32);
+    expect(clamped.upperBins).toBe(27);
+    expect(clamped.minBinId).toBe(968);
+    expect(clamped.maxBinId).toBe(1_027);
+    expect(clamped.actualRangeLowPct).toBeCloseTo(3.15, 2);
+    expect(clamped.actualRangeHighPct).toBeCloseTo(2.74, 2);
+    expect(clamped.warningEn).toContain("-3.15%");
+    expect(clamped.warningEn).toContain("+2.74%");
+    expect(clamped.warningVi).toContain("-3.15%");
+    expect(clamped.warningVi).toContain("+2.74%");
+
+    // Range that fits inside maxSpan=60 is NOT clamped and emits no warning
+    const unclamped = computeMeteoraDlmmBinRange({
+      activeBinId: 1_000,
+      binStep: 10,
+      lowerPct: 2,
+      upperPct: 2,
+      isInvertedStableBase: false,
+      maxBinsPerPosition: 69,
+    });
+    expect(unclamped.wasClamped).toBe(false);
+    expect(unclamped.warningEn).toBeNull();
+    expect(unclamped.warningVi).toBeNull();
+    expect(unclamped.actualRangeLowPct).toBeCloseTo(2, 1);
+    expect(unclamped.actualRangeHighPct).toBeCloseTo(2, 1);
+
+    // Inverted stable-base pool (e.g. USDC/SOL) maps upperBins -> actualRangeLowPct and lowerBins -> actualRangeHighPct
+    const inverted = computeMeteoraDlmmBinRange({
+      activeBinId: 1_000,
+      binStep: 10,
+      lowerPct: 15,
+      upperPct: 15,
+      isInvertedStableBase: true,
+      maxBinsPerPosition: 69,
+    });
+    expect(inverted.wasClamped).toBe(true);
+    expect(inverted.actualRangeLowPct).toBeGreaterThan(2.5);
+    expect(inverted.actualRangeLowPct).toBeLessThan(3.5);
+    expect(inverted.actualRangeHighPct).toBeGreaterThan(2.5);
+    expect(inverted.actualRangeHighPct).toBeLessThan(3.5);
+  });
+
+  it("P1-6: resolveMintDecimalsOnChain fails closed (never silently defaults to 6) for unlisted mints when RPC fails", async () => {
+    const unlistedMint = Keypair.generate().publicKey.toBase58();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("RPC unavailable", { status: 503 }));
+    try {
+      await expect(resolveMintDecimalsOnChain(unlistedMint)).rejects.toThrow(
+        /refusing unsafe 6-decimal fallback/i
+      );
+      // Canonical known mints still resolve cleanly
+      expect(await resolveMintDecimalsOnChain(SOL_MINT)).toBe(9);
+      expect(await resolveMintDecimalsOnChain(USDC_MINT)).toBe(6);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("P1-6: CLMM slippage respects 50 bps / 20 bps (clamped 10..500) and inputAmountUi never doubles amountUsd", () => {
+    expect(normalizeClmmSlippageBps(50)).toBe(50);
+    expect(normalizeClmmSlippageBps(20)).toBe(20);
+    expect(normalizeClmmSlippageBps(5)).toBe(10);
+    expect(normalizeClmmSlippageBps(1200)).toBe(500);
+    expect(normalizeClmmSlippageBps(undefined)).toBe(100);
+
+    // When both amountUsd ($1,000) and inputAmountUi (10 SOL @ $100 = $1,000 total) are passed,
+    // tokenA leg is capped to amountUsd * tokenAWeight / spotUsd (~4.64 SOL), NOT 10 SOL (~$2,155 total!)
+    const weight = computeClmmBaseWeight(15, 15);
+    const capped = resolveDesiredClmmTokenAUi({
+      reqAmountUsd: 1_000,
+      reqInputAmountUi: 10,
+      reqInputMint: SOL_MINT,
+      tokenAMint: SOL_MINT,
+      tokenASpotUsd: 100,
+      tokenAWeight: weight,
+    });
+    expect(capped).toBeCloseTo((1_000 * weight) / 100, 4);
+    expect(capped).toBeLessThan(5);
+
+    // Smaller explicit token balance (2 SOL < 4.64 SOL cap) is preserved intact
+    const smaller = resolveDesiredClmmTokenAUi({
+      reqAmountUsd: 1_000,
+      reqInputAmountUi: 2,
+      reqInputMint: SOL_MINT,
+      tokenAMint: SOL_MINT,
+      tokenASpotUsd: 100,
+      tokenAWeight: weight,
+    });
+    expect(smaller).toBe(2);
+  });
+
+  it("P0-4: verifyKaminoSplitTransactions validates & simulates TX #2, allows missing-obligation setup dependency with warning, and fails closed on other TX #2 errors", async () => {
+    const userPubkey = new PublicKey(VALID_USER_PUBKEY);
+    const kaminoPid = new PublicKey(PROTOCOL_PROGRAM_IDS.kamino.programId);
+    const mainTx = new VersionedTransaction(
+      new TransactionMessage({
+        payerKey: userPubkey,
+        recentBlockhash: "11111111111111111111111111111111",
+        instructions: [
+          new TransactionInstruction({
+            programId: kaminoPid,
+            keys: [{ pubkey: userPubkey, isSigner: true, isWritable: true }],
+            data: Buffer.from([1, 2, 3]),
+          }),
+        ],
+      }).compileToV0Message()
+    );
+    const mainBytes = mainTx.serialize();
+    const mainTxBase64 = Buffer.from(mainBytes).toString("base64");
+    const setupTxBase64 = mainTxBase64;
+
+    const okSetupSim = {
+      ok: true,
+      rpcErr: null,
+      errSummary: null,
+      slot: 300_000_000,
+      unitsConsumed: 55_000,
+      programsInvoked: [PROTOCOL_PROGRAM_IDS.kamino.label],
+      programIdsInvoked: [PROTOCOL_PROGRAM_IDS.kamino.programId],
+      logs: [`Program ${PROTOCOL_PROGRAM_IDS.kamino.programId} invoke [1]`],
+      targetProgramId: PROTOCOL_PROGRAM_IDS.kamino.programId,
+      targetProgramInvoked: true,
+      rpcEndpointLabel: "test-rpc",
+    };
+
+    // 1) TX #2 fails specifically on uninitialized obligation (AccountNotInitialized / 3012) -> ok + tx2SimulatedAfterSetup + warning
+    let simCallCount = 0;
+    const setupDepRes = await verifyKaminoSplitTransactions({
+      setupTxBase64,
+      mainTx,
+      mainBytes,
+      mainTxBase64,
+      combinedTx: null,
+      combinedTxBase64: null,
+      userPubkey,
+      simulateFn: async () => {
+        simCallCount += 1;
+        if (simCallCount === 1) return okSetupSim;
+        return {
+          ...okSetupSim,
+          ok: false,
+          rpcErr: { InstructionError: [1, { Custom: 3012 }] },
+          errSummary: "AnchorError caused by account: obligation. Error Code: AccountNotInitialized (3012)",
+          logs: ["Program log: AnchorError caused by account: obligation. Error Code: AccountNotInitialized."],
+        };
+      },
+    });
+    expect(simCallCount).toBe(2);
+    expect(setupDepRes.simulation.ok).toBe(true);
+    expect(setupDepRes.simulation.rpcErr).toBeNull();
+    expect(setupDepRes.tx2SimulatedAfterSetup).toBe(true);
+    expect(setupDepRes.warningEn).toMatch(/TX #1.*confirmation/i);
+    expect(setupDepRes.warnings.length).toBeGreaterThan(0);
+
+    // 2) TX #2 fails on non-setup error (InsufficientFunds) -> MUST fail closed!
+    simCallCount = 0;
+    const nonSetupFailRes = await verifyKaminoSplitTransactions({
+      setupTxBase64,
+      mainTx,
+      mainBytes,
+      mainTxBase64,
+      combinedTx: null,
+      combinedTxBase64: null,
+      userPubkey,
+      simulateFn: async () => {
+        simCallCount += 1;
+        if (simCallCount === 1) return okSetupSim;
+        return {
+          ...okSetupSim,
+          ok: false,
+          rpcErr: { InstructionError: [2, { Custom: 1 }] },
+          errSummary: "Error: insufficient funds (0x1)",
+          logs: ["Program log: Error: insufficient funds"],
+        };
+      },
+    });
+    expect(simCallCount).toBe(2);
+    expect(nonSetupFailRes.simulation.ok).toBe(false);
+    expect(nonSetupFailRes.tx2SimulatedAfterSetup).toBe(false);
+  });
+
+  it("P0-4: simulateMultiTxBundle simulates ALL withdraw TXs, aggregates CU, allows TX #2 ClosePositionNotEmpty dependency, and fails closed on non-state errors", async () => {
+    const txB64 = makeValidEmptyV0TxBase64();
+    const orcaPid = PROTOCOL_PROGRAM_IDS.orca.programId;
+    const bundle = [
+      {
+        transactionBase64: txB64,
+        labelVi: "Rút LP (1/2)",
+        labelEn: "Withdraw LP (1/2)",
+        lastValidBlockHeight: 500_000,
+        requiredClientSigners: [],
+        positionMint: null,
+      },
+      {
+        transactionBase64: txB64,
+        labelVi: "Đóng LP (2/2)",
+        labelEn: "Close LP (2/2)",
+        lastValidBlockHeight: 500_000,
+        requiredClientSigners: [],
+        positionMint: null,
+      },
+    ];
+
+    // 1) TX #0 ok + TX #1 fails on ClosePositionNotEmpty -> ok with aggregated CU + clear dependency warning
+    let idx = 0;
+    const depBundleRes = await simulateMultiTxBundle({
+      compiledTxs: bundle,
+      targetProgramId: orcaPid,
+      protocolLabel: PROTOCOL_PROGRAM_IDS.orca.label,
+      simulateFn: async () => {
+        const cur = idx++;
+        if (cur === 0) {
+          return {
+            ok: true,
+            rpcErr: null,
+            errSummary: null,
+            slot: 400_001,
+            unitsConsumed: 80_000,
+            programsInvoked: ["Orca Whirlpool"],
+            programIdsInvoked: [orcaPid],
+            logs: [`Program ${orcaPid} invoke [1]`],
+            targetProgramId: orcaPid,
+            targetProgramInvoked: true,
+            rpcEndpointLabel: "test-rpc",
+          };
+        }
+        return {
+          ok: false,
+          rpcErr: { InstructionError: [0, { Custom: 6005 }] },
+          errSummary: "ClosePositionNotEmpty (Custom: 6005)",
+          slot: 400_001,
+          unitsConsumed: 22_000,
+          programsInvoked: ["Orca Whirlpool"],
+          programIdsInvoked: [orcaPid],
+          logs: ["Program log: Error Code: ClosePositionNotEmpty"],
+          targetProgramId: orcaPid,
+          targetProgramInvoked: true,
+          rpcEndpointLabel: "test-rpc",
+        };
+      },
+    });
+    expect(idx).toBe(2);
+    expect(depBundleRes.simulation.ok).toBe(true);
+    expect(depBundleRes.simulation.unitsConsumed).toBe(102_000);
+    expect(depBundleRes.dependentTxIndices).toEqual([1]);
+    expect(depBundleRes.warningEn).toMatch(/TX #2.*TX #1/i);
+
+    // 2) TX #0 ok + TX #1 fails on InvalidInstructionData -> MUST fail closed!
+    idx = 0;
+    const failBundleRes = await simulateMultiTxBundle({
+      compiledTxs: bundle,
+      targetProgramId: orcaPid,
+      protocolLabel: PROTOCOL_PROGRAM_IDS.orca.label,
+      simulateFn: async () => {
+        const cur = idx++;
+        if (cur === 0) {
+          return {
+            ok: true,
+            rpcErr: null,
+            errSummary: null,
+            slot: 400_002,
+            unitsConsumed: 80_000,
+            programsInvoked: ["Orca Whirlpool"],
+            programIdsInvoked: [orcaPid],
+            logs: [`Program ${orcaPid} invoke [1]`],
+            targetProgramId: orcaPid,
+            targetProgramInvoked: true,
+            rpcEndpointLabel: "test-rpc",
+          };
+        }
+        return {
+          ok: false,
+          rpcErr: { InstructionError: [0, "InvalidInstructionData"] },
+          errSummary: "InvalidInstructionData",
+          slot: 400_002,
+          unitsConsumed: 12_000,
+          programsInvoked: ["Orca Whirlpool"],
+          programIdsInvoked: [orcaPid],
+          logs: ["Program failed: invalid instruction data"],
+          targetProgramId: orcaPid,
+          targetProgramInvoked: true,
+          rpcEndpointLabel: "test-rpc",
+        };
+      },
+    });
+    expect(idx).toBe(2);
+    expect(failBundleRes.simulation.ok).toBe(false);
+    expect(failBundleRes.simulation.errSummary).toMatch(/TX #2\/2.*InvalidInstructionData/i);
+  });
+
+  it("P0-6: rate-limit getClientIp auto-detects Cloud Run, Fly.io, Render & Railway with anti-spoofing and warns once in production if unconfigured", () => {
+    const savedEnv = {
+      TRUST_PROXY_PLATFORM: process.env.TRUST_PROXY_PLATFORM,
+      VERCEL: process.env.VERCEL,
+      K_SERVICE: process.env.K_SERVICE,
+      FLY_APP_NAME: process.env.FLY_APP_NAME,
+      RENDER: process.env.RENDER,
+      RAILWAY_ENVIRONMENT: process.env.RAILWAY_ENVIRONMENT,
+      NODE_ENV: process.env.NODE_ENV,
+    };
+    const clearProxyEnv = () => {
+      delete process.env.TRUST_PROXY_PLATFORM;
+      delete process.env.VERCEL;
+      delete process.env.K_SERVICE;
+      delete process.env.FLY_APP_NAME;
+      delete process.env.RENDER;
+      delete process.env.RAILWAY_ENVIRONMENT;
+    };
+
+    const reqWithSpoofedXff = {
+      headers: new Headers({
+        "x-forwarded-for": "1.1.1.1, 203.0.113.88, 10.0.0.5",
+        "fly-client-ip": "198.51.100.44",
+      }),
+    };
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Cloud Run auto-detection uses rightmost public XFF hop (defeats spoofed leftmost 1.1.1.1)
+      clearProxyEnv();
+      process.env.K_SERVICE = "daneon-web";
+      expect(getClientIp(reqWithSpoofedXff)).toBe("203.0.113.88");
+
+      // Explicit TRUST_PROXY_PLATFORM=none overrides auto-detection
+      process.env.TRUST_PROXY_PLATFORM = "none";
+      expect(getClientIp(reqWithSpoofedXff)).toBe("127.0.0.1");
+
+      // Fly.io auto-detection prefers authoritative fly-client-ip
+      clearProxyEnv();
+      process.env.FLY_APP_NAME = "daneon-app";
+      expect(getClientIp(reqWithSpoofedXff)).toBe("198.51.100.44");
+
+      // Render & Railway auto-detection use rightmost public XFF hop
+      clearProxyEnv();
+      process.env.RENDER = "true";
+      expect(getClientIp(reqWithSpoofedXff)).toBe("203.0.113.88");
+
+      clearProxyEnv();
+      process.env.RAILWAY_ENVIRONMENT = "production";
+      expect(getClientIp(reqWithSpoofedXff)).toBe("203.0.113.88");
+
+      // Production warning fires ONCE when unconfigured and req.ip is absent
+      clearProxyEnv();
+      resetProxyTrustWarningForTest();
+      (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+      expect(getClientIp(reqWithSpoofedXff)).toBe("127.0.0.1");
+      expect(getClientIp(reqWithSpoofedXff)).toBe("127.0.0.1");
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toMatch(/TRUST_PROXY_PLATFORM/);
+    } finally {
+      warnSpy.mockRestore();
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete (process.env as Record<string, string | undefined>)[k];
+        else (process.env as Record<string, string | undefined>)[k] = v;
+      }
+      resetProxyTrustWarningForTest();
     }
   });
 });

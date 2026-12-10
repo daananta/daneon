@@ -473,7 +473,32 @@ export function ComparePanel({
     };
   }, [rawItems]);
 
+  const isFallbackSource =
+    (data as (MultiCompareResponse & { source?: string }) | undefined)
+      ?.source === "fallback";
+
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
+    if (isFallbackSource) {
+      const fallbackSources: ProvenancePopoverSource[] = [
+        {
+          label: t("Dữ liệu dự phòng", "Offline Snapshot"),
+          href: "",
+          detail: t(
+            "Ảnh chụp dự phòng khi nguồn trực tiếp tạm gián đoạn",
+            "Offline snapshot while live market feed is unavailable"
+          ),
+        },
+      ];
+      for (const item of rawItems.slice(0, 4)) {
+        fallbackSources.push({
+          label: `${item.pool.baseSymbol} · Solscan`,
+          href: item.provenance.solscanUrl,
+          detail: t("Ảnh chụp dự phòng", "Offline snapshot"),
+        });
+      }
+      return fallbackSources;
+    }
+
     const sources: ProvenancePopoverSource[] = [
       {
         label: "CoinGecko Solana",
@@ -489,7 +514,7 @@ export function ComparePanel({
       });
     }
     return sources;
-  }, [rawItems, t]);
+  }, [isFallbackSource, rawItems, t]);
 
   const fetchedAtParsed = data?.fetchedAt ? Date.parse(data.fetchedAt) : NaN;
   const updatedAtMs = Number.isFinite(fetchedAtParsed)
@@ -616,6 +641,7 @@ export function ComparePanel({
           <ProvenancePopover
             sources={provenanceSources}
             updatedAt={updatedAtMs}
+            isStale={isFallbackSource}
           />
           <UiTooltip content={t("Tải lại", "Refresh")}>
             <button

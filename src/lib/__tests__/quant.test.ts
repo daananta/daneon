@@ -183,4 +183,32 @@ describe("quant.ts deterministic LP, Shockwave, Basket Backtest & Execution Math
     expect(large.verdict).toBe("High Slippage Risk");
     expect(small.verdict).toBe("Clean Fill");
   });
+
+  it("accrues strictly 0 LP fees outside active CLMM range [rangeMin, rangeMax] while accruing positive fees inside range", () => {
+    const pool = makePool({ priceUsd: 100, estimatedBaseApr: 48 });
+    const candles = makeCandles([100, 102, 99, 104, 97, 101, 100]);
+    const sim = computeLpSimulation({
+      pool,
+      candles,
+      capitalUsd: 10_000,
+      rangeMinPct: -15,
+      rangeMaxPct: 15,
+    });
+
+    const outOfRangePts = sim.payoffCurve.filter(
+      (pt) => pt.simulatedPrice < sim.minPrice || pt.simulatedPrice > sim.maxPrice,
+    );
+    const inRangePts = sim.payoffCurve.filter(
+      (pt) => pt.simulatedPrice >= sim.minPrice && pt.simulatedPrice <= sim.maxPrice,
+    );
+
+    expect(outOfRangePts.length).toBeGreaterThan(0);
+    expect(inRangePts.length).toBeGreaterThan(0);
+    for (const pt of outOfRangePts) {
+      expect(pt.feesIncludedUsd).toBeCloseTo(pt.lpValueUsd, 6);
+    }
+    for (const pt of inRangePts) {
+      expect(pt.feesIncludedUsd).toBeGreaterThan(pt.lpValueUsd);
+    }
+  });
 });

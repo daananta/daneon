@@ -83,7 +83,7 @@ const STEP_NODE_WIDTH = 196;
 const STEP_NODE_HEIGHT = 62;
 const WALLET_NODE_WIDTH = 126;
 const WALLET_NODE_HEIGHT = 52;
-const PILL_HEIGHT = 18;
+const PILL_HEIGHT = 20;
 const MAX_PILL_CHARS = 20;
 
 const STABLE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USDS", "USD"]);
@@ -247,8 +247,8 @@ function truncateTitleWordAware(
 
 function estimatePillWidth(text: string, edgeKind: ExecutionGraphEdge["kind"], minWidth: number): number {
   const isSans = edgeKind === "conditional" || edgeKind === "loop-back";
-  const textPx = isSans ? estimateSansPx(text, 10) : estimateMonoPx(text, 10);
-  return Math.max(minWidth, Math.ceil(textPx + 12));
+  const textPx = isSans ? estimateSansPx(text, 10.5) : estimateMonoPx(text, 10.5);
+  return Math.max(minWidth, Math.ceil(textPx + 18));
 }
 
 function formatNodeMetric(node: ExecutionGraphNode): string {
@@ -605,10 +605,10 @@ function repelEdgePills(
   nodes: PositionedNode[],
   rankdir: "LR" | "TB"
 ): void {
-  const pillMargin = 4;
-  const nodeMargin = 5;
+  const pillMargin = 6;
+  const nodeMargin = 8;
 
-  for (let pass = 0; pass < 3; pass += 1) {
+  for (let pass = 0; pass < 5; pass += 1) {
     // Pairwise pill-vs-pill separation
     for (let i = 0; i < pills.length; i += 1) {
       for (let j = i + 1; j < pills.length; j += 1) {
@@ -700,17 +700,17 @@ function computeDagreLayout(
     }
   }
 
-  const lrRanksep = Math.max(88, Math.min(116, maxDagPillW + 14));
+  const lrRanksep = Math.max(106, Math.min(144, maxDagPillW + 28));
 
   const g = new graphlib.Graph({ multigraph: true });
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({
     rankdir,
-    ranksep: rankdir === "LR" ? lrRanksep : 64,
-    nodesep: rankdir === "LR" ? 32 : 28,
-    edgesep: rankdir === "LR" ? 20 : 18,
-    marginx: 20,
-    marginy: 20,
+    ranksep: rankdir === "LR" ? lrRanksep : 76,
+    nodesep: rankdir === "LR" ? 36 : 32,
+    edgesep: rankdir === "LR" ? 24 : 20,
+    marginx: 22,
+    marginy: 22,
   });
 
   for (const node of graph.nodes) {
@@ -919,7 +919,7 @@ export function StrategyFlowGraph({
     return () => observer.disconnect();
   }, []);
 
-  const targetH = expanded ? 390 : 236;
+  const targetH = expanded ? 390 : 256;
 
   const layout = useMemo<DagreLayoutResult | null>(() => {
     if (graph.nodes.length === 0) {
@@ -956,12 +956,12 @@ export function StrategyFlowGraph({
   const topologyLabel = TOPOLOGY_LABELS[graph.topology]?.[locale] ?? TOPOLOGY_LABELS.linear[locale];
 
   // Fit SVG height cleanly to container aspect without empty letterboxing or clipping
-  const maxBodyHeight = expanded ? 404 : 236;
+  const maxBodyHeight = expanded ? 404 : 256;
   const usableWidth = Math.max(260, containerWidth - 16);
   const scaleToFit = Math.min(1.08, usableWidth / Math.max(layout.vbW, 1));
   const computedSvgHeight = Math.min(
     maxBodyHeight,
-    Math.max(106, Math.round(layout.vbH * scaleToFit))
+    Math.max(114, Math.round(layout.vbH * scaleToFit))
   );
 
   const markerId = (tone: ArrowTone) => `sfg-arrow-${uid}-${tone}`;
@@ -1026,7 +1026,7 @@ export function StrategyFlowGraph({
       <div
         ref={containerRef}
         className={`w-full overflow-hidden bg-surface-0 px-2 py-1.5 transition-[max-height] duration-200 ${
-          expanded ? "max-h-[420px]" : "max-h-[248px]"
+          expanded ? "max-h-[420px]" : "max-h-[268px]"
         }`}
       >
         <svg
@@ -1148,31 +1148,32 @@ export function StrategyFlowGraph({
               const isDimmed = activeStepId !== null && !isTouchingActive;
               const upstreamExecuted = stepStatusById[edge.from] === "executed";
 
-              let borderStroke = "#2b2f38";
-              let textColor = "#9a9fa8";
+              let borderStroke = "#3b404c";
+              let textColor = "#cfd2d8";
 
               if (isLoopArc || edge.kind === "loop-back") {
-                borderStroke = isTouchingActive ? "#7aa7e8" : "rgba(122, 167, 232, 0.45)";
-                textColor = "#7aa7e8";
+                borderStroke = isTouchingActive ? "#7aa7e8" : "rgba(122, 167, 232, 0.55)";
+                textColor = "#93bdf2";
               } else if (edge.kind === "conditional") {
                 borderStroke = isSlConditional
-                  ? "rgba(222, 106, 79, 0.5)"
-                  : "rgba(217, 155, 67, 0.5)";
-                textColor = isSlConditional ? "#de6a4f" : "#d99b43";
+                  ? "rgba(222, 106, 79, 0.6)"
+                  : "rgba(217, 155, 67, 0.6)";
+                textColor = isSlConditional ? "#eb856d" : "#e6b05c";
               } else if (isTouchingActive) {
                 borderStroke =
                   edge.kind === "split" || edge.kind === "merge"
-                    ? "rgba(122, 167, 232, 0.65)"
-                    : "#5a606e";
-                textColor = "#cfd2d8";
+                    ? "rgba(122, 167, 232, 0.75)"
+                    : "#6b7280";
+                textColor = "#e2e5eb";
               } else if (upstreamExecuted) {
-                borderStroke = "rgba(137, 194, 110, 0.45)";
-                textColor = "#89c26e";
+                borderStroke = "rgba(137, 194, 110, 0.55)";
+                textColor = "#9ed185";
               }
 
               return (
                 <g
                   key={`pill-${edge.id}`}
+                  data-testid={`graph-edge-pill-${edge.id}`}
                   opacity={isDimmed ? 0.35 : 1}
                   style={{
                     pointerEvents: "none",
@@ -1184,17 +1185,17 @@ export function StrategyFlowGraph({
                     y={pill.y - pill.height / 2}
                     width={pill.width}
                     height={pill.height}
-                    rx={9}
-                    fill="#131417"
+                    rx={7}
+                    fill="#1c1f26"
                     stroke={borderStroke}
                     strokeWidth={1}
                   />
                   <text
                     x={pill.x}
-                    y={pill.y + 3.4}
+                    y={pill.y + 3.6}
                     textAnchor="middle"
                     fill={textColor}
-                    fontSize={10}
+                    fontSize={10.5}
                     fontWeight={500}
                     style={{
                       fontFamily:
@@ -1265,8 +1266,8 @@ export function StrategyFlowGraph({
                     <text
                       x={10}
                       y={39.5}
-                      fill="#9a9fa8"
-                      fontSize={11}
+                      fill="#c8ccd4"
+                      fontSize={11.5}
                       fontWeight={600}
                       style={{
                         fontFamily: "var(--font-mono)",
@@ -1335,7 +1336,7 @@ export function StrategyFlowGraph({
                 node.shortTitle && !node.shortTitle.endsWith("…")
                   ? node.shortTitle
                   : cleanProtocolSuffix(node.title) || node.shortTitle || node.title;
-              const shortTitle = truncateTitleWordAware(rawTitleBase, width - 20, 11, 26);
+              const shortTitle = truncateTitleWordAware(rawTitleBase, width - 20, 11.5, 25);
 
               // Border & status dot tone (strictly restrained Obsidian palette)
               let cardStroke = "#2c303a";
@@ -1453,8 +1454,8 @@ export function StrategyFlowGraph({
                     <text
                       x={protocolStartX}
                       y={21}
-                      fill="#9a9fa8"
-                      fontSize={10}
+                      fill="#b4b9c2"
+                      fontSize={10.5}
                       fontWeight={500}
                       style={{ fontFamily: "var(--font-sans)" }}
                     >
@@ -1514,8 +1515,8 @@ export function StrategyFlowGraph({
                   <text
                     x={10}
                     y={44}
-                    fill="#b8bcc4"
-                    fontSize={11}
+                    fill="#d5d8de"
+                    fontSize={11.5}
                     fontWeight={500}
                     style={{ fontFamily: "var(--font-sans)" }}
                   >

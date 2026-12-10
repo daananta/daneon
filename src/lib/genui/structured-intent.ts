@@ -119,11 +119,12 @@ export async function extractStructuredIntentWithLlm(
     model?: string;
     timeoutMs?: number;
     skipNetwork?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<StructuredIntentExtractionResult> {
   const startedAt = Date.now();
   const cleanPrompt = prompt.trim();
-  if (!cleanPrompt || options?.skipNetwork) {
+  if (!cleanPrompt || options?.skipNetwork || options?.signal?.aborted) {
     return {
       source: "deterministic-fallback",
       intent: null,
@@ -170,8 +171,26 @@ export async function extractStructuredIntentWithLlm(
   const timeoutMs = options?.timeoutMs ?? INTENT_TIMEOUT_MS;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const parentSignal = options?.signal;
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason ?? new Error("Request aborted"));
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(new Error("Structured intent timeout")), timeoutMs);
   try {
+    if (controller.signal.aborted) {
+      return {
+        source: "deterministic-fallback",
+        intent: null,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+      };
+    }
     const endpoint = baseUrl.endsWith("/v1")
       ? `${baseUrl}/chat/completions`
       : `${baseUrl}/v1/chat/completions`;
@@ -252,6 +271,7 @@ export async function extractStructuredIntentWithLlm(
     };
   } finally {
     clearTimeout(timer);
+    parentSignal?.removeEventListener("abort", onParentAbort);
   }
 }
 

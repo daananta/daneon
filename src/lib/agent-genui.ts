@@ -38,9 +38,9 @@ import {
   isQuickVerdictPrompt,
   isRwaTokenSymbol,
   isUnleveragedLpVsHodlPrompt,
-  isVietnamesePrompt,
   isWalletSurgeryPrompt,
   resolveIntentWithMarketPrices,
+  resolveResponseLocale,
   shouldRouteToGenUiUpdate,
   type PromptIntentContext,
 } from "./genui/intent";
@@ -58,7 +58,13 @@ import {
   buildVerdictChecklistFromEvidence,
   buildWalletSurgerySpec,
 } from "./genui/presets";
-import { AgentToolRunner, resolvePoolByAddress } from "./genui/tools";
+import {
+  AgentToolRunner,
+  buildSafePriceMap,
+  isTrustedPoolForBaseSymbol,
+  resolvePoolByAddress,
+  selectBestPoolForSymbol,
+} from "./genui/tools";
 import type {
   AgentGenUiRequest,
   AgentGenUiResponse,
@@ -242,7 +248,7 @@ const COMPOSABLE_CHAIN_FASTPATH_PROTOCOLS = new Set<string>([
 ]);
 
 export async function runAgentGenUi(
-  req: AgentGenUiRequest
+  req: AgentGenUiRequest & { signal?: AbortSignal }
 ): Promise<AgentGenUiResponse> {
   const {
     prompt,
@@ -257,14 +263,11 @@ export async function runAgentGenUi(
     forceLlmRetry = false,
     pinnedTarget = null,
     onTrace,
+    signal,
   } = req;
   const hasPinnedTarget = Boolean(pinnedTarget);
-  const resolvedIsVi =
-    locale === "vi"
-      ? true
-      : locale === "en"
-        ? false
-        : isVietnamesePrompt(prompt);
+  const resolvedLocale = resolveResponseLocale(prompt, locale);
+  const resolvedIsVi = resolvedLocale === "vi";
   const session = getOrCreateHarnessSession(incomingSessionId);
   const runner = new AgentToolRunner(
     onTrace,
@@ -347,15 +350,8 @@ export async function runAgentGenUi(
       ]
     : rawResolvedBoardPools;
 
-  const buildPriceMap = (pools: SolanaPool[]): Record<string, number> => {
-    const map: Record<string, number> = {};
-    for (const p of pools) {
-      if (p.baseSymbol && Number.isFinite(p.priceUsd) && p.priceUsd > 0) {
-        map[p.baseSymbol.toUpperCase()] = p.priceUsd;
-      }
-    }
-    return map;
-  };
+  const buildPriceMap = (pools: SolanaPool[]): Record<string, number> =>
+    buildSafePriceMap(pools);
 
   let priceMap = buildPriceMap(resolvedBoardPools);
   const principalToken = intentCtx.params.capital.principal;
@@ -389,6 +385,7 @@ export async function runAgentGenUi(
       apiKey,
       baseUrl,
       model,
+      signal,
     });
     if (structuredRes.intent) {
       intentCtx = mergeStructuredIntentIntoContext(intentCtx, structuredRes.intent);
@@ -695,23 +692,21 @@ export async function runAgentGenUi(
   const resolveFastPathTargetPool = async (
     targetSymbol: string | null | undefined,
   ): Promise<SolanaPool | null> => {
-    const cleanSym = targetSymbol?.trim() || null;
+    const rawSym = targetSymbol?.trim() || null;
+    const cleanSym =
+      rawSym && /^(?:jitosol|msol|bsol)$/i.test(rawSym) ? "SOL" : rawSym;
     const upper = cleanSym?.toUpperCase() ?? null;
     const pickBestExact = (list: SolanaPool[]): SolanaPool | null => {
       if (!upper) return null;
-      return (
-        list.find(
-          (p) =>
-            p.baseSymbol.toUpperCase() === upper &&
-            !(p.suspiciousFlags && p.suspiciousFlags.length > 0),
-        ) ??
-        list.find((p) => p.baseSymbol.toUpperCase() === upper) ??
-        null
-      );
+      return selectBestPoolForSymbol(list, upper);
     };
 
-    let pool: SolanaPool | null = activePoolMeta;
-    if (upper && (!pool || pool.baseSymbol.toUpperCase() !== upper)) {
+    let pool: SolanaPool | null =
+      activePoolMeta &&
+      (!upper || isTrustedPoolForBaseSymbol(activePoolMeta, upper))
+        ? activePoolMeta
+        : null;
+    if (upper && (!pool || !isTrustedPoolForBaseSymbol(pool, upper))) {
       const existingMatch =
         pickBestExact(runner.evidence.pools) ??
         pickBestExact(resolvedBoardPools) ??
@@ -719,26 +714,26 @@ export async function runAgentGenUi(
       if (existingMatch) {
         pool = existingMatch;
       } else {
-        const searchRes = await runner.searchCoinGeckoPools({
+        await runner.searchCoinGeckoPools({
           query: cleanSym!,
           preset: inferPresetForSymbol(cleanSym),
         });
-        const topPools = Array.isArray(searchRes.topPools)
-          ? (searchRes.topPools as Array<{ address?: string }>)
-          : [];
-        const firstSearchedAddr = topPools[0]?.address;
-        const matchedSearchedPool = firstSearchedAddr
-          ? runner.evidence.pools.find((p) => p.address === firstSearchedAddr) ?? null
-          : null;
+        const exactSearched = pickBestExact(runner.evidence.pools);
         pool =
-          pickBestExact(runner.evidence.pools) ??
-          matchedSearchedPool ??
-          runner.evidence.primaryPool ??
-          pool;
+          exactSearched ??
+          (runner.evidence.primaryPool &&
+          isTrustedPoolForBaseSymbol(runner.evidence.primaryPool, upper)
+            ? runner.evidence.primaryPool
+            : null);
       }
     } else if (!pool) {
       await runner.searchCoinGeckoPools({ query: "SOL" });
-      pool = runner.evidence.primaryPool ?? null;
+      pool =
+        selectBestPoolForSymbol(runner.evidence.pools, "SOL") ??
+        (runner.evidence.primaryPool &&
+        isTrustedPoolForBaseSymbol(runner.evidence.primaryPool, "SOL")
+          ? runner.evidence.primaryPool
+          : null);
     }
     if (pool) {
       runner.evidence.primaryPool = pool;
@@ -794,6 +789,45 @@ export async function runAgentGenUi(
       ohlcvSource: runner.evidence.ohlcvSource,
     });
     const vol = runner.evidence.volatility;
+    const isFallbackOhlcv =
+      runner.evidence.ohlcvSource === "fallback" ||
+      vol?.source === "fallback";
+    const evalBtApp = evaluateGenUiApp(
+      spec,
+      undefined,
+      buildEvidenceMarketContext(runner.evidence, pool),
+    );
+    const evalBtWidget = evalBtApp.widgets.find(
+      (w) => w.type === "historical-backtest",
+    );
+    const lpMaxDdPct =
+      evalBtWidget && evalBtWidget.type === "historical-backtest"
+        ? evalBtWidget.maxDrawdownPct
+        : null;
+    const rangeTag =
+      backtestLower !== undefined &&
+      backtestUpper !== undefined &&
+      Math.abs(backtestLower - backtestUpper) >= 1
+        ? `-${backtestLower}%/+${backtestUpper}%`
+        : `±${rangePct}%`;
+    const ddSummaryVi =
+      lpMaxDdPct !== null
+        ? vol
+          ? `, LP Max DD ${lpMaxDdPct.toFixed(1)}% (Spot ${sym} ${vol.maxDrawdown90dPct.toFixed(1)}%)`
+          : `, LP Max DD ${lpMaxDdPct.toFixed(1)}%`
+        : vol
+          ? `, Spot ${sym} Max DD ${vol.maxDrawdown90dPct.toFixed(1)}%`
+          : "";
+    const ddSummaryEn =
+      lpMaxDdPct !== null
+        ? vol
+          ? `, LP Max DD ${lpMaxDdPct.toFixed(1)}% (${sym} spot ${vol.maxDrawdown90dPct.toFixed(1)}%)`
+          : `, LP Max DD ${lpMaxDdPct.toFixed(1)}%`
+        : vol
+          ? `, ${sym} spot Max DD ${vol.maxDrawdown90dPct.toFixed(1)}%`
+          : "";
+    const barSourceVi = isFallbackOhlcv ? "nến dự phòng" : "nến ngày CoinGecko";
+    const barSourceEn = isFallbackOhlcv ? "fallback bars" : "CoinGecko daily bars";
     const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
     const poolAddr = pool?.address || effectivePoolAddr;
     const materialized = materializeActionPlan({
@@ -802,8 +836,8 @@ export async function runAgentGenUi(
         suggestedPreset: inferPresetForSymbol(sym),
         filterQuery: sym,
         reply: isVi
-          ? `Backtest 90 ngày ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${backtestLower !== undefined && backtestUpper !== undefined && Math.abs(backtestLower - backtestUpper) >= 1 ? `-${backtestLower}%/+${backtestUpper}%` : `±${rangePct}%`}): ${runner.evidence.ohlcvCandles?.length ?? 0} nến ngày CoinGecko${vol ? `, σ ${vol.sigmaAnnualPct}%/năm, Max DD ${vol.maxDrawdown90dPct}%` : ""}.`
-          : `90d backtest ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${backtestLower !== undefined && backtestUpper !== undefined && Math.abs(backtestLower - backtestUpper) >= 1 ? `-${backtestLower}%/+${backtestUpper}%` : `±${rangePct}%`}): ${runner.evidence.ohlcvCandles?.length ?? 0} CoinGecko daily bars${vol ? `, σ ${vol.sigmaAnnualPct}%/yr, Max DD ${vol.maxDrawdown90dPct}%` : ""}.`,
+          ? `Backtest 90 ngày ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${rangeTag}): ${runner.evidence.ohlcvCandles?.length ?? 0} ${barSourceVi}${vol ? `, σ ${vol.sigmaAnnualPct}%/năm` : ""}${ddSummaryVi}.`
+          : `90d backtest ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${rangeTag}): ${runner.evidence.ohlcvCandles?.length ?? 0} ${barSourceEn}${vol ? `, σ ${vol.sigmaAnnualPct}%/yr` : ""}${ddSummaryEn}.`,
         newNodes: [
           ...(action === "replace"
             ? [
@@ -1020,7 +1054,7 @@ export async function runAgentGenUi(
     const pairPrimary = intentCtx.params.lp?.pairSymbols?.[0] ?? null;
     const mentioned = pairPrimary ?? intentCtx.primarySymbol ?? extractTargetTokenSymbol(prompt);
     const pool = await resolveFastPathTargetPool(mentioned);
-    if (pool?.baseSymbol && pool.priceUsd > 0) {
+    if (pool && isTrustedPoolForBaseSymbol(pool, pool.baseSymbol)) {
       intentCtx = resolveIntentWithMarketPrices(intentCtx, {
         ...priceMap,
         ...buildPriceMap(runner.evidence.pools),
@@ -1297,10 +1331,12 @@ export async function runAgentGenUi(
   } else if (
     activePoolMeta &&
     !runner.evidence.primaryPool &&
+    isTrustedPoolForBaseSymbol(activePoolMeta, activePoolMeta.baseSymbol) &&
     (!promptPrimarySym ||
-      activePoolMeta.baseSymbol.toUpperCase() === promptPrimarySym.toUpperCase() ||
-      (promptPrimarySym.toUpperCase() === "JITOSOL" &&
-        activePoolMeta.baseSymbol.toUpperCase() === "SOL"))
+      isTrustedPoolForBaseSymbol(activePoolMeta, promptPrimarySym) ||
+      ((promptPrimarySym.toUpperCase() === "JITOSOL" ||
+        promptPrimarySym.toUpperCase() === "MSOL") &&
+        isTrustedPoolForBaseSymbol(activePoolMeta, "SOL")))
   ) {
     runner.evidence.primaryPool = activePoolMeta;
     if (!runner.evidence.pools.some((p) => p.address === activePoolMeta.address)) {
@@ -1411,12 +1447,22 @@ export async function runAgentGenUi(
     overrides,
     intentCtx,
     pinnedTarget,
+    locale: resolvedLocale,
+    signal,
     baseUrl,
     apiKey,
     model,
     isThinkingDisabled,
     sessionSummary,
   });
+
+  if (signal?.aborted) {
+    const reason = signal.reason;
+    if (reason instanceof Error) throw reason;
+    const abortErr = new Error("Request aborted or turn deadline exceeded");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
 
   // Pinned Element Surgical Edit Path: NEVER overwrite existing dashboard with a creation fallback!
   if (hasPinnedTarget) {
@@ -1474,8 +1520,14 @@ export async function runAgentGenUi(
     return finalize(materialized, llmRes.llmCallsUsed, llmRes.usage ?? null);
   }
 
-  // Re-value intentCtx if LLM tool calls discovered a fresher primary pool spotPrice
-  if (runner.evidence.primaryPool?.priceUsd && runner.evidence.primaryPool.priceUsd > 0) {
+  // Re-value intentCtx if LLM tool calls discovered a fresher trusted primary pool spotPrice
+  if (
+    runner.evidence.primaryPool &&
+    isTrustedPoolForBaseSymbol(
+      runner.evidence.primaryPool,
+      runner.evidence.primaryPool.baseSymbol,
+    )
+  ) {
     const refreshedPrices = {
       ...priceMap,
       ...buildPriceMap(runner.evidence.pools),

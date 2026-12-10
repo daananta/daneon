@@ -304,7 +304,7 @@ export function buildMultiPoolLossBudgetSpec(
             positiveWhen: "gt0",
           },
           {
-            label: isVi ? `Lỗ giá khi sập -${crashDepthPct}% (chưa phí)` : `Crash Price Loss (-${crashDepthPct}%, ex-fees)`,
+            label: isVi ? `Lỗ sập -${crashDepthPct}% (chưa phí)` : `Crash -${crashDepthPct}% (ex-fees)`,
             formula: "balCrashLossUsd",
             format: "usd_signed",
             positiveWhen: "gt0",

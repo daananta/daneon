@@ -15,6 +15,7 @@ import {
   resolveIntentWithMarketPrices,
   type PromptIntentContext,
 } from "../intent";
+import { buildSafePriceMap } from "../tools";
 import type { DeclarativeNodeSpec, GatheredEvidence } from "../types";
 
 export function buildDynamicFollowUpPrompts(
@@ -369,6 +370,9 @@ export function attachHistoricalBacktestIfAvailable(
     ) &&
       !spec.executionSteps?.some((s) => s.protocol === "reserve" || s.action === "hold"));
 
+  const isSyntheticFallback =
+    evidence?.ohlcvSource === "fallback" ||
+    /fallback|synthetic/i.test(evidence?.ohlcvSource ?? "");
   const backtestWidget: GenUiAppSpec["widgets"][number] = {
     type: "historical-backtest",
     title: hasLeverageOrBorrow
@@ -380,10 +384,12 @@ export function attachHistoricalBacktestIfAvailable(
         : `90d Backtest (${sym}/${quoteSym})`,
     strategy,
     symbol: sym,
-    source:
-      evidence?.ohlcvSource === "coingecko-pro"
+    source: isSyntheticFallback
+      ? "Fallback Series"
+      : evidence?.ohlcvSource === "coingecko-pro"
         ? "CoinGecko Pro 90d OHLCV"
         : "CoinGecko 90d OHLCV",
+    ...(isSyntheticFallback ? { isSyntheticFallback: true } : {}),
     ...(capitalVar ? { capitalVar } : {}),
     ...(lowerRangeVar && upperRangeVar
       ? { lowerRangeVar, upperRangeVar }
@@ -482,7 +488,7 @@ export function buildCalibratedLeverageFallbackSpec(
       ? {
           ...c,
           formula:
-            "if(max(baseApr, 12) <= 75, max(baseApr, 12), 75 + safeDiv(40 * (max(baseApr, 12) - 75), 40 + (max(baseApr, 12) - 75)))",
+            "if(max(baseApr, 1) <= 75, max(baseApr, 1), 75 + safeDiv(40 * (max(baseApr, 1) - 75), 40 + (max(baseApr, 1) - 75)))",
         }
       : c,
   );
@@ -595,15 +601,10 @@ export function resolveFallbackIntentCtx(
   evidence?: GatheredEvidence,
   intentCtx?: PromptIntentContext,
 ): PromptIntentContext {
-  const priceMap: Record<string, number> = {};
-  for (const p of evidence?.pools ?? []) {
-    if (p.baseSymbol && Number.isFinite(p.priceUsd) && p.priceUsd > 0) {
-      priceMap[p.baseSymbol.toUpperCase()] = p.priceUsd;
-    }
-  }
-  if (pool?.baseSymbol && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0) {
-    priceMap[pool.baseSymbol.toUpperCase()] = pool.priceUsd;
-  }
+  const priceMap = buildSafePriceMap([
+    ...(pool ? [pool] : []),
+    ...(evidence?.pools ?? []),
+  ]);
   const base = intentCtx ?? classifyPromptIntent(prompt, { nodes: [], edges: [] });
   return Object.keys(priceMap).length > 0
     ? resolveIntentWithMarketPrices(base, priceMap)

@@ -278,8 +278,10 @@ export function buildWalletSurgerySpec(
   const computedVars: GenUiAppSpec["computed"] = isStableTreasury
     ? [
         { key: "shiftUsd", formula: `${s0} * (rebalanceShiftPct / 100)` },
-        { key: "goldAfterUsd", formula: `${g0} + shiftUsd * (goldSharePct / 100)` },
-        { key: "riskyAfterUsd", formula: `${r0} + shiftUsd * (1 - goldSharePct / 100)` },
+        { key: "shiftLegAUsd", formula: "shiftUsd * (goldSharePct / 100)" },
+        { key: "shiftLegBUsd", formula: "shiftUsd * (1 - goldSharePct / 100)" },
+        { key: "goldAfterUsd", formula: `${g0} + shiftLegAUsd` },
+        { key: "riskyAfterUsd", formula: `${r0} + shiftLegBUsd` },
         { key: "stableAfterUsd", formula: `max(${s0} - shiftUsd, 0)` },
         { key: "shockMult", formula: "max(1 + shockPct / 100, 0.05)" },
         { key: "goldShockMult", formula: "1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25)" },
@@ -295,9 +297,11 @@ export function buildWalletSurgerySpec(
     : isGoldTreasury
       ? [
           { key: "shiftUsd", formula: `${g0} * (rebalanceShiftPct / 100)` },
+          { key: "shiftLegAUsd", formula: "shiftUsd * (goldSharePct / 100)" },
+          { key: "shiftLegBUsd", formula: "shiftUsd * (1 - goldSharePct / 100)" },
           { key: "goldAfterUsd", formula: `max(${g0} - shiftUsd, 0)` },
-          { key: "stableAfterUsd", formula: `${s0} + shiftUsd * (goldSharePct / 100)` },
-          { key: "riskyAfterUsd", formula: `${r0} + shiftUsd * (1 - goldSharePct / 100)` },
+          { key: "stableAfterUsd", formula: `${s0} + shiftLegAUsd` },
+          { key: "riskyAfterUsd", formula: `${r0} + shiftLegBUsd` },
           { key: "shockMult", formula: "max(1 + shockPct / 100, 0.05)" },
           { key: "goldShockMult", formula: "1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25)" },
           { key: "beforeValueUsd", formula: `${r0} * shockMult + ${g0} * goldShockMult + ${s0}` },
@@ -311,9 +315,11 @@ export function buildWalletSurgerySpec(
         ]
       : [
           { key: "shiftUsd", formula: `${r0} * (rebalanceShiftPct / 100)` },
+          { key: "shiftLegAUsd", formula: "shiftUsd * (goldSharePct / 100)" },
+          { key: "shiftLegBUsd", formula: "shiftUsd * (1 - goldSharePct / 100)" },
           { key: "riskyAfterUsd", formula: `max(${r0} - shiftUsd, 0)` },
-          { key: "goldAfterUsd", formula: `${g0} + shiftUsd * (goldSharePct / 100)` },
-          { key: "stableAfterUsd", formula: `${s0} + shiftUsd * (1 - goldSharePct / 100)` },
+          { key: "goldAfterUsd", formula: `${g0} + shiftLegAUsd` },
+          { key: "stableAfterUsd", formula: `${s0} + shiftLegBUsd` },
           { key: "shockMult", formula: "max(1 + shockPct / 100, 0.05)" },
           { key: "goldShockMult", formula: "1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25)" },
           { key: "beforeValueUsd", formula: `${r0} * shockMult + ${g0} * goldShockMult + ${s0}` },
@@ -329,6 +335,166 @@ export function buildWalletSurgerySpec(
   const swapTargetSym =
     rebalanceTargetPool?.baseSymbol || (isStableTreasury ? "SOL" : "PAXG");
   const swapTargetAddr = rebalanceTargetPool?.address || undefined;
+
+  const riskyHolding = report.auditedHoldings.find((h) => h.bucket === "risky");
+  const rawRiskySym = (
+    riskyHolding?.symbol ||
+    report.topRiskSymbol ||
+    pool?.baseSymbol ||
+    "SOL"
+  ).trim();
+  const riskySym =
+    rawRiskySym.toUpperCase() === "USDC" ||
+    rawRiskySym.toUpperCase() === "USDT" ||
+    rawRiskySym.toUpperCase() === "PAXG"
+      ? "SOL"
+      : rawRiskySym;
+  const solMint = "So11111111111111111111111111111111111111112";
+  const usdcMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const riskyMint =
+    riskyHolding?.mint ||
+    (pool && pool.baseSymbol.toUpperCase() === riskySym.toUpperCase()
+      ? pool.baseMint
+      : undefined) ||
+    (riskySym.toUpperCase() === "SOL" ? solMint : undefined);
+  const paxgMint =
+    rebalanceTargetPool &&
+    rebalanceTargetPool.baseSymbol.toUpperCase() === "PAXG"
+      ? rebalanceTargetPool.baseMint
+      : undefined;
+
+  const rebalanceExecutionSteps: NonNullable<GenUiAppSpec["executionSteps"]> =
+    isStableTreasury
+      ? [
+          {
+            id: "step_rebal_buy_sol",
+            protocol: "jupiter",
+            action: "swap",
+            title: isVi ? "Mua SOL qua Jupiter" : "Swap USDC → SOL via Jupiter",
+            subtitle: isVi
+              ? "Phân bổ một phần USDC sang SOL theo tỷ trọng tái cân bằng"
+              : "Deploy USDC tranche into SOL via Jupiter",
+            inputSymbol: "USDC",
+            outputSymbol: "SOL",
+            amountFormula: "shiftLegBUsd",
+            fundingSource: "wallet",
+            conditionFormula: "shiftLegBUsd >= 1",
+            inputMint: usdcMint,
+            outputMint: solMint,
+            ...(pool?.baseSymbol.toUpperCase() === "SOL" && pool.address
+              ? { poolAddress: pool.address }
+              : {}),
+          },
+          {
+            id: "step_rebal_buy_paxg",
+            protocol: "jupiter",
+            action: "swap",
+            title: isVi ? "Mua PAXG qua Jupiter" : "Swap USDC → PAXG via Jupiter",
+            subtitle: isVi
+              ? "Đổi USDC sang Vàng PAXG để phòng vệ rủi ro qua Jupiter"
+              : "Route USDC into PAXG Gold defensive reserve via Jupiter",
+            inputSymbol: "USDC",
+            outputSymbol: "PAXG",
+            amountFormula: "shiftLegAUsd",
+            fundingSource: "wallet",
+            conditionFormula: "shiftLegAUsd >= 1",
+            inputMint: usdcMint,
+            ...(paxgMint ? { outputMint: paxgMint } : {}),
+            ...(swapTargetAddr && swapTargetSym.toUpperCase() === "PAXG"
+              ? { poolAddress: swapTargetAddr }
+              : {}),
+          },
+        ]
+      : isGoldTreasury
+        ? [
+            {
+              id: "step_rebal_sell_paxg",
+              protocol: "jupiter",
+              action: "swap",
+              title: isVi
+                ? "Bán PAXG → USDC qua Jupiter"
+                : "Sell PAXG → USDC via Jupiter",
+              subtitle: isVi
+                ? "Chuyển phần PAXG tái cân bằng về USDC thanh khoản cao qua Jupiter"
+                : "Sell rebalanced PAXG slice into liquid USDC via Jupiter",
+              inputSymbol: "PAXG",
+              outputSymbol: "USDC",
+              amountFormula: "shiftUsd",
+              fundingSource: "wallet",
+              conditionFormula: "shiftUsd >= 1",
+              ...(paxgMint ? { inputMint: paxgMint } : {}),
+              outputMint: usdcMint,
+            },
+            {
+              id: "step_rebal_buy_sol",
+              protocol: "jupiter",
+              action: "swap",
+              title: isVi
+                ? "Mua SOL từ tiền bán PAXG qua Jupiter"
+                : "Buy SOL from PAXG Proceeds via Jupiter",
+              subtitle: isVi
+                ? "Đa dạng hóa phần tăng trưởng sang SOL (phần USDC còn lại làm đệm)"
+                : "Deploy growth tranche into SOL (remaining USDC stays as reserve)",
+              inputSymbol: "USDC",
+              outputSymbol: "SOL",
+              amountFormula: "shiftLegBUsd",
+              fundedByPriorSell: true,
+              fundingSource: "prior-step",
+              dependsOnStepId: "step_rebal_sell_paxg",
+              conditionFormula: "shiftLegBUsd >= 1",
+              inputMint: usdcMint,
+              outputMint: solMint,
+              ...(pool?.baseSymbol.toUpperCase() === "SOL" && pool.address
+                ? { poolAddress: pool.address }
+                : {}),
+            },
+          ]
+        : [
+            {
+              id: "step_rebal_sell_risky",
+              protocol: "jupiter",
+              action: "swap",
+              title: isVi
+                ? `Bán ${riskySym} → USDC qua Jupiter`
+                : `Sell ${riskySym} → USDC via Jupiter`,
+              subtitle: isVi
+                ? `Chốt phần ${riskySym} tái cân bằng sang USDC để giảm rủi ro sụt giảm`
+                : `Sell rebalanced ${riskySym} slice into USDC via Jupiter`,
+              inputSymbol: riskySym,
+              outputSymbol: "USDC",
+              amountFormula: "shiftUsd",
+              fundingSource: "wallet",
+              conditionFormula: "shiftUsd >= 1",
+              ...(riskyMint ? { inputMint: riskyMint } : {}),
+              outputMint: usdcMint,
+              ...(pool?.address && pool.baseSymbol.toUpperCase() === riskySym.toUpperCase()
+                ? { poolAddress: pool.address }
+                : {}),
+            },
+            {
+              id: "step_rebal_buy_paxg",
+              protocol: "jupiter",
+              action: "swap",
+              title: isVi
+                ? "Mua Vàng PAXG từ tiền bán qua Jupiter"
+                : "Buy PAXG Gold from Proceeds via Jupiter",
+              subtitle: isVi
+                ? "Chuyển tỷ trọng phòng thủ sang Vàng PAXG (phần USDC còn lại giữ làm đệm)"
+                : "Allocate defensive tranche into PAXG Gold (remaining USDC stays as cash buffer)",
+              inputSymbol: "USDC",
+              outputSymbol: "PAXG",
+              amountFormula: "shiftLegAUsd",
+              fundedByPriorSell: true,
+              fundingSource: "prior-step",
+              dependsOnStepId: "step_rebal_sell_risky",
+              conditionFormula: "shiftLegAUsd >= 1",
+              inputMint: usdcMint,
+              ...(paxgMint ? { outputMint: paxgMint } : {}),
+              ...(swapTargetAddr && swapTargetSym.toUpperCase() === "PAXG"
+                ? { poolAddress: swapTargetAddr }
+                : {}),
+            },
+          ];
 
   const spec: GenUiAppSpec = {
     version: "1.0",
@@ -430,7 +596,7 @@ export function buildWalletSurgerySpec(
             positiveWhen: "gt0",
           },
           {
-            label: isVi ? "Lệnh Swap tái cân bằng" : "Rebalance Swap Size",
+            label: isVi ? "Lệnh Swap Jupiter" : "Jupiter Swap Size",
             formula: "shiftUsd",
             format: "usd",
             positiveWhen: "neutral",
@@ -440,8 +606,8 @@ export function buildWalletSurgerySpec(
       {
         type: "holdings-audit",
         title: isVi
-          ? `Chẩn đoán On-Chain & Trượt giá thoát (${report.label})`
-          : `On-Chain & Exit Slippage Audit (${report.label})`,
+          ? `Chẩn đoán On-Chain & Trượt giá Jupiter (${report.label})`
+          : `On-Chain & Jupiter Exit Audit (${report.label})`,
         walletLabel: report.label,
         items: auditItems,
       },
@@ -564,6 +730,7 @@ export function buildWalletSurgerySpec(
         ],
       },
     ],
+    executionSteps: rebalanceExecutionSteps,
   };
 
   return verifyAndAttachMathAudit(spec, pool);

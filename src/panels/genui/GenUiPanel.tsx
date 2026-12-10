@@ -652,7 +652,7 @@ export function GenUiPanel({
       if (specChanged) {
         setLastPatchedNotice({
           targetId: completedTargetId,
-          summary: isVi ? "Đã cập nhật bằng AI AST" : "Updated via AI AST",
+          summary: isVi ? "Đã cập nhật" : "Updated",
         });
       }
     });

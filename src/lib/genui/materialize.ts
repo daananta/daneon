@@ -36,6 +36,7 @@ import {
   customCalcTitleForMode,
   extractTargetTokenSymbol,
   getTailLeafNode,
+  hasVietnameseDiacritics,
   inferFollowUpNodeKind,
   isGenUiModificationPrompt,
   isMultiPoolStrategyPrompt,
@@ -64,7 +65,7 @@ import {
   resolveNodeCustomCalc,
   resolveNodeGenUiApp,
 } from "./presets";
-import { poolMetadataCache } from "./tools";
+import { buildSafePriceMap, poolMetadataCache } from "./tools";
 import type {
   AgentGenUiResponse,
   DeclarativeNodeSpec,
@@ -478,19 +479,31 @@ export function reconcileReplyWithEvaluatedApp(
   const placeholderRe = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g;
   for (const m of reply.matchAll(placeholderRe)) {
     if (m.index === undefined) continue;
-    working += reply.slice(lastIdx, m.index);
+    const prefixChunk = reply.slice(lastIdx, m.index);
     const key = m[1];
     const resolved =
       varFormattedMap.get(key) ?? varFormattedLowerMap.get(key.toLowerCase()) ?? null;
+    let nextEnd = m.index + m[0].length;
     if (resolved !== null) {
+      // Prevent "$$100" when LLM wrote "${{usdVar}}"
+      const trimmedPrefix =
+        prefixChunk.endsWith("$") && /^[+-]?\$/.test(resolved)
+          ? prefixChunk.slice(0, -1)
+          : prefixChunk;
+      working += trimmedPrefix;
       const start = working.length;
       working += resolved;
       interpolatedRanges.push({ start, end: working.length });
+      // Prevent "-20.0%% shock" when LLM wrote "{{shockPct}}% shock"
+      if (resolved.endsWith("%") && reply[nextEnd] === "%") {
+        while (reply[nextEnd] === "%") nextEnd += 1;
+      }
     } else {
+      working += prefixChunk;
       unresolvedPlaceholders += 1;
       working += key;
     }
-    lastIdx = m.index + m[0].length;
+    lastIdx = nextEnd;
   }
   working += reply.slice(lastIdx);
 
@@ -783,16 +796,21 @@ export function reconcileReplyWithEvaluatedApp(
     return buildGroundedSummary();
   }
 
+  let finalWorking = working;
   if (replacements.length > 0) {
     let patched = working;
     for (let i = replacements.length - 1; i >= 0; i -= 1) {
       const rep = replacements[i];
       patched = patched.slice(0, rep.start) + rep.text + patched.slice(rep.end);
     }
-    return patched;
+    finalWorking = patched;
   }
 
-  return working;
+  finalWorking = finalWorking.replace(/(\d+(?:\.\d+)?)%{2,}/g, "$1%");
+  if (!isVi && hasVietnameseDiacritics(finalWorking)) {
+    return buildGroundedSummary();
+  }
+  return finalWorking;
 }
 
 function attachSemanticFidelityIfMissing(
@@ -1075,16 +1093,27 @@ export function materializeActionPlan(params: {
     mathAuditRepaired = false,
   } = params;
 
-  const isVi = params.isVi ?? isVietnamesePrompt(prompt);
-  const priceMap: Record<string, number> = {};
-  for (const p of evidence.pools) {
-    if (p.baseSymbol && p.priceUsd > 0) {
-      priceMap[p.baseSymbol.toUpperCase()] = p.priceUsd;
+  const isVi =
+    params.isVi ??
+    (params.intentCtx ? params.intentCtx.locale === "vi" : isVietnamesePrompt(prompt));
+  const priceMap = buildSafePriceMap([
+    ...(evidence.primaryPool ? [evidence.primaryPool] : []),
+    ...evidence.pools,
+  ]);
+  const pickLocaleSafeFollowUps = (
+    graphForSuggestions: WhiteboardGraphState,
+    capUsd: number,
+  ): string[] => {
+    const incoming = plan.followUpPrompts;
+    if (
+      incoming &&
+      incoming.length >= 2 &&
+      (isVi || incoming.every((item) => !hasVietnameseDiacritics(item)))
+    ) {
+      return incoming.slice(0, 3);
     }
-  }
-  if (evidence.primaryPool?.baseSymbol && evidence.primaryPool.priceUsd > 0) {
-    priceMap[evidence.primaryPool.baseSymbol.toUpperCase()] = evidence.primaryPool.priceUsd;
-  }
+    return buildDynamicFollowUpPrompts(graphForSuggestions, resolvedSymbol, capUsd, isVi);
+  };
   const resolvedIntent: PromptIntentContext = params.intentCtx
     ? resolveIntentWithMarketPrices(params.intentCtx, priceMap)
     : resolveIntentWithMarketPrices(
@@ -1493,10 +1522,7 @@ export function materializeActionPlan(params: {
         ? { nodes: updatedNodes, edges: [...currentGraph.edges] }
         : applyDagreLayout({ nodes: updatedNodes, edges: [...currentGraph.edges] }, "LR");
 
-      const followUpPrompts =
-        plan.followUpPrompts && plan.followUpPrompts.length >= 2
-          ? plan.followUpPrompts.slice(0, 3)
-          : buildDynamicFollowUpPrompts(nextGraph, resolvedSymbol, updatedParams.capitalUsd, isVi);
+      const followUpPrompts = pickLocaleSafeFollowUps(nextGraph, updatedParams.capitalUsd);
 
       return {
         action: "update_genui",
@@ -1536,10 +1562,7 @@ export function materializeActionPlan(params: {
       { nodes: mutatedNodes, edges: [...currentGraph.edges] },
       "LR"
     );
-    const followUpPrompts =
-      plan.followUpPrompts && plan.followUpPrompts.length >= 2
-        ? plan.followUpPrompts.slice(0, 3)
-        : buildDynamicFollowUpPrompts(nextGraph, resolvedSymbol, baseParams.capitalUsd, isVi);
+    const followUpPrompts = pickLocaleSafeFollowUps(nextGraph, baseParams.capitalUsd);
 
     return {
       action: "mutate_params",
@@ -1674,10 +1697,7 @@ export function materializeActionPlan(params: {
     }
 
     const nextGraph = applyDagreLayout({ nodes, edges }, "LR");
-    const followUpPrompts =
-      plan.followUpPrompts && plan.followUpPrompts.length >= 2
-        ? plan.followUpPrompts.slice(0, 3)
-        : buildDynamicFollowUpPrompts(nextGraph, resolvedSymbol, baseParams.capitalUsd, isVi);
+    const followUpPrompts = pickLocaleSafeFollowUps(nextGraph, baseParams.capitalUsd);
 
     return {
       action: "branch",
@@ -1724,10 +1744,7 @@ export function materializeActionPlan(params: {
         !asksNewAnalyticalAngle &&
         plan.reply.trim().length > 0
       ) {
-        const followUpPrompts =
-          plan.followUpPrompts && plan.followUpPrompts.length >= 2
-            ? plan.followUpPrompts.slice(0, 3)
-            : buildDynamicFollowUpPrompts(currentGraph, resolvedSymbol, baseParams.capitalUsd, isVi);
+        const followUpPrompts = pickLocaleSafeFollowUps(currentGraph, baseParams.capitalUsd);
         return {
           action: "mutate_params",
           reply: condenseReplyIfBloated(plan.reply, quickVerdictPrompt, isVi),
@@ -1847,10 +1864,7 @@ export function materializeActionPlan(params: {
     });
 
     const nextGraph = applyDagreLayout({ nodes, edges }, "LR");
-    const followUpPrompts =
-      plan.followUpPrompts && plan.followUpPrompts.length >= 2
-        ? plan.followUpPrompts.slice(0, 3)
-        : buildDynamicFollowUpPrompts(nextGraph, resolvedSymbol, baseParams.capitalUsd, isVi);
+    const followUpPrompts = pickLocaleSafeFollowUps(nextGraph, baseParams.capitalUsd);
 
     return {
       action: "tail_chain",

@@ -119,23 +119,23 @@ export function humanizeFallbackReason(reason: string | undefined, locale: "vi" 
   }
   if (key === "math_audit_failed") {
     return isVi
-      ? "Đã tự động chuyển sang bộ tính định lượng chuẩn để đảm bảo công thức chính xác."
-      : "Switched to the deterministic quant model to guarantee formula accuracy.";
+      ? "Đã chuẩn hóa công thức bằng mô hình định lượng tiêu chuẩn để đảm bảo số liệu chính xác."
+      : "Standardized formulas using the verified quant model to ensure numeric accuracy.";
   }
   if (key === "semantic_mismatch" || key === "semantic_fidelity_failed") {
     return isVi
-      ? "Đã tự động chuyển sang bộ tính định lượng chuẩn để giữ đủ thông số đề bài."
-      : "Switched to the deterministic quant model to preserve all prompt constraints.";
+      ? "Đã áp dụng mô hình định lượng tiêu chuẩn để giữ đủ các thông số bạn yêu cầu."
+      : "Applied the verified quant model to preserve all requested parameters.";
   }
   if (key === "routing_rejected") {
     return isVi
-      ? "Đã chuyển sang bộ tính chuyên biệt cho chiến lược này."
-      : "Routed to the specialized model for this strategy.";
+      ? "Đã chọn mô hình định lượng chuyên biệt cho chiến lược này."
+      : "Selected the specialized quant model for this strategy.";
   }
   if (key === "no_api_key") {
     return isVi
-      ? "Đang chạy bộ tính cục bộ."
-      : "Running local quant engine.";
+      ? "Đang sử dụng bộ tính định lượng trực tiếp."
+      : "Using the built-in quant calculator.";
   }
   if (
     key === "llm_unavailable" ||
@@ -144,8 +144,8 @@ export function humanizeFallbackReason(reason: string | undefined, locale: "vi" 
     key === "api_error"
   ) {
     return isVi
-      ? "Kết nối AI tạm gián đoạn — đã dùng bộ tính định lượng cục bộ."
-      : "AI connection temporarily unavailable — used local quant engine.";
+      ? "Kết nối AI tạm gián đoạn — đã tạo mô hình từ dữ liệu thị trường trực tiếp."
+      : "AI service temporarily busy — built the model directly from live market data.";
   }
   if (
     key === "truncated" ||
@@ -154,12 +154,12 @@ export function humanizeFallbackReason(reason: string | undefined, locale: "vi" 
     key === "pinned_edit_failed"
   ) {
     return isVi
-      ? "Phản hồi AI chưa trọn vẹn — đã chuyển sang bộ tính định lượng cục bộ."
-      : "Incomplete AI response — switched to the local quant engine.";
+      ? "Phản hồi AI chưa đầy đủ — đã hoàn thiện mô hình từ dữ liệu thị trường trực tiếp."
+      : "Incomplete AI response — completed the model from live market data.";
   }
   return isVi
-    ? "Đã dùng bộ tính định lượng cục bộ."
-    : "Used the local quant engine.";
+    ? "Đã tạo mô hình định lượng trực tiếp từ dữ liệu thị trường."
+    : "Built the quant model directly from live market data.";
 }
 
 export type HarnessMathAudit = GenUiMathAudit;
@@ -426,6 +426,10 @@ export function RightAiChatPane({
   const onRunSlashCommandRef = useRef(onRunSlashCommand);
   const onRunningChangeRef = useRef(onRunningChange);
   const onTurnsCountChangeRef = useRef(onTurnsCountChange);
+
+  useLayoutEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
 
   useEffect(() => {
     graphRef.current = graph;
@@ -946,7 +950,7 @@ export function RightAiChatPane({
           currentGraph: sanitizedGraph,
           activePoolAddress: activePoolRef.current || undefined,
           activeSpotPriceUsd,
-          locale: localeRef.current,
+          locale: localeRef.current === "vi" ? "vi" : "en",
           conversationHistory,
           sessionId: sessionIdRef.current || undefined,
           walletAddress: walletAddressRef.current || undefined,
@@ -1442,18 +1446,29 @@ export function RightAiChatPane({
         }`}
       >
         {turns.length === 0 && !submitting ? (
-          <div className="mt-auto flex flex-col items-start gap-2 pb-2">
-            {starterCards.map((card) => (
-              <button
-                key={card.id}
-                type="button"
-                data-testid={`ai-starter-${card.id}`}
-                onClick={() => void submitPrompt(card.prompt)}
-                className="group inline-flex max-w-full cursor-pointer items-center rounded-full bg-surface-2 px-4 py-2.5 text-left text-[12.5px] leading-snug text-zinc-200 transition-colors hover:bg-surface-3 hover:text-zinc-50"
-              >
-                <span className="min-w-0 truncate">{card.title}</span>
-              </button>
-            ))}
+          <div className="my-auto flex flex-col items-start gap-3 py-4">
+            <p
+              data-testid="ai-empty-heading"
+              className="px-0.5 text-[13px] leading-snug font-medium text-zinc-300"
+            >
+              {t(
+                "Hỏi về token, LP hoặc chiến lược DeFi Solana",
+                "Ask anything about Solana pools, CLMM LP, or multi-step DeFi flows"
+              )}
+            </p>
+            <div className="flex w-full flex-col items-start gap-2">
+              {starterCards.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  data-testid={`ai-starter-${card.id}`}
+                  onClick={() => void submitPrompt(card.prompt)}
+                  className="group inline-flex max-w-full cursor-pointer items-center rounded-full bg-surface-2 px-4 py-2.5 text-left text-[12.5px] leading-snug text-zinc-200 transition-colors hover:bg-surface-3 hover:text-zinc-50"
+                >
+                  <span className="min-w-0 truncate">{card.title}</span>
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           <>

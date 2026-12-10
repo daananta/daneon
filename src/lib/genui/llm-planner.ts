@@ -13,6 +13,7 @@ import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/type
 import {
   classifyPromptIntent,
   getTailLeafNode,
+  hasVietnameseDiacritics,
   isCrossAssetSpotVsLpPrompt,
   isGenUiModificationPrompt,
   isMultiBranchAllocationPrompt,
@@ -198,6 +199,7 @@ export async function callDeepSeekCompletion(params: {
   toolChoice?: "auto" | "none";
   forceJsonFormat?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<DeepSeekCompletionResult> {
   const {
     baseUrl,
@@ -209,10 +211,28 @@ export async function callDeepSeekCompletion(params: {
     toolChoice,
     forceJsonFormat,
     timeoutMs = 22_000,
+    signal: parentSignal,
   } = params;
 
+  if (parentSignal?.aborted) {
+    return {
+      content: null,
+      toolCalls: [],
+      finishReason: null,
+      usage: null,
+      errorKind: "timeout",
+      errorMessage: "Request aborted",
+    };
+  }
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason ?? new Error("Request aborted"));
+  };
+  if (parentSignal) {
+    parentSignal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(new Error("LLM request timeout")), timeoutMs);
 
   const sleepWithAbort = (ms: number): Promise<void> =>
     new Promise((resolve, reject) => {
@@ -322,6 +342,7 @@ export async function callDeepSeekCompletion(params: {
     };
   } finally {
     clearTimeout(timer);
+    parentSignal?.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -879,12 +900,21 @@ export function sanitizeUserFacingReply(
     }
   }
 
-  let result = cleanedLines.join("\n").replace(/[ \t]{2,}/g, " ").trim();
+  let result = cleanedLines
+    .join("\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/(\d+(?:\.\d+)?)%{2,}/g, "$1%")
+    .trim();
   if (isVi && result.length > 0) {
     result = result
       .replace(/\bprice\s+impact\b/gi, "trượt giá")
       .replace(/\bStop\s*:/g, "Cắt lỗ:")
       .replace(/\bSpot\s+vs\b/g, "So với Spot");
+  }
+
+  // Strict EN locale enforcement: never leak Vietnamese diacritics into EN-mode replies
+  if (!isVi && hasVietnameseDiacritics(result)) {
+    return fallback();
   }
 
   if (result.replace(/[^a-zA-Z0-9\u00C0-\u1EF9]/g, "").length < 8) {
@@ -962,6 +992,8 @@ export async function runLlmReActPlanner(params: {
   overrides: ExtractedOverrides;
   intentCtx?: PromptIntentContext;
   pinnedTarget?: PinnedElementContext | null;
+  locale?: "vi" | "en";
+  signal?: AbortSignal;
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -978,6 +1010,8 @@ export async function runLlmReActPlanner(params: {
     runner,
     overrides,
     pinnedTarget = null,
+    locale,
+    signal,
     baseUrl,
     apiKey,
     model,
@@ -997,7 +1031,7 @@ export async function runLlmReActPlanner(params: {
   let resolvedIntent: PromptIntentContext = params.intentCtx
     ? params.intentCtx
     : resolveIntentWithMarketPrices(
-        classifyPromptIntent(prompt, currentGraph),
+        classifyPromptIntent(prompt, currentGraph, { locale }),
         initialPriceMap,
       );
 
@@ -1213,13 +1247,18 @@ export async function runLlmReActPlanner(params: {
         })}`
       : "";
 
+  const strictLocaleDirective =
+    resolvedIntent.locale === "en"
+      ? `\n\n[STRICT OUTPUT LANGUAGE: ENGLISH] The active UI locale is EN and the user prompt is in English. Write 100% of "reply", "followUpPrompts", node titles, badge, subtitle, input labels, widget titles/labels/messages, and executionSteps in English ONLY — NEVER reply in Vietnamese or include Vietnamese diacritics!`
+      : `\n\n[STRICT OUTPUT LANGUAGE: VIETNAMESE] Respond in natural Vietnamese for "reply", "followUpPrompts", labels, titles, and messages.`;
+
   const sessionBlock = sessionSummary ? `${sessionSummary}\n\n` : "";
   const messages: ChatMessage[] = [
     { role: "system", content: PLANNER_SYSTEM_PROMPT },
     ...recentHistory,
     {
       role: "user",
-      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${preGroundedEvidenceBlock}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}${crossAssetCompareDirective}${multiProtocolChainDirective}${multiBranchDirective}${multiStepFlowDirective}`,
+      content: `${sessionBlock}Current Whiteboard State:\n${JSON.stringify(boardSummary)}\n\nUser Prompt: ${prompt}${strictLocaleDirective}${preGroundedEvidenceBlock}${genUiEditDirective}${quickVerdictDirective}${clmmLpDirective}${crossAssetCompareDirective}${multiProtocolChainDirective}${multiBranchDirective}${multiStepFlowDirective}`,
     },
   ];
 
@@ -1268,6 +1307,16 @@ export async function runLlmReActPlanner(params: {
     forceJsonFormat?: boolean;
     timeoutMs?: number;
   }): Promise<DeepSeekCompletionResult | null> => {
+    if (signal?.aborted) {
+      return {
+        content: null,
+        toolCalls: [],
+        finishReason: null,
+        usage: null,
+        errorKind: "timeout",
+        errorMessage: "Request aborted",
+      };
+    }
     if (llmCallsUsed >= MAX_LLM_CALLS_PER_TURN) return null;
     llmCallsUsed += 1;
     const res = await callDeepSeekCompletion({
@@ -1280,12 +1329,18 @@ export async function runLlmReActPlanner(params: {
       toolChoice: opts.toolChoice,
       forceJsonFormat: opts.forceJsonFormat,
       timeoutMs: opts.timeoutMs,
+      signal,
     });
     usageTracker.current = mergeLlmUsage(usageTracker.current, res.usage);
     return res;
   };
 
   while (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
+    if (signal?.aborted) {
+      failureReason = "timeout";
+      failureDetails = ["Request aborted or deadline exceeded"];
+      break;
+    }
     const isLastBudgetCall = llmCallsUsed === MAX_LLM_CALLS_PER_TURN - 1;
     const isRepairTurn = bestPlan !== null || failureReason !== undefined;
     // Allow tools on Turn 1, plus one follow-up verification round ONLY for Quick Verdict discovery

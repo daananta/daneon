@@ -1430,9 +1430,18 @@ export function PortfolioPanel({
                 {t("Chưa kết nối ví Solana", "No Solana wallet connected")}
               </h3>
               <p className="text-xs leading-relaxed text-zinc-400">
-                {t(
-                  "Kết nối Phantom / Solflare hoặc nhập địa chỉ theo dõi để xem tài sản on-chain.",
-                  "Connect Phantom / Solflare or watch a Solana address to view on-chain balances."
+                {locale === "vi" ? (
+                  <>
+                    Kết nối Phantom / Solflare hoặc nhập địa chỉ theo dõi để xem
+                    tài sản{" "}
+                    <span className="whitespace-nowrap">on-chain</span>.
+                  </>
+                ) : (
+                  <>
+                    Connect Phantom / Solflare or watch a Solana address to view{" "}
+                    <span className="whitespace-nowrap">on-chain</span>{" "}
+                    balances.
+                  </>
                 )}
               </p>
             </div>
@@ -1524,11 +1533,18 @@ export function PortfolioPanel({
                     </div>
                     <div
                       title={`${t("Vốn gốc:", "Baseline:")} ${formatUsdExact(snapshot.baselineUsdc ?? INITIAL_PAPER_USDC)} · ${t("Đã chốt:", "Realized:")} ${realizedPnlDisplay.usdText}`}
-                      className="mt-1 truncate font-mono text-[11px] tabular-nums text-zinc-400"
+                      className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[10.5px] leading-snug tabular-nums text-zinc-400"
                     >
-                      {t("Vốn:", "Base:")}{" "}
-                      {formatUsdExact(snapshot.baselineUsdc ?? INITIAL_PAPER_USDC)} ·{" "}
-                      {t("Chốt:", "Realized:")} {realizedPnlDisplay.usdText}
+                      <span className="whitespace-nowrap">
+                        {t("Vốn", "Base")}{" "}
+                        {formatUsdCompact(snapshot.baselineUsdc ?? INITIAL_PAPER_USDC)}
+                      </span>
+                      <span aria-hidden="true" className="text-zinc-600">
+                        ·
+                      </span>
+                      <span className="whitespace-nowrap">
+                        {t("Chốt:", "Realized:")} {realizedPnlDisplay.usdText}
+                      </span>
                     </div>
                   </>
                 ) : (

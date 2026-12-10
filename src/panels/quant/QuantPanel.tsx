@@ -1,13 +1,17 @@
 "use client";
 
 import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
   Calculator,
+  CheckCircle2,
   Flame,
+  Loader2,
   PieChart,
   Route,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
@@ -30,7 +34,12 @@ import {
   computeLpSimulation,
   computeShockwave,
 } from "@/lib/quant";
-import type { OhlcvCandle, SolanaPool } from "@/lib/types";
+import type {
+  JupiterLiveQuoteBundle,
+  SolanaMintOnChainIntel,
+  UnifiedSolanaRiskSummary,
+} from "@/lib/solana-onchain";
+import type { OhlcvCandle, SolanaPool, TokenSafetyIntel } from "@/lib/types";
 import {
   NODE_KIND_META,
   createDefaultCustomCalcConfig,
@@ -186,6 +195,28 @@ function QuantKindIcon({
   }
 }
 
+interface SafetyXRayIntelResponse extends UnifiedSolanaRiskSummary {
+  coingecko: TokenSafetyIntel;
+  onChain: SolanaMintOnChainIntel;
+  fetchedAt: string;
+}
+
+const USDC_MINT_ADDR = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+function shortMintAddr(addr: string | null | undefined): string {
+  if (!addr) return "";
+  return addr.length > 10 ? `${addr.slice(0, 4)}…${addr.slice(-4)}` : addr;
+}
+
+function parseAuthorityFlag(raw: string | null | undefined): boolean | null {
+  if (raw == null) return null;
+  const low = raw.trim().toLowerCase();
+  if (!low || low === "no" || low === "false" || low === "none" || low === "revoked" || low === "disabled" || low === "null") {
+    return false;
+  }
+  return true;
+}
+
 export function QuantPanel({
   node,
   pool,
@@ -204,6 +235,52 @@ export function QuantPanel({
     }
     return pool;
   }, [pool, liveTick.priceUsd]);
+
+  const isSafetyXRay = node.kind === "safety-xray";
+  const safetyMint = isSafetyXRay ? (effectivePool?.baseMint ?? "") : "";
+  const safetyPoolAddr = isSafetyXRay ? (effectivePool?.address ?? "") : "";
+  const safetySymbol = isSafetyXRay ? (effectivePool?.baseSymbol ?? "TOKEN") : "";
+
+  const safetyIntelQuery = useQuery<SafetyXRayIntelResponse>({
+    queryKey: ["safety-xray-intel", safetyMint, safetyPoolAddr, safetySymbol],
+    enabled: Boolean(isSafetyXRay && safetyMint),
+    staleTime: 60_000,
+    retry: 1,
+    queryFn: async ({ signal }) => {
+      const qs = new URLSearchParams({
+        mint: safetyMint,
+        symbol: safetySymbol,
+      });
+      if (safetyPoolAddr) qs.set("pool", safetyPoolAddr);
+      const res = await fetch(`/api/solana-intel?${qs.toString()}`, { signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as SafetyXRayIntelResponse;
+    },
+  });
+
+  const safetyQuoteQuery = useQuery<JupiterLiveQuoteBundle>({
+    queryKey: [
+      "safety-xray-jupiter",
+      safetyMint,
+      node.params.capitalUsd,
+      effectivePool?.reserveUsd ?? 0,
+      effectivePool?.feeTierBps ?? 25,
+    ],
+    enabled: Boolean(isSafetyXRay && safetyMint && safetyMint !== USDC_MINT_ADDR),
+    staleTime: 30_000,
+    retry: 1,
+    queryFn: async ({ signal }) => {
+      const qs = new URLSearchParams({
+        outputMint: safetyMint,
+        amountUsd: String(Math.max(100, node.params.capitalUsd)),
+        poolReserveUsd: String(Math.max(0, Math.round(effectivePool?.reserveUsd ?? 500_000))),
+        feeBps: String(effectivePool?.feeTierBps ?? 25),
+      });
+      const res = await fetch(`/api/jupiter-quote?${qs.toString()}`, { signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as JupiterLiveQuoteBundle;
+    },
+  });
 
   const kindLabel =
     NODE_KIND_LABELS_I18N[node.kind]?.[locale] ?? node.title;
@@ -567,6 +644,10 @@ export function QuantPanel({
           <ProvenancePopover
             sources={provenanceSources}
             updatedAt={liveTick.updatedAt}
+            isStale={
+              isSafetyXRay &&
+              safetyIntelQuery.data?.coingecko?.source === "fallback"
+            }
           />
           {headerActions}
         </div>
@@ -630,6 +711,349 @@ export function QuantPanel({
               </div>
             </div>
           )}
+
+          {/* On-Chain Security X-Ray Audit (Mint/Freeze Authority, Token-2022, Top-10 Holders, Jupiter Slippage) */}
+          {isSafetyXRay && effectivePool && (() => {
+            const intel = safetyIntelQuery.data;
+            const onChain = intel?.onChain;
+            const cg = intel?.coingecko;
+            const jupQuote = safetyQuoteQuery.data?.quote;
+            const fallbackExec = computeExecutionQuality(
+              effectivePool,
+              node.params.capitalUsd
+            );
+
+            const mintActive = onChain?.ok
+              ? Boolean(onChain.mintAuthority)
+              : parseAuthorityFlag(cg?.mintAuthority);
+            const freezeActive = onChain?.ok
+              ? Boolean(onChain.freezeAuthority)
+              : parseAuthorityFlag(cg?.freezeAuthority);
+
+            const tokenProgram = onChain?.ok ? onChain.tokenProgram : "unknown";
+            const t22Flags: string[] = [];
+            if (onChain?.permanentDelegate) {
+              t22Flags.push("PermanentDelegate");
+            }
+            if (
+              typeof onChain?.transferFeeBasisPoints === "number" &&
+              onChain.transferFeeBasisPoints > 0
+            ) {
+              t22Flags.push(
+                `TransferFee ${(onChain.transferFeeBasisPoints / 100).toFixed(2)}%`
+              );
+            }
+            if (onChain?.transferHook) {
+              t22Flags.push("TransferHook");
+            }
+            if (onChain?.mintCloseAuthority) {
+              t22Flags.push("MintCloseAuth");
+            }
+            if (onChain?.extensions?.pausableConfig?.paused) {
+              t22Flags.push("Paused");
+            }
+
+            const top10Pct =
+              typeof onChain?.top10SupplyPct === "number" &&
+              Number.isFinite(onChain.top10SupplyPct)
+                ? onChain.top10SupplyPct
+                : typeof cg?.top10HolderPct === "number" &&
+                    Number.isFinite(cg.top10HolderPct)
+                  ? cg.top10HolderPct
+                  : null;
+
+            const jupImpactPct =
+              typeof jupQuote?.jupiterPriceImpactPct === "number" &&
+              Number.isFinite(jupQuote.jupiterPriceImpactPct)
+                ? jupQuote.jupiterPriceImpactPct
+                : fallbackExec.estimatedSlippagePct;
+            const isLiveJupiterQuote = jupQuote?.source === "jupiter-live";
+
+            const verdict = intel?.verdict ?? null;
+            const verdictClass =
+              verdict === "Clean"
+                ? "border-up/35 bg-up/10 text-up"
+                : verdict === "High Risk"
+                  ? "border-down/40 bg-down/10 text-down"
+                  : verdict === "Caution"
+                    ? "border-amber-400/35 bg-amber-400/10 text-amber-300"
+                    : "border-border bg-surface-2 text-zinc-400";
+            const verdictLabel =
+              verdict === "Clean"
+                ? t("An toàn", "Clean")
+                : verdict === "High Risk"
+                  ? t("Rủi ro cao", "High Risk")
+                  : verdict === "Caution"
+                    ? t("Lưu ý", "Caution")
+                    : t("Đang kiểm tra", "Auditing");
+
+            return (
+              <div
+                data-testid="safety-xray-onchain-audit"
+                className="rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3"
+              >
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                    {verdict === "High Risk" ? (
+                      <ShieldAlert className="h-3.5 w-3.5 text-down" aria-hidden="true" />
+                    ) : (
+                      <ShieldCheck className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    )}
+                    <span>
+                      {t("Kiểm định On-Chain X-Ray", "On-Chain Security X-Ray")}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {safetyIntelQuery.isLoading ? (
+                      <span className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-0.5 text-[10.5px] text-zinc-400">
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        {t("Đang quét RPC...", "Scanning RPC...")}
+                      </span>
+                    ) : (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums ${verdictClass}`}
+                      >
+                        {verdict === "Clean" && (
+                          <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{verdictLabel}</span>
+                        {typeof intel?.riskScore === "number" && (
+                          <span className="opacity-80">· {intel.riskScore}/100</span>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 @md:grid-cols-2">
+                  {/* 1. Mint Authority */}
+                  <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-zinc-400">
+                        {t("Quyền phát hành (Mint)", "Mint Authority")}
+                      </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          mintActive === false
+                            ? "text-up"
+                            : mintActive === true
+                              ? "text-down"
+                              : "text-zinc-400"
+                        }`}
+                      >
+                        {mintActive === false
+                          ? t("Đã thu hồi", "Revoked")
+                          : mintActive === true
+                            ? t("Đang bật", "Active")
+                            : safetyIntelQuery.isLoading
+                              ? "…"
+                              : t("Chưa rõ", "Unknown")}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
+                      {onChain?.mintAuthority
+                        ? shortMintAddr(onChain.mintAuthority)
+                        : mintActive === false
+                          ? t("Không thể in thêm cung token", "Fixed supply — cannot mint more")
+                          : t("Kiểm tra bytecode Solana Mainnet", "Solana Mainnet mint account")}
+                    </div>
+                  </div>
+
+                  {/* 2. Freeze Authority */}
+                  <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-zinc-400">
+                        {t("Quyền đóng băng (Freeze)", "Freeze Authority")}
+                      </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          freezeActive === false
+                            ? "text-up"
+                            : freezeActive === true
+                              ? "text-amber-300"
+                              : "text-zinc-400"
+                        }`}
+                      >
+                        {freezeActive === false
+                          ? t("Đã tắt", "Disabled")
+                          : freezeActive === true
+                            ? t("Đang bật", "Active")
+                            : safetyIntelQuery.isLoading
+                              ? "…"
+                              : t("Chưa rõ", "Unknown")}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
+                      {onChain?.freezeAuthority
+                        ? shortMintAddr(onChain.freezeAuthority)
+                        : freezeActive === false
+                          ? t("Không thể khóa tài khoản ví", "Cannot freeze holder accounts")
+                          : t("Kiểm tra quyền đóng băng ví", "Account freeze check")}
+                    </div>
+                  </div>
+
+                  {/* 3. Token-2022 Extensions */}
+                  <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-zinc-400">
+                        {t("Token-2022 Extensions", "Token-2022 Extensions")}
+                      </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          t22Flags.length > 0
+                            ? "text-amber-300"
+                            : tokenProgram === "spl-token"
+                              ? "text-up"
+                              : "text-zinc-300"
+                        }`}
+                      >
+                        {tokenProgram === "token-2022"
+                          ? t22Flags.length > 0
+                            ? `${t22Flags.length} ${t("cờ", "flags")}`
+                            : "Token-2022"
+                          : tokenProgram === "spl-token"
+                            ? "SPL Classic"
+                            : safetyIntelQuery.isLoading
+                              ? "…"
+                              : "SPL"}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[10px] text-zinc-500">
+                      {t22Flags.length > 0
+                        ? t22Flags.join(" · ")
+                        : tokenProgram === "spl-token"
+                          ? t("Không phí chuyển / PermanentDelegate / Hook", "No transfer fee, hook, or delegate")
+                          : tokenProgram === "token-2022"
+                            ? t("Không phát hiện extension rủi ro", "No risky extensions detected")
+                            : t("Đang đọc program owner", "Checking token program bytecode")}
+                    </div>
+                  </div>
+
+                  {/* 4. Top-10 Holder Concentration */}
+                  <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-zinc-400">
+                        {t("Top 10 ví nắm giữ", "Top-10 Holders")}
+                      </span>
+                      <span
+                        className={`font-mono font-semibold tabular-nums ${
+                          top10Pct === null
+                            ? "text-zinc-400"
+                            : top10Pct >= 60
+                              ? "text-down"
+                              : top10Pct >= 30
+                                ? "text-amber-300"
+                                : "text-up"
+                        }`}
+                      >
+                        {top10Pct !== null
+                          ? `${top10Pct.toFixed(1)}%`
+                          : safetyIntelQuery.isLoading
+                            ? "…"
+                            : t("Giới hạn RPC", "RPC limited")}
+                      </span>
+                    </div>
+                    {top10Pct !== null ? (
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
+                          <div
+                            className={`h-full rounded-full ${
+                              top10Pct >= 60
+                                ? "bg-down"
+                                : top10Pct >= 30
+                                  ? "bg-amber-400"
+                                  : "bg-up"
+                            }`}
+                            style={{ width: `${Math.min(100, Math.max(2, top10Pct))}%` }}
+                          />
+                        </div>
+                        {typeof cg?.holdersCount === "number" && cg.holdersCount > 0 && (
+                          <span className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-500">
+                            {cg.holdersCount.toLocaleString("en-US")} {t("ví", "holders")}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-0.5 truncate text-[10px] text-zinc-500">
+                        {t("Phân bổ nguồn cung trên chuỗi", "On-chain supply concentration")}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 5. Jupiter Exit Slippage Check */}
+                  <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 @md:col-span-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-zinc-400">
+                        {t(
+                          `Trượt giá thoát Jupiter (${formatUsdCompact(node.params.capitalUsd)})`,
+                          `Jupiter Slippage Check (${formatUsdCompact(node.params.capitalUsd)})`
+                        )}
+                      </span>
+                      <div className="flex items-center gap-2 font-mono tabular-nums">
+                        <span
+                          className={`font-semibold ${
+                            jupImpactPct < 1
+                              ? "text-up"
+                              : jupImpactPct < 2.5
+                                ? "text-amber-300"
+                                : "text-down"
+                          }`}
+                        >
+                          {jupImpactPct.toFixed(2)}%
+                        </span>
+                        <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 text-[9.5px] text-zinc-400">
+                          {isLiveJupiterQuote
+                            ? "Jupiter v1"
+                            : safetyQuoteQuery.isLoading
+                              ? t("Đang báo giá...", "Quoting...")
+                              : t("Ước tính AMM", "AMM est.")}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-500">
+                      <span className="truncate">
+                        {jupQuote?.dexLabels && jupQuote.dexLabels.length > 0
+                          ? `${t("Tuyến", "Route")}: ${jupQuote.dexLabels.slice(0, 3).join(" → ")}`
+                          : `${effectivePool.dexName} · ${t("Lệnh an toàn 1%", "1% safe size")}: ${formatUsdCompact(fallbackExec.maxSafeOrder1PctUsd)}`}
+                      </span>
+                      {jupQuote && jupQuote.slippageSavingsPct > 0.02 && (
+                        <span className="shrink-0 font-mono text-up">
+                          {t("Tiết kiệm", "Saves")} {jupQuote.slippageSavingsPct.toFixed(2)}% {t("vs 1 pool", "vs single pool")}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Critical On-Chain Alerts */}
+                {intel?.criticalAlerts && intel.criticalAlerts.length > 0 && (
+                  <div className="mt-2.5 space-y-1 border-t border-border pt-2">
+                    {intel.criticalAlerts.slice(0, 3).map((alert, idx) => (
+                      <div
+                        key={`${alert.title}-${idx}`}
+                        className="flex items-start gap-1.5 text-[10.5px] leading-snug text-zinc-300"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
+                            alert.level === "danger"
+                              ? "bg-down"
+                              : alert.level === "warn"
+                                ? "bg-amber-400"
+                                : "bg-up"
+                          }`}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="font-medium text-zinc-200">{alert.title}:</span>{" "}
+                          <span className="text-zinc-400">{alert.detail}</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Interactive Parameter Controls */}
           <div className="nodrag nopan rounded-[var(--radius-panel)] border border-border bg-surface-0 p-3">

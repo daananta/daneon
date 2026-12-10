@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import { runAgentGenUi } from "@/lib/agent-genui";
 import { buildExecutionFlowFromGenUi } from "@/lib/execution-flow";
 import {
@@ -28,6 +30,7 @@ import { buildReasoningForKind } from "@/lib/genui/materialize";
 import {
   buildClmmLpVsHodlSpec,
   buildMultiBranchAllocationFallbackSpec,
+  buildMultiPoolLossBudgetSpec,
   buildQuickVerdictGenUiSpec,
   buildWalletPortfolioStressSpec,
   buildWalletSurgerySpec,
@@ -36,7 +39,17 @@ import {
 import { parsePromptParameters } from "@/lib/genui/prompt-parser";
 import { AgentToolRunner, cachePools, executeToolCall } from "@/lib/genui/tools";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
+import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
 import { computeClmmBaseWeight, computeQuantMath } from "@/lib/harness/quant-calculator";
+import {
+  humanizeFormulaVariableName,
+  sanitizeInspectPatchSummary,
+} from "@/components/genui/DynamicGenUiRenderer";
+import { humanizeFallbackReason } from "@/components/workbench/right/RightAiChatPane";
+import {
+  resolveAggregateCoingeckoModeLabel,
+  shouldAutoOpenAiSidebar,
+} from "@/components/workbench/DaNeonWorkbench";
 import { createInitialPaperWallet, executePaperBuy } from "@/lib/paper-wallet";
 import {
   buildWalletGenUiPrompt,
@@ -789,6 +802,248 @@ describe("Slice 2 Hackathon Polish Regressions", () => {
       expect(pos.costBasisUsd).toBeCloseTo(0.00004, 8);
       expect(pos.avgEntryPriceUsd).toBeGreaterThan(0);
       expect(pos.avgEntryPriceUsd).toBeCloseTo(0.00004 / 2.122, 8);
+    });
+  });
+
+  describe("Track A — Wave 1 & Wave 4 UI/UX Polish Regressions", () => {
+    it("P0-1: defaults cold start to EN, opens Assistant on desktop >=1024px, and prevents parallel pool preset fallback overwrite", () => {
+      const i18nSource = fs.readFileSync(
+        path.resolve(process.cwd(), "src/lib/i18n.tsx"),
+        "utf8",
+      );
+      const layoutSource = fs.readFileSync(
+        path.resolve(process.cwd(), "src/app/layout.tsx"),
+        "utf8",
+      );
+      expect(i18nSource).toContain('useState<Locale>("en")');
+      expect(layoutSource).toContain('<html lang="en"');
+
+      expect(shouldAutoOpenAiSidebar(1280, null)).toBe(true);
+      expect(shouldAutoOpenAiSidebar(1024, null)).toBe(true);
+      expect(shouldAutoOpenAiSidebar(1280, "open")).toBe(true);
+      expect(shouldAutoOpenAiSidebar(1280, "closed")).toBe(false);
+      expect(shouldAutoOpenAiSidebar(768, null)).toBe(false);
+
+      const presetStates = new Map<
+        "top-solana" | "rwa" | "meme",
+        { isFallback: boolean; label: "CoinGecko Pro" | "CoinGecko API" | "Offline snapshot" }
+      >([
+        ["rwa", { isFallback: true, label: "Offline snapshot" }],
+        ["top-solana", { isFallback: false, label: "CoinGecko Pro" }],
+        ["meme", { isFallback: false, label: "CoinGecko API" }],
+      ]);
+      // Sibling live success MUST NOT overwrite "Offline snapshot" while any preset fell back
+      expect(resolveAggregateCoingeckoModeLabel(presetStates)).toBe("Offline snapshot");
+
+      // Once all presets recover live, aggregate restores to CoinGecko Pro
+      presetStates.set("rwa", { isFallback: false, label: "CoinGecko Pro" });
+      expect(resolveAggregateCoingeckoModeLabel(presetStates)).toBe("CoinGecko Pro");
+    });
+
+    it("P0-2: Starter #3 (toly.sol) Wallet Surgery achieves 5/5 exact semantic fidelity in both VI and EN", () => {
+      const tolyReport: WalletSurgeryReport = {
+        address: "toly111111111111111111111111111111111111111",
+        label: "toly.sol",
+        source: "mainnet-rpc",
+        rpcSource: "mainnet",
+        totalValueUsd: 120_000,
+        riskyBeforeUsd: 100_000,
+        goldBeforeUsd: 0,
+        stableBeforeUsd: 20_000,
+        riskySharePct: 83.3,
+        topRiskSymbol: "SOL",
+        topRiskSharePct: 75,
+        tokenCount: 5,
+        redFlagCount: 1,
+        token2022Count: 1,
+        maxExitSlippagePct: 0.45,
+        auditedHoldings: [
+          {
+            symbol: "SOL",
+            name: "Solana",
+            mint: SOL_POOL.baseMint,
+            amount: 600,
+            valueUsd: 90_000,
+            weightPct: 75,
+            bucket: "risky",
+            tokenProgram: "native-sol",
+            hasPermanentDelegate: false,
+            mintAuthorityActive: false,
+            freezeAuthorityActive: false,
+            transferFeeBps: 0,
+            exitSlippagePct: 0.15,
+            riskLevel: "ok",
+            flagsVi: [],
+            flagsEn: [],
+          },
+          {
+            symbol: "USDC",
+            name: "USD Coin",
+            mint: SOL_POOL.quoteMint,
+            amount: 20_000,
+            valueUsd: 20_000,
+            weightPct: 16.7,
+            bucket: "stable",
+            tokenProgram: "spl-token",
+            hasPermanentDelegate: false,
+            mintAuthorityActive: false,
+            freezeAuthorityActive: false,
+            transferFeeBps: 0,
+            exitSlippagePct: 0,
+            riskLevel: "ok",
+            flagsVi: [],
+            flagsEn: [],
+          },
+        ],
+        ohlcvSource: "coingecko-pro",
+        solCandles90d: [
+          { t: 1, d: "D1", c: 140 },
+          { t: 2, d: "D2", c: 145 },
+          { t: 3, d: "D3", c: 150 },
+        ],
+        goldCandles90d: [
+          { t: 1, c: 2_600 },
+          { t: 2, c: 2_620 },
+          { t: 3, c: 2_650 },
+        ],
+        fetchedAt: new Date().toISOString(),
+      };
+
+      const starterPrompts = [
+        {
+          isVi: true,
+          prompt:
+            "Kiểm toán & tái cân bằng ví toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với PAXG + USDC",
+        },
+        {
+          isVi: false,
+          prompt:
+            "Audit and rebalance toly.sol: check Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG + USDC",
+        },
+      ];
+
+      for (const { isVi, prompt } of starterPrompts) {
+        const intentCtx = classifyPromptIntent(prompt, undefined, {
+          priceBySymbol: { SOL: 150 },
+        });
+        const spec = buildWalletSurgerySpec({
+          report: tolyReport,
+          pool: SOL_POOL,
+          isVi,
+        });
+        expect(spec.mathAudit?.verified).toBe(true);
+        expect(spec.executionSteps?.some((s) => s.protocol === "jupiter")).toBe(true);
+
+        const fidelity = verifySpecSemanticFidelity(intentCtx, spec, SOL_POOL);
+        expect(fidelity.status, fidelity.issues.join("; ")).toBe("exact");
+        expect(fidelity.checksPassed).toBe(5);
+        expect(fidelity.checksTotal).toBe(5);
+        expect(fidelity.missingProtocols).toEqual([]);
+      }
+    });
+
+    it("P0-7, P1-5, P1-9, P1-10, P1-11: anti-AI-slop, concise loss-budget KPI, toast obsidian, graph pills & Safety X-Ray", () => {
+      // Inspect-to-Edit pill strips AI AST developer jargon cleanly
+      expect(sanitizeInspectPatchSummary("Updated via AI AST", false)).toBe("Updated");
+      expect(sanitizeInspectPatchSummary("Đã cập nhật bằng AI AST", true)).toBe("Đã cập nhật");
+
+      // Formula Inspector humanizes raw camelCase keys
+      expect(humanizeFormulaVariableName("balCrashLossUsd", undefined, "en")).toBe(
+        "Balanced Crash Loss ($)",
+      );
+      expect(humanizeFormulaVariableName("effLpAllocPct", undefined, "en")).toBe(
+        "Effective LP Alloc (%)",
+      );
+
+      // Softened fallback copy never leaks "mô hình dự phòng" or "fallback model"
+      for (const reason of [
+        "math_audit_failed",
+        "semantic_mismatch",
+        "llm_unavailable",
+        "truncated",
+      ]) {
+        const en = humanizeFallbackReason(reason, "en") ?? "";
+        const vi = humanizeFallbackReason(reason, "vi") ?? "";
+        expect(en.toLowerCase()).not.toContain("fallback model");
+        expect(vi.toLowerCase()).not.toContain("mô hình dự phòng");
+      }
+
+      // Loss-budget KPI #2 uses concise unclipped label in VI & EN
+      const scanStub = {
+        scannedCount: 8,
+        filteredOutCount: 2,
+        jupiterSlippagePct: 0.08,
+        ohlcvSource: "coingecko-pro" as const,
+        solCandles90d: [
+          { t: 1, d: "D1", c: 145 },
+          { t: 2, d: "D2", c: 148 },
+          { t: 3, d: "D3", c: 150 },
+        ],
+        goldCandles90d: [
+          { t: 1, c: 2_600 },
+          { t: 2, c: 2_610 },
+          { t: 3, c: 2_620 },
+        ],
+        primaryCrypto: {
+          pool: SOL_POOL,
+          category: "crypto-major" as const,
+          sigmaAnnualPct: 68,
+          maxDrawdown90dPct: -32,
+          smoothAprWidePct: 24,
+          smoothAprMidPct: 42,
+          smoothAprTightPct: 68,
+        },
+        secondaryCrypto: null,
+        goldRwa: null,
+        equityRwa: null,
+      };
+      const enLoss = buildMultiPoolLossBudgetSpec({ scan: scanStub, isVi: false });
+      const viLoss = buildMultiPoolLossBudgetSpec({ scan: scanStub, isVi: true });
+      const enKpiGrid = enLoss.widgets.find((w) => w.type === "kpi-grid");
+      const viKpiGrid = viLoss.widgets.find((w) => w.type === "kpi-grid");
+      expect(enKpiGrid?.type === "kpi-grid" && enKpiGrid.items[1].label).toBe(
+        "Crash -30% (ex-fees)",
+      );
+      expect(viKpiGrid?.type === "kpi-grid" && viKpiGrid.items[1].label).toBe(
+        "Lỗ sập -30% (chưa phí)",
+      );
+
+      // Verify Toaster top-center + offset 44 & ComparePanel honest fallback provenance
+      const providersSrc = fs.readFileSync(
+        path.resolve(process.cwd(), "src/components/Providers.tsx"),
+        "utf8",
+      );
+      expect(providersSrc).toContain('position="top-center"');
+      expect(providersSrc).toContain("offset={{ top: 44 }}");
+      expect(providersSrc).not.toContain("richColors");
+
+      const compareSrc = fs.readFileSync(
+        path.resolve(process.cwd(), "src/panels/compare/ComparePanel.tsx"),
+        "utf8",
+      );
+      expect(compareSrc).toContain("isStale={isFallbackSource}");
+      expect(compareSrc).toContain("Offline Snapshot");
+
+      // Verify 2D SVG edge pills use opaque contrasting fill #1c1f26 & stroke #3b404c
+      const graphSrc = fs.readFileSync(
+        path.resolve(process.cwd(), "src/components/execution/StrategyFlowGraph.tsx"),
+        "utf8",
+      );
+      expect(graphSrc).toContain('fill="#1c1f26"');
+      expect(graphSrc).toContain('"#3b404c"');
+
+      // Verify Safety X-Ray renders real On-Chain Security X-Ray checks (Mint/Freeze, T22, Top-10, Jupiter)
+      const quantSrc = fs.readFileSync(
+        path.resolve(process.cwd(), "src/panels/quant/QuantPanel.tsx"),
+        "utf8",
+      );
+      expect(quantSrc).toContain("safety-xray-onchain-audit");
+      expect(quantSrc).toContain("Mint Authority");
+      expect(quantSrc).toContain("Freeze Authority");
+      expect(quantSrc).toContain("Token-2022 Extensions");
+      expect(quantSrc).toContain("Top-10 Holders");
+      expect(quantSrc).toContain("/api/solana-intel");
+      expect(quantSrc).toContain("/api/jupiter-quote");
     });
   });
 });

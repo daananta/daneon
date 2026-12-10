@@ -18,6 +18,7 @@ import {
   type PromptIntentContext,
   type ShockRangeSpec,
 } from "./intent";
+import { isTrustedPoolForBaseSymbol } from "./tools";
 
 const MSOL_MINT = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So";
 const BSOL_MINT = "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1";
@@ -196,11 +197,8 @@ function estimateLivePoolBaseApr(pool: SolanaPool | null): number {
 export function buildComposableDeFiChainSpec(
   options: BuildComposableDeFiChainOptions,
 ): ComposableDeFiChainBuildResult {
-  const { intentCtx, pool, isVi, repaired = false } = options;
+  const { intentCtx, pool: rawPool, isVi, repaired = false } = options;
   const { params, flags } = intentCtx;
-
-  const spotRef =
-    pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0 ? pool.priceUsd : 100;
 
   // Determine active chain legs directly from parsed parameters (zero prompt-specific hardcoding)
   const hasStake =
@@ -302,12 +300,19 @@ export function buildComposableDeFiChainSpec(
             intentCtx.primarySymbol.toUpperCase(),
           )
         ? intentCtx.primarySymbol
-        : pool?.baseSymbol ?? "SOL";
+        : rawPool && !["ORCA"].includes(rawPool.baseSymbol.toUpperCase())
+          ? rawPool.baseSymbol
+          : "SOL";
   // When staking an LST (jitoSOL/mSOL/bSOL), the underlying base asset being staked & LP-paired is SOL
   const baseSym =
     hasStake && /^(?:jitosol|msol|bsol)$/i.test(rawBaseSym)
       ? "SOL"
       : rawBaseSym;
+  // Strictly enforce base-symbol & non-gold-quote integrity so an ORCA/XAUt0 pool can NEVER leak $3,757 into SOL
+  const pool: SolanaPool | null =
+    rawPool && isTrustedPoolForBaseSymbol(rawPool, baseSym) ? rawPool : null;
+  const spotRef =
+    pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0 ? pool.priceUsd : 100;
   const quoteSym = params.lp?.pairSymbols?.[1] ?? pool?.quoteSymbol ?? "USDC";
 
   const rawLstHint =
@@ -1104,7 +1109,7 @@ export function buildComposableDeFiChainSpec(
       {
         key: "effAprPct",
         formula:
-          "if(lpPrincipalUsd > 0.01, safeDiv(260 * anchoredBaseApr * safeDiv(rawConc, 10.3787), max((260 - anchoredBaseApr) + anchoredBaseApr * safeDiv(rawConc, 10.3787), 0.01)), 0)",
+          "if(lpPrincipalUsd <= 0.01 || simPrice <= pa || simPrice >= pb, 0, safeDiv(260 * anchoredBaseApr * safeDiv(rawConc, 10.3787), max((260 - anchoredBaseApr) + anchoredBaseApr * safeDiv(rawConc, 10.3787), 0.01)))",
       },
       {
         key: "lpFeesUsd",

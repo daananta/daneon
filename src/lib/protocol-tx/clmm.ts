@@ -45,6 +45,7 @@ import {
 import type {
   BuiltProtocolTransaction,
   OnChainDefiPosition,
+  ProtocolSimulationEvidence,
   ProtocolTxRequest,
   ProtocolTxResponse,
 } from "./types";
@@ -345,6 +346,351 @@ async function resolveClmmTokenASpotUsd(params: {
 }
 
 /**
+ * Normalizes CLMM/DLMM slippage tolerance in basis points, clamping safely to
+ * `[10, 500]` bps so tight user tolerances like `20 bps` or `50 bps` are
+ * respected instead of silently overridden to `100–200 bps`.
+ */
+export function normalizeClmmSlippageBps(rawBps?: number): number {
+  const value =
+    typeof rawBps === "number" && Number.isFinite(rawBps) ? rawBps : 100;
+  return Math.max(10, Math.min(500, Math.round(value)));
+}
+
+/**
+ * Resolves desired tokenA (or Meteora tokenX) deposit UI quantity without
+ * silently doubling total 2-sided LP USD notional when both `amountUsd` and
+ * `inputAmountUi` are passed together.
+ */
+export function resolveDesiredClmmTokenAUi(params: {
+  reqAmountUsd?: number;
+  reqInputAmountUi?: number;
+  reqInputMint?: string;
+  tokenAMint: string;
+  tokenASpotUsd: number;
+  tokenAWeight: number;
+  poolAddress?: string | null;
+}): number {
+  const safeWeight = Math.min(0.99, Math.max(0.01, params.tokenAWeight));
+  const hasExplicitAmountUsd =
+    typeof params.reqAmountUsd === "number" &&
+    Number.isFinite(params.reqAmountUsd) &&
+    params.reqAmountUsd > 0;
+  const hasExplicitTokenAUi =
+    typeof params.reqInputAmountUi === "number" &&
+    Number.isFinite(params.reqInputAmountUi) &&
+    params.reqInputAmountUi > 0 &&
+    params.reqInputMint === params.tokenAMint;
+  const hasValidSpot =
+    Number.isFinite(params.tokenASpotUsd) && params.tokenASpotUsd > 0;
+
+  if (hasExplicitTokenAUi) {
+    const explicitUi = params.reqInputAmountUi!;
+    if (hasExplicitAmountUsd) {
+      if (hasValidSpot) {
+        const maxTokenAForBudgetUi =
+          (params.reqAmountUsd! * safeWeight) / params.tokenASpotUsd;
+        return Math.min(explicitUi, maxTokenAForBudgetUi);
+      }
+      return explicitUi * safeWeight;
+    }
+    return explicitUi;
+  }
+
+  if (!hasValidSpot) {
+    throw new ClmmCodedError(
+      "Live USD price unavailable for token sizing — refusing unsafe fallback",
+      "PRICE_UNAVAILABLE",
+      params.poolAddress ?? null
+    );
+  }
+  const effectiveBudgetUsd = hasExplicitAmountUsd ? params.reqAmountUsd! : 500;
+  return (effectiveBudgetUsd * safeWeight) / params.tokenASpotUsd;
+}
+
+export interface MeteoraDlmmBinRangeResult {
+  rawLowerBins: number;
+  rawUpperBins: number;
+  lowerBins: number;
+  upperBins: number;
+  minBinId: number;
+  maxBinId: number;
+  maxSpan: number;
+  wasClamped: boolean;
+  requestedRangeLowPct: number;
+  requestedRangeHighPct: number;
+  actualRangeLowPct: number;
+  actualRangeHighPct: number;
+  warningVi: string | null;
+  warningEn: string | null;
+}
+
+/**
+ * Computes Meteora DLMM `minBinId..maxBinId` respecting the single-TX bin cap
+ * (`maxSpan <= 60`) AND returns the **actual** on-chain lower/upper percentage
+ * bounds so deposit splits and trader warnings reflect true on-chain range.
+ */
+export function computeMeteoraDlmmBinRange(params: {
+  activeBinId: number;
+  binStep: number;
+  lowerPct: number;
+  upperPct: number;
+  isInvertedStableBase?: boolean;
+  maxBinsPerPosition?: number;
+}): MeteoraDlmmBinRangeResult {
+  const binStep = Math.max(1, params.binStep);
+  const baseRatio = 1 + binStep / 10_000;
+  const stepFactor = Math.log(baseRatio);
+  const isInverted = Boolean(params.isInvertedStableBase);
+
+  const rawLowerBins = Math.max(
+    2,
+    Math.round(
+      (isInverted
+        ? Math.log(1 + params.upperPct / 100)
+        : Math.abs(Math.log(Math.max(0.05, 1 - params.lowerPct / 100)))) /
+        stepFactor
+    )
+  );
+  const rawUpperBins = Math.max(
+    2,
+    Math.round(
+      (isInverted
+        ? Math.abs(Math.log(Math.max(0.05, 1 - params.lowerPct / 100)))
+        : Math.log(1 + params.upperPct / 100)) / stepFactor
+    )
+  );
+  const maxSpan = Math.min(60, (params.maxBinsPerPosition || 69) - 2);
+  const totalSpan = rawLowerBins + rawUpperBins;
+  const wasClamped = totalSpan > maxSpan;
+  const scale = wasClamped ? maxSpan / totalSpan : 1;
+  const lowerBins = Math.max(2, Math.floor(rawLowerBins * scale));
+  const upperBins = Math.max(2, Math.floor(rawUpperBins * scale));
+  const minBinId = params.activeBinId - lowerBins;
+  const maxBinId = params.activeBinId + upperBins;
+
+  const rawActualLowPct = isInverted
+    ? (1 - Math.pow(baseRatio, -upperBins)) * 100
+    : (1 - Math.pow(baseRatio, -lowerBins)) * 100;
+  const rawActualHighPct = isInverted
+    ? (Math.pow(baseRatio, lowerBins) - 1) * 100
+    : (Math.pow(baseRatio, upperBins) - 1) * 100;
+
+  const actualRangeLowPct = Math.min(
+    99.99,
+    Math.max(0.01, Math.round(rawActualLowPct * 100) / 100)
+  );
+  const actualRangeHighPct = Math.max(
+    0.01,
+    Math.round(rawActualHighPct * 100) / 100
+  );
+
+  const reqLowLabel = Number(params.lowerPct.toFixed(2));
+  const reqHighLabel = Number(params.upperPct.toFixed(2));
+  const warningVi = wasClamped
+    ? `Giới hạn 1 giao dịch Meteora DLMM (tối đa ${maxSpan} bins, binStep=${binStep}) đã thu hẹp biên độ từ [-${reqLowLabel}%, +${reqHighLabel}%] xuống [-${actualRangeLowPct.toFixed(2)}%, +${actualRangeHighPct.toFixed(2)}%] (${lowerBins + upperBins + 1} bins thực tế).`
+    : null;
+  const warningEn = wasClamped
+    ? `Meteora DLMM single-TX bin limit (max ${maxSpan} bins, binStep=${binStep}) clamped range from [-${reqLowLabel}%, +${reqHighLabel}%] to [-${actualRangeLowPct.toFixed(2)}%, +${actualRangeHighPct.toFixed(2)}%] (${lowerBins + upperBins + 1} on-chain bins).`
+    : null;
+
+  return {
+    rawLowerBins,
+    rawUpperBins,
+    lowerBins,
+    upperBins,
+    minBinId,
+    maxBinId,
+    maxSpan,
+    wasClamped,
+    requestedRangeLowPct: reqLowLabel,
+    requestedRangeHighPct: reqHighLabel,
+    actualRangeLowPct,
+    actualRangeHighPct,
+    warningVi,
+    warningEn,
+  };
+}
+
+/**
+ * Returns true ONLY when a subsequent multi-TX withdraw/close transaction
+ * fails strictly because TX #0's liquidity removal has not confirmed on-chain yet.
+ */
+export function isWithdrawStateDependentSimError(
+  sim: Pick<ProtocolSimulationEvidence, "ok" | "rpcErr" | "errSummary" | "logs">
+): boolean {
+  if (sim.ok) return false;
+  const combined = `${sim.errSummary ?? ""}\n${(sim.logs ?? []).join("\n")}`;
+  if (
+    /InvalidInstructionData|InstructionFallbackNotFound|ConstraintSigner|InvalidProgramId|Slippage|InsufficientFunds|insufficient\s+lamports|AccountDidNotDeserialize/i.test(
+      combined
+    )
+  ) {
+    return false;
+  }
+  return /ClosePositionNotEmpty|PositionNotEmpty|NonEmptyPosition|NonZeroLiquidity|LiquidityNotZero|UnclaimedFee|UnclaimedReward|RewardNotCollected|FeeNotCollected|PositionHasLiquidity|NonNativeHasBalance|Custom:\s*(?:6005|6014|6015|6027|6028)\b|0x1775|0x177e|0x177f/i.test(
+    combined
+  );
+}
+
+/**
+ * Simulates ALL transactions `compiledTxs[0..n-1]` in a multi-TX bundle,
+ * aggregating compute units & invoked programs, failing closed on any
+ * non-state-dependent failure, and clearly noting when a subsequent
+ * close-position TX depends on TX #0 liquidity removal confirming first.
+ */
+export async function simulateMultiTxBundle(params: {
+  compiledTxs: ReadonlyArray<BuiltProtocolTransaction>;
+  targetProgramId: string;
+  dryRunMode?: boolean;
+  preferredRpcUrl?: string;
+  protocolLabel: string;
+  simulateFn?: typeof simulateVersionedTxBase64;
+}): Promise<{
+  simulation: ProtocolSimulationEvidence;
+  warningVi: string | null;
+  warningEn: string | null;
+  dependentTxIndices: number[];
+}> {
+  const simulate = params.simulateFn ?? simulateVersionedTxBase64;
+  if (params.compiledTxs.length === 0) {
+    return {
+      simulation: {
+        ok: false,
+        rpcErr: "No compiled transactions to simulate",
+        errSummary: "No compiled transactions to simulate",
+        slot: null,
+        unitsConsumed: null,
+        programsInvoked: [],
+        programIdsInvoked: [],
+        logs: [],
+        targetProgramId: params.targetProgramId,
+        targetProgramInvoked: false,
+        rpcEndpointLabel: "solana-rpc",
+      },
+      warningVi: "Không có giao dịch nào để mô phỏng.",
+      warningEn: "No compiled transactions to simulate.",
+      dependentTxIndices: [],
+    };
+  }
+
+  let totalUnits = 0;
+  let hasUnits = false;
+  let latestSlot: number | null = null;
+  let lastRpcLabel = "solana-rpc";
+  let anyTargetProgramInvoked = false;
+  let anyBalanceLimited = false;
+  const programsSet = new Set<string>();
+  const programIdsSet = new Set<string>();
+  const aggregatedLogs: string[] = [];
+  const dependentTxIndices: number[] = [];
+  const totalCount = params.compiledTxs.length;
+
+  for (let i = 0; i < totalCount; i += 1) {
+    const sim = await simulate({
+      txBase64: params.compiledTxs[i].transactionBase64,
+      targetProgramId: params.targetProgramId,
+      dryRunMode: params.dryRunMode,
+      preferredRpcUrl: params.preferredRpcUrl,
+    });
+
+    if (sim.slot !== null) latestSlot = sim.slot;
+    if (sim.unitsConsumed !== null) {
+      totalUnits += sim.unitsConsumed;
+      hasUnits = true;
+    }
+    if (sim.rpcEndpointLabel) lastRpcLabel = sim.rpcEndpointLabel;
+    for (const p of sim.programsInvoked) programsSet.add(p);
+    for (const pid of sim.programIdsInvoked ?? []) programIdsSet.add(pid);
+    if (sim.targetProgramInvoked) anyTargetProgramInvoked = true;
+    if (sim.signerBalanceLimited) anyBalanceLimited = true;
+
+    const prefix = totalCount > 1 ? `[TX #${i + 1}/${totalCount}] ` : "";
+    for (const line of sim.logs) {
+      if (aggregatedLogs.length < 64) {
+        aggregatedLogs.push(`${prefix}${line}`);
+      }
+    }
+
+    if (i === 0) {
+      if (!sim.ok || !sim.targetProgramInvoked) {
+        return {
+          simulation: sim,
+          warningVi: sim.errSummary,
+          warningEn: sim.errSummary,
+          dependentTxIndices: [],
+        };
+      }
+      continue;
+    }
+
+    // Subsequent TXs (i > 0):
+    // Pass cleanly if sim.ok OR if cleanup TX succeeded with rpcErr === null while TX #0 already invoked target program
+    if (sim.ok || (sim.rpcErr === null && anyTargetProgramInvoked)) {
+      continue;
+    }
+
+    // Allow ONLY expected close-position / non-empty liquidity state dependency on TX #0
+    if (isWithdrawStateDependentSimError(sim)) {
+      dependentTxIndices.push(i);
+      const note = `[DaNeon] TX #${i + 1}/${totalCount} (${params.protocolLabel} close) depends on TX #1 liquidity removal confirming on-chain first.`;
+      if (aggregatedLogs.length < 64) aggregatedLogs.push(note);
+      continue;
+    }
+
+    // Fail closed for ANY non-state-dependent failure on TX #2..#n!
+    const errSummary = `TX #${i + 1}/${totalCount} (${params.protocolLabel}) simulation failed: ${sim.errSummary ?? "Program error"}`;
+    return {
+      simulation: {
+        ok: false,
+        rpcErr: sim.rpcErr ?? errSummary,
+        errSummary,
+        slot: latestSlot,
+        unitsConsumed: hasUnits ? totalUnits : null,
+        programsInvoked: Array.from(programsSet),
+        programIdsInvoked: Array.from(programIdsSet),
+        logs: aggregatedLogs,
+        targetProgramId: params.targetProgramId,
+        targetProgramInvoked: anyTargetProgramInvoked,
+        rpcEndpointLabel: lastRpcLabel,
+      },
+      warningVi: errSummary,
+      warningEn: errSummary,
+      dependentTxIndices,
+    };
+  }
+
+  const depLabels = dependentTxIndices.map((idx) => `TX #${idx + 1}`).join(", ");
+  const warningVi =
+    dependentTxIndices.length > 0
+      ? `${depLabels}/${totalCount} (${params.protocolLabel}) cần TX #1 rút thanh khoản xác nhận on-chain trước khi đóng tài khoản vị thế.`
+      : null;
+  const warningEn =
+    dependentTxIndices.length > 0
+      ? `${depLabels}/${totalCount} (${params.protocolLabel}) requires TX #1 liquidity removal to confirm on-chain before closing the position account.`
+      : null;
+
+  return {
+    simulation: {
+      ok: true,
+      rpcErr: null,
+      errSummary: null,
+      slot: latestSlot,
+      unitsConsumed: hasUnits ? totalUnits : null,
+      programsInvoked: Array.from(programsSet),
+      programIdsInvoked: Array.from(programIdsSet),
+      logs: aggregatedLogs,
+      targetProgramId: params.targetProgramId,
+      targetProgramInvoked: anyTargetProgramInvoked,
+      rpcEndpointLabel: lastRpcLabel,
+      ...(anyBalanceLimited ? { signerBalanceLimited: true } : {}),
+    },
+    warningVi,
+    warningEn,
+    dependentTxIndices,
+  };
+}
+
+/**
  * Builds & simulates a REAL Orca Whirlpool V0 `VersionedTransaction`
  * (`whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc`).
  */
@@ -362,7 +708,7 @@ export async function buildOrcaProtocolTx(
     const userPubkey = new PublicKey(req.userPublicKey);
     const lowerPct = req.lowerRangePct ?? req.rangePct ?? 15;
     const upperPct = req.upperRangePct ?? req.rangePct ?? 15;
-    const slippageBps = Math.max(100, Math.min(2_500, req.slippageBps ?? 150));
+    const slippageBps = normalizeClmmSlippageBps(req.slippageBps);
 
     const built = await withFailoverConnection(async ({ connection, rpcUrl }) => {
       let poolAddr = await resolveVerifiedDexPoolAddress({
@@ -460,16 +806,19 @@ export async function buildOrcaProtocolTx(
           });
         }
 
-        const simulation = await simulateVersionedTxBase64({
-          txBase64: compiledTxs[0].transactionBase64,
+        const multiSim = await simulateMultiTxBundle({
+          compiledTxs,
           targetProgramId: programId,
           dryRunMode: req.dryRunMode,
           preferredRpcUrl: rpcUrl,
+          protocolLabel: PROTOCOL_PROGRAM_IDS.orca.label,
         });
         return {
           poolAddr,
           compiledTxs,
-          simulation,
+          simulation: multiSim.simulation,
+          bundleWarningVi: multiSim.warningVi,
+          bundleWarningEn: multiSim.warningEn,
           tickLower: null as number | null,
           tickUpper: null as number | null,
           baseAmountUi: 0,
@@ -575,31 +924,20 @@ export async function buildOrcaProtocolTx(
         );
       }
 
-      const amountUsd = req.amountUsd ?? 500;
       const tokenASpotUsd = await resolveClmmTokenASpotUsd({
         mintA: tokenAMintStr,
         mintB: tokenBMintStr,
         poolSpotPrice: spotPrice,
       });
-      const desiredTokenAUsd = amountUsd * tokenAWeight;
-      const hasExplicitTokenAUi =
-        typeof req.inputAmountUi === "number" &&
-        Number.isFinite(req.inputAmountUi) &&
-        req.inputAmountUi > 0 &&
-        req.inputMint === tokenAMintStr;
-      let desiredTokenAUi: number;
-      if (hasExplicitTokenAUi) {
-        desiredTokenAUi = req.inputAmountUi!;
-      } else {
-        if (!Number.isFinite(tokenASpotUsd) || tokenASpotUsd <= 0) {
-          throw new ClmmCodedError(
-            "Live USD price unavailable for token sizing — refusing unsafe fallback",
-            "PRICE_UNAVAILABLE",
-            poolAddr
-          );
-        }
-        desiredTokenAUi = desiredTokenAUsd / tokenASpotUsd;
-      }
+      const desiredTokenAUi = resolveDesiredClmmTokenAUi({
+        reqAmountUsd: req.amountUsd,
+        reqInputAmountUi: req.inputAmountUi,
+        reqInputMint: req.inputMint,
+        tokenAMint: tokenAMintStr,
+        tokenASpotUsd,
+        tokenAWeight,
+        poolAddress: poolAddr,
+      });
 
       // In dryRunMode cap size slightly if huge so Binance Vault dry-run doesn't exceed token balance while preserving exact CPI
       const effectiveTokenAUi = req.dryRunMode
@@ -627,7 +965,7 @@ export async function buildOrcaProtocolTx(
         tokenExtensionCtx,
       });
 
-      const sqrtSlippageBps = Math.max(200, slippageBps);
+      const sqrtSlippageBps = Math.max(20, slippageBps);
       const liqInput = {
         liquidityAmount: quote.liquidityAmount,
         tokenMaxA: quote.tokenMaxA,
@@ -710,6 +1048,8 @@ export async function buildOrcaProtocolTx(
         poolAddr,
         compiledTxs,
         simulation,
+        bundleWarningVi: null as string | null,
+        bundleWarningEn: null as string | null,
         tickLower,
         tickUpper,
         baseAmountUi: isInvertedStableBase
@@ -778,8 +1118,8 @@ export async function buildOrcaProtocolTx(
       summaryEn: ok
         ? `✓ Built & simulated real Orca Whirlpool CPI (ticks ${built.tickLower}..${built.tickUpper} · ${built.simulation.unitsConsumed?.toLocaleString("en-US") ?? "—"} CU).`
         : `Orca Whirlpool CPI simulation failed: ${built.simulation.errSummary ?? "RPC error"}`,
-      warningVi: ok ? null : built.simulation.errSummary,
-      warningEn: ok ? null : built.simulation.errSummary,
+      warningVi: ok ? built.bundleWarningVi : built.simulation.errSummary,
+      warningEn: ok ? built.bundleWarningEn : built.simulation.errSummary,
       solscanUrl: buildSolscanProgramOrAccountUrl("orca", built.poolAddr),
       deepLinkUrl: deepLink.url,
       deepLinkLabel: deepLink.label,
@@ -833,7 +1173,7 @@ export async function buildRaydiumProtocolTx(
     const userPubkey = new PublicKey(req.userPublicKey);
     const lowerPct = req.lowerRangePct ?? req.rangePct ?? 15;
     const upperPct = req.upperRangePct ?? req.rangePct ?? 15;
-    const slippageBps = Math.max(100, Math.min(2_500, req.slippageBps ?? 150));
+    const slippageBps = normalizeClmmSlippageBps(req.slippageBps);
 
     const built = await withFailoverConnection(async ({ connection, rpcUrl }) => {
       let poolAddr = await resolveVerifiedDexPoolAddress({
@@ -1034,30 +1374,20 @@ export async function buildRaydiumProtocolTx(
       const tickLower = Math.min(rawLowerTick, rawUpperTick);
       const tickUpper = Math.max(rawLowerTick, rawUpperTick);
 
-      const amountUsd = req.amountUsd ?? 500;
       const mintASpotUsd = await resolveClmmTokenASpotUsd({
         mintA: mintAStr,
         mintB: mintBStr,
         poolSpotPrice: spotPrice,
       });
-      const hasExplicitMintAUi =
-        typeof req.inputAmountUi === "number" &&
-        Number.isFinite(req.inputAmountUi) &&
-        req.inputAmountUi > 0 &&
-        req.inputMint === mintAStr;
-      let desiredMintAUi: number;
-      if (hasExplicitMintAUi) {
-        desiredMintAUi = req.inputAmountUi!;
-      } else {
-        if (!Number.isFinite(mintASpotUsd) || mintASpotUsd <= 0) {
-          throw new ClmmCodedError(
-            "Live USD price unavailable for token sizing — refusing unsafe fallback",
-            "PRICE_UNAVAILABLE",
-            poolAddr
-          );
-        }
-        desiredMintAUi = (amountUsd * tokenAWeight) / mintASpotUsd;
-      }
+      const desiredMintAUi = resolveDesiredClmmTokenAUi({
+        reqAmountUsd: req.amountUsd,
+        reqInputAmountUi: req.inputAmountUi,
+        reqInputMint: req.inputMint,
+        tokenAMint: mintAStr,
+        tokenASpotUsd: mintASpotUsd,
+        tokenAWeight,
+        poolAddress: poolAddr,
+      });
       const effectiveMintAUi = req.dryRunMode
         ? Math.min(Math.max(0.02, desiredMintAUi), 50)
         : Math.max(0.0001, desiredMintAUi);
@@ -1078,7 +1408,7 @@ export async function buildRaydiumProtocolTx(
         epochInfo,
       });
       // Raydium SDK's amountSlippageB applies (1 - slippage); compute exact upper bound with +(slippageBps + 200bps buffer)
-      const upperSlippageMult = 10_000 + Math.max(300, slippageBps);
+      const upperSlippageMult = 10_000 + Math.max(20, slippageBps);
       const otherAmountMax = BN.max(
         liqQuote.amountB.amount,
         liqQuote.amountSlippageB.amount
@@ -1293,7 +1623,8 @@ export async function buildMeteoraProtocolTx(
     const userPubkey = new PublicKey(req.userPublicKey);
     const lowerPct = req.lowerRangePct ?? req.rangePct ?? 15;
     const upperPct = req.upperRangePct ?? req.rangePct ?? 15;
-    const slippagePct = Math.max(1, Math.min(25, (req.slippageBps ?? 150) / 100));
+    const slippageBps = normalizeClmmSlippageBps(req.slippageBps);
+    const slippagePct = slippageBps / 100;
 
     const built = await withFailoverConnection(async ({ connection, rpcUrl }) => {
       let poolAddr = await resolveVerifiedDexPoolAddress({
@@ -1411,16 +1742,20 @@ export async function buildMeteoraProtocolTx(
           });
         }
 
-        const simulation = await simulateVersionedTxBase64({
-          txBase64: compiledTxs[0].transactionBase64,
+        const multiSim = await simulateMultiTxBundle({
+          compiledTxs,
           targetProgramId: programId,
           dryRunMode: req.dryRunMode,
           preferredRpcUrl: rpcUrl,
+          protocolLabel: PROTOCOL_PROGRAM_IDS.meteora.label,
         });
         return {
           poolAddr,
           compiledTxs,
-          simulation,
+          simulation: multiSim.simulation,
+          bundleWarningVi: multiSim.warningVi,
+          bundleWarningEn: multiSim.warningEn,
+          binRange: null as MeteoraDlmmBinRangeResult | null,
           minBinId: target.positionData.lowerBinId,
           maxBinId: target.positionData.upperBinId,
           spotPrice,
@@ -1433,70 +1768,46 @@ export async function buildMeteoraProtocolTx(
 
       const tokenXMintStr = dlmmPool.lbPair.tokenXMint.toBase58();
       const tokenYMintStr = dlmmPool.lbPair.tokenYMint.toBase58();
-      const { isInvertedStableBase, tokenAWeight: tokenXWeight } =
-        computeClmmTokenADepositWeight({
-          mintA: tokenXMintStr,
-          mintB: tokenYMintStr,
-          lowerPct,
-          upperPct,
-        });
+      const isInvertedStableBase =
+        USD_PEGGED_MINTS.has(tokenXMintStr) && !USD_PEGGED_MINTS.has(tokenYMintStr);
 
-      // Compute bin range from lowerPct/upperPct & binStep, capped to single-TX Meteora bin limit (<= 69 bins)
+      // Compute bin range from lowerPct/upperPct & binStep, capped to single-TX Meteora bin limit (<= 60 bins),
+      // and derive ACTUAL on-chain lower/upper percentage bounds so splits & warnings are 100% honest.
       const binStep = Math.max(1, dlmmPool.lbPair.binStep);
-      const stepFactor = Math.log(1 + binStep / 10_000);
-      const rawLowerBins = Math.max(
-        2,
-        Math.round(
-          (isInvertedStableBase
-            ? Math.log(1 + upperPct / 100)
-            : Math.abs(Math.log(Math.max(0.05, 1 - lowerPct / 100)))) /
-            stepFactor
-        )
-      );
-      const rawUpperBins = Math.max(
-        2,
-        Math.round(
-          (isInvertedStableBase
-            ? Math.abs(Math.log(Math.max(0.05, 1 - lowerPct / 100)))
-            : Math.log(1 + upperPct / 100)) / stepFactor
-        )
-      );
-      const maxSpan = Math.min(60, (DLMM.MAX_BINS_PER_POSITION || 69) - 2);
-      const totalSpan = rawLowerBins + rawUpperBins;
-      const scale = totalSpan > maxSpan ? maxSpan / totalSpan : 1;
-      const lowerBins = Math.max(2, Math.floor(rawLowerBins * scale));
-      const upperBins = Math.max(2, Math.floor(rawUpperBins * scale));
-      const minBinId = activeBin.binId - lowerBins;
-      const maxBinId = activeBin.binId + upperBins;
+      const binRange = computeMeteoraDlmmBinRange({
+        activeBinId: activeBin.binId,
+        binStep,
+        lowerPct,
+        upperPct,
+        isInvertedStableBase,
+        maxBinsPerPosition: DLMM.MAX_BINS_PER_POSITION || 69,
+      });
+      const { minBinId, maxBinId, actualRangeLowPct, actualRangeHighPct } = binRange;
+      const { tokenAWeight: tokenXWeight } = computeClmmTokenADepositWeight({
+        mintA: tokenXMintStr,
+        mintB: tokenYMintStr,
+        lowerPct: actualRangeLowPct,
+        upperPct: actualRangeHighPct,
+      });
 
       const tokenXDecimals =
         dlmmPool.tokenX.mint?.decimals ?? dlmmPool.tokenX.decimal ?? 9;
       const tokenYDecimals =
         dlmmPool.tokenY.mint?.decimals ?? dlmmPool.tokenY.decimal ?? 9;
-      const amountUsd = req.amountUsd ?? 500;
       const tokenXSpotUsd = await resolveClmmTokenASpotUsd({
         mintA: tokenXMintStr,
         mintB: tokenYMintStr,
         poolSpotPrice: spotPrice,
       });
-      const hasExplicitXUi =
-        typeof req.inputAmountUi === "number" &&
-        Number.isFinite(req.inputAmountUi) &&
-        req.inputAmountUi > 0 &&
-        req.inputMint === tokenXMintStr;
-      let desiredXUi: number;
-      if (hasExplicitXUi) {
-        desiredXUi = req.inputAmountUi!;
-      } else {
-        if (!Number.isFinite(tokenXSpotUsd) || tokenXSpotUsd <= 0) {
-          throw new ClmmCodedError(
-            "Live USD price unavailable for token sizing — refusing unsafe fallback",
-            "PRICE_UNAVAILABLE",
-            poolAddr
-          );
-        }
-        desiredXUi = (amountUsd * tokenXWeight) / tokenXSpotUsd;
-      }
+      const desiredXUi = resolveDesiredClmmTokenAUi({
+        reqAmountUsd: req.amountUsd,
+        reqInputAmountUi: req.inputAmountUi,
+        reqInputMint: req.inputMint,
+        tokenAMint: tokenXMintStr,
+        tokenASpotUsd: tokenXSpotUsd,
+        tokenAWeight: tokenXWeight,
+        poolAddress: poolAddr,
+      });
       const effectiveXUi = req.dryRunMode
         ? Math.min(Math.max(0.02, desiredXUi), 50)
         : Math.max(0.0001, desiredXUi);
@@ -1586,6 +1897,9 @@ export async function buildMeteoraProtocolTx(
         poolAddr,
         compiledTxs,
         simulation,
+        bundleWarningVi: binRange.warningVi,
+        bundleWarningEn: binRange.warningEn,
+        binRange: binRange as MeteoraDlmmBinRangeResult | null,
         minBinId,
         maxBinId,
         spotPrice,
@@ -1599,16 +1913,21 @@ export async function buildMeteoraProtocolTx(
     });
 
     const ok = built.simulation.ok;
+    const effectiveLowerPct = built.binRange?.actualRangeLowPct ?? lowerPct;
+    const effectiveUpperPct = built.binRange?.actualRangeHighPct ?? upperPct;
+    const effectiveMidRangePct = Number(
+      ((effectiveLowerPct + effectiveUpperPct) / 2).toFixed(2)
+    );
     const lpDepositSplit =
       actionKind === "lp-deposit" && built.previewSpotUsd > 0
         ? computeClmmDepositPreview(
             req.amountUsd ?? 500,
             built.previewSpotUsd,
-            req.rangePct ?? lowerPct,
+            effectiveMidRangePct,
             baseSymbol,
             {
-              lowerRangePct: lowerPct,
-              upperRangePct: upperPct,
+              lowerRangePct: effectiveLowerPct,
+              upperRangePct: effectiveUpperPct,
               poolVerifiedOnChain: true,
               poolOwnerProgram: PROTOCOL_PROGRAM_IDS.meteora.label,
             }
@@ -1620,8 +1939,25 @@ export async function buildMeteoraProtocolTx(
       poolAddress: built.poolAddr,
       outputSymbol: baseSymbol,
     });
+    const clampedRange =
+      built.binRange?.wasClamped
+        ? {
+            requestedLowPct: built.binRange.requestedRangeLowPct,
+            requestedHighPct: built.binRange.requestedRangeHighPct,
+            actualLowPct: built.binRange.actualRangeLowPct,
+            actualHighPct: built.binRange.actualRangeHighPct,
+            maxSpan: built.binRange.maxSpan,
+            lowerBins: built.binRange.lowerBins,
+            upperBins: built.binRange.upperBins,
+          }
+        : undefined;
+    const rangeTagSummary = clampedRange
+      ? ` · [-${clampedRange.actualLowPct.toFixed(2)}%, +${clampedRange.actualHighPct.toFixed(2)}%]`
+      : "";
 
-    return {
+    const meteoraResponse: ProtocolTxResponse & {
+      clampedRange?: typeof clampedRange;
+    } = {
       ok,
       protocol: "meteora",
       protocolLabel: PROTOCOL_PROGRAM_IDS.meteora.label,
@@ -1646,17 +1982,18 @@ export async function buildMeteoraProtocolTx(
       verifiedProgramId: programId,
       verifiedProgramName: PROTOCOL_PROGRAM_IDS.meteora.label,
       summaryVi: ok
-        ? `✓ Đã build & mô phỏng CPI thật Meteora DLMM (bins ${built.minBinId}..${built.maxBinId} · ${built.simulation.unitsConsumed?.toLocaleString("en-US") ?? "—"} CU).`
+        ? `✓ Đã build & mô phỏng CPI thật Meteora DLMM (bins ${built.minBinId}..${built.maxBinId}${rangeTagSummary} · ${built.simulation.unitsConsumed?.toLocaleString("en-US") ?? "—"} CU).`
         : `Mô phỏng CPI Meteora DLMM thất bại: ${built.simulation.errSummary ?? "Lỗi RPC"}`,
       summaryEn: ok
-        ? `✓ Built & simulated real Meteora DLMM CPI (bins ${built.minBinId}..${built.maxBinId} · ${built.simulation.unitsConsumed?.toLocaleString("en-US") ?? "—"} CU).`
+        ? `✓ Built & simulated real Meteora DLMM CPI (bins ${built.minBinId}..${built.maxBinId}${rangeTagSummary} · ${built.simulation.unitsConsumed?.toLocaleString("en-US") ?? "—"} CU).`
         : `Meteora DLMM CPI simulation failed: ${built.simulation.errSummary ?? "RPC error"}`,
-      warningVi: ok ? null : built.simulation.errSummary,
-      warningEn: ok ? null : built.simulation.errSummary,
+      warningVi: ok ? built.bundleWarningVi : built.simulation.errSummary,
+      warningEn: ok ? built.bundleWarningEn : built.simulation.errSummary,
       solscanUrl: buildSolscanProgramOrAccountUrl("meteora", built.poolAddr),
       deepLinkUrl: deepLink.url,
       deepLinkLabel: deepLink.label,
       latencyMs: Math.max(1, Date.now() - startedAt),
+      ...(clampedRange ? { clampedRange } : {}),
       ...(ok
         ? {}
         : {
@@ -1665,6 +2002,7 @@ export async function buildMeteoraProtocolTx(
             code: "SIMULATION_FAILED",
           }),
     };
+    return meteoraResponse;
   } catch (err) {
     if (err instanceof ClmmCodedError) {
       return makeClmmFailure(

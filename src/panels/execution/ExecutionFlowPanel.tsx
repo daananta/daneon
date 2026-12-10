@@ -546,7 +546,11 @@ function computeRemainingBorrowedUsdcCredit(
     if (rec.state !== "executed") continue;
     const specStep = stepById.get(rec.stepId);
     if (!specStep) continue;
-    if (rec.protocol === "kamino" && isKaminoBorrowAction(specStep)) {
+    if (
+      (rec.protocol === "kamino" && isKaminoBorrowAction(specStep)) ||
+      (isExternalManualExecutionStep(specStep) &&
+        isStableSymbol(specStep.outputSymbol))
+    ) {
       borrowedTotal += Math.max(0, rec.amountUsd);
     } else if (
       rec.stepId !== excludeStepId &&
@@ -556,6 +560,358 @@ function computeRemainingBorrowedUsdcCredit(
     }
   }
   return Math.max(0, Math.round((borrowedTotal - spentBorrowed) * 100) / 100);
+}
+
+/**
+ * Detects when LLM-authored `rangeLowFormula`/`rangeHighFormula` emitted dollar
+ * price bounds (`pa`, `pb`, e.g. `$51.23` / `$69.31` around SOL `$60.27`) instead
+ * of percentage offsets, and converts them to true `%` offsets (`±15%`).
+ */
+export function normalizeLpRangePctBounds(params: {
+  rangePct?: number;
+  lowerRangePct?: number;
+  upperRangePct?: number;
+  lowerRangeFormula?: string;
+  upperRangeFormula?: string;
+  spotPriceUsd?: number;
+  textHint?: string;
+}): {
+  rangePct?: number;
+  lowerRangePct?: number;
+  upperRangePct?: number;
+} {
+  let { rangePct, lowerRangePct, upperRangePct } = params;
+  const spot = params.spotPriceUsd;
+
+  if (
+    lowerRangePct !== undefined &&
+    upperRangePct !== undefined &&
+    Number.isFinite(lowerRangePct) &&
+    Number.isFinite(upperRangePct) &&
+    lowerRangePct > 0 &&
+    upperRangePct > 0
+  ) {
+    if (
+      typeof spot === "number" &&
+      Number.isFinite(spot) &&
+      spot > 0 &&
+      lowerRangePct < spot &&
+      upperRangePct > spot
+    ) {
+      const formulaText = `${params.lowerRangeFormula ?? ""} ${params.upperRangeFormula ?? ""}`;
+      const formulaExplicitlyPrice =
+        /\b(?:pa|pb|priceLow|priceHigh|lowerPrice|upperPrice|minPrice|maxPrice|pLower|pUpper|pMin|pMax|rangeLowPrice|rangeHighPrice)\b|(?:spotPrice|entryPrice|currentPrice|price)\s*\*/i.test(
+          formulaText
+        );
+      const formulaExplicitlyPct =
+        !formulaExplicitlyPrice &&
+        /\b(?:pct|percent|rangePct|rangeMinPct|rangeMaxPct|lowerRangePct|upperRangePct|rangeLowPct|rangeHighPct)\b/i.test(
+          formulaText
+        );
+      const impossibleLowerPct = lowerRangePct >= 95;
+      const convLow = ((spot - lowerRangePct) / spot) * 100;
+      const convHigh = ((upperRangePct - spot) / spot) * 100;
+
+      const textHint = params.textHint ?? "";
+      const symPctMatch = textHint.match(/±\s*(\d+(?:\.\d+)?)\s*%/);
+      const asymPctMatch = textHint.match(
+        /-\s*(\d+(?:\.\d+)?)\s*%\s*(?:\/|to|đến|~|-)\s*\+?\s*(\d+(?:\.\d+)?)\s*%/i
+      );
+      const textHintMatchesConverted = Boolean(
+        (symPctMatch &&
+          Math.abs(Number(symPctMatch[1]) - convLow) <= 2.5 &&
+          Math.abs(Number(symPctMatch[1]) - lowerRangePct) > 4) ||
+          (asymPctMatch &&
+            Math.abs(Number(asymPctMatch[1]) - convLow) <= 2.5 &&
+            Math.abs(Number(asymPctMatch[2]) - convHigh) <= 2.5 &&
+            Math.abs(Number(asymPctMatch[1]) - lowerRangePct) > 4)
+      );
+      const hasFractionalBound =
+        Math.abs(lowerRangePct - Math.round(lowerRangePct)) > 0.01 ||
+        Math.abs(upperRangePct - Math.round(upperRangePct)) > 0.01;
+      const arithmeticMidMatchesSpot =
+        !formulaExplicitlyPct &&
+        lowerRangePct > 15 &&
+        spot > 15 &&
+        hasFractionalBound &&
+        Math.abs((lowerRangePct + upperRangePct) / 2 - spot) / spot <= 0.015;
+      const geometricMidMatchesSpot =
+        !formulaExplicitlyPct &&
+        lowerRangePct > 15 &&
+        spot > 15 &&
+        hasFractionalBound &&
+        Math.abs(Math.sqrt(lowerRangePct * upperRangePct) - spot) / spot <= 0.015;
+
+      if (
+        formulaExplicitlyPrice ||
+        impossibleLowerPct ||
+        (!formulaExplicitlyPct &&
+          (textHintMatchesConverted ||
+            arithmeticMidMatchesSpot ||
+            geometricMidMatchesSpot))
+      ) {
+        lowerRangePct = Math.max(0.5, Math.round(convLow * 10) / 10);
+        upperRangePct = Math.max(0.5, Math.round(convHigh * 10) / 10);
+        rangePct = Math.round(((lowerRangePct + upperRangePct) / 2) * 10) / 10;
+      }
+    } else if (
+      lowerRangePct >= 100 &&
+      typeof rangePct === "number" &&
+      Number.isFinite(rangePct) &&
+      rangePct > 0 &&
+      rangePct < 95
+    ) {
+      lowerRangePct = rangePct;
+      upperRangePct = rangePct;
+    }
+  }
+
+  return { rangePct, lowerRangePct, upperRangePct };
+}
+
+/**
+ * Separates USD collateral notional from token-quantity collateral values so UI
+ * NEVER renders a dollar sign on a token quantity (e.g. NEVER `~$100 jitoSOL`
+ * when collateral is `100 jitoSOL` worth `~$6,027`).
+ */
+export function normalizeCollateralAmount(params: {
+  rawCollateralVal?: number;
+  collateralAmountFormula?: string;
+  collateralSymbol: string;
+  borrowAmountUsd: number;
+  spotPriceUsd: number;
+  upstreamStakeQty?: number;
+  upstreamStakeUsd?: number;
+  stepTokenQty?: number | null;
+}): {
+  collateralUsd: number | undefined;
+  collateralTokenQty: number | null;
+} {
+  const raw = params.rawCollateralVal;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+    return { collateralUsd: undefined, collateralTokenQty: null };
+  }
+  const sym = cleanLpBaseSymbol(params.collateralSymbol, "SOL");
+  if (isStableSymbol(sym)) {
+    return { collateralUsd: raw, collateralTokenQty: null };
+  }
+
+  const formula = params.collateralAmountFormula ?? "";
+  const formulaLooksTokenQty =
+    Boolean(formula) &&
+    !/usd|usdc|dollar|notional|value|capital|budget|price|\*/i.test(formula) &&
+    /(?:qty|tokens?|units?|shares?|staked|collat(?:eral)?(?:Sol|Qty|Amount)?|\bsol\b|jitosol|msol|Sol$)/i.test(
+      formula
+    );
+  const matchesUpstreamQty =
+    typeof params.upstreamStakeQty === "number" &&
+    params.upstreamStakeQty > 0 &&
+    Math.abs(raw - params.upstreamStakeQty) / params.upstreamStakeQty <= 0.15 &&
+    (params.spotPriceUsd > 2 ||
+      (params.borrowAmountUsd > 0 && raw <= params.borrowAmountUsd));
+  const matchesStepTokenQty =
+    typeof params.stepTokenQty === "number" &&
+    params.stepTokenQty > 0 &&
+    Math.abs(raw - params.stepTokenQty) / params.stepTokenQty <= 0.15 &&
+    (params.spotPriceUsd > 2 ||
+      (params.borrowAmountUsd > 0 && raw <= params.borrowAmountUsd));
+  const ltvImpossibleAsUsd =
+    params.spotPriceUsd > 2 &&
+    params.borrowAmountUsd > 0 &&
+    raw < params.borrowAmountUsd &&
+    raw * params.spotPriceUsd > params.borrowAmountUsd * 1.05;
+
+  if (
+    formulaLooksTokenQty ||
+    matchesUpstreamQty ||
+    matchesStepTokenQty ||
+    ltvImpossibleAsUsd
+  ) {
+    const tokenQty = Math.round(raw * 10_000) / 10_000;
+    let usdVal: number | undefined;
+    if (
+      matchesUpstreamQty &&
+      typeof params.upstreamStakeUsd === "number" &&
+      Number.isFinite(params.upstreamStakeUsd) &&
+      params.upstreamStakeUsd > 0
+    ) {
+      usdVal = Math.round(params.upstreamStakeUsd * 100) / 100;
+    } else if (
+      Number.isFinite(params.spotPriceUsd) &&
+      params.spotPriceUsd > 0
+    ) {
+      usdVal = Math.round(raw * params.spotPriceUsd * 100) / 100;
+    }
+    return { collateralUsd: usdVal, collateralTokenQty: tokenQty };
+  }
+
+  return { collateralUsd: raw, collateralTokenQty: null };
+}
+
+/**
+ * Resolves the canonical LP pair symbols (e.g. `SOL` + `USDC`), preventing
+ * degenerate `USDC/USDC` pairs when LLM-generated steps set both inputs to `USDC`.
+ */
+export function resolveLpDisplayPairSymbols(params: {
+  inputSymbol?: string;
+  secondaryInputSymbol?: string;
+  outputSymbol?: string;
+  fallbackBaseSymbol?: string;
+  upstreamBaseSymbol?: string;
+}): { primarySym: string; secondarySym: string } {
+  const cleanPart = (raw?: string) =>
+    (raw ?? "")
+      .trim()
+      .replace(/\s+(?:LP|DLMM|CLMM|WHIRLPOOL)$/i, "")
+      .trim();
+
+  const outRaw = cleanPart(params.outputSymbol);
+  const slashParts = outRaw.includes("/")
+    ? outRaw
+        .split("/")
+        .map((p) => cleanPart(p))
+        .filter(Boolean)
+    : [];
+
+  const upBase = cleanPart(params.upstreamBaseSymbol);
+  const inSym = cleanLpBaseSymbol(params.inputSymbol, "");
+  const secSym = cleanLpBaseSymbol(params.secondaryInputSymbol, "");
+  const fbBase = cleanLpBaseSymbol(params.fallbackBaseSymbol, "SOL");
+
+  let primarySym = "";
+  let secondarySym = "";
+
+  if (
+    slashParts.length >= 2 &&
+    slashParts[0].toUpperCase() !== slashParts[1].toUpperCase()
+  ) {
+    primarySym =
+      upBase && !isStableSymbol(upBase) && isStableSymbol(slashParts[0])
+        ? upBase
+        : slashParts[0];
+    secondarySym = slashParts[1];
+  } else {
+    if (upBase && !isStableSymbol(upBase)) {
+      primarySym = upBase;
+    } else if (inSym && !isStableSymbol(inSym)) {
+      primarySym = inSym;
+    } else if (outRaw && !outRaw.includes("/") && !isStableSymbol(outRaw)) {
+      primarySym = outRaw;
+    } else if (fbBase && !isStableSymbol(fbBase)) {
+      primarySym = fbBase;
+    } else {
+      primarySym = "SOL";
+    }
+
+    if (secSym && secSym.toUpperCase() !== primarySym.toUpperCase()) {
+      secondarySym = secSym;
+    } else if (
+      inSym &&
+      isStableSymbol(inSym) &&
+      inSym.toUpperCase() !== primarySym.toUpperCase()
+    ) {
+      secondarySym = inSym;
+    } else {
+      secondarySym = primarySym.toUpperCase() === "USDC" ? "SOL" : "USDC";
+    }
+  }
+
+  if (primarySym.toUpperCase() === secondarySym.toUpperCase()) {
+    primarySym = !isStableSymbol(fbBase) ? fbBase : "SOL";
+    secondarySym = primarySym.toUpperCase() === "USDC" ? "SOL" : "USDC";
+  }
+
+  return { primarySym, secondarySym };
+}
+
+/**
+ * Replaces degenerate identical LP pair text (e.g. `Add USDC/USDC LP`) with
+ * the resolved base/quote pair (e.g. `Add SOL/USDC LP`).
+ */
+export function sanitizeDuplicateLpPairText(
+  text: string,
+  primarySym: string,
+  secondarySym: string
+): string {
+  if (!text || primarySym.toUpperCase() === secondarySym.toUpperCase()) {
+    return text;
+  }
+  return text.replace(
+    /\b([A-Za-z0-9]+)\s*\/\s*\1\b/gi,
+    `${primarySym}/${secondarySym}`
+  );
+}
+
+/**
+ * Formats a concise, informative summary for the `handleSimulateAll` toast
+ * that surfaces exact step numbers, titles, and short reasons for every warned
+ * or failed step without ever dropping `errCount` or `warnCount`.
+ */
+export function buildSimulateAllToastDescription(params: {
+  totalSteps: number;
+  okCount: number;
+  warnCount: number;
+  errCount: number;
+  warnedDetails: ReadonlyArray<string>;
+  errorDetails: ReadonlyArray<string>;
+  latestSlot: number | null;
+  totalCu: number;
+  isVi: boolean;
+}): string {
+  const {
+    totalSteps,
+    okCount,
+    warnCount,
+    errCount,
+    warnedDetails,
+    errorDetails,
+    latestSlot,
+    totalCu,
+    isVi,
+  } = params;
+  const passWord = isVi ? "đạt" : "PASS";
+  const parts: string[] = [];
+
+  if (errorDetails.length > 0) {
+    parts.push(...errorDetails.slice(0, 2));
+    if (errorDetails.length > 2) {
+      parts.push(
+        isVi
+          ? `+${errorDetails.length - 2} lỗi khác`
+          : `+${errorDetails.length - 2} more errors`
+      );
+    }
+  }
+  if (warnedDetails.length > 0) {
+    parts.push(...warnedDetails.slice(0, 2));
+    if (warnedDetails.length > 2) {
+      parts.push(
+        isVi
+          ? `+${warnedDetails.length - 2} lưu ý khác`
+          : `+${warnedDetails.length - 2} more notices`
+      );
+    }
+  }
+  if (errCount > 0) {
+    parts.push(
+      isVi ? `${errCount} lỗi` : `${errCount} error${errCount > 1 ? "s" : ""}`
+    );
+  }
+  if (warnCount > 0) {
+    parts.push(
+      isVi
+        ? `${warnCount} lưu ý`
+        : `${warnCount} notice${warnCount > 1 ? "s" : ""}`
+    );
+  }
+  parts.push(`${okCount}/${totalSteps} ${passWord}`);
+  if (latestSlot !== null) {
+    parts.push(`Slot #${latestSlot.toLocaleString("en-US")}`);
+  }
+  if (totalCu > 0) {
+    parts.push(`${totalCu.toLocaleString("en-US")} CU`);
+  }
+  return parts.join(" · ");
 }
 
 function formatRangeCompact(live: {
@@ -1091,14 +1447,172 @@ export function ExecutionPipelineRunner({
     };
   }, [openMenuStepId]);
 
-  const allResolvedSteps = useMemo(
-    () =>
-      config.steps.map((step) => ({
-        step,
-        live: resolveLiveStepMetrics(step, linkedGenUiNode, resolvedPool),
-      })),
-    [config.steps, linkedGenUiNode, resolvedPool]
-  );
+  const allResolvedSteps = useMemo(() => {
+    const rawEntries = config.steps.map((step) => ({
+      step,
+      live: resolveLiveStepMetrics(step, linkedGenUiNode, resolvedPool),
+    }));
+
+    const lookupSpotUsd = (mint?: string, sym?: string): number => {
+      if (mint === USDC_MINT || isStableSymbol(sym)) return 1;
+      if (mint && mint === resolvedPool.baseMint && resolvedPool.priceUsd > 0) {
+        return resolvedPool.priceUsd;
+      }
+      if (mint) {
+        const matched = bestPoolByMint.get(mint);
+        if (matched && matched.priceUsd > 0) return matched.priceUsd;
+      }
+      const symUpper = cleanLpBaseSymbol(sym, "").toUpperCase();
+      if (symUpper === "SOL" || symUpper === "WSOL") {
+        const solPool = bestPoolByMint.get(SOL_MINT);
+        if (solPool && solPool.priceUsd > 0) return solPool.priceUsd;
+      }
+      if (symUpper === "JITOSOL") {
+        const jitoPool = bestPoolByMint.get(JITOSOL_SOLANA_MINT);
+        if (jitoPool && jitoPool.priceUsd > 0) return jitoPool.priceUsd;
+        const solPool = bestPoolByMint.get(SOL_MINT);
+        if (solPool && solPool.priceUsd > 0) return solPool.priceUsd * 1.15;
+      }
+      return resolvedPool.priceUsd > 0 ? resolvedPool.priceUsd : 0;
+    };
+
+    const byId = new Map(rawEntries.map((e) => [e.step.id, e]));
+
+    return rawEntries.map((entry) => {
+      const { step, live } = entry;
+      let nextLive = live;
+
+      const isLp =
+        step.actionKind === "lp-deposit" || step.actionKind === "lp-withdraw";
+      if (isLp) {
+        const upstream = step.dependsOnStepId
+          ? byId.get(step.dependsOnStepId)
+          : undefined;
+        const prepSwap = rawEntries.find(
+          (e) => e.step.feedsLpStepId === step.id && e.step.protocol === "jupiter"
+        );
+        const upstreamBase =
+          upstream?.step.protocol === "jito" &&
+          upstream.step.actionKind !== "unstake" &&
+          !prepSwap
+            ? upstream.step.outputSymbol
+            : prepSwap?.step.outputSymbol;
+        const { primarySym, secondarySym } = resolveLpDisplayPairSymbols({
+          inputSymbol: step.inputSymbol,
+          secondaryInputSymbol: step.secondaryInputSymbol,
+          outputSymbol: step.outputSymbol,
+          fallbackBaseSymbol: config.baseSymbol || resolvedPool.baseSymbol,
+          upstreamBaseSymbol: upstreamBase,
+        });
+        const baseSpot = lookupSpotUsd(
+          step.outputMint !== USDC_MINT ? step.outputMint : step.inputMint,
+          primarySym
+        );
+        const normRange = normalizeLpRangePctBounds({
+          rangePct: live.rangePct ?? step.rangePct,
+          lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,
+          upperRangePct: live.upperRangePct ?? step.upperRangePct,
+          lowerRangeFormula: step.lowerRangeFormula,
+          upperRangeFormula: step.upperRangeFormula,
+          spotPriceUsd: baseSpot,
+          textHint: `${live.titleEn ?? step.titleEn} ${live.subtitleEn ?? step.subtitleEn} ${live.titleVi ?? step.titleVi} ${live.subtitleVi ?? step.subtitleVi}`,
+        });
+        const cleanTitleVi = sanitizeDuplicateLpPairText(
+          live.titleVi ?? step.titleVi,
+          primarySym,
+          secondarySym
+        );
+        const cleanTitleEn = sanitizeDuplicateLpPairText(
+          live.titleEn ?? step.titleEn,
+          primarySym,
+          secondarySym
+        );
+        const cleanSubVi = sanitizeDuplicateLpPairText(
+          live.subtitleVi ?? step.subtitleVi,
+          primarySym,
+          secondarySym
+        );
+        const cleanSubEn = sanitizeDuplicateLpPairText(
+          live.subtitleEn ?? step.subtitleEn,
+          primarySym,
+          secondarySym
+        );
+        nextLive = {
+          ...nextLive,
+          ...(normRange.rangePct !== undefined
+            ? { rangePct: normRange.rangePct }
+            : {}),
+          ...(normRange.lowerRangePct !== undefined
+            ? { lowerRangePct: normRange.lowerRangePct }
+            : {}),
+          ...(normRange.upperRangePct !== undefined
+            ? { upperRangePct: normRange.upperRangePct }
+            : {}),
+          ...(cleanTitleVi !== step.titleVi ? { titleVi: cleanTitleVi } : {}),
+          ...(cleanTitleEn !== step.titleEn ? { titleEn: cleanTitleEn } : {}),
+          ...(cleanSubVi !== step.subtitleVi ? { subtitleVi: cleanSubVi } : {}),
+          ...(cleanSubEn !== step.subtitleEn ? { subtitleEn: cleanSubEn } : {}),
+        };
+      }
+
+      if (isKaminoBorrowAction(step) || isExternalManualExecutionStep(step)) {
+        const rawCollat = live.collateralAmountUsd ?? step.collateralAmountUsd;
+        if (rawCollat !== undefined && rawCollat > 0) {
+          const upstream = step.dependsOnStepId
+            ? byId.get(step.dependsOnStepId)
+            : undefined;
+          const collatSym =
+            live.collateralSymbol ?? step.collateralSymbol ?? step.inputSymbol;
+          const collatSpot = lookupSpotUsd(step.inputMint, collatSym);
+          const normCollat = normalizeCollateralAmount({
+            rawCollateralVal: rawCollat,
+            collateralAmountFormula: step.collateralAmountFormula,
+            collateralSymbol: collatSym,
+            borrowAmountUsd: live.amountUsd,
+            spotPriceUsd: collatSpot,
+            upstreamStakeQty:
+              upstream?.step.protocol === "jito"
+                ? (upstream.live.tokenAmountUi ?? upstream.step.tokenAmountUi)
+                : undefined,
+            upstreamStakeUsd:
+              upstream?.step.protocol === "jito"
+                ? upstream.live.amountUsd
+                : undefined,
+            stepTokenQty: live.tokenAmountUi ?? step.tokenAmountUi ?? null,
+          });
+          if (normCollat.collateralTokenQty !== null) {
+            nextLive = {
+              ...nextLive,
+              collateralAmountUsd: normCollat.collateralUsd ?? 0,
+              ...(live.tokenAmountUi && live.tokenAmountUi > 0
+                ? {}
+                : {
+                    tokenAmountUi: normCollat.collateralTokenQty,
+                    tokenAmountUnit:
+                      live.tokenAmountUnit ?? step.tokenAmountUnit ?? collatSym,
+                  }),
+            };
+          } else if (
+            normCollat.collateralUsd !== undefined &&
+            normCollat.collateralUsd !== live.collateralAmountUsd
+          ) {
+            nextLive = {
+              ...nextLive,
+              collateralAmountUsd: normCollat.collateralUsd,
+            };
+          }
+        }
+      }
+
+      return { step, live: nextLive };
+    });
+  }, [
+    bestPoolByMint,
+    config.baseSymbol,
+    config.steps,
+    linkedGenUiNode,
+    resolvedPool,
+  ]);
 
   const resolvedSteps = useMemo(
     () => allResolvedSteps.filter((entry) => entry.live.active),
@@ -1132,7 +1646,7 @@ export function ExecutionPipelineRunner({
     focusPulseTimerRef.current = setTimeout(() => {
       setFocusedStepId((cur) => (cur === stepId ? null : cur));
       focusPulseTimerRef.current = null;
-    }, 1800);
+    }, 2500);
     stepCardRefs.current[stepId]?.scrollIntoView({
       behavior: "smooth",
       block: "nearest",
@@ -2967,7 +3481,7 @@ export function ExecutionPipelineRunner({
           rangePct: live.rangePct ?? step.rangePct,
           lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,
           upperRangePct: live.upperRangePct ?? step.upperRangePct,
-          slippageBps: Math.max(100, step.slippageBps ?? 150),
+          slippageBps: Math.max(10, Math.min(500, step.slippageBps ?? 50)),
           riskOverrideConfirmed: allowDangerOverride,
           dryRunMode: false,
         };
@@ -3752,6 +4266,13 @@ export function ExecutionPipelineRunner({
           runScaleFactor,
           runIdOverride
         );
+        if (
+          modeUsed !== "batch" &&
+          safeExtUrl &&
+          typeof window !== "undefined"
+        ) {
+          window.open(safeExtUrl, "_blank", "noopener,noreferrer");
+        }
         const toastTitle = t(
           `Thực thi thủ công trên ${externalLabel}`,
           `Manual Execution on ${externalLabel}`
@@ -5880,6 +6401,68 @@ export function ExecutionPipelineRunner({
     ]
   );
 
+  const markExternalManualStepDone = useCallback(
+    (
+      step: ExecutionStepSpec,
+      live: {
+        amountUsd: number;
+      }
+    ) => {
+      const externalLabel =
+        step.deepLinkLabel && step.deepLinkLabel !== "USDC"
+          ? step.deepLinkLabel
+          : /\bdrift\b/i.test(
+                `${step.titleVi} ${step.titleEn} ${step.subtitleVi} ${step.subtitleEn} ${step.deepLinkUrl}`
+              )
+            ? "Drift"
+            : "Marginfi";
+      const effectiveUsd = Math.max(0, roundToCents(live.amountUsd));
+      const doneVi = `Đã xác nhận thực hiện thủ công trên ${externalLabel} — các bước tiếp theo đã được mở khóa.`;
+      const doneEn = `Confirmed manual execution on ${externalLabel} — downstream steps are now unlocked.`;
+      const prevState = stepStatesRef.current[step.id];
+      const nextState: StepRunState = {
+        ...(prevState ?? { status: "executed" }),
+        status: "executed",
+        executing: false,
+        simulating: false,
+        signing: false,
+        error: undefined,
+        signError: undefined,
+        executedAmountUsd: effectiveUsd,
+        executedSummaryVi: doneVi,
+        executedSummaryEn: doneEn,
+      };
+      stepStatesRef.current = {
+        ...stepStatesRef.current,
+        [step.id]: nextState,
+      };
+      setStepStates((prev) => ({
+        ...prev,
+        [step.id]: nextState,
+      }));
+      if (isDemoMode && isStableSymbol(step.outputSymbol) && effectiveUsd > 0) {
+        borrowedUsdcCreditRef.current =
+          Math.round((borrowedUsdcCreditRef.current + effectiveUsd) * 100) / 100;
+      }
+      persistStepUpdateToRun(
+        step.id,
+        {
+          status: "executed",
+          amountUsd: effectiveUsd,
+          response: prevState?.response,
+          summaryVi: doneVi,
+          summaryEn: doneEn,
+        },
+        execMode
+      );
+      toast.success(
+        t(`Đã đánh dấu hoàn tất ${externalLabel}`, `Marked ${externalLabel} done`),
+        { description: isVi ? doneVi : doneEn }
+      );
+    },
+    [execMode, isDemoMode, isVi, persistStepUpdateToRun, t]
+  );
+
   const handleSimulateAll = useCallback(async () => {
     if (runAllBusy || resolvedSteps.length === 0) return;
     setRunAllBusy(true);
@@ -5889,15 +6472,74 @@ export function ExecutionPipelineRunner({
     let okCount = 0;
     let warnCount = 0;
     let errCount = 0;
+    const warnedDetails: string[] = [];
+    const errorDetails: string[] = [];
+
+    const summarizeStepReason = (
+      step: ExecutionStepSpec,
+      result: {
+        status: StepRunStatus;
+        response?: ExtendedProtocolSimulateResponse;
+        error?: string;
+      }
+    ): string => {
+      const resp = result.response;
+      if (resp?.auditVerdict) {
+        if (resp.auditVerdict.level === "danger") {
+          return t("Rủi ro cao", "High Risk");
+        }
+        if (resp.auditVerdict.level === "caution") {
+          return t("Cẩn trọng", "Caution");
+        }
+      }
+      if (isExternalManualExecutionStep(step)) {
+        return t("Thủ công ngoài app", "Manual external");
+      }
+      const rawMsg =
+        result.error ||
+        (isVi ? resp?.warningVi : resp?.warningEn) ||
+        resp?.errSummary ||
+        "";
+      const clean = rawMsg.replace(/\s+/g, " ").trim();
+      if (!clean) {
+        return result.status === "warn"
+          ? t("Cần lưu ý", "Caution")
+          : t("Lỗi mô phỏng", "Error");
+      }
+      return clean.length > 56 ? `${clean.slice(0, 53)}...` : clean;
+    };
 
     try {
-      for (const { step, live } of resolvedSteps) {
+      for (let idx = 0; idx < resolvedSteps.length; idx += 1) {
+        const { step, live } = resolvedSteps[idx];
+        const stepNum = idx + 1;
+        const stepTitle = (
+          isVi ? (live.titleVi ?? step.titleVi) : (live.titleEn ?? step.titleEn)
+        ).trim();
         const result = await simulateSingleStep(step, live, {
           preserveExecutedStatus: true,
         });
-        if (result.status === "ok") okCount += 1;
-        else if (result.status === "warn") warnCount += 1;
-        else errCount += 1;
+        if (result.status === "ok") {
+          okCount += 1;
+        } else if (result.status === "warn") {
+          warnCount += 1;
+          const reason = summarizeStepReason(step, result);
+          warnedDetails.push(
+            t(
+              `Bước ${stepNum} (${stepTitle}): ${reason}`,
+              `Step ${stepNum} (${stepTitle}): ${reason}`
+            )
+          );
+        } else {
+          errCount += 1;
+          const reason = summarizeStepReason(step, result);
+          errorDetails.push(
+            t(
+              `Bước ${stepNum} (${stepTitle}): ${reason}`,
+              `Step ${stepNum} (${stepTitle}): ${reason}`
+            )
+          );
+        }
 
         if (result.response?.unitsConsumed) {
           totalCu += result.response.unitsConsumed;
@@ -5907,17 +6549,24 @@ export function ExecutionPipelineRunner({
         }
       }
 
-      const passWord = t("đạt", "PASS");
-      const descParts = [
-        latestSlot !== null ? `Slot #${latestSlot.toLocaleString("en-US")}` : null,
-        totalCu > 0 ? `${totalCu.toLocaleString("en-US")} CU` : null,
-        `${okCount}/${resolvedSteps.length} ${passWord}`,
-      ].filter(Boolean);
-      const desc = descParts.join(" · ");
+      const desc = buildSimulateAllToastDescription({
+        totalSteps: resolvedSteps.length,
+        okCount,
+        warnCount,
+        errCount,
+        warnedDetails,
+        errorDetails,
+        latestSlot,
+        totalCu,
+        isVi,
+      });
 
       if (errCount > 0) {
         toast.error(
-          t("Kiểm tra luồng có bước gặp rủi ro/lỗi", "Dry-run found risks or errors"),
+          t(
+            `Kiểm tra luồng phát hiện ${errCount} bước lỗi/rủi ro`,
+            `Dry-run found ${errCount} error${errCount > 1 ? "s" : ""}`
+          ),
           { description: desc }
         );
       } else if (warnCount > 0) {
@@ -5940,7 +6589,7 @@ export function ExecutionPipelineRunner({
     } finally {
       setRunAllBusy(false);
     }
-  }, [runAllBusy, resolvedSteps, simulateSingleStep, t]);
+  }, [isVi, runAllBusy, resolvedSteps, simulateSingleStep, t]);
 
   const handleRunBatch = useCallback(
     async (options?: { scaleToAvailableDemo?: boolean }) => {
@@ -6795,17 +7444,22 @@ export function ExecutionPipelineRunner({
             upstreamEntry?.step.protocol === "jito" &&
             upstreamEntry.step.actionKind !== "unstake" &&
             Boolean(upstreamEntry.step.outputSymbol.trim());
-          const lpPrimarySym = lpUsesUpstreamJitoLst
-            ? cleanLpBaseSymbol(upstreamEntry!.step.outputSymbol, "jitoSOL")
-            : step.inputSymbol.trim().toUpperCase() === "USDC" &&
-                step.outputSymbol.trim().toUpperCase() !== "USDC"
-              ? cleanLpBaseSymbol(step.outputSymbol, "SOL")
-              : cleanLpBaseSymbol(step.inputSymbol, "SOL");
-          const lpSecondarySym =
-            step.secondaryInputSymbol ||
-            (step.outputSymbol.includes("/")
-              ? step.outputSymbol.split("/")[1]?.trim() || "USDC"
-              : "USDC");
+          const lpPrepEntryForSym = isLpStep
+            ? resolvedSteps.find(
+                (e) => e.step.feedsLpStepId === step.id && e.step.protocol === "jupiter"
+              )
+            : null;
+          const lpResolvedPair = resolveLpDisplayPairSymbols({
+            inputSymbol: step.inputSymbol,
+            secondaryInputSymbol: step.secondaryInputSymbol,
+            outputSymbol: step.outputSymbol,
+            fallbackBaseSymbol: config.baseSymbol || resolvedPool.baseSymbol,
+            upstreamBaseSymbol: lpUsesUpstreamJitoLst
+              ? upstreamEntry!.step.outputSymbol
+              : lpPrepEntryForSym?.step.outputSymbol,
+          });
+          const lpPrimarySym = lpResolvedPair.primarySym;
+          const lpSecondarySym = lpResolvedPair.secondarySym;
           const lpTargetLabel =
             step.protocol === "orca"
               ? "Orca LP"
@@ -6871,6 +7525,7 @@ export function ExecutionPipelineRunner({
 
           const isSubmittedPending = state.status === "submitted";
           const auditVerdictLevel = res?.auditVerdict?.level ?? null;
+          const isAuditCaution = isAuditStep && auditVerdictLevel === "caution";
           const auditVerdictPillText =
             auditVerdictLevel === "danger"
               ? t("Rủi ro", "Risk")
@@ -7576,13 +8231,17 @@ export function ExecutionPipelineRunner({
                 }
               : null;
 
-          const isGraphHighlighted =
-            focusedStepId === step.id || hoveredStepId === step.id;
+          const isGraphFocused = focusedStepId === step.id;
+          const isGraphHovered = hoveredStepId === step.id;
 
           const stepCardSection = (
             <section
-              className={`min-w-0 flex-1 rounded-[var(--radius-panel)] border px-3 py-2.5 transition-all ${cardSurfaceClass} ${
-                isGraphHighlighted ? "border-accent/80 ring-1 ring-accent/35" : ""
+              className={`min-w-0 flex-1 rounded-[var(--radius-panel)] border px-3 py-2.5 transition-all ${
+                isGraphFocused
+                  ? "border-sky-400/70 bg-surface-2/80 ring-1 ring-sky-400/70"
+                  : isGraphHovered
+                    ? `${cardSurfaceClass} border-sky-400/45 ring-1 ring-sky-400/35`
+                    : cardSurfaceClass
               }`}
             >
                   {/* Row 1: Action Title, Badges & Subtitle | Right Scan Metric */}
@@ -7657,34 +8316,47 @@ export function ExecutionPipelineRunner({
                                   </span>
                                 </>
                               ) : (isKaminoBorrowStep || isExternalManualStep) &&
-                                collateralUsd !== undefined &&
-                                collateralUsd > 0 ? (
+                                ((collateralUsd !== undefined && collateralUsd > 0) ||
+                                  (tokenQty !== null && tokenQty > 0)) ? (
                                 <>
                                   <span className="break-words text-zinc-300">
                                     {t("Thế chấp", "Collateral")}{" "}
                                     {upstreamJitoOutUi !== null ? (
                                       <>
-                                        ~{upstreamJitoOutUi.toLocaleString("en-US", { maximumFractionDigits: 3 })} {collateralSym}{" "}
-                                        <span className="whitespace-nowrap">
-                                          (~${Math.round(collateralUsd).toLocaleString("en-US")})
-                                        </span>
+                                        ~{upstreamJitoOutUi.toLocaleString("en-US", { maximumFractionDigits: 3 })} {collateralSym}
+                                        {collateralUsd !== undefined && collateralUsd > 0 && (
+                                          <>
+                                            {" "}
+                                            <span className="whitespace-nowrap">
+                                              (~${Math.round(collateralUsd).toLocaleString("en-US")})
+                                            </span>
+                                          </>
+                                        )}
                                       </>
-                                    ) : upstreamStakeQty && upstreamStakeQty > 0 ? (
+                                    ) : tokenQty !== null && tokenQty > 0 ? (
+                                      <>
+                                        {tokenQty.toLocaleString("en-US", { maximumFractionDigits: 4 })}{" "}
+                                        {tokenUnit || collateralSym}
+                                        {collateralUsd !== undefined && collateralUsd > 0 && (
+                                          <>
+                                            {" "}
+                                            <span className="whitespace-nowrap">
+                                              (~${Math.round(collateralUsd).toLocaleString("en-US")})
+                                            </span>
+                                          </>
+                                        )}
+                                      </>
+                                    ) : upstreamStakeQty && upstreamStakeQty > 0 && collateralUsd !== undefined && collateralUsd > 0 ? (
                                       <>
                                         ~${Math.round(collateralUsd).toLocaleString("en-US")} {collateralSym}{" "}
                                         <span className="whitespace-nowrap">
                                           ({isVi ? `từ ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}` : `from ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}`})
                                         </span>
                                       </>
-                                    ) : tokenQty !== null && tokenQty > 0 && tokenUnit ? (
-                                      <>
-                                        {tokenQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} {tokenUnit}{" "}
-                                        <span className="whitespace-nowrap">
-                                          (~${Math.round(collateralUsd).toLocaleString("en-US")})
-                                        </span>
-                                      </>
-                                    ) : (
+                                    ) : collateralUsd !== undefined && collateralUsd > 0 ? (
                                       `~$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym}`
+                                    ) : (
+                                      collateralSym
                                     )}
                                   </span>
                                   <span className="whitespace-nowrap text-zinc-100">
@@ -7843,6 +8515,21 @@ export function ExecutionPipelineRunner({
                         )}
                       </button>
 
+                      {isExternalManualStep &&
+                        state.status !== "executed" &&
+                        !effectiveLockReason && (
+                          <button
+                            type="button"
+                            data-testid={`exec-mark-done-step-${displayNum}`}
+                            disabled={isRunning || runAllBusy}
+                            onClick={() => markExternalManualStepDone(step, live)}
+                            className="nodrag nopan inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-up/40 bg-up/10 px-2.5 text-xs font-medium text-up transition-colors hover:bg-up/20 disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{t("Đã thực hiện xong", "Mark done")}</span>
+                          </button>
+                        )}
+
                       {/* Compact "⋯" Overflow Menu for Secondary Actions */}
                       <div className="relative" data-step-menu-root>
                         <button
@@ -7952,20 +8639,35 @@ export function ExecutionPipelineRunner({
                         receiptIsCompactPositive ? (
                           <span
                             data-testid={`exec-step-status-${displayNum}`}
-                            className="inline-flex items-center gap-1 font-mono text-[10.5px] font-medium text-zinc-300"
+                            className={`inline-flex items-center gap-1 font-mono text-[10.5px] font-medium ${
+                              isAuditCaution ? "text-amber-300" : "text-zinc-300"
+                            }`}
                           >
-                            <CheckCircle2
-                              className="h-3 w-3 shrink-0 text-up"
-                              aria-hidden="true"
-                            />
+                            {isAuditCaution ? (
+                              <AlertTriangle
+                                className="h-3 w-3 shrink-0 text-amber-400"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <CheckCircle2
+                                className="h-3 w-3 shrink-0 text-up"
+                                aria-hidden="true"
+                              />
+                            )}
                             <span>{receiptPillLabel}</span>
                           </span>
                         ) : (
                           <span
                             data-testid={`exec-step-status-${displayNum}`}
-                            className={`inline-flex items-center font-mono text-[10.5px] font-semibold ${receiptPillClass}`}
+                            className={`inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold ${receiptPillClass}`}
                           >
-                            {receiptPillLabel}
+                            {isAuditCaution && (
+                              <AlertTriangle
+                                className="h-3 w-3 shrink-0 text-amber-400"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{receiptPillLabel}</span>
                           </span>
                         )
                       )}

@@ -115,6 +115,320 @@ function isAccountInitSetupIx(
   );
 }
 
+/**
+ * Returns true ONLY when a Kamino TX #2 simulation failure is strictly caused
+ * by an account/obligation/user-metadata PDA that TX #1 (setup) initializes
+ * and therefore does not exist on-chain yet.
+ * Never returns true for balance, LTV, slippage, reserve, or instruction bugs.
+ */
+export function isKaminoSetupDependencySimError(
+  sim: Pick<
+    ProtocolSimulationEvidence,
+    "ok" | "rpcErr" | "errSummary" | "logs" | "targetProgramInvoked"
+  >
+): boolean {
+  if (sim.ok) return false;
+  if (sim.rpcErr === null && !sim.targetProgramInvoked) return false;
+
+  const combined = `${sim.errSummary ?? ""}\n${(sim.logs ?? []).join("\n")}`;
+
+  // Fail closed on any balance, LTV, slippage, stale-reserve, signer, or malformed-instruction error
+  if (
+    /InsufficientFunds|insufficient\s+(?:funds|lamports)|error:\s*0x1\b|Custom:\s*(?:1|6001|6007|6009|6017|6024|6025|6069)\b|0x1771|0x1777|0x1779|0x1781|0x1788|Slippage|ReserveStale|BorrowTooLarge|WithdrawTooLarge|ObligationHealthy|InvalidInstructionData|InstructionFallbackNotFound|ConstraintSigner|InvalidProgramId|InvalidAccountData/i.test(
+      combined
+    )
+  ) {
+    return false;
+  }
+
+  if (
+    /AccountNotInitialized|Custom:\s*3012\b|0xbc4\b|AccountNotFound|UninitializedAccount/i.test(
+      combined
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /(?:AccountOwnedByWrongProgram|Custom:\s*3007\b|0xbbf\b)/i.test(combined) &&
+    /obligation|user_?metadata|referrer|farm/i.test(combined)
+  ) {
+    return true;
+  }
+
+  if (
+    /obligation|user_?metadata|referrer_?token_?state/i.test(combined) &&
+    /not\s+(?:found|initialized)|does\s+not\s+exist|AccountDidNotDeserialize/i.test(
+      combined
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Statically verifies a compiled Kamino V0 transaction's byte size (`<= 1232`),
+ * non-empty compiled instructions, strict allowed signers, and Kamino program ID presence.
+ */
+export function validateCompiledKaminoTx(params: {
+  tx: VersionedTransaction;
+  serializedBytes: Uint8Array;
+  allowedSigners: PublicKey[];
+  targetProgramId?: string;
+  contextLabel: string;
+}): { ok: true } | { ok: false; error: string } {
+  const targetProgramId = params.targetProgramId ?? KAMINO_PROGRAM_ID;
+  if (params.serializedBytes.length > MAX_SOLANA_TX_BYTES) {
+    return {
+      ok: false,
+      error: `[${params.contextLabel}] Transaction exceeds Solana packet limit (${params.serializedBytes.length} > ${MAX_SOLANA_TX_BYTES} bytes)`,
+    };
+  }
+  const compiledIxs = params.tx.message.compiledInstructions;
+  if (!Array.isArray(compiledIxs) || compiledIxs.length === 0) {
+    return {
+      ok: false,
+      error: `[${params.contextLabel}] Compiled transaction contains no instructions`,
+    };
+  }
+  try {
+    assertOnlyAllowedSigners(
+      params.tx,
+      params.allowedSigners,
+      params.contextLabel
+    );
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeProtocolTxError(
+        err,
+        `[${params.contextLabel}] Signer validation failed`
+      ),
+    };
+  }
+  const staticKeys = params.tx.message.staticAccountKeys;
+  const invokesTargetProgram = compiledIxs.some((ix) => {
+    const pid = staticKeys[ix.programIdIndex];
+    return Boolean(pid && pid.toBase58() === targetProgramId);
+  });
+  if (!invokesTargetProgram) {
+    return {
+      ok: false,
+      error: `[${params.contextLabel}] Compiled transaction does not invoke Kamino program ${targetProgramId}`,
+    };
+  }
+  return { ok: true };
+}
+
+function mergeSimulationEvidence(
+  primary: ProtocolSimulationEvidence,
+  secondary: ProtocolSimulationEvidence,
+  extraLogs: string[] = []
+): ProtocolSimulationEvidence {
+  const programsInvoked = Array.from(
+    new Set([...primary.programsInvoked, ...secondary.programsInvoked])
+  );
+  const programIdsInvoked = Array.from(
+    new Set([
+      ...(primary.programIdsInvoked ?? []),
+      ...(secondary.programIdsInvoked ?? []),
+    ])
+  );
+  const unitsConsumed =
+    primary.unitsConsumed !== null || secondary.unitsConsumed !== null
+      ? (primary.unitsConsumed ?? 0) + (secondary.unitsConsumed ?? 0)
+      : null;
+  return {
+    ok: true,
+    rpcErr: null,
+    errSummary: null,
+    slot: secondary.slot ?? primary.slot,
+    unitsConsumed,
+    programsInvoked,
+    programIdsInvoked,
+    logs: [...primary.logs, ...secondary.logs, ...extraLogs].slice(0, 64),
+    targetProgramId: primary.targetProgramId,
+    targetProgramInvoked:
+      primary.targetProgramInvoked || secondary.targetProgramInvoked,
+    rpcEndpointLabel: secondary.rpcEndpointLabel || primary.rpcEndpointLabel,
+    ...(primary.signerBalanceLimited || secondary.signerBalanceLimited
+      ? { signerBalanceLimited: true }
+      : {}),
+  };
+}
+
+/**
+ * Verifies split Kamino onboarding transactions (TX #1 setup + TX #2 lending).
+ * Always simulates TX #2 as well; only allows TX #2 pre-setup failures when
+ * strictly caused by uninitialized obligation/metadata created in TX #1 AND
+ * TX #2 passes compiled instruction, size (<= 1232), signer, and Kamino program checks.
+ */
+export async function verifyKaminoSplitTransactions(params: {
+  setupTxBase64: string;
+  mainTx: VersionedTransaction;
+  mainBytes: Uint8Array;
+  mainTxBase64: string;
+  combinedTx: VersionedTransaction | null;
+  combinedTxBase64: string | null;
+  userPubkey: PublicKey;
+  dryRunMode?: boolean;
+  preferredRpcUrl?: string;
+  simulateFn?: typeof simulateVersionedTxBase64;
+}): Promise<{
+  simulation: ProtocolSimulationEvidence;
+  tx2SimulatedAfterSetup: boolean;
+  warningVi: string | null;
+  warningEn: string | null;
+  warnings: string[];
+}> {
+  const simulate = params.simulateFn ?? simulateVersionedTxBase64;
+
+  const mainValidation = validateCompiledKaminoTx({
+    tx: params.mainTx,
+    serializedBytes: params.mainBytes,
+    allowedSigners: [params.userPubkey],
+    targetProgramId: KAMINO_PROGRAM_ID,
+    contextLabel: "kamino:main",
+  });
+  if (!mainValidation.ok) {
+    return {
+      simulation: {
+        ok: false,
+        rpcErr: mainValidation.error,
+        errSummary: mainValidation.error,
+        slot: null,
+        unitsConsumed: null,
+        programsInvoked: [],
+        programIdsInvoked: [],
+        logs: [],
+        targetProgramId: KAMINO_PROGRAM_ID,
+        targetProgramInvoked: false,
+        rpcEndpointLabel: "solana-rpc",
+      },
+      tx2SimulatedAfterSetup: false,
+      warningVi: mainValidation.error,
+      warningEn: mainValidation.error,
+      warnings: [mainValidation.error],
+    };
+  }
+
+  // Always simulate TX #1 (Setup Kamino Account) directly on live Mainnet RPC
+  const setupSim = await simulate({
+    txBase64: params.setupTxBase64,
+    targetProgramId: KAMINO_PROGRAM_ID,
+    dryRunMode: params.dryRunMode,
+    preferredRpcUrl: params.preferredRpcUrl,
+  });
+  if (!setupSim.ok) {
+    return {
+      simulation: setupSim,
+      tx2SimulatedAfterSetup: false,
+      warningVi: setupSim.errSummary,
+      warningEn: setupSim.errSummary,
+      warnings: setupSim.errSummary ? [setupSim.errSummary] : [],
+    };
+  }
+
+  // Always run simulation on TX #2 (`mainTxBase64`) as well — NEVER skip verification of TX #2!
+  const mainSim = await simulate({
+    txBase64: params.mainTxBase64,
+    targetProgramId: KAMINO_PROGRAM_ID,
+    dryRunMode: params.dryRunMode,
+    preferredRpcUrl: params.preferredRpcUrl,
+  });
+
+  // When the combined atomic instruction set fits <= 1232 bytes, ALSO simulate it
+  // so real collateral/borrow balance, LTV, and lending CPI are verified end-to-end.
+  if (params.combinedTx && params.combinedTxBase64) {
+    assertOnlyAllowedSigners(
+      params.combinedTx,
+      [params.userPubkey],
+      "kamino:preflight"
+    );
+    const combinedSim = await simulate({
+      txBase64: params.combinedTxBase64,
+      targetProgramId: KAMINO_PROGRAM_ID,
+      dryRunMode: params.dryRunMode,
+      preferredRpcUrl: params.preferredRpcUrl,
+    });
+    if (!combinedSim.ok) {
+      return {
+        simulation: combinedSim,
+        tx2SimulatedAfterSetup: false,
+        warningVi: combinedSim.errSummary,
+        warningEn: combinedSim.errSummary,
+        warnings: combinedSim.errSummary ? [combinedSim.errSummary] : [],
+      };
+    }
+    if (!mainSim.ok && !isKaminoSetupDependencySimError(mainSim)) {
+      const errMsg = `TX #2 (Kamino lending) simulation failed: ${mainSim.errSummary ?? "Program error"}`;
+      return {
+        simulation: {
+          ...mainSim,
+          ok: false,
+          errSummary: errMsg,
+        },
+        tx2SimulatedAfterSetup: false,
+        warningVi: errMsg,
+        warningEn: errMsg,
+        warnings: [errMsg],
+      };
+    }
+    return {
+      simulation: combinedSim,
+      tx2SimulatedAfterSetup: !mainSim.ok,
+      warningVi: null,
+      warningEn: null,
+      warnings: [],
+    };
+  }
+
+  if (mainSim.ok) {
+    return {
+      simulation: mergeSimulationEvidence(setupSim, mainSim),
+      tx2SimulatedAfterSetup: false,
+      warningVi: null,
+      warningEn: null,
+      warnings: [],
+    };
+  }
+
+  // TX #2 failed ONLY because the user's obligation/metadata account is initialized in TX #1
+  // (not yet on-chain), AND TX #2 passed full static validation (instructions, <=1232B, signers, Kamino PID).
+  if (isKaminoSetupDependencySimError(mainSim)) {
+    const warnVi =
+      "TX #2 (lệnh Kamino) cần TX #1 (khởi tạo tài khoản/obligation) xác nhận on-chain trước khi mô phỏng RPC cuối cùng; cấu trúc, kích thước (≤1232B), chữ ký và program ID Kamino của TX #2 đã được xác minh và hệ thống sẽ build & mô phỏng lại TX #2 ngay sau khi TX #1 xác nhận.";
+    const warnEn =
+      "TX #2 (Kamino lending) requires TX #1 (obligation/metadata setup) on-chain confirmation before final RPC simulation; TX #2 compiled instructions, size (<=1232B), signers, and Kamino program ID passed validation and the client rebuilds & simulates TX #2 fresh after TX #1 confirms.";
+    const mergedSim = mergeSimulationEvidence(setupSim, mainSim, [
+      `[DaNeon] ${warnEn}`,
+    ]);
+    return {
+      simulation: mergedSim,
+      tx2SimulatedAfterSetup: true,
+      warningVi: warnVi,
+      warningEn: warnEn,
+      warnings: [warnEn],
+    };
+  }
+
+  // Fail closed for ANY non-setup TX #2 error (invalid instruction, insufficient balance, program error, etc.)
+  const errMsg = `TX #2 (Kamino lending) simulation failed: ${mainSim.errSummary ?? "Program error"}`;
+  return {
+    simulation: {
+      ...mainSim,
+      ok: false,
+      errSummary: errMsg,
+    },
+    tx2SimulatedAfterSetup: false,
+    warningVi: errMsg,
+    warningEn: errMsg,
+    warnings: [errMsg],
+  };
+}
+
 async function fetchKaminoReserveDirectory(): Promise<Map<string, string[]>> {
   if (reserveDirectoryCache && reserveDirectoryCache.expiresAt > Date.now()) {
     return reserveDirectoryCache.byMint;
@@ -978,6 +1292,10 @@ export async function buildKaminoProtocolTx(
 
     let builtTransactions: BuiltProtocolTransaction[] = [];
     let simulation: ProtocolSimulationEvidence;
+    let tx2SimulatedAfterSetup = false;
+    let splitWarningVi: string | null = null;
+    let splitWarningEn: string | null = null;
+    let splitWarnings: string[] = [];
 
     if (shouldSplitSetup) {
       const setupTx = new VersionedTransaction(
@@ -1021,27 +1339,22 @@ export async function buildKaminoProtocolTx(
       }
       const mainTxBase64 = Buffer.from(mainBytes).toString("base64");
 
-      // Always simulate TX #1 (Setup Kamino Account) directly on live Mainnet RPC
-      const setupSim = await simulateVersionedTxBase64({
-        txBase64: setupTxBase64,
-        targetProgramId: KAMINO_PROGRAM_ID,
+      const splitVerify = await verifyKaminoSplitTransactions({
+        setupTxBase64,
+        mainTx,
+        mainBytes,
+        mainTxBase64,
+        combinedTx,
+        combinedTxBase64,
+        userPubkey,
         dryRunMode: req.dryRunMode,
         preferredRpcUrl: rpcUrl,
       });
-
-      // When the combined atomic instruction set fits <= 1232 bytes, ALSO simulate it
-      // so real collateral/borrow balance, LTV, and lending CPI are verified end-to-end!
-      if (setupSim.ok && combinedTx && combinedTxBase64) {
-        assertOnlyAllowedSigners(combinedTx, [userPubkey], "kamino:preflight");
-        simulation = await simulateVersionedTxBase64({
-          txBase64: combinedTxBase64,
-          targetProgramId: KAMINO_PROGRAM_ID,
-          dryRunMode: req.dryRunMode,
-          preferredRpcUrl: rpcUrl,
-        });
-      } else {
-        simulation = setupSim;
-      }
+      simulation = splitVerify.simulation;
+      tx2SimulatedAfterSetup = splitVerify.tx2SimulatedAfterSetup;
+      splitWarningVi = splitVerify.warningVi;
+      splitWarningEn = splitVerify.warningEn;
+      splitWarnings = splitVerify.warnings;
 
       if (simulation.ok) {
         builtTransactions = [
@@ -1092,7 +1405,22 @@ export async function buildKaminoProtocolTx(
     }
 
     const ok = simulation.ok;
-    return {
+    const balanceLimitedVi = simulation.signerBalanceLimited
+      ? "Đã chạy CPI Kamino Lend thật; ví công khai mô phỏng không có sẵn vị thế/số dư này."
+      : null;
+    const balanceLimitedEn = simulation.signerBalanceLimited
+      ? "Real Kamino Lend CPI executed; public dry-run signer lacks this reserve balance/obligation."
+      : null;
+    const combinedWarningVi = ok
+      ? [splitWarningVi, balanceLimitedVi].filter(Boolean).join(" ") || null
+      : simulation.errSummary;
+    const combinedWarningEn = ok
+      ? [splitWarningEn, balanceLimitedEn].filter(Boolean).join(" ") || null
+      : simulation.errSummary;
+    const response: ProtocolTxResponse & {
+      tx2SimulatedAfterSetup?: boolean;
+      warnings?: string[];
+    } = {
       ok,
       protocol: "kamino",
       protocolLabel: PROTOCOL_PROGRAM_IDS.kamino.label,
@@ -1117,16 +1445,8 @@ export async function buildKaminoProtocolTx(
       summaryEn: ok
         ? `✓ Built & simulated real ${routeLabel} CPI (${labelEn}).`
         : `Kamino Lend CPI simulation failed: ${simulation.errSummary ?? "RPC error"}`,
-      warningVi: ok
-        ? simulation.signerBalanceLimited
-          ? "Đã chạy CPI Kamino Lend thật; ví công khai mô phỏng không có sẵn vị thế/số dư này."
-          : null
-        : simulation.errSummary,
-      warningEn: ok
-        ? simulation.signerBalanceLimited
-          ? "Real Kamino Lend CPI executed; public dry-run signer lacks this reserve balance/obligation."
-          : null
-        : simulation.errSummary,
+      warningVi: combinedWarningVi,
+      warningEn: combinedWarningEn,
       solscanUrl: buildSolscanProgramOrAccountUrl(
         "kamino",
         KAMINO_MAIN_MARKET_ADDRESS
@@ -1134,6 +1454,8 @@ export async function buildKaminoProtocolTx(
       deepLinkUrl: deepLink.url,
       deepLinkLabel: deepLink.label,
       latencyMs: Math.max(1, Date.now() - startedAt),
+      ...(tx2SimulatedAfterSetup ? { tx2SimulatedAfterSetup: true } : {}),
+      ...(splitWarnings.length > 0 ? { warnings: splitWarnings } : {}),
       ...(ok
         ? {}
         : {
@@ -1141,6 +1463,7 @@ export async function buildKaminoProtocolTx(
             code: "SIMULATION_FAILED",
           }),
     };
+    return response;
   } catch (err) {
     return makeFailure(
       sanitizeProtocolTxError(err, "Kamino Lend transaction build failed"),

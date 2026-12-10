@@ -32,6 +32,11 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME="0.0.0.0"
 ENV PORT=3000
+# Reverse-proxy IP detection for per-client rate limiting:
+# Cloud Run (K_SERVICE), Fly.io (FLY_APP_NAME), Render (RENDER), and Railway
+# (RAILWAY_ENVIRONMENT) are auto-detected automatically.
+# When deploying behind Nginx/Caddy/ALB/Cloudflare, pass `-e TRUST_PROXY_PLATFORM=proxy`
+# (or `cloudflare`) at container runtime so clients never share a single 127.0.0.1 bucket.
 
 RUN addgroup --system --gid 1001 nodejs \
   && adduser --system --uid 1001 nextjs

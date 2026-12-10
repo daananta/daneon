@@ -236,8 +236,8 @@ export function GenUiElementCommentPopover({
               <div className="mt-2 flex items-center justify-between gap-2">
                 <span id={hintId} className="text-[10.5px] text-zinc-400">
                   {isVi
-                    ? "Tức thì 0ms hoặc qua AI AST"
-                    : "Instant 0ms or AI AST"}
+                    ? "Tức thì 0ms hoặc qua AI"
+                    : "Instant 0ms or AI"}
                 </span>
 
                 <button

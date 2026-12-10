@@ -22,6 +22,8 @@ import {
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type { OhlcvCandle, SolanaPool } from "@/lib/types";
 
+export const maxDuration = 30;
+
 const FALLBACK_SOL_USDC_POOL = "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
 
 const QuantRequestSchema = z.object({

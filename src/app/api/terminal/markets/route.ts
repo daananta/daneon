@@ -4,6 +4,8 @@ import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import type { TerminalMarketCoin } from "@/terminal/types";
 
+export const maxDuration = 30;
+
 type MarketCategory = "solana-ecosystem" | "rwa" | "meme";
 type MarketsSource = "coingecko-pro" | "coingecko-public" | "fallback";
 

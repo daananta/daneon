@@ -400,6 +400,37 @@ const PLAN_RATE_LIMIT = 24;
 const PLAN_RATE_WINDOW_MS = 60_000;
 const MAX_PROMPT_LENGTH = 2_000;
 const MAX_PAYLOAD_BYTES = 256 * 1024;
+const TURN_DEADLINE_MS = 50_000;
+
+function createTurnAbortController(requestSignal: AbortSignal): {
+  controller: AbortController;
+  cleanup: () => void;
+  isDeadlineExceeded: () => boolean;
+} {
+  const controller = new AbortController();
+  let deadlineExceeded = false;
+  const onRequestAbort = () => {
+    controller.abort(requestSignal.reason ?? new Error("Client disconnected"));
+  };
+  if (requestSignal.aborted) {
+    onRequestAbort();
+  } else {
+    requestSignal.addEventListener("abort", onRequestAbort, { once: true });
+  }
+  const deadlineTimer = setTimeout(() => {
+    deadlineExceeded = true;
+    controller.abort(new Error("Turn deadline exceeded (50s)"));
+  }, TURN_DEADLINE_MS);
+  const cleanup = () => {
+    clearTimeout(deadlineTimer);
+    requestSignal.removeEventListener("abort", onRequestAbort);
+  };
+  return {
+    controller,
+    cleanup,
+    isDeadlineExceeded: () => deadlineExceeded,
+  };
+}
 
 export async function POST(request: NextRequest) {
   const clientIp = getClientIp(request);
@@ -497,8 +528,14 @@ export async function POST(request: NextRequest) {
     }
     const walletAddress = rawWalletAddress || null;
     const demoPortfolio = parseDemoPortfolio(body.demoPortfolio);
+    const rawLocale =
+      typeof body.locale === "string" ? body.locale.trim().toLowerCase() : "";
     const locale: "vi" | "en" | undefined =
-      body.locale === "en" ? "en" : body.locale === "vi" ? "vi" : undefined;
+      rawLocale === "en" || rawLocale.startsWith("en-")
+        ? "en"
+        : rawLocale === "vi" || rawLocale.startsWith("vi-")
+          ? "vi"
+          : undefined;
     const forceLlmRetry = body.forceLlmRetry === true;
     const pinnedTarget = parsePinnedTarget(body.pinnedTarget);
     const wantsStream = body.stream === true;
@@ -506,6 +543,7 @@ export async function POST(request: NextRequest) {
     if (wantsStream) {
       const encoder = new TextEncoder();
       let closed = false;
+      const turn = createTurnAbortController(request.signal);
       const readableStream = new ReadableStream<Uint8Array>({
         async start(controller) {
           const emit = (payload: unknown) => {
@@ -531,6 +569,7 @@ export async function POST(request: NextRequest) {
                 demoPortfolio,
                 ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
                 ...(pinnedTarget ? { pinnedTarget } : {}),
+                signal: turn.controller.signal,
                 onTrace: (step: AgentToolStep) => {
                   emit({ type: "trace", step });
                 },
@@ -546,14 +585,18 @@ export async function POST(request: NextRequest) {
               },
             });
           } catch (err) {
-            emit({
-              type: "error",
-              error:
-                err instanceof Error
-                  ? err.message
-                  : "Agent whiteboard planner failed",
-            });
+            if (!closed && !request.signal.aborted) {
+              emit({
+                type: "error",
+                error: turn.isDeadlineExceeded()
+                  ? "Request timed out after 50s — please retry."
+                  : err instanceof Error
+                    ? err.message
+                    : "Agent whiteboard planner failed",
+              });
+            }
           } finally {
+            turn.cleanup();
             if (!closed) {
               closed = true;
               try {
@@ -566,6 +609,8 @@ export async function POST(request: NextRequest) {
         },
         cancel() {
           closed = true;
+          turn.controller.abort(new Error("Stream cancelled by client"));
+          turn.cleanup();
         },
       });
 
@@ -577,21 +622,42 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const result = await runWithSessionClientScope(scopeKey, () =>
-      runAgentGenUi({
-        prompt,
-        currentGraph,
-        activePoolAddress,
-        ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
-        locale,
-        sessionId,
-        conversationHistory,
-        walletAddress,
-        demoPortfolio,
-        ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
-        ...(pinnedTarget ? { pinnedTarget } : {}),
-      })
-    );
+    const turn = createTurnAbortController(request.signal);
+    let result;
+    try {
+      result = await runWithSessionClientScope(scopeKey, () =>
+        runAgentGenUi({
+          prompt,
+          currentGraph,
+          activePoolAddress,
+          ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
+          locale,
+          sessionId,
+          conversationHistory,
+          walletAddress,
+          demoPortfolio,
+          ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
+          ...(pinnedTarget ? { pinnedTarget } : {}),
+          signal: turn.controller.signal,
+        })
+      );
+    } catch (err) {
+      if (turn.isDeadlineExceeded()) {
+        return NextResponse.json(
+          { error: "Request timed out after 50s — please retry." },
+          { status: 504, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      if (request.signal.aborted || turn.controller.signal.aborted) {
+        return NextResponse.json(
+          { error: "Request aborted by client" },
+          { status: 499, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      throw err;
+    } finally {
+      turn.cleanup();
+    }
 
     return NextResponse.json({
       ...result,

@@ -184,6 +184,7 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Tóm tắt Phương án Cân bằng (Khuyên dùng)", "Balanced Option Summary (Recommended)"],
   ["Dòng tiền dự kiến", "Est. Cashflow"],
   ["Lỗ kịch bản sập -30%", "Stress Loss (-30%)"],
+  ["Lỗ sập -30% (chưa phí)", "Crash -30% (ex-fees)"],
   ["Lỗ giá khi sập -30% (chưa phí)", "Crash Price Loss (-30%, ex-fees)"],
   ["Khiên phòng thủ", "Defensive Shield"],
   ["Ngưỡng lỗ rất chặt so với quy mô vốn", "Very Tight Loss Budget vs Capital"],
@@ -926,6 +927,10 @@ function translateText(text: string, locale: "vi" | "en"): string {
         "$1 Collateral Share (%)"
       )
       .replace(
+        /^Lỗ sập\s*-(\d+(?:\.\d+)?)%\s*\(chưa phí\)$/i,
+        "Crash -$1% (ex-fees)"
+      )
+      .replace(
         /^Ngưỡng trả nợ\s+([A-Za-z0-9]+)\s*\(%\)$/i,
         "$1 Repay Trigger (%)"
       )
@@ -1414,6 +1419,10 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(
       /^([A-Za-z0-9]+)\s+Collateral Share\s*\(%\)$/i,
       "Tỷ trọng Thế chấp $1 (%)"
+    )
+    .replace(
+      /^Crash\s*-(\d+(?:\.\d+)?)%\s*\(ex-fees\)$/i,
+      "Lỗ sập -$1% (chưa phí)"
     )
     .replace(
       /^([A-Za-z0-9]+)\s+Repay Trigger\s*\(%\)$/i,

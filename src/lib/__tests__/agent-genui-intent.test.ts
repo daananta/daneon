@@ -21,18 +21,21 @@ import {
   isGenUiModificationPrompt,
   isQuickVerdictPrompt,
   isUnleveragedLpVsHodlPrompt,
+  resolveResponseLocale,
   shouldRouteToGenUiUpdate,
 } from "@/lib/genui/intent";
 import { runAgentGenUi } from "@/lib/agent-genui";
 import { localizeGenUiSpecForLocale } from "@/lib/genui/localize-spec";
 import {
   PLANNER_SYSTEM_PROMPT,
+  callDeepSeekCompletion,
   extractJsonObject,
   runLlmReActPlanner,
   sanitizeUserFacingReply,
 } from "@/lib/genui/llm-planner";
 import { materializeActionPlan } from "@/lib/genui/materialize";
 import {
+  attachHistoricalBacktestIfAvailable,
   buildClmmLpVsHodlSpec,
   buildMultiPoolLossBudgetSpec,
   buildQuickVerdictGenUiSpec,
@@ -43,7 +46,12 @@ import {
   resolveNodeGenUiApp,
   validatePlanGenUiApps,
 } from "@/lib/genui/presets";
-import { AgentToolRunner, poolMetadataCache } from "@/lib/genui/tools";
+import { extractStructuredIntentWithLlm } from "@/lib/genui/structured-intent";
+import {
+  AgentToolRunner,
+  computeVolatilityFromCandles,
+  poolMetadataCache,
+} from "@/lib/genui/tools";
 import type { GatheredEvidence, LlmActionPlan } from "@/lib/genui/types";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
 import { buildWalletGenUiPrompt } from "@/lib/solana-wallet-client";
@@ -868,7 +876,7 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
     });
     expect(serializedEn).not.toMatch(/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i);
     expect(enSpec.badge).toBe("3-Strategy Loss-Budget Desk");
-    expect(serializedEn).toContain("Crash Price Loss (-30%, ex-fees)");
+    expect(serializedEn).toContain("Crash -30% (ex-fees)");
     expect(serializedEn).toContain("3-Option Net PnL Across Shocks (incl. LP fees)");
     expect(enSpec.notes).toBeUndefined();
 
@@ -1248,6 +1256,251 @@ describe("deterministic GenUI builders, schema validation & formula evaluation",
       fetchSpy.mockRestore();
       if (prevKey === undefined) delete process.env.LLM_API_KEY;
       else process.env.LLM_API_KEY = prevKey;
+    }
+  });
+
+  it("enforces strict EN locale on English BONK & Inspect prompts with 0 Vietnamese leaks and allows surgical Inspect edits past scope guard", () => {
+    const bonkPrompt =
+      "Analyze BONK token fundamentals, liquidity, and risks on Solana using CoinGecko data";
+    const inspectEditPrompt = "Add Max Drawdown (%) metric to this KPI row";
+
+    expect(resolveResponseLocale(bonkPrompt, "en")).toBe("en");
+    expect(resolveResponseLocale(inspectEditPrompt, "en")).toBe("en");
+    // Explicit Vietnamese diacritics still get Vietnamese even if UI toggle is EN
+    expect(resolveResponseLocale("Phân tích BONK trên Solana", "en")).toBe("vi");
+
+    // Inspect surgical dashboard edit prompts pass scope guard & match modification intent
+    for (const editPrompt of [
+      inspectEditPrompt,
+      "add column for Net APR",
+      "thêm chỉ số Max Drawdown vào hàng KPI này",
+    ]) {
+      expect(classifyOutOfScopeOrInvalidPrompt(editPrompt)).toBeNull();
+      expect(isGenUiModificationPrompt(editPrompt)).toBe(true);
+    }
+
+    // Strict EN guard strips Vietnamese leakage in sanitizeUserFacingReply & materializeActionPlan
+    const sanitizedEn = sanitizeUserFacingReply(
+      "Phân tích BONK có độ sâu thanh khoản tốt tại -20.0%% shock.",
+      { isVi: false },
+    );
+    expect(sanitizedEn).not.toMatch(
+      /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i,
+    );
+
+    const clmmSpec = buildClmmLpVsHodlSpec({
+      pool: MOCK_SOL_POOL,
+      capitalUsd: 5_000,
+      rangePct: 15,
+      horizonDays: 30,
+      isVi: false,
+    });
+    const baseEvidence: GatheredEvidence = {
+      pools: [MOCK_SOL_POOL],
+      primaryPool: MOCK_SOL_POOL,
+      risk: null,
+      jupiter: null,
+      volatility: null,
+    };
+    const materialized = materializeActionPlan({
+      plan: {
+        action: "replace",
+        reply: "Đã cập nhật bảng điều khiển với sốc {{shockPct}}% shock (-20.0%% shock).",
+        newNodes: [
+          {
+            kind: "genui-app",
+            title: "SOL/USDC LP vs Spot",
+            poolAddress: MOCK_SOL_POOL.address,
+            genUiApp: clmmSpec,
+          },
+        ],
+        followUpPrompts: ["Thêm cột hoàn vốn theo ngày"],
+      },
+      currentGraph: { nodes: [], edges: [] },
+      activePoolAddress: MOCK_SOL_POOL.address,
+      evidence: baseEvidence,
+      prompt: bonkPrompt,
+      overrides: {},
+      plannerSource: "llm",
+      toolTrace: [],
+      isVi: false,
+    });
+    expect(materialized.reply).not.toMatch(
+      /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i,
+    );
+    expect(materialized.reply).not.toContain("%%");
+    expect(
+      (materialized.followUpPrompts ?? []).every(
+        (p) =>
+          !/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(p),
+      ),
+    ).toBe(true);
+
+    // Double-percent deduplication on EN reply with {{shockPct}}% shock
+    const materializedPct = materializeActionPlan({
+      plan: {
+        action: "replace",
+        reply: "At {{shockPct}}% shock (or -20.0%% shock), LP stays hedged.",
+        newNodes: [
+          {
+            kind: "genui-app",
+            title: "SOL/USDC LP vs Spot",
+            poolAddress: MOCK_SOL_POOL.address,
+            genUiApp: clmmSpec,
+          },
+        ],
+      },
+      currentGraph: { nodes: [], edges: [] },
+      activePoolAddress: MOCK_SOL_POOL.address,
+      evidence: baseEvidence,
+      prompt: "Simulate SOL LP at -20% shock",
+      overrides: { shockPct: -20 },
+      plannerSource: "llm",
+      toolTrace: [],
+      isVi: false,
+    });
+    expect(materializedPct.reply).not.toContain("%%");
+    expect(materializedPct.reply).toContain("-20.0% shock");
+  });
+
+  it("drops CLMM effAprPct to 0 out-of-range, appends fixed backtest window label when horizonDays != window, and marks synthetic fallback candles honestly", () => {
+    const candles = Array.from({ length: 90 }, (_, idx) => ({
+      t: 1_700_000_000 + idx * 86_400,
+      d: `D${idx + 1}`,
+      c: 150 + Math.sin(idx / 5) * 12,
+      h: 155 + Math.sin(idx / 5) * 12,
+      l: 145 + Math.sin(idx / 5) * 12,
+    }));
+
+    const spec = buildClmmLpVsHodlSpec({
+      pool: MOCK_SOL_POOL,
+      capitalUsd: 5_000,
+      rangePct: 15,
+      horizonDays: 139,
+      isVi: false,
+      candles90d: candles,
+      ohlcvSource: "coingecko-pro",
+    });
+    const market = buildGenUiMarketContext(MOCK_SOL_POOL);
+    const evIn = evaluateGenUiApp(spec, { shockPct: 0, horizonDays: 139 }, market);
+    const evOutDown = evaluateGenUiApp(spec, { shockPct: -30, horizonDays: 139 }, market);
+    const evOutUp = evaluateGenUiApp(spec, { shockPct: 35, horizonDays: 139 }, market);
+
+    expect(evIn.computed.effAprPct).toBeGreaterThan(0);
+    expect(evOutDown.computed.effAprPct).toBe(0);
+    expect(evOutDown.computed.lpFeesUsd).toBe(0);
+    expect(evOutUp.computed.effAprPct).toBe(0);
+    expect(evOutUp.computed.lpFeesUsd).toBe(0);
+
+    // Fixed 90d historical window label shown when horizonDays (139) != 90
+    const bt139 = evIn.widgets.find((w) => w.type === "historical-backtest");
+    expect(bt139?.type).toBe("historical-backtest");
+    if (bt139?.type === "historical-backtest") {
+      expect(bt139.title).toContain("fixed 90d window");
+    }
+    const ev90 = evaluateGenUiApp(spec, { shockPct: 0, horizonDays: 90 }, market);
+    const bt90 = ev90.widgets.find((w) => w.type === "historical-backtest");
+    if (bt90?.type === "historical-backtest") {
+      expect(bt90.title).not.toContain("fixed 90d window");
+    }
+
+    // Synthetic fallback OHLCV must NEVER be labeled "CoinGecko 90d OHLCV"
+    const baseSpecNoBt = buildClmmLpVsHodlSpec({
+      pool: MOCK_SOL_POOL,
+      capitalUsd: 5_000,
+      rangePct: 15,
+      horizonDays: 30,
+      isVi: false,
+    });
+    const withFallbackBt = attachHistoricalBacktestIfAvailable(
+      baseSpecNoBt,
+      {
+        pools: [MOCK_SOL_POOL],
+        primaryPool: MOCK_SOL_POOL,
+        risk: null,
+        jupiter: null,
+        volatility: null,
+        ohlcvCandles: candles,
+        ohlcvSource: "fallback",
+      },
+      MOCK_SOL_POOL,
+      false,
+    );
+    const fallbackBtWidget = withFallbackBt.widgets.find(
+      (w) => w.type === "historical-backtest",
+    );
+    expect(fallbackBtWidget?.type).toBe("historical-backtest");
+    if (fallbackBtWidget?.type === "historical-backtest") {
+      expect(fallbackBtWidget.isSyntheticFallback).toBe(true);
+      expect(fallbackBtWidget.source).toBe("Fallback Series");
+      expect(fallbackBtWidget.source).not.toMatch(/CoinGecko/i);
+    }
+
+    // Empty candles (e.g. NVDAx) produce isSyntheticFallback: true
+    const emptyVol = computeVolatilityFromCandles("pool_nvdax", 180, [], "coingecko-pro");
+    expect(emptyVol.source).toBe("fallback");
+    expect(emptyVol.isSyntheticFallback).toBe(true);
+
+    // runQuantMath humanizes borrow_liquidation in tool trace
+    const runnerEn = new AgentToolRunner(undefined, undefined, "en");
+    runnerEn.runQuantMath({
+      mode: "borrow_liquidation",
+      capitalUsd: 10_000,
+      spotPrice: 150,
+      ltvPct: 40,
+    });
+    expect(runnerEn.trace[0]?.label).toContain("Kamino Borrow & Liquidation");
+    expect(runnerEn.trace[0]?.label).not.toContain("borrow_liquidation");
+  });
+
+  it("fixes low-APR floor and high-LTV underwater-at-all-prices liquidation sentinel in buildLeverageLpCashflowFallbackSpec", () => {
+    const spec = buildLeverageLpCashflowFallbackSpec(MOCK_SOL_POOL, false);
+
+    // Low pool APR (2%) is NOT artificially floored at 12%
+    const evLowApr = evaluateGenUiApp(spec, {}, { spotPrice: 150, baseApr: 2 });
+    expect(evLowApr.computed.refBaseApr).toBeCloseTo(2, 4);
+
+    // High LTV underwater at ALL prices (reqCollatUsd >= lpValAtPb) does NOT clamp liquidationPrice to pb ($180)
+    const evUnderwater = evaluateGenUiApp(
+      spec,
+      { leverage: 5, borrowAprPct: 40, holdDays: 180, rangePct: 20, priceMovePct: 0 },
+      { spotPrice: 150, baseApr: 40 },
+    );
+    expect(evUnderwater.computed.healthFactor).toBeLessThan(1);
+    expect(evUnderwater.computed.isUnderwaterAtAllPrices).toBe(1);
+    expect(evUnderwater.computed.liquidationPrice).toBeGreaterThanOrEqual(150 * 10);
+    const dangerAlert = evUnderwater.widgets.find(
+      (w) => w.type === "alert" && w.severity === "danger",
+    );
+    expect(dangerAlert?.type === "alert" && dangerAlert.active).toBe(true);
+  });
+
+  it("cancels callDeepSeekCompletion and extractStructuredIntentWithLlm immediately when parent AbortSignal is aborted", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("Client disconnected"));
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const llmRes = await callDeepSeekCompletion({
+        baseUrl: "https://api.deepseek.com",
+        apiKey: "test-key",
+        model: "deepseek-chat",
+        isThinkingDisabled: true,
+        messages: [{ role: "user", content: "hello" }],
+        includeTools: false,
+        signal: controller.signal,
+      });
+      expect(llmRes.content).toBeNull();
+      expect(llmRes.errorMessage).toMatch(/aborted/i);
+
+      const intentRes = await extractStructuredIntentWithLlm(
+        "Stake $10,000 SOL on Jito",
+        { signal: controller.signal },
+      );
+      expect(intentRes.intent).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 });

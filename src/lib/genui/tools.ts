@@ -120,20 +120,105 @@ export async function resolvePoolByAddress(
   return poolMetadataCache.get(poolAddress) ?? null;
 }
 
+const GOLD_OR_RWA_QUOTE_RE = /^(?:xaut0?|paxg|nvdax|aaplx|tslax|spyx|googlx)$/i;
+const USD_STABLE_QUOTE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDG", "USDY"]);
+
+export function isCrossAssetGoldOrRwaQuotedPool(pool: SolanaPool): boolean {
+  return GOLD_OR_RWA_QUOTE_RE.test((pool.quoteSymbol || "").trim());
+}
+
+/**
+ * Enforces strict base-symbol matching and blocks cross-asset gold/RWA-quoted pools
+ * (e.g. ORCA/XAUt0 at $3,757.37) from ever being bound as a SOL pool or assigning
+ * their price to an unrelated base symbol.
+ */
+export function isTrustedPoolForBaseSymbol(
+  pool: SolanaPool | null | undefined,
+  targetBaseSymbol: string,
+): pool is SolanaPool {
+  if (!pool || !Number.isFinite(pool.priceUsd) || pool.priceUsd <= 0) return false;
+  const target = targetBaseSymbol.trim().toUpperCase();
+  const base = (pool.baseSymbol || "").trim().toUpperCase();
+  if (!target || !base) return false;
+  const baseMatches =
+    base === target ||
+    (target === "SOL" && base === "WSOL") ||
+    (target === "WSOL" && base === "SOL");
+  if (!baseMatches) return false;
+  if (isCrossAssetGoldOrRwaQuotedPool(pool) && !GOLD_OR_RWA_QUOTE_RE.test(target)) {
+    return false;
+  }
+  // Sanity guard preventing inverted gold/BTC price pollution onto SOL ($3,757.37)
+  if ((target === "SOL" || target === "WSOL") && pool.priceUsd > 2_000) {
+    return false;
+  }
+  return true;
+}
+
+export function selectBestPoolForSymbol(
+  pools: SolanaPool[],
+  targetBaseSymbol: string,
+): SolanaPool | null {
+  const trusted = pools.filter((p) => isTrustedPoolForBaseSymbol(p, targetBaseSymbol));
+  if (trusted.length === 0) return null;
+  const cleanUsd = trusted.filter(
+    (p) =>
+      USD_STABLE_QUOTE_SYMBOLS.has((p.quoteSymbol || "").trim().toUpperCase()) &&
+      !(p.suspiciousFlags && p.suspiciousFlags.length > 0),
+  );
+  if (cleanUsd.length > 0) return cleanUsd[0];
+  const cleanAny = trusted.filter((p) => !(p.suspiciousFlags && p.suspiciousFlags.length > 0));
+  if (cleanAny.length > 0) return cleanAny[0];
+  return trusted[0];
+}
+
+export function buildSafePriceMap(pools: SolanaPool[]): Record<string, number> {
+  const map: Record<string, number> = {};
+  for (const p of pools) {
+    const sym = (p.baseSymbol || "").trim().toUpperCase();
+    if (!sym) continue;
+    if (!isTrustedPoolForBaseSymbol(p, sym)) continue;
+    if (!(sym in map)) {
+      map[sym] = p.priceUsd;
+    }
+  }
+  return map;
+}
+
+function humanizeQuantMathMode(mode: QuantMathMode, isVi: boolean): string {
+  switch (mode) {
+    case "borrow_liquidation":
+      return isVi ? "Vay & Thanh lý Kamino" : "Kamino Borrow & Liquidation";
+    case "clmm_lp":
+      return "CLMM LP";
+    case "dca_vs_savings":
+      return isVi ? "DCA so với Tiết kiệm" : "DCA vs Savings";
+    case "spot_lp_split":
+      return isVi ? "Phân bổ Spot & LP" : "Spot + LP Split";
+    case "rwa_yield":
+      return isVi ? "Lợi suất RWA & Vàng" : "RWA & Gold Yield";
+    default:
+      return "DeFi Quant";
+  }
+}
+
 export function computeVolatilityFromCandles(
   poolAddress: string,
   spotPrice: number,
   candles: Array<{ close: number }>,
   source: string
-): VolatilityAnalysis {
+): VolatilityAnalysis & { isSyntheticFallback: boolean } {
   const closes = candles.map((c) => c.close).filter((v) => Number.isFinite(v) && v > 0);
   const effectiveSpot = closes[closes.length - 1] ?? (spotPrice > 0 ? spotPrice : 1);
+  const isSyntheticSource =
+    source === "fallback" || /fallback|synthetic/i.test(source);
 
   if (closes.length < 3) {
     return {
       poolAddress,
       candleCount: closes.length,
-      source,
+      source: "fallback",
+      isSyntheticFallback: true,
       spotPrice: effectiveSpot,
       sigmaDailyPct: 4.2,
       sigmaAnnualPct: 80.2,
@@ -190,7 +275,8 @@ export function computeVolatilityFromCandles(
   return {
     poolAddress,
     candleCount: closes.length,
-    source,
+    source: isSyntheticSource ? "fallback" : source,
+    isSyntheticFallback: isSyntheticSource,
     spotPrice: effectiveSpot,
     sigmaDailyPct,
     sigmaAnnualPct,
@@ -287,11 +373,11 @@ export class AgentToolRunner {
     if (/^w?sol$/i.test(cleanQuery)) {
       const top = await fetchSolanaPools("", "top-solana");
       source = top.source;
-      const solBase = top.pools.filter((p) => p.baseSymbol.toUpperCase() === "SOL");
+      const solBase = top.pools.filter((p) => isTrustedPoolForBaseSymbol(p, "SOL"));
       const solUsd = solBase.filter((p) =>
-        ["USDC", "USDT", "PYUSD"].includes(p.quoteSymbol.toUpperCase())
+        USD_STABLE_QUOTE_SYMBOLS.has(p.quoteSymbol.toUpperCase())
       );
-      const ranked = (solUsd.length > 0 ? solUsd : solBase.length > 0 ? solBase : top.pools)
+      const ranked = (solUsd.length > 0 ? solUsd : solBase)
         .slice()
         .sort(
           (a, b) =>
@@ -302,13 +388,24 @@ export class AgentToolRunner {
       const res = await fetchSolanaPools(cleanQuery, preset);
       source = res.source;
       const upper = cleanQuery.toUpperCase();
-      const exactBase = res.pools.filter((p) => p.baseSymbol.toUpperCase() === upper);
-      const partial = res.pools.filter((p) => p.baseSymbol.toUpperCase() !== upper);
-      exactBase.sort(
-        (a, b) =>
-          b.reserveUsd * 0.45 + b.volume24hUsd * 0.55 - (a.reserveUsd * 0.45 + a.volume24hUsd * 0.55)
+      const trustedExact = res.pools.filter((p) => isTrustedPoolForBaseSymbol(p, upper));
+      const otherExact = res.pools.filter(
+        (p) => p.baseSymbol.toUpperCase() === upper && !isTrustedPoolForBaseSymbol(p, upper),
       );
-      pools = [...exactBase, ...partial];
+      const partial = res.pools.filter(
+        (p) => p.baseSymbol.toUpperCase() !== upper && !isCrossAssetGoldOrRwaQuotedPool(p),
+      );
+      const rankPool = (a: SolanaPool, b: SolanaPool) => {
+        const aUsd = USD_STABLE_QUOTE_SYMBOLS.has(a.quoteSymbol.toUpperCase()) ? 1 : 0;
+        const bUsd = USD_STABLE_QUOTE_SYMBOLS.has(b.quoteSymbol.toUpperCase()) ? 1 : 0;
+        if (aUsd !== bUsd) return bUsd - aUsd;
+        return (
+          b.reserveUsd * 0.45 + b.volume24hUsd * 0.55 - (a.reserveUsd * 0.45 + a.volume24hUsd * 0.55)
+        );
+      };
+      trustedExact.sort(rankPool);
+      otherExact.sort(rankPool);
+      pools = [...trustedExact, ...partial, ...otherExact];
     } else {
       const res = await fetchSolanaPools("", preset);
       source = res.source;
@@ -329,12 +426,22 @@ export class AgentToolRunner {
       this.evidence.pools = merged;
       if (!this.evidence.poolsByMint) this.evidence.poolsByMint = {};
       for (const p of pools) {
-        if (p.baseMint && !this.evidence.poolsByMint[p.baseMint]) {
+        if (
+          p.baseMint &&
+          !this.evidence.poolsByMint[p.baseMint] &&
+          isTrustedPoolForBaseSymbol(p, p.baseSymbol)
+        ) {
           this.evidence.poolsByMint[p.baseMint] = p;
         }
       }
       if (!this.evidence.primaryPool) {
-        this.evidence.primaryPool = pools[0];
+        const preferredPrimary =
+          (cleanQuery.length >= 2 ? selectBestPoolForSymbol(pools, cleanQuery) : null) ??
+          pools.find((p) => !isCrossAssetGoldOrRwaQuotedPool(p)) ??
+          null;
+        if (preferredPrimary) {
+          this.evidence.primaryPool = preferredPrimary;
+        }
       }
     }
 
@@ -690,6 +797,7 @@ export class AgentToolRunner {
 
     const { candles, source } = await fetchPoolOhlcv90d(args.poolAddress, spot);
     const analysis = computeVolatilityFromCandles(args.poolAddress, spot, candles, source);
+    const effectiveSource = analysis.isSyntheticFallback ? "fallback" : source;
 
     this.evidence.volatility = analysis;
     this.evidence.ohlcvCandles = candles.map((c) => ({
@@ -699,15 +807,21 @@ export class AgentToolRunner {
       h: c.high,
       l: c.low,
     }));
-    this.evidence.ohlcvSource = source;
+    this.evidence.ohlcvSource = effectiveSource;
 
     this.finishStep(
       step,
-      `${analysis.candleCount}d OHLCV · σ ${analysis.sigmaAnnualPct}%/yr · VaR95 ${analysis.var95Pct}% · Range [${analysis.suggestedRangeMinPct}%, +${analysis.suggestedRangeMaxPct}%]`
+      analysis.isSyntheticFallback
+        ? this.isVi
+          ? `Dữ liệu dự phòng (${analysis.candleCount} nến) · σ ước tính ${analysis.sigmaAnnualPct}%/năm`
+          : `Fallback series (${analysis.candleCount} bars) · est. σ ${analysis.sigmaAnnualPct}%/yr`
+        : `${analysis.candleCount}d OHLCV · σ ${analysis.sigmaAnnualPct}%/yr · VaR95 ${analysis.var95Pct}% · Range [${analysis.suggestedRangeMinPct}%, +${analysis.suggestedRangeMaxPct}%]`
     );
 
     return {
       ...analysis,
+      source: effectiveSource,
+      isSyntheticFallback: analysis.isSyntheticFallback,
       capitalUsd: args.capitalUsd ?? 5000,
     };
   }
@@ -851,7 +965,10 @@ export class AgentToolRunner {
       ? buildCandidate(goldPool, "rwa-gold", goldOhlcv.candles, goldOhlcv.source)
       : null;
     const equityRwa = equityPool
-      ? buildCandidate(equityPool, "rwa-equity", [], "fallback")
+      ? {
+          ...buildCandidate(equityPool, "rwa-equity", [], "fallback"),
+          isSyntheticFallback: true,
+        }
       : null;
 
     const solCandles90d = solOhlcv.candles.map((c) => ({
@@ -962,11 +1079,12 @@ export class AgentToolRunner {
   }
 
   runQuantMath(args: QuantMathInput): Record<string, unknown> {
+    const modeLabel = humanizeQuantMathMode(args.mode, this.isVi);
     const step = this.startStep(
       "compute_quant_math",
       this.isVi
-        ? `Bộ máy Toán Định lượng: Tính chính xác công thức ${args.mode}`
-        : `Quant Math Engine: Computing exact ${args.mode} financial formulas`,
+        ? `Bộ máy Toán Định lượng: Tính chính xác công thức ${modeLabel}`
+        : `Quant Math Engine: Computing exact ${modeLabel} financial formulas`,
     );
     const enriched: QuantMathInput = {
       ...args,

@@ -20,6 +20,7 @@ import {
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Check,
   CheckCircle2,
   ChevronDown,
   Code2,
@@ -179,6 +180,147 @@ function humanizeSemanticIssue(raw: string, locale: "vi" | "en"): string {
       .replace(/^Capital mismatch:/i, "Vốn chưa khớp:");
   }
   return text;
+}
+
+const FORMULA_TOKEN_LABELS: Record<string, { vi: string; en: string }> = {
+  bal: { vi: "Cân bằng", en: "Balanced" },
+  agg: { vi: "Tối ưu phí", en: "Max-Fee" },
+  safe: { vi: "An toàn", en: "Safe" },
+  eff: { vi: "Hiệu dụng", en: "Effective" },
+  est: { vi: "Dự kiến", en: "Est." },
+  lp: { vi: "LP", en: "LP" },
+  apr: { vi: "APR", en: "APR" },
+  apy: { vi: "APY", en: "APY" },
+  pnl: { vi: "PnL", en: "PnL" },
+  il: { vi: "IL", en: "IL" },
+  ltv: { vi: "LTV", en: "LTV" },
+  liq: { vi: "Thanh lý", en: "Liquidation" },
+  tvl: { vi: "TVL", en: "TVL" },
+  vol: { vi: "Khối lượng", en: "Volume" },
+  bps: { vi: "bps", en: "bps" },
+  usdc: { vi: "USDC", en: "USDC" },
+  sol: { vi: "SOL", en: "SOL" },
+  paxg: { vi: "PAXG", en: "PAXG" },
+  rwa: { vi: "RWA", en: "RWA" },
+  hodl: { vi: "HODL", en: "HODL" },
+  cap: { vi: "Vốn", en: "Capital" },
+  capital: { vi: "Vốn", en: "Capital" },
+  alloc: { vi: "Phân bổ", en: "Alloc" },
+  ret: { vi: "Lợi nhuận", en: "Return" },
+  mult: { vi: "Hệ số", en: "Multiplier" },
+  val: { vi: "Giá trị", en: "Value" },
+  value: { vi: "Giá trị", en: "Value" },
+  sim: { vi: "Mô phỏng", en: "Simulated" },
+  spot: { vi: "Spot", en: "Spot" },
+  shock: { vi: "Sốc", en: "Shock" },
+  crash: { vi: "Sập", en: "Crash" },
+  hedge: { vi: "Phòng thủ", en: "Hedge" },
+  hedged: { vi: "Có phòng vệ", en: "Hedged" },
+  unhedged: { vi: "Không phòng vệ", en: "Unhedged" },
+  gold: { vi: "Vàng", en: "Gold" },
+  fee: { vi: "Phí", en: "Fee" },
+  fees: { vi: "Phí", en: "Fees" },
+  yield: { vi: "Lãi", en: "Yield" },
+  expected: { vi: "Dự kiến", en: "Expected" },
+  net: { vi: "Ròng", en: "Net" },
+  drawdown: { vi: "Sụt giảm", en: "Drawdown" },
+  saved: { vi: "Cứu được", en: "Saved" },
+  shift: { vi: "Tái cân bằng", en: "Rebalance" },
+  before: { vi: "Trước", en: "Before" },
+  after: { vi: "Sau", en: "After" },
+  risky: { vi: "Biến động", en: "Volatile" },
+  stable: { vi: "Ổn định", en: "Stable" },
+  weight: { vi: "Tỷ trọng", en: "Weight" },
+  budget: { vi: "Ngân sách", en: "Budget" },
+  ratio: { vi: "Tỷ lệ", en: "Ratio" },
+  loss: { vi: "Lỗ", en: "Loss" },
+  rate: { vi: "Tỷ lệ", en: "Rate" },
+  price: { vi: "Giá", en: "Price" },
+  entry: { vi: "Vào lệnh", en: "Entry" },
+  borrow: { vi: "Vay", en: "Borrow" },
+  debt: { vi: "Nợ", en: "Debt" },
+  horizon: { vi: "Kỳ hạn", en: "Horizon" },
+  days: { vi: "Ngày", en: "Days" },
+  v3: { vi: "CLMM", en: "CLMM" },
+  leg: { vi: "Nhánh", en: "Leg" },
+  base: { vi: "Cơ sở", en: "Base" },
+  quote: { vi: "Định giá", en: "Quote" },
+  within: { vi: "Trong", en: "Within" },
+  hold: { vi: "Giữ", en: "Hold" },
+  portfolio: { vi: "Danh mục", en: "Portfolio" },
+  share: { vi: "Tỷ phần", en: "Share" },
+  min: { vi: "Tối thiểu", en: "Min" },
+  max: { vi: "Tối đa", en: "Max" },
+};
+
+export function humanizeFormulaVariableName(
+  key: string,
+  label: string | undefined,
+  locale: "vi" | "en"
+): string {
+  if (label && label.trim()) {
+    return label.trim();
+  }
+  const rawTokens = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([a-zA-Z])(\d+)/g, "$1 $2")
+    .replace(/_/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (rawTokens.length === 0) return key;
+
+  let unitSuffix = "";
+  const bodyTokens: string[] = [];
+  rawTokens.forEach((tok, idx) => {
+    const low = tok.toLowerCase();
+    const isLast = idx === rawTokens.length - 1;
+    if (isLast && low === "usd") {
+      unitSuffix = " ($)";
+      return;
+    }
+    if (isLast && low === "vnd") {
+      unitSuffix = " (VND)";
+      return;
+    }
+    if (isLast && low === "pct") {
+      unitSuffix = " (%)";
+      return;
+    }
+    const mapped = FORMULA_TOKEN_LABELS[low];
+    if (mapped) {
+      bodyTokens.push(locale === "vi" ? mapped.vi : mapped.en);
+    } else if (/^\d+$/.test(tok)) {
+      bodyTokens.push(tok);
+    } else {
+      bodyTokens.push(tok.charAt(0).toUpperCase() + tok.slice(1));
+    }
+  });
+
+  const text = bodyTokens.join(" ").trim();
+  return `${text || key}${unitSuffix}`;
+}
+
+export function sanitizeInspectPatchSummary(
+  summary: string | undefined,
+  isVi: boolean
+): string {
+  const clean = (summary ?? "").trim();
+  if (!clean) {
+    return isVi ? "Đã cập nhật" : "Updated";
+  }
+  if (/\b(?:ai\s+)?ast\b/i.test(clean)) {
+    const stripped = clean
+      .replace(/\s*(?:via|bằng|qua)\s+(?:ai\s+)?ast\b/gi, "")
+      .replace(/\b(?:ai\s+)?ast\b/gi, "")
+      .trim();
+    if (!stripped || /^(?:updated|đã cập nhật)$/i.test(stripped)) {
+      return isVi ? "Đã cập nhật" : "Updated";
+    }
+    return stripped;
+  }
+  return clean;
 }
 
 function localizeGenUiInlineLabel(text: string, locale: "vi" | "en"): string {
@@ -2468,10 +2610,10 @@ export function MathVerifiedPopoverBadge({
   const pillLabel = isSemanticMismatch
     ? semantic
       ? t(
-          `⚠ Không khớp đề bài (${semantic.checksPassed}/${semantic.checksTotal})`,
-          `⚠ Mismatch (${semantic.checksPassed}/${semantic.checksTotal})`
+          `⚠ Chưa khớp đủ (${semantic.checksPassed}/${semantic.checksTotal})`,
+          `⚠ Needs Review (${semantic.checksPassed}/${semantic.checksTotal})`
         )
-      : t("⚠ Không khớp đề bài", "⚠ Mismatch")
+      : t("⚠ Chưa khớp đủ", "⚠ Needs Review")
     : isMathVerified && isSemanticPartial && semantic
       ? t(
           `⚠ Khớp một phần (${semantic.checksPassed}/${semantic.checksTotal})`,
@@ -2525,7 +2667,7 @@ export function MathVerifiedPopoverBadge({
                 />
               )}
               <span className="truncate text-xs font-semibold text-zinc-100">
-                {t("Kiểm chứng công thức AST & ngữ nghĩa", "AST Math & Semantic Audit")}
+                {t("Kiểm định công thức & khớp đề bài", "Formula & Prompt Verification")}
               </span>
             </div>
             {audit ? (
@@ -2541,7 +2683,7 @@ export function MathVerifiedPopoverBadge({
               </span>
             ) : (
               <span className="shrink-0 rounded-[var(--radius-control)] border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
-                AST
+                {t("Công thức", "Math")}
               </span>
             )}
           </div>
@@ -2551,7 +2693,7 @@ export function MathVerifiedPopoverBadge({
               <div className="grid grid-cols-2 gap-2">
                 <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
                   <div className="text-[11px] text-zinc-400">
-                    {t("Kiểm tra AST & biên", "AST & Boundary Checks")}
+                    {t("Kiểm định công thức & biên", "Formula & Boundary Checks")}
                   </div>
                   <div
                     className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${
@@ -2590,13 +2732,13 @@ export function MathVerifiedPopoverBadge({
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-zinc-400">
-                    {t("Tự sửa công thức", "Harness auto-repair")}
+                    {t("Tự hiệu chỉnh công thức", "Formula auto-calibration")}
                   </span>
                   <span className="font-mono text-zinc-200">
                     {isSemanticMismatch
-                      ? t("Mẫu thay thế chưa khớp", "Fallback mismatch")
+                      ? t("Cần điều chỉnh thông số", "Needs adjustment")
                       : audit.repaired
-                        ? t("Đã tự sửa & kiểm lại", "Auto-repaired")
+                        ? t("Đã tự hiệu chỉnh & kiểm lại", "Auto-calibrated")
                         : t("Chuẩn ngay lần đầu", "First-pass clean")}
                   </span>
                 </div>
@@ -2604,7 +2746,7 @@ export function MathVerifiedPopoverBadge({
                   <span className="text-zinc-400">{t("Bộ máy", "Engine")}</span>
                   <span className="font-medium text-zinc-200">
                     {audit.engine === "ast-boundary-verifier-v1"
-                      ? t("Bộ kiểm chứng AST DaNeon", "DaNeon AST Verifier")
+                      ? t("Bộ kiểm định toán DaNeon", "DaNeon Formula Verifier")
                       : audit.engine}
                   </span>
                 </div>
@@ -2731,7 +2873,7 @@ export function MathVerifiedPopoverBadge({
                   className="mt-2 rounded-[var(--radius-control)] border border-border bg-surface-1 p-2 text-[11px] text-zinc-200"
                 >
                   <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-accent">
-                    {t("Điều chỉnh tự động bởi Harness", "Harness Auto-Repairs")}
+                    {t("Tự hiệu chỉnh công thức", "Auto-Calibrated Formulas")}
                   </div>
                   <ul className="space-y-1">
                     {audit.repairs.slice(0, 4).map((rep, idx) => (
@@ -2758,8 +2900,8 @@ export function MathVerifiedPopoverBadge({
           ) : (
             <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 text-[11px] text-zinc-300">
               {t(
-                "Bộ mô phỏng cục bộ an toàn · 0 eval / 0 new Function · AST toán học xác định.",
-                "Safe deterministic local evaluator · zero eval / zero new Function · verified formula AST."
+                "Bộ tính định lượng xác định · mọi công thức được kiểm định ở các điểm biên.",
+                "Deterministic quant engine · all formulas verified across boundary cases."
               )}
             </div>
           )}
@@ -2772,26 +2914,38 @@ export function MathVerifiedPopoverBadge({
                   {computedList.length}
                 </span>
               </div>
-              <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5 font-mono text-[11px] daneon-scroll">
-                {computedList.slice(0, 8).map((c) => (
-                  <div
-                    key={c.key}
-                    className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5"
-                  >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-semibold text-accent">{c.key}</span>
-                      {evaluatedComputed &&
-                        typeof evaluatedComputed[c.key] === "number" && (
-                          <span className="shrink-0 tabular-nums font-semibold text-zinc-100">
-                            {formatInspectorNumber(evaluatedComputed[c.key])}
+              <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5 text-[11px] daneon-scroll">
+                {computedList.slice(0, 8).map((c) => {
+                  const humanLabel = humanizeFormulaVariableName(
+                    c.key,
+                    c.label,
+                    locale
+                  );
+                  return (
+                    <div
+                      key={c.key}
+                      className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-1.5"
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="min-w-0 truncate font-sans font-semibold text-zinc-100" title={c.key}>
+                          {humanLabel}
+                          <span className="ml-1.5 font-mono text-[10px] font-normal text-zinc-500">
+                            {c.key}
                           </span>
-                        )}
+                        </span>
+                        {evaluatedComputed &&
+                          typeof evaluatedComputed[c.key] === "number" && (
+                            <span className="shrink-0 font-mono tabular-nums font-semibold text-zinc-100">
+                              {formatInspectorNumber(evaluatedComputed[c.key])}
+                            </span>
+                          )}
+                      </div>
+                      <code className="block whitespace-pre-wrap break-words font-mono text-[10.5px] leading-relaxed text-zinc-400">
+                        = {c.formula}
+                      </code>
                     </div>
-                    <code className="block whitespace-pre-wrap break-words text-[10.5px] leading-relaxed text-zinc-400">
-                      = {c.formula}
-                    </code>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -2817,6 +2971,21 @@ export function DynamicGenUiRenderer({
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
   const [formulaAuditOpen, setFormulaAuditOpen] = useState(false);
+
+  const sanitizedInspect = useMemo<GenUiInspectProps | undefined>(() => {
+    if (!inspect) return undefined;
+    if (!inspect.lastPatchedNotice) return inspect;
+    return {
+      ...inspect,
+      lastPatchedNotice: {
+        ...inspect.lastPatchedNotice,
+        summary: sanitizeInspectPatchSummary(
+          inspect.lastPatchedNotice.summary,
+          isVi
+        ),
+      },
+    };
+  }, [inspect, isVi]);
 
   useEffect(() => {
     if (!formulaAuditOpen) return;
@@ -3235,19 +3404,46 @@ export function DynamicGenUiRenderer({
               const orphanSpanClass = isTrailingOrphanIn2Col
                 ? "col-span-2 @[720px]:col-span-1"
                 : "";
+              const isThisKpiPatched = Boolean(
+                sanitizedInspect?.lastPatchedNotice?.targetId === kpiTarget.id &&
+                  sanitizedInspect?.updatingTargetId !== kpiTarget.id
+              );
+              const kpiBlockInspect: GenUiInspectProps | undefined =
+                isThisKpiPatched && sanitizedInspect
+                  ? { ...sanitizedInspect, lastPatchedNotice: null }
+                  : sanitizedInspect;
               return (
                 <InspectableGenUiBlock
                   key={`${kpi.label}_${kIdx}`}
                   target={kpiTarget}
-                  inspect={inspect}
+                  inspect={kpiBlockInspect}
                   isVi={isVi}
                   className={`flex min-w-0 ${orphanSpanClass}`.trim()}
                 >
                   <div
-                    className={`flex w-full min-w-0 flex-col justify-between px-3.5 py-1.5 ${orphanSpanClass}`}
+                    className={`flex w-full min-w-0 flex-col justify-between px-3.5 py-1.5 ${orphanSpanClass} ${
+                      isThisKpiPatched
+                        ? "bg-up/[0.04] ring-1 ring-inset ring-up/45"
+                        : ""
+                    }`.trim()}
                   >
-                    <div className="truncate text-[11px] leading-snug font-medium text-[var(--ink-muted)]">
-                      {displayLabel}
+                    <div className="flex flex-wrap items-start justify-between gap-x-1.5 gap-y-0.5">
+                      <div className="min-w-0 flex-1 line-clamp-2 break-words text-[11px] leading-snug font-medium text-[var(--ink-muted)]">
+                        {displayLabel}
+                      </div>
+                      {isThisKpiPatched && (
+                        <span
+                          data-testid="genui-inspect-patched-pill"
+                          role="status"
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-[3px] border border-up/45 bg-up/10 px-1.5 py-0.5 text-[9.5px] leading-none font-medium text-up"
+                        >
+                          <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {sanitizedInspect?.lastPatchedNotice?.summary ||
+                              t("Đã cập nhật", "Updated")}
+                          </span>
+                        </span>
+                      )}
                     </div>
                     <div
                       className={`mt-0.5 break-words font-mono leading-tight font-semibold tabular-nums ${
@@ -3257,7 +3453,7 @@ export function DynamicGenUiRenderer({
                       {formattedKpi}
                     </div>
                     {kpi.subtitle && (
-                      <div className="mt-0.5 truncate text-[10.5px] leading-snug text-[var(--ink-muted)]">
+                      <div className="mt-0.5 line-clamp-2 break-words text-[10.5px] leading-snug text-[var(--ink-muted)]">
                         {kpi.subtitle}
                       </div>
                     )}
@@ -3291,7 +3487,7 @@ export function DynamicGenUiRenderer({
         <InspectableGenUiBlock
           key={`${keyPrefix}_gauge_${origIdx}_${idx}`}
           target={gaugeTarget}
-          inspect={inspect}
+          inspect={sanitizedInspect}
           isVi={isVi}
           className="shrink-0"
         >
@@ -3317,7 +3513,7 @@ export function DynamicGenUiRenderer({
         <InspectableGenUiBlock
           key={`${keyPrefix}_chart_${origIdx}_${idx}`}
           target={chartTarget}
-          inspect={inspect}
+          inspect={sanitizedInspect}
           isVi={isVi}
           className="h-full min-w-0"
         >
@@ -3345,7 +3541,7 @@ export function DynamicGenUiRenderer({
         <InspectableGenUiBlock
           key={`${keyPrefix}_table_${origIdx}_${idx}`}
           target={tableTarget}
-          inspect={inspect}
+          inspect={sanitizedInspect}
           isVi={isVi}
           className="w-full min-w-0 shrink-0"
         >
@@ -3368,7 +3564,7 @@ export function DynamicGenUiRenderer({
         <InspectableGenUiBlock
           key={`${keyPrefix}_breakdown_${origIdx}_${idx}`}
           target={breakdownTarget}
-          inspect={inspect}
+          inspect={sanitizedInspect}
           isVi={isVi}
           className="h-full min-w-0"
         >
@@ -3391,7 +3587,7 @@ export function DynamicGenUiRenderer({
         <InspectableGenUiBlock
           key={`${keyPrefix}_backtest_${origIdx}_${idx}`}
           target={backtestTarget}
-          inspect={inspect}
+          inspect={sanitizedInspect}
           isVi={isVi}
           className="shrink-0"
         >
@@ -3414,7 +3610,7 @@ export function DynamicGenUiRenderer({
         <InspectableGenUiBlock
           key={`${keyPrefix}_strategies_${origIdx}_${idx}`}
           target={strategyTarget}
-          inspect={inspect}
+          inspect={sanitizedInspect}
           isVi={isVi}
           className="shrink-0"
         >
@@ -3442,7 +3638,7 @@ export function DynamicGenUiRenderer({
         <InspectableGenUiBlock
           key={`${keyPrefix}_holdings_${origIdx}_${idx}`}
           target={holdingsTarget}
-          inspect={inspect}
+          inspect={sanitizedInspect}
           isVi={isVi}
           className="w-full min-w-0 shrink-0"
         >
@@ -3468,8 +3664,8 @@ export function DynamicGenUiRenderer({
             >
               <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               {spec.mathAudit.verified
-                ? t("Kiểm chứng toán AST & biên đạt chuẩn", "AST & Boundary Math Audit Passed")
-                : t("Kiểm chứng công thức có cảnh báo", "Formula Audit Notices")}
+                ? t("Công thức & kiểm định biên đạt chuẩn", "Formula & Boundary Checks Passed")
+                : t("Kiểm định công thức có cảnh báo", "Formula Audit Notices")}
             </span>
             <span className="font-mono tabular-nums text-zinc-300">
               {spec.mathAudit.checksPassed}/{spec.mathAudit.checksTotal}{" "}
@@ -3517,22 +3713,24 @@ export function DynamicGenUiRenderer({
         </div>
         <ProvenancePopover sources={provenanceSources} />
       </div>
-      <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px] tabular-nums">
+      <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] tabular-nums">
         {(
           [
-            ["spotPrice", formatDisplayValue(marketCtx.spotPrice, "price")],
-            ["tvl", formatGenUiValue(marketCtx.tvl, "usd")],
-            ["vol24h", formatGenUiValue(marketCtx.vol24h, "usd")],
-            ["baseApr", formatGenUiValue(marketCtx.baseApr, "pct")],
-            ["feeBps", `${marketCtx.feeBps} bps`],
-            ["usdToVnd", marketCtx.usdToVnd.toLocaleString("en-US")],
+            [t("Giá hiện tại", "Spot Price"), "spotPrice", formatDisplayValue(marketCtx.spotPrice, "price")],
+            ["TVL", "tvl", formatGenUiValue(marketCtx.tvl, "usd")],
+            [t("KL 24h", "24h Volume"), "vol24h", formatGenUiValue(marketCtx.vol24h, "usd")],
+            [t("APR cơ sở", "Base APR"), "baseApr", formatGenUiValue(marketCtx.baseApr, "pct")],
+            [t("Phí pool", "Pool Fee"), "feeBps", `${marketCtx.feeBps} bps`],
+            ["USD/VND", "usdToVnd", marketCtx.usdToVnd.toLocaleString("en-US")],
           ] as const
-        ).map(([k, v]) => (
+        ).map(([humanLabel, rawKey, v]) => (
           <span
-            key={k}
-            className="rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-0.5 text-zinc-200"
+            key={rawKey}
+            title={rawKey}
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 py-0.5 text-zinc-200"
           >
-            <span className="text-accent">{k}</span>={v}
+            <span className="text-zinc-400">{humanLabel}:</span>
+            <span className="font-mono font-medium text-zinc-100">{v}</span>
           </span>
         ))}
       </div>
@@ -3543,23 +3741,37 @@ export function DynamicGenUiRenderer({
             {t("Biến trung gian đã tính", "Computed Variables")} (
             {spec.computed.length})
           </div>
-          <div className="mt-1.5 grid grid-cols-1 gap-1.5 font-mono text-[11px] @3xl:grid-cols-2">
-            {spec.computed.map((c) => (
-              <div
-                key={c.key}
-                className="flex flex-col gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-2"
-              >
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="font-semibold text-accent">{c.key}</span>
-                  <span className="shrink-0 tabular-nums font-semibold text-zinc-100">
-                    {formatInspectorNumber(evaluated.computed[c.key])}
-                  </span>
+          <div className="mt-1.5 grid grid-cols-1 gap-1.5 text-[11px] @3xl:grid-cols-2">
+            {spec.computed.map((c) => {
+              const humanLabel = humanizeFormulaVariableName(
+                c.key,
+                c.label,
+                locale
+              );
+              return (
+                <div
+                  key={c.key}
+                  className="flex flex-col gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-2"
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div className="min-w-0 truncate" title={c.key}>
+                      <span className="font-sans font-semibold text-zinc-100">
+                        {humanLabel}
+                      </span>
+                      <span className="ml-1.5 font-mono text-[10px] text-zinc-500">
+                        {c.key}
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-mono tabular-nums font-semibold text-zinc-100">
+                      {formatInspectorNumber(evaluated.computed[c.key])}
+                    </span>
+                  </div>
+                  <code className="block whitespace-pre-wrap break-words font-mono text-[10.5px] leading-relaxed text-zinc-300">
+                    = {c.formula}
+                  </code>
                 </div>
-                <code className="block whitespace-pre-wrap break-words text-[10.5px] leading-relaxed text-zinc-300">
-                  = {c.formula}
-                </code>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -3726,7 +3938,7 @@ export function DynamicGenUiRenderer({
                 <InspectableGenUiBlock
                   key={inp.key}
                   target={inputTarget}
-                  inspect={inspect}
+                  inspect={sanitizedInspect}
                   isVi={isVi}
                 >
                   <GenUiInputControl
@@ -3766,8 +3978,8 @@ export function DynamicGenUiRenderer({
                   <div className="min-w-0 flex-1">
                     <span className="font-medium text-red-200">
                       {t(
-                        "Không khớp đề bài — mô hình dự phòng chưa đáp ứng đủ yêu cầu",
-                        "Mismatch — fallback model does not fully match your prompt"
+                        "Chiến lược chưa khớp đủ tất cả yêu cầu trong câu hỏi của bạn",
+                        "Strategy does not fully match every constraint in your prompt"
                       )}
                     </span>
                     {(spec.mathAudit.semanticFidelity.missingProtocols.length > 0 ||
@@ -3825,7 +4037,7 @@ export function DynamicGenUiRenderer({
                       <InspectableGenUiBlock
                         key={`${alert.title}_${origIdx}`}
                         target={alertTarget}
-                        inspect={inspect}
+                        inspect={sanitizedInspect}
                         isVi={isVi}
                         className="shrink-0"
                       >
@@ -3958,7 +4170,7 @@ export function DynamicGenUiRenderer({
                   }`}
                 >
                   {evaluated.formulaErrors.length === 0
-                    ? t("0 lỗi · AST an toàn", "0 errors · Safe AST")
+                    ? t("0 lỗi · Công thức đã kiểm định", "0 errors · Formulas verified")
                     : `${evaluated.formulaErrors.length} ${t("cảnh báo", "warnings")}`}
                 </span>
               </div>

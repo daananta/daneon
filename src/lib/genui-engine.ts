@@ -2273,7 +2273,7 @@ export function buildLeverageLpCashflowFallbackSpec(
       { key: "lpAssetValueUsd", formula: "if(simPrice <= pa, liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, liqL * (sqrtPb - sqrtPa), liqL * (2 * sqrt(max(simPrice, 0.000001)) - sqrtPa - safeDiv(simPrice, sqrtPb))))" },
       { key: "rawConc", formula: "safeDiv(2, max(2 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))) - sqrt(safeDiv(spotPrice, max(pb, 0.000001))), 0.04))" },
       { key: "relMult", formula: "safeDiv(rawConc, 10.3787)" },
-      { key: "refBaseApr", formula: "max(baseApr, 12)" },
+      { key: "refBaseApr", formula: "max(baseApr, 1)" },
       { key: "anchoredBaseApr", formula: "if(refBaseApr <= 200, refBaseApr, 200 + safeDiv(40 * (refBaseApr - 200), 40 + (refBaseApr - 200)))" },
       { key: "inRangeFlag", formula: "if(simPrice > pa, if(simPrice < pb, 1, 0), 0)" },
       { key: "effectiveFeeApr", formula: "safeDiv(260 * anchoredBaseApr * relMult, max((260 - anchoredBaseApr) + anchoredBaseApr * relMult, 0.01)) * if(inRangeFlag > 0, 1, 0)" },
@@ -2283,12 +2283,14 @@ export function buildLeverageLpCashflowFallbackSpec(
       // Strict Kamino/DeFi collateral LTV & Health Factor (NEVER pad collateral with unearned future fees!)
       { key: "ltvPct", formula: "clamp(pct(totalDebtUsd, max(lpAssetValueUsd, 1)), 0, 150)" },
       { key: "healthFactor", formula: "if(totalDebtUsd > 0.01, safeDiv(lpAssetValueUsd * 0.80, totalDebtUsd), 99)" },
-      // Exact piecewise V3 CLMM liquidation price: handles both below-range (P <= pa) and high-LTV in-range [pa, pb] (e.g. 5x)
+      // Exact piecewise V3 CLMM liquidation price: handles below-range (P <= pa), in-range [pa, pb], and underwater-everywhere (reqCollatUsd >= lpValAtPb)
       { key: "reqCollatUsd", formula: "safeDiv(totalDebtUsd, 0.80)" },
       { key: "baseAtPa", formula: "max(liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)), 0.000001)" },
       { key: "lpValAtPa", formula: "baseAtPa * pa" },
+      { key: "lpValAtPb", formula: "liqL * (sqrtPb - sqrtPa)" },
+      { key: "isUnderwaterAtAllPrices", formula: "if(totalDebtUsd > 0.01 && reqCollatUsd >= lpValAtPb, 1, 0)" },
       { key: "sqrtLiqInRange", formula: "sqrtPb - sqrt(max(pb - sqrtPb * (sqrtPa + safeDiv(reqCollatUsd, max(liqL, 0.000001))), 0))" },
-      { key: "liquidationPrice", formula: "if(totalDebtUsd > 0.01, if(reqCollatUsd <= lpValAtPa, safeDiv(reqCollatUsd, baseAtPa), sqrtLiqInRange * sqrtLiqInRange), 0)" },
+      { key: "liquidationPrice", formula: "if(totalDebtUsd > 0.01, if(isUnderwaterAtAllPrices > 0, max(pb, spotPrice * 10), if(reqCollatUsd <= lpValAtPa, safeDiv(reqCollatUsd, baseAtPa), sqrtLiqInRange * sqrtLiqInRange)), 0)" },
       { key: "netEquityUsd", formula: "max(lpAssetValueUsd + grossFeesUsd - totalDebtUsd, 0)" },
       { key: "netPnlUsd", formula: "netEquityUsd - equityUsd" },
       { key: "netRoiPct", formula: "pct(netPnlUsd, equityUsd)" },
@@ -2310,7 +2312,7 @@ export function buildLeverageLpCashflowFallbackSpec(
       },
       {
         type: "alert",
-        conditionFormula: "healthFactor < 1 || ltvPct >= 80 || netEquityUsd <= 0",
+        conditionFormula: "isUnderwaterAtAllPrices > 0 || reqCollatUsd >= lpValAtPb || healthFactor < 1.25 || ltvPct >= 80 || netEquityUsd <= 0",
         severity: "danger",
         title: isVi ? "Cảnh báo thanh lý (HF < 1.0)" : "Liquidation Alert (HF < 1.0)",
         message: isVi

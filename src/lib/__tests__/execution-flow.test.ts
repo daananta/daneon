@@ -31,6 +31,13 @@ import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
 import { DEFAULT_NODE_PARAMS } from "@/whiteboard/layout";
 import type { WhiteboardNodeItem } from "@/whiteboard/types";
+import {
+  buildSimulateAllToastDescription,
+  normalizeCollateralAmount,
+  normalizeLpRangePctBounds,
+  resolveLpDisplayPairSymbols,
+  sanitizeDuplicateLpPairText,
+} from "@/panels/execution/ExecutionFlowPanel";
 
 const MOCK_ORCA_SOL_POOL: SolanaPool = {
   address: "pool_orca_sol_usdc",
@@ -745,5 +752,109 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       expect(fidelity.checksPassed).toBe(5);
       expect(fidelity.missingProtocols).toEqual([]);
     }
+  });
+
+  it("P1-3 & P1-7: fixes collateral token-qty vs USD, LP dollar-bound percentages, duplicate USDC/USDC LP labels, and handleSimulateAll toast details", () => {
+    // 1) Collateral token quantity (100 jitoSOL from 100 SOL @ $60.27) NEVER formats as "$100 jitoSOL"
+    const fixedCollat = normalizeCollateralAmount({
+      rawCollateralVal: 100,
+      collateralAmountFormula: "stakedSol",
+      collateralSymbol: "jitoSOL",
+      borrowAmountUsd: 2_411,
+      spotPriceUsd: 60.27,
+      upstreamStakeQty: 100,
+      upstreamStakeUsd: 6_027,
+    });
+    expect(fixedCollat.collateralTokenQty).toBe(100);
+    expect(fixedCollat.collateralUsd).toBe(6_027);
+
+    // True USD collateral ($6,027) stays USD without inventing a bogus tokenQty
+    const alreadyUsdCollat = normalizeCollateralAmount({
+      rawCollateralVal: 6_027,
+      collateralAmountFormula: "collateralUsd",
+      collateralSymbol: "jitoSOL",
+      borrowAmountUsd: 2_411,
+      spotPriceUsd: 60.27,
+      upstreamStakeQty: 100,
+      upstreamStakeUsd: 6_027,
+    });
+    expect(alreadyUsdCollat.collateralTokenQty).toBeNull();
+    expect(alreadyUsdCollat.collateralUsd).toBe(6_027);
+
+    // 2) Dollar bounds pa=$51.23 / pb=$69.31 around SOL $60.27 convert cleanly to ±15% (NEVER -51.2%/+69.3%)
+    const fixedDollarBounds = normalizeLpRangePctBounds({
+      lowerRangePct: 51.23,
+      upperRangePct: 69.31,
+      lowerRangeFormula: "pa",
+      upperRangeFormula: "pb",
+      spotPriceUsd: 60.27,
+      textHint: "Deposit LP SOL/USDC ±15%",
+    });
+    expect(fixedDollarBounds.lowerRangePct).toBeCloseTo(15, 1);
+    expect(fixedDollarBounds.upperRangePct).toBeCloseTo(15, 1);
+    expect(fixedDollarBounds.rangePct).toBeCloseTo(15, 1);
+
+    // Even without formula hints, fractional dollar bounds bracketing spot convert cleanly
+    const fixedNoFormulaBounds = normalizeLpRangePctBounds({
+      lowerRangePct: 51.23,
+      upperRangePct: 69.31,
+      spotPriceUsd: 60.27,
+    });
+    expect(fixedNoFormulaBounds.lowerRangePct).toBeCloseTo(15, 1);
+    expect(fixedNoFormulaBounds.upperRangePct).toBeCloseTo(15, 1);
+
+    // Genuine asymmetric percentage range (-10%/+25%) is preserved untouched
+    const genuineAsym = normalizeLpRangePctBounds({
+      lowerRangePct: 10,
+      upperRangePct: 25,
+      lowerRangeFormula: "lowerRangePct",
+      upperRangeFormula: "upperRangePct",
+      spotPriceUsd: 60.27,
+    });
+    expect(genuineAsym.lowerRangePct).toBe(10);
+    expect(genuineAsym.upperRangePct).toBe(25);
+
+    // 3) Degenerate USDC/USDC LP step recovers SOL/USDC pair and sanitizes subtitle
+    const fixedPair = resolveLpDisplayPairSymbols({
+      inputSymbol: "USDC",
+      secondaryInputSymbol: "USDC",
+      outputSymbol: "SOL/USDC",
+      fallbackBaseSymbol: "SOL",
+    });
+    expect(fixedPair).toEqual({ primarySym: "SOL", secondarySym: "USDC" });
+    expect(
+      sanitizeDuplicateLpPairText("Add USDC/USDC LP on Orca", fixedPair.primarySym, fixedPair.secondarySym)
+    ).toBe("Add SOL/USDC LP on Orca");
+
+    // 4) handleSimulateAll toast surfaces exact warned/failed step numbers, titles, reasons & error counts
+    const warnToast = buildSimulateAllToastDescription({
+      totalSteps: 5,
+      okCount: 4,
+      warnCount: 1,
+      errCount: 0,
+      warnedDetails: ["Step 1 (Verify PAXG): Caution"],
+      errorDetails: [],
+      latestSlot: 310_452_110,
+      totalCu: 214_800,
+      isVi: false,
+    });
+    expect(warnToast).toContain("Step 1 (Verify PAXG): Caution");
+    expect(warnToast).toContain("1 notice");
+    expect(warnToast).toContain("4/5 PASS");
+
+    const errToast = buildSimulateAllToastDescription({
+      totalSteps: 5,
+      okCount: 3,
+      warnCount: 1,
+      errCount: 1,
+      warnedDetails: ["Step 1 (Verify PAXG): Caution"],
+      errorDetails: ["Step 3 (Kamino Lend): Insufficient balance"],
+      latestSlot: 310_452_110,
+      totalCu: 180_000,
+      isVi: false,
+    });
+    expect(errToast).toContain("Step 3 (Kamino Lend): Insufficient balance");
+    expect(errToast).toContain("1 error");
+    expect(errToast).toContain("3/5 PASS");
   });
 });

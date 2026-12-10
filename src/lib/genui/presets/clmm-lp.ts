@@ -252,15 +252,15 @@ export function buildClmmLpVsHodlSpec(
         formula:
           "if(baseAprPct <= 200, baseAprPct, 200 + safeDiv(40 * (baseAprPct - 200), 40 + (baseAprPct - 200)))",
       },
+      { key: "inRange", formula: "if(simPrice > pa && simPrice < pb, 1, 0)" },
       {
         key: "effAprPct",
         formula:
-          "safeDiv(260 * anchoredBaseApr * relMult, max((260 - anchoredBaseApr) + anchoredBaseApr * relMult, 0.01))",
+          "if(inRange == 1, safeDiv(260 * anchoredBaseApr * relMult, max((260 - anchoredBaseApr) + anchoredBaseApr * relMult, 0.01)), 0)",
       },
-      { key: "inRange", formula: "if(simPrice > pa && simPrice < pb, 1, 0)" },
       {
         key: "lpFeesUsd",
-        formula: "capitalUsd * (effAprPct / 100) * (horizonDays / 365) * if(inRange == 1, 1, 0)",
+        formula: "capitalUsd * (effAprPct / 100) * (horizonDays / 365)",
       },
       { key: "lpTotalUsd", formula: "lpPosUsd + lpFeesUsd" },
       { key: "lpNetPnlUsd", formula: "lpTotalUsd - capitalUsd" },
