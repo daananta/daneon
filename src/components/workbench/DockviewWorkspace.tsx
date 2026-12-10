@@ -403,14 +403,15 @@ function localizePersistedTabTitle(
 }
 
 function applyTabStripOverflowMask(tabsEl: HTMLElement): void {
-  tabsEl.style.paddingRight = "14px";
-  tabsEl.style.scrollPaddingRight = "18px";
+  tabsEl.style.paddingRight = "0px";
+  tabsEl.style.scrollPaddingRight = "14px";
   const maxScroll = tabsEl.scrollWidth - tabsEl.clientWidth;
   if (maxScroll <= 2) {
     tabsEl.style.maskImage = "";
     tabsEl.style.webkitMaskImage = "";
     return;
   }
+  tabsEl.style.paddingRight = "12px";
   const canScrollLeft = tabsEl.scrollLeft > 2;
   const canScrollRight = tabsEl.scrollLeft < maxScroll - 2;
   const mask =
@@ -1423,7 +1424,7 @@ export function DockviewWorkspace({
         const hostId = `hdr_add_${headerActionSeqRef.current}`;
         const groupId = group.id;
         const hostEl = document.createElement("div");
-        hostEl.className = "flex h-full items-center pl-1 pr-0.5";
+        hostEl.className = "flex h-full items-center pl-0.5";
 
         const renderer: IHeaderActionsRenderer = {
           element: hostEl,
@@ -2335,7 +2336,7 @@ export function DockviewWorkspace({
                 e.stopPropagation();
                 onCreateNewTab();
               }}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition hover:bg-surface-2 hover:text-zinc-100"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-zinc-400 transition-colors hover:bg-surface-2 hover:text-zinc-100"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>,

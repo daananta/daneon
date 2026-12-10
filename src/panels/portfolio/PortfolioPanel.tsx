@@ -3,13 +3,17 @@
 import { Fragment, useMemo, useState } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import {
+  AlertTriangle,
   ArrowRight,
   BarChart2,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
   Download,
   ExternalLink,
   Loader2,
+  RotateCcw,
   ShieldCheck,
   Wallet,
   X,
@@ -260,6 +264,7 @@ export function PortfolioPanel({
   const [rebalancingLive, setRebalancingLive] = useState(false);
   const [showLiveRebalanceBar, setShowLiveRebalanceBar] = useState(false);
   const [expandedAssetKey, setExpandedAssetKey] = useState<string | null>(null);
+  const [expandedStrategyId, setExpandedStrategyId] = useState<string | null>(null);
   const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null);
   const [hoveredDonutKey, setHoveredDonutKey] = useState<string | null>(null);
   const [showAllHistory, setShowAllHistory] = useState(false);
@@ -2202,99 +2207,331 @@ export function PortfolioPanel({
                       isVi ? run.titleVi || run.titleEn : run.titleEn || run.titleVi,
                       locale
                     );
+                    const isExpanded = expandedStrategyId === run.id;
+                    const strategyDrawerId = `portfolio-strategy-detail-${run.id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+                    const priceDeltaPct = liveStatus.priceChangePct;
+                    const priceDeltaTone =
+                      Math.abs(priceDeltaPct) < 0.05
+                        ? "text-zinc-400"
+                        : priceDeltaPct > 0
+                          ? "text-up"
+                          : "text-down";
+                    const chartPoolAddr =
+                      run.poolAddress || poolAddressByMint[run.baseMint] || "";
 
                     return (
                       <div
                         key={run.id}
                         data-testid={`portfolio-workflow-run-${run.id}`}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11.5px]"
+                        className="text-[11.5px]"
                       >
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                          {run.baseSymbol && (
-                            <CoinIcon
-                              symbol={run.baseSymbol}
-                              mint={run.baseMint}
-                              imageUrl={getMintImageUrl(run.baseMint)}
-                              size={18}
-                            />
-                          )}
-                          {linkedTargetNode ? (
-                            <button
-                              type="button"
-                              onClick={() => requestFocusNode(linkedTargetNode.id)}
-                              title={t("Mở lại tab chiến lược", "Open strategy tab")}
-                              className="min-w-0 truncate text-left font-medium text-zinc-100 transition-colors hover:text-white hover:underline"
-                            >
-                              {localizedRunTitle}
-                            </button>
-                          ) : (
-                            <span className="min-w-0 truncate font-medium text-zinc-100">
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          aria-controls={strategyDrawerId}
+                          onClick={() =>
+                            setExpandedStrategyId((cur) =>
+                              cur === run.id ? null : run.id
+                            )
+                          }
+                          className={`group flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
+                            isExpanded
+                              ? "bg-surface-1/80"
+                              : "hover:bg-surface-2/50"
+                          }`}
+                        >
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                            {run.baseSymbol && (
+                              <CoinIcon
+                                symbol={run.baseSymbol}
+                                mint={run.baseMint}
+                                imageUrl={getMintImageUrl(run.baseMint)}
+                                size={18}
+                              />
+                            )}
+                            <span className="min-w-0 truncate font-medium text-zinc-100 group-hover:text-white">
                               {localizedRunTitle}
                             </span>
-                          )}
-                          {runTimeLabel && (
-                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-zinc-500">
-                              {runTimeLabel}
-                            </span>
-                          )}
-                          <span className={`shrink-0 font-mono text-[11px] font-medium tabular-nums ${statusTone}`}>
-                            {statusText}
-                          </span>
-                          {liveStatus.rangeState !== "none" && (
+                            {runTimeLabel && (
+                              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-zinc-500">
+                                {runTimeLabel}
+                              </span>
+                            )}
                             <span
-                              className={`shrink-0 font-mono text-[11px] ${
-                                liveStatus.rangeState === "in_range"
-                                  ? "text-up"
-                                  : "text-amber-300"
-                              }`}
+                              className={`shrink-0 font-mono text-[11px] font-medium tabular-nums ${statusTone}`}
                             >
-                              ·{" "}
-                              {liveStatus.rangeState === "in_range"
-                                ? t("Trong khung", "In range")
-                                : t("Ngoài khung", "Out of range")}
-                              {run.lowerPriceUsd && run.upperPriceUsd
-                                ? ` (${formatTokenPrice(run.lowerPriceUsd)}–${formatTokenPrice(run.upperPriceUsd)})`
-                                : ""}
+                              {statusText}
                             </span>
-                          )}
-                        </div>
+                            {liveStatus.rangeState !== "none" && (
+                              <span
+                                className={`shrink-0 font-mono text-[11px] ${
+                                  liveStatus.rangeState === "in_range"
+                                    ? "text-up"
+                                    : "text-amber-300"
+                                }`}
+                              >
+                                ·{" "}
+                                {liveStatus.rangeState === "in_range"
+                                  ? t("Trong khung", "In range")
+                                  : t("Ngoài khung", "Out of range")}
+                              </span>
+                            )}
+                          </div>
 
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <span
-                            data-testid={`portfolio-workflow-price-${run.id}`}
-                            className="font-mono text-[11.5px] font-semibold tabular-nums text-zinc-100"
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span
+                              data-testid={`portfolio-workflow-price-${run.id}`}
+                              className="font-mono text-[11.5px] font-semibold tabular-nums text-zinc-100"
+                            >
+                              {formatUsdExact(run.capitalUsd)}
+                            </span>
+                            {isExpanded ? (
+                              <ChevronDown
+                                className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronRight
+                                className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-colors group-hover:text-zinc-300"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </div>
+                        </button>
+
+                        {isExpanded && (
+                          <div
+                            id={strategyDrawerId}
+                            data-testid={`portfolio-workflow-detail-${run.id}`}
+                            className="space-y-2.5 border-t border-border/60 bg-surface-1/60 px-3 py-2.5"
                           >
-                            {formatUsdExact(run.capitalUsd)}
-                          </span>
-                          {linkedTargetNode && (
-                            <button
-                              type="button"
-                              onClick={() => requestFocusNode(linkedTargetNode.id)}
-                              className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-surface-3 hover:text-white"
-                            >
-                              <span>{t("Mở", "Open")}</span>
-                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                          )}
-                          {run.status !== "closed" ? (
-                            <button
-                              type="button"
-                              onClick={() => closeStrategyRun(run.id)}
-                              className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 text-[11px] font-medium text-zinc-400 transition-colors hover:border-zinc-500 hover:text-zinc-100"
-                            >
-                              {t("Đóng", "Close")}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              aria-label={t("Xóa chiến lược", "Remove strategy")}
-                              onClick={() => removeStrategyRun(run.id)}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-control)] border border-border bg-surface-1 text-zinc-400 hover:border-zinc-500 hover:text-zinc-100"
-                            >
-                              <X className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
+                            {/* Key Strategy Metrics */}
+                            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/80 px-3 py-2 font-mono text-[11px] tabular-nums">
+                              {run.entryPriceUsd > 0 && (
+                                <div className="flex flex-col">
+                                  <span className="font-sans text-[10px] text-zinc-500">
+                                    {t(`Giá ${run.baseSymbol}`, `${run.baseSymbol} Price`)}
+                                  </span>
+                                  <span className="text-zinc-200">
+                                    {formatPositionPrice(run.entryPriceUsd)} →{" "}
+                                    {formatPositionPrice(liveStatus.livePriceUsd)}{" "}
+                                    <span className={priceDeltaTone}>
+                                      ({formatPortfolioSignedPct(priceDeltaPct)})
+                                    </span>
+                                  </span>
+                                </div>
+                              )}
+                              {run.lowerPriceUsd && run.upperPriceUsd && (
+                                <div className="flex flex-col">
+                                  <span className="font-sans text-[10px] text-zinc-500">
+                                    {t("Khung giá", "Price Range")}
+                                  </span>
+                                  <span className="text-zinc-200">
+                                    {formatTokenPrice(run.lowerPriceUsd)} –{" "}
+                                    {formatTokenPrice(run.upperPriceUsd)}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="flex flex-col">
+                                <span className="font-sans text-[10px] text-zinc-500">
+                                  {t("Tiến độ", "Progress")}
+                                </span>
+                                <span className="text-zinc-200">
+                                  {liveStatus.completedSteps}/{liveStatus.totalSteps}{" "}
+                                  {t("bước", "steps")} ·{" "}
+                                  {run.executionMode === "batch"
+                                    ? t("Chạy 1 lần", "Batch")
+                                    : t("Từng bước", "Step-by-step")}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Step-by-Step Breakdown */}
+                            {run.steps.length > 0 && (
+                              <div className="divide-y divide-border/60 overflow-hidden rounded-[var(--radius-control)] border border-border/70 bg-surface-0/75">
+                                {run.steps.map((st) => {
+                                  const stepTitle = isVi
+                                    ? st.titleVi || st.titleEn
+                                    : st.titleEn || st.titleVi;
+                                  const stepSummary = isVi
+                                    ? st.summaryVi || st.summaryEn
+                                    : st.summaryEn || st.summaryVi;
+                                  const isDone = st.state === "executed";
+                                  const isBad =
+                                    st.state === "blocked" || st.state === "error";
+                                  const stateLabel = isDone
+                                    ? t("Đã chạy", "Done")
+                                    : st.state === "simulated"
+                                      ? t("Đã thử", "Checked")
+                                      : st.state === "blocked"
+                                        ? t("Bị chặn", "Blocked")
+                                        : st.state === "error"
+                                          ? t("Lỗi", "Error")
+                                          : t("Chưa chạy", "Pending");
+
+                                  return (
+                                    <div
+                                      key={st.stepId}
+                                      className="flex flex-wrap items-start justify-between gap-2 px-2.5 py-1.5 text-[11px]"
+                                    >
+                                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                                        {isDone ? (
+                                          <CheckCircle2
+                                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-up"
+                                            aria-hidden="true"
+                                          />
+                                        ) : isBad ? (
+                                          <AlertTriangle
+                                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300"
+                                            aria-hidden="true"
+                                          />
+                                        ) : (
+                                          <Circle
+                                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-600"
+                                            aria-hidden="true"
+                                          />
+                                        )}
+                                        <div className="min-w-0">
+                                          <div className="font-medium text-zinc-200">
+                                            <span className="mr-1.5 font-mono text-[10px] text-zinc-500">
+                                              B{st.stepNumber}
+                                            </span>
+                                            <span>{stepTitle}</span>
+                                          </div>
+                                          {stepSummary && (
+                                            <div className="mt-0.5 text-[10.5px] text-zinc-400">
+                                              {stepSummary}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      <div className="flex shrink-0 items-center gap-2 font-mono text-[10.5px] tabular-nums">
+                                        {st.amountUsd > 0 && (
+                                          <span className="text-zinc-300">
+                                            {formatUsdExact(st.amountUsd)}
+                                          </span>
+                                        )}
+                                        <span
+                                          className={`rounded border px-1.5 py-0.2 font-sans text-[10px] font-medium ${
+                                            isDone
+                                              ? "border-up/30 bg-up/10 text-up"
+                                              : isBad
+                                                ? "border-amber-400/35 bg-amber-400/10 text-amber-300"
+                                                : "border-border bg-surface-2 text-zinc-400"
+                                          }`}
+                                        >
+                                          {stateLabel}
+                                        </span>
+                                        {st.txSignature && (
+                                          <a
+                                            href={`https://solscan.io/tx/${st.txSignature}`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-0.5 text-accent hover:underline"
+                                          >
+                                            <span>Tx</span>
+                                            <ExternalLink
+                                              className="h-2.5 w-2.5"
+                                              aria-hidden="true"
+                                            />
+                                          </a>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {/* Intentional Action Bar */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {linkedTargetNode ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      requestFocusNode(linkedTargetNode.id)
+                                    }
+                                    className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 text-[11px] font-medium text-zinc-100 transition-colors hover:border-zinc-500 hover:bg-surface-3 hover:text-white"
+                                  >
+                                    <span>
+                                      {t("Mở tab chiến lược", "Open strategy tab")}
+                                    </span>
+                                    <ArrowRight
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const stepHints = run.steps
+                                        .filter((s) => s.protocol !== "solana-audit")
+                                        .map((s) =>
+                                          isVi
+                                            ? s.titleVi || s.titleEn
+                                            : s.titleEn || s.titleVi
+                                        )
+                                        .slice(0, 4)
+                                        .join(" → ");
+                                      const reopenPrompt = isVi
+                                        ? `Mở lại phân tích chiến lược "${localizedRunTitle}" với vốn $${Math.round(run.capitalUsd).toLocaleString("en-US")}${stepHints ? ` (${stepHints})` : ""} kèm các bước thực thi.`
+                                        : `Reopen strategy "${localizedRunTitle}" with $${Math.round(run.capitalUsd).toLocaleString("en-US")} capital${stepHints ? ` (${stepHints})` : ""} and execution steps.`;
+                                      onRunAiPrompt(reopenPrompt);
+                                    }}
+                                    className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 text-[11px] font-medium text-zinc-100 transition-colors hover:border-zinc-500 hover:bg-surface-3 hover:text-white"
+                                  >
+                                    <RotateCcw
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    <span>
+                                      {t("Mở lại phân tích", "Reopen strategy")}
+                                    </span>
+                                  </button>
+                                )}
+
+                                {chartPoolAddr && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPoolChart(chartPoolAddr, run.baseSymbol)
+                                    }
+                                    className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-500 hover:text-white"
+                                  >
+                                    <BarChart2
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    <span>{t("Biểu đồ", "Chart")}</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              {run.status !== "closed" ? (
+                                <button
+                                  type="button"
+                                  onClick={() => closeStrategyRun(run.id)}
+                                  className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-400 transition-colors hover:border-down/50 hover:text-down"
+                                >
+                                  {t("Đóng chiến lược", "Close strategy")}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-label={t("Xóa chiến lược", "Remove strategy")}
+                                  onClick={() => removeStrategyRun(run.id)}
+                                  className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-400 transition-colors hover:border-down/50 hover:text-down"
+                                >
+                                  <X className="h-3 w-3" aria-hidden="true" />
+                                  <span>{t("Xóa", "Remove")}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
