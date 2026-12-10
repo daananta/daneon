@@ -2093,9 +2093,9 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   return (
     <div className="flex h-dvh max-h-dvh min-h-0 w-full max-w-full flex-col overflow-hidden bg-surface-0 text-[var(--foreground)]">
       {/* Crisp 44px Pro Top Bar */}
-      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-1 px-2.5 min-[900px]:px-3">
-        {/* Zone 1 (Left): Brand + Coin Picker (⌘K) */}
-        <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-1 px-2.5 min-[1280px]:gap-3 min-[1280px]:px-3">
+        {/* Zone 1 (Left): Brand + Coin Picker (⌘K) + Primary Navigation (Swap | Portfolio) */}
+        <div className="flex min-w-0 shrink-0 items-center gap-2 min-[1280px]:gap-2.5">
           <span className="shrink-0 text-[14px] font-bold tracking-tight text-zinc-50">
             DaNeon
           </span>
@@ -2113,23 +2113,92 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             }}
           />
 
+          <span
+            aria-hidden="true"
+            className="hidden h-4 w-px shrink-0 bg-border min-[900px]:block"
+          />
+
+          <nav
+            aria-label={t("Điều hướng chính", "Primary navigation")}
+            className="flex h-7 shrink-0 items-center gap-0.5 rounded-[var(--radius-control)] border border-border bg-surface-0 p-[1px]"
+          >
+            <UiTooltip
+              side="bottom"
+              content={
+                swapPaneVisible
+                  ? t("Ẩn bảng Hoán đổi", "Hide Swap panel")
+                  : t("Hiện bảng Hoán đổi", "Show Swap panel")
+              }
+            >
+              <button
+                type="button"
+                data-testid="toggle-swap-pane-btn"
+                aria-pressed={swapPaneVisible}
+                onClick={() => {
+                  dockHandleRef.current?.setSwapVisible(!swapPaneVisible);
+                }}
+                className={`daneon-primary-nav-item inline-flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border px-2 text-[11.5px] transition-colors min-[1280px]:px-2.5 ${
+                  swapPaneVisible
+                    ? "border-zinc-500/80 bg-surface-2 font-semibold text-zinc-50"
+                    : "border-transparent bg-transparent font-medium text-zinc-400 hover:bg-surface-2/60 hover:text-zinc-100"
+                }`}
+              >
+                <ArrowRightLeft
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    swapPaneVisible ? "text-zinc-100" : "text-zinc-400"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="inline">{t("Hoán đổi", "Swap")}</span>
+              </button>
+            </UiTooltip>
+
+            <UiTooltip
+              side="bottom"
+              content={t(
+                "Mở danh mục tài sản & lịch sử lệnh",
+                "Open portfolio holdings & order history"
+              )}
+            >
+              <button
+                type="button"
+                data-testid="header-portfolio-btn"
+                aria-current={isPortfolioActive ? "page" : undefined}
+                onClick={handleOpenPortfolioTab}
+                className={`daneon-primary-nav-item inline-flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border px-2 text-[11.5px] transition-colors min-[1280px]:px-2.5 ${
+                  isPortfolioActive
+                    ? "border-zinc-500/90 bg-surface-3 font-semibold text-zinc-50"
+                    : "border-transparent bg-transparent font-medium text-zinc-300 hover:bg-surface-2/60 hover:text-zinc-100"
+                }`}
+              >
+                <PieChart
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    isPortfolioActive ? "text-zinc-100" : "text-zinc-400"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="inline">{t("Danh mục", "Portfolio")}</span>
+              </button>
+            </UiTooltip>
+          </nav>
+
           {resolvingCoinSymbol && (
-            <div className="hidden shrink-0 items-center gap-1.5 text-xs text-zinc-300 md:flex">
+            <div className="hidden shrink-0 items-center gap-1.5 text-xs text-zinc-300 xl:flex">
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               <span>{resolvingCoinSymbol}…</span>
             </div>
           )}
         </div>
 
-        {/* Zone 2 (Center, Laptop/Desktop >=960px): Quiet Search / Command Bar */}
+        {/* Zone 2 (Center, Laptop/Desktop >=1024px): Quiet Search / Command Bar */}
         <div
           ref={quickAskWrapRef}
-          className="relative hidden min-w-0 flex-1 justify-center min-[960px]:flex"
+          className="relative hidden min-w-0 flex-1 justify-center min-[1024px]:flex"
         >
           <form
             data-testid="topbar-quick-ask"
             onSubmit={handleQuickAskSubmit}
-            className="flex h-7 w-full min-w-0 max-w-[240px] items-center gap-1.5 overflow-hidden rounded-[var(--radius-control)] border border-border bg-surface-0 pl-2.5 pr-1 transition focus-within:border-border-focus min-[1280px]:max-w-[360px]"
+            className="flex h-7 w-full min-w-0 max-w-[220px] items-center gap-1.5 overflow-hidden rounded-[var(--radius-control)] border border-border bg-surface-0 pl-2.5 pr-1 transition focus-within:border-border-focus min-[1180px]:max-w-[280px] min-[1280px]:max-w-[330px] min-[1440px]:max-w-[380px]"
           >
             <Search
               className="h-3.5 w-3.5 shrink-0 text-zinc-500"
@@ -2248,61 +2317,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           )}
         </div>
 
-        {/* Zone 3 (Right): Swap Toggle | Portfolio | Demo | Wallet | Lang | Assistant */}
-        <div className="flex shrink-0 items-center gap-1.5 min-[900px]:gap-2">
-          <UiTooltip
-            side="bottom"
-            content={
-              swapPaneVisible
-                ? t("Ẩn bảng Hoán đổi", "Hide Swap panel")
-                : t("Hiện bảng Hoán đổi", "Show Swap panel")
-            }
-          >
-            <button
-              type="button"
-              data-testid="toggle-swap-pane-btn"
-              aria-pressed={swapPaneVisible}
-              onClick={() => {
-                dockHandleRef.current?.setSwapVisible(!swapPaneVisible);
-              }}
-              className={`inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-medium transition ${
-                swapPaneVisible
-                  ? "border-zinc-700 bg-surface-3 text-zinc-100"
-                  : "border-border bg-surface-0 text-zinc-400 hover:border-border-focus hover:text-zinc-100"
-              }`}
-            >
-              <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden min-[1120px]:inline">
-                {t("Hoán đổi", "Swap")}
-              </span>
-            </button>
-          </UiTooltip>
-
-          <UiTooltip
-            side="bottom"
-            content={t(
-              "Mở danh mục tài sản & lịch sử lệnh",
-              "Open portfolio holdings & order history"
-            )}
-          >
-            <button
-              type="button"
-              data-testid="header-portfolio-btn"
-              aria-current={isPortfolioActive ? "page" : undefined}
-              onClick={handleOpenPortfolioTab}
-              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-[11px] transition ${
-                isPortfolioActive
-                  ? "border-zinc-600 bg-surface-2 font-semibold text-zinc-50"
-                  : "border-border bg-surface-0 font-medium text-zinc-300 hover:border-border-focus hover:bg-surface-2 hover:text-zinc-100"
-              }`}
-            >
-              <PieChart className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden min-[1024px]:inline">
-                {t("Danh mục", "Portfolio")}
-              </span>
-            </button>
-          </UiTooltip>
-
+        {/* Zone 3 (Right): Demo | Wallet | Lang | Assistant */}
+        <div className="flex shrink-0 items-center gap-1.5 min-[1280px]:gap-2">
           <DemoAccountButton onOpenPortfolioTab={handleOpenPortfolioTab} />
 
           <WalletConnectPopover

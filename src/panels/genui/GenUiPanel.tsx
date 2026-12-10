@@ -1110,7 +1110,7 @@ export function GenUiPanel({
         <div
           data-testid="genui-inspect-banner"
           role="status"
-          className="nodrag nopan flex min-h-[28px] shrink-0 items-center justify-between gap-2 border-b border-sky-400/25 bg-sky-500/[0.08] px-3.5 py-1 text-[11px] text-sky-200"
+          className="nodrag nopan flex h-7 shrink-0 items-center justify-between gap-2 border-b border-sky-400/25 bg-sky-500/[0.08] px-3.5 text-[11px] text-sky-200"
         >
           <div className="flex min-w-0 items-center gap-2">
             <span
@@ -1119,8 +1119,8 @@ export function GenUiPanel({
             />
             <span className="truncate">
               {t(
-                "Nhấp vào bất kỳ thẻ KPI, bảng sốc giá, biểu đồ, thanh trượt hoặc bước thực thi để comment sửa · Esc để thoát",
-                "Click any KPI card, shock table, chart, slider, or step to comment & edit · Esc to exit"
+                "Di chuột khoanh vùng rồi nhấp để sửa · Esc để thoát",
+                "Hover to highlight a block, click to edit · Esc to exit"
               )}
             </span>
           </div>
@@ -1133,7 +1133,7 @@ export function GenUiPanel({
             }}
             className="inline-flex h-5 shrink-0 cursor-pointer items-center rounded-[3px] border border-sky-400/40 bg-surface-0/80 px-2 text-[10.5px] font-medium text-sky-200 transition-colors hover:border-sky-400/70 hover:bg-surface-2 hover:text-white"
           >
-            {t("Thoát", "Done")}
+            {t("Xong", "Done")}
           </button>
         </div>
       )}

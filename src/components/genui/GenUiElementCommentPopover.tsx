@@ -320,19 +320,18 @@ export function InspectableGenUiBlock({
   };
 
   const stateClasses = isUpdating
-    ? "relative ring-1 ring-inset ring-sky-400/70 daneon-inspect-updating"
+    ? "relative"
     : isPinned
-      ? `relative group/inspect cursor-crosshair transition-colors ring-1 ring-inset ring-sky-400/90 bg-sky-500/[0.08]${inspectMode ? " [&>*:not([data-inspect-chrome])]:pointer-events-none" : ""}`
+      ? `relative cursor-crosshair${inspectMode ? " pointer-events-auto [&>*:not([data-inspect-chrome])]:pointer-events-none" : ""}`
       : inspectMode
-        ? "relative group/inspect cursor-crosshair transition-colors hover:ring-1 hover:ring-inset hover:ring-sky-400/80 hover:bg-sky-500/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400/90 focus-visible:bg-sky-500/[0.06] [&>*:not([data-inspect-chrome])]:pointer-events-none"
-        : isJustPatched
-          ? "relative ring-1 ring-inset ring-up/45 transition-shadow"
-          : "relative";
+        ? "relative cursor-crosshair pointer-events-auto focus-visible:outline-none [&>*:not([data-inspect-chrome])]:pointer-events-none"
+        : "relative";
 
   const wrappedBlock = (
     <div
       data-inspect-target-id={target.id}
       data-inspect-kind={target.kind}
+      data-inspect-mode={inspectMode ? "true" : undefined}
       data-inspect-pinned={isPinned ? "true" : undefined}
       data-inspect-updating={isUpdating ? "true" : undefined}
       role={inspectMode ? "button" : undefined}
@@ -352,60 +351,72 @@ export function InspectableGenUiBlock({
     >
       {children}
 
-      {/* Hover / Focus / Pinned Type Badge */}
+      {/* Top-layer DevTools-grade Rectangular Bounding Frame (paints above opaque cards/tables/charts) */}
       {(inspectMode || isPinned) && !isUpdating && (
-        <span
+        <div
           data-inspect-chrome="true"
+          data-inspect-frame="true"
           aria-hidden="true"
-          className={`pointer-events-none absolute z-20 inline-flex items-center gap-1 rounded-[3px] border border-sky-400/50 bg-[#09090b]/90 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 shadow-sm transition-opacity ${
-            target.kind === "execution-step" ? "-top-2.5 right-2" : "right-1.5 top-1.5"
-          } ${
-            isPinned
-              ? "opacity-100"
-              : "opacity-0 group-hover/inspect:opacity-100 group-focus-visible/inspect:opacity-100"
-          }`}
+          className="pointer-events-none absolute -inset-[1px] z-20 rounded-[6px] border-2 border-sky-400 bg-sky-400/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.25)] opacity-0 transition-opacity duration-75"
         >
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
-          <span className="max-w-[140px] truncate">{target.shortTypeLabel}</span>
-        </span>
+          <span className="absolute right-1.5 top-1.5 inline-flex max-w-[160px] items-center truncate rounded-[3px] bg-sky-400 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[#09090b] shadow-sm">
+            {target.shortTypeLabel}
+          </span>
+        </div>
       )}
 
-      {/* AI AST Updating Pill */}
+      {/* Top-layer AI AST Updating Pulse Frame + Pill */}
       {isUpdating && (
-        <span
-          data-inspect-chrome="true"
-          data-testid="genui-inspect-updating-pill"
-          role="status"
-          className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex items-center gap-1.5 rounded-[3px] border border-sky-400/55 bg-[#09090b]/95 px-2 py-0.5 text-[10.5px] font-medium text-sky-300 shadow-sm"
-        >
-          <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
-          <span>{isVi ? "Đang cập nhật..." : "Updating..."}</span>
-        </span>
-      )}
-
-      {/* Instant Patch Confirmation Pill */}
-      {isJustPatched && !isUpdating && inspect?.lastPatchedNotice && (
-        target.kind === "input" ? (
+        <>
           <div
             data-inspect-chrome="true"
-            data-testid="genui-inspect-patched-pill"
-            role="status"
-            className="pointer-events-none mx-3 mt-1 mb-1.5 flex items-center gap-1 rounded-[3px] border border-up/45 bg-up/10 px-2 py-0.5 text-[10.5px] font-medium text-up"
-          >
-            <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="truncate">{inspect.lastPatchedNotice.summary}</span>
-          </div>
-        ) : (
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-[1px] z-20 rounded-[6px] border border-sky-400/75 daneon-inspect-updating"
+          />
           <span
             data-inspect-chrome="true"
-            data-testid="genui-inspect-patched-pill"
+            data-testid="genui-inspect-updating-pill"
             role="status"
-            className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex max-w-[260px] items-center gap-1 rounded-[3px] border border-up/50 bg-[#09090b]/95 px-2 py-0.5 text-[10.5px] font-medium text-up shadow-sm"
+            className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex items-center gap-1.5 rounded-[3px] border border-sky-400/55 bg-[#09090b]/95 px-2 py-0.5 text-[10.5px] font-medium text-sky-300 shadow-sm"
           >
-            <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="truncate">{inspect.lastPatchedNotice.summary}</span>
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+            <span>{isVi ? "Đang cập nhật..." : "Updating..."}</span>
           </span>
-        )
+        </>
+      )}
+
+      {/* Top-layer Instant Patch Confirmation Frame + Pill */}
+      {isJustPatched && !isUpdating && inspect?.lastPatchedNotice && (
+        <>
+          {!inspectMode && !isPinned && (
+            <div
+              data-inspect-chrome="true"
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-[1px] z-20 rounded-[6px] border border-up/50 bg-up/[0.04]"
+            />
+          )}
+          {target.kind === "input" ? (
+            <div
+              data-inspect-chrome="true"
+              data-testid="genui-inspect-patched-pill"
+              role="status"
+              className="pointer-events-none mx-3 mt-1 mb-1.5 flex items-center gap-1 rounded-[3px] border border-up/45 bg-up/10 px-2 py-0.5 text-[10.5px] font-medium text-up"
+            >
+              <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{inspect.lastPatchedNotice.summary}</span>
+            </div>
+          ) : (
+            <span
+              data-inspect-chrome="true"
+              data-testid="genui-inspect-patched-pill"
+              role="status"
+              className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex max-w-[260px] items-center gap-1 rounded-[3px] border border-up/50 bg-[#09090b]/95 px-2 py-0.5 text-[10.5px] font-medium text-up shadow-sm"
+            >
+              <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{inspect.lastPatchedNotice.summary}</span>
+            </span>
+          )}
+        </>
       )}
     </div>
   );

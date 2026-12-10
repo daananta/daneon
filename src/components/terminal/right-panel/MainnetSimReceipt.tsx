@@ -43,18 +43,20 @@ export function MainnetSimReceipt({
         : "border-down/30 bg-down/10 text-down";
   const statusPillText = isHighImpactSim
     ? t(
-        `⚠ Mainnet OK · Trượt ${effectiveSimImpact.toFixed(1)}%`,
-        `⚠ Mainnet OK · ${effectiveSimImpact.toFixed(1)}% Impact`,
+        `⚠ Trượt giá ${effectiveSimImpact.toFixed(1)}%`,
+        `⚠ ${effectiveSimImpact.toFixed(1)}% Impact`,
       )
     : isOk
-      ? "✓ Mainnet OK"
+      ? t("✓ Hợp lệ", "✓ Valid")
       : isRouteWarn
-        ? t("⚠ Kiểm tra số dư / Route", "⚠ Check Balance / Route")
-        : t("✗ Lỗi RPC", "✗ RPC Error");
+        ? t("⚠ Kiểm tra số dư / Tuyến", "⚠ Check Balance / Route")
+        : t("✗ Lỗi mô phỏng", "✗ Simulation Error");
   const rawErrorDetail = !isOk ? (simResult?.errSummary ?? simError) : null;
   const errorDetailText = rawErrorDetail
     ? localizeExecutionError(rawErrorDetail, isVi)
     : null;
+  const inlinePrograms = simResult ? simResult.programsInvoked.slice(0, 3) : [];
+  const overflowPrograms = simResult ? simResult.programsInvoked.slice(3) : [];
 
   return (
     <div
@@ -72,9 +74,9 @@ export function MainnetSimReceipt({
             <span>
               {simResult.simulationMode === "connected-wallet"
                 ? hasWalletProvider
-                  ? t("Ví đã kết nối", "Connected Wallet")
-                  : t("Xem ví (Chỉ đọc)", "Watch-Only (Read-Only)")
-                : t("Kiểm tra thử · 0 phí", "Public Dry-Run")}
+                  ? t("Ví đã kết nối", "Connected")
+                  : t("Chỉ đọc", "Watch-only")
+                : t("Ví công khai", "Dry-run")}
             </span>
             <span className="text-zinc-600" aria-hidden="true">
               ·
@@ -93,32 +95,9 @@ export function MainnetSimReceipt({
           className="rounded border border-down/30 bg-down/10 px-2 py-1.5 text-[11px] leading-snug text-red-200"
         >
           {t(
-            `Giao dịch khớp on-chain nhưng lệnh mô phỏng mất ~${effectiveSimImpact.toFixed(1)}% giá trị do trượt giá cực lớn / thanh khoản mỏng.`,
-            `Transaction executes on-chain, but the simulated swap loses ~${effectiveSimImpact.toFixed(1)}% of value due to extreme slippage / thin liquidity.`,
+            `Lệnh mô phỏng mất ~${effectiveSimImpact.toFixed(1)}% giá trị do trượt giá cực lớn / thanh khoản mỏng.`,
+            `Simulated swap loses ~${effectiveSimImpact.toFixed(1)}% of value due to extreme slippage / thin liquidity.`,
           )}
-        </div>
-      )}
-
-      {simResult && (
-        <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-          <div className="rounded border border-border bg-surface-2 px-2 py-1">
-            <div className="font-sans text-[11px] text-zinc-500">Slot</div>
-            <div className="whitespace-nowrap font-semibold text-zinc-100">
-              {simResult.slot !== null
-                ? `#${simResult.slot.toLocaleString("en-US")}`
-                : "—"}
-            </div>
-          </div>
-          <div className="rounded border border-border bg-surface-2 px-2 py-1">
-            <div className="font-sans text-[11px] text-zinc-500">
-              Compute Units
-            </div>
-            <div className="whitespace-nowrap font-semibold text-zinc-100">
-              {simResult.unitsConsumed !== null
-                ? `${simResult.unitsConsumed.toLocaleString("en-US")} CU`
-                : "—"}
-            </div>
-          </div>
         </div>
       )}
 
@@ -135,52 +114,92 @@ export function MainnetSimReceipt({
         </div>
       )}
 
-      {simResult && simResult.programsInvoked.length > 0 && (
-        <div className="space-y-1">
-          <div className="text-[11px] font-medium text-zinc-500">
-            {t("Chương trình CPI", "CPI Programs")}
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {simResult.programsInvoked.map((prog) => (
-              <span
-                key={prog}
-                className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200"
-              >
-                {prog}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
       {simResult && (
-        <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-[11px] text-zinc-400">
-          <span className="truncate font-mono" title={simResult.rpcEndpointLabel}>
-            {simResult.rpcEndpointLabel}
-          </span>
-          <a
-            href={`https://solscan.io/account/${simResult.simulatedSigner}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
-          >
-            <span>Solscan</span>
-            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-          </a>
-        </div>
-      )}
-
-      {simResult && simResult.logs.length > 0 && (
         <details className="daneon-disclosure nodrag nopan border-t border-border pt-1.5">
-          <summary className="text-[11px] font-medium text-zinc-300 hover:text-zinc-100">
-            {t(
-              `Nhật ký BPF On-Chain (${simResult.logs.length} dòng)`,
-              `On-Chain BPF Logs (${simResult.logs.length} lines)`,
-            )}
+          <summary className="text-[11px] font-medium text-zinc-400 hover:text-zinc-100">
+            {t("Chi tiết", "Details")}
           </summary>
-          <pre className="daneon-scroll mt-1.5 max-h-44 overflow-y-auto rounded-[var(--radius-control)] border border-border bg-surface-0 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-zinc-300">
-            {simResult.logs.join("\n")}
-          </pre>
+
+          <div className="mt-2 space-y-2">
+            <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+              <div className="rounded border border-border bg-surface-2 px-2 py-1">
+                <div className="font-sans text-[10px] text-zinc-500">Slot</div>
+                <div className="whitespace-nowrap font-semibold text-zinc-100">
+                  {simResult.slot !== null
+                    ? `#${simResult.slot.toLocaleString("en-US")}`
+                    : "—"}
+                </div>
+              </div>
+              <div className="rounded border border-border bg-surface-2 px-2 py-1">
+                <div className="font-sans text-[10px] text-zinc-500">
+                  Compute Units
+                </div>
+                <div className="whitespace-nowrap font-semibold text-zinc-100">
+                  {simResult.unitsConsumed !== null
+                    ? `${simResult.unitsConsumed.toLocaleString("en-US")} CU`
+                    : "—"}
+                </div>
+              </div>
+            </div>
+
+            {inlinePrograms.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {inlinePrograms.map((prog) => (
+                  <span
+                    key={prog}
+                    className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-300"
+                  >
+                    CPI: {prog}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 text-[10.5px] text-zinc-400">
+              <span
+                className="truncate font-mono text-zinc-500"
+                title={simResult.rpcEndpointLabel}
+              >
+                {simResult.rpcEndpointLabel}
+              </span>
+              <a
+                href={`https://solscan.io/account/${simResult.simulatedSigner}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="nodrag nopan inline-flex shrink-0 items-center gap-1 font-mono text-accent hover:underline"
+              >
+                <span>Solscan</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            </div>
+
+            {(simResult.logs.length > 0 || overflowPrograms.length > 0) && (
+              <details className="daneon-disclosure nodrag nopan border-t border-border/70 pt-1.5">
+                <summary className="text-[10.5px] font-medium text-zinc-500 hover:text-zinc-200">
+                  {t("Xem log thực thi", "View execution logs")}
+                </summary>
+                <div className="mt-1.5 space-y-1.5">
+                  {overflowPrograms.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {overflowPrograms.map((prog) => (
+                        <span
+                          key={prog}
+                          className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400"
+                        >
+                          CPI: {prog}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {simResult.logs.length > 0 && (
+                    <pre className="daneon-scroll max-h-44 overflow-y-auto rounded-[var(--radius-control)] border border-border bg-surface-0 p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-all text-zinc-300">
+                      {simResult.logs.join("\n")}
+                    </pre>
+                  )}
+                </div>
+              </details>
+            )}
+          </div>
         </details>
       )}
     </div>
