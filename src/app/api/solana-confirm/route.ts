@@ -3,12 +3,49 @@ import {
   resolveSolanaRpcCandidates,
   sanitizeRpcEndpointLabel,
 } from "@/lib/jupiter-simulate";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export const maxDuration = 30;
 
 const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,96}$/;
 const RPC_TIMEOUT_MS = 5_000;
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
+
+function sanitizeRpcErrorMessage(raw: unknown, fallback: string): string {
+  const msg =
+    raw instanceof Error
+      ? raw.message
+      : typeof raw === "string"
+        ? raw
+        : "";
+  if (!msg) return fallback;
+  const firstLine = msg.split(/\r?\n/)[0]?.trim() ?? "";
+  if (!firstLine) return fallback;
+  if (
+    /this operation was aborted|the operation was aborted|aborterror|timeout(?:error)?|timed?\s*out/i.test(
+      firstLine
+    )
+  ) {
+    return "Solana RPC request timed out";
+  }
+  const scrubbed = firstLine
+    .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+      try {
+        return new URL(match).hostname;
+      } catch {
+        return "[rpc-endpoint]";
+      }
+    })
+    .replace(/wss?:\/\/[^\s"'<>]+/gi, "[ws-endpoint]")
+    .replace(
+      /(api[-_]?key|token|secret|auth|password)\s*[=:]\s*[^\s&;,]+/gi,
+      "$1=[redacted]"
+    )
+    .replace(/\bat\s+\S+\s+\([^)]+\)/g, "")
+    .trim();
+  if (!scrubbed) return fallback;
+  return scrubbed.length > 200 ? `${scrubbed.slice(0, 197)}...` : scrubbed;
+}
 
 export interface SolanaConfirmResponse {
   status: "finalized" | "confirmed" | "processed" | "failed" | "pending";
@@ -19,6 +56,25 @@ export interface SolanaConfirmResponse {
 }
 
 export async function GET(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`solana-confirm:${clientIp}`, {
+    limit: 180,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many confirmation polling requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          ...NO_STORE_HEADERS,
+          "Retry-After": String(rl.retryAfterSec),
+          "X-RateLimit-Remaining": "0",
+        },
+      }
+    );
+  }
+
   const signature = (request.nextUrl.searchParams.get("signature") || "").trim();
 
   if (!signature || !BASE58_SIG_RE.test(signature)) {
@@ -66,7 +122,10 @@ export async function GET(request: NextRequest) {
         error?: { message?: string };
       };
       if (json.error && !json.result) {
-        lastError = json.error.message || `${rpcLabel} RPC error`;
+        lastError = sanitizeRpcErrorMessage(
+          json.error.message,
+          `${rpcLabel} RPC error`
+        );
         continue;
       }
 
@@ -107,15 +166,20 @@ export async function GET(request: NextRequest) {
       };
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     } catch (err) {
-      lastError =
-        err instanceof Error ? `${rpcLabel}: ${err.message}` : `${rpcLabel}: RPC failed`;
+      lastError = `${rpcLabel}: ${sanitizeRpcErrorMessage(err, "RPC failed")}`;
     } finally {
       clearTimeout(timer);
     }
   }
 
   return NextResponse.json(
-    { error: lastError, rpcEndpointLabel: lastLabel },
+    {
+      error: sanitizeRpcErrorMessage(
+        lastError,
+        "Unable to query transaction status on Solana Mainnet RPC"
+      ),
+      rpcEndpointLabel: lastLabel,
+    },
     { status: 502, headers: NO_STORE_HEADERS }
   );
 }

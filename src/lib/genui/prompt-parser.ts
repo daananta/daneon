@@ -99,6 +99,7 @@ export interface ParsedPromptParameters {
     inputSymbol?: string;
     outputSymbol?: string;
     aprPct?: number;
+    fractionPct?: number;
   } | null;
   lending: {
     protocol: DetectedProtocol | null;
@@ -114,6 +115,7 @@ export interface ParsedPromptParameters {
     protocol: "orca" | "raydium" | "meteora" | null;
     pairSymbols?: [string, string];
     borrowSwapToBasePct?: number;
+    directFractionPct?: number;
     lpAprPct?: number;
   } | null;
   allocationLegs: AllocationLegSpec[];
@@ -356,6 +358,12 @@ function segmentPromptClauses(prompt: string): TextClause[] {
 
   // Comma before percentage-led parallel allocation leg (e.g. ", 30% gửi LP..., và 20% mua PAXG")
   addMatches(/,\s*(?=(?:(?:và|and)\s+)?\d{1,2}(?:\.\d+)?\s*%)/gi, true);
+
+  // Comma before split-principal / remaining-allocation leg (e.g. ", and keep the other 40% SOL in a ±12% Raydium SOL/USDC LP")
+  addMatches(
+    /,\s*(?=(?:(?:và|and)\s+)?(?:keep|put|deploy|place|leave|allocate|split|move|transfer|giữ|để|đưa|bỏ|chuyển|còn\s*lại|phần\s*còn\s*lại)\b[^,.;\n]{0,44}(?:\d{1,2}(?:\.\d+)?\s*%|\blp\b|\bclmm\b|\braydium\b|\borca\b|\bmeteora\b|\bspot\b|\bpaxg\b|\busdc\b))/gi,
+    true,
+  );
 
   // Output / deliverable clauses starting after punctuation or conjunction
   addMatches(
@@ -762,7 +770,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
 
   // 2a. Max-loss budget
   const maxLossRe =
-    /(?:không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)|lỗ\s*(?:không\s*quá|tối\s*đa)|ngưỡng\s*lỗ(?:\s*tối\s*đa)?|chịu\s*lỗ\s*(?:tối\s*đa|quá|không\s*quá)?|rủi\s*ro\s*tối\s*đa|max\s*(?:loss|drawdown)(?:\s*budget)?|loss\s*budget|lose\s*(?:no\s*)?more\s*than)\s*(?:là|<=|<|:|=|of|at)?\s*\$?\s*(\d+(?:[.,]\d+)*)\s*(k)?(?:\s*(?:\$|(?:usd|usdc|dollars?|đô)(?!\p{L})))?/giu;
+    /(?:không\s*(?:muốn\s*)?lỗ\s*(?:quá|vượt\s*quá|hơn)|lỗ\s*(?:tối\s*đa\s*(?:không\s*(?:quá|vượt\s*quá|hơn)|dưới|chỉ)?|không\s*(?:quá|vượt\s*quá|hơn))|ngưỡng\s*lỗ(?:\s*tối\s*đa)?|chịu\s*lỗ\s*(?:tối\s*đa|quá|không\s*quá)?|rủi\s*ro\s*tối\s*đa|max\s*(?:loss|drawdown)(?:\s*budget)?|loss\s*budget|lose\s*(?:no\s*)?more\s*than)\s*(?:là|<=|<|:|=|of|at|under|below|not\s+exceeding|capped\s+at)?\s*\$?\s*(\d+(?:[.,]\d+)*)\s*(k)?(?:\s*(?:\$|(?:usd|usdc|dollars?|đô)(?!\p{L})))?/giu;
   let maxLossUsd: number | null = null;
   for (const m of qtyBuf.join("").matchAll(maxLossRe)) {
     if (m.index === undefined) continue;
@@ -1115,17 +1123,17 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   let pointShockPct: number | null = null;
   const maskedAfterRates = maskedBuf.join("");
   const shockMatch = maskedAfterRates.match(
-    /(?:shock|crash|drop|drops|sập|giảm|cú\s*sập|stress)\s*(?:by\s*|lên\s*|xuống\s*|mạnh\s*)?(-?\d{1,2})\s*%/i,
+    /(?:shock|crash|drop|drops|sập|giảm|cú\s*sập|stress)\s*(?:by\s*|lên\s*|xuống\s*|mạnh\s*)?(-?\d{1,2}(?:\.\d+)?)\s*%/i,
   );
   if (shockMatch && shockMatch.index !== undefined) {
     const raw = Number(shockMatch[1]);
     if (Number.isFinite(raw)) {
       const signed = raw > 0 ? -raw : raw;
-      pointShockPct = clampNum(signed, -60, 60);
+      pointShockPct = clampNum(signed, -80, 60);
       maskSpan(maskedBuf, shockMatch.index, shockMatch.index + shockMatch[0].length);
     }
   } else if (!lpRange && !shockRange) {
-    const standaloneNeg = maskedAfterRates.match(/(-\d{1,2})\s*%/);
+    const standaloneNeg = maskedAfterRates.match(/(-\d{1,2}(?:\.\d+)?)\s*%/);
     if (
       standaloneNeg &&
       standaloneNeg.index !== undefined &&
@@ -1133,7 +1141,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     ) {
       const val = Number(standaloneNeg[1]);
       if (Number.isFinite(val)) {
-        pointShockPct = clampNum(val, -60, 60);
+        pointShockPct = clampNum(val, -80, 60);
         maskSpan(maskedBuf, standaloneNeg.index, standaloneNeg.index + standaloneNeg[0].length);
       }
     }
@@ -1214,6 +1222,8 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
 
   // ── Pass 4: Step-Internal Conversion Ratios vs Portfolio-Level Allocation Legs ──
   const stepFractionByClause = new Map<number, number>();
+  const stakeFractionByClause = new Map<number, number>();
+  const lpFractionByClause = new Map<number, number>();
   let borrowSwapToBasePct: number | undefined;
   const allocationLegs: AllocationLegSpec[] = [];
 
@@ -1407,8 +1417,27 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       const before = unmaskedClause.slice(Math.max(prevEnd, pm.index - 28), pm.index);
       const local = `${before} ${after}`;
 
-      // Skip stop-loss / take-profit / slippage / risk thresholds and benchmark comparisons locally too
+      // Skip stop-loss / take-profit / slippage / risk thresholds, bare protocol APY (e.g. "via Jito 7%"),
+      // swap-to-base conversions, and benchmark comparisons locally too
       const wideBefore = unmaskedClause.slice(Math.max(0, pm.index - 44), pm.index);
+      if (
+        /\b(?:jito|jitosol|marinade|msol)\s*(?:at|@|=|:|ở|mức)?\s*$/i.test(before) &&
+        weightPct > 0 &&
+        weightPct <= 25
+      ) {
+        stakingAprByClause.set(clause.index, weightPct);
+        if (stakingAprPct === undefined) stakingAprPct = weightPct;
+        continue;
+      }
+      if (
+        /(?:\bswap\b|\bconvert\b|\bđổi\b|\bhoán\s*đổi\b)\s*$/i.test(before) &&
+        !/(?:paxg|gold|vàng|usdc|usdt|pyusd|stable)/i.test(after)
+      ) {
+        if (borrowSwapToBasePct === undefined) {
+          borrowSwapToBasePct = weightPct;
+        }
+        continue;
+      }
       if (
         /stop[\s-]*loss|take[\s-]*profit|cắt\s*lỗ|chốt\s*lời|slippage|trượt\s*giá|văng\s*khung|dưới\s*$|under\s*$/i.test(
           before,
@@ -1466,6 +1495,11 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
           ...(symbol ? { symbol } : {}),
           weightPct,
         });
+        if (kind === "stake" && !stakeFractionByClause.has(clause.index)) {
+          stakeFractionByClause.set(clause.index, weightPct);
+        } else if (kind === "lp" && !lpFractionByClause.has(clause.index)) {
+          lpFractionByClause.set(clause.index, weightPct);
+        }
       }
     }
   }
@@ -1535,12 +1569,15 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
           ? "SOL"
           : fallbackBaseSym;
       const apr = stakingAprByClause.get(clause.index) ?? stakingAprPct;
+      const stakeFrac =
+        stakeFractionByClause.get(clause.index) ?? stepFractionByClause.get(clause.index);
       protocolSteps.push({
         order: protocolSteps.length + 1,
         protocol: protocol ?? "jito",
         action: "stake",
         inputSymbol: inSym,
         outputSymbol: outSym,
+        ...(stakeFrac !== undefined ? { fractionPct: stakeFrac } : {}),
         ...(apr !== undefined ? { aprPct: apr } : {}),
         clauseText: text,
       });
@@ -1549,6 +1586,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         inputSymbol: inSym,
         outputSymbol: outSym,
         ...(apr !== undefined ? { aprPct: apr } : {}),
+        ...(stakeFrac !== undefined ? { fractionPct: stakeFrac } : {}),
       };
       lastStakingOutputSymbol = outSym;
       continue;
@@ -1632,12 +1670,14 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       const quoteSym =
         explicitPair?.[1] ?? (/\busdt\b/i.test(text) ? "USDT" : "USDC");
       const stepRange = lpRangeByClause.get(clause.index) ?? lpRange ?? undefined;
+      const lpFrac = lpFractionByClause.get(clause.index);
       protocolSteps.push({
         order: protocolSteps.length + 1,
         protocol,
         action: "lp_deposit",
         inputSymbol: `${baseSym}+${quoteSym}`,
         outputSymbol: `${baseSym}/${quoteSym}`,
+        ...(lpFrac !== undefined ? { fractionPct: lpFrac } : {}),
         ...(stepRange ? { range: stepRange } : {}),
         clauseText: text,
       });
@@ -1645,6 +1685,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         protocol,
         pairSymbols: [baseSym, quoteSym],
         ...(borrowSwapToBasePct !== undefined ? { borrowSwapToBasePct } : {}),
+        ...(lpFrac !== undefined ? { directFractionPct: lpFrac } : {}),
         ...(lpAprPct !== undefined ? { lpAprPct } : {}),
       };
       continue;
@@ -1700,6 +1741,9 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     }
   }
 
+  const stakeLegWeight = allocationLegs.find((l) => l.kind === "stake")?.weightPct;
+  const lpLegWeight = allocationLegs.find((l) => l.kind === "lp")?.weightPct;
+
   // Ensure lending/staking/lp sub-objects capture global overrides even if spread across clauses
   if (!stakingInfo && (stakingAprPct !== undefined || /\bjito(?:sol)?\b|\bmarinade\b|\bmsol\b/i.test(prompt))) {
     const p = detectStakingProtocolInText(prompt);
@@ -1709,8 +1753,11 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         inputSymbol: "SOL",
         outputSymbol: p === "marinade" ? "mSOL" : "jitoSOL",
         ...(stakingAprPct !== undefined ? { aprPct: stakingAprPct } : {}),
+        ...(stakeLegWeight !== undefined ? { fractionPct: stakeLegWeight } : {}),
       };
     }
+  } else if (stakingInfo && stakingInfo.fractionPct === undefined && stakeLegWeight !== undefined) {
+    stakingInfo.fractionPct = stakeLegWeight;
   }
 
   if (
@@ -1749,6 +1796,9 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
   if (lpInfo && borrowSwapToBasePct !== undefined && lpInfo.borrowSwapToBasePct === undefined) {
     lpInfo.borrowSwapToBasePct = borrowSwapToBasePct;
   }
+  if (lpInfo && lpInfo.directFractionPct === undefined && lpLegWeight !== undefined) {
+    lpInfo.directFractionPct = lpLegWeight;
+  }
   if (
     !lpInfo &&
     (lpRange !== null || lpAprPct !== undefined || detectLpProtocolInText(prompt) !== null)
@@ -1764,6 +1814,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
         protocol: lpProto,
         pairSymbols: explicitPair ?? [fallbackBaseSym, /\busdt\b/i.test(prompt) ? "USDT" : "USDC"],
         ...(borrowSwapToBasePct !== undefined ? { borrowSwapToBasePct } : {}),
+        ...(lpLegWeight !== undefined ? { directFractionPct: lpLegWeight } : {}),
         ...(lpAprPct !== undefined ? { lpAprPct } : {}),
       };
     }

@@ -193,43 +193,156 @@ function sanitizeIpCandidate(raw: string): string | null {
   return null;
 }
 
+export type JsonBodyLimitResult =
+  | { ok: true; data: unknown }
+  | { ok: false; status: 400 | 413; error: string };
+
+function extractRightmostPublicXff(rawHeader: string | null): string | null {
+  if (!rawHeader) return null;
+  const candidates: string[] = [];
+  for (const part of rawHeader.split(",")) {
+    const candidate = sanitizeIpCandidate(part);
+    if (candidate) candidates.push(candidate);
+  }
+  // Walk right-to-left to avoid trusting client-spoofed leftmost X-Forwarded-For entries
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    if (!isPrivateOrLoopbackIp(candidates[i])) {
+      return candidates[i];
+    }
+  }
+  if (candidates.length > 0) {
+    return candidates[candidates.length - 1];
+  }
+  return null;
+}
+
 /**
- * Safely extracts the client IP from reverse-proxy headers:
- * prefers platform-verified `cf-connecting-ip` / `x-real-ip` and falls back to
- * the rightmost non-private (untrusted client) entry in `x-forwarded-for`.
+ * Safely extracts the client IP from reverse-proxy headers without allowing
+ * arbitrary header spoofing:
+ * - Only trusts `cf-connecting-ip` when `TRUST_PROXY_PLATFORM === "cloudflare"`.
+ * - Only trusts `x-vercel-forwarded-for` / `x-real-ip` when
+ *   `TRUST_PROXY_PLATFORM === "vercel"` or `VERCEL === "1"`.
+ * - Otherwise uses the rightmost non-private hop in `x-forwarded-for`, falling
+ *   back to `"127.0.0.1"` locally.
  */
 export function getClientIp(req: Pick<Request, "headers">): string {
-  const cfIp = req.headers.get("cf-connecting-ip");
-  if (cfIp) {
-    const candidate = sanitizeIpCandidate(cfIp);
-    if (candidate) return candidate;
-  }
+  const trustPlatform = (process.env.TRUST_PROXY_PLATFORM || "")
+    .trim()
+    .toLowerCase();
 
-  const realIp = req.headers.get("x-real-ip");
-  if (realIp) {
-    const candidate = sanitizeIpCandidate(realIp);
-    if (candidate) return candidate;
-  }
-
-  const xff = req.headers.get("x-forwarded-for");
-  if (xff) {
-    const candidates: string[] = [];
-    for (const part of xff.split(",")) {
-      const candidate = sanitizeIpCandidate(part);
-      if (candidate) candidates.push(candidate);
+  if (trustPlatform === "cloudflare") {
+    const cfIp = req.headers.get("cf-connecting-ip");
+    if (cfIp) {
+      const candidate = sanitizeIpCandidate(cfIp);
+      if (candidate) return candidate;
     }
-    // Walk right-to-left to avoid trusting client-spoofed leftmost X-Forwarded-For entries
-    for (let i = candidates.length - 1; i >= 0; i -= 1) {
-      if (!isPrivateOrLoopbackIp(candidates[i])) {
-        return candidates[i];
+  }
+
+  if (trustPlatform === "vercel" || process.env.VERCEL === "1") {
+    const vercelIp = extractRightmostPublicXff(
+      req.headers.get("x-vercel-forwarded-for")
+    );
+    if (vercelIp) return vercelIp;
+
+    const realIp = req.headers.get("x-real-ip");
+    if (realIp) {
+      const candidate = sanitizeIpCandidate(realIp);
+      if (candidate) return candidate;
+    }
+  }
+
+  const xffIp = extractRightmostPublicXff(req.headers.get("x-forwarded-for"));
+  if (xffIp) return xffIp;
+
+  return "127.0.0.1";
+}
+
+function formatByteLimitLabel(maxBytes: number): string {
+  if (maxBytes >= 1024 && maxBytes % 1024 === 0) {
+    return `${maxBytes / 1024}KB`;
+  }
+  return `${maxBytes} bytes`;
+}
+
+/**
+ * Reads and parses a JSON request body while strictly enforcing a UTF-8 byte cap
+ * across both the declared `content-length` header and the actual streamed/decoded body.
+ */
+export async function readJsonBodyWithLimit(
+  request: Request,
+  maxBytes: number
+): Promise<JsonBodyLimitResult> {
+  const safeLimit = Math.max(1, Math.floor(maxBytes));
+  const limitLabel = formatByteLimitLabel(safeLimit);
+
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declaredLength = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > safeLimit) {
+      return {
+        ok: false,
+        status: 413,
+        error: `Request payload exceeds ${limitLabel} limit`,
+      };
+    }
+  }
+
+  let rawText: string;
+  try {
+    if (request.body && typeof request.body.getReader === "function") {
+      const reader = request.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            if (totalBytes > safeLimit) {
+              await reader.cancel().catch(() => {});
+              return {
+                ok: false,
+                status: 413,
+                error: `Request payload exceeds ${limitLabel} limit`,
+              };
+            }
+            chunks.push(value);
+          }
+        }
+      } finally {
+        reader.releaseLock();
       }
+      rawText = Buffer.concat(chunks, totalBytes).toString("utf8");
+    } else {
+      rawText = await request.text();
     }
-    if (candidates.length > 0) {
-      return candidates[candidates.length - 1];
-    }
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      error: "Unable to read request body",
+    };
   }
 
-  return "unknown";
+  if (Buffer.byteLength(rawText, "utf8") > safeLimit) {
+    return {
+      ok: false,
+      status: 413,
+      error: `Request payload exceeds ${limitLabel} limit`,
+    };
+  }
+
+  try {
+    const data: unknown = JSON.parse(rawText);
+    return { ok: true, data };
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      error: "Invalid JSON request body",
+    };
+  }
 }
 
 /**

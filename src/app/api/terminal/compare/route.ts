@@ -4,7 +4,7 @@ import {
   fetchSolanaPools,
   getCoinGeckoApiConfig,
 } from "@/lib/coingecko";
-import { setBoundedMap } from "@/lib/rate-limit";
+import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
 import type { TerminalCandle } from "@/terminal/types";
@@ -43,6 +43,8 @@ const CACHE_TTL_MS = 30_000;
 const OHLCV_TIMEOUT_MS = 5_500;
 const ONCHAIN_BUDGET_MS = 3_000;
 const CATEGORY_TIMEOUT_MS = 4_000;
+const MAX_COMPARE_SYMBOLS = 8;
+const VALID_COMPARE_SYMBOL_RE = /^[A-Za-z0-9._-]{1,16}$/;
 
 const compareCache = new Map<string, CacheEntry>();
 const inFlightCompare = new Map<string, Promise<MultiCompareResponse>>();
@@ -577,7 +579,7 @@ async function buildCompareResponse(params: {
 
   if (symbols.length > 0) {
     const resolved = await Promise.allSettled(
-      symbols.slice(0, 4).map((sym) => resolvePoolForSymbol(sym))
+      symbols.slice(0, MAX_COMPARE_SYMBOLS).map((sym) => resolvePoolForSymbol(sym))
     );
     const hits: SolanaPool[] = [];
     for (const r of resolved) {
@@ -585,7 +587,7 @@ async function buildCompareResponse(params: {
         hits.push(r.value);
       }
     }
-    pools = dedupeDistinctTokens(hits, 4);
+    pools = dedupeDistinctTokens(hits, MAX_COMPARE_SYMBOLS);
     title = `So sánh ${pools.map((p) => p.baseSymbol).join(" · ") || symbols.join(" · ")}`;
   } else if (preset === "ai-meme") {
     pools = await resolveAiMemePools();
@@ -609,6 +611,25 @@ async function buildCompareResponse(params: {
 }
 
 export async function GET(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`terminal-compare:${clientIp}`, {
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many comparison requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rl.retryAfterSec),
+          "X-RateLimit-Remaining": "0",
+        },
+      }
+    );
+  }
+
   const sp = request.nextUrl.searchParams;
   const rawSymbols = (sp.get("symbols") || "").trim();
   const rawPreset = (sp.get("preset") || "").trim().toLowerCase();
@@ -617,12 +638,21 @@ export async function GET(request: NextRequest) {
     ? Array.from(
         new Set(
           rawSymbols
+            .slice(0, 512)
             .split(/[,\s]+/)
-            .map((s) => s.replace(/^\$+/, "").trim().toUpperCase())
-            .filter((s) => s.length > 0)
+            .map((s) => s.replace(/^\$+/, "").trim())
+            .filter((s) => VALID_COMPARE_SYMBOL_RE.test(s))
+            .map((s) => s.toUpperCase())
         )
-      ).slice(0, 4)
+      ).slice(0, MAX_COMPARE_SYMBOLS)
     : [];
+
+  if (rawSymbols.length > 0 && symbols.length === 0) {
+    return NextResponse.json(
+      { error: "Invalid symbols query parameter" },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
 
   const validPreset =
     rawPreset === "ai-meme" || rawPreset === "rwa" || rawPreset === "top"
@@ -642,6 +672,7 @@ export async function GET(request: NextRequest) {
   }
 
   let promise = inFlightCompare.get(cacheKey);
+  const isOwner = !promise;
   if (!promise) {
     promise = buildCompareResponse({ symbols, preset: validPreset });
     inFlightCompare.set(cacheKey, promise);
@@ -649,10 +680,12 @@ export async function GET(request: NextRequest) {
 
   try {
     const data = await promise;
-    setBoundedMap(compareCache, cacheKey, {
-      data,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
+    if (isOwner) {
+      setBoundedMap(compareCache, cacheKey, {
+        data,
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      });
+    }
     return NextResponse.json(data, {
       headers: { "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30" },
     });
@@ -661,6 +694,8 @@ export async function GET(request: NextRequest) {
       err instanceof Error ? err.message : "Failed to build token comparison";
     return NextResponse.json({ error: message }, { status: 502 });
   } finally {
-    inFlightCompare.delete(cacheKey);
+    if (isOwner && inFlightCompare.get(cacheKey) === promise) {
+      inFlightCompare.delete(cacheKey);
+    }
   }
 }

@@ -1436,15 +1436,26 @@ export interface BuildMultiPoolLossBudgetOptions {
   capitalUsd?: number;
   maxLossUsd?: number;
   horizonDays?: number;
+  crashShockPct?: number;
   isVi?: boolean;
 }
 
 export function buildMultiPoolLossBudgetSpec(
   options: BuildMultiPoolLossBudgetOptions,
 ): GenUiAppSpec {
-  const { scan, capitalUsd, maxLossUsd, horizonDays, isVi = true } = options;
+  const { scan, capitalUsd, maxLossUsd, horizonDays, crashShockPct, isVi = true } = options;
   const primary = scan.primaryCrypto;
   const gold = scan.goldRwa;
+
+  const crashDepthPct =
+    crashShockPct !== undefined && Number.isFinite(crashShockPct) && crashShockPct !== 0
+      ? Math.round(clamp(Math.abs(crashShockPct), 10, 75))
+      : 30;
+  const crashShock = -crashDepthPct;
+  const crashRatio = Number((1 - crashDepthPct / 100).toFixed(4));
+  // Unified PAXG crash beta = 0.10 of crypto crash depth (e.g. 0.03 at -30%, 0.045 at -45%)
+  const goldCrashLossRate = Number(((crashDepthPct / 100) * 0.10).toFixed(4));
+  const budgetRatioCap = Math.max(0.45, Number((crashDepthPct / 100).toFixed(2)));
 
   const primarySym = primary.pool.baseSymbol;
   const quoteSym = primary.pool.quoteSymbol || "USDC";
@@ -1494,22 +1505,25 @@ export function buildMultiPoolLossBudgetSpec(
   const balPoolsLabel = `${primarySym}/${quoteSym} (±22%) + ${goldSym} + USDC`;
   const aggPoolsLabel = `${primarySym}/${quoteSym} (±12%) + ${goldSym} + USDC`;
 
-  // Exact piecewise Uniswap V3 CLMM -30% crash loss rates matching safeV3Ret / balV3Ret / aggV3Ret
-  const computeV3Crash30LossRate = (r: number): number => {
+  // Exact piecewise Uniswap V3 CLMM crash loss rates at crashRatio matching safeV3Ret / balV3Ret / aggV3Ret
+  const computeV3CrashLossRate = (r: number): number => {
     const sqA = Math.sqrt(1 - r);
     const sqB = Math.sqrt(1 + r);
     const u0 = (1 - sqA) + (1 - 1 / sqB);
-    const ratio = 0.7;
     const valRatio =
-      ratio <= 1 - r
-        ? ((1 / sqA - 1 / sqB) / u0) * ratio
-        : (2 * Math.sqrt(ratio) - sqA - ratio / sqB) / u0;
+      crashRatio <= 1 - r
+        ? ((1 / sqA - 1 / sqB) / u0) * crashRatio
+        : (2 * Math.sqrt(crashRatio) - sqA - crashRatio / sqB) / u0;
     return Number(Math.max(0.01, 1 - valRatio).toFixed(4));
   };
-  const safeLossRate = computeV3Crash30LossRate(0.35);
-  const balLossRate = computeV3Crash30LossRate(0.22);
-  const aggLossRate = computeV3Crash30LossRate(0.12);
+  const safeLossRate = computeV3CrashLossRate(0.35);
+  const balLossRate = computeV3CrashLossRate(0.22);
+  const aggLossRate = computeV3CrashLossRate(0.12);
   const balBaseWeight = computeClmmBaseWeight(22, 22);
+  const shockTableRows =
+    crashDepthPct === 30
+      ? [-40, -30, -15, 0, 25]
+      : Array.from(new Set([crashShock, -30, -15, 0, 25])).sort((a, b) => a - b);
 
   const spec: GenUiAppSpec = {
     version: "1.0",
@@ -1532,7 +1546,7 @@ export function buildMultiPoolLossBudgetSpec(
       },
       {
         key: "maxLossBudgetUsd",
-        label: isVi ? "Ngưỡng lỗ tối đa (-30%)" : "Max Loss Budget (-30%)",
+        label: isVi ? `Ngưỡng lỗ tối đa (-${crashDepthPct}%)` : `Max Loss Budget (-${crashDepthPct}%)`,
         kind: "slider",
         min: 50,
         max: maxBudget,
@@ -1562,8 +1576,8 @@ export function buildMultiPoolLossBudgetSpec(
       },
     ],
     computed: [
-      { key: "hedgeLossRate", formula: "(goldShareOfHedgePct / 100) * 0.03" },
-      { key: "budgetRatio", formula: "clamp(safeDiv(maxLossBudgetUsd, max(capitalUsd, 1)), 0, 0.45)" },
+      { key: "hedgeLossRate", formula: `(goldShareOfHedgePct / 100) * ${goldCrashLossRate}` },
+      { key: "budgetRatio", formula: `clamp(safeDiv(maxLossBudgetUsd, max(capitalUsd, 1)), 0, ${budgetRatioCap})` },
       // Tier 1: An toàn (Safe, ±35%) — budget-constrained frontier at ~60% of max loss cap
       {
         key: "safeLpWeightPct",
@@ -1571,7 +1585,7 @@ export function buildMultiPoolLossBudgetSpec(
       },
       {
         key: "safeGoldWeightPct",
-        formula: `min(round((100 - safeLpWeightPct) * (goldShareOfHedgePct / 100)), floor(clamp(safeDiv(max(budgetRatio * 0.605 - (safeLpWeightPct / 100) * ${safeLossRate}, 0), 0.03) * 100, 0, 100 - safeLpWeightPct)))`,
+        formula: `min(round((100 - safeLpWeightPct) * (goldShareOfHedgePct / 100)), floor(clamp(safeDiv(max(budgetRatio * 0.605 - (safeLpWeightPct / 100) * ${safeLossRate}, 0), ${goldCrashLossRate}) * 100, 0, 100 - safeLpWeightPct)))`,
       },
       {
         key: "safeUsdcWeightPct",
@@ -1579,7 +1593,7 @@ export function buildMultiPoolLossBudgetSpec(
       },
       {
         key: "safeCrashLossUsd",
-        formula: `-(capitalUsd * (safeLpWeightPct / 100) * ${safeLossRate} + capitalUsd * (safeGoldWeightPct / 100) * 0.03)`,
+        formula: `-(capitalUsd * (safeLpWeightPct / 100) * ${safeLossRate} + capitalUsd * (safeGoldWeightPct / 100) * ${goldCrashLossRate})`,
       },
       {
         key: "safeLpFeeUsd",
@@ -1601,7 +1615,7 @@ export function buildMultiPoolLossBudgetSpec(
       { key: "balHedgeWeightPct", formula: "100 - balLpWeightPct" },
       {
         key: "balGoldWeightPct",
-        formula: `min(round(balHedgeWeightPct * (goldShareOfHedgePct / 100)), floor(clamp(safeDiv(max(budgetRatio * 0.885 - (balLpWeightPct / 100) * ${balLossRate}, 0), 0.03) * 100, 0, balHedgeWeightPct)))`,
+        formula: `min(round(balHedgeWeightPct * (goldShareOfHedgePct / 100)), floor(clamp(safeDiv(max(budgetRatio * 0.885 - (balLpWeightPct / 100) * ${balLossRate}, 0), ${goldCrashLossRate}) * 100, 0, balHedgeWeightPct)))`,
       },
       {
         key: "balUsdcWeightPct",
@@ -1609,7 +1623,7 @@ export function buildMultiPoolLossBudgetSpec(
       },
       {
         key: "balCrashLossUsd",
-        formula: `-(capitalUsd * (balLpWeightPct / 100) * ${balLossRate} + capitalUsd * (balGoldWeightPct / 100) * 0.03)`,
+        formula: `-(capitalUsd * (balLpWeightPct / 100) * ${balLossRate} + capitalUsd * (balGoldWeightPct / 100) * ${goldCrashLossRate})`,
       },
       {
         key: "balLpFeeUsd",
@@ -1630,7 +1644,7 @@ export function buildMultiPoolLossBudgetSpec(
       },
       {
         key: "aggGoldWeightPct",
-        formula: `min(round((100 - aggLpWeightPct) * (goldShareOfHedgePct / 100)), floor(clamp(safeDiv(max(budgetRatio * 0.995 - (aggLpWeightPct / 100) * ${aggLossRate}, 0), 0.03) * 100, 0, 100 - aggLpWeightPct)))`,
+        formula: `min(round((100 - aggLpWeightPct) * (goldShareOfHedgePct / 100)), floor(clamp(safeDiv(max(budgetRatio * 0.995 - (aggLpWeightPct / 100) * ${aggLossRate}, 0), ${goldCrashLossRate}) * 100, 0, 100 - aggLpWeightPct)))`,
       },
       {
         key: "aggUsdcWeightPct",
@@ -1638,7 +1652,7 @@ export function buildMultiPoolLossBudgetSpec(
       },
       {
         key: "aggCrashLossUsd",
-        formula: `-(capitalUsd * (aggLpWeightPct / 100) * ${aggLossRate} + capitalUsd * (aggGoldWeightPct / 100) * 0.03)`,
+        formula: `-(capitalUsd * (aggLpWeightPct / 100) * ${aggLossRate} + capitalUsd * (aggGoldWeightPct / 100) * ${goldCrashLossRate})`,
       },
       {
         key: "aggLpFeeUsd",
@@ -1660,8 +1674,9 @@ export function buildMultiPoolLossBudgetSpec(
       { key: "balWithinBudget", formula: "if(abs(balCrashLossUsd) <= maxLossBudgetUsd + 0.5, 1, 0)" },
       // Multi-shock stress evaluation across all 3 tiers using EXACT piecewise Uniswap V3 CLMM payoff
       // (strictly capped above upper bound Pb, 100% base-asset slope below Pa, 0% LP fees out of range)
-      { key: "shockPct", formula: "-30" },
+      { key: "shockPct", formula: String(crashShock) },
       { key: "shockRatio", formula: "max(1 + shockPct / 100, 0.05)" },
+      { key: "holdBaseShockPnlUsd", formula: "capitalUsd * (shockPct / 100)" },
       ...([
         { key: "safeV3Ret", r: 0.35 },
         { key: "balV3Ret", r: 0.22 },
@@ -1716,7 +1731,7 @@ export function buildMultiPoolLossBudgetSpec(
             positiveWhen: "gt0",
           },
           {
-            label: isVi ? "Lỗ giá khi sập -30% (chưa phí)" : "Crash Price Loss (-30%, ex-fees)",
+            label: isVi ? `Lỗ giá khi sập -${crashDepthPct}% (chưa phí)` : `Crash Price Loss (-${crashDepthPct}%, ex-fees)`,
             formula: "balCrashLossUsd",
             format: "usd_signed",
             positiveWhen: "gt0",
@@ -1746,8 +1761,8 @@ export function buildMultiPoolLossBudgetSpec(
             tier: "safe",
             name: isVi ? "An toàn" : "Conservative",
             tagline: isVi
-              ? "Khung rộng ±35%, giữ lỗ sập -30% dưới 60% ngân sách"
-              : "Wide ±35% band, caps -30% crash loss under 60% of budget",
+              ? `Khung rộng ±35%, giữ lỗ sập -${crashDepthPct}% dưới 60% ngân sách`
+              : `Wide ±35% band, caps -${crashDepthPct}% crash loss under 60% of budget`,
             poolsSummary: safePoolsLabel,
             lpWeightFormula: "safeLpWeightPct",
             goldWeightFormula: "safeGoldWeightPct",
@@ -1835,7 +1850,7 @@ export function buildMultiPoolLossBudgetSpec(
           ? "So sánh Lãi/Lỗ ròng 3 Phương án (đã gồm phí LP)"
           : "3-Option Net PnL Across Shocks (incl. LP fees)",
         rowVar: "shockPct",
-        rowValues: [-40, -30, -15, 0, 25],
+        rowValues: shockTableRows,
         rowLabel: isVi ? "Sốc giá" : "Shock",
         rowLabelFormat: "pct_signed",
         columns: [
@@ -1854,6 +1869,12 @@ export function buildMultiPoolLossBudgetSpec(
           {
             label: isVi ? "Tối ưu phí ($)" : "Max Fee ($)",
             formula: "aggShockPnlUsd",
+            format: "usd_signed",
+            highlightNegative: true,
+          },
+          {
+            label: isVi ? `Giữ 100% ${primarySym}` : `Hold 100% ${primarySym}`,
+            formula: "holdBaseShockPnlUsd",
             format: "usd_signed",
             highlightNegative: true,
           },
@@ -1953,8 +1974,10 @@ export function buildMultiPoolLossBudgetSpec(
         id: "step_hold_usdc",
         protocol: "reserve",
         action: "hold",
-        title: isVi ? "Giữ USDC dự phòng" : "Hold USDC Reserve",
-        subtitle: isVi ? "Giữ phần vốn dự phòng bằng USDC" : "Keep reserve capital in USDC",
+        title: isVi ? "Giữ / Gửi USDC lấy lãi" : "Hold / Earn USDC Yield",
+        subtitle: isVi
+          ? "Giữ phần vốn phòng thủ bằng USDC hưởng lãi ~4.5%/năm"
+          : "Keep defensive USDC reserve earning ~4.5% APY",
         inputSymbol: "USDC",
         outputSymbol: "USDC",
         amountFormula: "balUsdcCapitalUsd",
@@ -3127,10 +3150,10 @@ export function buildCalibratedLeverageFallbackSpec(
   const holdDays = intentCtx?.params.horizonDays ?? intentCtx?.overrides.horizonDays;
 
   const calibratedComputed = (baseSpec.computed ?? []).map((c) =>
-    c.key === "rawEffApr"
+    c.key === "refBaseApr"
       ? {
           ...c,
-          formula: "min(max(baseApr, 12), 120) * safeDiv(rawConc, 10.378726)",
+          formula: "min(max(baseApr, 12), 100)",
         }
       : c,
   );
@@ -4903,12 +4926,19 @@ export function detectBespokeGenUiFallback(
 
   // -2. Multi-Pool Loss-Budget 3-Option Comparison Desk (when multiPoolScan evidence is available)
   if (isMultiPoolStrategyPrompt(prompt) && evidence?.multiPoolScan) {
+    const customCrashShockPct =
+      resolvedIntent.params.pointShockPct !== null && resolvedIntent.params.pointShockPct < 0
+        ? resolvedIntent.params.pointShockPct
+        : overrides.shockPct !== undefined && overrides.shockPct < 0
+          ? overrides.shockPct
+          : undefined;
     return {
       spec: buildMultiPoolLossBudgetSpec({
         scan: evidence.multiPoolScan,
-        capitalUsd: overrides.capitalUsd,
-        maxLossUsd: overrides.maxLossUsd,
-        horizonDays: overrides.horizonDays,
+        capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd,
+        maxLossUsd: resolvedIntent.params.capital.maxLossUsd ?? overrides.maxLossUsd,
+        horizonDays: resolvedIntent.params.horizonDays ?? overrides.horizonDays,
+        ...(customCrashShockPct !== undefined ? { crashShockPct: customCrashShockPct } : {}),
         isVi,
       }),
       title: isVi
@@ -5123,6 +5153,40 @@ export function resolveNodeGenUiApp(
     isHistoricalBacktestPrompt(prompt, resolvedIntent.params);
   const normalized = parseAndNormalizeGenUiAppSpec(spec.genUiApp);
   if (normalized) {
+    // Honor custom crash depth (e.g. -45%) on multi-pool loss-budget specs when a caller passed default -30%
+    if (
+      isMultiPoolStrategyPrompt(prompt) &&
+      evidence?.multiPoolScan &&
+      normalized.widgets.some((w) => w.type === "strategy-cards")
+    ) {
+      const requestedCrashShock =
+        resolvedIntent.params.pointShockPct !== null && resolvedIntent.params.pointShockPct < 0
+          ? resolvedIntent.params.pointShockPct
+          : resolvedIntent.overrides.shockPct !== undefined && resolvedIntent.overrides.shockPct < 0
+            ? resolvedIntent.overrides.shockPct
+            : null;
+      const specShockFormula = (normalized.computed ?? [])
+        .find((c) => c.key === "shockPct")
+        ?.formula?.trim();
+      if (
+        requestedCrashShock !== null &&
+        Math.round(Math.abs(requestedCrashShock)) !== 30 &&
+        specShockFormula === "-30"
+      ) {
+        return buildMultiPoolLossBudgetSpec({
+          scan: evidence.multiPoolScan,
+          capitalUsd:
+            resolvedIntent.params.capital.resolvedUsd ?? resolvedIntent.overrides.capitalUsd,
+          maxLossUsd:
+            resolvedIntent.params.capital.maxLossUsd ?? resolvedIntent.overrides.maxLossUsd,
+          horizonDays:
+            resolvedIntent.params.horizonDays ?? resolvedIntent.overrides.horizonDays,
+          crashShockPct: requestedCrashShock,
+          isVi,
+        });
+      }
+    }
+
     // Hard truth guard: for Quick Verdict prompts, NEVER ship an LLM spec whose alert contradicts
     // the exact 6-check deterministic preTradeVerdict (level, count, or legacy /100 score)!
     if (

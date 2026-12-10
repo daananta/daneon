@@ -21,7 +21,12 @@ import {
   resolveEffectiveMints,
   type ProtocolSimulateResponse,
 } from "@/lib/protocol-simulate";
-import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
+import {
+  checkRateLimit,
+  getClientIp,
+  readJsonBodyWithLimit,
+  setBoundedMap,
+} from "@/lib/rate-limit";
 import { uiAmountToRawString } from "@/lib/swap-utils";
 import {
   evaluatePreTradeVerdict,
@@ -141,6 +146,42 @@ interface JupiterMainnetSimResult {
   impliedSpotPriceUsd: number | null;
 }
 
+function sanitizeRpcErrorMessage(raw: unknown, fallback: string): string {
+  const msg =
+    raw instanceof Error
+      ? raw.message
+      : typeof raw === "string"
+        ? raw
+        : "";
+  if (!msg) return fallback;
+  const firstLine = msg.split(/\r?\n/)[0]?.trim() ?? "";
+  if (!firstLine) return fallback;
+  if (
+    /this operation was aborted|the operation was aborted|aborterror|timeout(?:error)?|timed?\s*out/i.test(
+      firstLine
+    )
+  ) {
+    return "Solana RPC request timed out";
+  }
+  const scrubbed = firstLine
+    .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+      try {
+        return new URL(match).hostname;
+      } catch {
+        return "[rpc-endpoint]";
+      }
+    })
+    .replace(/wss?:\/\/[^\s"'<>]+/gi, "[ws-endpoint]")
+    .replace(
+      /(api[-_]?key|token|secret|auth|password)\s*[=:]\s*[^\s&;,]+/gi,
+      "$1=[redacted]"
+    )
+    .replace(/\bat\s+\S+\s+\([^)]+\)/g, "")
+    .trim();
+  if (!scrubbed) return fallback;
+  return scrubbed.length > 200 ? `${scrubbed.slice(0, 197)}...` : scrubbed;
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -228,7 +269,10 @@ async function verifySolanaAccountOnChain(
         error?: { message?: string };
       };
       if (json.error && !json.result) {
-        lastError = json.error.message || `${rpcLabel} RPC error`;
+        lastError = sanitizeRpcErrorMessage(
+          json.error.message,
+          `${rpcLabel} RPC error`
+        );
         continue;
       }
 
@@ -253,10 +297,10 @@ async function verifySolanaAccountOnChain(
         error: val === null ? "Account not found on Solana Mainnet" : null,
       };
     } catch (err) {
-      lastError =
-        err instanceof Error
-          ? `${rpcLabel}: ${err.message}`
-          : `${rpcLabel}: RPC request failed`;
+      lastError = `${rpcLabel}: ${sanitizeRpcErrorMessage(
+        err,
+        "RPC request failed"
+      )}`;
     }
   }
 
@@ -394,18 +438,19 @@ async function resolveInputRawAmountForUsd(
     return {
       amountRaw: "0",
       inDecimals,
-      error:
-        priceQuoteJson?.error ||
-        `Unable to price non-USDC inputMint (${inputMint.slice(0, 6)}…) via Jupiter`,
+      error: sanitizeRpcErrorMessage(
+        priceQuoteJson?.error,
+        `Unable to price non-USDC inputMint (${inputMint.slice(0, 6)}…) via Jupiter`
+      ),
     };
   } catch (err) {
     return {
       amountRaw: "0",
       inDecimals,
-      error:
-        err instanceof Error
-          ? err.message
-          : "Failed to convert USD notional to non-USDC inputMint raw amount",
+      error: sanitizeRpcErrorMessage(
+        err,
+        "Failed to convert USD notional to non-USDC inputMint raw amount"
+      ),
     };
   }
 }
@@ -483,8 +528,10 @@ async function runRealJupiterMainnetSimulation(params: {
       routeLabels: [],
       programsInvoked: [],
       logs: [],
-      errSummary:
-        quoteJson?.error || `Jupiter quote unavailable (HTTP ${quoteRes.status})`,
+      errSummary: sanitizeRpcErrorMessage(
+        quoteJson?.error,
+        `Jupiter quote unavailable (HTTP ${quoteRes.status})`
+      ),
       rpcEndpointLabel: "lite-api.jup.ag",
       impliedSpotPriceUsd: null,
     };
@@ -558,9 +605,10 @@ async function runRealJupiterMainnetSimulation(params: {
       routeLabels,
       programsInvoked: [],
       logs: [],
-      errSummary:
-        swapJson?.error ||
-        `Jupiter swap transaction build failed (HTTP ${swapRes.status})`,
+      errSummary: sanitizeRpcErrorMessage(
+        swapJson?.error,
+        `Jupiter swap transaction build failed (HTTP ${swapRes.status})`
+      ),
       rpcEndpointLabel: "lite-api.jup.ag",
       impliedSpotPriceUsd,
     };
@@ -617,9 +665,10 @@ async function runRealJupiterMainnetSimulation(params: {
 
         const rpcJson = (await rpcRes.json()) as RawRpcSimulateResponse;
         if (rpcJson.error && !rpcJson.result?.value) {
-          lastRpcError =
-            rpcJson.error.message ||
-            `${rpcLabel} RPC error (${rpcJson.error.code ?? "unknown"})`;
+          lastRpcError = sanitizeRpcErrorMessage(
+            rpcJson.error.message,
+            `${rpcLabel} RPC error (${rpcJson.error.code ?? "unknown"})`
+          );
           continue;
         }
 
@@ -658,10 +707,10 @@ async function runRealJupiterMainnetSimulation(params: {
           impliedSpotPriceUsd,
         };
       } catch (err) {
-        lastRpcError =
-          err instanceof Error
-            ? `${rpcLabel}: ${err.message}`
-            : `${rpcLabel}: RPC request failed`;
+        lastRpcError = `${rpcLabel}: ${sanitizeRpcErrorMessage(
+          err,
+          "RPC request failed"
+        )}`;
       }
     }
   }
@@ -743,15 +792,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
+  const bodyRes = await readJsonBodyWithLimit(request, 65_536);
+  if (!bodyRes.ok) {
     return NextResponse.json(
-      { error: "Invalid JSON request body" },
-      { status: 400, headers: NO_STORE_HEADERS }
+      { error: bodyRes.error },
+      { status: bodyRes.status, headers: NO_STORE_HEADERS }
     );
   }
+  const rawBody = bodyRes.data;
 
   const parsed = ProtocolSimulateRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
@@ -1549,10 +1597,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
   } catch (err) {
-    const errMsg =
-      err instanceof Error
-        ? err.message
-        : "Protocol simulation request failed";
+    const errMsg = sanitizeRpcErrorMessage(
+      err,
+      "Protocol simulation request failed"
+    );
     const failurePayload: ProtocolSimulateResponse = {
       ok: false,
       protocol,

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { classifyPoolHygiene, getCoinGeckoApiConfig } from "@/lib/coingecko";
-import { setBoundedMap } from "@/lib/rate-limit";
+import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type {
@@ -482,6 +482,25 @@ async function getTokenRelatedPools(mint: string): Promise<{
 }
 
 export async function GET(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`terminal-trades-holders:${clientIp}`, {
+    limit: 120,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many trades/holders requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rl.retryAfterSec),
+          "X-RateLimit-Remaining": "0",
+        },
+      }
+    );
+  }
+
   const pool = request.nextUrl.searchParams.get("pool")?.trim() || "";
   const mint = request.nextUrl.searchParams.get("mint")?.trim() || "";
 

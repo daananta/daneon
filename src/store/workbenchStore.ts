@@ -18,6 +18,12 @@ import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
 
 export type TradingMode = "demo" | "real";
+export type CoingeckoModeLabel =
+  | "CoinGecko Pro"
+  | "CoinGecko API"
+  | "Offline snapshot";
+
+export const MAX_SAVED_WORKSPACES = 10;
 
 export interface SavedWorkspaceRecord {
   id?: string;
@@ -87,7 +93,7 @@ export interface WorkbenchStoreState {
   paperWallet: PaperWalletState;
   liveTrades: LiveTradeRecord[];
   strategyRuns: StrategyRunRecord[];
-  coingeckoModeLabel: "CoinGecko Pro" | "CoinGecko API";
+  coingeckoModeLabel: CoingeckoModeLabel;
   walletRefreshSeq: number;
   hydrated: boolean;
 
@@ -115,7 +121,7 @@ export interface WorkbenchStoreState {
   upsertStrategyRun: (run: StrategyRunRecord) => void;
   closeStrategyRun: (runId: string) => void;
   removeStrategyRun: (runId: string) => void;
-  setCoingeckoModeLabel: (label: "CoinGecko Pro" | "CoinGecko API") => void;
+  setCoingeckoModeLabel: (label: CoingeckoModeLabel) => void;
   requestWalletRefresh: () => void;
   setSavedWorkspaces: (workspaces: SavedWorkspaceRecord[]) => void;
   setActiveWorkspaceName: (name: string) => void;
@@ -131,6 +137,107 @@ function getStorage(): Storage | null {
   }
 }
 
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: unknown; code?: unknown };
+  return (
+    e.name === "QuotaExceededError" ||
+    e.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    e.code === 22 ||
+    e.code === 1014
+  );
+}
+
+/**
+ * Safe localStorage setter with QuotaExceededError recovery:
+ * evicts oldest savedWorkspaces first (never touching paperWallet or active graph).
+ */
+export function safeLocalStorageSet(key: string, value: string): boolean {
+  const storage = getStorage();
+  if (!storage) return false;
+
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch (err) {
+    if (!isQuotaExceededError(err)) {
+      return false;
+    }
+  }
+
+  try {
+    if (key === WORKSPACES_STORAGE_KEY) {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        const remaining = [...parsed];
+        while (remaining.length > 0) {
+          remaining.pop();
+          try {
+            if (remaining.length === 0) {
+              storage.removeItem(WORKSPACES_STORAGE_KEY);
+            } else {
+              storage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(remaining));
+            }
+            return true;
+          } catch (retryErr) {
+            if (!isQuotaExceededError(retryErr)) return false;
+          }
+        }
+      }
+      return false;
+    }
+
+    const rawWorkspaces = storage.getItem(WORKSPACES_STORAGE_KEY);
+    if (rawWorkspaces) {
+      let workspaces: unknown[] = [];
+      try {
+        const parsed: unknown = JSON.parse(rawWorkspaces);
+        if (Array.isArray(parsed)) {
+          workspaces = [...parsed];
+        }
+      } catch {
+        storage.removeItem(WORKSPACES_STORAGE_KEY);
+      }
+
+      while (workspaces.length > 0) {
+        workspaces.pop();
+        try {
+          if (workspaces.length === 0) {
+            storage.removeItem(WORKSPACES_STORAGE_KEY);
+          } else {
+            storage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(workspaces));
+          }
+        } catch {
+          storage.removeItem(WORKSPACES_STORAGE_KEY);
+          workspaces = [];
+        }
+
+        try {
+          storage.setItem(key, value);
+          return true;
+        } catch (retryErr) {
+          if (!isQuotaExceededError(retryErr)) return false;
+        }
+      }
+    }
+
+    // Secondary non-critical cache eviction to protect paperWallet and active graph
+    if (key !== KNOWN_POOLS_STORAGE_KEY) {
+      storage.removeItem(KNOWN_POOLS_STORAGE_KEY);
+      try {
+        storage.setItem(key, value);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } catch {
+    // Ignore storage restriction errors
+  }
+
+  return false;
+}
+
 function writeStorageJson(key: string, value: unknown): void {
   const storage = getStorage();
   if (!storage) return;
@@ -138,11 +245,67 @@ function writeStorageJson(key: string, value: unknown): void {
     if (value === null || value === undefined) {
       storage.removeItem(key);
     } else {
-      storage.setItem(key, JSON.stringify(value));
+      safeLocalStorageSet(key, JSON.stringify(value));
     }
   } catch {
     // Ignore quota or storage restriction errors
   }
+}
+
+function stripBulkyBacktestCandlesFromGraph(
+  graph: WhiteboardGraphState,
+): WhiteboardGraphState {
+  let anyChanged = false;
+  const nextNodes = graph.nodes.map((node) => {
+    const widgets = node.genUiApp?.widgets;
+    if (!node.genUiApp || !Array.isArray(widgets)) return node;
+
+    let widgetChanged = false;
+    const nextWidgets = widgets.map((widget) => {
+      if (widget.type !== "historical-backtest") return widget;
+      const hasCandles = Array.isArray(widget.candles) && widget.candles.length > 0;
+      const hasGoldCandles =
+        Array.isArray(widget.goldCandles) && widget.goldCandles.length > 0;
+      if (!hasCandles && !hasGoldCandles && widget.goldCandles === undefined) {
+        return widget;
+      }
+      widgetChanged = true;
+      const { goldCandles: _omittedGold, ...rest } = widget;
+      void _omittedGold;
+      return {
+        ...rest,
+        candles: [],
+      };
+    });
+
+    if (!widgetChanged) return node;
+    anyChanged = true;
+    return {
+      ...node,
+      genUiApp: {
+        ...node.genUiApp,
+        widgets: nextWidgets,
+      },
+    };
+  });
+
+  return anyChanged ? { ...graph, nodes: nextNodes } : graph;
+}
+
+function sanitizeWorkspacesForStorage(
+  workspaces: SavedWorkspaceRecord[],
+): SavedWorkspaceRecord[] {
+  return [...workspaces]
+    .sort((a, b) => {
+      const ta = Date.parse(a.savedAt);
+      const tb = Date.parse(b.savedAt);
+      return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+    })
+    .slice(0, MAX_SAVED_WORKSPACES)
+    .map((ws) => ({
+      ...ws,
+      graph: stripBulkyBacktestCandlesFromGraph(ws.graph),
+    }));
 }
 
 function readStorageJson(key: string): unknown {
@@ -245,7 +408,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     if (storage) {
       try {
         if (nodeId) {
-          storage.setItem(SELECTED_NODE_STORAGE_KEY, nodeId);
+          safeLocalStorageSet(SELECTED_NODE_STORAGE_KEY, nodeId);
         } else {
           storage.removeItem(SELECTED_NODE_STORAGE_KEY);
         }
@@ -263,7 +426,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     if (storage) {
       try {
         if (poolAddress && poolAddress.trim()) {
-          storage.setItem(ACTIVE_POOL_STORAGE_KEY, poolAddress.trim());
+          safeLocalStorageSet(ACTIVE_POOL_STORAGE_KEY, poolAddress.trim());
         } else {
           storage.removeItem(ACTIVE_POOL_STORAGE_KEY);
         }
@@ -294,14 +457,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     });
     if (!get().hydrated) return;
     const storage = getStorage();
-    if (storage) {
-      try {
-        if (nodeId) {
-          storage.setItem(SELECTED_NODE_STORAGE_KEY, nodeId);
-        }
-      } catch {
-        // Ignore storage errors
-      }
+    if (storage && nodeId) {
+      safeLocalStorageSet(SELECTED_NODE_STORAGE_KEY, nodeId);
     }
   },
 
@@ -318,11 +475,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     set({ tradingMode: mode });
     const storage = getStorage();
     if (storage) {
-      try {
-        storage.setItem(TRADING_MODE_STORAGE_KEY, mode);
-      } catch {
-        // Ignore storage write errors
-      }
+      safeLocalStorageSet(TRADING_MODE_STORAGE_KEY, mode);
     }
   },
 
@@ -380,8 +533,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   requestWalletRefresh: () => set((s) => ({ walletRefreshSeq: s.walletRefreshSeq + 1 })),
 
   setSavedWorkspaces: (workspaces) => {
-    set({ savedWorkspaces: workspaces });
-    writeStorageJson(WORKSPACES_STORAGE_KEY, workspaces);
+    const bounded = sanitizeWorkspacesForStorage(workspaces);
+    set({ savedWorkspaces: bounded });
+    writeStorageJson(WORKSPACES_STORAGE_KEY, bounded);
   },
 
   setActiveWorkspaceName: (name) => set({ activeWorkspaceName: name }),
@@ -464,7 +618,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     if (Array.isArray(savedWorkspaces)) {
       patch.savedWorkspaces = savedWorkspaces
         .filter(isValidWorkspaceRecord)
-        .sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt));
+        .sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt))
+        .slice(0, MAX_SAVED_WORKSPACES);
     }
 
     set(patch);

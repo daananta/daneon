@@ -1,18 +1,56 @@
 "use client";
 
 import React from "react";
+import dynamic from "next/dynamic";
 import type {
   SolanaInjectedProvider,
   SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardNodeItem } from "@/whiteboard/types";
-import { ComparePanel } from "./compare/ComparePanel";
-import { ExecutionFlowPanel } from "./execution/ExecutionFlowPanel";
-import { GenUiPanel } from "./genui/GenUiPanel";
-import { QuantPanel } from "./quant/QuantPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
-import { WhalePanel } from "./whale/WhalePanel";
+
+function ObsidianPanelSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading panel"
+      className="flex h-full w-full flex-col gap-3 bg-surface-1 p-4"
+    >
+      <div className="flex items-center justify-between gap-3 border-b border-border pb-3">
+        <div className="h-4 w-40 animate-pulse rounded bg-surface-2" />
+        <div className="h-6 w-20 animate-pulse rounded bg-surface-2" />
+      </div>
+      <div className="grid grid-cols-3 gap-2.5">
+        <div className="h-16 animate-pulse rounded-[var(--radius-panel)] border border-border bg-surface-2/70" />
+        <div className="h-16 animate-pulse rounded-[var(--radius-panel)] border border-border bg-surface-2/70" />
+        <div className="h-16 animate-pulse rounded-[var(--radius-panel)] border border-border bg-surface-2/70" />
+      </div>
+      <div className="min-h-[120px] flex-1 animate-pulse rounded-[var(--radius-panel)] border border-border bg-surface-2/50" />
+    </div>
+  );
+}
+
+const ComparePanel = dynamic(
+  () => import("./compare/ComparePanel").then((m) => m.ComparePanel),
+  { ssr: false, loading: () => <ObsidianPanelSkeleton /> }
+);
+const ExecutionFlowPanel = dynamic(
+  () => import("./execution/ExecutionFlowPanel").then((m) => m.ExecutionFlowPanel),
+  { ssr: false, loading: () => <ObsidianPanelSkeleton /> }
+);
+const GenUiPanel = dynamic(
+  () => import("./genui/GenUiPanel").then((m) => m.GenUiPanel),
+  { ssr: false, loading: () => <ObsidianPanelSkeleton /> }
+);
+const QuantPanel = dynamic(
+  () => import("./quant/QuantPanel").then((m) => m.QuantPanel),
+  { ssr: false, loading: () => <ObsidianPanelSkeleton /> }
+);
+const WhalePanel = dynamic(
+  () => import("./whale/WhalePanel").then((m) => m.WhalePanel),
+  { ssr: false, loading: () => <ObsidianPanelSkeleton /> }
+);
 
 export interface PanelRendererProps {
   node: WhiteboardNodeItem;

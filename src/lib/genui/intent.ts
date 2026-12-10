@@ -148,7 +148,16 @@ export function extractCompareSymbolsFromPrompt(prompt: string): string[] {
 }
 
 export function isMultiTokenComparePrompt(prompt: string): boolean {
-  if (isGenUiModificationPrompt(prompt) || isCrossAssetSpotVsLpPrompt(prompt)) return false;
+  if (
+    isGenUiModificationPrompt(prompt) ||
+    isCrossAssetSpotVsLpPrompt(prompt) ||
+    isMultiPoolStrategyPrompt(prompt) ||
+    isWalletSurgeryPrompt(prompt) ||
+    isMultiProtocolChainPrompt(prompt) ||
+    isMultiBranchAllocationPrompt(prompt)
+  ) {
+    return false;
+  }
   const compareSyms = extractCompareSymbolsFromPrompt(prompt).filter(
     (s) => !["USDC", "USDT", "PYUSD", "USDY"].includes(s.toUpperCase()),
   );
@@ -156,9 +165,9 @@ export function isMultiTokenComparePrompt(prompt: string): boolean {
   const hasCompareCue =
     /(?:so\s*sánh|đọ|\bcompare\b|\bvs\.?\b|\bversus\b)/i.test(prompt);
   if (!hasCompareCue) return false;
-  // Never hijack explicit portfolio splits, multi-protocol chains, LP/borrow strategies, or wallet audits
+  // Never hijack defensive/loss-budget/portfolio/strategy/simulation/multi-protocol prompts
   const hasStrategyOrAllocationCue =
-    /\b(?:clmm|whirlpool|dlmm|borrow|leverage|ltv|kamino|marginfi|jito\s*stake|backtest|dca|ladder|portfolio|chia\s*vốn|phân\s*bổ|allocate|split\s*\$|\d+\s*\/\s*\d+|\d+\s*%)\b/i.test(
+    /\b(?:clmm|whirlpool|dlmm|borrow(?:ing|ed)?|leverage|ltv|lltv|kamino|marginfi|jito|marinade|stake|staking|backtest|dca|ladder|portfolio|allocate|rebalance|hedge|max\s*loss|loss\s*budget|crash|shock|stress|stop[\s-]*loss|take[\s-]*profit|execution\s*steps?|lp)\b|chia\s*vốn|phân\s*bổ|split\s*\$|\d+\s*\/\s*\d+|\$\s*\d|\b\d[\d.,]*\s*(?:k|m)?\s*\$|[-−–+]?\d+(?:\.\d+)?\s*%|\b\d{1,3}\s*(?:ngày|days?|tuần|weeks?|wks?|tháng|months?|năm|years?)(?!\p{L})|lỗ\s*tối\s*đa|không\s*(?:muốn\s*)?(?:lỗ\s*)?(?:quá|vượt\s*quá|hơn)\s*\$|phòng\s*vệ|phòng\s*thủ|bảo\s*vệ|tái\s*cân\s*bằng|kế\s*hoạch|chiến\s*lược|danh\s*mục|sập|gửi\s+(?:usdc|usdt|kamino|lấy\s*lãi)|lấy\s*lãi|cắt\s*lỗ|chốt\s*lời|(?:các\s*)?bước\s*thực\s*thi|giữ\s*nguyên/iu.test(
       prompt,
     );
   return !hasStrategyOrAllocationCue;
@@ -273,7 +282,7 @@ export function isGenUiModificationPrompt(prompt: string): boolean {
 
 export function isMultiPoolStrategyPrompt(prompt: string): boolean {
   if (isGenUiModificationPrompt(prompt)) return false;
-  return /(?:3\s*(?:phương\s*án|chiến\s*lược|option|strateg)|bàn\s*so\s*sánh|tự\s*quét\s*(?:các\s*)?pool|quét\s*(?:các\s*)?pool\s*uy\s*tín|ngân\s*sách\s*chịu\s*lỗ|không\s*(?:muốn\s*)?lỗ\s*(?:quá|hơn)\s*\$?\s*\d|lỗ\s*tối\s*đa\s*\$?\s*\d|max\s*loss\s*(?:budget\s*)?\$?\s*\d|loss\s*budget|scan\s*(?:trusted\s*)?pools|propose\s*3\s*(?:strategies|options))/i.test(
+  return /(?:3\s*(?:phương\s*án|chiến\s*lược|option|strateg)|bàn\s*so\s*sánh|tự\s*quét\s*(?:các\s*)?pool|quét\s*(?:các\s*)?pool\s*uy\s*tín|ngân\s*sách\s*chịu\s*lỗ|không\s*(?:muốn\s*)?lỗ\s*(?:quá|vượt\s*quá|hơn)\s*\$?\s*\d|lỗ\s*(?:tối\s*đa\s*(?:(?:không\s*(?:quá|vượt\s*quá|hơn)|dưới|chỉ|là|<=|<|:|=)\s*)?|không\s*(?:quá|vượt\s*quá|hơn)\s*)\$?\s*\d|max\s*loss\s*(?:(?:budget|under|below|not\s+exceeding|capped\s+at|of|<=|<|:|=)\s*)?\$?\s*\d|loss\s*budget|scan\s*(?:trusted\s*)?pools|propose\s*3\s*(?:strategies|options))/i.test(
     prompt,
   );
 }

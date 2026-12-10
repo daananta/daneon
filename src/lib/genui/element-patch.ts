@@ -139,10 +139,13 @@ function extractRenameTarget(comment: string): string | null {
 }
 
 function parseNumericTokens(text: string): number[] {
-  const matches = text.match(/[-+]?\d+(?:[.,]\d+)?/g) ?? [];
+  const matches = text.match(/[-−–+]?\d+(?:[.,]\d+)?/g) ?? [];
   const nums: number[] = [];
   for (const raw of matches) {
-    const normalized = raw.replace(/,(?=\d{3}\b)/g, "").replace(",", ".");
+    const normalized = raw
+      .replace(/[−–]/g, "-")
+      .replace(/,(?=\d{3}\b)/g, "")
+      .replace(",", ".");
     const val = Number(normalized);
     if (Number.isFinite(val)) nums.push(val);
   }
@@ -150,10 +153,10 @@ function parseNumericTokens(text: string): number[] {
 }
 
 function parsePercentValues(text: string): number[] {
-  const matches = text.match(/[-+]?\s*\d+(?:\.\d+)?\s*%/g) ?? [];
+  const matches = text.match(/[-−–+]?\s*\d+(?:\.\d+)?\s*%/g) ?? [];
   const out: number[] = [];
   for (const raw of matches) {
-    const cleaned = raw.replace(/\s+/g, "").replace(/%$/, "");
+    const cleaned = raw.replace(/[−–]/g, "-").replace(/\s+/g, "").replace(/%$/, "");
     const val = Number(cleaned);
     if (Number.isFinite(val)) out.push(val);
   }
@@ -233,12 +236,24 @@ export function tryApplyLocalGenUiPatch(
       );
     }
 
+    const isPctShockTable =
+      w.rowLabelFormat === "pct" ||
+      w.rowLabelFormat === "pct_signed" ||
+      /shock|pct|percent|change|move/i.test(w.rowVar);
+
     const isAddRow =
-      /(?:thêm|bổ\s*sung|\badd\b|\binsert\b|\binclude\b)/i.test(comment) &&
-      /(?:dòng|hàng|mốc|kịch\s*bản|row|shock|%|level)/i.test(comment) &&
+      /(?:thêm|bổ\s*sung|chèn|cho\s*thêm|\badd\b|\binsert\b|\binclude\b)/i.test(comment) &&
+      /(?:dòng(?:\s*sốc)?|hàng|mốc(?:\s*sốc)?|sốc|kịch\s*bản|row|shock|%|level)/i.test(comment) &&
       !/(?:xóa|bỏ|ẩn|\bremove\b|\bdelete\b)/i.test(comment);
     if (isAddRow) {
-      const pcts = parsePercentValues(comment).filter((n) => n >= -95 && n <= 500);
+      const explicitPcts = parsePercentValues(comment);
+      const rawRowNums =
+        explicitPcts.length > 0
+          ? explicitPcts
+          : isPctShockTable
+            ? parseNumericTokens(comment)
+            : [];
+      const pcts = rawRowNums.filter((n) => n >= -95 && n <= 500);
       if (pcts.length > 0) {
         const merged = Array.from(new Set([...w.rowValues, ...pcts]))
           .sort((a, b) => a - b)
@@ -250,7 +265,7 @@ export function tryApplyLocalGenUiPatch(
             spec,
             clone,
             pool,
-            isVi ? `Đã thêm mốc ${addedText}` : `Added shock row(s): ${addedText}`
+            isVi ? `Đã thêm dòng sốc ${addedText}` : `Added shock row(s): ${addedText}`
           );
         }
       }
@@ -258,10 +273,16 @@ export function tryApplyLocalGenUiPatch(
 
     const isRemoveRow =
       /(?:xóa|bỏ|ẩn|\bremove\b|\bdelete\b|\bdrop\b)/i.test(comment) &&
-      /(?:dòng|hàng|mốc|row|%)/i.test(comment) &&
+      /(?:dòng(?:\s*sốc)?|hàng|mốc(?:\s*sốc)?|sốc|kịch\s*bản|row|shock|%)/i.test(comment) &&
       !/(?:cột|\bcolumn\b|\bcol\b)/i.test(comment);
     if (isRemoveRow) {
-      const pcts = parsePercentValues(comment);
+      const explicitPcts = parsePercentValues(comment);
+      const pcts =
+        explicitPcts.length > 0
+          ? explicitPcts
+          : isPctShockTable
+            ? parseNumericTokens(comment)
+            : [];
       if (pcts.length > 0) {
         const nextRows = w.rowValues.filter(
           (rv) => !pcts.some((p) => Math.abs(rv - p) < 0.05)
@@ -273,7 +294,7 @@ export function tryApplyLocalGenUiPatch(
             spec,
             clone,
             pool,
-            isVi ? `Đã xóa mốc ${removedText}` : `Removed shock row(s): ${removedText}`
+            isVi ? `Đã xóa dòng sốc ${removedText}` : `Removed shock row(s): ${removedText}`
           );
         }
       }

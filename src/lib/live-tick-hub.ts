@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 export interface LiveMintTickState {
   priceUsd: number | null;
@@ -13,11 +20,21 @@ export interface LiveMintTickState {
 
 type TickListener = (state: LiveMintTickState) => void;
 
+export interface SubscribeMintTickOptions {
+  pollIntervalMs?: number;
+}
+
+interface TickSubscription {
+  listener: TickListener;
+  pollIntervalMs: number;
+}
+
 interface MintTickChannel {
   mint: string;
   poolAddress: string | null;
   state: LiveMintTickState;
-  listeners: Set<TickListener>;
+  listeners: Set<TickSubscription>;
+  pollIntervalMs: number;
   timer: ReturnType<typeof setInterval> | null;
   inFlight: boolean;
   abortController: AbortController | null;
@@ -25,7 +42,8 @@ interface MintTickChannel {
   nextRetryAt: number;
 }
 
-const POLL_INTERVAL_MS = 1_000;
+export const ACTIVE_POLL_INTERVAL_MS = 2_000;
+export const BACKGROUND_POLL_INTERVAL_MS = 6_000;
 const IDLE_PAUSE_MS = 5 * 60 * 1_000;
 const ERROR_BACKOFF_SCHEDULE_MS = [2_000, 5_000, 15_000, 30_000] as const;
 
@@ -66,9 +84,23 @@ function isUserIdle(now = Date.now()): boolean {
 }
 
 function notifyChannel(channel: MintTickChannel): void {
-  for (const listener of channel.listeners) {
-    listener(channel.state);
+  for (const sub of channel.listeners) {
+    sub.listener(channel.state);
   }
+}
+
+function getEffectivePollIntervalMs(channel: MintTickChannel): number {
+  let minMs = Number.POSITIVE_INFINITY;
+  for (const sub of channel.listeners) {
+    if (
+      Number.isFinite(sub.pollIntervalMs) &&
+      sub.pollIntervalMs > 0 &&
+      sub.pollIntervalMs < minMs
+    ) {
+      minMs = sub.pollIntervalMs;
+    }
+  }
+  return Number.isFinite(minMs) ? minMs : ACTIVE_POLL_INTERVAL_MS;
 }
 
 async function pollChannel(channel: MintTickChannel): Promise<void> {
@@ -197,11 +229,19 @@ function stopChannelTimer(channel: MintTickChannel): void {
 
 function startChannelTimer(channel: MintTickChannel): void {
   if (channel.listeners.size === 0 || !isTabVisible()) return;
+  const desiredIntervalMs = getEffectivePollIntervalMs(channel);
   if (channel.timer === null) {
+    channel.pollIntervalMs = desiredIntervalMs;
     void pollChannel(channel);
     channel.timer = setInterval(() => {
       void pollChannel(channel);
-    }, POLL_INTERVAL_MS);
+    }, desiredIntervalMs);
+  } else if (channel.pollIntervalMs !== desiredIntervalMs) {
+    clearInterval(channel.timer);
+    channel.pollIntervalMs = desiredIntervalMs;
+    channel.timer = setInterval(() => {
+      void pollChannel(channel);
+    }, desiredIntervalMs);
   }
 }
 
@@ -268,7 +308,8 @@ export function getMintTickSnapshot(mint?: string | null): LiveMintTickState {
 export function subscribeMintTick(
   mint: string,
   listener: TickListener,
-  poolAddress?: string | null
+  poolAddress?: string | null,
+  options?: SubscribeMintTickOptions
 ): () => void {
   const key = normalizeMint(mint);
   if (!key || typeof window === "undefined") {
@@ -276,6 +317,13 @@ export function subscribeMintTick(
   }
 
   const cleanPool = normalizePool(poolAddress);
+  const requestedIntervalMs =
+    typeof options?.pollIntervalMs === "number" &&
+    Number.isFinite(options.pollIntervalMs) &&
+    options.pollIntervalMs >= 1_000
+      ? options.pollIntervalMs
+      : ACTIVE_POLL_INTERVAL_MS;
+
   ensureVisibilityListener();
   ensureActivityListeners();
   lastActivityAt = Date.now();
@@ -287,6 +335,7 @@ export function subscribeMintTick(
       poolAddress: cleanPool,
       state: lastKnownStateByMint.get(key) ?? EMPTY_TICK_STATE,
       listeners: new Set(),
+      pollIntervalMs: requestedIntervalMs,
       timer: null,
       inFlight: false,
       abortController: null,
@@ -294,24 +343,29 @@ export function subscribeMintTick(
       nextRetryAt: 0,
     };
     channels.set(key, channel);
-  } else if (cleanPool && channel.poolAddress !== cleanPool) {
+  } else if (!channel.poolAddress && cleanPool) {
+    // Adopt poolAddress only if the open channel does not yet have a valid one;
+    // never clobber an existing valid poolAddress or reset exponential backoff.
     channel.poolAddress = cleanPool;
-    // Clear error backoff so CoinGecko pool fallback can succeed immediately
-    channel.consecutiveErrors = 0;
-    channel.nextRetryAt = 0;
   }
 
-  channel.listeners.add(listener);
+  const subscription: TickSubscription = {
+    listener,
+    pollIntervalMs: requestedIntervalMs,
+  };
+  channel.listeners.add(subscription);
   startChannelTimer(channel);
 
   return () => {
     const ch = channels.get(key);
     if (!ch) return;
-    ch.listeners.delete(listener);
+    ch.listeners.delete(subscription);
     if (ch.listeners.size === 0) {
       rememberValidMintState(key, ch.state);
       stopChannelTimer(ch);
       channels.delete(key);
+    } else if (ch.timer !== null) {
+      startChannelTimer(ch);
     }
   };
 }
@@ -348,8 +402,9 @@ export function useLiveMintTick(
 }
 
 /**
- * Subscribe reactively to live 1s tick prices for multiple mints simultaneously
- * (used by Top Bar DemoAccountButton so equity stays 100% penny-synced with Portfolio).
+ * Subscribe reactively to live background tick prices (6s cadence) for multiple mints simultaneously
+ * (used by Top Bar DemoAccountButton & PortfolioPanel). Diffs added/removed mint keys in place
+ * so unchanged channels are never torn down or aborted when entries change.
  */
 export function useLiveMintPrices(
   entries: ReadonlyArray<{ mint: string; poolAddress?: string | null }>
@@ -374,58 +429,92 @@ export function useLiveMintPrices(
     return initial;
   });
 
+  const subsRef = useRef<Map<string, () => void>>(new Map());
+  const activeMintsRef = useRef<Set<string>>(new Set());
+
+  const syncFromChannels = useCallback(() => {
+    const activeMints = activeMintsRef.current;
+    setPrices((prev) => {
+      const next: Record<string, number> = {};
+      for (const mint of activeMints) {
+        const snap = getMintTickSnapshot(mint);
+        if (snap.priceUsd !== null && snap.priceUsd > 0) {
+          next[mint] = snap.priceUsd;
+        } else if (prev[mint] !== undefined && prev[mint] > 0) {
+          next[mint] = prev[mint];
+        }
+      }
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(next);
+      if (
+        prevKeys.length === nextKeys.length &&
+        nextKeys.every((k) => prev[k] === next[k])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
-    if (!key) return;
-    const parts = key.split("|");
-    const activeMints = new Set<string>();
-    for (const part of parts) {
-      const [mint] = part.split(":");
-      if (mint) activeMints.add(mint);
+    const desiredByMint = new Map<string, string | null>();
+    if (key) {
+      for (const part of key.split("|")) {
+        const sepIdx = part.indexOf(":");
+        const mint = sepIdx === -1 ? part : part.slice(0, sepIdx);
+        const poolAddr = sepIdx === -1 ? "" : part.slice(sepIdx + 1);
+        if (!mint) continue;
+        const existing = desiredByMint.get(mint);
+        if (existing === undefined || (!existing && poolAddr)) {
+          desiredByMint.set(mint, poolAddr || null);
+        }
+      }
     }
-    const unsubs: Array<() => void> = [];
 
-    const syncFromChannels = () => {
-      setPrices((prev) => {
-        const next: Record<string, number> = {};
-        for (const mint of activeMints) {
-          const snap = getMintTickSnapshot(mint);
-          if (snap.priceUsd !== null && snap.priceUsd > 0) {
-            next[mint] = snap.priceUsd;
-          } else if (prev[mint] !== undefined && prev[mint] > 0) {
-            next[mint] = prev[mint];
-          }
-        }
-        const prevKeys = Object.keys(prev);
-        const nextKeys = Object.keys(next);
-        if (
-          prevKeys.length === nextKeys.length &&
-          nextKeys.every((k) => prev[k] === next[k])
-        ) {
-          return prev;
-        }
-        return next;
-      });
-    };
+    const subs = subsRef.current;
+    activeMintsRef.current = new Set(desiredByMint.keys());
 
-    for (const part of parts) {
-      const [mint, poolAddr] = part.split(":");
-      if (!mint) continue;
-      unsubs.push(
-        subscribeMintTick(
+    // 1. Tear down ONLY removed mints
+    for (const [mint, unsub] of subs.entries()) {
+      if (!desiredByMint.has(mint)) {
+        unsub();
+        subs.delete(mint);
+      }
+    }
+
+    // 2. Subscribe ONLY newly added mints (keep existing channels alive!)
+    for (const [mint, poolAddr] of desiredByMint.entries()) {
+      if (!subs.has(mint)) {
+        const unsub = subscribeMintTick(
           mint,
-          () => {
-            syncFromChannels();
-          },
-          poolAddr || null
-        )
-      );
+          syncFromChannels,
+          poolAddr,
+          { pollIntervalMs: BACKGROUND_POLL_INTERVAL_MS }
+        );
+        subs.set(mint, unsub);
+      } else if (poolAddr) {
+        const existingChannel = channels.get(mint);
+        if (existingChannel && !existingChannel.poolAddress) {
+          existingChannel.poolAddress = poolAddr;
+        }
+      }
     }
-    syncFromChannels();
 
+    syncFromChannels();
+  }, [key, syncFromChannels]);
+
+  // Release all remaining subscriptions cleanly on unmount
+  useEffect(() => {
+    const subs = subsRef.current;
+    const activeMints = activeMintsRef.current;
     return () => {
-      for (const unsub of unsubs) unsub();
+      for (const unsub of subs.values()) {
+        unsub();
+      }
+      subs.clear();
+      activeMints.clear();
     };
-  }, [key]);
+  }, []);
 
   return useMemo(() => (key ? prices : {}), [key, prices]);
 }

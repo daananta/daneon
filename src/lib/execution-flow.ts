@@ -5,6 +5,7 @@ import {
   type GenUiAppSpec,
   type GenUiExecutionStepFundingSource,
 } from "@/lib/genui-engine";
+import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import type { PaperWalletState } from "@/lib/paper-wallet";
 import type { ExecutionProtocol } from "@/lib/protocol-simulate";
@@ -1223,8 +1224,12 @@ export function buildExecutionFlowFromGenUi(params: {
       });
     }
 
-    const flowTitleVi = genUiNode?.title || spec.badge || `Quy trình ${primarySym}`;
-    const flowTitleEn = genUiNode?.title || spec.badge || `${primarySym} Execution Flow`;
+    const rawFlowTitleVi =
+      genUiNode?.title || spec.badge || `Quy trình ${primarySym}`;
+    const rawFlowTitleEn =
+      genUiNode?.title || spec.badge || `${primarySym} Execution Flow`;
+    const flowTitleVi = localizeGenUiTitle(rawFlowTitleVi, "vi");
+    const flowTitleEn = localizeGenUiTitle(rawFlowTitleEn, "en");
     return {
       titleVi: flowTitleVi,
       titleEn: flowTitleEn,
@@ -2245,6 +2250,173 @@ export function buildExecutionFlowFromGenUi(params: {
   };
 }
 
+export interface LpPairingBreakdown {
+  usedBaseUsd: number;
+  usedQuoteUsd: number;
+  residualBaseUsd: number;
+  residualQuoteUsd: number;
+  idleSymbol: string | null;
+  idleUsd: number;
+}
+
+/**
+ * Computes exact Uniswap V3 / Orca CLMM LP pairing legs (base vs quote USD)
+ * and identifies which asset sits idle when the prep swap split differs from
+ * the V3 deposit ratio (wBase vs wQuote = 1 - wBase).
+ *
+ * Prefers evaluated GenUI scope fields (`lpBaseUsedUsd`, `lpQuoteUsedUsd`,
+ * `residualSolUsd0`, `residualUsdcUsd0`) when present and consistent with
+ * `lpPrincipalUsd`; otherwise computes exact V3 weights from `[lowerRangePct, upperRangePct]`.
+ */
+export function computeLpPairingBreakdown(params: {
+  lpPrincipalUsd: number;
+  swappedBaseUsd: number;
+  totalBudgetUsd?: number;
+  baseSymbol: string;
+  quoteSymbol?: string;
+  rangePct?: number;
+  lowerRangePct?: number;
+  upperRangePct?: number;
+  explicitBaseUsedUsd?: number;
+  explicitQuoteUsedUsd?: number;
+  explicitResidualBaseUsd?: number;
+  explicitResidualQuoteUsd?: number;
+}): LpPairingBreakdown {
+  const lpPrincipalUsd =
+    Number.isFinite(params.lpPrincipalUsd) && params.lpPrincipalUsd > 0
+      ? params.lpPrincipalUsd
+      : 0;
+  const swappedBaseUsd =
+    Number.isFinite(params.swappedBaseUsd) && params.swappedBaseUsd > 0
+      ? params.swappedBaseUsd
+      : 0;
+  const totalBudgetUsd =
+    typeof params.totalBudgetUsd === "number" &&
+    Number.isFinite(params.totalBudgetUsd) &&
+    params.totalBudgetUsd > 0
+      ? params.totalBudgetUsd
+      : undefined;
+  const baseSym = (params.baseSymbol || "SOL").trim() || "SOL";
+  const quoteSym = (params.quoteSymbol || "USDC").trim() || "USDC";
+
+  const hasExplicitSplit =
+    typeof params.explicitBaseUsedUsd === "number" &&
+    Number.isFinite(params.explicitBaseUsedUsd) &&
+    params.explicitBaseUsedUsd >= 0 &&
+    typeof params.explicitQuoteUsedUsd === "number" &&
+    Number.isFinite(params.explicitQuoteUsedUsd) &&
+    params.explicitQuoteUsedUsd >= 0 &&
+    Math.abs(
+      params.explicitBaseUsedUsd + params.explicitQuoteUsedUsd - lpPrincipalUsd
+    ) <= Math.max(2, lpPrincipalUsd * 0.02);
+
+  let usedBaseUsd: number;
+  let usedQuoteUsd: number;
+  let residualBaseUsd: number;
+  let residualQuoteUsd: number;
+
+  if (hasExplicitSplit) {
+    usedBaseUsd = Math.round(params.explicitBaseUsedUsd! * 100) / 100;
+    usedQuoteUsd = Math.round(params.explicitQuoteUsedUsd! * 100) / 100;
+    residualBaseUsd =
+      typeof params.explicitResidualBaseUsd === "number" &&
+      Number.isFinite(params.explicitResidualBaseUsd) &&
+      params.explicitResidualBaseUsd >= 0
+        ? Math.round(params.explicitResidualBaseUsd * 100) / 100
+        : swappedBaseUsd > 0
+          ? Math.round(Math.max(0, swappedBaseUsd - usedBaseUsd) * 100) / 100
+          : 0;
+    residualQuoteUsd =
+      typeof params.explicitResidualQuoteUsd === "number" &&
+      Number.isFinite(params.explicitResidualQuoteUsd) &&
+      params.explicitResidualQuoteUsd >= 0
+        ? Math.round(params.explicitResidualQuoteUsd * 100) / 100
+        : totalBudgetUsd !== undefined
+          ? Math.round(
+              Math.max(
+                0,
+                Math.max(0, totalBudgetUsd - swappedBaseUsd) - usedQuoteUsd
+              ) * 100
+            ) / 100
+          : 0;
+  } else {
+    const lowPct =
+      typeof params.lowerRangePct === "number" &&
+      Number.isFinite(params.lowerRangePct) &&
+      params.lowerRangePct > 0
+        ? params.lowerRangePct
+        : typeof params.rangePct === "number" &&
+            Number.isFinite(params.rangePct) &&
+            params.rangePct > 0
+          ? params.rangePct
+          : undefined;
+    const highPct =
+      typeof params.upperRangePct === "number" &&
+      Number.isFinite(params.upperRangePct) &&
+      params.upperRangePct > 0
+        ? params.upperRangePct
+        : typeof params.rangePct === "number" &&
+            Number.isFinite(params.rangePct) &&
+            params.rangePct > 0
+          ? params.rangePct
+          : undefined;
+
+    if (lowPct !== undefined && highPct !== undefined) {
+      const wBase = Math.min(
+        0.95,
+        Math.max(0.05, computeClmmBaseWeight(lowPct, highPct))
+      );
+      const wQuote = Math.max(0.05, 1 - wBase);
+      usedBaseUsd = Math.round(lpPrincipalUsd * wBase * 100) / 100;
+      usedQuoteUsd = Math.round(lpPrincipalUsd * wQuote * 100) / 100;
+    } else {
+      usedBaseUsd =
+        Math.round(Math.min(swappedBaseUsd, lpPrincipalUsd) * 100) / 100;
+      usedQuoteUsd =
+        Math.round(Math.max(0, lpPrincipalUsd - usedBaseUsd) * 100) / 100;
+    }
+
+    if (swappedBaseUsd > 0) {
+      residualBaseUsd =
+        Math.round(Math.max(0, swappedBaseUsd - usedBaseUsd) * 100) / 100;
+      residualQuoteUsd =
+        totalBudgetUsd !== undefined
+          ? Math.round(
+              Math.max(
+                0,
+                Math.max(0, totalBudgetUsd - swappedBaseUsd) - usedQuoteUsd
+              ) * 100
+            ) / 100
+          : 0;
+    } else {
+      residualBaseUsd = 0;
+      residualQuoteUsd =
+        totalBudgetUsd !== undefined
+          ? Math.round(Math.max(0, totalBudgetUsd - lpPrincipalUsd) * 100) / 100
+          : 0;
+    }
+  }
+
+  let idleSymbol: string | null = null;
+  let idleUsd = 0;
+  if (residualBaseUsd > 1 && residualBaseUsd >= residualQuoteUsd) {
+    idleSymbol = baseSym;
+    idleUsd = Math.round(residualBaseUsd);
+  } else if (residualQuoteUsd > 1) {
+    idleSymbol = quoteSym;
+    idleUsd = Math.round(residualQuoteUsd);
+  }
+
+  return {
+    usedBaseUsd,
+    usedQuoteUsd,
+    residualBaseUsd,
+    residualQuoteUsd,
+    idleSymbol,
+    idleUsd,
+  };
+}
+
 export function resolveLiveStepMetrics(
   step: ExecutionStepSpec,
   linkedGenUiNode: WhiteboardNodeItem | null,
@@ -2258,6 +2430,10 @@ export function resolveLiveStepMetrics(
   tokenAmountUnit?: string;
   collateralAmountUsd?: number;
   collateralSymbol?: string;
+  lpBaseUsedUsd?: number;
+  lpQuoteUsedUsd?: number;
+  residualBaseUsd?: number;
+  residualQuoteUsd?: number;
   syncedFromGenUi: boolean;
   active: boolean;
 } {
@@ -2423,6 +2599,48 @@ export function resolveLiveStepMetrics(
       ? conditionPassed
       : conditionPassed && (amountUsd >= 1 || (tokenAmountUi ?? 0) > 0);
 
+  const isLpStep =
+    step.actionKind === "lp-deposit" ||
+    step.protocol === "orca" ||
+    step.protocol === "raydium" ||
+    step.protocol === "meteora";
+  const lpBaseUsedUsd =
+    isLpStep &&
+    typeof scope.lpBaseUsedUsd === "number" &&
+    Number.isFinite(scope.lpBaseUsedUsd) &&
+    scope.lpBaseUsedUsd >= 0
+      ? Math.round(scope.lpBaseUsedUsd * 100) / 100
+      : undefined;
+  const lpQuoteUsedUsd =
+    isLpStep &&
+    typeof scope.lpQuoteUsedUsd === "number" &&
+    Number.isFinite(scope.lpQuoteUsedUsd) &&
+    scope.lpQuoteUsedUsd >= 0
+      ? Math.round(scope.lpQuoteUsedUsd * 100) / 100
+      : undefined;
+  const rawResBase =
+    typeof scope.residualSolUsd0 === "number" && Number.isFinite(scope.residualSolUsd0)
+      ? scope.residualSolUsd0
+      : typeof scope.residualBaseUsd0 === "number" &&
+          Number.isFinite(scope.residualBaseUsd0)
+        ? scope.residualBaseUsd0
+        : undefined;
+  const rawResQuote =
+    typeof scope.residualUsdcUsd0 === "number" && Number.isFinite(scope.residualUsdcUsd0)
+      ? scope.residualUsdcUsd0
+      : typeof scope.residualQuoteUsd0 === "number" &&
+          Number.isFinite(scope.residualQuoteUsd0)
+        ? scope.residualQuoteUsd0
+        : undefined;
+  const residualBaseUsd =
+    isLpStep && rawResBase !== undefined && rawResBase >= 0
+      ? Math.round(rawResBase * 100) / 100
+      : undefined;
+  const residualQuoteUsd =
+    isLpStep && rawResQuote !== undefined && rawResQuote >= 0
+      ? Math.round(rawResQuote * 100) / 100
+      : undefined;
+
   return {
     amountUsd,
     ...(rangePct !== undefined ? { rangePct } : {}),
@@ -2432,6 +2650,10 @@ export function resolveLiveStepMetrics(
     ...(tokenAmountUnit ? { tokenAmountUnit } : {}),
     ...(collateralAmountUsd !== undefined ? { collateralAmountUsd } : {}),
     ...(step.collateralSymbol ? { collateralSymbol: step.collateralSymbol } : {}),
+    ...(lpBaseUsedUsd !== undefined ? { lpBaseUsedUsd } : {}),
+    ...(lpQuoteUsedUsd !== undefined ? { lpQuoteUsedUsd } : {}),
+    ...(residualBaseUsd !== undefined ? { residualBaseUsd } : {}),
+    ...(residualQuoteUsd !== undefined ? { residualQuoteUsd } : {}),
     syncedFromGenUi,
     active,
   };

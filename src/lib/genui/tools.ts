@@ -26,6 +26,7 @@ import {
 } from "@/lib/harness/quant-calculator";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
 import { recordSessionCalculation } from "@/lib/harness/session-store";
+import { setBoundedMap } from "@/lib/rate-limit";
 import {
   KNOWN_SOL_DOMAINS,
   isValidSolanaPubkey,
@@ -41,8 +42,56 @@ import type {
   VolatilityAnalysis,
 } from "./types";
 
-// Module-level pool metadata cache so follow-up turns immediately resolve activePoolAddress
-export const poolMetadataCache = new Map<string, SolanaPool>();
+const POOL_METADATA_CACHE_TTL_MS = 90_000;
+const POOL_METADATA_CACHE_MAX_SIZE = 200;
+
+interface PoolMetadataCacheEntry {
+  data: SolanaPool;
+  expiresAt: number;
+}
+
+const poolMetadataStore = new Map<string, PoolMetadataCacheEntry>();
+
+// Bounded TTL module-level pool metadata cache (90s TTL, max 200 entries) so follow-up
+// turns immediately resolve activePoolAddress without unbounded memory growth.
+export const poolMetadataCache = {
+  get(key: string): SolanaPool | undefined {
+    const entry = poolMetadataStore.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+      poolMetadataStore.delete(key);
+      return undefined;
+    }
+    return entry.data;
+  },
+  set(key: string, data: SolanaPool) {
+    setBoundedMap(
+      poolMetadataStore,
+      key,
+      { data, expiresAt: Date.now() + POOL_METADATA_CACHE_TTL_MS },
+      POOL_METADATA_CACHE_MAX_SIZE
+    );
+    return this;
+  },
+  has(key: string): boolean {
+    return this.get(key) !== undefined;
+  },
+  delete(key: string): boolean {
+    return poolMetadataStore.delete(key);
+  },
+  clear(): void {
+    poolMetadataStore.clear();
+  },
+  get size(): number {
+    const now = Date.now();
+    for (const [k, entry] of poolMetadataStore) {
+      if (entry.expiresAt <= now) {
+        poolMetadataStore.delete(k);
+      }
+    }
+    return poolMetadataStore.size;
+  },
+};
 
 export function cachePools(pools: SolanaPool[]): void {
   for (const p of pools) {
@@ -1168,6 +1217,38 @@ export const AGENT_TOOLS = [
   },
 ];
 
+function clampFiniteToolNum(
+  raw: unknown,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  const n =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string" && raw.trim() !== ""
+        ? Number(raw)
+        : NaN;
+  if (!Number.isFinite(n)) return clamp(fallback, min, max);
+  return clamp(n, min, max);
+}
+
+function clampOptionalToolNum(
+  raw: unknown,
+  min: number,
+  max: number
+): number | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const n =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string" && raw.trim() !== ""
+        ? Number(raw)
+        : NaN;
+  if (!Number.isFinite(n)) return undefined;
+  return clamp(n, min, max);
+}
+
 export async function executeToolCall(
   runner: AgentToolRunner,
   tc: OpenAiToolCall,
@@ -1175,7 +1256,11 @@ export async function executeToolCall(
 ): Promise<Record<string, unknown>> {
   let args: Record<string, unknown> = {};
   try {
-    args = JSON.parse(tc.function.arguments || "{}") as Record<string, unknown>;
+    const parsedArgs: unknown = JSON.parse(tc.function.arguments || "{}");
+    args =
+      parsedArgs && typeof parsedArgs === "object" && !Array.isArray(parsedArgs)
+        ? (parsedArgs as Record<string, unknown>)
+        : {};
   } catch {
     args = {};
   }
@@ -1229,11 +1314,19 @@ export async function executeToolCall(
         }
         return await runner.checkJupiterExecution({
           outputMint,
-          amountUsd: Number(args.amountUsd || context?.defaultCapitalUsd || 2_000),
-          poolReserveUsd: Number(
-            args.poolReserveUsd || runner.evidence.primaryPool?.reserveUsd || 250_000
+          amountUsd: clampFiniteToolNum(
+            args.amountUsd,
+            context?.defaultCapitalUsd ?? 2_000,
+            1,
+            10_000_000
           ),
-          feeBps: args.feeBps !== undefined ? Number(args.feeBps) : undefined,
+          poolReserveUsd: clampFiniteToolNum(
+            args.poolReserveUsd,
+            runner.evidence.primaryPool?.reserveUsd ?? 250_000,
+            0,
+            50_000_000_000
+          ),
+          feeBps: clampOptionalToolNum(args.feeBps, 0, 1_000),
         });
       }
 
@@ -1250,8 +1343,13 @@ export async function executeToolCall(
         }
         return await runner.analyzeOhlcvVolatility90d({
           poolAddress,
-          spotPrice: Number(args.spotPrice || runner.evidence.primaryPool?.priceUsd || 100),
-          capitalUsd: args.capitalUsd !== undefined ? Number(args.capitalUsd) : undefined,
+          spotPrice: clampFiniteToolNum(
+            args.spotPrice,
+            runner.evidence.primaryPool?.priceUsd ?? 100,
+            1e-12,
+            10_000_000
+          ),
+          capitalUsd: clampOptionalToolNum(args.capitalUsd, 1, 100_000_000),
         });
       }
 
@@ -1267,42 +1365,45 @@ export async function executeToolCall(
         const mode: QuantMathMode = validModes.includes(modeRaw as QuantMathMode)
           ? (modeRaw as QuantMathMode)
           : "clmm_lp";
-        const numOpt = (k: string): number | undefined =>
-          typeof args[k] === "number" && Number.isFinite(args[k]) ? (args[k] as number) : undefined;
+        const numOpt = (k: string, min: number, max: number): number | undefined =>
+          clampOptionalToolNum(args[k], min, max);
+        const clampedRangePct = numOpt("rangePct", 1, 95);
         return runner.runQuantMath({
           mode,
-          capitalUsd: numOpt("capitalUsd"),
-          spotPrice: numOpt("spotPrice"),
-          horizonDays: numOpt("horizonDays"),
-          rangeMinPct: numOpt("rangeMinPct"),
-          rangeMaxPct: numOpt("rangeMaxPct"),
-          baseAprPct: numOpt("baseAprPct"),
-          collateralQty: numOpt("collateralQty"),
-          collateralPriceUsd: numOpt("collateralPriceUsd"),
-          debtUsd: numOpt("debtUsd"),
-          liquidationThreshold: numOpt("liquidationThreshold"),
-          borrowAprPct: numOpt("borrowAprPct"),
-          yieldAprPct: numOpt("yieldAprPct"),
-          monthlyWithdrawalUsd: numOpt("monthlyWithdrawalUsd"),
-          monthlyContributionUsd: numOpt("monthlyContributionUsd"),
-          months: numOpt("months"),
-          savingsAprPct: numOpt("savingsAprPct"),
-          spotWeightPct: numOpt("spotWeightPct"),
-          tpPct: numOpt("tpPct"),
-          slPct: numOpt("slPct"),
-          lpAprPct: numOpt("lpAprPct"),
-          rwaWeightPct: numOpt("rwaWeightPct"),
-          goldWeightPct: numOpt("goldWeightPct"),
-          usdcWeightPct: numOpt("usdcWeightPct"),
+          capitalUsd: numOpt("capitalUsd", 1, 100_000_000),
+          spotPrice: numOpt("spotPrice", 1e-12, 10_000_000),
+          horizonDays: numOpt("horizonDays", 1, 3_650),
+          rangeMinPct: numOpt("rangeMinPct", -95, 500) ?? (clampedRangePct !== undefined ? -clampedRangePct : undefined),
+          rangeMaxPct: numOpt("rangeMaxPct", -95, 500) ?? clampedRangePct,
+          baseAprPct: numOpt("baseAprPct", 0, 1_000),
+          collateralQty: numOpt("collateralQty", 0, 1e12),
+          collateralPriceUsd: numOpt("collateralPriceUsd", 1e-12, 10_000_000),
+          debtUsd: numOpt("debtUsd", 0, 100_000_000),
+          liquidationThreshold: numOpt("liquidationThreshold", 0.1, 100),
+          borrowAprPct: numOpt("borrowAprPct", 0, 500),
+          yieldAprPct: numOpt("yieldAprPct", 0, 1_000),
+          monthlyWithdrawalUsd: numOpt("monthlyWithdrawalUsd", 0, 10_000_000),
+          monthlyContributionUsd: numOpt("monthlyContributionUsd", 0, 10_000_000),
+          months: numOpt("months", 1, 120),
+          savingsAprPct: numOpt("savingsAprPct", 0, 100),
+          spotWeightPct: numOpt("spotWeightPct", 0, 100),
+          tpPct: numOpt("tpPct", -95, 10_000),
+          slPct: numOpt("slPct", -99, 100),
+          lpAprPct: numOpt("lpAprPct", 0, 1_000),
+          rwaWeightPct: numOpt("rwaWeightPct", 0, 100),
+          goldWeightPct: numOpt("goldWeightPct", 0, 100),
+          usdcWeightPct: numOpt("usdcWeightPct", 0, 100),
         });
       }
 
       case "scan_multi_pool_strategies": {
         const scan = await runner.scanMultiPoolStrategies({
-          capitalUsd:
-            typeof args.capitalUsd === "number" && Number.isFinite(args.capitalUsd)
-              ? args.capitalUsd
-              : 3_000,
+          capitalUsd: clampFiniteToolNum(
+            args.capitalUsd,
+            context?.defaultCapitalUsd ?? 3_000,
+            1,
+            100_000_000
+          ),
         });
         return {
           scannedCount: scan.scannedCount,

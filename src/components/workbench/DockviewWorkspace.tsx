@@ -37,10 +37,36 @@ import { TerminalHeaderStrip } from "@/components/terminal/TerminalHeaderStrip";
 import { TerminalRightStats } from "@/components/terminal/TerminalRightStats";
 import { TerminalBottomTabs } from "@/components/terminal/TerminalBottomTabs";
 import { PanelRenderer } from "@/panels/PanelRenderer";
-import { GenUiPanel } from "@/panels/genui/GenUiPanel";
 import { NewTabPanel } from "@/panels/new-tab/NewTabPanel";
-import { PortfolioPanel } from "@/panels/portfolio/PortfolioPanel";
 import type { LivePriceTickEvent } from "@/components/terminal/TradingViewChart";
+import {
+  DOCK_LAYOUT_V2_STORAGE_KEY,
+  DOCK_LAYOUT_V3_STORAGE_KEY,
+  LEGACY_DOCK_LAYOUT_V2_KEY,
+} from "@/lib/storage-keys";
+
+export { DOCK_LAYOUT_V2_STORAGE_KEY, DOCK_LAYOUT_V3_STORAGE_KEY };
+
+function PanelChunkSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading panel"
+      className="flex h-full w-full flex-col gap-3 bg-surface-1 p-4"
+    >
+      <div className="flex items-center justify-between gap-3 border-b border-border pb-3">
+        <div className="h-4 w-40 animate-pulse rounded bg-surface-2" />
+        <div className="h-6 w-20 animate-pulse rounded bg-surface-2" />
+      </div>
+      <div className="grid grid-cols-3 gap-2.5">
+        <div className="h-16 animate-pulse rounded-[var(--radius-panel)] border border-border bg-surface-2/70" />
+        <div className="h-16 animate-pulse rounded-[var(--radius-panel)] border border-border bg-surface-2/70" />
+        <div className="h-16 animate-pulse rounded-[var(--radius-panel)] border border-border bg-surface-2/70" />
+      </div>
+      <div className="min-h-[120px] flex-1 animate-pulse rounded-[var(--radius-panel)] border border-border bg-surface-2/50" />
+    </div>
+  );
+}
 
 const TradingViewChart = dynamic(
   () => import("@/components/terminal/TradingViewChart"),
@@ -54,10 +80,21 @@ const TradingViewChart = dynamic(
   }
 );
 
-export const DOCK_LAYOUT_V3_STORAGE_KEY = "daneon_dock_layout_v3";
-// Alias kept for backwards-compatible reset callers so resetting wipes v3 cleanly
-export const DOCK_LAYOUT_V2_STORAGE_KEY = DOCK_LAYOUT_V3_STORAGE_KEY;
-const LEGACY_DOCK_LAYOUT_V2_KEY = "daneon_dock_layout_v2";
+const GenUiPanel = dynamic(
+  () => import("@/panels/genui/GenUiPanel").then((m) => m.GenUiPanel),
+  {
+    ssr: false,
+    loading: () => <PanelChunkSkeleton />,
+  }
+);
+
+const PortfolioPanel = dynamic(
+  () => import("@/panels/portfolio/PortfolioPanel").then((m) => m.PortfolioPanel),
+  {
+    ssr: false,
+    loading: () => <PanelChunkSkeleton />,
+  }
+);
 
 const CORE_STATS_ID = "dock_stats";
 const CORE_TRADES_ID = "dock_trades";

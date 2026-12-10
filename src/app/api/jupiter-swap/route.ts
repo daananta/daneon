@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { getCoinGeckoApiConfig } from "@/lib/coingecko";
+import {
+  checkRateLimit,
+  getClientIp,
+  readJsonBodyWithLimit,
+  setBoundedMap,
+} from "@/lib/rate-limit";
 import {
   SOL_MINT,
   USDC_MINT,
@@ -17,6 +23,14 @@ const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
 const REQUEST_TIMEOUT_MS = 8_000;
+const TOKEN_SYMBOL_TIMEOUT_MS = 2_500;
+const TOKEN_SYMBOL_CACHE_TTL_MS = 5 * 60_000;
+const MAX_SWAP_BODY_BYTES = 32_768;
+
+const tokenSymbolCache = new Map<
+  string,
+  { symbol: string | null; expiresAt: number }
+>();
 
 const JupiterSwapRequestSchema = z.object({
   inputMint: z.string().trim().refine(isValidSolanaPubkey, "Invalid inputMint"),
@@ -65,10 +79,11 @@ interface RawJupiterSwapResponse {
 
 async function fetchWithTimeout(
   url: string,
-  init: RequestInit
+  init: RequestInit,
+  timeoutMs = REQUEST_TIMEOUT_MS
 ): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
       ...init,
@@ -78,6 +93,88 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+function sanitizeSwapErrorMessage(raw: unknown, fallback: string): string {
+  const msg =
+    raw instanceof Error
+      ? raw.message
+      : typeof raw === "string"
+        ? raw
+        : "";
+  if (!msg) return fallback;
+  const firstLine = msg.split(/\r?\n/)[0]?.trim() ?? "";
+  if (!firstLine) return fallback;
+  if (/this operation was aborted|the operation was aborted|aborterror|timeout(?:error)?|timed?\s*out/i.test(firstLine)) {
+    return "Jupiter swap request timed out";
+  }
+  const scrubbed = firstLine
+    .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+      try {
+        return new URL(match).hostname;
+      } catch {
+        return "[upstream]";
+      }
+    })
+    .replace(/wss?:\/\/[^\s"'<>]+/gi, "[ws-upstream]")
+    .replace(
+      /(api[-_]?key|token|secret|auth|password)\s*[=:]\s*[^\s&;,]+/gi,
+      "$1=[redacted]"
+    )
+    .trim();
+  if (!scrubbed) return fallback;
+  return scrubbed.length > 200 ? `${scrubbed.slice(0, 197)}...` : scrubbed;
+}
+
+async function resolveOnChainTokenSymbol(mint: string): Promise<string | null> {
+  const cached = tokenSymbolCache.get(mint);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.symbol;
+  }
+
+  const cgCfg = getCoinGeckoApiConfig();
+  const path = `/networks/solana/tokens/${encodeURIComponent(mint)}/info`;
+  const endpoints: Array<{ url: string; headers: Record<string, string> }> = [];
+  if (cgCfg.tierMode === "pro") {
+    endpoints.push({
+      url: `${cgCfg.onchainBaseUrl}${path}`,
+      headers: cgCfg.onchainHeaders,
+    });
+  }
+  endpoints.push({
+    url: `https://api.geckoterminal.com/api/v2${path}`,
+    headers: { Accept: "application/json;version=20230302" },
+  });
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetchWithTimeout(
+        endpoint.url,
+        { method: "GET", headers: endpoint.headers },
+        TOKEN_SYMBOL_TIMEOUT_MS
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        data?: { attributes?: { symbol?: string | null } };
+      };
+      const rawSym = json?.data?.attributes?.symbol;
+      const cleanSym =
+        typeof rawSym === "string" && rawSym.trim().length > 0
+          ? rawSym.trim().slice(0, 32)
+          : null;
+      setBoundedMap(
+        tokenSymbolCache,
+        mint,
+        { symbol: cleanSym, expiresAt: Date.now() + TOKEN_SYMBOL_CACHE_TTL_MS },
+        200
+      );
+      return cleanSym;
+    } catch {
+      // Try next endpoint cleanly
+    }
+  }
+
+  return null;
 }
 
 export async function POST(request: NextRequest) {
@@ -99,15 +196,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
+  const bodyRes = await readJsonBodyWithLimit(request, MAX_SWAP_BODY_BYTES);
+  if (!bodyRes.ok) {
     return NextResponse.json(
-      { error: "Invalid JSON request body" },
-      { status: 400 }
+      { error: bodyRes.error },
+      { status: bodyRes.status, headers: NO_STORE_HEADERS }
     );
   }
+  const rawBody = bodyRes.data;
 
   const parsed = JupiterSwapRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
@@ -116,7 +212,7 @@ export async function POST(request: NextRequest) {
         error: "Invalid Jupiter swap parameters",
         details: parsed.error.issues.map((i) => i.message),
       },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -135,11 +231,12 @@ export async function POST(request: NextRequest) {
   if (inputMint === outputMint) {
     return NextResponse.json(
       { error: "inputMint and outputMint must differ" },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
-  // Server-side Pre-Swap Danger Gate for impersonator / homograph tokens unless explicitly confirmed
+  // Server-side Pre-Swap Danger Gate for client-supplied impersonator / homograph symbols
+  // (runs before network calls; server-resolved on-chain symbol is also verified in step 1b)
   if (outputSymbol && !riskOverrideConfirmed) {
     const imp = detectTokenImpersonation(outputSymbol, outputMint);
     if (imp.isHomograph || imp.isFakeCanonical) {
@@ -150,7 +247,7 @@ export async function POST(request: NextRequest) {
             `Blocked high-risk token impersonating ${imp.normalizedSymbol}. Pass riskOverrideConfirmed: true to override.`,
           code: "DANGER_RISK_CONFIRM_REQUIRED",
         },
-        { status: 403 }
+        { status: 403, headers: NO_STORE_HEADERS }
       );
     }
   }
@@ -159,11 +256,14 @@ export async function POST(request: NextRequest) {
     if (BigInt(amountRaw) <= BigInt(0)) {
       return NextResponse.json(
         { error: "amountRaw must be greater than zero" },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
   } catch {
-    return NextResponse.json({ error: "Invalid amountRaw" }, { status: 400 });
+    return NextResponse.json(
+      { error: "Invalid amountRaw" },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   try {
@@ -196,33 +296,72 @@ export async function POST(request: NextRequest) {
     const isSafeExitTarget = outputMint === USDC_MINT || outputMint === SOL_MINT;
     if (!riskOverrideConfirmed && !isSafeExitTarget) {
       const impactPct = normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct);
-      const onChain = await fetchSolanaMintOnChainIntel(outputMint).catch(() => null);
+      const [onChain, resolvedSymbol] = await Promise.all([
+        fetchSolanaMintOnChainIntel(outputMint).catch(() => null),
+        resolveOnChainTokenSymbol(outputMint).catch(() => null),
+      ]);
+
+      // Fail closed when on-chain RPC safety verification is unavailable
+      if (!onChain || !onChain.ok) {
+        return NextResponse.json(
+          {
+            error:
+              "On-chain safety verification unavailable — retry or pass riskOverrideConfirmed=true if manually verified",
+            code: "SAFETY_GATE_UNAVAILABLE",
+          },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
+
+      // Check token impersonation against BOTH client outputSymbol and server-resolved token symbol
+      const symbolsToVerify = Array.from(
+        new Set(
+          [outputSymbol, resolvedSymbol].filter(
+            (s): s is string => typeof s === "string" && s.trim().length > 0
+          )
+        )
+      );
+      for (const candidateSymbol of symbolsToVerify) {
+        const imp = detectTokenImpersonation(candidateSymbol, outputMint);
+        if (imp.isHomograph || imp.isFakeCanonical) {
+          return NextResponse.json(
+            {
+              error:
+                imp.reasonEn ||
+                `Blocked high-risk token impersonating ${imp.normalizedSymbol}. Pass riskOverrideConfirmed: true to override.`,
+              code: "DANGER_RISK_CONFIRM_REQUIRED",
+            },
+            { status: 403, headers: NO_STORE_HEADERS }
+          );
+        }
+      }
+
       const verdict = evaluatePreTradeVerdict({
         baseMint: outputMint,
-        baseSymbol: outputSymbol,
-        mintAuthorityActive: onChain?.ok ? Boolean(onChain.mintAuthority) : null,
-        freezeAuthorityActive: onChain?.ok ? Boolean(onChain.freezeAuthority) : null,
-        isToken2022: onChain?.tokenProgram === "token-2022",
+        baseSymbol: resolvedSymbol || outputSymbol,
+        mintAuthorityActive: Boolean(onChain.mintAuthority),
+        freezeAuthorityActive: Boolean(onChain.freezeAuthority),
+        isToken2022: onChain.tokenProgram === "token-2022",
         hasPermanentDelegate: Boolean(
-          onChain?.extensions.permanentDelegate ?? onChain?.permanentDelegate
+          onChain.extensions.permanentDelegate ?? onChain.permanentDelegate
         ),
         transferFeeBps:
-          onChain?.transferFeeBps ??
-          onChain?.transferFeeBasisPoints ??
-          onChain?.extensions.transferFeeConfig?.transferFeeBasisPoints ??
+          onChain.transferFeeBps ??
+          onChain.transferFeeBasisPoints ??
+          onChain.extensions.transferFeeConfig?.transferFeeBasisPoints ??
           0,
-        hasTransferHook: Boolean(onChain?.extensions.transferHook?.programId),
+        hasTransferHook: Boolean(onChain.extensions.transferHook?.programId),
         hasTransferHookAuthority: Boolean(
-          !onChain?.extensions.transferHook?.programId &&
-            onChain?.extensions.transferHook?.authority
+          !onChain.extensions.transferHook?.programId &&
+            onChain.extensions.transferHook?.authority
         ),
-        isPaused: Boolean(onChain?.extensions.pausableConfig?.paused),
+        isPaused: Boolean(onChain.extensions.pausableConfig?.paused),
         defaultAccountStateFrozen:
-          onChain?.extensions.defaultAccountState?.toLowerCase() === "frozen",
+          onChain.extensions.defaultAccountState?.toLowerCase() === "frozen",
         hasMintCloseAuthority: Boolean(
-          onChain?.extensions.mintCloseAuthority ?? onChain?.mintCloseAuthority
+          onChain.extensions.mintCloseAuthority ?? onChain.mintCloseAuthority
         ),
-        top10Pct: onChain?.top10SupplyPct ?? null,
+        top10Pct: onChain.top10SupplyPct ?? null,
         jupiterImpactPct: impactPct,
       });
       if (impactPct >= 10 || verdict.level === "danger") {
@@ -240,7 +379,7 @@ export async function POST(request: NextRequest) {
             priceImpactPct: impactPct,
             verdict,
           },
-          { status: 422 }
+          { status: 422, headers: NO_STORE_HEADERS }
         );
       }
     }
@@ -308,25 +447,28 @@ export async function POST(request: NextRequest) {
       )
     );
 
-    return NextResponse.json({
-      swapTransaction: swapJson.swapTransaction,
-      lastValidBlockHeight:
-        typeof swapJson.lastValidBlockHeight === "number"
-          ? swapJson.lastValidBlockHeight
-          : null,
-      outAmount: String(quoteJson.outAmount),
-      priceImpactPct: normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct),
-      routeLabels,
-    });
+    return NextResponse.json(
+      {
+        swapTransaction: swapJson.swapTransaction,
+        lastValidBlockHeight:
+          typeof swapJson.lastValidBlockHeight === "number"
+            ? swapJson.lastValidBlockHeight
+            : null,
+        outAmount: String(quoteJson.outAmount),
+        priceImpactPct: normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct),
+        routeLabels,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     return NextResponse.json(
       {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Jupiter swap builder request failed",
+        error: sanitizeSwapErrorMessage(
+          err,
+          "Jupiter swap builder request failed"
+        ),
       },
-      { status: 502 }
+      { status: 502, headers: NO_STORE_HEADERS }
     );
   }
 }

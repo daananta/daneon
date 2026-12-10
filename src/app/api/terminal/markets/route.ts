@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchSolanaPools, getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import type { TerminalMarketCoin } from "@/terminal/types";
 
@@ -288,6 +289,25 @@ function pickBestPoolForSymbol(
 const MARKETS_CACHE_CONTROL = "public, s-maxage=20, stale-while-revalidate=40";
 
 export async function GET(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`terminal-markets:${clientIp}`, {
+    limit: 120,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many market screener requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rl.retryAfterSec),
+          "X-RateLimit-Remaining": "0",
+        },
+      }
+    );
+  }
+
   const resolveSymbol = request.nextUrl.searchParams.get("resolveSymbol")?.trim() || "";
 
   // Mode A: Resolve a CoinGecko screener coin symbol into its highest-liquidity Solana DEX pool

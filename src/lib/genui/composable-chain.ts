@@ -7,6 +7,7 @@ import {
   type GenUiWidgetSpec,
 } from "@/lib/genui-engine";
 import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
+import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
 import type { SolanaPool } from "@/lib/types";
 import {
@@ -170,6 +171,30 @@ export function buildComposableDeFiChainSpec(
     intentCtx.secondarySymbols.some((s) => s.toUpperCase() === "PAXG") ||
     intentCtx.primarySymbol?.toUpperCase() === "PAXG";
 
+  // Detect hybrid split-principal chains (e.g. 60% staked on Jito -> Kamino collateral, 40% kept in direct Raydium LP)
+  const stakeAllocationLeg = params.allocationLegs.find((leg) => leg.kind === "stake");
+  const lpAllocationLeg = params.allocationLegs.find((leg) => leg.kind === "lp");
+  const rawStakeSharePct =
+    params.staking?.fractionPct ??
+    stakeAllocationLeg?.weightPct ??
+    (params.allocationLegs.length >= 2 &&
+    lpAllocationLeg &&
+    lpAllocationLeg.weightPct > 0 &&
+    lpAllocationLeg.weightPct < 100
+      ? 100 - lpAllocationLeg.weightPct
+      : undefined);
+  const isSplitPrincipal =
+    hasStake &&
+    hasBorrow &&
+    hasLp &&
+    rawStakeSharePct !== undefined &&
+    Number.isFinite(rawStakeSharePct) &&
+    rawStakeSharePct > 0 &&
+    rawStakeSharePct < 100;
+  const stakeShareDefault = isSplitPrincipal
+    ? clamp(Math.round(rawStakeSharePct!), 10, 95)
+    : 100;
+
   // Determine protocols & asset symbols
   const principal = params.capital.principal;
   const rawBaseSym =
@@ -240,11 +265,12 @@ export function buildComposableDeFiChainSpec(
     Math.round(clamp(params.staking?.aprPct ?? 7, 0.5, 20) * 2) / 2;
   const stakeApyMax = Math.max(20, Math.ceil(stakeApyDefault * 2));
 
+  const collateralBaseUsdForLtv = qtyDefault * (stakeShareDefault / 100) * spotRef;
   const inferredLtvFromExplicitBorrow =
     params.lending?.ltvPct === undefined &&
     params.lending?.explicitBorrowUsd &&
-    qtyDefault * spotRef > 0
-      ? clamp((params.lending.explicitBorrowUsd / (qtyDefault * spotRef)) * 100, 5, 80)
+    collateralBaseUsdForLtv > 0
+      ? clamp((params.lending.explicitBorrowUsd / collateralBaseUsdForLtv) * 100, 5, 80)
       : undefined;
   const ltvDefault = clamp(
     Math.round(params.lending?.ltvPct ?? inferredLtvFromExplicitBorrow ?? 40),
@@ -274,13 +300,19 @@ export function buildComposableDeFiChainSpec(
     Boolean(params.lpRange && !params.lpRange.symmetric) ||
     lowerRangeDefault !== upperRangeDefault;
 
-  // Use explicit fixed swapPct slider when user specified one (or symmetric range);
-  // for asymmetric ranges without an explicit swap %, auto-pair at exact V3 wBase for 100% capital efficiency!
+  // Use explicit fixed swapPct slider when user specified one (or symmetric 100%-staked range);
+  // for hybrid split-principal or asymmetric ranges without an explicit swap %, auto-pair at exact V3 wBase for 100% capital efficiency!
+  // For symmetric 100%-staked chains without an explicit swap %, default to optimal V3 base weight (minimizing idle borrow).
   const hasExplicitSwapPct = params.lp?.borrowSwapToBasePct !== undefined;
   const useExplicitSwapSlider =
-    hasLp && hasBorrow && (hasExplicitSwapPct || !isAsymmetricRange);
+    !isSplitPrincipal && hasLp && hasBorrow && (hasExplicitSwapPct || !isAsymmetricRange);
+  const optimalV3BasePct = clamp(
+    Math.round(computeClmmBaseWeight(lowerRangeDefault, upperRangeDefault) * 100),
+    5,
+    95,
+  );
   const swapPctDefault = clamp(
-    Math.round(params.lp?.borrowSwapToBasePct ?? 50),
+    Math.round(params.lp?.borrowSwapToBasePct ?? optimalV3BasePct),
     0,
     100,
   );
@@ -319,6 +351,7 @@ export function buildComposableDeFiChainSpec(
   // Guarantee total slider count <= 12 (GenUiAppSpecSchema cap) across every chain topology
   const coreInputCount =
     3 +
+    (isSplitPrincipal ? 1 : 0) +
     (hasStake ? 1 : 0) +
     (hasBorrow ? 2 : 0) +
     (hasLstDepeg ? 1 : 0) +
@@ -361,6 +394,22 @@ export function buildComposableDeFiChainSpec(
       defaultValue: qtyDefault,
       unit: baseSym,
     },
+    ...(isSplitPrincipal
+      ? [
+          {
+            key: "stakeSharePct",
+            label: isVi
+              ? `Tỷ trọng Stake ${stakeName} (%)`
+              : `${stakeName} Staked Collateral (%)`,
+            kind: "slider" as const,
+            min: 10,
+            max: 100,
+            step: 1,
+            defaultValue: stakeShareDefault,
+            unit: "%",
+          },
+        ]
+      : []),
   ];
 
   if (hasStake) {
@@ -540,8 +589,20 @@ export function buildComposableDeFiChainSpec(
   );
 
   // ── 2. Exact Closed-Form AST Formulas (Zero-Leakage Isolated Collateral + V3 CLMM) ──
+  const totalPrincipalVar = isSplitPrincipal ? "initialEquityUsd" : "initialCollateralUsd";
+  const collateralBaseVar = isSplitPrincipal ? "stakedCollateralUsd" : "initialCollateralUsd";
+  const collateralQtyVar = isSplitPrincipal ? "stakedSolQty" : "solQty";
+
   const computed: GenUiComputedVar[] = [
-    { key: "initialCollateralUsd", formula: "solQty * spotPrice" },
+    ...(isSplitPrincipal
+      ? [
+          { key: "initialEquityUsd", formula: "solQty * spotPrice" },
+          { key: "stakedSolQty", formula: "solQty * (stakeSharePct / 100)" },
+          { key: "directSolQty", formula: "solQty * (max(100 - stakeSharePct, 0) / 100)" },
+          { key: "stakedCollateralUsd", formula: "stakedSolQty * spotPrice" },
+          { key: "directSolUsd0", formula: "directSolQty * spotPrice" },
+        ]
+      : [{ key: "initialCollateralUsd", formula: "solQty * spotPrice" }]),
     { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
     {
       key: "jitoGrowth",
@@ -555,20 +616,20 @@ export function buildComposableDeFiChainSpec(
     {
       key: "collateralValUsd",
       formula: hasLstDepeg
-        ? "solQty * jitoGrowth * simPrice * lstPegFactor"
-        : "solQty * jitoGrowth * simPrice",
+        ? `${collateralQtyVar} * jitoGrowth * simPrice * lstPegFactor`
+        : `${collateralQtyVar} * jitoGrowth * simPrice`,
     },
     {
       key: "stakingYieldUsd",
       formula: hasLstDepeg
-        ? "solQty * (jitoGrowth - 1) * simPrice * lstPegFactor"
-        : "solQty * (jitoGrowth - 1) * simPrice",
+        ? `${collateralQtyVar} * (jitoGrowth - 1) * simPrice * lstPegFactor`
+        : `${collateralQtyVar} * (jitoGrowth - 1) * simPrice`,
     },
   ];
 
   if (hasBorrow) {
     computed.push(
-      { key: "borrowUsd", formula: "initialCollateralUsd * (ltvPct / 100)" },
+      { key: "borrowUsd", formula: `${collateralBaseVar} * (ltvPct / 100)` },
       {
         key: "borrowCostUsd",
         formula: "borrowUsd * (borrowAprPct / 100) * (holdDays / 365)",
@@ -585,8 +646,8 @@ export function buildComposableDeFiChainSpec(
       {
         key: "liquidationPrice",
         formula: hasLstDepeg
-          ? `if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(solQty * jitoGrowth * lstPegFactor * (${liqThresholdExpr} / 100), 0.000001)), 0)`
-          : `if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(solQty * jitoGrowth * (${liqThresholdExpr} / 100), 0.000001)), 0)`,
+          ? `if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(${collateralQtyVar} * jitoGrowth * lstPegFactor * (${liqThresholdExpr} / 100), 0.000001)), 0)`
+          : `if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(${collateralQtyVar} * jitoGrowth * (${liqThresholdExpr} / 100), 0.000001)), 0)`,
       },
       {
         key: "dropBufferPct",
@@ -598,10 +659,14 @@ export function buildComposableDeFiChainSpec(
         formula:
           "if(healthFactor < 1, min(collateralValUsd, totalDebtUsd * 0.05), 0)",
       },
-      {
-        key: "unencumberedCollateralUsd",
-        formula: "max(initialCollateralUsd - borrowUsd, 0)",
-      },
+      ...(isSplitPrincipal
+        ? []
+        : [
+            {
+              key: "unencumberedCollateralUsd",
+              formula: `max(${collateralBaseVar} - borrowUsd, 0)`,
+            },
+          ]),
       {
         key: "kaminoNetEquityUsd",
         formula: "max(collateralValUsd - totalDebtUsd - liqPenaltyUsd, 0)",
@@ -621,7 +686,7 @@ export function buildComposableDeFiChainSpec(
     );
   }
 
-  const activePoolFundingExpr = hasBorrow ? "borrowUsd" : "initialCollateralUsd";
+  const activePoolFundingExpr = hasBorrow ? "borrowUsd" : collateralBaseVar;
 
   if (hasPaxgShield) {
     computed.push(
@@ -637,14 +702,21 @@ export function buildComposableDeFiChainSpec(
       // Computed independently from paxgPct (no dependency on paxgCapUsd) so breakdown stays pure
       {
         key: "lpBudgetUsd",
-        formula: `${activePoolFundingExpr} * (max(100 - paxgPct, 0) / 100)`,
+        formula: isSplitPrincipal
+          ? `directSolUsd0 + ${activePoolFundingExpr} * (max(100 - paxgPct, 0) / 100)`
+          : `${activePoolFundingExpr} * (max(100 - paxgPct, 0) / 100)`,
       },
     );
   } else {
     computed.push(
       { key: "paxgCapUsd", formula: "0" },
       { key: "paxgValUsd", formula: "0" },
-      { key: "lpBudgetUsd", formula: activePoolFundingExpr },
+      {
+        key: "lpBudgetUsd",
+        formula: isSplitPrincipal
+          ? `directSolUsd0 + ${activePoolFundingExpr}`
+          : activePoolFundingExpr,
+      },
     );
   }
 
@@ -669,44 +741,64 @@ export function buildComposableDeFiChainSpec(
         formula: "clamp(safeDiv(spotPrice * unitBase0, unitVal0), 0.05, 0.95)",
       },
       { key: "wQuote", formula: "max(1 - wBase, 0.05)" },
-      {
-        key: "swapToBaseUsd",
-        formula: useExplicitSwapSlider
-          ? "lpBudgetUsd * (swapPct / 100)"
-          : "lpBudgetUsd * wBase",
-      },
-      {
-        key: "usdcKeptUsd",
-        formula: "max(lpBudgetUsd - swapToBaseUsd, 0)",
-      },
-      {
-        key: "lpPrincipalUsd",
-        formula: useExplicitSwapSlider
-          ? "min(safeDiv(swapToBaseUsd, wBase), safeDiv(usdcKeptUsd, wQuote))"
-          : "lpBudgetUsd",
-      },
-      { key: "lpBaseUsedUsd", formula: "lpPrincipalUsd * wBase" },
-      { key: "lpQuoteUsedUsd", formula: "lpPrincipalUsd * wQuote" },
-      {
-        key: "residualSolUsd0",
-        formula: "max(swapToBaseUsd - lpBaseUsedUsd, 0)",
-      },
-      {
-        key: "residualUsdcUsd0",
-        formula: "max(usdcKeptUsd - lpQuoteUsedUsd, 0)",
-      },
-      {
-        key: "residualIdleUsd0",
-        formula: "max(lpBudgetUsd - lpPrincipalUsd, 0)",
-      },
-      ...(hasBorrow
+      ...(isSplitPrincipal
         ? [
+            { key: "targetLpBaseUsd", formula: "lpBudgetUsd * wBase" },
             {
-              key: "idleBorrowPct",
-              formula: "if(borrowUsd > 0.01, pct(residualIdleUsd0, borrowUsd), 0)",
+              key: "swapSolToUsdcUsd",
+              formula: "max(directSolUsd0 - targetLpBaseUsd, 0)",
             },
+            {
+              key: "swapUsdcToSolUsd",
+              formula: "max(targetLpBaseUsd - directSolUsd0, 0)",
+            },
+            {
+              key: "swapToBaseUsd",
+              formula: "abs(targetLpBaseUsd - directSolUsd0)",
+            },
+            { key: "lpPrincipalUsd", formula: "lpBudgetUsd" },
+            { key: "idleBorrowPct", formula: "0" },
           ]
-        : []),
+        : [
+            {
+              key: "swapToBaseUsd",
+              formula: useExplicitSwapSlider
+                ? "lpBudgetUsd * (swapPct / 100)"
+                : "lpBudgetUsd * wBase",
+            },
+            {
+              key: "usdcKeptUsd",
+              formula: "max(lpBudgetUsd - swapToBaseUsd, 0)",
+            },
+            {
+              key: "lpPrincipalUsd",
+              formula: useExplicitSwapSlider
+                ? "min(safeDiv(swapToBaseUsd, wBase), safeDiv(usdcKeptUsd, wQuote))"
+                : "lpBudgetUsd",
+            },
+            { key: "lpBaseUsedUsd", formula: "lpPrincipalUsd * wBase" },
+            { key: "lpQuoteUsedUsd", formula: "lpPrincipalUsd * wQuote" },
+            {
+              key: "residualSolUsd0",
+              formula: "max(swapToBaseUsd - lpBaseUsedUsd, 0)",
+            },
+            {
+              key: "residualUsdcUsd0",
+              formula: "max(usdcKeptUsd - lpQuoteUsedUsd, 0)",
+            },
+            {
+              key: "residualIdleUsd0",
+              formula: "max(lpBudgetUsd - lpPrincipalUsd, 0)",
+            },
+            ...(hasBorrow
+              ? [
+                  {
+                    key: "idleBorrowPct",
+                    formula: "if(borrowUsd > 0.01, pct(residualIdleUsd0, borrowUsd), 0)",
+                  },
+                ]
+              : []),
+          ]),
       { key: "liqL", formula: "safeDiv(lpPrincipalUsd, unitVal0)" },
       { key: "x0", formula: "liqL * unitBase0" },
       { key: "y0", formula: "liqL * unitQuote0" },
@@ -744,15 +836,24 @@ export function buildComposableDeFiChainSpec(
         formula:
           "if(simPrice <= pa || simPrice >= pb, 0, lpPrincipalUsd * (effAprPct / 100) * (holdDays / 365) * (timeInRangePct / 100))",
       },
-      {
-        key: "residualValUsd",
-        formula:
-          "residualSolUsd0 * safeDiv(simPrice, max(spotPrice, 0.000001)) + residualUsdcUsd0",
-      },
-      {
-        key: "lpNetValUsd",
-        formula: "lpPosUsd + residualValUsd + lpFeesUsd",
-      },
+      ...(isSplitPrincipal
+        ? [
+            {
+              key: "lpNetValUsd",
+              formula: "lpPosUsd + lpFeesUsd",
+            },
+          ]
+        : [
+            {
+              key: "residualValUsd",
+              formula:
+                "residualSolUsd0 * safeDiv(simPrice, max(spotPrice, 0.000001)) + residualUsdcUsd0",
+            },
+            {
+              key: "lpNetValUsd",
+              formula: "lpPosUsd + residualValUsd + lpFeesUsd",
+            },
+          ]),
     );
   } else {
     computed.push(
@@ -786,15 +887,15 @@ export function buildComposableDeFiChainSpec(
       key: "totalEquityUsd",
       formula: `max((${grossEquityExpr}) - txFrictionUsd, 0)`,
     },
-    { key: "netPnlUsd", formula: "totalEquityUsd - initialCollateralUsd" },
+    { key: "netPnlUsd", formula: `totalEquityUsd - ${totalPrincipalVar}` },
     {
       key: "netRoeAprPct",
       formula:
-        "safeDiv(netPnlUsd, max(initialCollateralUsd, 1)) * safeDiv(365, max(holdDays, 1)) * 100",
+        `safeDiv(netPnlUsd, max(${totalPrincipalVar}, 1)) * safeDiv(365, max(holdDays, 1)) * 100`,
     },
     {
       key: "holdBasePnlUsd",
-      formula: "solQty * simPrice - initialCollateralUsd",
+      formula: `solQty * simPrice - ${totalPrincipalVar}`,
     },
     { key: "vsHoldSolUsd", formula: "netPnlUsd - holdBasePnlUsd" },
   );
@@ -986,6 +1087,31 @@ export function buildComposableDeFiChainSpec(
         },
       ],
     });
+  } else if (isSplitPrincipal && hasBorrow && hasLp) {
+    widgets.push({
+      type: "breakdown",
+      title: isVi
+        ? `Phân bổ ${baseSym} gốc (Stake & LP trực tiếp)`
+        : `${baseSym} Principal Split (Staked vs Direct LP)`,
+      items: [
+        {
+          label: isVi
+            ? `Stake ${stakeName} → ${lendName}`
+            : `${stakeName} Stake → ${lendName}`,
+          formula: "stakedCollateralUsd",
+          format: "usd",
+          color: "sky",
+        },
+        {
+          label: isVi
+            ? `${baseSym} trực tiếp vào LP ${lpDexName}`
+            : `Direct ${baseSym} to ${lpDexName} LP`,
+          formula: "directSolUsd0",
+          format: "usd",
+          color: "emerald",
+        },
+      ],
+    });
   } else if (hasBorrow && hasLp) {
     widgets.push({
       type: "breakdown",
@@ -1119,12 +1245,12 @@ export function buildComposableDeFiChainSpec(
         : `Stake ${baseSym} → ${lstSym} on ${stakeName}`,
       inputSymbol: baseSym,
       outputSymbol: lstSym,
-      amountFormula: stakeUsesNonPaxgLeg ? "lpBudgetUsd" : "initialCollateralUsd",
+      amountFormula: stakeUsesNonPaxgLeg ? "lpBudgetUsd" : collateralBaseVar,
       tokenAmountFormula: stakeUsesNonPaxgLeg
         ? "solQty * (max(100 - paxgPct, 0) / 100)"
-        : "solQty",
+        : collateralQtyVar,
       tokenAmountUnit: baseSym,
-      conditionFormula: stakeUsesNonPaxgLeg ? "lpBudgetUsd >= 1" : "initialCollateralUsd >= 1",
+      conditionFormula: stakeUsesNonPaxgLeg ? "lpBudgetUsd >= 1" : `${collateralBaseVar} >= 1`,
     });
     prevStepId = "step_stake";
   }
@@ -1145,11 +1271,11 @@ export function buildComposableDeFiChainSpec(
       inputSymbol: collateralSym,
       outputSymbol: borrowSym,
       amountFormula: "borrowUsd",
-      collateralAmountFormula: "initialCollateralUsd",
+      collateralAmountFormula: collateralBaseVar,
       collateralSymbol: collateralSym,
       // Never assume 1 SOL === 1 jitoSOL (1 jitoSOL ≈ 1.31 SOL); only emit tokenAmountFormula when collateral is 1:1 base asset
       ...(!hasStake
-        ? { tokenAmountFormula: "solQty", tokenAmountUnit: collateralSym }
+        ? { tokenAmountFormula: collateralQtyVar, tokenAmountUnit: collateralSym }
         : {}),
       conditionFormula: "borrowUsd >= 1",
     });
@@ -1179,46 +1305,100 @@ export function buildComposableDeFiChainSpec(
       params.protocolSteps.some((s) => s.action === "swap" || s.protocol === "jupiter"));
 
   if (wantsSwapStep) {
-    executionSteps.push({
-      id: "step_swap",
-      protocol: "jupiter",
-      action: "swap",
-      fundingSource: "lp-prep",
-      ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
-      feedsLpStepId: "step_lp",
-      title: isVi
-        ? `Đổi ${borrowSym} sang ${baseSym} qua Jupiter`
-        : `Swap ${borrowSym} to ${baseSym} via Jupiter`,
-      subtitle: isVi
-        ? `Đổi ${borrowSym} → ${baseSym} qua Jupiter`
-        : `Swap ${borrowSym} → ${baseSym} via Jupiter`,
-      inputSymbol: borrowSym,
-      outputSymbol: baseSym,
-      amountFormula: "swapToBaseUsd",
-      conditionFormula: "swapToBaseUsd >= 1",
-    });
-    prevStepId = "step_swap";
+    if (isSplitPrincipal) {
+      executionSteps.push(
+        {
+          id: "step_rebalance_sell",
+          protocol: "jupiter",
+          action: "swap",
+          fundingSource: "lp-prep",
+          ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
+          title: isVi
+            ? `Cân bằng ${baseSym} → ${quoteSym} qua Jupiter`
+            : `Rebalance ${baseSym} → ${quoteSym} via Jupiter`,
+          subtitle: isVi
+            ? `Đổi phần ${baseSym} dư sang ${quoteSym} khớp tỷ lệ V3`
+            : `Swap excess ${baseSym} to ${quoteSym} for exact V3 ratio`,
+          inputSymbol: baseSym,
+          outputSymbol: quoteSym,
+          amountFormula: "swapSolToUsdcUsd",
+          tokenAmountFormula: "safeDiv(swapSolToUsdcUsd, max(spotPrice, 0.000001))",
+          tokenAmountUnit: baseSym,
+          conditionFormula: "swapSolToUsdcUsd >= 1",
+        },
+        {
+          id: "step_rebalance_buy",
+          protocol: "jupiter",
+          action: "swap",
+          fundingSource: "lp-prep",
+          ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
+          title: isVi
+            ? `Cân bằng ${quoteSym} → ${baseSym} qua Jupiter`
+            : `Rebalance ${quoteSym} → ${baseSym} via Jupiter`,
+          subtitle: isVi
+            ? `Đổi phần ${quoteSym} vay sang ${baseSym} khớp tỷ lệ V3`
+            : `Swap borrowed ${quoteSym} to ${baseSym} for exact V3 ratio`,
+          inputSymbol: quoteSym,
+          outputSymbol: baseSym,
+          amountFormula: "swapUsdcToSolUsd",
+          conditionFormula: "swapUsdcToSolUsd >= 1",
+        },
+      );
+      prevStepId = "step_rebalance_sell";
+    } else {
+      executionSteps.push({
+        id: "step_swap",
+        protocol: "jupiter",
+        action: "swap",
+        fundingSource: "lp-prep",
+        ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
+        feedsLpStepId: "step_lp",
+        title: isVi
+          ? `Đổi ${borrowSym} sang ${baseSym} qua Jupiter`
+          : `Swap ${borrowSym} to ${baseSym} via Jupiter`,
+        subtitle: isVi
+          ? `Đổi ${borrowSym} → ${baseSym} qua Jupiter`
+          : `Swap ${borrowSym} → ${baseSym} via Jupiter`,
+        inputSymbol: borrowSym,
+        outputSymbol: baseSym,
+        amountFormula: "swapToBaseUsd",
+        conditionFormula: "swapToBaseUsd >= 1",
+      });
+      prevStepId = "step_swap";
+    }
   }
 
   if (hasLp) {
     const lpStepProtocol: GenUiExecutionStepProtocol = lpProtocolRaw;
-    const lpDependsOnStepId = hasBorrow
-      ? prevStepId
-      : hasStake
-        ? "step_stake"
-        : prevStepId;
+    const lpDependsOnStepId = isSplitPrincipal
+      ? undefined
+      : hasBorrow
+        ? prevStepId
+        : hasStake
+          ? "step_stake"
+          : prevStepId;
     executionSteps.push({
       id: "step_lp",
       protocol: lpStepProtocol,
       action: "lp",
-      fundingSource: hasBorrow ? "borrowed" : hasStake ? "prior-step" : "wallet",
+      fundingSource: isSplitPrincipal
+        ? "prior-step"
+        : hasBorrow
+          ? "borrowed"
+          : hasStake
+            ? "prior-step"
+            : "wallet",
       ...(lpDependsOnStepId ? { dependsOnStepId: lpDependsOnStepId } : {}),
       title: isVi
         ? `Nạp LP ${baseSym}/${quoteSym} trên ${lpDexName}`
         : `Deposit ${baseSym}/${quoteSym} CLMM LP on ${lpDexName}`,
-      subtitle: isVi
-        ? `Nạp cặp ${baseSym}/${quoteSym} trên ${lpDexName}`
-        : `Add ${baseSym}/${quoteSym} LP on ${lpDexName}`,
+      subtitle: isSplitPrincipal
+        ? isVi
+          ? `Ghép ${baseSym} trực tiếp & ${borrowSym} vay trên ${lpDexName}`
+          : `Pair direct ${baseSym} + borrowed ${borrowSym} on ${lpDexName}`
+        : isVi
+          ? `Nạp cặp ${baseSym}/${quoteSym} trên ${lpDexName}`
+          : `Add ${baseSym}/${quoteSym} LP on ${lpDexName}`,
       inputSymbol: baseSym,
       secondaryInputSymbol: quoteSym,
       outputSymbol: `${baseSym}/${quoteSym}`,
@@ -1272,13 +1452,17 @@ export function buildComposableDeFiChainSpec(
       }
     : audited;
 
+  const displayStepCount =
+    isSplitPrincipal && wantsSwapStep
+      ? Math.max(1, executionSteps.length - 1)
+      : executionSteps.length;
   const title = isVi
-    ? `Chuỗi ${executionSteps.length} bước · ${chainStr}`
-    : `${executionSteps.length}-Step Chain · ${chainStr}`;
+    ? `Chuỗi ${displayStepCount} bước · ${chainStr}`
+    : `${displayStepCount}-Step Chain · ${chainStr}`;
 
   return {
     spec: finalSpec,
     title,
-    edgeLabel: isVi ? `Chuỗi ${executionSteps.length} bước` : `${executionSteps.length}-Step Chain`,
+    edgeLabel: isVi ? `Chuỗi ${displayStepCount} bước` : `${displayStepCount}-Step Chain`,
   };
 }

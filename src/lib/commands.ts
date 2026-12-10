@@ -270,7 +270,10 @@ export function parseSlashCommand(input: string): ParsedSlashCommand | null {
 }
 
 const BESPOKE_AGENT_GUARD_RE =
-  /\b(what-?if|tight\s+lp|wide\s+lp|clmm|monte\s*carlo|dca|ladder|borrow|liquidation|backtest|token-?2022|slippage|leverage|hedge|micro-?app|impermanent\s*loss|il|hodl|lp|liquidity\s*provid\w*|fee\s*yield|stop[\s-]*loss|take[\s-]*profit)\b|±|tách\s*2\s*nhánh|vay\s+thêm|giá\s+thanh\s+lý|rải\s+lp|bảng\s+tính|thêm\s+thanh\s+trượt|thêm\s+cột|đổi\s+sang|dựng\s+rổ|cung\s+cấp\s+thanh\s+khoản|phí\s+lp|mô\s+phỏng|chốt\s+lời|cắt\s+lỗ/i;
+  /\b(what-?if|tight\s+lp|wide\s+lp|clmm|monte\s*carlo|dca|ladder|borrow(?:ing|ed)?|liquidation|backtest|token-?2022|slippage|leverage|hedge|micro-?app|impermanent\s*loss|il|hodl|lp|liquidity\s*provid\w*|fee\s*yield|stop[\s-]*loss|take[\s-]*profit|ltv|lltv|stake|staking|kamino|jito|jitosol|marinade|msol|orca|raydium|meteora|jupiter|rebalance|portfolio|max\s*loss|loss\s*budget|crash|shock|stress|holding|execution\s*steps?)\b|±|tách\s*2\s*nhánh|vay(?:\s+thêm)?|giá\s+thanh\s+lý|rải\s+lp|bảng\s+tính|thêm\s+thanh\s+trượt|thêm\s+cột|đổi\s+sang|dựng\s+rổ|cung\s+cấp\s+thanh\s+khoản|phí\s+lp|mô\s+phỏng|chốt\s+lời|cắt\s+lỗ|lỗ\s*tối\s*đa|không\s*(?:muốn\s*)?(?:lỗ\s*)?(?:quá|vượt\s*quá|hơn)\s*\$|ngân\s*sách\s*(?:chịu\s*)?lỗ|phòng\s*vệ|phòng\s*thủ|bảo\s*vệ|tái\s*cân\s*bằng|kế\s*hoạch|chiến\s*lược|phương\s*án|danh\s*mục|đang\s*giữ|giữ\s*nguyên|sập|sốc\s*giá|gửi\s+(?:usdc|usdt|kamino|lấy\s*lãi)|lấy\s*lãi|chuyển\s*(?:một\s*phần\s*)?sang|(?:các\s*)?bước\s*thực\s*thi|quy\s*trình\s*thực\s*thi/i;
+
+const STRATEGY_NUMERIC_CUE_RE =
+  /\$\s*\d|\b\d[\d.,]*\s*(?:k|m)?\s*\$|\b\d[\d.,]*\s*(?:k|m)?\s*(?:usd|usdc|usdt|pyusd|sol|wsol|eth|weth|btc|cbbtc|paxg|jup|wif|bonk|jitosol|msol|đô|dollars?|triệu|vnd)\b|[-−–+]?\d+(?:\.\d+)?\s*%|\b\d{1,3}\s*(?:ngày|days?|d|tuần|weeks?|wks?|tháng|months?|mos?|năm|years?|yrs?)(?!\p{L})/iu;
 
 function extractNaturalSymbols(prompt: string): string[] {
   // Collapse explicit pool pair notations (e.g. "SOL/USDC", "NVDAx/USDC") to their base token
@@ -303,8 +306,14 @@ export function detectInstantCommandFromNaturalPrompt(prompt: string): ParsedSla
   if (!trimmed) return null;
   if (trimmed.startsWith("/")) return parseSlashCommand(trimmed);
 
-  // Never intercept complex bespoke GenUI, What-If LP, borrow/liquidation, or RWA basket prompts
-  if (BESPOKE_AGENT_GUARD_RE.test(trimmed)) return null;
+  // Never intercept strategy/portfolio/defensive/loss-budget/simulation/multi-clause analytical prompts
+  if (
+    BESPOKE_AGENT_GUARD_RE.test(trimmed) ||
+    STRATEGY_NUMERIC_CUE_RE.test(trimmed) ||
+    (trimmed.length > 90 && /\d/.test(trimmed))
+  ) {
+    return null;
+  }
 
   const lower = trimmed.toLowerCase();
 

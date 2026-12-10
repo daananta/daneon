@@ -459,6 +459,53 @@ export function useSwapExecution({
         throw new Error(data.error || `Swap builder returned HTTP ${res.status}`);
       }
 
+      // TOCTOU Route Drift Guard: verify live Jupiter outAmount has not drifted below simulated preflight output
+      const rawSimOut = preflightReceipt.outAmount?.trim() ?? "";
+      const rawLiveOut =
+        typeof data.outAmount === "string" ? data.outAmount.trim() : "";
+      if (/^\d+$/.test(rawSimOut) && /^\d+$/.test(rawLiveOut)) {
+        const simOut = BigInt(rawSimOut);
+        const liveOut = BigInt(rawLiveOut);
+        if (simOut > BigInt(0) && liveOut > BigInt(0)) {
+          const safeSlippageBps = Number.isFinite(slippageBps)
+            ? Math.max(0, Math.round(slippageBps))
+            : 50;
+          const minAcceptable =
+            (simOut *
+              BigInt(
+                Math.max(100, 10_000 - Math.min(5_000, safeSlippageBps + 50)),
+              )) /
+            BigInt(10_000);
+          if (liveOut < minAcceptable) {
+            const simOutUi = rawAmountToUi(rawSimOut, activeOutputDecimals);
+            const liveOutUi = rawAmountToUi(rawLiveOut, activeOutputDecimals);
+            const outSym = isBuySide ? baseSymbol : quoteSymbol;
+            const outIsUsdc = isBuySide
+              ? baseMint === USDC_MINT
+              : activeQuoteAsset === "USDC";
+            const driftPct =
+              simOutUi > 0 ? ((simOutUi - liveOutUi) / simOutUi) * 100 : 0;
+            const driftMsg = t(
+              `Tuyến Jupiter thực tế đã trượt -${driftPct.toFixed(2)}% thấp hơn đầu ra mô phỏng (${formatSwapOutputAmount(liveOutUi, outIsUsdc)} so với ${formatSwapOutputAmount(simOutUi, outIsUsdc)} ${outSym}) — đã tự động hủy ký ví, vui lòng thử lại.`,
+              `Live Jupiter route drifted -${driftPct.toFixed(2)}% below simulated output (${formatSwapOutputAmount(liveOutUi, outIsUsdc)} vs ${formatSwapOutputAmount(simOutUi, outIsUsdc)} ${outSym}) — wallet signing aborted, please retry.`,
+            );
+            setSwapStatusState({
+              key: targetScope,
+              kind: "error",
+              message: driftMsg,
+            });
+            toast.error(
+              t(
+                "Đã chặn ký ví: Tuyến Jupiter trượt giá",
+                "Signing aborted: Live Jupiter route drifted",
+              ),
+              { description: driftMsg },
+            );
+            return;
+          }
+        }
+      }
+
       const binStr = atob(data.swapTransaction);
       const txBytes = new Uint8Array(binStr.length);
       for (let i = 0; i < binStr.length; i += 1) {

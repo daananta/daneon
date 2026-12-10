@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCoinGeckoApiConfig } from "@/lib/coingecko";
 import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
-import { setBoundedMap } from "@/lib/rate-limit";
+import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -343,6 +343,25 @@ function buildTickPayload(
 }
 
 export async function GET(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`terminal-tick:${clientIp}`, {
+    limit: 240,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many live tick requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rl.retryAfterSec),
+          "X-RateLimit-Remaining": "0",
+        },
+      }
+    );
+  }
+
   const sp = request.nextUrl.searchParams;
   const pool = (sp.get("pool") || "").trim();
   const rawMint = (sp.get("mint") || "").trim();
@@ -397,6 +416,7 @@ export async function GET(request: NextRequest) {
   }
 
   let pending = inFlightTicks.get(cacheKey);
+  const isOwner = !pending;
   if (!pending) {
     pending = (async (): Promise<TerminalTickPayload | null> => {
       let result: TerminalTickPayload | null = null;
@@ -445,12 +465,16 @@ export async function GET(request: NextRequest) {
     })();
 
     inFlightTicks.set(cacheKey, pending);
-    pending.finally(() => {
-      inFlightTicks.delete(cacheKey);
-    });
   }
 
-  const payload = await pending;
+  let payload: TerminalTickPayload | null = null;
+  try {
+    payload = await pending;
+  } finally {
+    if (isOwner && inFlightTicks.get(cacheKey) === pending) {
+      inFlightTicks.delete(cacheKey);
+    }
+  }
   if (!payload) {
     return NextResponse.json(
       { error: "Unable to fetch live Solana price tick" },

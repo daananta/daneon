@@ -1,8 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
 import type { GatheredEvidence } from "@/lib/genui/types";
 
 export const MAX_SESSIONS = 200;
+export const MAX_SESSIONS_PER_CLIENT = 8;
 export const SESSION_TTL_MS = 30 * 60_000;
+
+const DEFAULT_CLIENT_SCOPE = "local";
 
 export interface VerifiedPoolFact {
   poolAddress: string;
@@ -37,7 +42,49 @@ export interface HarnessSession {
   cumulativeLlmCalls: number;
 }
 
-const sessionMap = new Map<string, HarnessSession>();
+interface StoredSessionEntry {
+  scope: string;
+  session: HarnessSession;
+}
+
+const sessionMap = new Map<string, StoredSessionEntry>();
+const clientScopeStorage = new AsyncLocalStorage<string>();
+
+/**
+ * Derives a compact, non-reversible client scope key from a client IP so
+ * session IDs are strictly isolated per client without exposing raw IPs.
+ */
+export function hashClientKey(clientIp: string): string {
+  const normalized = (clientIp || "").trim() || "127.0.0.1";
+  return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
+}
+
+function normalizeClientScope(rawScope?: string): string {
+  if (typeof rawScope === "string") {
+    const cleaned = rawScope.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+    if (cleaned.length > 0) return cleaned;
+  }
+  const activeStoreScope = clientScopeStorage.getStore();
+  if (activeStoreScope) return activeStoreScope;
+  return DEFAULT_CLIENT_SCOPE;
+}
+
+function buildScopedMapKey(scope: string, sessionId: string): string {
+  return `${scope}:${sessionId}`;
+}
+
+/**
+ * Executes `fn` with an active per-client session scope bound via AsyncLocalStorage,
+ * ensuring all nested harness reads/writes (evidence, calculations, audits) stay
+ * isolated to that client even across async hops.
+ */
+export function runWithSessionClientScope<T>(
+  clientScope: string,
+  fn: () => T,
+): T {
+  const normalized = normalizeClientScope(clientScope);
+  return clientScopeStorage.run(normalized, fn);
+}
 
 function generateSessionId(): string {
   const rand = Math.random().toString(36).slice(2, 10);
@@ -51,12 +98,31 @@ function sanitizeSessionId(raw?: string): string {
   return cleaned.length >= 4 ? cleaned : "";
 }
 
-function pruneSessions(now: number): void {
-  for (const [id, session] of sessionMap.entries()) {
-    if (now - session.updatedAt > SESSION_TTL_MS) {
-      sessionMap.delete(id);
+function pruneSessions(now: number, activeScope?: string): void {
+  for (const [key, entry] of sessionMap.entries()) {
+    if (now - entry.session.updatedAt > SESSION_TTL_MS) {
+      sessionMap.delete(key);
     }
   }
+
+  // Enforce per-client cap BEFORE touching other clients' sessions so a single
+  // client cannot perform a global eviction DoS against unrelated users.
+  if (activeScope && activeScope !== DEFAULT_CLIENT_SCOPE) {
+    const clientKeys: string[] = [];
+    for (const [key, entry] of sessionMap.entries()) {
+      if (entry.scope === activeScope) {
+        clientKeys.push(key);
+      }
+    }
+    let excess = clientKeys.length - MAX_SESSIONS_PER_CLIENT;
+    let idx = 0;
+    while (excess > 0 && idx < clientKeys.length) {
+      sessionMap.delete(clientKeys[idx]);
+      idx += 1;
+      excess -= 1;
+    }
+  }
+
   while (sessionMap.size > MAX_SESSIONS) {
     const oldestKey = sessionMap.keys().next().value;
     if (oldestKey === undefined) break;
@@ -64,23 +130,37 @@ function pruneSessions(now: number): void {
   }
 }
 
-function touchLru(session: HarnessSession, now: number): void {
-  session.updatedAt = now;
-  sessionMap.delete(session.sessionId);
-  sessionMap.set(session.sessionId, session);
+function touchLru(
+  internalKey: string,
+  entry: StoredSessionEntry,
+  now: number,
+): void {
+  entry.session.updatedAt = now;
+  sessionMap.delete(internalKey);
+  sessionMap.set(internalKey, entry);
 }
 
 export function getOrCreateHarnessSession(
   sessionId?: string,
-  now = Date.now(),
+  nowOrClientScope: number | string = Date.now(),
+  clientScope?: string,
 ): HarnessSession {
-  pruneSessions(now);
+  const now =
+    typeof nowOrClientScope === "number" && Number.isFinite(nowOrClientScope)
+      ? nowOrClientScope
+      : Date.now();
+  const explicitScope =
+    typeof nowOrClientScope === "string" ? nowOrClientScope : clientScope;
+  const resolvedScope = normalizeClientScope(explicitScope);
+
+  pruneSessions(now, resolvedScope);
   const cleanId = sanitizeSessionId(sessionId);
   if (cleanId) {
-    const existing = sessionMap.get(cleanId);
-    if (existing && now - existing.updatedAt <= SESSION_TTL_MS) {
-      touchLru(existing, now);
-      return existing;
+    const existingKey = buildScopedMapKey(resolvedScope, cleanId);
+    const existing = sessionMap.get(existingKey);
+    if (existing && now - existing.session.updatedAt <= SESSION_TTL_MS) {
+      touchLru(existingKey, existing, now);
+      return existing.session;
     }
   }
 
@@ -95,17 +175,22 @@ export function getOrCreateHarnessSession(
     turnCount: 0,
     cumulativeLlmCalls: 0,
   };
-  sessionMap.set(resolvedId, created);
-  pruneSessions(now);
+  const internalKey = buildScopedMapKey(resolvedScope, resolvedId);
+  sessionMap.set(internalKey, { scope: resolvedScope, session: created });
+  pruneSessions(now, resolvedScope);
   return created;
 }
+
+export const getOrCreateSession = getOrCreateHarnessSession;
 
 export function recordSessionEvidence(
   sessionId: string,
   evidence: GatheredEvidence,
   now = Date.now(),
+  clientScope?: string,
 ): void {
-  const session = getOrCreateHarnessSession(sessionId, now);
+  const resolvedScope = normalizeClientScope(clientScope);
+  const session = getOrCreateHarnessSession(sessionId, now, resolvedScope);
   const pool = evidence.primaryPool;
   if (!pool) return;
 
@@ -135,7 +220,11 @@ export function recordSessionEvidence(
       .slice(0, keys.length - 8)
       .forEach((k) => delete session.verifiedFacts[k]);
   }
-  touchLru(session, now);
+  const internalKey = buildScopedMapKey(resolvedScope, session.sessionId);
+  const stored = sessionMap.get(internalKey);
+  if (stored) {
+    touchLru(internalKey, stored, now);
+  }
 }
 
 export function recordSessionCalculation(
@@ -144,8 +233,10 @@ export function recordSessionCalculation(
   summary: string,
   keyMetrics: Record<string, number | string>,
   now = Date.now(),
+  clientScope?: string,
 ): void {
-  const session = getOrCreateHarnessSession(sessionId, now);
+  const resolvedScope = normalizeClientScope(clientScope);
+  const session = getOrCreateHarnessSession(sessionId, now, resolvedScope);
   session.verifiedCalculations.push({
     mode,
     summary: summary.slice(0, 220),
@@ -155,7 +246,11 @@ export function recordSessionCalculation(
   if (session.verifiedCalculations.length > 8) {
     session.verifiedCalculations = session.verifiedCalculations.slice(-8);
   }
-  touchLru(session, now);
+  const internalKey = buildScopedMapKey(resolvedScope, session.sessionId);
+  const stored = sessionMap.get(internalKey);
+  if (stored) {
+    touchLru(internalKey, stored, now);
+  }
 }
 
 export function recordSessionAudit(
@@ -163,14 +258,20 @@ export function recordSessionAudit(
   audit: GenUiMathAudit | null,
   llmCallsDelta = 0,
   now = Date.now(),
+  clientScope?: string,
 ): HarnessSession {
-  const session = getOrCreateHarnessSession(sessionId, now);
+  const resolvedScope = normalizeClientScope(clientScope);
+  const session = getOrCreateHarnessSession(sessionId, now, resolvedScope);
   session.turnCount += 1;
   session.cumulativeLlmCalls += Math.max(0, Math.round(llmCallsDelta));
   if (audit) {
     session.lastMathAudit = audit;
   }
-  touchLru(session, now);
+  const internalKey = buildScopedMapKey(resolvedScope, session.sessionId);
+  const stored = sessionMap.get(internalKey);
+  if (stored) {
+    touchLru(internalKey, stored, now);
+  }
   return session;
 }
 

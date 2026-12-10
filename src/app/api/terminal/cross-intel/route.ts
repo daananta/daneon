@@ -4,7 +4,7 @@ import {
   fetchSolanaPools,
   getCoinGeckoApiConfig,
 } from "@/lib/coingecko";
-import { setBoundedMap } from "@/lib/rate-limit";
+import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type { TerminalCandle } from "@/terminal/types";
 
@@ -1092,6 +1092,25 @@ async function computeCrossIntel(params: {
 }
 
 export async function GET(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`terminal-cross-intel:${clientIp}`, {
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many cross-intel requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rl.retryAfterSec),
+          "X-RateLimit-Remaining": "0",
+        },
+      }
+    );
+  }
+
   const sp = request.nextUrl.searchParams;
   const poolParam = (sp.get("pool") || "").trim();
   const mintParam = (sp.get("mint") || "").trim();
@@ -1131,6 +1150,7 @@ export async function GET(request: NextRequest) {
   }
 
   let promise = inFlightRequests.get(cacheKey);
+  const isOwner = !promise;
   if (!promise) {
     promise = computeCrossIntel({ poolParam, mintParam, symbolParam });
     inFlightRequests.set(cacheKey, promise);
@@ -1138,10 +1158,12 @@ export async function GET(request: NextRequest) {
 
   try {
     const data = await promise;
-    setBoundedMap(crossIntelCache, cacheKey, {
-      data,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
+    if (isOwner) {
+      setBoundedMap(crossIntelCache, cacheKey, {
+        data,
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      });
+    }
     return NextResponse.json(data, {
       headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" },
     });
@@ -1150,6 +1172,8 @@ export async function GET(request: NextRequest) {
       err instanceof Error ? err.message : "Failed to compute cross-tab intel";
     return NextResponse.json({ error: message }, { status: 502 });
   } finally {
-    inFlightRequests.delete(cacheKey);
+    if (isOwner && inFlightRequests.get(cacheKey) === promise) {
+      inFlightRequests.delete(cacheKey);
+    }
   }
 }

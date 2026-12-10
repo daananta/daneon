@@ -3,6 +3,7 @@ import {
   checkRateLimit,
   getClientIp,
   getRateLimitBucketCount,
+  readJsonBodyWithLimit,
   resetRateLimitStore,
   validatePromptLength,
 } from "../rate-limit";
@@ -91,39 +92,66 @@ describe("rate-limit sliding-window limiter", () => {
   });
 });
 
-describe("getClientIp & validatePromptLength helpers", () => {
-  it("parses x-forwarded-for, x-real-ip, port suffixes, and fallback safely", () => {
-    const reqRealPriority = {
-      headers: new Headers({
-        "x-forwarded-for": "203.0.113.42:51234, 10.0.0.1",
-        "x-real-ip": "198.51.100.10",
-      }),
-    };
-    expect(getClientIp(reqRealPriority)).toBe("198.51.100.10");
+describe("getClientIp, readJsonBodyWithLimit & validatePromptLength helpers", () => {
+  it("ignores spoofable cf-connecting-ip / x-real-ip unless TRUST_PROXY_PLATFORM is set, and parses XFF safely", () => {
+    const prevPlatform = process.env.TRUST_PROXY_PLATFORM;
+    const prevVercel = process.env.VERCEL;
+    delete process.env.TRUST_PROXY_PLATFORM;
+    delete process.env.VERCEL;
 
-    const reqXffOnly = {
-      headers: new Headers({
-        "x-forwarded-for": "203.0.113.42:51234, 10.0.0.1",
-      }),
-    };
-    expect(getClientIp(reqXffOnly)).toBe("203.0.113.42");
+    try {
+      // Spoofed CF / x-real-ip headers MUST be ignored by default
+      const reqSpoofed = {
+        headers: new Headers({
+          "cf-connecting-ip": "1.2.3.4",
+          "x-real-ip": "198.51.100.10",
+          "x-forwarded-for": "203.0.113.42:51234, 10.0.0.1",
+        }),
+      };
+      expect(getClientIp(reqSpoofed)).toBe("203.0.113.42");
 
-    const reqIpv6 = {
-      headers: new Headers({
-        "x-forwarded-for": "[2001:db8::1]:443",
-      }),
-    };
-    expect(getClientIp(reqIpv6)).toBe("2001:db8::1");
+      const reqIpv6 = {
+        headers: new Headers({
+          "x-forwarded-for": "[2001:db8::1]:443",
+        }),
+      };
+      expect(getClientIp(reqIpv6)).toBe("2001:db8::1");
 
-    const reqReal = {
-      headers: new Headers({
-        "x-real-ip": "198.51.100.7",
-      }),
-    };
-    expect(getClientIp(reqReal)).toBe("198.51.100.7");
+      const reqNone = { headers: new Headers() };
+      expect(getClientIp(reqNone)).toBe("127.0.0.1");
 
-    const reqNone = { headers: new Headers() };
-    expect(getClientIp(reqNone)).toBe("unknown");
+      // Under TRUST_PROXY_PLATFORM=cloudflare, cf-connecting-ip IS trusted
+      process.env.TRUST_PROXY_PLATFORM = "cloudflare";
+      expect(getClientIp(reqSpoofed)).toBe("1.2.3.4");
+
+      // Under TRUST_PROXY_PLATFORM=vercel, x-real-ip IS trusted
+      process.env.TRUST_PROXY_PLATFORM = "vercel";
+      expect(getClientIp(reqSpoofed)).toBe("198.51.100.10");
+    } finally {
+      if (prevPlatform === undefined) delete process.env.TRUST_PROXY_PLATFORM;
+      else process.env.TRUST_PROXY_PLATFORM = prevPlatform;
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+    }
+  });
+
+  it("enforces POST JSON byte size limits via readJsonBodyWithLimit", async () => {
+    const okReq = new Request("http://localhost/api/test", {
+      method: "POST",
+      body: JSON.stringify({ hello: "world" }),
+      headers: { "content-type": "application/json" },
+    });
+    const okRes = await readJsonBodyWithLimit(okReq, 1024);
+    expect(okRes.ok).toBe(true);
+
+    const bigReq = new Request("http://localhost/api/test", {
+      method: "POST",
+      body: JSON.stringify({ payload: "x".repeat(2048) }),
+      headers: { "content-type": "application/json" },
+    });
+    const bigRes = await readJsonBodyWithLimit(bigReq, 512);
+    expect(bigRes.ok).toBe(false);
+    if (!bigRes.ok) expect(bigRes.status).toBe(413);
   });
 
   it("enforces non-empty and <= 2000 character prompt length guard", () => {

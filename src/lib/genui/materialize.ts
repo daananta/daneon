@@ -38,6 +38,7 @@ import {
   getTailLeafNode,
   inferFollowUpNodeKind,
   isGenUiModificationPrompt,
+  isMultiPoolStrategyPrompt,
   isQuickVerdictPrompt,
   isRwaTokenSymbol,
   isVietnamesePrompt,
@@ -689,6 +690,32 @@ export function reconcileReplyWithEvaluatedApp(
     );
     const localPrefix = working.slice(Math.max(0, lit.start - 50), lit.start);
 
+    // Never overwrite a shocked-scenario outcome (e.g. "SOL -40% → $8,255",
+    // "Đã thêm dòng sốc -55%: HF 1.03 · PnL -$2,284", or "Added -55% shock row: Net PnL -$2,284")
+    // with a 0%-baseline KPI or treat it as an irreconcilable baseline contradiction!
+    const clauseBefore =
+      working
+        .slice(Math.max(0, lit.start - 100), lit.start)
+        .split(/[;!?\n]|\.(?=\s)/)
+        .pop() ?? "";
+    // Strip CLMM price ranges (e.g. "-12%/+25%", "±15%", "-10% to +20%") so a range header
+    // like "LP SOL/USDC -12%/+25%: phí 30 ngày +$5305" is NEVER mistaken for a shock row!
+    const clauseWithoutRanges = clauseBefore.replace(
+      /(?:±\s*\d+(?:\.\d+)?\s*%|-\d+(?:\.\d+)?\s*%?\s*(?:\/|to|đến|tới|–|-)\s*\+?\d+(?:\.\d+)?\s*%)/gi,
+      " ",
+    );
+    const isShockedScenarioOutcome =
+      /(?:[-−–+]\s*(?:[1-9]\d*(?:\.\d+)?|0\.[1-9]\d*)\s*%)\s*(?:→|->|=>|:|còn|lên|về|giảm\s*còn|tăng\s*lên|to|at|gives?|yields?)/i.test(
+        clauseWithoutRanges,
+      ) ||
+      /(?:(?:dòng|hàng|mốc|kịch\s*bản|row|level)\s*(?:sốc(?:\s*giá)?|shock)|(?:sốc(?:\s*giá)?|shock|sập|giảm|tăng|crash|drop|rally))\s*(?:giá\s*)?(?:của\s+\S+\s+)?(?:ở|tại|mức|at|of|=|:)?\s*[-−–+]\s*(?:[1-9]\d*(?:\.\d+)?|0\.[1-9]\d*)\s*%/i.test(
+        clauseWithoutRanges,
+      ) ||
+      /[-−–+]\s*(?:[1-9]\d*(?:\.\d+)?|0\.[1-9]\d*)\s*%\s*(?:shock|stress|crash|drop|rally|sốc|row|dòng|mốc|scenario|kịch\s*bản)/i.test(
+        clauseWithoutRanges,
+      );
+    if (isShockedScenarioOutcome) continue;
+
     // Method A: 10x / 100x decimal slip detector (e.g. +$555 vs +$55.48)
     const decimalSlipMatches = compatibleKpis.filter((k) => {
       if (!isDecimalSlipFactor(lit.absVal, Math.abs(k.value))) return false;
@@ -721,13 +748,6 @@ export function reconcileReplyWithEvaluatedApp(
     }
 
     // Method B: Labeled KPI contradiction detector
-    // Never overwrite a shocked-scenario outcome (e.g. "SOL -40% → $8,255") with a 0%-baseline KPI
-    const isShockedScenarioOutcome =
-      /(?:[-+]\s*\d+(?:\.\d+)?\s*%)\s*(?:→|->|:|còn|lên|về|giảm\s*còn|tăng\s*lên|to|at)\s*$/i.test(
-        localPrefix.slice(-32),
-      );
-    if (isShockedScenarioOutcome) continue;
-
     const labelScored = compatibleKpis
       .map((k) => ({ k, score: scoreKpiLabelMatch(localPrefix, k) }))
       .filter((item) => item.score >= 3)
@@ -1150,8 +1170,18 @@ export function materializeActionPlan(params: {
       );
     let grounded = rawReply;
     if (
+      plannerSource === "local" &&
+      isMultiPoolStrategyPrompt(prompt) &&
+      resolvedIntent.params.pointShockPct !== null &&
+      resolvedIntent.params.pointShockPct < 0 &&
+      Math.round(Math.abs(resolvedIntent.params.pointShockPct)) !== 30
+    ) {
+      const crashDepth = Math.round(Math.abs(resolvedIntent.params.pointShockPct));
+      grounded = grounded.replace(/-30%/g, `-${crashDepth}%`);
+    }
+    if (
       primaryGenUiNode?.genUiApp &&
-      (plannerSource === "llm" || wasFallbackSubstituted || rawReply.includes("{{"))
+      (plannerSource === "llm" || wasFallbackSubstituted || grounded.includes("{{"))
     ) {
       const nodePool =
         (primaryGenUiNode.poolAddress
@@ -1166,7 +1196,7 @@ export function materializeActionPlan(params: {
         marketCtx,
       );
       grounded = reconcileReplyWithEvaluatedApp(
-        rawReply,
+        grounded,
         primaryGenUiNode.genUiApp,
         evaluated,
         marketCtx,

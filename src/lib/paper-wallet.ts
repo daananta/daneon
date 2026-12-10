@@ -73,6 +73,24 @@ export interface ExecutePaperSellParams {
   timestamp?: string;
 }
 
+export interface ExecutePaperAssetSwapParams {
+  fromMint: string;
+  fromSymbol?: string;
+  fromAmount: number;
+  toMint: string;
+  toSymbol: string;
+  toAmount: number;
+  toPoolAddress?: string;
+  toDecimals?: number;
+  notionalUsd?: number;
+  side?: "buy" | "sell";
+  priceImpactPct?: number;
+  routeLabels?: string[];
+  mainnetSlot?: number | null;
+  unitsConsumed?: number | null;
+  timestamp?: string;
+}
+
 export type PaperExecutionResult =
   | { ok: true; state: PaperWalletState; trade: PaperTradeRecord }
   | { ok: false; error: string; state: PaperWalletState };
@@ -466,6 +484,162 @@ export function executePaperSell(
     positions: nextPositions,
     trades: [trade, ...state.trades].slice(0, MAX_TRADE_HISTORY),
     cumulativeRealizedPnlUsd: roundUsd(priorCumulativeRealized + realizedPnlUsd),
+  };
+
+  return { ok: true, state: nextState, trade };
+}
+
+/**
+ * Atomically swaps one held non-USDC asset directly into another non-USDC asset
+ * (e.g. SOL -> jitoSOL or jitoSOL -> SOL), transferring exact proportional cost basis
+ * without fabricating spurious realized USDC sell/buy PnL.
+ */
+export function executePaperAssetSwap(
+  state: PaperWalletState,
+  params: ExecutePaperAssetSwapParams
+): PaperExecutionResult {
+  const fromMint = params.fromMint?.trim();
+  const toMint = params.toMint?.trim();
+  const toSymbol = params.toSymbol?.trim() || "TOKEN";
+  if (!fromMint || !toMint) {
+    return { ok: false, error: "Invalid token mint", state };
+  }
+  if (fromMint === toMint) {
+    return { ok: false, error: "Cannot swap a token to itself (self-swap)", state };
+  }
+  if (fromMint === USDC_MINT || toMint === USDC_MINT) {
+    return {
+      ok: false,
+      error: "Use executePaperBuy/executePaperSell for USDC legs",
+      state,
+    };
+  }
+  const existingIn = state.positions[fromMint];
+  if (!existingIn || existingIn.amount < DUST_AMOUNT_EPSILON) {
+    return { ok: false, error: "No demo position held for source token", state };
+  }
+  if (!Number.isFinite(params.fromAmount) || params.fromAmount <= 0) {
+    return { ok: false, error: "Swap input amount must be positive", state };
+  }
+  if (!Number.isFinite(params.toAmount) || params.toAmount <= 0) {
+    return { ok: false, error: "Swap output amount must be positive", state };
+  }
+  if (params.fromAmount > existingIn.amount + 1e-6) {
+    return {
+      ok: false,
+      error: `Insufficient demo ${existingIn.symbol} balance (${existingIn.amount} held)`,
+      state,
+    };
+  }
+
+  const actualIn = Math.min(params.fromAmount, existingIn.amount);
+  const scale = params.fromAmount > 0 ? actualIn / params.fromAmount : 1;
+  const actualOut = roundQty(params.toAmount * scale);
+  if (actualOut < DUST_AMOUNT_EPSILON) {
+    return {
+      ok: false,
+      error: "Received token quantity is below minimum precision",
+      state,
+    };
+  }
+
+  const remainingInAmount = roundQty(existingIn.amount - actualIn);
+  const isFullSwap = remainingInAmount < DUST_AMOUNT_EPSILON;
+  const swapFraction = isFullSwap
+    ? 1
+    : existingIn.amount > 0
+      ? actualIn / existingIn.amount
+      : 1;
+  const transferredCostBasis = isFullSwap
+    ? existingIn.costBasisUsd
+    : existingIn.costBasisUsd * swapFraction;
+
+  const notionalUsd =
+    typeof params.notionalUsd === "number" &&
+    Number.isFinite(params.notionalUsd) &&
+    params.notionalUsd > 0
+      ? roundUsd(params.notionalUsd * scale)
+      : roundUsd(transferredCostBasis);
+  const effectivePriceUsd = actualOut > 0 ? notionalUsd / actualOut : 0;
+  const fromUnitPriceUsd =
+    actualIn > 0 && notionalUsd > 0 ? notionalUsd / actualIn : existingIn.lastPriceUsd;
+  const timestamp = params.timestamp || new Date().toISOString();
+  const fromSymbol = params.fromSymbol?.trim() || existingIn.symbol;
+
+  const nextPositions: Record<string, PaperPosition> = { ...state.positions };
+  if (isFullSwap) {
+    delete nextPositions[fromMint];
+  } else {
+    nextPositions[fromMint] = {
+      ...existingIn,
+      amount: remainingInAmount,
+      costBasisUsd: roundCostBasisUsd(
+        Math.max(0, existingIn.costBasisUsd - transferredCostBasis)
+      ),
+      lastPriceUsd: fromUnitPriceUsd > 0 ? fromUnitPriceUsd : existingIn.lastPriceUsd,
+      updatedAt: timestamp,
+    };
+  }
+
+  const existingOut = nextPositions[toMint];
+  const nextOutAmount = roundQty((existingOut?.amount ?? 0) + actualOut);
+  const nextOutCostBasis = roundCostBasisUsd(
+    (existingOut?.costBasisUsd ?? 0) + transferredCostBasis
+  );
+  const nextOutAvgEntry =
+    nextOutAmount > 0 ? nextOutCostBasis / nextOutAmount : effectivePriceUsd;
+
+  const knownToDecimals = KNOWN_MINT_DECIMALS[toMint];
+  const resolvedToDecimals =
+    typeof params.toDecimals === "number" &&
+    Number.isInteger(params.toDecimals) &&
+    params.toDecimals >= 0 &&
+    params.toDecimals <= 18
+      ? params.toDecimals
+      : knownToDecimals ?? existingOut?.decimals ?? 6;
+
+  nextPositions[toMint] = {
+    mint: toMint,
+    symbol: toSymbol,
+    poolAddress: params.toPoolAddress?.trim() || existingOut?.poolAddress || "",
+    decimals: resolvedToDecimals,
+    amount: nextOutAmount,
+    avgEntryPriceUsd: nextOutAvgEntry,
+    costBasisUsd: nextOutCostBasis,
+    lastPriceUsd:
+      effectivePriceUsd > 0
+        ? effectivePriceUsd
+        : existingOut?.lastPriceUsd ?? nextOutAvgEntry,
+    updatedAt: timestamp,
+  };
+
+  const side: "buy" | "sell" = params.side === "sell" ? "sell" : "buy";
+  const trade: PaperTradeRecord = {
+    id: makeTradeId(side),
+    side,
+    mint: toMint,
+    symbol: toSymbol,
+    inAmountUi: roundQty(actualIn),
+    inSymbol: fromSymbol,
+    outAmountUi: actualOut,
+    outSymbol: toSymbol,
+    effectivePriceUsd,
+    notionalUsd,
+    priceImpactPct: Number.isFinite(params.priceImpactPct ?? NaN)
+      ? Number(params.priceImpactPct)
+      : 0,
+    routeLabels: Array.isArray(params.routeLabels) ? params.routeLabels : [],
+    mainnetSlot:
+      typeof params.mainnetSlot === "number" ? params.mainnetSlot : null,
+    unitsConsumed:
+      typeof params.unitsConsumed === "number" ? params.unitsConsumed : null,
+    timestamp,
+  };
+
+  const nextState: PaperWalletState = {
+    ...state,
+    positions: nextPositions,
+    trades: [trade, ...state.trades].slice(0, MAX_TRADE_HISTORY),
   };
 
   return { ok: true, state: nextState, trade };

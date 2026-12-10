@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   fetchJupiterDirectSwapQuote,
   fetchJupiterLiveQuote,
@@ -26,6 +27,25 @@ function parseOptionalDecimals(raw: string | null): number | undefined {
 }
 
 export async function GET(request: NextRequest) {
+  const clientIp = getClientIp(request);
+  const rl = checkRateLimit(`jupiter-quote:${clientIp}`, {
+    limit: 120,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: "Too many quote requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rl.retryAfterSec),
+          "X-RateLimit-Remaining": "0",
+        },
+      }
+    );
+  }
+
   const sp = request.nextUrl.searchParams;
   const inputMint = (sp.get("inputMint") || USDC_MINT).trim();
   const outputMint = (sp.get("outputMint") || sp.get("mint") || "").trim();

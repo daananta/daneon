@@ -16,6 +16,7 @@ import {
   formatTokenPrice,
   formatUsdCompact,
 } from "@/lib/format";
+import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintPrices } from "@/lib/live-tick-hub";
 import {
@@ -1293,6 +1294,10 @@ export function PortfolioPanel({
                             : `${liveStatus.completedSteps}/${liveStatus.totalSteps}`;
 
                     const runTimeLabel = formatRunTime(run.createdAt, locale);
+                    const localizedRunTitle = localizeGenUiTitle(
+                      isVi ? run.titleVi || run.titleEn : run.titleEn || run.titleVi,
+                      locale
+                    );
 
                     return (
                       <div
@@ -1308,11 +1313,11 @@ export function PortfolioPanel({
                               title={t("Mở lại tab chiến lược", "Open strategy tab")}
                               className="truncate text-left font-medium text-zinc-100 transition-colors hover:text-white hover:underline"
                             >
-                              {isVi ? run.titleVi : run.titleEn}
+                              {localizedRunTitle}
                             </button>
                           ) : (
                             <span className="truncate font-medium text-zinc-100">
-                              {isVi ? run.titleVi : run.titleEn}
+                              {localizedRunTitle}
                             </span>
                           )}
                           {runTimeLabel && (

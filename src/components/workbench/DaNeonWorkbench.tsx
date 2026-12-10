@@ -45,7 +45,9 @@ import {
   DOCK_LAYOUT_STORAGE_KEY,
   GRAPH_STORAGE_KEY,
   KNOWN_POOLS_STORAGE_KEY,
+  MAX_SAVED_WORKSPACES,
   WATCH_WALLET_STORAGE_KEY,
+  safeLocalStorageSet,
   useWorkbenchStore,
   type SavedWorkspaceRecord,
 } from "@/store/workbenchStore";
@@ -74,10 +76,8 @@ import {
   RightSidebar,
   type WhiteboardPlanResponse,
 } from "./right/RightSidebar";
-import {
-  DOCK_LAYOUT_V2_STORAGE_KEY,
-  type DockviewWorkspaceHandle,
-} from "./DockviewWorkspace";
+import { DOCK_LAYOUT_V2_STORAGE_KEY } from "@/lib/storage-keys";
+import type { DockviewWorkspaceHandle } from "./DockviewWorkspace";
 
 const DockviewWorkspace = dynamic(
   () => import("./DockviewWorkspace").then((m) => m.DockviewWorkspace),
@@ -183,11 +183,7 @@ async function fetchPoolsPreset(
     apiMode?: { hasKey?: boolean; label?: string };
   };
   if (data.source === "fallback") {
-    useWorkbenchStore
-      .getState()
-      .setCoingeckoModeLabel(
-        "Offline snapshot" as unknown as "CoinGecko API"
-      );
+    useWorkbenchStore.getState().setCoingeckoModeLabel("Offline snapshot");
   } else if (data.apiMode) {
     useWorkbenchStore
       .getState()
@@ -261,7 +257,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   );
   const setTradingMode = useWorkbenchStore((s) => s.setTradingMode);
   const coingeckoModeLabel = useWorkbenchStore((s) => s.coingeckoModeLabel);
-  const isFallbackPools = String(coingeckoModeLabel) === "Offline snapshot";
+  const isFallbackPools = coingeckoModeLabel === "Offline snapshot";
   const hydrated = useWorkbenchStore((s) => s.hydrated);
   const hydrateFromStorage = useWorkbenchStore((s) => s.hydrateFromStorage);
 
@@ -410,26 +406,17 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       }
       for (const p of mergedPools) {
         const prev = prevByAddr.get(p.address);
-        if (
-          prev &&
-          p.address === storeState.activePoolAddress &&
-          Number.isFinite(prev.priceChange24h) &&
-          prev.priceChange24h !== p.priceChange24h
-        ) {
-          mergedByAddr.set(p.address, {
-            ...p,
-            baseImageUrl: p.baseImageUrl || prev.baseImageUrl,
-            priceUsd: prev.priceUsd > 0 ? prev.priceUsd : p.priceUsd,
-            priceChange24h: prev.priceChange24h,
-            volume24hUsd: prev.volume24hUsd > 0 ? prev.volume24hUsd : p.volume24hUsd,
-            reserveUsd: prev.reserveUsd > 0 ? prev.reserveUsd : p.reserveUsd,
-          });
-        } else {
-          mergedByAddr.set(p.address, {
-            ...p,
-            baseImageUrl: p.baseImageUrl || prev?.baseImageUrl,
-          });
-        }
+        // Always prefer fresh /api/pools telemetry over stale localStorage snapshots;
+        // only fall back to prev for missing non-volatile metadata or invalid zero prices.
+        mergedByAddr.set(p.address, {
+          ...p,
+          baseImageUrl: p.baseImageUrl || prev?.baseImageUrl,
+          coingeckoCoinId: p.coingeckoCoinId || prev?.coingeckoCoinId,
+          priceUsd:
+            Number.isFinite(p.priceUsd) && p.priceUsd > 0
+              ? p.priceUsd
+              : (prev?.priceUsd ?? 0),
+        });
       }
       setPools(Array.from(mergedByAddr.values()));
     }
@@ -448,7 +435,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       const pinned = pools.filter((p) => priorityAddrs.has(p.address));
       const rest = pools.filter((p) => !priorityAddrs.has(p.address)).slice(0, 18);
       const toSave = [...pinned, ...rest].slice(0, 40);
-      window.localStorage.setItem(KNOWN_POOLS_STORAGE_KEY, JSON.stringify(toSave));
+      safeLocalStorageSet(KNOWN_POOLS_STORAGE_KEY, JSON.stringify(toSave));
     } catch {
       // Ignore quota errors
     }
@@ -1216,7 +1203,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         ...curState.savedWorkspaces.filter(
           (w) => w.name.toLowerCase() !== cleanName.toLowerCase()
         ),
-      ].slice(0, 20);
+      ].slice(0, MAX_SAVED_WORKSPACES);
 
       setSavedWorkspaces(nextList);
       setActiveWorkspaceName(cleanName);
@@ -2317,7 +2304,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               setWallet(next);
               try {
                 if (next?.mode === "watch" && next.address) {
-                  window.localStorage.setItem(
+                  safeLocalStorageSet(
                     WATCH_WALLET_STORAGE_KEY,
                     JSON.stringify({
                       address: next.address,

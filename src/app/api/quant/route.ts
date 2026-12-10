@@ -6,11 +6,19 @@ import {
   fetchSolanaPools,
 } from "@/lib/coingecko";
 import {
+  CLMM_APR_SMOOTH_CAP,
+  computeClmmSmoothEffectiveApr,
+} from "@/lib/harness/quant-calculator";
+import {
   alignMultiAssetCandles,
   computeProPortfolioAnalytics,
   runMonteCarloSimulation,
 } from "@/lib/quant-pro";
-import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  checkRateLimit,
+  getClientIp,
+  readJsonBodyWithLimit,
+} from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type { OhlcvCandle, SolanaPool } from "@/lib/types";
 
@@ -95,7 +103,7 @@ function computeInRangeFeeAprPct(params: {
     params.explicitFeeAprPct !== undefined &&
     Number.isFinite(params.explicitFeeAprPct)
   ) {
-    return clamp(params.explicitFeeAprPct, 0, 500);
+    return Number(clamp(params.explicitFeeAprPct, 0, CLMM_APR_SMOOTH_CAP).toFixed(1));
   }
 
   const minPrice = Math.max(
@@ -106,10 +114,8 @@ function computeInRangeFeeAprPct(params: {
     params.spotPrice * (1 + params.rangeMaxPct / 100),
     minPrice * 1.04
   );
-  const sqrtRatio = Math.sqrt(minPrice / maxPrice);
-  const capitalEfficiency = clamp(1 / Math.max(1 - sqrtRatio, 0.08), 1, 12);
-  const effectiveMultiplier = Math.min(capitalEfficiency, 6.5);
 
+  let baseAprPct = 24;
   if (
     params.volume24hUsd !== undefined &&
     params.reserveUsd !== undefined &&
@@ -118,19 +124,25 @@ function computeInRangeFeeAprPct(params: {
     const feeRate = (params.feeTierBps ?? 25) / 10_000;
     const tvl = Math.max(params.reserveUsd, 10_000);
     const dailyPoolFeeYield = (params.volume24hUsd * feeRate) / tvl;
-    const baseAprPct = clamp(dailyPoolFeeYield * 365 * 100, 1, 250);
-    // Monte Carlo accrues daily fees strictly on days price stays inside [minPrice, maxPrice],
-    // so use conditional in-range APR without pre-multiplying by historical inRangePct.
-    return Number(clamp(baseAprPct * effectiveMultiplier, 1, 450).toFixed(1));
+    baseAprPct = clamp(dailyPoolFeeYield * 365 * 100, 1, 250);
   }
 
-  return Number(clamp(24 * Math.min(effectiveMultiplier, 4), 5, 250).toFixed(1));
+  // Canonical anchored two-sided CLMM APR from quant-calculator.ts so Quant Panel,
+  // GenUI Micro-Apps, and Historical Backtest all report identical in-range APRs.
+  const { effectiveAprPct } = computeClmmSmoothEffectiveApr({
+    spotPrice: params.spotPrice,
+    lowerPrice: minPrice,
+    upperPrice: maxPrice,
+    baseAprPct,
+  });
+
+  return Number(clamp(effectiveAprPct, 0.1, CLMM_APR_SMOOTH_CAP).toFixed(1));
 }
 
 export async function POST(request: NextRequest) {
   const clientIp = getClientIp(request);
   const rl = checkRateLimit(`quant:${clientIp}`, {
-    limit: 30,
+    limit: 90,
     windowMs: 60_000,
   });
   if (!rl.ok) {
@@ -141,20 +153,20 @@ export async function POST(request: NextRequest) {
         headers: {
           "Cache-Control": "no-store",
           "Retry-After": String(rl.retryAfterSec),
+          "X-RateLimit-Remaining": "0",
         },
       }
     );
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
+  const bodyRes = await readJsonBodyWithLimit(request, 65_536);
+  if (!bodyRes.ok) {
     return NextResponse.json(
-      { error: "Invalid JSON request body" },
-      { status: 400 }
+      { error: bodyRes.error },
+      { status: bodyRes.status, headers: { "Cache-Control": "no-store" } }
     );
   }
+  const rawBody = bodyRes.data;
 
   const parsed = QuantRequestSchema.safeParse(rawBody);
   if (!parsed.success) {

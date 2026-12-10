@@ -329,6 +329,8 @@ export function RightAiChatPane({
   const sessionMenuRef = useRef<HTMLDivElement | null>(null);
 
   const submittingRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
   const turnSeqRef = useRef(0);
   const lastExternalReqSeqRef = useRef(0);
   const lastExternalIdRef = useRef(0);
@@ -457,12 +459,41 @@ export function RightAiChatPane({
     }
   }, []);
 
+  const cancelActiveRequest = useCallback(() => {
+    requestIdRef.current += 1;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    if (submittingRef.current) {
+      submittingRef.current = false;
+      setSubmitting(false);
+      setActiveTraceSteps([]);
+      onRunningChangeRef.current?.(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      requestIdRef.current += 1;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      if (submittingRef.current) {
+        submittingRef.current = false;
+        onRunningChangeRef.current?.(false);
+      }
+    };
+  }, []);
+
   const resetChatAndSession = useCallback(() => {
+    cancelActiveRequest();
     setTurns([]);
     setErrorMsg(null);
     setSessionMenuOpen(false);
     persistSessionId("");
-  }, [persistSessionId]);
+  }, [cancelActiveRequest, persistSessionId]);
 
   useEffect(() => {
     if (!sessionMenuOpen) return;
@@ -508,7 +539,7 @@ export function RightAiChatPane({
       }
     ) => {
       const prompt = rawPrompt.trim();
-      if (!prompt || submittingRef.current) return;
+      if (!prompt) return;
       const forceLlmRetry = options?.forceLlmRetry === true;
       const pinnedTarget = options?.pinnedTarget ?? null;
 
@@ -523,6 +554,7 @@ export function RightAiChatPane({
       : (parseSlashCommand(prompt) ??
           (isGenUiEdit ? null : detectInstantCommandFromNaturalPrompt(prompt)));
     if (instantCmd && onRunSlashCommandRef.current) {
+      cancelActiveRequest();
       setErrorMsg(null);
       setInput("");
       if (instantCmd.kind === "reset") {
@@ -587,6 +619,15 @@ export function RightAiChatPane({
       setTurns((prev) => [...prev.slice(-14), uTurn, aTurn]);
       return;
     }
+
+    // Abort any superseded in-flight stream before starting the new request
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const requestId = ++requestIdRef.current;
 
     submittingRef.current = true;
     setSubmitting(true);
@@ -660,6 +701,7 @@ export function RightAiChatPane({
       const res = await fetch("/api/whiteboard-plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           prompt,
           currentGraph: sanitizedGraph,
@@ -676,6 +718,10 @@ export function RightAiChatPane({
         }),
       });
 
+      if (requestId !== requestIdRef.current || controller.signal.aborted) {
+        return;
+      }
+
       if (!res.ok) {
         let serverMessage = "";
         let retryAfterSec: number | null = null;
@@ -690,6 +736,10 @@ export function RightAiChatPane({
           }
         } catch {
           // Non-JSON error body
+        }
+
+        if (requestId !== requestIdRef.current || controller.signal.aborted) {
+          return;
         }
 
         if (res.status === 429) {
@@ -719,6 +769,9 @@ export function RightAiChatPane({
         let buffer = "";
 
         const processLine = (line: string) => {
+          if (requestId !== requestIdRef.current || controller.signal.aborted) {
+            return;
+          }
           const trimmed = line.trim();
           if (!trimmed) return;
           let event: Record<string, unknown>;
@@ -756,6 +809,14 @@ export function RightAiChatPane({
 
         while (true) {
           const { value, done } = await reader.read();
+          if (requestId !== requestIdRef.current || controller.signal.aborted) {
+            try {
+              await reader.cancel();
+            } catch {
+              // Ignore reader cancellation errors
+            }
+            return;
+          }
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split("\n");
@@ -770,6 +831,10 @@ export function RightAiChatPane({
         }
       } else {
         finalPayload = (await res.json()) as Partial<WhiteboardPlanResponse>;
+      }
+
+      if (requestId !== requestIdRef.current || controller.signal.aborted) {
+        return;
       }
 
       if (!finalPayload?.nextGraph || !Array.isArray(finalPayload.nextGraph.nodes)) {
@@ -790,6 +855,10 @@ export function RightAiChatPane({
             (id): id is string => typeof id === "string" && id.trim().length > 0
           )
         : [];
+
+      if (requestId !== requestIdRef.current || controller.signal.aborted) {
+        return;
+      }
 
       const nextSessionId =
         typeof finalPayload.sessionId === "string" &&
@@ -849,6 +918,10 @@ export function RightAiChatPane({
         fallbackNotice,
       };
 
+      if (requestId !== requestIdRef.current || controller.signal.aborted) {
+        return;
+      }
+
       onPlanAppliedRef.current(result, prompt);
       setActiveTraceSteps([]);
 
@@ -878,6 +951,14 @@ export function RightAiChatPane({
       };
       setTurns((prev) => [...prev.slice(-15), aiTurn]);
     } catch (err) {
+      const isAbortError =
+        controller.signal.aborted ||
+        requestId !== requestIdRef.current ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError");
+      if (isAbortError) {
+        return;
+      }
       const msg =
         err instanceof Error
           ? err.message
@@ -888,11 +969,16 @@ export function RightAiChatPane({
       setActiveTraceSteps([]);
       toast.error(msg);
     } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
-      onRunningChangeRef.current?.(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (requestId === requestIdRef.current) {
+        submittingRef.current = false;
+        setSubmitting(false);
+        onRunningChangeRef.current?.(false);
+      }
     }
-  }, [persistSessionId]);
+  }, [cancelActiveRequest, persistSessionId]);
 
   // Trigger submission when Top Bar Quick-Ask or panels send externalPromptRequest
   useEffect(() => {

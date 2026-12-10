@@ -480,6 +480,13 @@ function translateText(text: string, locale: "vi" | "en"): string {
         "$1 collateral on $2 is strictly isolated from $3 LP; LP fee accrual drops to 0 out of range and V3 IL is always <= 0 vs HODL."
       )
       .replace(/^Số lượng\s+([A-Za-z0-9x]+)\s+ban đầu$/i, "Initial $1 Principal")
+      .replace(/^Tỷ trọng Stake\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Staked Collateral (%)")
+      .replace(
+        /^Phân bổ\s+([A-Za-z0-9x]+)\s+gốc\s*\(Stake & LP trực tiếp\)$/i,
+        "$1 Principal Split (Staked vs Direct LP)"
+      )
+      .replace(/^Stake\s+([A-Za-z0-9]+)\s*→\s*([A-Za-z0-9]+)$/i, "$1 Stake → $2")
+      .replace(/^([A-Za-z0-9x]+)\s+trực tiếp vào LP\s+([A-Za-z0-9]+)$/i, "Direct $1 to $2 LP")
       .replace(/^Lãi suất Stake\s+([A-Za-z0-9]+)\s*\(%\/năm\)$/i, "$1 Staking APY (%)")
       .replace(/^Tỷ lệ vay LTV\s+([A-Za-z0-9]+)\s*\(%\)$/i, "$1 Borrow LTV (%)")
       .replace(/^Lãi vay\s+([A-Za-z0-9x]+)\s+([A-Za-z0-9]+)\s*\(%\/năm\)$/i, "$2 $1 Borrow APR (%)")
@@ -917,6 +924,13 @@ function translateText(text: string, locale: "vi" | "en"): string {
       "Tài sản thế chấp $1 trên $2 được tách biệt hoàn toàn khỏi LP $3; phí LP về 0 khi giá ra ngoài khung và IL luôn <= 0 so với HODL."
     )
     .replace(/^Initial\s+([A-Za-z0-9x]+)\s+Principal$/i, "Số lượng $1 ban đầu")
+    .replace(/^([A-Za-z0-9]+)\s+Staked Collateral \(%\)$/i, "Tỷ trọng Stake $1 (%)")
+    .replace(
+      /^([A-Za-z0-9x]+)\s+Principal Split\s*\(Staked vs Direct LP\)$/i,
+      "Phân bổ $1 gốc (Stake & LP trực tiếp)"
+    )
+    .replace(/^([A-Za-z0-9]+)\s+Stake\s*→\s*([A-Za-z0-9]+)$/i, "Stake $1 → $2")
+    .replace(/^Direct\s+([A-Za-z0-9x]+)\s+to\s+([A-Za-z0-9]+)\s+LP$/i, "$1 trực tiếp vào LP $2")
     .replace(/^([A-Za-z0-9]+)\s+Staking APY \(%\)$/i, "Lãi suất Stake $1 (%/năm)")
     .replace(/^([A-Za-z0-9]+)\s+Borrow LTV \(%\)$/i, "Tỷ lệ vay LTV $1 (%)")
     .replace(/^([A-Za-z0-9]+)\s+([A-Za-z0-9x]+)\s+Borrow APR \(%\)$/i, "Lãi vay $2 $1 (%/năm)")

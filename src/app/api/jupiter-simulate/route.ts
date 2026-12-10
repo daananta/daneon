@@ -10,7 +10,11 @@ import {
   type JupiterSimulateResponse,
   type JupiterSimulationMode,
 } from "@/lib/jupiter-simulate";
-import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  checkRateLimit,
+  getClientIp,
+  readJsonBodyWithLimit,
+} from "@/lib/rate-limit";
 import { normalizeJupiterPriceImpactPct } from "@/lib/solana-onchain";
 
 export type { JupiterSimulateResponse };
@@ -220,15 +224,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
+  const bodyRes = await readJsonBodyWithLimit(request, 65_536);
+  if (!bodyRes.ok) {
     return NextResponse.json(
-      { error: "Invalid JSON request body" },
-      { status: 400, headers: NO_STORE_HEADERS }
+      { error: bodyRes.error },
+      { status: bodyRes.status, headers: NO_STORE_HEADERS }
     );
   }
+  const rawBody = bodyRes.data;
 
   const parsed = JupiterSimulateRequestSchema.safeParse(rawBody);
   if (!parsed.success) {

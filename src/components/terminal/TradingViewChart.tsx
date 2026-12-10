@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   AreaSeries,
@@ -266,6 +266,52 @@ function formatUtcClock(nowMs: number): string {
   return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
 }
 
+interface ChartClockBarProps {
+  mode: "countdown" | "utc";
+  timeframe?: LocalTimeframe;
+  fallbackLabel?: string;
+}
+
+/**
+ * Isolated 1 Hz clock leaf component so candle-close countdown & UTC readout
+ * never trigger full-tree reconciliation of TradingViewChart or ChartDrawingOverlay.
+ */
+const ChartClockBar = memo(function ChartClockBar({
+  mode,
+  timeframe = "15m",
+  fallbackLabel = "Live",
+}: ChartClockBarProps) {
+  const [label, setLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    const bucketSec = BUCKET_SECONDS[timeframe];
+    const updateClock = () => {
+      const nowMs = Date.now();
+      if (mode === "utc") {
+        setLabel(formatUtcClock(nowMs));
+      } else {
+        const nowSec = Math.floor(nowMs / 1000);
+        const remaining = bucketSec - (nowSec % bucketSec);
+        setLabel(formatCountdown(remaining, timeframe));
+      }
+    };
+    updateClock();
+    const id = window.setInterval(updateClock, 1000);
+    return () => window.clearInterval(id);
+  }, [mode, timeframe]);
+
+  if (mode === "utc") {
+    if (!label) return null;
+    return (
+      <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+        {label}
+      </span>
+    );
+  }
+
+  return <span>{label || fallbackLabel}</span>;
+});
+
 function normalizeCandles(raw: TerminalCandle[]): TerminalCandle[] {
   const byTime = new Map<number, TerminalCandle>();
   for (const c of raw) {
@@ -397,8 +443,6 @@ export function TradingViewChart({
     bar: TerminalCandle;
   } | null>(null);
   const [liveDirection, setLiveDirection] = useState<"up" | "down" | "flat">("flat");
-  const [countdownLabel, setCountdownLabel] = useState<string | null>(null);
-  const [utcClockLabel, setUtcClockLabel] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -1379,21 +1423,6 @@ export function TradingViewChart({
     priceMinMove,
   ]);
 
-  // Client-only candle-close countdown + live UTC clock (zero SSR hydration mismatch)
-  useEffect(() => {
-    const bucketSec = BUCKET_SECONDS[timeframe];
-    const updateClocks = () => {
-      const nowMs = Date.now();
-      const nowSec = Math.floor(nowMs / 1000);
-      const remaining = bucketSec - (nowSec % bucketSec);
-      setCountdownLabel(formatCountdown(remaining, timeframe));
-      setUtcClockLabel(formatUtcClock(nowMs));
-    };
-    updateClocks();
-    const id = window.setInterval(updateClocks, 1000);
-    return () => window.clearInterval(id);
-  }, [timeframe]);
-
   // Apply ticks from centralized Live Tick Hub onto active candle in place
   useEffect(() => {
     if (!liveEnabled || !poolAddress) return;
@@ -2030,11 +2059,15 @@ export function TradingViewChart({
                 }`}
               />
               {liveEnabled ? (
-                <span>
-                  {!hideLiveCountdown && timeframe !== "1s" && countdownLabel
-                    ? countdownLabel
-                    : t("Trực tiếp", "Live")}
-                </span>
+                !hideLiveCountdown && timeframe !== "1s" ? (
+                  <ChartClockBar
+                    mode="countdown"
+                    timeframe={timeframe}
+                    fallbackLabel={t("Trực tiếp", "Live")}
+                  />
+                ) : (
+                  <span>{t("Trực tiếp", "Live")}</span>
+                )
               ) : (
                 <span>{t("Tạm dừng", "Paused")}</span>
               )}
@@ -2411,11 +2444,7 @@ export function TradingViewChart({
         </div>
 
         <div className="nodrag nopan flex shrink-0 items-center gap-1.5">
-          {utcClockLabel && (
-            <span className="font-mono text-[11px] tabular-nums text-zinc-400">
-              {utcClockLabel}
-            </span>
-          )}
+          <ChartClockBar mode="utc" />
           <span className="h-3 w-px bg-border" />
           <button
             type="button"

@@ -23,6 +23,8 @@ export interface FormulaEvalResult {
 
 const MAX_TOKENS = 300;
 const MAX_AST_DEPTH = 40;
+const MAX_FORMULA_LEN = 512;
+const AST_CACHE_MAX_ENTRIES = 1_000;
 const FORBIDDEN_IDS = new Set([
   "constructor", "prototype", "__proto__", "window", "globalThis",
   "process", "Function", "eval", "global", "self", "this",
@@ -59,7 +61,7 @@ function tokenize(expr: string): { tokens: Tok[]; error?: string } {
   while (i < expr.length) {
     if (expr[i] <= " ") { i++; continue; }
     const rest = expr.slice(i);
-    const numM = /^\d+(?:\.\d+)?/.exec(rest);
+    const numM = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(rest);
     if (numM) {
       if (expr[i + numM[0].length] === ".") return { tokens: [], error: "Forbidden character: ." };
       tokens.push({ t: "num", v: numM[0] });
@@ -275,6 +277,34 @@ function evalAst(n: Ast, scope: Record<string, number>, strict = false): number 
   }
 }
 
+const astParseCache = new Map<string, Ast>();
+
+function parseFormula(norm: string): { ast?: Ast; error?: string } {
+  if (norm.length > MAX_FORMULA_LEN) {
+    return { error: `Exceeds max formula length (${MAX_FORMULA_LEN})` };
+  }
+  const cached = astParseCache.get(norm);
+  if (cached) {
+    astParseCache.delete(norm);
+    astParseCache.set(norm, cached);
+    return { ast: cached };
+  }
+  const { tokens, error } = tokenize(norm);
+  if (error) return { error };
+  if (!tokens.length) return { error: "Formula is empty" };
+  try {
+    const ast = new Parser(tokens).parse();
+    if (astParseCache.size >= AST_CACHE_MAX_ENTRIES) {
+      const oldestKey = astParseCache.keys().next().value;
+      if (oldestKey !== undefined) astParseCache.delete(oldestKey);
+    }
+    astParseCache.set(norm, ast);
+    return { ast };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Formula error" };
+  }
+}
+
 export function evaluateSafeFormula(
   expr: string,
   scope: Record<string, number>,
@@ -283,12 +313,11 @@ export function evaluateSafeFormula(
   if (typeof expr !== "string") return { value: 0, ok: false, error: "Formula must be a string" };
   const norm = normalizeExpr(expr);
   if (!norm) return { value: 0, ok: false, error: "Formula is empty" };
-  const { tokens, error } = tokenize(norm);
-  if (error) return { value: 0, ok: false, error };
-  if (!tokens.length) return { value: 0, ok: false, error: "Formula is empty" };
+  const { ast, error } = parseFormula(norm);
+  if (error || !ast) return { value: 0, ok: false, error: error ?? "Formula error" };
   const strict = Boolean(options?.strict);
   try {
-    return { value: finite(evalAst(new Parser(tokens).parse(), scope, strict)), ok: true };
+    return { value: finite(evalAst(ast, scope, strict)), ok: true };
   } catch (err) {
     return { value: 0, ok: false, error: err instanceof Error ? err.message : "Formula error" };
   }
@@ -795,14 +824,26 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
           .slice(0, 120)
       : undefined;
     const goldShare = optNum(raw.goldShareOfHedge);
+    const defaultRangeRaw = optNum(raw.defaultRangePct);
+    const rebalRaw = str(raw.rebalanceDirection);
+    const rebalanceDirection =
+      rebalRaw === "derisk-to-defense" ||
+      rebalRaw === "deploy-from-stable" ||
+      rebalRaw === "deploy-from-gold"
+        ? rebalRaw
+        : undefined;
     return {
       type: "historical-backtest",
       title: title.slice(0, 80),
       strategy,
       symbol,
-      source: str(raw.source).slice(0, 48) || undefined,
+      source: str(raw.source).slice(0, 96) || undefined,
+      isSyntheticFallback:
+        typeof raw.isSyntheticFallback === "boolean" ? raw.isSyntheticFallback : undefined,
       capitalVar: sanitizeKey(raw.capitalVar, "") || undefined,
       rangeVar: sanitizeKey(raw.rangeVar, "") || undefined,
+      defaultRangePct:
+        defaultRangeRaw !== undefined && defaultRangeRaw > 0 ? defaultRangeRaw : undefined,
       lowerRangeVar: sanitizeKey(raw.lowerRangeVar, "") || undefined,
       upperRangeVar: sanitizeKey(raw.upperRangeVar, "") || undefined,
       baseAprVar: sanitizeKey(raw.baseAprVar, "") || undefined,
@@ -814,6 +855,7 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
       riskyBeforeUsd: optNum(raw.riskyBeforeUsd),
       goldBeforeUsd: optNum(raw.goldBeforeUsd),
       stableBeforeUsd: optNum(raw.stableBeforeUsd),
+      rebalanceDirection,
       strategyLabel: str(raw.strategyLabel).slice(0, 60) || undefined,
       benchmarkLabel: str(raw.benchmarkLabel).slice(0, 60) || undefined,
       candles,
@@ -1866,9 +1908,11 @@ export function buildLeverageLpCashflowFallbackSpec(
       { key: "liqL", formula: "safeDiv(totalPositionUsd, unitVal0)" },
       { key: "lpAssetValueUsd", formula: "if(simPrice <= pa, liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, liqL * (sqrtPb - sqrtPa), liqL * (2 * sqrt(max(simPrice, 0.000001)) - sqrtPa - safeDiv(simPrice, sqrtPb))))" },
       { key: "rawConc", formula: "safeDiv(2, max(2 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))) - sqrt(safeDiv(spotPrice, max(pb, 0.000001))), 0.04))" },
-      { key: "rawEffApr", formula: "max(baseApr, 12) * safeDiv(rawConc, 10.378726)" },
+      { key: "relMult", formula: "safeDiv(rawConc, 10.3787)" },
+      { key: "refBaseApr", formula: "max(baseApr, 12)" },
+      { key: "anchoredBaseApr", formula: "if(refBaseApr <= 200, refBaseApr, 200 + safeDiv(40 * (refBaseApr - 200), 40 + (refBaseApr - 200)))" },
       { key: "inRangeFlag", formula: "if(simPrice > pa, if(simPrice < pb, 1, 0), 0)" },
-      { key: "effectiveFeeApr", formula: "safeDiv(260 * rawEffApr, 260 + rawEffApr) * if(inRangeFlag > 0, 1, 0)" },
+      { key: "effectiveFeeApr", formula: "safeDiv(260 * anchoredBaseApr * relMult, max((260 - anchoredBaseApr) + anchoredBaseApr * relMult, 0.01)) * if(inRangeFlag > 0, 1, 0)" },
       { key: "grossFeesUsd", formula: "totalPositionUsd * (effectiveFeeApr / 100) * (holdDays / 365)" },
       { key: "borrowCostUsd", formula: "debtUsd * (borrowAprPct / 100) * (holdDays / 365)" },
       { key: "totalDebtUsd", formula: "debtUsd + borrowCostUsd" },

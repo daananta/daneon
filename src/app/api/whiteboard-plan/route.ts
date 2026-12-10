@@ -7,8 +7,14 @@ import {
 import type { PinnedElementContext } from "@/lib/genui/types";
 import { parseAndNormalizeGenUiAppSpec } from "@/lib/genui-engine";
 import {
+  getOrCreateSession,
+  hashClientKey,
+  runWithSessionClientScope,
+} from "@/lib/harness/session-store";
+import {
   checkRateLimit,
   getClientIp,
+  readJsonBodyWithLimit,
   validatePromptLength,
 } from "@/lib/rate-limit";
 import {
@@ -292,28 +298,20 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader) {
-    const declaredLength = Number(contentLengthHeader);
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_PAYLOAD_BYTES) {
-      return NextResponse.json(
-        { error: "Request payload exceeds 256KB limit" },
-        { status: 413, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+  const bodyRes = await readJsonBodyWithLimit(request, MAX_PAYLOAD_BYTES);
+  if (!bodyRes.ok) {
+    return NextResponse.json(
+      { error: bodyRes.error },
+      { status: bodyRes.status, headers: { "Cache-Control": "no-store" } }
+    );
   }
 
   try {
-    const rawText = await request.text();
-    if (Buffer.byteLength(rawText, "utf8") > MAX_PAYLOAD_BYTES) {
-      return NextResponse.json(
-        { error: "Request payload exceeds 256KB limit" },
-        { status: 413, headers: { "Cache-Control": "no-store" } }
-      );
-    }
-
-    const body = JSON.parse(rawText);
-    const guarded = validatePromptLength(body?.prompt, MAX_PROMPT_LENGTH);
+    const body =
+      bodyRes.data && typeof bodyRes.data === "object" && !Array.isArray(bodyRes.data)
+        ? (bodyRes.data as Record<string, unknown>)
+        : {};
+    const guarded = validatePromptLength(body.prompt, MAX_PROMPT_LENGTH);
     if (!guarded.ok) {
       return NextResponse.json(
         { error: guarded.error },
@@ -323,7 +321,7 @@ export async function POST(request: NextRequest) {
     const prompt = guarded.value;
 
     const rawActivePool =
-      typeof body?.activePoolAddress === "string"
+      typeof body.activePoolAddress === "string"
         ? body.activePoolAddress.trim()
         : "";
     if (rawActivePool && !isValidSolanaPubkey(rawActivePool)) {
@@ -334,7 +332,7 @@ export async function POST(request: NextRequest) {
     }
     const activePoolAddress = rawActivePool;
 
-    const rawActiveSpotPrice = body?.activeSpotPriceUsd;
+    const rawActiveSpotPrice = body.activeSpotPriceUsd;
     const activeSpotPriceUsd =
       typeof rawActiveSpotPrice === "number" &&
       Number.isFinite(rawActiveSpotPrice) &&
@@ -342,19 +340,22 @@ export async function POST(request: NextRequest) {
       rawActiveSpotPrice < 10_000_000
         ? rawActiveSpotPrice
         : undefined;
-    const sessionId =
-      typeof body?.sessionId === "string" && body.sessionId.trim()
+    const requestedSessionId =
+      typeof body.sessionId === "string" && body.sessionId.trim()
         ? body.sessionId.trim().slice(0, 64)
         : undefined;
+    const scopeKey = hashClientKey(clientIp);
+    const scopedSession = getOrCreateSession(requestedSessionId, scopeKey);
+    const sessionId = scopedSession.sessionId;
     const currentGraph = parseIncomingGraph(
-      body?.currentGraph,
+      body.currentGraph,
       activePoolAddress
     );
     const conversationHistory = parseConversationHistory(
-      body?.conversationHistory
+      body.conversationHistory
     );
     const rawWalletAddress =
-      typeof body?.walletAddress === "string" ? body.walletAddress.trim() : "";
+      typeof body.walletAddress === "string" ? body.walletAddress.trim() : "";
     if (rawWalletAddress && !isValidSolanaPubkey(rawWalletAddress)) {
       return NextResponse.json(
         { error: "Invalid walletAddress: must be a valid Solana address" },
@@ -362,12 +363,12 @@ export async function POST(request: NextRequest) {
       );
     }
     const walletAddress = rawWalletAddress || null;
-    const demoPortfolio = parseDemoPortfolio(body?.demoPortfolio);
+    const demoPortfolio = parseDemoPortfolio(body.demoPortfolio);
     const locale: "vi" | "en" | undefined =
-      body?.locale === "en" ? "en" : body?.locale === "vi" ? "vi" : undefined;
-    const forceLlmRetry = body?.forceLlmRetry === true;
-    const pinnedTarget = parsePinnedTarget(body?.pinnedTarget);
-    const wantsStream = body?.stream === true;
+      body.locale === "en" ? "en" : body.locale === "vi" ? "vi" : undefined;
+    const forceLlmRetry = body.forceLlmRetry === true;
+    const pinnedTarget = parsePinnedTarget(body.pinnedTarget);
+    const wantsStream = body.stream === true;
 
     if (wantsStream) {
       const encoder = new TextEncoder();
@@ -384,22 +385,24 @@ export async function POST(request: NextRequest) {
           };
 
           try {
-            const result = await runAgentGenUi({
-              prompt,
-              currentGraph,
-              activePoolAddress,
-              ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
-              locale,
-              sessionId,
-              conversationHistory,
-              walletAddress,
-              demoPortfolio,
-              ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
-              ...(pinnedTarget ? { pinnedTarget } : {}),
-              onTrace: (step: AgentToolStep) => {
-                emit({ type: "trace", step });
-              },
-            });
+            const result = await runWithSessionClientScope(scopeKey, () =>
+              runAgentGenUi({
+                prompt,
+                currentGraph,
+                activePoolAddress,
+                ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
+                locale,
+                sessionId,
+                conversationHistory,
+                walletAddress,
+                demoPortfolio,
+                ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
+                ...(pinnedTarget ? { pinnedTarget } : {}),
+                onTrace: (step: AgentToolStep) => {
+                  emit({ type: "trace", step });
+                },
+              })
+            );
             emit({
               type: "result",
               data: {
@@ -441,19 +444,21 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const result = await runAgentGenUi({
-      prompt,
-      currentGraph,
-      activePoolAddress,
-      ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
-      locale,
-      sessionId,
-      conversationHistory,
-      walletAddress,
-      demoPortfolio,
-      ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
-      ...(pinnedTarget ? { pinnedTarget } : {}),
-    });
+    const result = await runWithSessionClientScope(scopeKey, () =>
+      runAgentGenUi({
+        prompt,
+        currentGraph,
+        activePoolAddress,
+        ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
+        locale,
+        sessionId,
+        conversationHistory,
+        walletAddress,
+        demoPortfolio,
+        ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
+        ...(pinnedTarget ? { pinnedTarget } : {}),
+      })
+    );
 
     return NextResponse.json({
       ...result,

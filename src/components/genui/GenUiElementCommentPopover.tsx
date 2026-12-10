@@ -82,6 +82,7 @@ export function GenUiElementCommentPopover({
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      textareaRef.current?.blur();
       onOpenChange(false);
       return;
     }
@@ -125,6 +126,8 @@ export function GenUiElementCommentPopover({
             }}
             onEscapeKeyDown={(e) => {
               e.preventDefault();
+              e.stopPropagation();
+              textareaRef.current?.blur();
               onOpenChange(false);
             }}
             className="nodrag nopan z-[130] w-[348px] max-w-[92vw] rounded-[var(--radius-panel)] border border-zinc-700/80 bg-surface-2 p-3 text-xs text-zinc-100 shadow-2xl focus:outline-none"
