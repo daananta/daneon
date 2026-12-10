@@ -1,13 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUp,
-  ArrowUpRight,
   CheckCircle2,
   ChevronDown,
-  ExternalLink,
   Loader2,
   MessageSquare,
   Plus,
@@ -59,7 +57,7 @@ function isGenUiModificationPrompt(prompt: string): boolean {
   return GENUI_MODIFICATION_PROMPT_RE.test(prompt);
 }
 
-const CHAT_SEMANTIC_KEY_LABELS: Record<string, { vi: string; en: string }> = {
+export const CHAT_SEMANTIC_KEY_LABELS: Record<string, { vi: string; en: string }> = {
   lprange: { vi: "Khung LP", en: "LP Range" },
   horizondays: { vi: "Kỳ hạn", en: "Horizon" },
   stoplosspct: { vi: "Cắt lỗ", en: "Stop Loss" },
@@ -74,25 +72,94 @@ const CHAT_SEMANTIC_KEY_LABELS: Record<string, { vi: string; en: string }> = {
   swapsharepct: { vi: "Tỷ lệ hoán đổi", en: "Swap Share" },
   liquidationprice: { vi: "Giá thanh lý", en: "Liquidation Price" },
   netpnl: { vi: "Lãi/Lỗ ròng", en: "Net PnL" },
+  reservebuffer: { vi: "Dự phòng USDC", en: "USDC Reserve" },
+  allocationsplit: { vi: "Tỷ trọng phân bổ nhánh", en: "Branch Allocation Split" },
+  branchallocations: { vi: "Phân bổ các nhánh", en: "Branch Allocations" },
+  historicalbacktest: { vi: "Backtest 90 ngày", en: "90d Backtest" },
+  backtest: { vi: "Backtest 90 ngày", en: "90d Backtest" },
 };
 
-function humanizeChatSemanticItem(raw: string, locale: "vi" | "en"): string {
+export function humanizeChatSemanticItem(raw: string, locale: "vi" | "en"): string {
   const trimmed = raw.trim();
   if (!trimmed) return trimmed;
+  if (/^asset:/i.test(trimmed)) {
+    const sym = trimmed.slice(6).trim();
+    return locale === "vi" ? `Tài sản ${sym}` : `Asset ${sym}`;
+  }
   const match = /^([a-zA-Z0-9_]+)(\s*\((.*)\))?$/.exec(trimmed);
   if (!match) return trimmed;
-  const mapped = CHAT_SEMANTIC_KEY_LABELS[match[1].toLowerCase()];
-  if (!mapped) return trimmed;
-  const label = locale === "vi" ? mapped.vi : mapped.en;
+  const rawKey = match[1];
+  const mapped = CHAT_SEMANTIC_KEY_LABELS[rawKey.toLowerCase()];
+  const label = mapped
+    ? locale === "vi"
+      ? mapped.vi
+      : mapped.en
+    : rawKey
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/_/g, " ")
+        .replace(/^\w/, (c) => c.toUpperCase());
   if (!match[2]) return label;
   let detail = match[3].trim();
   if (locale === "vi") {
     detail = detail
       .replace(/^(\d+(?:\.\d+)?)d$/i, "$1 ngày")
       .replace(/expected\s*>=\s*(\d+),\s*got\s*(\d+)/i, "cần ≥ $1, hiện có $2")
-      .replace(/expected\s*(\d+),\s*got\s*(\d+)/i, "cần $1, hiện có $2");
+      .replace(/expected\s*(\d+),\s*got\s*(\d+)/i, "cần $1, hiện có $2")
+      .replace(/\b(\d+)\s*legs?\b/i, "$1 nhánh");
   }
   return `${label} (${detail})`;
+}
+
+export function humanizeFallbackReason(reason: string | undefined, locale: "vi" | "en"): string | null {
+  if (!reason) return null;
+  const key = reason.trim().toLowerCase().replace(/-/g, "_");
+  const isVi = locale === "vi";
+  if (key === "deterministic_fast_path") {
+    return null;
+  }
+  if (key === "math_audit_failed") {
+    return isVi
+      ? "Đã tự động chuyển sang bộ tính định lượng chuẩn để đảm bảo công thức chính xác."
+      : "Switched to the deterministic quant model to guarantee formula accuracy.";
+  }
+  if (key === "semantic_mismatch" || key === "semantic_fidelity_failed") {
+    return isVi
+      ? "Đã tự động chuyển sang bộ tính định lượng chuẩn để giữ đủ thông số đề bài."
+      : "Switched to the deterministic quant model to preserve all prompt constraints.";
+  }
+  if (key === "routing_rejected") {
+    return isVi
+      ? "Đã chuyển sang bộ tính chuyên biệt cho chiến lược này."
+      : "Routed to the specialized model for this strategy.";
+  }
+  if (key === "no_api_key") {
+    return isVi
+      ? "Đang chạy bộ tính cục bộ."
+      : "Running local quant engine.";
+  }
+  if (
+    key === "llm_unavailable" ||
+    key === "timeout" ||
+    key === "rate_limit" ||
+    key === "api_error"
+  ) {
+    return isVi
+      ? "Kết nối AI tạm gián đoạn — đã dùng bộ tính định lượng cục bộ."
+      : "AI connection temporarily unavailable — used local quant engine.";
+  }
+  if (
+    key === "truncated" ||
+    key === "json_parse" ||
+    key === "schema_invalid" ||
+    key === "pinned_edit_failed"
+  ) {
+    return isVi
+      ? "Phản hồi AI chưa trọn vẹn — đã chuyển sang bộ tính định lượng cục bộ."
+      : "Incomplete AI response — switched to the local quant engine.";
+  }
+  return isVi
+    ? "Đã dùng bộ tính định lượng cục bộ."
+    : "Used the local quant engine.";
 }
 
 export type HarnessMathAudit = GenUiMathAudit;
@@ -247,7 +314,7 @@ function formatToolPillLabel(
     return isVi ? "Toán lượng tử" : "Quant Math";
   }
   if (tool.includes("verify_formula") || tool.includes("math_verifier")) {
-    return isVi ? "Kiểm toán AST" : "AST Verifier";
+    return isVi ? "Kiểm định công thức" : "Formula Check";
   }
   if (tool.includes("coingecko") || tool.includes("pool") || tool.includes("market")) {
     if (coingeckoModeLabel === "Offline snapshot") {
@@ -1354,38 +1421,39 @@ export function RightAiChatPane({
     }
   };
 
+  // Auto-grow composer textarea smoothly for long strategy prompts (min 44px -> max 220px)
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const MAX_COMPOSER_HEIGHT = 220;
+    const MIN_COMPOSER_HEIGHT = 44;
+    el.style.height = "auto";
+    const nextHeight = Math.min(Math.max(el.scrollHeight, MIN_COMPOSER_HEIGHT), MAX_COMPOSER_HEIGHT);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > MAX_COMPOSER_HEIGHT ? "auto" : "hidden";
+  }, [input, visible]);
+
   return (
     <div className="relative z-10 isolate flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-0">
       {/* Conversation Feed */}
       <div
-        className={`daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-3 ${
-          turns.length === 0 && !submitting ? "flex flex-col" : "space-y-3"
+        className={`daneon-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3 ${
+          turns.length === 0 && !submitting ? "flex flex-col" : "space-y-4"
         }`}
       >
         {turns.length === 0 && !submitting ? (
-          <div className="flex flex-1 flex-col justify-start pt-2">
-            <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-              {t("Gợi ý", "Quick prompts")}
-            </div>
-            <div className="divide-y divide-border border-y border-border">
-              {starterCards.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  data-testid={`ai-starter-${card.id}`}
-                  onClick={() => void submitPrompt(card.prompt)}
-                  className="group flex w-full items-center justify-between gap-2.5 py-2.5 text-left transition-colors hover:bg-surface-1/70"
-                >
-                  <span className="min-w-0 flex-1 text-xs leading-snug text-zinc-300 group-hover:text-zinc-100">
-                    {card.title}
-                  </span>
-                  <ArrowUpRight
-                    className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-colors group-hover:text-zinc-200"
-                    aria-hidden="true"
-                  />
-                </button>
-              ))}
-            </div>
+          <div className="mt-auto flex flex-col items-start gap-2 pb-2">
+            {starterCards.map((card) => (
+              <button
+                key={card.id}
+                type="button"
+                data-testid={`ai-starter-${card.id}`}
+                onClick={() => void submitPrompt(card.prompt)}
+                className="group inline-flex max-w-full cursor-pointer items-center rounded-full bg-surface-2 px-4 py-2.5 text-left text-[12.5px] leading-snug text-zinc-200 transition-colors hover:bg-surface-3 hover:text-zinc-50"
+              >
+                <span className="min-w-0 truncate">{card.title}</span>
+              </button>
+            ))}
           </div>
         ) : (
           <>
@@ -1476,11 +1544,11 @@ export function RightAiChatPane({
                   }`}
                 >
                   <div
-                    className={`max-w-[94%] rounded-xl px-3 py-2 text-xs leading-relaxed ${
+                    className={
                       turn.role === "user"
-                        ? "rounded-br-sm border border-border bg-surface-2 text-zinc-100"
-                        : "rounded-bl-sm border border-border/80 bg-surface-1 text-zinc-200"
-                    }`}
+                        ? "max-w-[90%] rounded-2xl rounded-br-md bg-surface-2 px-3.5 py-2.5 text-[13px] leading-relaxed text-zinc-100"
+                        : "w-full max-w-full px-0.5 py-0.5 text-[13px] leading-relaxed text-zinc-200"
+                    }
                   >
                     <p className="whitespace-pre-wrap break-words">
                       {locale === "vi"
@@ -1581,7 +1649,17 @@ export function RightAiChatPane({
                             : "border-amber-400/35 bg-amber-400/[0.06]"
                         }`}
                       >
-                        <summary className="relative z-10 text-zinc-300">
+                        <summary
+                          title={
+                            turn.mathAudit
+                              ? t(
+                                  `Đã kiểm tra ${turn.mathAudit.boundaryPointsTested} điểm biên${turn.mathAudit.repaired ? " · Đã tự chỉnh sửa" : ""}${turn.llmCallsUsed ? ` · ${turn.llmCallsUsed} vòng xử lý` : ""}`,
+                                  `Checked ${turn.mathAudit.boundaryPointsTested} boundary points${turn.mathAudit.repaired ? " · Auto-repaired" : ""}${turn.llmCallsUsed ? ` · ${turn.llmCallsUsed} passes` : ""}`
+                                )
+                              : undefined
+                          }
+                          className="relative z-10 text-zinc-300"
+                        >
                           <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
                             {turn.mathAudit && isSemanticMismatch ? (
                               <>
@@ -1633,14 +1711,6 @@ export function RightAiChatPane({
                           </span>
                         </summary>
                         <div className="mt-2 space-y-1.5 border-t border-border pt-2 text-[11px] text-zinc-400">
-                          {turn.mathAudit && (
-                            <div className="tabular-nums text-zinc-300">
-                              {t(
-                                `AST đã quét ${turn.mathAudit.boundaryPointsTested} điểm biên (0 NaN · 0 Infinity)${turn.mathAudit.repaired ? " · Đã tự sửa công thức" : ""}`,
-                                `AST swept ${turn.mathAudit.boundaryPointsTested} boundary points (0 NaN · 0 Infinity)${turn.mathAudit.repaired ? " · Auto-repaired" : ""}`
-                              )}
-                            </div>
-                          )}
                           {semantic && (
                             <div
                               className={`rounded-[var(--radius-control)] border px-2 py-1.5 ${
@@ -1658,8 +1728,8 @@ export function RightAiChatPane({
                                       `Mismatch: ${semantic.checksPassed}/${semantic.checksTotal}`
                                     )
                                   : t(
-                                      `Khớp ngữ nghĩa đề bài: ${semantic.checksPassed}/${semantic.checksTotal}`,
-                                      `Prompt Semantic Fidelity: ${semantic.checksPassed}/${semantic.checksTotal}`
+                                      `Khớp đề bài: ${semantic.checksPassed}/${semantic.checksTotal}`,
+                                      `Prompt Match: ${semantic.checksPassed}/${semantic.checksTotal}`
                                     )}
                               </div>
                               {semantic.missingProtocols.length > 0 && (
@@ -1690,19 +1760,23 @@ export function RightAiChatPane({
                               )}
                             </div>
                           )}
-                          {turn.fallbackNotice?.isFallback &&
-                            turn.fallbackNotice.reason && (
-                              <div className="text-[10.5px] text-amber-200/90">
-                                {t("Lý do dự phòng:", "Fallback reason:")}{" "}
-                                {turn.fallbackNotice.reason}
+                          {(() => {
+                            const friendlyReason = turn.fallbackNotice?.isFallback
+                              ? humanizeFallbackReason(turn.fallbackNotice.reason, locale)
+                              : null;
+                            if (!friendlyReason) return null;
+                            return (
+                              <div className="text-[11px] leading-snug text-zinc-300">
+                                {friendlyReason}
                               </div>
-                            )}
+                            );
+                          })()}
                           {toolPills.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               {toolPills.map((pillLabel) => (
                                 <span
                                   key={pillLabel}
-                                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-zinc-300"
+                                  className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] text-zinc-300"
                                 >
                                   <CheckCircle2
                                     className="h-3 w-3 shrink-0 text-accent"
@@ -1715,12 +1789,6 @@ export function RightAiChatPane({
                               ))}
                             </div>
                           )}
-                          {typeof turn.llmCallsUsed === "number" &&
-                            turn.llmCallsUsed > 0 && (
-                              <div className="font-mono text-[11px] tabular-nums text-zinc-500">
-                                {turn.llmCallsUsed} LLM
-                              </div>
-                            )}
                         </div>
                       </details>
                     )}
@@ -1733,8 +1801,8 @@ export function RightAiChatPane({
                             <span
                               data-testid="chat-llm-usage-pill"
                               title={t(
-                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`,
-                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})`
+                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})${turn.llmCallsUsed ? ` · ${turn.llmCallsUsed} LLM` : ""}${turn.mathAudit ? ` · ${turn.mathAudit.boundaryPointsTested} điểm biên` : ""}`,
+                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})${turn.llmCallsUsed ? ` · ${turn.llmCallsUsed} LLM` : ""}${turn.mathAudit ? ` · ${turn.mathAudit.boundaryPointsTested} boundary pts` : ""}`
                               )}
                               className="font-mono text-[10.5px] tabular-nums text-zinc-500"
                             >
@@ -1773,7 +1841,7 @@ export function RightAiChatPane({
 
             {/* Live Streaming Tool Trace */}
             {submitting && (
-              <div className="rounded-xl border border-border bg-surface-1 p-3 text-xs">
+              <div className="rounded-2xl bg-surface-1 px-3.5 py-3 text-xs">
                 <div className="flex items-center gap-2 text-zinc-200">
                   <Loader2
                     className="h-3.5 w-3.5 animate-spin text-zinc-400"
@@ -1784,7 +1852,7 @@ export function RightAiChatPane({
                   </span>
                 </div>
                 {activeTraceSteps.length > 0 && (
-                  <div className="mt-2 space-y-1 border-t border-border pt-2">
+                  <div className="mt-2 space-y-1 border-t border-border/60 pt-2">
                     {activeTraceSteps.map((step) => (
                       <div
                         key={step.id}
@@ -1815,7 +1883,7 @@ export function RightAiChatPane({
 
       {/* Inline Error Banner (429 rate-limit / network error) */}
       {errorMsg && (
-        <div className="shrink-0 border-t border-border bg-surface-0 px-3 py-2">
+        <div className="shrink-0 bg-surface-0 px-4 py-2">
           <PanelState
             compact
             status="error"
@@ -1825,49 +1893,36 @@ export function RightAiChatPane({
         </div>
       )}
 
-      {/* Solid Opaque Composer Dock (~72px when empty) */}
+      {/* Airy Borderless Floating Composer (auto-expands cleanly for long prompts) */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void submitPrompt(input);
         }}
-        className="shrink-0 border-t border-border bg-surface-0 px-3 py-2"
+        className="shrink-0 bg-surface-0 px-3.5 pb-3.5 pt-2"
       >
-        <div className="@container overflow-hidden rounded-xl border border-border bg-surface-1 transition focus-within:border-border-focus">
-          <div className="px-3 py-1.5">
-            <textarea
-              ref={inputRef}
-              rows={input.includes("\n") || input.length > 42 ? 2 : 1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleComposerKeyDown}
-              disabled={submitting}
-              placeholder={t(
-                "Hỏi về token, LP hoặc chiến lược...",
-                "Ask about a token, LP, or strategy..."
-              )}
-              aria-label={t("Nhập câu hỏi hoặc lệnh", "Enter prompt or command")}
-              className="block min-h-[22px] max-h-24 w-full resize-none bg-transparent text-xs leading-5 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:outline-none disabled:opacity-60"
-            />
-          </div>
+        <div className="@container rounded-[22px] bg-surface-2 px-4 pt-3 pb-2.5 ring-1 ring-white/[0.06] transition-all focus-within:ring-white/[0.16]">
+          <textarea
+            ref={inputRef}
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleComposerKeyDown}
+            disabled={submitting}
+            placeholder={t(
+              "Hỏi về token, LP hoặc chiến lược...",
+              "Ask about a token, LP, or strategy..."
+            )}
+            aria-label={t("Nhập câu hỏi hoặc lệnh", "Enter prompt or command")}
+            className="daneon-scroll block min-h-[44px] max-h-[220px] w-full resize-none bg-transparent text-[13px] leading-[1.55] text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:outline-none disabled:opacity-60"
+          />
 
-          <div className="flex items-center justify-between gap-2 border-t border-border/70 bg-surface-0 px-2.5 py-1.5">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-              <span className="inline-flex min-w-0 max-w-[120px] items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+              <span className="inline-flex min-w-0 max-w-[140px] items-center gap-1.5 rounded-full bg-surface-3/75 px-2.5 py-1 font-mono text-[11px] text-zinc-300">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-up" aria-hidden="true" />
                 <span className="truncate">{activePairLabel}</span>
               </span>
-              <a
-                href="https://www.coingecko.com/en/api"
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="coingecko-attribution-link"
-                title={t("Dữ liệu thị trường bởi CoinGecko API", "Market data by CoinGecko API")}
-                className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-zinc-500 transition hover:text-zinc-300"
-              >
-                <span>CoinGecko</span>
-                <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              </a>
             </div>
 
             <div className="flex shrink-0 items-center">
@@ -1876,12 +1931,12 @@ export function RightAiChatPane({
                 disabled={submitting || input.trim().length === 0}
                 title={t("Gửi (Enter)", "Send (Enter)")}
                 aria-label={t("Gửi", "Send")}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-btn-primary text-btn-primary-fg transition hover:bg-btn-primary-hover disabled:bg-surface-3 disabled:text-zinc-500"
+                className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-btn-primary text-btn-primary-fg transition hover:bg-btn-primary-hover disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-zinc-500"
               >
                 {submitting ? (
-                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
                 )}
               </button>
             </div>

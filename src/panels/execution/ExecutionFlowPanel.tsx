@@ -1782,7 +1782,16 @@ export function ExecutionPipelineRunner({
       if (!current) {
         current = buildInitialStrategyRun({
           id: targetId,
-          config: { ...config, steps: resolvedSteps.map((r) => r.step) },
+          config: {
+            ...config,
+            steps: resolvedSteps.map((r) => ({
+              ...r.step,
+              titleVi: r.live.titleVi ?? r.step.titleVi,
+              titleEn: r.live.titleEn ?? r.step.titleEn,
+              subtitleVi: r.live.subtitleVi ?? r.step.subtitleVi,
+              subtitleEn: r.live.subtitleEn ?? r.step.subtitleEn,
+            })),
+          },
           resolvedAmounts: resolvedMap,
           executionMode: modeForRun,
           tradingMode: isDemoMode ? "demo" : "real",
@@ -1795,8 +1804,8 @@ export function ExecutionPipelineRunner({
         stepId: entry.step.id,
         stepNumber: idx + 1,
         protocol: entry.step.protocol,
-        titleVi: entry.step.titleVi,
-        titleEn: entry.step.titleEn,
+        titleVi: entry.live.titleVi ?? entry.step.titleVi,
+        titleEn: entry.live.titleEn ?? entry.step.titleEn,
         amountUsd: resolvedMap[entry.step.id]?.amountUsd ?? entry.live.amountUsd,
         inputSymbol: entry.step.inputSymbol,
         outputSymbol: entry.step.outputSymbol,
@@ -7506,7 +7515,12 @@ export function ExecutionPipelineRunner({
                 })
               : "";
 
-          const subtitleText = isVi ? step.subtitleVi : step.subtitleEn;
+          const titleText = isVi
+            ? (live.titleVi ?? step.titleVi)
+            : (live.titleEn ?? step.titleEn);
+          const subtitleText = isVi
+            ? (live.subtitleVi ?? step.subtitleVi)
+            : (live.subtitleEn ?? step.subtitleEn);
 
           const safeStepDeepLinkUrl = safeExternalHttpUrl(
             res?.deepLinkUrl || step.deepLinkUrl
@@ -7542,7 +7556,7 @@ export function ExecutionPipelineRunner({
                   id: `step:${step.id}`,
                   kind: "execution-step",
                   stepId: step.id,
-                  label: isVi ? step.titleVi : step.titleEn,
+                  label: titleText,
                   shortTypeLabel: t("Bước thực thi", "Execution Step"),
                   formula: matchingSpecStep?.amountFormula ?? step.amountFormula,
                   currentValueText: amtDisplay.isTokenNative
@@ -7553,7 +7567,7 @@ export function ExecutionPipelineRunner({
                       id: step.id,
                       protocol: step.protocol,
                       actionKind: step.actionKind,
-                      title: isVi ? step.titleVi : step.titleEn,
+                      title: titleText,
                       inputSymbol: step.inputSymbol,
                       outputSymbol: step.outputSymbol,
                       amountUsd: live.amountUsd,
@@ -7572,20 +7586,20 @@ export function ExecutionPipelineRunner({
               }`}
             >
                   {/* Row 1: Action Title, Badges & Subtitle | Right Scan Metric */}
-                  <div className="flex flex-col gap-1.5 @[600px]:flex-row @[600px]:items-start @[600px]:justify-between @[600px]:gap-3">
+                  <div className="flex flex-col gap-1.5 @[680px]:flex-row @[680px]:items-start @[680px]:justify-between @[680px]:gap-4">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                        <h3 className="text-[13px] font-semibold text-zinc-100">
-                          {isVi ? step.titleVi : step.titleEn}
+                        <h3 className="min-w-0 break-words text-[13px] font-semibold leading-snug text-zinc-100">
+                          {titleText}
                         </h3>
                         {!isAuditStep && (
-                          <span className="text-xs font-normal text-zinc-500">
+                          <span className="shrink-0 whitespace-nowrap text-xs font-normal text-zinc-500">
                             · {externalProtocolBadge ?? PROTOCOL_SHORT_BADGE_LABELS[step.protocol]}
                           </span>
                         )}
                       </div>
                       {subtitleText && (
-                        <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
+                        <p className="mt-0.5 break-words text-[11px] leading-snug text-zinc-400">
                           {subtitleText}
                         </p>
                       )}
@@ -7593,7 +7607,7 @@ export function ExecutionPipelineRunner({
 
                     {/* Right Scan Metric: Audit Verdict (when checked) / Supply / Dual-Leg Borrow / 2-Asset LP / Token-Native / Swap */}
                     {(!isAuditStep || Boolean(res?.auditVerdict)) && (
-                      <div className="min-w-0 max-w-full text-left font-mono tabular-nums @[600px]:shrink-0 @[600px]:text-right">
+                      <div className="min-w-0 max-w-full text-left font-mono tabular-nums @[680px]:max-w-[48%] @[680px]:shrink-0 @[680px]:text-right">
                         {isAuditStep && res?.auditVerdict ? (
                           <span
                             className={`font-sans text-xs font-medium ${
@@ -7624,7 +7638,7 @@ export function ExecutionPipelineRunner({
                           </span>
                         ) : (
                           <>
-                            <div className="flex flex-wrap items-baseline justify-start gap-x-1.5 gap-y-0.5 text-xs font-semibold text-zinc-100 @[600px]:justify-end">
+                            <div className="flex flex-wrap items-baseline justify-start gap-x-1.5 gap-y-0.5 text-xs font-semibold text-zinc-100 @[680px]:justify-end">
                               {isReserveStep ? (
                                 <span>
                                   ${amtRoundedStr}{" "}
@@ -7646,15 +7660,32 @@ export function ExecutionPipelineRunner({
                                 collateralUsd !== undefined &&
                                 collateralUsd > 0 ? (
                                 <>
-                                  <span className="text-zinc-300">
+                                  <span className="break-words text-zinc-300">
                                     {t("Thế chấp", "Collateral")}{" "}
-                                    {upstreamJitoOutUi !== null
-                                      ? `~${upstreamJitoOutUi.toLocaleString("en-US", { maximumFractionDigits: 3 })} ${collateralSym} (~$${Math.round(collateralUsd).toLocaleString("en-US")})`
-                                      : upstreamStakeQty && upstreamStakeQty > 0
-                                        ? `~$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym} (${isVi ? `từ ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}` : `from ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}`})`
-                                        : tokenQty !== null && tokenQty > 0 && tokenUnit
-                                          ? `${tokenQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${tokenUnit} (~$${Math.round(collateralUsd).toLocaleString("en-US")})`
-                                          : `~$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym}`}
+                                    {upstreamJitoOutUi !== null ? (
+                                      <>
+                                        ~{upstreamJitoOutUi.toLocaleString("en-US", { maximumFractionDigits: 3 })} {collateralSym}{" "}
+                                        <span className="whitespace-nowrap">
+                                          (~${Math.round(collateralUsd).toLocaleString("en-US")})
+                                        </span>
+                                      </>
+                                    ) : upstreamStakeQty && upstreamStakeQty > 0 ? (
+                                      <>
+                                        ~${Math.round(collateralUsd).toLocaleString("en-US")} {collateralSym}{" "}
+                                        <span className="whitespace-nowrap">
+                                          ({isVi ? `từ ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}` : `from ${upstreamStakeQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${upstreamStakeUnit}`})
+                                        </span>
+                                      </>
+                                    ) : tokenQty !== null && tokenQty > 0 && tokenUnit ? (
+                                      <>
+                                        {tokenQty.toLocaleString("en-US", { maximumFractionDigits: 4 })} {tokenUnit}{" "}
+                                        <span className="whitespace-nowrap">
+                                          (~${Math.round(collateralUsd).toLocaleString("en-US")})
+                                        </span>
+                                      </>
+                                    ) : (
+                                      `~$${Math.round(collateralUsd).toLocaleString("en-US")} ${collateralSym}`
+                                    )}
                                   </span>
                                   <span className="whitespace-nowrap text-zinc-100">
                                     <span className="mr-1 text-zinc-500">→</span>

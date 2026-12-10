@@ -662,6 +662,8 @@ export const GenUiMathAuditSchema = z.object({
   checksTotal: z.number().int().min(1),
   boundaryPointsTested: z.number().int().min(0),
   issues: z.array(z.string()),
+  hardErrors: z.array(z.string()).optional(),
+  softWarnings: z.array(z.string()).optional(),
   repaired: z.boolean(),
   repairs: z.array(z.string()).optional(),
   engine: z.literal("ast-boundary-verifier-v1"),
@@ -1468,8 +1470,10 @@ function normalizeExecutionStep(
 export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null {
   if (!isRec(raw) || !Array.isArray(raw.widgets)) return null;
   const seen = new Set<string>();
-  const inputs: GenUiInputSpec[] = (Array.isArray(raw.inputs) ? raw.inputs : [])
-    .filter(isRec).slice(0, 12).map((inp, idx) => {
+  const allNormalizedInputs: GenUiInputSpec[] = (Array.isArray(raw.inputs) ? raw.inputs : [])
+    .filter(isRec)
+    .slice(0, 24)
+    .map((inp, idx) => {
       let key = sanitizeKey(inp.key, `input_${idx}`);
       if (seen.has(key)) key = `${key}_${idx}`.slice(0, 40);
       seen.add(key);
@@ -1507,12 +1511,52 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
         unit: str(inp.unit).slice(0, 16) || undefined,
       };
     });
-  const computed = Array.isArray(raw.computed)
+
+  // Preserve <= 12 interactive sliders while NEVER causing `Unknown identifier` when a complex
+  // multi-branch LLM spec emits 13–15 inputs (e.g. `holdDays`, `shockPct` at indices 12–13):
+  // keep widget sweep vars (`xVar`/`rowVar`) inside the 12 interactive sliders and demote overflow
+  // inputs to top-of-`computed` numeric constants.
+  let inputs = allNormalizedInputs;
+  let overflowComputedConstants: Array<{ key: string; formula: string; label?: string }> = [];
+  if (allNormalizedInputs.length > 12) {
+    const sweepVarKeys = new Set<string>();
+    for (const w of raw.widgets) {
+      if (!isRec(w)) continue;
+      if (typeof w.xVar === "string" && w.xVar.trim()) sweepVarKeys.add(w.xVar.trim());
+      if (typeof w.rowVar === "string" && w.rowVar.trim()) sweepVarKeys.add(w.rowVar.trim());
+    }
+    const mustKeepIndices = new Set<number>();
+    allNormalizedInputs.forEach((inp, idx) => {
+      if (sweepVarKeys.has(inp.key) && mustKeepIndices.size < 12) {
+        mustKeepIndices.add(idx);
+      }
+    });
+    const keptIndices = new Set<number>(mustKeepIndices);
+    for (let idx = 0; idx < allNormalizedInputs.length && keptIndices.size < 12; idx += 1) {
+      keptIndices.add(idx);
+    }
+    inputs = allNormalizedInputs.filter((_, idx) => keptIndices.has(idx));
+    overflowComputedConstants = allNormalizedInputs
+      .filter((_, idx) => !keptIndices.has(idx))
+      .map((inp) => ({
+        key: inp.key,
+        formula: String(inp.defaultValue),
+        label: inp.label,
+      }));
+  }
+
+  const rawComputed = Array.isArray(raw.computed)
     ? raw.computed.filter(isRec).flatMap((c, idx) => {
         const formula = str(c.formula);
         return formula ? [{ key: sanitizeKey(c.key, `calc_${idx}`), formula: formula.slice(0, 500), label: str(c.label).slice(0, 60) || undefined }] : [];
-      }).slice(0, 60)
-    : undefined;
+      })
+    : [];
+  const rawComputedKeySet = new Set(rawComputed.map((c) => c.key));
+  const mergedComputed = [
+    ...overflowComputedConstants.filter((ov) => !rawComputedKeySet.has(ov.key)),
+    ...rawComputed,
+  ].slice(0, 60);
+  const computed = mergedComputed.length > 0 ? mergedComputed : undefined;
   const widgets = raw.widgets.map(normalizeWidget).filter((w): w is GenUiWidgetSpec => w !== null).slice(0, 12);
   if (!widgets.length) return null;
   const seenStepIds = new Set<string>();
@@ -2097,12 +2141,14 @@ export function evaluateGenUiApp(
           : ev(`exec.${step.id}.condition`, step.conditionFormula, scope) > 0
         : true;
       const active = conditionPassed && amountUsd >= 1;
+      const evaluatedTitle = interpolateLabel(step.title);
+      const evaluatedSubtitle = interpolateOptLabel(step.subtitle);
       return {
         id: step.id,
         protocol: step.protocol,
         action: step.action,
-        title: step.title,
-        ...(step.subtitle ? { subtitle: step.subtitle } : {}),
+        title: evaluatedTitle,
+        ...(evaluatedSubtitle ? { subtitle: evaluatedSubtitle } : {}),
         inputSymbol: step.inputSymbol,
         outputSymbol: step.outputSymbol,
         amountUsd,

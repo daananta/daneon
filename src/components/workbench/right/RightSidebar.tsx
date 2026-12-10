@@ -71,7 +71,7 @@ export function RightSidebar({
     >
       <div className="daneon-ai-drawer-inner">
         {/* Clean Minimal Assistant Header — 36px height aligned with Dockview tabs & Swap header */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-0 px-3">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-surface-0 px-4">
         <div className="flex min-w-0 items-center gap-2">
           <MessageSquare className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
           <span className="truncate text-xs font-semibold tracking-tight text-zinc-100">

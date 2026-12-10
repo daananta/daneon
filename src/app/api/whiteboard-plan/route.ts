@@ -5,7 +5,10 @@ import {
   type ConversationTurn,
 } from "@/lib/agent-genui";
 import type { PinnedElementContext } from "@/lib/genui/types";
-import { parseAndNormalizeGenUiAppSpec } from "@/lib/genui-engine";
+import {
+  GenUiExecutionEdgeSpecSchema,
+  parseAndNormalizeGenUiAppSpec,
+} from "@/lib/genui-engine";
 import {
   getOrCreateSession,
   hashClientKey,
@@ -160,6 +163,9 @@ const ExecutionStepSpecSchema = z.object({
   fundedByPriorSell: z.boolean().optional(),
   fundingSource: ExecutionStepFundingSourceSchema.optional(),
   dependsOnStepId: z.string().max(64).optional(),
+  dependsOnStepIds: z.array(z.string().max(64)).max(8).optional(),
+  branchGroup: z.string().max(48).optional(),
+  loopIterations: z.number().int().min(1).max(12).optional(),
   tokenAmountUi: z.number().finite().min(0).max(1_000_000_000_000).optional(),
   tokenAmountFormula: z.string().max(300).optional(),
   tokenAmountUnit: z.string().max(24).optional(),
@@ -172,6 +178,10 @@ const ExecutionStepSpecSchema = z.object({
   titleEn: z.string().min(1).max(160),
   subtitleVi: z.string().max(320),
   subtitleEn: z.string().max(320),
+  titleTemplateVi: z.string().max(160).optional(),
+  titleTemplateEn: z.string().max(160).optional(),
+  subtitleTemplateVi: z.string().max(320).optional(),
+  subtitleTemplateEn: z.string().max(320).optional(),
   inputMint: z.string().max(64),
   inputSymbol: z.string().max(24),
   outputMint: z.string().max(64),
@@ -202,6 +212,7 @@ const ExecutionFlowConfigSchema = z.object({
   baseMint: z.string().max(64),
   poolAddress: z.string().max(64),
   steps: z.array(ExecutionStepSpecSchema).max(20),
+  edges: z.array(GenUiExecutionEdgeSpecSchema).max(24).optional(),
 });
 
 const NodeParamsSchema = z.object({

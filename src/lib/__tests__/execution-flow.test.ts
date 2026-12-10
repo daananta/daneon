@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { runAgentGenUi } from "@/lib/agent-genui";
+import { poolMetadataCache } from "@/lib/genui/tools";
 import {
   JITOSOL_SOLANA_MINT,
   NVDAX_SOLANA_MINT,
@@ -8,15 +10,22 @@ import {
   resolveLiveStepMetrics,
 } from "@/lib/execution-flow";
 import {
+  buildExecutionFlowGraph,
+} from "@/lib/execution-graph";
+import {
   buildLeverageLpCashflowFallbackSpec,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
-import { extractTargetTokenSymbol } from "@/lib/genui/intent";
+import { buildComposableDeFiChainSpec } from "@/lib/genui/composable-chain";
+import { classifyPromptIntent, extractTargetTokenSymbol } from "@/lib/genui/intent";
 import { materializeActionPlan } from "@/lib/genui/materialize";
 import {
   buildClmmLpVsHodlSpec,
   buildQuickVerdictGenUiSpec,
+  detectBespokeGenUiFallback,
+  resolveNodeGenUiApp,
 } from "@/lib/genui/presets";
+import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
 import type { GatheredEvidence } from "@/lib/genui/types";
 import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
@@ -434,5 +443,307 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     });
     expect(purePaxgFlow.steps[1].outputMint).toBe(PAXG_SOLANA_MINT);
     expect(purePaxgFlow.steps[2].outputMint).not.toBe(PAXG_SOLANA_MINT);
+  });
+
+  it("interpolates {{repayTriggerPct}} live in Stage 2 step subtitles and updates dynamically when slider changes (VI & EN)", () => {
+    const promptVi =
+      "Tôi có $20,000: 50% stake SOL qua Jito (7% APY), thế chấp jitoSOL trên Kamino vay USDC LTV 50% (8% APR), đổi 50% sang SOL qua Jupiter nạp LP Orca ±15%; 30% mua PAXG phòng thủ; 20% giữ USDC dự phòng trả nợ Kamino khi SOL giảm 25%.";
+    const promptEn =
+      "I have $20,000: 50% stake SOL via Jito (7% APY), collateralize jitoSOL on Kamino to borrow USDC at 50% LTV (8% APR), swap 50% to SOL via Jupiter into Orca LP ±15%; 30% buy PAXG gold hedge; 20% keep USDC reserve to repay Kamino if SOL drops 25%.";
+
+    for (const { locale, prompt, expected25, expected15 } of [
+      {
+        locale: "vi" as const,
+        prompt: promptVi,
+        expected25: "Kích hoạt khi SOL giảm ≥ 25%",
+        expected15: "Kích hoạt khi SOL giảm ≥ 15%",
+      },
+      {
+        locale: "en" as const,
+        prompt: promptEn,
+        expected25: "Triggers if SOL drops ≥ 25%",
+        expected15: "Triggers if SOL drops ≥ 15%",
+      },
+    ]) {
+      const ctx = classifyPromptIntent(prompt, undefined, {
+        locale,
+        priceBySymbol: { SOL: MOCK_ORCA_SOL_POOL.priceUsd },
+      });
+      const built = buildComposableDeFiChainSpec({
+        intentCtx: ctx,
+        pool: MOCK_ORCA_SOL_POOL,
+        prompt,
+        isVi: locale === "vi",
+      });
+      const node25 = makeGenUiNode(
+        `node_3branch_${locale}`,
+        built.title,
+        built.spec,
+        MOCK_ORCA_SOL_POOL,
+      );
+      const flow = buildExecutionFlowFromGenUi({
+        genUiNode: node25,
+        pool: MOCK_ORCA_SOL_POOL,
+        prompt,
+        isVi: locale === "vi",
+      });
+
+      const repayStep = flow.steps.find((s) => s.id === "step_repay_kamino");
+      expect(repayStep).toBeDefined();
+      const staticSub = locale === "vi" ? repayStep!.subtitleVi : repayStep!.subtitleEn;
+      expect(staticSub).toBe(expected25);
+      expect(staticSub).not.toContain("{{");
+
+      // Live resolution at default 25%
+      const live25 = resolveLiveStepMetrics(repayStep!, node25, MOCK_ORCA_SOL_POOL);
+      expect(locale === "vi" ? live25.subtitleVi : live25.subtitleEn).toBe(expected25);
+
+      // Live resolution when user drags repayTriggerPct slider to 15%
+      const node15: WhiteboardNodeItem = {
+        ...node25,
+        genUiValues: { repayTriggerPct: 15 },
+      };
+      const live15 = resolveLiveStepMetrics(repayStep!, node15, MOCK_ORCA_SOL_POOL);
+      expect(locale === "vi" ? live15.subtitleVi : live15.subtitleEn).toBe(expected15);
+      expect(live15.syncedFromGenUi).toBe(true);
+
+      // Persisted legacy step carrying raw {{repayTriggerPct}} without subtitleTemplate also resolves live
+      const legacyStep = {
+        ...repayStep!,
+        subtitleVi: "Kích hoạt khi SOL giảm ≥ {{repayTriggerPct}}%",
+        subtitleEn: "Triggers if SOL drops ≥ {{repayTriggerPct}}%",
+        subtitleTemplateVi: undefined,
+        subtitleTemplateEn: undefined,
+      };
+      const liveLegacy15 = resolveLiveStepMetrics(legacyStep, node15, MOCK_ORCA_SOL_POOL);
+      expect(locale === "vi" ? liveLegacy15.subtitleVi : liveLegacy15.subtitleEn).toBe(expected15);
+
+      // 2D flow graph nodes reflect updated live subtitle without raw {{...}}
+      const resolvedForGraph = flow.steps.map((s) => ({
+        step: s,
+        live: resolveLiveStepMetrics(s, node15, MOCK_ORCA_SOL_POOL),
+      }));
+      const graph = buildExecutionFlowGraph(resolvedForGraph, undefined, locale);
+      const repayNode = graph.nodes.find((n) => n.id === "step_repay_kamino");
+      expect(repayNode?.subtitle).toBe(expected15);
+      expect(repayNode?.subtitle).not.toContain("{{");
+    }
+  });
+
+  it("respects explicit LP DEX protocol (orca) on single CLMM LP prompt even when active pool is Meteora DLMM and passes 5/5 exact", async () => {
+    const meteoraSolPool: SolanaPool = {
+      ...MOCK_ORCA_SOL_POOL,
+      address: "pool_meteora_sol_usdc",
+      dexId: "meteora",
+      dexName: "Meteora DLMM",
+    };
+    const prompt =
+      "Deposit $5,000 into SOL/USDC Orca CLMM LP ±12% for 30 days and compare LP vs HODL with IL shock table -30% to +40%.";
+    const intentCtx = classifyPromptIntent(prompt, undefined, {
+      locale: "en",
+      priceBySymbol: { SOL: meteoraSolPool.priceUsd },
+    });
+    expect(intentCtx.params.lp?.protocol).toBe("orca");
+
+    // 1. Direct buildClmmLpVsHodlSpec respects explicit lpProtocol and does NOT leak Meteora poolAddress
+    const directSpec = buildClmmLpVsHodlSpec({
+      pool: meteoraSolPool,
+      lpProtocol: intentCtx.params.lp?.protocol,
+      capitalUsd: 5_000,
+      rangePct: 12,
+      horizonDays: 30,
+      isVi: false,
+    });
+    const lpStep = directSpec.executionSteps?.find((s) => s.id === "step_clmm_lp");
+    expect(lpStep?.protocol).toBe("orca");
+    expect(lpStep?.subtitle).toContain("Orca Whirlpool");
+    expect(lpStep?.poolAddress).toBeUndefined();
+
+    const fidelity = verifySpecSemanticFidelity(intentCtx, directSpec, meteoraSolPool);
+    expect(fidelity.status).toBe("exact");
+    expect(fidelity.checksPassed).toBe(5);
+    expect(fidelity.checksTotal).toBe(5);
+    expect(fidelity.missingProtocols).toEqual([]);
+
+    // 2. detectBespokeGenUiFallback passes lpProtocol cleanly and hits 5/5 exact
+    const fallbackMatch = detectBespokeGenUiFallback(prompt, meteoraSolPool, undefined, intentCtx);
+    expect(fallbackMatch).not.toBeNull();
+    expect(
+      fallbackMatch!.spec.executionSteps?.find((s) => s.id === "step_clmm_lp")?.protocol,
+    ).toBe("orca");
+    const fallbackFidelity = verifySpecSemanticFidelity(
+      intentCtx,
+      fallbackMatch!.spec,
+      meteoraSolPool,
+    );
+    expect(fallbackFidelity.status).toBe("exact");
+    expect(fallbackFidelity.checksPassed).toBe(5);
+    expect(fallbackFidelity.missingProtocols).toEqual([]);
+
+    // 3. resolveNodeGenUiApp repairs an LLM CLMM spec that mistakenly used Meteora instead of Orca
+    const wrongDexSpec = buildClmmLpVsHodlSpec({
+      pool: meteoraSolPool,
+      capitalUsd: 5_000,
+      rangePct: 12,
+      horizonDays: 30,
+      isVi: false,
+    });
+    expect(
+      wrongDexSpec.executionSteps?.find((s) => s.id === "step_clmm_lp")?.protocol,
+    ).toBe("meteora");
+    const repairedSpec = resolveNodeGenUiApp(
+      {
+        kind: "genui-app",
+        title: "SOL/USDC CLMM LP",
+        genUiApp: wrongDexSpec,
+      },
+      prompt,
+      meteoraSolPool,
+      false,
+      undefined,
+      intentCtx,
+    );
+    expect(
+      repairedSpec?.executionSteps?.find((s) => s.id === "step_clmm_lp")?.protocol,
+    ).toBe("orca");
+    expect(repairedSpec?.mathAudit?.semanticFidelity?.status).toBe("exact");
+    expect(repairedSpec?.mathAudit?.semanticFidelity?.checksPassed).toBe(5);
+    expect(repairedSpec?.mathAudit?.semanticFidelity?.missingProtocols).toEqual([]);
+    expect(
+      verifySpecSemanticFidelity(intentCtx, repairedSpec!, meteoraSolPool).checksPassed,
+    ).toBe(5);
+
+    // 4. buildExecutionFlowFromGenUi does not leak Meteora poolAddress onto Orca step,
+    //    and picks a matching Orca pool when allPools includes one
+    const clmmNode = makeGenUiNode("node_orca_on_meteora", "SOL/USDC LP", directSpec, meteoraSolPool);
+    const flowWithoutOrcaPool = buildExecutionFlowFromGenUi({
+      genUiNode: clmmNode,
+      pool: meteoraSolPool,
+      allPools: [meteoraSolPool],
+      prompt,
+      isVi: false,
+    });
+    const flowLpNoOrca = flowWithoutOrcaPool.steps.find((s) => s.id === "step_clmm_lp");
+    expect(flowLpNoOrca?.protocol).toBe("orca");
+    expect(flowLpNoOrca?.poolAddress).toBeUndefined();
+
+    const flowWithOrcaPool = buildExecutionFlowFromGenUi({
+      genUiNode: clmmNode,
+      pool: meteoraSolPool,
+      allPools: [meteoraSolPool, MOCK_ORCA_SOL_POOL],
+      prompt,
+      isVi: false,
+    });
+    const flowLpWithOrca = flowWithOrcaPool.steps.find((s) => s.id === "step_clmm_lp");
+    expect(flowLpWithOrca?.protocol).toBe("orca");
+    expect(flowLpWithOrca?.poolAddress).toBe(MOCK_ORCA_SOL_POOL.address);
+
+    // 5. When active pool ALREADY matches requested DEX (or no DEX is named), poolAddress IS attached
+    const matchingSpec = buildClmmLpVsHodlSpec({
+      pool: MOCK_ORCA_SOL_POOL,
+      lpProtocol: "orca",
+      capitalUsd: 5_000,
+      rangePct: 12,
+      horizonDays: 30,
+      isVi: false,
+    });
+    expect(
+      matchingSpec.executionSteps?.find((s) => s.id === "step_clmm_lp")?.poolAddress,
+    ).toBe(MOCK_ORCA_SOL_POOL.address);
+    expect(
+      wrongDexSpec.executionSteps?.find((s) => s.id === "step_clmm_lp")?.poolAddress,
+    ).toBe(meteoraSolPool.address);
+
+    // 6. End-to-end runAgentGenUi fast-path with active Meteora pool produces 5/5 exact Orca spec
+    poolMetadataCache.set(meteoraSolPool.address, meteoraSolPool);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({}), { status: 404 }),
+    );
+    try {
+      const agentRes = await runAgentGenUi({
+        prompt,
+        currentGraph: { nodes: [], edges: [] },
+        activePoolAddress: meteoraSolPool.address,
+        activeSpotPriceUsd: meteoraSolPool.priceUsd,
+        locale: "en",
+      });
+      const genUiNode = agentRes.nextGraph.nodes.find((n) => n.kind === "genui-app");
+      expect(genUiNode?.genUiApp).toBeDefined();
+      expect(genUiNode?.genUiApp?.mathAudit?.verified).toBe(true);
+      expect(genUiNode?.genUiApp?.mathAudit?.semanticFidelity?.status).toBe("exact");
+      expect(genUiNode?.genUiApp?.mathAudit?.semanticFidelity?.checksPassed).toBe(5);
+      expect(genUiNode?.genUiApp?.mathAudit?.semanticFidelity?.missingProtocols).toEqual([]);
+      const agentLpStep = genUiNode?.genUiApp?.executionSteps?.find(
+        (s) => s.id === "step_clmm_lp",
+      );
+      expect(agentLpStep?.protocol).toBe("orca");
+      expect(agentLpStep?.poolAddress).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+      poolMetadataCache.delete(meteoraSolPool.address);
+    }
+  });
+
+  it("handles plural Whirlpools, cross-clause LP DEX backfill, and Raydium/Meteora prompts on an Orca active pool at 5/5 exact", () => {
+    const meteoraSolPool: SolanaPool = {
+      ...MOCK_ORCA_SOL_POOL,
+      address: "pool_meteora_sol_usdc_edge",
+      dexId: "meteora",
+      dexName: "Meteora DLMM",
+    };
+
+    const cases: Array<{
+      prompt: string;
+      activePool: SolanaPool;
+      expectedProtocol: "orca" | "raydium" | "meteora";
+    }> = [
+      {
+        prompt:
+          "Deposit $5,000 into SOL/USDC Whirlpools LP ±12% for 30 days and compare LP vs HODL with IL shock table -30% to +40%.",
+        activePool: meteoraSolPool,
+        expectedProtocol: "orca",
+      },
+      {
+        prompt:
+          "Deposit $5,000 into SOL/USDC CLMM LP ±12%, using Orca, and compare LP vs HODL for 30 days.",
+        activePool: meteoraSolPool,
+        expectedProtocol: "orca",
+      },
+      {
+        prompt:
+          "Deposit $5,000 into SOL/USDC Raydium CLMM LP ±12% for 30 days and compare LP vs HODL with IL shock table -30% to +40%.",
+        activePool: MOCK_ORCA_SOL_POOL,
+        expectedProtocol: "raydium",
+      },
+      {
+        prompt:
+          "Deposit $5,000 into SOL/USDC Meteora DLMM LP ±12% for 30 days and compare LP vs HODL with IL shock table -30% to +40%.",
+        activePool: MOCK_ORCA_SOL_POOL,
+        expectedProtocol: "meteora",
+      },
+    ];
+
+    for (const { prompt, activePool, expectedProtocol } of cases) {
+      const ctx = classifyPromptIntent(prompt, undefined, {
+        locale: "en",
+        priceBySymbol: { SOL: activePool.priceUsd },
+      });
+      expect(ctx.params.lp?.protocol).toBe(expectedProtocol);
+      const spec = buildClmmLpVsHodlSpec({
+        pool: activePool,
+        lpProtocol: ctx.params.lp?.protocol,
+        capitalUsd: 5_000,
+        rangePct: 12,
+        horizonDays: 30,
+        isVi: false,
+      });
+      const step = spec.executionSteps?.find((s) => s.id === "step_clmm_lp");
+      expect(step?.protocol).toBe(expectedProtocol);
+      expect(step?.poolAddress).toBeUndefined();
+      const fidelity = verifySpecSemanticFidelity(ctx, spec, activePool);
+      expect(fidelity.status).toBe("exact");
+      expect(fidelity.checksPassed).toBe(5);
+      expect(fidelity.missingProtocols).toEqual([]);
+    }
   });
 });

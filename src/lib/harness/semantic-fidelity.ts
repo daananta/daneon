@@ -115,6 +115,7 @@ const PROTOCOL_NORMALIZE_MAP: Record<string, string> = {
   jupiter: "jupiter",
   orca: "orca",
   whirlpool: "orca",
+  whirlpools: "orca",
   raydium: "raydium",
   meteora: "meteora",
   dlmm: "meteora",
@@ -128,7 +129,7 @@ const PROTOCOL_TEXT_PATTERNS: Record<string, RegExp> = {
   marginfi: /\bmarginfi\b/i,
   drift: /\bdrift\b/i,
   jupiter: /\bjupiter\b/i,
-  orca: /\b(?:orca|whirlpool)\b/i,
+  orca: /\b(?:orca|whirlpools?)\b/i,
   raydium: /\braydium\b/i,
   meteora: /\b(?:meteora|dlmm)\b/i,
 };
@@ -612,6 +613,7 @@ export function verifySpecSemanticFidelity(
       for (const k of [
         "capitalUsd",
         "totalCapitalUsd",
+        "initialEquityUsd",
         "equityUsd",
         "totalBudgetUsd",
         "portfolioUsd",
@@ -651,20 +653,25 @@ export function verifySpecSemanticFidelity(
       ...spec.inputs.map((inp) => inp.key),
       ...(spec.computed ?? []).map((c) => c.key),
     ]);
+    const portfolioCapVals = [
+      "principalUsd",
+      "capitalUsd",
+      "totalCapitalUsd",
+      "initialEquityUsd",
+      "equityUsd",
+      "totalBudgetUsd",
+      "portfolioUsd",
+    ]
+      .filter((k) => specDefinedKeys.has(k))
+      .map((k) => evaluated.scope[k])
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
     const totalCapVal =
-      [
-        "capitalUsd",
-        "totalCapitalUsd",
-        "initialCollateralUsd",
-        "collateralUsd0",
-        "equityUsd",
-        "totalBudgetUsd",
-        "portfolioUsd",
-        "principalUsd",
-      ]
-        .filter((k) => specDefinedKeys.has(k))
-        .map((k) => evaluated.scope[k])
-        .find((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0) ?? 0;
+      portfolioCapVals.length > 0
+        ? Math.max(...portfolioCapVals)
+        : (["initialCollateralUsd", "collateralUsd0"]
+            .filter((k) => specDefinedKeys.has(k))
+            .map((k) => evaluated.scope[k])
+            .find((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0) ?? 0);
 
     // (a) Reserve leg check: if prompt requested >= 10% USDC/cash reserve, verify spec models a >$0 reserve/cash buffer
     const reserveLeg = params.allocationLegs.find(
@@ -751,18 +758,35 @@ export function verifySpecSemanticFidelity(
       if (typeof v !== "number" || !Number.isFinite(v) || v <= 0.01) return false;
       if (totalCapVal > 0 && v / totalCapVal >= 0.95) return false;
       if (
-        /(?:lpBase|lpQuote|usdcKept|residual|borrow|debt|fee|yield|interest|pnl|il|friction)/i.test(
+        /(?:lpBase|lpQuote|usdcKept|residual|borrow|debt|fee|yield|interest|pnl|il|friction|penalty|repay)/i.test(
           k,
         )
       ) {
         return false;
       }
-      return /(?:capUsd|legCapUsd|allocUsd|budgetUsd|legUsd|^(?:sol|jup|wif|bonk|paxg|nvdax|usdc|stake|spot|lp)Usd)$/i.test(
+      return /(?:capUsd|legCapUsd|allocUsd|budgetUsd|leg\d*Usd|branch\d*Usd|^(?:sol|jup|wif|bonk|paxg|nvdax|usdc|stake|stakedCollateral|initialCollateral|collateral|jito|reserve|reserveUsdc|spot|lp|gold|hedge)(?:Cap|Alloc|Leg|Val|Principal)?Usd)$/i.test(
         k,
       );
     }).length;
 
-    if (weightSliderCount === 0 && partialBranchCapKeys < 2) {
+    const distinctPartialWalletSteps = evaluated.executionSteps.filter(
+      (s) =>
+        s.active &&
+        s.amountUsd > 1 &&
+        (totalCapVal <= 0 || s.amountUsd / totalCapVal < 0.95) &&
+        !s.feedsLpStepId &&
+        s.action !== "borrow" &&
+        s.action !== "repay" &&
+        s.fundingSource !== "borrowed" &&
+        s.fundingSource !== "prior-step" &&
+        s.fundingSource !== "lp-prep",
+    ).length;
+
+    if (
+      weightSliderCount === 0 &&
+      partialBranchCapKeys < 2 &&
+      distinctPartialWalletSteps < 2
+    ) {
       allocationBranchMismatch = true;
       failedChecks.add(2);
       failedChecks.add(4);
@@ -893,9 +917,16 @@ export function verifySpecSemanticFidelity(
       }
     }
     const borrowEv = evaluated.executionSteps.find((s) => s.active && s.action === "borrow");
-    const swapEv = evaluated.executionSteps.find((s) => s.active && s.action === "swap");
-    if (borrowEv && swapEv && borrowEv.amountUsd > 0) {
-      candidates.push((swapEv.amountUsd / borrowEv.amountUsd) * 100);
+    if (borrowEv && borrowEv.amountUsd > 0) {
+      for (const sw of evaluated.executionSteps) {
+        if (!sw.active || sw.action !== "swap") continue;
+        // Include LP-prep / borrow-funded / non-PAXG swaps so multi-branch portfolios with a PAXG swap
+        // don't mask the borrowed USDC -> SOL swap split.
+        const outUpper = sw.outputSymbol.trim().toUpperCase();
+        if (outUpper !== "PAXG" || sw.feedsLpStepId) {
+          candidates.push((sw.amountUsd / borrowEv.amountUsd) * 100);
+        }
+      }
     }
     for (const c of spec.computed ?? []) {
       if (/(?:swap|solSwap|swapToSol|lpBase)/i.test(c.key)) {
@@ -1324,7 +1355,29 @@ export function verifySpecSemanticFidelity(
   // ── Check 5 (S5): Execution Pipeline Completeness & Token Semantics ────────
   let pipelineSevereFailure = false;
   if (pipelineRequested) {
-    const activeSteps = evaluated.executionSteps.filter((s) => s.active);
+    const specStepById = new Map((spec.executionSteps ?? []).map((st) => [st.id, st]));
+    const conditionalEdgeTargets = new Set(
+      (spec.executionEdges ?? [])
+        .filter((e) => e.kind === "conditional")
+        .map((e) => e.to),
+    );
+    // Conditional trigger steps (e.g. repay Kamino if SOL <= -25%, TP/SL exits) are intentionally
+    // inactive at default 0% shock — count them as valid pipeline steps alongside active steps.
+    const activeSteps = evaluated.executionSteps.filter((s) => {
+      if (s.active) return true;
+      const rawStep = specStepById.get(s.id);
+      if (!rawStep) return false;
+      const isConditionalAction =
+        s.action === "repay" ||
+        conditionalEdgeTargets.has(s.id) ||
+        Boolean(
+          rawStep.conditionFormula &&
+            /(?:shock|simPrice|spotPrice|drop|ltv|healthFactor|repay|tp\d*|sl\b|stopLoss|takeProfit)/i.test(
+              rawStep.conditionFormula,
+            ),
+        );
+      return isConditionalAction;
+    });
     const requiredStepCount = Math.max(
       1,
       requested.expectedStepCount ?? 0,

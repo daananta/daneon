@@ -125,23 +125,40 @@ const SEMANTIC_KEY_LABELS: Record<string, { vi: string; en: string }> = {
   swapsharepct: { vi: "Tỷ lệ hoán đổi", en: "Swap Share" },
   liquidationprice: { vi: "Giá thanh lý", en: "Liquidation Price" },
   netpnl: { vi: "Lãi/Lỗ ròng", en: "Net PnL" },
+  reservebuffer: { vi: "Dự phòng USDC", en: "USDC Reserve" },
+  allocationsplit: { vi: "Tỷ trọng phân bổ nhánh", en: "Branch Allocation Split" },
+  branchallocations: { vi: "Phân bổ các nhánh", en: "Branch Allocations" },
+  historicalbacktest: { vi: "Backtest 90 ngày", en: "90d Backtest" },
+  backtest: { vi: "Backtest 90 ngày", en: "90d Backtest" },
 };
 
 function humanizeSemanticDiagnosticItem(raw: string, locale: "vi" | "en"): string {
   const trimmed = raw.trim();
   if (!trimmed) return trimmed;
+  if (/^asset:/i.test(trimmed)) {
+    const sym = trimmed.slice(6).trim();
+    return locale === "vi" ? `Tài sản ${sym}` : `Asset ${sym}`;
+  }
   const match = /^([a-zA-Z0-9_]+)(\s*\((.*)\))?$/.exec(trimmed);
   if (!match) return trimmed;
-  const mapped = SEMANTIC_KEY_LABELS[match[1].toLowerCase()];
-  if (!mapped) return trimmed;
-  const label = locale === "vi" ? mapped.vi : mapped.en;
+  const rawKey = match[1];
+  const mapped = SEMANTIC_KEY_LABELS[rawKey.toLowerCase()];
+  const label = mapped
+    ? locale === "vi"
+      ? mapped.vi
+      : mapped.en
+    : rawKey
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/_/g, " ")
+        .replace(/^\w/, (c) => c.toUpperCase());
   if (!match[2]) return label;
   let detail = match[3].trim();
   if (locale === "vi") {
     detail = detail
       .replace(/^(\d+(?:\.\d+)?)d$/i, "$1 ngày")
       .replace(/expected\s*>=\s*(\d+),\s*got\s*(\d+)/i, "cần ≥ $1, hiện có $2")
-      .replace(/expected\s*(\d+),\s*got\s*(\d+)/i, "cần $1, hiện có $2");
+      .replace(/expected\s*(\d+),\s*got\s*(\d+)/i, "cần $1, hiện có $2")
+      .replace(/\b(\d+)\s*legs?\b/i, "$1 nhánh");
   }
   return `${label} (${detail})`;
 }
@@ -150,7 +167,7 @@ function humanizeSemanticIssue(raw: string, locale: "vi" | "en"): string {
   let text = raw.trim();
   if (!text) return text;
   text = text.replace(
-    /\b(lpRange|horizonDays|stopLossPct|takeProfitPct|capital|shockTableRange|shockTable|executionSteps|stakingApr|ltvPct|borrowApr|swapSharePct|liquidationPrice|netPnl)\b(\s*\([^)]*\))?/g,
+    /\b(lpRange|horizonDays|stopLossPct|takeProfitPct|capital|shockTableRange|shockTable|executionSteps|stakingApr|ltvPct|borrowApr|swapSharePct|liquidationPrice|netPnl|reserveBuffer|allocationSplit|branchAllocations|historicalBacktest|backtest)\b(\s*\([^)]*\))?/g,
     (full) => humanizeSemanticDiagnosticItem(full, locale)
   );
   if (locale === "vi") {

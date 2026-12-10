@@ -66,7 +66,109 @@ import type {
   FallbackNotice,
   LlmUsageTelemetry,
   PinnedElementContext,
+  SemanticFidelityResult,
 } from "./genui/types";
+
+export interface GenUiCandidateMetrics {
+  mathAudit: GenUiMathAudit | null | undefined;
+  semanticFidelity?: SemanticFidelityResult | null | undefined;
+}
+
+export interface BestCandidateSelectionResult {
+  winner: "llm" | "fallback";
+  reason: string;
+}
+
+export function getAuditHardErrorCount(audit: GenUiMathAudit | null | undefined): number {
+  if (!audit) return Number.POSITIVE_INFINITY;
+  if (Array.isArray(audit.hardErrors)) return audit.hardErrors.length;
+  if (audit.verified) return 0;
+  return Math.max(1, audit.issues.length);
+}
+
+function getSemanticStatusRank(status: SemanticFidelityResult["status"] | undefined): number {
+  if (status === "exact") return 2;
+  if (status === "partial") return 1;
+  return 0;
+}
+
+/**
+ * Best-Candidate Selection between an LLM-synthesized GenUI plan and a local deterministic fallback.
+ * Prevents "blind downgrade fallbacks" (e.g. discarding a 0-hard-error 4/5 or 5/5 LLM plan for a 2/5 fallback).
+ *
+ * Priority order:
+ *  1. Zero hard math errors (`hardErrors.length === 0`)
+ *  2. Higher prompt semantic fidelity ratio (`checksPassed / checksTotal`) — strictly forbids choosing
+ *     fallback whenever fallback's semantic fidelity ratio is lower than the LLM plan's ratio.
+ *  3. Fewer dropped requested protocols / core deliverables (`missingProtocols`, `missingDeliverables`)
+ */
+export function selectBestGenUiCandidate(
+  llm: GenUiCandidateMetrics,
+  fallback: GenUiCandidateMetrics,
+): BestCandidateSelectionResult {
+  const llmHard = getAuditHardErrorCount(llm.mathAudit);
+  const fbHard = getAuditHardErrorCount(fallback.mathAudit);
+  const llmClean = llmHard === 0;
+  const fbClean = fbHard === 0;
+
+  const llmSem = llm.semanticFidelity ?? llm.mathAudit?.semanticFidelity ?? null;
+  const fbSem = fallback.semanticFidelity ?? fallback.mathAudit?.semanticFidelity ?? null;
+
+  const llmRatio = llmSem ? llmSem.checksPassed / Math.max(1, llmSem.checksTotal) : 0;
+  const fbRatio = fbSem ? fbSem.checksPassed / Math.max(1, fbSem.checksTotal) : 0;
+
+  const llmMissingCore =
+    (llmSem?.missingProtocols.length ?? 0) + (llmSem?.missingDeliverables.length ?? 0);
+  const fbMissingCore =
+    (fbSem?.missingProtocols.length ?? 0) + (fbSem?.missingDeliverables.length ?? 0);
+
+  // Priority 1: hardErrors.length === 0
+  if (llmClean && !fbClean) {
+    return { winner: "llm", reason: "llm-zero-hard-errors" };
+  }
+  if (!llmClean && fbClean) {
+    return { winner: "fallback", reason: "fallback-zero-hard-errors" };
+  }
+  if (!llmClean && !fbClean && llmHard !== fbHard) {
+    return llmHard < fbHard
+      ? { winner: "llm", reason: "llm-fewer-hard-errors" }
+      : { winner: "fallback", reason: "fallback-fewer-hard-errors" };
+  }
+
+  // Priority 2: Higher semantic fidelity ratio (ABSOLUTE BAN on semantic downgrade to fallback)
+  if (fbRatio < llmRatio - 1e-9) {
+    return { winner: "llm", reason: "prevented-semantic-downgrade" };
+  }
+  if (fbRatio > llmRatio + 1e-9) {
+    return { winner: "fallback", reason: "fallback-higher-semantic-fidelity" };
+  }
+
+  const llmStatusRank = getSemanticStatusRank(llmSem?.status);
+  const fbStatusRank = getSemanticStatusRank(fbSem?.status);
+  if (fbStatusRank < llmStatusRank) {
+    return { winner: "llm", reason: "prevented-semantic-status-downgrade" };
+  }
+  if (fbStatusRank > llmStatusRank) {
+    return { winner: "fallback", reason: "fallback-higher-semantic-status" };
+  }
+
+  // Priority 3: Do not drop user-requested protocols or core branches/deliverables
+  if (fbMissingCore > llmMissingCore) {
+    return { winner: "llm", reason: "fallback-drops-more-core-elements" };
+  }
+  if (fbMissingCore < llmMissingCore) {
+    return { winner: "fallback", reason: "fallback-preserves-more-core-elements" };
+  }
+
+  const llmMissingParams = llmSem?.missingParams.length ?? 0;
+  const fbMissingParams = fbSem?.missingParams.length ?? 0;
+  if (fbMissingParams < llmMissingParams) {
+    return { winner: "fallback", reason: "fallback-preserves-more-params" };
+  }
+
+  // Tie with equal hard errors & semantic fidelity -> keep the LLM candidate
+  return { winner: "llm", reason: "llm-tie-preferred" };
+}
 
 export type {
   AgentGenUiRequest,
@@ -136,6 +238,7 @@ const COMPOSABLE_CHAIN_FASTPATH_PROTOCOLS = new Set<string>([
   "orca",
   "raydium",
   "meteora",
+  "reserve",
 ]);
 
 export async function runAgentGenUi(
@@ -680,6 +783,7 @@ export async function runAgentGenUi(
     const rangePct = backtestUpper ?? backtestLower ?? 15;
     const spec = buildClmmLpVsHodlSpec({
       pool,
+      lpProtocol: intentCtx.params.lp?.protocol,
       capitalUsd,
       rangePct,
       rangeMinPct: backtestLower !== undefined ? -Math.abs(backtestLower) : overrides.rangeMinPct,
@@ -801,10 +905,8 @@ export async function runAgentGenUi(
     return { pool, capitalUsd, mentioned };
   };
 
-  const executeQuickVerdictPlan = async (
-    llmCallsUsed: number,
+  const buildQuickVerdictCandidate = async (
     fallbackNotice?: FallbackNotice | null,
-    llmUsage: LlmUsageTelemetry | null = null,
   ): Promise<AgentGenUiResponse> => {
     const isVi = resolvedIsVi;
     const { pool, capitalUsd, mentioned } = await groundQuickVerdictEvidence();
@@ -863,7 +965,7 @@ export async function runAgentGenUi(
     const conciseReply = `${sym} (${formattedCap}): ${facts}.${findingTail}`;
     const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
     const targetPoolAddr = pool?.address || effectivePoolAddr;
-    const materialized = materializeActionPlan({
+    return materializeActionPlan({
       plan: {
         action,
         suggestedPreset: inferPresetForSymbol(sym),
@@ -901,13 +1003,18 @@ export async function runAgentGenUi(
       toolTrace: runner.trace,
       isVi,
     });
-    return finalize(materialized, llmCallsUsed, llmUsage);
   };
 
-  const executeUnleveragedClmmLpPlan = async (
+  const executeQuickVerdictPlan = async (
     llmCallsUsed: number,
     fallbackNotice?: FallbackNotice | null,
     llmUsage: LlmUsageTelemetry | null = null,
+  ): Promise<AgentGenUiResponse> => {
+    return finalize(await buildQuickVerdictCandidate(fallbackNotice), llmCallsUsed, llmUsage);
+  };
+
+  const buildUnleveragedClmmLpCandidate = async (
+    fallbackNotice?: FallbackNotice | null,
   ): Promise<AgentGenUiResponse> => {
     const isVi = resolvedIsVi;
     const pairPrimary = intentCtx.params.lp?.pairSymbols?.[0] ?? null;
@@ -945,6 +1052,7 @@ export async function runAgentGenUi(
 
     const spec = buildClmmLpVsHodlSpec({
       pool,
+      lpProtocol: intentCtx.params.lp?.protocol,
       capitalUsd,
       rangePct,
       rangeMinPct,
@@ -972,7 +1080,7 @@ export async function runAgentGenUi(
     const formattedCap = `$${Math.round(capitalUsd).toLocaleString("en-US")}`;
     const action = currentGraph.nodes.length > 0 ? "tail_chain" : "replace";
     const poolAddr = pool?.address || effectivePoolAddr;
-    const materialized = materializeActionPlan({
+    return materializeActionPlan({
       plan: {
         action,
         suggestedPreset: inferPresetForSymbol(sym),
@@ -1024,14 +1132,19 @@ export async function runAgentGenUi(
       toolTrace: runner.trace,
       isVi,
     });
-    return finalize(materialized, llmCallsUsed, llmUsage);
   };
 
-  const runLocalFallbackOrGenUiUpdate = async (
+  const executeUnleveragedClmmLpPlan = async (
     llmCallsUsed: number,
     fallbackNotice?: FallbackNotice | null,
     llmUsage: LlmUsageTelemetry | null = null,
-  ) => {
+  ): Promise<AgentGenUiResponse> => {
+    return finalize(await buildUnleveragedClmmLpCandidate(fallbackNotice), llmCallsUsed, llmUsage);
+  };
+
+  const buildLocalFallbackCandidate = async (
+    fallbackNotice?: FallbackNotice | null,
+  ): Promise<AgentGenUiResponse> => {
     if (isGenUiEdit) {
       const targetGenUi = [...currentGraph.nodes]
         .reverse()
@@ -1044,7 +1157,7 @@ export async function runAgentGenUi(
           }
         }
         const isVi = resolvedIsVi;
-        const materialized = materializeActionPlan({
+        return materializeActionPlan({
           plan: {
             action: "update_genui",
             targetNodeId: targetGenUi.id,
@@ -1073,12 +1186,11 @@ export async function runAgentGenUi(
           toolTrace: runner.trace,
           isVi,
         });
-        return finalize(materialized, llmCallsUsed, llmUsage);
       }
     }
 
     if (isQuickVerdictPrompt(prompt, intentCtx.params)) {
-      return executeQuickVerdictPlan(llmCallsUsed, fallbackNotice, llmUsage);
+      return buildQuickVerdictCandidate(fallbackNotice);
     }
 
     if (
@@ -1090,10 +1202,10 @@ export async function runAgentGenUi(
       !intentCtx.flags.isSequentialChain &&
       !intentCtx.flags.hasHistoricalBacktest
     ) {
-      return executeUnleveragedClmmLpPlan(llmCallsUsed, fallbackNotice, llmUsage);
+      return buildUnleveragedClmmLpCandidate(fallbackNotice);
     }
 
-    const localResp = await runDataFirstLocalFallback({
+    return runDataFirstLocalFallback({
       prompt,
       currentGraph,
       activePoolAddress: effectivePoolAddr,
@@ -1103,7 +1215,14 @@ export async function runAgentGenUi(
       fallbackNotice,
       isVi: resolvedIsVi,
     });
-    return finalize(localResp, llmCallsUsed, llmUsage);
+  };
+
+  const runLocalFallbackOrGenUiUpdate = async (
+    llmCallsUsed: number,
+    fallbackNotice?: FallbackNotice | null,
+    llmUsage: LlmUsageTelemetry | null = null,
+  ) => {
+    return finalize(await buildLocalFallbackCandidate(fallbackNotice), llmCallsUsed, llmUsage);
   };
 
   const resolveLocalFallbackTier = (): FallbackNotice["tier"] => {
@@ -1404,10 +1523,11 @@ export async function runAgentGenUi(
         (n) => n.kind === "genui-app" || n.kind === "execution-flow",
       ));
 
+  const llmHardErrorCount = getAuditHardErrorCount(llmRes.mathAudit);
   const multiProtocolMathFailed =
     Boolean(llmRes.plan) &&
     isMultiProtocolChain &&
-    llmRes.mathAudit?.verified !== true;
+    llmHardErrorCount > 0;
 
   const multiProtocolSemanticNotExact =
     Boolean(llmRes.plan) &&
@@ -1420,17 +1540,14 @@ export async function runAgentGenUi(
     (llmRes.plan!.action === "branch" ||
       !llmRes.plan!.newNodes.some((n) => n.kind === "multi-compare"));
 
-  if (
-    llmRes.plan &&
-    !lpMisroutedWithoutGenUi &&
-    !lpSemanticMismatch &&
-    !multiBranchMisrouted &&
-    !multiCompareMisrouted &&
-    !multiProtocolChainMisrouted &&
-    !multiStepMisrouted &&
-    !multiProtocolMathFailed &&
-    !multiProtocolSemanticNotExact
-  ) {
+  const hasStructuralRoutingFailure =
+    lpMisroutedWithoutGenUi ||
+    multiBranchMisrouted ||
+    multiCompareMisrouted ||
+    multiProtocolChainMisrouted ||
+    multiStepMisrouted;
+
+  const materializeLlmCandidate = async (): Promise<AgentGenUiResponse> => {
     if (!runner.evidence.primaryPool && activePoolMeta) {
       runner.evidence.primaryPool = activePoolMeta;
       if (runner.evidence.pools.length === 0) {
@@ -1456,8 +1573,8 @@ export async function runAgentGenUi(
         capitalUsd: overrides.capitalUsd,
       });
     }
-    const materialized = materializeActionPlan({
-      plan: llmRes.plan,
+    return materializeActionPlan({
+      plan: llmRes.plan!,
       currentGraph,
       activePoolAddress: effectivePoolAddr,
       evidence: runner.evidence,
@@ -1473,31 +1590,71 @@ export async function runAgentGenUi(
       mathAuditRepaired: llmRes.repaired,
       isVi: resolvedIsVi,
     });
-    return finalize(materialized, llmRes.llmCallsUsed, llmRes.usage ?? null);
+  };
+
+  if (
+    llmRes.plan &&
+    !hasStructuralRoutingFailure &&
+    !lpSemanticMismatch &&
+    !multiProtocolMathFailed &&
+    !multiProtocolSemanticNotExact
+  ) {
+    return finalize(await materializeLlmCandidate(), llmRes.llmCallsUsed, llmRes.usage ?? null);
   }
 
   const fallbackReason = multiProtocolMathFailed
     ? "math-audit-failed"
     : multiProtocolSemanticNotExact || lpSemanticMismatch
       ? "semantic-mismatch"
-      : lpMisroutedWithoutGenUi ||
-          multiBranchMisrouted ||
-          multiCompareMisrouted ||
-          multiProtocolChainMisrouted ||
-          multiStepMisrouted
+      : hasStructuralRoutingFailure
         ? "routing_rejected"
         : (llmRes.failureReason ?? "llm_unavailable");
 
+  const fallbackNotice: FallbackNotice = {
+    isFallback: true,
+    tier: resolveLocalFallbackTier(),
+    reason: fallbackReason,
+  };
+
+  // Best-Candidate Selection (Anti-Blind-Downgrade):
+  // When the LLM produced a structurally valid plan (no routing violation) and we are considering
+  // falling back due to math or semantic audit gaps, directly compare the LLM plan vs the local
+  // fallback candidate and NEVER downgrade to a worse fallback.
+  if (llmRes.plan && !hasStructuralRoutingFailure) {
+    const traceCountBeforeFallback = runner.trace.length;
+    const fallbackCandidate = await buildLocalFallbackCandidate(fallbackNotice);
+    const decision = selectBestGenUiCandidate(
+      {
+        mathAudit: llmRes.mathAudit,
+        semanticFidelity: llmRes.semanticFidelity ?? llmRes.mathAudit?.semanticFidelity ?? null,
+      },
+      {
+        mathAudit: fallbackCandidate.mathAudit ?? null,
+        semanticFidelity: fallbackCandidate.mathAudit?.semanticFidelity ?? null,
+      },
+    );
+    if (decision.winner === "llm") {
+      runner.trace.length = traceCountBeforeFallback;
+      return finalize(await materializeLlmCandidate(), llmRes.llmCallsUsed, llmRes.usage ?? null);
+    }
+    const fbMissingProtocols =
+      fallbackCandidate.mathAudit?.semanticFidelity?.missingProtocols ?? [];
+    const reconciledFallback: AgentGenUiResponse =
+      fbMissingProtocols.length > 0 && fallbackCandidate.fallbackNotice
+        ? {
+            ...fallbackCandidate,
+            fallbackNotice: {
+              ...fallbackCandidate.fallbackNotice,
+              droppedElements: fbMissingProtocols,
+            },
+          }
+        : fallbackCandidate;
+    return finalize(reconciledFallback, llmRes.llmCallsUsed, llmRes.usage ?? null);
+  }
+
   return runLocalFallbackOrGenUiUpdate(
     llmRes.llmCallsUsed,
-    {
-      isFallback: true,
-      tier: resolveLocalFallbackTier(),
-      reason: fallbackReason,
-      ...(llmRes.semanticFidelity?.missingProtocols.length
-        ? { droppedElements: llmRes.semanticFidelity.missingProtocols }
-        : {}),
-    },
+    fallbackNotice,
     llmRes.usage ?? null,
   );
 }

@@ -4,6 +4,13 @@ import {
   computePipelineTotalUsdcRequired,
 } from "@/lib/execution-flow";
 import {
+  WALLET_ROOT_NODE_ID,
+  buildExecutionFlowGraph,
+  computeSafeExecutionOrder,
+  detectFlowTopology,
+  evaluateStepLockStatus,
+} from "@/lib/execution-graph";
+import {
   GenUiAppSpecSchema,
   buildGenUiMarketContext,
   buildLeverageLpCashflowFallbackSpec,
@@ -16,7 +23,10 @@ import {
   localizeGenUiSpecForLocale,
   localizeGenUiTitle,
 } from "@/lib/genui/localize-spec";
-import { buildMultiBranchAllocationFallbackSpec } from "@/lib/genui/presets";
+import {
+  attachHistoricalBacktestIfAvailable,
+  buildMultiBranchAllocationFallbackSpec,
+} from "@/lib/genui/presets";
 import type { SolanaPool } from "@/lib/types";
 
 const MOCK_SOL_ORCA_POOL: SolanaPool = {
@@ -63,7 +73,11 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
     });
 
     expect(title).toContain("4 bước");
-    expect(GenUiAppSpecSchema.safeParse(spec).success).toBe(true);
+    const parsedSchema = GenUiAppSpecSchema.safeParse(spec);
+    expect(
+      parsedSchema.success,
+      `Schema issues: ${JSON.stringify(parsedSchema.error?.issues)}`,
+    ).toBe(true);
 
     // 1. Both 5/5 AST Math Audit AND 5/5 Prompt Semantic Fidelity must pass!
     expect(spec.mathAudit?.verified, `AST issues: ${spec.mathAudit?.issues.join("; ")}`).toBe(true);
@@ -303,7 +317,11 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
       isVi: false,
     });
 
-    expect(GenUiAppSpecSchema.safeParse(spec).success).toBe(true);
+    const parsedSchema = GenUiAppSpecSchema.safeParse(spec);
+    expect(
+      parsedSchema.success,
+      `Schema issues: ${JSON.stringify(parsedSchema.error?.issues)}`,
+    ).toBe(true);
     expect(spec.mathAudit?.verified, `AST issues: ${spec.mathAudit?.issues.join("; ")}`).toBe(true);
     expect(
       spec.mathAudit?.semanticFidelity?.status,
@@ -825,5 +843,384 @@ describe("buildComposableDeFiChainSpec — General Single-Source-of-Truth Compos
       expect(mbAlertOver.metricValue).toBe(120);
       expect(mbAlertOver.metricFormatted).toMatch(/^120(?:\.0)?%$/);
     }
+  });
+
+  it("models 3-branch $20,000 portfolio (50% Jito->Kamino->Jupiter->Orca LP + 30% PAXG + 20% USDC Reserve conditional Kamino repay at -25% + 90d backtest) with 5/5 AST & 5/5 exact Semantic Fidelity", () => {
+    const prompt = [
+      "Tôi có $20,000 muốn chia thành 3 nhánh:",
+      "- Nhánh 1 (50% vốn): stake SOL qua Jito (7%/năm), thế chấp jitoSOL trên Kamino vay USDC ở LTV 40% (lãi vay 8%/năm), đổi 50% USDC sang SOL qua Jupiter, rồi ghép nạp LP trên Orca khung ±15%.",
+      "- Nhánh 2 (30% vốn): mua PAXG qua Jupiter để phòng thủ.",
+      "- Nhánh 3 (20% vốn): giữ USDC dự phòng; nếu giá SOL giảm từ -25% trở lên thì dùng phần USDC này trả bớt nợ Kamino để hạ LTV.",
+      "Tính giá thanh lý Kamino, lợi nhuận ròng 30 ngày, backtest 90 ngày, bảng sốc giá SOL từ -35% đến +40% và dựng sơ đồ quy trình thực thi đầy đủ các nhánh.",
+    ].join("\n");
+
+    const pool80: SolanaPool = { ...MOCK_SOL_ORCA_POOL, priceUsd: 80 };
+    const ctx = classifyPromptIntent(prompt, undefined, {
+      locale: "vi",
+      priceBySymbol: { SOL: 80 },
+    });
+
+    // Verify clean parsing of all 3 wallet legs & 7 protocol steps (zero phantom USDC legs)
+    expect(ctx.params.capital.principal?.denomination).toBe("usd");
+    expect(ctx.params.capital.principal?.amount).toBe(20_000);
+    expect(ctx.params.lp?.borrowSwapToBasePct).toBe(50);
+    expect(ctx.params.allocationLegs.map((l) => `${l.kind}:${l.weightPct}`)).toEqual([
+      "stake:50",
+      "hedge:30",
+      "reserve:20",
+    ]);
+    expect(ctx.params.protocolSteps).toHaveLength(7);
+    expect(ctx.params.protocolSteps[6].action).toBe("repay");
+
+    const { spec } = buildComposableDeFiChainSpec({
+      intentCtx: ctx,
+      pool: pool80,
+      prompt,
+      isVi: true,
+    });
+
+    const parsedSchema = GenUiAppSpecSchema.safeParse(spec);
+    expect(
+      parsedSchema.success,
+      `Schema issues: ${JSON.stringify(parsedSchema.error?.issues)}`,
+    ).toBe(true);
+    expect(spec.inputs.length).toBeLessThanOrEqual(12);
+    expect(
+      spec.mathAudit?.verified,
+      `3-branch AST issues: ${spec.mathAudit?.issues.join("; ")}`,
+    ).toBe(true);
+    expect(spec.mathAudit?.checksPassed).toBe(5);
+    expect(
+      spec.mathAudit?.semanticFidelity?.status,
+      `3-branch semantic issues: ${spec.mathAudit?.semanticFidelity?.issues.join("; ")}`,
+    ).toBe("exact");
+    expect(spec.mathAudit?.semanticFidelity?.checksPassed).toBe(5);
+
+    const marketCtx = buildGenUiMarketContext(pool80);
+    const evBase = evaluateGenUiApp(spec, undefined, marketCtx);
+    expect(evBase.formulaErrors).toEqual([]);
+    expect(evBase.computed.initialEquityUsd).toBeCloseTo(20_000, 1);
+    expect(evBase.computed.stakedCollateralUsd).toBeCloseTo(10_000, 1);
+    expect(evBase.computed.paxgCapUsd).toBeCloseTo(6_000, 1);
+    expect(evBase.computed.reserveUsdcUsd).toBeCloseTo(4_000, 1);
+    expect(evBase.computed.borrowUsd).toBeCloseTo(4_000, 1);
+    expect(evBase.computed.swapToBaseUsd).toBeCloseTo(2_000, 1);
+    expect(evBase.computed.repayUsedUsd).toBe(0);
+    expect(evBase.computed.reserveAfterRepayUsd).toBeCloseTo(4_000, 1);
+    expect(evBase.computed.liquidationPrice).toBeGreaterThan(35);
+    expect(evBase.computed.liquidationPrice).toBeLessThan(45);
+
+    // Trigger conditional Kamino repay at -25% and -35% SOL shock
+    const evCrash25 = evaluateGenUiApp(spec, { shockPct: -25 }, marketCtx);
+    expect(evCrash25.formulaErrors).toEqual([]);
+    expect(evCrash25.computed.repayUsedUsd).toBeCloseTo(4_000, 1);
+    expect(evCrash25.computed.reserveAfterRepayUsd).toBeCloseTo(0, 1);
+    expect(evCrash25.computed.totalDebtUsd).toBeLessThan(50);
+    expect(evCrash25.computed.healthFactor).toBeGreaterThan(10);
+
+    // Shock table must span -35%..+40% and explicitly include -25% repay trigger row
+    const shockTbl = evBase.widgets.find((w) => w.type === "scenario-table");
+    expect(shockTbl?.type).toBe("scenario-table");
+    if (shockTbl?.type === "scenario-table") {
+      const shockVals = shockTbl.rows.map((r) => r.rowValue);
+      expect(Math.min(...shockVals)).toBe(-35);
+      expect(Math.max(...shockVals)).toBe(40);
+      expect(shockVals).toContain(-25);
+    }
+
+    // Complete 7-step 2D DAG: wallet_root -> 3 parallel branches + Diamond LP join + Conditional Repay edge
+    const activeSteps = evBase.executionSteps.filter((s) => s.active);
+    expect(activeSteps).toHaveLength(7);
+    const graph = buildExecutionFlowGraph(
+      activeSteps,
+      evBase.executionEdges,
+      "vi",
+    );
+    expect(detectFlowTopology(graph)).toBe("complex");
+    expect(graph.nodes.some((n) => n.id === WALLET_ROOT_NODE_ID)).toBe(true);
+    expect(
+      graph.edges.some(
+        (e) =>
+          e.kind === "conditional" &&
+          e.from === "step_hold_reserve" &&
+          e.to === "step_repay_kamino" &&
+          e.conditionLabel === "Nếu SOL -25%",
+      ),
+    ).toBe(true);
+    expect(
+      graph.edges.filter((e) => e.to === "step_lp" && e.kind === "merge"),
+    ).toHaveLength(2);
+
+    // Safe topological order (0 cycles/deadlocks) & all 3 root branches unlock in parallel
+    const safeOrder = computeSafeExecutionOrder(graph);
+    expect(safeOrder.brokenCycleEdges).toEqual([]);
+    expect(safeOrder.order).toHaveLength(7);
+    const emptyDone = new Set<string>();
+    expect(evaluateStepLockStatus(graph, "step_stake", emptyDone).unlocked).toBe(true);
+    expect(evaluateStepLockStatus(graph, "step_swap_paxg", emptyDone).unlocked).toBe(true);
+    expect(evaluateStepLockStatus(graph, "step_hold_reserve", emptyDone).unlocked).toBe(true);
+    expect(evaluateStepLockStatus(graph, "step_repay_kamino", emptyDone).unlocked).toBe(false);
+    expect(
+      evaluateStepLockStatus(
+        graph,
+        "step_repay_kamino",
+        new Set(["step_hold_reserve", "step_borrow"]),
+      ).unlocked,
+    ).toBe(true);
+
+    // Explicitly verify PAXG & Reserve branch directly from wallet_root (NEVER edge_borrow_paxg!)
+    expect(graph.edges.some((e) => e.from === WALLET_ROOT_NODE_ID && e.to === "step_swap_paxg")).toBe(true);
+    expect(graph.edges.some((e) => e.from === WALLET_ROOT_NODE_ID && e.to === "step_hold_reserve")).toBe(true);
+    expect(graph.edges.some((e) => e.from === "step_borrow" && e.to === "step_swap_paxg")).toBe(false);
+
+    // Dragging sliders to 0% updates formulas & active 2D graph steps smoothly with 0 errors
+    expect(spec.mathAudit?.hardErrors).toEqual([]);
+    const evZeroPaxg = evaluateGenUiApp(spec, { paxgPct: 0 }, marketCtx);
+    expect(evZeroPaxg.formulaErrors).toEqual([]);
+    expect(evZeroPaxg.computed.paxgCapUsd).toBe(0);
+    expect(evZeroPaxg.computed.reserveUsdcUsd).toBeCloseTo(10_000, 1);
+    expect(evZeroPaxg.executionSteps.find((s) => s.id === "step_swap_paxg")?.active).toBe(false);
+
+    const evZeroLtv = evaluateGenUiApp(spec, { ltvPct: 0 }, marketCtx);
+    expect(evZeroLtv.formulaErrors).toEqual([]);
+    expect(evZeroLtv.computed.borrowUsd).toBe(0);
+    expect(evZeroLtv.computed.healthFactor).toBe(99);
+    expect(evZeroLtv.executionSteps.find((s) => s.id === "step_borrow")?.active).toBe(false);
+    expect(evZeroLtv.executionSteps.find((s) => s.id === "step_lp")?.active).toBe(false);
+    expect(evZeroLtv.executionSteps.find((s) => s.id === "step_repay_kamino")?.active).toBe(false);
+
+    const evZeroSwap = evaluateGenUiApp(spec, { swapPct: 0 }, marketCtx);
+    expect(evZeroSwap.formulaErrors).toEqual([]);
+    expect(evZeroSwap.computed.swapToBaseUsd).toBe(0);
+    expect(evZeroSwap.executionSteps.find((s) => s.id === "step_swap")?.active).toBe(false);
+    expect(evZeroSwap.executionSteps.find((s) => s.id === "step_lp")?.active).toBe(false);
+
+    const evZeroStake = evaluateGenUiApp(spec, { stakeSharePct: 0 }, marketCtx);
+    expect(evZeroStake.formulaErrors).toEqual([]);
+    expect(evZeroStake.executionSteps.find((s) => s.id === "step_stake")?.active).toBe(false);
+    expect(evZeroStake.executionSteps.find((s) => s.id === "step_swap_paxg")?.active).toBe(true);
+    expect(evZeroStake.executionSteps.find((s) => s.id === "step_hold_reserve")?.active).toBe(true);
+
+    // Explicit 90d historical backtest attaches cleanly scoped to LP leg
+    const candles = Array.from({ length: 30 }, (_, i) => ({
+      t: Math.floor(Date.UTC(2026, 0, 1 + i * 3) / 1000),
+      d: `Day ${i + 1}`,
+      c: 80 + Math.sin((i + 1) / 4) * 6,
+      h: 84 + Math.sin(i / 4) * 6,
+      l: 76 + Math.sin(i / 4) * 6,
+    }));
+    const withBacktest = attachHistoricalBacktestIfAvailable(
+      spec,
+      {
+        pools: [pool80],
+        primaryPool: pool80,
+        risk: null,
+        jupiter: null,
+        volatility: null,
+        ohlcvCandles: candles,
+        ohlcvSource: "coingecko-pro",
+      },
+      pool80,
+      true,
+      { explicitlyRequested: true },
+    );
+    const btWidget = withBacktest.widgets.find((w) => w.type === "historical-backtest");
+    expect(btWidget?.type).toBe("historical-backtest");
+    if (btWidget?.type === "historical-backtest") {
+      expect(btWidget.capitalVar).toBe("lpPrincipalUsd");
+    }
+
+    // VI -> EN localization keeps 0 Vietnamese diacritics on new labels
+    const enSpec = localizeGenUiSpecForLocale(withBacktest, "en");
+    const enStrings = [
+      ...enSpec.inputs.map((i) => i.label),
+      ...(enSpec.executionSteps ?? []).flatMap((s) => [s.title, s.subtitle ?? ""]),
+      ...(enSpec.executionEdges ?? []).flatMap((e) => [e.label ?? "", e.conditionLabel ?? ""]),
+      ...enSpec.widgets.map((w) => ("title" in w && w.title ? w.title : "")),
+    ].join(" | ");
+    expect(enStrings).not.toMatch(
+      /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i,
+    );
+  });
+
+  it("models EN 3-branch $20,000 portfolio (50% Jito->Kamino->Jupiter->Orca LP + 30% PAXG + 20% USDC reserve conditional repay at -25%) with 0 hardErrors, 5/5 exact Semantic Fidelity, and correct 2D DAG", () => {
+    const enPrompt = [
+      "I have $20,000 USDC to split into 3 branches:",
+      "- Branch 1 (50%): stake SOL via Jito (7% APY), collateralize jitoSOL on Kamino to borrow USDC at 40% LTV (8% borrow APR), swap 50% of borrowed USDC to SOL via Jupiter, and deposit SOL/USDC LP on Orca ±15%.",
+      "- Branch 2 (30%): buy PAXG via Jupiter as a defensive hedge.",
+      "- Branch 3 (20%): keep USDC reserve; if SOL drops -25% or more, use this USDC to repay Kamino debt and lower LTV.",
+      "Compute Kamino liquidation price, 30-day net profit, 90-day backtest, SOL shock table from -35% to +40%, and build the full multi-branch execution flow.",
+    ].join("\n");
+
+    const pool80: SolanaPool = { ...MOCK_SOL_ORCA_POOL, priceUsd: 80 };
+    const ctx = classifyPromptIntent(enPrompt, undefined, {
+      locale: "en",
+      priceBySymbol: { SOL: 80 },
+    });
+
+    expect(ctx.params.capital.principal?.denomination).toBe("usd");
+    expect(ctx.params.capital.principal?.amount).toBe(20_000);
+    expect(ctx.params.lp?.borrowSwapToBasePct).toBe(50);
+    expect(ctx.params.allocationLegs.map((l) => `${l.kind}:${l.weightPct}`)).toEqual([
+      "stake:50",
+      "hedge:30",
+      "reserve:20",
+    ]);
+
+    const { spec } = buildComposableDeFiChainSpec({
+      intentCtx: ctx,
+      pool: pool80,
+      prompt: enPrompt,
+      isVi: false,
+    });
+
+    const parsedSchema = GenUiAppSpecSchema.safeParse(spec);
+    expect(
+      parsedSchema.success,
+      `EN schema issues: ${JSON.stringify(parsedSchema.error?.issues)}`,
+    ).toBe(true);
+    expect(spec.mathAudit?.verified, `EN AST issues: ${spec.mathAudit?.issues.join("; ")}`).toBe(true);
+    expect(spec.mathAudit?.hardErrors).toEqual([]);
+    expect(spec.mathAudit?.semanticFidelity?.status, `EN semantic: ${spec.mathAudit?.semanticFidelity?.issues.join("; ")}`).toBe("exact");
+    expect(spec.mathAudit?.semanticFidelity?.checksPassed).toBe(5);
+    expect(spec.mathAudit?.semanticFidelity?.missingParams).toEqual([]);
+    expect(spec.mathAudit?.semanticFidelity?.missingDeliverables).toEqual([]);
+
+    // Exact capitalUsd = 20000 and explicit swapPct = 50 preserved
+    expect(spec.inputs.find((i) => i.key === "capitalUsd")?.defaultValue).toBe(20_000);
+    expect(spec.inputs.find((i) => i.key === "swapPct")?.defaultValue).toBe(50);
+
+    const marketCtx = buildGenUiMarketContext(pool80);
+    const ev = evaluateGenUiApp(spec, undefined, marketCtx);
+    expect(ev.formulaErrors).toEqual([]);
+    expect(ev.computed.initialEquityUsd).toBeCloseTo(20_000, 1);
+    expect(ev.computed.stakedCollateralUsd).toBeCloseTo(10_000, 1);
+    expect(ev.computed.paxgCapUsd).toBeCloseTo(6_000, 1);
+    expect(ev.computed.reserveUsdcUsd).toBeCloseTo(4_000, 1);
+
+    const activeSteps = ev.executionSteps.filter((s) => s.active);
+    expect(activeSteps).toHaveLength(7);
+    const graph = buildExecutionFlowGraph(activeSteps, ev.executionEdges, "en");
+    expect(detectFlowTopology(graph)).toBe("complex");
+    // Y-split: 3 parallel branches from wallet_root
+    expect(graph.edges.filter((e) => e.from === WALLET_ROOT_NODE_ID)).toHaveLength(3);
+    // Diamond merge into Orca LP conserves exact lpBaseUsedUsd + lpQuoteUsedUsd === lpPrincipalUsd
+    const mergeEdges = graph.edges.filter((e) => e.to === "step_lp" && e.kind === "merge");
+    expect(mergeEdges).toHaveLength(2);
+    const swapToLpEdge = mergeEdges.find((e) => e.from === "step_swap");
+    const borrowToLpEdge = mergeEdges.find((e) => e.from === "step_borrow");
+    expect(swapToLpEdge?.amountUsd).toBeCloseTo(ev.computed.lpBaseUsedUsd, 1);
+    expect(borrowToLpEdge?.amountUsd).toBeCloseTo(ev.computed.lpQuoteUsedUsd, 1);
+    expect((swapToLpEdge?.amountUsd ?? 0) + (borrowToLpEdge?.amountUsd ?? 0)).toBeCloseTo(
+      ev.computed.lpPrincipalUsd,
+      0,
+    );
+
+    // Conditional dashed edge & subtitle dynamically update when repayTriggerPct slider moves (25% -> 15%)
+    expect(
+      graph.edges.some(
+        (e) =>
+          e.kind === "conditional" &&
+          e.from === "step_hold_reserve" &&
+          e.to === "step_repay_kamino" &&
+          e.conditionLabel === "If SOL -25%",
+      ),
+    ).toBe(true);
+    const evTrigger15 = evaluateGenUiApp(spec, { repayTriggerPct: 15 }, marketCtx);
+    expect(evTrigger15.executionEdges.find((e) => e.id === "edge_reserve_repay")?.conditionLabel).toBe(
+      "If SOL -15%",
+    );
+    expect(evTrigger15.executionSteps.find((s) => s.id === "step_repay_kamino")?.subtitle).toContain(
+      "15%",
+    );
+
+    // Over-allocation (stakeSharePct=80% + paxgPct=40% = 120%) triggers warning alert while strictly conserving $20,000 capital (0 phantom profit)
+    const evOverAlloc = evaluateGenUiApp(
+      spec,
+      { stakeSharePct: 80, paxgPct: 40, shockPct: 0 },
+      marketCtx,
+    );
+    expect(evOverAlloc.formulaErrors).toEqual([]);
+    expect(evOverAlloc.computed.stakedCollateralUsd + evOverAlloc.computed.paxgCapUsd).toBeCloseTo(
+      20_000,
+      1,
+    );
+    expect(evOverAlloc.computed.reserveUsdcUsd).toBeCloseTo(0, 2);
+    expect(evOverAlloc.computed.netPnlUsd).toBeLessThan(500);
+    // PAXG funded from wallet_root, never from Kamino borrow
+    expect(graph.edges.some((e) => e.from === "step_borrow" && e.to === "step_swap_paxg")).toBe(false);
+
+    // Zero Vietnamese diacritics in EN output
+    const enText = JSON.stringify({
+      badge: spec.badge,
+      subtitle: spec.subtitle,
+      inputs: spec.inputs.map((i) => i.label),
+      widgets: spec.widgets,
+      steps: spec.executionSteps?.map((s) => [s.title, s.subtitle]),
+      edges: spec.executionEdges?.map((e) => [e.label, e.conditionLabel]),
+    });
+    expect(enText).not.toMatch(
+      /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i,
+    );
+  });
+
+  it("supports 3-branch $20,000 portfolio WITHOUT Jito staking (50% SOL->Kamino->Jupiter->Orca + 30% PAXG + 20% USDC reserve repay) and single-clause reserve+repay extraction", () => {
+    const noStakePrompt =
+      "Tôi có $20,000 USDC: 50% thế chấp SOL trên Kamino vay USDC LTV 40% (8%/năm), đổi 50% sang SOL qua Jupiter nạp LP Orca ±15%; 30% mua PAXG phòng thủ; 20% giữ USDC dự phòng trả nợ Kamino khi SOL sập 25%.";
+    const pool80: SolanaPool = { ...MOCK_SOL_ORCA_POOL, priceUsd: 80 };
+    const ctx = classifyPromptIntent(noStakePrompt, undefined, {
+      locale: "vi",
+      priceBySymbol: { SOL: 80 },
+    });
+    expect(ctx.params.allocationLegs.map((l) => `${l.kind}:${l.weightPct}`)).toEqual([
+      "spot:50",
+      "hedge:30",
+      "reserve:20",
+    ]);
+
+    const { spec } = buildComposableDeFiChainSpec({
+      intentCtx: ctx,
+      pool: pool80,
+      prompt: noStakePrompt,
+      isVi: true,
+    });
+    expect(GenUiAppSpecSchema.safeParse(spec).success).toBe(true);
+    expect(spec.inputs.find((i) => i.key === "capitalUsd")?.defaultValue).toBe(20_000);
+    expect(spec.inputs.find((i) => i.key === "swapPct")?.defaultValue).toBe(50);
+    expect(spec.mathAudit?.verified, `No-stake 3-branch AST: ${spec.mathAudit?.issues.join("; ")}`).toBe(true);
+    expect(spec.mathAudit?.semanticFidelity?.status).toBe("exact");
+    expect(spec.mathAudit?.semanticFidelity?.checksPassed).toBe(5);
+
+    const ev = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(pool80));
+    expect(ev.executionEdges.find((e) => e.to === "step_swap_paxg")?.from).toBe("wallet_root");
+    expect(ev.executionEdges.find((e) => e.to === "step_hold_reserve")?.from).toBe("wallet_root");
+    expect(ev.executionEdges.find((e) => e.to === "step_repay_kamino")?.kind).toBe("conditional");
+    expect(ev.executionEdges.find((e) => e.to === "step_repay_kamino")?.conditionLabel).toBe(
+      "Nếu SOL -25%",
+    );
+    expect(ev.executionEdges.some((e) => e.from === "step_borrow" && e.to === "step_swap_paxg")).toBe(
+      false,
+    );
+  });
+
+  it("preserves capitalUsd and explicit swapPct slider even when isSplitPrincipal is true", () => {
+    const splitWithSwapPrompt =
+      "I have $10,000 USDC: stake 60% on Jito (7% APY), collateralize jitoSOL on Kamino to borrow USDC at 40% LTV (8% APR), swap 50% of borrowed USDC to SOL via Jupiter, and put the remaining 40% into Orca SOL/USDC LP ±15% for 30 days.";
+    const pool80: SolanaPool = { ...MOCK_SOL_ORCA_POOL, priceUsd: 80 };
+    const ctx = classifyPromptIntent(splitWithSwapPrompt, undefined, {
+      locale: "en",
+      priceBySymbol: { SOL: 80 },
+    });
+    const { spec } = buildComposableDeFiChainSpec({
+      intentCtx: ctx,
+      pool: pool80,
+      prompt: splitWithSwapPrompt,
+      isVi: false,
+    });
+    expect(GenUiAppSpecSchema.safeParse(spec).success).toBe(true);
+    expect(spec.inputs.find((i) => i.key === "capitalUsd")?.defaultValue).toBe(10_000);
+    expect(spec.inputs.find((i) => i.key === "swapPct")?.defaultValue).toBe(50);
+    expect(spec.mathAudit?.verified, `Split+swap AST: ${spec.mathAudit?.issues.join("; ")}`).toBe(true);
+    expect(spec.mathAudit?.hardErrors).toEqual([]);
   });
 });

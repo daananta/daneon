@@ -1362,6 +1362,7 @@ export function materializeActionPlan(params: {
         : resolvedIntent.params.lp || resolvedIntent.params.lpRange
           ? buildClmmLpVsHodlSpec({
               pool: targetPool,
+              lpProtocol: resolvedIntent.params.lp?.protocol,
               capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? baseParams.capitalUsd,
               rangeMinPct:
                 resolvedIntent.params.lpRangeLowerPct ??

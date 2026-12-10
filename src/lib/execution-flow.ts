@@ -129,6 +129,7 @@ function resolvePoolAddressForSymbol(
   allPools?: SolanaPool[],
   expectedMint?: string,
   expectedQuoteMint?: string,
+  expectedDexProtocol?: "orca" | "raydium" | "meteora",
 ): string | undefined {
   const upper = symbol.trim().toUpperCase();
   const cleanMint = expectedMint?.trim() || "";
@@ -141,6 +142,15 @@ function resolvePoolAddressForSymbol(
     return poolQuoteMint === cleanQuoteMint;
   };
 
+  const matchesDex = (p: SolanaPool): boolean => {
+    if (!expectedDexProtocol) return true;
+    const dexText = `${p.dexId ?? ""} ${p.dexName ?? ""}`.toLowerCase();
+    if (expectedDexProtocol === "orca") {
+      return dexText.includes("orca") || dexText.includes("whirlpool");
+    }
+    return dexText.includes(expectedDexProtocol);
+  };
+
   if (cleanExplicit) {
     const matchedExplicit =
       (pool?.address === cleanExplicit ? pool : undefined) ??
@@ -149,22 +159,34 @@ function resolvePoolAddressForSymbol(
       return cleanExplicit;
     }
     const mintOk = cleanMint
-      ? matchedExplicit.baseMint === cleanMint && matchesQuote(matchedExplicit)
+      ? matchedExplicit.baseMint === cleanMint &&
+        matchesQuote(matchedExplicit) &&
+        matchesDex(matchedExplicit)
       : matchedExplicit.baseSymbol.toUpperCase() === upper &&
-        matchesQuote(matchedExplicit);
+        matchesQuote(matchedExplicit) &&
+        matchesDex(matchedExplicit);
     if (mintOk) {
       return cleanExplicit;
     }
   }
 
   if (cleanMint) {
-    if (pool?.baseMint === cleanMint && matchesQuote(pool) && pool.address) {
+    if (
+      pool?.baseMint === cleanMint &&
+      matchesQuote(pool) &&
+      matchesDex(pool) &&
+      pool.address
+    ) {
       return pool.address;
     }
     if (allPools?.length) {
       const bestByMint = pickBestPoolForMatch(
         allPools.filter(
-          (p) => p.baseMint === cleanMint && matchesQuote(p) && p.address,
+          (p) =>
+            p.baseMint === cleanMint &&
+            matchesQuote(p) &&
+            matchesDex(p) &&
+            p.address,
         ),
       );
       if (bestByMint) return bestByMint.address;
@@ -175,6 +197,7 @@ function resolvePoolAddressForSymbol(
     if (
       pool?.baseSymbol.toUpperCase() === upper &&
       pool.address &&
+      matchesDex(pool) &&
       (!cleanMint || pool.baseMint === cleanMint)
     ) {
       return pool.address;
@@ -185,6 +208,7 @@ function resolvePoolAddressForSymbol(
           (p) =>
             p.baseSymbol.toUpperCase() === upper &&
             p.address &&
+            matchesDex(p) &&
             (!cleanMint || p.baseMint === cleanMint),
         ),
       );
@@ -608,6 +632,11 @@ export interface ExecutionStepSpec {
   titleEn: string;
   subtitleVi: string;
   subtitleEn: string;
+  /** Optional raw {{var}} templates preserved when title/subtitle reference dynamic GenUI sliders. */
+  titleTemplateVi?: string;
+  titleTemplateEn?: string;
+  subtitleTemplateVi?: string;
+  subtitleTemplateEn?: string;
   inputMint: string;
   inputSymbol: string;
   outputMint: string;
@@ -651,7 +680,7 @@ function inferLpProtocol(
 ): "orca" | "raydium" | "meteora" {
   if (/\bmeteora\b|\bdlmm\b/i.test(signalText)) return "meteora";
   if (/\braydium\b/i.test(signalText)) return "raydium";
-  if (/\borca\b|\bwhirlpool\b/i.test(signalText)) return "orca";
+  if (/\borca\b|\bwhirlpools?\b/i.test(signalText)) return "orca";
 
   const dexText = `${pool?.dexId ?? ""} ${pool?.dexName ?? ""}`.toLowerCase();
   if (dexText.includes("meteora")) return "meteora";
@@ -1108,6 +1137,12 @@ export function buildExecutionFlowFromGenUi(params: {
             allPools,
           )
         : undefined;
+      const expectedLpDex =
+        rawStep.protocol === "orca" ||
+        rawStep.protocol === "raydium" ||
+        rawStep.protocol === "meteora"
+          ? rawStep.protocol
+          : undefined;
       const stepPoolAddr = resolvePoolAddressForSymbol(
         lpBaseSym,
         reconcileLpToLst ? undefined : rawStep.poolAddress,
@@ -1115,6 +1150,7 @@ export function buildExecutionFlowFromGenUi(params: {
         allPools,
         outMint || undefined,
         secondaryInputMint || undefined,
+        expectedLpDex,
       );
 
       const replacePairInText = (text: string): string => {
@@ -1126,9 +1162,16 @@ export function buildExecutionFlowFromGenUi(params: {
           `${upstreamLstSym}/${rawQuoteSym}`,
         );
       };
-      const resolvedTitle = replacePairInText(rawStep.title);
-      const resolvedSubtitle = rawStep.subtitle
+      const rawResolvedTitle = replacePairInText(rawStep.title);
+      const rawResolvedSubtitle = rawStep.subtitle
         ? replacePairInText(rawStep.subtitle)
+        : "";
+      const resolvedTitle =
+        interpolateTemplateWithScope(rawResolvedTitle, evaluated.scope) ??
+        rawResolvedTitle;
+      const resolvedSubtitle = rawResolvedSubtitle
+        ? (interpolateTemplateWithScope(rawResolvedSubtitle, evaluated.scope) ??
+          rawResolvedSubtitle)
         : "";
 
       const inSymUpper = inSym.toUpperCase();
@@ -1320,6 +1363,15 @@ export function buildExecutionFlowFromGenUi(params: {
         titleEn: resolvedTitle,
         subtitleVi: resolvedSubtitle || fallbackSubtitleVi,
         subtitleEn: resolvedSubtitle || fallbackSubtitleEn,
+        ...(rawResolvedTitle.includes("{{")
+          ? { titleTemplateVi: rawResolvedTitle, titleTemplateEn: rawResolvedTitle }
+          : {}),
+        ...(rawResolvedSubtitle.includes("{{")
+          ? {
+              subtitleTemplateVi: rawResolvedSubtitle,
+              subtitleTemplateEn: rawResolvedSubtitle,
+            }
+          : {}),
         inputMint: inMint,
         inputSymbol: inSym,
         outputMint: outMint,
@@ -2617,6 +2669,24 @@ export function computeLpPairingBreakdown(params: {
   };
 }
 
+function interpolateTemplateWithScope(
+  text: string | undefined,
+  scope: Record<string, number>,
+): string | undefined {
+  if (!text) return undefined;
+  if (!text.includes("{{")) return text;
+  return text.replace(
+    /\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g,
+    (full, key: string) => {
+      const val = scope[key];
+      if (typeof val !== "number" || !Number.isFinite(val)) return full;
+      return Math.abs(val - Math.round(val)) < 0.005
+        ? String(Math.round(val))
+        : Number(val.toFixed(2)).toString();
+    },
+  );
+}
+
 export function resolveLiveStepMetrics(
   step: ExecutionStepSpec,
   linkedGenUiNode: WhiteboardNodeItem | null,
@@ -2634,6 +2704,10 @@ export function resolveLiveStepMetrics(
   lpQuoteUsedUsd?: number;
   residualBaseUsd?: number;
   residualQuoteUsd?: number;
+  titleVi?: string;
+  titleEn?: string;
+  subtitleVi?: string;
+  subtitleEn?: string;
   syncedFromGenUi: boolean;
   active: boolean;
 } {
@@ -2856,6 +2930,58 @@ export function resolveLiveStepMetrics(
       ? Math.round(rawResQuote * 100) / 100
       : undefined;
 
+  const matchingSpecStep = spec.executionSteps?.find((s) => s.id === step.id);
+  const rawTitleTplVi =
+    step.titleTemplateVi ??
+    (step.titleVi.includes("{{")
+      ? step.titleVi
+      : matchingSpecStep?.title.includes("{{")
+        ? matchingSpecStep.title
+        : undefined);
+  const rawTitleTplEn =
+    step.titleTemplateEn ??
+    (step.titleEn.includes("{{")
+      ? step.titleEn
+      : matchingSpecStep?.title.includes("{{")
+        ? matchingSpecStep.title
+        : undefined);
+  const rawSubTplVi =
+    step.subtitleTemplateVi ??
+    (step.subtitleVi.includes("{{")
+      ? step.subtitleVi
+      : matchingSpecStep?.subtitle?.includes("{{")
+        ? matchingSpecStep.subtitle
+        : undefined);
+  const rawSubTplEn =
+    step.subtitleTemplateEn ??
+    (step.subtitleEn.includes("{{")
+      ? step.subtitleEn
+      : matchingSpecStep?.subtitle?.includes("{{")
+        ? matchingSpecStep.subtitle
+        : undefined);
+
+  const liveTitleVi = rawTitleTplVi
+    ? interpolateTemplateWithScope(rawTitleTplVi, scope)
+    : undefined;
+  const liveTitleEn = rawTitleTplEn
+    ? interpolateTemplateWithScope(rawTitleTplEn, scope)
+    : undefined;
+  const liveSubtitleVi = rawSubTplVi
+    ? interpolateTemplateWithScope(rawSubTplVi, scope)
+    : undefined;
+  const liveSubtitleEn = rawSubTplEn
+    ? interpolateTemplateWithScope(rawSubTplEn, scope)
+    : undefined;
+
+  if (
+    liveTitleVi !== undefined ||
+    liveTitleEn !== undefined ||
+    liveSubtitleVi !== undefined ||
+    liveSubtitleEn !== undefined
+  ) {
+    syncedFromGenUi = true;
+  }
+
   return {
     amountUsd,
     ...(rangePct !== undefined ? { rangePct } : {}),
@@ -2869,6 +2995,10 @@ export function resolveLiveStepMetrics(
     ...(lpQuoteUsedUsd !== undefined ? { lpQuoteUsedUsd } : {}),
     ...(residualBaseUsd !== undefined ? { residualBaseUsd } : {}),
     ...(residualQuoteUsd !== undefined ? { residualQuoteUsd } : {}),
+    ...(liveTitleVi !== undefined ? { titleVi: liveTitleVi } : {}),
+    ...(liveTitleEn !== undefined ? { titleEn: liveTitleEn } : {}),
+    ...(liveSubtitleVi !== undefined ? { subtitleVi: liveSubtitleVi } : {}),
+    ...(liveSubtitleEn !== undefined ? { subtitleEn: liveSubtitleEn } : {}),
     syncedFromGenUi,
     active,
   };
@@ -2890,20 +3020,8 @@ export function resolveLiveExecutionEdges(
     ? evaluateGenUiApp(spec, linkedGenUiNode.genUiValues, marketCtx).scope
     : marketCtx;
 
-  const interpolateOpt = (text: string | undefined): string | undefined => {
-    if (!text) return undefined;
-    if (!text.includes("{{")) return text;
-    return text.replace(
-      /\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g,
-      (full, key: string) => {
-        const val = scope[key];
-        if (typeof val !== "number" || !Number.isFinite(val)) return full;
-        return Math.abs(val - Math.round(val)) < 0.005
-          ? String(Math.round(val))
-          : Number(val.toFixed(2)).toString();
-      },
-    );
-  };
+  const interpolateOpt = (text: string | undefined): string | undefined =>
+    interpolateTemplateWithScope(text, scope);
 
   return edges.map((edge, idx) => {
     const id = edge.id || `edge_${idx + 1}_${edge.from}_${edge.to}`.slice(0, 60);

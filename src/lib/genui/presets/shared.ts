@@ -285,7 +285,7 @@ export function attachHistoricalBacktestIfAvailable(
     (spec.executionSteps?.some(
       (s) => s.action === "borrow" || s.protocol === "kamino",
     ) ?? false);
-  if (hasLeverageOrBorrow) return spec;
+  if (hasLeverageOrBorrow && !explicitlyRequested) return spec;
   const hasAnyVar = (key: string) => inputKeys.has(key) || computedKeys.has(key);
   const pickAnyVar = (candidates: string[]): string | undefined =>
     candidates.find((k) => hasAnyVar(k));
@@ -339,19 +339,29 @@ export function attachHistoricalBacktestIfAvailable(
 
   const strategy = isDca
     ? "dca"
-    : isMultiLegSpotLpHedge
-      ? "spot-lp-hedge"
-      : "clmm-lp";
-  const capitalVar = pickAnyVar([
-    "capitalUsd",
-    "totalCapitalUsd",
-    "totalCapital",
-    "portfolioUsd",
-    "totalBudgetUsd",
-    "equityUsd",
-    "entryUsd",
-    "budgetUsd",
-  ]);
+    : hasLeverageOrBorrow
+      ? "clmm-lp"
+      : isMultiLegSpotLpHedge
+        ? "spot-lp-hedge"
+        : "clmm-lp";
+  const capitalVar = hasLeverageOrBorrow
+    ? pickAnyVar([
+        "lpPrincipalUsd",
+        "lpBudgetUsd",
+        "capitalUsd",
+        "initialEquityUsd",
+        "initialCollateralUsd",
+      ])
+    : pickAnyVar([
+        "capitalUsd",
+        "totalCapitalUsd",
+        "totalCapital",
+        "portfolioUsd",
+        "totalBudgetUsd",
+        "equityUsd",
+        "entryUsd",
+        "budgetUsd",
+      ]);
   const hedgeIsPureGold =
     Boolean(hedgeWeightVar && /paxg|gold/i.test(hedgeWeightVar)) ||
     (spec.executionSteps?.some(
@@ -361,9 +371,13 @@ export function attachHistoricalBacktestIfAvailable(
 
   const backtestWidget: GenUiAppSpec["widgets"][number] = {
     type: "historical-backtest",
-    title: isVi
-      ? `Backtest 90 ngày (${sym}/${quoteSym})`
-      : `90d Backtest (${sym}/${quoteSym})`,
+    title: hasLeverageOrBorrow
+      ? isVi
+        ? `Backtest 90 ngày · Nhánh LP (${sym}/${quoteSym})`
+        : `90d Backtest · LP Leg (${sym}/${quoteSym})`
+      : isVi
+        ? `Backtest 90 ngày (${sym}/${quoteSym})`
+        : `90d Backtest (${sym}/${quoteSym})`,
     strategy,
     symbol: sym,
     source:
@@ -377,8 +391,8 @@ export function attachHistoricalBacktestIfAvailable(
         ? { rangeVar: symRangeVar }
         : {}),
     ...(baseAprVar ? { baseAprVar } : {}),
-    ...(lpWeightVar ? { lpWeightVar } : {}),
-    ...(hedgeWeightVar ? { hedgeWeightVar } : {}),
+    ...(!hasLeverageOrBorrow && lpWeightVar ? { lpWeightVar } : {}),
+    ...(!hasLeverageOrBorrow && hedgeWeightVar ? { hedgeWeightVar } : {}),
     ...(strategy === "spot-lp-hedge" && hedgeIsPureGold
       ? { goldShareOfHedge: 1 }
       : {}),

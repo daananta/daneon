@@ -8,7 +8,15 @@ import {
   parseAndNormalizeGenUiAppSpec,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
-import { runAgentGenUi } from "@/lib/agent-genui";
+import {
+  getAuditHardErrorCount,
+  runAgentGenUi,
+  selectBestGenUiCandidate,
+} from "@/lib/agent-genui";
+import {
+  humanizeChatSemanticItem,
+  humanizeFallbackReason,
+} from "@/components/workbench/right/RightAiChatPane";
 import { buildComposableDeFiChainSpec } from "@/lib/genui/composable-chain";
 import { classifyPromptIntent, resolveIntentWithMarketPrices } from "@/lib/genui/intent";
 import {
@@ -1512,6 +1520,801 @@ describe("harness session-store & strict LLM call budget guard", () => {
       expect(llmEndpointHits).toBeGreaterThan(0);
       expect(retryRes.llmCallsUsed).toBeGreaterThan(0);
       expect(retryRes.llmUsage?.totalTokens).toBeGreaterThan(0);
+    } finally {
+      if (prevKey === undefined) delete process.env.LLM_API_KEY;
+      else process.env.LLM_API_KEY = prevKey;
+      if (prevBase === undefined) delete process.env.LLM_BASE_URL;
+      else process.env.LLM_BASE_URL = prevBase;
+    }
+  });
+});
+
+describe("hardErrors vs softWarnings separation, Best-Candidate Selection, retry early-stop & clean UI humanizers", () => {
+  afterEach(() => {
+    clearHarnessSessionsForTest();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps verified=true when hardErrors=0 even if softWarnings>0, and eliminates multi-branch portfolio false positives", () => {
+    // 1. Multi-branch $20,000 LLM-style spec where top-level input is `principalUsd=20000`
+    // and Branch-1 collateral is `initialCollateralUsd=10000`, plus PAXG $6000, USDC reserve $4000,
+    // conditional Kamino repay at SOL -25%, and a soft advisory warning (non-V3 prep-swap drift).
+    const multiBranchLlmSpec: GenUiAppSpec = {
+      version: "1.0",
+      badge: "3-Branch $20k Strategy",
+      subtitle: "50% Jito->Kamino->Orca / 30% PAXG / 20% USDC Reserve",
+      inputs: [
+        { key: "principalUsd", label: "Principal ($)", kind: "slider", min: 5000, max: 100000, step: 1000, defaultValue: 20000, unit: "$" },
+        { key: "leg1Pct", label: "Branch 1 (%)", kind: "slider", min: 0, max: 100, step: 1, defaultValue: 50, unit: "%" },
+        { key: "leg2Pct", label: "PAXG (%)", kind: "slider", min: 0, max: 100, step: 1, defaultValue: 30, unit: "%" },
+        { key: "ltvPct", label: "Kamino LTV (%)", kind: "slider", min: 0, max: 75, step: 1, defaultValue: 40, unit: "%" },
+        { key: "rangePct", label: "Orca Range (%)", kind: "slider", min: 5, max: 50, step: 1, defaultValue: 15, unit: "%" },
+        { key: "shockPct", label: "SOL Shock (%)", kind: "slider", min: -50, max: 60, step: 1, defaultValue: 0, unit: "%" },
+      ],
+      computed: [
+        { key: "initialCollateralUsd", formula: "principalUsd * (leg1Pct / 100)" },
+        { key: "leg2Usd", formula: "principalUsd * (leg2Pct / 100)" },
+        { key: "leg3Usd", formula: "principalUsd * (max(100 - leg1Pct - leg2Pct, 0) / 100)" },
+        { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
+        { key: "borrowUsd", formula: "initialCollateralUsd * (ltvPct / 100)" },
+        { key: "repayUsd", formula: "if(shockPct <= -25, min(leg3Usd, borrowUsd), 0)" },
+        { key: "totalDebtUsd", formula: "max(borrowUsd - repayUsd, 0)" },
+        { key: "healthFactor", formula: "if(totalDebtUsd > 0.01, safeDiv(initialCollateralUsd * safeDiv(simPrice, spotPrice) * 0.8, totalDebtUsd), 99)" },
+        { key: "liquidationPrice", formula: "if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(safeDiv(initialCollateralUsd, spotPrice) * 0.8, 0.0001)), 0)" },
+        { key: "netPnlUsd", formula: "(initialCollateralUsd * safeDiv(simPrice, spotPrice) - totalDebtUsd) + leg2Usd + max(leg3Usd - repayUsd, 0) + borrowUsd - principalUsd" },
+      ],
+      widgets: [
+        {
+          type: "kpi-grid",
+          items: [
+            { label: "Liquidation Price", formula: "liquidationPrice", format: "price" },
+            { label: "Health Factor", formula: "healthFactor", format: "number" },
+            { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed" },
+          ],
+        },
+        {
+          type: "breakdown",
+          title: "Portfolio Allocation",
+          items: [
+            { label: "Branch 1 (Jito→Kamino→Orca)", formula: "initialCollateralUsd", format: "usd" },
+            { label: "PAXG Hedge", formula: "leg2Usd", format: "usd" },
+            { label: "USDC Reserve", formula: "leg3Usd", format: "usd" },
+          ],
+        },
+        {
+          type: "scenario-table",
+          title: "SOL Shock Table",
+          rowVar: "shockPct",
+          rowValues: [-35, -25, -15, 0, 15, 40],
+          columns: [
+            { label: "Price", formula: "simPrice", format: "price" },
+            { label: "Health Factor", formula: "healthFactor", format: "number" },
+            { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed" },
+          ],
+        },
+      ],
+      executionSteps: [
+        {
+          id: "s1",
+          protocol: "jito",
+          action: "stake",
+          title: "Stake SOL via Jito",
+          inputSymbol: "SOL",
+          outputSymbol: "jitoSOL",
+          amountFormula: "initialCollateralUsd",
+          fundingSource: "wallet",
+        },
+        {
+          id: "s2",
+          protocol: "kamino",
+          action: "borrow",
+          title: "Borrow USDC on Kamino",
+          inputSymbol: "jitoSOL",
+          outputSymbol: "USDC",
+          amountFormula: "borrowUsd",
+          fundingSource: "prior-step",
+          dependsOnStepId: "s1",
+        },
+        {
+          id: "s3",
+          protocol: "jupiter",
+          action: "swap",
+          title: "Swap 20% Borrowed USDC to SOL (triggers soft V3 drift advisory)",
+          inputSymbol: "USDC",
+          outputSymbol: "SOL",
+          amountFormula: "borrowUsd * 0.2",
+          feedsLpStepId: "s4",
+          fundingSource: "lp-prep",
+          dependsOnStepId: "s2",
+        },
+        {
+          id: "s4",
+          protocol: "orca",
+          action: "lp",
+          title: "Deposit Orca LP",
+          inputSymbol: "SOL",
+          secondaryInputSymbol: "USDC",
+          outputSymbol: "SOL/USDC",
+          amountFormula: "borrowUsd",
+          rangeLowFormula: "rangePct",
+          rangeHighFormula: "rangePct",
+          fundingSource: "borrowed",
+          dependsOnStepId: "s3",
+          dependsOnStepIds: ["s2", "s3"],
+        },
+        {
+          id: "s5",
+          protocol: "jupiter",
+          action: "swap",
+          title: "Buy PAXG via Jupiter",
+          inputSymbol: "USDC",
+          outputSymbol: "PAXG",
+          amountFormula: "leg2Usd",
+          fundingSource: "wallet",
+        },
+        {
+          id: "s6",
+          protocol: "reserve",
+          action: "hold",
+          title: "Hold USDC Reserve",
+          inputSymbol: "USDC",
+          outputSymbol: "USDC",
+          amountFormula: "leg3Usd",
+          fundingSource: "wallet",
+        },
+        {
+          id: "s7",
+          protocol: "kamino",
+          action: "repay",
+          title: "Conditional Kamino Repay if SOL <= -25%",
+          inputSymbol: "USDC",
+          outputSymbol: "USDC",
+          amountFormula: "repayUsd",
+          conditionFormula: "simPrice <= spotPrice * 0.75",
+          fundingSource: "prior-step",
+          dependsOnStepId: "s2",
+          dependsOnStepIds: ["s2", "s6"],
+        },
+      ],
+    };
+
+    const audit = verifyGenUiSpecMath(multiBranchLlmSpec, MOCK_SOL_POOL);
+    expect(audit.hardErrors, `Unexpected hard errors: ${audit.hardErrors?.join("; ")}`).toEqual([]);
+    expect(audit.verified).toBe(true);
+    expect(audit.checksPassed).toBe(5);
+    // Soft advisory warning for 20% vs ~48% V3 prep-swap drift is recorded WITHOUT blocking verified=true!
+    expect(audit.softWarnings && audit.softWarnings.length).toBeGreaterThan(0);
+
+    // Conditional step s7 (inactive at shockPct=0) still counts toward 7-step Semantic Fidelity S5!
+    const threeBranchPrompt = [
+      "Tôi có $20,000 muốn chia thành 3 nhánh:",
+      "- Nhánh 1 (50% vốn): stake SOL qua Jito (7%/năm), thế chấp jitoSOL trên Kamino vay USDC ở LTV 40% (lãi vay 8%/năm), đổi 50% USDC sang SOL qua Jupiter, rồi ghép nạp LP trên Orca khung ±15%.",
+      "- Nhánh 2 (30% vốn): mua PAXG qua Jupiter để phòng thủ.",
+      "- Nhánh 3 (20% vốn): giữ USDC dự phòng; nếu giá SOL giảm từ -25% trở lên thì dùng phần USDC này trả bớt nợ Kamino để hạ LTV.",
+      "Tính giá thanh lý Kamino, lợi nhuận ròng 30 ngày, bảng sốc giá SOL từ -35% đến +40% và dựng sơ đồ quy trình thực thi đầy đủ các nhánh.",
+    ].join("\n");
+    const intentCtx = resolveIntentWithMarketPrices(
+      classifyPromptIntent(threeBranchPrompt, undefined, { locale: "vi" }),
+      { SOL: MOCK_SOL_POOL.priceUsd },
+    );
+    const semantic = verifySpecSemanticFidelity(intentCtx, multiBranchLlmSpec, MOCK_SOL_POOL);
+    expect(semantic.missingProtocols).toEqual([]);
+    expect(semantic.missingDeliverables.some((d) => d.includes("executionSteps"))).toBe(false);
+    expect(semantic.missingDeliverables.some((d) => d.includes("branchAllocations"))).toBe(false);
+  });
+
+  it("stops retry loop early in runLlmReActPlanner when hardErrors=0 or repair fails to reduce hardErrors", async () => {
+    // Case A: Repair attempt does NOT reduce hardErrors (stays at 1 hard error) -> stops after 2 calls instead of burning 4!
+    const brokenSpec = makeBaseSpec({
+      computed: [{ key: "annualYield", formula: "capital * apy" }],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Annual Yield", formula: "annualYield", format: "usd" }] }],
+    });
+    const stuckFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: JSON.stringify({
+                  action: "replace",
+                  reply: "Custom yield model.",
+                  newNodes: [{ kind: "genui-app", title: "Yield Model", genUiApp: brokenSpec }],
+                  followUpPrompts: ["Adjust APY"],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const stuckRes = await runLlmReActPlanner({
+      prompt: "Build custom yield calculator",
+      currentGraph: { nodes: [], edges: [] },
+      effectivePoolAddr: MOCK_SOL_POOL.address,
+      activePoolMeta: MOCK_SOL_POOL,
+      resolvedBoardPools: [MOCK_SOL_POOL],
+      conversationHistory: [],
+      runner: new AgentToolRunner(undefined, "ses_early_stop_stuck"),
+      overrides: {},
+      baseUrl: "https://mock.local/v1",
+      apiKey: "test-key",
+      model: "deepseek-chat",
+      isThinkingDisabled: true,
+    });
+    expect(stuckFetch).toHaveBeenCalledTimes(2);
+    expect(stuckRes.llmCallsUsed).toBe(2);
+    expect(stuckRes.llmCallsUsed).toBeLessThan(MAX_LLM_CALLS_PER_TURN);
+    vi.restoreAllMocks();
+
+    // Case B: Initial plan has 0 hardErrors (even with softWarnings) -> stops in 1 call!
+    const cleanWithSoftWarnSpec = makeBaseSpec({
+      executionSteps: [
+        {
+          id: "step_swap_sol",
+          protocol: "jupiter",
+          action: "swap",
+          title: "Swap SOL",
+          inputSymbol: "SOL",
+          outputSymbol: "USDC",
+          amountFormula: "capital",
+          tokenAmountFormula: "capital",
+          tokenAmountUnit: "SOL",
+        },
+      ],
+    });
+    const cleanFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: JSON.stringify({
+                  action: "replace",
+                  reply: "Model ready.",
+                  newNodes: [{ kind: "genui-app", title: "Model", genUiApp: cleanWithSoftWarnSpec }],
+                  followUpPrompts: ["Stress test"],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const cleanRes = await runLlmReActPlanner({
+      prompt: "Build a bespoke yield calculator",
+      currentGraph: { nodes: [], edges: [] },
+      effectivePoolAddr: MOCK_SOL_POOL.address,
+      activePoolMeta: MOCK_SOL_POOL,
+      resolvedBoardPools: [MOCK_SOL_POOL],
+      conversationHistory: [],
+      runner: new AgentToolRunner(undefined, "ses_early_stop_clean"),
+      overrides: {},
+      baseUrl: "https://mock.local/v1",
+      apiKey: "test-key",
+      model: "deepseek-chat",
+      isThinkingDisabled: true,
+    });
+    expect(cleanFetch).toHaveBeenCalledTimes(1);
+    expect(cleanRes.llmCallsUsed).toBe(1);
+    expect(cleanRes.mathAudit?.verified).toBe(true);
+    expect(cleanRes.mathAudit?.hardErrors).toEqual([]);
+    expect(cleanRes.mathAudit?.softWarnings?.length).toBeGreaterThan(0);
+  });
+
+  it("enforces Best-Candidate Selection (never downgrades a better LLM plan to a lower-scoring fallback)", () => {
+    const cleanAudit = (checksPassed: number, status: "exact" | "partial" | "mismatch", extra?: {
+      missingProtocols?: string[];
+      missingDeliverables?: string[];
+      missingParams?: string[];
+    }) => ({
+      mathAudit: {
+        verified: true,
+        checksPassed: 5,
+        checksTotal: 5,
+        boundaryPointsTested: 9,
+        issues: [],
+        hardErrors: [],
+        softWarnings: [],
+        repaired: false,
+        engine: "ast-boundary-verifier-v1" as const,
+        verifiedAt: Date.now(),
+      },
+      semanticFidelity: {
+        status,
+        checksPassed,
+        checksTotal: 5,
+        missingProtocols: extra?.missingProtocols ?? [],
+        missingParams: extra?.missingParams ?? [],
+        missingDeliverables: extra?.missingDeliverables ?? [],
+        issues: [],
+      },
+    });
+
+    // 1. ABSOLUTE PROHIBITION: 0-hard-error LLM (4/5) MUST beat 0-hard-error fallback (2/5)!
+    const noDowngrade = selectBestGenUiCandidate(
+      cleanAudit(4, "partial"),
+      cleanAudit(2, "mismatch", { missingDeliverables: ["reserveBuffer (20% USDC)"] }),
+    );
+    expect(noDowngrade.winner).toBe("llm");
+    expect(noDowngrade.reason).toBe("prevented-semantic-downgrade");
+
+    // 2. Priority 1: 0-hard-error LLM beats fallback with hard errors
+    const llmCleanBeatsBrokenFb = selectBestGenUiCandidate(
+      cleanAudit(3, "partial"),
+      {
+        mathAudit: {
+          verified: false,
+          checksPassed: 3,
+          checksTotal: 5,
+          boundaryPointsTested: 5,
+          issues: ["Division-by-zero"],
+          hardErrors: ["Division-by-zero"],
+          softWarnings: [],
+          repaired: false,
+          engine: "ast-boundary-verifier-v1",
+          verifiedAt: Date.now(),
+        },
+        semanticFidelity: cleanAudit(5, "exact").semanticFidelity,
+      },
+    );
+    expect(llmCleanBeatsBrokenFb.winner).toBe("llm");
+
+    // 3. Priority 1: 0-hard-error fallback beats LLM with hard errors
+    const cleanFbBeatsBrokenLlm = selectBestGenUiCandidate(
+      {
+        mathAudit: {
+          verified: false,
+          checksPassed: 2,
+          checksTotal: 5,
+          boundaryPointsTested: 5,
+          issues: ["Unknown identifier: shockPct"],
+          hardErrors: ["Unknown identifier: shockPct"],
+          softWarnings: [],
+          repaired: false,
+          engine: "ast-boundary-verifier-v1",
+          verifiedAt: Date.now(),
+        },
+        semanticFidelity: cleanAudit(5, "exact").semanticFidelity,
+      },
+      cleanAudit(5, "exact"),
+    );
+    expect(cleanFbBeatsBrokenLlm.winner).toBe("fallback");
+
+    // 4. Priority 2: Both 0 hard errors -> strictly higher fallback ratio (5/5 vs 3/5) wins
+    const higherFbWins = selectBestGenUiCandidate(
+      cleanAudit(3, "mismatch", { missingProtocols: ["jito"] }),
+      cleanAudit(5, "exact"),
+    );
+    expect(higherFbWins.winner).toBe("fallback");
+
+    // 5. Priority 3: Equal ratio (3/5) & 0 hard errors -> fallback dropping more core protocols/deliverables loses
+    const preserveCore = selectBestGenUiCandidate(
+      cleanAudit(3, "partial", { missingProtocols: [], missingDeliverables: [] }),
+      cleanAudit(3, "partial", { missingProtocols: ["jito"], missingDeliverables: ["reserveBuffer (20% USDC)"] }),
+    );
+    expect(preserveCore.winner).toBe("llm");
+
+    // 6. getAuditHardErrorCount respects hardErrors[] over legacy fields
+    expect(getAuditHardErrorCount(cleanAudit(5, "exact").mathAudit)).toBe(0);
+    expect(getAuditHardErrorCount(null)).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it("keeps a better 0-hard-error LLM plan in runAgentGenUi instead of blindly downgrading to a lower-scoring local fallback", async () => {
+    const prevKey = process.env.LLM_API_KEY;
+    const prevBase = process.env.LLM_BASE_URL;
+    process.env.LLM_API_KEY = "test-deepseek-key";
+    process.env.LLM_BASE_URL = "https://mock-deepseek.local/v1";
+
+    // Prompt mixes Jito + Drift + Orca + Spot JUP + PAXG + USDC reserve.
+    // The local composable fallback cannot model the extra Spot JUP leg (scores mismatch / missing asset:JUP),
+    // while this 0-hard-error LLM plan includes every requested protocol + asset (4/5 partial, missing only APR inputs).
+    const bespokeChainPrompt =
+      "I have $20,000 USDC: stake 40% SOL via Jito (jitoSOL, 7% APY), collateralize jitoSOL on Drift to borrow USDC at 40% LTV (8% borrow APR), swap 50% borrowed USDC to SOL via Jupiter, LP on Orca ±15%, allocate 20% to Spot JUP, 20% to PAXG, and 20% USDC reserve. Compute Drift liquidation price, 30d net PnL, and shock table -30% to +40%.";
+
+    const llmPartialSpec: GenUiAppSpec = {
+      version: "1.0",
+      badge: "Jito + Drift + Orca + JUP + PAXG",
+      subtitle: "$20,000 4-branch custom Solana chain",
+      inputs: [
+        { key: "capitalUsd", label: "Capital ($)", kind: "slider", min: 5000, max: 100000, step: 1000, defaultValue: 20000, unit: "$" },
+        { key: "stakePct", label: "Jito Stake (%)", kind: "slider", min: 0, max: 100, step: 1, defaultValue: 40, unit: "%" },
+        { key: "jupPct", label: "Spot JUP (%)", kind: "slider", min: 0, max: 100, step: 1, defaultValue: 20, unit: "%" },
+        { key: "paxgPct", label: "PAXG (%)", kind: "slider", min: 0, max: 100, step: 1, defaultValue: 20, unit: "%" },
+        { key: "ltvPct", label: "Drift LTV (%)", kind: "slider", min: 0, max: 75, step: 1, defaultValue: 40, unit: "%" },
+        { key: "swapPct", label: "Swap (%)", kind: "slider", min: 0, max: 100, step: 1, defaultValue: 50, unit: "%" },
+        { key: "rangePct", label: "Orca Range (%)", kind: "slider", min: 5, max: 50, step: 1, defaultValue: 15, unit: "%" },
+        { key: "shockPct", label: "SOL Shock (%)", kind: "slider", min: -50, max: 60, step: 1, defaultValue: 0, unit: "%" },
+      ],
+      computed: [
+        { key: "stakeUsd", formula: "capitalUsd * (stakePct / 100)" },
+        { key: "jupUsd", formula: "capitalUsd * (jupPct / 100)" },
+        { key: "paxgUsd", formula: "capitalUsd * (paxgPct / 100)" },
+        { key: "reserveUsdcUsd", formula: "capitalUsd * (max(100 - stakePct - jupPct - paxgPct, 0) / 100)" },
+        { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
+        { key: "borrowUsd", formula: "stakeUsd * (ltvPct / 100)" },
+        { key: "liquidationPrice", formula: "if(borrowUsd > 0.01, safeDiv(borrowUsd, max(safeDiv(stakeUsd, spotPrice) * 0.8, 0.0001)), 0)" },
+        { key: "healthFactor", formula: "if(borrowUsd > 0.01, safeDiv(stakeUsd * safeDiv(simPrice, spotPrice) * 0.8, borrowUsd), 99)" },
+        { key: "netPnlUsd", formula: "(stakeUsd * safeDiv(simPrice, spotPrice) - borrowUsd) + borrowUsd + jupUsd * max(1 + shockPct / 100, 0.05) + paxgUsd + reserveUsdcUsd - capitalUsd" },
+      ],
+      widgets: [
+        {
+          type: "kpi-grid",
+          items: [
+            { label: "Drift Liquidation Price", formula: "liquidationPrice", format: "price" },
+            { label: "Health Factor", formula: "healthFactor", format: "number" },
+            { label: "Net PnL (30d)", formula: "netPnlUsd", format: "usd_signed" },
+          ],
+        },
+        {
+          type: "scenario-table",
+          title: "SOL Shock Matrix",
+          rowVar: "shockPct",
+          rowValues: [-30, -15, 0, 15, 40],
+          columns: [
+            { label: "SOL Price", formula: "simPrice", format: "price" },
+            { label: "Net PnL", formula: "netPnlUsd", format: "usd_signed" },
+          ],
+        },
+      ],
+      executionSteps: [
+        { id: "s1", protocol: "jito", action: "stake", title: "Stake SOL via Jito for jitoSOL", inputSymbol: "SOL", outputSymbol: "jitoSOL", amountFormula: "stakeUsd", fundingSource: "wallet" },
+        { id: "s2", protocol: "reserve", action: "borrow", title: "Borrow USDC on Drift", inputSymbol: "jitoSOL", outputSymbol: "USDC", amountFormula: "borrowUsd", fundingSource: "prior-step", dependsOnStepId: "s1" },
+        { id: "s3", protocol: "jupiter", action: "swap", title: "Swap 50% USDC → SOL", inputSymbol: "USDC", outputSymbol: "SOL", amountFormula: "borrowUsd * (swapPct / 100)", feedsLpStepId: "s4", fundingSource: "lp-prep", dependsOnStepId: "s2" },
+        { id: "s4", protocol: "orca", action: "lp", title: "Orca LP SOL/USDC", inputSymbol: "SOL", secondaryInputSymbol: "USDC", outputSymbol: "SOL/USDC", amountFormula: "borrowUsd", rangeLowFormula: "rangePct", rangeHighFormula: "rangePct", fundingSource: "borrowed", dependsOnStepId: "s3" },
+        { id: "s5", protocol: "jupiter", action: "swap", title: "Buy Spot JUP via Jupiter", inputSymbol: "USDC", outputSymbol: "JUP", amountFormula: "jupUsd", fundingSource: "wallet" },
+        { id: "s6", protocol: "jupiter", action: "swap", title: "Buy PAXG via Jupiter", inputSymbol: "USDC", outputSymbol: "PAXG", amountFormula: "paxgUsd", fundingSource: "wallet" },
+        { id: "s7", protocol: "reserve", action: "hold", title: "Hold USDC Reserve", inputSymbol: "USDC", outputSymbol: "USDC", amountFormula: "reserveUsdcUsd", fundingSource: "wallet" },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("mock-deepseek.local/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content: JSON.stringify({
+                    action: "replace",
+                    reply: "Built 4-branch BlazeStake + Drift + Orca + JUP + PAXG strategy.",
+                    newNodes: [
+                      {
+                        kind: "genui-app",
+                        title: "BlazeStake + Drift + Orca + JUP + PAXG",
+                        genUiApp: llmPartialSpec,
+                      },
+                    ],
+                    followUpPrompts: ["Stress test -30%"],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 1500, completion_tokens: 700, total_tokens: 2200 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ data: [], included: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    try {
+      const res = await runAgentGenUi({
+        prompt: bespokeChainPrompt,
+        currentGraph: { nodes: [], edges: [] },
+        activePoolAddress: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+        activeSpotPriceUsd: 80,
+        locale: "en",
+      });
+      // LLM produced 0 hardErrors & 4/5 partial (including JUP), whereas local fallback drops JUP (mismatch).
+      // Best-Candidate Selection MUST keep the LLM plan and NEVER blindly downgrade to fallback!
+      expect(
+        res.plannerSource,
+        `Got local! llmCalls=${res.llmCallsUsed} notice=${JSON.stringify(res.fallbackNotice)} audit=${JSON.stringify(res.mathAudit)}`,
+      ).toBe("llm");
+      expect(res.fallbackNotice?.isFallback).toBe(false);
+      expect(res.mathAudit?.verified).toBe(true);
+      expect(res.mathAudit?.hardErrors).toEqual([]);
+      expect(res.mathAudit?.semanticFidelity?.checksPassed).toBe(4);
+      // Stops early in 1 LLM call (0 hardErrors, partial status -> no wasted retries)
+      expect(res.llmCallsUsed).toBe(1);
+    } finally {
+      if (prevKey === undefined) delete process.env.LLM_API_KEY;
+      else process.env.LLM_API_KEY = prevKey;
+      if (prevBase === undefined) delete process.env.LLM_BASE_URL;
+      else process.env.LLM_BASE_URL = prevBase;
+    }
+  });
+
+  it("humanizes all fallback reason codes and semantic diagnostic keys without leaking raw debug strings or camelCase", () => {
+    const rawReasons = [
+      "math-audit-failed",
+      "math_audit_failed",
+      "semantic-mismatch",
+      "semantic_fidelity_failed",
+      "routing_rejected",
+      "no_api_key",
+      "llm_unavailable",
+      "timeout",
+      "rate_limit",
+      "api_error",
+      "truncated",
+      "json_parse",
+      "schema_invalid",
+      "unknown_internal_code",
+    ];
+    for (const code of rawReasons) {
+      for (const loc of ["vi", "en"] as const) {
+        const humanized = humanizeFallbackReason(code, loc);
+        expect(humanized, `Empty humanization for ${code} (${loc})`).toBeTruthy();
+        expect(humanized).not.toContain(code);
+        expect(humanized).not.toMatch(/math-audit-failed|semantic-mismatch|routing_rejected|schema_invalid/i);
+      }
+    }
+    expect(humanizeFallbackReason("deterministic-fast-path", "vi")).toBeNull();
+
+    // Every semantic key from semantic-fidelity.ts maps cleanly in VI & EN
+    expect(humanizeChatSemanticItem("reserveBuffer (20% USDC)", "vi")).toBe("Dự phòng USDC (20% USDC)");
+    expect(humanizeChatSemanticItem("reserveBuffer (20% USDC)", "en")).toBe("USDC Reserve (20% USDC)");
+    expect(humanizeChatSemanticItem("allocationSplit (LP 40%)", "vi")).toBe("Tỷ trọng phân bổ nhánh (LP 40%)");
+    expect(humanizeChatSemanticItem("allocationSplit (LP 40%)", "en")).toBe("Branch Allocation Split (LP 40%)");
+    expect(humanizeChatSemanticItem("branchAllocations (3 legs)", "vi")).toBe("Phân bổ các nhánh (3 nhánh)");
+    expect(humanizeChatSemanticItem("asset:PAXG", "vi")).toBe("Tài sản PAXG");
+    expect(humanizeChatSemanticItem("asset:PAXG", "en")).toBe("Asset PAXG");
+    expect(humanizeChatSemanticItem("capital ($20,000)", "vi")).toBe("Vốn ($20,000)");
+    expect(humanizeChatSemanticItem("swapSharePct (50%)", "vi")).toBe("Tỷ lệ hoán đổi (50%)");
+    // Unknown future camelCase key still splits cleanly (never raw camelCase!)
+    expect(humanizeChatSemanticItem("futureCustomMetric (10%)", "en")).toBe("Future Custom Metric (10%)");
+  });
+
+  it("eliminates false-positive %-scale traps on dimensionless ratios/weighted averages, supports DAG dependsOnStepIds/executionEdges conservation, and prioritizes portfolio principalUsd in semantic-fidelity", () => {
+    const dagWiredSpec: GenUiAppSpec = {
+      version: "1.0",
+      badge: "3-Branch DAG Portfolio",
+      subtitle: "50% Jito->Kamino->Orca / 30% PAXG / 20% USDC Reserve",
+      inputs: [
+        { key: "principalUsd", label: "Principal ($)", kind: "slider", min: 1000, max: 100000, step: 1000, defaultValue: 20000, unit: "$" },
+        { key: "stakePct", label: "Stake %", kind: "slider", min: 0, max: 100, step: 1, defaultValue: 50, unit: "%" },
+        { key: "paxgPct", label: "PAXG %", kind: "slider", min: 0, max: 80, step: 1, defaultValue: 30, unit: "%" },
+        { key: "ltvPct", label: "LTV %", kind: "slider", min: 0, max: 75, step: 1, defaultValue: 40, unit: "%" },
+        { key: "liqLtvPct", label: "Liq Threshold %", kind: "slider", min: 65, max: 88, step: 1, defaultValue: 80, unit: "%" },
+        { key: "shockPct", label: "SOL Shock %", kind: "slider", min: -50, max: 80, step: 1, defaultValue: 0, unit: "%" },
+      ],
+      computed: [
+        { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
+        { key: "initialCollateralUsd", formula: "principalUsd * (stakePct / 100)" },
+        { key: "paxgUsd", formula: "principalUsd * (paxgPct / 100)" },
+        { key: "reserveUsd", formula: "principalUsd * max(100 - stakePct - paxgPct, 0) / 100" },
+        { key: "borrowUsd", formula: "initialCollateralUsd * (ltvPct / 100)" },
+        // Dimensionless % / % ratio (must NOT trigger %-scale trap!)
+        { key: "liqDropBuffer", formula: "max(0, 1 - ltvPct / liqLtvPct)" },
+        // Inline weighted average (must NOT trigger %-scale trap!)
+        { key: "blendedYield", formula: "safeDiv(stakePct * 7 + paxgPct * 0, max(stakePct + paxgPct, 1))" },
+        { key: "swapToSolUsd", formula: "borrowUsd * 0.5" },
+        { key: "lpCapUsd", formula: "principalUsd * 0.48" },
+        { key: "netPnlUsd", formula: "initialCollateralUsd * (shockPct / 100) + initialCollateralUsd * 0.07 * (30/365) - borrowUsd * 0.08 * (30/365)" },
+      ],
+      widgets: [
+        {
+          type: "kpi-grid",
+          items: [
+            { label: "Net PnL (SOL/jitoSOL/PAXG)", formula: "netPnlUsd", format: "usd_signed" },
+            { label: "Liq Buffer", formula: "liqDropBuffer * 100", format: "pct" },
+            { label: "Blended Yield", formula: "blendedYield", format: "pct" },
+          ],
+        },
+        {
+          type: "scenario-table",
+          title: "Shock",
+          rowVar: "shockPct",
+          rowValues: [-35, -25, 0, 40],
+          columns: [{ label: "PnL", formula: "netPnlUsd", format: "usd_signed" }],
+        },
+      ],
+      // Wired strictly with dependsOnStepIds (plural) & executionEdges WITHOUT fundingSource or singular dependsOnStepId
+      executionSteps: [
+        { id: "s1", protocol: "jito", action: "stake", title: "Stake", inputSymbol: "SOL", outputSymbol: "jitoSOL", amountFormula: "initialCollateralUsd" },
+        { id: "s2", protocol: "kamino", action: "borrow", title: "Borrow", inputSymbol: "jitoSOL", outputSymbol: "USDC", amountFormula: "borrowUsd", dependsOnStepIds: ["s1"] },
+        { id: "s3", protocol: "jupiter", action: "swap", title: "Swap Borrowed", inputSymbol: "USDC", outputSymbol: "SOL", amountFormula: "swapToSolUsd", dependsOnStepIds: ["s2"] },
+        { id: "s4", protocol: "orca", action: "lp", title: "Orca LP", inputSymbol: "SOL", secondaryInputSymbol: "USDC", outputSymbol: "SOL/USDC", amountFormula: "borrowUsd", dependsOnStepIds: ["s2", "s3"] },
+        { id: "s5", protocol: "jupiter", action: "swap", title: "Buy PAXG", inputSymbol: "USDC", outputSymbol: "PAXG", amountFormula: "paxgUsd" },
+        { id: "s6", protocol: "reserve", action: "hold", title: "Hold USDC", inputSymbol: "USDC", outputSymbol: "USDC", amountFormula: "reserveUsd" },
+      ],
+      executionEdges: [
+        { id: "e1", from: "wallet_root", to: "s1", kind: "split" },
+        { id: "e2", from: "s1", to: "s2", kind: "handoff" },
+        { id: "e3", from: "s2", to: "s3", kind: "split" },
+        { id: "e4", from: "s3", to: "s4", kind: "merge" },
+        { id: "e5", from: "s2", to: "s4", kind: "merge" },
+        { id: "e6", from: "wallet_root", to: "s5", kind: "split" },
+        { id: "e7", from: "wallet_root", to: "s6", kind: "split" },
+      ],
+    };
+
+    const audit = verifyGenUiSpecMath(dagWiredSpec, MOCK_SOL_POOL);
+    expect(audit.hardErrors, `Unexpected hard errors: ${audit.hardErrors?.join("; ")}`).toEqual([]);
+    expect(audit.verified).toBe(true);
+    expect(audit.checksPassed).toBe(5);
+
+    // Semantic fidelity must use principalUsd ($20k) ahead of initialCollateralUsd ($10k)
+    // so lpCapUsd ($9.6k = 48% of $20k) is NOT misread as 96% of $10k!
+    const sem = verifySpecSemanticFidelity(
+      {
+        locale: "en",
+        flags: { hasLeverageOrBorrow: true, hasLiquidStaking: true, hasClmmLp: true },
+        params: {
+          capital: { principal: { amount: 20000, unit: "USD", denomination: "usd" }, resolvedUsd: 20000 },
+          allocationLegs: [
+            { kind: "stake", symbol: "jitoSOL", weightPct: 50 },
+            { kind: "lp", symbol: "SOL", weightPct: 48 },
+          ],
+        },
+      },
+      dagWiredSpec,
+      MOCK_SOL_POOL,
+    );
+    expect(sem.missingDeliverables.some((d) => d.startsWith("allocationSplit"))).toBe(false);
+    expect(sem.missingDeliverables.some((d) => d.startsWith("branchAllocations"))).toBe(false);
+
+    // >12 inputs overflow preservation: when an LLM emits 14 sliders ending in holdDays & shockPct,
+    // parseAndNormalizeGenUiAppSpec keeps <=12 sliders (prioritizing sweep vars like shockPct) and
+    // demotes overflow params to computed constants instead of causing Unknown identifier errors!
+    const fourteenInputRaw = {
+      version: "1.0",
+      badge: "14-Input Multi-Branch",
+      subtitle: "Tests >12 slider overflow normalization",
+      inputs: [
+        { key: "capitalUsd", label: "Capital", kind: "slider", min: 1000, max: 50000, step: 1000, defaultValue: 20000, unit: "$" },
+        { key: "stakePct", label: "Stake", kind: "slider", min: 0, max: 100, step: 1, defaultValue: 50, unit: "%" },
+        { key: "paxgPct", label: "PAXG", kind: "slider", min: 0, max: 80, step: 1, defaultValue: 30, unit: "%" },
+        { key: "stakeApyPct", label: "Jito APY", kind: "slider", min: 0, max: 20, step: 0.5, defaultValue: 7, unit: "%" },
+        { key: "ltvPct", label: "LTV", kind: "slider", min: 0, max: 80, step: 1, defaultValue: 40, unit: "%" },
+        { key: "borrowAprPct", label: "Borrow APR", kind: "slider", min: 0, max: 30, step: 0.5, defaultValue: 8, unit: "%" },
+        { key: "liqThresholdPct", label: "Liq Threshold", kind: "slider", min: 65, max: 88, step: 1, defaultValue: 80, unit: "%" },
+        { key: "swapPct", label: "Swap %", kind: "slider", min: 0, max: 100, step: 1, defaultValue: 50, unit: "%" },
+        { key: "rangePct", label: "Range", kind: "slider", min: 5, max: 60, step: 1, defaultValue: 15, unit: "%" },
+        { key: "baseAprPct", label: "Base APR", kind: "slider", min: 5, max: 180, step: 1, defaultValue: 35, unit: "%" },
+        { key: "timeInRangePct", label: "Time in Range", kind: "slider", min: 10, max: 100, step: 1, defaultValue: 75, unit: "%" },
+        { key: "repayTriggerPct", label: "Repay Trigger", kind: "slider", min: 5, max: 60, step: 1, defaultValue: 25, unit: "%" },
+        { key: "holdDays", label: "Hold Days", kind: "slider", min: 7, max: 180, step: 1, defaultValue: 30, unit: "d" },
+        { key: "shockPct", label: "SOL Shock", kind: "slider", min: -50, max: 60, step: 1, defaultValue: 0, unit: "%" },
+      ],
+      computed: [
+        { key: "simPrice", formula: "spotPrice * max(1 + shockPct / 100, 0.05)" },
+        { key: "netPnlUsd", formula: "capitalUsd * (stakePct / 100) * ((stakeApyPct / 100) * (holdDays / 365) + shockPct / 100)" },
+      ],
+      widgets: [
+        { type: "kpi-grid", items: [{ label: "Net PnL", formula: "netPnlUsd", format: "usd_signed" }] },
+        { type: "scenario-table", title: "Shock", rowVar: "shockPct", rowValues: [-35, -25, 0, 40], columns: [{ label: "PnL", formula: "netPnlUsd", format: "usd_signed" }] },
+      ],
+    };
+    const norm14 = parseAndNormalizeGenUiAppSpec(fourteenInputRaw);
+    expect(norm14).not.toBeNull();
+    expect(norm14!.inputs).toHaveLength(12);
+    expect(norm14!.inputs.some((i) => i.key === "shockPct")).toBe(true);
+    expect(norm14!.computed?.some((c) => c.key === "holdDays" && c.formula === "30")).toBe(true);
+    const audit14 = verifyGenUiSpecMath(norm14!, MOCK_SOL_POOL);
+    expect(audit14.hardErrors, `14-input overflow errors: ${audit14.hardErrors?.join("; ")}`).toEqual([]);
+    expect(audit14.verified).toBe(true);
+  });
+
+  it("stops retry loop early if a repair turn regresses from 0 hardErrors to >0 hardErrors, and never leaks discarded LLM droppedElements onto a 5/5 fallback", async () => {
+    // 1. Call 1: 0 hardErrors but semantic mismatch (misses Orca); Call 2 (repair): regresses to 1 hardError -> MUST stop at 2 calls and keep Call 1!
+    const cleanMismatchSpec = makeBaseSpec({
+      inputs: [
+        { key: "capital", label: "Capital", kind: "slider", min: 500, max: 50000, step: 500, defaultValue: 10000, unit: "$" },
+        { key: "apy", label: "APY", kind: "slider", min: 1, max: 50, step: 1, defaultValue: 7, unit: "%" },
+      ],
+      computed: [{ key: "annualYield", formula: "capital * (apy / 100)" }],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Yield", formula: "annualYield", format: "usd" }] }],
+    });
+    const regressedMathSpec = makeBaseSpec({
+      computed: [{ key: "annualYield", formula: "capital * apy" }],
+      widgets: [{ type: "kpi-grid", items: [{ label: "Yield", formula: "annualYield", format: "usd" }] }],
+    });
+
+    let callIdx = 0;
+    const regressionFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      callIdx += 1;
+      const specToReturn = callIdx === 1 ? cleanMismatchSpec : regressedMathSpec;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: JSON.stringify({
+                  action: "replace",
+                  reply: "Strategy ready.",
+                  newNodes: [{ kind: "genui-app", title: "Model", genUiApp: specToReturn }],
+                  followUpPrompts: ["Stress test"],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const prompt =
+      "I have 100 SOL: stake SOL via Jito (7% APY), collateralize jitoSOL on Kamino to borrow USDC at 40% LTV (8% APR), swap 50% to SOL via Jupiter, and deposit Orca LP ±15%.";
+    const res = await runLlmReActPlanner({
+      prompt,
+      currentGraph: { nodes: [], edges: [] },
+      effectivePoolAddr: MOCK_SOL_POOL.address,
+      activePoolMeta: MOCK_SOL_POOL,
+      resolvedBoardPools: [MOCK_SOL_POOL],
+      conversationHistory: [],
+      runner: new AgentToolRunner(undefined, "ses_regression_stop"),
+      overrides: {},
+      baseUrl: "https://mock.local/v1",
+      apiKey: "test-key",
+      model: "deepseek-chat",
+      isThinkingDisabled: true,
+    });
+    expect(regressionFetch).toHaveBeenCalledTimes(2);
+    expect(res.llmCallsUsed).toBe(2);
+    expect(res.mathAudit?.hardErrors).toEqual([]);
+    expect(res.failureReason).toBe("semantic_fidelity_failed");
+    vi.restoreAllMocks();
+
+    // 2. End-to-end runAgentGenUi with forceLlmRetry: when LLM drops Jito & Kamino and 5/5 composable fallback wins,
+    // fallbackNotice.droppedElements MUST NOT copy the discarded LLM's missingProtocols!
+    const prevKey = process.env.LLM_API_KEY;
+    const prevBase = process.env.LLM_BASE_URL;
+    process.env.LLM_API_KEY = "test-key";
+    process.env.LLM_BASE_URL = "https://mock-fb-clean.local/v1";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("mock-fb-clean.local/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content: JSON.stringify({
+                    action: "replace",
+                    reply: "Partial model.",
+                    newNodes: [{ kind: "genui-app", title: "Partial", genUiApp: regressedMathSpec }],
+                    followUpPrompts: ["Retry"],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ data: [], included: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    try {
+      const agentRes = await runAgentGenUi({
+        prompt,
+        currentGraph: { nodes: [], edges: [] },
+        activePoolAddress: MOCK_SOL_POOL.address,
+        activeSpotPriceUsd: MOCK_SOL_POOL.priceUsd,
+        locale: "en",
+        forceLlmRetry: true,
+      });
+      expect(agentRes.plannerSource).toBe("local");
+      expect(agentRes.mathAudit?.verified).toBe(true);
+      expect(agentRes.mathAudit?.semanticFidelity?.status).toBe("exact");
+      expect(agentRes.fallbackNotice?.droppedElements).toBeUndefined();
     } finally {
       if (prevKey === undefined) delete process.env.LLM_API_KEY;
       else process.env.LLM_API_KEY = prevKey;

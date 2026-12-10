@@ -292,8 +292,15 @@ details.daneon-disclosure:not([open])::details-content {
   }
 }
 
+/* Elevate isolated <main> above header (z-100) and AI drawer (z-25/95) ONLY while
+   TradingViewChart fullscreen overlay is active, keeping Radix popovers (z-110..130) above it. */
+main:has([data-chart-fullscreen="true"]) {
+  z-index: 105;
+}
+
 /* Dockview Pro Tiling Theme — Matte Obsidian Surfaces, 36px Bordered Tabs, Tactile 3-Dot Splitters */
 .dockview-theme-daneon {
+  isolation: isolate;
   color-scheme: dark;
   font-variant-numeric: tabular-nums;
   --dv-paneview-active-outline-color: rgba(207, 210, 216, 0.30);
@@ -626,7 +633,7 @@ details.daneon-disclosure:not([open])::details-content {
  * - Mobile/Tablet (<1024px): GPU-composited slide-over drawer from right edge
  */
 .daneon-ai-drawer {
-  --ai-drawer-w: 340px;
+  --ai-drawer-w: 380px;
   position: relative;
   z-index: 25;
   flex-shrink: 0;
@@ -638,7 +645,7 @@ details.daneon-disclosure:not([open])::details-content {
 
 @media (min-width: 1440px) {
   .daneon-ai-drawer {
-    --ai-drawer-w: 380px;
+    --ai-drawer-w: 420px;
   }
 }
 
@@ -706,7 +713,8 @@ details.daneon-disclosure:not([open])::details-content {
     position: absolute;
     inset-block: 0;
     right: 0;
-    z-index: 30;
+    z-index: 95;
+    isolation: isolate;
     width: var(--ai-drawer-w);
     border-left: 1px solid var(--border);
     box-shadow: -20px 0 48px rgba(0, 0, 0, 0.6);

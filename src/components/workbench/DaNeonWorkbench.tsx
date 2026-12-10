@@ -2092,7 +2092,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   return (
     <div className="flex h-dvh max-h-dvh min-h-0 w-full max-w-full flex-col overflow-hidden bg-surface-0 text-[var(--foreground)]">
       {/* Crisp 44px Pro Top Bar */}
-      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-1 px-2.5 min-[1280px]:gap-3 min-[1280px]:px-3">
+      <header className="relative z-[100] flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-1 px-2.5 min-[1280px]:gap-3 min-[1280px]:px-3">
         {/* Zone 1 (Left): Brand + Coin Picker (⌘K) + Primary Navigation (Swap | Portfolio) */}
         <div className="flex min-w-0 shrink-0 items-center gap-2 min-[1280px]:gap-2.5">
           <span className="shrink-0 text-[14px] font-bold tracking-tight text-zinc-50">
@@ -2444,7 +2444,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             handleRunSlashCommand({ kind: "reset" });
           }}
         >
-          <main className="relative h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-0">
+          <main className="relative z-0 isolate h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-0">
             <DockviewWorkspace
               graph={graph}
               pools={pools}

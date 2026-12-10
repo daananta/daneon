@@ -1783,9 +1783,10 @@ export function TradingViewChart({
   return (
     <div
       ref={rootRef}
+      data-chart-fullscreen={isFullscreen ? "true" : undefined}
       className={
         isFullscreen
-          ? "fixed inset-0 z-[105] flex h-screen w-screen flex-col overflow-hidden bg-surface-1"
+          ? "fixed inset-0 z-[105] flex h-dvh w-dvw flex-col overflow-hidden bg-surface-1"
           : "relative flex h-full w-full flex-col overflow-hidden bg-surface-1"
       }
     >

@@ -235,7 +235,7 @@ export async function callDeepSeekCompletion(params: {
     const payload: Record<string, unknown> = {
       model,
       temperature: 0.15,
-      max_tokens: 4096,
+      max_tokens: 6144,
       messages,
       ...(includeTools
         ? { tools: AGENT_TOOLS, tool_choice: toolChoice ?? "auto" }
@@ -606,6 +606,8 @@ function buildParsedStrategyContextBlock(
 
 interface PlanAuditOutcome {
   hasGenUiNodes: boolean;
+  hardErrors: string[];
+  softWarnings: string[];
   mathErrors: string[];
   semanticErrors: string[];
   allErrors: string[];
@@ -633,7 +635,8 @@ function auditPlanGenUiNodes(params: {
     existingTargetSpec = null,
     isPinnedSurgicalEdit = false,
   } = params;
-  const mathErrors: string[] = [];
+  const hardErrors: string[] = [];
+  const softWarnings: string[] = [];
   const semanticErrors: string[] = [];
   let hasGenUiNodes = false;
   let primaryAudit: GenUiMathAudit | null = null;
@@ -651,7 +654,7 @@ function auditPlanGenUiNodes(params: {
         : node.genUiApp;
     const normalized = parseAndNormalizeGenUiAppSpec(candidateRaw);
     if (!normalized) {
-      mathErrors.push(
+      hardErrors.push(
         `newNodes[${i}].genUiApp is missing or malformed (must be an object with version:"1.0", badge, subtitle, inputs[], optional computed[], and >=1 valid widget in widgets[])`,
       );
       if (!tracedFirst) {
@@ -695,6 +698,8 @@ function auditPlanGenUiNodes(params: {
         checksTotal: 5,
         boundaryPointsTested: 0,
         issues: ["Missing mathAudit"],
+        hardErrors: ["Missing mathAudit"],
+        softWarnings: [],
         repaired,
         engine: "ast-boundary-verifier-v1",
         verifiedAt: Date.now(),
@@ -717,13 +722,17 @@ function auditPlanGenUiNodes(params: {
       primarySemantic = semantic;
     }
 
-    for (const iss of enrichedAudit.issues.slice(0, 8)) {
-      mathErrors.push(`newNodes[${i}] (${enrichedSpec.badge}): ${iss}`);
+    const nodeHardErrors = enrichedAudit.hardErrors ?? enrichedAudit.issues;
+    for (const iss of nodeHardErrors.slice(0, 8)) {
+      hardErrors.push(`newNodes[${i}] (${enrichedSpec.badge}): ${iss}`);
     }
-    if (!hasZeroFormulaErrors && enrichedAudit.issues.length === 0) {
+    if (!hasZeroFormulaErrors && nodeHardErrors.length === 0) {
       for (const fErr of evaluated.formulaErrors.slice(0, 4)) {
-        mathErrors.push(`newNodes[${i}] (${enrichedSpec.badge}): Formula error: ${fErr}`);
+        hardErrors.push(`newNodes[${i}] (${enrichedSpec.badge}): Formula error: ${fErr}`);
       }
+    }
+    for (const warn of (enrichedAudit.softWarnings ?? []).slice(0, 6)) {
+      softWarnings.push(`newNodes[${i}] (${enrichedSpec.badge}): ${warn}`);
     }
     if (!preserveExistingSemantic && semantic.status !== "exact") {
       for (const iss of semantic.issues.slice(0, 6)) {
@@ -734,9 +743,11 @@ function auditPlanGenUiNodes(params: {
 
   return {
     hasGenUiNodes,
-    mathErrors,
+    hardErrors,
+    softWarnings,
+    mathErrors: hardErrors,
     semanticErrors,
-    allErrors: [...mathErrors, ...semanticErrors],
+    allErrors: [...hardErrors, ...semanticErrors],
     primaryAudit,
     primarySemantic,
   };
@@ -746,6 +757,52 @@ function semanticStatusRank(status: SemanticFidelityResult["status"] | undefined
   if (status === "exact") return 2;
   if (status === "partial") return 1;
   return 0;
+}
+
+function semanticFidelityRatio(semantic: SemanticFidelityResult | null | undefined): number {
+  if (!semantic) return 0;
+  return semantic.checksPassed / Math.max(1, semantic.checksTotal);
+}
+
+function isAuditCandidateBetter(
+  candidate: {
+    hardErrorCount: number;
+    softWarningCount: number;
+    semantic: SemanticFidelityResult | null;
+  },
+  incumbent: {
+    hardErrorCount: number;
+    softWarningCount: number;
+    semantic: SemanticFidelityResult | null;
+  },
+): boolean {
+  // 1. Fewer hard math errors ALWAYS wins (0 hard errors strictly beats >0 hard errors)
+  if (candidate.hardErrorCount !== incumbent.hardErrorCount) {
+    return candidate.hardErrorCount < incumbent.hardErrorCount;
+  }
+  // 2. Higher semantic fidelity ratio, then higher semantic status rank
+  const candRatio = semanticFidelityRatio(candidate.semantic);
+  const incRatio = semanticFidelityRatio(incumbent.semantic);
+  if (Math.abs(candRatio - incRatio) > 1e-9) {
+    return candRatio > incRatio;
+  }
+  const candRank = semanticStatusRank(candidate.semantic?.status);
+  const incRank = semanticStatusRank(incumbent.semantic?.status);
+  if (candRank !== incRank) {
+    return candRank > incRank;
+  }
+  // 3. Fewer missing protocols / deliverables
+  const candMissingCore =
+    (candidate.semantic?.missingProtocols.length ?? 0) +
+    (candidate.semantic?.missingDeliverables.length ?? 0);
+  const incMissingCore =
+    (incumbent.semantic?.missingProtocols.length ?? 0) +
+    (incumbent.semantic?.missingDeliverables.length ?? 0);
+  if (candMissingCore !== incMissingCore) {
+    return candMissingCore < incMissingCore;
+  }
+  // 4. Fewer soft warnings
+  return candidate.softWarningCount <= incumbent.softWarningCount;
 }
 
 const INTERNAL_SCHEMA_IDENTIFIER_RE =
@@ -1088,13 +1145,19 @@ export async function runLlmReActPlanner(params: {
     isMultiProtocolChain || isMultiBranchIntent || isCrossAssetCompareIntent
       ? buildParsedStrategyContextBlock(resolvedIntent, activePoolMeta)
       : "";
+  const hasMultiBranchPortfolioLegs =
+    resolvedIntent.params.allocationLegs.length >= 2 ||
+    resolvedIntent.params.protocolSteps.some((s) => s.protocol === "reserve" || s.action === "hold");
+  const multiBranchChainNote = hasMultiBranchPortfolioLegs
+    ? `\n6. MULTI-BRANCH PORTFOLIO SPLIT: When principal is USD/USDC with multiple wallet branches (e.g. 50% Jito→Kamino→Orca / 30% PAXG / 20% Reserve USDC), use capitalUsd slider as total equity, branch weight sliders summing <=100% (normalize by max(100, weightSum)), keep explicit swapPct slider, wire PAXG & Reserve USDC directly from "wallet_root" (fundingSource:"wallet", NEVER from Kamino borrow), emit protocol:"reserve",action:"hold" for USDC reserve and protocol:"kamino",action:"repay" with executionEdges kind:"conditional" for drop-triggered repayment, and compute netPnlUsd = totalEquityUsd - capitalUsd across ALL branches.`
+    : "";
   const multiProtocolChainDirective = isMultiProtocolChain
     ? `\n\n[PARSED STRATEGY CONTEXT]\n${parsedStrategyContextJson}\n\n[MULTI-PROTOCOL CHAIN DIRECTIVE] The user requested a linked multi-protocol Solana DeFi chain. Emit ONE single unified "genui-app" node with action="${currentGraph.nodes.length > 0 ? "tail_chain" : "replace"}" (NEVER action="branch", and NEVER emit a separate "execution-flow" node!). STRICT MODEL CONTRACT:
 1. PRINCIPAL & ISOLATED COLLATERAL: If principal is token-denominated (e.g. 100 SOL), make a token-quantity slider (solQty=100, unit:"SOL") — NEVER treat 100 SOL as $100 USD! Compute initialCollateralUsd = solQty * spotPrice; jitoGrowth = 1 + (stakeApyPct / 100) * (holdDays / 365); simPrice = spotPrice * max(1 + shockPct / 100, 0.05); collateralValUsd = solQty * jitoGrowth * simPrice; stakingYieldUsd = solQty * (jitoGrowth - 1) * simPrice.
 2. BORROW & STRICT ISOLATION (default liqThresholdPct = 80, configurable 65–88): Fix borrowUsd AT ENTRY (borrowUsd = initialCollateralUsd * (ltvPct / 100) — NEVER scale borrowUsd by simPrice!). borrowCostUsd = borrowUsd * (borrowAprPct / 100) * (holdDays / 365); totalDebtUsd = borrowUsd + borrowCostUsd; healthFactor = if(totalDebtUsd > 0.01, safeDiv(collateralValUsd * (liqThresholdPct / 100), totalDebtUsd), 99); liquidationPrice = if(totalDebtUsd > 0.01, safeDiv(totalDebtUsd, max(solQty * jitoGrowth * (liqThresholdPct / 100), 0.000001)), 0); liqPenaltyUsd = if(healthFactor < 1, min(collateralValUsd, totalDebtUsd * 0.05), 0); kaminoNetEquityUsd = max(collateralValUsd - totalDebtUsd - liqPenaltyUsd, 0). NEVER add LP position or unearned fees into Kamino collateral!
-3. BORROWED SWAP + EXACT V3 CLMM LP & ZERO EQUITY DOUBLE-COUNT: Fund LP from borrowUsd (NOT initialCollateralUsd). Compute exact V3 bounds pa, pb, unitVal0, exact pairing with swapPct, and EXACT piecewise lpPosUsd for ALL 3 regimes (simPrice <= pa: liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice; simPrice >= pb: liqL * (sqrtPb - sqrtPa); in-range: liqL * (2 * sqrt(max(simPrice, 0.000001)) - sqrtPa - safeDiv(simPrice, sqrtPb))) + exact V3 initial-inventory lpHodlUsd = x0 * simPrice + y0 so ilUsd = lpPosUsd - lpHodlUsd is 0 at 0% shock and strictly < 0 at -30% and +40% (NEVER 0.0% IL at -30%!). Use smooth monotonic anchored V3 saturation: anchoredBaseApr = if(baseAprPct <= 200, baseAprPct, 200 + safeDiv(40 * (baseAprPct - 200), 40 + (baseAprPct - 200))); effAprPct = safeDiv(260 * anchoredBaseApr * relMult, max((260 - anchoredBaseApr) + anchoredBaseApr * relMult, 0.01)) (baseAprPct max >= defaultValue * 1.65) and 0% fees outside [pa, pb]. Compute netEquityUsd = max(collateralValUsd - totalDebtUsd - liqPenaltyUsd, 0) + lpPosUsd + residualUsd + lpFeesUsd and netPnlUsd = netEquityUsd - initialCollateralUsd — NEVER add borrowUsd as free profit! At 0% shock, netPnlUsd MUST equal stakingYieldUsd + lpFeesUsd - borrowCostUsd.
+3. BORROWED SWAP + EXACT V3 CLMM LP & ZERO EQUITY DOUBLE-COUNT: Fund LP from borrowUsd (NOT initialCollateralUsd). Compute exact V3 bounds: pa = spotPrice * max(1 - lower/100, 0.05); pb = spotPrice * (1 + upper/100); sqrtP0 = sqrt(max(spotPrice, 0.000001)); sqrtPa = sqrt(max(pa, 0.000001)); sqrtPb = sqrt(max(pb, 0.000001)); unitBase0 = max(safeDiv(1, sqrtP0) - safeDiv(1, sqrtPb), 0.000001); unitQuote0 = max(sqrtP0 - sqrtPa, 0.000001); unitVal0 = max(unitQuote0 + spotPrice * unitBase0, 0.000001); wBase = clamp(safeDiv(spotPrice * unitBase0, unitVal0), 0.05, 0.95); swapToBaseUsd = borrowUsd * (swapPct / 100); usdcKeptUsd = max(borrowUsd - swapToBaseUsd, 0); lpPrincipalUsd = min(safeDiv(swapToBaseUsd, wBase), safeDiv(usdcKeptUsd, max(1 - wBase, 0.05))); liqL = safeDiv(lpPrincipalUsd, unitVal0); lpPosUsd = if(simPrice <= pa, liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, liqL * (sqrtPb - sqrtPa), liqL * (2 * sqrt(max(simPrice, 0.000001)) - sqrtPa - safeDiv(simPrice, sqrtPb)))); lpHodlUsd = liqL * (unitBase0 * simPrice + unitQuote0); ilUsd = if(abs(shockPct) < 0.0001, 0, min(lpPosUsd - lpHodlUsd, 0)) (guaranteed 0 at 0% shock and strictly < 0 at non-zero shocks!). Use smooth monotonic anchored V3 saturation: rawConc = safeDiv(2, max(2 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))) - sqrt(safeDiv(spotPrice, max(pb, 0.000001))), 0.04)); relMult = safeDiv(rawConc, 10.3787); anchoredBaseApr = if(baseAprPct <= 200, baseAprPct, 200 + safeDiv(40 * (baseAprPct - 200), 40 + (baseAprPct - 200))); effAprPct = safeDiv(260 * anchoredBaseApr * relMult, max((260 - anchoredBaseApr) + anchoredBaseApr * relMult, 0.01)) (baseAprPct max >= defaultValue * 1.65) and 0% fees outside [pa, pb]. Compute netEquityUsd = max(collateralValUsd - totalDebtUsd - liqPenaltyUsd, 0) + lpPosUsd + residualUsd + lpFeesUsd and netPnlUsd = netEquityUsd - initialCollateralUsd — NEVER add borrowUsd as free profit! At 0% shock, netPnlUsd MUST equal stakingYieldUsd + lpFeesUsd - borrowCostUsd.
 4. WIDGETS & EXACT SHOCK MATRIX: Include kpi-grid (Liquidation Price, Health Factor, Net PnL, Effective LP APR), Liquidation Alert (healthFactor < 1), scenario-table covering the EXACT requested shock range (e.g. [-30, -20, -15, -10, 0, 15, 30, 40]) with SOL Price, Health Factor, IL (%), Net PnL, and payoff chart! Write 100% of labels/titles/notes in the user's exact language (${resolvedIntent.locale.toUpperCase()}).
-5. LINKED EXECUTION STEPS (genUiApp.executionSteps[]): MUST include ALL requested protocols in exact order (when Jito is requested, Step 1 MUST be protocol:"jito", action:"stake", inputSymbol:"SOL", outputSymbol:"jitoSOL" — NEVER skip Jito and start at Kamino!). Use fundingSource ("wallet"|"prior-step"|"borrowed"|"lp-prep"), dependsOnStepId, tokenAmountFormula/tokenAmountUnit (for SOL stake), collateralAmountFormula/collateralSymbol (for Kamino borrow: inputSymbol="jitoSOL", outputSymbol="USDC" — NEVER SOL->SOL!), feedsLpStepId on the Jupiter swap step, and secondaryInputSymbol="USDC" on the Orca/Raydium/Meteora LP step!`
+5. LINKED EXECUTION STEPS (genUiApp.executionSteps[]): MUST include ALL requested protocols in exact order (when Jito is requested, Step 1 MUST be protocol:"jito", action:"stake", inputSymbol:"SOL", outputSymbol:"jitoSOL" — NEVER skip Jito and start at Kamino!). Use fundingSource ("wallet"|"prior-step"|"borrowed"|"lp-prep"), dependsOnStepId, tokenAmountFormula/tokenAmountUnit (for SOL stake), collateralAmountFormula/collateralSymbol (for Kamino borrow: inputSymbol="jitoSOL", outputSymbol="USDC" — NEVER SOL->SOL!), feedsLpStepId on the Jupiter swap step, and secondaryInputSymbol="USDC" on the Orca/Raydium/Meteora LP step!${multiBranchChainNote}`
     : "";
 
   const crossAssetCompareDirective = isCrossAssetCompareIntent
@@ -1180,11 +1243,16 @@ export async function runLlmReActPlanner(params: {
 
   let llmCallsUsed = 0;
   let toolRoundsUsed = 0;
+  let toolNudgedOnce = false;
+  let auditRepairRoundsUsed = 0;
+  let prevHardErrorCount = Number.POSITIVE_INFINITY;
+  let prevSemanticRatio = -1;
   let repaired = false;
   let bestPlan: LlmActionPlan | null = null;
   let bestMathAudit: GenUiMathAudit | null = null;
   let bestSemantic: SemanticFidelityResult | null = null;
-  let bestErrorCount = Number.POSITIVE_INFINITY;
+  let bestHardErrorCount = Number.POSITIVE_INFINITY;
+  let bestSoftWarningCount = Number.POSITIVE_INFINITY;
   let failureReason: LlmPlannerFailureReason | undefined;
   let failureDetails: string[] = [];
   const usageTracker: { current: LlmUsageTelemetry | null } = { current: null };
@@ -1220,9 +1288,10 @@ export async function runLlmReActPlanner(params: {
   while (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
     const isLastBudgetCall = llmCallsUsed === MAX_LLM_CALLS_PER_TURN - 1;
     const isRepairTurn = bestPlan !== null || failureReason !== undefined;
-    // Allow tools on Turn 1, plus one follow-up verification round if Turn 1 only discovered the pool
-    // (so a new-token verdict can fetch search_coingecko_pools -> inspect_token_and_onchain_risk + check_jupiter_execution).
+    // Allow tools on Turn 1, plus one follow-up verification round ONLY for Quick Verdict discovery
+    // (when Turn 1 only ran search_coingecko_pools and still needs risk + Jupiter telemetry).
     const needsFollowUpVerificationTools =
+      isQuickVerdictIntent &&
       toolRoundsUsed === 1 &&
       runner.evidence.primaryPool !== null &&
       !runner.evidence.risk &&
@@ -1344,16 +1413,18 @@ export async function runLlmReActPlanner(params: {
         prompt.trim().toLowerCase(),
       );
 
-    // Only force a live tool call if NO mounted live primary pool is already available in context!
-    // Prevents wasting Call 1 in the live browser when activePoolMeta already has live SOL/USDC telemetry.
+    // Only force a live tool call ONCE if NO mounted live primary pool is already available in context!
+    // Prevents wasting multiple LLM calls if the model already emitted a valid JSON plan.
     if (
       sessionIncludesTools &&
+      !toolNudgedOnce &&
       runner.trace.length === 0 &&
       !hasLiveMountedPrimaryPool &&
       !isPureCapital &&
       !isDirectInPlaceGenUiEdit &&
       llmCallsUsed < MAX_LLM_CALLS_PER_TURN - 1
     ) {
+      toolNudgedOnce = true;
       messages.push({
         role: "assistant",
         content: completion.content ?? "",
@@ -1367,6 +1438,23 @@ export async function runLlmReActPlanner(params: {
     }
 
     if (!preValidated.success) {
+      // If a repair turn fails JSON/schema parsing while we already have an audited candidate plan
+      // (either 0 hard errors, or after already spending an audit repair round), stop early instead
+      // of burning another LLM call and preserve the best candidate's true audit diagnostics.
+      if (bestPlan !== null && (bestHardErrorCount === 0 || auditRepairRoundsUsed > 0)) {
+        failureReason =
+          bestHardErrorCount > 0
+            ? "math_audit_failed"
+            : bestSemantic?.status === "mismatch"
+              ? "semantic_fidelity_failed"
+              : undefined;
+        failureDetails =
+          bestHardErrorCount > 0
+            ? (bestMathAudit?.hardErrors ?? bestMathAudit?.issues ?? []).slice(0, 10)
+            : (bestSemantic?.issues ?? []).slice(0, 10);
+        break;
+      }
+
       if (wasTruncated) {
         failureReason = "truncated";
         failureDetails = ["LLM JSON output hit max_tokens length limit"];
@@ -1383,7 +1471,7 @@ export async function runLlmReActPlanner(params: {
       if (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
         messages.push({
           role: "assistant",
-          content: (completion.content ?? "").slice(0, 2_000),
+          content: (completion.content ?? "").slice(0, 10_000),
         });
         const diagnosticLines =
           failureDetails.length > 0
@@ -1471,7 +1559,7 @@ export async function runLlmReActPlanner(params: {
       ];
       messages.push({
         role: "assistant",
-        content: JSON.stringify(candidatePlan).slice(0, 2_000),
+        content: JSON.stringify(candidatePlan).slice(0, 10_000),
       });
       messages.push({
         role: "user",
@@ -1525,50 +1613,102 @@ export async function runLlmReActPlanner(params: {
 
     const isImprovement =
       bestPlan === null ||
-      semanticStatusRank(audit.primarySemantic?.status) >
-        semanticStatusRank(bestSemantic?.status) ||
-      (semanticStatusRank(audit.primarySemantic?.status) ===
-        semanticStatusRank(bestSemantic?.status) &&
-        audit.allErrors.length <= bestErrorCount);
+      isAuditCandidateBetter(
+        {
+          hardErrorCount: audit.hardErrors.length,
+          softWarningCount: audit.softWarnings.length,
+          semantic: audit.primarySemantic,
+        },
+        {
+          hardErrorCount: bestHardErrorCount,
+          softWarningCount: bestSoftWarningCount,
+          semantic: bestSemantic,
+        },
+      );
 
     if (isImprovement) {
       if (bestPlan !== null) repaired = true;
       bestPlan = candidatePlan;
       bestMathAudit = audit.primaryAudit;
       bestSemantic = audit.primarySemantic;
-      bestErrorCount = audit.allErrors.length;
+      bestHardErrorCount = audit.hardErrors.length;
+      bestSoftWarningCount = audit.softWarnings.length;
     }
 
-    if (!audit.hasGenUiNodes || audit.allErrors.length === 0) {
+    const currentSemanticRatio = semanticFidelityRatio(audit.primarySemantic);
+    const hasZeroHardErrors = audit.hardErrors.length === 0;
+    const isSemanticMismatch = audit.primarySemantic?.status === "mismatch";
+
+    // Early stop 1: Clean pass — zero hard errors and no semantic mismatch (softWarnings alone never trigger retry!)
+    if (!audit.hasGenUiNodes || (hasZeroHardErrors && !isSemanticMismatch)) {
       failureReason = undefined;
       failureDetails = [];
       break;
     }
 
+    // Early stop 2: After a repair attempt, stop immediately if hard errors did NOT decrease
+    // (including regressions from 0 -> >0) or if hard errors are already clean — avoids burning 4 LLM calls needlessly.
+    if (auditRepairRoundsUsed > 0) {
+      const hardErrorsDidNotDrop =
+        audit.hardErrors.length > 0 && audit.hardErrors.length >= prevHardErrorCount;
+      const semanticDidNotImproveWhenClean =
+        prevHardErrorCount === 0 &&
+        hasZeroHardErrors &&
+        currentSemanticRatio <= prevSemanticRatio + 1e-9;
+      if (
+        hardErrorsDidNotDrop ||
+        semanticDidNotImproveWhenClean ||
+        hasZeroHardErrors ||
+        bestHardErrorCount === 0
+      ) {
+        failureReason =
+          bestHardErrorCount > 0
+            ? "math_audit_failed"
+            : bestSemantic?.status === "mismatch"
+              ? "semantic_fidelity_failed"
+              : undefined;
+        failureDetails =
+          bestHardErrorCount > 0
+            ? (bestMathAudit?.hardErrors ?? bestMathAudit?.issues ?? audit.hardErrors).slice(0, 10)
+            : (bestSemantic?.issues ?? audit.semanticErrors).slice(0, 10);
+        break;
+      }
+    }
+
     failureReason =
-      audit.mathErrors.length > 0 ? "math_audit_failed" : "semantic_fidelity_failed";
-    failureDetails = audit.allErrors.slice(0, 10);
+      bestHardErrorCount > 0 ? "math_audit_failed" : "semantic_fidelity_failed";
+    failureDetails =
+      bestHardErrorCount > 0
+        ? (bestMathAudit?.hardErrors ?? bestMathAudit?.issues ?? audit.allErrors).slice(0, 10)
+        : (bestSemantic?.issues ?? audit.allErrors).slice(0, 10);
 
     if (llmCallsUsed < MAX_LLM_CALLS_PER_TURN) {
+      prevHardErrorCount = audit.hardErrors.length;
+      prevSemanticRatio = currentSemanticRatio;
+      auditRepairRoundsUsed += 1;
       messages.push({
         role: "assistant",
-        content: JSON.stringify(candidatePlan).slice(0, 2_000),
+        content: JSON.stringify(candidatePlan).slice(0, 10_000),
       });
       const mathBlock =
-        audit.mathErrors.length > 0
-          ? `AST math errors:\n- ${audit.mathErrors.join("\n- ")}\n`
+        audit.hardErrors.length > 0
+          ? `AST hard math errors (MUST fix):\n- ${audit.hardErrors.join("\n- ")}\n`
           : "";
       const semanticBlock =
         audit.semanticErrors.length > 0
           ? `Semantic fidelity gaps:\n- ${audit.semanticErrors.join("\n- ")}\n`
           : "";
+      const softBlock =
+        audit.softWarnings.length > 0
+          ? `Soft advisory warnings (optional polish while fixing):\n- ${audit.softWarnings.slice(0, 4).join("\n- ")}\n`
+          : "";
       messages.push({
         role: "user",
         content: hasPinnedTarget
-          ? `Fix ALL AST math verification errors in your surgical edit:\n${mathBlock}${semanticBlock}` +
+          ? `Fix ALL AST math verification errors in your surgical edit:\n${mathBlock}${semanticBlock}${softBlock}` +
             `Rules: keep action="update_genui" and targetNodeId="${activeGenUiTarget?.id ?? pinnedTarget?.nodeId ?? ""}"; preserve all unrelated inputs, computed formulas, widgets, and executionSteps verbatim; divide %-inputs by 100; guard divisions with safeDiv/max(d,1); ensure 0 NaN, 0 Infinity, IL <= 0. ` +
             `CRITICAL: "reply" is shown directly to the trader (1 crisp sentence in the user's language) — NEVER write repair notes ("Đã sửa:", "Fixed:", "Repaired:") or internal field names in "reply"! Return ONLY repaired JSON.`
-          : `Fix ALL verification errors:\n${mathBlock}${semanticBlock}` +
+          : `Fix ALL verification errors:\n${mathBlock}${semanticBlock}${softBlock}` +
             `Rules: divide %-inputs by 100; guard divisions with safeDiv/max(d,1); match requested shock range; no mixed USD/VND or Net double-count in breakdowns; smooth CLMM APR saturation (baseAprPct.max >= 1.5*default); include all requested protocols in executionSteps[] (never inputSymbol===outputSymbol); NEVER emit Kamino/leverage for unleveraged LP. ` +
             `CRITICAL: "reply" is shown directly to the trader — NEVER write repair notes ("Đã sửa:", "Fixed:", "Repaired:") or internal field names (feedsLpStepId, fundingSource, conditionFormula, dependsOnStepIds, executionEdges, branchGroup, loopIterations, sharePctFormula, conditionLabel, executionSteps, AST, Zod) in "reply"! Return ONLY repaired JSON.`,
       });

@@ -232,6 +232,7 @@ export function detectBespokeGenUiFallback(
       15;
     const spec = buildClmmLpVsHodlSpec({
       pool,
+      lpProtocol: resolvedIntent.params.lp?.protocol,
       capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd,
       rangePct,
       rangeMinPct: overrides.rangeMinPct,
@@ -485,21 +486,35 @@ export function resolveNodeGenUiApp(
           v > 265,
       );
 
+      const lpSemantic = verifySpecSemanticFidelity(resolvedIntent, lpAudited, pool);
+      const missingRequestedLpProtocol = lpSemantic.missingProtocols.length > 0;
+      const lpAuditedWithSemantic: GenUiAppSpec = lpAudited.mathAudit
+        ? {
+            ...lpAudited,
+            mathAudit: {
+              ...lpAudited.mathAudit,
+              semanticFidelity: lpSemantic,
+            },
+          }
+        : lpAudited;
+
       if (
         hasLeverageInputs ||
         !hasIlVar ||
         !hasHodlVar ||
         (wantsAsymmetricRange && !hasAsymmetricSliders) ||
         !lpAudited.mathAudit?.verified ||
-        hasAbsurdApr
+        hasAbsurdApr ||
+        missingRequestedLpProtocol
       ) {
         const rangePct =
           overrides.rangeMaxPct ??
           (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
           15;
-        return buildClmmLpVsHodlSpec({
+        const rebuiltLp = buildClmmLpVsHodlSpec({
           pool,
-          capitalUsd: overrides.capitalUsd,
+          lpProtocol: resolvedIntent.params.lp?.protocol,
+          capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd,
           rangePct,
           rangeMinPct: overrides.rangeMinPct,
           rangeMaxPct: overrides.rangeMaxPct,
@@ -509,9 +524,19 @@ export function resolveNodeGenUiApp(
           candles90d: evidence?.ohlcvCandles,
           ohlcvSource: evidence?.ohlcvSource,
         });
+        const rebuiltSemantic = verifySpecSemanticFidelity(resolvedIntent, rebuiltLp, pool);
+        return rebuiltLp.mathAudit
+          ? {
+              ...rebuiltLp,
+              mathAudit: {
+                ...rebuiltLp.mathAudit,
+                semanticFidelity: rebuiltSemantic,
+              },
+            }
+          : rebuiltLp;
       }
       return attachHistoricalBacktestIfAvailable(
-        lpAudited,
+        lpAuditedWithSemantic,
         evidence,
         pool,
         isVi,
@@ -602,8 +627,9 @@ export function resolveNodeGenUiApp(
       overrides.rangeMaxPct ??
       (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
       15;
-    return buildClmmLpVsHodlSpec({
+    const builtLp = buildClmmLpVsHodlSpec({
       pool,
+      lpProtocol: resolvedIntent.params.lp?.protocol,
       capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd,
       rangePct,
       rangeMinPct: overrides.rangeMinPct,
@@ -613,6 +639,16 @@ export function resolveNodeGenUiApp(
       candles90d: evidence?.ohlcvCandles,
       ohlcvSource: evidence?.ohlcvSource,
     });
+    const builtSemantic = verifySpecSemanticFidelity(resolvedIntent, builtLp, pool);
+    return builtLp.mathAudit
+      ? {
+          ...builtLp,
+          mathAudit: {
+            ...builtLp.mathAudit,
+            semanticFidelity: builtSemantic,
+          },
+        }
+      : builtLp;
   }
   // HARD ARCHITECTURAL GUARD: NEVER fall back to 2x leveraged Kamino debt unless the prompt
   // actually has leverage/borrow intent!
@@ -652,8 +688,9 @@ export function resolveNodeGenUiApp(
       overrides.rangeMaxPct ??
       (overrides.rangeMinPct !== undefined ? Math.abs(overrides.rangeMinPct) : undefined) ??
       15;
-    return buildClmmLpVsHodlSpec({
+    const builtLp = buildClmmLpVsHodlSpec({
       pool,
+      lpProtocol: resolvedIntent.params.lp?.protocol,
       capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd,
       rangePct,
       rangeMinPct: overrides.rangeMinPct,
@@ -662,6 +699,16 @@ export function resolveNodeGenUiApp(
       isVi,
       repaired,
     });
+    const builtSemantic = verifySpecSemanticFidelity(resolvedIntent, builtLp, pool);
+    return builtLp.mathAudit
+      ? {
+          ...builtLp,
+          mathAudit: {
+            ...builtLp.mathAudit,
+            semanticFidelity: builtSemantic,
+          },
+        }
+      : builtLp;
   }
   return buildQuickVerdictGenUiSpec({
     pool,

@@ -25,6 +25,7 @@ import {
 } from "./intent";
 import { materializeActionPlan } from "./materialize";
 import {
+  attachHistoricalBacktestIfAvailable,
   buildEvidenceMarketContext,
   buildQuickVerdictGenUiSpec,
   detectBespokeGenUiFallback,
@@ -427,11 +428,20 @@ export async function runDataFirstLocalFallback(params: {
           capitalUsd,
         });
       }
+      const enrichedSpec = resolvedIntentCtx.flags.hasHistoricalBacktest
+        ? attachHistoricalBacktestIfAvailable(
+            bespokeGenUi.spec,
+            runner.evidence,
+            pool,
+            isVi,
+            { explicitlyRequested: true },
+          )
+        : bespokeGenUi.spec;
       const marketCtx = buildEvidenceMarketContext(runner.evidence, pool);
-      const evaluated = evaluateGenUiApp(bespokeGenUi.spec, undefined, marketCtx);
+      const evaluated = evaluateGenUiApp(enrichedSpec, undefined, marketCtx);
       const pillSummary = evaluated.primaryPill
         ? `${evaluated.primaryPill.label}: ${evaluated.primaryPill.value}`
-        : bespokeGenUi.spec.badge;
+        : enrichedSpec.badge;
       const genUiPlan: LlmActionPlan = {
         action: "tail_chain",
         reply: buildHonestGenUiReply({
@@ -447,7 +457,7 @@ export async function runDataFirstLocalFallback(params: {
             agentReasoning: pillSummary,
             poolAddress: pool?.address || currentRootAddress,
             params: { capitalUsd },
-            genUiApp: bespokeGenUi.spec,
+            genUiApp: enrichedSpec,
           },
         ],
       };

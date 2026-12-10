@@ -101,6 +101,13 @@ const EXACT_PHRASE_PAIRS: ReadonlyArray<[string, string]> = [
   ["Tổng quan LP", "LP Summary"],
   ["Chiến lược", "Strategy"],
   ["Phân bổ vốn", "Capital Split"],
+  ["Phân bổ vốn các nhánh", "Multi-Branch Capital Split"],
+  ["Tổng tỷ trọng vượt 100%", "Total Weight Exceeds 100%"],
+  [
+    "Giảm tỷ trọng nhánh Stake hoặc PAXG để tổng vốn phân bổ không vượt 100%.",
+    "Lower Stake or PAXG weight so total portfolio allocation stays within 100%.",
+  ],
+  ["Vốn ban đầu ($)", "Initial Capital ($)"],
   ["Cơ cấu vốn", "Capital Structure"],
   ["Vốn vay nằm ngoài pool LP", "Idle Borrowed Capital"],
   ["Mua PAXG", "Buy PAXG"],
@@ -915,6 +922,26 @@ function translateText(text: string, locale: "vi" | "en"): string {
         "Convert the chosen share of borrowed $1 into $2 for LP pairing"
       )
       .replace(
+        /^Tỷ trọng Thế chấp\s+([A-Za-z0-9]+)\s*\(%\)$/i,
+        "$1 Collateral Share (%)"
+      )
+      .replace(
+        /^Ngưỡng trả nợ\s+([A-Za-z0-9]+)\s*\(%\)$/i,
+        "$1 Repay Trigger (%)"
+      )
+      .replace(
+        /^Trả nợ\s+([A-Za-z0-9]+)\s+hạ LTV$/i,
+        "Repay $1 Debt to Lower LTV"
+      )
+      .replace(
+        /^Kích hoạt khi\s+([A-Za-z0-9x]+)\s+giảm\s*≥\s*((?:\d+(?:\.\d+)?)|\{\{[^}]+\}\})%$/i,
+        "Triggers if $1 drops ≥ $2%"
+      )
+      .replace(
+        /^Backtest 90 ngày\s*·\s*Nhánh LP\s*\(([^)]+)\)$/i,
+        "90d Backtest · LP Leg ($1)"
+      )
+      .replace(
         /^Nạp LP\s+([A-Za-z0-9x/]+)\s+trên\s+([A-Za-z0-9]+)$/i,
         "Deposit $1 CLMM LP on $2"
       )
@@ -1383,6 +1410,26 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(
       /^Convert the chosen share of borrowed\s+([A-Za-z0-9x]+)\s+into\s+([A-Za-z0-9x]+)\s+for LP pairing$/i,
       "Hoán đổi phần $1 vay được sang $2 để chuẩn bị ghép cặp nạp LP"
+    )
+    .replace(
+      /^([A-Za-z0-9]+)\s+Collateral Share\s*\(%\)$/i,
+      "Tỷ trọng Thế chấp $1 (%)"
+    )
+    .replace(
+      /^([A-Za-z0-9]+)\s+Repay Trigger\s*\(%\)$/i,
+      "Ngưỡng trả nợ $1 (%)"
+    )
+    .replace(
+      /^Repay\s+([A-Za-z0-9]+)\s+Debt to Lower LTV$/i,
+      "Trả nợ $1 hạ LTV"
+    )
+    .replace(
+      /^Triggers if\s+([A-Za-z0-9x]+)\s+drops\s*≥\s*((?:\d+(?:\.\d+)?)|\{\{[^}]+\}\})%$/i,
+      "Kích hoạt khi $1 giảm ≥ $2%"
+    )
+    .replace(
+      /^90d Backtest\s*·\s*LP Leg\s*\(([^)]+)\)$/i,
+      "Backtest 90 ngày · Nhánh LP ($1)"
     )
     .replace(
       /^Deposit\s+([A-Za-z0-9x/]+)\s+CLMM LP on\s+([A-Za-z0-9]+)$/i,

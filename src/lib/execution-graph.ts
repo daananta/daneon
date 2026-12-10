@@ -79,6 +79,10 @@ export interface ExecutionGraphStepLiveInput {
     amountUsd: number;
     tokenAmountUi?: number;
     tokenAmountUnit?: string;
+    titleVi?: string;
+    titleEn?: string;
+    subtitleVi?: string;
+    subtitleEn?: string;
     active?: boolean;
   };
   active?: boolean;
@@ -245,13 +249,17 @@ function normalizeStepInput(
     const activeFlag = input.active !== undefined ? input.active : live.active;
     const isActive =
       activeFlag === false ? false : isAudit ? true : amountUsd >= 1;
+    const stepTitleVi = live.titleVi ?? step.titleVi;
+    const stepTitleEn = live.titleEn ?? step.titleEn;
+    const stepSubtitleVi = live.subtitleVi ?? step.subtitleVi;
+    const stepSubtitleEn = live.subtitleEn ?? step.subtitleEn;
     const title =
-      (locale === "vi" ? step.titleVi || step.titleEn : step.titleEn || step.titleVi) ||
+      (locale === "vi" ? stepTitleVi || stepTitleEn : stepTitleEn || stepTitleVi) ||
       step.id;
     const subtitle =
       (locale === "vi"
-        ? step.subtitleVi || step.subtitleEn
-        : step.subtitleEn || step.subtitleVi) || undefined;
+        ? stepSubtitleVi || stepSubtitleEn
+        : stepSubtitleEn || stepSubtitleVi) || undefined;
 
     return {
       id: step.id,

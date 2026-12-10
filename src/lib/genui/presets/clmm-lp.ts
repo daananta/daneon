@@ -5,6 +5,7 @@ import { clamp } from "../intent";
 
 export interface BuildClmmLpVsHodlOptions {
   pool: SolanaPool | null;
+  lpProtocol?: "orca" | "raydium" | "meteora" | null;
   capitalUsd?: number;
   rangePct?: number;
   rangeMinPct?: number;
@@ -21,6 +22,7 @@ export function buildClmmLpVsHodlSpec(
 ): GenUiAppSpec {
   const {
     pool,
+    lpProtocol: requestedLpProtocol,
     capitalUsd,
     rangePct,
     rangeMinPct,
@@ -66,11 +68,18 @@ export function buildClmmLpVsHodlSpec(
   const rangeDefault = clamp(rawRange, 5, 80);
 
   const dexText = `${pool?.dexId ?? ""} ${pool?.dexName ?? ""}`.toLowerCase();
-  const lpProtocol: "orca" | "raydium" | "meteora" = dexText.includes("raydium")
+  const poolDexProtocol: "orca" | "raydium" | "meteora" | null = dexText.includes("raydium")
     ? "raydium"
     : dexText.includes("meteora")
       ? "meteora"
-      : "orca";
+      : dexText.includes("orca") || dexText.includes("whirlpool")
+        ? "orca"
+        : null;
+  const lpProtocol: "orca" | "raydium" | "meteora" =
+    requestedLpProtocol ?? poolDexProtocol ?? "orca";
+  const poolMatchesLpProtocol = Boolean(
+    pool?.address && poolDexProtocol === lpProtocol,
+  );
   const lpDexLabel =
     lpProtocol === "raydium"
       ? "Raydium CLMM"
@@ -485,7 +494,7 @@ export function buildClmmLpVsHodlSpec(
           ? { inputMint: pool.baseMint, outputMint: pool.baseMint }
           : {}),
         ...(pool?.quoteMint ? { secondaryInputMint: pool.quoteMint } : {}),
-        ...(pool?.address ? { poolAddress: pool.address } : {}),
+        ...(poolMatchesLpProtocol && pool?.address ? { poolAddress: pool.address } : {}),
       },
     ],
   };
