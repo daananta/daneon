@@ -6140,10 +6140,10 @@ export function ExecutionPipelineRunner({
                 data-testid="exec-mode-step"
                 aria-pressed={execMode === "step-by-step"}
                 onClick={() => setExecMode("step-by-step")}
-                className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
+                className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 transition-colors ${
                   execMode === "step-by-step"
-                    ? "bg-[#f4f4f5] font-semibold text-[#09090b]"
-                    : "text-zinc-400 hover:text-zinc-100"
+                    ? "border-zinc-500/70 bg-surface-3 font-semibold text-zinc-50"
+                    : "border-transparent text-zinc-400 hover:text-zinc-100"
                 }`}
               >
                 <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
@@ -6154,10 +6154,10 @@ export function ExecutionPipelineRunner({
                 data-testid="exec-mode-batch"
                 aria-pressed={execMode === "batch"}
                 onClick={() => setExecMode("batch")}
-                className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 transition-colors ${
+                className={`nodrag nopan inline-flex h-full cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 transition-colors ${
                   execMode === "batch"
-                    ? "bg-[#f4f4f5] font-semibold text-[#09090b]"
-                    : "text-zinc-400 hover:text-zinc-100"
+                    ? "border-zinc-500/70 bg-surface-3 font-semibold text-zinc-50"
+                    : "border-transparent text-zinc-400 hover:text-zinc-100"
                 }`}
               >
                 <Zap className="h-3.5 w-3.5" aria-hidden="true" />
@@ -6222,7 +6222,7 @@ export function ExecutionPipelineRunner({
                 className={`nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                   allStepsExecuted
                     ? "border border-up/35 bg-up/10 text-up disabled:opacity-85"
-                    : "bg-[#f4f4f5] text-[#09090b] hover:bg-[#ffffff] disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-45 disabled:hover:bg-surface-1/60"
+                    : "bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)] disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-45 disabled:hover:bg-surface-1/60"
                 }`}
               >
                 {runAllBusy ? (
@@ -6358,7 +6358,7 @@ export function ExecutionPipelineRunner({
                   }
                 );
               }}
-              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[#f4f4f5] px-2 text-[11px] font-semibold text-[#09090b] transition-colors hover:bg-[#ffffff]"
+              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg)] px-2 text-[11px] font-semibold text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)]"
             >
               <PlusCircle className="h-3 w-3" aria-hidden="true" />
               <span>
@@ -7229,9 +7229,9 @@ export function ExecutionPipelineRunner({
                 : state.status === "blocked" || state.status === "error"
                   ? "border-down/50 bg-down/12 text-down"
                   : isRunning
-                    ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b]"
+                    ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]"
                     : isActiveNext && !effectiveLockReason
-                      ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b]"
+                      ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]"
                       : isActiveNext && stepShortfallReason
                         ? "border-amber-400/50 bg-amber-400/10 text-amber-300"
                         : "border-border bg-surface-2 text-zinc-500";
@@ -7253,7 +7253,7 @@ export function ExecutionPipelineRunner({
             state.status === "executed"
               ? "border border-border bg-surface-2 font-medium text-zinc-300 hover:bg-surface-3 hover:text-zinc-100"
               : isActiveNext && !effectiveLockReason
-                ? "bg-[#f4f4f5] font-semibold text-[#09090b] hover:bg-[#ffffff]"
+                ? "bg-[var(--btn-primary-bg)] font-semibold text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)]"
                 : "border border-zinc-700 bg-surface-2 font-medium text-zinc-200 hover:border-zinc-500 hover:bg-surface-3 hover:text-zinc-50";
 
           const edgeHandoffLabel =

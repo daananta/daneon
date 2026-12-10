@@ -255,11 +255,6 @@ export function PortfolioPanel({
   const recordLiveTrade = useWorkbenchStore((s) => s.recordLiveTrade);
   const requestWalletRefresh = useWorkbenchStore((s) => s.requestWalletRefresh);
 
-  const [manualSourceOverride, setManualSourceOverride] = useState<{
-    mode: "demo" | "live";
-    forTradingMode: "demo" | "real";
-    hasWallet: boolean;
-  } | null>(null);
   const [sellingMint, setSellingMint] = useState<string | null>(null);
   const [rebalancingLive, setRebalancingLive] = useState(false);
   const [showLiveRebalanceBar, setShowLiveRebalanceBar] = useState(false);
@@ -269,23 +264,8 @@ export function PortfolioPanel({
   const [hoveredDonutKey, setHoveredDonutKey] = useState<string | null>(null);
   const [showAllHistory, setShowAllHistory] = useState(false);
 
-  // Derive Portfolio source directly from global Topbar mode & wallet state, with manual tab toggle override
-  const hasWalletPortfolio = Boolean(walletPortfolio);
-  const sourceMode: "demo" | "live" =
-    manualSourceOverride &&
-    manualSourceOverride.forTradingMode === tradingMode &&
-    manualSourceOverride.hasWallet === hasWalletPortfolio
-      ? manualSourceOverride.mode
-      : tradingMode === "real" && hasWalletPortfolio
-        ? "live"
-        : "demo";
-  const setSourceMode = (mode: "demo" | "live") => {
-    setManualSourceOverride({
-      mode,
-      forTradingMode: tradingMode,
-      hasWallet: hasWalletPortfolio,
-    });
-  };
+  // Derive Portfolio source strictly from global Topbar tradingMode
+  const sourceMode: "demo" | "live" = tradingMode === "real" ? "live" : "demo";
 
   const filteredLiveTrades = useMemo(() => {
     if (!walletAddress) return liveTrades;
@@ -1340,7 +1320,7 @@ export function PortfolioPanel({
   return (
     <div
       data-testid="portfolio-panel"
-      className="@container flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface-1 text-zinc-100"
+      className="@container flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface-0 text-zinc-100"
     >
       {/* Top Header Bar */}
       <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-1 px-3 py-1.5">
@@ -1349,65 +1329,12 @@ export function PortfolioPanel({
             {t("Danh mục", "Portfolio")}
           </h2>
 
-          {/* Demo vs Wallet Segmented Switcher */}
-          <div
-            role="tablist"
-            aria-label={t("Chọn nguồn ví", "Select wallet source")}
-            className="inline-flex items-center gap-0.5 rounded-[var(--radius-control)] border border-border bg-surface-0 p-0.5 text-[11px]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sourceMode === "demo"}
-              data-testid="portfolio-mode-demo"
-              onClick={() => setSourceMode("demo")}
-              className={`rounded-[calc(var(--radius-control)-2px)] border px-2.5 py-0.5 transition-colors ${
-                sourceMode === "demo"
-                  ? "border-zinc-600 bg-surface-2 font-semibold text-zinc-50"
-                  : "border-transparent font-medium text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              Demo
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sourceMode === "live"}
-              data-testid="portfolio-mode-live"
-              onClick={() => setSourceMode("live")}
-              className={`inline-flex items-center gap-1 rounded-[calc(var(--radius-control)-2px)] border px-2.5 py-0.5 transition-colors ${
-                sourceMode === "live"
-                  ? "border-zinc-600 bg-surface-2 font-semibold text-zinc-50"
-                  : "border-transparent font-medium text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              {walletAddress ? (
-                <span className="font-mono text-[11px]">
-                  {shortenSolanaAddress(walletAddress)}
-                </span>
-              ) : (
-                <span>{t("Ví", "Wallet")}</span>
-              )}
-            </button>
-          </div>
-
-          {/* Concise Quiet Mode Badge (only shown in Live/Watch mode; Demo tab itself is already active) */}
-          {sourceMode === "live" && (
+          {sourceMode === "live" && walletAddress && (
             <span
-              data-testid="portfolio-mode-badge"
-              className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10.5px] font-medium ${
-                isWatchOnlyWallet
-                  ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
-                  : walletAddress && walletProvider?.signAndSendTransaction
-                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-                    : "border-border bg-surface-0 text-zinc-400"
-              }`}
+              title={walletAddress}
+              className="font-mono text-[11px] tabular-nums text-zinc-400"
             >
-              {isWatchOnlyWallet
-                ? t("Chỉ xem", "Watch")
-                : walletAddress && walletProvider?.signAndSendTransaction
-                  ? t("Ví thật", "Live")
-                  : t("Chưa gắn ví", "Disconnected")}
+              {shortenSolanaAddress(walletAddress)}
             </span>
           )}
         </div>
@@ -1455,7 +1382,7 @@ export function PortfolioPanel({
               type="button"
               disabled={rebalancingLive}
               onClick={() => void handleExecuteLiveRebalance()}
-              className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] bg-[#f4f4f5] px-2 text-[11px] font-semibold text-[#09090b] transition-colors hover:bg-white disabled:opacity-50"
+              className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg,#cfd2d8)] px-2 text-[11px] font-semibold text-[var(--btn-primary-fg,#131417)] transition-colors hover:bg-[var(--btn-primary-hover,#dde0e5)] disabled:opacity-50"
             >
               {rebalancingLive && <Loader2 className="h-3 w-3 animate-spin" />}
               <span>{t("Ký trên ví thật", "Sign on Wallet")}</span>
@@ -1494,7 +1421,7 @@ export function PortfolioPanel({
       {/* Main Scrollable Body */}
       <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto px-3 pt-2.5 pb-8">
         {showLiveEmptyState ? (
-          <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-3 rounded-[var(--radius-panel)] border border-border bg-surface-0 p-6 text-center">
+          <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-3 rounded-[var(--radius-panel)] border border-border bg-surface-1 p-6 text-center">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-surface-2 text-zinc-300">
               <Wallet className="h-4.5 w-4.5" aria-hidden="true" />
             </div>
@@ -1513,14 +1440,14 @@ export function PortfolioPanel({
               <button
                 type="button"
                 onClick={onOpenWalletConnect}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3.5 text-xs font-semibold text-[#09090b] transition hover:bg-[#ffffff]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg,#cfd2d8)] px-3.5 text-xs font-semibold text-[var(--btn-primary-fg,#131417)] transition hover:bg-[var(--btn-primary-hover,#dde0e5)]"
               >
                 <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("Kết nối ví", "Connect Wallet")}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setSourceMode("demo")}
+                onClick={() => useWorkbenchStore.getState().setTradingMode("demo")}
                 className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-2 px-3 text-xs font-medium text-zinc-200 transition hover:border-zinc-500 hover:bg-surface-3"
               >
                 <span>{t("Quay lại Demo", "Back to Demo")}</span>
@@ -1535,7 +1462,7 @@ export function PortfolioPanel({
               className="grid shrink-0 grid-cols-2 gap-2 @xl:grid-cols-4"
             >
               {/* KPI 1: Total Equity */}
-              <div className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
+              <div className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-1 px-3 py-2.5">
                 <div className="whitespace-nowrap text-[11px] font-medium text-zinc-400">
                   {t("Tổng tài sản", "Total Equity")}
                 </div>
@@ -1578,7 +1505,7 @@ export function PortfolioPanel({
               </div>
 
               {/* KPI 2: Net PnL (Simulated) or Volatile Exposure (Live) */}
-              <div className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
+              <div className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-1 px-3 py-2.5">
                 <div className="whitespace-nowrap text-[11px] font-medium text-zinc-400">
                   {isDemo
                     ? t("Lãi/Lỗ ròng", "Net PnL")
@@ -1626,7 +1553,7 @@ export function PortfolioPanel({
               </div>
 
               {/* KPI 3: Available USDC (Simulated) or Total Stablecoins (Live) */}
-              <div className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
+              <div className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-1 px-3 py-2.5">
                 <div className="whitespace-nowrap text-[11px] font-medium text-zinc-400">
                   {isDemo
                     ? t("USDC khả dụng", "Available USDC")
@@ -1666,7 +1593,7 @@ export function PortfolioPanel({
               </div>
 
               {/* KPI 4: Concentration & Portfolio Risk */}
-              <div className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-0 px-3 py-2.5">
+              <div className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-1 px-3 py-2.5">
                 <div className="flex items-center justify-between gap-1.5 text-[11px] font-medium text-zinc-400">
                   <span className="whitespace-nowrap">
                     {t("Mức rủi ro", "Risk Level")}
@@ -1698,7 +1625,7 @@ export function PortfolioPanel({
             {/* Row 2: Minimalist 3-Column Progressive-Disclosure Assets Table */}
             <div
               data-testid="portfolio-positions-table"
-              className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+              className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-1"
             >
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
                 <span className="text-xs font-semibold text-zinc-100">
@@ -1780,7 +1707,7 @@ export function PortfolioPanel({
                               }}
                               className={`group cursor-pointer transition-colors ${
                                 isExpanded
-                                  ? "bg-surface-1/70"
+                                  ? "bg-surface-2/45"
                                   : `hover:bg-surface-2/50 ${isLast ? "" : "border-b border-border"}`
                               }`}
                             >
@@ -1852,7 +1779,7 @@ export function PortfolioPanel({
                               <tr
                                 id={drawerId}
                                 data-testid={`portfolio-pos-detail-${row.symbol}`}
-                                className={`bg-surface-1/70 ${isLast ? "" : "border-b border-border"}`}
+                                className={`bg-surface-2/40 ${isLast ? "" : "border-b border-border"}`}
                               >
                                 <td colSpan={3} className="px-3 pt-1 pb-2.5">
                                   <div className="flex flex-col gap-2.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/75 px-3 py-2">
@@ -1959,7 +1886,7 @@ export function PortfolioPanel({
               snapshot.demoDefiPositions.length > 0 && (
                 <div
                   data-testid="portfolio-demo-defi-positions"
-                  className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+                  className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-1"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
@@ -2039,7 +1966,7 @@ export function PortfolioPanel({
               walletPortfolio.defiPositions.length > 0 && (
                 <div
                   data-testid="portfolio-onchain-defi-positions"
-                  className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+                  className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-1"
                 >
                   <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
@@ -2121,7 +2048,7 @@ export function PortfolioPanel({
             {filteredStrategyRuns.length > 0 && (
               <div
                 data-testid="portfolio-strategy-workflows"
-                className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+                className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-1"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
                   <span className="text-xs font-semibold text-zinc-100">
@@ -2236,7 +2163,7 @@ export function PortfolioPanel({
                           }
                           className={`group flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
                             isExpanded
-                              ? "bg-surface-1/80"
+                              ? "bg-surface-2/50"
                               : "hover:bg-surface-2/50"
                           }`}
                         >
@@ -2303,7 +2230,7 @@ export function PortfolioPanel({
                           <div
                             id={strategyDrawerId}
                             data-testid={`portfolio-workflow-detail-${run.id}`}
-                            className="space-y-2.5 border-t border-border/60 bg-surface-1/60 px-3 py-2.5"
+                            className="space-y-2.5 border-t border-border/60 bg-surface-2/35 px-3 py-2.5"
                           >
                             {/* Key Strategy Metrics */}
                             <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/80 px-3 py-2 font-mono text-[11px] tabular-nums">
@@ -2542,7 +2469,7 @@ export function PortfolioPanel({
             {/* Row 5: Progressive 3-Column History Table */}
             <div
               data-testid="portfolio-order-history"
-              className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+              className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-1"
             >
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
                 <span className="text-xs font-semibold text-zinc-100">
@@ -2659,7 +2586,7 @@ export function PortfolioPanel({
                                     }}
                                     className={`group cursor-pointer transition-colors ${
                                       isExpanded
-                                        ? "bg-surface-1/70"
+                                        ? "bg-surface-2/45"
                                         : `hover:bg-surface-2/50 ${isLast ? "" : "border-b border-border"}`
                                     }`}
                                   >
@@ -2680,6 +2607,15 @@ export function PortfolioPanel({
                                         >
                                           {tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}
                                         </span>
+                                        <CoinIcon
+                                          symbol={
+                                            tr.symbol ||
+                                            (tr.side === "buy" ? tr.outSymbol : tr.inSymbol)
+                                          }
+                                          mint={tr.mint}
+                                          imageUrl={getMintImageUrl(tr.mint)}
+                                          size={16}
+                                        />
                                         <span className="min-w-0 break-words">
                                           {tr.inAmountUi.toLocaleString("en-US", {
                                             maximumFractionDigits: tr.inSymbol === "USDC" ? 2 : 4,
@@ -2715,7 +2651,7 @@ export function PortfolioPanel({
                                   {isExpanded && (
                                     <tr
                                       id={drawerId}
-                                      className={`bg-surface-1/70 ${isLast ? "" : "border-b border-border"}`}
+                                      className={`bg-surface-2/40 ${isLast ? "" : "border-b border-border"}`}
                                     >
                                       <td colSpan={3} className="px-3 pt-1 pb-2.5">
                                         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/75 px-3 py-2 text-[11px]">
@@ -2791,7 +2727,7 @@ export function PortfolioPanel({
                         </table>
                       </div>
                       {activeHistoryTotal > HISTORY_INITIAL_VISIBLE && (
-                        <div className="border-t border-border bg-surface-1/50 px-3 py-1.5 text-center">
+                        <div className="border-t border-border bg-surface-2/35 px-3 py-1.5 text-center">
                           <button
                             type="button"
                             onClick={() => setShowAllHistory((v) => !v)}
@@ -2892,7 +2828,7 @@ export function PortfolioPanel({
                                 )}
                                 className={`group cursor-pointer transition-colors ${
                                   isExpanded
-                                    ? "bg-surface-1/70"
+                                    ? "bg-surface-2/45"
                                     : `hover:bg-surface-2/50 ${isLast ? "" : "border-b border-border"}`
                                 }`}
                               >
@@ -2913,6 +2849,15 @@ export function PortfolioPanel({
                                     >
                                       {tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}
                                     </span>
+                                    <CoinIcon
+                                      symbol={
+                                        tr.symbol ||
+                                        (tr.side === "buy" ? tr.outSymbol : tr.inSymbol)
+                                      }
+                                      mint={tr.mint}
+                                      imageUrl={getMintImageUrl(tr.mint)}
+                                      size={16}
+                                    />
                                     <span className="min-w-0 break-words">
                                       {tr.inAmountUi.toLocaleString("en-US", {
                                         maximumFractionDigits: tr.inSymbol === "USDC" ? 2 : 4,
@@ -2961,7 +2906,7 @@ export function PortfolioPanel({
                               {isExpanded && (
                                 <tr
                                   id={drawerId}
-                                  className={`bg-surface-1/70 ${isLast ? "" : "border-b border-border"}`}
+                                  className={`bg-surface-2/40 ${isLast ? "" : "border-b border-border"}`}
                                 >
                                   <td colSpan={3} className="px-3 pt-1 pb-2.5">
                                     <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/75 px-3 py-2 text-[11px]">
@@ -3023,7 +2968,7 @@ export function PortfolioPanel({
                     </table>
                   </div>
                   {activeHistoryTotal > HISTORY_INITIAL_VISIBLE && (
-                    <div className="border-t border-border bg-surface-1/50 px-3 py-1.5 text-center">
+                    <div className="border-t border-border bg-surface-2/35 px-3 py-1.5 text-center">
                       <button
                         type="button"
                         onClick={() => setShowAllHistory((v) => !v)}
@@ -3045,7 +2990,7 @@ export function PortfolioPanel({
             {/* Row 6 (Bottom): Interactive SVG Donut / Pie Chart (Asset Allocation) */}
             <div
               data-testid="portfolio-allocation-bar"
-              className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+              className="shrink-0 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-1"
             >
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
                 <span className="text-xs font-semibold text-zinc-100">

@@ -67,11 +67,10 @@ import {
 import { PanelState } from "@/components/ui/PanelState";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import { CoinPickerDropdown } from "./CoinPickerDropdown";
-import { DemoAccountButton } from "./DemoAccountButton";
 import {
-  WalletConnectPopover,
+  AccountModePopover,
   type ConnectedWalletState,
-} from "./WalletConnectPopover";
+} from "./AccountModePopover";
 import {
   RightSidebar,
   type WhiteboardPlanResponse,
@@ -151,7 +150,7 @@ class WorkbenchErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.handleRecover}
-              className="inline-flex h-8 items-center justify-center rounded-[var(--radius-control)] bg-[#f4f4f5] px-4 text-xs font-semibold text-[#09090b] transition hover:bg-[#ffffff]"
+              className="inline-flex h-8 items-center justify-center rounded-[var(--radius-control)] bg-[var(--btn-primary-bg,#cfd2d8)] px-4 text-xs font-semibold text-[var(--btn-primary-fg,#131417)] transition hover:bg-[var(--btn-primary-hover,#dde0e5)]"
             >
               {this.props.resetLabel}
             </button>
@@ -2250,7 +2249,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               disabled={!quickAskInput.trim() || aiRunning}
               title={t("Gửi (Enter)", "Submit (Enter)")}
               aria-label={t("Gửi", "Submit")}
-              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] bg-[#f4f4f5] text-[#09090b] transition hover:bg-[#ffffff] disabled:bg-surface-3 disabled:text-zinc-500"
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] bg-[var(--btn-primary-bg,#cfd2d8)] text-[var(--btn-primary-fg,#131417)] transition hover:bg-[var(--btn-primary-hover,#dde0e5)] disabled:bg-surface-3 disabled:text-zinc-500"
             >
               {aiRunning ? (
                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -2317,11 +2316,9 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           )}
         </div>
 
-        {/* Zone 3 (Right): Demo | Wallet | Lang | Assistant */}
+        {/* Zone 3 (Right): Account (Demo / Wallet) | Lang | Assistant */}
         <div className="flex shrink-0 items-center gap-1.5 min-[1280px]:gap-2">
-          <DemoAccountButton onOpenPortfolioTab={handleOpenPortfolioTab} />
-
-          <WalletConnectPopover
+          <AccountModePopover
             wallet={wallet}
             open={walletOpen}
             onOpenChange={setWalletOpen}
@@ -2342,8 +2339,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               } catch {
                 // Ignore storage errors
               }
-              if (next?.mode === "connected") {
-                setTradingMode("real");
+              if (!next) {
+                setTradingMode("demo");
               }
             }}
             onSimulateWallet={handleRunPrompt}
@@ -2390,7 +2387,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               aria-label={t("Bật/tắt Trợ lý", "Toggle Assistant")}
               className={`relative inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[11.5px] font-medium transition ${
                 rightOpen
-                  ? "border-[#f4f4f5] bg-[#f4f4f5] text-[#09090b] hover:bg-[#ffffff]"
+                  ? "border-zinc-500/85 bg-surface-3 text-zinc-50 hover:bg-surface-3"
                   : "border-border bg-surface-2 text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
               }`}
             >
@@ -2483,7 +2480,10 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               walletProvider={
                 wallet?.mode === "connected" ? wallet.provider : null
               }
-              onOpenWalletConnect={() => setWalletOpen(true)}
+              onOpenWalletConnect={() => {
+                setTradingMode("real");
+                setWalletOpen(true);
+              }}
               onOpenPortfolioTab={handleOpenPortfolioTab}
               onOpenPoolChart={handleOpenPoolChartFromPortfolio}
               isWatchlisted={isWatchlisted}

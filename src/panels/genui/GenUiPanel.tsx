@@ -829,7 +829,7 @@ export function GenUiPanel({
           setPinnedTarget(null);
           setActiveStage("execute");
         }}
-        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3 text-xs font-semibold text-[#09090b] transition-colors hover:bg-[#ffffff]"
+        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg)] px-3 text-xs font-semibold text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)]"
       >
         <span>
           {t(
@@ -904,7 +904,7 @@ export function GenUiPanel({
                 aria-hidden="true"
                 className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-semibold transition-colors ${
                   activeStage === "analyze"
-                    ? "bg-[#f4f4f5] text-[#09090b]"
+                    ? "border border-zinc-500/70 bg-surface-3 text-zinc-50"
                     : "border border-up/45 bg-up/15 text-up"
                 }`}
               >
@@ -952,7 +952,7 @@ export function GenUiPanel({
                   allPipelineStepsDone
                     ? "border border-up/45 bg-up/15 text-up"
                     : activeStage === "execute"
-                      ? "bg-[#f4f4f5] text-[#09090b]"
+                      ? "border border-zinc-500/70 bg-surface-3 text-zinc-50"
                       : "border border-zinc-700 bg-surface-1 text-zinc-400"
                 }`}
               >

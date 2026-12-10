@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CoinIcon } from "@/components/ui/CoinIcon";
 import {
   formatSignedPct,
   formatSignedUsd,
@@ -24,20 +25,9 @@ export interface DemoPortfolioMiniProps {
   paperStats: PaperPortfolioStats;
   trades: PaperTradeRecord[];
   baseMint: string;
+  imageUrlByMint?: Record<string, string>;
   onOpenPortfolioTab?: () => void;
   onQuickSellPosition: (pos: QuickSellPositionPayload) => void;
-}
-
-function tokenDotColor(symbol: string): string {
-  const sym = symbol.trim().toUpperCase();
-  if (sym === "SOL" || sym === "WSOL" || sym === "JITOSOL" || sym === "MSOL") {
-    return "#60a5fa";
-  }
-  if (sym === "PAXG" || sym === "XAUT") return "#f59e0b";
-  if (sym === "CBBTC" || sym === "WBTC" || sym === "BTC") return "#fb923c";
-  if (sym === "WETH" || sym === "ETH") return "#38bdf8";
-  if (sym === "USDC" || sym === "USDT" || sym === "PYUSD") return "#22d3ee";
-  return "#34d399";
 }
 
 function formatWalletQty(amount: number): string {
@@ -64,6 +54,7 @@ export function DemoPortfolioMini({
   paperStats,
   trades,
   baseMint,
+  imageUrlByMint,
   onOpenPortfolioTab,
   onQuickSellPosition,
 }: DemoPortfolioMiniProps) {
@@ -154,10 +145,11 @@ export function DemoPortfolioMini({
                 className="flex items-center justify-between gap-2 py-2"
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: tokenDotColor(pos.symbol) }}
+                  <CoinIcon
+                    symbol={pos.symbol}
+                    mint={pos.mint}
+                    imageUrl={imageUrlByMint?.[pos.mint]}
+                    size={18}
                   />
                   <div className="min-w-0 truncate">
                     <span className="text-xs font-semibold text-zinc-100">

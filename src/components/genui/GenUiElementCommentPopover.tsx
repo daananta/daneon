@@ -244,7 +244,7 @@ export function GenUiElementCommentPopover({
                   type="submit"
                   data-testid="genui-inspect-comment-submit"
                   disabled={!comment.trim()}
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[#f4f4f5] px-2.5 text-[11.5px] font-semibold text-[#09090b] transition-colors hover:bg-[#ffffff] disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-zinc-500"
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-semibold text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-zinc-500"
                 >
                   <span>{isVi ? "Áp dụng" : "Apply"}</span>
                   <ArrowUp className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -359,7 +359,7 @@ export function InspectableGenUiBlock({
           aria-hidden="true"
           className="pointer-events-none absolute -inset-[1px] z-20 rounded-[6px] border-2 border-sky-400 bg-sky-400/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.25)] opacity-0 transition-opacity duration-75"
         >
-          <span className="absolute right-1.5 top-1.5 inline-flex max-w-[160px] items-center truncate rounded-[3px] bg-sky-400 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[#09090b] shadow-sm">
+          <span className="absolute right-1.5 top-1.5 inline-flex max-w-[160px] items-center truncate rounded-[3px] bg-sky-400 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[#131417] shadow-sm">
             {target.shortTypeLabel}
           </span>
         </div>
@@ -377,7 +377,7 @@ export function InspectableGenUiBlock({
             data-inspect-chrome="true"
             data-testid="genui-inspect-updating-pill"
             role="status"
-            className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex items-center gap-1.5 rounded-[3px] border border-sky-400/55 bg-[#09090b]/95 px-2 py-0.5 text-[10.5px] font-medium text-sky-300 shadow-sm"
+            className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex items-center gap-1.5 rounded-[3px] border border-sky-400/55 bg-surface-0/95 px-2 py-0.5 text-[10.5px] font-medium text-sky-300 shadow-sm"
           >
             <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
             <span>{isVi ? "Đang cập nhật..." : "Updating..."}</span>
@@ -410,7 +410,7 @@ export function InspectableGenUiBlock({
               data-inspect-chrome="true"
               data-testid="genui-inspect-patched-pill"
               role="status"
-              className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex max-w-[260px] items-center gap-1 rounded-[3px] border border-up/50 bg-[#09090b]/95 px-2 py-0.5 text-[10.5px] font-medium text-up shadow-sm"
+              className="pointer-events-none absolute right-1.5 top-1.5 z-20 inline-flex max-w-[260px] items-center gap-1 rounded-[3px] border border-up/50 bg-surface-0/95 px-2 py-0.5 text-[10.5px] font-medium text-up shadow-sm"
             >
               <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{inspect.lastPatchedNotice.summary}</span>

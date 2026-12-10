@@ -2109,6 +2109,11 @@ export function DockviewWorkspace({
             baseSymbol={baseSymbol}
             poolDetail={poolDetail}
             coinOverview={coinOverview}
+            livePriceUsd={poolDetail?.priceUsd ?? activePool.priceUsd ?? null}
+            walletAddress={walletAddress}
+            walletPortfolio={walletPortfolio}
+            onOpenWalletConnect={onOpenWalletConnect}
+            onOpenPortfolioTab={onOpenPortfolioTab}
             onSelectPoolAddress={(addr) => onSelectRelatedPool(addr)}
             onSelectMarketCoin={(sym) => onSelectMarketCoin(sym)}
             collapsed={bottomSnapStage === "compact"}

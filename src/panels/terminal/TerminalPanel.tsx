@@ -391,6 +391,11 @@ export function TerminalPanel({
               baseSymbol={baseSymbol}
               poolDetail={poolDetail}
               coinOverview={coinOverview}
+              livePriceUsd={effectiveSpotPrice}
+              walletAddress={walletAddress}
+              walletPortfolio={walletPortfolio}
+              onOpenWalletConnect={onOpenWalletConnect}
+              onOpenPortfolioTab={onOpenPortfolioTab}
               onSelectPoolAddress={(addr) => onSelectRelatedPool?.(addr)}
               onSelectMarketCoin={(sym) => onSelectMarketCoin?.(sym)}
             />

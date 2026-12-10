@@ -228,7 +228,7 @@ export function JupiterSwapForm({
           onClick={() => onSelectSide("buy")}
           className={`cursor-pointer rounded-[3px] py-1.5 transition-colors ${
             isBuySide
-              ? "bg-up text-[#09090b]"
+              ? "bg-up text-[#131417]"
               : "text-zinc-400 hover:text-zinc-100"
           }`}
         >
@@ -241,7 +241,7 @@ export function JupiterSwapForm({
           onClick={() => onSelectSide("sell")}
           className={`cursor-pointer rounded-[3px] py-1.5 transition-colors ${
             !isBuySide
-              ? "bg-down text-[#09090b]"
+              ? "bg-down text-[#131417]"
               : "text-zinc-400 hover:text-zinc-100"
           }`}
         >
@@ -412,7 +412,7 @@ export function JupiterSwapForm({
           <button
             type="button"
             onClick={() => onSelectQuoteAsset("USDC")}
-            className="nodrag nopan shrink-0 rounded border border-border bg-surface-3 px-2 py-0.5 font-semibold text-zinc-100 hover:border-border-focus hover:bg-[#f4f4f5] hover:text-[#09090b]"
+            className="nodrag nopan shrink-0 rounded border border-border bg-surface-3 px-2 py-0.5 font-semibold text-zinc-100 hover:border-border-focus hover:bg-[var(--btn-primary-bg)] hover:text-[var(--btn-primary-fg)]"
           >
             {t("Dùng USDC", "Use USDC")}
           </button>
@@ -672,8 +672,8 @@ export function JupiterSwapForm({
                 onClick={() => onExecutePaperTrade(false)}
                 className={`nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-[var(--ink-secondary)] disabled:opacity-100 disabled:hover:brightness-100 ${
                   isBuySide
-                    ? "bg-up text-[#09090b] hover:brightness-105"
-                    : "bg-down text-[#09090b] hover:brightness-105"
+                    ? "bg-up text-[#131417] hover:brightness-105"
+                    : "bg-down text-[#131417] hover:brightness-105"
                 }`}
               >
                 {paperExecuting ? (
@@ -768,8 +768,8 @@ export function JupiterSwapForm({
                   onClick={() => onPrepareAndSignSwap(false)}
                   className={`nodrag nopan inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-[var(--ink-secondary)] disabled:opacity-100 disabled:hover:bg-surface-2 ${
                     isBuySide
-                      ? "bg-up text-[#09090b] hover:bg-up/90"
-                      : "bg-down text-[#09090b] hover:bg-down/90"
+                      ? "bg-up text-[#131417] hover:bg-up/90"
+                      : "bg-down text-[#131417] hover:bg-down/90"
                   }`}
                 >
                   {swapSigning ? (
@@ -808,7 +808,7 @@ export function JupiterSwapForm({
                   href={jupiterSwapUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-semibold text-[#09090b] transition-colors hover:bg-accent/90"
+                  className="nodrag nopan inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-semibold text-[#131417] transition-colors hover:bg-accent/90"
                 >
                   <span>{t("Mở Jupiter", "Open Jupiter")}</span>
                   <ExternalLink className="h-3 w-3" aria-hidden="true" />

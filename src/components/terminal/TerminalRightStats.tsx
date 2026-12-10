@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2, PieChart, Route, Wallet } from "lucide-react";
 import { toast } from "sonner";
+import { CoinIcon } from "@/components/ui/CoinIcon";
 import { PanelState } from "@/components/ui/PanelState";
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintPrices, useLiveMintTick } from "@/lib/live-tick-hub";
@@ -350,6 +351,28 @@ export function TerminalRightStats({
     () => new Map((allPools ?? []).map((p) => [p.address, p])),
     [allPools],
   );
+
+  const imageUrlByMint = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (pool?.baseMint && pool.baseImageUrl) {
+      map[pool.baseMint] = pool.baseImageUrl;
+    }
+    if (allPools) {
+      for (const p of allPools) {
+        if (p.baseMint && p.baseImageUrl && !map[p.baseMint]) {
+          map[p.baseMint] = p.baseImageUrl;
+        }
+      }
+    }
+    if (walletPortfolio?.holdings) {
+      for (const h of walletPortfolio.holdings) {
+        if (h.mint && h.logoUrl && !map[h.mint]) {
+          map[h.mint] = h.logoUrl;
+        }
+      }
+    }
+    return map;
+  }, [pool, allPools, walletPortfolio]);
 
   const heldPaperEntries = useMemo(
     () =>
@@ -1354,6 +1377,7 @@ export function TerminalRightStats({
                 paperStats={paperStats}
                 trades={paperWallet.trades}
                 baseMint={baseMint}
+                imageUrlByMint={imageUrlByMint}
                 onOpenPortfolioTab={onOpenPortfolioTab}
                 onQuickSellPosition={(pos) => {
                   setActiveRailTab("swap");
@@ -1430,16 +1454,24 @@ export function TerminalRightStats({
                         key={h.mint}
                         className="flex items-center justify-between gap-2 py-2 text-xs"
                       >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-semibold text-zinc-100">
-                            {h.symbol}
-                          </span>
-                          <span className="truncate font-mono text-[11px] tabular-nums text-zinc-400">
-                            ·{" "}
-                            {h.amount.toLocaleString("en-US", {
-                              maximumFractionDigits: 4,
-                            })}
-                          </span>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <CoinIcon
+                            symbol={h.symbol}
+                            mint={h.mint}
+                            imageUrl={h.logoUrl ?? imageUrlByMint[h.mint]}
+                            size={18}
+                          />
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate font-semibold text-zinc-100">
+                              {h.symbol}
+                            </span>
+                            <span className="truncate font-mono text-[11px] tabular-nums text-zinc-400">
+                              ·{" "}
+                              {h.amount.toLocaleString("en-US", {
+                                maximumFractionDigits: 4,
+                              })}
+                            </span>
+                          </div>
                         </div>
                         <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-zinc-100">
                           $
@@ -1463,7 +1495,7 @@ export function TerminalRightStats({
                     <button
                       type="button"
                       onClick={onOpenWalletConnect}
-                      className="nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#f4f4f5] px-3 py-1.5 text-xs font-semibold text-[#09090b] transition-colors hover:bg-[#ffffff]"
+                      className="nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)]"
                     >
                       <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{t("Kết nối ví", "Connect Wallet")}</span>

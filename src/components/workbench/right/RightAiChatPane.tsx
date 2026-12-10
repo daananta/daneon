@@ -1876,7 +1876,7 @@ export function RightAiChatPane({
                 disabled={submitting || input.trim().length === 0}
                 title={t("Gửi (Enter)", "Send (Enter)")}
                 aria-label={t("Gửi", "Send")}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#f4f4f5] text-[#09090b] transition hover:bg-[#ffffff] disabled:bg-surface-3 disabled:text-zinc-500"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] transition hover:bg-[var(--btn-primary-hover)] disabled:bg-surface-3 disabled:text-zinc-500"
               >
                 {submitting ? (
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />

@@ -136,9 +136,9 @@ const KNOWN_SYMBOL_MINTS: Record<string, string> = {
 
 // Strictly aligned to globals.css Decibel-inspired soft charcoal design tokens
 const CHART_TOKENS = {
-  surface1: "#16171a",
-  surface2: "#1f2024",
-  border: "#26272c",
+  surface1: "#181a1e",
+  surface2: "#202227",
+  border: "#2a2d34",
   gridVert: "rgba(210, 214, 224, 0.03)",
   gridHorz: "rgba(210, 214, 224, 0.04)",
   accent: "#7aa7e8",

@@ -2266,7 +2266,7 @@ function StrategyCardsWidgetView({
                     }}
                     className={`inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                       isSelected
-                        ? "border-up bg-up text-[#09090b] hover:brightness-105"
+                        ? "border-up bg-up text-[#131417] hover:brightness-105"
                         : "border-border bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
                     }`}
                   >

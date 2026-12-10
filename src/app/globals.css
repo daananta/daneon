@@ -5,15 +5,20 @@
   color-scheme: dark;
 
   /* Core 4-step Soft Matte Charcoal Surface Scale (Decibel-inspired, zero OLED glare) */
-  --surface-0: #111214;
-  --surface-1: #16171a;
-  --surface-2: #1f2024;
-  --surface-3: #2a2b30;
-  --surface-status: #141518;
+  --surface-0: #131417;
+  --surface-1: #181a1e;
+  --surface-2: #202227;
+  --surface-3: #2a2d33;
+  --surface-status: #15171b;
 
   /* Subtle 1px Structural Hairlines */
-  --border: #26272c;
-  --border-focus: rgba(208, 212, 220, 0.28);
+  --border: #2a2d34;
+  --border-focus: rgba(207, 210, 216, 0.30);
+
+  /* Calm Matte Primary CTA Tokens */
+  --btn-primary-bg: #cfd2d8;
+  --btn-primary-hover: #dde0e5;
+  --btn-primary-fg: #131417;
 
   /* Softened Accent & Organic Decibel-Inspired Trading Semantics */
   --accent: #7aa7e8;
@@ -85,8 +90,8 @@ body {
 /* Consistent Keyboard Focus Ring for interactive controls (composite inputs manage focus via container border) */
 @layer base {
   :is(button, a, select, [role="tab"], [role="button"], [tabindex]):focus-visible {
-    outline: 2px solid rgba(244, 244, 245, 0.45);
-    outline-offset: 2px;
+    outline: 1.5px solid rgba(207, 210, 216, 0.35);
+    outline-offset: 1px;
   }
 }
 
@@ -137,7 +142,7 @@ input[type="range"].daneon-slider-coral {
   --slider-track-size: 4px;
   --slider-thumb-size: 12px;
   --slider-track-color: #27272e;
-  --slider-fill-color: #e4e4e7;
+  --slider-fill-color: #cfd2d8;
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
@@ -160,8 +165,8 @@ input[type="range"].daneon-slider-coral {
 input[type="range"].daneon-slider:focus-visible,
 input[type="range"].daneon-slider-emerald:focus-visible,
 input[type="range"].daneon-slider-coral:focus-visible {
-  outline: 2px solid rgba(244, 244, 245, 0.45);
-  outline-offset: 2px;
+  outline: 1.5px solid rgba(207, 210, 216, 0.35);
+  outline-offset: 1px;
   border-radius: 3px;
 }
 
@@ -188,9 +193,9 @@ input[type="range"].daneon-slider-coral::-webkit-slider-thumb {
   height: var(--slider-thumb-size);
   margin-top: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
   border-radius: 9999px;
-  background: #fafafa;
+  background: #d5d8de;
   border: 2px solid var(--slider-fill-color);
-  box-shadow: 0 0 0 1px rgba(9, 9, 11, 0.7);
+  box-shadow: 0 0 0 1px rgba(19, 20, 23, 0.7);
   transition: transform 110ms ease, box-shadow 110ms ease;
 }
 
@@ -198,7 +203,7 @@ input[type="range"].daneon-slider:hover::-webkit-slider-thumb,
 input[type="range"].daneon-slider-emerald:hover::-webkit-slider-thumb,
 input[type="range"].daneon-slider-coral:hover::-webkit-slider-thumb {
   transform: scale(1.1);
-  box-shadow: 0 0 0 3px rgba(244, 244, 245, 0.14);
+  box-shadow: 0 0 0 3px rgba(207, 210, 216, 0.14);
 }
 
 /* Firefox track, progress & thumb (strictly separate rule blocks) */
@@ -226,9 +231,9 @@ input[type="range"].daneon-slider-coral::-moz-range-thumb {
   height: var(--slider-thumb-size);
   box-sizing: border-box;
   border-radius: 9999px;
-  background: #fafafa;
+  background: #d5d8de;
   border: 2px solid var(--slider-fill-color);
-  box-shadow: 0 0 0 1px rgba(9, 9, 11, 0.7);
+  box-shadow: 0 0 0 1px rgba(19, 20, 23, 0.7);
 }
 
 /* Progressive disclosure (<details>) with animated marker and intrinsic sizing */
@@ -288,7 +293,7 @@ details.daneon-disclosure:not([open])::details-content {
 .dockview-theme-daneon {
   color-scheme: dark;
   font-variant-numeric: tabular-nums;
-  --dv-paneview-active-outline-color: rgba(244, 244, 245, 0.35);
+  --dv-paneview-active-outline-color: rgba(207, 210, 216, 0.30);
   --dv-tabs-and-actions-container-font-size: 12px;
   --dv-tabs-and-actions-container-height: 36px;
   --dv-group-view-background-color: var(--surface-1);
@@ -304,10 +309,10 @@ details.daneon-disclosure:not([open])::details-content {
   --dv-inactivegroup-hiddenpanel-tab-color: #6b707a;
   --dv-separator-border: var(--border);
   --dv-paneview-header-border-color: var(--border);
-  --dv-drag-over-background-color: rgba(244, 244, 245, 0.06);
-  --dv-drag-over-border-color: rgba(244, 244, 245, 0.35);
+  --dv-drag-over-background-color: rgba(207, 210, 216, 0.06);
+  --dv-drag-over-border-color: rgba(207, 210, 216, 0.30);
   --dv-drag-over-border: 1px solid var(--border-focus);
-  --dv-edge-dock-indicator-color: #e4e4e7;
+  --dv-edge-dock-indicator-color: #cfd2d8;
   --dv-edge-drop-strip-size: 6px;
   --dv-tabs-container-scrollbar-color: var(--surface-3);
   --dv-icon-hover-background-color: var(--surface-3);
@@ -318,7 +323,7 @@ details.daneon-disclosure:not([open])::details-content {
   --dv-border-radius: 0px;
   --dv-tab-margin: 0;
   --dv-sash-color: var(--surface-0);
-  --dv-active-sash-color: rgba(244, 244, 245, 0.14);
+  --dv-active-sash-color: rgba(207, 210, 216, 0.14);
   --dv-active-sash-transition-duration: 0.12s;
   --dv-active-sash-transition-delay: 0s;
   --dv-spacing-padding: 0px;
@@ -396,19 +401,19 @@ details.daneon-disclosure:not([open])::details-content {
     background-color: rgba(96, 165, 250, 0.22);
     border-color: rgba(96, 165, 250, 0.65);
     box-shadow: inset 0 2px 0 0 #60a5fa;
-    color: #ffffff;
+    color: #d5d8de;
   }
   20% {
     background-color: rgba(96, 165, 250, 0.16);
     border-color: rgba(96, 165, 250, 0.5);
     box-shadow: inset 0 2px 0 0 #60a5fa;
-    color: #f4f4f5;
+    color: #cfd2d8;
   }
   100% {
     background-color: var(--surface-1);
     border-color: var(--border);
-    box-shadow: inset 0 2px 0 0 #e4e4e7;
-    color: #f4f4f5;
+    box-shadow: inset 0 2px 0 0 #9da2ac;
+    color: #d5d8de;
   }
 }
 
@@ -417,19 +422,19 @@ details.daneon-disclosure:not([open])::details-content {
     background-color: rgba(96, 165, 250, 0.2);
     border-color: rgba(96, 165, 250, 0.6);
     box-shadow: inset 0 2px 0 0 #60a5fa;
-    color: #ffffff;
+    color: #d5d8de;
   }
   20% {
     background-color: rgba(96, 165, 250, 0.14);
     border-color: rgba(96, 165, 250, 0.45);
     box-shadow: inset 0 2px 0 0 #60a5fa;
-    color: #e4e4e7;
+    color: #cfd2d8;
   }
   100% {
     background-color: transparent;
     border-color: transparent;
     box-shadow: inset 0 2px 0 0 transparent;
-    color: #a1a1aa;
+    color: #8f949e;
   }
 }
 
@@ -785,13 +790,13 @@ progress.daneon-progress::-webkit-progress-bar {
 }
 
 progress.daneon-progress::-webkit-progress-value {
-  background: #e4e4e7;
+  background: #cfd2d8;
   border-radius: 9999px;
   transition: inline-size 220ms ease, width 220ms ease;
 }
 
 progress.daneon-progress::-moz-progress-bar {
-  background: #e4e4e7;
+  background: #cfd2d8;
   border-radius: 9999px;
   transition: inline-size 220ms ease, width 220ms ease;
 }
@@ -835,7 +840,7 @@ progress.daneon-progress::-moz-progress-bar {
 
 /* Primary Header Navigation: non-color active indicator + forced-colors support */
 .daneon-primary-nav-item[aria-current="page"] {
-  box-shadow: inset 0 -2px 0 0 #e4e4e7;
+  box-shadow: inset 0 -2px 0 0 #cfd2d8;
 }
 
 @media (forced-colors: active) {

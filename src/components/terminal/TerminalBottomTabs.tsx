@@ -2,30 +2,53 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeftRight,
+  ArrowRight,
   ArrowUp,
   ArrowUpDown,
+  Briefcase,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   ExternalLink,
   Filter,
   Layers,
   Loader2,
+  RefreshCw,
+  ShieldCheck,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { CoinIcon, unwrapCanonicalMint } from "@/components/ui/CoinIcon";
 import { PanelState } from "@/components/ui/PanelState";
 import { UiTooltip } from "@/components/ui/Tooltip";
 import {
   formatSignedPct,
+  formatSignedUsd,
   formatTokenPrice,
   formatUsdCompact,
 } from "@/lib/format";
 import { useLanguage, type Locale } from "@/lib/i18n";
+import { useLiveMintTick } from "@/lib/live-tick-hub";
+import {
+  classifySyntheticDemoDefiMint,
+  type DemoDefiPositionKind,
+} from "@/lib/portfolio-analytics";
+import {
+  parseCoinGeckoAuthorityFlag,
+  type SolanaCriticalAlert,
+  type SolanaMintOnChainIntel,
+} from "@/lib/solana-onchain";
+import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
+import type { TokenSafetyIntel } from "@/lib/types";
+import { useWorkbenchStore } from "@/store/workbenchStore";
 import type {
   TerminalCoinOverview,
   TerminalPoolDetail,
@@ -42,6 +65,11 @@ export interface TerminalBottomTabsProps {
   coinOverview: TerminalCoinOverview | null;
   onSelectPoolAddress: (poolAddress: string) => void;
   onSelectMarketCoin?: (symbol: string) => void;
+  livePriceUsd?: number | null;
+  walletAddress?: string | null;
+  walletPortfolio?: SolanaWalletPortfolio | null;
+  onOpenWalletConnect?: () => void;
+  onOpenPortfolioTab?: () => void;
   updatedAt?: number | null;
   isStale?: boolean;
   onRetry?: () => void;
@@ -54,7 +82,12 @@ export interface TerminalBottomTabsProps {
   onCollapseRequest?: () => void;
 }
 
-type BottomTabKey = "transactions" | "holders" | "pools";
+type BottomTabKey =
+  | "positions"
+  | "transactions"
+  | "security"
+  | "holders"
+  | "pools";
 
 type TradeFilterKind = "all" | "buy" | "sell" | "whale";
 type SortDir = "asc" | "desc";
@@ -66,8 +99,67 @@ type PoolSortKey =
   | "priceUsd"
   | "priceChange24hPct"
   | "volume24hUsd"
+  | "apr24h"
   | "reserveUsd"
   | "txns24h";
+
+interface SecurityIntelPayload {
+  coingecko?: TokenSafetyIntel | null;
+  onChain?: SolanaMintOnChainIntel | null;
+  riskScore?: number;
+  verdict?: string;
+  criticalAlerts?: SolanaCriticalAlert[];
+  jupiterImpactPct?: number | null;
+  fetchedAt?: string;
+}
+
+const SECURITY_CACHE_TTL_MS = 60_000;
+const DUST_EPSILON = 1e-8;
+
+function tokenizeSymbolWords(raw: string): string[] {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/\$/g, "")
+    .split(/[\s/()[\]\-–,:·•]+/)
+    .filter(Boolean);
+}
+
+function getDemoDefiTag(kind: DemoDefiPositionKind, locale: Locale): string {
+  if (kind === "clmm-lp") return "LP";
+  if (kind === "kamino-collateral") {
+    return locale === "vi" ? "Thế chấp" : "Collateral";
+  }
+  if (kind === "kamino-supply") {
+    return locale === "vi" ? "Gửi lend" : "Lend";
+  }
+  return locale === "vi" ? "Vay nợ" : "Debt";
+}
+
+function computePoolEstApr24hPct(pool: TerminalRelatedPool): number | null {
+  if (
+    !Number.isFinite(pool.reserveUsd) ||
+    pool.reserveUsd <= 0 ||
+    !Number.isFinite(pool.feeTierBps) ||
+    pool.feeTierBps <= 0 ||
+    !Number.isFinite(pool.volume24hUsd) ||
+    pool.volume24hUsd < 0
+  ) {
+    return null;
+  }
+  const apr =
+    ((pool.volume24hUsd * (pool.feeTierBps / 10_000)) / pool.reserveUsd) *
+    365 *
+    100;
+  return Number.isFinite(apr) ? apr : null;
+}
+
+function formatEstApr24h(apr: number | null): string {
+  if (apr === null || !Number.isFinite(apr)) return "—";
+  if (apr > 999) return ">999%";
+  if (apr >= 100) return `${apr.toFixed(0)}%`;
+  return `${apr.toFixed(1)}%`;
+}
 
 const PAGE_SIZE_EXPANDED = 12;
 
@@ -210,7 +302,14 @@ export function TerminalBottomTabs({
   poolAddress,
   baseMint,
   baseSymbol,
+  poolDetail,
+  coinOverview,
   onSelectPoolAddress,
+  livePriceUsd = null,
+  walletAddress = null,
+  walletPortfolio = null,
+  onOpenWalletConnect,
+  onOpenPortfolioTab,
   updatedAt = null,
   onRetry,
   error: externalError = null,
@@ -221,11 +320,144 @@ export function TerminalBottomTabs({
   onCollapseRequest,
 }: TerminalBottomTabsProps) {
   const { locale, t } = useLanguage();
+  const tradingMode = useWorkbenchStore((s) => s.tradingMode);
+  const paperWallet = useWorkbenchStore((s) => s.paperWallet);
+  const liveTrades = useWorkbenchStore((s) => s.liveTrades);
+  const pools = useWorkbenchStore((s) => s.pools);
+
   const [activeTab, setActiveTab] = useState<BottomTabKey>("transactions");
   const [tradeFilter, setTradeFilter] = useState<TradeFilterKind>("all");
   const [walletFilter, setWalletFilter] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
   const manualRefreshRef = useRef(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [copiedMint, setCopiedMint] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Lazy Security audit state with 60s in-component Map cache
+  const intelKey = baseMint ? `${baseMint}:${poolAddress}` : "";
+  const intelCacheRef = useRef<
+    Map<string, { data: SecurityIntelPayload; fetchedAtMs: number }>
+  >(new Map());
+  const forceIntelRefreshRef = useRef(false);
+  const [intelRefreshTick, setIntelRefreshTick] = useState(0);
+  const [intelState, setIntelState] = useState<{
+    key: string;
+    data: SecurityIntelPayload | null;
+    loading: boolean;
+    error: string | null;
+  }>({ key: "", data: null, loading: false, error: null });
+
+  const positionLiveTick = useLiveMintTick(
+    activeTab === "positions" && !collapsed ? baseMint || null : null,
+    poolAddress || null
+  );
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "positions" || collapsed) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, collapsed]);
+
+  // Lazily fetch /api/solana-intel ONLY when Security tab is active & expanded
+  useEffect(() => {
+    if (activeTab !== "security" || collapsed || !baseMint) return;
+    const reqKey = `${baseMint}:${poolAddress}`;
+    const controller = new AbortController();
+
+    const loadIntel = async () => {
+      const cached = intelCacheRef.current.get(reqKey);
+      const forceRefresh = forceIntelRefreshRef.current;
+      forceIntelRefreshRef.current = false;
+
+      if (
+        !forceRefresh &&
+        cached &&
+        Date.now() - cached.fetchedAtMs < SECURITY_CACHE_TTL_MS
+      ) {
+        setIntelState({
+          key: reqKey,
+          data: cached.data,
+          loading: false,
+          error: null,
+        });
+        return;
+      }
+
+      setIntelState((prev) => ({
+        key: reqKey,
+        data: prev.key === reqKey ? prev.data : cached?.data ?? null,
+        loading: true,
+        error: null,
+      }));
+
+      try {
+        const qs = new URLSearchParams({
+          mint: baseMint,
+          symbol: baseSymbol || "TOKEN",
+        });
+        if (poolAddress) {
+          qs.set("pool", poolAddress);
+        }
+        const res = await fetch(`/api/solana-intel?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = (await res.json()) as SecurityIntelPayload;
+        if (controller.signal.aborted) return;
+        intelCacheRef.current.set(reqKey, {
+          data: json,
+          fetchedAtMs: Date.now(),
+        });
+        setIntelState({
+          key: reqKey,
+          data: json,
+          loading: false,
+          error: null,
+        });
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        const msg =
+          err instanceof Error ? err.message : "Failed to load security audit";
+        setIntelState((prev) => ({
+          key: reqKey,
+          data: prev.key === reqKey ? prev.data : null,
+          loading: false,
+          error: msg,
+        }));
+      }
+    };
+
+    void loadIntel();
+    return () => controller.abort();
+  }, [activeTab, collapsed, baseMint, poolAddress, baseSymbol, intelRefreshTick]);
+
+  const handleCopyMint = async () => {
+    if (!baseMint) return;
+    try {
+      await navigator.clipboard.writeText(baseMint);
+      setCopiedMint(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedMint(false), 1_600);
+    } catch {
+      toast.error(
+        t("Không thể sao chép địa chỉ mint", "Failed to copy mint address")
+      );
+    }
+  };
+
+  const handleRefreshIntel = () => {
+    forceIntelRefreshRef.current = true;
+    setIntelRefreshTick((tick) => tick + 1);
+  };
 
   // Sort states per table
   const [tradeSort, setTradeSort] = useState<{ key: TradeSortKey; dir: SortDir }>({
@@ -408,11 +640,577 @@ export function TerminalBottomTabs({
   const sortedPools = useMemo(() => {
     const mult = poolSort.dir === "asc" ? 1 : -1;
     return [...scopedRelatedPools].sort((a, b) => {
+      if (poolSort.key === "apr24h") {
+        const av = computePoolEstApr24hPct(a);
+        const bv = computePoolEstApr24hPct(b);
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return (av - bv) * mult;
+      }
       const av = a[poolSort.key];
       const bv = b[poolSort.key];
       return (av - bv) * mult;
     });
   }, [scopedRelatedPools, poolSort]);
+
+  // Buy/Sell orderflow pressure derived strictly from scopedTrades
+  const orderflowStats = useMemo(() => {
+    let buyVolUsd = 0;
+    let sellVolUsd = 0;
+    let buyCount = 0;
+    let sellCount = 0;
+    for (const item of scopedTrades) {
+      const vol =
+        Number.isFinite(item.volumeUsd) && item.volumeUsd > 0
+          ? item.volumeUsd
+          : 0;
+      if (item.kind === "buy") {
+        buyVolUsd += vol;
+        buyCount += 1;
+      } else {
+        sellVolUsd += vol;
+        sellCount += 1;
+      }
+    }
+    const totalVol = buyVolUsd + sellVolUsd;
+    const totalCount = buyCount + sellCount;
+    const rawBuyPct =
+      totalVol > 0
+        ? Math.round((buyVolUsd / totalVol) * 100)
+        : totalCount > 0
+          ? Math.round((buyCount / totalCount) * 100)
+          : 50;
+    return {
+      buyVolUsd,
+      sellVolUsd,
+      buyCount,
+      sellCount,
+      buyPct: Math.min(100, Math.max(0, rawBuyPct)),
+    };
+  }, [scopedTrades]);
+
+  // Pool metadata, logo, and effective price for Positions & Security tabs
+  const matchedStorePool = useMemo(
+    () =>
+      pools.find((p) => p.address === poolAddress) ??
+      pools.find((p) => baseMint && p.baseMint === baseMint) ??
+      null,
+    [pools, poolAddress, baseMint]
+  );
+
+  const effectivePriceUsd = useMemo(() => {
+    if (
+      positionLiveTick.priceUsd !== null &&
+      Number.isFinite(positionLiveTick.priceUsd) &&
+      positionLiveTick.priceUsd > 0
+    ) {
+      return positionLiveTick.priceUsd;
+    }
+    if (
+      typeof livePriceUsd === "number" &&
+      Number.isFinite(livePriceUsd) &&
+      livePriceUsd > 0
+    ) {
+      return livePriceUsd;
+    }
+    if (
+      poolDetail &&
+      Number.isFinite(poolDetail.priceUsd) &&
+      poolDetail.priceUsd > 0
+    ) {
+      return poolDetail.priceUsd;
+    }
+    if (
+      matchedStorePool &&
+      Number.isFinite(matchedStorePool.priceUsd) &&
+      matchedStorePool.priceUsd > 0
+    ) {
+      return matchedStorePool.priceUsd;
+    }
+    return 0;
+  }, [positionLiveTick.priceUsd, livePriceUsd, poolDetail, matchedStorePool]);
+
+  const baseLogoUrl = useMemo(() => {
+    return (
+      poolDetail?.baseToken.imageUrl ??
+      coinOverview?.imageUrl ??
+      matchedStorePool?.baseImageUrl ??
+      null
+    );
+  }, [poolDetail, coinOverview, matchedStorePool]);
+
+  // Pair-scoped Demo positions (spot + Demo DeFi) & pair order history
+  const demoPositionData = useMemo(() => {
+    const targetSym = baseSymbol.trim().toUpperCase();
+    const rows: Array<{
+      id: string;
+      mint: string;
+      symbol: string;
+      tag: string | null;
+      isDefi: boolean;
+      isDebt: boolean;
+      amount: number;
+      avgEntryPriceUsd: number;
+      costBasisUsd: number;
+      valueUsd: number;
+      pnlUsd: number;
+      pnlPct: number;
+    }> = [];
+
+    for (const pos of Object.values(paperWallet.positions)) {
+      if (!pos || !Number.isFinite(pos.amount) || pos.amount <= DUST_EPSILON) {
+        continue;
+      }
+      const defiKind = classifySyntheticDemoDefiMint(pos.mint);
+      if (defiKind === null) {
+        const matchesSpot =
+          (Boolean(baseMint) && pos.mint === baseMint) ||
+          (Boolean(targetSym) && pos.symbol.trim().toUpperCase() === targetSym);
+        if (!matchesSpot) continue;
+
+        const unitPrice =
+          effectivePriceUsd > 0 ? effectivePriceUsd : pos.lastPriceUsd;
+        const valueUsd = pos.amount * unitPrice;
+        const pnlUsd = valueUsd - pos.costBasisUsd;
+        const pnlPct =
+          pos.costBasisUsd > 0 ? (pnlUsd / pos.costBasisUsd) * 100 : 0;
+
+        rows.push({
+          id: `spot:${pos.mint}`,
+          mint: pos.mint,
+          symbol: pos.symbol || baseSymbol,
+          tag: null,
+          isDefi: false,
+          isDebt: false,
+          amount: pos.amount,
+          avgEntryPriceUsd: pos.avgEntryPriceUsd,
+          costBasisUsd: pos.costBasisUsd,
+          valueUsd,
+          pnlUsd,
+          pnlPct,
+        });
+      } else {
+        const unwrappedMint = unwrapCanonicalMint(pos.mint);
+        const lpPoolAddr = pos.mint.startsWith("defi:lp:")
+          ? pos.mint.slice("defi:lp:".length)
+          : "";
+        const symTokens = tokenizeSymbolWords(pos.symbol);
+        const matchesDefi =
+          (Boolean(baseMint) && unwrappedMint === baseMint) ||
+          (Boolean(poolAddress) &&
+            (pos.poolAddress === poolAddress || lpPoolAddr === poolAddress)) ||
+          (Boolean(targetSym) && symTokens.includes(targetSym));
+        if (!matchesDefi) continue;
+
+        const isDebt = defiKind === "kamino-debt";
+        const isDirectBaseToken =
+          !isDebt &&
+          defiKind !== "clmm-lp" &&
+          Boolean(baseMint) &&
+          unwrappedMint === baseMint;
+        const unitPrice = isDebt
+          ? Math.abs(pos.lastPriceUsd || pos.avgEntryPriceUsd || 1)
+          : isDirectBaseToken && effectivePriceUsd > 0
+            ? effectivePriceUsd
+            : pos.lastPriceUsd > 0
+              ? pos.lastPriceUsd
+              : pos.avgEntryPriceUsd;
+        const rawValueUsd = pos.amount * unitPrice;
+        const valueUsd = isDebt ? -Math.abs(rawValueUsd) : rawValueUsd;
+        const pnlUsd = isDebt ? 0 : rawValueUsd - pos.costBasisUsd;
+        const pnlPct =
+          !isDebt && pos.costBasisUsd > 0 ? (pnlUsd / pos.costBasisUsd) * 100 : 0;
+
+        rows.push({
+          id: `defi:${pos.mint}`,
+          mint: pos.mint,
+          symbol: pos.symbol,
+          tag: getDemoDefiTag(defiKind, locale),
+          isDefi: true,
+          isDebt,
+          amount: pos.amount,
+          avgEntryPriceUsd: pos.avgEntryPriceUsd,
+          costBasisUsd: pos.costBasisUsd,
+          valueUsd,
+          pnlUsd,
+          pnlPct,
+        });
+      }
+    }
+
+    if (
+      baseMint === "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" &&
+      paperWallet.usdcBalance > 0.01 &&
+      !rows.some((r) => !r.isDefi && r.mint === baseMint)
+    ) {
+      rows.push({
+        id: `spot:${baseMint}`,
+        mint: baseMint,
+        symbol: "USDC",
+        tag: null,
+        isDefi: false,
+        isDebt: false,
+        amount: paperWallet.usdcBalance,
+        avgEntryPriceUsd: 1,
+        costBasisUsd: paperWallet.usdcBalance,
+        valueUsd: paperWallet.usdcBalance,
+        pnlUsd: 0,
+        pnlPct: 0,
+      });
+    }
+
+    rows.sort((a, b) => {
+      if (a.isDefi !== b.isDefi) return a.isDefi ? 1 : -1;
+      return Math.abs(b.valueUsd) - Math.abs(a.valueUsd);
+    });
+
+    const pairTrades = paperWallet.trades
+      .filter((tr) => {
+        const unwrapped = unwrapCanonicalMint(tr.mint);
+        return (
+          (Boolean(baseMint) &&
+            (tr.mint === baseMint || unwrapped === baseMint)) ||
+          (Boolean(targetSym) && tr.symbol.trim().toUpperCase() === targetSym)
+        );
+      })
+      .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))
+      .slice(0, 8);
+
+    return { rows, pairTrades };
+  }, [paperWallet, baseMint, baseSymbol, poolAddress, effectivePriceUsd, locale]);
+
+  // Pair-scoped Live Wallet positions (spot + on-chain DeFi) & live trade receipts
+  const livePositionData = useMemo(() => {
+    const targetSym = baseSymbol.trim().toUpperCase();
+    const rows: Array<{
+      id: string;
+      mint: string;
+      symbol: string;
+      logoUrl: string | null;
+      tag: string | null;
+      isDefi: boolean;
+      isDebt: boolean;
+      amount: number | null;
+      valueUsd: number;
+      sharePct: number | null;
+      solscanUrl: string | null;
+    }> = [];
+
+    if (walletPortfolio) {
+      const totalPortfolioUsd =
+        Number.isFinite(walletPortfolio.totalValueUsd) &&
+        walletPortfolio.totalValueUsd > 0
+          ? walletPortfolio.totalValueUsd
+          : 0;
+
+      let matchedNativeSol = false;
+      for (const h of walletPortfolio.holdings) {
+        if (!Number.isFinite(h.amount) || h.amount <= DUST_EPSILON) continue;
+        const isSolNative =
+          baseMint === NATIVE_WSOL_MINT && h.tokenProgram === "native-sol";
+        const matches =
+          (Boolean(baseMint) && h.mint === baseMint) ||
+          isSolNative ||
+          (Boolean(targetSym) && h.symbol.trim().toUpperCase() === targetSym);
+        if (!matches) continue;
+        if (isSolNative) matchedNativeSol = true;
+
+        const useLiveSpot =
+          effectivePriceUsd > 0 && (h.mint === baseMint || isSolNative);
+        const valueUsd = useLiveSpot ? h.amount * effectivePriceUsd : h.valueUsd;
+        const sharePct =
+          totalPortfolioUsd > 0
+            ? Math.min(100, (Math.abs(valueUsd) / totalPortfolioUsd) * 100)
+            : null;
+
+        rows.push({
+          id: `live-spot:${h.mint}:${h.tokenProgram}`,
+          mint: h.mint,
+          symbol: h.symbol || baseSymbol,
+          logoUrl: h.logoUrl ?? (h.mint === baseMint ? baseLogoUrl : null),
+          tag: h.tokenProgram === "token-2022" ? "Token-2022" : null,
+          isDefi: false,
+          isDebt: false,
+          amount: h.amount,
+          valueUsd,
+          sharePct,
+          solscanUrl: walletPortfolio.address
+            ? `https://solscan.io/account/${walletPortfolio.address}`
+            : null,
+        });
+      }
+
+      if (
+        baseMint === NATIVE_WSOL_MINT &&
+        !matchedNativeSol &&
+        walletPortfolio.solBalance > DUST_EPSILON
+      ) {
+        const unitPrice =
+          effectivePriceUsd > 0 ? effectivePriceUsd : walletPortfolio.solPriceUsd;
+        const valueUsd = walletPortfolio.solBalance * unitPrice;
+        rows.push({
+          id: "live-spot:native-sol",
+          mint: NATIVE_WSOL_MINT,
+          symbol: "SOL",
+          logoUrl: baseLogoUrl,
+          tag: null,
+          isDefi: false,
+          isDebt: false,
+          amount: walletPortfolio.solBalance,
+          valueUsd,
+          sharePct:
+            totalPortfolioUsd > 0
+              ? Math.min(100, (Math.abs(valueUsd) / totalPortfolioUsd) * 100)
+              : null,
+          solscanUrl: walletPortfolio.address
+            ? `https://solscan.io/account/${walletPortfolio.address}`
+            : null,
+        });
+      }
+
+      for (const dp of walletPortfolio.defiPositions ?? []) {
+        const symTokens = tokenizeSymbolWords(dp.symbol);
+        const labelTokens = tokenizeSymbolWords(dp.label);
+        const matchesDefi =
+          (Boolean(baseMint) && dp.mint === baseMint) ||
+          (Boolean(poolAddress) && dp.poolAddress === poolAddress) ||
+          (Boolean(targetSym) &&
+            (symTokens.includes(targetSym) || labelTokens.includes(targetSym)));
+        if (!matchesDefi) continue;
+
+        const isDebt = dp.kind === "lending-borrow";
+        const kindTag =
+          dp.kind === "clmm-lp"
+            ? `${dp.protocolLabel} LP`
+            : dp.kind === "lending-deposit"
+              ? `${dp.protocolLabel} ${t("Gửi", "Supply")}`
+              : dp.kind === "lending-borrow"
+                ? `${dp.protocolLabel} ${t("Vay", "Debt")}`
+                : `${dp.protocolLabel} LST`;
+        const sharePct =
+          totalPortfolioUsd > 0
+            ? Math.min(100, (Math.abs(dp.valueUsd) / totalPortfolioUsd) * 100)
+            : null;
+
+        rows.push({
+          id: `live-defi:${dp.id}`,
+          mint: dp.mint ?? baseMint,
+          symbol: dp.label || dp.symbol,
+          logoUrl: dp.mint === baseMint ? baseLogoUrl : null,
+          tag: kindTag,
+          isDefi: true,
+          isDebt,
+          amount:
+            typeof dp.amountUi === "number" && Number.isFinite(dp.amountUi)
+              ? dp.amountUi
+              : null,
+          valueUsd: isDebt ? -Math.abs(dp.valueUsd) : dp.valueUsd,
+          sharePct,
+          solscanUrl: dp.solscanUrl || null,
+        });
+      }
+    }
+
+    const activeAddr = walletPortfolio?.address || walletAddress || "";
+    const pairTrades = liveTrades
+      .filter((tr) => {
+        if (activeAddr && tr.walletAddress && tr.walletAddress !== activeAddr) {
+          return false;
+        }
+        return (
+          (Boolean(baseMint) && tr.mint === baseMint) ||
+          (Boolean(targetSym) && tr.symbol.trim().toUpperCase() === targetSym)
+        );
+      })
+      .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))
+      .slice(0, 8);
+
+    return { rows, pairTrades };
+  }, [
+    walletPortfolio,
+    walletAddress,
+    liveTrades,
+    baseMint,
+    baseSymbol,
+    poolAddress,
+    effectivePriceUsd,
+    baseLogoUrl,
+    t,
+  ]);
+
+  const activePairPositionCount =
+    tradingMode === "demo"
+      ? demoPositionData.rows.length
+      : livePositionData.rows.length;
+
+  // Derived Security tab metrics (clean, zero slop)
+  const scopedIntel = intelState.key === intelKey ? intelState.data : null;
+  const scopedIntelLoading =
+    intelState.key === intelKey ? intelState.loading : activeTab === "security" && Boolean(intelKey);
+  const scopedIntelError = intelState.key === intelKey ? intelState.error : null;
+
+  const securityMetrics = useMemo(() => {
+    const onChain = scopedIntel?.onChain ?? null;
+    const cg = scopedIntel?.coingecko ?? null;
+    const isNativeSol = baseMint === NATIVE_WSOL_MINT;
+
+    // 1. Verdict pill (An toàn / Cảnh báo / Rủi ro cao)
+    const rawVerdict = scopedIntel?.verdict ?? cg?.verdict ?? null;
+    const rawScore = scopedIntel?.riskScore;
+    let verdictTier: "safe" | "caution" | "danger" | "pending" = "pending";
+    if (rawVerdict === "High Risk" || (typeof rawScore === "number" && rawScore < 45)) {
+      verdictTier = "danger";
+    } else if (
+      rawVerdict === "Caution" ||
+      (typeof rawScore === "number" && rawScore < 85)
+    ) {
+      verdictTier = "caution";
+    } else if (
+      rawVerdict === "Clean" ||
+      (typeof rawScore === "number" && rawScore >= 85)
+    ) {
+      verdictTier = "safe";
+    }
+
+    // 2. Mint Authority
+    let mintAuthActive: boolean | null = null;
+    let mintAuthAddr: string | null = null;
+    if (isNativeSol) {
+      mintAuthActive = false;
+    } else if (onChain?.ok) {
+      mintAuthActive = Boolean(onChain.mintAuthority);
+      mintAuthAddr = onChain.mintAuthority;
+    } else {
+      const parsed = parseCoinGeckoAuthorityFlag(
+        cg?.mintAuthority ?? coinOverview?.mintAuthority
+      );
+      if (parsed !== null) {
+        mintAuthActive = parsed;
+      }
+    }
+
+    // 3. Freeze Authority
+    let freezeAuthActive: boolean | null = null;
+    let freezeAuthAddr: string | null = null;
+    if (isNativeSol) {
+      freezeAuthActive = false;
+    } else if (onChain?.ok) {
+      freezeAuthActive = Boolean(onChain.freezeAuthority);
+      freezeAuthAddr = onChain.freezeAuthority;
+    } else {
+      const parsed = parseCoinGeckoAuthorityFlag(
+        cg?.freezeAuthority ?? coinOverview?.freezeAuthority
+      );
+      if (parsed !== null) {
+        freezeAuthActive = parsed;
+      }
+    }
+
+    // 4. Token Standard & Token-2022 Risky Extensions
+    const tokenProgram = onChain?.ok ? onChain.tokenProgram : null;
+    const riskyExtensions: string[] = [];
+    if (onChain?.ok && onChain.tokenProgram === "token-2022") {
+      const ext = onChain.extensions;
+      const feeBps =
+        ext?.transferFeeConfig?.transferFeeBasisPoints ??
+        onChain.transferFeeBps ??
+        0;
+      if (feeBps > 0) {
+        riskyExtensions.push(`TransferFee ${(feeBps / 100).toFixed(2)}%`);
+      }
+      if (ext?.permanentDelegate || onChain.permanentDelegate) {
+        riskyExtensions.push("PermanentDelegate");
+      }
+      if (ext?.transferHook?.programId || onChain.transferHook) {
+        riskyExtensions.push("TransferHook");
+      }
+      if (ext?.pausableConfig?.paused || ext?.pausableConfig?.authority) {
+        riskyExtensions.push("Pausable");
+      }
+      if (ext?.defaultAccountState?.toLowerCase() === "frozen") {
+        riskyExtensions.push("DefaultFrozen");
+      }
+    }
+
+    // 5. Top 10 Supply Concentration
+    const top10Pct =
+      onChain?.top10SupplyPct !== null && onChain?.top10SupplyPct !== undefined
+        ? onChain.top10SupplyPct
+        : cg?.top10HolderPct !== null && cg?.top10HolderPct !== undefined
+          ? cg.top10HolderPct
+          : top10HolderPct > 0
+            ? top10HolderPct
+            : null;
+
+    // 6. Liquidity / FDV & Vol/Liq ratio
+    const reserveUsd =
+      poolDetail?.reserveUsd && poolDetail.reserveUsd > 0
+        ? poolDetail.reserveUsd
+        : matchedStorePool?.reserveUsd && matchedStorePool.reserveUsd > 0
+          ? matchedStorePool.reserveUsd
+          : null;
+    const fdvUsd =
+      poolDetail?.fdvUsd ??
+      coinOverview?.fdvUsd ??
+      matchedStorePool?.fdvUsd ??
+      null;
+    const vol24hUsd =
+      poolDetail?.volumeUsd?.h24 ?? matchedStorePool?.volume24hUsd ?? null;
+    const volToLiq =
+      reserveUsd && reserveUsd > 0 && vol24hUsd !== null && vol24hUsd > 0
+        ? vol24hUsd / reserveUsd
+        : null;
+
+    // 7. Contract / Slippage
+    const jupiterImpactPct =
+      typeof scopedIntel?.jupiterImpactPct === "number" &&
+      Number.isFinite(scopedIntel.jupiterImpactPct)
+        ? scopedIntel.jupiterImpactPct
+        : null;
+    const feeTierBps =
+      poolDetail?.feeTierBps ?? matchedStorePool?.feeTierBps ?? 0;
+    const dexName =
+      poolDetail?.dexName ?? matchedStorePool?.dexName ?? "Solana DEX";
+
+    // 8. Top 2 actionable alerts (danger / warn only — exclude "ok" noise)
+    const alerts = (scopedIntel?.criticalAlerts ?? [])
+      .filter((a) => a.level === "danger" || a.level === "warn")
+      .slice(0, 2);
+
+    const mintAlertLevel = (scopedIntel?.criticalAlerts ?? []).find((a) =>
+      a.title.toLowerCase().includes("mint authority")
+    )?.level;
+
+    return {
+      isNativeSol,
+      verdictTier,
+      mintAuthActive,
+      mintAuthAddr,
+      mintAlertLevel,
+      freezeAuthActive,
+      freezeAuthAddr,
+      tokenProgram,
+      riskyExtensions,
+      top10Pct,
+      reserveUsd,
+      fdvUsd,
+      volToLiq,
+      jupiterImpactPct,
+      feeTierBps,
+      dexName,
+      gtVerified: Boolean(cg?.gtVerified ?? coinOverview?.gtVerified),
+      anomalousTradesCount: cg?.anomalousTradesCount ?? 0,
+      alerts,
+    };
+  }, [
+    scopedIntel,
+    baseMint,
+    coinOverview,
+    top10HolderPct,
+    poolDetail,
+    matchedStorePool,
+  ]);
 
   // Pagination calculation scoped to active tab + pool + filter + sort
   const currentScope = useMemo(() => {
@@ -422,7 +1220,10 @@ export function TerminalBottomTabs({
     if (activeTab === "holders") {
       return `hd:${poolAddress}:${baseMint}:${holderSort.key}:${holderSort.dir}`;
     }
-    return `pl:${poolAddress}:${baseMint}:${poolSort.key}:${poolSort.dir}`;
+    if (activeTab === "pools") {
+      return `pl:${poolAddress}:${baseMint}:${poolSort.key}:${poolSort.dir}`;
+    }
+    return `${activeTab}:${poolAddress}:${baseMint}`;
   }, [
     activeTab,
     poolAddress,
@@ -486,12 +1287,28 @@ export function TerminalBottomTabs({
     label: string;
     Icon: typeof ArrowLeftRight;
     badge?: string;
+    accentBadge?: boolean;
   }> = [
+    {
+      key: "positions",
+      label: t("Vị thế", "Positions"),
+      Icon: Briefcase,
+      badge:
+        activePairPositionCount > 0
+          ? String(activePairPositionCount)
+          : undefined,
+      accentBadge: activePairPositionCount > 0,
+    },
     {
       key: "transactions",
       label: t("Giao dịch", "Transactions"),
       Icon: ArrowLeftRight,
       badge: scopedTrades.length > 0 ? String(scopedTrades.length) : undefined,
+    },
+    {
+      key: "security",
+      label: t("An toàn", "Security"),
+      Icon: ShieldCheck,
     },
     {
       key: "holders",
@@ -513,6 +1330,12 @@ export function TerminalBottomTabs({
   const prevLabel = t("Trang trước", "Previous page");
   const nextLabel = t("Trang sau", "Next page");
   const activePoolError = externalError || poolDataError;
+  const isActiveTabLoading =
+    activeTab === "security"
+      ? scopedIntelLoading
+      : activeTab === "positions"
+        ? false
+        : poolDataLoading;
 
   const isTallSnap = snapStage === "tall";
   const snapLabel = isTallSnap
@@ -522,6 +1345,52 @@ export function TerminalBottomTabs({
       : t("Phóng to bảng dữ liệu", "Maximize market data");
 
   const renderInlineTabControls = (compactMode: boolean) => {
+    if (activeTab === "positions") {
+      return (
+        <div className="flex shrink-0 items-center gap-2 text-[11px]">
+          <span className="whitespace-nowrap rounded border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-400">
+            {tradingMode === "demo"
+              ? "Demo"
+              : walletPortfolio
+                ? shortenAddress(walletPortfolio.address)
+                : t("Ví thật", "Live")}
+          </span>
+          {onOpenPortfolioTab && (
+            <button
+              type="button"
+              onClick={onOpenPortfolioTab}
+              className="nodrag nopan inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-zinc-400 transition-colors hover:text-accent"
+            >
+              <span>{t("Danh mục", "Portfolio")}</span>
+              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    if (activeTab === "security") {
+      return (
+        <div className="flex shrink-0 items-center gap-2 text-[11px] text-zinc-400">
+          <span className="truncate font-mono text-[10.5px] text-zinc-500">
+            {t("On-chain RPC", "On-chain RPC")}
+          </span>
+          <button
+            type="button"
+            onClick={handleRefreshIntel}
+            disabled={scopedIntelLoading}
+            aria-label={t("Làm mới kiểm tra an toàn", "Refresh security audit")}
+            className="nodrag nopan inline-flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-surface-2 hover:text-zinc-100 disabled:opacity-40"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${scopedIntelLoading ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      );
+    }
+
     if (activeTab === "transactions") {
       return (
         <>
@@ -667,9 +1536,9 @@ export function TerminalBottomTabs({
         <div
           role="tablist"
           aria-label={t("Tab dữ liệu thị trường", "Market data tabs")}
-          className="daneon-scroll flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto scroll-px-2"
+          className="daneon-scroll flex min-w-0 flex-initial items-center gap-0.5 overflow-x-auto scroll-px-2"
         >
-          {tabs.map(({ key, label, Icon, badge }) => {
+          {tabs.map(({ key, label, Icon, badge, accentBadge }) => {
             const active = !collapsed && activeTab === key;
             return (
               <button
@@ -692,7 +1561,7 @@ export function TerminalBottomTabs({
                     ? t("Nhấn lần nữa để thu gọn", "Click again to collapse")
                     : undefined
                 }
-                className={`nodrag nopan inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] border px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`nodrag nopan inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-control)] border px-2 py-1 text-[11.5px] font-medium transition-colors ${
                   active
                     ? "border-zinc-700 bg-surface-2 font-semibold text-zinc-100"
                     : "border-transparent text-zinc-400 hover:bg-surface-2 hover:text-zinc-100"
@@ -702,10 +1571,12 @@ export function TerminalBottomTabs({
                 <span className="whitespace-nowrap">{label}</span>
                 {badge && (
                   <span
-                    className={`shrink-0 rounded px-1 font-mono text-[10.5px] tabular-nums ${
-                      active
-                        ? "bg-surface-3 text-zinc-200"
-                        : "bg-surface-2 text-zinc-400"
+                    className={`shrink-0 rounded px-1 font-mono text-[10px] tabular-nums ${
+                      accentBadge
+                        ? "bg-accent/15 text-accent"
+                        : active
+                          ? "bg-surface-3 text-zinc-200"
+                          : "bg-surface-2 text-zinc-400"
                     }`}
                   >
                     {badge}
@@ -716,20 +1587,24 @@ export function TerminalBottomTabs({
           })}
         </div>
 
-        {/* Inline Filters & Pagination on wide containers (holders/pools inline at >=620px; transactions at >=840px) */}
+        {/* Inline Filters & Pagination on wide containers */}
         {!collapsed && (
           <div
             className={`hidden min-w-0 flex-1 items-center justify-end gap-2 overflow-hidden border-l border-border/60 pl-2 ${
-              activeTab === "transactions" ? "@[840px]:flex" : "@[620px]:flex"
+              activeTab === "transactions"
+                ? "@[960px]:flex"
+                : activeTab === "positions" || activeTab === "security"
+                  ? "@[680px]:flex"
+                  : "@[740px]:flex"
             }`}
           >
             {renderInlineTabControls(true)}
           </div>
         )}
 
-        {(poolDataLoading || onSnap) && (
+        {(isActiveTabLoading || onSnap) && (
           <div className="flex shrink-0 items-center gap-1 border-l border-border/60 pl-2">
-            {poolDataLoading && (
+            {isActiveTabLoading && (
               <Loader2
                 className="h-3.5 w-3.5 animate-spin text-accent"
                 aria-hidden="true"
@@ -771,19 +1646,641 @@ export function TerminalBottomTabs({
       ) : (
         <>
           {/* Compact fallback filter row ONLY when container is too narrow for inline toolbar controls */}
-          <div
-            className={`flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5 ${
-              activeTab === "transactions" ? "@[840px]:hidden" : "@[620px]:hidden"
-            }`}
-          >
-            {renderInlineTabControls(false)}
-          </div>
+          {(activeTab === "transactions" ||
+            activeTab === "holders" ||
+            activeTab === "pools") && (
+            <div
+              className={`flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5 ${
+                activeTab === "transactions"
+                  ? "@[960px]:hidden"
+                  : "@[740px]:hidden"
+              }`}
+            >
+              {renderInlineTabControls(false)}
+            </div>
+          )}
 
           {/* Tab Body */}
           <div className="min-h-0 flex-1 overflow-hidden">
-            {/* TAB 1: TRANSACTIONS */}
+            {/* TAB 1: POSITIONS (PAIR-SCOPED USER POSITIONS + ORDER HISTORY) */}
+            {activeTab === "positions" && (
+              <div className="flex h-full flex-col overflow-hidden">
+                <div className="daneon-scroll min-h-0 flex-1 overflow-auto">
+                  {tradingMode === "demo" ? (
+                    demoPositionData.rows.length === 0 &&
+                    demoPositionData.pairTrades.length === 0 ? (
+                      <div className="flex h-full min-h-[112px] items-center justify-center px-4 py-3">
+                        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-center text-xs text-zinc-400">
+                          <span>
+                            {t(
+                              `Chưa có vị thế ${baseSymbol} · Mua hoặc bán ở bảng Hoán đổi bên phải`,
+                              `No open ${baseSymbol} position · Trade via the Swap panel on the right`
+                            )}
+                          </span>
+                          {onOpenPortfolioTab && (
+                            <button
+                              type="button"
+                              onClick={onOpenPortfolioTab}
+                              className="nodrag nopan inline-flex items-center gap-1 whitespace-nowrap font-medium text-accent/90 transition-colors hover:text-accent"
+                            >
+                              <span>{t("Mở Danh mục", "Open Portfolio")}</span>
+                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col">
+                        {demoPositionData.rows.length > 0 ? (
+                          <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
+                            <thead className="sticky top-0 z-10 bg-surface-2 font-sans text-[11px] text-zinc-400">
+                              <tr className="border-b border-border">
+                                <th
+                                  scope="col"
+                                  className="px-2.5 py-1.5 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                                >
+                                  {t("Tài sản", "Asset")}
+                                </th>
+                                <th
+                                  scope="col"
+                                  className="px-2 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                                >
+                                  {t("Số lượng", "Qty")}
+                                </th>
+                                <th
+                                  scope="col"
+                                  className="px-2 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                                >
+                                  {t("Giá vốn", "Avg Cost")}
+                                </th>
+                                <th
+                                  scope="col"
+                                  className="px-2 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                                >
+                                  {t("Giá trị", "Value")}
+                                </th>
+                                <th
+                                  scope="col"
+                                  className="px-2 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                                >
+                                  {t("Lãi/Lỗ", "PnL")}
+                                </th>
+                                {onOpenPortfolioTab && (
+                                  <th
+                                    scope="col"
+                                    className="px-2.5 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                                  >
+                                    {t("Danh mục", "Portfolio")}
+                                  </th>
+                                )}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-border/60">
+                              {demoPositionData.rows.map((row) => (
+                                <tr
+                                  key={row.id}
+                                  className="transition-colors hover:bg-surface-2/60"
+                                >
+                                  <td className="whitespace-nowrap px-2.5 py-1.5 font-sans">
+                                    <div className="flex items-center gap-2">
+                                      <CoinIcon
+                                        symbol={row.symbol}
+                                        mint={row.mint}
+                                        imageUrl={
+                                          !row.isDefi ? baseLogoUrl : undefined
+                                        }
+                                        size={18}
+                                      />
+                                      <span className="font-medium text-zinc-100">
+                                        {row.symbol}
+                                      </span>
+                                      {row.tag && (
+                                        <span
+                                          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none ${
+                                            row.isDebt
+                                              ? "border-down/25 bg-down/10 text-down"
+                                              : "border-border bg-surface-2 text-zinc-300"
+                                          }`}
+                                        >
+                                          {row.tag}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
+                                    {formatCompactAmount(row.amount)}
+                                  </td>
+                                  <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-400">
+                                    {row.avgEntryPriceUsd > 0
+                                      ? formatTokenPrice(row.avgEntryPriceUsd)
+                                      : "—"}
+                                  </td>
+                                  <td
+                                    className={`whitespace-nowrap px-2 py-1.5 text-right ${
+                                      row.isDebt ? "text-down" : "text-zinc-100"
+                                    }`}
+                                  >
+                                    {formatUsdCompact(row.valueUsd)}
+                                  </td>
+                                  <td className="whitespace-nowrap px-2 py-1.5 text-right">
+                                    {row.isDebt ? (
+                                      <span className="text-zinc-500">—</span>
+                                    ) : (
+                                      <span
+                                        className={
+                                          row.pnlUsd > 0.005
+                                            ? "text-up"
+                                            : row.pnlUsd < -0.005
+                                              ? "text-down"
+                                              : "text-zinc-400"
+                                        }
+                                      >
+                                        {formatSignedUsd(row.pnlUsd)}{" "}
+                                        <span className="text-[11px] opacity-85">
+                                          ({formatSignedPct(row.pnlPct)})
+                                        </span>
+                                      </span>
+                                    )}
+                                  </td>
+                                  {onOpenPortfolioTab && (
+                                    <td className="whitespace-nowrap px-2.5 py-1.5 text-right font-sans">
+                                      <button
+                                        type="button"
+                                        onClick={onOpenPortfolioTab}
+                                        className="nodrag nopan inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 transition-colors hover:text-accent"
+                                      >
+                                        <span>{t("Danh mục", "Portfolio")}</span>
+                                        <ArrowRight
+                                          className="h-3 w-3"
+                                          aria-hidden="true"
+                                        />
+                                      </button>
+                                    </td>
+                                  )}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        ) : (
+                          <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-surface-0/40 px-2.5 py-1.5 text-xs text-zinc-400">
+                            <span>
+                              {t(
+                                `Không có vị thế mở ${baseSymbol}`,
+                                `No open ${baseSymbol} position`
+                              )}
+                            </span>
+                            {onOpenPortfolioTab && (
+                              <button
+                                type="button"
+                                onClick={onOpenPortfolioTab}
+                                className="nodrag nopan inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-zinc-400 transition-colors hover:text-accent"
+                              >
+                                <span>{t("Mở Danh mục", "Open Portfolio")}</span>
+                                <ArrowRight
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {demoPositionData.pairTrades.length > 0 && (
+                          <div className="border-t border-border/70">
+                            <div className="flex h-7 items-center justify-between bg-surface-0/50 px-2.5 text-[11px] font-medium text-zinc-400">
+                              <span>
+                                {t(
+                                  `Lịch sử cặp này (${demoPositionData.pairTrades.length})`,
+                                  `Pair Orders (${demoPositionData.pairTrades.length})`
+                                )}
+                              </span>
+                              <span className="font-mono text-[10.5px] text-zinc-500">
+                                Demo
+                              </span>
+                            </div>
+                            <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
+                              <thead className="border-y border-border/60 bg-surface-1 font-sans text-[10.5px] uppercase tracking-wider text-zinc-500">
+                                <tr>
+                                  <th scope="col" className="px-2.5 py-1 font-medium">
+                                    {t("Thời gian", "Time")}
+                                  </th>
+                                  <th scope="col" className="px-2 py-1 font-medium">
+                                    {t("Loại", "Side")}
+                                  </th>
+                                  <th
+                                    scope="col"
+                                    className="px-2 py-1 text-right font-medium"
+                                  >
+                                    {t("Số lượng", "Qty")}
+                                  </th>
+                                  <th
+                                    scope="col"
+                                    className="px-2 py-1 text-right font-medium"
+                                  >
+                                    {t("Giá trị", "Value")}
+                                  </th>
+                                  <th
+                                    scope="col"
+                                    className="px-2.5 py-1 text-right font-medium"
+                                  >
+                                    {t("Lãi/Lỗ chốt", "Realized PnL")}
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-border/50">
+                                {demoPositionData.pairTrades.map((tr) => {
+                                  const isBuy = tr.side === "buy";
+                                  const qty = isBuy ? tr.outAmountUi : tr.inAmountUi;
+                                  const qtySym = isBuy
+                                    ? tr.outSymbol
+                                    : tr.inSymbol;
+                                  const hasRealized =
+                                    typeof tr.realizedPnlUsd === "number" &&
+                                    Number.isFinite(tr.realizedPnlUsd);
+                                  const refMs = Math.max(
+                                    nowMs,
+                                    Date.parse(tr.timestamp) || 0
+                                  );
+                                  return (
+                                    <tr
+                                      key={tr.id}
+                                      className="transition-colors hover:bg-surface-2/50"
+                                    >
+                                      <td className="whitespace-nowrap px-2.5 py-1.5 text-[11px] text-zinc-400">
+                                        {formatRelativeAge(
+                                          tr.timestamp,
+                                          refMs,
+                                          locale
+                                        )}
+                                      </td>
+                                      <td className="whitespace-nowrap px-2 py-1.5">
+                                        <span
+                                          className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-semibold leading-none ${
+                                            isBuy
+                                              ? "border-up/25 bg-up/10 text-up"
+                                              : "border-down/25 bg-down/10 text-down"
+                                          }`}
+                                        >
+                                          {isBuy
+                                            ? t("MUA", "BUY")
+                                            : t("BÁN", "SELL")}
+                                        </span>
+                                      </td>
+                                      <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
+                                        {formatCompactAmount(qty)}{" "}
+                                        <span className="font-sans text-[10.5px] text-zinc-500">
+                                          {qtySym}
+                                        </span>
+                                      </td>
+                                      <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
+                                        {formatUsdCompact(tr.notionalUsd)}
+                                      </td>
+                                      <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
+                                        {hasRealized ? (
+                                          <span
+                                            className={
+                                              (tr.realizedPnlUsd ?? 0) > 0.005
+                                                ? "text-up"
+                                                : (tr.realizedPnlUsd ?? 0) < -0.005
+                                                  ? "text-down"
+                                                  : "text-zinc-400"
+                                            }
+                                          >
+                                            {formatSignedUsd(tr.realizedPnlUsd ?? 0)}
+                                          </span>
+                                        ) : (
+                                          <span className="text-zinc-500">—</span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  ) : !walletPortfolio ? (
+                    <div className="flex h-full min-h-[112px] items-center justify-center px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-center gap-2.5 text-xs text-zinc-400">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Wallet
+                            className="h-3.5 w-3.5 text-zinc-500"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {t(
+                              "Chưa kết nối ví Solana",
+                              "Solana wallet not connected"
+                            )}
+                          </span>
+                        </span>
+                        {onOpenWalletConnect && (
+                          <button
+                            type="button"
+                            onClick={onOpenWalletConnect}
+                            className="nodrag nopan rounded-[var(--radius-control)] border border-border bg-surface-2 px-2.5 py-1 text-[11.5px] font-medium text-zinc-100 transition-colors hover:border-border-focus hover:bg-surface-3 hover:text-accent"
+                          >
+                            {t("Kết nối ví", "Connect Wallet")}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : livePositionData.rows.length === 0 &&
+                    livePositionData.pairTrades.length === 0 ? (
+                    <div className="flex h-full min-h-[112px] items-center justify-center px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-center text-xs text-zinc-400">
+                        <span>
+                          {t(
+                            `Chưa có vị thế ${baseSymbol} · Mua hoặc bán ở bảng Hoán đổi bên phải`,
+                            `No open ${baseSymbol} position · Trade via the Swap panel on the right`
+                          )}
+                        </span>
+                        {onOpenPortfolioTab && (
+                          <button
+                            type="button"
+                            onClick={onOpenPortfolioTab}
+                            className="nodrag nopan inline-flex items-center gap-1 whitespace-nowrap font-medium text-accent/90 transition-colors hover:text-accent"
+                          >
+                            <span>{t("Mở Danh mục", "Open Portfolio")}</span>
+                            <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col">
+                      {livePositionData.rows.length > 0 && (
+                        <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
+                          <thead className="sticky top-0 z-10 bg-surface-2 font-sans text-[11px] text-zinc-400">
+                            <tr className="border-b border-border">
+                              <th
+                                scope="col"
+                                className="px-2.5 py-1.5 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                              >
+                                {t("Tài sản", "Asset")}
+                              </th>
+                              <th
+                                scope="col"
+                                className="px-2 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                              >
+                                {t("Số lượng", "Qty")}
+                              </th>
+                              <th
+                                scope="col"
+                                className="px-2 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                              >
+                                {t("Giá trị", "Value")}
+                              </th>
+                              <th
+                                scope="col"
+                                className="px-2 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                              >
+                                {t("% Ví", "% Wallet")}
+                              </th>
+                              <th
+                                scope="col"
+                                className="px-2.5 py-1.5 text-right text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                              >
+                                {t("Liên kết", "Links")}
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border/60">
+                            {livePositionData.rows.map((row) => (
+                              <tr
+                                key={row.id}
+                                className="transition-colors hover:bg-surface-2/60"
+                              >
+                                <td className="whitespace-nowrap px-2.5 py-1.5 font-sans">
+                                  <div className="flex items-center gap-2">
+                                    <CoinIcon
+                                      symbol={row.symbol}
+                                      mint={row.mint}
+                                      imageUrl={row.logoUrl}
+                                      size={18}
+                                    />
+                                    <span className="font-medium text-zinc-100">
+                                      {row.symbol}
+                                    </span>
+                                    {row.tag && (
+                                      <span
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none ${
+                                          row.isDebt
+                                            ? "border-down/25 bg-down/10 text-down"
+                                            : "border-border bg-surface-2 text-zinc-300"
+                                        }`}
+                                      >
+                                        {row.tag}
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
+                                  {row.amount !== null
+                                    ? formatCompactAmount(row.amount)
+                                    : "—"}
+                                </td>
+                                <td
+                                  className={`whitespace-nowrap px-2 py-1.5 text-right ${
+                                    row.isDebt ? "text-down" : "text-zinc-100"
+                                  }`}
+                                >
+                                  {formatUsdCompact(row.valueUsd)}
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-300">
+                                  {row.sharePct !== null
+                                    ? `${row.sharePct.toFixed(1)}%`
+                                    : "—"}
+                                </td>
+                                <td className="whitespace-nowrap px-2.5 py-1.5 text-right font-sans">
+                                  <div className="inline-flex items-center justify-end gap-2">
+                                    {row.solscanUrl && (
+                                      <a
+                                        href={row.solscanUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="nodrag nopan inline-flex items-center gap-1 text-[11px] text-zinc-400 transition-colors hover:text-zinc-100"
+                                      >
+                                        <span>Solscan</span>
+                                        <ExternalLink
+                                          className="h-3 w-3"
+                                          aria-hidden="true"
+                                        />
+                                      </a>
+                                    )}
+                                    {onOpenPortfolioTab && (
+                                      <button
+                                        type="button"
+                                        onClick={onOpenPortfolioTab}
+                                        className="nodrag nopan inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 transition-colors hover:text-accent"
+                                      >
+                                        <span>{t("Danh mục", "Portfolio")}</span>
+                                        <ArrowRight
+                                          className="h-3 w-3"
+                                          aria-hidden="true"
+                                        />
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+
+                      {livePositionData.pairTrades.length > 0 && (
+                        <div className="border-t border-border/70">
+                          <div className="flex h-7 items-center justify-between bg-surface-0/50 px-2.5 text-[11px] font-medium text-zinc-400">
+                            <span>
+                              {t(
+                                `Lịch sử cặp này (${livePositionData.pairTrades.length})`,
+                                `Pair Orders (${livePositionData.pairTrades.length})`
+                              )}
+                            </span>
+                            <span className="font-mono text-[10.5px] text-zinc-500">
+                              {shortenAddress(walletPortfolio.address)}
+                            </span>
+                          </div>
+                          <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
+                            <thead className="border-y border-border/60 bg-surface-1 font-sans text-[10.5px] uppercase tracking-wider text-zinc-500">
+                              <tr>
+                                <th scope="col" className="px-2.5 py-1 font-medium">
+                                  {t("Thời gian", "Time")}
+                                </th>
+                                <th scope="col" className="px-2 py-1 font-medium">
+                                  {t("Loại", "Side")}
+                                </th>
+                                <th
+                                  scope="col"
+                                  className="px-2 py-1 text-right font-medium"
+                                >
+                                  {t("Số lượng", "Qty")}
+                                </th>
+                                <th
+                                  scope="col"
+                                  className="px-2 py-1 text-right font-medium"
+                                >
+                                  {t("Giá trị", "Value")}
+                                </th>
+                                <th
+                                  scope="col"
+                                  className="px-2.5 py-1 text-right font-medium"
+                                >
+                                  Solscan
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-border/50">
+                              {livePositionData.pairTrades.map((tr) => {
+                                const isBuy = tr.side === "buy";
+                                const qty = isBuy ? tr.outAmountUi : tr.inAmountUi;
+                                const qtySym = isBuy ? tr.outSymbol : tr.inSymbol;
+                                const refMs = Math.max(
+                                  nowMs,
+                                  Date.parse(tr.timestamp) || 0
+                                );
+                                return (
+                                  <tr
+                                    key={tr.id}
+                                    className="transition-colors hover:bg-surface-2/50"
+                                  >
+                                    <td className="whitespace-nowrap px-2.5 py-1.5 text-[11px] text-zinc-400">
+                                      {formatRelativeAge(
+                                        tr.timestamp,
+                                        refMs,
+                                        locale
+                                      )}
+                                    </td>
+                                    <td className="whitespace-nowrap px-2 py-1.5">
+                                      <span
+                                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-semibold leading-none ${
+                                          isBuy
+                                            ? "border-up/25 bg-up/10 text-up"
+                                            : "border-down/25 bg-down/10 text-down"
+                                        }`}
+                                      >
+                                        {isBuy
+                                          ? t("MUA", "BUY")
+                                          : t("BÁN", "SELL")}
+                                      </span>
+                                    </td>
+                                    <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
+                                      {formatCompactAmount(qty)}{" "}
+                                      <span className="font-sans text-[10.5px] text-zinc-500">
+                                        {qtySym}
+                                      </span>
+                                    </td>
+                                    <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
+                                      {formatUsdCompact(tr.notionalUsd)}
+                                    </td>
+                                    <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
+                                      {tr.signature ? (
+                                        <a
+                                          href={`https://solscan.io/tx/${tr.signature}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="nodrag nopan inline-flex items-center gap-1 text-[11px] text-zinc-400 transition-colors hover:text-accent"
+                                        >
+                                          <span>{shortenAddress(tr.signature)}</span>
+                                          <ExternalLink
+                                            className="h-3 w-3"
+                                            aria-hidden="true"
+                                          />
+                                        </a>
+                                      ) : (
+                                        <span className="text-zinc-500">—</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: TRANSACTIONS */}
             {activeTab === "transactions" && (
               <div className="flex h-full flex-col overflow-hidden">
+                {scopedTrades.length > 0 && (
+                  <div className="flex h-7 shrink-0 items-center justify-between gap-2.5 border-b border-border/70 bg-surface-0/40 px-2.5 font-mono text-[11px] tabular-nums">
+                    <span className="truncate text-up">
+                      {t("Mua", "Buy")} {orderflowStats.buyPct}% ·{" "}
+                      {formatUsdCompact(orderflowStats.buyVolUsd)}{" "}
+                      <span className="text-up/75">
+                        ({orderflowStats.buyCount})
+                      </span>
+                    </span>
+                    <div
+                      aria-hidden="true"
+                      className="flex h-1.5 max-w-[220px] flex-1 overflow-hidden rounded-full bg-surface-3"
+                    >
+                      <div
+                        className="h-full bg-up transition-[width] duration-300"
+                        style={{ width: `${orderflowStats.buyPct}%` }}
+                      />
+                      <div
+                        className="h-full bg-down transition-[width] duration-300"
+                        style={{ width: `${100 - orderflowStats.buyPct}%` }}
+                      />
+                    </div>
+                    <span className="truncate text-right text-down">
+                      {t("Bán", "Sell")} {100 - orderflowStats.buyPct}% ·{" "}
+                      {formatUsdCompact(orderflowStats.sellVolUsd)}{" "}
+                      <span className="text-down/75">
+                        ({orderflowStats.sellCount})
+                      </span>
+                    </span>
+                  </div>
+                )}
                 <div className="daneon-scroll min-h-0 flex-1 overflow-auto">
               {visibleTrades.length === 0 ? (
                 <div className="flex h-full items-center justify-center p-3">
@@ -971,7 +2468,328 @@ export function TerminalBottomTabs({
           </div>
         )}
 
-        {/* TAB 2: TOP HOLDERS */}
+        {/* TAB 3: SECURITY (PRE-TRADE ON-CHAIN SOLANA AUDIT) */}
+        {activeTab === "security" && (
+          <div className="flex h-full flex-col overflow-hidden">
+            <div className="daneon-scroll min-h-0 flex-1 overflow-auto p-2">
+              {!baseMint ? (
+                <div className="flex h-full items-center justify-center text-xs text-zinc-400">
+                  {t("Chưa có địa chỉ mint Solana.", "No Solana mint address available.")}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {/* Top Identity & Verdict Strip */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-1.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <CoinIcon
+                        symbol={baseSymbol}
+                        mint={baseMint}
+                        imageUrl={baseLogoUrl}
+                        size={18}
+                      />
+                      <span className="text-xs font-semibold text-zinc-100">
+                        {baseSymbol}
+                      </span>
+                      {securityMetrics.verdictTier === "safe" && (
+                        <span className="inline-flex items-center rounded border border-up/30 bg-up/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-up">
+                          {t("An toàn", "Safe")}
+                        </span>
+                      )}
+                      {securityMetrics.verdictTier === "caution" && (
+                        <span className="inline-flex items-center rounded border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-amber-300">
+                          {t("Cảnh báo", "Caution")}
+                        </span>
+                      )}
+                      {securityMetrics.verdictTier === "danger" && (
+                        <span className="inline-flex items-center rounded border border-down/30 bg-down/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-down">
+                          {t("Rủi ro cao", "High Risk")}
+                        </span>
+                      )}
+                      {securityMetrics.verdictTier === "pending" &&
+                        scopedIntelLoading && (
+                          <span className="inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] leading-none text-zinc-400">
+                            <Loader2
+                              className="h-2.5 w-2.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                            <span>{t("Đang kiểm tra…", "Auditing…")}</span>
+                          </span>
+                        )}
+                      {scopedIntelError && !scopedIntel && (
+                        <button
+                          type="button"
+                          onClick={handleRefreshIntel}
+                          className="nodrag nopan inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10.5px] text-amber-300 transition-colors hover:border-border-focus"
+                        >
+                          <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+                          <span>{t("Thử lại", "Retry")}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMint()}
+                        title={baseMint}
+                        className="nodrag nopan inline-flex items-center gap-1 rounded border border-border bg-surface-0 px-1.5 py-0.5 text-zinc-300 transition-colors hover:border-border-focus hover:text-zinc-100"
+                      >
+                        <span>{shortenAddress(baseMint)}</span>
+                        {copiedMint ? (
+                          <Check
+                            className="h-3 w-3 text-up"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Copy
+                            className="h-3 w-3 text-zinc-500"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                      <a
+                        href={`https://solscan.io/token/${baseMint}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="nodrag nopan inline-flex items-center gap-1 font-sans text-[11px] font-medium text-zinc-400 transition-colors hover:text-accent"
+                      >
+                        <span>Solscan</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  </div>
+
+                  {/* Compact 3x2 On-Chain Audit Metric Grid */}
+                  <div className="grid grid-cols-2 gap-1.5 @[560px]:grid-cols-3">
+                    {/* 1. Mint Authority */}
+                    <div className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/60 px-2.5 py-1.5">
+                      <span className="text-[10.5px] uppercase tracking-wider text-zinc-500">
+                        Mint Authority
+                      </span>
+                      <div className="flex items-baseline justify-between gap-1.5">
+                        <span
+                          className={`text-xs font-medium ${
+                            securityMetrics.mintAuthActive === false
+                              ? "text-up"
+                              : securityMetrics.mintAuthActive === true
+                                ? securityMetrics.mintAlertLevel === "danger"
+                                  ? "text-down"
+                                  : "text-amber-300"
+                                : "text-zinc-400"
+                          }`}
+                        >
+                          {securityMetrics.mintAuthActive === false
+                            ? t("Đã thu hồi", "Revoked")
+                            : securityMetrics.mintAuthActive === true
+                              ? t("Đang bật", "Active")
+                              : "—"}
+                        </span>
+                        {securityMetrics.mintAuthActive === true &&
+                          securityMetrics.mintAuthAddr && (
+                            <span className="truncate font-mono text-[10px] text-zinc-500">
+                              {shortenAddress(securityMetrics.mintAuthAddr)}
+                            </span>
+                          )}
+                      </div>
+                    </div>
+
+                    {/* 2. Freeze Authority */}
+                    <div className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/60 px-2.5 py-1.5">
+                      <span className="text-[10.5px] uppercase tracking-wider text-zinc-500">
+                        Freeze Authority
+                      </span>
+                      <div className="flex items-baseline justify-between gap-1.5">
+                        <span
+                          className={`text-xs font-medium ${
+                            securityMetrics.freezeAuthActive === false
+                              ? "text-up"
+                              : securityMetrics.freezeAuthActive === true
+                                ? "text-down"
+                                : "text-zinc-400"
+                          }`}
+                        >
+                          {securityMetrics.freezeAuthActive === false
+                            ? t("Đã tắt", "Disabled")
+                            : securityMetrics.freezeAuthActive === true
+                              ? t("Đang bật", "Active")
+                              : "—"}
+                        </span>
+                        {securityMetrics.freezeAuthActive === true &&
+                          securityMetrics.freezeAuthAddr && (
+                            <span className="truncate font-mono text-[10px] text-zinc-500">
+                              {shortenAddress(securityMetrics.freezeAuthAddr)}
+                            </span>
+                          )}
+                      </div>
+                    </div>
+
+                    {/* 3. Token Standard & Extensions */}
+                    <div className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/60 px-2.5 py-1.5">
+                      <span className="text-[10.5px] uppercase tracking-wider text-zinc-500">
+                        {t("Chuẩn Token", "Token Standard")}
+                      </span>
+                      <div className="flex min-w-0 flex-col">
+                        <span
+                          className={`text-xs font-medium ${
+                            securityMetrics.tokenProgram === "token-2022" &&
+                            securityMetrics.riskyExtensions.length > 0
+                              ? "text-amber-300"
+                              : securityMetrics.tokenProgram
+                                ? "text-zinc-200"
+                                : "text-zinc-400"
+                          }`}
+                        >
+                          {securityMetrics.tokenProgram === "token-2022"
+                            ? "Token-2022"
+                            : securityMetrics.tokenProgram === "spl-token"
+                              ? "SPL Token"
+                              : "—"}
+                        </span>
+                        {securityMetrics.tokenProgram && (
+                          <span
+                            title={
+                              securityMetrics.riskyExtensions.length > 0
+                                ? securityMetrics.riskyExtensions.join(", ")
+                                : undefined
+                            }
+                            className={`truncate text-[10.5px] ${
+                              securityMetrics.riskyExtensions.length > 0
+                                ? "text-amber-300/90"
+                                : "text-zinc-500"
+                            }`}
+                          >
+                            {securityMetrics.riskyExtensions.length > 0
+                              ? securityMetrics.riskyExtensions.join(" · ")
+                              : t("Không extension rủi ro", "No risky extensions")}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 4. Top 10 Holders */}
+                    <div className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/60 px-2.5 py-1.5">
+                      <span className="text-[10.5px] uppercase tracking-wider text-zinc-500">
+                        {t("Top 10 nắm giữ", "Top 10 Holders")}
+                      </span>
+                      <div className="flex items-baseline justify-between gap-1.5">
+                        <span
+                          className={`font-mono text-xs font-semibold tabular-nums ${
+                            securityMetrics.top10Pct === null
+                              ? "text-zinc-400"
+                              : securityMetrics.isNativeSol
+                                ? "text-zinc-200"
+                                : securityMetrics.top10Pct >= 55
+                                  ? "text-down"
+                                  : securityMetrics.top10Pct >= 35
+                                    ? "text-amber-300"
+                                    : "text-up"
+                          }`}
+                        >
+                          {securityMetrics.top10Pct !== null
+                            ? `${securityMetrics.top10Pct.toFixed(1)}%`
+                            : "—"}
+                        </span>
+                        {securityMetrics.isNativeSol && (
+                          <span className="truncate text-[10px] text-zinc-500">
+                            {t("Kho wSOL", "wSOL vaults")}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 5. Liquidity / FDV */}
+                    <div className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/60 px-2.5 py-1.5">
+                      <span className="text-[10.5px] uppercase tracking-wider text-zinc-500">
+                        {t("Thanh khoản / FDV", "Liquidity / FDV")}
+                      </span>
+                      <div className="flex min-w-0 items-baseline justify-between gap-1.5 font-mono tabular-nums">
+                        <span className="truncate text-xs font-medium text-zinc-100">
+                          {securityMetrics.reserveUsd !== null
+                            ? formatUsdCompact(securityMetrics.reserveUsd)
+                            : "—"}{" "}
+                          <span className="text-zinc-500">/</span>{" "}
+                          {securityMetrics.fdvUsd !== null &&
+                          securityMetrics.fdvUsd > 0
+                            ? formatUsdCompact(securityMetrics.fdvUsd)
+                            : "—"}
+                        </span>
+                        {securityMetrics.volToLiq !== null && (
+                          <span className="shrink-0 text-[10px] text-zinc-500">
+                            V/L {securityMetrics.volToLiq.toFixed(1)}x
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 6. Pool Fee / Jupiter Slippage */}
+                    <div className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/60 px-2.5 py-1.5">
+                      <span className="text-[10.5px] uppercase tracking-wider text-zinc-500">
+                        {securityMetrics.jupiterImpactPct !== null
+                          ? t("Trượt giá Jupiter", "Jupiter Slippage")
+                          : t("Phí Pool & DEX", "Pool Fee & DEX")}
+                      </span>
+                      <div className="flex min-w-0 flex-col">
+                        <span className="truncate font-mono text-xs font-medium tabular-nums text-zinc-200">
+                          {securityMetrics.jupiterImpactPct !== null
+                            ? `Jupiter ${securityMetrics.jupiterImpactPct.toFixed(2)}%`
+                            : `${
+                                securityMetrics.feeTierBps > 0
+                                  ? `${(securityMetrics.feeTierBps / 100).toFixed(2)}%`
+                                  : "—"
+                              } · ${securityMetrics.dexName}`}
+                        </span>
+                        {(securityMetrics.anomalousTradesCount > 0 ||
+                          securityMetrics.gtVerified) && (
+                          <span
+                            className={`truncate text-[10px] ${
+                              securityMetrics.anomalousTradesCount > 0
+                                ? "text-amber-300"
+                                : "text-zinc-500"
+                            }`}
+                          >
+                            {securityMetrics.anomalousTradesCount > 0
+                              ? t(
+                                  `${securityMetrics.anomalousTradesCount} GD bất thường gần đây`,
+                                  `${securityMetrics.anomalousTradesCount} anomalous swaps`
+                                )
+                              : "GeckoTerminal Verified"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* At most 2 concise actionable alerts */}
+                  {securityMetrics.alerts.length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      {securityMetrics.alerts.map((alert, idx) => (
+                        <div
+                          key={`${alert.level}_${idx}`}
+                          title={alert.detail}
+                          className={`flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] ${
+                            alert.level === "danger"
+                              ? "border-down/25 bg-down/[0.06] text-down"
+                              : "border-amber-400/20 bg-amber-500/[0.06] text-amber-300"
+                          }`}
+                        >
+                          <AlertTriangle
+                            className="h-3 w-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="truncate font-medium">
+                            {alert.title}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: TOP HOLDERS */}
         {activeTab === "holders" && (
           <div className="flex h-full flex-col overflow-hidden">
             <div className="daneon-scroll min-h-0 flex-1 overflow-auto">
@@ -1108,7 +2926,7 @@ export function TerminalBottomTabs({
           </div>
         )}
 
-        {/* TAB 3: POOLS & MARKETS */}
+        {/* TAB 5: POOLS & MARKETS */}
         {activeTab === "pools" && (
           <div className="@container/pools flex h-full flex-col overflow-hidden">
             <div
@@ -1188,6 +3006,13 @@ export function TerminalBottomTabs({
                         align="right"
                       />
                       <SortableTh
+                        label="APR 24h"
+                        active={poolSort.key === "apr24h"}
+                        direction={poolSort.dir}
+                        onSort={() => togglePoolSort("apr24h")}
+                        align="right"
+                      />
+                      <SortableTh
                         label="TVL"
                         active={poolSort.key === "reserveUsd"}
                         direction={poolSort.dir}
@@ -1200,7 +3025,7 @@ export function TerminalBottomTabs({
                         direction={poolSort.dir}
                         onSort={() => togglePoolSort("txns24h")}
                         align="right"
-                        className="hidden @[860px]/pools:table-cell"
+                        className="hidden @[920px]/pools:table-cell"
                       />
                       <th
                         scope="col"
@@ -1213,6 +3038,7 @@ export function TerminalBottomTabs({
                   <tbody className="divide-y divide-border/60">
                     {visiblePools.map((p) => {
                       const isActive = p.address === poolAddress;
+                      const estApr24hPct = computePoolEstApr24hPct(p);
                       return (
                         <tr
                           key={p.address}
@@ -1247,10 +3073,21 @@ export function TerminalBottomTabs({
                           <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
                             {formatUsdCompact(p.volume24hUsd)}
                           </td>
+                          <td
+                            className={`whitespace-nowrap px-2 py-1.5 text-right ${
+                              estApr24hPct !== null && estApr24hPct >= 20
+                                ? "text-up"
+                                : estApr24hPct !== null
+                                  ? "text-zinc-200"
+                                  : "text-zinc-500"
+                            }`}
+                          >
+                            {formatEstApr24h(estApr24hPct)}
+                          </td>
                           <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
                             {formatUsdCompact(p.reserveUsd)}
                           </td>
-                          <td className="hidden whitespace-nowrap px-2 py-1.5 text-right text-zinc-400 @[860px]/pools:table-cell">
+                          <td className="hidden whitespace-nowrap px-2 py-1.5 text-right text-zinc-400 @[920px]/pools:table-cell">
                             {p.txns24h.toLocaleString("en-US")}
                           </td>
                           <td className="whitespace-nowrap px-2 py-1.5 text-right font-sans">
