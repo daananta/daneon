@@ -490,6 +490,19 @@ export function isQuickVerdictPrompt(
   ) {
     return false;
   }
+  const hasConditionalTpAndSl =
+    !hasLeverageOrBorrowCue(prompt, params) &&
+    !hasLiquidStakingCue(prompt, params) &&
+    !isDcaLadderPrompt(prompt) &&
+    !isPureUnleveragedClmmLp(prompt, params) &&
+    /(?:chốt\s*lời|take[\s-]*profit|\btp\b)/i.test(prompt) &&
+    /(?:cắt\s*lỗ|stop[\s-]*loss|\bsl\b)/i.test(prompt) &&
+    /(?:\b(?:mua|buy|vào|enter|long|spot)\b|\$\s*[\d,]+)/i.test(prompt);
+
+  if (hasConditionalTpAndSl) {
+    return true;
+  }
+
   return /(?:vào\s+\$?\s*[\d,]+|vào\s+(?:lệnh|con\s+này|kèo\s+này)|an\s+toàn\s*(?:không|ko|chưa|k\b|\?)|kiểm\s*tra\s+(?:độ\s+)?an\s+toàn|ổn\s*(?:không|ko|chưa|\?)|có\s+nên\s+(?:vào|mua|xuống\s+tiền)|rủi\s+ro\s*(?:không|ko|cao\s+không|\?)|lỗ\s+tối\s+đa|phán\s+quyết(?:\s+nhanh)?|\bis\s+(?:it|this|\$?\s*[\d,]+(?:\.\d+)?k?\b[^?.!]{0,24}|\$?[A-Za-z][A-Za-z0-9]{1,10}(?:\s+(?:token|coin))?)\s+safe\b|\bsafe\s+to\s+(?:buy|enter|ape)\b|\bshould\s+i\s+(?:buy|enter)\b|\bmax\s+loss\b|\bverdict\b|\b(?:check|verify|audit)\s+(?:[A-Za-z0-9$]{2,12}\s+)?(?:safety|risk)\b|\bsafety\s+(?:check|verdict|audit)\b|\b(?:token|coin)\s+safety\b)/i.test(
     prompt,
   );

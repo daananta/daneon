@@ -392,6 +392,7 @@ export async function runDataFirstLocalFallback(params: {
             spec: buildQuickVerdictGenUiSpec({
               pool,
               evidence: runner.evidence,
+              prompt,
               capitalUsd,
               stopLossPct:
                 effectiveOverrides.stopLossPct ?? resolvedIntentCtx.params.stopLossPct ?? undefined,
@@ -645,6 +646,7 @@ export async function runDataFirstLocalFallback(params: {
           spec: buildQuickVerdictGenUiSpec({
             pool,
             evidence: runner.evidence,
+            prompt,
             capitalUsd,
             stopLossPct:
               effectiveOverrides.stopLossPct ?? resolvedIntentCtx.params.stopLossPct ?? undefined,

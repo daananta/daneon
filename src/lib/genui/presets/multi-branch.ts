@@ -1,5 +1,5 @@
 import { formatUsdCompact } from "@/lib/format";
-import type { GenUiAppSpec } from "@/lib/genui-engine";
+import type { GenUiAppSpec, GenUiExecutionEdgeSpec } from "@/lib/genui-engine";
 import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
 import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
 import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
@@ -481,6 +481,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
         id: "step_swap_spot",
         protocol: "jupiter",
         action: "swap",
+        branchGroup: "spot",
+        fundingSource: "wallet",
         title: isVi ? `Mua Spot ${sym}` : `Buy Spot ${sym}`,
         subtitle: isVi ? `Đổi USDC → ${sym} qua Jupiter` : `Swap USDC → ${sym} via Jupiter`,
         inputSymbol: "USDC",
@@ -492,6 +494,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
         id: "step_swap_lp_prep",
         protocol: "jupiter",
         action: "swap",
+        branchGroup: "lp",
+        fundingSource: "lp-prep",
         title: isVi ? `Đổi USDC → ${sym} (LP)` : `Swap USDC → ${sym} (LP)`,
         subtitle: isVi
           ? `Đổi ${quoteSym} → ${sym} qua Jupiter`
@@ -506,6 +510,10 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
         id: "step_open_lp",
         protocol: lpProtocol,
         action: "lp",
+        branchGroup: "lp",
+        dependsOnStepId: "step_swap_lp_prep",
+        dependsOnStepIds: ["step_swap_lp_prep"],
+        fundingSource: "wallet",
         title: isVi
           ? `Nạp LP ${sym}/${quoteSym}`
           : `Deposit ${sym}/${quoteSym} LP`,
@@ -513,6 +521,7 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
           ? `Nạp cặp ${sym}/${quoteSym} trên ${lpDexName}`
           : `Add ${sym}/${quoteSym} LP on ${lpDexName}`,
         inputSymbol: sym,
+        secondaryInputSymbol: quoteSym,
         outputSymbol: `${sym}/${quoteSym}`,
         amountFormula: "lpCapUsd",
         rangeLowFormula: rangeFormulaLow,
@@ -525,6 +534,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
               id: "step_swap_paxg",
               protocol: "jupiter" as const,
               action: "swap" as const,
+              branchGroup: "paxg",
+              fundingSource: "wallet" as const,
               title: isVi ? "Mua PAXG" : "Buy PAXG",
               subtitle: isVi ? "Đổi USDC → PAXG qua Jupiter" : "Swap USDC → PAXG via Jupiter",
               inputSymbol: "USDC",
@@ -538,6 +549,8 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
               id: "step_hold_reserve",
               protocol: "reserve" as const,
               action: "hold" as const,
+              branchGroup: "reserve",
+              fundingSource: "wallet" as const,
               title: isVi ? "Giữ USDC dự phòng" : "Hold USDC Reserve",
               subtitle: isVi ? "Giữ phần vốn dự phòng bằng USDC" : "Keep reserve capital in USDC",
               inputSymbol: "USDC",
@@ -546,6 +559,43 @@ export function buildMultiBranchAllocationFallbackSpec(options: {
               conditionFormula: "reserveCapUsd > 1",
             },
           ]),
+    ],
+    executionEdges: [
+      {
+        id: "edge_wallet_spot",
+        from: "wallet_root",
+        to: "step_swap_spot",
+        kind: "split",
+        label: "USDC",
+        amountFormula: "spotCapUsd",
+        sharePctFormula: "pct(spotCapUsd, max(capitalUsd, 1))",
+      },
+      {
+        id: "edge_wallet_lp",
+        from: "wallet_root",
+        to: "step_swap_lp_prep",
+        kind: "split",
+        label: "USDC",
+        amountFormula: "lpCapUsd",
+        sharePctFormula: "pct(lpCapUsd, max(capitalUsd, 1))",
+      },
+      {
+        id: "edge_lp_prep_open",
+        from: "step_swap_lp_prep",
+        to: "step_open_lp",
+        kind: "handoff",
+        label: `${sym}+${quoteSym}`,
+        amountFormula: "lpCapUsd",
+      },
+      {
+        id: hasPaxgBranch ? "edge_wallet_paxg" : "edge_wallet_reserve",
+        from: "wallet_root",
+        to: hasPaxgBranch ? "step_swap_paxg" : "step_hold_reserve",
+        kind: "split",
+        label: "USDC",
+        amountFormula: "reserveCapUsd",
+        sharePctFormula: "pct(reserveCapUsd, max(capitalUsd, 1))",
+      },
     ],
   };
 
@@ -1455,6 +1505,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             id: "step_buy_stake_sol",
             protocol: "jupiter" as const,
             action: "swap" as const,
+            branchGroup: "stake",
             title: isVi
               ? `Mua ${stakeBaseSym} (cho ${stakeProtocolName})`
               : `Buy ${stakeBaseSym} (for ${stakeProtocolName})`,
@@ -1476,6 +1527,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             id: "step_stake_lst",
             protocol: isJitoNativeStake ? ("jito" as const) : ("jupiter" as const),
             action: isJitoNativeStake ? ("stake" as const) : ("swap" as const),
+            branchGroup: "stake",
             title: isJitoNativeStake
               ? isVi
                 ? `Stake ${stakeBaseSym} → ${stakeLstSym} trên ${stakeProtocolName}`
@@ -1496,6 +1548,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             tokenAmountFormula: "safeDiv(stakeCapUsd, max(spotPrice, 0.0001))",
             tokenAmountUnit: stakeBaseSym,
             dependsOnStepId: "step_buy_stake_sol",
+            dependsOnStepIds: ["step_buy_stake_sol"],
             fundingSource: "prior-step" as const,
             conditionFormula: "stakeCapUsd >= 1",
             inputMint: SOL_MINT,
@@ -1509,6 +1562,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             id: "step_swap_lp_prep",
             protocol: "jupiter" as const,
             action: "swap" as const,
+            branchGroup: "lp",
             title: isVi
               ? `Đổi ${lpQuoteSym} → ${lpBaseSym} (LP)`
               : `Swap ${lpQuoteSym} → ${lpBaseSym} (LP)`,
@@ -1529,6 +1583,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             id: "step_open_lp",
             protocol: lpProtocol,
             action: "lp" as const,
+            branchGroup: "lp",
             title: isVi
               ? `Nạp LP ${lpBaseSym}/${lpQuoteSym}`
               : `Deposit ${lpBaseSym}/${lpQuoteSym} LP`,
@@ -1542,6 +1597,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             rangeLowFormula: rangeFormulaLow,
             rangeHighFormula: rangeFormulaHigh,
             dependsOnStepId: "step_swap_lp_prep",
+            dependsOnStepIds: ["step_swap_lp_prep"],
             fundingSource: "wallet" as const,
             conditionFormula: "lpCapUsd >= 1",
             ...(lpPool?.baseMint
@@ -1558,6 +1614,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             id: "step_swap_spot",
             protocol: "jupiter" as const,
             action: "swap" as const,
+            branchGroup: "spot",
             title: isVi ? `Mua Spot ${spotSym}` : `Buy Spot ${spotSym}`,
             subtitle: isVi
               ? hasSlTp
@@ -1582,6 +1639,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             id: "step_swap_paxg",
             protocol: "jupiter" as const,
             action: "swap" as const,
+            branchGroup: "paxg",
             title: isVi ? "Mua PAXG" : "Buy PAXG",
             subtitle: isVi
               ? "Đổi USDC → PAXG qua Jupiter"
@@ -1600,6 +1658,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
             id: "step_kamino_supply",
             protocol: "kamino" as const,
             action: "supply" as const,
+            branchGroup: "kamino-supply",
             title: isVi ? "Gửi USDC vào Kamino" : "Supply USDC on Kamino",
             subtitle: isVi
               ? "Gửi USDC kiếm lãi trên Kamino Lend (không vay, không thanh lý)"
@@ -1617,6 +1676,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
               id: "step_swap_paxg",
               protocol: "jupiter" as const,
               action: "swap" as const,
+              branchGroup: "paxg",
               title: isVi ? "Mua PAXG" : "Buy PAXG",
               subtitle: isVi
                 ? "Đổi USDC → PAXG qua Jupiter"
@@ -1633,6 +1693,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
               id: "step_hold_reserve",
               protocol: "reserve" as const,
               action: "hold" as const,
+              branchGroup: "reserve",
               title: isVi ? "Giữ USDC dự phòng" : "Hold USDC Reserve",
               subtitle: isVi
                 ? "Giữ phần vốn dự phòng bằng USDC"
@@ -1642,6 +1703,112 @@ export function buildUnleveragedMultiBranchFallbackSpec(
               amountFormula: "usdcCapUsd",
               fundingSource: "wallet" as const,
               conditionFormula: "usdcCapUsd >= 1",
+            },
+          ]),
+  ];
+
+  const executionEdges: GenUiExecutionEdgeSpec[] = [
+    ...(hasStakeLeg
+      ? [
+          {
+            id: "edge_wallet_stake",
+            from: "wallet_root",
+            to: "step_buy_stake_sol",
+            kind: "split" as const,
+            label: "USDC",
+            amountFormula: "stakeCapUsd",
+            sharePctFormula: "pct(stakeCapUsd, max(capitalUsd, 1))",
+          },
+          {
+            id: "edge_stake_buy_lst",
+            from: "step_buy_stake_sol",
+            to: "step_stake_lst",
+            kind: "handoff" as const,
+            label: stakeBaseSym,
+            amountFormula: "stakeCapUsd",
+          },
+        ]
+      : []),
+    ...(hasLpLeg
+      ? [
+          {
+            id: "edge_wallet_lp",
+            from: "wallet_root",
+            to: "step_swap_lp_prep",
+            kind: "split" as const,
+            label: lpQuoteSym,
+            amountFormula: "lpCapUsd",
+            sharePctFormula: "pct(lpCapUsd, max(capitalUsd, 1))",
+          },
+          {
+            id: "edge_lp_prep_open",
+            from: "step_swap_lp_prep",
+            to: "step_open_lp",
+            kind: "handoff" as const,
+            label: `${lpBaseSym}+${lpQuoteSym}`,
+            amountFormula: "lpCapUsd",
+          },
+        ]
+      : []),
+    ...(!hasStakeLeg
+      ? [
+          {
+            id: "edge_wallet_spot",
+            from: "wallet_root",
+            to: "step_swap_spot",
+            kind: "split" as const,
+            label: "USDC",
+            amountFormula: "spotLegCapUsd",
+            sharePctFormula: "pct(spotLegCapUsd, max(capitalUsd, 1))",
+          },
+        ]
+      : []),
+    ...(!hasLpLeg && hasPaxgLeg
+      ? [
+          {
+            id: "edge_wallet_paxg",
+            from: "wallet_root",
+            to: "step_swap_paxg",
+            kind: "split" as const,
+            label: "USDC",
+            amountFormula: "paxgCapUsd",
+            sharePctFormula: "pct(paxgCapUsd, max(capitalUsd, 1))",
+          },
+        ]
+      : []),
+    ...(hasKaminoSupply
+      ? [
+          {
+            id: "edge_wallet_kamino_supply",
+            from: "wallet_root",
+            to: "step_kamino_supply",
+            kind: "split" as const,
+            label: "USDC",
+            amountFormula: "usdcCapUsd",
+            sharePctFormula: "pct(usdcCapUsd, max(capitalUsd, 1))",
+          },
+        ]
+      : hasLpLeg && hasPaxgLeg
+        ? [
+            {
+              id: "edge_wallet_paxg",
+              from: "wallet_root",
+              to: "step_swap_paxg",
+              kind: "split" as const,
+              label: "USDC",
+              amountFormula: "usdcCapUsd",
+              sharePctFormula: "pct(usdcCapUsd, max(capitalUsd, 1))",
+            },
+          ]
+        : [
+            {
+              id: "edge_wallet_reserve",
+              from: "wallet_root",
+              to: "step_hold_reserve",
+              kind: "split" as const,
+              label: "USDC",
+              amountFormula: "usdcCapUsd",
+              sharePctFormula: "pct(usdcCapUsd, max(capitalUsd, 1))",
             },
           ]),
   ];
@@ -1656,6 +1823,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
     computed,
     widgets,
     executionSteps,
+    ...(executionEdges.length > 0 ? { executionEdges } : {}),
   };
 
   const audited = verifyAndAttachMathAudit(spec, lpPool ?? pool, repaired);

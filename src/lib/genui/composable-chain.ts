@@ -1,6 +1,7 @@
 import {
   type GenUiAppSpec,
   type GenUiComputedVar,
+  type GenUiExecutionEdgeSpec,
   type GenUiExecutionStepProtocol,
   type GenUiExecutionStepSpec,
   type GenUiInputSpec,
@@ -26,6 +27,19 @@ export interface BuildComposableDeFiChainOptions {
   pool: SolanaPool | null;
   isVi: boolean;
   repaired?: boolean;
+  prompt?: string;
+}
+
+const LOOP_ITERATIONS_RE =
+  /(?:lặp(?:\s*lại)?|vòng\s*lặp|loop(?:ing)?|recursive)\s*(?:×|x)?\s*(\d{1,2})\s*(?:vòng|lần|x|×|times?)?|(\d{1,2})\s*(?:vòng\s*lặp|[×x]\s*loops?|loops?)/i;
+
+function detectLoopIterations(promptSource: string): number | undefined {
+  if (!promptSource.trim()) return undefined;
+  const match = LOOP_ITERATIONS_RE.exec(promptSource);
+  if (!match) return undefined;
+  const raw = Number(match[1] ?? match[2]);
+  if (!Number.isFinite(raw)) return undefined;
+  return clamp(Math.round(raw), 2, 6);
 }
 
 export interface ComposableDeFiChainBuildResult {
@@ -1269,7 +1283,17 @@ export function buildComposableDeFiChainSpec(
     ],
   });
 
-  // ── 4. Linked Multi-Protocol Execution Steps (Single Source of Truth) ──
+  // ── 4. Linked Multi-Protocol Execution Steps & 2D DAG Edges (Single Source of Truth) ──
+  const loopPromptSource = [
+    options.prompt ?? "",
+    ...params.protocolSteps.map((s) => s.clauseText),
+  ].join(" ");
+  const detectedLoopIterations = detectLoopIterations(loopPromptSource);
+  const loopIterations =
+    detectedLoopIterations !== undefined && hasBorrow && !isSplitPrincipal
+      ? detectedLoopIterations
+      : undefined;
+
   const executionSteps: GenUiExecutionStepSpec[] = [];
   let prevStepId: string | undefined;
 
@@ -1280,6 +1304,7 @@ export function buildComposableDeFiChainSpec(
       protocol: isJitoNativeStake ? "jito" : "jupiter",
       action: isJitoNativeStake ? "stake" : "swap",
       fundingSource: "wallet",
+      ...(loopIterations ? { loopIterations } : {}),
       title: isJitoNativeStake
         ? isVi
           ? `Stake ${baseSym} qua ${stakeName} nhận ${lstSym}`
@@ -1320,7 +1345,8 @@ export function buildComposableDeFiChainSpec(
       protocol: isKaminoLend ? "kamino" : "reserve",
       action: "borrow",
       fundingSource: hasStake ? "prior-step" : "wallet",
-      ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
+      ...(prevStepId ? { dependsOnStepId: prevStepId, dependsOnStepIds: [prevStepId] } : {}),
+      ...(loopIterations ? { loopIterations } : {}),
       title: isVi
         ? `Thế chấp ${collateralSym} trên ${lendName} vay ${borrowSym}`
         : `Collateralize ${collateralSym} on ${lendName} & Borrow ${borrowSym}`,
@@ -1346,7 +1372,9 @@ export function buildComposableDeFiChainSpec(
       protocol: "jupiter",
       action: "swap",
       fundingSource: hasBorrow ? "borrowed" : "wallet",
-      ...(hasBorrow && prevStepId ? { dependsOnStepId: "step_borrow" } : {}),
+      ...(hasBorrow && prevStepId
+        ? { dependsOnStepId: "step_borrow", dependsOnStepIds: ["step_borrow"] }
+        : {}),
       title: isVi ? `Đổi ${borrowSym} → PAXG` : `Swap ${borrowSym} → PAXG`,
       subtitle: isVi ? "Mua PAXG qua Jupiter" : "Buy PAXG via Jupiter",
       inputSymbol: borrowSym,
@@ -1361,6 +1389,9 @@ export function buildComposableDeFiChainSpec(
     (hasBorrow ||
       hasPaxgShield ||
       params.protocolSteps.some((s) => s.action === "swap" || s.protocol === "jupiter"));
+  const needsLoopSwapStep = Boolean(
+    loopIterations && hasBorrow && !hasLp && !wantsSwapStep,
+  );
 
   let activeSplitRebalanceStepId: string | undefined;
   if (wantsSwapStep) {
@@ -1403,7 +1434,7 @@ export function buildComposableDeFiChainSpec(
           protocol: "jupiter",
           action: "swap",
           fundingSource: "lp-prep",
-          ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
+          ...(prevStepId ? { dependsOnStepId: prevStepId, dependsOnStepIds: [prevStepId] } : {}),
           title: isVi
             ? `Cân bằng ${baseSym} → ${quoteSym} qua Jupiter`
             : `Rebalance ${baseSym} → ${quoteSym} via Jupiter`,
@@ -1422,7 +1453,7 @@ export function buildComposableDeFiChainSpec(
           protocol: "jupiter",
           action: "swap",
           fundingSource: "lp-prep",
-          ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
+          ...(prevStepId ? { dependsOnStepId: prevStepId, dependsOnStepIds: [prevStepId] } : {}),
           title: isVi
             ? `Cân bằng ${quoteSym} → ${baseSym} qua Jupiter`
             : `Rebalance ${quoteSym} → ${baseSym} via Jupiter`,
@@ -1443,7 +1474,8 @@ export function buildComposableDeFiChainSpec(
         protocol: "jupiter",
         action: "swap",
         fundingSource: "lp-prep",
-        ...(prevStepId ? { dependsOnStepId: prevStepId } : {}),
+        ...(prevStepId ? { dependsOnStepId: prevStepId, dependsOnStepIds: [prevStepId] } : {}),
+        ...(loopIterations ? { loopIterations } : {}),
         feedsLpStepId: "step_lp",
         title: isVi
           ? `Đổi ${borrowSym} sang ${baseSym} qua Jupiter`
@@ -1458,6 +1490,28 @@ export function buildComposableDeFiChainSpec(
       });
       prevStepId = "step_swap";
     }
+  } else if (needsLoopSwapStep) {
+    const loopSwapAmountFormula = hasPaxgShield ? "lpBudgetUsd" : "borrowUsd";
+    executionSteps.push({
+      id: "step_swap",
+      protocol: "jupiter",
+      action: "swap",
+      fundingSource: "borrowed",
+      dependsOnStepId: "step_borrow",
+      dependsOnStepIds: ["step_borrow"],
+      loopIterations,
+      title: isVi
+        ? `Đổi ${borrowSym} sang ${baseSym} qua Jupiter`
+        : `Swap ${borrowSym} to ${baseSym} via Jupiter`,
+      subtitle: isVi
+        ? `Hoán đổi ${borrowSym} vay sang ${baseSym} để lặp lại vòng thế chấp`
+        : `Swap borrowed ${borrowSym} back to ${baseSym} for the next loop`,
+      inputSymbol: borrowSym,
+      outputSymbol: baseSym,
+      amountFormula: loopSwapAmountFormula,
+      conditionFormula: `${loopSwapAmountFormula} >= 1`,
+    });
+    prevStepId = "step_swap";
   }
 
   if (hasLp) {
@@ -1469,6 +1523,20 @@ export function buildComposableDeFiChainSpec(
         : hasStake
           ? "step_stake"
           : prevStepId;
+    const lpDependsOnStepIds: string[] = [];
+    if (isSplitPrincipal) {
+      if (hasBorrow) lpDependsOnStepIds.push("step_borrow");
+      if (
+        activeSplitRebalanceStepId &&
+        !lpDependsOnStepIds.includes(activeSplitRebalanceStepId)
+      ) {
+        lpDependsOnStepIds.push(activeSplitRebalanceStepId);
+      }
+    } else if (hasBorrow && wantsSwapStep) {
+      lpDependsOnStepIds.push("step_borrow", "step_swap");
+    } else if (lpDependsOnStepId) {
+      lpDependsOnStepIds.push(lpDependsOnStepId);
+    }
     executionSteps.push({
       id: "step_lp",
       protocol: lpStepProtocol,
@@ -1481,6 +1549,7 @@ export function buildComposableDeFiChainSpec(
             ? "prior-step"
             : "wallet",
       ...(lpDependsOnStepId ? { dependsOnStepId: lpDependsOnStepId } : {}),
+      ...(lpDependsOnStepIds.length > 0 ? { dependsOnStepIds: lpDependsOnStepIds } : {}),
       title: isVi
         ? `Nạp LP ${baseSym}/${quoteSym} trên ${lpDexName}`
         : `Deposit ${baseSym}/${quoteSym} CLMM LP on ${lpDexName}`,
@@ -1506,11 +1575,186 @@ export function buildComposableDeFiChainSpec(
     });
   }
 
+  const executionEdges: GenUiExecutionEdgeSpec[] = [];
+  if (isSplitPrincipal) {
+    executionEdges.push(
+      {
+        id: "edge_wallet_stake",
+        from: "wallet_root",
+        to: "step_stake",
+        kind: "split",
+        label: baseSym,
+        amountFormula: collateralBaseVar,
+        sharePctFormula: "stakeSharePct",
+      },
+      {
+        id: "edge_wallet_rebalance_sell",
+        from: "wallet_root",
+        to: "step_rebalance_sell",
+        kind: "split",
+        label: baseSym,
+        amountFormula: "swapSolToUsdcUsd",
+        sharePctFormula: "pct(swapSolToUsdcUsd, max(initialEquityUsd, 1))",
+      },
+      {
+        id: "edge_wallet_lp_direct",
+        from: "wallet_root",
+        to: "step_lp",
+        kind: "split",
+        label: baseSym,
+        amountFormula: "max(directSolUsd0 - swapSolToUsdcUsd, 0)",
+        sharePctFormula:
+          "pct(max(directSolUsd0 - swapSolToUsdcUsd, 0), max(initialEquityUsd, 1))",
+      },
+      {
+        id: "edge_stake_borrow",
+        from: "step_stake",
+        to: "step_borrow",
+        kind: "handoff",
+        label: lstSym,
+        amountFormula: collateralBaseVar,
+      },
+    );
+    if (hasPaxgShield) {
+      executionEdges.push({
+        id: "edge_borrow_paxg",
+        from: "step_borrow",
+        to: "step_swap_paxg",
+        kind: "split",
+        label: borrowSym,
+        amountFormula: "paxgCapUsd",
+        sharePctFormula: "pct(paxgCapUsd, max(borrowUsd, 1))",
+      });
+    }
+    executionEdges.push(
+      {
+        id: "edge_rebalance_sell_lp",
+        from: "step_rebalance_sell",
+        to: "step_lp",
+        kind: "merge",
+        label: quoteSym,
+        amountFormula: "swapSolToUsdcUsd",
+      },
+      {
+        id: "edge_borrow_rebalance_buy",
+        from: "step_borrow",
+        to: "step_rebalance_buy",
+        kind: "split",
+        label: borrowSym,
+        amountFormula: "swapUsdcToSolUsd",
+        sharePctFormula: "pct(swapUsdcToSolUsd, max(borrowUsd, 1))",
+      },
+      {
+        id: "edge_rebalance_buy_lp",
+        from: "step_rebalance_buy",
+        to: "step_lp",
+        kind: "merge",
+        label: baseSym,
+        amountFormula: "swapUsdcToSolUsd",
+      },
+      {
+        id: "edge_borrow_lp_quote",
+        from: "step_borrow",
+        to: "step_lp",
+        kind: "merge",
+        label: quoteSym,
+        amountFormula: "max(lpBudgetUsd - directSolUsd0 - swapUsdcToSolUsd, 0)",
+        sharePctFormula:
+          "pct(max(lpBudgetUsd - directSolUsd0 - swapUsdcToSolUsd, 0), max(borrowUsd, 1))",
+      },
+    );
+  } else {
+    if (hasStake && hasBorrow) {
+      executionEdges.push({
+        id: "edge_stake_borrow",
+        from: "step_stake",
+        to: "step_borrow",
+        kind: "handoff",
+        label: lstSym,
+        amountFormula: collateralBaseVar,
+      });
+    }
+    if (hasBorrow && wantsSwapStep) {
+      executionEdges.push(
+        {
+          id: "edge_borrow_swap",
+          from: "step_borrow",
+          to: "step_swap",
+          kind: "split",
+          label: borrowSym,
+          amountFormula: "swapToBaseUsd",
+          sharePctFormula: "pct(swapToBaseUsd, max(borrowUsd, 1))",
+        },
+        {
+          id: "edge_swap_lp",
+          from: "step_swap",
+          to: "step_lp",
+          kind: "merge",
+          label: baseSym,
+          amountFormula: "swapToBaseUsd",
+        },
+        {
+          id: "edge_borrow_lp_quote",
+          from: "step_borrow",
+          to: "step_lp",
+          kind: "merge",
+          label: quoteSym,
+          amountFormula: "max(lpPrincipalUsd - swapToBaseUsd, 0)",
+          sharePctFormula:
+            "pct(max(lpPrincipalUsd - swapToBaseUsd, 0), max(borrowUsd, 1))",
+        },
+      );
+    } else if (needsLoopSwapStep) {
+      const loopSwapAmountFormula = hasPaxgShield ? "lpBudgetUsd" : "borrowUsd";
+      executionEdges.push({
+        id: "edge_borrow_swap",
+        from: "step_borrow",
+        to: "step_swap",
+        kind: hasPaxgShield ? "split" : "handoff",
+        label: borrowSym,
+        amountFormula: loopSwapAmountFormula,
+        ...(hasPaxgShield
+          ? { sharePctFormula: `pct(${loopSwapAmountFormula}, max(borrowUsd, 1))` }
+          : {}),
+      });
+    }
+    if (hasBorrow && hasPaxgShield) {
+      executionEdges.push({
+        id: "edge_borrow_paxg",
+        from: "step_borrow",
+        to: "step_swap_paxg",
+        kind: "split",
+        label: borrowSym,
+        amountFormula: "paxgCapUsd",
+        sharePctFormula: "pct(paxgCapUsd, max(borrowUsd, 1))",
+      });
+    }
+    if (loopIterations) {
+      const loopHeadId = hasStake ? "step_stake" : "step_borrow";
+      const loopTailId =
+        wantsSwapStep || needsLoopSwapStep
+          ? "step_swap"
+          : hasLp
+            ? "step_lp"
+            : "step_borrow";
+      if (loopTailId !== loopHeadId) {
+        executionEdges.push({
+          id: "edge_loop_back",
+          from: loopTailId,
+          to: loopHeadId,
+          kind: "loop-back",
+          label: isVi ? `Lặp ×${loopIterations}` : `Loop ×${loopIterations}`,
+          amountFormula: "borrowUsd",
+        });
+      }
+    }
+  }
+
   // Build concise, parameter-agnostic bilingual title & badge
   const chainLabelParts: string[] = [];
   if (hasStake) chainLabelParts.push(stakeName);
   if (hasBorrow) chainLabelParts.push(lendName);
-  if (wantsSwapStep || hasPaxgShield) chainLabelParts.push("Jupiter");
+  if (wantsSwapStep || needsLoopSwapStep || hasPaxgShield) chainLabelParts.push("Jupiter");
   if (hasLp) chainLabelParts.push(lpDexName);
   if (hasPaxgShield) chainLabelParts.push("PAXG");
   const chainStr = chainLabelParts.join(" → ");
@@ -1532,6 +1776,7 @@ export function buildComposableDeFiChainSpec(
     computed,
     widgets,
     executionSteps,
+    ...(executionEdges.length > 0 ? { executionEdges } : {}),
     ...(pool?.baseSymbol ? { swapTargetSymbol: pool.baseSymbol } : { swapTargetSymbol: baseSym }),
     ...(pool?.address ? { swapTargetPoolAddress: pool.address } : {}),
   };

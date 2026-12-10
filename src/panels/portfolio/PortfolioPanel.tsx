@@ -1382,7 +1382,7 @@ export function PortfolioPanel({
               type="button"
               disabled={rebalancingLive}
               onClick={() => void handleExecuteLiveRebalance()}
-              className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg,#cfd2d8)] px-2 text-[11px] font-semibold text-[var(--btn-primary-fg,#131417)] transition-colors hover:bg-[var(--btn-primary-hover,#dde0e5)] disabled:opacity-50"
+              className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] bg-btn-primary px-2 text-[11px] font-semibold text-btn-primary-fg transition-colors hover:bg-btn-primary-hover disabled:opacity-50"
             >
               {rebalancingLive && <Loader2 className="h-3 w-3 animate-spin" />}
               <span>{t("Ký trên ví thật", "Sign on Wallet")}</span>
@@ -1440,7 +1440,7 @@ export function PortfolioPanel({
               <button
                 type="button"
                 onClick={onOpenWalletConnect}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg,#cfd2d8)] px-3.5 text-xs font-semibold text-[var(--btn-primary-fg,#131417)] transition hover:bg-[var(--btn-primary-hover,#dde0e5)]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-btn-primary px-3.5 text-xs font-semibold text-btn-primary-fg transition hover:bg-btn-primary-hover"
               >
                 <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t("Kết nối ví", "Connect Wallet")}</span>

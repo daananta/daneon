@@ -150,7 +150,7 @@ class WorkbenchErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.handleRecover}
-              className="inline-flex h-8 items-center justify-center rounded-[var(--radius-control)] bg-[var(--btn-primary-bg,#cfd2d8)] px-4 text-xs font-semibold text-[var(--btn-primary-fg,#131417)] transition hover:bg-[var(--btn-primary-hover,#dde0e5)]"
+              className="inline-flex h-8 items-center justify-center rounded-[var(--radius-control)] bg-btn-primary px-4 text-xs font-semibold text-btn-primary-fg transition hover:bg-btn-primary-hover"
             >
               {this.props.resetLabel}
             </button>
@@ -2249,7 +2249,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               disabled={!quickAskInput.trim() || aiRunning}
               title={t("Gửi (Enter)", "Submit (Enter)")}
               aria-label={t("Gửi", "Submit")}
-              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] bg-[var(--btn-primary-bg,#cfd2d8)] text-[var(--btn-primary-fg,#131417)] transition hover:bg-[var(--btn-primary-hover,#dde0e5)] disabled:bg-surface-3 disabled:text-zinc-500"
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] bg-btn-primary text-btn-primary-fg transition hover:bg-btn-primary-hover disabled:bg-surface-3 disabled:text-zinc-500"
             >
               {aiRunning ? (
                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />

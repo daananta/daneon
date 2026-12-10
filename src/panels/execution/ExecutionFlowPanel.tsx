@@ -12,6 +12,7 @@ import {
   Clock,
   ExternalLink,
   FlaskConical,
+  GitBranch,
   Layers,
   Link2,
   ListChecks,
@@ -30,6 +31,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  StrategyFlowGraph,
+  type GraphNodeRunStatus,
+} from "@/components/execution/StrategyFlowGraph";
+import {
   InspectableGenUiBlock,
   type GenUiInspectProps,
 } from "@/components/genui/GenUiElementCommentPopover";
@@ -43,11 +48,16 @@ import {
   isKaminoBorrowAction,
   isStableSymbol,
   JITOSOL_SOLANA_MINT,
+  resolveLiveExecutionEdges,
   resolveLiveStepMetrics,
   type ExecutionFlowConfig,
   type ExecutionStepSpec,
   type StepEdgeKind,
 } from "@/lib/execution-flow";
+import {
+  buildExecutionFlowGraph,
+  evaluateStepLockStatus,
+} from "@/lib/execution-graph";
 import { formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import type { PinnedGenUiTarget } from "@/lib/genui/element-patch";
 import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
@@ -944,11 +954,19 @@ export function ExecutionPipelineRunner({
     () => initialMatchedRun?.id ?? null
   );
   const [openMenuStepId, setOpenMenuStepId] = useState<string | null>(null);
+  const [graphToggleOverride, setGraphToggleOverride] = useState<boolean | null>(
+    null
+  );
+  const [graphExpanded, setGraphExpanded] = useState(false);
+  const [hoveredStepId, setHoveredStepId] = useState<string | null>(null);
+  const [focusedStepId, setFocusedStepId] = useState<string | null>(null);
 
   const activeRunRef = useRef<StrategyRunRecord | null>(initialMatchedRun);
   const stepStatesRef = useRef<Record<string, StepRunState>>(stepStates);
   const batchInFlightRef = useRef<boolean>(false);
   const prevSourceNodeIdRef = useRef<string | undefined>(config.sourceGenUiNodeId);
+  const focusPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stepCardRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const initialBorrowedUsdc = useMemo(
     () => computeRemainingBorrowedUsdcCredit(initialMatchedRun, config.steps),
     [initialMatchedRun, config.steps]
@@ -973,11 +991,23 @@ export function ExecutionPipelineRunner({
     stepStatesRef.current = hydrated;
     setStepStates(hydrated);
     setBatchHaltedReason(null);
+    setGraphToggleOverride(null);
+    setGraphExpanded(false);
+    setHoveredStepId(null);
+    setFocusedStepId(null);
     borrowedUsdcCreditRef.current = computeRemainingBorrowedUsdcCredit(
       freshMatch,
       config.steps
     );
   }, [config]);
+
+  useEffect(() => {
+    return () => {
+      if (focusPulseTimerRef.current) {
+        clearTimeout(focusPulseTimerRef.current);
+      }
+    };
+  }, []);
 
   // Keep embedded Stage 2 and popped-out "Tab riêng" synchronized on external Reset or step completions
   useEffect(() => {
@@ -1079,6 +1109,35 @@ export function ExecutionPipelineRunner({
   const anySyncedFromGenUi = resolvedSteps.some(
     (entry) => entry.live.syncedFromGenUi
   );
+
+  const liveExecutionEdges = useMemo(
+    () => resolveLiveExecutionEdges(config.edges, linkedGenUiNode, resolvedPool),
+    [config.edges, linkedGenUiNode, resolvedPool]
+  );
+
+  const flowGraph = useMemo(
+    () => buildExecutionFlowGraph(resolvedSteps, liveExecutionEdges, locale),
+    [resolvedSteps, liveExecutionEdges, locale]
+  );
+
+  const canShowFlowGraph = flowGraph.nodes.length >= 2;
+  const showFlowGraph =
+    canShowFlowGraph && (graphToggleOverride ?? flowGraph.topology !== "linear");
+
+  const handleSelectGraphStep = useCallback((stepId: string) => {
+    setFocusedStepId(stepId);
+    if (focusPulseTimerRef.current) {
+      clearTimeout(focusPulseTimerRef.current);
+    }
+    focusPulseTimerRef.current = setTimeout(() => {
+      setFocusedStepId((cur) => (cur === stepId ? null : cur));
+      focusPulseTimerRef.current = null;
+    }, 1800);
+    stepCardRefs.current[stepId]?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  }, []);
 
   const providerWithSign = walletProvider as SolanaInjectedProviderWithSign | null;
   const canSignSwap = Boolean(
@@ -1299,38 +1358,110 @@ export function ExecutionPipelineRunner({
         }
       }
 
-      // 2. Explicit dependsOnStepId not yet executed (skip false locks on independent wallet branches)
-      const upstreamStepIdx = step.dependsOnStepId
-        ? resolvedSteps.findIndex((e) => e.step.id === step.dependsOnStepId)
-        : -1;
-      const upstreamEntry =
-        upstreamStepIdx >= 0 ? resolvedSteps[upstreamStepIdx] : null;
-      const upstreamIsIndependentWalletBranch =
+      // 2. Multi-parent DAG check via evaluateStepLockStatus (cycle-free, loop-back excluded)
+      const executedStepIdsSet = new Set<string>();
+      for (const [id, st] of Object.entries(statesMap)) {
+        if (st?.status === "executed") executedStepIdsSet.add(id);
+      }
+      const stepIndexById = new Map<string, number>();
+      resolvedSteps.forEach((e, idx) => stepIndexById.set(e.step.id, idx));
+
+      const isIndependentWalletBranchParent = (
+        parentEntry: (typeof resolvedSteps)[number]
+      ) =>
         step.fundingSource === "wallet" &&
-        upstreamEntry !== null &&
-        upstreamEntry.step.feedsLpStepId !== step.id &&
+        parentEntry.step.feedsLpStepId !== step.id &&
         !step.fundedByPriorSell &&
         !(
-          upstreamEntry.step.outputMint &&
-          (step.inputMint === upstreamEntry.step.outputMint ||
-            step.outputMint === upstreamEntry.step.outputMint)
+          parentEntry.step.outputMint &&
+          (step.inputMint === parentEntry.step.outputMint ||
+            step.outputMint === parentEntry.step.outputMint)
         ) &&
-        cleanLpBaseSymbol(upstreamEntry.step.outputSymbol, "").toUpperCase() !==
+        cleanLpBaseSymbol(parentEntry.step.outputSymbol, "").toUpperCase() !==
           cleanLpBaseSymbol(step.inputSymbol, "").toUpperCase();
 
-      if (
-        upstreamStepIdx >= 0 &&
-        upstreamEntry &&
-        !upstreamIsIndependentWalletBranch &&
-        statesMap[upstreamEntry.step.id]?.status !== "executed"
-      ) {
-        return depBlockedLabel(upstreamStepIdx);
+      const formatMultiDepBlockedLabel = (depIndices: number[]) => {
+        const uniqueSorted = Array.from(new Set(depIndices)).sort((a, b) => a - b);
+        if (uniqueSorted.length === 1) {
+          return depBlockedLabel(uniqueSorted[0]);
+        }
+        const anySubmitted = uniqueSorted.some(
+          (idx) => statesMap[resolvedSteps[idx].step.id]?.status === "submitted"
+        );
+        const viParts = uniqueSorted.map((idx) => `Bước ${idx + 1}`);
+        const enParts = uniqueSorted.map((idx) => `Step ${idx + 1}`);
+        const viJoined =
+          viParts.length === 2
+            ? `${viParts[0]} & ${viParts[1]}`
+            : `${viParts.slice(0, -1).join(", ")} & ${viParts[viParts.length - 1]}`;
+        const enJoined =
+          enParts.length === 2
+            ? `${enParts[0]} & ${enParts[1]}`
+            : `${enParts.slice(0, -1).join(", ")} & ${enParts[enParts.length - 1]}`;
+        if (anySubmitted) {
+          return t(
+            `Chờ ${viJoined} xác nhận`,
+            `Await ${enJoined} confirmation`
+          );
+        }
+        return t(
+          `Hoàn tất ${viJoined} trước`,
+          `Complete ${enJoined} first`
+        );
+      };
+
+      const dagParentsForStep = flowGraph.dagParentsByStepId[step.id] ?? [];
+      const isIndependentWalletRootBranch =
+        step.fundingSource === "wallet" && dagParentsForStep.length === 0;
+      const loopBackSourcesForStep = new Set(
+        flowGraph.edges
+          .filter((e) => e.kind === "loop-back" && e.to === step.id)
+          .map((e) => e.from)
+      );
+      const isAncestorInFlowGraph = (
+        ancestorId: string,
+        descendantId: string
+      ): boolean => {
+        const visited = new Set<string>();
+        const stack = [...(flowGraph.dagParentsByStepId[descendantId] ?? [])];
+        while (stack.length > 0) {
+          const cur = stack.pop()!;
+          if (cur === ancestorId) return true;
+          if (visited.has(cur)) continue;
+          visited.add(cur);
+          for (const p of flowGraph.dagParentsByStepId[cur] ?? []) {
+            stack.push(p);
+          }
+        }
+        return false;
+      };
+      const wouldDeadlockWithStep = (candidateStepId: string): boolean =>
+        loopBackSourcesForStep.has(candidateStepId) ||
+        isAncestorInFlowGraph(step.id, candidateStepId);
+
+      const dagLock = evaluateStepLockStatus(
+        flowGraph,
+        step.id,
+        executedStepIdsSet
+      );
+      const activeBlockingIndices: number[] = [];
+      for (const pid of dagLock.blockingParentIds) {
+        const pIdx = stepIndexById.get(pid);
+        if (pIdx === undefined) continue;
+        const pEntry = resolvedSteps[pIdx];
+        if (!pEntry) continue;
+        if (isIndependentWalletBranchParent(pEntry)) continue;
+        activeBlockingIndices.push(pIdx);
+      }
+      if (activeBlockingIndices.length > 0) {
+        return formatMultiDepBlockedLabel(activeBlockingIndices);
       }
 
       // 3. Any active step with feedsLpStepId === step.id not yet executed
       const pendingPrepIdx = resolvedSteps.findIndex(
         (e) =>
           e.step.feedsLpStepId === step.id &&
+          !wouldDeadlockWithStep(e.step.id) &&
           statesMap[e.step.id]?.status !== "executed"
       );
       if (pendingPrepIdx >= 0) {
@@ -1341,7 +1472,12 @@ export function ExecutionPipelineRunner({
       if (step.fundedByPriorSell) {
         const priorSells = resolvedSteps
           .map((e, idx) => ({ e, idx }))
-          .filter(({ e, idx }) => idx < stepIdx && e.step.actionKind === "sell");
+          .filter(
+            ({ e, idx }) =>
+              idx < stepIdx &&
+              e.step.actionKind === "sell" &&
+              !wouldDeadlockWithStep(e.step.id)
+          );
         if (
           priorSells.length > 0 &&
           !priorSells.some(({ e }) => statesMap[e.step.id]?.status === "executed")
@@ -1351,25 +1487,28 @@ export function ExecutionPipelineRunner({
       }
 
       // 5. Borrow-funded step (including borrowed-funded LP / prep-swap) while Kamino borrow is not executed
+      const declaredParentIds = new Set<string>([
+        ...(step.dependsOnStepIds ?? []),
+        ...(step.dependsOnStepId ? [step.dependsOnStepId] : []),
+      ]);
       const isBorrowFundedStep =
-        step.fundingSource === "borrowed" ||
-        (step.fundingSource === "lp-prep" &&
-          Boolean(
-            step.dependsOnStepId &&
-              resolvedSteps.some(
-                (e) =>
-                  e.step.id === step.dependsOnStepId &&
-                  isKaminoBorrowAction(e.step)
-              )
-          ));
+        !isIndependentWalletRootBranch &&
+        (step.fundingSource === "borrowed" ||
+          (step.fundingSource === "lp-prep" &&
+            resolvedSteps.some(
+              (e) =>
+                declaredParentIds.has(e.step.id) && isKaminoBorrowAction(e.step)
+            )));
       if (isBorrowFundedStep) {
         const borrowIdx = resolvedSteps.findIndex(
           (e) =>
-            isKaminoBorrowAction(e.step) || isExternalManualExecutionStep(e.step)
+            e.step.id !== step.id &&
+            !wouldDeadlockWithStep(e.step.id) &&
+            (isKaminoBorrowAction(e.step) ||
+              isExternalManualExecutionStep(e.step))
         );
         if (
           borrowIdx >= 0 &&
-          borrowIdx !== stepIdx &&
           statesMap[resolvedSteps[borrowIdx].step.id]?.status !== "executed"
         ) {
           return depBlockedLabel(borrowIdx);
@@ -1378,6 +1517,7 @@ export function ExecutionPipelineRunner({
 
       // 6. Implicit producer dependency for Kamino Borrow (e.g. Jito Stake -> Kamino Borrow, or Buy Collateral -> Kamino Borrow)
       if (
+        !isIndependentWalletRootBranch &&
         isKaminoBorrowStep &&
         step.inputMint !== USDC_MINT &&
         !isStableSymbol(step.inputSymbol)
@@ -1396,6 +1536,7 @@ export function ExecutionPipelineRunner({
                 : "";
         const producerIdx = resolvedSteps.findIndex((e, idx) => {
           if (idx >= stepIdx) return false;
+          if (wouldDeadlockWithStep(e.step.id)) return false;
           if (statesMap[e.step.id]?.status === "executed") return false;
           const produces =
             e.step.actionKind === "stake" ||
@@ -1415,7 +1556,7 @@ export function ExecutionPipelineRunner({
       }
 
       // 7. Implicit producer dependency for CLMM LP (e.g. prior Jupiter buy/swap or Jito stake producing the LP's base asset)
-      if (isLpStep) {
+      if (!isIndependentWalletRootBranch && isLpStep) {
         const lpBaseSymUpper = cleanLpBaseSymbol(
           step.inputSymbol.trim().toUpperCase() === "USDC" &&
             step.outputSymbol.trim().toUpperCase() !== "USDC"
@@ -1431,6 +1572,7 @@ export function ExecutionPipelineRunner({
               : config.baseMint;
         const lpProducerIdx = resolvedSteps.findIndex((e, idx) => {
           if (idx >= stepIdx) return false;
+          if (wouldDeadlockWithStep(e.step.id)) return false;
           if (statesMap[e.step.id]?.status === "executed") return false;
           if (e.step.feedsLpStepId && e.step.feedsLpStepId !== step.id) return false;
           const isPrepProducer =
@@ -1448,7 +1590,7 @@ export function ExecutionPipelineRunner({
             step.fundingSource === "wallet" &&
             e.step.fundingSource === "wallet" &&
             !e.step.feedsLpStepId &&
-            step.dependsOnStepId !== e.step.id
+            !declaredParentIds.has(e.step.id)
           ) {
             return false;
           }
@@ -1516,12 +1658,38 @@ export function ExecutionPipelineRunner({
     [
       allowDangerOverride,
       config.baseMint,
+      flowGraph,
       isDemoMode,
       paperWallet,
       resolvedSteps,
       t,
     ]
   );
+
+  const graphStepStatusById = useMemo<Record<string, GraphNodeRunStatus>>(() => {
+    const map: Record<string, GraphNodeRunStatus> = {};
+    resolvedSteps.forEach(({ step }, stepIdx) => {
+      const st = stepStates[step.id];
+      const isBusy =
+        st?.status === "running" ||
+        Boolean(st?.executing || st?.signing || st?.simulating);
+      if (isBusy) {
+        map[step.id] = "running";
+      } else if (st?.status === "executed") {
+        map[step.id] = "executed";
+      } else if (st?.status === "submitted") {
+        map[step.id] = "pending";
+      } else if (st?.status === "blocked") {
+        map[step.id] = "blocked";
+      } else if (st?.status === "error") {
+        map[step.id] = "error";
+      } else {
+        const lockReason = resolveStepDependencyLock(stepIdx, stepStates);
+        map[step.id] = lockReason ? "idle" : "ready";
+      }
+    });
+    return map;
+  }, [resolvedSteps, stepStates, resolveStepDependencyLock]);
 
   const demoFundingCheck = useMemo(() => {
     return computePipelineDemoFundingCheck(
@@ -5889,8 +6057,37 @@ export function ExecutionPipelineRunner({
       let totalCu = 0;
       let auditPassedInBatch = false;
 
+      const entryById = new Map(
+        resolvedSteps.map((entry) => [entry.step.id, entry])
+      );
+      const orderedBatchSteps: typeof resolvedSteps = [];
+      const addedBatchIds = new Set<string>();
+      for (const entry of resolvedSteps) {
+        if (
+          entry.step.protocol === "solana-audit" ||
+          entry.step.actionKind === "audit"
+        ) {
+          orderedBatchSteps.push(entry);
+          addedBatchIds.add(entry.step.id);
+        }
+      }
+      for (const stepId of flowGraph.executionOrder) {
+        if (addedBatchIds.has(stepId)) continue;
+        const entry = entryById.get(stepId);
+        if (entry) {
+          orderedBatchSteps.push(entry);
+          addedBatchIds.add(stepId);
+        }
+      }
+      for (const entry of resolvedSteps) {
+        if (!addedBatchIds.has(entry.step.id)) {
+          orderedBatchSteps.push(entry);
+          addedBatchIds.add(entry.step.id);
+        }
+      }
+
       try {
-        for (const { step, live } of resolvedSteps) {
+        for (const { step, live } of orderedBatchSteps) {
           const scaledUsd =
             live.amountUsd < 1
               ? 0
@@ -6007,6 +6204,7 @@ export function ExecutionPipelineRunner({
       activeRunId,
       config,
       executeSingleStep,
+      flowGraph.executionOrder,
       isDemoMode,
       removeStrategyRun,
       resolvedPool.priceUsd,
@@ -6185,6 +6383,28 @@ export function ExecutionPipelineRunner({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {canShowFlowGraph && (
+              <button
+                type="button"
+                data-testid="exec-toggle-graph-btn"
+                aria-pressed={showFlowGraph}
+                onClick={() => setGraphToggleOverride(!showFlowGraph)}
+                title={
+                  showFlowGraph
+                    ? t("Ẩn sơ đồ dòng tiền 2D", "Hide 2D cashflow graph")
+                    : t("Hiện sơ đồ dòng tiền 2D", "Show 2D cashflow graph")
+                }
+                className={`nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[11px] font-medium transition-colors ${
+                  showFlowGraph
+                    ? "border-accent/55 bg-accent/10 text-zinc-100 hover:border-accent/80"
+                    : "border-border bg-surface-0 text-zinc-300 hover:border-zinc-600 hover:text-zinc-50"
+                }`}
+              >
+                <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t("Sơ đồ", "Graph")}</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="exec-simulate-all-btn"
@@ -6222,7 +6442,7 @@ export function ExecutionPipelineRunner({
                 className={`nodrag nopan inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                   allStepsExecuted
                     ? "border border-up/35 bg-up/10 text-up disabled:opacity-85"
-                    : "bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)] disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-45 disabled:hover:bg-surface-1/60"
+                    : "bg-btn-primary text-btn-primary-fg hover:bg-btn-primary-hover disabled:border disabled:border-border/50 disabled:bg-surface-1/60 disabled:text-zinc-500 disabled:opacity-45 disabled:hover:bg-surface-1/60"
                 }`}
               >
                 {runAllBusy ? (
@@ -6358,7 +6578,7 @@ export function ExecutionPipelineRunner({
                   }
                 );
               }}
-              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg)] px-2 text-[11px] font-semibold text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)]"
+              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-btn-primary px-2 text-[11px] font-semibold text-btn-primary-fg transition-colors hover:bg-btn-primary-hover"
             >
               <PlusCircle className="h-3 w-3" aria-hidden="true" />
               <span>
@@ -6453,6 +6673,20 @@ export function ExecutionPipelineRunner({
 
       {/* Scrollable Connected Visual Vertical Flowchart */}
       <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-3 pb-20">
+        {showFlowGraph && (
+          <StrategyFlowGraph
+            graph={flowGraph}
+            stepStatusById={graphStepStatusById}
+            hoveredStepId={hoveredStepId}
+            focusedStepId={focusedStepId}
+            locale={locale}
+            expanded={graphExpanded}
+            onToggleExpanded={() => setGraphExpanded((prev) => !prev)}
+            onHoverStep={setHoveredStepId}
+            onSelectStep={handleSelectGraphStep}
+            onHideGraph={() => setGraphToggleOverride(false)}
+          />
+        )}
         <ol role="list" data-testid="exec-flowchart-list" className="m-0 list-none p-0">
         {resolvedSteps.map(({ step, live }, stepIdx) => {
           const displayNum = stepIdx + 1;
@@ -7229,9 +7463,9 @@ export function ExecutionPipelineRunner({
                 : state.status === "blocked" || state.status === "error"
                   ? "border-down/50 bg-down/12 text-down"
                   : isRunning
-                    ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]"
+                    ? "border-btn-primary bg-btn-primary text-btn-primary-fg"
                     : isActiveNext && !effectiveLockReason
-                      ? "border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]"
+                      ? "border-btn-primary bg-btn-primary text-btn-primary-fg"
                       : isActiveNext && stepShortfallReason
                         ? "border-amber-400/50 bg-amber-400/10 text-amber-300"
                         : "border-border bg-surface-2 text-zinc-500";
@@ -7253,7 +7487,7 @@ export function ExecutionPipelineRunner({
             state.status === "executed"
               ? "border border-border bg-surface-2 font-medium text-zinc-300 hover:bg-surface-3 hover:text-zinc-100"
               : isActiveNext && !effectiveLockReason
-                ? "bg-[var(--btn-primary-bg)] font-semibold text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)]"
+                ? "bg-btn-primary font-semibold text-btn-primary-fg hover:bg-btn-primary-hover"
                 : "border border-zinc-700 bg-surface-2 font-medium text-zinc-200 hover:border-zinc-500 hover:bg-surface-3 hover:text-zinc-50";
 
           const edgeHandoffLabel =
@@ -7328,9 +7562,14 @@ export function ExecutionPipelineRunner({
                 }
               : null;
 
+          const isGraphHighlighted =
+            focusedStepId === step.id || hoveredStepId === step.id;
+
           const stepCardSection = (
             <section
-              className={`min-w-0 flex-1 rounded-[var(--radius-panel)] border px-3 py-2.5 transition-all ${cardSurfaceClass}`}
+              className={`min-w-0 flex-1 rounded-[var(--radius-panel)] border px-3 py-2.5 transition-all ${cardSurfaceClass} ${
+                isGraphHighlighted ? "border-accent/80 ring-1 ring-accent/35" : ""
+              }`}
             >
                   {/* Row 1: Action Title, Badges & Subtitle | Right Scan Metric */}
                   <div className="flex flex-col gap-1.5 @[600px]:flex-row @[600px]:items-start @[600px]:justify-between @[600px]:gap-3">
@@ -8132,6 +8371,13 @@ export function ExecutionPipelineRunner({
           return (
             <li
               key={step.id}
+              ref={(el) => {
+                stepCardRefs.current[step.id] = el;
+              }}
+              onMouseEnter={() => setHoveredStepId(step.id)}
+              onMouseLeave={() =>
+                setHoveredStepId((cur) => (cur === step.id ? null : cur))
+              }
               data-testid={`exec-step-card-${displayNum}`}
               aria-current={isActiveNext ? "step" : undefined}
               className="relative"

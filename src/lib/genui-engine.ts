@@ -571,6 +571,31 @@ export type GenUiExecutionStepFundingSource = z.infer<
   typeof GenUiExecutionStepFundingSourceSchema
 >;
 
+export const GenUiExecutionEdgeKindSchema = z.enum([
+  "handoff",
+  "split",
+  "merge",
+  "conditional",
+  "loop-back",
+]);
+export type GenUiExecutionEdgeKind = z.infer<
+  typeof GenUiExecutionEdgeKindSchema
+>;
+
+export const GenUiExecutionEdgeSpecSchema = z.object({
+  id: z.string().min(1).max(60).optional(),
+  from: z.string().min(1).max(60),
+  to: z.string().min(1).max(60),
+  kind: GenUiExecutionEdgeKindSchema,
+  label: z.string().max(64).optional(),
+  amountFormula: z.string().max(500).optional(),
+  sharePctFormula: z.string().max(300).optional(),
+  conditionLabel: z.string().max(64).optional(),
+});
+export type GenUiExecutionEdgeSpec = z.infer<
+  typeof GenUiExecutionEdgeSpecSchema
+>;
+
 export const GenUiExecutionStepSpecSchema = z.object({
   id: z.string().min(1).max(60),
   protocol: GenUiExecutionStepProtocolSchema,
@@ -587,6 +612,9 @@ export const GenUiExecutionStepSpecSchema = z.object({
   fundedByPriorSell: z.boolean().optional(),
   fundingSource: GenUiExecutionStepFundingSourceSchema.optional(),
   dependsOnStepId: z.string().max(60).optional(),
+  dependsOnStepIds: z.array(z.string().min(1).max(60)).max(6).optional(),
+  branchGroup: z.string().min(1).max(40).optional(),
+  loopIterations: z.number().int().min(1).max(20).optional(),
   tokenAmountFormula: z.string().max(500).optional(),
   tokenAmountUnit: z.string().max(20).optional(),
   collateralAmountFormula: z.string().max(500).optional(),
@@ -650,6 +678,7 @@ export const GenUiAppSpecSchema = z.object({
   computed: z.array(GenUiComputedVarSchema).max(60).optional(),
   widgets: z.array(GenUiWidgetSpecSchema).min(1).max(12),
   executionSteps: z.array(GenUiExecutionStepSpecSchema).max(10).optional(),
+  executionEdges: z.array(GenUiExecutionEdgeSpecSchema).max(24).optional(),
   notes: z.string().max(300).optional(),
   swapTargetSymbol: z.string().min(1).max(20).optional(),
   swapTargetPoolAddress: z.string().min(1).max(80).optional(),
@@ -1125,6 +1154,68 @@ const EXEC_FUNDING_SOURCE_ALIASES: Record<string, GenUiExecutionStepFundingSourc
   prep: "lp-prep",
 };
 
+const EXEC_EDGE_KIND_ALIASES: Record<string, GenUiExecutionEdgeKind> = {
+  handoff: "handoff",
+  sequential: "handoff",
+  next: "handoff",
+  split: "split",
+  branch: "split",
+  "fan-out": "split",
+  fan_out: "split",
+  merge: "merge",
+  join: "merge",
+  converge: "merge",
+  conditional: "conditional",
+  condition: "conditional",
+  exit: "conditional",
+  "loop-back": "loop-back",
+  loop_back: "loop-back",
+  loopback: "loop-back",
+  loop: "loop-back",
+  cycle: "loop-back",
+};
+
+function normalizeExecutionEdge(
+  raw: unknown,
+  idx: number,
+  seenIds: Set<string>,
+): GenUiExecutionEdgeSpec | null {
+  if (!isRec(raw)) return null;
+  const from = str(raw.from ?? raw.source).slice(0, 60);
+  const to = str(raw.to ?? raw.target).slice(0, 60);
+  if (!from || !to) return null;
+
+  const rawKind = str(raw.kind ?? raw.type, "handoff").toLowerCase();
+  const kind: GenUiExecutionEdgeKind = EXEC_EDGE_KIND_ALIASES[rawKind] ?? "handoff";
+
+  const rawId = str(raw.id);
+  let id: string | undefined;
+  if (rawId) {
+    id = rawId.slice(0, 60);
+    if (seenIds.has(id)) {
+      const suffix = `_${idx + 1}`;
+      id = `${id.slice(0, Math.max(1, 60 - suffix.length))}${suffix}`;
+    }
+    seenIds.add(id);
+  }
+
+  const label = str(raw.label).slice(0, 64) || undefined;
+  const amountFormula = str(raw.amountFormula ?? raw.amountUsdFormula).slice(0, 500) || undefined;
+  const sharePctFormula = str(raw.sharePctFormula).slice(0, 300) || undefined;
+  const conditionLabel = str(raw.conditionLabel).slice(0, 64) || undefined;
+
+  return {
+    ...(id ? { id } : {}),
+    from,
+    to,
+    kind,
+    ...(label ? { label } : {}),
+    ...(amountFormula ? { amountFormula } : {}),
+    ...(sharePctFormula ? { sharePctFormula } : {}),
+    ...(conditionLabel ? { conditionLabel } : {}),
+  };
+}
+
 function normalizeExecutionStep(
   raw: unknown,
   idx: number,
@@ -1256,7 +1347,34 @@ function normalizeExecutionStep(
   const fundingSource: GenUiExecutionStepFundingSource | undefined =
     EXEC_FUNDING_SOURCE_ALIASES[rawFunding] ??
     (feedsLpStepId ? "lp-prep" : undefined);
-  const dependsOnStepId = str(raw.dependsOnStepId).slice(0, 60) || undefined;
+  let dependsOnStepId = str(raw.dependsOnStepId).slice(0, 60) || undefined;
+  let dependsOnStepIds: string[] | undefined;
+  if (Array.isArray(raw.dependsOnStepIds)) {
+    const deduped: string[] = [];
+    const seenDepIds = new Set<string>();
+    for (const item of raw.dependsOnStepIds) {
+      const dep = str(item).slice(0, 60);
+      if (!dep || dep === id || seenDepIds.has(dep)) continue;
+      seenDepIds.add(dep);
+      deduped.push(dep);
+      if (deduped.length >= 6) break;
+    }
+    if (deduped.length > 0) {
+      if (!dependsOnStepId) {
+        dependsOnStepId = deduped[0];
+      } else if (dependsOnStepId !== id && !seenDepIds.has(dependsOnStepId)) {
+        deduped.unshift(dependsOnStepId);
+        if (deduped.length > 6) deduped.length = 6;
+      }
+      dependsOnStepIds = deduped;
+    }
+  }
+  const branchGroup = str(raw.branchGroup).slice(0, 40) || undefined;
+  const rawLoopIterations = optNum(raw.loopIterations);
+  const loopIterations =
+    rawLoopIterations !== undefined && rawLoopIterations >= 1
+      ? Math.min(20, Math.max(1, Math.round(rawLoopIterations)))
+      : undefined;
   let tokenAmountFormula =
     str(raw.tokenAmountFormula ?? raw.inputQtyFormula).slice(0, 500) || undefined;
   let tokenAmountUnit = str(raw.tokenAmountUnit).slice(0, 20) || undefined;
@@ -1330,6 +1448,9 @@ function normalizeExecutionStep(
     ...(fundedByPriorSell ? { fundedByPriorSell } : {}),
     ...(fundingSource ? { fundingSource } : {}),
     ...(dependsOnStepId ? { dependsOnStepId } : {}),
+    ...(dependsOnStepIds && dependsOnStepIds.length > 0 ? { dependsOnStepIds } : {}),
+    ...(branchGroup ? { branchGroup } : {}),
+    ...(loopIterations !== undefined ? { loopIterations } : {}),
     ...(tokenAmountFormula ? { tokenAmountFormula } : {}),
     ...(tokenAmountUnit ? { tokenAmountUnit } : {}),
     ...(collateralAmountFormula ? { collateralAmountFormula } : {}),
@@ -1401,6 +1522,13 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
         .filter((s): s is GenUiExecutionStepSpec => s !== null)
         .slice(0, 10)
     : undefined;
+  const seenEdgeIds = new Set<string>();
+  const executionEdges = Array.isArray(raw.executionEdges)
+    ? raw.executionEdges
+        .map((edge, idx) => normalizeExecutionEdge(edge, idx, seenEdgeIds))
+        .filter((e): e is GenUiExecutionEdgeSpec => e !== null)
+        .slice(0, 24)
+    : undefined;
   const parsedAudit =
     raw.mathAudit !== undefined ? GenUiMathAuditSchema.safeParse(raw.mathAudit) : null;
   const evaluatedSpotPriceUsdRaw = optNum(raw.evaluatedSpotPriceUsd);
@@ -1416,6 +1544,7 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     computed: computed?.length ? computed : undefined,
     widgets,
     ...(executionSteps && executionSteps.length > 0 ? { executionSteps } : {}),
+    ...(executionEdges && executionEdges.length > 0 ? { executionEdges } : {}),
     notes: str(raw.notes).slice(0, 300) || undefined,
     swapTargetSymbol: str(raw.swapTargetSymbol).slice(0, 20) || undefined,
     swapTargetPoolAddress: str(raw.swapTargetPoolAddress).slice(0, 80) || undefined,
@@ -1620,6 +1749,9 @@ export interface EvaluatedExecutionStep {
   fundedByPriorSell?: boolean;
   fundingSource?: GenUiExecutionStepFundingSource;
   dependsOnStepId?: string;
+  dependsOnStepIds?: string[];
+  branchGroup?: string;
+  loopIterations?: number;
   tokenAmountUi?: number;
   tokenAmountUnit?: string;
   collateralAmountUsd?: number;
@@ -1633,12 +1765,24 @@ export interface EvaluatedExecutionStep {
   slippageBps?: number;
 }
 
+export interface EvaluatedExecutionEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind: GenUiExecutionEdgeKind;
+  label?: string;
+  amountUsd?: number;
+  sharePct?: number;
+  conditionLabel?: string;
+}
+
 export interface EvaluatedGenUiApp {
   values: Record<string, number>;
   scope: Record<string, number>;
   computed: Record<string, number>;
   widgets: EvaluatedGenUiWidget[];
   executionSteps: EvaluatedExecutionStep[];
+  executionEdges: EvaluatedExecutionEdge[];
   summaryKpis: EvaluatedKpiItem[];
   primaryPill: { label: string; value: string; tone: GenUiTone } | null;
   activeDangerCount: number;
@@ -1911,6 +2055,14 @@ export function evaluateGenUiApp(
     }
   }
 
+  const conditionalTargetIds = new Set(
+    (spec.executionEdges ?? [])
+      .filter((e) => e.kind === "conditional")
+      .map((e) => e.to),
+  );
+  const SHOCK_TRIGGER_CONDITION_RE =
+    /\b(?:shockPct|simPrice|priceChange|dropPct|spotShock|priceShock|targetPrice|tpPrice|slPrice)\b/i;
+
   const executionSteps: EvaluatedExecutionStep[] = (spec.executionSteps ?? []).map(
     (step) => {
       const rawAmt = ev(`exec.${step.id}.amount`, step.amountFormula, scope);
@@ -1935,8 +2087,14 @@ export function evaluateGenUiApp(
       const rangeHighPct = step.rangeHighFormula
         ? Math.round(Math.abs(ev(`exec.${step.id}.rangeHigh`, step.rangeHighFormula, scope)) * 100) / 100
         : undefined;
+      const isConditionalPriceTrigger =
+        conditionalTargetIds.has(step.id) &&
+        Boolean(step.conditionFormula) &&
+        SHOCK_TRIGGER_CONDITION_RE.test(step.conditionFormula ?? "");
       const conditionPassed = step.conditionFormula
-        ? ev(`exec.${step.id}.condition`, step.conditionFormula, scope) > 0
+        ? isConditionalPriceTrigger
+          ? true
+          : ev(`exec.${step.id}.condition`, step.conditionFormula, scope) > 0
         : true;
       const active = conditionPassed && amountUsd >= 1;
       return {
@@ -1955,6 +2113,13 @@ export function evaluateGenUiApp(
         ...(step.fundedByPriorSell ? { fundedByPriorSell: true } : {}),
         ...(step.fundingSource ? { fundingSource: step.fundingSource } : {}),
         ...(step.dependsOnStepId ? { dependsOnStepId: step.dependsOnStepId } : {}),
+        ...(step.dependsOnStepIds && step.dependsOnStepIds.length > 0
+          ? { dependsOnStepIds: step.dependsOnStepIds }
+          : {}),
+        ...(step.branchGroup ? { branchGroup: step.branchGroup } : {}),
+        ...(step.loopIterations !== undefined
+          ? { loopIterations: step.loopIterations }
+          : {}),
         ...(tokenAmountUi !== undefined ? { tokenAmountUi } : {}),
         ...(step.tokenAmountUnit ? { tokenAmountUnit: step.tokenAmountUnit } : {}),
         ...(collateralAmountUsd !== undefined ? { collateralAmountUsd } : {}),
@@ -1966,6 +2131,36 @@ export function evaluateGenUiApp(
         ...(step.poolAddress ? { poolAddress: step.poolAddress } : {}),
         ...(step.deepLinkUrl ? { deepLinkUrl: step.deepLinkUrl } : {}),
         ...(step.slippageBps !== undefined ? { slippageBps: step.slippageBps } : {}),
+      };
+    },
+  );
+
+  const executionEdges: EvaluatedExecutionEdge[] = (spec.executionEdges ?? []).map(
+    (edge, idx) => {
+      const id = edge.id || `edge_${idx + 1}_${edge.from}_${edge.to}`.slice(0, 60);
+      const amountUsd = edge.amountFormula
+        ? Math.max(0, Math.round(ev(`edge.${id}.amount`, edge.amountFormula, scope) * 100) / 100)
+        : undefined;
+      const sharePct = edge.sharePctFormula
+        ? Math.min(
+            100,
+            Math.max(
+              0,
+              Math.round(ev(`edge.${id}.sharePct`, edge.sharePctFormula, scope) * 10) / 10,
+            ),
+          )
+        : undefined;
+      const label = interpolateOptLabel(edge.label);
+      const conditionLabel = interpolateOptLabel(edge.conditionLabel);
+      return {
+        id,
+        from: edge.from,
+        to: edge.to,
+        kind: edge.kind,
+        ...(label ? { label } : {}),
+        ...(amountUsd !== undefined ? { amountUsd } : {}),
+        ...(sharePct !== undefined ? { sharePct } : {}),
+        ...(conditionLabel ? { conditionLabel } : {}),
       };
     },
   );
@@ -1983,6 +2178,7 @@ export function evaluateGenUiApp(
     computed,
     widgets,
     executionSteps,
+    executionEdges,
     summaryKpis,
     primaryPill,
     activeDangerCount,

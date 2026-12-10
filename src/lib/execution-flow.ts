@@ -2,7 +2,9 @@ import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
   evaluateSafeFormula,
+  type EvaluatedExecutionEdge,
   type GenUiAppSpec,
+  type GenUiExecutionEdgeSpec,
   type GenUiExecutionStepFundingSource,
 } from "@/lib/genui-engine";
 import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
@@ -585,6 +587,12 @@ export interface ExecutionStepSpec {
   fundingSource?: GenUiExecutionStepFundingSource;
   /** Explicit upstream step ID whose output feeds this step. */
   dependsOnStepId?: string;
+  /** Multiple upstream step IDs whose outputs feed or unlock this step (DAG multi-parent merge). */
+  dependsOnStepIds?: string[];
+  /** Optional logical branch group identifier for parallel sleeves. */
+  branchGroup?: string;
+  /** Optional loop iteration count for recursive supply/borrow loops (1..20). */
+  loopIterations?: number;
   /** Native token quantity (e.g. 100 SOL) alongside USD notional. */
   tokenAmountUi?: number;
   tokenAmountFormula?: string;
@@ -628,6 +636,7 @@ export interface ExecutionFlowConfig {
   baseMint: string;
   poolAddress: string;
   steps: ExecutionStepSpec[];
+  edges?: GenUiExecutionEdgeSpec[];
 }
 
 export function isMultiStepExecutionPrompt(prompt: string): boolean {
@@ -1282,6 +1291,13 @@ export function buildExecutionFlowFromGenUi(params: {
         ...(rawStep.fundedByPriorSell ? { fundedByPriorSell: true } : {}),
         ...(rawStep.fundingSource ? { fundingSource: rawStep.fundingSource } : {}),
         ...(rawStep.dependsOnStepId ? { dependsOnStepId: rawStep.dependsOnStepId } : {}),
+        ...(rawStep.dependsOnStepIds && rawStep.dependsOnStepIds.length > 0
+          ? { dependsOnStepIds: rawStep.dependsOnStepIds }
+          : {}),
+        ...(rawStep.branchGroup ? { branchGroup: rawStep.branchGroup } : {}),
+        ...(rawStep.loopIterations !== undefined
+          ? { loopIterations: rawStep.loopIterations }
+          : {}),
         ...(evStep?.tokenAmountUi !== undefined
           ? { tokenAmountUi: evStep.tokenAmountUi }
           : {}),
@@ -1342,6 +1358,9 @@ export function buildExecutionFlowFromGenUi(params: {
       baseMint: primaryMint,
       poolAddress: primaryPoolAddr,
       steps: ssotSteps,
+      ...(spec.executionEdges && spec.executionEdges.length > 0
+        ? { edges: spec.executionEdges }
+        : {}),
     };
   }
 
@@ -2739,11 +2758,26 @@ export function resolveLiveStepMetrics(
     }
   }
 
+  const isConditionalEdgeTarget = Boolean(
+    spec.executionEdges?.some(
+      (e) => e.to === step.id && e.kind === "conditional",
+    ),
+  );
   if (step.conditionFormula) {
-    const res = evaluateSafeFormula(step.conditionFormula, scope);
-    if (res.ok && Number.isFinite(res.value)) {
-      conditionPassed = res.value > 0;
+    const isShockPriceTrigger =
+      isConditionalEdgeTarget &&
+      /\b(?:shockPct|simPrice|priceChange|dropPct|spotShock|priceShock|targetPrice|tpPrice|slPrice)\b/i.test(
+        step.conditionFormula,
+      );
+    if (isShockPriceTrigger) {
+      conditionPassed = true;
       syncedFromGenUi = true;
+    } else {
+      const res = evaluateSafeFormula(step.conditionFormula, scope);
+      if (res.ok && Number.isFinite(res.value)) {
+        conditionPassed = res.value > 0;
+        syncedFromGenUi = true;
+      }
     }
   }
 
@@ -2838,6 +2872,68 @@ export function resolveLiveStepMetrics(
     syncedFromGenUi,
     active,
   };
+}
+
+/**
+ * Evaluates explicit DAG execution edge formulas (`amountFormula`, `sharePctFormula`)
+ * in 0ms against the linked GenUI micro-app scope (inputs + computed vars + live pool context).
+ */
+export function resolveLiveExecutionEdges(
+  edges: GenUiExecutionEdgeSpec[] | undefined,
+  linkedGenUiNode: WhiteboardNodeItem | null,
+  pool: SolanaPool | null,
+): EvaluatedExecutionEdge[] {
+  if (!edges || edges.length === 0) return [];
+  const marketCtx = buildGenUiMarketContext(pool);
+  const spec = linkedGenUiNode?.genUiApp;
+  const scope = spec
+    ? evaluateGenUiApp(spec, linkedGenUiNode.genUiValues, marketCtx).scope
+    : marketCtx;
+
+  const interpolateOpt = (text: string | undefined): string | undefined => {
+    if (!text) return undefined;
+    if (!text.includes("{{")) return text;
+    return text.replace(
+      /\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g,
+      (full, key: string) => {
+        const val = scope[key];
+        if (typeof val !== "number" || !Number.isFinite(val)) return full;
+        return Math.abs(val - Math.round(val)) < 0.005
+          ? String(Math.round(val))
+          : Number(val.toFixed(2)).toString();
+      },
+    );
+  };
+
+  return edges.map((edge, idx) => {
+    const id = edge.id || `edge_${idx + 1}_${edge.from}_${edge.to}`.slice(0, 60);
+    let amountUsd: number | undefined;
+    if (edge.amountFormula) {
+      const res = evaluateSafeFormula(edge.amountFormula, scope);
+      if (res.ok && Number.isFinite(res.value)) {
+        amountUsd = Math.max(0, Math.round(res.value * 100) / 100);
+      }
+    }
+    let sharePct: number | undefined;
+    if (edge.sharePctFormula) {
+      const res = evaluateSafeFormula(edge.sharePctFormula, scope);
+      if (res.ok && Number.isFinite(res.value)) {
+        sharePct = Math.min(100, Math.max(0, Math.round(res.value * 10) / 10));
+      }
+    }
+    const label = interpolateOpt(edge.label);
+    const conditionLabel = interpolateOpt(edge.conditionLabel);
+    return {
+      id,
+      from: edge.from,
+      to: edge.to,
+      kind: edge.kind,
+      ...(label ? { label } : {}),
+      ...(amountUsd !== undefined ? { amountUsd } : {}),
+      ...(sharePct !== undefined ? { sharePct } : {}),
+      ...(conditionLabel ? { conditionLabel } : {}),
+    };
+  });
 }
 
 /**

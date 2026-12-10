@@ -821,6 +821,7 @@ export async function runAgentGenUi(
     const spec = buildQuickVerdictGenUiSpec({
       pool,
       evidence: runner.evidence,
+      prompt,
       capitalUsd,
       stopLossPct,
       takeProfitPct,

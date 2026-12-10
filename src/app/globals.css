@@ -62,6 +62,9 @@
   --color-accent-solid: var(--accent-solid);
   --color-up: var(--up);
   --color-down: var(--down);
+  --color-btn-primary: var(--btn-primary-bg);
+  --color-btn-primary-hover: var(--btn-primary-hover);
+  --color-btn-primary-fg: var(--btn-primary-fg);
   --color-white: #d8dbe0;
   --color-zinc-50: #d5d8de;
   --color-zinc-100: #cfd2d8;

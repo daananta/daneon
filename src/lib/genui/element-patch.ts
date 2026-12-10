@@ -963,6 +963,12 @@ export function tryApplyLocalGenUiPatch(
           }
         }
       }
+      if (clone.executionEdges) {
+        for (const edge of clone.executionEdges) {
+          if (edge.label) edge.label = replaceDexText(edge.label);
+          if (edge.conditionLabel) edge.conditionLabel = replaceDexText(edge.conditionLabel);
+        }
+      }
       return finalizeLocalPatch(
         spec,
         clone,

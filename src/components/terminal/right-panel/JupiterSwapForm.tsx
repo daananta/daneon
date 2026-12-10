@@ -412,7 +412,7 @@ export function JupiterSwapForm({
           <button
             type="button"
             onClick={() => onSelectQuoteAsset("USDC")}
-            className="nodrag nopan shrink-0 rounded border border-border bg-surface-3 px-2 py-0.5 font-semibold text-zinc-100 hover:border-border-focus hover:bg-[var(--btn-primary-bg)] hover:text-[var(--btn-primary-fg)]"
+            className="nodrag nopan shrink-0 rounded border border-border bg-surface-3 px-2 py-0.5 font-semibold text-zinc-100 hover:border-border-focus hover:bg-btn-primary hover:text-btn-primary-fg"
           >
             {t("Dùng USDC", "Use USDC")}
           </button>

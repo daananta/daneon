@@ -152,6 +152,20 @@ export interface BuildQuickVerdictGenUiOptions {
   stopLossPct?: number;
   takeProfitPct?: number;
   isVi?: boolean;
+  prompt?: string;
+}
+
+const CONDITIONAL_TP_CUE_RE = /(?:chốt\s*lời|chốt\s*lãi|take[\s-]*profit|\btp\b)/i;
+const CONDITIONAL_SL_CUE_RE = /(?:cắt\s*lỗ|stop[\s-]*loss|\bsl\b)/i;
+const CONDITIONAL_EXPLICIT_TPSL_RE =
+  /(?:\bif\b|nếu|conditional|điều\s*kiện)[^.!?\n]{0,80}(?:\btp\s*\/\s*sl\b|\bsl\s*\/\s*tp\b)/i;
+
+function wantsConditionalTpSlBranches(prompt?: string): boolean {
+  if (!prompt || !prompt.trim()) return false;
+  return (
+    (CONDITIONAL_TP_CUE_RE.test(prompt) && CONDITIONAL_SL_CUE_RE.test(prompt)) ||
+    CONDITIONAL_EXPLICIT_TPSL_RE.test(prompt)
+  );
 }
 
 export function extractQuickVerdictSlTp(
@@ -206,10 +220,18 @@ export function buildQuickVerdictGenUiSpec(
     pool,
     evidence,
     capitalUsd,
-    stopLossPct = 20,
-    takeProfitPct = 25,
     isVi = true,
+    prompt,
   } = options;
+  const extractedSlTp = prompt
+    ? extractQuickVerdictSlTp(prompt, {
+        ...(options.stopLossPct !== undefined ? { stopLossPct: options.stopLossPct } : {}),
+        ...(options.takeProfitPct !== undefined ? { takeProfitPct: options.takeProfitPct } : {}),
+      })
+    : {};
+  const stopLossPct = options.stopLossPct ?? extractedSlTp.stopLossPct ?? 20;
+  const takeProfitPct = options.takeProfitPct ?? extractedSlTp.takeProfitPct ?? 25;
+  const includeConditionalTpSl = wantsConditionalTpSlBranches(prompt);
   const resolvedPool = pool ?? evidence?.primaryPool ?? null;
   const sym = resolvedPool?.baseSymbol ?? evidence?.risk?.symbol ?? "SOL";
 
@@ -488,7 +510,81 @@ export function buildQuickVerdictGenUiSpec(
               ...(targetMint ? { outputMint: targetMint } : {}),
               ...(resolvedPool?.address ? { poolAddress: resolvedPool.address } : {}),
             },
+            ...(includeConditionalTpSl
+              ? [
+                  {
+                    id: "step_take_profit",
+                    protocol: "jupiter" as const,
+                    action: "swap" as const,
+                    dependsOnStepId: "step_swap_entry",
+                    dependsOnStepIds: ["step_swap_entry"],
+                    branchGroup: "conditional-tp",
+                    title: isVi ? `Chốt lời ${sym} → USDC` : `Take Profit ${sym} → USDC`,
+                    subtitle: isVi
+                      ? `Chốt lời ${sym} về USDC qua Jupiter khi đạt mục tiêu`
+                      : `Take profit on ${sym} into USDC via Jupiter at target`,
+                    inputSymbol: sym,
+                    outputSymbol: "USDC",
+                    amountFormula: "effectiveEntryUsd * (1 + takeProfitPct / 100)",
+                    tokenAmountFormula: "safeDiv(effectiveEntryUsd, max(spotPrice, 0.000001))",
+                    tokenAmountUnit: sym,
+                    fundingSource: "prior-step" as const,
+                    conditionFormula: "entryUsd >= 1 && takeProfitPct > 0",
+                    ...(targetMint ? { inputMint: targetMint } : {}),
+                    ...(resolvedPool?.quoteMint ? { outputMint: resolvedPool.quoteMint } : {}),
+                    ...(resolvedPool?.address ? { poolAddress: resolvedPool.address } : {}),
+                  },
+                  {
+                    id: "step_stop_loss",
+                    protocol: "jupiter" as const,
+                    action: "swap" as const,
+                    dependsOnStepId: "step_swap_entry",
+                    dependsOnStepIds: ["step_swap_entry"],
+                    branchGroup: "conditional-sl",
+                    title: isVi ? `Cắt lỗ ${sym} → USDC` : `Stop Loss ${sym} → USDC`,
+                    subtitle: isVi
+                      ? `Cắt lỗ ${sym} về USDC qua Jupiter khi chạm ngưỡng`
+                      : `Stop loss on ${sym} into USDC via Jupiter at stop`,
+                    inputSymbol: sym,
+                    outputSymbol: "USDC",
+                    amountFormula: "max(effectiveEntryUsd * (1 - stopLossPct / 100), 1)",
+                    tokenAmountFormula: "safeDiv(effectiveEntryUsd, max(spotPrice, 0.000001))",
+                    tokenAmountUnit: sym,
+                    fundingSource: "prior-step" as const,
+                    conditionFormula: "entryUsd >= 1 && stopLossPct > 0",
+                    ...(targetMint ? { inputMint: targetMint } : {}),
+                    ...(resolvedPool?.quoteMint ? { outputMint: resolvedPool.quoteMint } : {}),
+                    ...(resolvedPool?.address ? { poolAddress: resolvedPool.address } : {}),
+                  },
+                ]
+              : []),
           ],
+          ...(includeConditionalTpSl
+            ? {
+                executionEdges: [
+                  {
+                    id: "edge_cond_tp",
+                    from: "step_swap_entry",
+                    to: "step_take_profit",
+                    kind: "conditional" as const,
+                    conditionLabel: isVi
+                      ? `Nếu ${sym} +{{takeProfitPct}}%`
+                      : `If ${sym} +{{takeProfitPct}}%`,
+                    amountFormula: "effectiveEntryUsd * (1 + takeProfitPct / 100)",
+                  },
+                  {
+                    id: "edge_cond_sl",
+                    from: "step_swap_entry",
+                    to: "step_stop_loss",
+                    kind: "conditional" as const,
+                    conditionLabel: isVi
+                      ? `Nếu ${sym} -{{stopLossPct}}%`
+                      : `If ${sym} -{{stopLossPct}}%`,
+                    amountFormula: "max(effectiveEntryUsd * (1 - stopLossPct / 100), 1)",
+                  },
+                ],
+              }
+            : {}),
         }
       : {}),
   };

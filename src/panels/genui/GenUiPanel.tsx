@@ -829,7 +829,7 @@ export function GenUiPanel({
           setPinnedTarget(null);
           setActiveStage("execute");
         }}
-        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg)] px-3 text-xs font-semibold text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)]"
+        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-btn-primary px-3 text-xs font-semibold text-btn-primary-fg transition-colors hover:bg-btn-primary-hover"
       >
         <span>
           {t(

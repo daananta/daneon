@@ -1,0 +1,1534 @@
+"use client";
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { graphlib, layout as dagreLayout } from "@dagrejs/dagre";
+import { EyeOff, Maximize2, Minimize2 } from "lucide-react";
+import {
+  WALLET_ROOT_NODE_ID,
+  type ExecutionFlowGraph,
+  type ExecutionGraphEdge,
+  type ExecutionGraphNode,
+  type ExecutionGraphTopology,
+} from "@/lib/execution-graph";
+import type { ExecutionProtocol } from "@/lib/protocol-simulate";
+
+export type GraphNodeRunStatus =
+  | "idle"
+  | "ready"
+  | "running"
+  | "executed"
+  | "pending"
+  | "blocked"
+  | "error";
+
+export interface StrategyFlowGraphProps {
+  graph: ExecutionFlowGraph;
+  stepStatusById: Record<string, GraphNodeRunStatus>;
+  hoveredStepId: string | null;
+  focusedStepId: string | null;
+  locale: "vi" | "en";
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
+  onHoverStep: (stepId: string | null) => void;
+  onSelectStep: (stepId: string) => void;
+  onHideGraph?: () => void;
+}
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+interface PositionedNode {
+  node: ExecutionGraphNode;
+  x: number; // top-left x
+  y: number; // top-left y
+  cx: number;
+  cy: number;
+  width: number;
+  height: number;
+}
+
+interface EdgePillLayout {
+  edgeId: string;
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface RoutedEdge {
+  edge: ExecutionGraphEdge;
+  path: string;
+  isLoopArc: boolean;
+  isSlConditional: boolean;
+  samplePoints: Point[];
+  pill: EdgePillLayout | null;
+}
+
+interface DagreLayoutResult {
+  rankdir: "LR" | "TB";
+  nodes: PositionedNode[];
+  edges: RoutedEdge[];
+  vbX: number;
+  vbY: number;
+  vbW: number;
+  vbH: number;
+}
+
+type ArrowTone = "neutral" | "split" | "up" | "hover" | "accent" | "amber" | "coral";
+
+const STEP_NODE_WIDTH = 196;
+const STEP_NODE_HEIGHT = 62;
+const WALLET_NODE_WIDTH = 126;
+const WALLET_NODE_HEIGHT = 52;
+const PILL_HEIGHT = 18;
+const MAX_PILL_CHARS = 20;
+
+const STABLE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USDS", "USD"]);
+
+const PROTOCOL_SHORT_LABELS: Record<ExecutionProtocol, string> = {
+  "solana-audit": "Solana RPC",
+  jupiter: "Jupiter",
+  orca: "Orca",
+  raydium: "Raydium",
+  meteora: "Meteora",
+  kamino: "Kamino",
+  jito: "Jito",
+  reserve: "USDC",
+};
+
+const TOPOLOGY_LABELS: Record<ExecutionGraphTopology, { vi: string; en: string }> = {
+  "fan-out": { vi: "Phân nhánh chữ Y", en: "Fan-out" },
+  diamond: { vi: "Hợp lưu", en: "Diamond" },
+  conditional: { vi: "Điều kiện", en: "Conditional" },
+  loop: { vi: "Vòng lặp", en: "Loop" },
+  linear: { vi: "Tuyến tính", en: "Linear" },
+  complex: { vi: "Đa nhánh", en: "Complex" },
+};
+
+const ARROW_TONE_COLORS: Record<ArrowTone, string> = {
+  neutral: "#585d69",
+  split: "#6a7080",
+  up: "#89c26e",
+  hover: "#cfd2d8",
+  accent: "#7aa7e8",
+  amber: "#d99b43",
+  coral: "#de6a4f",
+};
+
+function isStableSym(symbol: string | undefined): boolean {
+  if (!symbol) return false;
+  return STABLE_SYMBOLS.has(symbol.trim().toUpperCase());
+}
+
+function formatCompactUsd(value: number): string {
+  if (!Number.isFinite(value)) return "$0";
+  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "";
+  if (abs >= 1_000_000_000) {
+    return `${sign}$${(abs / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
+  }
+  if (abs >= 1_000_000) {
+    return `${sign}$${(abs / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (abs >= 1_000) {
+    return `${sign}$${(abs / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  }
+  if (abs >= 10) {
+    return `${sign}$${Math.round(abs).toLocaleString("en-US")}`;
+  }
+  if (abs >= 1) {
+    return `${sign}$${Number(abs.toFixed(1))}`;
+  }
+  return "$0";
+}
+
+function formatCompactQty(qty: number): string {
+  if (!Number.isFinite(qty) || qty <= 0) return "0";
+  if (qty >= 10_000) {
+    return `${(qty / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  }
+  if (qty >= 100) return String(Math.round(qty));
+  if (qty >= 1) return Number(qty.toFixed(2)).toString();
+  return Number(qty.toFixed(3)).toString();
+}
+
+function formatSharePct(pct: number): string {
+  if (!Number.isFinite(pct)) return "0%";
+  const rounded = Math.round(pct * 10) / 10;
+  return `${Math.abs(rounded - Math.round(rounded)) < 0.05 ? Math.round(rounded) : rounded}%`;
+}
+
+function truncateText(text: string, maxChars: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+function estimateSansPx(text: string, fontSize: number): number {
+  let units = 0;
+  for (const ch of text) {
+    if ("ilIjtfr1.,:;!|'\"()[]/\\ ".includes(ch)) {
+      units += 0.36;
+    } else if ("MWmw@%→←↔—–".includes(ch)) {
+      units += 0.86;
+    } else if ((ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9")) {
+      units += 0.68;
+    } else {
+      units += 0.58;
+    }
+  }
+  return units * fontSize;
+}
+
+function estimateMonoPx(text: string, fontSize: number): number {
+  return text.length * fontSize * 0.62;
+}
+
+function cleanProtocolSuffix(title: string): string {
+  return title
+    .trim()
+    .replace(
+      /\s+(?:qua|via|trên|on)\s+(?:Jupiter(?:\s+v6)?|Orca(?:\s+Whirlpool)?|Raydium(?:\s+CLMM)?|Meteora(?:\s+DLMM)?|Kamino(?:\s+Lend)?|Jito(?:\s+Stake\s+Pool)?)\s*$/i,
+      ""
+    )
+    .trim();
+}
+
+function truncateToWidth(text: string, maxPx: number, fontSize: number): string {
+  const clean = text.trim();
+  if (!clean) return "";
+  if (estimateSansPx(clean, fontSize) <= maxPx) return clean;
+  const ellipsisPx = estimateSansPx("…", fontSize);
+  const budgetPx = Math.max(10, maxPx - ellipsisPx);
+  let cut = clean.length - 1;
+  while (cut > 1 && estimateSansPx(clean.slice(0, cut).trimEnd(), fontSize) > budgetPx) {
+    cut -= 1;
+  }
+  return `${clean.slice(0, Math.max(1, cut)).trimEnd()}…`;
+}
+
+function truncateTitleWordAware(
+  text: string,
+  maxPx: number,
+  fontSize: number,
+  maxChars = 26
+): string {
+  const clean = text.trim().replace(/\s+/g, " ");
+  if (!clean) return "";
+  if (clean.length <= maxChars && estimateSansPx(clean, fontSize) <= maxPx) {
+    return clean;
+  }
+
+  const ellipsisPx = estimateSansPx("…", fontSize);
+  const budgetPx = Math.max(24, maxPx - ellipsisPx);
+  let cut = Math.min(clean.length, Math.max(1, maxChars - 1));
+  while (cut > 1 && estimateSansPx(clean.slice(0, cut).trimEnd(), fontSize) > budgetPx) {
+    cut -= 1;
+  }
+
+  let candidate = clean.slice(0, cut);
+  if (
+    cut < clean.length &&
+    !/\s/.test(clean[cut]) &&
+    !/\s/.test(candidate[candidate.length - 1] ?? "")
+  ) {
+    const lastSpace = candidate.lastIndexOf(" ");
+    if (lastSpace >= Math.floor(cut * 0.55)) {
+      candidate = candidate.slice(0, lastSpace);
+    }
+  }
+
+  const trimmed = candidate.trimEnd().replace(/[-–—,.;:/(·]+$/, "").trimEnd();
+  return `${trimmed || clean.slice(0, Math.max(1, cut)).trimEnd()}…`;
+}
+
+function estimatePillWidth(text: string, edgeKind: ExecutionGraphEdge["kind"], minWidth: number): number {
+  const isSans = edgeKind === "conditional" || edgeKind === "loop-back";
+  const textPx = isSans ? estimateSansPx(text, 10) : estimateMonoPx(text, 10);
+  return Math.max(minWidth, Math.ceil(textPx + 12));
+}
+
+function formatNodeMetric(node: ExecutionGraphNode): string {
+  if (node.kind === "wallet-root") {
+    return formatCompactUsd(node.amountUsd);
+  }
+  const hasTokenNative =
+    typeof node.tokenAmountUi === "number" &&
+    Number.isFinite(node.tokenAmountUi) &&
+    node.tokenAmountUi > 0 &&
+    Boolean(node.tokenAmountUnit) &&
+    !isStableSym(node.tokenAmountUnit) &&
+    (node.actionKind === "stake" ||
+      node.actionKind === "unstake" ||
+      node.actionKind === "sell" ||
+      node.actionKind === "kamino-supply" ||
+      node.actionKind === "kamino-repay" ||
+      node.amountUsd < 1);
+
+  if (hasTokenNative && node.tokenAmountUi && node.tokenAmountUnit) {
+    return truncateText(
+      `${formatCompactQty(node.tokenAmountUi)} ${node.tokenAmountUnit.trim()}`,
+      12
+    );
+  }
+  return formatCompactUsd(node.amountUsd);
+}
+
+function formatEdgePillText(edge: ExecutionGraphEdge, isVi: boolean): string | null {
+  if (edge.kind === "loop-back") {
+    const raw =
+      edge.label?.trim() ||
+      (isVi
+        ? `Lặp ×${edge.loopIterations ?? 2}`
+        : `Loop ×${edge.loopIterations ?? 2}`);
+    return truncateText(raw, MAX_PILL_CHARS);
+  }
+
+  if (edge.kind === "conditional") {
+    const raw =
+      edge.conditionLabel?.trim() ||
+      edge.label?.trim() ||
+      (isVi ? "Điều kiện" : "Condition");
+    return truncateText(raw, MAX_PILL_CHARS);
+  }
+
+  const hasPct = typeof edge.sharePct === "number" && Number.isFinite(edge.sharePct) && edge.sharePct > 0;
+  const hasUsd = typeof edge.amountUsd === "number" && Number.isFinite(edge.amountUsd) && edge.amountUsd >= 1;
+  const cleanLabel = edge.label?.trim() || "";
+
+  if (edge.kind === "split" || edge.kind === "merge") {
+    if (hasPct && hasUsd) {
+      return truncateText(
+        `${formatSharePct(edge.sharePct!)} · ${formatCompactUsd(edge.amountUsd!)}`,
+        MAX_PILL_CHARS
+      );
+    }
+    if (hasPct) {
+      return truncateText(formatSharePct(edge.sharePct!), MAX_PILL_CHARS);
+    }
+    if (hasUsd && cleanLabel && cleanLabel.length <= 8) {
+      const combined = `${formatCompactUsd(edge.amountUsd!)} ${cleanLabel}`;
+      if (combined.length <= MAX_PILL_CHARS) return combined;
+    }
+    if (hasUsd) {
+      return formatCompactUsd(edge.amountUsd!);
+    }
+    if (cleanLabel) {
+      return truncateText(cleanLabel, MAX_PILL_CHARS);
+    }
+    return null;
+  }
+
+  // handoff: keep compact so pills never crowd LR ranksep
+  if (cleanLabel && !isStableSym(cleanLabel) && cleanLabel.length <= 12) {
+    return truncateText(cleanLabel, MAX_PILL_CHARS);
+  }
+  if (hasUsd) {
+    return formatCompactUsd(edge.amountUsd!);
+  }
+  if (cleanLabel) {
+    return truncateText(cleanLabel, MAX_PILL_CHARS);
+  }
+  return null;
+}
+
+function isStopLossConditional(edge: ExecutionGraphEdge): boolean {
+  if (edge.kind !== "conditional") return false;
+  const text = `${edge.conditionLabel ?? ""} ${edge.label ?? ""}`;
+  return /(?:cắt\s*lỗ|\bSL\b|stop[\s-]*loss|-\s*\d)/i.test(text);
+}
+
+function dedupePoints(points: Point[]): Point[] {
+  const out: Point[] = [];
+  for (const pt of points) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    const prev = out[out.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 0.75) {
+      out.push({ x: pt.x, y: pt.y });
+    }
+  }
+  return out;
+}
+
+function trimEndpointForArrow(points: Point[], pullbackPx = 1.6): Point[] {
+  if (points.length < 2) return points;
+  const next = points.map((p) => ({ ...p }));
+  const last = next[next.length - 1];
+  const prev = next[next.length - 2];
+  const dx = last.x - prev.x;
+  const dy = last.y - prev.y;
+  const len = Math.hypot(dx, dy);
+  if (len > pullbackPx + 2) {
+    last.x -= (dx / len) * pullbackPx;
+    last.y -= (dy / len) * pullbackPx;
+  }
+  return next;
+}
+
+function sampleCubic(p0: Point, c1: Point, c2: Point, p3: Point, steps = 16): Point[] {
+  const pts: Point[] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const mt = 1 - t;
+    const x =
+      mt * mt * mt * p0.x +
+      3 * mt * mt * t * c1.x +
+      3 * mt * t * t * c2.x +
+      t * t * t * p3.x;
+    const y =
+      mt * mt * mt * p0.y +
+      3 * mt * mt * t * c1.y +
+      3 * mt * t * t * c2.y +
+      t * t * t * p3.y;
+    pts.push({ x, y });
+  }
+  return pts;
+}
+
+function sampleQuadratic(p0: Point, c: Point, p2: Point, steps = 10): Point[] {
+  const pts: Point[] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const mt = 1 - t;
+    const x = mt * mt * p0.x + 2 * mt * t * c.x + t * t * p2.x;
+    const y = mt * mt * p0.y + 2 * mt * t * c.y + t * t * p2.y;
+    pts.push({ x, y });
+  }
+  return pts;
+}
+
+function polylineArcMidpoint(pts: Point[]): Point {
+  if (pts.length === 0) return { x: 0, y: 0 };
+  if (pts.length === 1) return pts[0];
+  let total = 0;
+  const segLens: number[] = [];
+  for (let i = 1; i < pts.length; i += 1) {
+    const len = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    segLens.push(len);
+    total += len;
+  }
+  if (total < 1e-3) {
+    return {
+      x: (pts[0].x + pts[pts.length - 1].x) / 2,
+      y: (pts[0].y + pts[pts.length - 1].y) / 2,
+    };
+  }
+  const half = total / 2;
+  let acc = 0;
+  for (let i = 0; i < segLens.length; i += 1) {
+    const segLen = segLens[i];
+    if (acc + segLen >= half) {
+      const ratio = segLen > 0 ? (half - acc) / segLen : 0;
+      return {
+        x: pts[i].x + (pts[i + 1].x - pts[i].x) * ratio,
+        y: pts[i].y + (pts[i + 1].y - pts[i].y) * ratio,
+      };
+    }
+    acc += segLen;
+  }
+  return pts[Math.floor(pts.length / 2)];
+}
+
+function buildDagEdgeSpline(
+  rawPoints: Point[],
+  rankdir: "LR" | "TB"
+): { path: string; samplePoints: Point[]; midpoint: Point } {
+  const points = trimEndpointForArrow(dedupePoints(rawPoints));
+  if (points.length < 2) {
+    return { path: "", samplePoints: [], midpoint: { x: 0, y: 0 } };
+  }
+
+  if (points.length === 2) {
+    const [p0, p1] = points;
+    if (rankdir === "LR" && Math.abs(p1.y - p0.y) > 2) {
+      const midX = (p0.x + p1.x) / 2;
+      const c1 = { x: midX, y: p0.y };
+      const c2 = { x: midX, y: p1.y };
+      const path = `M ${p0.x.toFixed(1)} ${p0.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+      const samplePoints = sampleCubic(p0, c1, c2, p1, 16);
+      return { path, samplePoints, midpoint: polylineArcMidpoint(samplePoints) };
+    }
+    if (rankdir === "TB" && Math.abs(p1.x - p0.x) > 2) {
+      const midY = (p0.y + p1.y) / 2;
+      const c1 = { x: p0.x, y: midY };
+      const c2 = { x: p1.x, y: midY };
+      const path = `M ${p0.x.toFixed(1)} ${p0.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+      const samplePoints = sampleCubic(p0, c1, c2, p1, 16);
+      return { path, samplePoints, midpoint: polylineArcMidpoint(samplePoints) };
+    }
+    const path = `M ${p0.x.toFixed(1)} ${p0.y.toFixed(1)} L ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+    const samplePoints = [p0, p1];
+    return { path, samplePoints, midpoint: polylineArcMidpoint(samplePoints) };
+  }
+
+  if (points.length === 3) {
+    const [p0, p1, p2] = points;
+    const path = `M ${p0.x.toFixed(1)} ${p0.y.toFixed(1)} Q ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    const samplePoints = sampleQuadratic(p0, p1, p2, 14);
+    return { path, samplePoints, midpoint: polylineArcMidpoint(samplePoints) };
+  }
+
+  // Smooth C1 midpoint quadratic spline across >= 4 Dagre waypoints
+  const parts: string[] = [`M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`];
+  const samplePoints: Point[] = [];
+  let cursor = points[0];
+
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const ctrl = points[i];
+    const isLastCtrl = i === points.length - 2;
+    const end: Point = isLastCtrl
+      ? points[points.length - 1]
+      : {
+          x: (ctrl.x + points[i + 1].x) / 2,
+          y: (ctrl.y + points[i + 1].y) / 2,
+        };
+    parts.push(
+      `Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`
+    );
+    const segSamples = sampleQuadratic(cursor, ctrl, end, 8);
+    if (samplePoints.length > 0) segSamples.shift();
+    samplePoints.push(...segSamples);
+    cursor = end;
+  }
+
+  return {
+    path: parts.join(" "),
+    samplePoints,
+    midpoint: polylineArcMidpoint(samplePoints),
+  };
+}
+
+function buildLoopBackOuterArc(
+  src: PositionedNode,
+  tgt: PositionedNode,
+  rankdir: "LR" | "TB",
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  allNodes: PositionedNode[],
+  loopIdx: number
+): { path: string; samplePoints: Point[]; apex: Point } {
+  const isSelfLoop = src.node.id === tgt.node.id;
+
+  if (rankdir === "LR") {
+    const channelY = bounds.maxY + 34 + loopIdx * 28;
+    const hasNodeBelow = (ref: PositionedNode) =>
+      allNodes.some(
+        (other) =>
+          other.node.id !== ref.node.id &&
+          other.y >= ref.y + ref.height - 2 &&
+          other.x < ref.x + ref.width - 4 &&
+          other.x + other.width > ref.x + 4
+      );
+
+    const srcBlockedBelow = !isSelfLoop && hasNodeBelow(src);
+    const tgtBlockedBelow = !isSelfLoop && hasNodeBelow(tgt);
+
+    if (srcBlockedBelow || tgtBlockedBelow) {
+      // Route cleanly outside the right/left flanks when nodes sit below endpoints
+      const startPt: Point = srcBlockedBelow
+        ? { x: src.x + src.width, y: src.cy }
+        : { x: src.cx, y: src.y + src.height };
+      const endPt: Point = tgtBlockedBelow
+        ? { x: tgt.x - 1.6, y: tgt.cy }
+        : { x: tgt.cx, y: tgt.y + tgt.height + 1.6 };
+      const rightFlank = bounds.maxX + 26 + loopIdx * 16;
+      const leftFlank = bounds.minX - 26 - loopIdx * 16;
+      const waypoints: Point[] = [startPt];
+      if (srcBlockedBelow) {
+        waypoints.push({ x: rightFlank, y: startPt.y });
+        waypoints.push({ x: rightFlank, y: channelY });
+      } else {
+        waypoints.push({ x: startPt.x, y: channelY });
+      }
+      if (tgtBlockedBelow) {
+        waypoints.push({ x: leftFlank, y: channelY });
+        waypoints.push({ x: leftFlank, y: endPt.y });
+      } else {
+        waypoints.push({ x: endPt.x, y: channelY });
+      }
+      waypoints.push(endPt);
+      const built = buildDagEdgeSpline(waypoints, "LR");
+      return {
+        path: built.path,
+        samplePoints: built.samplePoints,
+        apex: { x: (src.cx + tgt.cx) / 2, y: channelY },
+      };
+    }
+
+    const startPt: Point = {
+      x: isSelfLoop ? src.cx + 22 : src.cx,
+      y: src.y + src.height,
+    };
+    const endPt: Point = {
+      x: isSelfLoop ? tgt.cx - 22 : tgt.cx,
+      y: tgt.y + tgt.height + 1.6,
+    };
+    // Solve cubic control Y so B(0.5) lands cleanly at channelY below every node
+    const ctrlY = (channelY - 0.125 * (startPt.y + endPt.y)) / 0.75;
+    const c1: Point = { x: startPt.x, y: ctrlY };
+    const c2: Point = { x: endPt.x, y: ctrlY };
+    const path = `M ${startPt.x.toFixed(1)} ${startPt.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${endPt.x.toFixed(1)} ${endPt.y.toFixed(1)}`;
+    const samplePoints = sampleCubic(startPt, c1, c2, endPt, 20);
+    return {
+      path,
+      samplePoints,
+      apex: { x: (startPt.x + endPt.x) / 2, y: channelY },
+    };
+  }
+
+  // TB mode: route smooth outer-perimeter cubic Bezier arc to the RIGHT of the bounding box
+  const channelX = bounds.maxX + 42 + loopIdx * 34;
+  const startPt: Point = {
+    x: src.x + src.width,
+    y: isSelfLoop ? src.cy + 14 : src.cy,
+  };
+  const endPt: Point = {
+    x: tgt.x + tgt.width + 1.6,
+    y: isSelfLoop ? tgt.cy - 14 : tgt.cy,
+  };
+  const ctrlX = (channelX - 0.125 * (startPt.x + endPt.x)) / 0.75;
+  const c1: Point = { x: ctrlX, y: startPt.y };
+  const c2: Point = { x: ctrlX, y: endPt.y };
+  const path = `M ${startPt.x.toFixed(1)} ${startPt.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${endPt.x.toFixed(1)} ${endPt.y.toFixed(1)}`;
+  const samplePoints = sampleCubic(startPt, c1, c2, endPt, 20);
+  return {
+    path,
+    samplePoints,
+    apex: { x: channelX, y: (startPt.y + endPt.y) / 2 },
+  };
+}
+
+function repelEdgePills(
+  pills: EdgePillLayout[],
+  nodes: PositionedNode[],
+  rankdir: "LR" | "TB"
+): void {
+  const pillMargin = 4;
+  const nodeMargin = 5;
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    // Pairwise pill-vs-pill separation
+    for (let i = 0; i < pills.length; i += 1) {
+      for (let j = i + 1; j < pills.length; j += 1) {
+        const a = pills[i];
+        const b = pills[j];
+        const overlapX = (a.width + b.width) / 2 + pillMargin - Math.abs(a.x - b.x);
+        const overlapY = (a.height + b.height) / 2 + pillMargin - Math.abs(a.y - b.y);
+        if (overlapX > 0 && overlapY > 0) {
+          if (rankdir === "LR" || overlapY <= overlapX) {
+            const dir = a.y <= b.y ? -1 : 1;
+            const shift = Math.max(14, Math.ceil(overlapY / 2) + 2);
+            a.y += dir * shift;
+            b.y -= dir * shift;
+          } else {
+            const dir = a.x <= b.x ? -1 : 1;
+            const shift = Math.max(14, Math.ceil(overlapX / 2) + 2);
+            a.x += dir * shift;
+            b.x -= dir * shift;
+          }
+        }
+      }
+    }
+
+    // Pill-vs-node clearance
+    for (const pill of pills) {
+      for (const node of nodes) {
+        const overlapX = (pill.width + node.width) / 2 + nodeMargin - Math.abs(pill.x - node.cx);
+        const overlapY = (pill.height + node.height) / 2 + nodeMargin - Math.abs(pill.y - node.cy);
+        if (overlapX > 0 && overlapY > 0) {
+          if (overlapY <= overlapX) {
+            const dir = pill.y < node.cy ? -1 : 1;
+            pill.y += dir * Math.max(12, Math.ceil(overlapY) + 2);
+          } else {
+            const dir = pill.x < node.cx ? -1 : 1;
+            pill.x += dir * Math.max(12, Math.ceil(overlapX) + 2);
+          }
+        }
+      }
+    }
+  }
+}
+
+function computeDagreLayout(
+  graph: ExecutionFlowGraph,
+  rankdir: "LR" | "TB",
+  isVi: boolean
+): DagreLayoutResult {
+  const nodeById = new Map<string, ExecutionGraphNode>();
+  const dimsById = new Map<string, { width: number; height: number }>();
+
+  for (const node of graph.nodes) {
+    const dims =
+      node.kind === "wallet-root"
+        ? { width: WALLET_NODE_WIDTH, height: WALLET_NODE_HEIGHT }
+        : { width: STEP_NODE_WIDTH, height: STEP_NODE_HEIGHT };
+    nodeById.set(node.id, node);
+    dimsById.set(node.id, dims);
+  }
+
+  const dagEdges: ExecutionGraphEdge[] = [];
+  const loopBackEdges: ExecutionGraphEdge[] = [];
+
+  for (const edge of graph.edges) {
+    if (!nodeById.has(edge.from) || !nodeById.has(edge.to)) continue;
+    if (edge.kind === "loop-back" || edge.from === edge.to) {
+      loopBackEdges.push(edge);
+      continue;
+    }
+    // Guarantee acyclic input to Dagre by trusting wallet_root edges & cycle-broken dagParentsByStepId
+    const isSafeDagEdge =
+      edge.from === WALLET_ROOT_NODE_ID ||
+      (graph.dagParentsByStepId[edge.to]?.includes(edge.from) ?? false);
+    if (!isSafeDagEdge) {
+      loopBackEdges.push(edge);
+      continue;
+    }
+    dagEdges.push(edge);
+  }
+
+  // Ensure LR ranksep breathes slightly if a DAG edge carries a wider pill (e.g. "33.3% · $3.3K")
+  let maxDagPillW = 0;
+  const dagPillMeta = new Map<string, { text: string; width: number }>();
+  for (const edge of dagEdges) {
+    const pillText = formatEdgePillText(edge, isVi);
+    if (pillText) {
+      const width = estimatePillWidth(pillText, edge.kind, 36);
+      dagPillMeta.set(edge.id, { text: pillText, width });
+      if (width > maxDagPillW) maxDagPillW = width;
+    }
+  }
+
+  const lrRanksep = Math.max(88, Math.min(116, maxDagPillW + 14));
+
+  const g = new graphlib.Graph({ multigraph: true });
+  g.setDefaultEdgeLabel(() => ({}));
+  g.setGraph({
+    rankdir,
+    ranksep: rankdir === "LR" ? lrRanksep : 64,
+    nodesep: rankdir === "LR" ? 32 : 28,
+    edgesep: rankdir === "LR" ? 20 : 18,
+    marginx: 20,
+    marginy: 20,
+  });
+
+  for (const node of graph.nodes) {
+    const dims = dimsById.get(node.id) ?? {
+      width: STEP_NODE_WIDTH,
+      height: STEP_NODE_HEIGHT,
+    };
+    g.setNode(node.id, dims);
+  }
+
+  for (const edge of dagEdges) {
+    g.setEdge(edge.from, edge.to, {}, edge.id);
+  }
+
+  dagreLayout(g);
+
+  const positionedNodes: PositionedNode[] = graph.nodes.map((node, idx) => {
+    const pos = g.node(node.id) as { x?: number; y?: number } | undefined;
+    const dims = dimsById.get(node.id) ?? {
+      width: STEP_NODE_WIDTH,
+      height: STEP_NODE_HEIGHT,
+    };
+    const cx =
+      pos && Number.isFinite(pos.x)
+        ? (pos.x as number)
+        : idx * (STEP_NODE_WIDTH + 88) + dims.width / 2;
+    const cy =
+      pos && Number.isFinite(pos.y) ? (pos.y as number) : dims.height / 2 + 20;
+    return {
+      node,
+      x: cx - dims.width / 2,
+      y: cy - dims.height / 2,
+      cx,
+      cy,
+      width: dims.width,
+      height: dims.height,
+    };
+  });
+
+  const positionedById = new Map(positionedNodes.map((n) => [n.node.id, n]));
+
+  let nodeMinX = Infinity;
+  let nodeMaxX = -Infinity;
+  let nodeMinY = Infinity;
+  let nodeMaxY = -Infinity;
+  for (const n of positionedNodes) {
+    nodeMinX = Math.min(nodeMinX, n.x);
+    nodeMaxX = Math.max(nodeMaxX, n.x + n.width);
+    nodeMinY = Math.min(nodeMinY, n.y);
+    nodeMaxY = Math.max(nodeMaxY, n.y + n.height);
+  }
+
+  const routedEdges: RoutedEdge[] = [];
+  const pillsToRepel: EdgePillLayout[] = [];
+
+  // 1. Route DAG edges via Dagre waypoints
+  for (const edge of dagEdges) {
+    const src = positionedById.get(edge.from);
+    const tgt = positionedById.get(edge.to);
+    if (!src || !tgt) continue;
+    const dagreEdge = g.edge(edge.from, edge.to, edge.id) as
+      | { points?: Point[] }
+      | undefined;
+    const rawPoints: Point[] =
+      dagreEdge?.points && dagreEdge.points.length >= 2
+        ? dagreEdge.points
+        : [
+            rankdir === "LR"
+              ? { x: src.x + src.width, y: src.cy }
+              : { x: src.cx, y: src.y + src.height },
+            rankdir === "LR"
+              ? { x: tgt.x, y: tgt.cy }
+              : { x: tgt.cx, y: tgt.y },
+          ];
+    const built = buildDagEdgeSpline(rawPoints, rankdir);
+    const pillMeta = dagPillMeta.get(edge.id);
+    let pill: EdgePillLayout | null = null;
+    if (pillMeta) {
+      pill = {
+        edgeId: edge.id,
+        text: pillMeta.text,
+        x: built.midpoint.x,
+        y: built.midpoint.y,
+        width: pillMeta.width,
+        height: PILL_HEIGHT,
+      };
+      pillsToRepel.push(pill);
+    }
+
+    routedEdges.push({
+      edge,
+      path: built.path,
+      isLoopArc: false,
+      isSlConditional: isStopLossConditional(edge),
+      samplePoints: built.samplePoints,
+      pill,
+    });
+  }
+
+  // 2. Route loop-back edges cleanly around the outer perimeter
+  loopBackEdges.forEach((edge, loopIdx) => {
+    const src = positionedById.get(edge.from);
+    const tgt = positionedById.get(edge.to);
+    if (!src || !tgt) return;
+    const arc = buildLoopBackOuterArc(
+      src,
+      tgt,
+      rankdir,
+      { minX: nodeMinX, maxX: nodeMaxX, minY: nodeMinY, maxY: nodeMaxY },
+      positionedNodes,
+      loopIdx
+    );
+    const pillText = formatEdgePillText(edge, isVi);
+    let pill: EdgePillLayout | null = null;
+    if (pillText) {
+      pill = {
+        edgeId: edge.id,
+        text: pillText,
+        x: arc.apex.x,
+        y: arc.apex.y,
+        width: estimatePillWidth(pillText, edge.kind, 42),
+        height: PILL_HEIGHT,
+      };
+      pillsToRepel.push(pill);
+    }
+
+    routedEdges.push({
+      edge,
+      path: arc.path,
+      isLoopArc: true,
+      isSlConditional: false,
+      samplePoints: arc.samplePoints,
+      pill,
+    });
+  });
+
+  // 3. 3-pass pairwise repulsion so no two edge pills or node cards ever overlap
+  repelEdgePills(pillsToRepel, positionedNodes, rankdir);
+
+  // 4. Compute 16px-padded SVG viewBox covering all nodes, curves, outer loop arcs, and pills
+  let minX = nodeMinX;
+  let maxX = nodeMaxX;
+  let minY = nodeMinY;
+  let maxY = nodeMaxY;
+
+  for (const re of routedEdges) {
+    for (const pt of re.samplePoints) {
+      minX = Math.min(minX, pt.x);
+      maxX = Math.max(maxX, pt.x);
+      minY = Math.min(minY, pt.y);
+      maxY = Math.max(maxY, pt.y);
+    }
+    if (re.pill) {
+      minX = Math.min(minX, re.pill.x - re.pill.width / 2);
+      maxX = Math.max(maxX, re.pill.x + re.pill.width / 2);
+      minY = Math.min(minY, re.pill.y - re.pill.height / 2);
+      maxY = Math.max(maxY, re.pill.y + re.pill.height / 2);
+    }
+  }
+
+  const pad = 16;
+  const vbX = Math.floor(minX - pad);
+  const vbY = Math.floor(minY - pad);
+  const vbW = Math.max(220, Math.ceil(maxX - minX + pad * 2));
+  const vbH = Math.max(96, Math.ceil(maxY - minY + pad * 2));
+
+  return {
+    rankdir,
+    nodes: positionedNodes,
+    edges: routedEdges,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+  };
+}
+
+export function StrategyFlowGraph({
+  graph,
+  stepStatusById,
+  hoveredStepId,
+  focusedStepId,
+  locale,
+  expanded = false,
+  onToggleExpanded,
+  onHoverStep,
+  onSelectStep,
+  onHideGraph,
+}: StrategyFlowGraphProps) {
+  const isVi = locale === "vi";
+  const rawUid = useId();
+  const uid = useMemo(() => rawUid.replace(/[^a-zA-Z0-9_-]/g, ""), [rawUid]);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(640);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const nextWidth = entries[0]?.contentRect?.width;
+      if (typeof nextWidth === "number" && Number.isFinite(nextWidth) && nextWidth > 0) {
+        setContainerWidth((prev) => (Math.abs(prev - nextWidth) >= 8 ? nextWidth : prev));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const targetH = expanded ? 390 : 236;
+
+  const layout = useMemo<DagreLayoutResult | null>(() => {
+    if (graph.nodes.length === 0) {
+      return null;
+    }
+
+    if (containerWidth < 520) {
+      return computeDagreLayout(graph, "TB", isVi);
+    }
+
+    const lrLayout = computeDagreLayout(graph, "LR", isVi);
+    const tbLayout = computeDagreLayout(graph, "TB", isVi);
+
+    const usableW = Math.max(260, containerWidth - 16);
+    const scoreLayout = (cand: DagreLayoutResult, bias: number) => {
+      const scale = Math.min(
+        1.08,
+        usableW / Math.max(cand.vbW, 1),
+        targetH / Math.max(cand.vbH, 1)
+      );
+      return scale * bias;
+    };
+
+    return scoreLayout(lrLayout, 1.12) >= scoreLayout(tbLayout, 1.0)
+      ? lrLayout
+      : tbLayout;
+  }, [graph, isVi, containerWidth, targetH]);
+
+  if (!layout) {
+    return null;
+  }
+
+  const activeStepId = hoveredStepId ?? focusedStepId;
+  const topologyLabel = TOPOLOGY_LABELS[graph.topology]?.[locale] ?? TOPOLOGY_LABELS.linear[locale];
+
+  // Fit SVG height cleanly to container aspect without empty letterboxing or clipping
+  const maxBodyHeight = expanded ? 404 : 236;
+  const usableWidth = Math.max(260, containerWidth - 16);
+  const scaleToFit = Math.min(1.08, usableWidth / Math.max(layout.vbW, 1));
+  const computedSvgHeight = Math.min(
+    maxBodyHeight,
+    Math.max(106, Math.round(layout.vbH * scaleToFit))
+  );
+
+  const markerId = (tone: ArrowTone) => `sfg-arrow-${uid}-${tone}`;
+
+  return (
+    <div
+      data-testid="strategy-flow-graph"
+      data-topology={graph.topology}
+      data-rankdir={layout.rankdir}
+      className="mb-3 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+    >
+      {/* Compact 32px Obsidian Header Bar */}
+      <div className="flex h-8 items-center justify-between gap-2 border-b border-border bg-surface-1 px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-[11px] font-medium text-zinc-200">
+            {isVi ? "Sơ đồ dòng tiền" : "Cashflow Graph"}
+          </span>
+          <span
+            data-testid="strategy-flow-topology-tag"
+            className="inline-flex shrink-0 items-center rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400"
+          >
+            {topologyLabel}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {onToggleExpanded && (
+            <button
+              type="button"
+              data-testid="strategy-flow-expand-btn"
+              onClick={onToggleExpanded}
+              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[3px] px-1.5 text-[10.5px] font-medium text-zinc-400 transition-colors hover:bg-surface-2 hover:text-zinc-100"
+            >
+              {expanded ? (
+                <>
+                  <Minimize2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{isVi ? "Thu gọn" : "Compact"}</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{isVi ? "Phóng to" : "Expand"}</span>
+                </>
+              )}
+            </button>
+          )}
+          {onHideGraph && (
+            <button
+              type="button"
+              data-testid="strategy-flow-hide-btn"
+              onClick={onHideGraph}
+              className="nodrag nopan inline-flex h-6 cursor-pointer items-center gap-1 rounded-[3px] px-1.5 text-[10.5px] font-medium text-zinc-400 transition-colors hover:bg-surface-2 hover:text-zinc-100"
+            >
+              <EyeOff className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{isVi ? "Ẩn sơ đồ" : "Hide graph"}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Responsive 2D SVG Canvas */}
+      <div
+        ref={containerRef}
+        className={`w-full overflow-hidden bg-surface-0 px-2 py-1.5 transition-[max-height] duration-200 ${
+          expanded ? "max-h-[420px]" : "max-h-[248px]"
+        }`}
+      >
+        <svg
+          role="img"
+          aria-label={
+            isVi
+              ? `Sơ đồ dòng tiền chiến lược (${topologyLabel})`
+              : `Strategy cashflow graph (${topologyLabel})`
+          }
+          viewBox={`${layout.vbX} ${layout.vbY} ${layout.vbW} ${layout.vbH}`}
+          preserveAspectRatio="xMidYMid meet"
+          className="block w-full select-none"
+          style={{ height: computedSvgHeight }}
+        >
+          <defs>
+            {(Object.keys(ARROW_TONE_COLORS) as ArrowTone[]).map((tone) => (
+              <marker
+                key={tone}
+                id={markerId(tone)}
+                viewBox="0 0 6 6"
+                refX="5.2"
+                refY="3"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+                markerUnits="userSpaceOnUse"
+              >
+                <path d="M 0.5 0.7 L 5.4 3 L 0.5 5.3 z" fill={ARROW_TONE_COLORS[tone]} />
+              </marker>
+            ))}
+          </defs>
+
+          {/* Layer 1: Smooth Directed Edges & Outer Loop Arcs */}
+          <g>
+            {layout.edges.map((routed) => {
+              const { edge, path, isLoopArc, isSlConditional } = routed;
+              const isTouchingActive =
+                activeStepId !== null &&
+                (edge.from === activeStepId || edge.to === activeStepId);
+              const isDimmed = activeStepId !== null && !isTouchingActive;
+              const upstreamExecuted = stepStatusById[edge.from] === "executed";
+
+              let stroke = ARROW_TONE_COLORS.neutral;
+              let strokeWidth = 1.5;
+              let dashArray: string | undefined;
+              let tone: ArrowTone = "neutral";
+
+              if (isLoopArc || edge.kind === "loop-back") {
+                stroke = ARROW_TONE_COLORS.accent;
+                strokeWidth = isTouchingActive ? 2 : 1.5;
+                dashArray = "5 3";
+                tone = "accent";
+              } else if (edge.kind === "conditional") {
+                stroke = isSlConditional
+                  ? ARROW_TONE_COLORS.coral
+                  : ARROW_TONE_COLORS.amber;
+                strokeWidth = isTouchingActive ? 2 : 1.5;
+                dashArray = "4 3";
+                tone = isSlConditional ? "coral" : "amber";
+              } else if (edge.kind === "split" || edge.kind === "merge") {
+                if (isTouchingActive) {
+                  stroke = ARROW_TONE_COLORS.accent;
+                  strokeWidth = 2;
+                  tone = "accent";
+                } else if (upstreamExecuted) {
+                  stroke = ARROW_TONE_COLORS.up;
+                  strokeWidth = 1.6;
+                  tone = "up";
+                } else {
+                  stroke = ARROW_TONE_COLORS.split;
+                  strokeWidth = 1.6;
+                  tone = "split";
+                }
+              } else {
+                // handoff
+                if (isTouchingActive) {
+                  stroke = ARROW_TONE_COLORS.hover;
+                  strokeWidth = 2;
+                  tone = "hover";
+                } else if (upstreamExecuted) {
+                  stroke = ARROW_TONE_COLORS.up;
+                  strokeWidth = 1.6;
+                  tone = "up";
+                } else {
+                  stroke = ARROW_TONE_COLORS.neutral;
+                  strokeWidth = 1.5;
+                  tone = "neutral";
+                }
+              }
+
+              return (
+                <path
+                  key={edge.id}
+                  data-testid={`graph-edge-${edge.id}`}
+                  data-edge-kind={edge.kind}
+                  d={path}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={strokeWidth}
+                  strokeDasharray={dashArray}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  markerEnd={`url(#${markerId(tone)})`}
+                  opacity={isDimmed ? 0.35 : 1}
+                  style={{ transition: "opacity 150ms ease, stroke 150ms ease" }}
+                />
+              );
+            })}
+          </g>
+
+          {/* Layer 2: Opaque Zero-Overlap Edge Label Pills */}
+          <g>
+            {layout.edges.map((routed) => {
+              const { edge, pill, isLoopArc, isSlConditional } = routed;
+              if (!pill) return null;
+              const isTouchingActive =
+                activeStepId !== null &&
+                (edge.from === activeStepId || edge.to === activeStepId);
+              const isDimmed = activeStepId !== null && !isTouchingActive;
+              const upstreamExecuted = stepStatusById[edge.from] === "executed";
+
+              let borderStroke = "#2b2f38";
+              let textColor = "#9a9fa8";
+
+              if (isLoopArc || edge.kind === "loop-back") {
+                borderStroke = isTouchingActive ? "#7aa7e8" : "rgba(122, 167, 232, 0.45)";
+                textColor = "#7aa7e8";
+              } else if (edge.kind === "conditional") {
+                borderStroke = isSlConditional
+                  ? "rgba(222, 106, 79, 0.5)"
+                  : "rgba(217, 155, 67, 0.5)";
+                textColor = isSlConditional ? "#de6a4f" : "#d99b43";
+              } else if (isTouchingActive) {
+                borderStroke =
+                  edge.kind === "split" || edge.kind === "merge"
+                    ? "rgba(122, 167, 232, 0.65)"
+                    : "#5a606e";
+                textColor = "#cfd2d8";
+              } else if (upstreamExecuted) {
+                borderStroke = "rgba(137, 194, 110, 0.45)";
+                textColor = "#89c26e";
+              }
+
+              return (
+                <g
+                  key={`pill-${edge.id}`}
+                  opacity={isDimmed ? 0.35 : 1}
+                  style={{
+                    pointerEvents: "none",
+                    transition: "opacity 150ms ease",
+                  }}
+                >
+                  <rect
+                    x={pill.x - pill.width / 2}
+                    y={pill.y - pill.height / 2}
+                    width={pill.width}
+                    height={pill.height}
+                    rx={9}
+                    fill="#131417"
+                    stroke={borderStroke}
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={pill.x}
+                    y={pill.y + 3.4}
+                    textAnchor="middle"
+                    fill={textColor}
+                    fontSize={10}
+                    fontWeight={500}
+                    style={{
+                      fontFamily:
+                        edge.kind === "conditional" || edge.kind === "loop-back"
+                          ? "var(--font-sans)"
+                          : "var(--font-mono)",
+                    }}
+                  >
+                    {pill.text}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+
+          {/* Layer 3: Obsidian Node Cards */}
+          <g>
+            {layout.nodes.map((positioned) => {
+              const { node, x, y, width, height } = positioned;
+
+              if (node.kind === "wallet-root") {
+                const isConnectedToActive =
+                  activeStepId !== null &&
+                  graph.edges.some(
+                    (e) => e.from === node.id && e.to === activeStepId
+                  );
+                const walletDimmed = activeStepId !== null && !isConnectedToActive;
+                const walletAmt = formatNodeMetric(node);
+
+                return (
+                  <g
+                    key={node.id}
+                    data-testid="graph-node-wallet_root"
+                    transform={`translate(${x}, ${y})`}
+                    opacity={walletDimmed ? 0.65 : 1}
+                    style={{ transition: "opacity 150ms ease" }}
+                  >
+                    <title>
+                      {`${node.title} · ${walletAmt}`}
+                    </title>
+                    <rect
+                      x={0}
+                      y={0}
+                      width={width}
+                      height={height}
+                      rx={6}
+                      fill="#1c1e24"
+                      stroke={isConnectedToActive ? "#7aa7e8" : "#3b404c"}
+                      strokeWidth={isConnectedToActive ? 1.4 : 1.15}
+                      strokeDasharray="3.5 2.5"
+                    />
+                    {/* Minimal inline wallet glyph */}
+                    <g transform="translate(10, 11)" stroke="#9a9fa8" fill="none" strokeWidth={1.3}>
+                      <rect x={0.5} y={1.5} width={11} height={8.5} rx={1.6} />
+                      <path d="M 8 5.75 H 11.5" strokeLinecap="round" />
+                      <path d="M 2 1.5 L 9.5 0.3" strokeLinecap="round" opacity={0.7} />
+                    </g>
+                    <text
+                      x={26}
+                      y={20}
+                      fill="#cfd2d8"
+                      fontSize={11}
+                      fontWeight={600}
+                      style={{ fontFamily: "var(--font-sans)" }}
+                    >
+                      {isVi ? "Ví" : "Wallet"}
+                    </text>
+                    <text
+                      x={10}
+                      y={39.5}
+                      fill="#9a9fa8"
+                      fontSize={11}
+                      fontWeight={600}
+                      style={{
+                        fontFamily: "var(--font-mono)",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {walletAmt}
+                    </text>
+                  </g>
+                );
+              }
+
+              const status: GraphNodeRunStatus = stepStatusById[node.id] ?? "idle";
+              const isHighlighted =
+                hoveredStepId === node.id || focusedStepId === node.id;
+              const isAdjacentToActive =
+                activeStepId !== null &&
+                (activeStepId === node.id ||
+                  graph.edges.some(
+                    (e) =>
+                      (e.from === activeStepId && e.to === node.id) ||
+                      (e.to === activeStepId && e.from === node.id)
+                  ));
+              const isDimmedNode = activeStepId !== null && !isAdjacentToActive;
+
+              const protocolLabel = node.protocol
+                ? PROTOCOL_SHORT_LABELS[node.protocol]
+                : "";
+              const stepNumStr =
+                status === "executed"
+                  ? "✓"
+                  : node.stepIndex !== undefined
+                    ? `#${node.stepIndex}`
+                    : "•";
+              const stepPillWidth = stepNumStr.length >= 3 ? 23 : 19;
+
+              const metricText = formatNodeMetric(node);
+              const hasLoopTag = (node.loopIterations ?? 1) > 1;
+              const loopTagText = hasLoopTag ? `×${node.loopIterations}` : "";
+              const loopTagWidth = hasLoopTag
+                ? Math.max(20, Math.ceil(estimateMonoPx(loopTagText, 9) + 8))
+                : 0;
+
+              // Top row non-overlapping horizontal budget:
+              // Left: #stepIndex (x=10) + protocolLabel + optional ×N loop badge
+              // Right: live metric (right-aligned at x=width-20) + 6px status dot (cx=width-11)
+              const protocolStartX = 10 + stepPillWidth + 5;
+              const estMetricPx = Math.ceil(estimateMonoPx(metricText, 11) + 2);
+              const metricLeftX = width - 20 - estMetricPx;
+              const availProtocolPx =
+                metricLeftX - 6 - protocolStartX - (hasLoopTag ? loopTagWidth + 5 : 0);
+              const displayProtocol =
+                protocolLabel && availProtocolPx >= 18
+                  ? truncateToWidth(protocolLabel, availProtocolPx, 10)
+                  : "";
+              const protocolWidthPx = displayProtocol
+                ? Math.ceil(estimateSansPx(displayProtocol, 10))
+                : 0;
+              const loopTagX = Math.min(
+                metricLeftX - 6 - loopTagWidth,
+                displayProtocol ? protocolStartX + protocolWidthPx + 5 : protocolStartX
+              );
+
+              // Bottom row: full dedicated 176px width (x=10..186) exclusively for action title
+              const rawTitleBase =
+                node.shortTitle && !node.shortTitle.endsWith("…")
+                  ? node.shortTitle
+                  : cleanProtocolSuffix(node.title) || node.shortTitle || node.title;
+              const shortTitle = truncateTitleWordAware(rawTitleBase, width - 20, 11, 26);
+
+              // Border & status dot tone (strictly restrained Obsidian palette)
+              let cardStroke = "#2c303a";
+              let cardStrokeWidth = 1.1;
+              let cardFill = "#181a1e";
+              if (isHighlighted) {
+                cardStroke = "#7aa7e8";
+                cardStrokeWidth = 1.75;
+                cardFill = "#1c1f26";
+              } else if (status === "executed") {
+                cardStroke = "rgba(137, 194, 110, 0.5)";
+                cardStrokeWidth = 1.25;
+              } else if (status === "error" || status === "blocked") {
+                cardStroke = "rgba(222, 106, 79, 0.65)";
+                cardStrokeWidth = 1.25;
+              } else if (status === "running" || status === "pending") {
+                cardStroke = "rgba(217, 155, 67, 0.65)";
+                cardStrokeWidth = 1.25;
+              }
+
+              const statusDotColor =
+                status === "executed"
+                  ? "#89c26e"
+                  : status === "error" || status === "blocked"
+                    ? "#de6a4f"
+                    : status === "running" || status === "pending"
+                      ? "#d99b43"
+                      : status === "ready"
+                        ? "#cfd2d8"
+                        : "#4d525f";
+
+              const stepPillTextColor =
+                status === "executed"
+                  ? "#89c26e"
+                  : isHighlighted
+                    ? "#cfd2d8"
+                    : "#9a9fa8";
+
+              const accessibleName = `${
+                node.stepIndex !== undefined
+                  ? isVi
+                    ? `Bước ${node.stepIndex}`
+                    : `Step ${node.stepIndex}`
+                  : ""
+              } ${node.title}${protocolLabel ? ` (${protocolLabel})` : ""} · ${metricText}`.trim();
+
+              return (
+                <g
+                  key={node.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={accessibleName}
+                  data-testid={`graph-node-${node.id}`}
+                  data-step-status={status}
+                  transform={`translate(${x}, ${y})`}
+                  opacity={isDimmedNode ? 0.78 : 1}
+                  className="cursor-pointer"
+                  style={{ transition: "opacity 150ms ease" }}
+                  onMouseEnter={() => onHoverStep(node.id)}
+                  onMouseLeave={() => onHoverStep(null)}
+                  onFocus={() => onHoverStep(node.id)}
+                  onBlur={() => onHoverStep(null)}
+                  onClick={() => onSelectStep(node.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      onSelectStep(node.id);
+                    } else if (e.key === " ") {
+                      e.preventDefault();
+                    }
+                  }}
+                  onKeyUp={(e) => {
+                    if (e.key === " ") {
+                      e.preventDefault();
+                      onSelectStep(node.id);
+                    }
+                  }}
+                >
+                  <title>{accessibleName}</title>
+                  <rect
+                    x={0}
+                    y={0}
+                    width={width}
+                    height={height}
+                    rx={6}
+                    fill={cardFill}
+                    stroke={cardStroke}
+                    strokeWidth={cardStrokeWidth}
+                  />
+
+                  {/* Top Row (y=21): #stepIndex + protocol + optional ×N | Right: tabular metric + 6px status dot */}
+                  <rect
+                    x={10}
+                    y={10}
+                    width={stepPillWidth}
+                    height={16}
+                    rx={3}
+                    fill={status === "executed" ? "rgba(137, 194, 110, 0.12)" : "#21242b"}
+                    stroke={status === "executed" ? "rgba(137, 194, 110, 0.35)" : "#2f333d"}
+                    strokeWidth={0.85}
+                  />
+                  <text
+                    x={10 + stepPillWidth / 2}
+                    y={21}
+                    textAnchor="middle"
+                    fill={stepPillTextColor}
+                    fontSize={9.5}
+                    fontWeight={600}
+                    style={{ fontFamily: "var(--font-mono)" }}
+                  >
+                    {stepNumStr}
+                  </text>
+
+                  {displayProtocol && (
+                    <text
+                      x={protocolStartX}
+                      y={21}
+                      fill="#9a9fa8"
+                      fontSize={10}
+                      fontWeight={500}
+                      style={{ fontFamily: "var(--font-sans)" }}
+                    >
+                      {displayProtocol}
+                    </text>
+                  )}
+
+                  {hasLoopTag && (
+                    <g transform={`translate(${loopTagX}, 10.5)`}>
+                      <rect
+                        x={0}
+                        y={0}
+                        width={loopTagWidth}
+                        height={15}
+                        rx={3}
+                        fill="rgba(122, 167, 232, 0.12)"
+                        stroke="rgba(122, 167, 232, 0.4)"
+                        strokeWidth={0.85}
+                      />
+                      <text
+                        x={loopTagWidth / 2}
+                        y={10.5}
+                        textAnchor="middle"
+                        fill="#7aa7e8"
+                        fontSize={9}
+                        fontWeight={600}
+                        style={{ fontFamily: "var(--font-mono)" }}
+                      >
+                        {loopTagText}
+                      </text>
+                    </g>
+                  )}
+
+                  <text
+                    x={width - 20}
+                    y={21}
+                    textAnchor="end"
+                    fill="#cfd2d8"
+                    fontSize={11}
+                    fontWeight={600}
+                    style={{
+                      fontFamily: "var(--font-mono)",
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {metricText}
+                  </text>
+
+                  <circle
+                    cx={width - 11}
+                    cy={17.5}
+                    r={3}
+                    fill={statusDotColor}
+                  />
+
+                  {/* Bottom Row (y=44): Dedicated full 176px width exclusively for action title */}
+                  <text
+                    x={10}
+                    y={44}
+                    fill="#b8bcc4"
+                    fontSize={11}
+                    fontWeight={500}
+                    style={{ fontFamily: "var(--font-sans)" }}
+                  >
+                    {shortTitle}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+export default StrategyFlowGraph;

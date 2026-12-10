@@ -244,7 +244,7 @@ export function GenUiElementCommentPopover({
                   type="submit"
                   data-testid="genui-inspect-comment-submit"
                   disabled={!comment.trim()}
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-semibold text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-zinc-500"
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-btn-primary px-2.5 text-[11.5px] font-semibold text-btn-primary-fg transition-colors hover:bg-btn-primary-hover disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-zinc-500"
                 >
                   <span>{isVi ? "Áp dụng" : "Apply"}</span>
                   <ArrowUp className="h-3 w-3 shrink-0" aria-hidden="true" />

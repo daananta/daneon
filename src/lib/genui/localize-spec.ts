@@ -1024,6 +1024,24 @@ function translateText(text: string, locale: "vi" | "en"): string {
       )
       .replace(/Trượt giá thật (<?\d+(?:\.\d+)?%)/g, "Live slippage $1")
       .replace(/Trượt giá (<?\d+(?:\.\d+)?%)/g, "Slippage $1")
+      .replace(/^Nếu\s+(.+)$/i, "If $1")
+      .replace(/^Khi\s+(.+)$/i, "When $1")
+      .replace(/^Lặp(?:\s+lại)?\s*(?:×|x)\s*(\d+)$/i, "Loop ×$1")
+      .replace(/^Lặp(?:\s+lại)?\s+(\d+)\s*(?:vòng|lần)$/i, "Loop ×$1")
+      .replace(/^Chốt lời\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)$/i, "Take Profit $1 → $2")
+      .replace(/^Cắt lỗ\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)$/i, "Stop Loss $1 → $2")
+      .replace(
+        /^Chốt lời\s+([A-Za-z0-9x]+)\s+về\s+([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)\s+khi đạt mục tiêu$/i,
+        "Take profit on $1 into $2 via $3 at target"
+      )
+      .replace(
+        /^Cắt lỗ\s+([A-Za-z0-9x]+)\s+về\s+([A-Za-z0-9x]+)\s+qua\s+([A-Za-z0-9]+)\s+khi chạm ngưỡng$/i,
+        "Stop loss on $1 into $2 via $3 at stop"
+      )
+      .replace(
+        /^Hoán đổi\s+([A-Za-z0-9x]+)\s+vay sang\s+([A-Za-z0-9x]+)\s+để lặp lại vòng thế chấp$/i,
+        "Swap borrowed $1 back to $2 for the next loop"
+      )
       .replace(/🟢 AN TOÀN/g, "🟢 SAFE")
       .replace(/🟡 CẨN TRỌNG/g, "🟡 CAUTION")
       .replace(/🔴 NGUY HIỂM/g, "🔴 HIGH RISK");
@@ -1447,6 +1465,24 @@ function translateText(text: string, locale: "vi" | "en"): string {
     .replace(/^Buy\s+([A-Za-z0-9x]+)$/i, "Mua $1")
     .replace(/Live slippage (<?\d+(?:\.\d+)?%)/gi, "Trượt giá thật $1")
     .replace(/Slippage (<?\d+(?:\.\d+)?%)/gi, "Trượt giá $1")
+    .replace(/^If\s+(.+)$/i, "Nếu $1")
+    .replace(/^When\s+(.+)$/i, "Khi $1")
+    .replace(/^Loop\s*(?:×|x)\s*(\d+)$/i, "Lặp ×$1")
+    .replace(/^Loop\s+(\d+)\s*(?:times?|cycles?)$/i, "Lặp ×$1")
+    .replace(/^Take Profit\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)$/i, "Chốt lời $1 → $2")
+    .replace(/^Stop Loss\s+([A-Za-z0-9x]+)\s*→\s*([A-Za-z0-9x]+)$/i, "Cắt lỗ $1 → $2")
+    .replace(
+      /^Take profit on\s+([A-Za-z0-9x]+)\s+into\s+([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)\s+at target$/i,
+      "Chốt lời $1 về $2 qua $3 khi đạt mục tiêu"
+    )
+    .replace(
+      /^Stop loss on\s+([A-Za-z0-9x]+)\s+into\s+([A-Za-z0-9x]+)\s+via\s+([A-Za-z0-9]+)\s+at stop$/i,
+      "Cắt lỗ $1 về $2 qua $3 khi chạm ngưỡng"
+    )
+    .replace(
+      /^Swap borrowed\s+([A-Za-z0-9x]+)\s+back to\s+([A-Za-z0-9x]+)\s+for the next loop$/i,
+      "Hoán đổi $1 vay sang $2 để lặp lại vòng thế chấp"
+    )
     .replace(/🟢 SAFE/g, "🟢 AN TOÀN")
     .replace(/🟡 CAUTION/g, "🟡 CẨN TRỌNG")
     .replace(/🔴 HIGH RISK/g, "🔴 NGUY HIỂM");
@@ -1575,6 +1611,17 @@ export function localizeGenUiSpecForLocale(
             title: translateText(step.title, locale),
             ...(step.subtitle
               ? { subtitle: translateText(step.subtitle, locale) }
+              : {}),
+          })),
+        }
+      : {}),
+    ...(spec.executionEdges
+      ? {
+          executionEdges: spec.executionEdges.map((edge) => ({
+            ...edge,
+            ...(edge.label ? { label: translateText(edge.label, locale) } : {}),
+            ...(edge.conditionLabel
+              ? { conditionLabel: translateText(edge.conditionLabel, locale) }
               : {}),
           })),
         }

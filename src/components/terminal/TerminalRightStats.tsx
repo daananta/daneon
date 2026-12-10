@@ -1495,7 +1495,7 @@ export function TerminalRightStats({
                     <button
                       type="button"
                       onClick={onOpenWalletConnect}
-                      className="nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)]"
+                      className="nodrag nopan inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-btn-primary px-3 py-1.5 text-xs font-semibold text-btn-primary-fg transition-colors hover:bg-btn-primary-hover"
                     >
                       <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{t("Kết nối ví", "Connect Wallet")}</span>

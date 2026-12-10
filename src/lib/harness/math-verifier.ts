@@ -1448,6 +1448,11 @@ function detectExecutionStepsInvariantIssues(
           borrowedSum += evStep.amountUsd;
         }
       } else if (bucket === "prior-step" && ext?.dependsOnStepId) {
+        const isConditionalExit = Boolean(
+          spec.executionEdges?.some(
+            (e) => e.to === evStep.id && e.kind === "conditional",
+          ),
+        );
         const upstreamEv = evalById.get(ext.dependsOnStepId);
         // For looped-leverage borrow models (e.g. 3x leveraged LP where debt = 2x equity against 3x total LP collateral),
         // the borrow cap is totalPositionUsd rather than unlooped initial equity.
@@ -1456,6 +1461,7 @@ function detectExecutionStepsInvariantIssues(
             ? Math.max(upstreamEv?.amountUsd ?? 0, totalPositionUsd)
             : (upstreamEv?.amountUsd ?? 0);
         if (
+          !isConditionalExit &&
           upstreamEv &&
           upstreamEv.active &&
           upstreamCapUsd > 0 &&

@@ -136,6 +136,7 @@ export function detectBespokeGenUiFallback(
     return buildComposableDeFiChainSpec({
       intentCtx: resolvedIntent,
       pool,
+      prompt,
       isVi,
     });
   }
@@ -263,6 +264,7 @@ export function detectBespokeGenUiFallback(
     const spec = buildQuickVerdictGenUiSpec({
       pool,
       evidence,
+      prompt,
       capitalUsd: resolvedIntent.params.capital.resolvedUsd ?? overrides.capitalUsd,
       ...(slTp.stopLossPct !== undefined ? { stopLossPct: slTp.stopLossPct } : {}),
       ...(slTp.takeProfitPct !== undefined ? { takeProfitPct: slTp.takeProfitPct } : {}),
@@ -403,6 +405,7 @@ export function resolveNodeGenUiApp(
         return buildQuickVerdictGenUiSpec({
           pool,
           evidence,
+          prompt,
           capitalUsd: verdictOverrides.capitalUsd,
           ...(slTp.stopLossPct !== undefined ? { stopLossPct: slTp.stopLossPct } : {}),
           ...(slTp.takeProfitPct !== undefined ? { takeProfitPct: slTp.takeProfitPct } : {}),
@@ -663,6 +666,7 @@ export function resolveNodeGenUiApp(
   return buildQuickVerdictGenUiSpec({
     pool,
     evidence,
+    prompt,
     capitalUsd:
       resolvedIntent.params.capital.resolvedUsd ?? resolvedIntent.overrides.capitalUsd,
     ...(resolvedIntent.params.stopLossPct !== null

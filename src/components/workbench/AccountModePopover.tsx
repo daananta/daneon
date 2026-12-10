@@ -582,7 +582,7 @@ export function AccountModePopover({
           <button
             type="submit"
             disabled={loading || addressInput.trim().length === 0}
-            className="h-8 shrink-0 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg,#cfd2d8)] px-3 text-xs font-semibold text-[var(--btn-primary-fg,#131417)] transition hover:bg-[var(--btn-primary-hover,#dde0e5)] disabled:bg-surface-3 disabled:text-zinc-500"
+            className="h-8 shrink-0 rounded-[var(--radius-control)] bg-btn-primary px-3 text-xs font-semibold text-btn-primary-fg transition hover:bg-btn-primary-hover disabled:bg-surface-3 disabled:text-zinc-500"
           >
             {t("Xem", "Watch")}
           </button>
@@ -895,7 +895,7 @@ export function AccountModePopover({
                       onOpenChange(false);
                       onOpenPortfolio();
                     }}
-                    className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg,#cfd2d8)] px-2.5 text-xs font-semibold text-[var(--btn-primary-fg,#131417)] transition hover:bg-[var(--btn-primary-hover,#dde0e5)]"
+                    className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-btn-primary px-2.5 text-xs font-semibold text-btn-primary-fg transition hover:bg-btn-primary-hover"
                   >
                     <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t("Danh mục", "Portfolio")}</span>
@@ -1083,7 +1083,7 @@ export function AccountModePopover({
                             onOpenChange(false);
                             onOpenPortfolio();
                           }}
-                          className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--btn-primary-bg,#cfd2d8)] px-3 text-xs font-semibold text-[var(--btn-primary-fg,#131417)] transition hover:bg-[var(--btn-primary-hover,#dde0e5)]"
+                          className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-btn-primary px-3 text-xs font-semibold text-btn-primary-fg transition hover:bg-btn-primary-hover"
                         >
                           <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{t("Mở Danh mục", "Open Portfolio")}</span>
@@ -1098,7 +1098,7 @@ export function AccountModePopover({
                         className={`inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs transition ${
                           onOpenPortfolio
                             ? "border border-border bg-surface-1 font-medium text-zinc-200 hover:border-border-focus hover:bg-surface-3 hover:text-white"
-                            : "bg-[var(--btn-primary-bg,#cfd2d8)] font-semibold text-[var(--btn-primary-fg,#131417)] hover:bg-[var(--btn-primary-hover,#dde0e5)]"
+                            : "bg-btn-primary font-semibold text-btn-primary-fg hover:bg-btn-primary-hover"
                         }`}
                       >
                         <span>
