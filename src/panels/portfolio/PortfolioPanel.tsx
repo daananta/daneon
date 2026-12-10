@@ -1528,7 +1528,7 @@ export function PortfolioPanel({
             </div>
           </div>
         ) : (
-          <div className="mx-auto flex w-full max-w-6xl flex-col gap-2.5 pb-8">
+          <div className="mx-auto flex w-full max-w-[920px] flex-col gap-2.5 pb-8">
             {/* Row 1: 4 Overview KPI Cards */}
             <div
               data-testid="portfolio-kpi-grid"
@@ -1711,16 +1711,16 @@ export function PortfolioPanel({
                 aria-label={t("Bảng tài sản", "Assets table")}
                 className="w-full"
               >
-                <table className="w-full border-collapse text-left font-mono text-[11.5px] tabular-nums">
+                <table className="w-full table-fixed border-collapse text-left font-mono text-[11.5px] tabular-nums">
                   <thead className="bg-surface-1 font-sans text-[10.5px] uppercase text-zinc-400">
                     <tr className="border-b border-border">
-                      <th scope="col" className="w-full px-3 py-1.5 font-medium">
+                      <th scope="col" className="w-[46%] px-3 py-1.5 font-medium">
                         {t("Tài sản", "Asset")}
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-2 py-1.5 text-right font-medium">
-                        {t("Số lượng", "Qty")}
+                      <th scope="col" className="w-[27%] whitespace-nowrap px-3 py-1.5 text-left font-medium">
+                        {t("Số lượng", "Balance")}
                       </th>
-                      <th scope="col" className="whitespace-nowrap px-3 py-1.5 text-right font-medium">
+                      <th scope="col" className="w-[27%] whitespace-nowrap px-3 py-1.5 text-right font-medium">
                         {t("Giá trị", "Value")}
                       </th>
                     </tr>
@@ -1784,7 +1784,7 @@ export function PortfolioPanel({
                                   : `hover:bg-surface-2/50 ${isLast ? "" : "border-b border-border"}`
                               }`}
                             >
-                              <td className="w-full max-w-0 px-3 py-2">
+                              <td className="px-3 py-2">
                                 <div className="flex min-w-0 items-center gap-2">
                                   <CoinIcon
                                     symbol={row.symbol}
@@ -1826,7 +1826,7 @@ export function PortfolioPanel({
                                       })
                                     : undefined
                                 }
-                                className="whitespace-nowrap px-2 py-2 text-right text-zinc-200"
+                                className="whitespace-nowrap px-3 py-2 text-left text-zinc-200"
                               >
                                 {formatQtyAdaptive(row.amount)}
                               </td>
@@ -3064,7 +3064,7 @@ export function PortfolioPanel({
                   {t("Chưa có tài sản nào.", "No holdings to display.")}
                 </div>
               ) : (
-                <div className="flex flex-wrap items-center justify-center gap-5 px-3.5 py-3.5 @[460px]:justify-start">
+                <div className="flex flex-wrap items-center justify-center gap-7 px-4 py-3.5 @[520px]:justify-start">
                   {/* Interactive SVG Donut */}
                   <div className="relative h-[156px] w-[156px] shrink-0">
                     <svg
@@ -3155,10 +3155,10 @@ export function PortfolioPanel({
                     </div>
                   </div>
 
-                  {/* Interactive Legend */}
+                  {/* Interactive Legend (compact width right next to donut — zero 700px canyon) */}
                   <div
                     data-testid="portfolio-donut-legend"
-                    className="flex min-w-[200px] flex-1 flex-col gap-0.5"
+                    className="flex w-full max-w-[380px] min-w-[220px] flex-1 flex-col gap-0.5"
                   >
                     {donutSegments.map((seg) => {
                       const isHovered = hoveredDonutKey === seg.key;

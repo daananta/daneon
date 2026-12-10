@@ -175,8 +175,8 @@ function localizeGenUiInlineLabel(text: string, locale: "vi" | "en"): string {
 // Neutral obsidian/graphite terminal palette with crisp semantic hues (zero purple slop)
 const COLOR_HEX: Record<GenUiColor, string> = {
   sky: "#38bdf8",
-  emerald: "#34d399",
-  rose: "#f87171",
+  emerald: "#89c26e",
+  rose: "#de6a4f",
   amber: "#f59e0b",
   violet: "#94a3b8",
 };
@@ -2021,8 +2021,8 @@ function HistoricalBacktestWidgetView({
           >
             <defs>
               <linearGradient id={`bt_strat_${safeId}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#34d399" stopOpacity={0.26} />
-                <stop offset="95%" stopColor="#34d399" stopOpacity={0.02} />
+                <stop offset="5%" stopColor="#89c26e" stopOpacity={0.24} />
+                <stop offset="95%" stopColor="#89c26e" stopOpacity={0.02} />
               </linearGradient>
               <linearGradient id={`bt_bench_${safeId}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="5%" stopColor="#a1a1aa" stopOpacity={0.14} />
@@ -2083,7 +2083,7 @@ function HistoricalBacktestWidgetView({
               type="monotone"
               dataKey="strategyUsd"
               name="strategyUsd"
-              stroke="#34d399"
+              stroke="#89c26e"
               strokeWidth={2}
               fill={`url(#bt_strat_${safeId})`}
               isAnimationActive={false}

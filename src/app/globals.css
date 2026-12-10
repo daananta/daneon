@@ -4,31 +4,31 @@
 :root {
   color-scheme: dark;
 
-  /* Core 4-step Neutral Obsidian / Graphite Surface Scale */
-  --surface-0: #09090b;
-  --surface-1: #111114;
-  --surface-2: #18181c;
-  --surface-3: #222228;
-  --surface-status: #111114;
+  /* Core 4-step Soft Matte Charcoal Surface Scale (Decibel-inspired, zero OLED glare) */
+  --surface-0: #111214;
+  --surface-1: #16171a;
+  --surface-2: #1f2024;
+  --surface-3: #2a2b30;
+  --surface-status: #141518;
 
-  /* Crisp 1px Structural Hairlines */
-  --border: #23232a;
-  --border-focus: rgba(244, 244, 245, 0.3);
+  /* Subtle 1px Structural Hairlines */
+  --border: #26272c;
+  --border-focus: rgba(208, 212, 220, 0.28);
 
-  /* Restrained Cool-Blue Accent & Semantic Price Tokens */
-  --accent: #60a5fa;
-  --accent-solid: #2563eb;
-  --up: #34d399;
-  --down: #f87171;
+  /* Softened Accent & Organic Decibel-Inspired Trading Semantics */
+  --accent: #7aa7e8;
+  --accent-solid: #3b6fd8;
+  --up: #89c26e;
+  --down: #de6a4f;
 
   /* Sharp Pro Terminal Radii */
   --radius-panel: 4px;
   --radius-control: 4px;
 
-  /* Foreground & Semantic Aliases */
-  --foreground: #f4f4f5;
-  --ink-secondary: #b4b4bc;
-  --ink-muted: #868692;
+  /* Matte Off-White Foreground & Semantic Aliases (zero blinding #fff glare) */
+  --foreground: #cfd2d8;
+  --ink-secondary: #9a9fa8;
+  --ink-muted: #707580;
   --background: var(--surface-0);
   --surface: var(--surface-1);
   --surface-elevated: var(--surface-2);
@@ -37,9 +37,9 @@
   --brand-emerald: var(--up);
   --brand-coral: var(--down);
   --scrollbar-track: var(--surface-0);
-  --scrollbar-thumb: #27272e;
+  --scrollbar-thumb: #2e3036;
 
-  accent-color: #e4e4e7;
+  accent-color: #b8bcc4;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
@@ -57,6 +57,13 @@
   --color-accent-solid: var(--accent-solid);
   --color-up: var(--up);
   --color-down: var(--down);
+  --color-white: #d8dbe0;
+  --color-zinc-50: #d5d8de;
+  --color-zinc-100: #cfd2d8;
+  --color-zinc-200: #b8bcc4;
+  --color-zinc-300: #9da2ac;
+  --color-zinc-400: #7f8590;
+  --color-zinc-500: #636873;
   --radius-panel: var(--radius-panel);
   --radius-control: var(--radius-control);
   --font-sans: "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
@@ -291,10 +298,10 @@ details.daneon-disclosure:not([open])::details-content {
   --dv-inactivegroup-visiblepanel-tab-background-color: var(--surface-1);
   --dv-inactivegroup-hiddenpanel-tab-background-color: var(--surface-1);
   --dv-tab-divider-color: transparent;
-  --dv-activegroup-visiblepanel-tab-color: #f4f4f5;
-  --dv-activegroup-hiddenpanel-tab-color: #a1a1aa;
-  --dv-inactivegroup-visiblepanel-tab-color: #d4d4d8;
-  --dv-inactivegroup-hiddenpanel-tab-color: #71717a;
+  --dv-activegroup-visiblepanel-tab-color: #cfd2d8;
+  --dv-activegroup-hiddenpanel-tab-color: #8f949e;
+  --dv-inactivegroup-visiblepanel-tab-color: #b8bcc4;
+  --dv-inactivegroup-hiddenpanel-tab-color: #6b707a;
   --dv-separator-border: var(--border);
   --dv-paneview-header-border-color: var(--border);
   --dv-drag-over-background-color: rgba(244, 244, 245, 0.06);
@@ -379,8 +386,8 @@ details.daneon-disclosure:not([open])::details-content {
   max-width: 320px;
   background-color: var(--surface-1);
   border-color: var(--border);
-  box-shadow: inset 0 2px 0 0 #e4e4e7;
-  color: #f4f4f5;
+  box-shadow: inset 0 2px 0 0 #9da2ac;
+  color: #d5d8de;
   font-weight: 600;
 }
 
