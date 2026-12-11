@@ -6,6 +6,7 @@ import type {
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import { resolveWalletAsset, sameOnChainAsset } from "../assets";
+import { splitLpPairAssets } from "../lowering-steps";
 import {
   assetShockMultiplierFormula,
   clampNum,
@@ -34,10 +35,17 @@ export function compileSpotLeg(
   const assetMint = assetPool?.baseMint ?? resolveKnownMint(leg.asset);
   const parentFrag =
     leg.funding.source === "leg" ? ctx.compiledById.get(leg.funding.legId) : undefined;
-  const upstreamAsset =
+  const rawUpstreamAsset =
     leg.funding.source === "wallet"
       ? resolveWalletAsset(ir)
       : (parentFrag?.producedAsset ?? parentFrag?.outputSymbol ?? "USDC");
+  const upstreamAsset =
+    parentFrag?.producedCustody === "lp"
+      ? (() => {
+          const pair = splitLpPairAssets(rawUpstreamAsset);
+          return sameOnChainAsset(leg.asset, pair.quote) ? pair.quote : pair.base;
+        })()
+      : rawUpstreamAsset;
   const upstreamMint = resolveKnownMint(upstreamAsset);
 
   const inputs: GenUiInputSpec[] = [];
@@ -243,9 +251,10 @@ export function compileSpotLeg(
     });
   }
 
-  // Synthesize conditional TP / SL execution branches when specified on spot leg (and not duplicated by explicit trigger legs)
-  if (tpKey && !hasExplicitTp && (leg.takeProfitPct !== undefined || isAuditMode)) {
+  // Synthesize conditional TP / SL execution branches when specified on non-USDC spot leg (and not duplicated by explicit trigger legs)
+  if (tpKey && !hasExplicitTp && !sameOnChainAsset(leg.asset, "USDC") && (leg.takeProfitPct !== undefined || isAuditMode)) {
     const tpStepId = `step_${p}_tp`;
+    stepContracts[tpStepId] = { requiredAsset: leg.asset, requiredCustody: "wallet", producedAsset: "USDC", producedCustody: "wallet", legId: leg.id, budgetFormula: `${budgetVar} * (1 + ${tpKey} / 100)` };
     executionSteps.push({
       id: tpStepId,
       protocol: "jupiter",
@@ -277,8 +286,9 @@ export function compileSpotLeg(
     });
   }
 
-  if (slKey && !hasExplicitSl && (leg.stopLossPct !== undefined || isAuditMode)) {
+  if (slKey && !hasExplicitSl && !sameOnChainAsset(leg.asset, "USDC") && (leg.stopLossPct !== undefined || isAuditMode)) {
     const slStepId = `step_${p}_sl`;
+    stepContracts[slStepId] = { requiredAsset: leg.asset, requiredCustody: "wallet", producedAsset: "USDC", producedCustody: "wallet", legId: leg.id, budgetFormula: `${budgetVar} * (1 - ${slKey} / 100)` };
     executionSteps.push({
       id: slStepId,
       protocol: "jupiter",

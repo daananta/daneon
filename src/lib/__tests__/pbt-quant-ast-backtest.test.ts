@@ -236,7 +236,7 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
         (spotPrice, elapsedDays, capitalUsd, rangePct, baseAprPct) => {
           // Flat in-range price path over exact `elapsedDays` calendar days:
           // - Daily: elapsedDays + 1 bars spaced 86400s apart
-          // - 4h: 6 * elapsedDays + 1 bars spaced 14400s apart
+          // - 4h: 6 * elapsedDays + 1 bars spaced 14400s apart (test BOTH ascending & descending CoinGecko API order!)
           const dailyCandles: HistoricalCandlePoint[] = Array.from({ length: elapsedDays + 1 }, (_, i) => ({
             t: BASE_TS + i * 86_400,
             d: `D${i}`,
@@ -247,6 +247,7 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
             d: `H${i}`,
             c: spotPrice,
           }));
+          const fourHourDesc = [...fourHourCandles].reverse();
 
           const resDay = evaluateHistoricalBacktest(
             {
@@ -274,9 +275,23 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
             },
             { capitalUsd, rangePct, baseAprPct },
           );
+          const res4hDesc = evaluateHistoricalBacktest(
+            {
+              type: "historical-backtest",
+              title: "4h desc",
+              strategy: "clmm-lp",
+              symbol: "SOL",
+              capitalVar: "capitalUsd",
+              rangeVar: "rangePct",
+              baseAprVar: "baseAprPct",
+              candles: fourHourDesc,
+            },
+            { capitalUsd, rangePct, baseAprPct },
+          );
 
-          // 4h totalFeesUsd MUST match daily totalFeesUsd (never 6x inflated!)
+          // 4h totalFeesUsd (asc AND desc!) MUST match daily totalFeesUsd (never 6x inflated!)
           expect(Math.abs(res4h.totalFeesUsd - resDay.totalFeesUsd)).toBeLessThanOrEqual(0.05);
+          expect(Math.abs(res4hDesc.totalFeesUsd - resDay.totalFeesUsd)).toBeLessThanOrEqual(0.05);
           expect(res4h.totalFeesUsd).toBeLessThanOrEqual(resDay.totalFeesUsd + 0.05);
         },
       ),
@@ -455,8 +470,15 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
             bars4h.map((b) => ({ close: b.c, timestamp: b.t })),
             "coingecko-pro",
           );
+          const vol4hDesc = computeVolatilityFromCandles(
+            "pool_4h_desc",
+            startPrice,
+            [...bars4h].reverse().map((b) => ({ close: b.c, timestamp: b.t })),
+            "coingecko-pro",
+          );
           const volDay = computeVolatilityFromCandles("pool_d", startPrice, barsDaily, "coingecko-pro");
           expect(vol4h.sigmaAnnualPct).toBeGreaterThanOrEqual(volDay.sigmaAnnualPct * 2.0 - 0.5);
+          expect(vol4hDesc.sigmaAnnualPct).toBe(vol4h.sigmaAnnualPct);
         },
       ),
       { seed: 2026121213, numRuns: 80 },
@@ -547,6 +569,7 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
           for (const pt of mc.fanChart) {
             expect(Number.isFinite(pt.p5)).toBe(true);
             expect(Number.isFinite(pt.p95)).toBe(true);
+            expect(pt.p5).toBeGreaterThan(0);
             expect(pt.p5).toBeLessThanOrEqual(pt.p25);
             expect(pt.p25).toBeLessThanOrEqual(pt.p50);
             expect(pt.p50).toBeLessThanOrEqual(pt.p75);
@@ -745,5 +768,59 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
     });
     expect(val.ilPct).toBeLessThanOrEqual(0);
     expect(Object.is(val.ilPct, -0)).toBe(false);
+  });
+
+  // Permanent regressions for Review Bugs #21 & #22 (Descending 4h candle fee/vol corruption & Monte Carlo exp overflow to 0)
+  it("Regressions #21 & #22: Descending 4h candles preserve exact fees & sqrt(6) vol AND extreme Monte Carlo paths never overflow to 0", () => {
+    const asc4h = Array.from({ length: 61 }, (_, i) => ({
+      t: BASE_TS + i * 14_400,
+      d: `H${i}`,
+      c: 100 * Math.exp((i % 2 === 0 ? 1 : -1) * 0.01),
+    }));
+    const desc4h = [...asc4h].reverse();
+    const resAsc = evaluateHistoricalBacktest(
+      { type: "historical-backtest", title: "Asc", strategy: "clmm-lp", symbol: "SOL", candles: asc4h },
+      { capitalUsd: 10_000, rangePct: 20, baseAprPct: 50 },
+    );
+    const resDesc = evaluateHistoricalBacktest(
+      { type: "historical-backtest", title: "Desc", strategy: "clmm-lp", symbol: "SOL", candles: desc4h },
+      { capitalUsd: 10_000, rangePct: 20, baseAprPct: 50 },
+    );
+    expect(Math.abs(resDesc.totalFeesUsd - resAsc.totalFeesUsd)).toBeLessThanOrEqual(0.05);
+
+    const volAsc = computeVolatilityFromCandles("p", 100, asc4h.map((x) => ({ close: x.c, timestamp: x.t })), "coingecko");
+    const volDesc = computeVolatilityFromCandles("p", 100, desc4h.map((x) => ({ close: x.c, timestamp: x.t })), "coingecko");
+    expect(volDesc.sigmaAnnualPct).toBe(volAsc.sigmaAnnualPct);
+
+    // Extreme exponential candles over 250d horizon must stay strictly positive & monotonic (never Infinity -> 0)
+    const expCandles: OhlcvCandle[] = Array.from({ length: 12 }, (_, i) => ({
+      timestamp: BASE_TS + i * 86_400,
+      dateLabel: `D${i}`,
+      open: 1,
+      high: 1,
+      low: 1,
+      close: Math.exp(i * 4),
+      volume: 1000,
+    }));
+    const mc = runMonteCarloSimulation({
+      candles: expCandles,
+      spotPrice: 1e10,
+      capitalUsd: 10_000,
+      rangeMinPct: -30,
+      rangeMaxPct: 30,
+      feeAprPct: 50,
+      horizonDays: 250,
+      paths: 100,
+      seed: 42,
+    });
+    for (const pt of mc.fanChart) {
+      expect(pt.p5).toBeGreaterThan(0);
+      expect(pt.p5).toBeLessThanOrEqual(pt.p25);
+      expect(pt.p25).toBeLessThanOrEqual(pt.p50);
+      expect(pt.p50).toBeLessThanOrEqual(pt.p75);
+      expect(pt.p75).toBeLessThanOrEqual(pt.p95);
+    }
+    expect(mc.p5LpNetUsd).toBeLessThanOrEqual(mc.p50LpNetUsd);
+    expect(mc.p50LpNetUsd).toBeLessThanOrEqual(mc.p95LpNetUsd);
   });
 });

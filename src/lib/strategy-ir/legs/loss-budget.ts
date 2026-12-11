@@ -7,7 +7,7 @@ import { attachAstPhysicsAudit } from "../ast-guard";
 import { finalizeExecutionStepsAndEdges } from "../computed-compactor";
 import { clampNum, resolveAssetPriceUsd, resolveKnownMint } from "../formula-helpers";
 import { lowerExecutionPlan } from "../lowering";
-import { buildStrategySourceSnapshot } from "../plan-helpers";
+import { buildPoolBySymbolMap, buildStrategySourceSnapshot } from "../plan-helpers";
 import { isStableAsset } from "../validator";
 import type { StrategyIR } from "../schema";
 import type { CompileStrategyResult, PrimaryAssetBinding, StepIOContract } from "../types";
@@ -51,7 +51,7 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
   const primaryCrypto = scan.primaryCrypto;
   const gold = scan.goldRwa;
 
-  const crashDepthPct = Math.round(clampNum(Math.abs(ir.crashShockPct ?? ir.shockRange.minPct ?? -30), 10, 75));
+  const crashDepthPct = Math.round(clampNum(Math.abs(ir.crashShockPct ?? ir.shockRange.minPct ?? -30), 5, 95));
   const crashShock = -crashDepthPct;
   const crashRatio = Number((1 - crashDepthPct / 100).toFixed(4));
   const goldLoss = Number(((crashDepthPct / 100) * 0.1).toFixed(4));
@@ -68,9 +68,13 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
       : "orca";
   const lpDexLabel = lpProtocol === "raydium" ? "Raydium CLMM" : lpProtocol === "meteora" ? "Meteora DLMM" : "Orca Whirlpool";
 
-  const poolMap = new Map<string, typeof primaryCrypto.pool>();
-  poolMap.set(primaryCrypto.pool.baseSymbol.toUpperCase(), primaryCrypto.pool);
-  if (gold?.pool) poolMap.set(gold.pool.baseSymbol.toUpperCase(), gold.pool);
+  const poolMap = buildPoolBySymbolMap(evidence);
+  if (!poolMap.has(primaryCrypto.pool.baseSymbol.toUpperCase())) {
+    poolMap.set(primaryCrypto.pool.baseSymbol.toUpperCase(), primaryCrypto.pool);
+  }
+  if (gold?.pool && !poolMap.has(gold.pool.baseSymbol.toUpperCase())) {
+    poolMap.set(gold.pool.baseSymbol.toUpperCase(), gold.pool);
+  }
   const effectiveCapitalUsd =
     ir.capital.denomination === "token" && !isStableAsset(ir.capital.symbol)
       ? ir.capital.amount * resolveAssetPriceUsd(ir.capital.symbol, primary, poolMap)
@@ -121,6 +125,7 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
   const directSym = fundedInPrimary ? primarySym : quoteSym;
   const directAmtFormula = fundedInPrimary ? "balLpBaseEntryUsd" : "balLpQuoteEntryUsd";
   const goldInMint = resolveKnownMint(walletAsset);
+  const fundedInGold = sameOnChainAsset(walletAsset, goldSym);
   const rawSteps: GenUiExecutionStepSpec[] = [
     {
       id: "step_prep_lp", protocol: "jupiter", action: "swap",
@@ -144,13 +149,15 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
       deepLinkUrl: "https://www.orca.so/pools",
     },
     {
-      id: "step_gold_shield", protocol: "jupiter", action: "swap",
-      title: isVi ? `Mua vàng ${goldSym} phòng vệ` : `Buy ${goldSym} Gold Shield`,
+      id: "step_gold_shield", protocol: fundedInGold ? "reserve" : "jupiter", action: fundedInGold ? "hold" : "swap",
+      title: fundedInGold
+        ? isVi ? `Giữ vàng ${goldSym} phòng vệ` : `Hold ${goldSym} Gold Shield`
+        : isVi ? `Mua vàng ${goldSym} phòng vệ` : `Buy ${goldSym} Gold Shield`,
       subtitle: isVi ? "Giảm biến động danh mục khi thị trường sập" : "Low-beta gold hedge during drawdowns",
-      inputSymbol: walletAsset, outputSymbol: goldSym, amountFormula: "balGoldCapitalUsd", fundingSource: "wallet",
+      inputSymbol: fundedInGold ? goldSym : walletAsset, outputSymbol: goldSym, amountFormula: "balGoldCapitalUsd", fundingSource: "wallet",
       ...(goldInMint ? { inputMint: goldInMint } : {}), ...(goldMint ? { outputMint: goldMint } : {}),
       ...(gold?.pool.address ? { poolAddress: gold.pool.address } : {}),
-      deepLinkUrl: "https://jup.ag/",
+      deepLinkUrl: fundedInGold ? "https://solscan.io/" : "https://jup.ag/",
     },
     {
       id: "step_usdc_reserve", protocol: "reserve", action: "hold",

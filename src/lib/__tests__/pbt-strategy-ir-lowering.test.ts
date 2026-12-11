@@ -12,7 +12,7 @@ import {
 import { lowerExecutionPlan } from "@/lib/strategy-ir/lowering";
 import { splitLpPairAssets } from "@/lib/strategy-ir/lowering-steps";
 import { resolvePrimaryAssetBinding } from "@/lib/strategy-ir/plan-helpers";
-import { arbAnyValidStrategyIR, makeEvidence } from "./helpers/pbt-strategy-ir-arbs";
+import { arbAnyValidStrategyIR, arbLossBudgetIR, makeEvidence } from "./helpers/pbt-strategy-ir-arbs";
 
 describe("Layer 1E PBT — Execution Lowering Pass Asset & Custody Flow Typing", () => {
   const evidence = makeEvidence();
@@ -20,9 +20,9 @@ describe("Layer 1E PBT — Execution Lowering Pass Asset & Custody Flow Typing",
   // =========================================================================
   // Invariant 6c: Asset & Custody Flow Typing on Lowered Edges
   // =========================================================================
-  it("PBT-1.6c: Asset & Custody Flow Typing strictly matches on every lowered split/merge/handoff/conditional edge", () => {
+  it("PBT-1.6c: Asset & Custody Flow Typing strictly matches on every lowered split/merge/handoff/conditional edge with 0 self-swaps & 0 LP-pair swaps", () => {
     fc.assert(
-      fc.property(arbAnyValidStrategyIR, (rawIr) => {
+      fc.property(fc.oneof({ weight: 5, arbitrary: arbAnyValidStrategyIR }, { weight: 1, arbitrary: arbLossBudgetIR }), (rawIr) => {
         const validated = validateStrategyIR(rawIr);
         expect(validated.ok).toBe(true);
         const ir = validated.ir!;
@@ -33,6 +33,18 @@ describe("Layer 1E PBT — Execution Lowering Pass Asset & Custody Flow Typing",
         const edges = spec.executionEdges ?? [];
         const stepById = new Map(steps.map((s) => [s.id, s]));
         const walletAsset = resolveWalletAsset(ir);
+
+        // Hard on-chain swap sanity: NO Jupiter swap may ever self-swap (X -> X) or swap an LP pair string ("A/B")!
+        for (const s of steps) {
+          if (s.action === "swap") {
+            expect(s.inputSymbol.includes("/"), `Swap ${s.id} has LP pair inputSymbol: ${s.inputSymbol}`).toBe(false);
+            expect(s.outputSymbol.includes("/"), `Swap ${s.id} has LP pair outputSymbol: ${s.outputSymbol}`).toBe(false);
+            expect(
+              sameOnChainAsset(s.inputSymbol, s.outputSymbol),
+              `Self-swap detected on ${s.id}: ${s.inputSymbol} -> ${s.outputSymbol}`,
+            ).toBe(false);
+          }
+        }
 
         for (const edge of edges) {
           if (edge.kind === "loop-back" || edge.kind === "repay-target") continue;
@@ -112,4 +124,39 @@ describe("Layer 1E PBT — Execution Lowering Pass Asset & Custody Flow Typing",
       { seed: 2026121112, numRuns: 60 },
     );
   }, 15_000);
+
+  // Permanent regressions for Review Bugs #19 & #20 (clmm-lp->spot LP pair swap & USDC spot TP/SL self-swap)
+  it("Regressions #19 & #20: clmm-lp -> spot releases base/quote cleanly (no SOL/USDC swap) & USDC spot TP/SL emits 0 self-swaps", () => {
+    const irLpSpot = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      leverageAllowed: false,
+      legs: [
+        { id: "lp_1", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } },
+        { id: "sp_1", kind: "spot", asset: "PAXG", funding: { source: "leg", legId: "lp_1", sharePct: 50 } },
+      ],
+    }).ir!;
+    const compLpSpot = compileStrategyIR(irLpSpot, evidence);
+    expect(compLpSpot.spec.mathAudit?.verified).toBe(true);
+    for (const s of compLpSpot.spec.executionSteps ?? []) {
+      if (s.action === "swap") {
+        expect(s.inputSymbol.includes("/")).toBe(false);
+        expect(s.outputSymbol.includes("/")).toBe(false);
+        expect(sameOnChainAsset(s.inputSymbol, s.outputSymbol)).toBe(false);
+      }
+    }
+
+    const irUsdcSpot = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      leverageAllowed: false,
+      legs: [{ id: "sp_u", kind: "spot", asset: "USDC", takeProfitPct: 20, stopLossPct: 10, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const compUsdc = compileStrategyIR(irUsdcSpot, evidence);
+    expect((compUsdc.spec.executionSteps ?? []).some((s) => s.action === "swap" && sameOnChainAsset(s.inputSymbol, s.outputSymbol))).toBe(false);
+  });
 });

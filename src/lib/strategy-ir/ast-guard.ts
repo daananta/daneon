@@ -75,6 +75,13 @@ export function runAstPhysicsGuard(
       hardErrors.push(`schema: ${err}`);
     }
   }
+  for (const inp of spec.inputs) {
+    if (inp.min > inp.max || inp.defaultValue < inp.min || inp.defaultValue > inp.max) {
+      if (hardErrors.length < 8) {
+        hardErrors.push(`input "${inp.key}" bounds invalid (${inp.min} <= ${inp.defaultValue} <= ${inp.max})`);
+      }
+    }
+  }
 
   let edgesClean = true;
   if (spec.executionEdges && spec.executionEdges.length > 0) {

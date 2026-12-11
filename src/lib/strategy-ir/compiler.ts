@@ -11,6 +11,7 @@ import {
   compactComputedVarsToLimit,
   finalizeExecutionStepsAndEdges,
 } from "./computed-compactor";
+import { precomputeWalletDerivedBudgets } from "./computed-inline";
 import { runEconomicInvariantGuard } from "./economic-guard";
 import { clampNum, resolveAssetPriceExpr } from "./formula-helpers";
 import { compileClmmLpLeg } from "./legs/clmm-lp";
@@ -103,8 +104,34 @@ export function compileStrategyIR(
     });
   }
 
+  const shockMin = Math.round(clampNum(ir.shockRange.minPct, -90, -10));
+  const shockMax = Math.round(clampNum(ir.shockRange.maxPct, 10, 300));
+  globalInputs.push({
+    key: "shockPct", label: isVi ? `Biến động giá ${primary.symbol} (%)` : `${primary.symbol} Price Shock (%)`,
+    kind: "slider", min: shockMin, max: shockMax, step: 1, defaultValue: 0, unit: "%",
+  });
+  globalComputed.push(
+    { key: "shockRatio", formula: "max(1 + shockPct / 100, 0.05)" },
+    { key: "simPrice", formula: "spotPrice * shockRatio" },
+  );
+
+  const needsHorizon = sortedLegs.some(
+    (l) => l.kind === "stake" || l.kind === "supply" || l.kind === "borrow" || l.kind === "clmm-lp",
+  );
+  if (needsHorizon) {
+    const hDef = Math.round(clampNum(ir.horizonDays, 1, 365));
+    globalInputs.push({
+      key: "horizonDays", label: isVi ? "Kỳ hạn (ngày)" : "Horizon (days)",
+      kind: "slider", min: 1, max: Math.max(180, Math.ceil(hDef * 2)), step: 1,
+      defaultValue: hDef, unit: isVi ? "ngày" : "d",
+    });
+  } else {
+    globalComputed.push({ key: "horizonDays", formula: String(Math.round(ir.horizonDays)) });
+  }
+
   // Exact wallet weight conservation (N-1 sliders + 1 exact residual -> drag-to-0 prunes branch cleanly)
   const legBudgetVarById = new Map<string, string>();
+  const legRetainedBudgetVarById = new Map<string, string>();
   if (walletLegs.length === 1) {
     legBudgetVarById.set(walletLegs[0].id, "capitalUsd");
   } else if (walletLegs.length >= 2) {
@@ -131,39 +158,14 @@ export function compileStrategyIR(
       legBudgetVarById.set(wLeg.id, budKey);
     }
   }
-
-  const needsHorizon = sortedLegs.some(
-    (l) => l.kind === "stake" || l.kind === "supply" || l.kind === "borrow" || l.kind === "clmm-lp",
-  );
-  if (needsHorizon) {
-    const hDef = Math.round(clampNum(ir.horizonDays, 1, 365));
-    globalInputs.push({
-      key: "horizonDays", label: isVi ? "Kỳ hạn (ngày)" : "Horizon (days)",
-      kind: "slider", min: 1, max: Math.max(180, Math.ceil(hDef * 2)), step: 1,
-      defaultValue: hDef, unit: isVi ? "ngày" : "d",
-    });
-  } else {
-    globalComputed.push({ key: "horizonDays", formula: String(Math.round(ir.horizonDays)) });
-  }
-
-  const shockMin = Math.round(clampNum(ir.shockRange.minPct, -90, -10));
-  const shockMax = Math.round(clampNum(ir.shockRange.maxPct, 10, 300));
-  globalInputs.push({
-    key: "shockPct", label: isVi ? `Biến động giá ${primary.symbol} (%)` : `${primary.symbol} Price Shock (%)`,
-    kind: "slider", min: shockMin, max: shockMax, step: 1, defaultValue: 0, unit: "%",
-  });
-  globalComputed.push(
-    { key: "shockRatio", formula: "max(1 + shockPct / 100, 0.05)" },
-    { key: "simPrice", formula: "spotPrice * shockRatio" },
-  );
+  precomputeWalletDerivedBudgets({ sortedLegs, downstreamShareByLegId, legBudgetVarById, legRetainedBudgetVarById, globalComputed });
 
   const compiledById = new Map<string, CompiledLegFragment>();
-  const legRetainedBudgetVarById = new Map<string, string>();
   const fragments: CompiledLegFragment[] = [];
 
   for (const leg of sortedLegs) {
     const legComputedPrefix: GenUiComputedVar[] = [];
-    if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger" && leg.funding.source === "leg") {
+    if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger" && leg.funding.source === "leg" && !legBudgetVarById.has(leg.id)) {
       const parentFrag = compiledById.get(leg.funding.legId);
       const parentCap = parentFrag?.initialCapitalVar ?? "capitalUsd";
       const shareFrac = Number((leg.funding.sharePct / 100).toFixed(4));
@@ -171,7 +173,7 @@ export function compileStrategyIR(
       legComputedPrefix.push({ key: budKey, formula: `${parentCap} * ${shareFrac}` });
       legBudgetVarById.set(leg.id, budKey);
     }
-    if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger") {
+    if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger" && !legRetainedBudgetVarById.has(leg.id)) {
       const grossBudget = legBudgetVarById.get(leg.id) ?? "capitalUsd";
       const dsShare = downstreamShareByLegId.get(leg.id) ?? 0;
       if (dsShare > 0) {

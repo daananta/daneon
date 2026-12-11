@@ -142,7 +142,7 @@ export function arbStakeLeg(id: string, funding: fc.Arbitrary<StakeLeg["funding"
   return fc
     .tuple(
       arbStakeProto,
-      fc.option(fc.double({ min: 0, max: 20, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(1))), { nil: undefined }),
+      fc.option(fc.double({ min: 0, max: 35, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(1))), { nil: undefined }),
       funding,
     )
     .map(([protocol, apyPct, f]) => ({
@@ -161,7 +161,7 @@ export function arbSupplyLeg(id: string, funding: fc.Arbitrary<SupplyLeg["fundin
     .tuple(
       arbLendingProto,
       arbAnyAsset,
-      fc.option(fc.double({ min: 0, max: 25, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(1))), { nil: undefined }),
+      fc.option(fc.double({ min: 0, max: 60, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(1))), { nil: undefined }),
       funding,
     )
     .map(([protocol, asset, aprPct, f]) => ({
@@ -180,8 +180,8 @@ export function arbClmmLpLeg(id: string, funding: fc.Arbitrary<ClmmLpLeg["fundin
       arbDex,
       arbVolatileAsset,
       fc.constantFrom("USDC", "USDT", "SOL"),
-      fc.integer({ min: 3, max: 75 }),
-      fc.integer({ min: 3, max: 180 }),
+      fc.integer({ min: 2, max: 85 }),
+      fc.integer({ min: 2, max: 200 }),
       fc.boolean(),
       fc.option(fc.integer({ min: 0, max: 100 }), { nil: undefined }),
       fc.option(fc.double({ min: 0, max: 200, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(1))), { nil: undefined }),
@@ -274,9 +274,9 @@ export function arbBorrowForCollateral(
     .tuple(
       arbLendingProto,
       fc.constantFrom("USDC", "USDT", "SOL", "WIF"),
-      fc.integer({ min: 70, max: 90 }),
-      fc.integer({ min: 10, max: 65 }),
-      fc.double({ min: 0, max: 25, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(1))),
+      fc.integer({ min: 10, max: 90 }),
+      fc.integer({ min: 5, max: 75 }),
+      fc.double({ min: 0, max: 50, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(1))),
       fc.integer(loopRange),
     )
     .map(([protocol, borrowAsset, liquidationThresholdPct, rawLtv, borrowAprPct, loopIterations]) => ({
@@ -285,7 +285,7 @@ export function arbBorrowForCollateral(
       protocol,
       collateralLegId,
       borrowAsset,
-      ltvPct: Math.min(rawLtv, liquidationThresholdPct - 5),
+      ltvPct: Math.max(1, Math.min(rawLtv, liquidationThresholdPct > 10 ? liquidationThresholdPct - 5 : liquidationThresholdPct - 1)),
       borrowAprPct,
       liquidationThresholdPct,
       loopIterations,
@@ -622,6 +622,163 @@ export const arbTokenAuditIR: fc.Arbitrary<StrategyIRInput> = fc
     ],
   }));
 
+// Multi-hop derived chain (3-4 hops: wallet -> hop1 -> hop2 -> hop3 + sibling wallet branch)
+export const arbMultiHopDerivedChainIR: fc.Arbitrary<StrategyIRInput> = fc
+  .tuple(
+    arbLocale,
+    arbCapital,
+    arbHorizonDays,
+    arbShockRange,
+    arbFundedLeg("mh_w1", arbWalletFunding()),
+    arbFundedLeg("mh_w2", arbWalletFunding()),
+    fc.integer({ min: 20, max: 100 }),
+    fc.integer({ min: 20, max: 100 }),
+  )
+  .chain(([locale, capital, horizonDays, shockRange, w1, w2, s1, s2]) =>
+    fc
+      .tuple(
+        arbFundedLeg("mh_h2", fc.constant({ source: "leg" as const, legId: "mh_w1", sharePct: s1 })),
+        arbFundedLeg("mh_h3", fc.constant({ source: "leg" as const, legId: "mh_h2", sharePct: s2 })),
+      )
+      .map(([h2, h3]) => ({
+        mode: "strategy" as const,
+        locale,
+        capital,
+        horizonDays,
+        shockRange,
+        leverageAllowed: false,
+        legs: [w1, w2, h2, h3],
+      })),
+  );
+
+// Derived repay source (source: "leg" from wallet ancestor, sibling borrow, or own borrow) + optional wallet-repay with derived child
+export const arbDerivedRepayIR: fc.Arbitrary<StrategyIRInput> = fc
+  .tuple(
+    arbLocale,
+    arbCapital,
+    arbHorizonDays,
+    arbCollateralLeg("dcol_1", arbWalletFunding()),
+    arbFundedLeg("dpar_1", arbWalletFunding()),
+    arbBorrowForCollateral("dbor_1", "dcol_1", { min: 1, max: 1 }),
+    fc.constantFrom<"wallet-parent" | "own-borrow" | "repay-with-child">("wallet-parent", "own-borrow", "repay-with-child"),
+    fc.integer({ min: 25, max: 100 }),
+    fc.integer({ min: -85, max: -10 }),
+    fc.constantFrom<"reserve" | "supply" | "spot">("reserve", "supply", "spot"),
+  )
+  .chain(([locale, capital, horizonDays, col1, par1, bor1, variant, sharePct, trigPct, srcKind]) => {
+    const funding: SpotLeg["funding"] =
+      variant === "wallet-parent"
+        ? { source: "leg", legId: par1.id, sharePct }
+        : variant === "own-borrow"
+          ? { source: "leg", legId: bor1.id, sharePct }
+          : { source: "wallet", weightPct: 50 };
+    const srcArb =
+      srcKind === "reserve"
+        ? arbReserveLeg("drep_src", fc.constant(funding))
+        : srcKind === "supply"
+          ? arbSupplyLeg("drep_src", fc.constant(funding))
+          : arbSpotLeg("drep_src", fc.constant(funding));
+    return fc
+      .tuple(srcArb, arbSpotLeg("drep_child", fc.constant({ source: "leg" as const, legId: "drep_src", sharePct: Math.min(sharePct, 75) })))
+      .map(([repSrc, repChild]): StrategyIRInput => {
+        const legs: StrategyLeg[] =
+          variant === "wallet-parent"
+            ? [col1, bor1, par1, repSrc]
+            : variant === "own-borrow"
+              ? [col1, bor1, repSrc]
+              : [col1, bor1, repSrc, repChild];
+        legs.push({
+          id: "dtrig_1",
+          kind: "conditional-trigger",
+          watchAsset: "SOL",
+          triggerPct: trigPct,
+          direction: "drop",
+          action: "repay",
+          sourceLegId: repSrc.id,
+          targetLegId: bor1.id,
+        });
+        return {
+          mode: "strategy",
+          locale,
+          capital,
+          horizonDays,
+          shockRange: { minPct: -90, maxPct: 80 },
+          leverageAllowed: true,
+          legs,
+        };
+      });
+  });
+
+// Long valid leg IDs (28-36 chars) & 10-leg compaction / non-frozen shockPct stress IR
+export const arbLongIdStressIR: fc.Arbitrary<StrategyIRInput> = fc
+  .tuple(
+    arbLocale,
+    arbCapital,
+    arbHorizonDays,
+    arbCollateralLeg("kamino_sol_collateral_position_alpha", arbWalletFunding()),
+    arbReserveLeg("usdc_standby_repay_buffer_position_01", arbWalletFunding()),
+    arbBorrowForCollateral("kamino_usdc_borrow_position_beta_001", "kamino_sol_collateral_position_alpha", { min: 1, max: 3 }),
+    arbClmmLpLeg("orca_whirlpool_clmm_position_gamma_01", arbWalletFunding()),
+    arbDcaLeg("jupiter_dca_accumulation_tranche_001", arbWalletFunding()),
+    fc.integer({ min: -80, max: -10 }),
+  )
+  .map(([locale, capital, horizonDays, col, res, bor, lp, dca, trigPct]) => ({
+    mode: "strategy",
+    locale,
+    capital,
+    horizonDays,
+    shockRange: { minPct: -85, maxPct: 120 },
+    leverageAllowed: true,
+    legs: [
+      col,
+      res,
+      lp,
+      dca,
+      bor,
+      {
+        id: "conditional_repay_trigger_delta_0001",
+        kind: "conditional-trigger",
+        watchAsset: "SOL",
+        triggerPct: trigPct,
+        direction: "drop",
+        action: "repay",
+        sourceLegId: res.id,
+        targetLegId: bor.id,
+      },
+    ],
+  }));
+
+export const arbLossBudgetIR: fc.Arbitrary<StrategyIRInput> = fc
+  .tuple(
+    arbLocale,
+    fc.oneof(
+      fc.record({ amount: fc.integer({ min: 500, max: 500_000 }), denomination: fc.constant<"usd">("usd"), symbol: fc.constant("USDC") }),
+      fc.record({
+        amount: fc.double({ min: 5, max: 5_000, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(2))),
+        denomination: fc.constant<"token">("token"),
+        symbol: fc.constantFrom("SOL", "PAXG", "WIF", "JUP", "jitoSOL"),
+      }),
+    ),
+    fc.integer({ min: 10, max: 100_000 }),
+    fc.integer({ min: -95, max: -5 }),
+    fc.integer({ min: 7, max: 180 }),
+  )
+  .map(([locale, capital, maxLossRaw, crashShockPct, horizonDays]) => {
+    const unitPx = ASSET_PRICES_USD[capital.symbol.toUpperCase()] ?? 1;
+    const approxCap = capital.denomination === "usd" ? capital.amount : capital.amount * unitPx;
+    const maxLossUsd = Math.min(maxLossRaw, Math.max(10, Math.floor(Math.max(500, approxCap) * 0.45)));
+    return {
+      mode: "strategy",
+      locale,
+      capital,
+      horizonDays,
+      maxLossUsd,
+      crashShockPct,
+      leverageAllowed: false,
+      legs: [],
+    };
+  });
+
 export const arbAnyValidStrategyIR: fc.Arbitrary<StrategyIRInput> = fc.oneof(
   { weight: 2, arbitrary: arbSingleBranchIR },
   { weight: 3, arbitrary: arbMultiBranchYIR },
@@ -629,6 +786,9 @@ export const arbAnyValidStrategyIR: fc.Arbitrary<StrategyIRInput> = fc.oneof(
   { weight: 2, arbitrary: arbLoopIR },
   { weight: 2, arbitrary: arbMultiRepayIR },
   { weight: 2, arbitrary: arbDerivedNonBorrowChainIR },
+  { weight: 2, arbitrary: arbMultiHopDerivedChainIR },
+  { weight: 2, arbitrary: arbDerivedRepayIR },
+  { weight: 2, arbitrary: arbLongIdStressIR },
   { weight: 1, arbitrary: arbHeavyCompactionIR },
   { weight: 2, arbitrary: arbNonRepayTriggersIR },
   { weight: 1, arbitrary: arbTokenAuditIR },

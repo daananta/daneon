@@ -215,7 +215,15 @@ export function computeVolatilityFromCandles(
   candles: Array<{ close: number; timestamp?: number }>,
   source: string
 ): VolatilityAnalysis & { isSyntheticFallback: boolean } {
-  const validBars = candles.filter((c) => Number.isFinite(c.close) && c.close > 0);
+  const validBars = candles
+    .filter((c) => Number.isFinite(c.close) && c.close > 0)
+    .slice();
+  if (
+    validBars.length >= 2 &&
+    validBars.every((b) => typeof b.timestamp === "number" && Number.isFinite(b.timestamp))
+  ) {
+    validBars.sort((a, b) => (a.timestamp as number) - (b.timestamp as number));
+  }
   const closes = validBars.map((c) => c.close);
   const effectiveSpot = closes[closes.length - 1] ?? (spotPrice > 0 ? spotPrice : 1);
   const isSyntheticSource =

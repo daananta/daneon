@@ -9,8 +9,10 @@ import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import {
   arbAnyValidStrategyIR,
   arbBorrowChainIR,
+  arbDerivedRepayIR,
   arbLoopIR,
   arbMultiBranchYIR,
+  arbMultiHopDerivedChainIR,
   defaultInputs,
   hasCycleInDirectedEdges,
   makeEvidence,
@@ -93,9 +95,11 @@ describe("Layer 1C PBT — 2D Execution Graph Integrity & Drag-to-0% Pruning", (
   // =========================================================================
   // Invariant 6b: Dragging ANY wallet weight slider to 0%
   // =========================================================================
-  it("PBT-1.6b: Dragging ANY wallet weight slider to 0% conserves 100% capital, 0 NaN, prunes 0% branch & dependents", () => {
+  it("PBT-1.6b: Dragging ANY wallet weight slider to 0% conserves 100% capital, 0 NaN, prunes 0% branch & all transitive dependents", () => {
     fc.assert(
-      fc.property(fc.oneof(arbMultiBranchYIR, arbBorrowChainIR, arbLoopIR), (rawIr) => {
+      fc.property(
+        fc.oneof(arbMultiBranchYIR, arbBorrowChainIR, arbLoopIR, arbMultiHopDerivedChainIR, arbDerivedRepayIR),
+        (rawIr) => {
         const validated = validateStrategyIR(rawIr);
         expect(validated.ok).toBe(true);
         const ir = zeroRatesInIR(validated.ir!);
@@ -132,16 +136,31 @@ describe("Layer 1C PBT — 2D Execution Graph Integrity & Drag-to-0% Pruning", (
           const graph = buildExecutionFlowGraph(ev.executionSteps, ev.executionEdges, ir.locale);
           const nodeIds = new Set(graph.nodes.map((n) => n.id));
 
-          expect(nodeIds.has(`step_${legId}`)).toBe(false);
-          expect(nodeIds.has(`step_prep_${legId}`)).toBe(false);
-          expect(nodeIds.has(`step_${legId}_t1`)).toBe(false);
-          expect(nodeIds.has(`step_${legId}_tp`)).toBe(false);
-          expect(nodeIds.has(`step_${legId}_sl`)).toBe(false);
-
-          for (const b of ir.legs) {
-            if (b.kind === "borrow" && b.collateralLegId === legId) {
-              expect(nodeIds.has(`step_${b.id}`)).toBe(false);
+          // Collect ALL transitive descendants of legId (derived legs, borrows, and triggers funded by/targeting them)
+          const zeroedLegIds = new Set<string>([legId]);
+          let grew = true;
+          while (grew) {
+            grew = false;
+            for (const l of ir.legs) {
+              if (zeroedLegIds.has(l.id)) continue;
+              if (l.kind === "borrow" && zeroedLegIds.has(l.collateralLegId)) {
+                zeroedLegIds.add(l.id);
+                grew = true;
+              } else if (l.kind === "conditional-trigger" && (zeroedLegIds.has(l.sourceLegId) || (l.targetLegId && zeroedLegIds.has(l.targetLegId)))) {
+                zeroedLegIds.add(l.id);
+                grew = true;
+              } else if (l.kind !== "borrow" && l.kind !== "conditional-trigger" && l.funding.source === "leg" && zeroedLegIds.has(l.funding.legId)) {
+                zeroedLegIds.add(l.id);
+                grew = true;
+              }
             }
+          }
+          for (const zId of zeroedLegIds) {
+            expect(nodeIds.has(`step_${zId}`), `Descendant step_${zId} survived drag-to-0 on ${legId}`).toBe(false);
+            expect(nodeIds.has(`step_prep_${zId}`), `Descendant step_prep_${zId} survived drag-to-0 on ${legId}`).toBe(false);
+            expect(nodeIds.has(`step_${zId}_t1`), `Descendant step_${zId}_t1 survived drag-to-0 on ${legId}`).toBe(false);
+            expect(nodeIds.has(`step_${zId}_tp`), `Descendant step_${zId}_tp survived drag-to-0 on ${legId}`).toBe(false);
+            expect(nodeIds.has(`step_${zId}_sl`), `Descendant step_${zId}_sl survived drag-to-0 on ${legId}`).toBe(false);
           }
 
           for (const e of graph.edges) {

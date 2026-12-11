@@ -43,6 +43,31 @@ export function collectRepayTermsForSource(
   return terms;
 }
 
+export function resolveBorrowDescendantBudgetExpr(
+  ir: StrategyIR,
+  legId: string,
+  downstreamShareByLegId: ReadonlyMap<string, number>,
+): { borrowLegId: string; expr: string } | null {
+  const byId = new Map(ir.legs.map((l) => [l.id, l]));
+  let cur = byId.get(legId);
+  let mult = Math.max(0, (100 - (downstreamShareByLegId.get(legId) ?? 0)) / 100);
+  const seen = new Set<string>();
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    if (cur.kind === "borrow") {
+      const f = Number(mult.toFixed(6));
+      return {
+        borrowLegId: cur.id,
+        expr: f <= 0.0001 ? "0" : f >= 0.9999 ? `${cur.id}_debt0` : `(${cur.id}_debt0 * ${f})`,
+      };
+    }
+    if (cur.kind === "conditional-trigger" || cur.funding.source !== "leg") return null;
+    mult *= cur.funding.sharePct / 100;
+    cur = byId.get(cur.funding.legId);
+  }
+  return null;
+}
+
 export function resolveAssetPriceUsd(
   symbol: string,
   primary: PrimaryAssetBinding,
@@ -128,6 +153,7 @@ export function buildClmmComputedVars(params: {
   upperPctExpr: string;
   baseAprExpr: string;
   shockRatioExpr: string;
+  quoteShockRatioExpr?: string;
   horizonDaysExpr: string;
   assetPriceExpr?: string;
 }): Array<{ key: string; formula: string }> {
@@ -138,6 +164,7 @@ export function buildClmmComputedVars(params: {
     upperPctExpr,
     baseAprExpr,
     shockRatioExpr,
+    quoteShockRatioExpr,
     horizonDaysExpr,
     assetPriceExpr = "spotPrice",
   } = params;
@@ -146,11 +173,17 @@ export function buildClmmComputedVars(params: {
   const h = CLMM_APR_KNEE_HEADROOM;
   const cap = CLMM_APR_SMOOTH_CAP;
 
-  const needsShockVar = shockRatioExpr !== "shockRatio";
+  const hasQuoteShock = Boolean(quoteShockRatioExpr && quoteShockRatioExpr !== "1");
+  const needsQmVar = hasQuoteShock && quoteShockRatioExpr !== "shockRatio";
+  const qm = hasQuoteShock ? (needsQmVar ? `${p}_qm` : "shockRatio") : "";
+  const needsShockVar = hasQuoteShock || shockRatioExpr !== "shockRatio";
   const sr = needsShockVar ? `${p}_sr` : shockRatioExpr;
+  const srFormula = hasQuoteShock ? `safeDiv(${shockRatioExpr}, max(${qm}, 0.05))` : shockRatioExpr;
+  const capVal = hasQuoteShock ? `(${capitalExpr} * ${qm})` : capitalExpr;
 
   return [
-    ...(needsShockVar ? [{ key: sr, formula: shockRatioExpr }] : []),
+    ...(needsQmVar ? [{ key: qm, formula: quoteShockRatioExpr! }] : []),
+    ...(needsShockVar ? [{ key: sr, formula: srFormula }] : []),
     { key: `${p}_d`, formula: `clamp(${lowerPctExpr} / 100, 0.01, 0.95)` },
     { key: `${p}_u`, formula: `clamp(${upperPctExpr} / 100, 0.01, 5)` },
     { key: `${p}_pa`, formula: `${assetPriceExpr} * (1 - ${p}_d)` },
@@ -175,12 +208,12 @@ export function buildClmmComputedVars(params: {
     },
     {
       key: `${p}_lpNoFee`,
-      formula: `${capitalExpr} * if(${sr} <= (1 - ${p}_d), safeDiv(safeDiv(1, ${p}_sqA) - safeDiv(1, ${p}_sqB), ${p}_u0) * ${sr}, if(${sr} >= (1 + ${p}_u), safeDiv(${p}_sqB - ${p}_sqA, ${p}_u0), safeDiv(2 * sqrt(max(${sr}, 0.0001)) - ${p}_sqA - safeDiv(${sr}, ${p}_sqB), ${p}_u0)))`,
+      formula: `${capVal} * safeDiv(if(${sr} <= 1 - ${p}_d, (1 / ${p}_sqA - 1 / ${p}_sqB) * ${sr}, if(${sr} >= 1 + ${p}_u, ${p}_sqB - ${p}_sqA, 2 * sqrt(max(${sr}, 0.0001)) - ${p}_sqA - ${sr} / ${p}_sqB)), ${p}_u0)`,
     },
     // IL is strictly <= 0 by Jensen's inequality; min(..., 0) guards IEEE-754 +1e-16 rounding
     {
       key: `${p}_ilUsd`,
-      formula: `min(${p}_lpNoFee - ${capitalExpr} * (${p}_wBase * ${sr} + (1 - ${p}_wBase)), 0)`,
+      formula: `min(${p}_lpNoFee - ${capVal} * (${p}_wBase * ${sr} + (1 - ${p}_wBase)), 0)`,
     },
     {
       key: `${p}_feesUsd`,

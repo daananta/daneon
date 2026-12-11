@@ -192,13 +192,38 @@ const KNOWN_CUSTOM_ERROR_HINTS: Readonly<Record<number, string>> = {
 };
 
 const NON_BALANCE_HARD_SIM_ERR_RE =
-  /Slippage|6001\b|0x1771|6008\b|RouteNotFound|EmptyRoute|6017\b|0x1781|ExactOutAmountNotMatched|6069\b|0x17b5|ReserveStale|6009\b|InvalidTick|TickArray|InvalidProgramId|AccountFrozen|account\s+is\s+frozen|\bfrozen\b|0x11\b|Custom:\s*17\b|InvalidMint|IllegalOwner|OwnerMismatch|TransferHook|Constraint/i;
+  /Slippage|\b(?:6001|6002|6008|6009|6017|6069)\b|0x0*(?:11|1771|1772|1778|1779|1781|17b5)\b|(?:Custom\s*[:(]\s*|custom(?:\s+program)?\s+error\s*:?\s*|Error\s+Number\s*:\s*)17\b|RouteNotFound|EmptyRoute|NotEnoughAccountKeys|ExactOutAmountNotMatched|Reserve\s*(?:is\s+)?Stale|InvalidTick|TickArray|InvalidProgramId|AccountFrozen|account\s+is\s+frozen|\bfrozen\b|Invalid\s*Mint|Illegal\s*Owner|Owner\s*Mismatch|Transfer\s*Hook|Constraint/i;
 
 const PUBLIC_DRY_RUN_BALANCE_ERR_TEXT_RE =
   /InsufficientFunds|insufficient\s+(?:funds|lamports)|AccountNotFound|account\s+not\s+found|AccountNotInitialized|uninitialized\s+account|(?:missing|uninitialized|no)\s+token\s+account|not\s+enough(?:\s+(?:funds|balance|lamports|tokens?|sol|usdc))?|public\s+dry-run\s+signer\s+has\s+0\s+balance|custom(?:\s+program)?\s+error:\s*0x(?:1|bc4|1788|1789)\b|custom(?:\s+error)?\s*(?:1|3012|6024|6025)\b|(?:\bCustom:\s*(?:1|3012|6024|6025)\b)|\b(?:0x1|0xbc4|0x1788|0x1789|3012|6024|6025)\b/i;
 
 const PUBLIC_DRY_RUN_BALANCE_CUSTOM_CODES = new Set([1, 3012, 6024, 6025]);
-const NON_BALANCE_HARD_CUSTOM_CODES = new Set([17, 6001, 6008, 6009, 6017, 6069]);
+const NON_BALANCE_HARD_CUSTOM_CODES = new Set([17, 6001, 6002, 6008, 6009, 6017, 6069]);
+
+function hasHardErrorInRpcValue(val: unknown, depth = 0): boolean {
+  if (depth > 6 || val === null || val === undefined) return false;
+  if (typeof val === "string") return NON_BALANCE_HARD_SIM_ERR_RE.test(val);
+  if (Array.isArray(val)) return val.some((item) => hasHardErrorInRpcValue(item, depth + 1));
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    if ("Custom" in rec) {
+      const rawCustom = rec.Custom;
+      const parsed =
+        typeof rawCustom === "number"
+          ? rawCustom
+          : typeof rawCustom === "string" && /^\d+$/.test(rawCustom.trim())
+            ? Number(rawCustom.trim())
+            : NaN;
+      if (Number.isInteger(parsed) && NON_BALANCE_HARD_CUSTOM_CODES.has(parsed)) {
+        return true;
+      }
+    }
+    for (const child of Object.values(rec)) {
+      if (hasHardErrorInRpcValue(child, depth + 1)) return true;
+    }
+  }
+  return false;
+}
 
 function hasCriticalNonBalanceSimError(params: {
   rpcErr?: unknown;
@@ -219,23 +244,10 @@ function hasCriticalNonBalanceSimError(params: {
   ) {
     return true;
   }
-  if (typeof rpcErr === "string" && NON_BALANCE_HARD_SIM_ERR_RE.test(rpcErr)) {
+  if (hasHardErrorInRpcValue(rpcErr)) {
     return true;
   }
   if (typeof rpcErr === "object" && rpcErr !== null) {
-    const rec = rpcErr as Record<string, unknown>;
-    if (Array.isArray(rec.InstructionError)) {
-      const detail = rec.InstructionError[1];
-      if (typeof detail === "string" && NON_BALANCE_HARD_SIM_ERR_RE.test(detail)) {
-        return true;
-      }
-      if (typeof detail === "object" && detail !== null) {
-        const custom = (detail as Record<string, unknown>).Custom;
-        if (typeof custom === "number" && NON_BALANCE_HARD_CUSTOM_CODES.has(custom)) {
-          return true;
-        }
-      }
-    }
     try {
       const serialized = JSON.stringify(rpcErr);
       if (serialized && NON_BALANCE_HARD_SIM_ERR_RE.test(serialized)) {

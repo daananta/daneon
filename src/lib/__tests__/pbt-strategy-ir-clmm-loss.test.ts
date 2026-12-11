@@ -14,9 +14,11 @@ import {
   arbLocale,
   arbSingleBranchIR,
   arbVolatileAsset,
+  ASSET_PRICES_USD,
   defaultInputs,
   makeEvidence,
 } from "./helpers/pbt-strategy-ir-arbs";
+import { buildFallbackMultiPoolScan, resolvePrimaryAssetBinding } from "@/lib/strategy-ir/plan-helpers";
 
 describe("Layer 1B PBT — CLMM V3 Physics, Loss-Budget Cap, Validator Fuzzing & 0ms Locale SSOT", () => {
   const evidence = makeEvidence();
@@ -35,7 +37,9 @@ describe("Layer 1B PBT — CLMM V3 Physics, Loss-Budget Cap, Validator Fuzzing &
         fc.integer({ min: 1, max: 365 }),
         arbDex,
         arbVolatileAsset,
-        (lowerPct, upperPct, widenDelta, shockPct, poolAprPct, horizonDays, dex, baseAsset) => {
+        fc.constantFrom("USDC", "USDT", "SOL"),
+        (lowerPct, upperPct, widenDelta, shockPct, poolAprPct, horizonDays, dex, baseAsset, rawQuote) => {
+          const quoteAsset = rawQuote.toUpperCase() === baseAsset.toUpperCase() ? "USDC" : rawQuote;
           const ir = validateStrategyIR({
             mode: "strategy",
             locale: "en",
@@ -49,7 +53,7 @@ describe("Layer 1B PBT — CLMM V3 Physics, Loss-Budget Cap, Validator Fuzzing &
                 kind: "clmm-lp",
                 dex,
                 baseAsset,
-                quoteAsset: "USDC",
+                quoteAsset,
                 lowerPct,
                 upperPct,
                 poolAprPct,
@@ -103,7 +107,7 @@ describe("Layer 1B PBT — CLMM V3 Physics, Loss-Budget Cap, Validator Fuzzing &
           const evWide = evaluateGenUiApp(
             spec,
             isSym
-              ? { ...base, rangePct: Math.min(80, lowerPct + widenDelta), shockPct: 0 }
+              ? { ...base, rangePct: Math.min(85, lowerPct + widenDelta), shockPct: 0 }
               : {
                   ...base,
                   lowerRangePct: Math.min(85, lowerPct + widenDelta),
@@ -115,14 +119,16 @@ describe("Layer 1B PBT — CLMM V3 Physics, Loss-Budget Cap, Validator Fuzzing &
           expect(evWide.formulaErrors).toEqual([]);
           expect(evWide.computed.lp1_effApr).toBeLessThanOrEqual(ev.computed.lp1_effApr + 1e-9);
 
-          // Verify ALL min/max slider corners
+          // Verify ALL min/max AND mixed slider corners (e.g. min shock + max range, max shock + min range)
           const allMin: Record<string, number> = {};
           const allMax: Record<string, number> = {};
           for (const inp of spec.inputs) {
             allMin[inp.key] = inp.min;
             allMax[inp.key] = inp.max;
           }
-          for (const vec of [allMin, allMax]) {
+          const mixedShockMin = { ...allMax, shockPct: allMin.shockPct };
+          const mixedShockMax = { ...allMin, shockPct: allMax.shockPct };
+          for (const vec of [allMin, allMax, mixedShockMin, mixedShockMax]) {
             const cornerEv = evaluateGenUiApp(spec, vec, mkt);
             expect(cornerEv.formulaErrors).toEqual([]);
             expect(cornerEv.domainWarnings).toEqual([]);
@@ -147,22 +153,20 @@ describe("Layer 1B PBT — CLMM V3 Physics, Loss-Budget Cap, Validator Fuzzing &
         fc.oneof(
           fc.record({ amount: fc.integer({ min: 500, max: 500_000 }), denomination: fc.constant<"usd">("usd"), symbol: fc.constant("USDC") }),
           fc.record({
-            amount: fc.double({ min: 5, max: 2_000, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(2))),
+            amount: fc.double({ min: 5, max: 5_000, noNaN: true, noDefaultInfinity: true }).map((n) => Number(n.toFixed(2))),
             denomination: fc.constant<"token">("token"),
-            symbol: fc.constantFrom("SOL", "PAXG"),
+            symbol: fc.constantFrom("SOL", "PAXG", "WIF", "JUP"),
           }),
         ),
         fc.integer({ min: 10, max: 100_000 }),
-        fc.integer({ min: -90, max: -5 }),
+        fc.integer({ min: -95, max: -5 }),
         fc.integer({ min: 7, max: 180 }),
         fc.integer({ min: 0, max: 80 }),
         fc.double({ min: 0.2, max: 2.5, noNaN: true, noDefaultInfinity: true }),
         (locale, capital, maxLossRaw, crashShockPct, horizonDays, goldShareOfHedgePct, budgetScale) => {
-          const approxCapUsd =
-            capital.denomination === "usd"
-              ? capital.amount
-              : capital.amount * (capital.symbol === "PAXG" ? 3_120 : 142.5);
-          const maxLossUsd = Math.min(maxLossRaw, Math.max(10, Math.floor(approxCapUsd * 0.45)));
+          const unitPx = ASSET_PRICES_USD[capital.symbol.toUpperCase()] ?? 1;
+          const approxCapUsd = capital.denomination === "usd" ? capital.amount : capital.amount * unitPx;
+          const maxLossUsd = Math.min(maxLossRaw, Math.max(10, Math.floor(Math.max(500, approxCapUsd) * 0.45)));
           const validated = validateStrategyIR({
             mode: "strategy",
             locale,
@@ -202,6 +206,7 @@ describe("Layer 1B PBT — CLMM V3 Physics, Loss-Budget Cap, Validator Fuzzing &
           const cards = ev.widgets.find((w) => w.type === "strategy-cards");
           expect(cards).toBeDefined();
           if (cards && cards.type === "strategy-cards") {
+            expect(cards.crashShockPct).toBe(Math.round(crashShockPct));
             expect(cards.options.length).toBe(3);
             for (const opt of cards.options) {
               expect(opt.lpWeightPct + opt.goldWeightPct + opt.usdcWeightPct).toBe(100);
@@ -211,6 +216,12 @@ describe("Layer 1B PBT — CLMM V3 Physics, Loss-Budget Cap, Validator Fuzzing &
               expect(opt.crashLossUsd).toBeLessThanOrEqual(0.01);
               expect(Math.abs(opt.crashLossUsd)).toBeLessThanOrEqual(draggedBudget + 0.01);
               expect(opt.withinBudget).toBe(true);
+            }
+          }
+          // Verify zero self-swaps in loss-budget execution plan (e.g. PAXG capital must hold PAXG, never swap PAXG->PAXG)
+          for (const st of spec.executionSteps ?? []) {
+            if (st.action === "swap") {
+              expect(st.inputSymbol.toUpperCase()).not.toBe(st.outputSymbol.toUpperCase());
             }
           }
         },
@@ -396,5 +407,77 @@ describe("Layer 1B PBT — CLMM V3 Physics, Loss-Budget Cap, Validator Fuzzing &
     const evOrig10 = evaluateGenUiApp(comp10.spec, in10, mkt10);
     const evFlip10 = evaluateGenUiApp(flipped10.spec, in10, mkt10);
     expect(Math.abs(evOrig10.computed.netEquityUsd - evFlip10.computed.netEquityUsd)).toBeLessThanOrEqual(1e-6);
+  });
+
+  // Permanent regressions for Review Bugs #16, #17, #18 (Loss-budget extreme -90% crash, non-SOL token scan pricing, PAXG hold & crypto/crypto WIF/SOL CLMM quote shock)
+  it("Regressions #16-#18: Loss-budget -90% crash cap, WIF capital pricing under SOL scan, PAXG no self-swap & WIF/SOL CLMM quote shock", () => {
+    // 16A: Extreme -90% crashShockPct must NOT be clamped to -75% and must hold loss <= maxLossUsd at -90%
+    const ir90 = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      maxLossUsd: 2_500,
+      crashShockPct: -90,
+      leverageAllowed: false,
+      legs: [],
+    }).ir!;
+    const comp90 = compileStrategyIR(ir90, evidence);
+    const ev90 = evaluateGenUiApp(comp90.spec, { ...defaultInputs(comp90.spec), goldShareOfHedgePct: 0 }, buildGenUiMarketContext(comp90.primary.pool));
+    const cards90 = ev90.widgets.find((w) => w.type === "strategy-cards");
+    expect(cards90?.type === "strategy-cards" && cards90.crashShockPct).toBe(-90);
+    expect(Math.abs(ev90.computed.aggCrashLossUsd)).toBeLessThanOrEqual(2_500.01);
+    expect(Math.abs(ev90.computed.aggShockPnl)).toBeLessThanOrEqual(2_500.01);
+
+    // 16B: WIF token capital under a pre-populated SOL multiPoolScan must price WIF at $0.68 ($1,360), not SOL $142.5
+    const solPrimary = resolvePrimaryAssetBinding(
+      validateStrategyIR({ mode: "strategy", locale: "en", capital: { amount: 1000, denomination: "usd", symbol: "USDC" }, leverageAllowed: false, legs: [{ id: "a", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } }] }).ir!,
+      evidence,
+    );
+    const scan = buildFallbackMultiPoolScan(solPrimary, evidence);
+    const irWif = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 2_000, denomination: "token", symbol: "WIF" },
+      horizonDays: 30,
+      maxLossUsd: 100,
+      crashShockPct: -30,
+      leverageAllowed: false,
+      legs: [],
+    }).ir!;
+    const compWif = compileStrategyIR(irWif, { ...evidence, multiPoolScan: scan });
+    expect(compWif.spec.inputs.find((i) => i.key === "capitalUsd")?.defaultValue).toBe(1360);
+
+    // 17: PAXG capital in loss-budget holds PAXG directly (never emits swap PAXG -> PAXG)
+    const irPaxg = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10, denomination: "token", symbol: "PAXG" },
+      horizonDays: 30,
+      maxLossUsd: 1_000,
+      crashShockPct: -30,
+      leverageAllowed: false,
+      legs: [],
+    }).ir!;
+    const compPaxg = compileStrategyIR(irPaxg, evidence);
+    const goldStep = compPaxg.spec.executionSteps?.find((s) => s.id === "step_gold_shield");
+    expect(goldStep?.action).toBe("hold");
+
+    // 18: Non-stable quoteAsset CLMM (WIF/SOL) applies BOTH base & quote shock (IL <= 0 & realistic crash valuation)
+    const irWifSol = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -60, maxPct: 60 },
+      leverageAllowed: false,
+      legs: [{ id: "lp_ws", kind: "clmm-lp", dex: "orca", baseAsset: "WIF", quoteAsset: "SOL", lowerPct: 20, upperPct: 20, poolAprPct: 0, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const compWs = compileStrategyIR(irWifSol, evidence);
+    expect(compWs.spec.mathAudit?.verified).toBe(true);
+    const evWs = evaluateGenUiApp(compWs.spec, { ...defaultInputs(compWs.spec), shockPct: -50 }, buildGenUiMarketContext(compWs.primary.pool));
+    expect(evWs.computed.lp_ws_ilUsd).toBeLessThanOrEqual(0);
+    expect(evWs.computed.lp_ws_lpNoFee).toBeLessThan(6_000);
+    expect(evWs.computed.lp_ws_lpNoFee).toBeGreaterThan(4_500);
   });
 });

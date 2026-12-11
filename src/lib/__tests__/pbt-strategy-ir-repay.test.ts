@@ -11,6 +11,7 @@ import {
   arbBorrowForCollateral,
   arbCapital,
   arbCollateralLeg,
+  arbDerivedRepayIR,
   arbHorizonDays,
   arbLocale,
   arbMultiRepayIR,
@@ -68,6 +69,7 @@ describe("Layer 1D PBT — Double-Entry Repay Conservation & Adversarial Repay T
           ],
         })),
       arbMultiRepayIR.map((ir) => ({ ...ir, shockRange: { minPct: -90, maxPct: 80 } })),
+      arbDerivedRepayIR,
     );
 
     fc.assert(
@@ -199,9 +201,13 @@ describe("Layer 1D PBT — Double-Entry Repay Conservation & Adversarial Repay T
         const jumpDebt =
           (evAfter.computed.totalDebtUsd - evBefore.computed.totalDebtUsd) -
           (evBefore.computed.totalDebtUsd - evProbe.computed.totalDebtUsd);
+        const jumpEquity =
+          (evAfter.computed.netEquityUsd - evBefore.computed.netEquityUsd) -
+          (evBefore.computed.netEquityUsd - evProbe.computed.netEquityUsd);
         const scale = Math.max(1, evBefore.scope.capitalUsd);
 
         expect(Math.abs(jumpAssets - jumpDebt)).toBeLessThanOrEqual(Math.max(1e-2, scale * 1e-4));
+        expect(jumpEquity).toBeLessThanOrEqual(Math.max(1e-2, scale * 1e-4));
       }),
       { seed: 2026121199, numRuns: 100 },
     );
@@ -245,5 +251,107 @@ describe("Layer 1D PBT — Double-Entry Repay Conservation & Adversarial Repay T
       ],
     });
     expect(reg8.ok).toBe(false);
+  });
+
+  // Permanent regressions for Review Bugs #14 & #15 (Derived repay source & token-audit slippage+repay double-entry)
+  it("Regressions #14 & #15: Derived repay source (wallet-parent, own-borrow, child-bearing wallet) actively repays with exact double-entry AND token-audit slippagePct>0 has 0 phantom equity jump", () => {
+    // 14A: Derived repay source from wallet-rooted parent_x
+    const ir14a = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -60, maxPct: 60 },
+      leverageAllowed: true,
+      legs: [
+        { id: "col_1", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 50 } },
+        { id: "bor_1", kind: "borrow", protocol: "kamino", collateralLegId: "col_1", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 0 },
+        { id: "parent_x", kind: "supply", protocol: "marginfi", asset: "USDC", aprPct: 0, funding: { source: "wallet", weightPct: 50 } },
+        { id: "repay_src", kind: "reserve", asset: "USDC", funding: { source: "leg", legId: "parent_x", sharePct: 100 } },
+        { id: "trig_1", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -20, direction: "drop", action: "repay", sourceLegId: "repay_src", targetLegId: "bor_1" },
+      ],
+    }).ir!;
+    const comp14a = compileStrategyIR(ir14a, evidence);
+    expect(comp14a.spec.mathAudit?.verified).toBe(true);
+    const mkt14a = buildGenUiMarketContext(comp14a.primary.pool);
+    const ev14a = evaluateGenUiApp(comp14a.spec, { ...defaultInputs(comp14a.spec), shockPct: -25 }, mkt14a);
+    expect(ev14a.computed.bor_1_repayUsed).toBeCloseTo(2_000, 2);
+    expect(ev14a.computed.bor_1_debt).toBeCloseTo(0, 2);
+    expect(ev14a.computed.repay_src_val).toBeCloseTo(3_000, 2);
+
+    // 14B: Derived repay source from own borrow
+    const ir14b = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -60, maxPct: 60 },
+      leverageAllowed: true,
+      legs: [
+        { id: "col_1", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } },
+        { id: "bor_1", kind: "borrow", protocol: "kamino", collateralLegId: "col_1", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 0 },
+        { id: "repay_src", kind: "reserve", asset: "USDC", funding: { source: "leg", legId: "bor_1", sharePct: 100 } },
+        { id: "trig_1", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -20, direction: "drop", action: "repay", sourceLegId: "repay_src", targetLegId: "bor_1" },
+      ],
+    }).ir!;
+    const comp14b = compileStrategyIR(ir14b, evidence);
+    expect(comp14b.spec.mathAudit?.verified).toBe(true);
+    const ev14b = evaluateGenUiApp(comp14b.spec, { ...defaultInputs(comp14b.spec), shockPct: -25 }, buildGenUiMarketContext(comp14b.primary.pool));
+    expect(ev14b.computed.bor_1_repayUsed).toBeCloseTo(4_000, 2);
+    expect(ev14b.computed.bor_1_debt).toBeCloseTo(0, 2);
+    expect(ev14b.computed.repay_src_val).toBeCloseTo(0, 2);
+
+    // 14C: Wallet repay source WITH downstream derived child (must repay only retained share, 0 phantom equity)
+    const ir14c = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -60, maxPct: 60 },
+      leverageAllowed: true,
+      legs: [
+        { id: "col_1", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 50 } },
+        { id: "bor_1", kind: "borrow", protocol: "kamino", collateralLegId: "col_1", borrowAsset: "USDC", ltvPct: 60, borrowAprPct: 0 },
+        { id: "repay_src", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 50 } },
+        { id: "child_1", kind: "spot", asset: "PAXG", funding: { source: "leg", legId: "repay_src", sharePct: 60 } },
+        { id: "trig_1", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -20, direction: "drop", action: "repay", sourceLegId: "repay_src", targetLegId: "bor_1" },
+      ],
+    }).ir!;
+    const comp14c = compileStrategyIR(ir14c, evidence);
+    const mkt14c = buildGenUiMarketContext(comp14c.primary.pool);
+    const base14c = defaultInputs(comp14c.spec);
+    const evBefore14c = evaluateGenUiApp(comp14c.spec, { ...base14c, shockPct: -19.95 }, mkt14c);
+    const evAfter14c = evaluateGenUiApp(comp14c.spec, { ...base14c, shockPct: -20.05 }, mkt14c);
+    const evProbe14c = evaluateGenUiApp(comp14c.spec, { ...base14c, shockPct: -19.85 }, mkt14c);
+    const jumpEq14c =
+      (evAfter14c.computed.netEquityUsd - evBefore14c.computed.netEquityUsd) -
+      (evBefore14c.computed.netEquityUsd - evProbe14c.computed.netEquityUsd);
+    expect(evAfter14c.computed.bor_1_repayUsed).toBeCloseTo(2_000, 2);
+    expect(Math.abs(jumpEq14c)).toBeLessThanOrEqual(0.05);
+
+    // 15: token-audit mode with slippagePct = 10% + repay trigger has 0 phantom equity jump
+    const ir15 = validateStrategyIR({
+      mode: "token-audit",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      leverageAllowed: true,
+      legs: [
+        { id: "sp1", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 30 } },
+        { id: "col1", kind: "supply", protocol: "kamino", asset: "SOL", funding: { source: "wallet", weightPct: 70 } },
+        { id: "bor1", kind: "borrow", protocol: "kamino", collateralLegId: "col1", borrowAsset: "USDC", ltvPct: 60, borrowAprPct: 0 },
+        { id: "tr1", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -20, direction: "drop", action: "repay", sourceLegId: "sp1", targetLegId: "bor1" },
+      ],
+    }).ir!;
+    const comp15 = compileStrategyIR(ir15, evidence);
+    const mkt15 = buildGenUiMarketContext(comp15.primary.pool);
+    const base15 = { ...defaultInputs(comp15.spec), slippagePct: 10 };
+    const evBefore15 = evaluateGenUiApp(comp15.spec, { ...base15, shockPct: -19.95 }, mkt15);
+    const evAfter15 = evaluateGenUiApp(comp15.spec, { ...base15, shockPct: -20.05 }, mkt15);
+    const evProbe15 = evaluateGenUiApp(comp15.spec, { ...base15, shockPct: -19.85 }, mkt15);
+    const jumpEq15 =
+      (evAfter15.computed.netEquityUsd - evBefore15.computed.netEquityUsd) -
+      (evBefore15.computed.netEquityUsd - evProbe15.computed.netEquityUsd);
+    expect(Math.abs(jumpEq15)).toBeLessThanOrEqual(0.05);
   });
 });

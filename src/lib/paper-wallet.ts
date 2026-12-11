@@ -119,6 +119,11 @@ function roundUsd(value: number): number {
   return Number(value.toFixed(4));
 }
 
+function roundUsdc(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Number(value.toFixed(6));
+}
+
 function roundCostBasisUsd(value: number): number {
   if (!Number.isFinite(value) || value === 0) return 0;
   if (Math.abs(value) < 0.01) {
@@ -209,7 +214,7 @@ export function loadPaperWallet(): PaperWalletState {
       typeof parsed.usdcBalance === "number" &&
       Number.isFinite(parsed.usdcBalance) &&
       parsed.usdcBalance >= 0
-        ? roundUsd(parsed.usdcBalance)
+        ? roundUsdc(parsed.usdcBalance)
         : INITIAL_PAPER_USDC;
 
     const positions: Record<string, PaperPosition> = {};
@@ -312,7 +317,8 @@ export function executePaperBuy(
   if (!Number.isFinite(params.tokenReceived) || params.tokenReceived <= 0) {
     return { ok: false, error: "Received token amount must be positive", state };
   }
-  if (params.usdcSpent > state.usdcBalance + 1e-4) {
+  const buyTolerance = Math.min(1e-4, Math.max(0, state.usdcBalance) * 1e-4);
+  if (params.usdcSpent > state.usdcBalance + buyTolerance) {
     return {
       ok: false,
       error: `Insufficient demo USDC balance ($${state.usdcBalance.toFixed(2)} available)`,
@@ -320,7 +326,14 @@ export function executePaperBuy(
     };
   }
 
-  const actualSpent = Math.min(params.usdcSpent, state.usdcBalance);
+  const actualSpent = roundUsdc(Math.min(params.usdcSpent, state.usdcBalance));
+  if (actualSpent <= 0) {
+    return {
+      ok: false,
+      error: "USDC spend amount is below minimum precision ($0.000001)",
+      state,
+    };
+  }
   const spendScale = params.usdcSpent > 0 ? actualSpent / params.usdcSpent : 1;
   const tokenQty = roundQty(params.tokenReceived * spendScale);
   if (tokenQty < DUST_AMOUNT_EPSILON) {
@@ -367,12 +380,12 @@ export function executePaperBuy(
     side: "buy",
     mint,
     symbol,
-    inAmountUi: roundUsd(actualSpent),
+    inAmountUi: actualSpent,
     inSymbol: "USDC",
     outAmountUi: tokenQty,
     outSymbol: symbol,
     effectivePriceUsd,
-    notionalUsd: roundUsd(actualSpent),
+    notionalUsd: roundCostBasisUsd(actualSpent),
     priceImpactPct: Number.isFinite(params.priceImpactPct ?? NaN)
       ? Number(params.priceImpactPct)
       : 0,
@@ -386,7 +399,7 @@ export function executePaperBuy(
 
   const nextState: PaperWalletState = {
     ...state,
-    usdcBalance: roundUsd(Math.max(0, state.usdcBalance - actualSpent)),
+    usdcBalance: roundUsdc(Math.max(0, state.usdcBalance - actualSpent)),
     positions: {
       ...state.positions,
       [mint]: nextPosition,
@@ -415,7 +428,8 @@ export function executePaperSell(
   if (!Number.isFinite(params.usdcReceived) || params.usdcReceived <= 0) {
     return { ok: false, error: "USDC proceeds must be positive", state };
   }
-  if (params.tokenSold > existing.amount + 1e-6) {
+  const sellTolerance = Math.min(1e-6, existing.amount * 1e-5);
+  if (params.tokenSold > existing.amount + sellTolerance) {
     return {
       ok: false,
       error: `Insufficient demo ${existing.symbol} balance (${existing.amount} held)`,
@@ -427,7 +441,14 @@ export function executePaperSell(
   const sellScale = params.tokenSold > 0 ? actualSold / params.tokenSold : 1;
   const soldFraction = existing.amount > 0 ? actualSold / existing.amount : 1;
   const soldCostBasis = existing.costBasisUsd * soldFraction;
-  const usdcReceived = roundUsd(params.usdcReceived * sellScale);
+  const usdcReceived = roundUsdc(params.usdcReceived * sellScale);
+  if (usdcReceived <= 0) {
+    return {
+      ok: false,
+      error: "USDC proceeds below minimum precision ($0.000001)",
+      state,
+    };
+  }
   const realizedPnlUsd = roundUsd(usdcReceived - soldCostBasis);
   const effectivePriceUsd = actualSold > 0 ? usdcReceived / actualSold : existing.lastPriceUsd;
   const timestamp = params.timestamp || new Date().toISOString();
@@ -480,7 +501,7 @@ export function executePaperSell(
 
   const nextState: PaperWalletState = {
     ...state,
-    usdcBalance: roundUsd(state.usdcBalance + usdcReceived),
+    usdcBalance: roundUsdc(state.usdcBalance + usdcReceived),
     positions: nextPositions,
     trades: [trade, ...state.trades].slice(0, MAX_TRADE_HISTORY),
     cumulativeRealizedPnlUsd: roundUsd(priorCumulativeRealized + realizedPnlUsd),
@@ -524,7 +545,8 @@ export function executePaperAssetSwap(
   if (!Number.isFinite(params.toAmount) || params.toAmount <= 0) {
     return { ok: false, error: "Swap output amount must be positive", state };
   }
-  if (params.fromAmount > existingIn.amount + 1e-6) {
+  const swapTolerance = Math.min(1e-6, existingIn.amount * 1e-5);
+  if (params.fromAmount > existingIn.amount + swapTolerance) {
     return {
       ok: false,
       error: `Insufficient demo ${existingIn.symbol} balance (${existingIn.amount} held)`,
@@ -659,7 +681,7 @@ export function depositPaperUsdc(
       : INITIAL_PAPER_USDC;
   return {
     ...state,
-    usdcBalance: roundUsd(state.usdcBalance + clampedAdd),
+    usdcBalance: roundUsdc(state.usdcBalance + clampedAdd),
     depositedUsdc: roundUsd(prevDeposited + clampedAdd),
   };
 }

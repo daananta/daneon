@@ -9,6 +9,7 @@ import {
   clampNum,
   mapLendingProtocol,
   resolveAssetPriceExpr,
+  resolveBorrowDescendantBudgetExpr,
   resolveKnownMint,
   underlyingOf,
 } from "../formula-helpers";
@@ -39,9 +40,11 @@ export function compileBorrowLeg(
   const ltvKey = isSingleBorrow ? "ltvPct" : `${p}_ltvPct`;
   const aprKey = isSingleBorrow ? "borrowAprPct" : `${p}_borrowAprPct`;
   const liqThresh = leg.liquidationThresholdPct ?? (underlyingOf(colAsset) === "SOL" ? 80 : 75);
-  const ltvMax = Math.max(10, Math.min(85, Math.floor(liqThresh - 5)));
-  const ltvDefault = Math.round(clampNum(leg.ltvPct, 5, ltvMax));
+  const safeCeiling = liqThresh > 10 ? Math.floor(liqThresh - 5) : Math.max(1, Math.floor(liqThresh - 1));
+  const ltvMax = Math.max(1, Math.min(85, safeCeiling));
+  const ltvDefault = Math.min(ltvMax, Math.max(1, Math.round(leg.ltvPct)));
   const borrowAprDefault = Number(clampNum(leg.borrowAprPct ?? 8, 0, 40).toFixed(1));
+  const borrowAprMax = Math.max(35, Math.ceil(borrowAprDefault / 5) * 5);
   const loopIter = leg.loopIterations ?? 1;
   const isLoop = loopIter >= 2;
   const samePriceAxis = !isStableAsset(leg.borrowAsset) && underlyingOf(leg.borrowAsset) === underlyingOf(colAsset);
@@ -62,7 +65,7 @@ export function compileBorrowLeg(
       label: isVi ? `Lãi vay ${leg.borrowAsset} (%)` : `${leg.borrowAsset} Borrow APR (%)`,
       kind: "slider",
       min: 0,
-      max: 35,
+      max: borrowAprMax,
       step: 0.5,
       defaultValue: borrowAprDefault,
       unit: "%",
@@ -84,8 +87,11 @@ export function compileBorrowLeg(
 
   const pushRepayAndDebt = () => {
     if (repayInfo) {
-      const resBudget = ctx.legRetainedBudgetVarById.get(repayInfo.reserveLegId) ?? ctx.legBudgetVarById.get(repayInfo.reserveLegId) ?? "0";
+      const borDesc = resolveBorrowDescendantBudgetExpr(ir, repayInfo.reserveLegId, downstreamShareByLegId);
+      const rawBudget = ctx.legRetainedBudgetVarById.get(repayInfo.reserveLegId) ?? ctx.legBudgetVarById.get(repayInfo.reserveLegId) ?? borDesc?.expr ?? "0";
       const srcLeg = ir.legs.find((l) => l.id === repayInfo.reserveLegId);
+      const isAuditSpotSrc = srcLeg?.kind === "spot" && ir.mode === "token-audit" && ir.legs.filter((l) => l.kind === "spot").length === 1;
+      const resBudget = isAuditSpotSrc ? `max(${rawBudget} - ${rawBudget} * (slippagePct / 100), 0)` : rawBudget;
       const srcMult = srcLeg ? assetShockMultiplierFormula(getLegPrimaryAsset(srcLeg), primary.symbol) : "1";
       const grossAvail = srcMult === "1" ? resBudget : `(${resBudget} * ${srcMult})`;
       const availExpr =

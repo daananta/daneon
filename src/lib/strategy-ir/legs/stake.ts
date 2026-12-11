@@ -42,7 +42,7 @@ export function compileStakeLeg(
       label: isVi ? `Lãi Stake ${protoMeta.label} (%)` : `${protoMeta.label} Staking APY (%)`,
       kind: "slider",
       min: 0,
-      max: 20,
+      max: Math.max(20, Math.ceil(apyDefault / 5) * 5),
       step: 0.1,
       defaultValue: apyDefault,
       unit: "%",

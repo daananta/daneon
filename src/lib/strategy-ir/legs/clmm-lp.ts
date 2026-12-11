@@ -64,8 +64,8 @@ export function compileClmmLpLeg(
       key: rKey,
       label: isVi ? `Biên độ LP ${leg.baseAsset}/${leg.quoteAsset} (±%)` : `${leg.baseAsset}/${leg.quoteAsset} Range (±%)`,
       kind: "slider",
-      min: 3,
-      max: 80,
+      min: 2,
+      max: 85,
       step: 1,
       defaultValue: defaultLower,
       unit: "%",
@@ -121,6 +121,8 @@ export function compileClmmLpLeg(
   }
 
   const shockMult = assetShockMultiplierFormula(leg.baseAsset, primary.symbol);
+  const quoteShockMult = assetShockMultiplierFormula(leg.quoteAsset, primary.symbol);
+  const alertSrVar = shockMult === "shockRatio" && quoteShockMult === "1" ? "shockRatio" : `${p}_sr`;
   const basePriceExpr = resolveAssetPriceExpr(leg.baseAsset, primary, poolBySymbol);
   const computed: GenUiComputedVar[] = buildClmmComputedVars({
     prefix: p,
@@ -129,6 +131,7 @@ export function compileClmmLpLeg(
     upperPctExpr: upperExpr,
     baseAprExpr,
     shockRatioExpr: shockMult,
+    quoteShockRatioExpr: quoteShockMult,
     horizonDaysExpr: horizonVar,
     assetPriceExpr: basePriceExpr,
   });
@@ -323,7 +326,7 @@ export function compileClmmLpLeg(
     extraAlerts: [
       {
         type: "alert",
-        conditionFormula: `${shockMult === "shockRatio" ? "shockRatio" : `${p}_sr`} <= (1 - ${p}_d) || ${shockMult === "shockRatio" ? "shockRatio" : `${p}_sr`} >= (1 + ${p}_u)`,
+        conditionFormula: `${alertSrVar} <= (1 - ${p}_d) || ${alertSrVar} >= (1 + ${p}_u)`,
         severity: "warning",
         title: isVi ? "Vị thế LP ngoài khung giá" : "LP Position Out of Range",
         message: isVi

@@ -6,6 +6,7 @@ import type {
   GenUiWidgetSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
+import { inlineComputedAcrossSpec } from "./computed-inline";
 
 const MAX_INLINED_FORMULA_LEN = 440;
 
@@ -210,7 +211,9 @@ export function compactComputedVarsToLimit(params: {
     list.splice(bestIdx, 1);
   }
 
-  return list;
+  return list.length > limit
+    ? inlineComputedAcrossSpec({ list, widgets: params.widgets, executionSteps: params.executionSteps, executionEdges: params.executionEdges, mandatoryKeys: params.mandatoryKeys, limit })
+    : list;
 }
 
 /**

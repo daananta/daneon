@@ -200,6 +200,16 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
         adj.get(leg.targetLegId)!.push(leg.id);
         if (leg.action === "repay" && legMap.has(leg.sourceLegId)) {
           adj.get(leg.targetLegId)!.push(leg.sourceLegId);
+          let anc: StrategyLeg | undefined = legMap.get(leg.sourceLegId);
+          const seenAnc = new Set<string>();
+          while (anc && !seenAnc.has(anc.id)) {
+            seenAnc.add(anc.id);
+            if (anc.kind === "borrow") {
+              if (anc.id !== leg.targetLegId) adj.get(anc.id)!.push(leg.targetLegId);
+              break;
+            }
+            anc = hasLegFunding(anc) && anc.funding.source === "leg" ? legMap.get(anc.funding.legId) : undefined;
+          }
         }
       }
     }

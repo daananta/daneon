@@ -47,7 +47,7 @@ export function compileSupplyLeg(
         : `${proto.label} ${leg.asset} Supply APR (%)`,
       kind: "slider",
       min: 0,
-      max: 30,
+      max: Math.max(30, Math.ceil(aprDefault / 5) * 5),
       step: 0.1,
       defaultValue: aprDefault,
       unit: "%",

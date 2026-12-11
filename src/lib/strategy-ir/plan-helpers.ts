@@ -189,11 +189,24 @@ export function buildFallbackMultiPoolScan(
 export function topologicalSortLegs(legs: StrategyLeg[]): StrategyLeg[] {
   const byId = new Map(legs.map((l) => [l.id, l]));
   const extraDeps = new Map<string, string[]>();
+  const addDep = (id: string, dep: string) => {
+    const list = extraDeps.get(id) ?? [];
+    if (!list.includes(dep)) list.push(dep);
+    extraDeps.set(id, list);
+  };
   for (const leg of legs) {
     if (leg.kind === "conditional-trigger" && leg.action === "repay" && leg.targetLegId) {
-      const list = extraDeps.get(leg.sourceLegId) ?? [];
-      list.push(leg.targetLegId);
-      extraDeps.set(leg.sourceLegId, list);
+      addDep(leg.sourceLegId, leg.targetLegId);
+      let anc: StrategyLeg | undefined = byId.get(leg.sourceLegId);
+      const seen = new Set<string>();
+      while (anc && !seen.has(anc.id)) {
+        seen.add(anc.id);
+        if (anc.kind === "borrow") {
+          if (anc.id !== leg.targetLegId) addDep(leg.targetLegId, anc.id);
+          break;
+        }
+        anc = anc.kind !== "conditional-trigger" && anc.funding.source === "leg" ? byId.get(anc.funding.legId) : undefined;
+      }
     }
   }
   const visited = new Set<string>();

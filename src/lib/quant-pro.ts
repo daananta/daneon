@@ -786,6 +786,7 @@ export function runMonteCarloSimulation(
   };
 
   const nRet = logReturns.length;
+  const maxSimPrice = Math.min(1e150, Math.max(spotPrice * 1e12, 1e18));
 
   for (let p = 0; p < paths; p++) {
     let price = spotPrice;
@@ -802,8 +803,8 @@ export function runMonteCarloSimulation(
       while (day <= horizonDays) {
         const startIdx = Math.floor(rng() * nRet);
         for (let k = 0; k < blockSize && day <= horizonDays; k++, day++) {
-          const r = logReturns[(startIdx + k) % nRet];
-          price = Math.max(price * Math.exp(r), 1e-12);
+          const r = clamp(logReturns[(startIdx + k) % nRet], -30, 30);
+          price = clamp(price * Math.exp(r), 1e-12, maxSimPrice);
           dayPrices[day][p] = price;
 
           if (price <= minPrice) touchedLower = true;
@@ -815,7 +816,8 @@ export function runMonteCarloSimulation(
       // Empirical-sigma Geometric Brownian Motion fallback (<8 candles)
       for (let day = 1; day <= horizonDays; day++) {
         const z = nextGaussian();
-        price = Math.max(price * Math.exp(gbmDrift + gbmSigma * z), 1e-12);
+        const step = clamp(gbmDrift + gbmSigma * z, -30, 30);
+        price = clamp(price * Math.exp(step), 1e-12, maxSimPrice);
         dayPrices[day][p] = price;
 
         if (price <= minPrice) touchedLower = true;

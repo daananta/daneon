@@ -73,7 +73,7 @@ function assertWalletInvariants(state: PaperWalletState): void {
   expect(Math.abs(stats.totalEquityUsd - (stats.usdcBalance + stats.positionsValueUsd))).toBeLessThanOrEqual(0.01);
 }
 
-type BuyMode = "normal" | "exact" | "over-small" | "over-large" | "zero" | "negative" | "self-usdc" | "bad-token-qty";
+type BuyMode = "normal" | "exact" | "micro" | "dust" | "over-small" | "over-large" | "zero" | "negative" | "self-usdc" | "bad-token-qty";
 
 class BuyCommand implements fc.Command<WalletModel, WalletReal> {
   constructor(
@@ -106,6 +106,14 @@ class BuyCommand implements fc.Command<WalletModel, WalletReal> {
       case "exact":
         usdcSpent = prev.usdcBalance;
         tokenReceived = usdcSpent / this.price;
+        break;
+      case "micro":
+        usdcSpent = 0.00004;
+        tokenReceived = 1;
+        break;
+      case "dust":
+        usdcSpent = 1e-9;
+        tokenReceived = 1;
         break;
       case "over-small":
         // Explicitly exceed balance by a small positive amount (including subtle 1e-5..1e-2)
@@ -143,13 +151,15 @@ class BuyCommand implements fc.Command<WalletModel, WalletReal> {
       tokenReceived,
     });
 
+    const buyTol = Math.min(1e-4, Math.max(0, prev.usdcBalance) * 1e-4);
     const mustReject =
       mint === USDC_MINT ||
       !Number.isFinite(usdcSpent) ||
       usdcSpent <= 0 ||
       !Number.isFinite(tokenReceived) ||
       tokenReceived <= 0 ||
-      usdcSpent > prev.usdcBalance + 1e-4;
+      usdcSpent > prev.usdcBalance + buyTol ||
+      Number(Math.min(usdcSpent, prev.usdcBalance).toFixed(6)) <= 0;
 
     if (mustReject) {
       expect(res.ok, `Buy MUST reject (mode=${this.mode}, spent=${usdcSpent}, bal=${prev.usdcBalance})`).toBe(false);
@@ -159,10 +169,10 @@ class BuyCommand implements fc.Command<WalletModel, WalletReal> {
       // Atomic rejection: state must be 100% untouched
       expect(res.state).toEqual(prevSnapshot);
     } else {
-      // Even within 1e-4 UI rounding tolerance, actual debit NEVER exceeds balance or goes negative
-      expect(res.trade.inAmountUi).toBeLessThanOrEqual(prev.usdcBalance + 1e-4);
+      // Every accepted buy MUST strictly decrease usdcBalance (0 free-token rounding glitches!) and stay >= 0
+      expect(res.trade.inAmountUi).toBeLessThanOrEqual(prev.usdcBalance + 1e-6);
       expect(res.state.usdcBalance).toBeGreaterThanOrEqual(0);
-      expect(res.state.usdcBalance).toBeLessThanOrEqual(prev.usdcBalance + 1e-9);
+      expect(res.state.usdcBalance).toBeLessThan(prev.usdcBalance);
     }
 
     r.state = res.state;
@@ -237,13 +247,14 @@ class SellCommand implements fc.Command<WalletModel, WalletReal> {
       usdcReceived,
     });
 
+    const sellTol = Math.min(1e-6, held * 1e-5);
     const mustReject =
       held <= 0 ||
       !Number.isFinite(tokenSold) ||
       tokenSold <= 0 ||
       !Number.isFinite(usdcReceived) ||
       usdcReceived <= 0 ||
-      tokenSold > held + 1e-6;
+      tokenSold > held + sellTol;
 
     if (mustReject) {
       expect(res.ok, `Sell MUST reject (mode=${this.mode}, sold=${tokenSold}, held=${held})`).toBe(false);
@@ -253,7 +264,7 @@ class SellCommand implements fc.Command<WalletModel, WalletReal> {
       expect(res.state).toEqual(prevSnapshot);
     } else {
       expect(res.trade.inAmountUi).toBeLessThanOrEqual(held + 1e-8);
-      expect(res.state.usdcBalance).toBeGreaterThanOrEqual(prev.usdcBalance);
+      expect(res.state.usdcBalance).toBeGreaterThan(prev.usdcBalance);
     }
 
     r.state = res.state;
@@ -298,8 +309,9 @@ class AssetSwapCommand implements fc.Command<WalletModel, WalletReal> {
       toAmount,
     });
 
+    const swapTol = Math.min(1e-6, held * 1e-5);
     const mustReject =
-      fromTok.mint === toTok.mint || held <= 0 || fromAmount <= 0 || fromAmount > held + 1e-6;
+      fromTok.mint === toTok.mint || held <= 0 || fromAmount <= 0 || fromAmount > held + swapTol;
     if (mustReject) {
       expect(res.ok, `AssetSwap MUST reject (from=${fromAmount}, held=${held})`).toBe(false);
     }
@@ -383,6 +395,8 @@ const arbPaperCommands = fc.commands(
         fc.constantFrom<BuyMode>(
           "normal",
           "exact",
+          "micro",
+          "dust",
           "over-small",
           "over-large",
           "zero",
@@ -444,15 +458,23 @@ const CRITICAL_RISK_STRINGS = [
   "accountfrozen",
   "Error: Account is frozen",
   "Program Tokenkeg failed: custom program error: 0x11",
+  "Program Tokenkeg failed: custom program error: 0x0011",
+  "Program Tokenkeg failed: custom program error: 17",
+  "InstructionError(0, Custom(17))",
+  "AnchorError: Error Number: 17",
   "0X11",
   "InstructionError Custom: 17",
   "CUSTOM:17",
   "SlippageToleranceExceeded",
   "AnchorError: Error Number: 6001. Slippage exceeded",
   "custom program error: 0x1771",
+  "NotEnoughAccountKeys (6002)",
   "TransferHook execution failed",
+  "Transfer Hook execution failed",
   "Program failed: IllegalOwner",
+  "Program log: Illegal Owner",
   "AnchorError: ReserveStale",
+  "Program log: Reserve is stale",
   "Error Number: 6069",
   "custom program error: 0x17b5",
   "OwnerMismatch on token account",
@@ -464,7 +486,7 @@ const CRITICAL_RISK_STRINGS = [
   "InvalidProgramId",
 ] as const;
 
-const CRITICAL_RISK_CUSTOM_CODES = [17, 6001, 6008, 6009, 6017, 6069] as const;
+const CRITICAL_RISK_CUSTOM_CODES = [17, 6001, 6002, 6008, 6009, 6017, 6069] as const;
 
 const BENIGN_BALANCE_NOISE = [
   "InsufficientFunds",
@@ -503,12 +525,17 @@ describe("Layer 3 PBT — Paper Wallet, Dry-Run Simulation Guards & On-Chain Saf
       .tuple(
         fc.constantFrom(...CRITICAL_RISK_STRINGS),
         fc.constantFrom(...CRITICAL_RISK_CUSTOM_CODES),
-        fc.constantFrom<"logs" | "summary" | "rpcErr-str" | "rpcErr-ix-str" | "rpcErr-ix-custom">(
+        fc.constantFrom<
+          "logs" | "summary" | "rpcErr-str" | "rpcErr-ix-str" | "rpcErr-ix-custom" | "rpcErr-bare-custom" | "rpcErr-nested-custom" | "rpcErr-str-custom"
+        >(
           "logs",
           "summary",
           "rpcErr-str",
           "rpcErr-ix-str",
           "rpcErr-ix-custom",
+          "rpcErr-bare-custom",
+          "rpcErr-nested-custom",
+          "rpcErr-str-custom",
         ),
         fc.boolean(),
         fc.constantFrom(...BENIGN_BALANCE_NOISE),
@@ -534,6 +561,12 @@ describe("Layer 3 PBT — Paper Wallet, Dry-Run Simulation Guards & On-Chain Saf
           rpcErr = mixWithBalance ? `${balNoise}; ${riskStr}` : riskStr;
         } else if (placement === "rpcErr-ix-str") {
           rpcErr = { InstructionError: [1, mixWithBalance ? `${balNoise}: ${riskStr}` : riskStr] };
+        } else if (placement === "rpcErr-bare-custom") {
+          rpcErr = { Custom: riskCode };
+        } else if (placement === "rpcErr-nested-custom") {
+          rpcErr = { err: { InstructionError: [0, { Custom: riskCode }] } };
+        } else if (placement === "rpcErr-str-custom") {
+          rpcErr = { InstructionError: [0, { Custom: String(riskCode) }] };
         } else {
           rpcErr = { InstructionError: [2, { Custom: riskCode }] };
         }
@@ -795,5 +828,49 @@ describe("Layer 3 PBT — Paper Wallet, Dry-Run Simulation Guards & On-Chain Saf
         ...payload,
       }),
     ).toBe(false);
+  });
+
+  // Permanent regressions for Review Bugs #23 & #24 (11 dry-run bypass shapes & paper-wallet micro-buy/overdraft)
+  it("Regressions #23 & #24: All 11 nested/spaced/Custom(17) dry-run risk shapes return false & paper-wallet micro-buy strictly debits USDC", () => {
+    const bypassCases = [
+      { rpcErr: { Custom: 17 }, logs: ["Program log: InsufficientFunds"], errSummary: "InsufficientFunds" },
+      { rpcErr: { err: { InstructionError: [0, { Custom: 17 }] } }, logs: ["Program log: InsufficientFunds"], errSummary: "InsufficientFunds" },
+      { rpcErr: { InstructionError: [0, { Custom: "17" }] }, logs: ["Program log: InsufficientFunds"], errSummary: "InsufficientFunds" },
+      { rpcErr: "InsufficientFunds", logs: ["Program Tokenkeg failed: custom program error: 17"], errSummary: "InsufficientFunds" },
+      { rpcErr: "InsufficientFunds", logs: ["InstructionError(0, Custom(17))"], errSummary: "InsufficientFunds" },
+      { rpcErr: "InsufficientFunds", logs: ["AnchorError: Error Number: 17"], errSummary: "InsufficientFunds" },
+      { rpcErr: "InsufficientFunds", logs: ["Program Tokenkeg failed: custom program error: 0x0011"], errSummary: "InsufficientFunds" },
+      { rpcErr: "InsufficientFunds", logs: ["Program log: Transfer Hook execution failed"], errSummary: "InsufficientFunds" },
+      { rpcErr: "InsufficientFunds", logs: ["Program log: Illegal Owner"], errSummary: "InsufficientFunds" },
+      { rpcErr: "InsufficientFunds", logs: ["Program log: Reserve is stale"], errSummary: "InsufficientFunds" },
+      { rpcErr: { InstructionError: [0, { Custom: 6002 }] }, logs: ["Program log: InsufficientFunds"], errSummary: "InsufficientFunds" },
+    ];
+    for (const c of bypassCases) {
+      expect(isPublicDryRunBalanceShortageError(c)).toBe(false);
+      expect(
+        isPublicDryRunQuoteVerified({
+          simulationMode: "public-dry-run",
+          ok: false,
+          hasValidQuote: true,
+          targetProgramInvoked: true,
+          signerBalanceLimited: true,
+          ...c,
+        }),
+      ).toBe(false);
+    }
+
+    // Paper wallet micro-buy strictly debits 6-decimal USDC (no free-token rounding glitch) & rejects 280% tiny-balance overdraft
+    const w0 = createInitialPaperWallet();
+    const micro = executePaperBuy(w0, { mint: SOL_MINT, symbol: "SOL", usdcSpent: 0.00004, tokenReceived: 1 });
+    expect(micro.ok).toBe(true);
+    expect(micro.state.usdcBalance).toBe(999.99996);
+
+    const tinyOver = executePaperBuy({ ...w0, usdcBalance: 0.00005 }, { mint: SOL_MINT, symbol: "SOL", usdcSpent: 0.00014, tokenReceived: 1 });
+    expect(tinyOver.ok).toBe(false);
+    expect(tinyOver.state.usdcBalance).toBe(0.00005);
+
+    const dustBuy = executePaperBuy(w0, { mint: SOL_MINT, symbol: "SOL", usdcSpent: 1e-9, tokenReceived: 1 });
+    expect(dustBuy.ok).toBe(false);
+    expect(dustBuy.state).toEqual(w0);
   });
 });

@@ -5,7 +5,7 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
-import { isStableAsset, resolveWalletAsset } from "../assets";
+import { isStableAsset, resolveWalletAsset, sameOnChainAsset } from "../assets";
 import {
   assetShockMultiplierFormula,
   clampNum,
@@ -158,10 +158,11 @@ export function compileDcaLeg(
       budgetFormula: budgetVar,
     };
 
+    const isSameAsset = sameOnChainAsset(trancheInputSym, leg.asset);
     executionSteps.push({
       id: stepId,
-      protocol: "jupiter",
-      action: "swap",
+      protocol: isSameAsset ? "reserve" : "jupiter",
+      action: isSameAsset ? "hold" : "swap",
       title: isImmediate
         ? isVi
           ? `DCA Bậc ${i + 1}: Mua ${leg.asset} ngay (${tr.weightPct}%)`
@@ -201,8 +202,8 @@ export function compileDcaLeg(
 
   const firstTrancheId = trancheStepIds[0];
 
-  // Conditional Take-Profit & Stop-Loss exit steps (if budget within max 10 steps)
-  if (leg.takeProfitPct !== undefined && executionSteps.length < 9) {
+  // Conditional Take-Profit & Stop-Loss exit steps (if budget within max 10 steps & non-USDC asset)
+  if (leg.takeProfitPct !== undefined && !sameOnChainAsset(leg.asset, "USDC") && executionSteps.length < 9) {
     const tpStepId = `step_${p}_tp`;
     executionSteps.push({
       id: tpStepId,
@@ -235,7 +236,7 @@ export function compileDcaLeg(
     });
   }
 
-  if (leg.stopLossPct !== undefined && executionSteps.length < 10) {
+  if (leg.stopLossPct !== undefined && !sameOnChainAsset(leg.asset, "USDC") && executionSteps.length < 10) {
     const slStepId = `step_${p}_sl`;
     executionSteps.push({
       id: slStepId,

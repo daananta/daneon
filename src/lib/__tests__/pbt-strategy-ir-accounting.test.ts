@@ -38,6 +38,12 @@ describe("Layer 1A PBT — Strategy IR Equity Conservation & Hard Leverage Lock"
         const compiled = compileStrategyIR(ir, evidence);
         const spec = compiled.spec;
         expect(spec.mathAudit?.verified, `mathAudit failed: ${(spec.mathAudit?.hardErrors ?? []).join("; ")}`).toBe(true);
+        // Every slider defaultValue MUST lie strictly inside [min, max], and shockPct must NEVER be frozen
+        for (const inp of spec.inputs) {
+          expect(inp.defaultValue, `input ${inp.key} defaultValue < min`).toBeGreaterThanOrEqual(inp.min);
+          expect(inp.defaultValue, `input ${inp.key} defaultValue > max`).toBeLessThanOrEqual(inp.max);
+        }
+        expect(spec.inputs.some((i) => i.key === "shockPct")).toBe(true);
 
         const mkt = buildGenUiMarketContext(compiled.primary.pool);
         const inputs = zeroRateAndShockInputs(spec);
@@ -105,6 +111,12 @@ describe("Layer 1A PBT — Strategy IR Equity Conservation & Hard Leverage Lock"
         const compiled = compileStrategyIR(ir, evidence);
         const spec = compiled.spec;
         expect(spec.mathAudit?.verified, `mathAudit failed: ${(spec.mathAudit?.hardErrors ?? []).join("; ")}`).toBe(true);
+        // Every slider defaultValue MUST lie strictly inside [min, max], and shockPct must NEVER be frozen
+        for (const inp of spec.inputs) {
+          expect(inp.defaultValue, `input ${inp.key} defaultValue < min`).toBeGreaterThanOrEqual(inp.min);
+          expect(inp.defaultValue, `input ${inp.key} defaultValue > max`).toBeLessThanOrEqual(inp.max);
+        }
+        expect(spec.inputs.some((i) => i.key === "shockPct")).toBe(true);
 
         const mkt = buildGenUiMarketContext(compiled.primary.pool);
         const ev = evaluateGenUiApp(spec, defaultInputs(spec), mkt);
@@ -148,5 +160,79 @@ describe("Layer 1A PBT — Strategy IR Equity Conservation & Hard Leverage Lock"
     const comp4 = compileStrategyIR(reg4, evidence);
     const ev4 = evaluateGenUiApp(comp4.spec, zeroRateAndShockInputs(comp4.spec), buildGenUiMarketContext(comp4.primary.pool));
     expect(Math.abs(ev4.computed.netEquityUsd - ev4.scope.capitalUsd)).toBeLessThanOrEqual(1e-4);
+  });
+
+  // Permanent regressions for Review Bugs #11, #12, #13 (Long leg IDs, slider bounds, 10-leg compaction & 11-leg non-frozen shockPct)
+  it("Regressions #11-#13: 30-36 char leg IDs, slider bounds across CLMM/Supply/Stake/Borrow, 10-leg <=60 compaction & 11-wallet-leg shockPct", () => {
+    // Long leg IDs (35-36 chars) sharing long prefix must compile with mathAudit.verified === true
+    const longIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      leverageAllowed: true,
+      legs: [
+        { id: "kamino_sol_collateral_position_alpha", kind: "supply", protocol: "kamino", asset: "SOL", aprPct: 45, funding: { source: "wallet", weightPct: 50 } },
+        { id: "kamino_usdc_borrow_position_beta_01", kind: "borrow", protocol: "kamino", collateralLegId: "kamino_sol_collateral_position_alpha", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 40 },
+        { id: "kamino_usdc_borrow_position_beta_02", kind: "borrow", protocol: "marginfi", collateralLegId: "kamino_sol_collateral_position_alpha", borrowAsset: "USDT", ltvPct: 30, borrowAprPct: 38 },
+        { id: "orca_dca_accumulation_tranche_delta", kind: "dca", asset: "WIF", tranches: [{ weightPct: 100, triggerDropPct: 0 }], funding: { source: "wallet", weightPct: 50 } },
+      ],
+    }).ir!;
+    const compLong = compileStrategyIR(longIr, evidence);
+    expect(compLong.spec.mathAudit?.verified, `Long ID errors: ${(compLong.spec.mathAudit?.hardErrors ?? []).join("; ")}`).toBe(true);
+
+    // Extreme valid slider defaults (CLMM sym 85%/2%, stake 25%, borrow liqThresh 10%)
+    for (const raw of [
+      { mode: "strategy", locale: "en", capital: { amount: 1000, denomination: "usd", symbol: "USDC" }, leverageAllowed: false, legs: [{ id: "lp1", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 85, upperPct: 85, funding: { source: "wallet", weightPct: 100 } }] },
+      { mode: "strategy", locale: "en", capital: { amount: 1000, denomination: "usd", symbol: "USDC" }, leverageAllowed: false, legs: [{ id: "lp1", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 2, upperPct: 2, funding: { source: "wallet", weightPct: 100 } }] },
+      { mode: "strategy", locale: "en", capital: { amount: 1000, denomination: "usd", symbol: "USDC" }, leverageAllowed: false, legs: [{ id: "st1", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: 25, funding: { source: "wallet", weightPct: 100 } }] },
+      { mode: "strategy", locale: "en", capital: { amount: 1000, denomination: "usd", symbol: "USDC" }, leverageAllowed: true, legs: [{ id: "c1", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } }, { id: "b1", kind: "borrow", protocol: "kamino", collateralLegId: "c1", borrowAsset: "USDC", ltvPct: 5, liquidationThresholdPct: 10 }] },
+    ]) {
+      const c = compileStrategyIR(validateStrategyIR(raw).ir!, evidence);
+      expect(c.spec.mathAudit?.verified).toBe(true);
+      for (const inp of c.spec.inputs) {
+        expect(inp.defaultValue).toBeGreaterThanOrEqual(inp.min);
+        expect(inp.defaultValue).toBeLessThanOrEqual(inp.max);
+      }
+    }
+
+    // 11 wallet legs + horizonDays must NEVER freeze shockPct
+    const legs11 = Array.from({ length: 11 }, (_, i) =>
+      i === 0
+        ? { id: "sup_1", kind: "supply" as const, protocol: "kamino" as const, asset: "SOL", funding: { source: "wallet" as const, weightPct: 10 } }
+        : { id: `leg_${i + 1}`, kind: "spot" as const, asset: "SOL", funding: { source: "wallet" as const, weightPct: 10 } },
+    );
+    const comp11 = compileStrategyIR(
+      validateStrategyIR({ mode: "strategy", locale: "en", capital: { amount: 100_000, denomination: "usd", symbol: "USDC" }, horizonDays: 30, leverageAllowed: false, legs: legs11 }).ir!,
+      evidence,
+    );
+    expect(comp11.spec.mathAudit?.verified).toBe(true);
+    expect(comp11.spec.inputs.some((i) => i.key === "shockPct")).toBe(true);
+
+    // 10-leg heavy mixed IR must compact to <= 60 computed vars and verify 100%
+    const compHeavy = compileStrategyIR(
+      validateStrategyIR({
+        mode: "strategy",
+        locale: "en",
+        capital: { amount: 100_000, denomination: "usd", symbol: "USDC" },
+        horizonDays: 30,
+        leverageAllowed: true,
+        legs: [
+          { id: "lp1", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 25, funding: { source: "wallet", weightPct: 15 } },
+          { id: "lp2", kind: "clmm-lp", dex: "raydium", baseAsset: "WIF", quoteAsset: "USDC", lowerPct: 20, upperPct: 30, funding: { source: "wallet", weightPct: 15 } },
+          { id: "lp3", kind: "clmm-lp", dex: "meteora", baseAsset: "PAXG", quoteAsset: "USDC", lowerPct: 10, upperPct: 10, funding: { source: "wallet", weightPct: 15 } },
+          { id: "sup1", kind: "supply", protocol: "kamino", asset: "SOL", funding: { source: "wallet", weightPct: 15 } },
+          { id: "stk1", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", funding: { source: "wallet", weightPct: 15 } },
+          { id: "dca1", kind: "dca", asset: "JUP", tranches: [{ weightPct: 50, triggerDropPct: 0 }, { weightPct: 50, triggerDropPct: -15 }], funding: { source: "wallet", weightPct: 15 } },
+          { id: "res1", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 10 } },
+          { id: "bor1", kind: "borrow", protocol: "kamino", collateralLegId: "sup1", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8 },
+          { id: "bor2", kind: "borrow", protocol: "marginfi", collateralLegId: "stk1", borrowAsset: "USDT", ltvPct: 35, borrowAprPct: 7 },
+          { id: "tr1", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -20, direction: "drop", action: "repay", sourceLegId: "res1", targetLegId: "bor1" },
+        ],
+      }).ir!,
+      evidence,
+    );
+    expect((compHeavy.spec.computed ?? []).length).toBeLessThanOrEqual(60);
+    expect(compHeavy.spec.mathAudit?.verified, `10-leg heavy errors: ${(compHeavy.spec.mathAudit?.hardErrors ?? []).join("; ")}`).toBe(true);
   });
 });

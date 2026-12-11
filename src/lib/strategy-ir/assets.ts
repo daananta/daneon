@@ -79,7 +79,7 @@ export function isValidIdentifierChar(code: number, isFirst: boolean): boolean {
 export function sanitizeLegId(raw: string): string {
   const trimmed = raw.trim();
   let out = "";
-  for (let i = 0; i < trimmed.length && out.length < 36; i += 1) {
+  for (let i = 0; i < trimmed.length && out.length < 64; i += 1) {
     const code = trimmed.charCodeAt(i);
     if (isValidIdentifierChar(code, out.length === 0)) {
       out += trimmed[i];
@@ -90,7 +90,13 @@ export function sanitizeLegId(raw: string): string {
   if (!out || !isValidIdentifierChar(out.charCodeAt(0), true)) {
     return "leg_1";
   }
-  return out;
+  if (out.length <= 18) return out;
+  let h = 2166136261;
+  for (let i = 0; i < out.length; i += 1) {
+    h = Math.imul(h ^ out.charCodeAt(i), 16777619);
+  }
+  const tag = (h >>> 0).toString(36).padStart(6, "0").slice(-6);
+  return `${out.slice(0, 11)}_${tag}`;
 }
 
 export function getLegPrimaryAsset(leg: StrategyLeg): string {

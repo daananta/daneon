@@ -222,7 +222,9 @@ function estimateCandleDurationDays(
   if (candles.length < 2) return 1;
   const deltas: number[] = [];
   for (let i = 1; i < candles.length; i += 1) {
-    const dt = candles[i].t - candles[i - 1].t;
+    const tPrev = candles[i - 1].t > 1e12 ? candles[i - 1].t / 1000 : candles[i - 1].t;
+    const tCurr = candles[i].t > 1e12 ? candles[i].t / 1000 : candles[i].t;
+    const dt = tCurr - tPrev;
     if (Number.isFinite(dt) && dt > 0) deltas.push(dt);
   }
   if (deltas.length === 0) return 1;
@@ -242,9 +244,10 @@ export function evaluateHistoricalBacktest(
   widget: HistoricalBacktestWidgetInput,
   scope: Record<string, number>,
 ): EvaluatedHistoricalBacktestWidget {
-  const cleanCandles = widget.candles.filter(
-    (c) => Number.isFinite(c.c) && c.c > 0,
-  );
+  const cleanCandles = widget.candles
+    .filter((c) => Number.isFinite(c.c) && c.c > 0)
+    .slice()
+    .sort((a, b) => a.t - b.t);
   const barCount = cleanCandles.length;
   const barDays = estimateCandleDurationDays(cleanCandles);
   const daysCount =
