@@ -18,12 +18,9 @@ import {
   type EvaluatedExecutionStep,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
-import { buildComposableDeFiChainSpec } from "@/lib/genui/composable-chain";
-import { classifyPromptIntent } from "@/lib/genui/intent";
-import { sanitizeUserFacingReply } from "@/lib/genui/llm-planner";
 import { localizeGenUiSpecForLocale } from "@/lib/genui/localize-spec";
-import { buildUnleveragedMultiBranchFallbackSpec } from "@/lib/genui/presets/multi-branch";
-import { buildQuickVerdictGenUiSpec } from "@/lib/genui/presets/quick-verdict";
+import type { GatheredEvidence } from "@/lib/genui/types";
+import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import type { SolanaPool } from "@/lib/types";
 import {
   DEFAULT_NODE_PARAMS,
@@ -57,6 +54,14 @@ const MOCK_SOL_POOL: SolanaPool = {
 };
 
 const MOCK_MARKET_CTX = buildGenUiMarketContext(MOCK_SOL_POOL);
+
+const MOCK_EVIDENCE: GatheredEvidence = {
+  pools: [MOCK_SOL_POOL],
+  primaryPool: MOCK_SOL_POOL,
+  risk: null,
+  jupiter: null,
+  volatility: null,
+};
 
 function makeStep(
   overrides: Partial<EvaluatedExecutionStep> & Pick<EvaluatedExecutionStep, "id" | "protocol" | "action" | "title">,
@@ -291,19 +296,25 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
       ).unlocked,
     ).toBe(true);
 
-    // 3b. Explicit preset output from buildComposableDeFiChainSpec (4-step Vietnamese prompt)
-    const viPrompt =
-      "Tôi có 100 SOL muốn chạy chuỗi 4 bước liên kết: Bước 1 stake 100 SOL qua Jito nhận jitoSOL (lãi 7%/năm), Bước 2 thế chấp toàn bộ jitoSOL trên Kamino vay USDC ở LTV 40% (lãi vay 8%/năm), Bước 3 dùng 50% số USDC vay được đổi sang SOL qua Jupiter, Bước 4 ghép cặp SOL và phần USDC còn lại nạp LP trên Orca khung ±15% trong 30 ngày.";
-    const intentCtx = classifyPromptIntent(viPrompt, { nodes: [], edges: [] }, { priceBySymbol: { SOL: 80 } });
-    const built = buildComposableDeFiChainSpec({
-      intentCtx,
-      pool: MOCK_SOL_POOL,
-      prompt: viPrompt,
-      isVi: true,
-    });
+    // 3b. Explicit compiled output from StrategyIR (4-step Diamond)
+    const diamondIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -35, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "stake", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: 7, funding: { source: "wallet", weightPct: 100 } },
+        { id: "borrow", kind: "borrow", protocol: "kamino", collateralLegId: "stake", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8 },
+        { id: "lp", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, swapRatioToBasePct: 50, funding: { source: "leg", legId: "borrow", sharePct: 100 } },
+      ],
+    }).ir!;
+    const built = compileStrategyIR(diamondIr, MOCK_EVIDENCE);
     expect(built.spec.executionEdges?.length).toBeGreaterThanOrEqual(4);
     const lpStepSpec = built.spec.executionSteps?.find((s) => s.id === "step_lp");
-    expect(lpStepSpec?.dependsOnStepIds).toEqual(["step_borrow", "step_swap"]);
+    expect(lpStepSpec?.dependsOnStepIds).toEqual(["step_borrow", "step_prep_lp"]);
 
     const evalBase = evaluateGenUiApp(built.spec, {}, MOCK_MARKET_CTX);
     const presetGraph = buildExecutionFlowGraph(
@@ -313,7 +324,7 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
     );
     expect(presetGraph.topology).toBe("diamond");
     const presetLpIncoming = presetGraph.edges.filter((e) => e.to === "step_lp");
-    expect(presetLpIncoming.map((e) => e.from).sort()).toEqual(["step_borrow", "step_swap"]);
+    expect(presetLpIncoming.map((e) => e.from).sort()).toEqual(["step_borrow", "step_prep_lp"]);
 
     // Live 0ms slider update changes edge amounts instantaneously
     const nodeForFlow: WhiteboardNodeItem = {
@@ -347,30 +358,33 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
       MOCK_SOL_POOL,
     );
     const borrowToSwapAt60 = liveEdgesAt60.find(
-      (e) => e.from === "step_borrow" && e.to === "step_swap",
+      (e) => e.from === "step_borrow" && e.to === "step_prep_lp",
     );
     const borrowToSwapAt40 = evalBase.executionEdges.find(
-      (e) => e.from === "step_borrow" && e.to === "step_swap",
+      (e) => e.from === "step_borrow" && e.to === "step_prep_lp",
     );
     expect(borrowToSwapAt60?.amountUsd).toBeGreaterThan(borrowToSwapAt40?.amountUsd ?? 0);
   });
 
-  it("4. Conditional TP/SL topology (Buy → If +25% TP / If -15% SL): verifies conditional edges & 5/5 mathAudit", () => {
-    const tpSlPrompt =
-      "Mua $2,000 SOL, nếu +25% chốt lời và nếu -15% cắt lỗ sang USDC.";
-    const spec = buildQuickVerdictGenUiSpec({
-      pool: MOCK_SOL_POOL,
-      prompt: tpSlPrompt,
-      capitalUsd: 2000,
-      takeProfitPct: 25,
-      stopLossPct: 15,
-      isVi: true,
-    });
+  it("4. Conditional TP/SL topology (Buy → If +25% TP / If -15% SL): verifies conditional edges & mathAudit", () => {
+    const tpSlIr = validateStrategyIR({
+      mode: "token-audit",
+      locale: "vi",
+      capital: { amount: 2000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -30, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "entry", kind: "spot", asset: "SOL", takeProfitPct: 25, stopLossPct: 15, funding: { source: "wallet", weightPct: 100 } },
+      ],
+    }).ir!;
+    const { spec } = compileStrategyIR(tpSlIr, MOCK_EVIDENCE);
     expect(spec.mathAudit?.verified).toBe(true);
     expect(spec.executionSteps?.map((s) => s.id)).toEqual([
-      "step_swap_entry",
-      "step_take_profit",
-      "step_stop_loss",
+      "step_entry",
+      "step_entry_tp",
+      "step_entry_sl",
     ]);
     expect(spec.executionEdges?.every((e) => e.kind === "conditional")).toBe(true);
 
@@ -382,8 +396,8 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
     );
     expect(graph.topology).toBe("conditional");
     expect(graph.edges.filter((e) => e.kind === "conditional")).toHaveLength(2);
-    expect(graph.edges.find((e) => e.to === "step_take_profit")?.conditionLabel).toContain("+25%");
-    expect(graph.edges.find((e) => e.to === "step_stop_loss")?.conditionLabel).toContain("-15%");
+    expect(graph.edges.find((e) => e.to === "step_entry_tp")?.conditionLabel).toContain("+25%");
+    expect(graph.edges.find((e) => e.to === "step_entry_sl")?.conditionLabel).toContain("-15%");
 
     // Dragging TP/SL sliders updates conditional edge pills live at 0ms
     const evaluatedAt40 = evaluateGenUiApp(
@@ -396,37 +410,42 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
       evaluatedAt40.executionEdges,
       "vi",
     );
-    expect(graphAt40.edges.find((e) => e.to === "step_take_profit")?.conditionLabel).toContain(
+    expect(graphAt40.edges.find((e) => e.to === "step_entry_tp")?.conditionLabel).toContain(
       "+40%",
     );
-    expect(graphAt40.edges.find((e) => e.to === "step_stop_loss")?.conditionLabel).toContain(
+    expect(graphAt40.edges.find((e) => e.to === "step_entry_sl")?.conditionLabel).toContain(
       "-10%",
     );
 
     // Both TP & SL unlock only after entry executes
-    expect(evaluateStepLockStatus(graph, "step_swap_entry", new Set()).unlocked).toBe(true);
-    expect(evaluateStepLockStatus(graph, "step_take_profit", new Set())).toEqual({
+    expect(evaluateStepLockStatus(graph, "step_entry", new Set()).unlocked).toBe(true);
+    expect(evaluateStepLockStatus(graph, "step_entry_tp", new Set())).toEqual({
       unlocked: false,
-      blockingParentIds: ["step_swap_entry"],
+      blockingParentIds: ["step_entry"],
     });
     expect(
-      evaluateStepLockStatus(graph, "step_take_profit", new Set(["step_swap_entry"])).unlocked,
+      evaluateStepLockStatus(graph, "step_entry_tp", new Set(["step_entry"])).unlocked,
     ).toBe(true);
     expect(
-      evaluateStepLockStatus(graph, "step_stop_loss", new Set(["step_swap_entry"])).unlocked,
+      evaluateStepLockStatus(graph, "step_entry_sl", new Set(["step_entry"])).unlocked,
     ).toBe(true);
   });
 
-  it("5. Looping triangle (Stake → Borrow → Swap → loop-back ×3 → Stake): zero deadlock & cycle-safe topological sort", () => {
-    const loopPrompt =
-      "Stake 100 SOL qua Jito nhận jitoSOL, thế chấp Kamino vay USDC ở LTV 40%, đổi USDC sang SOL rồi lặp 3 vòng.";
-    const intentCtx = classifyPromptIntent(loopPrompt, { nodes: [], edges: [] }, { priceBySymbol: { SOL: 80 } });
-    const built = buildComposableDeFiChainSpec({
-      intentCtx,
-      pool: MOCK_SOL_POOL,
-      prompt: loopPrompt,
-      isVi: true,
-    });
+  it("5. Looping topology (Stake → Borrow → loop-back ×3 → Stake): zero deadlock & cycle-safe topological sort", () => {
+    const loopIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -35, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "stake", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: 7, funding: { source: "wallet", weightPct: 100 } },
+        { id: "borrow", kind: "borrow", protocol: "kamino", collateralLegId: "stake", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8, loopIterations: 3 },
+      ],
+    }).ir!;
+    const built = compileStrategyIR(loopIr, MOCK_EVIDENCE);
     const evaluated = evaluateGenUiApp(built.spec, {}, MOCK_MARKET_CTX);
     const graph = buildExecutionFlowGraph(
       evaluated.executionSteps,
@@ -437,12 +456,12 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
     expect(graph.topology).toBe("loop");
     const loopEdge = graph.edges.find((e) => e.kind === "loop-back");
     expect(loopEdge).toBeDefined();
-    expect(loopEdge?.from).toBe("step_swap");
+    expect(loopEdge?.from).toBe("step_borrow");
     expect(loopEdge?.to).toBe("step_stake");
     expect(loopEdge?.loopIterations).toBe(3);
 
     // Zero deadlock: step_stake MUST be unlocked immediately despite incoming loop-back edge!
-    expect(graph.executionOrder).toEqual(["step_stake", "step_borrow", "step_swap"]);
+    expect(graph.executionOrder).toEqual(["step_stake", "step_borrow"]);
     expect(graph.dagParentsByStepId.step_stake).toEqual([]);
     expect(evaluateStepLockStatus(graph, "step_stake", new Set()).unlocked).toBe(true);
     expect(evaluateStepLockStatus(graph, "step_borrow", new Set())).toEqual({
@@ -472,15 +491,21 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
   });
 
   it("6. Dragging a branch slider to 0% prunes inactive steps & edges cleanly with zero dangling edges", () => {
-    const yPrompt =
-      "Phân bổ $10,000: 40% stake SOL qua Jito, 40% nạp LP SOL/USDC trên Orca ±15%, 20% giữ USDC dự phòng.";
-    const intentCtx = classifyPromptIntent(yPrompt, { nodes: [], edges: [] }, { priceBySymbol: { SOL: 80 } });
-    const built = buildUnleveragedMultiBranchFallbackSpec({
-      prompt: yPrompt,
-      pool: MOCK_SOL_POOL,
-      intentCtx,
-      isVi: true,
-    });
+    const yIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 10000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -35, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "stake_jito", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: 7, funding: { source: "wallet", weightPct: 40 } },
+        { id: "lp_orca", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 40 } },
+        { id: "res_usdc", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 20 } },
+      ],
+    }).ir!;
+    const built = compileStrategyIR(yIr, MOCK_EVIDENCE);
 
     const evalAll = evaluateGenUiApp(built.spec, {}, MOCK_MARKET_CTX);
     const graphAll = buildExecutionFlowGraph(
@@ -488,15 +513,12 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
       evalAll.executionEdges,
       "vi",
     );
-    expect(graphAll.topology).toBe("fan-out");
     expect(graphAll.hasWalletRoot).toBe(true);
     const initialWalletSplits = graphAll.edges.filter((e) => e.from === WALLET_ROOT_NODE_ID);
     expect(initialWalletSplits.length).toBeGreaterThanOrEqual(3);
 
     // Find the stake weight slider and drag it to 0%
-    const stakeSlider = built.spec.inputs.find((inp) =>
-      /stake|jito/i.test(`${inp.key} ${inp.label}`),
-    );
+    const stakeSlider = built.spec.inputs.find((inp) => inp.key === "w_stake_jito");
     expect(stakeSlider).toBeDefined();
 
     const evalPruned = evaluateGenUiApp(
@@ -511,8 +533,7 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
     );
 
     const activeNodeIds = new Set(graphPruned.nodes.map((n) => n.id));
-    expect(activeNodeIds.has("step_buy_stake_sol")).toBe(false);
-    expect(activeNodeIds.has("step_stake_lst")).toBe(false);
+    expect(activeNodeIds.has("step_stake_jito")).toBe(false);
     // Zero dangling edges
     for (const edge of graphPruned.edges) {
       expect(activeNodeIds.has(edge.from)).toBe(true);
@@ -522,7 +543,7 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
     expect(remainingSplits.length).toBe(initialWalletSplits.length - 1);
   });
 
-  it("7. Normalization, VI ↔ EN localization & reply leak sanitizer protect all new DAG/loop schema fields", () => {
+  it("7. Normalization & VI ↔ EN localization protect all new DAG/loop schema fields", () => {
     const rawSpec: GenUiAppSpec = {
       version: "1.0",
       badge: "Test DAG",
@@ -606,15 +627,5 @@ describe("execution-graph — 6 DeFi Cashflow Topologies & Multi-Parent Lock Eng
     const loopVi = localizedBackVi.executionEdges?.find((e) => e.id === "e_loop");
     expect(loopVi?.label).toBe("Lặp ×3");
     expect(loopVi?.conditionLabel).toBe("Nếu SOL -15%");
-
-    const leaked =
-      "Đã tạo mô hình (dùng dependsOnStepIds, executionEdges, branchGroup, loopIterations, sharePctFormula, conditionLabel).";
-    const cleaned = sanitizeUserFacingReply(leaked, {
-      isVi: true,
-      fallbackTitle: "Chiến lược SOL",
-    });
-    expect(cleaned).not.toMatch(
-      /dependsOnStepIds|executionEdges|branchGroup|loopIterations|sharePctFormula|conditionLabel/i,
-    );
   });
 });

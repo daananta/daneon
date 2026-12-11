@@ -1,0 +1,251 @@
+import type { GenUiAppSpec } from "@/lib/genui-engine";
+import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
+import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
+import type { MultiPoolScanEvidence } from "@/lib/genui/types";
+import { attachAstPhysicsAudit } from "../ast-guard";
+import { clampNum, resolveKnownMint } from "../formula-helpers";
+import type { StrategyIR } from "../schema";
+import type { CompileStrategyResult, PrimaryAssetBinding } from "../types";
+
+export interface LossBudgetCompileInput {
+  ir: StrategyIR;
+  scan: MultiPoolScanEvidence;
+  primary: PrimaryAssetBinding;
+}
+
+function v3CrashLossRate(r: number, crashRatio: number): number {
+  const sqA = Math.sqrt(1 - r);
+  const sqB = Math.sqrt(1 + r);
+  const u0 = 1 - sqA + (1 - 1 / sqB);
+  const valRatio =
+    crashRatio <= 1 - r
+      ? ((1 / sqA - 1 / sqB) / u0) * crashRatio
+      : (2 * Math.sqrt(crashRatio) - sqA - crashRatio / sqB) / u0;
+  return Number(Math.max(0.01, 1 - valRatio).toFixed(6));
+}
+
+function v3ReturnExpr(r: number): string {
+  const sqA = Math.sqrt(1 - r);
+  const sqB = Math.sqrt(1 + r);
+  const u0 = 1 - sqA + (1 - 1 / sqB);
+  const lowSlope = ((1 / sqA - 1 / sqB) / u0).toFixed(6);
+  const highCap = ((sqB - sqA) / u0).toFixed(6);
+  return `if(shockRatio <= ${(1 - r).toFixed(2)}, ${lowSlope} * shockRatio, if(shockRatio >= ${(1 + r).toFixed(2)}, ${highCap}, safeDiv(2 * sqrt(shockRatio) - ${sqA.toFixed(6)} - safeDiv(shockRatio, ${sqB.toFixed(6)}), ${u0.toFixed(6)})))`;
+}
+
+/**
+ * Quantitative 3-option loss-budget optimizer (`Safe ±35%`, `Balanced ±22%`, `Max-Fee ±12%`).
+ * Guarantees: exact 100% capital conservation (`sum === capitalUsd`) & `|crashLossUsd| <= maxLossBudgetUsd`.
+ */
+export function compileLossBudgetStrategy(input: LossBudgetCompileInput): CompileStrategyResult {
+  const { ir, scan, primary } = input;
+  const isVi = ir.locale === "vi";
+  const primaryCrypto = scan.primaryCrypto;
+  const gold = scan.goldRwa;
+
+  const crashDepthPct = Math.round(clampNum(Math.abs(ir.crashShockPct ?? ir.shockRange.minPct ?? -30), 10, 75));
+  const crashShock = -crashDepthPct;
+  const crashRatio = Number((1 - crashDepthPct / 100).toFixed(4));
+  const goldLoss = Number(((crashDepthPct / 100) * 0.1).toFixed(4));
+  const budgetCap = Math.max(0.45, Number((crashDepthPct / 100).toFixed(2)));
+
+  const primarySym = primaryCrypto.pool.baseSymbol;
+  const quoteSym = primaryCrypto.pool.quoteSymbol || "USDC";
+  const goldSym = gold?.pool.baseSymbol ?? "PAXG";
+  const dexText = `${primaryCrypto.pool.dexId ?? ""} ${primaryCrypto.pool.dexName ?? ""}`.toLowerCase();
+  const lpProtocol: "orca" | "raydium" | "meteora" = dexText.includes("raydium")
+    ? "raydium"
+    : dexText.includes("meteora")
+      ? "meteora"
+      : "orca";
+  const lpDexLabel = lpProtocol === "raydium" ? "Raydium CLMM" : lpProtocol === "meteora" ? "Meteora DLMM" : "Orca Whirlpool";
+
+  const rawCap = ir.capital.amount >= 500 ? Math.round(ir.capital.amount) : 3_000;
+  const maxCap = Math.max(50_000, Math.ceil((rawCap * 4) / 500) * 500);
+  const capDefault = clampNum(rawCap, 500, maxCap);
+  const capStep = capDefault % 500 === 0 ? 500 : 100;
+
+  const rawLoss = ir.maxLossUsd !== undefined && ir.maxLossUsd >= 50 ? Math.round(ir.maxLossUsd) : Math.round(capDefault * 0.1);
+  const maxBudget = Math.max(5_000, Math.ceil(Math.max(rawLoss * 3, capDefault * 0.5) / 50) * 50);
+  const lossDefault = clampNum(rawLoss, 50, maxBudget);
+  const daysDefault = Math.round(clampNum(ir.horizonDays, 7, 180));
+
+  const tiers = [
+    { prefix: "safe", r: 0.35, capFrac: 0.6, maxLp: 50, apr: Number(clampNum(primaryCrypto.smoothAprWidePct, 8, 220).toFixed(1)), loss: v3CrashLossRate(0.35, crashRatio) },
+    { prefix: "bal", r: 0.22, capFrac: 0.88, maxLp: 75, apr: Number(clampNum(primaryCrypto.smoothAprMidPct, 10, 235).toFixed(1)), loss: v3CrashLossRate(0.22, crashRatio) },
+    { prefix: "agg", r: 0.12, capFrac: 0.99, maxLp: 90, apr: Number(clampNum(primaryCrypto.smoothAprTightPct, 12, 250).toFixed(1)), loss: v3CrashLossRate(0.12, crashRatio) },
+  ] as const;
+
+  const tierComputed = tiers.flatMap((t) => [
+    { key: `${t.prefix}LpWeightPct`, formula: `clamp(floor(safeDiv(max(budgetRatio * ${t.capFrac} - hedgeLossRate, 0), max(${t.loss} - hedgeLossRate, 0.05)) * 100), 0, ${t.maxLp})` },
+    { key: `${t.prefix}GoldWeightPct`, formula: `min(round((100 - ${t.prefix}LpWeightPct) * (goldShareOfHedgePct / 100)), floor(clamp(safeDiv(max(budgetRatio * ${t.capFrac} - (${t.prefix}LpWeightPct / 100) * ${t.loss}, 0), ${goldLoss}) * 100, 0, 100 - ${t.prefix}LpWeightPct)))` },
+    { key: `${t.prefix}UsdcWeightPct`, formula: `max(0, 100 - ${t.prefix}LpWeightPct - ${t.prefix}GoldWeightPct)` },
+    { key: `${t.prefix}CrashLossUsd`, formula: `-(capitalUsd * (${t.prefix}LpWeightPct / 100) * ${t.loss} + capitalUsd * (${t.prefix}GoldWeightPct / 100) * ${goldLoss})` },
+    { key: `${t.prefix}ExpectedYieldUsd`, formula: `capitalUsd * (${t.prefix}LpWeightPct / 100) * (${t.apr} / 100) * (horizonDays / 365) + capitalUsd * (${t.prefix}UsdcWeightPct / 100) * 0.045 * (horizonDays / 365)` },
+  ]);
+
+  const shockComputed = tiers.map((t) => ({
+    key: `${t.prefix}ShockPnl`,
+    formula: `capitalUsd * (${t.prefix}LpWeightPct / 100) * (${v3ReturnExpr(t.r)} - 1 + if(shockPct > ${-Math.round(t.r * 100)} && shockPct < ${Math.round(t.r * 100)}, (${t.apr} / 100) * (horizonDays / 365), 0)) + capitalUsd * (${t.prefix}GoldWeightPct / 100) * (goldShockMult - 1) + capitalUsd * (${t.prefix}UsdcWeightPct / 100) * 0.045 * (horizonDays / 365)`,
+  }));
+
+  const balBaseWeight = computeClmmBaseWeight(22, 22);
+  const shockRows = Array.from(new Set([crashShock, -30, -15, 0, 25])).sort((a, b) => a - b);
+  const goldMint = gold?.pool.baseMint ?? resolveKnownMint(goldSym);
+  const usdcMint = resolveKnownMint("USDC");
+
+  const makeCard = (
+    id: string,
+    tier: "safe" | "balanced" | "yield",
+    prefix: "safe" | "bal" | "agg",
+    band: number,
+    name: string,
+    tagline: string,
+  ) => ({
+    id,
+    tier,
+    name,
+    tagline,
+    poolsSummary: `${primarySym}/${quoteSym} (±${band}%) + ${goldSym} + USDC`,
+    lpWeightFormula: `${prefix}LpWeightPct`,
+    goldWeightFormula: `${prefix}GoldWeightPct`,
+    usdcWeightFormula: `${prefix}UsdcWeightPct`,
+    expectedYieldUsdFormula: `${prefix}ExpectedYieldUsd`,
+    effectiveAprFormula: `pct(${prefix}ExpectedYieldUsd, max(capitalUsd, 1)) * safeDiv(365, max(horizonDays, 1))`,
+    crashLossUsdFormula: `${prefix}CrashLossUsd`,
+    withinBudgetFormula: `if(abs(${prefix}CrashLossUsd) <= maxLossBudgetUsd + 0.01, 1, 0)`,
+    swapAmountUsdFormula: `capitalUsd * (${prefix}LpWeightPct / 100)`,
+    ...(primaryCrypto.pool.address ? { targetPoolAddress: primaryCrypto.pool.address } : {}),
+  });
+
+  const rawSpec: GenUiAppSpec = {
+    version: "1.0",
+    badge: isVi ? "Bàn 3 Chiến Lược · Trần Lỗ" : "3-Strategy Loss-Budget Desk",
+    subtitle: isVi
+      ? `Quét ${scan.scannedCount} pool Solana & RWA · Khớp 100% vốn $${capDefault.toLocaleString("en-US")}, lỗ ≤ $${lossDefault.toLocaleString("en-US")} tại ${crashShock}%`
+      : `Scanned ${scan.scannedCount} Solana & RWA pools · Exact $${capDefault.toLocaleString("en-US")} split capped at ≤ $${lossDefault.toLocaleString("en-US")} at ${crashShock}%`,
+    swapTargetSymbol: primarySym,
+    ...(primaryCrypto.pool.address ? { swapTargetPoolAddress: primaryCrypto.pool.address } : {}),
+    evaluatedSpotPriceUsd: primary.priceUsd,
+    evaluatedSpotSymbol: primary.symbol,
+    ...(primary.mint ? { evaluatedSpotMint: primary.mint } : {}),
+    inputs: [
+      { key: "capitalUsd", label: isVi ? "Tổng vốn ($)" : "Total Capital ($)", kind: "slider", min: 500, max: maxCap, step: capStep, defaultValue: capDefault, unit: "$" },
+      { key: "maxLossBudgetUsd", label: isVi ? `Trần lỗ tối đa (${crashShock}%)` : `Max Loss Budget (${crashShock}%)`, kind: "slider", min: 50, max: maxBudget, step: 50, defaultValue: lossDefault, unit: "$" },
+      { key: "horizonDays", label: isVi ? "Kỳ hạn dòng tiền" : "Cashflow Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: daysDefault, unit: isVi ? "ngày" : "d" },
+      { key: "goldShareOfHedgePct", label: isVi ? `Tỷ lệ ${goldSym} trong khiên (%)` : `${goldSym} % of Shield`, kind: "slider", min: 0, max: 80, step: 1, defaultValue: 40, unit: "%" },
+    ],
+    computed: [
+      { key: "hedgeLossRate", formula: `(goldShareOfHedgePct / 100) * ${goldLoss}` },
+      { key: "budgetRatio", formula: `clamp(safeDiv(maxLossBudgetUsd, max(capitalUsd, 1)), 0, ${budgetCap})` },
+      ...tierComputed,
+      { key: "balLpCapitalUsd", formula: "capitalUsd * (balLpWeightPct / 100)" },
+      { key: "balLpBaseEntryUsd", formula: `balLpCapitalUsd * ${balBaseWeight.toFixed(6)}` },
+      { key: "balLpQuoteEntryUsd", formula: "max(balLpCapitalUsd - balLpBaseEntryUsd, 0)" },
+      { key: "balGoldCapitalUsd", formula: "capitalUsd * (balGoldWeightPct / 100)" },
+      { key: "balUsdcCapitalUsd", formula: "capitalUsd * (balUsdcWeightPct / 100)" },
+      { key: "shockPct", formula: String(crashShock) },
+      { key: "shockRatio", formula: "max(1 + shockPct / 100, 0.05)" },
+      { key: "goldShockMult", formula: "max(1 + (shockPct / 100) * if(shockPct < 0, 0.10, 0.25), 0.2)" },
+      ...shockComputed,
+    ],
+    widgets: [
+      {
+        type: "strategy-cards",
+        title: isVi ? `3 Phương án Tối ưu (Lỗ ${crashShock}% ≤ Ngân sách)` : `3 Optimized Options (${crashShock}% Loss ≤ Budget)`,
+        crashShockPct: crashShock,
+        options: [
+          makeCard("safe", "safe", "safe", 35, isVi ? "An toàn (Bảo thủ)" : "Safe (Conservative)", isVi ? "Khung rộng ±35%, ưu tiên khiên USDC/Vàng" : "Wide ±35% band, heavy USDC/Gold shield"),
+          makeCard("balanced", "balanced", "bal", 22, isVi ? "Cân bằng (Khuyến nghị)" : "Balanced (Recommended)", isVi ? "Khung ±22%, tối ưu phí trong trần lỗ" : "Mid ±22% band, optimal fee/risk frontier"),
+          makeCard("yield", "yield", "agg", 12, isVi ? "Tối ưu phí (Năng động)" : "Max Fee (Active)", isVi ? "Khung hẹp ±12%, tối đa phí sát trần lỗ" : "Tight ±12% band, max yield under cap"),
+        ],
+      },
+      {
+        type: "kpi-grid",
+        title: isVi ? "Tóm tắt Phương án Cân bằng" : "Balanced Option Summary",
+        items: [
+          { label: isVi ? "Lãi dự kiến" : "Projected Yield", formula: "balExpectedYieldUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: isVi ? `Lỗ tại ${crashShock}%` : `Loss at ${crashShock}%`, formula: "balCrashLossUsd", format: "usd_signed", positiveWhen: "gt0" },
+          { label: isVi ? `Vốn LP ${primarySym}` : `${primarySym} LP Capital`, formula: "balLpCapitalUsd", format: "usd", positiveWhen: "neutral" },
+          { label: isVi ? `Khiên ${goldSym} + USDC` : `${goldSym} + USDC Shield`, formula: "balGoldCapitalUsd + balUsdcCapitalUsd", format: "usd", positiveWhen: "neutral" },
+        ],
+      },
+      {
+        type: "scenario-table",
+        title: isVi ? "So sánh 3 Phương án theo Sốc giá" : "3-Option Shock Stress Table",
+        rowVar: "shockPct",
+        rowValues: shockRows,
+        rowLabel: isVi ? `Biến động ${primarySym}` : `${primarySym} Shock`,
+        rowLabelFormat: "pct_signed",
+        columns: [
+          { label: isVi ? "An toàn (±35%)" : "Safe (±35%)", formula: "safeShockPnl", format: "usd_signed", highlightNegative: true },
+          { label: isVi ? "Cân bằng (±22%)" : "Balanced (±22%)", formula: "balShockPnl", format: "usd_signed", highlightNegative: true },
+          { label: isVi ? "Tối ưu phí (±12%)" : "Max Fee (±12%)", formula: "aggShockPnl", format: "usd_signed", highlightNegative: true },
+        ],
+      },
+      {
+        type: "breakdown",
+        title: isVi ? "Phân bổ Vốn Cân bằng (Tổng 100%)" : "Balanced Capital Split (100% Exact)",
+        items: [
+          { label: `${primarySym}/${quoteSym} LP (±22%)`, formula: "balLpCapitalUsd", format: "usd", color: "sky" },
+          { label: isVi ? `Vàng ${goldSym}` : `${goldSym} Gold`, formula: "balGoldCapitalUsd", format: "usd", color: "amber" },
+          { label: isVi ? "Dự phòng USDC" : "USDC Reserve", formula: "balUsdcCapitalUsd", format: "usd", color: "emerald" },
+        ],
+      },
+    ],
+    executionSteps: [
+      {
+        id: "step_prep_lp", protocol: "jupiter", action: "swap",
+        title: isVi ? `Đổi USDC → ${primarySym} chuẩn bị LP` : `Swap USDC → ${primarySym} for LP`,
+        subtitle: isVi ? "Tỷ trọng chuẩn V3 khung ±22%" : "Exact V3 base weight for ±22% range",
+        inputSymbol: "USDC", outputSymbol: primarySym, amountFormula: "balLpBaseEntryUsd",
+        feedsLpStepId: "step_lp_bal", fundingSource: "lp-prep",
+        ...(primary.mint ? { outputMint: primary.mint } : {}), deepLinkUrl: "https://jup.ag/",
+      },
+      {
+        id: "step_lp_bal", protocol: lpProtocol, action: "lp",
+        title: isVi ? `Nạp LP ${primarySym}/${quoteSym} ±22% (${lpDexLabel})` : `Provide ${primarySym}/${quoteSym} ±22% LP (${lpDexLabel})`,
+        subtitle: isVi ? "Nhánh sinh phí chính của phương án Cân bằng" : "Core fee leg of Balanced option",
+        inputSymbol: primarySym, outputSymbol: `${primarySym}/${quoteSym}`, secondaryInputSymbol: quoteSym,
+        amountFormula: "balLpCapitalUsd", rangeLowFormula: "22", rangeHighFormula: "22",
+        fundingSource: "wallet", dependsOnStepId: "step_prep_lp", dependsOnStepIds: ["step_prep_lp"],
+        ...(primary.mint ? { inputMint: primary.mint, outputMint: primary.mint } : {}),
+        ...(primaryCrypto.pool.address ? { poolAddress: primaryCrypto.pool.address } : {}),
+        deepLinkUrl: "https://www.orca.so/pools",
+      },
+      {
+        id: "step_gold_shield", protocol: "jupiter", action: "swap",
+        title: isVi ? `Mua vàng ${goldSym} phòng vệ` : `Buy ${goldSym} Gold Shield`,
+        subtitle: isVi ? "Giảm biến động danh mục khi thị trường sập" : "Low-beta gold hedge during drawdowns",
+        inputSymbol: "USDC", outputSymbol: goldSym, amountFormula: "balGoldCapitalUsd", fundingSource: "wallet",
+        ...(goldMint ? { outputMint: goldMint } : {}), ...(gold?.pool.address ? { poolAddress: gold.pool.address } : {}),
+        deepLinkUrl: "https://jup.ag/",
+      },
+      {
+        id: "step_usdc_reserve", protocol: "reserve", action: "hold",
+        title: isVi ? "Giữ dự phòng USDC" : "Hold USDC Reserve",
+        subtitle: isVi ? "Bộ đệm thanh khoản giữ lỗ dưới ngân sách" : "Liquidity buffer keeping loss within cap",
+        inputSymbol: "USDC", outputSymbol: "USDC", amountFormula: "balUsdcCapitalUsd", fundingSource: "wallet",
+        ...(usdcMint ? { inputMint: usdcMint, outputMint: usdcMint } : {}), deepLinkUrl: "https://solscan.io/",
+      },
+    ],
+    executionEdges: [
+      { id: "e_w_prep", from: WALLET_ROOT_NODE_ID, to: "step_prep_lp", kind: "split", label: primarySym, amountFormula: "balLpBaseEntryUsd" },
+      { id: "e_prep_lp", from: "step_prep_lp", to: "step_lp_bal", kind: "merge", label: primarySym, amountFormula: "balLpBaseEntryUsd" },
+      { id: "e_w_lp_q", from: WALLET_ROOT_NODE_ID, to: "step_lp_bal", kind: "merge", label: quoteSym, amountFormula: "balLpQuoteEntryUsd" },
+      { id: "e_w_gold", from: WALLET_ROOT_NODE_ID, to: "step_gold_shield", kind: "split", label: goldSym, amountFormula: "balGoldCapitalUsd", sharePctFormula: "balGoldWeightPct" },
+      { id: "e_w_usdc", from: WALLET_ROOT_NODE_ID, to: "step_usdc_reserve", kind: "split", label: "USDC", amountFormula: "balUsdcCapitalUsd", sharePctFormula: "balUsdcWeightPct" },
+    ],
+  };
+
+  const spec = attachAstPhysicsAudit(rawSpec, primary.pool);
+  return {
+    spec,
+    primary,
+    title: isVi ? "Bàn 3 Chiến Lược" : "3-Strategy Desk",
+    edgeLabel: isVi ? "3 Phương án" : "3 Options",
+    replySummary: isVi
+      ? `Quét ${scan.scannedCount} pool (loại ${scan.filteredOutCount} rủi ro): 3 phương án LP + ${goldSym} + USDC khớp đúng $${capDefault.toLocaleString("en-US")} (${daysDefault} ngày), lỗ tại ${crashShock}% đều ≤ $${lossDefault.toLocaleString("en-US")}.`
+      : `Scanned ${scan.scannedCount} pools (${scan.filteredOutCount} filtered): 3 LP + ${goldSym} + USDC options totaling $${capDefault.toLocaleString("en-US")} (${daysDefault}d), all strictly capped at ≤ $${lossDefault.toLocaleString("en-US")} loss at ${crashShock}%.`,
+  };
+}

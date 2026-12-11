@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as coingecko from "@/lib/coingecko";
-import { buildWalletSurgerySpec } from "@/lib/genui/presets";
+import { buildWalletSurgerySpec } from "@/lib/genui/presets/wallet-surgery";
 import * as solanaOnchain from "@/lib/solana-onchain";
 import { runWalletSurgeryAudit } from "@/lib/solana-wallet-surgery";
 import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";

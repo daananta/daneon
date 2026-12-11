@@ -3,7 +3,7 @@ import type { GenUiAppSpec } from "@/lib/genui-engine";
 import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
 import type { WalletSurgeryReport } from "@/lib/solana-wallet-surgery";
 import type { SolanaPool } from "@/lib/types";
-import { clamp } from "../intent";
+import { clampNum as clamp } from "@/lib/strategy-ir/formula-helpers";
 
 export function buildWalletPortfolioStressSpec(
   pool: SolanaPool | null,

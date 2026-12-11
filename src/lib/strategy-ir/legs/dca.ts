@@ -1,0 +1,316 @@
+import type {
+  GenUiComputedVar,
+  GenUiExecutionEdgeSpec,
+  GenUiExecutionStepSpec,
+  GenUiInputSpec,
+} from "@/lib/genui-engine";
+import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
+import {
+  assetShockMultiplierFormula,
+  clampNum,
+  resolveKnownMint,
+} from "../formula-helpers";
+import type { DcaLeg } from "../schema";
+import type { CompiledLegFragment, LegCompileContext } from "../types";
+
+export function compileDcaLeg(
+  leg: DcaLeg,
+  ctx: LegCompileContext,
+): CompiledLegFragment {
+  const { ir, isVi, primary, poolBySymbol, legBudgetVarById } = ctx;
+  const p = leg.id;
+  const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
+  const assetPool =
+    poolBySymbol.get(leg.asset.toUpperCase()) ??
+    (leg.asset.toUpperCase() === primary.symbol.toUpperCase() ? primary.pool : null);
+  const assetMint = assetPool?.baseMint ?? resolveKnownMint(leg.asset);
+  const isSingleDca = ir.legs.filter((l) => l.kind === "dca").length === 1;
+
+  const inputs: GenUiInputSpec[] = [];
+  const computed: GenUiComputedVar[] = [];
+  const executionSteps: GenUiExecutionStepSpec[] = [];
+  const executionEdges: GenUiExecutionEdgeSpec[] = [];
+
+  const tpKey = isSingleDca ? "takeProfitPct" : `${p}_tpPct`;
+  const slKey = isSingleDca ? "stopLossPct" : `${p}_slPct`;
+  const tpDef = Math.round(clampNum(leg.takeProfitPct ?? 35, 5, 300));
+  const slDef = Math.round(clampNum(leg.stopLossPct ?? 25, 2, 80));
+
+  if (leg.takeProfitPct !== undefined || isSingleDca) {
+    inputs.push({
+      key: tpKey,
+      label: isVi ? `Chốt lời TP ${leg.asset} (%)` : `${leg.asset} Take-Profit (%)`,
+      kind: "slider",
+      min: 5,
+      max: Math.max(150, Math.ceil(tpDef / 10) * 10 * 2),
+      step: 1,
+      defaultValue: tpDef,
+      unit: "%",
+    });
+  }
+  if (leg.stopLossPct !== undefined || isSingleDca) {
+    inputs.push({
+      key: slKey,
+      label: isVi ? `Cắt lỗ SL ${leg.asset} (%)` : `${leg.asset} Stop-Loss (%)`,
+      kind: "slider",
+      min: 2,
+      max: 80,
+      step: 1,
+      defaultValue: slDef,
+      unit: "%",
+    });
+  }
+
+  // Dynamic shock-triggered tranche fill:
+  // Each tranche i fills when shockPct <= triggerDropPct_i (e.g. 0% fills immediately, -10% fills on -10% drop).
+  // Unfilled tranches remain in USDC reserve!
+  const multExpr = assetShockMultiplierFormula(leg.asset, primary.symbol);
+  const filledUsdTerms: string[] = [];
+  const filledTokTerms: string[] = [];
+  const fullTokTerms: string[] = [];
+
+  for (let i = 0; i < leg.tranches.length; i += 1) {
+    const tr = leg.tranches[i];
+    const wFrac = Number((tr.weightPct / 100).toFixed(4));
+    const entryRatio = Number(Math.max(1 + tr.triggerDropPct / 100, 0.05).toFixed(4));
+    const isFilledExpr =
+      tr.triggerDropPct >= 0 ? "1" : `if(shockPct <= ${tr.triggerDropPct}, 1, 0)`;
+
+    filledUsdTerms.push(`(${budgetVar} * ${wFrac} * ${isFilledExpr})`);
+    filledTokTerms.push(
+      `safeDiv(${budgetVar} * ${wFrac} * ${isFilledExpr}, max(spotPrice * ${entryRatio}, 0.000001))`,
+    );
+    fullTokTerms.push(
+      `safeDiv(${budgetVar} * ${wFrac}, max(spotPrice * ${entryRatio}, 0.000001))`,
+    );
+  }
+
+  const tpExpr = leg.takeProfitPct !== undefined || isSingleDca ? tpKey : String(tpDef);
+  const slExpr = leg.stopLossPct !== undefined || isSingleDca ? slKey : String(slDef);
+
+  computed.push(
+    { key: `${p}_filledUsd`, formula: filledUsdTerms.join(" + ") },
+    { key: `${p}_cashUsd`, formula: `max(${budgetVar} - ${p}_filledUsd, 0)` },
+    { key: `${p}_tokens`, formula: filledTokTerms.join(" + ") },
+    {
+      key: `${p}_avgEntry`,
+      formula: `if(${p}_tokens > 0.0000001, safeDiv(${p}_filledUsd, ${p}_tokens), spotPrice)`,
+    },
+    {
+      key: `${p}_fullAvgEntry`,
+      formula: `safeDiv(${budgetVar}, max(${fullTokTerms.join(" + ")}, 0.0000001))`,
+    },
+    {
+      key: `${p}_tpPrice`,
+      formula: `${p}_avgEntry * (1 + ${tpExpr} / 100)`,
+    },
+    {
+      key: `${p}_slPrice`,
+      formula: `${p}_avgEntry * (1 - ${slExpr} / 100)`,
+    },
+    {
+      key: `${p}_tpProfitUsd`,
+      formula: `${p}_filledUsd * (${tpExpr} / 100)`,
+    },
+    {
+      key: `${p}_slLossUsd`,
+      formula: `-(${p}_filledUsd * (${slExpr} / 100))`,
+    },
+    {
+      key: `${p}_val`,
+      formula: `${p}_tokens * (spotPrice * ${multExpr}) + ${p}_cashUsd`,
+    },
+  );
+
+  // Stage 2 Execution Steps: emit every DCA tranche clearly (immediate + pending conditional drops) + TP/SL
+  const parentFrag =
+    leg.funding.source === "leg" ? ctx.compiledById.get(leg.funding.legId) : undefined;
+  const parentStepId = parentFrag?.outputStepId;
+  const upstreamId = parentStepId ?? WALLET_ROOT_NODE_ID;
+  const trancheStepIds: string[] = [];
+
+  for (let i = 0; i < leg.tranches.length; i += 1) {
+    const tr = leg.tranches[i];
+    const wFrac = Number((tr.weightPct / 100).toFixed(4));
+    const stepId = `step_${p}_t${i + 1}`;
+    trancheStepIds.push(stepId);
+    const isImmediate = tr.triggerDropPct >= 0;
+
+    executionSteps.push({
+      id: stepId,
+      protocol: "jupiter",
+      action: "swap",
+      title: isImmediate
+        ? isVi
+          ? `DCA Bậc ${i + 1}: Mua ${leg.asset} ngay (${tr.weightPct}%)`
+          : `DCA Tranche ${i + 1}: Buy ${leg.asset} now (${tr.weightPct}%)`
+        : isVi
+          ? `DCA Bậc ${i + 1}: Mua ${leg.asset} tại ${tr.triggerDropPct}% (${tr.weightPct}%)`
+          : `DCA Tranche ${i + 1}: Buy ${leg.asset} at ${tr.triggerDropPct}% (${tr.weightPct}%)`,
+      subtitle: isImmediate
+        ? isVi
+          ? `Khớp ngay ${tr.weightPct}% vốn tại giá thị trường`
+          : `Deploy ${tr.weightPct}% immediately at live spot`
+        : isVi
+          ? `Lệnh chờ khớp khi ${leg.asset} giảm về ${tr.triggerDropPct}%`
+          : `Limit tranche triggers when ${leg.asset} drops ${tr.triggerDropPct}%`,
+      inputSymbol: "USDC",
+      outputSymbol: leg.asset,
+      amountFormula: `${budgetVar} * ${wFrac}`,
+      ...(!isImmediate ? { conditionFormula: `shockPct <= ${tr.triggerDropPct}` } : {}),
+      fundingSource: leg.funding.source === "wallet" ? "wallet" : "prior-step",
+      ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
+      ...(assetMint ? { outputMint: assetMint } : {}),
+      ...(assetPool?.address ? { poolAddress: assetPool.address } : {}),
+      deepLinkUrl: "https://jup.ag/limit",
+    });
+
+    executionEdges.push({
+      id: `edge_${upstreamId}_${stepId}`,
+      from: upstreamId,
+      to: stepId,
+      kind: isImmediate ? "split" : "conditional",
+      label: isImmediate ? `${tr.weightPct}%` : `${leg.asset} ${tr.triggerDropPct}%`,
+      ...(!isImmediate ? { conditionLabel: `${leg.asset} ${tr.triggerDropPct}%` } : {}),
+      amountFormula: `${budgetVar} * ${wFrac}`,
+      sharePctFormula: String(tr.weightPct),
+    });
+  }
+
+  const firstTrancheId = trancheStepIds[0];
+
+  // Conditional Take-Profit & Stop-Loss exit steps (if budget within max 10 steps)
+  if (leg.takeProfitPct !== undefined && executionSteps.length < 9) {
+    const tpStepId = `step_${p}_tp`;
+    executionSteps.push({
+      id: tpStepId,
+      protocol: "jupiter",
+      action: "swap",
+      title: isVi
+        ? `Chốt lời DCA ${leg.asset} → USDC (+${tpDef}%)`
+        : `Take-Profit DCA ${leg.asset} → USDC (+${tpDef}%)`,
+      subtitle: isVi
+        ? `Chốt lời toàn bộ vị thế đã khớp trên giá trung bình`
+        : `Close filled DCA position at +${tpDef}% above avg entry`,
+      inputSymbol: leg.asset,
+      outputSymbol: "USDC",
+      amountFormula: `${budgetVar} * (1 + ${tpExpr} / 100)`,
+      conditionFormula: `shockPct >= ${tpExpr}`,
+      fundingSource: "prior-step",
+      dependsOnStepId: firstTrancheId,
+      dependsOnStepIds: [firstTrancheId],
+      ...(assetMint ? { inputMint: assetMint } : {}),
+      deepLinkUrl: "https://jup.ag/limit",
+    });
+    executionEdges.push({
+      id: `edge_${firstTrancheId}_${tpStepId}`,
+      from: firstTrancheId,
+      to: tpStepId,
+      kind: "conditional",
+      label: "TP",
+      conditionLabel: `TP +${tpDef}%`,
+      amountFormula: `${budgetVar} * (1 + ${tpExpr} / 100)`,
+    });
+  }
+
+  if (leg.stopLossPct !== undefined && executionSteps.length < 10) {
+    const slStepId = `step_${p}_sl`;
+    executionSteps.push({
+      id: slStepId,
+      protocol: "jupiter",
+      action: "swap",
+      title: isVi
+        ? `Cắt lỗ DCA ${leg.asset} → USDC (-${slDef}%)`
+        : `Stop-Loss DCA ${leg.asset} → USDC (-${slDef}%)`,
+      subtitle: isVi
+        ? `Thoát toàn bộ sang USDC bảo vệ vốn tại mốc cắt lỗ`
+        : `Exit to USDC at -${slDef}% below avg entry`,
+      inputSymbol: leg.asset,
+      outputSymbol: "USDC",
+      amountFormula: `${budgetVar} * (1 - ${slExpr} / 100)`,
+      conditionFormula: `shockPct <= -${slExpr}`,
+      fundingSource: "prior-step",
+      dependsOnStepId: firstTrancheId,
+      dependsOnStepIds: [firstTrancheId],
+      ...(assetMint ? { inputMint: assetMint } : {}),
+      deepLinkUrl: "https://jup.ag/limit",
+    });
+    executionEdges.push({
+      id: `edge_${firstTrancheId}_${slStepId}`,
+      from: firstTrancheId,
+      to: slStepId,
+      kind: "conditional",
+      label: "SL",
+      conditionLabel: `SL -${slDef}%`,
+      amountFormula: `${budgetVar} * (1 - ${slExpr} / 100)`,
+    });
+  }
+
+  return {
+    legId: leg.id,
+    kind: "dca",
+    initialCapitalVar: budgetVar,
+    assetValueVar: `${p}_val`,
+    entryStepId: firstTrancheId,
+    outputStepId: firstTrancheId,
+    outputSymbol: leg.asset,
+    inputs,
+    computed,
+    executionSteps,
+    executionEdges,
+    breakdownItems: [
+      {
+        label: isVi ? `Vốn ${leg.asset} đã khớp` : `Filled ${leg.asset} DCA`,
+        formula: `${p}_tokens * (spotPrice * ${multExpr})`,
+        format: "usd",
+        color: "sky",
+      },
+      {
+        label: isVi ? "USDC chờ khớp bậc dưới" : "Pending USDC Tranches",
+        formula: `${p}_cashUsd`,
+        format: "usd",
+        color: "emerald",
+      },
+    ],
+    kpiHighlights: [
+      {
+        label: isVi ? "Giá trung bình (Full DCA)" : "Full DCA Avg Entry",
+        formula: `${p}_fullAvgEntry`,
+        format: "price",
+        positiveWhen: "neutral",
+      },
+      {
+        label: isVi ? `Giá chốt lời TP (+${tpDef}%)` : `TP Target Price (+${tpDef}%)`,
+        formula: `${p}_tpPrice`,
+        format: "price",
+        positiveWhen: "neutral",
+      },
+      {
+        label: isVi ? "Lãi chốt lời TP ($)" : "Take-Profit Gain ($)",
+        formula: `${p}_tpProfitUsd`,
+        format: "usd_signed",
+        positiveWhen: "gt0",
+      },
+      {
+        label: isVi ? "Lỗ tối đa SL ($)" : "Stop-Loss Cap ($)",
+        formula: `${p}_slLossUsd`,
+        format: "usd_signed",
+        positiveWhen: "gt0",
+      },
+    ],
+    extraAlerts: [],
+    extraGauges: [],
+    extraScenarioCols: [
+      {
+        label: isVi ? "Giá TB khớp" : "Avg Entry",
+        formula: `${p}_avgEntry`,
+        format: "price",
+      },
+      {
+        label: isVi ? "Lãi TP ($)" : "TP Profit ($)",
+        formula: `${p}_tpProfitUsd`,
+        format: "usd_signed",
+      },
+    ],
+  };
+}

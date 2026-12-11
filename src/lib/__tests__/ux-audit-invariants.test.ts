@@ -5,7 +5,7 @@ import {
   localizeGenUiSpecForLocale,
   localizeGenUiTitle,
 } from "@/lib/genui/localize-spec";
-import { buildWalletSurgerySpec } from "@/lib/genui/presets";
+import { buildWalletSurgerySpec } from "@/lib/genui/presets/wallet-surgery";
 import { buildDemoWalletPortfolioSnapshot } from "@/lib/solana-wallet-client";
 import { createInitialPaperWallet } from "@/lib/paper-wallet";
 import {

@@ -9,17 +9,14 @@ import {
   isPublicDryRunQuoteVerified,
 } from "@/lib/jupiter-simulate";
 import { isExpectedPublicDryRunQuoteVerified } from "@/lib/protocol-simulate";
-import { classifyPromptIntent } from "@/lib/genui/intent";
 import {
-  buildClmmLpVsHodlSpec,
-  buildCrossAssetSpotVsLpSpec,
-  detectBespokeGenUiFallback,
-} from "@/lib/genui/presets";
-import { runLlmReActPlanner } from "@/lib/genui/llm-planner";
+  compileStrategyIR,
+  translatePromptToStrategyIR,
+  validateStrategyIR,
+} from "@/lib/strategy-ir";
 import { groundShockRowUpdateReply } from "@/lib/genui/element-patch";
 import { evaluateHistoricalBacktest } from "@/lib/genui/historical-backtest";
 import {
-  buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
   parseAndNormalizeGenUiAppSpec,
   resolveSpecCoupledPool,
@@ -292,42 +289,49 @@ describe("Block 2.1 — SSOT Public Dry-Run Balance Shortage Detection", () => {
 });
 
 describe("Block 2.2 — Negated Leverage Override & groundShockRowUpdateReply Guard", () => {
-  it("locks hasLeverageOrBorrow=false for 'gửi USDC trên Kamino, không đòn bẩy' and builds 0x Kamino supply (never 2x borrow)", () => {
-    const prompts = [
-      "gửi USDC trên Kamino, không đòn bẩy",
-      "supply $5,000 USDC on Kamino with no leverage",
-      "unleveraged Kamino USDC earn vault",
-      "gửi $3,000 USDC trên Kamino kiếm lãi",
-      "gửi USDC trên Kamino không vay",
-    ];
-    for (const p of prompts) {
-      const ctx = classifyPromptIntent(p);
-      expect(ctx.flags.hasLeverageOrBorrow, `Prompt failed: ${p}`).toBe(false);
-      expect(ctx.params.lending, `Prompt leaked lending: ${p}`).toBeNull();
-      expect(ctx.primaryIntent, `Prompt hijacked to leveraged-borrow: ${p}`).not.toBe("leveraged-borrow");
-    }
+  it("forbids borrow legs when leverageAllowed=false and compiles 0x Kamino USDC supply (never 2x borrow)", () => {
+    const rejected = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "col_usdc", kind: "spot", asset: "USDC", funding: { source: "wallet", weightPct: 100 } },
+        { id: "bad_borrow", kind: "borrow", protocol: "kamino", collateralLegId: "col_usdc", borrowAsset: "USDC", ltvPct: 50 },
+      ],
+    });
+    expect(rejected.ok).toBe(false);
 
-    const fallback = detectBespokeGenUiFallback(
-      "gửi USDC trên Kamino, không đòn bẩy",
-      LIVE_SOL_POOL,
-    );
-    expect(fallback).not.toBeNull();
-    expect(fallback!.spec.badge).toContain("100% Kamino USDC");
-    const keys = fallback!.spec.inputs.map((i) => i.key).join(",");
+    const supplyIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [{ id: "supply_kamino", kind: "supply", protocol: "kamino", asset: "USDC", aprPct: 6.5, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const compiled = compileStrategyIR(supplyIr, { pools: [LIVE_SOL_POOL], primaryPool: LIVE_SOL_POOL, risk: null, jupiter: null, volatility: null });
+    const keys = compiled.spec.inputs.map((i) => i.key).join(",");
     expect(keys).not.toMatch(/leverage|ltv|borrow/i);
-
-    // Positive borrow prompt MUST still keep hasLeverageOrBorrow = true
-    const borrowCtx = classifyPromptIntent(
-      "100 SOL: stake Jito -> Kamino 40% LTV borrow USDC -> Orca ±15% LP",
-    );
-    expect(borrowCtx.flags.hasLeverageOrBorrow).toBe(true);
   });
 
   it("forbids groundShockRowUpdateReply from hijacking newly created strategy replies when prevSpec is absent", () => {
-    const newStrategySpec = detectBespokeGenUiFallback(
-      "gửi USDC trên Kamino, không đòn bẩy",
-      LIVE_SOL_POOL,
-    )!.spec;
+    const supplyIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [{ id: "supply_kamino", kind: "supply", protocol: "kamino", asset: "USDC", aprPct: 6.5, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const newStrategySpec = compileStrategyIR(supplyIr, { pools: [LIVE_SOL_POOL], primaryPool: LIVE_SOL_POOL, risk: null, jupiter: null, volatility: null }).spec;
     const originalReply = "Đã tạo mô hình gửi 100% USDC trên Kamino không đòn bẩy.";
 
     const res = groundShockRowUpdateReply({
@@ -381,23 +385,13 @@ describe("Block 2.3 & 2.4 — SSOT Price Pill, Clean Labels, Tab State Isolation
     expect(buildSafePriceMap([dollarWifPool]).WIF).toBe(0.1172);
   });
 
-  it("sanitizes both USDC/USDC and USDC + USDC LP labels and removes raw (0=Spot, 1=LP) toggle label", () => {
+  it("sanitizes both USDC/USDC and USDC + USDC LP labels cleanly", () => {
     expect(sanitizeDuplicateLpPairText("Nạp LP USDC + USDC", "SOL", "USDC")).toBe(
       "Nạp LP SOL + USDC",
     );
     expect(sanitizeDuplicateLpPairText("Add USDC/USDC LP", "SOL", "USDC")).toBe(
       "Add SOL/USDC LP",
     );
-
-    const crossAsset = buildCrossAssetSpotVsLpSpec({
-      prompt: "So sánh $2,500 vào Spot WIF hay LP SOL/USDC ±8% trong 14 ngày",
-      pool: LIVE_SOL_POOL,
-      intentCtx: classifyPromptIntent("So sánh $2,500 vào Spot WIF hay LP SOL/USDC ±8% trong 14 ngày"),
-      isVi: false,
-    });
-    const toggle = crossAsset.spec.inputs.find((i) => i.key === "chooseOptionLp");
-    expect(toggle?.label).not.toMatch(/0\s*=|1\s*=/);
-    expect(toggle?.label).toBe("Execute SOL LP (Off = Spot WIF)");
   });
 
   it("isolates StrategyRunRecord & ExecutionScopeKey strictly by (nodeId + specId) so new tabs never inherit ✓ Executed", () => {
@@ -472,16 +466,25 @@ describe("Block 2.3 & 2.4 — SSOT Price Pill, Clean Labels, Tab State Isolation
 
 describe("Review Hardening — End-to-End Edge Cases (Empty History, 4h Scaling, Frozen Token, SSOT LP & Coupled Pool)", () => {
   it("preserves empty-candle historical-backtest widget through Zod & normalizer so honest insufficient-history UI is reachable", () => {
-    const spec = buildClmmLpVsHodlSpec({
-      pool: LIVE_SOL_POOL,
-      capitalUsd: 5_000,
-      rangePct: 15,
+    const ir = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
       horizonDays: 90,
-      isVi: false,
-      candles90d: [],
+      shockRange: { minPct: -40, maxPct: 50 },
+      wantsBacktest90d: true,
+      leverageAllowed: false,
+      legs: [{ id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const spec = compileStrategyIR(ir, {
+      pools: [LIVE_SOL_POOL],
+      primaryPool: LIVE_SOL_POOL,
+      risk: null,
+      jupiter: null,
+      volatility: null,
+      ohlcvCandles: [],
       ohlcvSource: "fallback",
-      explicitBacktestRequested: true,
-    });
+    }).spec;
 
     const normalized = parseAndNormalizeGenUiAppSpec(spec);
     expect(normalized).not.toBeNull();
@@ -617,95 +620,65 @@ describe("Review Hardening — End-to-End Edge Cases (Empty History, 4h Scaling,
     ).toBe(false);
   });
 
-  it("keeps '2x multiply' on Kamino leveraged while keeping unleveraged Kamino supply at 0x", () => {
-    const multCtx = classifyPromptIntent("gửi 5000 USDC trên Kamino 2x multiply");
-    expect(multCtx.flags.hasLeverageOrBorrow).toBe(true);
-
-    const safeCtx = classifyPromptIntent("gửi USDC trên Kamino, không đòn bẩy");
-    expect(safeCtx.flags.hasLeverageOrBorrow).toBe(false);
-    expect(safeCtx.params.explicitNoLeverage).toBe(true);
-  });
-
-  it("rejects LLM 2x Kamino borrow hallucination on 'gửi USDC trên Kamino, không đòn bẩy' even when primaryIntent is general-analysis", async () => {
-    const prompt = "gửi USDC trên Kamino, không đòn bẩy";
-    const ctx = classifyPromptIntent(prompt);
-    expect(ctx.primaryIntent).toBe("general-analysis");
-
-    const kaminoBorrowHallucination = buildLeverageLpCashflowFallbackSpec(LIVE_SOL_POOL, true);
-    const cleanSupplySpec = detectBespokeGenUiFallback(prompt, LIVE_SOL_POOL)!.spec;
-
+  it("rejects LLM borrow hallucination when leverageAllowed=false in translatePromptToStrategyIR and retries cleanly to kind='supply'", async () => {
     let llmCall = 0;
-    const seenCorrections: string[] = [];
+    const seenFeedback: string[] = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
       llmCall += 1;
       const body = JSON.parse(String(init?.body ?? "{}")) as {
         messages?: Array<{ role: string; content: string }>;
       };
       const lastUser = [...(body.messages ?? [])].reverse().find((m) => m.role === "user");
-      if (lastUser?.content) seenCorrections.push(lastUser.content);
+      if (lastUser?.content) seenFeedback.push(lastUser.content);
 
-      const plan =
+      const irPayload =
         llmCall === 1
           ? {
-              action: "replace",
-              reply: "Kamino 2x borrow strategy.",
-              newNodes: [
-                {
-                  kind: "genui-app",
-                  title: "Kamino 2x Borrow",
-                  poolAddress: LIVE_SOL_POOL.address,
-                  genUiApp: kaminoBorrowHallucination,
-                },
+              mode: "strategy",
+              locale: "vi",
+              capital: { amount: 5000, denomination: "usd", symbol: "USDC" },
+              horizonDays: 30,
+              shockRange: { minPct: -40, maxPct: 40 },
+              wantsBacktest90d: false,
+              leverageAllowed: false,
+              legs: [
+                { id: "col", kind: "spot", asset: "USDC", funding: { source: "wallet", weightPct: 100 } },
+                { id: "bad_b", kind: "borrow", protocol: "kamino", collateralLegId: "col", borrowAsset: "USDC", ltvPct: 50 },
               ],
             }
           : {
-              action: "replace",
-              reply: "Gửi 100% USDC trên Kamino không đòn bẩy.",
-              newNodes: [
-                {
-                  kind: "genui-app",
-                  title: "Kamino Supply USDC (0x)",
-                  poolAddress: LIVE_SOL_POOL.address,
-                  genUiApp: cleanSupplySpec,
-                },
+              mode: "strategy",
+              locale: "vi",
+              capital: { amount: 5000, denomination: "usd", symbol: "USDC" },
+              horizonDays: 30,
+              shockRange: { minPct: -40, maxPct: 40 },
+              wantsBacktest90d: false,
+              leverageAllowed: false,
+              legs: [
+                { id: "supply_kamino", kind: "supply", protocol: "kamino", asset: "USDC", aprPct: 6.5, funding: { source: "wallet", weightPct: 100 } },
               ],
             };
 
       return new Response(
         JSON.stringify({
-          choices: [{ finish_reason: "stop", message: { content: JSON.stringify(plan) } }],
-          usage: { prompt_tokens: 900, completion_tokens: 250, total_tokens: 1150 },
+          choices: [{ finish_reason: "stop", message: { content: JSON.stringify(irPayload) } }],
+          usage: { prompt_tokens: 500, completion_tokens: 120, total_tokens: 620 },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     });
 
     try {
-      const runner = new AgentToolRunner(undefined, "test-kamino-unleveraged-llm", "vi");
-      runner.evidence.primaryPool = LIVE_SOL_POOL;
-      runner.evidence.pools = [LIVE_SOL_POOL];
-
-      const res = await runLlmReActPlanner({
-        prompt,
-        currentGraph: { nodes: [], edges: [] },
-        effectivePoolAddr: LIVE_SOL_POOL.address,
-        activePoolMeta: LIVE_SOL_POOL,
-        resolvedBoardPools: [LIVE_SOL_POOL],
-        conversationHistory: [],
-        runner,
-        overrides: {},
-        baseUrl: "https://api.deepseek.com/v1",
-        apiKey: "test-key",
-        model: "deepseek-chat",
-        isThinkingDisabled: true,
+      const res = await translatePromptToStrategyIR({
+        prompt: "gửi USDC trên Kamino, không đòn bẩy",
+        uiLocale: "vi",
+        config: { apiKey: "test-key", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", isThinkingDisabled: true },
       });
-
       expect(llmCall).toBe(2);
-      expect(seenCorrections[1]).toContain("MODEL CORRECTION");
-      expect(res.plan).not.toBeNull();
-      const spec = parseAndNormalizeGenUiAppSpec(res.plan!.newNodes[0].genUiApp);
-      expect(spec).not.toBeNull();
-      expect(spec!.inputs.map((i) => i.key).join(",")).not.toMatch(/leverage|ltv|borrow/i);
+      expect(seenFeedback[1]).toContain("leverageAllowed is false");
+      expect(res.ir?.legs[0].kind).toBe("supply");
+      const compiled = compileStrategyIR(res.ir!, { pools: [LIVE_SOL_POOL], primaryPool: LIVE_SOL_POOL, risk: null, jupiter: null, volatility: null });
+      expect(compiled.spec.inputs.map((i) => i.key).join(",")).not.toMatch(/leverage|ltv|borrow/i);
     } finally {
       fetchSpy.mockRestore();
     }

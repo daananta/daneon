@@ -14,7 +14,6 @@ import { GET as solanaConfirmGET } from "@/app/api/solana-confirm/route";
 import { POST as solanaSendPOST } from "@/app/api/solana-send/route";
 import { POST as whiteboardPlanPOST } from "@/app/api/whiteboard-plan/route";
 import { parseAndNormalizeGenUiAppSpec } from "@/lib/genui-engine";
-import { buildComposableDeFiChainSpec } from "@/lib/genui/composable-chain";
 import {
   createEmptySpecHistory,
   GENUI_SPEC_HISTORY_LIMIT,
@@ -23,16 +22,9 @@ import {
   tryApplyLocalGenUiPatch,
   undoSpecHistory,
 } from "@/lib/genui/element-patch";
-import { classifyPromptIntent } from "@/lib/genui/intent";
 import { localizeGenUiSpec } from "@/lib/genui/localize-spec";
-import {
-  buildClmmLpVsHodlSpec,
-  buildUnleveragedMultiBranchFallbackSpec,
-} from "@/lib/genui/presets";
-import {
-  mergeStructuredIntentIntoContext,
-  StructuredIntentSchema,
-} from "@/lib/genui/structured-intent";
+import type { GatheredEvidence } from "@/lib/genui/types";
+import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import {
   clearHarnessSessionsForTest,
@@ -565,13 +557,26 @@ describe("Phase 3 Integration: sessionId isolation, normalizeWidget metadata, Un
   });
 
   it("enforces 5-snapshot cap on Undo/Redo, grounds shock-row patch replies, and localizes dynamic columns VI <-> EN", () => {
-    const baseSpec = buildClmmLpVsHodlSpec({
-      pool: null,
-      capitalUsd: 5_000,
-      rangePct: 15,
+    const emptyEvidence: GatheredEvidence = {
+      pools: [],
+      primaryPool: null,
+      risk: null,
+      jupiter: null,
+      volatility: null,
+    };
+    const clmmIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
       horizonDays: 30,
-      isVi: true,
-    });
+      shockRange: { minPct: -30, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } },
+      ],
+    }).ir!;
+    const baseSpec = compileStrategyIR(clmmIr, emptyEvidence).spec;
 
     // 1. Test 5-snapshot history cap + Undo/Redo transitions
     let history = createEmptySpecHistory();
@@ -646,24 +651,25 @@ describe("Phase 3 Integration: sessionId isolation, normalizeWidget metadata, Un
     }
   });
 
-  it("validates StructuredIntentSchema and merges LLM JSON intent into PromptIntentContext safely", () => {
-    const sample = StructuredIntentSchema.parse({
-      strategyKind: "defensive_loss_budget",
-      confidence: 0.92,
-      capitalUsd: 12_000,
+  it("validates StrategyIRSchema for loss-budget strategies safely", () => {
+    const validated = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 12_000, denomination: "usd", symbol: "USDC" },
       horizonDays: 14,
+      shockRange: { minPct: -45, maxPct: 30 },
       maxLossUsd: 1_800,
-      stressShockPct: -45,
-      protocols: ["orca", "kamino"],
-      wantsExecutionSteps: true,
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 20, upperPct: 20, funding: { source: "wallet", weightPct: 50 } },
+        { id: "res_usdc", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 50 } },
+      ],
     });
-    const baseCtx = classifyPromptIntent("Help me protect my SOL stack safely");
-    const merged = mergeStructuredIntentIntoContext(baseCtx, sample);
-    expect(merged.primaryIntent).toBe("multi-pool-loss-budget");
-    expect(merged.params.horizonDays).toBe(14);
-    expect(merged.params.capital.maxLossUsd).toBe(1_800);
-    expect(merged.params.pointShockPct).toBe(-45);
-    expect(merged.flags.hasMultiStepExecution).toBe(true);
+    expect(validated.ok).toBe(true);
+    expect(validated.ir?.horizonDays).toBe(14);
+    expect(validated.ir?.maxLossUsd).toBe(1_800);
+    expect(validated.ir?.shockRange.minPct).toBe(-45);
   });
 });
 
@@ -827,17 +833,30 @@ describe("Mainnet Security & Correctness Regressions (HIGH-1/2/3, LOW-4, MEDIUM-
       fetchSpy.mockRestore();
     }
 
-    // 2) Marinade/mSOL prompt in composable chain MUST NOT emit protocol: "jito" (uses Jupiter swap SOL -> mSOL)
-    const msolPrompt =
-      "Stake 100 SOL via Marinade for mSOL at 7% APY, collateralize mSOL on Kamino to borrow USDC at 40% LTV (8% borrow APR), swap 50% via Jupiter and LP on Orca ±15% for 30 days.";
-    const msolBuilt = buildComposableDeFiChainSpec({
-      intentCtx: classifyPromptIntent(msolPrompt, undefined, {
-        locale: "en",
-        priceBySymbol: { SOL: 150 },
-      }),
-      pool: null,
-      isVi: false,
-    });
+    const emptyEvidence: GatheredEvidence = {
+      pools: [],
+      primaryPool: null,
+      risk: null,
+      jupiter: null,
+      volatility: null,
+    };
+
+    // 2) Marinade/mSOL leg MUST NOT emit protocol: "jito" (uses Jupiter swap SOL -> mSOL)
+    const msolIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -35, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "stake", kind: "stake", protocol: "marinade", inputAsset: "SOL", outputAsset: "mSOL", apyPct: 7, funding: { source: "wallet", weightPct: 100 } },
+        { id: "borrow", kind: "borrow", protocol: "kamino", collateralLegId: "stake", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8 },
+        { id: "lp", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, swapRatioToBasePct: 50, funding: { source: "leg", legId: "borrow", sharePct: 100 } },
+      ],
+    }).ir!;
+    const msolBuilt = compileStrategyIR(msolIr, emptyEvidence);
     const msolStakeStep = msolBuilt.spec.executionSteps?.find(
       (s) => s.id === "step_stake"
     );
@@ -850,13 +869,21 @@ describe("Mainnet Security & Correctness Regressions (HIGH-1/2/3, LOW-4, MEDIUM-
       msolBuilt.spec.executionSteps?.some((s) => s.protocol === "jito")
     ).toBe(false);
 
-    // 3) Marinade/mSOL prompt in unleveraged multi-branch preset MUST NOT emit protocol: "jito"
-    const mbMsol = buildUnleveragedMultiBranchFallbackSpec({
-      prompt:
-        "Split $10,000: 50% stake SOL via Marinade for mSOL at 7% APY and 50% LP SOL/USDC on Orca ±15% for 30 days.",
-      pool: null,
-      isVi: false,
-    });
+    // 3) Marinade/mSOL leg in unleveraged multi-branch portfolio MUST NOT emit protocol: "jito"
+    const mbMsolIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -35, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "stake_lst", kind: "stake", protocol: "marinade", inputAsset: "SOL", outputAsset: "mSOL", apyPct: 7, funding: { source: "wallet", weightPct: 50 } },
+        { id: "lp_orca", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 50 } },
+      ],
+    }).ir!;
+    const mbMsol = compileStrategyIR(mbMsolIr, emptyEvidence);
     const mbStakeStep = mbMsol.spec.executionSteps?.find(
       (s) => s.id === "step_stake_lst"
     );
@@ -869,64 +896,79 @@ describe("Mainnet Security & Correctness Regressions (HIGH-1/2/3, LOW-4, MEDIUM-
       false
     );
 
-    // 4) Marginfi / Drift borrow prompt MUST NOT emit protocol: "kamino" (uses advisory protocol: "reserve")
-    const marginfiPrompt =
-      "I have 100 SOL: collateralize SOL on Marginfi to borrow USDC at 40% LTV (8% borrow APR), swap 50% via Jupiter and LP on Orca ±15% for 30 days.";
-    const marginfiBuilt = buildComposableDeFiChainSpec({
-      intentCtx: classifyPromptIntent(marginfiPrompt, undefined, {
-        locale: "en",
-        priceBySymbol: { SOL: 150 },
-      }),
-      pool: null,
-      isVi: false,
-    });
+    // 4) Marginfi / Drift borrow leg MUST NOT emit protocol: "kamino" (uses advisory protocol: "reserve")
+    const marginfiIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -35, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "col", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } },
+        { id: "borrow", kind: "borrow", protocol: "marginfi", collateralLegId: "col", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8 },
+        { id: "lp", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, swapRatioToBasePct: 50, funding: { source: "leg", legId: "borrow", sharePct: 100 } },
+      ],
+    }).ir!;
+    const marginfiBuilt = compileStrategyIR(marginfiIr, emptyEvidence);
     const marginfiBorrowStep = marginfiBuilt.spec.executionSteps?.find(
       (s) => s.id === "step_borrow"
     );
     expect(marginfiBorrowStep).toBeDefined();
     expect(marginfiBorrowStep?.protocol).toBe("reserve");
-    expect(marginfiBorrowStep?.subtitle).toContain("https://app.marginfi.com");
+    expect(marginfiBorrowStep?.deepLinkUrl).toContain("https://app.marginfi.com");
     expect(
       marginfiBuilt.spec.executionSteps?.some((s) => s.protocol === "kamino")
     ).toBe(false);
 
-    const driftPrompt =
-      "I have 100 SOL: collateralize SOL on Drift to borrow USDC at 40% LTV (8% borrow APR), swap 50% via Jupiter and LP on Orca ±15% for 30 days.";
-    const driftBuilt = buildComposableDeFiChainSpec({
-      intentCtx: classifyPromptIntent(driftPrompt, undefined, {
-        locale: "en",
-        priceBySymbol: { SOL: 150 },
-      }),
-      pool: null,
-      isVi: false,
-    });
+    const driftIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -35, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "col", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } },
+        { id: "borrow", kind: "borrow", protocol: "drift", collateralLegId: "col", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8 },
+        { id: "lp", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, swapRatioToBasePct: 50, funding: { source: "leg", legId: "borrow", sharePct: 100 } },
+      ],
+    }).ir!;
+    const driftBuilt = compileStrategyIR(driftIr, emptyEvidence);
     const driftBorrowStep = driftBuilt.spec.executionSteps?.find(
       (s) => s.id === "step_borrow"
     );
     expect(driftBorrowStep?.protocol).toBe("reserve");
-    expect(driftBorrowStep?.subtitle).toContain("https://app.drift.trade");
+    expect(driftBorrowStep?.deepLinkUrl).toContain("https://app.drift.trade");
     expect(
       driftBuilt.spec.executionSteps?.some((s) => s.protocol === "kamino")
     ).toBe(false);
 
-    // 5) LOW-4: Split-principal mode sets dependsOnStepId on step_lp to the active rebalance swap step
-    const splitPrompt =
-      "I have 100 SOL: stake 60% on Jito to collateralize on Kamino and borrow USDC at 40% LTV, and put the remaining 40% SOL + borrowed USDC into Raydium LP ±15% for 30 days.";
-    const splitBuilt = buildComposableDeFiChainSpec({
-      intentCtx: classifyPromptIntent(splitPrompt, undefined, {
-        locale: "en",
-        priceBySymbol: { SOL: 150 },
-      }),
-      pool: null,
-      isVi: false,
-    });
+    // 5) LOW-4: Split-principal mode sets dependsOnStepIds on step_lp to upstream borrow + prep swap
+    const splitIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -35, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "stake", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: 7, funding: { source: "wallet", weightPct: 60 } },
+        { id: "borrow", kind: "borrow", protocol: "kamino", collateralLegId: "stake", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8 },
+        { id: "lp", kind: "clmm-lp", dex: "raydium", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "leg", legId: "borrow", sharePct: 100 } },
+        { id: "spot_sol", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 40 } },
+      ],
+    }).ir!;
+    const splitBuilt = compileStrategyIR(splitIr, emptyEvidence);
     const splitLpStep = splitBuilt.spec.executionSteps?.find(
       (s) => s.id === "step_lp"
     );
     expect(splitLpStep).toBeDefined();
-    expect(["step_rebalance_sell", "step_rebalance_buy", "step_borrow"]).toContain(
-      splitLpStep?.dependsOnStepId
-    );
+    expect(splitLpStep?.dependsOnStepIds).toContain("step_borrow");
+    expect(splitLpStep?.dependsOnStepIds).toContain("step_prep_lp");
   });
 
   it("MEDIUM-2: /api/whiteboard-plan rejects javascript: and data: URLs in ExecutionStepSpec deepLinkUrl", async () => {

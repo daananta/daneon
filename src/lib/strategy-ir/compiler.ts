@@ -1,0 +1,334 @@
+import type {
+  GenUiAppSpec,
+  GenUiComputedVar,
+  GenUiExecutionEdgeSpec,
+  GenUiExecutionStepSpec,
+  GenUiInputSpec,
+} from "@/lib/genui-engine";
+import type { GatheredEvidence } from "@/lib/genui/types";
+import { attachAstPhysicsAudit } from "./ast-guard";
+import { clampNum } from "./formula-helpers";
+import { compileClmmLpLeg } from "./legs/clmm-lp";
+import { compileDcaLeg } from "./legs/dca";
+import { compileBorrowLeg, compileSupplyLeg } from "./legs/lending";
+import { compileLossBudgetStrategy } from "./legs/loss-budget";
+import { compileConditionalTriggerLeg, compileReserveLeg } from "./legs/reserve-trigger";
+import { compileSpotLeg } from "./legs/spot";
+import { compileStakeLeg } from "./legs/stake";
+import type { BorrowLeg, ConditionalTriggerLeg, StrategyIR, StrategyLeg } from "./schema";
+import type {
+  CompiledLegFragment,
+  CompileStrategyResult,
+  LegCompileContext,
+} from "./types";
+import { isStableAsset } from "./validator";
+import {
+  buildFallbackMultiPoolScan,
+  buildPoolBySymbolMap,
+  legShortLabel,
+  resolvePrimaryAssetBinding,
+  topologicalSortLegs,
+} from "./plan-helpers";
+import { buildDefaultTitle, buildStrategyWidgets } from "./widget-builder";
+
+export { resolvePrimaryAssetBinding } from "./plan-helpers";
+
+/**
+ * Deterministic Typed Strategy IR Compiler.
+ * Compiles ANY valid `StrategyIR` + live market evidence into a 100% verified `GenUiAppSpec`
+ * with zero-double-count equity accounting, `IL <= 0`, isolated liquidation math,
+ * 2D DAG execution edges, and real 90d CoinGecko backtest integration.
+ */
+export function compileStrategyIR(
+  ir: StrategyIR,
+  evidence: GatheredEvidence,
+): CompileStrategyResult {
+  const isVi = ir.locale === "vi";
+  const primary = resolvePrimaryAssetBinding(ir, evidence);
+
+  if (ir.maxLossUsd !== undefined && ir.maxLossUsd > 0) {
+    const scan = evidence.multiPoolScan ?? buildFallbackMultiPoolScan(primary, evidence);
+    return compileLossBudgetStrategy({ ir, scan, primary });
+  }
+
+  const poolBySymbol = buildPoolBySymbolMap(evidence);
+  const sortedLegs = topologicalSortLegs(ir.legs);
+
+  const walletLegs = sortedLegs
+    .filter(
+      (l): l is Exclude<StrategyLeg, BorrowLeg | ConditionalTriggerLeg> =>
+        l.kind !== "borrow" && l.kind !== "conditional-trigger" && l.funding.source === "wallet",
+    )
+    // Always place `reserve` legs last so every active investment leg gets a 0–100% slider
+    // and dragging any investment leg (e.g. PAXG) to 0% flows capital cleanly into USDC reserve.
+    .sort((a, b) => (a.kind === "reserve" ? 1 : 0) - (b.kind === "reserve" ? 1 : 0));
+  const hasWalletFanOut = walletLegs.length >= 2;
+
+  const downstreamFundedByLegId = new Map<string, string[]>();
+  for (const leg of sortedLegs) {
+    if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger" && leg.funding.source === "leg") {
+      const list = downstreamFundedByLegId.get(leg.funding.legId) ?? [];
+      list.push(leg.id);
+      downstreamFundedByLegId.set(leg.funding.legId, list);
+    }
+  }
+
+  const repayTriggerByBorrowId = new Map<
+    string,
+    { triggerLegId: string; reserveLegId: string; triggerVar: string }
+  >();
+  const singleTrigger = sortedLegs.filter((l) => l.kind === "conditional-trigger").length === 1;
+  for (const leg of sortedLegs) {
+    if (leg.kind === "conditional-trigger" && leg.action === "repay" && leg.targetLegId) {
+      repayTriggerByBorrowId.set(leg.targetLegId, {
+        triggerLegId: leg.id,
+        reserveLegId: leg.sourceLegId,
+        triggerVar: singleTrigger ? "triggerPct" : `${leg.id}_trigPct`,
+      });
+    }
+  }
+
+  const globalInputs: GenUiInputSpec[] = [];
+  const globalComputed: GenUiComputedVar[] = [];
+
+  const isTokenDenom = ir.capital.denomination === "token" && !isStableAsset(ir.capital.symbol);
+  if (isTokenDenom) {
+    const qtyDef = Math.max(0.1, Number(ir.capital.amount.toFixed(4)));
+    const qtyStep = qtyDef >= 10 ? 1 : 0.1;
+    globalInputs.push({
+      key: "capitalQty",
+      label: isVi ? `Số lượng ${ir.capital.symbol}` : `${ir.capital.symbol} Principal`,
+      kind: "slider",
+      min: qtyStep,
+      max: Math.max(500, Math.ceil(qtyDef * 4)),
+      step: qtyStep,
+      defaultValue: qtyDef,
+      unit: ir.capital.symbol,
+    });
+    globalComputed.push({ key: "capitalUsd", formula: "capitalQty * spotPrice" });
+  } else {
+    const capDef = Math.max(100, Math.round(ir.capital.amount || 2_000));
+    const capStep = capDef % 500 === 0 ? 500 : capDef % 100 === 0 ? 100 : 50;
+    globalInputs.push({
+      key: "capitalUsd",
+      label: isVi ? "Tổng vốn ($)" : "Total Capital ($)",
+      kind: "slider",
+      min: capStep,
+      max: Math.max(25_000, Math.ceil((capDef * 4) / capStep) * capStep),
+      step: capStep,
+      defaultValue: capDef,
+      unit: "$",
+    });
+  }
+
+  // Exact wallet weight conservation (N-1 sliders + 1 exact residual -> drag-to-0 prunes branch cleanly)
+  const legBudgetVarById = new Map<string, string>();
+  if (walletLegs.length === 1) {
+    legBudgetVarById.set(walletLegs[0].id, "capitalUsd");
+  } else if (walletLegs.length >= 2) {
+    const prevEffKeys: string[] = [];
+    for (let i = 0; i < walletLegs.length; i += 1) {
+      const wLeg = walletLegs[i];
+      const wDef = Math.round(wLeg.funding.source === "wallet" ? wLeg.funding.weightPct : 0);
+      const effKey = `effW_${wLeg.id}`;
+      const budKey = `bud_${wLeg.id}`;
+      if (i < walletLegs.length - 1) {
+        const sliderKey = `w_${wLeg.id}`;
+        globalInputs.push({
+          key: sliderKey,
+          label: isVi ? `Tỷ trọng ${legShortLabel(wLeg)} (%)` : `${legShortLabel(wLeg)} Weight (%)`,
+          kind: "slider",
+          min: 0,
+          max: 100,
+          step: 1,
+          defaultValue: clampNum(wDef, 0, 100),
+          unit: "%",
+        });
+        const remExpr = prevEffKeys.length === 0 ? "100" : `max(100 - (${prevEffKeys.join(" + ")}), 0)`;
+        globalComputed.push({ key: effKey, formula: `clamp(${sliderKey}, 0, ${remExpr})` });
+      } else {
+        globalComputed.push({ key: effKey, formula: `max(100 - (${prevEffKeys.join(" + ")}), 0)` });
+      }
+      prevEffKeys.push(effKey);
+      globalComputed.push({ key: budKey, formula: `capitalUsd * (${effKey} / 100)` });
+      legBudgetVarById.set(wLeg.id, budKey);
+    }
+  }
+
+  const needsHorizon = sortedLegs.some(
+    (l) => l.kind === "stake" || l.kind === "supply" || l.kind === "borrow" || l.kind === "clmm-lp",
+  );
+  if (needsHorizon) {
+    const hDef = Math.round(clampNum(ir.horizonDays, 1, 365));
+    globalInputs.push({
+      key: "horizonDays",
+      label: isVi ? "Kỳ hạn (ngày)" : "Horizon (days)",
+      kind: "slider",
+      min: 1,
+      max: Math.max(180, Math.ceil(hDef * 2)),
+      step: 1,
+      defaultValue: hDef,
+      unit: isVi ? "ngày" : "d",
+    });
+  } else {
+    globalComputed.push({ key: "horizonDays", formula: String(Math.round(ir.horizonDays)) });
+  }
+
+  const shockMin = Math.round(clampNum(ir.shockRange.minPct, -90, -10));
+  const shockMax = Math.round(clampNum(ir.shockRange.maxPct, 10, 300));
+  globalInputs.push({
+    key: "shockPct",
+    label: isVi ? `Biến động giá ${primary.symbol} (%)` : `${primary.symbol} Price Shock (%)`,
+    kind: "slider",
+    min: shockMin,
+    max: shockMax,
+    step: 1,
+    defaultValue: 0,
+    unit: "%",
+  });
+  globalComputed.push(
+    { key: "shockRatio", formula: "max(1 + shockPct / 100, 0.05)" },
+    { key: "simPrice", formula: "spotPrice * shockRatio" },
+  );
+
+  const compiledById = new Map<string, CompiledLegFragment>();
+  const fragments: CompiledLegFragment[] = [];
+
+  for (const leg of sortedLegs) {
+    const legComputedPrefix: GenUiComputedVar[] = [];
+    if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger" && leg.funding.source === "leg") {
+      const parentFrag = compiledById.get(leg.funding.legId);
+      const parentCap = parentFrag?.initialCapitalVar ?? "capitalUsd";
+      const shareFrac = Number((leg.funding.sharePct / 100).toFixed(4));
+      const budKey = `bud_${leg.id}`;
+      legComputedPrefix.push({ key: budKey, formula: `${parentCap} * ${shareFrac}` });
+      legBudgetVarById.set(leg.id, budKey);
+    }
+
+    const legCtx: LegCompileContext = {
+      ir,
+      isVi,
+      primary,
+      evidence,
+      poolBySymbol,
+      totalEquityExpr: "capitalUsd",
+      compiledById,
+      legBudgetVarById,
+      hasWalletFanOut,
+      repayTriggerByBorrowId,
+      downstreamFundedByLegId,
+      shockRatioVar: "shockRatio",
+      simPriceVar: "simPrice",
+      horizonVar: "horizonDays",
+    };
+
+    const frag: CompiledLegFragment =
+      leg.kind === "spot"
+        ? compileSpotLeg(leg, legCtx)
+        : leg.kind === "stake"
+          ? compileStakeLeg(leg, legCtx)
+          : leg.kind === "supply"
+            ? compileSupplyLeg(leg, legCtx)
+            : leg.kind === "borrow"
+              ? compileBorrowLeg(leg, legCtx)
+              : leg.kind === "clmm-lp"
+                ? compileClmmLpLeg(leg, legCtx)
+                : leg.kind === "dca"
+                  ? compileDcaLeg(leg, legCtx)
+                  : leg.kind === "reserve"
+                    ? compileReserveLeg(leg, legCtx)
+                    : compileConditionalTriggerLeg(leg, legCtx);
+
+    if (legComputedPrefix.length > 0) {
+      frag.computed = [...legComputedPrefix, ...frag.computed];
+    }
+    compiledById.set(leg.id, frag);
+    fragments.push(frag);
+  }
+
+  // Merge inputs with strict <= 12 cap
+  const mergedInputs: GenUiInputSpec[] = [];
+  const frozenInputs: GenUiComputedVar[] = [];
+  const seenIn = new Set<string>();
+  const pushIn = (inp: GenUiInputSpec) => {
+    if (seenIn.has(inp.key)) return;
+    seenIn.add(inp.key);
+    if (mergedInputs.length < 12) mergedInputs.push(inp);
+    else frozenInputs.push({ key: inp.key, formula: String(inp.defaultValue) });
+  };
+  for (const inp of globalInputs) pushIn(inp);
+  for (const f of fragments) for (const inp of f.inputs) pushIn(inp);
+
+  // Merge computed vars in topological order (<= 60)
+  const mergedComputed: GenUiComputedVar[] = [...frozenInputs, ...globalComputed];
+  const seenComp = new Set(mergedComputed.map((c) => c.key));
+  for (const f of fragments) {
+    for (const c of f.computed) {
+      if (!seenComp.has(c.key)) {
+        seenComp.add(c.key);
+        mergedComputed.push(c);
+      }
+    }
+  }
+
+  // Zero Double-Count Equity Identity: NetEquity = Sum(Assets) - Sum(Debts)
+  const assetVars = fragments.map((f) => f.assetValueVar).filter((v): v is string => Boolean(v));
+  const debtVars = fragments.map((f) => f.debtValueVar).filter((v): v is string => Boolean(v));
+  const ilKeys = fragments.map((f) => f.ilUsdVar).filter((v): v is string => Boolean(v));
+
+  mergedComputed.push(
+    { key: "totalAssetsUsd", formula: assetVars.length > 0 ? assetVars.join(" + ") : "capitalUsd" },
+    { key: "totalDebtUsd", formula: debtVars.length > 0 ? debtVars.join(" + ") : "0" },
+    { key: "netEquityUsd", formula: "totalAssetsUsd - totalDebtUsd" },
+    { key: "netPnlUsd", formula: "netEquityUsd - capitalUsd" },
+    { key: "netRoiPct", formula: "pct(netPnlUsd, max(capitalUsd, 1))" },
+    { key: "hodlPnlUsd", formula: "capitalUsd * (shockRatio - 1)" },
+  );
+
+  const widgets = buildStrategyWidgets({
+    ir,
+    primary,
+    evidence,
+    sortedLegs,
+    fragments,
+    mergedInputs,
+    shockMin,
+    shockMax,
+  });
+
+  const executionSteps: GenUiExecutionStepSpec[] = [];
+  const executionEdges: GenUiExecutionEdgeSpec[] = [];
+  for (const f of fragments) {
+    for (const s of f.executionSteps) if (executionSteps.length < 10) executionSteps.push(s);
+    for (const e of f.executionEdges) if (executionEdges.length < 24) executionEdges.push(e);
+  }
+
+  const { title, badge, edgeLabel } = buildDefaultTitle(ir, primary.symbol);
+  const rawSpec: GenUiAppSpec = {
+    version: "1.0",
+    badge,
+    subtitle: isVi
+      ? `Biên dịch định lượng từ ${ir.legs.length} khối chiến lược · Giá ${primary.symbol} trực tiếp`
+      : `Compiled from ${ir.legs.length} typed strategy block(s) · Live ${primary.symbol} pricing`,
+    swapTargetSymbol: primary.symbol,
+    ...(primary.poolAddress ? { swapTargetPoolAddress: primary.poolAddress } : {}),
+    evaluatedSpotPriceUsd: primary.priceUsd,
+    evaluatedSpotSymbol: primary.symbol,
+    ...(primary.mint ? { evaluatedSpotMint: primary.mint } : {}),
+    inputs: mergedInputs,
+    computed: mergedComputed.slice(0, 60),
+    widgets,
+    executionSteps,
+    executionEdges,
+  };
+
+  const spec = attachAstPhysicsAudit(rawSpec, primary.pool, { ilKeys });
+  const capDisplay = isTokenDenom
+    ? `${ir.capital.amount.toLocaleString("en-US")} ${ir.capital.symbol}`
+    : `$${Math.round(ir.capital.amount || 2_000).toLocaleString("en-US")}`;
+  const replySummary = isVi
+    ? `Đã biên dịch mô hình ${title} (${capDisplay}, kỳ hạn ${Math.round(ir.horizonDays)} ngày) từ dữ liệu thật ${primary.symbol}. Kéo thanh trượt để mô phỏng ngay 0ms.`
+    : `Compiled ${title} (${capDisplay}, ${Math.round(ir.horizonDays)}d horizon) from live ${primary.symbol} data. Drag sliders for instant 0ms simulation.`;
+
+  return { spec, primary, title, edgeLabel, replySummary };
+}

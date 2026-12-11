@@ -1,0 +1,170 @@
+import type {
+  GenUiComputedVar,
+  GenUiExecutionEdgeSpec,
+  GenUiExecutionStepSpec,
+  GenUiInputSpec,
+} from "@/lib/genui-engine";
+import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
+import {
+  assetShockMultiplierFormula,
+  clampNum,
+  mapStakeProtocol,
+  resolveKnownMint,
+} from "../formula-helpers";
+import type { StakeLeg } from "../schema";
+import type { CompiledLegFragment, LegCompileContext } from "../types";
+
+export function compileStakeLeg(
+  leg: StakeLeg,
+  ctx: LegCompileContext,
+): CompiledLegFragment {
+  const { ir, isVi, primary, legBudgetVarById, hasWalletFanOut, horizonVar } = ctx;
+  const p = leg.id;
+  const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
+  const protoMeta = mapStakeProtocol(leg.protocol);
+  const apyDefault = Number(clampNum(leg.apyPct ?? protoMeta.defaultApy, 0, 25).toFixed(1));
+
+  // Check if a recursive loop borrow uses this stake leg as collateral
+  const loopingBorrow = ir.legs.find(
+    (l) =>
+      l.kind === "borrow" &&
+      l.collateralLegId === leg.id &&
+      (l.loopIterations ?? 1) >= 2,
+  );
+  const isLoopedCollateral = Boolean(loopingBorrow);
+  const loopIterations =
+    loopingBorrow && loopingBorrow.kind === "borrow"
+      ? loopingBorrow.loopIterations ?? 1
+      : 1;
+
+  const apyKey = ir.legs.filter((l) => l.kind === "stake").length === 1
+    ? "stakeApyPct"
+    : `${p}_apyPct`;
+
+  const inputs: GenUiInputSpec[] = [
+    {
+      key: apyKey,
+      label: isVi ? `Lãi Stake ${protoMeta.label} (%)` : `${protoMeta.label} Staking APY (%)`,
+      kind: "slider",
+      min: 0,
+      max: 20,
+      step: 0.1,
+      defaultValue: apyDefault,
+      unit: "%",
+    },
+  ];
+
+  const multExpr = assetShockMultiplierFormula(leg.inputAsset, primary.symbol);
+  const computed: GenUiComputedVar[] = [
+    {
+      key: `${p}_yield`,
+      formula: `${budgetVar} * (${apyKey} / 100) * (${horizonVar} / 365)`,
+    },
+    {
+      key: `${p}_val`,
+      formula: `${budgetVar} * ${multExpr} * (1 + (${apyKey} / 100) * (${horizonVar} / 365))`,
+    },
+  ];
+
+  const entryStepId = `step_${p}`;
+  const parentFrag =
+    leg.funding.source === "leg" ? ctx.compiledById.get(leg.funding.legId) : undefined;
+  const parentStepId = parentFrag?.outputStepId;
+  const inputMint = resolveKnownMint(leg.inputAsset);
+  const outputMint = resolveKnownMint(leg.outputAsset);
+  const isTokenCapitalSol =
+    ir.capital.denomination === "token" &&
+    ir.capital.symbol.toUpperCase() === "SOL" &&
+    leg.funding.source === "wallet";
+
+  const executionSteps: GenUiExecutionStepSpec[] = [
+    {
+      id: entryStepId,
+      protocol: protoMeta.execProtocol,
+      action: protoMeta.execProtocol === "jito" ? "stake" : "swap",
+      title: isVi
+        ? `Stake SOL → ${leg.outputAsset} (${protoMeta.label})`
+        : `Stake SOL → ${leg.outputAsset} (${protoMeta.label})`,
+      subtitle: isVi
+        ? `Nhận ${leg.outputAsset} sinh lãi staking ~${apyDefault}%/năm`
+        : `Receive ${leg.outputAsset} earning ~${apyDefault}% staking APY`,
+      inputSymbol: leg.inputAsset,
+      outputSymbol: leg.outputAsset,
+      amountFormula: budgetVar,
+      ...(isTokenCapitalSol
+        ? {
+            tokenAmountFormula: `safeDiv(${budgetVar}, max(spotPrice, 0.0001))`,
+            tokenAmountUnit: "SOL",
+          }
+        : {}),
+      fundingSource: leg.funding.source === "wallet" ? "wallet" : "prior-step",
+      ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
+      ...(isLoopedCollateral ? { loopIterations } : {}),
+      ...(inputMint ? { inputMint } : {}),
+      ...(outputMint ? { outputMint } : {}),
+      deepLinkUrl: protoMeta.deepLinkUrl,
+    },
+  ];
+
+  const executionEdges: GenUiExecutionEdgeSpec[] = [];
+  if (leg.funding.source === "wallet" && hasWalletFanOut) {
+    executionEdges.push({
+      id: `edge_wallet_${entryStepId}`,
+      from: WALLET_ROOT_NODE_ID,
+      to: entryStepId,
+      kind: "split",
+      label: leg.inputAsset,
+      amountFormula: budgetVar,
+      sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 1))`,
+    });
+  } else if (parentStepId) {
+    executionEdges.push({
+      id: `edge_${parentStepId}_${entryStepId}`,
+      from: parentStepId,
+      to: entryStepId,
+      kind: "handoff",
+      label: parentFrag?.outputSymbol ?? "SOL",
+      amountFormula: budgetVar,
+    });
+  }
+
+  return {
+    legId: leg.id,
+    kind: "stake",
+    initialCapitalVar: budgetVar,
+    // When this stake leg is looped inside a recursive Borrow leg, the Borrow leg owns the multiplied collateral asset value
+    // so there is ZERO double-counting!
+    assetValueVar: isLoopedCollateral ? undefined : `${p}_val`,
+    yieldIncomeVar: isLoopedCollateral ? undefined : `${p}_yield`,
+    entryStepId,
+    outputStepId: entryStepId,
+    outputSymbol: leg.outputAsset,
+    inputs,
+    computed,
+    executionSteps,
+    executionEdges,
+    breakdownItems: isLoopedCollateral
+      ? []
+      : [
+          {
+            label: isVi ? `Tài sản ${leg.outputAsset}` : `${leg.outputAsset} Staked`,
+            formula: `${p}_val`,
+            format: "usd",
+            color: "violet",
+          },
+        ],
+    kpiHighlights: isLoopedCollateral
+      ? []
+      : [
+          {
+            label: isVi ? `Lãi Stake ${leg.outputAsset}` : `${leg.outputAsset} Staking Yield`,
+            formula: `${p}_yield`,
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+        ],
+    extraAlerts: [],
+    extraGauges: [],
+    extraScenarioCols: [],
+  };
+}

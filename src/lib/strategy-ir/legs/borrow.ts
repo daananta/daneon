@@ -1,0 +1,294 @@
+import type {
+  GenUiComputedVar,
+  GenUiExecutionEdgeSpec,
+  GenUiExecutionStepSpec,
+  GenUiInputSpec,
+} from "@/lib/genui-engine";
+import {
+  assetShockMultiplierFormula,
+  clampNum,
+  mapLendingProtocol,
+  resolveKnownMint,
+  underlyingOf,
+} from "../formula-helpers";
+import type { BorrowLeg } from "../schema";
+import type { CompiledLegFragment, LegCompileContext } from "../types";
+import { getLegPrimaryAsset, isStableAsset } from "../validator";
+
+/**
+ * Isolated collateralized borrow (`kind: "borrow"`).
+ * Supports single-step borrow (`loopIterations === 1`) and recursive yield looping
+ * (`loopIterations >= 2`) via exact geometric series `M_col = (1 - r^(N+1)) / (1 - r)`,
+ * `M_debt = M_col - 1` (preserving exact `NetEquity(t=0) === E0`).
+ */
+export function compileBorrowLeg(
+  leg: BorrowLeg,
+  ctx: LegCompileContext,
+): CompiledLegFragment {
+  const { ir, isVi, primary, compiledById, horizonVar, repayTriggerByBorrowId, downstreamFundedByLegId } = ctx;
+  const p = leg.id;
+  const colLeg = ir.legs.find((l) => l.id === leg.collateralLegId);
+  const colFrag = compiledById.get(leg.collateralLegId);
+  const colAsset = colLeg ? getLegPrimaryAsset(colLeg) : "SOL";
+  const colCapExpr = colFrag?.initialCapitalVar ?? ctx.totalEquityExpr;
+  const colValExpr = colFrag?.assetValueVar ?? `${colCapExpr} * shockRatio`;
+  const proto = mapLendingProtocol(leg.protocol);
+
+  const isSingleBorrow = ir.legs.filter((l) => l.kind === "borrow").length === 1;
+  const ltvKey = isSingleBorrow ? "ltvPct" : `${p}_ltvPct`;
+  const aprKey = isSingleBorrow ? "borrowAprPct" : `${p}_borrowAprPct`;
+  const liqThresh = leg.liquidationThresholdPct ?? (underlyingOf(colAsset) === "SOL" ? 80 : 75);
+  const ltvMax = Math.max(10, Math.min(85, Math.floor(liqThresh - 5)));
+  const ltvDefault = Math.round(clampNum(leg.ltvPct, 5, ltvMax));
+  const borrowAprDefault = Number(clampNum(leg.borrowAprPct ?? 8, 0, 40).toFixed(1));
+  const loopIter = leg.loopIterations ?? 1;
+  const isLoop = loopIter >= 2;
+  const samePriceAxis = !isStableAsset(leg.borrowAsset) && underlyingOf(leg.borrowAsset) === underlyingOf(colAsset);
+
+  const inputs: GenUiInputSpec[] = [
+    {
+      key: ltvKey,
+      label: isVi ? `Tỷ lệ vay LTV (${proto.label})` : `${proto.label} Borrow LTV (%)`,
+      kind: "slider",
+      min: 0,
+      max: ltvMax,
+      step: 1,
+      defaultValue: ltvDefault,
+      unit: "%",
+    },
+    {
+      key: aprKey,
+      label: isVi ? `Lãi vay ${leg.borrowAsset} (%)` : `${leg.borrowAsset} Borrow APR (%)`,
+      kind: "slider",
+      min: 0,
+      max: 35,
+      step: 0.5,
+      defaultValue: borrowAprDefault,
+      unit: "%",
+    },
+  ];
+
+  const computed: GenUiComputedVar[] = [];
+  const kpiHighlights: CompiledLegFragment["kpiHighlights"] = [];
+  const breakdownItems: CompiledLegFragment["breakdownItems"] = [];
+  let assetValueVar: string | undefined;
+  let yieldIncomeVar: string | undefined;
+  let leverageMultiplierVar: string | undefined;
+
+  const repayInfo = repayTriggerByBorrowId.get(leg.id);
+  const borrowMultExpr = assetShockMultiplierFormula(leg.borrowAsset, primary.symbol);
+  const colMultExpr = assetShockMultiplierFormula(colAsset, primary.symbol);
+
+  if (isLoop) {
+    const loopKey = isSingleBorrow ? "loopCount" : `${p}_loops`;
+    inputs.push({
+      key: loopKey,
+      label: isVi ? "Số vòng lặp (Loop)" : "Loop Iterations",
+      kind: "slider",
+      min: 1,
+      max: Math.max(6, loopIter),
+      step: 1,
+      defaultValue: loopIter,
+      unit: "x",
+    });
+    const stakeApyKey =
+      colLeg?.kind === "stake"
+        ? ir.legs.filter((l) => l.kind === "stake").length === 1
+          ? "stakeApyPct"
+          : `${colLeg.id}_apyPct`
+        : "0";
+
+    computed.push(
+      { key: `${p}_r`, formula: `clamp(${ltvKey} / 100, 0, 0.92)` },
+      { key: `${p}_levMult`, formula: `if(${p}_r <= 0.0001, 1, safeDiv(1 - pow(${p}_r, ${loopKey} + 1), max(1 - ${p}_r, 0.05)))` },
+      { key: `${p}_debtMult`, formula: `max(${p}_levMult - 1, 0)` },
+      { key: `${p}_colGross0`, formula: `${colCapExpr} * ${p}_levMult` },
+      { key: `${p}_debt0`, formula: `${colCapExpr} * ${p}_debtMult` },
+      { key: `${p}_colYield`, formula: `${p}_colGross0 * (${stakeApyKey} / 100) * (${horizonVar} / 365)` },
+      { key: `${p}_colVal`, formula: `${p}_colGross0 * ${colMultExpr} * (1 + (${stakeApyKey} / 100) * (${horizonVar} / 365))` },
+      { key: `${p}_interest`, formula: `${p}_debt0 * ${borrowMultExpr} * (${aprKey} / 100) * (${horizonVar} / 365)` },
+      { key: `${p}_debt`, formula: `${p}_debt0 * ${borrowMultExpr} + ${p}_interest` },
+      { key: `${p}_effLtvPct`, formula: `pct(${p}_debtMult, max(${p}_levMult, 1))` },
+      { key: `${p}_liq`, formula: samePriceAxis ? "0" : `spotPrice * safeDiv(${p}_debtMult, max(${p}_levMult * (${liqThresh} / 100), 0.01))` },
+      { key: `${p}_hf`, formula: `if(${p}_debt <= 0.01, 9.99, clamp(safeDiv(${p}_colVal * (${liqThresh} / 100), max(${p}_debt, 0.01)), 0, 9.99))` },
+    );
+
+    assetValueVar = `${p}_colVal`;
+    yieldIncomeVar = `${p}_colYield`;
+    leverageMultiplierVar = `${p}_levMult`;
+
+    kpiHighlights.push(
+      { label: isVi ? "Đòn bẩy cộng dồn" : "Effective Leverage", formula: `${p}_levMult`, format: "number", positiveWhen: "neutral" },
+      { label: isVi ? "LTV hiệu dụng (%)" : "Effective LTV (%)", formula: `${p}_effLtvPct`, format: "pct", positiveWhen: "neutral" },
+      { label: "Health Factor", formula: `${p}_hf`, format: "number", positiveWhen: "gt0" },
+    );
+    if (!samePriceAxis) {
+      kpiHighlights.push({
+        label: isVi ? `Giá thanh lý (${colAsset})` : `Liquidation Price (${colAsset})`,
+        formula: `${p}_liq`,
+        format: "price",
+        positiveWhen: "neutral",
+      });
+    }
+    breakdownItems.push(
+      { label: isVi ? `Thế chấp cộng dồn (×N)` : `Looped Collateral (${colAsset})`, formula: `${p}_colVal`, format: "usd", color: "violet" },
+      { label: isVi ? `Nợ vay cộng dồn (${leg.borrowAsset})` : `Looped Debt (${leg.borrowAsset})`, formula: `-${p}_debt`, format: "usd_signed", color: "rose" },
+    );
+  } else {
+    const hasConsumer = (downstreamFundedByLegId.get(leg.id)?.length ?? 0) > 0;
+    computed.push(
+      { key: `${p}_debt0`, formula: `${colCapExpr} * (${ltvKey} / 100)` },
+      { key: `${p}_interest`, formula: `${p}_debt0 * ${borrowMultExpr} * (${aprKey} / 100) * (${horizonVar} / 365)` },
+      { key: `${p}_debtGross`, formula: `${p}_debt0 * ${borrowMultExpr} + ${p}_interest` },
+    );
+    if (repayInfo) {
+      const resBudget = ctx.legBudgetVarById.get(repayInfo.reserveLegId) ?? "0";
+      computed.push(
+        { key: `${p}_repayUsed`, formula: `if(shockPct <= ${repayInfo.triggerVar}, min(${resBudget}, ${p}_debtGross), 0)` },
+        { key: `${p}_debt`, formula: `max(${p}_debtGross - ${p}_repayUsed, 0)` },
+      );
+    } else {
+      computed.push({ key: `${p}_debt`, formula: `${p}_debtGross` });
+    }
+    computed.push(
+      { key: `${p}_liq`, formula: samePriceAxis ? "0" : `spotPrice * safeDiv(${ltvKey}, ${liqThresh})` },
+      { key: `${p}_hf`, formula: `if(${p}_debt <= 0.01, 9.99, clamp(safeDiv(${colValExpr} * (${liqThresh} / 100), max(${p}_debt, 0.01)), 0, 9.99))` },
+    );
+    if (!hasConsumer) {
+      computed.push({ key: `${p}_cashHeld`, formula: `${p}_debt0 * ${borrowMultExpr}` });
+      assetValueVar = `${p}_cashHeld`;
+    }
+    kpiHighlights.push(
+      { label: isVi ? `Giá thanh lý ${proto.label}` : `${proto.label} Liq. Price`, formula: `${p}_liq`, format: "price", positiveWhen: "neutral" },
+      { label: isVi ? "Chi phí lãi vay" : "Borrow Interest", formula: `-${p}_interest`, format: "usd_signed", positiveWhen: "gt0" },
+      { label: "Health Factor", formula: `${p}_hf`, format: "number", positiveWhen: "gt0" },
+    );
+    breakdownItems.push({
+      label: isVi ? `Nợ vay ${proto.label} (${leg.borrowAsset})` : `${proto.label} Debt (${leg.borrowAsset})`,
+      formula: `-${p}_debt`,
+      format: "usd_signed",
+      color: "rose",
+    });
+  }
+
+  const entryStepId = `step_${p}`;
+  const colStepId = colFrag?.outputStepId;
+  const colMint = resolveKnownMint(colAsset);
+  const borrowMint = resolveKnownMint(leg.borrowAsset);
+
+  const executionSteps: GenUiExecutionStepSpec[] = [
+    {
+      id: entryStepId,
+      protocol: proto.execProtocol,
+      action: "borrow",
+      title: isLoop
+        ? isVi
+          ? `Vay ${leg.borrowAsset} ${proto.label} (Lặp ×${loopIter})`
+          : `Borrow ${leg.borrowAsset} on ${proto.label} (Loop ×${loopIter})`
+        : isVi
+          ? `Thế chấp ${colAsset} vay ${leg.borrowAsset}`
+          : `Collateralize ${colAsset} → Borrow ${leg.borrowAsset}`,
+      subtitle: isLoop
+        ? isVi
+          ? `Lặp đòn bẩy ${loopIter} vòng tại LTV ${ltvDefault}% · Lãi ${borrowAprDefault}%/năm`
+          : `Recursive ×${loopIter} loop at ${ltvDefault}% LTV · ${borrowAprDefault}% APR`
+        : isVi
+          ? `Thế chấp ${proto.label}, vay LTV ${ltvDefault}% · Ngưỡng thanh lý ${liqThresh}%`
+          : `Isolated borrow on ${proto.label} at ${ltvDefault}% LTV · Liq. threshold ${liqThresh}%`,
+      inputSymbol: colAsset,
+      outputSymbol: leg.borrowAsset,
+      amountFormula: `${p}_debt0`,
+      collateralAmountFormula: isLoop ? `${p}_colGross0` : colCapExpr,
+      collateralSymbol: colAsset,
+      fundingSource: colStepId ? "prior-step" : "wallet",
+      ...(colStepId ? { dependsOnStepId: colStepId, dependsOnStepIds: [colStepId] } : {}),
+      ...(isLoop ? { loopIterations: loopIter } : {}),
+      ...(colMint ? { inputMint: colMint } : {}),
+      ...(borrowMint ? { outputMint: borrowMint } : {}),
+      deepLinkUrl: proto.deepLinkUrl,
+    },
+  ];
+
+  const executionEdges: GenUiExecutionEdgeSpec[] = [];
+  if (colStepId) {
+    executionEdges.push({
+      id: `edge_${colStepId}_${entryStepId}`,
+      from: colStepId,
+      to: entryStepId,
+      kind: "handoff",
+      label: colAsset,
+      amountFormula: colCapExpr,
+    });
+    if (isLoop) {
+      executionEdges.push({
+        id: `edge_loop_${entryStepId}_${colStepId}`,
+        from: entryStepId,
+        to: colStepId,
+        kind: "loop-back",
+        label: isVi ? `Lặp ×${loopIter}` : `Loop ×${loopIter}`,
+        amountFormula: `${p}_debt0`,
+      });
+    }
+  }
+
+  return {
+    legId: leg.id,
+    kind: "borrow",
+    initialCapitalVar: `${p}_debt0`,
+    assetValueVar,
+    debtValueVar: `${p}_debt`,
+    yieldIncomeVar,
+    interestCostVar: `${p}_interest`,
+    liqPriceVar: samePriceAxis ? undefined : `${p}_liq`,
+    healthFactorVar: `${p}_hf`,
+    leverageMultiplierVar,
+    entryStepId,
+    outputStepId: entryStepId,
+    outputSymbol: leg.borrowAsset,
+    inputs,
+    computed,
+    executionSteps,
+    executionEdges,
+    breakdownItems,
+    kpiHighlights,
+    extraAlerts: [
+      {
+        type: "alert",
+        conditionFormula: `${p}_hf < 1.15 && ${p}_debt > 1`,
+        severity: "danger",
+        title: isVi ? "Cảnh báo rủi ro thanh lý" : "Liquidation Risk Alert",
+        message: isVi
+          ? `Health Factor < 1.15 trên ${proto.label} — cân nhắc hạ LTV hoặc tăng dự phòng trả nợ.`
+          : `Health Factor < 1.15 on ${proto.label} — reduce LTV or keep USDC repay buffer.`,
+        metricFormula: `${p}_hf`,
+        metricFormat: "number",
+      },
+    ],
+    extraGauges: [
+      {
+        type: "gauge",
+        label: isVi ? `Health Factor (${proto.label})` : `${proto.label} Health Factor`,
+        valueFormula: `min(${p}_hf, 3)`,
+        min: 0.8,
+        max: 3,
+        warnAt: 1.5,
+        dangerAt: 1.15,
+        invertDanger: true,
+        format: "number",
+        caption: isVi
+          ? `Ngưỡng thanh lý ${liqThresh}% · Thanh lý khi HF ≤ 1.0`
+          : `Liquidation threshold ${liqThresh}% · Liquidated at HF ≤ 1.0`,
+      },
+    ],
+    extraScenarioCols: [{ label: "Health Factor", formula: `${p}_hf`, format: "number" }],
+    ...(!samePriceAxis
+      ? {
+          chartRefX: {
+            formula: `pct(${p}_liq - spotPrice, max(spotPrice, 0.0001))`,
+            label: isVi ? "Thanh lý" : "Liq.",
+            color: "#ef4444",
+          },
+        }
+      : {}),
+  };
+}

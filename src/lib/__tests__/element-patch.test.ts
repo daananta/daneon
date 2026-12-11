@@ -6,8 +6,24 @@ import {
   tryApplyLocalGenUiPatch,
   type PinnedGenUiTarget,
 } from "@/lib/genui/element-patch";
-import { buildClmmLpVsHodlSpec } from "@/lib/genui/presets";
+import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import type { SolanaPool } from "@/lib/types";
+
+function makeTestClmmSpec(pool: SolanaPool) {
+  const ir = validateStrategyIR({
+    mode: "strategy",
+    locale: "vi",
+    capital: { amount: 5000, denomination: "usd", symbol: "USDC" },
+    horizonDays: 30,
+    shockRange: { minPct: -30, maxPct: 40 },
+    wantsBacktest90d: false,
+    leverageAllowed: false,
+    legs: [
+      { id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } },
+    ],
+  }).ir!;
+  return compileStrategyIR(ir, { pools: [pool], primaryPool: pool, risk: null, jupiter: null, volatility: null }).spec;
+}
 
 const SOL_POOL: SolanaPool = {
   address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
@@ -37,13 +53,7 @@ const SOL_POOL: SolanaPool = {
 
 describe("Inspect-to-Edit element-patch engine", () => {
   it("adds and removes shock table rows instantaneously in 0ms while keeping AST verified", () => {
-    const spec = buildClmmLpVsHodlSpec({
-      pool: SOL_POOL,
-      capitalUsd: 5000,
-      rangePct: 15,
-      horizonDays: 30,
-      isVi: true,
-    });
+    const spec = makeTestClmmSpec(SOL_POOL);
     const tableIdx = spec.widgets.findIndex((w) => w.type === "scenario-table");
     expect(tableIdx).toBeGreaterThanOrEqual(0);
     const tableTarget: PinnedGenUiTarget = {
@@ -96,13 +106,7 @@ describe("Inspect-to-Edit element-patch engine", () => {
   });
 
   it("escalates complex formula/column requests (e.g. VND column or stop-loss line) to LLM update_genui", () => {
-    const spec = buildClmmLpVsHodlSpec({
-      pool: SOL_POOL,
-      capitalUsd: 5000,
-      rangePct: 15,
-      horizonDays: 30,
-      isVi: true,
-    });
+    const spec = makeTestClmmSpec(SOL_POOL);
     const tableIdx = spec.widgets.findIndex((w) => w.type === "scenario-table");
     const tableTarget: PinnedGenUiTarget = {
       id: `widget:${tableIdx}`,
@@ -132,13 +136,7 @@ describe("Inspect-to-Edit element-patch engine", () => {
   });
 
   it("patches slider bounds, chart X bounds, KPI labels, and execution step DEX in 0ms", () => {
-    const spec = buildClmmLpVsHodlSpec({
-      pool: SOL_POOL,
-      capitalUsd: 5000,
-      rangePct: 15,
-      horizonDays: 30,
-      isVi: true,
-    });
+    const spec = makeTestClmmSpec(SOL_POOL);
 
     const capInput = spec.inputs[0];
     const inputTarget: PinnedGenUiTarget = {

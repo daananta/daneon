@@ -14,10 +14,9 @@ import {
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
 import {
-  isHistoricalBacktestPrompt,
-  isMultiBranchAllocationPrompt,
-  isUnleveragedLpVsHodlPrompt,
-} from "@/lib/genui/intent";
+  compileStrategyIR,
+  validateStrategyIR,
+} from "@/lib/strategy-ir";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
 import { isExpectedPublicDryRunQuoteVerified } from "@/lib/protocol-simulate";
@@ -313,62 +312,45 @@ describe("Single Source of Truth: GenUiAppSpec.executionSteps", () => {
     expect(flow.steps[3].actionKind).toBe("hold");
   });
 
-  it("catches capital conservation violations, 100%-of-LP prep swaps, and self-swaps in verifyGenUiSpecMath", () => {
-    // 1. Violation: prep swap converts 100% of LP capital instead of V3 base weight
-    const badLpPrep = makeSpotLpPaxgSpec();
-    badLpPrep.executionSteps = badLpPrep.executionSteps!.map((s) =>
-      s.id === "step_lp_prep" ? { ...s, amountFormula: "lpCapitalUsd" } : s,
-    );
-    const lpPrepAudit = verifyGenUiSpecMath(badLpPrep, MOCK_SOL_POOL);
-    expect(lpPrepAudit.verified).toBe(false);
-    expect(lpPrepAudit.issues.some((i) => /2-asset CLMM LP violation/i.test(i))).toBe(true);
+  it("enforces physical math safety, degenerate-LP rejection, and exact 100% weight normalization in StrategyIR", () => {
+    // 1. Degenerate USDC/USDC CLMM LP rejected by StrategyIR validator
+    const badLp = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -30, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [{ id: "lp1", kind: "clmm-lp", dex: "orca", baseAsset: "USDC", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } }],
+    });
+    expect(badLp.ok).toBe(false);
 
-    // 2. Violation: principal legs sum to 130% of capital without leverage
-    const badConservation = makeJupNvdaxUsdcSpec();
-    badConservation.executionSteps = [
-      ...badConservation.executionSteps!,
-      {
-        id: "step_extra",
-        protocol: "jupiter",
-        action: "swap",
-        title: "Extra over-allocation",
-        inputSymbol: "USDC",
-        outputSymbol: "SOL",
-        amountFormula: "capitalUsd * 0.3",
-      },
-    ];
-    const consAudit = verifyGenUiSpecMath(badConservation, MOCK_SOL_POOL);
-    expect(consAudit.verified).toBe(false);
-    expect(consAudit.issues.some((i) => /capital conservation/i.test(i))).toBe(true);
-
-    // 3. Violation: USDC -> USDC swap instead of reserve/hold
-    const badSelfSwap = makeJupNvdaxUsdcSpec();
-    badSelfSwap.executionSteps = badSelfSwap.executionSteps!.map((s) =>
-      s.id === "step_usdc_reserve"
-        ? { ...s, protocol: "jupiter" as const, action: "swap" as const }
-        : s,
-    );
-    const selfSwapAudit = verifyGenUiSpecMath(badSelfSwap, MOCK_SOL_POOL);
-    expect(selfSwapAudit.verified).toBe(false);
-    expect(selfSwapAudit.issues.some((i) => /identical token/i.test(i))).toBe(true);
-  });
-
-  it("prevents single-leg 90d backtest & LP-vs-HODL routes from hijacking bespoke multi-branch prompts", () => {
-    const compositePrompt1 =
-      "Tôi có $5,000 muốn chia 50% mua Spot SOL, 30% gửi LP SOL/USDC khung -15% đến +25% trong 30 ngày, và 20% mua vàng PAXG phòng thủ, dựng bảng tính, backtest 90 ngày và chuỗi thực thi Jupiter + Orca.";
-    const compositePrompt2 =
-      "Chia $4,000 thành 40% mua JUP, 40% mua cổ phiếu NVDAx và 20% giữ tiền mặt USDC phòng thủ, dựng bảng phân tích và chuỗi thực thi.";
-    const pureSingleLpBacktest =
-      "Backtest lịch sử 90 ngày thật cho LP SOL/USDC biên -15% đến +25% vốn $5,000";
-
-    expect(isMultiBranchAllocationPrompt(compositePrompt1)).toBe(true);
-    expect(isMultiBranchAllocationPrompt(compositePrompt2)).toBe(true);
-    expect(isHistoricalBacktestPrompt(compositePrompt1)).toBe(false);
-    expect(isUnleveragedLpVsHodlPrompt(compositePrompt1)).toBe(false);
-
-    // Pure single-leg 90d backtest still routes cleanly!
-    expect(isMultiBranchAllocationPrompt(pureSingleLpBacktest)).toBe(false);
-    expect(isHistoricalBacktestPrompt(pureSingleLpBacktest)).toBe(true);
+    // 2. Compiled Spot + LP + PAXG + 90d backtest preserves all 3 branches without single-LP hijacking
+    const multiIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -30, maxPct: 40 },
+      wantsBacktest90d: true,
+      leverageAllowed: false,
+      legs: [
+        { id: "spot_sol", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 50 } },
+        { id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 25, funding: { source: "wallet", weightPct: 30 } },
+        { id: "spot_paxg", kind: "spot", asset: "PAXG", funding: { source: "wallet", weightPct: 20 } },
+      ],
+    }).ir!;
+    const compiled = compileStrategyIR(multiIr, {
+      pools: [MOCK_SOL_POOL],
+      primaryPool: MOCK_SOL_POOL,
+      risk: null,
+      jupiter: null,
+      volatility: null,
+    });
+    expect(verifyGenUiSpecMath(compiled.spec, MOCK_SOL_POOL).verified).toBe(true);
+    expect(compiled.spec.executionSteps?.length).toBe(4);
+    expect(compiled.spec.widgets.some((w) => w.type === "historical-backtest")).toBe(true);
   });
 
   it("softens expected public-dry-run unfunded Custom 6024 (0x1788) errors when Jupiter returns a valid quote", () => {

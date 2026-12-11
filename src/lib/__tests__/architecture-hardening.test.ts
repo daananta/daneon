@@ -7,15 +7,11 @@ import {
   evaluateSafeFormula,
   parseAndNormalizeGenUiAppSpec,
 } from "@/lib/genui-engine";
-import { buildComposableDeFiChainSpec } from "@/lib/genui/composable-chain";
 import {
   tryApplyLocalGenUiPatch,
   type PinnedGenUiTarget,
 } from "@/lib/genui/element-patch";
-import { classifyPromptIntent } from "@/lib/genui/intent";
-import { buildClmmLpVsHodlSpec, buildMultiPoolLossBudgetSpec } from "@/lib/genui/presets";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
-import { verifySpecSemanticFidelity } from "@/lib/harness/semantic-fidelity";
 import {
   clearHarnessSessionsForTest,
   getOrCreateHarnessSession,
@@ -25,7 +21,8 @@ import {
   recordSessionCalculation,
 } from "@/lib/harness/session-store";
 import { executePaperAssetSwap, type PaperWalletState } from "@/lib/paper-wallet";
-import type { MultiPoolScanEvidence } from "@/lib/genui/types";
+import type { GatheredEvidence, MultiPoolScanEvidence } from "@/lib/genui/types";
+import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import type { SolanaPool } from "@/lib/types";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -208,16 +205,11 @@ describe("Architecture & blind-stress-test hardening regressions", () => {
     expect(pairing.residualQuoteUsd).toBeLessThan(1);
   });
 
-  it("Blind Test #1 & #2 + 0ms shock-row patch: routes 60/40 hybrid chain & -45% defensive budget accurately", () => {
+  it("Blind Test #1 & #2 + 0ms shock-row patch: compiles 60/40 hybrid chain & -45% defensive budget accurately via StrategyIR", () => {
     // Blind Test #2 must NEVER be hijacked client-side into /compare
     const prompt2 =
       "Tôi đang giữ $12,000 toàn bộ bằng SOL, sợ thị trường sập -45% trong 2 tuần tới. Đề xuất kế hoạch phòng vệ chuyển một phần sang vàng PAXG và gửi USDC lấy lãi để lỗ tối đa không quá $1,800, kèm so sánh với giữ nguyên 100% SOL và các bước thực thi.";
     expect(detectInstantCommandFromNaturalPrompt(prompt2)).toBeNull();
-
-    const intent2 = classifyPromptIntent(prompt2);
-    expect(intent2.primaryIntent).toBe("multi-pool-loss-budget");
-    expect(intent2.params.horizonDays).toBe(14);
-    expect(intent2.params.capital.maxLossUsd).toBe(1800);
 
     const scan: MultiPoolScanEvidence = {
       primaryCrypto: {
@@ -256,50 +248,73 @@ describe("Architecture & blind-stress-test hardening regressions", () => {
       })),
       ohlcvSource: "coingecko-pro",
     };
-    const defSpec = buildMultiPoolLossBudgetSpec({
-      scan,
-      capitalUsd: 12000,
-      maxLossUsd: 1800,
+    const evidence: GatheredEvidence = {
+      pools: [SOL_POOL, PAXG_POOL],
+      primaryPool: SOL_POOL,
+      risk: null,
+      jupiter: null,
+      volatility: null,
+      multiPoolScan: scan,
+    };
+
+    const defIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 12000, denomination: "usd", symbol: "USDC" },
       horizonDays: 14,
-      crashShockPct: -45,
-      isVi: true,
-    });
+      shockRange: { minPct: -45, maxPct: 30 },
+      maxLossUsd: 1800,
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "lp_sol", kind: "clmm-lp", dex: "raydium", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 22, upperPct: 22, funding: { source: "wallet", weightPct: 50 } },
+        { id: "res_usdc", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 50 } },
+      ],
+    }).ir!;
+    const defSpec = compileStrategyIR(defIr, evidence).spec;
     const defEval = evaluateGenUiApp(defSpec, undefined, buildGenUiMarketContext(SOL_POOL));
     expect(Math.abs(defEval.computed.safeCrashLossUsd)).toBeLessThanOrEqual(1800.01);
     expect(Math.abs(defEval.computed.balCrashLossUsd)).toBeLessThanOrEqual(1800.01);
     expect(Math.abs(defEval.computed.aggCrashLossUsd)).toBeLessThanOrEqual(1800.01);
 
     // Blind Test #1: 50 SOL hybrid 60% Jito+Kamino @ 35% LTV + 40% Raydium ±12% LP
-    const prompt1 =
-      "I have 50 SOL. Stake 60% on Jito (7.5% APY), borrow USDC on Kamino at 35% LTV (8.5% borrow APR) against that jitoSOL, and keep the other 40% SOL in a ±12% Raydium SOL/USDC LP for 30 days. Compute Kamino liquidation price, 30-day net profit, -40% to +50% price shock table, and build the execution steps.";
-    const intent1 = classifyPromptIntent(prompt1, undefined, {
+    const hybridIr = validateStrategyIR({
+      mode: "strategy",
       locale: "en",
-      priceBySymbol: { SOL: 61.9 },
-    });
-    const chain = buildComposableDeFiChainSpec({
-      intentCtx: intent1,
-      pool: SOL_POOL,
-      isVi: false,
-    });
-    expect(chain).not.toBeNull();
-    const math1 = verifyGenUiSpecMath(chain!.spec, SOL_POOL);
+      capital: { amount: 50, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "stake_jito", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: 7.5, funding: { source: "wallet", weightPct: 60 } },
+        { id: "borrow_kamino", kind: "borrow", protocol: "kamino", collateralLegId: "stake_jito", borrowAsset: "USDC", ltvPct: 35, borrowAprPct: 8.5 },
+        { id: "lp_ray", kind: "clmm-lp", dex: "raydium", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 12, upperPct: 12, funding: { source: "wallet", weightPct: 40 } },
+      ],
+    }).ir!;
+    const chain = compileStrategyIR(hybridIr, evidence);
+    const math1 = verifyGenUiSpecMath(chain.spec, SOL_POOL);
     expect(math1.verified, math1.issues.join("; ")).toBe(true);
-    const sem1 = verifySpecSemanticFidelity(intent1, chain!.spec, SOL_POOL);
-    expect(sem1.status, sem1.issues.join("; ")).toBe("exact");
 
-    const eval1 = evaluateGenUiApp(chain!.spec, undefined, buildGenUiMarketContext(SOL_POOL));
-    expect(eval1.computed.stakedSolQty).toBeCloseTo(30, 1);
-    expect(eval1.computed.directSolQty).toBeCloseTo(20, 1);
-    expect(eval1.computed.borrowUsd).toBeCloseTo(30 * 61.9 * 0.35, 1);
+    const eval1 = evaluateGenUiApp(chain.spec, undefined, buildGenUiMarketContext(SOL_POOL));
+    expect(eval1.computed.bud_stake_jito).toBeCloseTo(30 * 61.9, 1);
+    expect(eval1.computed.bud_lp_ray).toBeCloseTo(20 * 61.9, 1);
+    expect(eval1.computed.borrow_kamino_debt0).toBeCloseTo(30 * 61.9 * 0.35, 1);
 
     // 0ms local patch for "thêm dòng sốc -55%"
-    const clmmSpec = buildClmmLpVsHodlSpec({
-      pool: SOL_POOL,
-      capitalUsd: 5000,
-      rangePct: 15,
+    const clmmIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 5000, denomination: "usd", symbol: "USDC" },
       horizonDays: 30,
-      isVi: true,
-    });
+      shockRange: { minPct: -30, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "lp_sol", kind: "clmm-lp", dex: "raydium", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } },
+      ],
+    }).ir!;
+    const clmmSpec = compileStrategyIR(clmmIr, evidence).spec;
     const tableIdx = clmmSpec.widgets.findIndex((w) => w.type === "scenario-table");
     const target: PinnedGenUiTarget = {
       id: `widget:${tableIdx}`,

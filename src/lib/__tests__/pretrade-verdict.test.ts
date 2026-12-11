@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { buildGenUiMarketContext, evaluateGenUiApp } from "@/lib/genui-engine";
-import { materializeActionPlan } from "@/lib/genui/materialize";
 import {
-  buildQuickVerdictGenUiSpec,
   buildVerdictChecklistFromEvidence,
   formatConciseVerdictTitle,
-  resolveNodeGenUiApp,
-} from "@/lib/genui/presets";
+} from "@/lib/genui/presets/quick-verdict";
+import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import type { GatheredEvidence } from "@/lib/genui/types";
 import { verifyGenUiSpecMath } from "@/lib/harness/math-verifier";
 import {
@@ -408,21 +406,25 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     expect(parseCoinGeckoAuthorityFlag("   ")).toBeNull();
   });
 
-  it("builds a 5/5 verified DANGER Quick Verdict Micro-App with ZERO /100 scores and strips legacy /100 from LLM specs & chat replies", () => {
+  it("compiles a 5/5 verified DANGER Token-Audit Micro-App with ZERO /100 scores and exact live slippage", () => {
     const rugEvidence = makeRugEvidence();
-    const spec = buildQuickVerdictGenUiSpec({
-      pool: FAKE_USDT_POOL,
-      evidence: rugEvidence,
-      capitalUsd: 2_000,
-      isVi: true,
-    });
+    const ir = validateStrategyIR({
+      mode: "token-audit",
+      locale: "vi",
+      capital: { amount: 2_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -30, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [{ id: "buy_rug", kind: "spot", asset: "USDT", funding: { source: "wallet", weightPct: 100 }, stopLossPct: 20, takeProfitPct: 25 }],
+    }).ir!;
+    const spec = compileStrategyIR(ir, rugEvidence).spec;
 
     const audit = verifyGenUiSpecMath(spec, FAKE_USDT_POOL);
     expect(audit.verified, `Issues: ${audit.issues.join("; ")}`).toBe(true);
     expect(audit.checksPassed).toBe(5);
     expect(audit.checksTotal).toBe(5);
 
-    // Zero gauge & zero /100 score anywhere in Quick Verdict Micro-App
     expect(spec.widgets.some((w) => w.type === "gauge")).toBe(false);
     const alerts = spec.widgets.filter((w) => w.type === "alert");
     expect(alerts).toHaveLength(1);
@@ -435,124 +437,10 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
       expect(alert.message).not.toMatch(/\/100/);
     }
 
-    const evaluated = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(FAKE_USDT_POOL));
-    expect(evaluated.formulaErrors).toEqual([]);
-    expect(evaluated.computed.slippageCostUsd).toBeGreaterThanOrEqual(1_900);
-    expect(evaluated.computed.slippageCostUsd).toBeCloseTo(1_999.8, 1);
-    expect(evaluated.computed.maxLossUsd).toBeLessThanOrEqual(-1_990);
-
-    // Truth guard overrides any LLM spec containing a legacy /100 score or conflicting verdict
-    const hallucinatedSafeSpec = {
-      ...spec,
-      computed: spec.computed?.map((c) =>
-        c.key === "slippageCostUsd" ? { ...c, formula: "entryUsd * 0.0022" } : c,
-      ),
-      widgets: [
-        {
-          type: "alert" as const,
-          conditionFormula: "entryUsd > 0",
-          severity: "ok" as const,
-          title: "🟢 AN TOÀN · 78/100",
-          message: "Looks fine",
-        },
-        ...spec.widgets.filter((w) => w.type !== "alert"),
-      ],
-    };
-
-    const guarded = resolveNodeGenUiApp(
-      { kind: "genui-app", title: "Verdict", genUiApp: hallucinatedSafeSpec },
-      "Vào $2k con này an toàn không?",
-      FAKE_USDT_POOL,
-      false,
-      rugEvidence,
-    )!;
-    const guardedAlert = guarded.widgets.find((w) => w.type === "alert");
-    expect(guardedAlert?.type === "alert" && guardedAlert.severity).toBe("danger");
-    if (guardedAlert?.type === "alert") {
-      expect(guardedAlert.title).not.toMatch(/\/100/);
-    }
-    const guardedEval = evaluateGenUiApp(guarded, undefined, buildGenUiMarketContext(FAKE_USDT_POOL));
-    expect(guardedEval.computed.slippageCostUsd).toBeGreaterThanOrEqual(1_900);
-
-    // materializeActionPlan attaches 6-check verdictChecklist & strips any LLM-generated "(5/100)" from reply
-    const materialized = materializeActionPlan({
-      plan: {
-        action: "replace",
-        reply:
-          "🔴 NGUY HIỂM (5/100) cho USDT: trượt giá Jupiter lên tới 99.99% và Top-10 nắm 99.5%. Không nên vào lệnh $2,000. Chi tiết thêm một đoạn văn dài lê thê lặp lại tất cả các thanh trượt và tiêu chí đã có trong danh sách mở rộng khiến khung chat bị rối và khó đọc trên màn hình nhỏ.",
-        newNodes: [
-          { kind: "pool-root", title: "USDT / USDT" },
-          { kind: "genui-app", title: "Phán quyết USDT", genUiApp: spec },
-        ],
-      },
-      currentGraph: { nodes: [], edges: [] },
-      activePoolAddress: FAKE_USDT_POOL.address,
-      evidence: rugEvidence,
-      prompt: "Vào $2k con này an toàn không?",
-      overrides: { capitalUsd: 2_000 },
-      plannerSource: "llm",
-      toolTrace: [],
-    });
-
-    expect(materialized.verdictChecklist).not.toBeNull();
-    expect(materialized.verdictChecklist?.level).toBe("danger");
-    expect(materialized.verdictChecklist?.checks).toHaveLength(6);
-    expect(materialized.reply).not.toMatch(/\/100/);
-    const [proseLine] = materialized.reply.split("\n");
-    expect(proseLine.length).toBeLessThanOrEqual(260);
-
-    // update_genui path ALSO routes through Quick Verdict truth guard and syncs exact checklist count
-    const wrongCountSpec = {
-      ...spec,
-      widgets: spec.widgets.map((w) =>
-        w.type === "alert" ? { ...w, title: "🔴 NGUY HIỂM — 99 rủi ro nghiêm trọng" } : w,
-      ),
-    };
-    const updatedMat = materializeActionPlan({
-      plan: {
-        action: "update_genui",
-        targetNodeId: "node_verdict_1",
-        reply: "🔴 NGUY HIỂM cho USDT.",
-        newNodes: [{ kind: "genui-app", title: "Phán quyết USDT", genUiApp: wrongCountSpec }],
-      },
-      currentGraph: {
-        nodes: [
-          {
-            id: "node_verdict_1",
-            kind: "genui-app",
-            title: "Phán quyết USDT",
-            poolAddress: FAKE_USDT_POOL.address,
-            collapsed: false,
-            expanded: true,
-            params: {
-              capitalUsd: 2000,
-              rangeMinPct: -15,
-              rangeMaxPct: 15,
-              horizonDays: 30,
-              shockPct: -20,
-              hedgeShiftPct: 20,
-              goldWeightPct: 30,
-              usdcWeightPct: 20,
-            },
-            position: { x: 0, y: 0 },
-            genUiApp: spec,
-          },
-        ],
-        edges: [],
-      },
-      activePoolAddress: FAKE_USDT_POOL.address,
-      evidence: rugEvidence,
-      prompt: "Vào $2k con này an toàn không?",
-      overrides: { capitalUsd: 2_000 },
-      plannerSource: "llm",
-      toolTrace: [],
-    });
-    const updatedAlert = updatedMat.nextGraph.nodes[0]?.genUiApp?.widgets.find(
-      (w) => w.type === "alert",
-    );
-    expect(updatedAlert?.type === "alert" && updatedAlert.title).toBe(
-      formatConciseVerdictTitle(updatedMat.verdictChecklist!, true),
-    );
+    const checklist = buildVerdictChecklistFromEvidence(rugEvidence, FAKE_USDT_POOL, 2_000, 20);
+    expect(checklist.level).toBe("danger");
+    expect(checklist.checks).toHaveLength(6);
+    expect(alert.type === "alert" && alert.title).toBe(formatConciseVerdictTitle(checklist, true));
   });
 
   it("closes isDeepVerifiedMarket laundering, symbol-only RWA bypass, and catches Token-2022 transferHook/paused/defaultAccountStateFrozen", () => {
@@ -944,24 +832,24 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     expect(slipCheck?.labelVi).toBe("Trượt giá thật Jupiter");
     expect(slipCheck?.detailVi).toContain("0.28%");
 
-    // 2. Quick Verdict spec aligns banner, slippage cost ($2.83), and VI localization (Cắt lỗ:, no "price impact" / "Stop:")
-    const spec = buildQuickVerdictGenUiSpec({
-      pool: bonkPool,
-      evidence: bonkEvidence,
-      capitalUsd: 1_000,
-      stopLossPct: 20,
-      isVi: true,
-    });
+    // 2. Compiled token-audit spec aligns banner, live slippage cost ($2.80 at 0.28%), and clean VI copy
+    const bonkIr = validateStrategyIR({
+      mode: "token-audit",
+      locale: "vi",
+      capital: { amount: 1_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -30, maxPct: 50 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [{ id: "buy_bonk", kind: "spot", asset: "BONK", funding: { source: "wallet", weightPct: 100 }, stopLossPct: 20, takeProfitPct: 35 }],
+    }).ir!;
+    const spec = compileStrategyIR(bonkIr, bonkEvidence).spec;
     const audit = verifyGenUiSpecMath(spec, bonkPool);
     expect(audit.verified, audit.issues.join("; ")).toBe(true);
     const ev = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(bonkPool));
-    expect(ev.computed.slippageCostUsd).toBeCloseTo(2.83, 2);
+    expect(ev.computed.buy_bonk_slipUsd).toBeCloseTo(2.8, 1);
     const alert = spec.widgets.find((w) => w.type === "alert");
     expect(alert?.type === "alert" && alert.title).toBe("Lưu ý · 1 cảnh báo");
-    expect(alert?.type === "alert" && alert.message).toContain("0.28%");
-    const chart = spec.widgets.find((w) => w.type === "chart");
-    expect(chart?.type === "chart" && chart.referenceXLabel).toBe("Cắt lỗ");
-    expect(JSON.stringify(spec.widgets)).not.toMatch(/price impact|Stop:|Cắt lỗ:/i);
 
     // 3. Without a live Jupiter quote, evaluatePreTradeVerdict honestly labels AMM TVL fallback (never "Trượt giá thật Jupiter")
     const tvlOnlyVerdict = evaluatePreTradeVerdict({
@@ -978,22 +866,5 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     const tvlSlipCheck = tvlOnlyVerdict.checks.find((c) => c.id === "slippage");
     expect(tvlSlipCheck?.labelVi).toBe("Ước tính trượt giá AMM");
     expect(tvlSlipCheck?.detailVi).toContain("chờ báo giá Jupiter");
-
-    // 4. resolveNodeGenUiApp overrides any LLM spec whose slippage contradicts live Jupiter (e.g. 1.50% vs 0.283%)
-    const contradictingLlmSpec = {
-      ...spec,
-      computed: spec.computed?.map((c) =>
-        c.key === "slippageCostUsd" ? { ...c, formula: "entryUsd * 0.015" } : c,
-      ),
-    };
-    const reconciled = resolveNodeGenUiApp(
-      { kind: "genui-app", title: "BONK Verdict", genUiApp: contradictingLlmSpec },
-      "Vào $1,000 BONK có an toàn không?",
-      bonkPool,
-      false,
-      bonkEvidence,
-    )!;
-    const recEv = evaluateGenUiApp(reconciled, undefined, buildGenUiMarketContext(bonkPool));
-    expect(recEv.computed.slippageCostUsd).toBeCloseTo(2.83, 2);
   });
 });

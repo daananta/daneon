@@ -33,7 +33,14 @@ import {
   type SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
 import { runWalletSurgeryAudit } from "@/lib/solana-wallet-surgery";
-import { clamp, isRwaTokenSymbol } from "./intent";
+import { clampNum as clamp } from "@/lib/strategy-ir/formula-helpers";
+import { isGoldRwaAsset } from "@/lib/strategy-ir/assets";
+
+function isRwaTokenSymbol(sym?: string | null): boolean {
+  if (!sym) return false;
+  const upper = sym.trim().toUpperCase();
+  return isGoldRwaAsset(upper) || ["NVDAX", "AAPLX", "TSLAX", "SPYX", "GOOGLX", "ONDO", "USDY"].includes(upper);
+}
 import type {
   GatheredEvidence,
   MultiPoolScanCandidate,
@@ -1192,7 +1199,7 @@ export class AgentToolRunner {
       return { ...failed, normalizedSpec: null };
     }
 
-    const audit = verifyGenUiSpecMath(normalized, this.evidence.primaryPool, repaired);
+    const audit = verifyGenUiSpecMath(normalized, this.evidence.primaryPool);
     const summary = audit.verified
       ? `✓ Verified ${audit.checksPassed}/${audit.checksTotal} checks · ${audit.boundaryPointsTested} boundary sweeps · 0 NaN`
       : `${audit.checksPassed}/${audit.checksTotal} checks · ${audit.issues.length} issue(s): ${audit.issues[0] ?? "check failed"}`;

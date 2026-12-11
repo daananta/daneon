@@ -15,11 +15,10 @@ import {
 } from "@/lib/genui-engine";
 import { evaluateHistoricalBacktest } from "@/lib/genui/historical-backtest";
 import {
-  buildClmmLpVsHodlSpec,
-  buildMultiPoolLossBudgetSpec,
   buildWalletPortfolioStressSpec,
   buildWalletSurgerySpec,
-} from "@/lib/genui/presets";
+} from "@/lib/genui/presets/wallet-surgery";
+import { compileStrategyIR, validateStrategyIR } from "@/lib/strategy-ir";
 import type { MultiPoolScanEvidence } from "@/lib/genui/types";
 import {
   computeClmmBaseWeight,
@@ -92,25 +91,33 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
     expect(w15).toBeLessThan(0.5);
     expect(w30).toBeLessThan(w15);
 
-    const spec = buildClmmLpVsHodlSpec({
-      pool: MOCK_SOL_POOL,
-      capitalUsd: 7_500,
-      rangePct: 30,
+    const lpIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 7_500, denomination: "usd", symbol: "USDC" },
       horizonDays: 90,
-      isVi: true,
-    });
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [{ id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 30, upperPct: 30, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const spec = compileStrategyIR(lpIr, {
+      pools: [MOCK_SOL_POOL],
+      primaryPool: MOCK_SOL_POOL,
+      risk: null,
+      jupiter: null,
+      volatility: null,
+    }).spec;
     const ev = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(MOCK_SOL_POOL));
     expect(ev.formulaErrors).toEqual([]);
-    expect(ev.computed.baseEntryUsd + ev.computed.quoteEntryUsd).toBeCloseTo(7_500, 1);
-    expect(ev.computed.baseEntryUsd).toBeCloseTo(7_500 * w30, 1);
+    expect(ev.computed.lp_sol_prepUsd + ev.computed.lp_sol_quoteUsd).toBeCloseTo(7_500, 1);
+    expect(ev.computed.lp_sol_prepUsd).toBeCloseTo(7_500 * w30, 1);
 
-    // Breakdown must strictly represent 100% principal split (NOT mixing projected fees/PnL!)
     const breakdown = ev.widgets.find((w) => w.type === "breakdown");
     expect(breakdown?.type).toBe("breakdown");
     if (breakdown?.type === "breakdown") {
       expect(breakdown.items).toHaveLength(2);
-      const sum = breakdown.items.reduce((acc, it) => acc + it.value, 0);
-      expect(sum).toBeCloseTo(7_500, 1);
+      expect(breakdown.items[0].value).toBeCloseTo(7_500, 1);
     }
 
     // Pipeline USDC requirement: $7,500 before Step 2, drops to exact quote leg after Step 2 completes!
@@ -697,12 +704,26 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
       goldCandles90d: [],
       ohlcvSource: "coingecko-pro",
     };
-    const budgetSpec = buildMultiPoolLossBudgetSpec({
-      scan,
-      capitalUsd: 10_000,
+    const budgetIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 90,
+      shockRange: { minPct: -30, maxPct: 30 },
       maxLossUsd: 500,
-      isVi: true,
-    });
+      crashShockPct: -30,
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [],
+    }).ir!;
+    const budgetSpec = compileStrategyIR(budgetIr, {
+      pools: [MOCK_SOL_POOL],
+      primaryPool: MOCK_SOL_POOL,
+      risk: null,
+      jupiter: null,
+      volatility: null,
+      multiPoolScan: scan,
+    }).spec;
     const evBudget = evaluateGenUiApp(
       budgetSpec,
       { capitalUsd: 10_000, maxLossBudgetUsd: 500, horizonDays: 90 },
