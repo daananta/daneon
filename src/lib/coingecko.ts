@@ -245,8 +245,11 @@ function normalizePools(payload: {
     const cleanedPair = rawName.replace(/\s+\d+(\.\d+)?%$/, "").trim();
     const pairParts = cleanedPair.split("/").map((s) => s.trim());
 
-    const baseSymbol = baseMeta?.attributes?.symbol || pairParts[0] || "TOKEN";
-    const quoteSymbol = quoteMeta?.attributes?.symbol || pairParts[1] || "SOL";
+    const rawBaseSym = baseMeta?.attributes?.symbol || pairParts[0] || "TOKEN";
+    const rawQuoteSym = quoteMeta?.attributes?.symbol || pairParts[1] || "SOL";
+    // Normalize leading cashtag `$` returned by CoinGecko for memecoins (e.g. `$WIF` -> `WIF`)
+    const baseSymbol = rawBaseSym.trim().replace(/^\$+/, "") || rawBaseSym.trim() || "TOKEN";
+    const quoteSymbol = rawQuoteSym.trim().replace(/^\$+/, "") || rawQuoteSym.trim() || "SOL";
     const baseMint =
       baseMeta?.attributes?.address || baseTokenId.replace(/^solana_/, "") || SOL_MINT;
     const quoteMint =
@@ -510,13 +513,17 @@ export async function fetchSolanaPools(
 ): Promise<{
   pools: SolanaPool[];
   source: DataSource;
+  stale?: boolean;
+  error?: string;
 }> {
   const cleanQuery = (query || "").trim();
   const cacheKey = `${preset}::${(cleanQuery || "__default__").toLowerCase()}`;
   const cached = poolCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    return { pools: cached.data, source: cached.source };
+    return { pools: cached.data, source: cached.source, stale: false };
   }
+
+  let lastError: string | undefined;
 
   try {
     let pools: SolanaPool[] = [];
@@ -637,103 +644,149 @@ export async function fetchSolanaPools(
         expiresAt: Date.now() + POOLS_TTL_MS,
         source,
       });
-      return { pools, source };
+      return { pools, source, stale: false };
     }
 
     // Explicit search queries with 0 matches must return an authentic empty result,
-    // NEVER unrelated stale fallback mock pools!
+    // NEVER unrelated cached or synthetic pools!
     if (cleanQuery.length >= 2) {
-      return { pools: [], source };
+      return { pools: [], source, stale: false };
     }
-  } catch {
+  } catch (err) {
+    lastError =
+      err instanceof Error && err.message
+        ? err.message
+        : "CoinGecko / GeckoTerminal upstream unavailable";
     if (cleanQuery.length >= 2) {
-      return { pools: [], source: "fallback" };
+      if (cached && cached.data.length > 0) {
+        return {
+          pools: cached.data,
+          source: cached.source,
+          stale: true,
+          error: lastError,
+        };
+      }
+      return { pools: [], source: "fallback", stale: false, error: lastError };
     }
-    // Fall through to resilient snapshot if upstream API is momentarily unreachable on preset browse
   }
 
-  return { pools: FALLBACK_SOLANA_POOLS, source: "fallback" };
+  // Zero-mock policy: return ONLY the latest real cached snapshot (stale-while-revalidate),
+  // or an honest empty array with error status when cache is empty. NEVER return static fake prices.
+  if (cached && cached.data.length > 0) {
+    return {
+      pools: cached.data,
+      source: cached.source,
+      stale: true,
+      error: lastError ?? "CoinGecko / GeckoTerminal upstream unavailable",
+    };
+  }
+
+  return {
+    pools: [],
+    source: "fallback",
+    stale: false,
+    error: lastError ?? "CoinGecko / GeckoTerminal upstream unavailable",
+  };
+}
+
+function parseRawOhlcvList(
+  list: number[][],
+  includeHourLabel = false
+): OhlcvCandle[] {
+  return [...list]
+    .reverse()
+    .map((row) => {
+      const [ts, open, high, low, close, volume] = row;
+      const d = new Date(ts * 1000);
+      const dateLabel = includeHourLabel
+        ? `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${String(d.getUTCHours()).padStart(2, "0")}h`
+        : d.toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+          });
+      return {
+        timestamp: ts,
+        dateLabel,
+        open: Number(open),
+        high: Number(high),
+        low: Number(low),
+        close: Number(close),
+        volume: Number(volume || 0),
+      };
+    })
+    .filter((c) => Number.isFinite(c.close) && c.close > 0);
 }
 
 export async function fetchPoolOhlcv90d(
   poolAddress: string,
-  fallbackSpotPrice = 150
+  _fallbackSpotPrice?: number
 ): Promise<{
   candles: OhlcvCandle[];
   source: DataSource;
+  stale?: boolean;
+  timeframe?: "day" | "hour";
 }> {
+  void _fallbackSpotPrice;
   const cached = ohlcvCache.get(poolAddress);
   if (cached && cached.expiresAt > Date.now()) {
-    return { candles: cached.data, source: cached.source };
+    return { candles: cached.data, source: cached.source, stale: false };
   }
 
+  const encodedPool = encodeURIComponent(poolAddress);
+
+  // 1. Primary: real 90-day daily candles from CoinGecko Pro / GeckoTerminal
   try {
-    const path = `/networks/solana/pools/${encodeURIComponent(poolAddress)}/ohlcv/day?aggregate=1&limit=90&currency=usd`;
-    const { json, source } = await fetchJsonWithFallback(path);
+    const dayPath = `/networks/solana/pools/${encodedPool}/ohlcv/day?aggregate=1&limit=90&currency=usd`;
+    const { json, source } = await fetchJsonWithFallback(dayPath);
     const list: number[][] =
       (json as { data?: { attributes?: { ohlcv_list?: number[][] } } })?.data?.attributes
         ?.ohlcv_list || [];
 
     if (list.length >= 3) {
-      const candles: OhlcvCandle[] = [...list]
-        .reverse()
-        .map((row) => {
-          const [ts, open, high, low, close, volume] = row;
-          const d = new Date(ts * 1000);
-          const dateLabel = d.toLocaleDateString("en-US", {
-            month: "short",
-            day: "numeric",
-          });
-          return {
-            timestamp: ts,
-            dateLabel,
-            open: Number(open),
-            high: Number(high),
-            low: Number(low),
-            close: Number(close),
-            volume: Number(volume || 0),
-          };
-        })
-        .filter((c) => Number.isFinite(c.close) && c.close > 0);
-
+      const candles = parseRawOhlcvList(list, false);
       if (candles.length >= 3) {
         setBoundedMap(ohlcvCache, poolAddress, {
           data: candles,
           expiresAt: Date.now() + OHLCV_TTL_MS,
           source,
         });
-        return { candles, source };
+        return { candles, source, stale: false, timeframe: "day" };
       }
     }
   } catch {
-    // Fallback synthetic series anchored to spot price if pool has <3 days history
+    // Proceed to 4h real candle lookup for newer long-tail pools
   }
 
-  const now = Math.floor(Date.now() / 1000);
-  const candles: OhlcvCandle[] = [];
-  let price = fallbackSpotPrice * 0.88;
-  for (let i = 89; i >= 0; i--) {
-    const ts = now - i * 86_400;
-    const wave = Math.sin(i * 0.25) * 0.045 + Math.cos(i * 0.11) * 0.025;
-    const drift = (89 - i) * 0.0014;
-    const open = price;
-    const close = i === 0 ? fallbackSpotPrice : fallbackSpotPrice * (0.88 + drift + wave);
-    const high = Math.max(open, close) * 1.028;
-    const low = Math.min(open, close) * 0.972;
-    price = close;
-    const d = new Date(ts * 1000);
-    candles.push({
-      timestamp: ts,
-      dateLabel: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-      open: Number(open.toPrecision(5)),
-      high: Number(high.toPrecision(5)),
-      low: Number(low.toPrecision(5)),
-      close: Number(close.toPrecision(5)),
-      volume: 1_200_000,
-    });
+  // 2. Real hourly (4h) candles fallback for newly launched long-tail pools with <3 daily candles
+  try {
+    const hourPath = `/networks/solana/pools/${encodedPool}/ohlcv/hour?aggregate=4&limit=90&currency=usd`;
+    const { json, source } = await fetchJsonWithFallback(hourPath);
+    const list: number[][] =
+      (json as { data?: { attributes?: { ohlcv_list?: number[][] } } })?.data?.attributes
+        ?.ohlcv_list || [];
+
+    if (list.length >= 3) {
+      const candles = parseRawOhlcvList(list, true);
+      if (candles.length >= 3) {
+        setBoundedMap(ohlcvCache, poolAddress, {
+          data: candles,
+          expiresAt: Date.now() + OHLCV_TTL_MS,
+          source,
+        });
+        return { candles, source, stale: false, timeframe: "hour" };
+      }
+    }
+  } catch {
+    // Proceed to stale real cache or honest empty array
   }
 
-  return { candles, source: "fallback" };
+  // 3. Zero-mock policy: return ONLY stale real cached candles if available,
+  // NEVER synthesize fake sine-wave candles.
+  if (cached && cached.data.length >= 3) {
+    return { candles: cached.data, source: cached.source, stale: true };
+  }
+
+  return { candles: [], source: "fallback", stale: false };
 }
 
 // Keep alias for backwards compatibility
@@ -972,111 +1025,8 @@ export async function fetchTokenSafetyAndTrades(
   return intel;
 }
 
-const FALLBACK_SOLANA_POOLS: SolanaPool[] = [
-  {
-    address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
-    name: "SOL / USDC",
-    baseSymbol: "SOL",
-    quoteSymbol: "USDC",
-    baseMint: SOL_MINT,
-    quoteMint: USDC_MINT,
-    dexId: "orca",
-    dexName: "Orca",
-    priceUsd: 184.5,
-    priceChange24h: 3.4,
-    volume24hUsd: 89_400_000,
-    reserveUsd: 42_100_000,
-    fdvUsd: 88_000_000_000,
-    buys24h: 18420,
-    sells24h: 17110,
-    poolCreatedAt: "2023-03-10T00:00:00Z",
-    feeTierBps: 4,
-    estimatedBaseApr: 31.0,
-    healthScore: 98,
-    healthLabel: "Strong",
-    isSolPaired: false,
-    geckoTerminalUrl:
-      "https://www.geckoterminal.com/solana/pools/Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
-    jupiterSwapUrl: `https://jup.ag/swap/USDC-${SOL_MINT}`,
-  },
-  {
-    address: "58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2",
-    name: "SOL / USDC",
-    baseSymbol: "SOL",
-    quoteSymbol: "USDC",
-    baseMint: SOL_MINT,
-    quoteMint: USDC_MINT,
-    dexId: "raydium",
-    dexName: "Raydium",
-    priceUsd: 184.45,
-    priceChange24h: 3.3,
-    volume24hUsd: 54_200_000,
-    reserveUsd: 26_500_000,
-    fdvUsd: 88_000_000_000,
-    buys24h: 12100,
-    sells24h: 11850,
-    poolCreatedAt: "2022-01-15T00:00:00Z",
-    feeTierBps: 25,
-    estimatedBaseApr: 186.6,
-    healthScore: 96,
-    healthLabel: "Strong",
-    isSolPaired: false,
-    geckoTerminalUrl:
-      "https://www.geckoterminal.com/solana/pools/58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2",
-    jupiterSwapUrl: `https://jup.ag/swap/USDC-${SOL_MINT}`,
-  },
-  {
-    address: "2QdhepnKRTLjjSqPL1PtKNwqrUkoLee5Gqs8bvZhRdMv",
-    name: "JUP / SOL",
-    baseSymbol: "JUP",
-    quoteSymbol: "SOL",
-    baseMint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
-    quoteMint: SOL_MINT,
-    dexId: "meteora",
-    dexName: "Meteora",
-    priceUsd: 1.12,
-    priceChange24h: 5.8,
-    volume24hUsd: 14_800_000,
-    reserveUsd: 6_200_000,
-    fdvUsd: 11_200_000_000,
-    buys24h: 6420,
-    sells24h: 5890,
-    poolCreatedAt: "2024-02-01T00:00:00Z",
-    feeTierBps: 20,
-    estimatedBaseApr: 174.2,
-    healthScore: 89,
-    healthLabel: "Strong",
-    isSolPaired: true,
-    geckoTerminalUrl:
-      "https://www.geckoterminal.com/solana/pools/2QdhepnKRTLjjSqPL1PtKNwqrUkoLee5Gqs8bvZhRdMv",
-    jupiterSwapUrl:
-      "https://jup.ag/swap/USDC-JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
-  },
-  {
-    address: "EP2ib6dYdEeqD8MfE2ezHCxX3kP3K2eLKkirfPm5eyMx",
-    name: "WIF / SOL",
-    baseSymbol: "WIF",
-    quoteSymbol: "SOL",
-    baseMint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
-    quoteMint: SOL_MINT,
-    dexId: "raydium",
-    dexName: "Raydium",
-    priceUsd: 2.38,
-    priceChange24h: -4.2,
-    volume24hUsd: 22_500_000,
-    reserveUsd: 8_900_000,
-    fdvUsd: 2_380_000_000,
-    buys24h: 9810,
-    sells24h: 10240,
-    poolCreatedAt: "2023-12-01T00:00:00Z",
-    feeTierBps: 25,
-    estimatedBaseApr: 230.6,
-    healthScore: 85,
-    healthLabel: "Strong",
-    isSolPaired: true,
-    geckoTerminalUrl:
-      "https://www.geckoterminal.com/solana/pools/EP2ib6dYdEeqD8MfE2ezHCxX3kP3K2eLKkirfPm5eyMx",
-    jupiterSwapUrl:
-      "https://jup.ag/swap/USDC-EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
-  },
-];
+export function clearCoinGeckoCachesForTest(): void {
+  poolCache.clear();
+  ohlcvCache.clear();
+  tokenIntelCache.clear();
+}

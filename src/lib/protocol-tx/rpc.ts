@@ -8,6 +8,7 @@ import { getCoinGeckoApiConfig } from "@/lib/coingecko";
 import {
   extractInvokedProgramIdsFromLogs,
   extractInvokedProgramsFromLogs,
+  isPublicDryRunBalanceShortageError,
   MAX_SIMULATION_LOG_LINES,
   resolveSolanaRpcCandidates,
   sanitizeRpcEndpointLabel,
@@ -309,17 +310,21 @@ export function isExpectedPublicDryRunBalanceError(params: {
   }
 
   if (
-    /InsufficientFunds|insufficient\s+(funds|lamports)|AccountNotFound|AccountNotInitialized|0x1\b|Custom:\s*(?:1|3012|6024)\b|ObligationEmpty|NoBorrow/i.test(
-      summary
-    )
+    isPublicDryRunBalanceShortageError({
+      rpcErr: params.rpcErr,
+      logs: params.logs,
+      errSummary: params.errSummary,
+    })
   ) {
     return true;
   }
 
+  if (/ObligationEmpty|NoBorrow/i.test(summary)) {
+    return true;
+  }
+
   return params.logs.some((line) =>
-    /insufficient\s+(funds|lamports)|AccountNotInitialized|error:\s*0x1\b|ZeroAmount|NoBorrow|ObligationCollateralEmpty/i.test(
-      line
-    )
+    /ZeroAmount|NoBorrow|ObligationCollateralEmpty/i.test(line)
   );
 }
 

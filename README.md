@@ -1,47 +1,82 @@
 # DaNeon
 
-**Solana Trading Terminal — Live On-Chain Safety, Multi-Protocol DeFi Simulation & Execution**
+**Solana Long-Tail Trading & DeFi Execution Terminal — Live CoinGecko Pro Telemetry, 2D Cashflow DAG & Real 6-Protocol Mainnet Signing**
 
-> Built for **Long Tail: a CoinGecko API Hackathon on Solana** — *Track: Trading & Financial Markets*
+> Built for **Long Tail: A CoinGecko API Hackathon on Solana** — *Track: Trading & Financial Markets*
 
----
+### Submission Links
 
-## Overview
-
-Long-tail Solana trading requires jumping between charts, pool explorers, token-security checkers, Jupiter swap quotes, and spreadsheets for LP or leverage math. **DaNeon** unifies CoinGecko Pro market depth, Solana Mainnet RPC verification, Jupiter routing, and deterministic DeFi simulation inside one bilingual (`EN | VI`, auto-detected on first visit) trading workspace:
-
-1. **Composable Multi-Protocol DeFi Chains (`Simulate → Execute`)**
-   - Models linked Solana workflows end-to-end — e.g., *Stake 100 SOL on Jito (7% APY) → Collateralize jitoSOL on Kamino (40% LTV, 8% APR) → Swap 50% borrowed USDC to SOL on Jupiter → Deposit SOL/USDC CLMM LP on Orca (±15%, 30d)* — computing Kamino liquidation price, health factor, Net ROE, time-in-range, LST depeg stress, and `-30%` to `+40%` price shock matrices.
-   - Every formula runs through a **zero-`eval` recursive-descent AST engine** and **5-stage automated math verifier** (`IL <= 0` via Jensen's Inequality, range monotonicity, exact Uniswap V3 asymmetric token splits), paired with a connected vertical execution pipeline (`Solana RPC`, `Jupiter`, `Orca`, `Raydium`, `Meteora`, `Kamino`, `Jito`).
-   - Deterministic `0`-LLM-token fast-paths cover composable chains, symmetric/asymmetric CLMM LP vs HODL, 90-day OHLCV backtests, and pre-trade token checks — reserving LLM calls strictly for custom multi-branch or bespoke strategies.
-
-2. **6-Check On-Chain Token Guard (No Arbitrary `/100` Scores)**
-   - Inspects SPL and **Token-2022** mints live via multi-RPC fallback (`Mint`/`Freeze` authorities, `PermanentDelegate`, `TransferHook`, `Paused`, Top-10 holder concentration, pool hygiene, and real Jupiter swap price impact).
-   - Distinguishes regulated RWAs (`PAXG`, `NVDAx`) and bridged assets (`cbBTC`, `ZEC`) from rug pulls and homograph impersonators (`ՍЅᎠТ`), backed by a server-side impersonation guard on `/api/jupiter-swap`.
-
-3. **Real 90-Day CoinGecko Pro OHLCV Backtest**
-   - Replays **90 real daily CoinGecko Pro candles** directly in the browser on closed-form V3/Whirlpool math — reporting historical Time in Range, realized 90-day LP fees, real net return, Max Drawdown vs HODL, and interactive range/horizon recalculation.
-
-4. **Decoupled Pro DEX Swap, Paper Account & Live `.sol` Mainnet Portfolio**
-   - **Swap & Wallet Rail**: Separated `Swap | Wallet` tabs with Jupiter multi-hop routing, custom slippage, priority fee, Jito MEV toggle, full-size Mainnet `simulateTransaction` dry-runs (`POST /api/jupiter-simulate`), and on-chain finality polling (`GET /api/solana-confirm`).
-   - **Portfolio & Watch Address**: Track the `$1,000` Paper account or inspect any live Mainnet wallet or `.sol` SNS domain (e.g., `toly.sol`) with full SPL + Token-2022 balance scanning, 1-click defensive rebalance simulation (`PAXG` + `USDC`), and CSV trade export.
-   - **Charting & Intelligence**: `lightweight-charts` candlesticks with historical scrollback (`1s` → `1D`), drawing tools, SMA/EMA/Bollinger/VWAP/RSI-14, multi-token `/compare`, `/whale` spike radar, and live trade tape.
+- **Live Demo URL:** `[TBD — add deployed production URL]`
+- **Demo Video (≤3 min):** `[TBD — add demo video URL]`
+- **Verified Solana Mainnet Solscan TXs:** `[TBD — add Solscan Mainnet TX links]`
 
 ---
 
-## Screenshots
+## What DaNeon Solves
 
-### 1. Main `SOL/USDC` Terminal, Decoupled Swap & Live Trade Tape
-![DaNeon SOL/USDC Terminal and Decoupled Swap](public/screenshots/01-terminal-sol-swap.png)
+Evaluating long-tail Solana tokens, concentrated liquidity (CLMM) ranges, lending health factors, and Token-2022 risks normally requires juggling pool explorers, security checkers, DEX routers, and ad-hoc spreadsheets. **DaNeon** unifies live CoinGecko Pro market depth, Solana Mainnet RPC verification, deterministic zero-`eval` DeFi modeling, and real Mainnet transaction builders in one bilingual (`EN | VI`, defaulting cleanly to `EN`) trading workbench:
 
-### 2. Composable 4-Step DeFi Chain (`Jito → Kamino → Jupiter → Orca ±15%`)
-![DaNeon 4-Step Composable DeFi Chain Simulation](public/screenshots/02-composable-4step-chain.png)
+- **2D Cashflow DAG (Two-Way Synced):** Composable multi-protocol workflows (`Jito → Kamino → Jupiter → Orca / Raydium / Meteora`) render as an interactive Dagre-laid-out 2D SVG directed graph with diamond splits, conditional repay branches, and live `0ms` slider updates across both Stage 1 (Simulation) and Stage 2 (Execution).
+- **Inspect-to-Edit:** DevTools-style hover framing lets traders click any KPI card, chart, slider, or shock table cell to apply instant `0ms` local AST patches (e.g., adding `-40%` / `+80%` shock rows, renaming labels, or adjusting bounds) or surgical pinned AI edits with undo/redo history.
+- **Zero-`eval` AST Math & Hard/Soft Verifier:** Every formula runs through a recursive-descent AST evaluator (`src/lib/genui-engine.ts`) audited by a 5-stage deterministic verifier (`src/lib/harness/math-verifier.ts`) enforcing Jensen's Inequality (`IL <= 0`), range monotonicity, bucketed capital conservation, and strict Hard Errors vs. Soft Warnings with Best-Candidate Selection.
+- **Real 6-Protocol Mainnet TX Execution:** Builds unsigned `VersionedTransaction` payloads across **Jupiter v6**, **Jito Stake Pool**, **Kamino Lend**, **Orca Whirlpool**, **Raydium CLMM**, and **Meteora DLMM**, gated by full-size Mainnet BPF `simulateTransaction` dry-runs and `getSignatureStatuses` finality polling.
+- **Zero Mock / Zero Synthetic Data:** All pool prices, 90-day backtest candles, top holders, and on-chain safety checks come strictly from live CoinGecko Pro / GeckoTerminal APIs and Solana Mainnet RPCs. Upstream failures serve only stale-while-revalidate cached real snapshots or honest empty states—never hardcoded prices or synthetic sine-wave candles.
 
-### 3. Live Mainnet `.sol` Wallet (`toly.sol`) Portfolio & Token-2022 Holdings
-![DaNeon Live Mainnet Portfolio Dashboard](public/screenshots/03-portfolio-mainnet-wallet.png)
+---
 
-### 4. Real 90-Day CoinGecko Pro OHLCV Backtest (`SOL/USDC ±15% vs HODL`)
-![DaNeon 90-Day CoinGecko Pro Backtest](public/screenshots/04-backtest-90d.png)
+## How DaNeon Uses CoinGecko API
+
+All CoinGecko calls execute server-side (`COINGECKO_API_KEY` never reaches the browser) with tier auto-detection (`Analyst Pro` → `Demo` → `Public GeckoTerminal`), bounded TTL caches, and **zero mock or synthetic fallback series**:
+
+| CoinGecko Pro / Onchain Endpoint | Server Route / Module | Purpose in DaNeon |
+| :--- | :--- | :--- |
+| `GET /onchain/pools/megafilter?networks=solana` (fallback `/networks/solana/pools`) | `GET /api/pools`, `src/lib/coingecko.ts` | Live Solana DEX screener ranked active-first with `classifyPoolHygiene` (filters wash-trade, spoofed-TVL, dead-rug, homograph spoofs) |
+| `GET /onchain/search/pools?query=...&network=solana` | `GET /api/pools`, `src/lib/coingecko.ts` | Live search across long-tail Solana tokens and tokenized RWAs (`PAXG`, `NVDAx`) |
+| `GET /onchain/networks/solana/trending_pools` | `GET /api/pools`, `src/lib/coingecko.ts` | Long-tail & trending Solana pool discovery |
+| `GET /onchain/networks/solana/pools/{pool}/ohlcv/day?aggregate=1&limit=90` | `src/lib/coingecko.ts`, `POST /api/quant`, `POST /api/whiteboard-plan` | Real 90-day daily OHLCV candles for closed-form CLMM LP vs. HODL backtesting, volatility (`σ`), and Monte Carlo block-bootstrap |
+| `GET /onchain/networks/solana/pools/{pool}/ohlcv/hour?aggregate=4&limit=90` | `src/lib/coingecko.ts` | Real 4-hour candle fallback for newly launched long-tail pools (`<3` daily bars); returns `[]` + honest UI notice if insufficient real history |
+| `GET /onchain/networks/solana/pools/{pool}/ohlcv/{minute\|hour\|day}` | `GET /api/terminal/candles`, `cross-intel`, `compare` | Multi-timeframe charting (`1m`–`1D`) with `before` scrollback pagination, RSI-14, SMA/EMA, Bollinger, VWAP |
+| `GET /onchain/networks/solana/pools/{pool}` & `/trades` | `GET /api/terminal/pool-full`, `trades-holders`, `tick`, `protocol-simulate` | Live pool depth, real-time trade tape, whale buy/sell share, and anomalous swap flags |
+| `GET /onchain/networks/solana/tokens/{mint}/info` & `/pools` | `GET /api/terminal/pool-full`, `trades-holders`, `POST /api/jupiter-swap` | GeckoTerminal trust score (`gt_score`), honeypot/authority metadata, cross-DEX liquidity discovery |
+| `GET /onchain/networks/solana/tokens/{mint}/top_holders?holders=40` | `GET /api/terminal/trades-holders` | Top-40 holder distribution & whale concentration audit (Solana RPC `getTokenLargestAccounts` fallback) |
+| `GET /onchain/simple/networks/solana/token_price/{mints}` & `/tokens/multi/{mints}` | `src/lib/solana-wallet-rpc.ts` | Batch live USD valuation & metadata for arbitrary SPL + Token-2022 wallet holdings (e.g., `toly.sol`) |
+| `GET /coins/markets?vs_currency=usd&category=...` | `GET /api/terminal/markets`, `compare` | Solana ecosystem, RWA, and long-tail market screener and multi-asset comparison |
+
+---
+
+## How DaNeon Integrates Solana
+
+| Solana Integration | Mainnet Program ID / RPC Method | Route / Module & Capabilities |
+| :--- | :--- | :--- |
+| **Jupiter v6 Aggregator** | `JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4` | Multi-hop Swap API v1 quotes, percentage-slider Buy/Sell ticket (`0%–100%`), custom slippage/priority/Jito MEV tips, server-side impersonation guard (`403`), TOCTOU route drift check, unsigned `VersionedTransaction` (`/api/jupiter-quote`, `/api/jupiter-swap`, `/api/jupiter-simulate`) |
+| **Jito Liquid Staking** | `SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy` | Real `@solana/spl-stake-pool` deposit/withdraw (`SOL ↔ jitoSOL`) transaction builder & BPF simulation (`src/lib/protocol-tx/jito.ts`) |
+| **Kamino Lend** | `KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD` | Real `@kamino-finance/klend-sdk` supply, collateralized borrow, and debt repay transactions (`src/lib/protocol-tx/kamino.ts`) |
+| **Orca Whirlpool CLMM** | `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc` | Real `@orca-so/whirlpools-sdk` concentrated liquidity deposit/withdraw preview & unsigned TX builder (`src/lib/protocol-tx/clmm.ts`) |
+| **Raydium CLMM** | `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK` | Real `@raydium-io/raydium-sdk-v2` concentrated liquidity pool state & deposit TX builder (`src/lib/protocol-tx/clmm.ts`) |
+| **Meteora DLMM** | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` | Real `@meteora-ag/dlmm` dynamic bin liquidity position builder (`src/lib/protocol-tx/clmm.ts`) |
+| **Token-2022 6-Check Guard** | `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb` (`getAccountInfo`, `getTokenLargestAccounts`) | Inspects Mint/Freeze authorities, `PermanentDelegate`, `TransferHook`, `TransferFee`, `Paused`, Top-10 concentration, homograph spoofing, and live Jupiter exit slippage (`GET /api/solana-intel`) |
+| **Full-Size BPF `simulateTransaction`** | Solana Mainnet JSON-RPC `simulateTransaction` | Dry-runs exact serialized `VersionedTransaction` before wallet signing, extracting real invoked CPI program IDs, compute units (`CU`), slot, and logs (`POST /api/jupiter-simulate`, `POST /api/protocol-simulate`, `POST /api/protocol-tx`) |
+| **On-Chain `.sol` SNS Resolution** | `namesLPneVptA9Z5rqUDD9tMTWEJwofgaYwp8cawRkX` (`getAccountInfo` NameRegistry PDA) | Resolves arbitrary `.sol` domains (e.g., `toly.sol`) directly on-chain + scans all SPL & Token-2022 balances (`GET /api/solana-wallet`) |
+| **Mainnet Broadcast & Finality Polling** | `sendRawTransaction`, `getSignatureStatuses` | Broadcasts wallet-signed transactions (`POST /api/solana-send`) and polls Mainnet `processed → confirmed → finalized` status & blockhash expiry (`GET /api/solana-confirm`) |
+
+---
+
+## Screenshots (EN · 1440×900)
+
+### 1. Main `SOL/USDC` Terminal, Live CoinGecko Depth & Percentage-Slider Swap
+![DaNeon SOL/USDC Terminal and Percentage-Slider Swap](public/screenshots/01-terminal-sol-swap.png)
+
+### 2. 2D Cashflow DAG (`Jito → Kamino 40% LTV → Jupiter 50/50 → Orca ±15% LP`) & 0ms Sliders
+![DaNeon 2D Cashflow DAG and 0ms Parameter Rail](public/screenshots/02-2d-cashflow-dag.png)
+
+### 3. Real 90-Day CoinGecko Historical Backtest (`SOL/USDC ±15% CLMM LP vs HODL`)
+![DaNeon 90-Day Real CoinGecko Historical Backtest](public/screenshots/03-backtest-90d.png)
+
+### 4. Inspect-to-Edit (Click Any Block for 0ms AST or Surgical AI Edits)
+![DaNeon Inspect-to-Edit Inline Block Patching](public/screenshots/04-inspect-to-edit.png)
+
+### 5. Mainnet `.sol` Wallet Audit & Defensive Rebalance (`toly.sol` · Token-2022 + `PAXG`/`USDC`)
+![DaNeon Mainnet toly.sol Wallet Audit and Rebalance](public/screenshots/05-portfolio-mainnet-wallet.png)
 
 ---
 
@@ -49,47 +84,26 @@ Long-tail Solana trading requires jumping between charts, pool explorers, token-
 
 ```mermaid
 flowchart LR
-  User["Solana Trader"] --> Shell["Dockview Workspace (Chart · Swap/Wallet · Portfolio · Assistant)"]
-  Shell --> State["Zustand + React Query + 5m Idle-Paused 1s Tick Hub"]
+  User["Solana Trader"] --> Shell["Dockview Workbench (Chart · Swap · Portfolio · 2D DAG · Assistant)"]
+  Shell --> State["Zustand + React Query + Idle-Paused 1s Tick Hub"]
   Shell --> API["Next.js 16 Route Handlers (/api/* · Rate-Limited & Pubkey-Validated)"]
 
-  API --> CG["CoinGecko Analyst Pro / Demo / GeckoTerminal API"]
-  API --> RPC["Multi-RPC Solana Mainnet (Token-2022, SNS .sol, simulateTransaction)"]
-  API --> JUP["Jupiter Swap v1 API (Multi-Hop Quotes & VersionedTransaction)"]
-  API --> Planner["Deterministic Fast-Path + Bounded LLM Planner"]
+  API --> CG["CoinGecko Pro / Onchain & GeckoTerminal API (Zero Mock)"]
+  API --> RPC["Multi-RPC Solana Mainnet (Token-2022, .sol SNS, simulateTransaction)"]
+  API --> TX["6-Protocol TX Builders (Jupiter · Jito · Kamino · Orca · Raydium · Meteora)"]
+  API --> Planner["0-LLM Deterministic Fast-Path + Bounded ReAct Planner"]
 
-  Planner --> Verifier["Zero-eval AST Evaluator + 5-Stage Math & Semantic Verifier"]
-  Verifier --> Sim["Interactive Simulation (Stage 1) -> Connected Execution Pipeline (Stage 2)"]
-  Sim --> Shell
+  Planner --> Verifier["Zero-eval AST Engine + 5-Stage Hard/Soft Math & Semantic Verifier"]
+  Verifier --> Stage1["Stage 1: 0ms Sliders & Inspect-to-Edit"]
+  Stage1 --> Stage2["Stage 2: 2D Cashflow DAG & Mainnet Execution"]
+  Stage2 --> Shell
 ```
 
 ---
 
-## Server API Routes
+## Quick Start & Deployment
 
-All CoinGecko, Jupiter, and Solana RPC calls run server-side with pubkey validation, bounded TTL caches, rate limiting, and clean fallbacks (`COINGECKO_API_KEY` never reaches the browser):
-
-| Route | Purpose |
-| :--- | :--- |
-| `GET /api/health` | Zero-upstream health probe returning `{ ok: true, timestamp }` |
-| `GET /api/pools` | CoinGecko Pro `/onchain/pools/megafilter`, trending & search + `classifyPoolHygiene` |
-| `GET /api/terminal/candles` | Multi-timeframe OHLCV (`1m`–`1d`) with `before` pagination for historical scrollback |
-| `GET /api/terminal/pool-full` | Live DEX telemetry merged with CoinGecko coin overview |
-| `GET /api/terminal/trades-holders` | CoinGecko Pro `/tokens/{mint}/top_holders` (RPC fallback), trades tape & cross-DEX pools |
-| `GET /api/terminal/markets` | Solana ecosystem, RWA & meme screener |
-| `GET /api/terminal/compare` & `cross-intel` | Multi-token RSI-14 comparison (`/compare`) and whale/catalyst radar (`/whale`) |
-| `GET /api/terminal/tick` | Coalesced 1s Jupiter price ticks with honest CoinGecko/GeckoTerminal source attribution |
-| `GET /api/solana-intel` | Multi-RPC `getAccountInfo` (SPL & Token-2022), `getTokenLargestAccounts` & 6-check safety evaluation |
-| `GET /api/solana-wallet` | Live SPL + Token-2022 balances, `.sol` SNS resolution (`toly.sol`) & batch USD valuation (`no-store`) |
-| `GET /api/jupiter-quote` & `POST /api/jupiter-swap` | Multi-hop Jupiter quotes, server-side impersonation guard & unsigned `VersionedTransaction` |
-| `POST /api/jupiter-simulate`, `POST /api/protocol-simulate`, `POST /api/protocol-tx`, `POST /api/solana-send` & `GET /api/solana-confirm` | Full-size Mainnet BPF `simulateTransaction`, real 6-protocol `VersionedTransaction` builders (`Jupiter`, `Jito`, `Kamino`, `Orca`, `Raydium`, `Meteora`), signed TX broadcast & `getSignatureStatuses` finality polling |
-| `POST /api/whiteboard-plan` & `POST /api/quant` | Deterministic + LLM strategy planner (`60s` serverless-safe) & AST math verifier |
-
----
-
-## Quick Start
-
-**Prerequisites:** Node.js `20+` and `pnpm 10+` (`pnpm@10.32.1`).
+**Prerequisites:** Node.js `20+` (or `22`) and `pnpm@10.32.1`.
 
 ```bash
 pnpm install
@@ -97,52 +111,46 @@ cp .env.example .env.local
 pnpm dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) (macOS with custom CA certs can use `pnpm run dev:mac-ca`).
+Open [http://localhost:3000](http://localhost:3000) (on macOS with custom corporate/system CA certs, use `pnpm run dev:mac-ca`).
 
 ### Environment Variables (`.env.example`)
-All keys are optional for local evaluation — DaNeon falls back cleanly to public GeckoTerminal, public Solana Mainnet RPCs, and its built-in `$0` deterministic quant engine.
+
+All keys are optional for local evaluation—DaNeon falls back cleanly to public GeckoTerminal Solana endpoints, public Solana Mainnet RPCs, and its built-in `$0` deterministic quant fast-paths.
 
 ```bash
-# CoinGecko Analyst Pro or Demo (supports tier: auto | pro | demo | public)
-COINGECKO_API_KEY=
-COINGECKO_API_TIER=
-
-# Optional dedicated Solana Mainnet RPC (Helius / QuickNode / Alchemy)
-SOLANA_RPC_URL=
-
-# Optional OpenAI-compatible LLM (DeepSeek / OpenRouter / Gemini / Groq)
-LLM_BASE_URL=
-LLM_API_KEY=
+COINGECKO_API_KEY=          # Optional: CoinGecko Analyst Pro or Demo key
+COINGECKO_API_TIER=         # auto | pro | demo | public
+SOLANA_RPC_URL=             # Optional: dedicated Mainnet RPC (Helius / QuickNode / Alchemy)
+LLM_BASE_URL=               # Optional: OpenAI-compatible LLM endpoint (DeepSeek / OpenRouter / Gemini / Groq)
+LLM_API_KEY=                # Optional: leave blank for $0 deterministic fast-path engine
 LLM_MODEL=
-LLM_THINKING=
+LLM_THINKING=               # Optional: "disabled" for low-latency non-thinking responses
+TRUST_PROXY_PLATFORM=       # Optional for Docker/VPS behind reverse proxy: proxy | cloudflare | vercel | fly | cloudrun
 ```
 
----
+### Production Deployment (Docker / Fly.io / Railway / VPS / Vercel)
 
-## Deployment (Vercel · Docker · Render · Cloud Run)
-
-- **Vercel**: Works out of the box with `pnpm build` (all route `maxDuration` limits are `<= 60s`).
-- **Docker / Render / Cloud Run**: Includes a multi-stage `Dockerfile` (`NEXT_OUTPUT_STANDALONE=1`, non-root user, `HEALTHCHECK` targeting `/api/health`):
+- Multi-stage non-root `Dockerfile` builds a slim Next.js 16 standalone bundle (`NEXT_OUTPUT_STANDALONE=1`), `serverExternalPackages` isolates all 6 Solana protocol SDKs, all serverless routes enforce `maxDuration <= 60s`, and `HEALTHCHECK` probes `GET /api/health`.
 
 ```bash
 docker build -t daneon:latest .
-docker run --rm -p 3000:3000 --env-file .env.local daneon:latest
+docker run --rm -p 3000:3000 --env-file .env.local -e TRUST_PROXY_PLATFORM=proxy daneon:latest
 ```
 
 ---
 
-## Verification & Test Suite
+## Verification & Quality Gates
 
 ```bash
-pnpm exec tsc --noEmit # Strict TypeScript check (0 errors)
-pnpm run lint          # ESLint across full codebase (0 errors, 0 warnings)
-pnpm test              # Vitest: 31 suites, 281/281 deterministic tests
-pnpm run build         # Production Next.js 16 Turbopack build (24/24 routes)
+pnpm exec tsc --noEmit  # Strict TypeScript check (0 errors)
+pnpm run lint           # ESLint across full codebase (0 errors, 0 warnings)
+pnpm test               # Vitest: 33 test files, 329+ deterministic tests
+pnpm run build          # Production Next.js 16 Turbopack build (24/24 routes)
 ```
 
 ---
 
 ## Attribution
 
-- Market data, pools, 90d OHLCV candles, and top holders powered by **[CoinGecko API](https://www.coingecko.com/en/api/)** and **[GeckoTerminal](https://www.geckoterminal.com/)**.
-- Routing and on-chain execution powered by **[Jupiter Swap API v1](https://station.jup.ag/)** and **Solana Mainnet JSON-RPC** across **Orca**, **Raydium**, **Meteora**, **Kamino**, and **Jito**.
+- Live Solana pool discovery, 90-day OHLCV candles, top holders, and multi-token pricing powered by **[CoinGecko API](https://www.coingecko.com/en/api/)** and **[GeckoTerminal](https://www.geckoterminal.com/)**.
+- Swaps, pre-flight BPF simulation, and on-chain execution powered by **[Jupiter Swap API v1](https://station.jup.ag/)** and **Solana Mainnet JSON-RPC** across **Jito**, **Kamino**, **Orca**, **Raydium**, and **Meteora**.

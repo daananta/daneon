@@ -446,7 +446,13 @@ export function mergeStructuredIntentIntoContext(
         ? "bSOL"
         : undefined;
 
+  const locksUnleveraged =
+    ctx.params.explicitNoLeverage === true ||
+    (!ctx.flags.hasLeverageOrBorrow &&
+      ctx.params.protocolSteps.some((s) => s.action === "supply"));
+
   if (
+    !locksUnleveraged &&
     typeof extracted.ltvPct === "number" &&
     nextParams.lending?.ltvPct === undefined
   ) {
@@ -458,6 +464,7 @@ export function mergeStructuredIntentIntoContext(
     nextFlags.hasLeverageOrBorrow = true;
   }
   if (
+    !locksUnleveraged &&
     typeof extracted.borrowAprPct === "number" &&
     nextParams.lending?.borrowAprPct === undefined
   ) {
@@ -524,6 +531,7 @@ export function mergeStructuredIntentIntoContext(
     }
 
     if (
+      !locksUnleveraged &&
       extractedLendingProto &&
       !nextParams.lending?.protocol &&
       (extractedLendingProto === "marginfi" ||
@@ -559,7 +567,7 @@ export function mergeStructuredIntentIntoContext(
   // Upgrade ambiguous "general-analysis" deterministic classification cleanly
   if (ctx.primaryIntent === "general-analysis") {
     const mapped = mapStructuredKindToIntentKind(extracted.strategyKind);
-    if (mapped) {
+    if (mapped && !(locksUnleveraged && mapped === "leveraged-borrow")) {
       nextPrimaryIntent = mapped;
       if (mapped === "unleveraged-clmm-lp") {
         nextFlags.isPureUnleveragedClmmLp = true;

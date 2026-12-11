@@ -682,9 +682,12 @@ export const GenUiAppSpecSchema = z.object({
   executionSteps: z.array(GenUiExecutionStepSpecSchema).max(10).optional(),
   executionEdges: z.array(GenUiExecutionEdgeSpecSchema).max(24).optional(),
   notes: z.string().max(300).optional(),
+  specId: z.string().min(1).max(80).optional(),
   swapTargetSymbol: z.string().min(1).max(20).optional(),
   swapTargetPoolAddress: z.string().min(1).max(80).optional(),
   evaluatedSpotPriceUsd: z.number().finite().positive().optional(),
+  evaluatedSpotSymbol: z.string().min(1).max(20).optional(),
+  evaluatedSpotMint: z.string().min(32).max(48).optional(),
   mathAudit: GenUiMathAuditSchema.optional(),
 });
 export type GenUiAppSpec = z.infer<typeof GenUiAppSpecSchema>;
@@ -1580,6 +1583,11 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     evaluatedSpotPriceUsdRaw !== undefined && evaluatedSpotPriceUsdRaw > 0
       ? evaluatedSpotPriceUsdRaw
       : undefined;
+  const specId = str(raw.specId).slice(0, 80) || undefined;
+  const evaluatedSpotSymbol = str(raw.evaluatedSpotSymbol).slice(0, 20) || undefined;
+  const rawEvalMint = str(raw.evaluatedSpotMint).trim();
+  const evaluatedSpotMint =
+    rawEvalMint.length >= 32 && rawEvalMint.length <= 48 ? rawEvalMint : undefined;
   const parsed = GenUiAppSpecSchema.safeParse({
     version: "1.0",
     badge: str(raw.badge, "Strategy Model").slice(0, 60),
@@ -1590,12 +1598,147 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     ...(executionSteps && executionSteps.length > 0 ? { executionSteps } : {}),
     ...(executionEdges && executionEdges.length > 0 ? { executionEdges } : {}),
     notes: str(raw.notes).slice(0, 300) || undefined,
+    ...(specId ? { specId } : {}),
     swapTargetSymbol: str(raw.swapTargetSymbol).slice(0, 20) || undefined,
     swapTargetPoolAddress: str(raw.swapTargetPoolAddress).slice(0, 80) || undefined,
     ...(evaluatedSpotPriceUsd !== undefined ? { evaluatedSpotPriceUsd } : {}),
+    ...(evaluatedSpotSymbol ? { evaluatedSpotSymbol } : {}),
+    ...(evaluatedSpotMint ? { evaluatedSpotMint } : {}),
     ...(parsedAudit?.success ? { mathAudit: parsedAudit.data } : {}),
   });
   return parsed.success ? parsed.data : null;
+}
+
+function normalizeSpotAssetSymbol(symbol: string | null | undefined): string {
+  const clean = (symbol ?? "").trim().replace(/^\$+/, "").toUpperCase();
+  return clean === "WSOL" ? "SOL" : clean;
+}
+
+/**
+ * Single Source of Truth (SSOT) resolver coupling a GenUI spec's target asset
+ * `(symbol, mint, priceUsd)` with the matching `SolanaPool`.
+ * Prevents Dual-Source-of-Truth bugs such as displaying `SOL $0.1172` when
+ * `activePool` is `SOL/USDC` while the open GenUI tab was evaluated for `WIF`.
+ */
+export function resolveSpecCoupledPool(
+  spec: GenUiAppSpec | null | undefined,
+  fallbackPool: SolanaPool | null,
+  allPools?: ReadonlyArray<SolanaPool>,
+): {
+  pool: SolanaPool | null;
+  symbol: string;
+  mint: string | null;
+  priceUsd: number | null;
+  poolMatchedTarget: boolean;
+} {
+  const evalPrice =
+    typeof spec?.evaluatedSpotPriceUsd === "number" &&
+    Number.isFinite(spec.evaluatedSpotPriceUsd) &&
+    spec.evaluatedSpotPriceUsd > 0
+      ? spec.evaluatedSpotPriceUsd
+      : null;
+  const evalSymbol = spec?.evaluatedSpotSymbol?.trim() || "";
+  const evalMint = spec?.evaluatedSpotMint?.trim() || "";
+  const targetPoolAddr = spec?.swapTargetPoolAddress?.trim() || "";
+  const swapSym = spec?.swapTargetSymbol?.trim() || "";
+  const isStableSwapTarget = /^(?:USDC|USDT|PYUSD|USDY|USDS)$/i.test(swapSym);
+
+  // Explicit evaluatedSpotSymbol/Mint stamped at materialize time is authoritative;
+  // otherwise use non-stable swapTargetSymbol when present.
+  const desiredSymbol = evalSymbol || (!isStableSwapTarget ? swapSym : "");
+  const desiredNorm = normalizeSpotAssetSymbol(desiredSymbol);
+
+  const matchesPool = (candidate: SolanaPool | null | undefined): boolean => {
+    if (!candidate) return false;
+    if (evalMint && candidate.baseMint === evalMint) return true;
+    if (targetPoolAddr && candidate.address === targetPoolAddr) {
+      if (!desiredNorm || normalizeSpotAssetSymbol(candidate.baseSymbol) === desiredNorm) {
+        return true;
+      }
+    }
+    if (desiredNorm) {
+      return normalizeSpotAssetSymbol(candidate.baseSymbol) === desiredNorm;
+    }
+    return true;
+  };
+
+  let matched: SolanaPool | null = null;
+  if (matchesPool(fallbackPool)) {
+    matched = fallbackPool;
+  } else if (Array.isArray(allPools) && allPools.length > 0) {
+    matched =
+      (targetPoolAddr
+        ? allPools.find(
+            (p) =>
+              p.address === targetPoolAddr &&
+              (!desiredNorm || normalizeSpotAssetSymbol(p.baseSymbol) === desiredNorm),
+          )
+        : undefined) ??
+      (evalMint ? allPools.find((p) => p.baseMint === evalMint) : undefined) ??
+      (desiredNorm
+        ? allPools.find((p) => normalizeSpotAssetSymbol(p.baseSymbol) === desiredNorm)
+        : undefined) ??
+      null;
+  }
+
+  if (matched) {
+    const resolvedPrice =
+      evalPrice ??
+      (Number.isFinite(matched.priceUsd) && matched.priceUsd > 0 ? matched.priceUsd : null);
+    const coupledPool =
+      resolvedPrice !== null && resolvedPrice > 0 && resolvedPrice !== matched.priceUsd
+        ? { ...matched, priceUsd: resolvedPrice }
+        : matched;
+    return {
+      pool: coupledPool,
+      symbol: coupledPool.baseSymbol,
+      mint: coupledPool.baseMint || null,
+      priceUsd: resolvedPrice,
+      poolMatchedTarget: true,
+    };
+  }
+
+  // FallbackPool is for a DIFFERENT token (e.g. SOL activePool while spec is for WIF)
+  // and the WIF pool is not yet hydrated in `allPools`. NEVER pair SOL's symbol/mint
+  // with WIF's `evaluatedSpotPriceUsd`!
+  if (desiredSymbol) {
+    const quoteSym = fallbackPool?.quoteSymbol || "USDC";
+    const resolvedPrice = evalPrice;
+    const coupledPool: SolanaPool | null = fallbackPool
+      ? {
+          ...fallbackPool,
+          address: targetPoolAddr || fallbackPool.address,
+          name: `${desiredSymbol} / ${quoteSym}`,
+          baseSymbol: desiredSymbol,
+          baseMint: evalMint || fallbackPool.baseMint,
+          priceUsd: resolvedPrice ?? 0,
+        }
+      : null;
+    return {
+      pool: coupledPool,
+      symbol: desiredSymbol,
+      mint: evalMint || null,
+      priceUsd: resolvedPrice,
+      poolMatchedTarget: false,
+    };
+  }
+
+  const fallbackPrice =
+    evalPrice ??
+    (fallbackPool && Number.isFinite(fallbackPool.priceUsd) && fallbackPool.priceUsd > 0
+      ? fallbackPool.priceUsd
+      : null);
+  const finalPool =
+    fallbackPool && fallbackPrice !== null && fallbackPrice > 0 && fallbackPrice !== fallbackPool.priceUsd
+      ? { ...fallbackPool, priceUsd: fallbackPrice }
+      : fallbackPool;
+  return {
+    pool: finalPool,
+    symbol: finalPool?.baseSymbol || "SOL",
+    mint: finalPool?.baseMint || null,
+    priceUsd: fallbackPrice,
+    poolMatchedTarget: Boolean(finalPool),
+  };
 }
 
 // 3. Live Market Context, Formatter & Full Evaluator

@@ -10,6 +10,7 @@ import type { GenUiInspectProps } from "@/components/genui/GenUiElementCommentPo
 import {
   buildContextualDrillDowns,
   buildExecutionFlowFromGenUi,
+  buildExecutionScopeKey,
   resolveLiveStepMetrics,
 } from "@/lib/execution-flow";
 import { formatTokenPrice } from "@/lib/format";
@@ -17,6 +18,7 @@ import {
   buildGenUiMarketContext,
   buildLeverageLpCashflowFallbackSpec,
   evaluateGenUiApp,
+  resolveSpecCoupledPool,
   type GenUiAppSpec,
 } from "@/lib/genui-engine";
 import {
@@ -195,9 +197,16 @@ export function GenUiPanel({
     [title, locale]
   );
 
-  // Lock initial entrySpotPrice snapshot per Micro-App instance so Stage 1 KPIs match
-  // the AI chat summary with $0.00 drift until the trader explicitly opts into Live ticks.
-  const liveTick = useLiveMintTick(pool?.baseMint ?? null);
+  const allStorePools = useWorkbenchStore((s) => s.pools);
+
+  // Single Source of Truth: couple `(symbol, mint, priceUsd)` directly to this tab/spec's
+  // target asset so the top-right price pill & live ticks NEVER pair `SOL` with `WIF`'s price!
+  const coupledTarget = useMemo(
+    () => resolveSpecCoupledPool(baseSpec, pool, allStorePools),
+    [baseSpec, pool, allStorePools]
+  );
+  const coupledBasePool = coupledTarget.pool;
+  const liveTick = useLiveMintTick(coupledTarget.mint);
   const specEvaluatedSpot =
     typeof baseSpec.evaluatedSpotPriceUsd === "number" &&
     Number.isFinite(baseSpec.evaluatedSpotPriceUsd) &&
@@ -211,11 +220,13 @@ export function GenUiPanel({
       ? liveTick.priceUsd
       : null;
   const poolSpot =
-    pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0
-      ? pool.priceUsd
+    coupledBasePool &&
+    Number.isFinite(coupledBasePool.priceUsd) &&
+    coupledBasePool.priceUsd > 0
+      ? coupledBasePool.priceUsd
       : null;
   const preferredSnapshotSpot = specEvaluatedSpot ?? liveTickSpot ?? poolSpot;
-  const snapshotKey = `${node?.id ?? "inline"}::${pool?.address ?? ""}::${spec?.mathAudit?.verifiedAt ?? ""}::${specEvaluatedSpot ?? ""}`;
+  const snapshotKey = `${node?.id ?? "inline"}::${baseSpec.specId ?? ""}::${coupledTarget.symbol}::${coupledBasePool?.address ?? ""}::${spec?.mathAudit?.verifiedAt ?? ""}::${specEvaluatedSpot ?? ""}`;
   const [lockedSpot, setLockedSpot] = useState<{
     key: string;
     priceUsd: number | null;
@@ -250,15 +261,15 @@ export function GenUiPanel({
       : preferredSnapshotSpot);
 
   const livePool = useMemo(() => {
-    if (!pool) return null;
+    if (!coupledBasePool) return null;
     if (useLiveSpot && liveTickSpot !== null) {
-      return { ...pool, priceUsd: liveTickSpot };
+      return { ...coupledBasePool, priceUsd: liveTickSpot };
     }
     if (effectiveLockedPrice !== null && effectiveLockedPrice > 0) {
-      return { ...pool, priceUsd: effectiveLockedPrice };
+      return { ...coupledBasePool, priceUsd: effectiveLockedPrice };
     }
-    return pool;
-  }, [pool, useLiveSpot, liveTickSpot, effectiveLockedPrice]);
+    return coupledBasePool;
+  }, [coupledBasePool, useLiveSpot, liveTickSpot, effectiveLockedPrice]);
 
   const evaluatedComputed = useMemo(() => {
     const marketCtx = buildGenUiMarketContext(livePool);
@@ -396,13 +407,18 @@ export function GenUiPanel({
     () => liveStepsPreview.map((entry) => entry.step.id),
     [liveStepsPreview]
   );
+  const executionScopeKey = useMemo(
+    () => buildExecutionScopeKey(flowConfig),
+    [flowConfig]
+  );
   const latestLinkedRun = useMemo(() => {
     if (!nodeId) return null;
     return findLatestStrategyRunForNode(strategyRuns, {
       nodeId,
+      specId: flowConfig.specId,
       stepIds: liveStepIds,
     });
-  }, [nodeId, strategyRuns, liveStepIds]);
+  }, [nodeId, flowConfig.specId, strategyRuns, liveStepIds]);
 
   const latestRunDoneSteps = latestLinkedRun
     ? latestLinkedRun.steps.filter((s) => s.state === "executed").length
@@ -846,6 +862,7 @@ export function GenUiPanel({
   const stage2Runner =
     activeStage === "execute" && livePool ? (
       <ExecutionPipelineRunner
+        key={executionScopeKey}
         embedded
         config={flowConfig}
         linkedGenUiNode={liveLinkedNode}

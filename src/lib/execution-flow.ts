@@ -661,11 +661,29 @@ export interface ExecutionFlowConfig {
   titleVi: string;
   titleEn: string;
   sourceGenUiNodeId?: string;
+  /** Unique GenUI spec instance ID locking execution state strictly per tab/spec. */
+  specId?: string;
   baseSymbol: string;
   baseMint: string;
   poolAddress: string;
   steps: ExecutionStepSpec[];
   edges?: GenUiExecutionEdgeSpec[];
+}
+
+/**
+ * Single Source of Truth scope key isolating `stepStates` and `StrategyRunRecord`
+ * strictly per `(nodeId + specId)` so opening a new strategy tab or replacing a
+ * spec ALWAYS starts cleanly in `idle` — never inheriting `✓ Executed` from a prior tab.
+ */
+export function buildExecutionScopeKey(config: ExecutionFlowConfig): string {
+  const nodePart = config.sourceGenUiNodeId?.trim() || "inline";
+  if (config.specId?.trim()) {
+    return `${nodePart}::${config.specId.trim()}`;
+  }
+  const stepsSig = config.steps
+    .map((s) => `${s.id}:${s.protocol}:${s.actionKind ?? ""}:${s.inputSymbol}>${s.outputSymbol}`)
+    .join("|");
+  return `${nodePart}::${config.baseSymbol}::${config.titleEn}::${stepsSig}`;
 }
 
 export function isMultiStepExecutionPrompt(prompt: string): boolean {
@@ -1096,20 +1114,42 @@ export function buildExecutionFlowFromGenUi(params: {
           cleanAssetBase(rawInSym) !== cleanAssetBase(upstreamLstSym),
       );
 
+      const rawOutSymClean = rawOutSym
+        .replace(/\s+(?:LP|DLMM|CLMM|WHIRLPOOL)$/i, "")
+        .trim();
       const rawQuoteSym =
         rawStep.secondaryInputSymbol?.trim() ||
-        (rawOutSym.includes("/") ? rawOutSym.split("/")[1]?.trim() || "USDC" : "USDC");
+        (rawOutSymClean.includes("/")
+          ? rawOutSymClean.split("/")[1]?.trim() || "USDC"
+          : "USDC");
 
       const inSym = reconcileLpToLst ? upstreamLstSym : rawInSym;
       const outSym = reconcileLpToLst ? `${upstreamLstSym}/${rawQuoteSym}` : rawOutSym;
-      const lpBaseSym =
+      const rawLpBaseCandidate =
         rawAction === "lp"
-          ? outSym.includes("/")
-            ? outSym.split("/")[0].trim()
-            : /\blp\b/i.test(outSym) && !STABLE_SYMBOLS.has(inSym.toUpperCase())
+          ? rawOutSymClean.includes("/")
+            ? rawOutSymClean.split("/")[0].trim()
+            : /\blp\b/i.test(rawOutSym) && !STABLE_SYMBOLS.has(inSym.toUpperCase())
               ? inSym
-              : outSym
+              : rawOutSymClean
           : outSym;
+      // Guard against degenerate identical LP pairs (e.g. `USDC/USDC` or `USDC + USDC`)
+      const lpBaseSym =
+        rawAction === "lp" &&
+        (!rawLpBaseCandidate ||
+          rawLpBaseCandidate.toUpperCase() === rawQuoteSym.toUpperCase() ||
+          (STABLE_SYMBOLS.has(rawLpBaseCandidate.toUpperCase()) &&
+            STABLE_SYMBOLS.has(rawQuoteSym.toUpperCase())))
+          ? pool?.baseSymbol && !STABLE_SYMBOLS.has(pool.baseSymbol.toUpperCase())
+            ? pool.baseSymbol
+            : "SOL"
+          : rawLpBaseCandidate;
+      const effectiveLpQuoteSym =
+        rawAction === "lp" && rawQuoteSym.toUpperCase() === lpBaseSym.toUpperCase()
+          ? lpBaseSym.toUpperCase() === "USDC"
+            ? "SOL"
+            : "USDC"
+          : rawQuoteSym;
       const inMint = resolveMintForSymbol(
         inSym,
         reconcileLpToLst ? upstreamJitoForLp?.outputMint : rawStep.inputMint,
@@ -1123,12 +1163,9 @@ export function buildExecutionFlowFromGenUi(params: {
         allPools,
       );
       const secondaryInputSymbol =
-        rawStep.secondaryInputSymbol?.trim() ||
-        (rawAction === "lp" && !STABLE_SYMBOLS.has(inSym.toUpperCase())
-          ? outSym.includes("/")
-            ? outSym.split("/")[1]?.trim() || "USDC"
-            : "USDC"
-          : undefined);
+        rawAction === "lp"
+          ? effectiveLpQuoteSym
+          : rawStep.secondaryInputSymbol?.trim() || undefined;
       const secondaryInputMint = secondaryInputSymbol
         ? resolveMintForSymbol(
             secondaryInputSymbol,
@@ -1406,6 +1443,7 @@ export function buildExecutionFlowFromGenUi(params: {
       titleVi: flowTitleVi,
       titleEn: flowTitleEn,
       ...(genUiNode?.id ? { sourceGenUiNodeId: genUiNode.id } : {}),
+      ...(spec.specId ? { specId: spec.specId } : {}),
       baseSymbol: primarySym,
       baseMint: primaryMint,
       poolAddress: primaryPoolAddr,
@@ -2495,6 +2533,7 @@ export function buildExecutionFlowFromGenUi(params: {
     titleVi,
     titleEn,
     ...(genUiNode?.id ? { sourceGenUiNodeId: genUiNode.id } : {}),
+    ...(spec?.specId ? { specId: spec.specId } : {}),
     baseSymbol,
     baseMint,
     poolAddress,

@@ -9,12 +9,15 @@ import type {
 import {
   extractPromptSymbols,
   extractVenueAwareTargetTokenSymbol,
+  hasExplicitNoLeverageSignal,
   isCrossAssetSpotVsLpPrompt,
   isPureUnleveragedClmmLp,
+  isUnleveragedStableSupplyPrompt,
   parsePromptParameters,
   projectLegacyOverrides,
   resolveIntentWithMarketPrices,
   resolvePromptParametersWithPrices,
+  stripNegatedLeverageAndLiqCues,
   type AllocationLegSpec,
   type DenominationKind,
   type DetectedDeFiAction,
@@ -325,17 +328,24 @@ export function isWalletSurgeryPrompt(prompt: string): boolean {
   );
 }
 
-const NEGATED_LIQ_CUE_RE =
-  /(?:không\s*(?:bị\s*|có\s*(?:rủi\s*ro\s*)?|lo\s*)?thanh\s*lý|0\s*(?:rủi\s*ro\s*)?thanh\s*lý|\b(?:no|zero|without)\s+liquidation(?:\s+risk)?\b)/gi;
-
 function hasLeverageOrBorrowCue(prompt: string, params: ParsedPromptParameters): boolean {
+  // HARD SSOT OVERRIDE: explicit negation ("không đòn bẩy", "no leverage", "unleveraged",
+  // "không vay") or pure stablecoin supply ("gửi/supply USDC trên Kamino" without borrow/LTV)
+  // ALWAYS wins over protocol keywords like "Kamino".
+  if (
+    params.explicitNoLeverage === true ||
+    hasExplicitNoLeverageSignal(prompt) ||
+    isUnleveragedStableSupplyPrompt(prompt)
+  ) {
+    return false;
+  }
   if (
     params.lending !== null ||
     params.protocolSteps.some((s) => s.action === "collateral_borrow")
   ) {
     return true;
   }
-  const stripped = prompt.replace(NEGATED_LIQ_CUE_RE, " ");
+  const stripped = stripNegatedLeverageAndLiqCues(prompt);
   if (
     /(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|đòn\s*bẩy|\bleverage\b|thế\s*chấp|collateral(?:ize)?|thanh\s*lý|liquidation|chi\s*tiêu|sinh\s*hoạt|living\s*expense|\bltv\b|\blltv\b|health\s*factor/i.test(
       stripped,

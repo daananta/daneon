@@ -183,11 +183,110 @@ export function extractInvokedProgramsFromLogs(
 
 const KNOWN_CUSTOM_ERROR_HINTS: Readonly<Record<number, string>> = {
   1: "InsufficientFunds (0x1): Signer lacks enough token or SOL balance for this swap.",
+  3012: "AccountNotInitialized (3012 / 0xbc4): Required token or protocol account is not initialized.",
   6001: "SlippageToleranceExceeded (6001 / 0x1771): Pool quote moved past max slippage.",
   6002: "NotEnoughAccountKeys (6002): Swap route account keys mismatch.",
   6008: "RouteNotFound / EmptyRoute (6008): Liquidity route became stale.",
   6017: "ExactOutAmountNotMatched (6017): Output amount no longer matches route.",
+  6024: "InsufficientFunds (6024 / 0x1788): Signer lacks enough token balance for this swap.",
 };
+
+const NON_BALANCE_HARD_SIM_ERR_RE =
+  /Slippage|6001\b|0x1771|6008\b|RouteNotFound|EmptyRoute|6017\b|0x1781|ExactOutAmountNotMatched|6069\b|0x17b5|ReserveStale|6009\b|InvalidTick|TickArray|InvalidProgramId/i;
+
+const PUBLIC_DRY_RUN_BALANCE_ERR_TEXT_RE =
+  /InsufficientFunds|insufficient\s+(?:funds|lamports)|AccountNotFound|account\s+not\s+found|AccountNotInitialized|uninitialized\s+account|token\s+account|not\s+enough|public\s+dry-run\s+signer\s+has\s+0\s+balance|custom(?:\s+program)?\s+error:\s*0x(?:1|bc4|1788|1789)\b|custom(?:\s+error)?\s*(?:1|3012|6024|6025)\b|(?:\bCustom:\s*(?:1|3012|6024|6025)\b)|\b(?:0x1|0xbc4|0x1788|0x1789|3012|6024|6025)\b/i;
+
+const PUBLIC_DRY_RUN_BALANCE_CUSTOM_CODES = new Set([1, 3012, 6024, 6025]);
+
+/**
+ * Single Source of Truth (SSOT) detector for Solana `simulateTransaction` failures
+ * caused solely by an unfunded or balance-capped public dry-run signer
+ * (SPL Token 0x1 / Custom 1, Anchor AccountNotInitialized 3012 / 0xbc4,
+ * Jupiter/SPL InsufficientFunds 6024 / 0x1788 / 6025, AccountNotFound).
+ *
+ * Genuine slippage, stale-oracle, tick-array, or route errors ALWAYS return false.
+ */
+export function isPublicDryRunBalanceShortageError(params: {
+  rpcErr?: unknown;
+  logs?: ReadonlyArray<string> | null;
+  errSummary?: string | null;
+}): boolean {
+  const { rpcErr, logs, errSummary } = params;
+  const safeLogs = Array.isArray(logs) ? logs : [];
+  const summary = typeof errSummary === "string" ? errSummary : "";
+
+  if (summary && NON_BALANCE_HARD_SIM_ERR_RE.test(summary)) {
+    return false;
+  }
+  if (safeLogs.some((line) => typeof line === "string" && NON_BALANCE_HARD_SIM_ERR_RE.test(line))) {
+    return false;
+  }
+
+  if (typeof rpcErr === "string" && PUBLIC_DRY_RUN_BALANCE_ERR_TEXT_RE.test(rpcErr)) {
+    return true;
+  }
+
+  if (typeof rpcErr === "object" && rpcErr !== null) {
+    const rec = rpcErr as Record<string, unknown>;
+    if (Array.isArray(rec.InstructionError)) {
+      const detail = rec.InstructionError[1];
+      if (typeof detail === "string" && PUBLIC_DRY_RUN_BALANCE_ERR_TEXT_RE.test(detail)) {
+        return true;
+      }
+      if (typeof detail === "object" && detail !== null) {
+        const custom = (detail as Record<string, unknown>).Custom;
+        if (typeof custom === "number") {
+          if (PUBLIC_DRY_RUN_BALANCE_CUSTOM_CODES.has(custom)) {
+            return true;
+          }
+          // Known non-balance custom codes (e.g. 6001 slippage, 6008 empty route, 6017 exact out)
+          if (custom === 6001 || custom === 6008 || custom === 6009 || custom === 6017 || custom === 6069) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+
+  if (summary && PUBLIC_DRY_RUN_BALANCE_ERR_TEXT_RE.test(summary)) {
+    return true;
+  }
+
+  return safeLogs.some(
+    (line) => typeof line === "string" && PUBLIC_DRY_RUN_BALANCE_ERR_TEXT_RE.test(line)
+  );
+}
+
+/**
+ * Single Source of Truth gate: returns true ONLY when a `public-dry-run` simulation
+ * failed strictly due to the public dry-run signer lacking token/SOL balance or ATA
+ * initialization, DESPITE returning a verified positive quote and invoking the target
+ * protocol program.
+ *
+ * Strict safety invariant: NEVER returns true for `connected-wallet` mode.
+ */
+export function isPublicDryRunQuoteVerified(params: {
+  simulationMode: "connected-wallet" | "public-dry-run" | "rpc-verify";
+  ok: boolean;
+  hasValidQuote: boolean;
+  targetProgramInvoked?: boolean;
+  signerBalanceLimited?: boolean;
+  rpcErr?: unknown;
+  logs?: ReadonlyArray<string> | null;
+  errSummary?: string | null;
+}): boolean {
+  if (params.ok) return false;
+  if (params.simulationMode !== "public-dry-run") return false;
+  if (!params.hasValidQuote) return false;
+  if (params.targetProgramInvoked === false) return false;
+  if (params.signerBalanceLimited === true) return true;
+  return isPublicDryRunBalanceShortageError({
+    rpcErr: params.rpcErr,
+    logs: params.logs,
+    errSummary: params.errSummary,
+  });
+}
 
 function extractLogErrorMessage(logs: ReadonlyArray<string>): string | null {
   for (let i = logs.length - 1; i >= 0; i -= 1) {

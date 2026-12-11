@@ -2,6 +2,7 @@ import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
   parseAndNormalizeGenUiAppSpec,
+  resolveSpecCoupledPool,
   type EvaluatedGenUiApp,
   type EvaluatedScenarioTableWidget,
   type GenUiAppSpec,
@@ -326,15 +327,7 @@ function resolveEffectivePoolForSpec(
   spec: GenUiAppSpec,
   pool: SolanaPool | null
 ): SolanaPool | null {
-  if (
-    pool &&
-    typeof spec.evaluatedSpotPriceUsd === "number" &&
-    Number.isFinite(spec.evaluatedSpotPriceUsd) &&
-    spec.evaluatedSpotPriceUsd > 0
-  ) {
-    return { ...pool, priceUsd: spec.evaluatedSpotPriceUsd };
-  }
-  return pool;
+  return resolveSpecCoupledPool(spec, pool).pool;
 }
 
 function selectKeyScenarioCellIndices(
@@ -1102,6 +1095,12 @@ export function groundShockRowUpdateReply(params: {
 } {
   const { prevSpec, nextSpec, prompt, reply, pool, isVi, values } = params;
 
+  // HARD GUARD: ONLY ground shock-row updates when genuinely editing an EXISTING spec!
+  // Never hijack or overwrite an AI reply when the user just created a brand-new strategy.
+  if (!prevSpec) {
+    return { reply, groundedShockRows: [] };
+  }
+
   const requestedPcts = parsePercentValues(prompt).filter(
     (n) => n >= -95 && n <= 500
   );
@@ -1116,7 +1115,7 @@ export function groundShockRowUpdateReply(params: {
   let matchedTableIdx: number | undefined;
   const addedRowSet = new Set<number>();
 
-  const prevTables = (prevSpec?.widgets ?? []).filter(
+  const prevTables = (prevSpec.widgets ?? []).filter(
     (w) => w.type === "scenario-table"
   );
   let nextTableOrdinal = 0;
@@ -1126,9 +1125,21 @@ export function groundShockRowUpdateReply(params: {
     const prevTable = prevTables[nextTableOrdinal];
     nextTableOrdinal += 1;
     const prevVals = prevTable ? prevTable.rowValues : [];
+    // If the previous spec had no matching scenario table, only trigger if the user explicitly asked to add a shock row.
+    if (prevVals.length === 0 && !promptAsksAddShockRow) {
+      continue;
+    }
     const diffRows = w.rowValues.filter(
       (rv) => !prevVals.some((pv) => Math.abs(pv - rv) < 0.05)
     );
+    // If every single row differs (completely new table/strategy) and user did not ask to add a shock row, do not hijack.
+    if (
+      prevVals.length > 0 &&
+      diffRows.length === w.rowValues.length &&
+      !promptAsksAddShockRow
+    ) {
+      continue;
+    }
     for (const rv of diffRows) {
       // Ignore 0% baseline unless explicitly requested in the prompt
       if (Math.abs(rv) < 0.05 && !requestedPcts.some((p) => Math.abs(p) < 0.05)) {

@@ -12,6 +12,7 @@ import {
 } from "@/lib/jupiter-simulate";
 import {
   buildProtocolDeepLink,
+  isExpectedPublicDryRunQuoteVerified,
   JITOSOL_MINT,
   KNOWN_PROTOCOL_OWNER_LABELS,
   PROTOCOL_LABELS,
@@ -1065,18 +1066,17 @@ export async function POST(request: NextRequest) {
         inputAmountUi,
       });
 
-      const dryRunQuoteVerified =
-        !sim.ok &&
-        simulationMode === "public-dry-run" &&
-        sim.outAmountUi !== null &&
-        Number.isFinite(sim.outAmountUi) &&
-        sim.outAmountUi > 0 &&
-        (sim.programIdsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.programId) ||
-          sim.programsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.label)) &&
-        (!sim.errSummary ||
-          /(?:custom(?:\s+error)?\s*(?:6024|0x1788|1\b|0x1\b)|insufficient\s*funds|account\s*not\s*found|token\s*account|not\s*enough|balance|0x1788)/i.test(
-            sim.errSummary
-          ));
+      const jupiterProgramInvoked =
+        sim.programIdsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.programId) ||
+        sim.programsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.label);
+      const dryRunQuoteVerified = isExpectedPublicDryRunQuoteVerified({
+        simulationMode,
+        ok: sim.ok,
+        outAmountUi: sim.outAmountUi,
+        errSummary: sim.errSummary,
+        logs: sim.logs,
+        targetProgramInvoked: jupiterProgramInvoked,
+      });
       const effectiveOk = sim.ok || dryRunQuoteVerified;
 
       const impactWarn = buildHighImpactWarning(sim.priceImpactPct);

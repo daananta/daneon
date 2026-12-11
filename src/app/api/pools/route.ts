@@ -29,17 +29,27 @@ export async function GET(request: NextRequest) {
   const parsedPreset = PoolPresetSchema.safeParse(rawPreset);
   const preset = parsedPreset.success ? parsedPreset.data : "top-solana";
 
-  const { pools, source } = await fetchSolanaPools(query, preset);
+  const { pools, source, stale, error } = await fetchSolanaPools(query, preset);
   const apiMode = getCoinGeckoModeLabel();
+  const isStale = Boolean(stale);
 
   return NextResponse.json(
     {
       pools,
       preset,
       source,
+      stale: isStale,
+      ...(error ? { error } : {}),
       apiMode,
       fetchedAt: new Date().toISOString(),
     },
-    { headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" } }
+    {
+      headers: {
+        "Cache-Control":
+          isStale || pools.length === 0
+            ? "no-store"
+            : "public, s-maxage=20, stale-while-revalidate=40",
+      },
+    }
   );
 }

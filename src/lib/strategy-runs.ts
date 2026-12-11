@@ -47,6 +47,7 @@ export interface StrategyRunRecord {
   titleVi: string;
   titleEn: string;
   sourceGenUiNodeId?: string;
+  specId?: string;
   baseSymbol: string;
   baseMint: string;
   poolAddress: string;
@@ -224,6 +225,7 @@ export function buildInitialStrategyRun(params: {
     ...(config.sourceGenUiNodeId
       ? { sourceGenUiNodeId: config.sourceGenUiNodeId }
       : {}),
+    ...(config.specId ? { specId: config.specId } : {}),
     baseSymbol: config.baseSymbol,
     baseMint: config.baseMint,
     poolAddress: config.poolAddress,
@@ -328,24 +330,28 @@ export interface StrategyStepUpdatePatch {
 }
 
 /**
- * Matches the freshest non-closed StrategyRunRecord for a GenUI node, resilient
- * to DEX renames, step edits, or multiple runs in store order.
+ * Matches the freshest non-closed StrategyRunRecord for a GenUI node & spec instance.
+ * When `specId` is provided, strictly requires `r.specId === specId` so replacing a
+ * strategy or opening a new tab NEVER leaks `✓ Executed` state from a prior tab/spec.
  */
 export function findLatestStrategyRunForNode(
   runs: ReadonlyArray<StrategyRunRecord>,
   params: {
     nodeId?: string;
+    specId?: string;
     stepIds?: ReadonlyArray<string>;
   }
 ): StrategyRunRecord | null {
-  const { nodeId, stepIds } = params;
+  const { nodeId, specId, stepIds } = params;
   if (!nodeId) return null;
 
+  const cleanSpecId = specId?.trim();
   const candidates = runs.filter(
     (r) =>
       r.sourceGenUiNodeId === nodeId &&
       r.status !== "closed" &&
-      r.steps.length > 0
+      r.steps.length > 0 &&
+      (!cleanSpecId || r.specId === cleanSpecId)
   );
   if (candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0];

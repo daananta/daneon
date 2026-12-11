@@ -242,8 +242,8 @@ export function buildCrossAssetSpotVsLpSpec(
       {
         key: "chooseOptionLp",
         label: isVi
-          ? `Phương án thực thi (0=Spot ${spotAltSym}, 1=LP ${lpBaseSym})`
-          : `Execution Mode (0=Spot ${spotAltSym}, 1=${lpBaseSym} LP)`,
+          ? `Thực thi LP ${lpBaseSym} (tắt = Spot ${spotAltSym})`
+          : `Execute ${lpBaseSym} LP (Off = Spot ${spotAltSym})`,
         kind: "toggle",
         min: 0,
         max: 1,

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   extractInvokedProgramIdsFromLogs,
   extractInvokedProgramsFromLogs,
+  isPublicDryRunBalanceShortageError,
   JupiterSimulateRequestSchema,
   MAX_SIMULATION_LOG_LINES,
   PUBLIC_DRY_RUN_SIGNER,
@@ -174,42 +175,6 @@ async function fetchWithRetryTimeout(
   throw lastError instanceof Error
     ? lastError
     : new Error(UPSTREAM_TIMEOUT_MESSAGE);
-}
-
-function isPublicDryRunSignerBalanceError(
-  rpcErr: unknown,
-  logs: ReadonlyArray<string>,
-  errSummary: string | null
-): boolean {
-  if (!rpcErr) return false;
-  if (typeof rpcErr === "string" && /InsufficientFunds|AccountNotFound/i.test(rpcErr)) {
-    return true;
-  }
-  if (typeof rpcErr === "object" && rpcErr !== null) {
-    const rec = rpcErr as Record<string, unknown>;
-    if (Array.isArray(rec.InstructionError)) {
-      const detail = rec.InstructionError[1];
-      if (typeof detail === "string" && /InsufficientFunds|AccountNotFound/i.test(detail)) {
-        return true;
-      }
-      if (typeof detail === "object" && detail !== null) {
-        const custom = (detail as Record<string, unknown>).Custom;
-        // SPL Token InsufficientFunds (1), Anchor AccountNotInitialized (3012), Jupiter/SPL balance shortage (6024/6025)
-        if (custom === 1 || custom === 3012 || custom === 6024) {
-          return true;
-        }
-      }
-    }
-  }
-  if (
-    errSummary &&
-    /InsufficientFunds|AccountNotFound|AccountNotInitialized|0x1\b|6024|3012/i.test(errSummary)
-  ) {
-    return true;
-  }
-  return logs.some((line) =>
-    /insufficient\s+(funds|lamports)|account\s+not\s+found|AccountNotInitialized/i.test(line)
-  );
 }
 
 export async function POST(request: NextRequest) {
@@ -513,7 +478,11 @@ export async function POST(request: NextRequest) {
           rpcErr !== null &&
           simulationMode === "public-dry-run" &&
           targetProgramInvoked &&
-          isPublicDryRunSignerBalanceError(rpcErr, fullLogs, errSummary);
+          isPublicDryRunBalanceShortageError({
+            rpcErr,
+            logs: fullLogs,
+            errSummary,
+          });
 
         const payload: JupiterSimulateRouteResponse = {
           ok: rpcErr === null,

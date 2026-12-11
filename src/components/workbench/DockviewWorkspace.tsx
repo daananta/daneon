@@ -2212,8 +2212,26 @@ export function DockviewWorkspace({
         );
       }
 
+      const specMint = node.genUiApp?.evaluatedSpotMint?.trim();
+      const specSymRaw =
+        node.genUiApp?.evaluatedSpotSymbol?.trim() ||
+        node.genUiApp?.swapTargetSymbol?.trim() ||
+        "";
+      const specSymClean = specSymRaw.replace(/^\$+/, "").toUpperCase();
+      const specSymNorm = specSymClean === "WSOL" ? "SOL" : specSymClean;
+      const specNonStableSym =
+        specSymNorm && !/^(?:USDC|USDT|PYUSD|USDY|USDS)$/.test(specSymNorm)
+          ? specSymNorm
+          : "";
       const resolvedPool =
         (node.poolAddress ? poolsByAddress.get(node.poolAddress) : null) ??
+        (specMint ? pools.find((p) => p.baseMint === specMint) : null) ??
+        (specNonStableSym
+          ? pools.find((p) => {
+              const pSym = p.baseSymbol.trim().replace(/^\$+/, "").toUpperCase();
+              return (pSym === "WSOL" ? "SOL" : pSym) === specNonStableSym;
+            })
+          : null) ??
         activePool ??
         pools[0] ??
         null;

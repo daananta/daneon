@@ -786,17 +786,27 @@ export function buildUnleveragedMultiBranchFallbackSpec(
         : "Orca";
 
   // Resolve branch weights conserving <= 100%
+  const isPureKaminoSupply =
+    hasKaminoSupply &&
+    !hasLpLeg &&
+    !hasStakeLeg &&
+    !hasPaxgLeg &&
+    !spotLegSpec &&
+    params.allocationLegs.length === 0;
   let lpWeightDefault = hasLpLeg ? (lpLegSpec?.weightPct ?? 50) : 0;
-  let spotWeightDefault =
-    (hasStakeLeg ? (stakeLegSpec?.weightPct ?? spotLegSpec?.weightPct) : spotLegSpec?.weightPct) ??
-    (hasLpLeg ? 30 : 50);
+  let spotWeightDefault = isPureKaminoSupply
+    ? 0
+    : ((hasStakeLeg ? (stakeLegSpec?.weightPct ?? spotLegSpec?.weightPct) : spotLegSpec?.weightPct) ??
+      (hasLpLeg ? 30 : 50));
   let paxgWeightDefault = hasPaxgLeg ? (hedgeLegSpec?.weightPct ?? 30) : 0;
-  let thirdWeightDefault = hasLpLeg
-    ? reserveLegSpec?.weightPct ??
-      hedgeLegSpec?.weightPct ??
-      Math.max(0, 100 - lpWeightDefault - spotWeightDefault)
-    : reserveLegSpec?.weightPct ??
-      Math.max(0, 100 - spotWeightDefault - paxgWeightDefault);
+  let thirdWeightDefault = isPureKaminoSupply
+    ? 100
+    : hasLpLeg
+      ? reserveLegSpec?.weightPct ??
+        hedgeLegSpec?.weightPct ??
+        Math.max(0, 100 - lpWeightDefault - spotWeightDefault)
+      : reserveLegSpec?.weightPct ??
+        Math.max(0, 100 - spotWeightDefault - paxgWeightDefault);
 
   if (hasLpLeg) {
     const total = lpWeightDefault + spotWeightDefault + thirdWeightDefault;
@@ -885,7 +895,7 @@ export function buildUnleveragedMultiBranchFallbackSpec(
   const badgeParts = [
     ...(hasStakeLeg ? [`${spotWeightDefault}% Stake ${stakeProtocolName}`] : []),
     ...(hasLpLeg ? [`${lpWeightDefault}% LP ${lpBaseSym}/${lpQuoteSym}`] : []),
-    ...(!hasStakeLeg ? [`${spotWeightDefault}% Spot ${spotSym}`] : []),
+    ...(!hasStakeLeg && spotWeightDefault > 0 ? [`${spotWeightDefault}% Spot ${spotSym}`] : []),
     ...(hasLpLeg
       ? thirdWeightDefault > 0
         ? [

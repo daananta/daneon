@@ -137,8 +137,8 @@ export function isTrustedPoolForBaseSymbol(
   targetBaseSymbol: string,
 ): pool is SolanaPool {
   if (!pool || !Number.isFinite(pool.priceUsd) || pool.priceUsd <= 0) return false;
-  const target = targetBaseSymbol.trim().toUpperCase();
-  const base = (pool.baseSymbol || "").trim().toUpperCase();
+  const target = targetBaseSymbol.trim().replace(/^\$+/, "").toUpperCase();
+  const base = (pool.baseSymbol || "").trim().replace(/^\$+/, "").toUpperCase();
   if (!target || !base) return false;
   const baseMatches =
     base === target ||
@@ -175,7 +175,7 @@ export function selectBestPoolForSymbol(
 export function buildSafePriceMap(pools: SolanaPool[]): Record<string, number> {
   const map: Record<string, number> = {};
   for (const p of pools) {
-    const sym = (p.baseSymbol || "").trim().toUpperCase();
+    const sym = (p.baseSymbol || "").trim().replace(/^\$+/, "").toUpperCase();
     if (!sym) continue;
     if (!isTrustedPoolForBaseSymbol(p, sym)) continue;
     if (!(sym in map)) {

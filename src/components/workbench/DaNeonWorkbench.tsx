@@ -213,22 +213,29 @@ async function fetchPoolsPreset(
   const data = (await res.json()) as {
     pools?: SolanaPool[];
     source?: string;
+    stale?: boolean;
+    error?: string;
     apiMode?: { hasKey?: boolean; label?: string };
   };
-  const nextEntry: PresetPoolTelemetryState =
-    data.source === "fallback"
-      ? { isFallback: true, label: "Offline snapshot" }
-      : {
-          isFallback: false,
-          label: data.apiMode?.hasKey ? "CoinGecko Pro" : "CoinGecko API",
-        };
+  const pools = Array.isArray(data.pools) ? data.pools : [];
+  const isStaleOrUnavailable =
+    data.stale === true || data.source === "fallback";
+  const nextEntry: PresetPoolTelemetryState = isStaleOrUnavailable
+    ? { isFallback: true, label: "Offline snapshot" }
+    : {
+        isFallback: false,
+        label: data.apiMode?.hasKey ? "CoinGecko Pro" : "CoinGecko API",
+      };
   presetPoolTelemetryMap.set(preset, nextEntry);
   useWorkbenchStore
     .getState()
     .setCoingeckoModeLabel(
       resolveAggregateCoingeckoModeLabel(presetPoolTelemetryMap)
     );
-  return Array.isArray(data.pools) ? data.pools : [];
+  if (pools.length === 0 && data.error) {
+    throw new Error(data.error);
+  }
+  return pools;
 }
 
 function nextRootPosition(nodes: WhiteboardNodeItem[]): { x: number; y: number } {
@@ -2592,12 +2599,16 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             }`}
           />
           {isFallbackPools && (
-            <span
+            <button
+              type="button"
               data-testid="workbench-fallback-badge"
-              className="shrink-0 font-mono text-[10.5px] font-medium text-amber-300"
+              onClick={() => {
+                void queryClient.invalidateQueries({ queryKey: ["solana-pools"] });
+              }}
+              className="shrink-0 cursor-pointer font-mono text-[10.5px] font-medium text-amber-300 underline decoration-amber-400/50 underline-offset-2 transition hover:text-amber-200"
             >
-              {t("Dữ liệu dự phòng", "Offline snapshot")}
-            </span>
+              {t("Dữ liệu tạm lưu · Thử lại", "Cached snapshot · Retry")}
+            </button>
           )}
           {isFallbackPools && (
             <span aria-hidden="true" className="text-zinc-600">

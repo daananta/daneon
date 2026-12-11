@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  isPublicDryRunBalanceShortageError,
+  isPublicDryRunQuoteVerified,
+} from "@/lib/jupiter-simulate";
+import {
   SOL_MINT,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
@@ -378,26 +382,40 @@ export function resolveEffectiveMints(
   return { inputMint, outputMint };
 }
 
-const EXPECTED_PUBLIC_DRY_RUN_ERR_RE =
-  /(?:custom(?:\s+error)?\s*(?:6024|0x1788|1\b|0x1\b)|insufficient\s*funds|account\s*not\s*found|token\s*account|not\s*enough|balance|0x1788)/i;
-
 /**
  * Returns true when a public unfunded dry-run signer failed on-chain balance /
  * ATA checks (e.g. Jupiter Custom 6024 / 0x1788) DESPITE returning
  * a valid live Mainnet quote (`outAmountUi > 0`). Genuine slippage failures
  * (Custom 6001 / 0x1771 / SlippageToleranceExceeded) are NEVER softened.
+ * Delegates to the Single Source of Truth helper in `src/lib/jupiter-simulate.ts`.
  */
 export function isExpectedPublicDryRunQuoteVerified(params: {
   simulationMode: "connected-wallet" | "public-dry-run" | "rpc-verify";
   ok: boolean;
   outAmountUi: number | null;
   errSummary: string | null;
+  logs?: ReadonlyArray<string> | null;
+  targetProgramInvoked?: boolean;
 }): boolean {
-  if (params.ok) return false;
-  if (params.simulationMode !== "public-dry-run") return false;
-  if (params.outAmountUi === null || !Number.isFinite(params.outAmountUi) || params.outAmountUi <= 0) {
+  const hasValidQuote =
+    params.outAmountUi !== null &&
+    Number.isFinite(params.outAmountUi) &&
+    params.outAmountUi > 0;
+  if (!hasValidQuote || params.ok || params.simulationMode !== "public-dry-run") {
     return false;
   }
-  if (!params.errSummary) return true;
-  return EXPECTED_PUBLIC_DRY_RUN_ERR_RE.test(params.errSummary);
+  if (params.targetProgramInvoked === false) return false;
+  if (!params.errSummary && (!params.logs || params.logs.length === 0)) {
+    return true;
+  }
+  return isPublicDryRunQuoteVerified({
+    simulationMode: params.simulationMode,
+    ok: params.ok,
+    hasValidQuote,
+    targetProgramInvoked: params.targetProgramInvoked,
+    logs: params.logs,
+    errSummary: params.errSummary,
+  });
 }
+
+export { isPublicDryRunBalanceShortageError, isPublicDryRunQuoteVerified };

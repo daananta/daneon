@@ -795,7 +795,15 @@ function translateText(text: string, locale: "vi" | "en"): string {
       )
       .replace(
         /^Phương án thực thi\s*\(0=Spot\s+([A-Za-z0-9x]+),\s*1=LP\s+([A-Za-z0-9x]+)\)$/i,
-        "Execution Mode (0=Spot $1, 1=$2 LP)"
+        "Execute $2 LP (Off = Spot $1)"
+      )
+      .replace(
+        /^Thực thi LP\s+([A-Za-z0-9x]+)\s*\(tắt\s*=\s*Spot\s+([A-Za-z0-9x]+)\)$/i,
+        "Execute $1 LP (Off = Spot $2)"
+      )
+      .replace(
+        /^Execution Mode\s*\(0=Spot\s+([A-Za-z0-9x]+),\s*1=([A-Za-z0-9x]+)\s+LP\)$/i,
+        "Execute $2 LP (Off = Spot $1)"
       )
       .replace(
         /^Giá\s+([A-Za-z0-9x]+)\s+ra ngoài khung\s+([^:]+):\s*vị thế LP chuyển 100% sang một tài sản và tạm dừng tích phí \(0%\)\.?$/i,
@@ -1290,7 +1298,15 @@ function translateText(text: string, locale: "vi" | "en"): string {
     )
     .replace(
       /^Execution Mode\s*\(0=Spot\s+([A-Za-z0-9x]+),\s*1=([A-Za-z0-9x]+)\s+LP\)$/i,
-      "Phương án thực thi (0=Spot $1, 1=LP $2)"
+      "Thực thi LP $2 (tắt = Spot $1)"
+    )
+    .replace(
+      /^Execute\s+([A-Za-z0-9x]+)\s+LP\s*\(Off\s*=\s*Spot\s+([A-Za-z0-9x]+)\)$/i,
+      "Thực thi LP $1 (tắt = Spot $2)"
+    )
+    .replace(
+      /^Phương án thực thi\s*\(0=Spot\s+([A-Za-z0-9x]+),\s*1=LP\s+([A-Za-z0-9x]+)\)$/i,
+      "Thực thi LP $2 (tắt = Spot $1)"
     )
     .replace(
       /^([A-Za-z0-9x]+)\s+price exited\s+([^:]+):\s*LP shifted 100% into one asset and fee accrual paused \(0%\)\.?$/i,

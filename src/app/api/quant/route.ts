@@ -187,7 +187,7 @@ export async function POST(request: NextRequest) {
 
   // Fetch primary pool 90d candles + real Solana PAXG & SOL pool candidates in parallel
   const [primaryOhlcv, paxgPoolsRes, solPoolsRes] = await Promise.all([
-    fetchPoolOhlcv90d(input.poolAddress, input.spotPrice),
+    fetchPoolOhlcv90d(input.poolAddress),
     fetchSolanaPools("PAXG", "rwa"),
     fetchSolanaPools("SOL", "top-solana"),
   ]);
@@ -219,10 +219,10 @@ export async function POST(request: NextRequest) {
 
   const [paxgOhlcv, solOhlcv] = await Promise.all([
     needPaxgFetch && paxgPool
-      ? fetchPoolOhlcv90d(paxgPool.address, paxgPool.priceUsd || 2650)
+      ? fetchPoolOhlcv90d(paxgPool.address)
       : Promise.resolve(null),
     needSolFetch
-      ? fetchPoolOhlcv90d(solPoolAddress, solPool?.priceUsd || 180)
+      ? fetchPoolOhlcv90d(solPoolAddress)
       : Promise.resolve(null),
   ]);
 
@@ -338,7 +338,8 @@ export async function POST(request: NextRequest) {
     seed: input.seed,
   });
 
-  const isSyntheticFallback = primaryOhlcv.source === "fallback";
+  const isSyntheticFallback =
+    primaryOhlcv.source === "fallback" || primaryOhlcv.candles.length < 3;
 
   return NextResponse.json({
     monteCarlo,
@@ -350,7 +351,7 @@ export async function POST(request: NextRequest) {
     source: primaryOhlcv.source,
     isSyntheticFallback,
     warning: isSyntheticFallback
-      ? "Upstream 90d OHLCV unavailable; metrics were computed from a synthetic fallback series and should not be treated as historical performance."
+      ? "Insufficient live CoinGecko history for backtest (zero synthetic candles generated)."
       : null,
     assetSources,
     computedAt: new Date().toISOString(),

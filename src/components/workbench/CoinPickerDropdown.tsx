@@ -110,8 +110,15 @@ async function fetchPoolsPreset(
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
-  const data = (await res.json()) as { pools?: SolanaPool[] };
-  return Array.isArray(data.pools) ? data.pools : [];
+  const data = (await res.json()) as {
+    pools?: SolanaPool[];
+    error?: string;
+  };
+  const pools = Array.isArray(data.pools) ? data.pools : [];
+  if (pools.length === 0 && data.error) {
+    throw new Error(data.error);
+  }
+  return pools;
 }
 
 export function CoinPickerDropdown({

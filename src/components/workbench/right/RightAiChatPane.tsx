@@ -1137,9 +1137,8 @@ export function RightAiChatPane({
           ? "Đã cập nhật không gian phân tích DaNeon."
           : "Updated the DaNeon quant workspace.");
 
-      // Ground LLM `update_genui` confirmation text whenever a shock row was added
-      // so the reply ALWAYS cites the newly added shock row's exact computed values
-      // and never quotes the 0% spot baseline.
+      // Ground LLM `update_genui` confirmation text ONLY when genuinely editing an
+      // EXISTING GenUI spec (never when creating a brand-new strategy node!).
       let groundedReply = rawReply;
       let groundedTextVi: string | undefined;
       let groundedTextEn: string | undefined;
@@ -1157,15 +1156,15 @@ export function RightAiChatPane({
             (n) =>
               n.kind === "genui-app" &&
               Boolean(n.genUiApp) &&
-              ((pinnedTarget?.nodeId && n.id === pinnedTarget.nodeId) ||
-                addedIdSet.has(n.id))
-          ) ??
-          [...finalPayload.nextGraph.nodes]
-            .reverse()
-            .find((n) => n.kind === "genui-app" && Boolean(n.genUiApp));
+              !addedIdSet.has(n.id) &&
+              Boolean(prevNodesById.get(n.id)?.genUiApp) &&
+              (!pinnedTarget?.nodeId || n.id === pinnedTarget.nodeId)
+          ) ?? null;
 
-        if (updatedGenUiNode?.genUiApp) {
-          const prevNode = prevNodesById.get(updatedGenUiNode.id);
+        const prevNode = updatedGenUiNode
+          ? prevNodesById.get(updatedGenUiNode.id)
+          : undefined;
+        if (updatedGenUiNode?.genUiApp && prevNode?.genUiApp) {
           const poolForNode: SolanaPool | null =
             (updatedGenUiNode.poolAddress
               ? storeSnap.pools.find(
@@ -1175,7 +1174,7 @@ export function RightAiChatPane({
             activePoolObj ??
             null;
           const shockGrounded = groundShockRowUpdateReply({
-            prevSpec: prevNode?.genUiApp,
+            prevSpec: prevNode.genUiApp,
             nextSpec: updatedGenUiNode.genUiApp,
             prompt,
             reply: rawReply,
@@ -1372,37 +1371,48 @@ export function RightAiChatPane({
   const starterCards = useMemo(
     () => [
       {
-        id: "multi-pool-3k",
+        id: "dag-chain-100sol",
         title: t(
-          "$3,000 kiếm dòng tiền 30 ngày, lỗ tối đa $300",
-          "$3,000 for 30d yield, $300 max loss"
+          "100 SOL: Jito → Kamino 40% → Orca LP",
+          "100 SOL: Jito → Kamino 40% → Orca LP"
         ),
         prompt: t(
-          "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool uy tín đề xuất 3 phương án giúp tôi",
-          "I have $3,000 for 30-day cashflow on Solana with a $300 max loss budget on a crash — scan trusted Crypto + RWA pools and propose 3 strategy options"
+          "Tôi có 100 SOL muốn chạy chuỗi 4 bước liên kết: Bước 1 stake 100 SOL qua Jito nhận jitoSOL (lãi 7%/năm), Bước 2 thế chấp toàn bộ jitoSOL trên Kamino vay USDC ở LTV 40% (lãi vay 8%/năm), Bước 3 dùng 50% số USDC vay được đổi sang SOL qua Jupiter, Bước 4 ghép cặp SOL và phần USDC còn lại nạp LP trên Orca khung ±15% trong 30 ngày. Tính giá thanh lý Kamino, lợi nhuận ròng 30 ngày và bảng sốc giá SOL -30% đến +40%.",
+          "Run a linked 4-step chain with 100 SOL: Step 1 stake 100 SOL via Jito for jitoSOL (7% APY), Step 2 collateralize jitoSOL on Kamino to borrow USDC at 40% LTV (8% borrow APR), Step 3 swap 50% of borrowed USDC to SOL via Jupiter, Step 4 pair SOL with the remaining USDC into Orca ±15% CLMM LP for 30 days. Compute Kamino liquidation price, 30d net PnL, and SOL shock table -30% to +40%."
+        ),
+      },
+      {
+        id: "multi-pool-3k",
+        title: t(
+          "$3k dòng tiền Crypto + RWA, lỗ ≤$300",
+          "$3k Crypto + RWA yield, $300 max loss"
+        ),
+        prompt: t(
+          "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool Crypto + RWA (PAXG / NVDAx) từ CoinGecko đề xuất 3 phương án giúp tôi",
+          "I have $3,000 for 30-day cashflow on Solana with a $300 max loss budget on a crash — scan trusted Crypto + RWA (PAXG / NVDAx) pools from CoinGecko and propose 3 strategy options"
         ),
       },
       {
         id: "backtest-90d",
         title: t(
-          `Backtest 90 ngày LP ${activeBaseSymbol} ±15% vs Spot`,
-          `90d backtest: ${activeBaseSymbol} ±15% LP vs Spot`
+          `Backtest 90 ngày: LP ${activeBaseSymbol} ±15% vs Spot`,
+          `90d real backtest: ${activeBaseSymbol} ±15% LP vs Spot`
         ),
         prompt: t(
-          `Backtest 90 ngày lịch sử thật CoinGecko Pro cho chiến lược LP ${activePairLabel} ±15% vốn $5,000 so với giữ Spot HODL`,
-          `Run a real 90-day CoinGecko Pro historical backtest comparing $5,000 ${activePairLabel} ±15% CLMM LP vs Spot HODL`
+          `Backtest 90 ngày lịch sử thật CoinGecko cho chiến lược LP ${activePairLabel} ±15% vốn $5,000 so với giữ Spot HODL`,
+          `Run a real 90-day CoinGecko historical backtest comparing $5,000 ${activePairLabel} ±15% CLMM LP vs Spot HODL`
         ),
       },
       {
         id: "wallet-surgery",
         title: walletAddress
           ? t(
-              `Kiểm tra & tái cân bằng ví ${walletShortLabel}`,
-              `Audit & rebalance ${walletShortLabel}`
+              `Kiểm toán & tái cân bằng ví ${walletShortLabel}`,
+              `Audit & rebalance ${walletShortLabel} (PAXG)`
             )
           : t(
-              "Kiểm tra & tái cân bằng ví toly.sol",
-              "Audit & rebalance toly.sol"
+              "Kiểm toán & tái cân bằng ví toly.sol",
+              "Audit & rebalance toly.sol (PAXG)"
             ),
         prompt: walletAddress
           ? t(

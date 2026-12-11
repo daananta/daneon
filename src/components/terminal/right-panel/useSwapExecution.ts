@@ -5,7 +5,10 @@ import { VersionedTransaction } from "@solana/web3.js";
 import { toast } from "sonner";
 import { formatSignedUsd, formatTokenPrice } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
-import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
+import {
+  isPublicDryRunQuoteVerified,
+  type JupiterSimulateResponse,
+} from "@/lib/jupiter-simulate";
 import {
   executePaperBuy,
   executePaperSell,
@@ -26,7 +29,6 @@ import {
   MIN_DEMO_SELL_USD,
   normalizeSimulateReceipt,
   rawAmountToUi,
-  SOL_MINT,
   USDC_MINT,
   type SwapStatusNotice,
 } from "./helpers";
@@ -326,6 +328,46 @@ export function useSwapExecution({
               },
             );
           }
+        } else if (
+          !walletAddress &&
+          isPublicDryRunQuoteVerified({
+            simulationMode: receipt.simulationMode,
+            ok: receipt.ok,
+            hasValidQuote: Boolean(
+              receipt.outAmount &&
+                /^\d+$/.test(receipt.outAmount) &&
+                Number(receipt.outAmount) > 0,
+            ),
+            targetProgramInvoked: isJupiterProgramInvokedInSim({
+              targetProgramInvoked: data.targetProgramInvoked,
+              programIdsInvoked: data.programIdsInvoked,
+              programsInvoked:
+                Array.isArray(data.programsInvoked) && data.programsInvoked.length > 0
+                  ? data.programsInvoked
+                  : receipt.programsInvoked,
+            }),
+            signerBalanceLimited: receipt.signerBalanceLimited,
+            rpcErr: receipt.rpcErr,
+            logs: receipt.logs,
+            errSummary: receipt.errSummary,
+          })
+        ) {
+          const slotText =
+            receipt.slot !== null
+              ? `Slot #${receipt.slot.toLocaleString("en-US")}`
+              : "Mainnet";
+          toast.success(
+            t(
+              "Tuyến Jupiter Mainnet hợp lệ (Demo sẵn sàng khớp)",
+              "Mainnet Jupiter route verified (Demo ready)",
+            ),
+            {
+              description: `${slotText} · ${t(
+                "Ví chạy thử công khai giới hạn số dư — Ví Demo vẫn khớp theo giá thực tế",
+                "Public dry-run signer balance limited — Demo wallet settles on live quote",
+              )}`,
+            },
+          );
         } else if (hasOnChainSignal) {
           toast.warning(
             t(
@@ -916,20 +958,28 @@ export function useSwapExecution({
             ? data.programsInvoked
             : receipt.programsInvoked,
       });
-      const canUsePublicVaultSellFallback =
-        !isBuySide &&
-        activeInputMint !== USDC_MINT &&
-        activeInputMint !== SOL_MINT &&
-        receipt.simulationMode === "public-dry-run" &&
-        receipt.signerBalanceLimited === true &&
-        jupiterProgramInvoked &&
-        receipt.slot !== null;
+      const hasValidOutAmount = Boolean(
+        receipt.outAmount &&
+          /^\d+$/.test(receipt.outAmount) &&
+          Number(receipt.outAmount) > 0,
+      );
+      // SSOT Demo Mode gate: Demo paperWallet balance was already strictly verified above.
+      // When Jupiter returns a verified live Mainnet quote + BPF invocation and fails solely
+      // because the public dry-run signer lacks balance (e.g. Custom 6024 / 0x1788 / 0x1 / 3012),
+      // do NOT block Demo Buy or Demo Sell. Real connected wallet signing keeps strict ok === true!
+      const acceptedPublicDryRunBalanceShortage = isPublicDryRunQuoteVerified({
+        simulationMode: receipt.simulationMode,
+        ok: receipt.ok,
+        hasValidQuote: hasValidOutAmount,
+        targetProgramInvoked: jupiterProgramInvoked,
+        signerBalanceLimited: receipt.signerBalanceLimited,
+        rpcErr: receipt.rpcErr,
+        logs: receipt.logs,
+        errSummary: receipt.errSummary,
+      });
       const acceptedByMainnet =
-        Boolean(
-          receipt.outAmount &&
-            /^\d+$/.test(receipt.outAmount) &&
-            Number(receipt.outAmount) > 0,
-        ) && (receipt.ok || canUsePublicVaultSellFallback);
+        hasValidOutAmount &&
+        (receipt.ok || (acceptedPublicDryRunBalanceShortage && receipt.slot !== null));
 
       if (!acceptedByMainnet || !receipt.outAmount) {
         throw new Error(

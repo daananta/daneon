@@ -141,11 +141,15 @@ export function detectBespokeGenUiFallback(
     });
   }
 
-  // Tier 2.0: Unleveraged Multi-Branch Portfolio Allocation (BEFORE leverage/DCA regexes!)
-  // Handles LP + Secondary Spot (with optional SL/TP) + Kamino Supply USDC / PAXG / Reserve
+  // Tier 2.0: Unleveraged Multi-Branch Portfolio Allocation OR Pure Unleveraged Lending Supply
+  // (BEFORE leverage/DCA regexes!) Handles LP + Secondary Spot (with optional SL/TP) + Kamino Supply USDC / PAXG / Reserve
+  const isUnleveragedSupplyOnly =
+    !resolvedIntent.flags.hasLeverageOrBorrow &&
+    resolvedIntent.params.protocolSteps.some((s) => s.action === "supply");
   if (
     resolvedIntent.primaryIntent === "multi-branch-allocation" ||
-    isMultiBranchAllocationPrompt(prompt, resolvedIntent.params)
+    isMultiBranchAllocationPrompt(prompt, resolvedIntent.params) ||
+    isUnleveragedSupplyOnly
   ) {
     return buildUnleveragedMultiBranchFallbackSpec({
       prompt,
@@ -661,7 +665,9 @@ export function resolveNodeGenUiApp(
   }
   if (
     resolvedIntent.params.allocationLegs.length >= 2 ||
-    isMultiBranchAllocationPrompt(prompt, resolvedIntent.params)
+    isMultiBranchAllocationPrompt(prompt, resolvedIntent.params) ||
+    (!resolvedIntent.flags.hasLeverageOrBorrow &&
+      resolvedIntent.params.protocolSteps.some((s) => s.action === "supply"))
   ) {
     return buildUnleveragedMultiBranchFallbackSpec({
       prompt,

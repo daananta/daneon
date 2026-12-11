@@ -813,22 +813,51 @@ export function reconcileReplyWithEvaluatedApp(
   return finalWorking;
 }
 
+function createFreshSpecId(): string {
+  return `spec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function buildCoupledSpotStamp(
+  evaluatedSpotPriceUsd: number | undefined,
+  pool: SolanaPool | null,
+): Partial<Pick<GenUiAppSpec, "evaluatedSpotPriceUsd" | "evaluatedSpotSymbol" | "evaluatedSpotMint">> {
+  const hasPrice =
+    typeof evaluatedSpotPriceUsd === "number" &&
+    Number.isFinite(evaluatedSpotPriceUsd) &&
+    evaluatedSpotPriceUsd > 0;
+  if (!hasPrice) return {};
+  const cleanSym = pool?.baseSymbol?.trim();
+  const cleanMint = pool?.baseMint?.trim();
+  return {
+    evaluatedSpotPriceUsd,
+    ...(cleanSym ? { evaluatedSpotSymbol: cleanSym.slice(0, 20) } : {}),
+    ...(cleanMint && cleanMint.length >= 32 && cleanMint.length <= 48
+      ? { evaluatedSpotMint: cleanMint }
+      : {}),
+  };
+}
+
 function attachSemanticFidelityIfMissing(
   spec: GenUiAppSpec | undefined,
   intentCtx: PromptIntentContext,
   pool: SolanaPool | null,
   repaired = false,
   evaluatedSpotPriceUsd?: number,
+  options?: { ensureFreshSpecId?: boolean; preserveSpecId?: string },
 ): GenUiAppSpec | undefined {
   if (!spec) return undefined;
-  const spotStamp =
-    typeof evaluatedSpotPriceUsd === "number" &&
-    Number.isFinite(evaluatedSpotPriceUsd) &&
-    evaluatedSpotPriceUsd > 0
-      ? { evaluatedSpotPriceUsd }
-      : {};
+  const spotStamp = buildCoupledSpotStamp(evaluatedSpotPriceUsd, pool);
+  const specIdStamp = options?.preserveSpecId
+    ? { specId: options.preserveSpecId }
+    : options?.ensureFreshSpecId
+      ? { specId: createFreshSpecId() }
+      : spec.specId
+        ? { specId: spec.specId }
+        : {};
   if (spec.mathAudit?.semanticFidelity) {
-    return Object.keys(spotStamp).length > 0 ? { ...spec, ...spotStamp } : spec;
+    return Object.keys(spotStamp).length > 0 || Object.keys(specIdStamp).length > 0
+      ? { ...spec, ...spotStamp, ...specIdStamp }
+      : spec;
   }
   const withMath = spec.mathAudit
     ? spec
@@ -837,6 +866,7 @@ function attachSemanticFidelityIfMissing(
   return {
     ...withMath,
     ...spotStamp,
+    ...specIdStamp,
     ...(withMath.mathAudit
       ? {
           mathAudit: {
@@ -956,6 +986,7 @@ function buildNodeItemFromSpec(args: {
     nodePool,
     Boolean(mathAuditRepaired),
     evalSpotPriceUsd,
+    { ensureFreshSpecId: true },
   );
   const resolvedGenUiValues = resolvedGenUi
     ? mergeCompatibleGenUiValues(resolvedGenUi, spec.genUiValues)
@@ -1461,17 +1492,14 @@ export function materializeActionPlan(params: {
         missingDeliverables: [],
         issues: [],
       };
-      const spotStamp =
-        typeof updateEvalSpotUsd === "number" &&
-        Number.isFinite(updateEvalSpotUsd) &&
-        updateEvalSpotUsd > 0
-          ? { evaluatedSpotPriceUsd: updateEvalSpotUsd }
-          : {};
+      const spotStamp = buildCoupledSpotStamp(updateEvalSpotUsd, targetPool);
+      const preservedSpecId = targetNode.genUiApp?.specId;
       const normalizedSpec =
         shouldPreserveSemantic && baseNormalizedSpec.mathAudit
           ? {
               ...baseNormalizedSpec,
               ...spotStamp,
+              ...(preservedSpecId ? { specId: preservedSpecId } : {}),
               mathAudit: {
                 ...baseNormalizedSpec.mathAudit,
                 semanticFidelity: preservedSemanticFidelity,
@@ -1483,6 +1511,7 @@ export function materializeActionPlan(params: {
               targetPool,
               mathAuditRepaired,
               updateEvalSpotUsd,
+              { preserveSpecId: preservedSpecId },
             ) ?? baseNormalizedSpec;
 
       const updatedParams = normalizeNodeParams({

@@ -40,6 +40,7 @@ import {
 } from "@/components/genui/GenUiElementCommentPopover";
 import {
   buildExecutionFlowFromGenUi,
+  buildExecutionScopeKey,
   classifyStepEdge,
   computeLpPairingBreakdown,
   computePipelineDemoFundingCheck,
@@ -59,9 +60,11 @@ import {
   evaluateStepLockStatus,
 } from "@/lib/execution-graph";
 import { formatTokenPrice, formatUsdCompact } from "@/lib/format";
+import { resolveSpecCoupledPool } from "@/lib/genui-engine";
 import type { PinnedGenUiTarget } from "@/lib/genui/element-patch";
 import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
 import { useLanguage } from "@/lib/i18n";
+import { isPublicDryRunBalanceShortageError } from "@/lib/jupiter-simulate";
 import {
   executePaperAssetSwap,
   executePaperBuy,
@@ -341,13 +344,10 @@ function isPublicSignerBalanceLimitedSim(
   if (res.signerBalanceLimited === true) return true;
   if (
     res.simulationMode === "public-dry-run" &&
-    res.ok &&
-    Array.isArray(res.logs) &&
-    res.logs.some((line) =>
-      /public dry-run signer has 0 balance|failed:\s*custom program error:\s*0x(?:1|1788)|insufficient\s*(?:funds|lamports)|account\s*not\s*found/i.test(
-        line
-      )
-    )
+    isPublicDryRunBalanceShortageError({
+      logs: res.logs,
+      errSummary: res.errSummary,
+    })
   ) {
     return true;
   }
@@ -450,6 +450,7 @@ function findMatchingStrategyRun(
 ): StrategyRunRecord | null {
   return findLatestStrategyRunForNode(runs, {
     nodeId: config.sourceGenUiNodeId,
+    specId: config.specId,
     stepIds: config.steps.map((s) => s.id),
   });
 }
@@ -825,8 +826,8 @@ export function resolveLpDisplayPairSymbols(params: {
 }
 
 /**
- * Replaces degenerate identical LP pair text (e.g. `Add USDC/USDC LP`) with
- * the resolved base/quote pair (e.g. `Add SOL/USDC LP`).
+ * Replaces degenerate identical LP pair text (e.g. `Add USDC/USDC LP` or
+ * `USDC + USDC`) with the resolved base/quote pair (e.g. `SOL/USDC` / `SOL + USDC`).
  */
 export function sanitizeDuplicateLpPairText(
   text: string,
@@ -837,8 +838,9 @@ export function sanitizeDuplicateLpPairText(
     return text;
   }
   return text.replace(
-    /\b([A-Za-z0-9]+)\s*\/\s*\1\b/gi,
-    `${primarySym}/${secondarySym}`
+    /\b([A-Za-z0-9]+)\s*([/+])\s*\1\b/gi,
+    (_m, _dup: string, sep: string) =>
+      sep === "+" ? `${primarySym} + ${secondarySym}` : `${primarySym}/${secondarySym}`
   );
 }
 
@@ -1290,11 +1292,16 @@ export function ExecutionPipelineRunner({
     ]
   );
 
+  const executionScopeKey = useMemo(
+    () => buildExecutionScopeKey(config),
+    [config]
+  );
+
   const initialMatchedRun = useMemo(
     () =>
       findMatchingStrategyRun(useWorkbenchStore.getState().strategyRuns, config),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [config.sourceGenUiNodeId]
+    [executionScopeKey]
   );
 
   const [execMode, setExecMode] = useState<StrategyRunMode>(
@@ -1320,7 +1327,7 @@ export function ExecutionPipelineRunner({
   const activeRunRef = useRef<StrategyRunRecord | null>(initialMatchedRun);
   const stepStatesRef = useRef<Record<string, StepRunState>>(stepStates);
   const batchInFlightRef = useRef<boolean>(false);
-  const prevSourceNodeIdRef = useRef<string | undefined>(config.sourceGenUiNodeId);
+  const prevScopeKeyRef = useRef<string>(executionScopeKey);
   const focusPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stepCardRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const initialBorrowedUsdc = useMemo(
@@ -1333,10 +1340,11 @@ export function ExecutionPipelineRunner({
     stepStatesRef.current = stepStates;
   }, [stepStates]);
 
-  // Only re-hydrate when switching to a DIFFERENT sourceGenUiNodeId (NEVER clobber activeRunRef on config.steps re-renders!)
+  // Strictly isolate stepStates per `(nodeId + specId)` so switching tabs or replacing
+  // a strategy ALWAYS starts cleanly in `idle` — never inheriting `✓ Executed` from an older tab!
   useEffect(() => {
-    if (prevSourceNodeIdRef.current === config.sourceGenUiNodeId) return;
-    prevSourceNodeIdRef.current = config.sourceGenUiNodeId;
+    if (prevScopeKeyRef.current === executionScopeKey) return;
+    prevScopeKeyRef.current = executionScopeKey;
     const freshMatch = findMatchingStrategyRun(
       useWorkbenchStore.getState().strategyRuns,
       config
@@ -1355,7 +1363,7 @@ export function ExecutionPipelineRunner({
       freshMatch,
       config.steps
     );
-  }, [config]);
+  }, [config, executionScopeKey]);
 
   useEffect(() => {
     return () => {
@@ -2388,7 +2396,11 @@ export function ExecutionPipelineRunner({
         overrideCollateralAmountUsd?: number;
         preserveExecutedStatus?: boolean;
       }
-    ): Promise<{ status: StepRunStatus; response?: ProtocolSimulateResponse }> => {
+    ): Promise<{
+      status: StepRunStatus;
+      response?: ExtendedProtocolSimulateResponse;
+      error?: string;
+    }> => {
       const preserveExecuted = options?.preserveExecutedStatus ?? false;
       const rawAmountUsd =
         Math.round((options?.overrideAmountUsd ?? live.amountUsd) * 100) / 100;
@@ -2690,7 +2702,7 @@ export function ExecutionPipelineRunner({
               },
             };
           });
-          return { status: "error" };
+          return { status: "error", error: errMsg };
         }
 
         const isAuditDanger =
@@ -2771,7 +2783,7 @@ export function ExecutionPipelineRunner({
             },
           };
         });
-        return { status: "error" };
+        return { status: "error", error: errMsg };
       }
     },
     [
@@ -6298,8 +6310,23 @@ export function ExecutionPipelineRunner({
             })()
           : null;
 
+      const safeLpSplitSym = (() => {
+        const rawSym = cleanLpBaseSymbol(
+          sim.response.lpDepositSplit?.baseSymbol,
+          step.inputSymbol
+        );
+        if (!rawSym || isStableSymbol(rawSym)) {
+          return resolveLpDisplayPairSymbols({
+            inputSymbol: step.inputSymbol,
+            secondaryInputSymbol: step.secondaryInputSymbol,
+            outputSymbol: step.outputSymbol,
+            fallbackBaseSymbol: config.baseSymbol || resolvedPool.baseSymbol,
+          }).primarySym;
+        }
+        return rawSym;
+      })();
       const splitTextBase = sim.response.lpDepositSplit
-        ? `${sim.response.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 3 })} ${cleanLpBaseSymbol(sim.response.lpDepositSplit.baseSymbol, step.inputSymbol)} + ${formatUsdCompact(sim.response.lpDepositSplit.quoteUsdAmount)} USDC [${formatTokenPrice(sim.response.lpDepositSplit.lowerPriceUsd)} – ${formatTokenPrice(sim.response.lpDepositSplit.upperPriceUsd)}]`
+        ? `${sim.response.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", { maximumFractionDigits: 3 })} ${safeLpSplitSym} + ${formatUsdCompact(sim.response.lpDepositSplit.quoteUsdAmount)} USDC [${formatTokenPrice(sim.response.lpDepositSplit.lowerPriceUsd)} – ${formatTokenPrice(sim.response.lpDepositSplit.upperPriceUsd)}]`
         : jitoRealSplit;
       const splitTextVi =
         splitTextBase ??
@@ -6387,6 +6414,7 @@ export function ExecutionPipelineRunner({
       isVi,
       persistStepUpdateToRun,
       resolvedPool.baseMint,
+      resolvedPool.baseSymbol,
       resolvedPool.priceUsd,
       resolvedSteps,
       resolveSafePoolAddressForMint,
@@ -6485,6 +6513,14 @@ export function ExecutionPipelineRunner({
     ): string => {
       const resp = result.response;
       if (resp?.auditVerdict) {
+        const flaggedChecks = (resp.auditVerdict.checks ?? [])
+          .filter((c) => c.status === "fail" || c.status === "warn")
+          .slice(0, 2)
+          .map((c) => (isVi ? c.labelVi : c.labelEn))
+          .filter(Boolean);
+        if (flaggedChecks.length > 0) {
+          return flaggedChecks.join(", ");
+        }
         if (resp.auditVerdict.level === "danger") {
           return t("Rủi ro cao", "High Risk");
         }
@@ -6495,6 +6531,18 @@ export function ExecutionPipelineRunner({
       if (isExternalManualExecutionStep(step)) {
         return t("Thủ công ngoài app", "Manual external");
       }
+      if (typeof resp?.priceImpactPct === "number" && resp.priceImpactPct >= 10) {
+        return t(
+          `Trượt giá cao (${resp.priceImpactPct.toFixed(1)}%)`,
+          `High price impact (${resp.priceImpactPct.toFixed(1)}%)`
+        );
+      }
+      if (isPublicSignerBalanceLimitedSim(resp)) {
+        return t(
+          "Giới hạn số dư ví chạy thử công khai",
+          "dry-run signer balance limited"
+        );
+      }
       const rawMsg =
         result.error ||
         (isVi ? resp?.warningVi : resp?.warningEn) ||
@@ -6503,10 +6551,10 @@ export function ExecutionPipelineRunner({
       const clean = rawMsg.replace(/\s+/g, " ").trim();
       if (!clean) {
         return result.status === "warn"
-          ? t("Cần lưu ý", "Caution")
-          : t("Lỗi mô phỏng", "Error");
+          ? t("Cần lưu ý on-chain", "on-chain caution")
+          : t("Lỗi mô phỏng RPC", "simulation failed");
       }
-      return clean.length > 56 ? `${clean.slice(0, 53)}...` : clean;
+      return clean.length > 64 ? `${clean.slice(0, 61)}...` : clean;
     };
 
     try {
@@ -6691,9 +6739,11 @@ export function ExecutionPipelineRunner({
         oldIdsToRemove.add(activeRunRef.current.id);
       }
       if (config.sourceGenUiNodeId) {
+        const cleanSpecId = config.specId?.trim();
         for (const r of useWorkbenchStore.getState().strategyRuns) {
           if (
             r.sourceGenUiNodeId === config.sourceGenUiNodeId &&
+            (!cleanSpecId || r.specId === cleanSpecId) &&
             r.status !== "closed" &&
             r.id !== batchRunId
           ) {
@@ -6877,9 +6927,14 @@ export function ExecutionPipelineRunner({
     if (activeRunId) idsToRemove.add(activeRunId);
     if (activeRunRef.current?.id) idsToRemove.add(activeRunRef.current.id);
     if (config.sourceGenUiNodeId) {
+      const cleanSpecId = config.specId?.trim();
       const currentRuns = useWorkbenchStore.getState().strategyRuns;
       for (const r of currentRuns) {
-        if (r.sourceGenUiNodeId === config.sourceGenUiNodeId && r.status !== "closed") {
+        if (
+          r.sourceGenUiNodeId === config.sourceGenUiNodeId &&
+          (!cleanSpecId || r.specId === cleanSpecId) &&
+          r.status !== "closed"
+        ) {
           idsToRemove.add(r.id);
         }
       }
@@ -6895,7 +6950,7 @@ export function ExecutionPipelineRunner({
     activeRunRef.current = null;
     borrowedUsdcCreditRef.current = 0;
     setActiveRunId(null);
-  }, [activeRunId, config.sourceGenUiNodeId, removeStrategyRun]);
+  }, [activeRunId, config.sourceGenUiNodeId, config.specId, removeStrategyRun]);
 
   const firstNonExecutedIdx = useMemo(
     () =>
@@ -8399,8 +8454,14 @@ export function ExecutionPipelineRunner({
                                   {res.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", {
                                     maximumFractionDigits: 4,
                                   })}{" "}
-                                  {cleanLpBaseSymbol(res.lpDepositSplit.baseSymbol, lpPrimarySym)} +{" "}
-                                  {formatUsdCompact(res.lpDepositSplit.quoteUsdAmount)} USDC
+                                  {(() => {
+                                    const sym = cleanLpBaseSymbol(
+                                      res.lpDepositSplit.baseSymbol,
+                                      lpPrimarySym
+                                    );
+                                    return isStableSymbol(sym) ? lpPrimarySym : sym;
+                                  })()}{" "}
+                                  + {formatUsdCompact(res.lpDepositSplit.quoteUsdAmount)} USDC
                                 </span>
                               ) : res?.outAmountUi !== null &&
                                 res?.outAmountUi !== undefined &&
@@ -9002,8 +9063,14 @@ export function ExecutionPipelineRunner({
                         {res.lpDepositSplit.baseTokenAmount.toLocaleString("en-US", {
                           maximumFractionDigits: 4,
                         })}{" "}
-                        {cleanLpBaseSymbol(res.lpDepositSplit.baseSymbol, lpPrimarySym)} +{" "}
-                        {formatUsdCompact(res.lpDepositSplit.quoteUsdAmount)} USDC
+                        {(() => {
+                          const sym = cleanLpBaseSymbol(
+                            res.lpDepositSplit.baseSymbol,
+                            lpPrimarySym
+                          );
+                          return isStableSymbol(sym) ? lpPrimarySym : sym;
+                        })()}{" "}
+                        + {formatUsdCompact(res.lpDepositSplit.quoteUsdAmount)} USDC
                       </span>
                       <span className="font-mono text-[10.5px] text-zinc-400">
                         [{formatTokenPrice(res.lpDepositSplit.lowerPriceUsd)} –{" "}
@@ -9278,23 +9345,20 @@ export function ExecutionFlowPanel({
     }
   }, [isVi, node.id, node.title, updateNode]);
 
-  // Lock standalone popped-out flow to linked GenUI's evaluatedSpotPriceUsd ($0.00 drift vs Stage 1!)
+  // Lock standalone popped-out flow to linked GenUI's coupled `(symbol, mint, priceUsd)`
   const resolvedPool = useMemo(() => {
     const addr = node.executionFlowConfig?.poolAddress || node.poolAddress;
     const basePool =
       (addr ? allPools.find((p) => p.address === addr) : null) ?? pool;
-    const lockedSpot = linkedGenUiNode?.genUiApp?.evaluatedSpotPriceUsd;
-    if (
-      typeof lockedSpot === "number" &&
-      Number.isFinite(lockedSpot) &&
-      lockedSpot > 0
-    ) {
-      return { ...basePool, priceUsd: lockedSpot };
-    }
-    return basePool;
+    const coupled = resolveSpecCoupledPool(
+      linkedGenUiNode?.genUiApp,
+      basePool,
+      allPools
+    );
+    return coupled.pool ?? basePool;
   }, [
     allPools,
-    linkedGenUiNode?.genUiApp?.evaluatedSpotPriceUsd,
+    linkedGenUiNode?.genUiApp,
     node.executionFlowConfig?.poolAddress,
     node.poolAddress,
     pool,
@@ -9314,6 +9378,7 @@ export function ExecutionFlowPanel({
 
   return (
     <ExecutionPipelineRunner
+      key={buildExecutionScopeKey(config)}
       config={config}
       linkedGenUiNode={linkedGenUiNode}
       resolvedPool={resolvedPool}

@@ -2042,6 +2042,43 @@ function HistoricalBacktestWidgetView({
     return null;
   })();
 
+  if (backtest.points.length < 2 || backtest.daysCount < 2) {
+    return (
+      <div
+        data-testid="genui-historical-backtest"
+        className="shrink-0 border-b border-border bg-surface-1 px-3.5 py-2.5"
+      >
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <TrendingUp className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+            <span className="truncate text-xs font-semibold text-zinc-100">
+              {backtest.title}
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-amber-300">
+            CoinGecko OHLCV
+          </span>
+        </div>
+        <div
+          role="status"
+          data-testid="backtest-insufficient-history"
+          className="flex items-start gap-2 border-l-2 border-l-amber-400/70 bg-surface-2/80 px-2.5 py-2 text-[11px] leading-snug text-zinc-300"
+        >
+          <AlertTriangle
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400"
+            aria-hidden="true"
+          />
+          <span>
+            {t(
+              "Chưa đủ lịch sử CoinGecko thật để chạy backtest (không dựng dữ liệu nến giả).",
+              "Insufficient live CoinGecko history for backtest (zero synthetic candles generated)."
+            )}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="genui-historical-backtest"

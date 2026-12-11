@@ -1482,6 +1482,59 @@ describe("harness session-store & strict LLM call budget guard", () => {
         );
       }
       // Return empty pool/market JSON for background lookups so fallback uses bundled SOL pool cleanly
+      if (url.includes("/pools")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "solana_Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+                type: "pool",
+                attributes: {
+                  address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+                  name: "SOL / USDC 0.04%",
+                  base_token_price_usd: "80.0",
+                  price_change_percentage: { h24: "2.1" },
+                  volume_usd: { h24: "89400000" },
+                  reserve_in_usd: "42100000",
+                  fdv_usd: "45000000000",
+                  transactions: { h24: { buys: 18420, sells: 17110 } },
+                },
+                relationships: {
+                  base_token: { data: { id: "solana_So11111111111111111111111111111111111111112" } },
+                  quote_token: { data: { id: "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" } },
+                  dex: { data: { id: "orca" } },
+                },
+              },
+            ],
+            included: [
+              {
+                id: "solana_So11111111111111111111111111111111111111112",
+                type: "token",
+                attributes: {
+                  address: "So11111111111111111111111111111111111111112",
+                  symbol: "SOL",
+                  name: "Wrapped SOL",
+                },
+              },
+              {
+                id: "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                type: "token",
+                attributes: {
+                  address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                  symbol: "USDC",
+                  name: "USD Coin",
+                },
+              },
+              {
+                id: "orca",
+                type: "dex",
+                attributes: { name: "Orca" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response(JSON.stringify({ data: [], included: [] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -2001,6 +2054,59 @@ describe("hardErrors vs softWarnings separation, Best-Candidate Selection, retry
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.includes("/pools")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "solana_Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+                type: "pool",
+                attributes: {
+                  address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+                  name: "SOL / USDC 0.04%",
+                  base_token_price_usd: "80.0",
+                  price_change_percentage: { h24: "2.1" },
+                  volume_usd: { h24: "89400000" },
+                  reserve_in_usd: "42100000",
+                  fdv_usd: "45000000000",
+                  transactions: { h24: { buys: 18420, sells: 17110 } },
+                },
+                relationships: {
+                  base_token: { data: { id: "solana_So11111111111111111111111111111111111111112" } },
+                  quote_token: { data: { id: "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" } },
+                  dex: { data: { id: "orca" } },
+                },
+              },
+            ],
+            included: [
+              {
+                id: "solana_So11111111111111111111111111111111111111112",
+                type: "token",
+                attributes: {
+                  address: "So11111111111111111111111111111111111111112",
+                  symbol: "SOL",
+                  name: "Wrapped SOL",
+                },
+              },
+              {
+                id: "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                type: "token",
+                attributes: {
+                  address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                  symbol: "USDC",
+                  name: "USD Coin",
+                },
+              },
+              {
+                id: "orca",
+                type: "dex",
+                attributes: { name: "Orca" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response(JSON.stringify({ data: [], included: [] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -2290,6 +2396,59 @@ describe("hardErrors vs softWarnings separation, Best-Candidate Selection, retry
                     followUpPrompts: ["Retry"],
                   }),
                 },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/pools")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "solana_Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+                type: "pool",
+                attributes: {
+                  address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+                  name: "SOL / USDC 0.04%",
+                  base_token_price_usd: "80.0",
+                  price_change_percentage: { h24: "2.1" },
+                  volume_usd: { h24: "89400000" },
+                  reserve_in_usd: "42100000",
+                  fdv_usd: "45000000000",
+                  transactions: { h24: { buys: 18420, sells: 17110 } },
+                },
+                relationships: {
+                  base_token: { data: { id: "solana_So11111111111111111111111111111111111111112" } },
+                  quote_token: { data: { id: "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" } },
+                  dex: { data: { id: "orca" } },
+                },
+              },
+            ],
+            included: [
+              {
+                id: "solana_So11111111111111111111111111111111111111112",
+                type: "token",
+                attributes: {
+                  address: "So11111111111111111111111111111111111111112",
+                  symbol: "SOL",
+                  name: "Wrapped SOL",
+                },
+              },
+              {
+                id: "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                type: "token",
+                attributes: {
+                  address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                  symbol: "USDC",
+                  name: "USD Coin",
+                },
+              },
+              {
+                id: "orca",
+                type: "dex",
+                attributes: { name: "Orca" },
               },
             ],
           }),

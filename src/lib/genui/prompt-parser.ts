@@ -122,6 +122,7 @@ export interface ParsedPromptParameters {
   allocationLegs: AllocationLegSpec[];
   protocolSteps: ExtractedProtocolStep[];
   requestedOutputs: RequestedOutputs;
+  explicitNoLeverage?: boolean;
   walletAddress?: string;
   hedgeShiftPct?: number;
   goldWeightPct?: number;
@@ -503,6 +504,51 @@ function parseNumericAmount(rawStr: string, hasK: boolean): number {
 
 const NEGATED_LIQUIDATION_PHRASE_RE =
   /(?:không\s*(?:bị\s*|có\s*(?:rủi\s*ro\s*)?|lo\s*)?thanh\s*lý|0\s*(?:rủi\s*ro\s*)?thanh\s*lý|\b(?:no|zero|without)\s+liquidation(?:\s+risk)?\b)/gi;
+
+const NEGATED_LEVERAGE_OR_BORROW_PHRASE_RE =
+  /(?:\b(?:unleveraged|non[\s-]?leveraged|no\s+(?:leverage|borrow(?:ing)?|debt|margin)|zero\s+(?:leverage|borrow(?:ing)?|debt|margin)|without\s+(?:leverage|borrow(?:ing)?|debt|margin))\b|không\s+(?:dùng\s+|có\s+|sử\s*dụng\s*)?(?:đòn\s*bẩy|vay(?:\s*mượn)?|nợ|margin)|(?<![\d.,])0\s*(?:x\s*)?(?:đòn\s*bẩy|leverage)\b)/gi;
+
+const POSITIVE_BORROW_OR_LTV_CUE_RE =
+  /thế\s*chấp|collateral(?:ize)?|(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|\bltv\b|\blltv\b|đòn\s*bẩy|\bleverage\b/i;
+
+/**
+ * Single Source of Truth (SSOT) helper: detects explicit negation of leverage/borrowing
+ * (e.g. "không đòn bẩy", "no leverage", "unleveraged", "không vay") which MUST always
+ * override lending protocol name mentions like "Kamino".
+ */
+export function hasExplicitNoLeverageSignal(prompt: string): boolean {
+  NEGATED_LEVERAGE_OR_BORROW_PHRASE_RE.lastIndex = 0;
+  return NEGATED_LEVERAGE_OR_BORROW_PHRASE_RE.test(prompt);
+}
+
+/**
+ * Strips both negated leverage/borrow phrases and negated liquidation phrases
+ * before scanning for positive borrow/leverage cues.
+ */
+export function stripNegatedLeverageAndLiqCues(text: string): string {
+  return text
+    .replace(NEGATED_LEVERAGE_OR_BORROW_PHRASE_RE, " ")
+    .replace(NEGATED_LIQUIDATION_PHRASE_RE, " ");
+}
+
+/**
+ * Detects pure stablecoin supply/deposit intent (e.g. "gửi USDC trên Kamino",
+ * "supply USDC on Kamino") without any positive borrow/LTV/leverage cue.
+ */
+export function isUnleveragedStableSupplyPrompt(prompt: string): boolean {
+  const stripped = stripNegatedLeverageAndLiqCues(prompt);
+  if (POSITIVE_BORROW_OR_LTV_CUE_RE.test(stripped)) {
+    return false;
+  }
+  const hasSupplyVerb =
+    /(?:gửi|nạp|supply|deposit|earn|lend|cho\s*vay|kiếm\s*lãi|vault|savings|tiết\s*kiệm)/i.test(
+      stripped,
+    );
+  const hasStableCoin = /\b(?:usdc|usdt|pyusd|usdy|usds)\b|stable(?:coin)?/i.test(
+    stripped,
+  );
+  return hasSupplyVerb && hasStableCoin;
+}
 
 /**
  * Pure two-pass clause-scoped semantic parser with non-overlapping span masking.
@@ -1599,11 +1645,16 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     if (isOutputSummaryClause(text)) continue;
 
     // Strip anaphoric references to proceeds of a prior borrow step ("số USDC vay được", "borrowed USDC")
+    // AND strip explicit negated leverage/liquidation phrases ("không đòn bẩy", "no leverage", "không vay")
     // before testing whether THIS clause performs an active collateral/borrow action.
-    const textWithoutPriorBorrowRef = text.replace(
-      /(?:số\s*)?(?:usdc|usdt|pyusd|tiền|vốn|phần)?\s*vay\s*được|borrowed\s*(?:usdc|usdt|pyusd|funds|amount|proceeds|capital)/gi,
-      " ",
+    const textWithoutPriorBorrowRef = stripNegatedLeverageAndLiqCues(
+      text.replace(
+        /(?:số\s*)?(?:usdc|usdt|pyusd|tiền|vốn|phần)?\s*vay\s*được|borrowed\s*(?:usdc|usdt|pyusd|funds|amount|proceeds|capital)/gi,
+        " ",
+      ),
     );
+    const promptLocksUnleveraged =
+      hasExplicitNoLeverageSignal(prompt) || isUnleveragedStableSupplyPrompt(prompt);
 
     // 5a. Conditional / Explicit Debt Repay vs Collateral + Borrow vs Lending Supply
     const hasExplicitRepayAction =
@@ -1612,9 +1663,8 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       );
     const hasExplicitBorrowAction =
       !hasExplicitRepayAction &&
-      /thế\s*chấp|collateral(?:ize)?|(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|\bltv\b|\blltv\b|đòn\s*bẩy|\bleverage\b/i.test(
-        textWithoutPriorBorrowRef,
-      );
+      !promptLocksUnleveraged &&
+      POSITIVE_BORROW_OR_LTV_CUE_RE.test(textWithoutPriorBorrowRef);
     const lendingProtoInClause = detectLendingProtocolInText(textWithoutPriorBorrowRef);
     const hasExplicitSupplyVerb =
       /(?:gửi|nạp|supply|deposit|earn|lend|cho\s*vay|kiếm\s*lãi|vault|savings|tiết\s*kiệm)/i.test(
@@ -1624,7 +1674,8 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
       !hasExplicitRepayAction &&
       !hasExplicitBorrowAction &&
       lendingProtoInClause !== null &&
-      (hasExplicitSupplyVerb ||
+      (promptLocksUnleveraged ||
+        hasExplicitSupplyVerb ||
         (!hasArrowProtocolChain &&
           /(?:usdc|usdt|pyusd|stable)/i.test(textWithoutPriorBorrowRef)));
     const stakingProtoInClause = detectStakingProtocolInText(text);
@@ -1895,7 +1946,11 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     stakingInfo.fractionPct = stakeLegWeight;
   }
 
+  const explicitNoLeverage =
+    hasExplicitNoLeverageSignal(prompt) || isUnleveragedStableSupplyPrompt(prompt);
+
   if (
+    !explicitNoLeverage &&
     !lendingInfo &&
     (ltvPct !== undefined ||
       leverageX !== undefined ||
@@ -2013,6 +2068,7 @@ export function parsePromptParameters(prompt: string): ParsedPromptParameters {
     allocationLegs,
     protocolSteps,
     requestedOutputs,
+    ...(explicitNoLeverage ? { explicitNoLeverage: true } : {}),
     ...(walletAddress ? { walletAddress } : {}),
     ...(hedgeShiftPct !== undefined ? { hedgeShiftPct } : {}),
     ...(goldWeightPct !== undefined ? { goldWeightPct } : {}),
@@ -2051,7 +2107,7 @@ export function isCrossAssetSpotVsLpPrompt(
       (s) => s.action === "collateral_borrow" || s.action === "stake",
     ) ||
     /(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|đòn\s*bẩy|\bleverage\b|kamino|marginfi|\bdrift\b|thế\s*chấp|collateral(?:ize)?|thanh\s*lý|liquidation|\bltv\b|health\s*factor/i.test(
-      prompt.replace(NEGATED_LIQUIDATION_PHRASE_RE, " "),
+      stripNegatedLeverageAndLiqCues(prompt),
     )
   ) {
     return false;
@@ -2147,7 +2203,7 @@ export function isPureUnleveragedClmmLp(
       (s) => s.action === "collateral_borrow" || s.action === "stake",
     ) ||
     /vay\s|borrow|đòn\s*bẩy|leverage|kamino|marginfi|\bdrift\b|thế\s*chấp|collateral(?:ize)?|thanh\s*lý|liquidation|chi\s*tiêu|sinh\s*hoạt|living\s*expense|\bltv\b|health\s*factor|\b(?:jitosol|msol|bsol)\b|liquid\s*stak|\bstak(?:e|ing)\b[^?.!]{0,30}(?:jito|marinade|sol)/i.test(
-      prompt,
+      stripNegatedLeverageAndLiqCues(prompt),
     )
   ) {
     return false;
