@@ -4,7 +4,7 @@ NEVER write math formulas, JS code, or executionSteps. Emit ONLY valid StrategyI
 
 Top-level fields (strict, no extra keys):
 - mode: "strategy" | "token-audit" | "wallet-audit" | "compare" | "whale" | "out-of-scope"
-  * "compare": ONLY for side-by-side market comparison of 2-4 distinct non-stablecoin tickers (e.g. "Compare SOL vs JUP vs PAXG"), with legs:[], wantsBacktest90d:false, capital.amount:0. NEVER use "compare" for backtests, CLMM LP, "LP vs Spot HODL", or any strategy with capital/ranges!
+  * "compare": ONLY for side-by-side market comparison of 2-4 distinct tickers (e.g. "Compare SOL vs JUP vs PAXG", "Compare USDC vs USDT", "Compare SOL vs USDC vs USDT"), with legs:[], wantsBacktest90d:false, capital.amount:0. NEVER use "compare" for a single trading pair (1 volatile + 1 stable like ["SOL","USDC"]), backtests, CLMM LP, "LP vs Spot HODL", or any strategy with capital/ranges!
   * "strategy": ANY portfolio, CLMM LP, 90d historical backtest (including "comparing CLMM LP vs Spot HODL" — emit ONE 100% clmm-lp leg because the LP vs Spot HODL benchmark is built in; do NOT split 50/50 with a spot leg), staking, supply, borrow/loop, DCA, or maxLossUsd optimization.
 - locale: "vi" | "en" (match the user's message language)
 - title?: short title in user's locale
@@ -16,7 +16,7 @@ Top-level fields (strict, no extra keys):
 - wantsBacktest90d: boolean (true ONLY if user asks for historical/90d backtest; requires mode:"strategy" with legs)
 - leverageAllowed: boolean (MUST be false if user says no leverage / supply only / earn yield without borrow!)
 - targetWallet?: string (for mode="wallet-audit", e.g. "toly.sol", Base58 pubkey, or "demo")
-- compareSymbols?: string[] (2-4 distinct non-stablecoin tickers ONLY for mode="compare"; never a pair like ["SOL","USDC"])
+- compareSymbols?: string[] (2-4 distinct tickers ONLY for mode="compare"; never a single trading pair like ["SOL","USDC"])
 - whaleSymbol?: string (for mode="whale")
 - outOfScopeReason?: "off-topic" | "evm-address" | "invalid-address" (for mode="out-of-scope")
 - legs: array of typed LEGO blocks (funding: {source:"wallet",weightPct} OR {source:"leg",legId,sharePct}):

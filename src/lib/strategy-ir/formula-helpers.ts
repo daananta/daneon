@@ -29,6 +29,20 @@ export function findLoopingBorrowForCollateral(
   );
 }
 
+export function collectRepayTermsForSource(
+  legId: string,
+  repayTriggerByBorrowId: ReadonlyMap<
+    string,
+    { triggerLegId: string; reserveLegId: string; triggerVar: string; priorRepayVars: string[] }
+  >,
+): string[] {
+  const terms: string[] = [];
+  for (const [borrowId, info] of repayTriggerByBorrowId.entries()) {
+    if (info.reserveLegId === legId) terms.push(`${borrowId}_repayUsed`);
+  }
+  return terms;
+}
+
 export function resolveAssetPriceUsd(
   symbol: string,
   primary: PrimaryAssetBinding,

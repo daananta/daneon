@@ -1,5 +1,9 @@
 import type { StrategyIR } from "./schema";
-import { validateStrategyIR } from "./validator";
+import { normalizeAssetSymbol, validateStrategyIR } from "./validator";
+
+const COMPARE_CONNECTOR_WORDS = new Set([
+  "VS", "AND", "VA", "VÀ", "WITH", "CÙNG", "VỚI", "OR", "HOẶC", "COMPARE",
+]);
 
 const BASE58_CHARS = new Set(
   "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".split(""),
@@ -98,10 +102,15 @@ export function tryParseExplicitCommandToIR(
   const lower = trimmed.toLowerCase();
 
   if (lower.startsWith("/compare")) {
-    const words = splitWords(trimmed.slice(8))
-      .map((w) => (w.startsWith("$") ? w.slice(1) : w).toUpperCase())
-      .filter((w) => w.length >= 2 && w.length <= 12);
-    const symbols = words.length >= 2 ? words.slice(0, 4) : ["SOL", "PAXG", "JUP"];
+    const raw = splitWords(trimmed.slice(8).replaceAll("/", " ").replaceAll("&", " ").replaceAll("+", " "))
+      .map((w) => {
+        let s = w.startsWith("$") ? w.slice(1) : w;
+        while (s.endsWith(".")) s = s.slice(0, -1);
+        return s.toUpperCase();
+      })
+      .filter((w) => w.length >= 2 && w.length <= 12 && !COMPARE_CONNECTOR_WORDS.has(w));
+    const deduped = Array.from(new Map(raw.map((w) => [w, normalizeAssetSymbol(w)] as const)).values());
+    const symbols = deduped.length >= 2 ? deduped.slice(0, 4) : ["SOL", "PAXG", "JUP"];
     return {
       mode: "compare",
       locale,

@@ -8,6 +8,7 @@ import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import {
   assetShockMultiplierFormula,
   clampNum,
+  collectRepayTermsForSource,
   findLoopingBorrowForCollateral,
   mapLendingProtocol,
   resolveKnownMint,
@@ -52,14 +53,16 @@ export function compileSupplyLeg(
   ];
 
   const multExpr = assetShockMultiplierFormula(leg.asset, primary.symbol);
+  const repayTerms = collectRepayTermsForSource(leg.id, ctx.repayTriggerByBorrowId);
+  const grossVal = `${budgetVar} * ${multExpr} + ${p}_yield`;
   const computed: GenUiComputedVar[] = [
     {
       key: `${p}_yield`,
-      formula: `${budgetVar} * (${aprKey} / 100) * (${horizonVar} / 365)`,
+      formula: `${budgetVar} * ${multExpr} * (${aprKey} / 100) * (${horizonVar} / 365)`,
     },
     {
       key: `${p}_val`,
-      formula: `${budgetVar} * ${multExpr} + ${p}_yield`,
+      formula: repayTerms.length > 0 ? `max(${grossVal} - (${repayTerms.join(" + ")}), 0)` : grossVal,
     },
   ];
 

@@ -1,4 +1,4 @@
-import type { StrategyIR, StrategyLeg } from "./schema";
+import type { LegFunding, StrategyIR, StrategyLeg } from "./schema";
 
 export const STABLE_ASSET_SYMBOLS = new Set([
   "USDC",
@@ -185,4 +185,92 @@ export function extractRequiredAssets(ir: StrategyIR): RequiredAssetsSummary {
     needsOhlcv90d: ir.wantsBacktest90d || ir.mode === "token-audit" || needsMultiPoolScan,
     needsMultiPoolScan,
   };
+}
+
+export function defaultLiqThresholdForAsset(asset: string): number {
+  const upper = asset.trim().toUpperCase();
+  if (isStableAsset(upper)) return 90;
+  if (upper === "SOL" || upper === "JITOSOL" || upper === "MSOL" || upper === "BSOL") return 80;
+  return 75;
+}
+
+export function normalizeLegFields(leg: StrategyLeg): StrategyLeg {
+  const id = sanitizeLegId(leg.id);
+  const normFunding = (f: LegFunding): LegFunding =>
+    f.source === "leg"
+      ? { source: "leg", legId: sanitizeLegId(f.legId), sharePct: f.sharePct }
+      : { source: "wallet", weightPct: f.weightPct };
+
+  switch (leg.kind) {
+    case "spot": {
+      const funding = normFunding(leg.funding);
+      const effectiveW =
+        funding.source === "wallet" && funding.weightPct === 0 && leg.weightPct && leg.weightPct > 0
+          ? leg.weightPct
+          : funding.source === "wallet"
+            ? funding.weightPct
+            : undefined;
+      return {
+        ...leg,
+        id,
+        asset: normalizeAssetSymbol(leg.asset),
+        funding:
+          funding.source === "wallet" && effectiveW !== undefined
+            ? { source: "wallet", weightPct: effectiveW }
+            : funding,
+        ...(leg.stopLossPct !== undefined ? { stopLossPct: Math.abs(leg.stopLossPct) } : {}),
+      };
+    }
+    case "stake":
+      return { ...leg, id, outputAsset: normalizeAssetSymbol(leg.outputAsset), funding: normFunding(leg.funding) };
+    case "supply":
+      return { ...leg, id, asset: normalizeAssetSymbol(leg.asset), funding: normFunding(leg.funding) };
+    case "borrow":
+      return {
+        ...leg,
+        id,
+        collateralLegId: sanitizeLegId(leg.collateralLegId),
+        borrowAsset: normalizeAssetSymbol(leg.borrowAsset),
+        loopIterations: leg.loopIterations ?? 1,
+      };
+    case "clmm-lp": {
+      const rawBase = normalizeAssetSymbol(leg.baseAsset);
+      const rawQuote = normalizeAssetSymbol(leg.quoteAsset);
+      const flipped = isStableAsset(rawBase) && !isStableAsset(rawQuote);
+      return {
+        ...leg,
+        id,
+        baseAsset: flipped ? rawQuote : rawBase,
+        quoteAsset: flipped ? rawBase : rawQuote,
+        lowerPct: Math.abs(leg.lowerPct),
+        upperPct: Math.abs(leg.upperPct),
+        ...(flipped && leg.swapRatioToBasePct !== undefined
+          ? { swapRatioToBasePct: Math.round((100 - leg.swapRatioToBasePct) * 100) / 100 }
+          : {}),
+        funding: normFunding(leg.funding),
+      };
+    }
+    case "dca":
+      return {
+        ...leg,
+        id,
+        asset: normalizeAssetSymbol(leg.asset),
+        funding: normFunding(leg.funding),
+        ...(leg.stopLossPct !== undefined ? { stopLossPct: Math.abs(leg.stopLossPct) } : {}),
+      };
+    case "reserve":
+      return { ...leg, id, funding: normFunding(leg.funding) };
+    case "conditional-trigger": {
+      const mag = Math.abs(leg.triggerPct);
+      const signedTrigger = leg.direction === "drop" ? -mag : mag;
+      return {
+        ...leg,
+        id,
+        watchAsset: normalizeAssetSymbol(leg.watchAsset),
+        triggerPct: Object.is(signedTrigger, -0) ? 0 : signedTrigger,
+        sourceLegId: sanitizeLegId(leg.sourceLegId),
+        ...(leg.targetLegId !== undefined ? { targetLegId: sanitizeLegId(leg.targetLegId) } : {}),
+      };
+    }
+  }
 }

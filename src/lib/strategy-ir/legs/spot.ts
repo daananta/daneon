@@ -8,6 +8,7 @@ import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import {
   assetShockMultiplierFormula,
   clampNum,
+  collectRepayTermsForSource,
   findLoopingBorrowForCollateral,
   resolveAssetPriceExpr,
   resolveKnownMint,
@@ -81,12 +82,14 @@ export function compileSpotLeg(
     });
   }
 
-  // Value at shock (minus entry slippage if audit mode)
+  // Value at shock (minus entry slippage if audit mode, minus conditional debt repayment if repay source)
+  const repayTerms = collectRepayTermsForSource(leg.id, ctx.repayTriggerByBorrowId);
+  const grossSpotVal = isAuditMode
+    ? `max(${budgetVar} - ${p}_slipUsd, 0) * ${multExpr}`
+    : `${budgetVar} * ${multExpr}`;
   computed.push({
     key: `${p}_val`,
-    formula: isAuditMode
-      ? `max(${budgetVar} - ${p}_slipUsd, 0) * ${multExpr}`
-      : `${budgetVar} * ${multExpr}`,
+    formula: repayTerms.length > 0 ? `max(${grossSpotVal} - (${repayTerms.join(" + ")}), 0)` : grossSpotVal,
   });
 
   // Optional SL / TP sliders & computed targets
@@ -142,47 +145,14 @@ export function compileSpotLeg(
   }
 
   if (isAuditMode && slKey && tpKey) {
-    computed.push({
-      key: `${p}_rrRatio`,
-      formula: `safeDiv(${tpKey}, max(${slKey}, 1))`,
-    });
+    computed.push({ key: `${p}_rrRatio`, formula: `safeDiv(${tpKey}, max(${slKey}, 1))` });
     kpiHighlights.push(
-      {
-        label: isVi ? `Giá cắt lỗ (${leg.asset})` : `Stop-Loss Price (${leg.asset})`,
-        formula: `${p}_slPrice`,
-        format: "price",
-        positiveWhen: "neutral",
-      },
-      {
-        label: isVi ? "Lỗ tối đa tại SL" : "Max Loss at SL",
-        formula: `${p}_slLossUsd`,
-        format: "usd_signed",
-        positiveWhen: "gt0",
-      },
-      {
-        label: isVi ? `Giá chốt lời (${leg.asset})` : `Take-Profit Price (${leg.asset})`,
-        formula: `${p}_tpPrice`,
-        format: "price",
-        positiveWhen: "neutral",
-      },
-      {
-        label: isVi ? "Lãi mục tiêu tại TP" : "Target Profit at TP",
-        formula: `${p}_tpProfitUsd`,
-        format: "usd_signed",
-        positiveWhen: "gt0",
-      },
-      {
-        label: isVi ? "Phí trượt giá Jupiter" : "Jupiter Slippage Cost",
-        formula: `${p}_slipUsd`,
-        format: "usd",
-        positiveWhen: "neutral",
-      },
-      {
-        label: isVi ? "Tỷ lệ R:R" : "Reward : Risk",
-        formula: `${p}_rrRatio`,
-        format: "number",
-        positiveWhen: "gt0",
-      },
+      { label: isVi ? `Giá cắt lỗ (${leg.asset})` : `Stop-Loss Price (${leg.asset})`, formula: `${p}_slPrice`, format: "price", positiveWhen: "neutral" },
+      { label: isVi ? "Lỗ tối đa tại SL" : "Max Loss at SL", formula: `${p}_slLossUsd`, format: "usd_signed", positiveWhen: "gt0" },
+      { label: isVi ? `Giá chốt lời (${leg.asset})` : `Take-Profit Price (${leg.asset})`, formula: `${p}_tpPrice`, format: "price", positiveWhen: "neutral" },
+      { label: isVi ? "Lãi mục tiêu tại TP" : "Target Profit at TP", formula: `${p}_tpProfitUsd`, format: "usd_signed", positiveWhen: "gt0" },
+      { label: isVi ? "Phí trượt giá Jupiter" : "Jupiter Slippage Cost", formula: `${p}_slipUsd`, format: "usd", positiveWhen: "neutral" },
+      { label: isVi ? "Tỷ lệ R:R" : "Reward : Risk", formula: `${p}_rrRatio`, format: "number", positiveWhen: "gt0" },
     );
   }
 

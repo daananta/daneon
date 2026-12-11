@@ -118,11 +118,12 @@ export function buildStrategyWidgets(params: {
     const firstLp = ir.legs.find((l) => l.kind === "clmm-lp");
     const isSymLp = firstLp && Math.abs(firstLp.lowerPct - firstLp.upperPct) < 0.5;
     const hasBaseAprSlider = mergedInputs.some((i) => i.key === "baseAprPct");
+    const pairLabel = firstLp ? `${firstLp.baseAsset}/${firstLp.quoteAsset}` : `${primary.symbol}/USDC`;
     widgets.push({
       type: "historical-backtest",
       title: isVi
-        ? `Backtest 90 ngày thật CoinGecko · ${primary.symbol}/USDC`
-        : `Real 90d CoinGecko Backtest · ${primary.symbol}/USDC`,
+        ? `Backtest 90 ngày thật CoinGecko · ${pairLabel}`
+        : `Real 90d CoinGecko Backtest · ${pairLabel}`,
       strategy: firstLp ? "clmm-lp" : ir.legs.some((l) => l.kind === "dca") ? "dca" : "spot-lp-hedge",
       symbol: primary.symbol,
       source: evidence.ohlcvSource ?? "CoinGecko Pro 90d OHLCV",
@@ -134,7 +135,7 @@ export function buildStrategyWidgets(params: {
           : { lowerRangeVar: "lowerRangePct", upperRangeVar: "upperRangePct" }
         : {}),
       ...(hasBaseAprSlider ? { baseAprVar: "baseAprPct" } : {}),
-      strategyLabel: firstLp ? `${primary.symbol}/USDC CLMM LP` : isVi ? "Chiến lược" : "Strategy",
+      strategyLabel: firstLp ? `${pairLabel} CLMM LP` : isVi ? "Chiến lược" : "Strategy",
       benchmarkLabel: isVi ? `Giữ Spot ${primary.symbol}` : `Hold ${primary.symbol} Spot`,
       candles: downsampleCandlesToMax(evidence.ohlcvCandles ?? [], 120),
     });

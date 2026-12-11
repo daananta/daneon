@@ -244,6 +244,7 @@ export function compileClmmLpLeg(
   // Explicit 2D Diamond/Merge Edges:
   // Upstream (borrow or wallet_root) splits into prep swap & direct leg -> both merge into LP step!
   const upstreamNodeId = parentStepId ?? WALLET_ROOT_NODE_ID;
+  const shareDenom = upstreamNodeId === WALLET_ROOT_NODE_ID ? ctx.totalEquityExpr : budgetVar;
   const executionEdges: GenUiExecutionEdgeSpec[] = [
     {
       id: `edge_${upstreamNodeId}_${prepStepId}`,
@@ -252,7 +253,7 @@ export function compileClmmLpLeg(
       kind: "split",
       label: prepInSym,
       amountFormula: prepAmtVar,
-      sharePctFormula: `pct(${prepAmtVar}, max(${budgetVar}, 1))`,
+      sharePctFormula: `pct(${prepAmtVar}, max(${shareDenom}, 1))`,
     },
     {
       id: `edge_${prepStepId}_${lpStepId}`,
@@ -269,7 +270,7 @@ export function compileClmmLpLeg(
       kind: "merge",
       label: directSym,
       amountFormula: directAmtVar,
-      sharePctFormula: `pct(${directAmtVar}, max(${budgetVar}, 1))`,
+      sharePctFormula: `pct(${directAmtVar}, max(${shareDenom}, 1))`,
     },
   ];
 

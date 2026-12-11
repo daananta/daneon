@@ -1,14 +1,14 @@
 import {
+  defaultLiqThresholdForAsset,
   getLegPrimaryAsset,
   isStableAsset,
   normalizeAssetSymbol,
-  sanitizeLegId,
+  normalizeLegFields,
 } from "./assets";
 import {
   StrategyIRSchema,
   type BorrowLeg,
   type ConditionalTriggerLeg,
-  type LegFunding,
   type StrategyIR,
   type StrategyLeg,
 } from "./schema";
@@ -43,89 +43,6 @@ function hasLegFunding(
 function round2(n: number): number {
   const v = Math.round(n * 100) / 100;
   return Object.is(v, -0) ? 0 : v;
-}
-
-function defaultLiqThresholdForAsset(asset: string): number {
-  const upper = asset.trim().toUpperCase();
-  if (isStableAsset(upper)) return 90;
-  if (upper === "SOL" || upper === "JITOSOL" || upper === "MSOL" || upper === "BSOL") {
-    return 80;
-  }
-  return 75;
-}
-
-function normalizeLegFields(leg: StrategyLeg): StrategyLeg {
-  const id = sanitizeLegId(leg.id);
-  const normFunding = (f: LegFunding): LegFunding =>
-    f.source === "leg"
-      ? { source: "leg", legId: sanitizeLegId(f.legId), sharePct: f.sharePct }
-      : { source: "wallet", weightPct: f.weightPct };
-
-  switch (leg.kind) {
-    case "spot": {
-      const funding = normFunding(leg.funding);
-      const effectiveW =
-        funding.source === "wallet" && funding.weightPct === 0 && leg.weightPct && leg.weightPct > 0
-          ? leg.weightPct
-          : funding.source === "wallet"
-            ? funding.weightPct
-            : undefined;
-      return {
-        ...leg,
-        id,
-        asset: normalizeAssetSymbol(leg.asset),
-        funding:
-          funding.source === "wallet" && effectiveW !== undefined
-            ? { source: "wallet", weightPct: effectiveW }
-            : funding,
-        ...(leg.stopLossPct !== undefined ? { stopLossPct: Math.abs(leg.stopLossPct) } : {}),
-      };
-    }
-    case "stake":
-      return { ...leg, id, outputAsset: normalizeAssetSymbol(leg.outputAsset), funding: normFunding(leg.funding) };
-    case "supply":
-      return { ...leg, id, asset: normalizeAssetSymbol(leg.asset), funding: normFunding(leg.funding) };
-    case "borrow":
-      return {
-        ...leg,
-        id,
-        collateralLegId: sanitizeLegId(leg.collateralLegId),
-        borrowAsset: normalizeAssetSymbol(leg.borrowAsset),
-        loopIterations: leg.loopIterations ?? 1,
-      };
-    case "clmm-lp":
-      return {
-        ...leg,
-        id,
-        baseAsset: normalizeAssetSymbol(leg.baseAsset),
-        quoteAsset: normalizeAssetSymbol(leg.quoteAsset),
-        lowerPct: Math.abs(leg.lowerPct),
-        upperPct: Math.abs(leg.upperPct),
-        funding: normFunding(leg.funding),
-      };
-    case "dca":
-      return {
-        ...leg,
-        id,
-        asset: normalizeAssetSymbol(leg.asset),
-        funding: normFunding(leg.funding),
-        ...(leg.stopLossPct !== undefined ? { stopLossPct: Math.abs(leg.stopLossPct) } : {}),
-      };
-    case "reserve":
-      return { ...leg, id, funding: normFunding(leg.funding) };
-    case "conditional-trigger": {
-      const mag = Math.abs(leg.triggerPct);
-      const signedTrigger = leg.direction === "drop" ? -mag : mag;
-      return {
-        ...leg,
-        id,
-        watchAsset: normalizeAssetSymbol(leg.watchAsset),
-        triggerPct: Object.is(signedTrigger, -0) ? 0 : signedTrigger,
-        sourceLegId: sanitizeLegId(leg.sourceLegId),
-        ...(leg.targetLegId !== undefined ? { targetLegId: sanitizeLegId(leg.targetLegId) } : {}),
-      };
-    }
-  }
 }
 
 /**
@@ -190,16 +107,12 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
   }
   if (ir.mode === "compare") {
     const cmp = ir.compareSymbols ?? [];
-    if (ir.wantsBacktest90d) {
-      errors.push('compare mode cannot run a 90-day backtest (wantsBacktest90d=true). Use mode="strategy" with concrete legs (e.g. clmm-lp) instead.');
-    }
-    if (ir.legs.length > 0 || ir.maxLossUsd !== undefined) {
-      errors.push('compare mode is only for comparing 2-4 token tickers side-by-side (no legs/maxLossUsd). Use mode="strategy" to compare strategies like LP vs HODL.');
-    }
-    if (cmp.length < 2) {
-      errors.push('compare mode requires at least 2 distinct compareSymbols (e.g. ["SOL","PAXG","JUP"])');
-    } else if (cmp.filter((s) => !isStableAsset(s)).length < 2) {
-      errors.push(`compare mode requires at least 2 distinct non-stablecoin tokens (got ${cmp.join(", ")}). For a trading pair like SOL/USDC CLMM LP vs HODL, use mode="strategy" with a clmm-lp leg.`);
+    if (ir.wantsBacktest90d) errors.push('compare mode cannot run a 90-day backtest (wantsBacktest90d=true). Use mode="strategy" with concrete legs (e.g. clmm-lp) instead.');
+    if (ir.legs.length > 0 || ir.maxLossUsd !== undefined) errors.push('compare mode is only for comparing 2-4 token tickers side-by-side (no legs/maxLossUsd). Use mode="strategy" to compare strategies like LP vs HODL.');
+    if (ir.capital.amount > 0) errors.push('compare mode must have capital.amount=0. If the user provided capital for a strategy (e.g. LP vs Spot HODL), use mode="strategy" with legs.');
+    if (cmp.length < 2) errors.push('compare mode requires at least 2 distinct compareSymbols (e.g. ["SOL","PAXG","JUP"])');
+    else if (cmp.length === 2 && cmp.filter((s) => !isStableAsset(s)).length === 1) {
+      errors.push(`compare mode cannot compare a single trading pair (${cmp.join("/")}). For a trading pair like SOL/USDC CLMM LP vs HODL, use mode="strategy" with a clmm-lp leg.`);
     }
   }
 
@@ -220,7 +133,7 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
       const col = legMap.get(leg.collateralLegId);
       if (!col) errors.push(`Borrow "${leg.id}" references missing collateralLegId "${leg.collateralLegId}"`);
       else if (col.id === leg.id) errors.push(`Borrow "${leg.id}" cannot collateralize itself`);
-      else if (col.kind === "borrow" || col.kind === "conditional-trigger") {
+      else if (col.kind !== "spot" && col.kind !== "stake" && col.kind !== "supply" && col.kind !== "reserve") {
         errors.push(`Borrow "${leg.id}" cannot use "${col.id}" (${col.kind}) as collateral`);
       } else {
         const liqThreshold = leg.liquidationThresholdPct ?? defaultLiqThresholdForAsset(getLegPrimaryAsset(col));
@@ -233,20 +146,25 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
       errors.push(`CLMM LP "${leg.id}" has identical baseAsset and quoteAsset ("${leg.baseAsset}")`);
     }
     if (leg.kind === "conditional-trigger") {
-      if (!legMap.has(leg.sourceLegId)) {
-        errors.push(`Trigger "${leg.id}" references missing sourceLegId "${leg.sourceLegId}"`);
+      const src = legMap.get(leg.sourceLegId);
+      if (!src) errors.push(`Trigger "${leg.id}" references missing sourceLegId "${leg.sourceLegId}"`);
+      if (leg.action === "repay") {
+        if (src && src.kind !== "reserve" && src.kind !== "supply" && src.kind !== "spot") {
+          errors.push(`Repay trigger "${leg.id}" sourceLegId "${leg.sourceLegId}" (${src.kind}) must be reserve, supply, or spot`);
+        }
+        if (!leg.targetLegId) errors.push(`Repay trigger "${leg.id}" requires targetLegId pointing to a borrow leg`);
       }
       if (leg.targetLegId !== undefined) {
         const tgt = legMap.get(leg.targetLegId);
         if (!tgt) errors.push(`Trigger "${leg.id}" references missing targetLegId "${leg.targetLegId}"`);
         else if (leg.action === "repay" && tgt.kind !== "borrow") {
           errors.push(`Repay trigger "${leg.id}" targetLegId "${leg.targetLegId}" must be a borrow leg`);
-        } else if (leg.action === "repay") {
-          if (repayTargetSeen.has(tgt.id)) {
-            errors.push(`Multiple repay triggers target borrow leg "${tgt.id}"`);
-          } else {
-            repayTargetSeen.add(tgt.id);
+        } else if (leg.action === "repay" && tgt.kind === "borrow") {
+          if (leg.sourceLegId === tgt.id || leg.sourceLegId === tgt.collateralLegId) {
+            errors.push(`Repay trigger "${leg.id}" cannot use "${leg.sourceLegId}" to repay its own borrow "${tgt.id}"`);
           }
+          if (repayTargetSeen.has(tgt.id)) errors.push(`Multiple repay triggers target borrow leg "${tgt.id}"`);
+          else repayTargetSeen.add(tgt.id);
         }
       }
     }
@@ -269,6 +187,9 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
       if (legMap.has(leg.sourceLegId)) adj.get(leg.sourceLegId)!.push(leg.id);
       if (leg.targetLegId && legMap.has(leg.targetLegId) && leg.targetLegId !== leg.sourceLegId) {
         adj.get(leg.targetLegId)!.push(leg.id);
+        if (leg.action === "repay" && legMap.has(leg.sourceLegId)) {
+          adj.get(leg.targetLegId)!.push(leg.sourceLegId);
+        }
       }
     }
   }

@@ -5,7 +5,13 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
-import { clampNum, mapLendingProtocol, resolveKnownMint } from "../formula-helpers";
+import {
+  clampNum,
+  collectRepayTermsForSource,
+  findLoopingBorrowForCollateral,
+  mapLendingProtocol,
+  resolveKnownMint,
+} from "../formula-helpers";
 import type { ConditionalTriggerLeg, ReserveLeg } from "../schema";
 import type { CompiledLegFragment, LegCompileContext } from "../types";
 
@@ -13,18 +19,14 @@ export function compileReserveLeg(
   leg: ReserveLeg,
   ctx: LegCompileContext,
 ): CompiledLegFragment {
-  const { isVi, legBudgetVarById, hasWalletFanOut, repayTriggerByBorrowId } = ctx;
+  const { ir, isVi, legBudgetVarById, hasWalletFanOut, repayTriggerByBorrowId } = ctx;
   const p = leg.id;
   const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
+  const isLoopedCollateral = Boolean(findLoopingBorrowForCollateral(ir, leg.id));
 
   // Double-entry accounting: if a conditional repay trigger spends this reserve to pay down a borrow leg,
   // subtract `${borrowId}_repayUsed` from reserve asset value so total equity stays strictly conserved!
-  const repayTerms: string[] = [];
-  for (const [borrowId, info] of repayTriggerByBorrowId.entries()) {
-    if (info.reserveLegId === leg.id) {
-      repayTerms.push(`${borrowId}_repayUsed`);
-    }
-  }
+  const repayTerms = collectRepayTermsForSource(leg.id, repayTriggerByBorrowId);
 
   const computed: GenUiComputedVar[] = [
     {
@@ -94,7 +96,7 @@ export function compileReserveLeg(
     legId: leg.id,
     kind: "reserve",
     initialCapitalVar: budgetVar,
-    assetValueVar: `${p}_val`,
+    assetValueVar: isLoopedCollateral ? undefined : `${p}_val`,
     entryStepId,
     outputStepId: entryStepId,
     outputSymbol: leg.asset,
@@ -102,14 +104,16 @@ export function compileReserveLeg(
     computed,
     executionSteps,
     executionEdges,
-    breakdownItems: [
-      {
-        label: isVi ? `Dự phòng ${leg.asset}` : `${leg.asset} Reserve`,
-        formula: `${p}_val`,
-        format: "usd",
-        color: "emerald",
-      },
-    ],
+    breakdownItems: isLoopedCollateral
+      ? []
+      : [
+          {
+            label: isVi ? `Dự phòng ${leg.asset}` : `${leg.asset} Reserve`,
+            formula: `${p}_val`,
+            format: "usd",
+            color: "emerald",
+          },
+        ],
     kpiHighlights: [],
     extraAlerts: [],
     extraGauges: [],

@@ -993,7 +993,8 @@ describe("Adversarial & Deep-Edge Regressions (Round 2 Hardening)", () => {
     });
     expect(pairCmp.ok).toBe(false);
     expect(pairCmp.errors.some((e) => e.includes("wantsBacktest90d=true"))).toBe(true);
-    expect(pairCmp.errors.some((e) => e.includes("non-stablecoin"))).toBe(true);
+    expect(pairCmp.errors.some((e) => e.includes("capital.amount=0"))).toBe(true);
+    expect(pairCmp.errors.some((e) => e.includes("trading pair"))).toBe(true);
 
     // 2. Even without wantsBacktest90d, ["SOL", "USDC"] pair MUST be rejected in compare mode
     const pairNoBt = validateStrategyIR({
@@ -1003,7 +1004,18 @@ describe("Adversarial & Deep-Edge Regressions (Round 2 Hardening)", () => {
       legs: [],
     });
     expect(pairNoBt.ok).toBe(false);
-    expect(pairNoBt.errors.some((e) => e.includes("non-stablecoin"))).toBe(true);
+    expect(pairNoBt.errors.some((e) => e.includes("trading pair"))).toBe(true);
+
+    // 2b. Capitalized strategy misclassified as compare (e.g. $5,000 SOL/JUP CLMM LP vs HODL) MUST be rejected
+    const capPairCmp = validateStrategyIR({
+      mode: "compare",
+      locale: "en",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      compareSymbols: ["SOL", "JUP"],
+      legs: [],
+    });
+    expect(capPairCmp.ok).toBe(false);
+    expect(capPairCmp.errors.some((e) => e.includes("capital.amount=0"))).toBe(true);
 
     // 3. Compare mode with legs, missing compareSymbols, or duplicates collapsing to 1 symbol MUST be rejected
     const withLegs = validateStrategyIR({
@@ -1046,6 +1058,14 @@ describe("Adversarial & Deep-Edge Regressions (Round 2 Hardening)", () => {
       legs: [],
     });
     expect(validLstCmp.ok).toBe(true);
+
+    // 4b. Legitimate stablecoin and 3-token mixed comparisons PASS cleanly (no false out-of-scope rejection)
+    expect(
+      validateStrategyIR({ mode: "compare", locale: "en", compareSymbols: ["USDC", "USDT"], legs: [] }).ok,
+    ).toBe(true);
+    expect(
+      validateStrategyIR({ mode: "compare", locale: "en", compareSymbols: ["SOL", "USDC", "USDT"], legs: [] }).ok,
+    ).toBe(true);
 
     // 5. Translator retry recovery: if attempt 1 erroneously emits mode="compare" ["SOL","USDC"],
     //    validator rejects and feeds actionable guidance so attempt 2 compiles Scenario 2 cleanly.
@@ -1112,5 +1132,131 @@ describe("Adversarial & Deep-Edge Regressions (Round 2 Hardening)", () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it("enforces double-entry equity conservation for supply/spot repay triggers, CLMM invariants, and /compare slash parsing", () => {
+    // 1. Repay drawn from a Kamino `supply` leg MUST deduct `repayUsed` so NetEquity never jumps up on crash!
+    const supplyRepayIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 20_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "stake_jito", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: 7, funding: { source: "wallet", weightPct: 50 } },
+        { id: "borrow_kamino", kind: "borrow", protocol: "kamino", collateralLegId: "stake_jito", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8, liquidationThresholdPct: 80, loopIterations: 1 },
+        { id: "lp_orca", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, swapRatioToBasePct: 50, funding: { source: "leg", legId: "borrow_kamino", sharePct: 100 } },
+        { id: "spot_paxg", kind: "spot", asset: "PAXG", funding: { source: "wallet", weightPct: 30 } },
+        { id: "supply_usdc", kind: "supply", protocol: "kamino", asset: "USDC", aprPct: 6.5, funding: { source: "wallet", weightPct: 20 } },
+        { id: "repay_crash", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -25, direction: "drop", action: "repay", sourceLegId: "supply_usdc", targetLegId: "borrow_kamino" },
+      ],
+    });
+    expect(supplyRepayIr.ok).toBe(true);
+    const supplyCompiled = compileStrategyIR(supplyRepayIr.ir!, makeEvidence({ pools: [SOL_POOL, PAXG_POOL] }));
+    expect(supplyCompiled.spec.mathAudit?.verified).toBe(true);
+    const mkt = buildGenUiMarketContext(SOL_POOL);
+    const evBefore = evaluateGenUiApp(supplyCompiled.spec, { shockPct: -24.99 }, mkt);
+    const evAfter = evaluateGenUiApp(supplyCompiled.spec, { shockPct: -25 }, mkt);
+    expect(evAfter.computed.borrow_kamino_repayUsed).toBeCloseTo(4_000, 1);
+    expect(evBefore.computed.supply_usdc_val - evAfter.computed.supply_usdc_val).toBeCloseTo(4_000, 1);
+    // Double-entry conservation: NetEquity must be continuous across the -25% repay trigger (NO phantom +$4,000 jump!)
+    expect(Math.abs(evAfter.computed.netEquityUsd - evBefore.computed.netEquityUsd)).toBeLessThan(15);
+
+    // 2. Repay drawn from a volatile `spot` leg (PAXG) caps available repay at shocked value -> exact ΔAssets === ΔDebt
+    const spotRepayIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 20_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "stake_jito", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: 7, funding: { source: "wallet", weightPct: 80 } },
+        { id: "borrow_kamino", kind: "borrow", protocol: "kamino", collateralLegId: "stake_jito", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8, liquidationThresholdPct: 80, loopIterations: 1 },
+        { id: "spot_paxg", kind: "spot", asset: "PAXG", funding: { source: "wallet", weightPct: 20 } },
+        { id: "repay_paxg", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -25, direction: "drop", action: "repay", sourceLegId: "spot_paxg", targetLegId: "borrow_kamino" },
+      ],
+    });
+    expect(spotRepayIr.ok).toBe(true);
+    const spotCompiled = compileStrategyIR(spotRepayIr.ir!, makeEvidence({ pools: [SOL_POOL, PAXG_POOL] }));
+    expect(spotCompiled.spec.mathAudit?.verified).toBe(true);
+    const spotBefore = evaluateGenUiApp(spotCompiled.spec, { shockPct: -24.99 }, mkt);
+    const spotAfter = evaluateGenUiApp(spotCompiled.spec, { shockPct: -25 }, mkt);
+    expect(spotAfter.computed.spot_paxg_val).toBeCloseTo(0, 4);
+    expect(Math.abs(spotAfter.computed.netEquityUsd - spotBefore.computed.netEquityUsd)).toBeLessThan(15);
+
+    // 3. Invalid repay triggers & invalid collateral kinds rejected cleanly by validator
+    expect(
+      validateStrategyIR({
+        mode: "strategy",
+        locale: "en",
+        capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+        leverageAllowed: true,
+        legs: [
+          { id: "spot_sol", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } },
+          { id: "borrow_k", kind: "borrow", protocol: "kamino", collateralLegId: "spot_sol", borrowAsset: "USDC", ltvPct: 40 },
+          { id: "bad_repay", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -20, direction: "drop", action: "repay", sourceLegId: "spot_sol", targetLegId: "borrow_k" },
+        ],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateStrategyIR({
+        mode: "strategy",
+        locale: "en",
+        capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+        leverageAllowed: true,
+        legs: [
+          { id: "lp1", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } },
+          { id: "borrow_lp", kind: "borrow", protocol: "kamino", collateralLegId: "lp1", borrowAsset: "USDC", ltvPct: 40 },
+        ],
+      }).ok,
+    ).toBe(false);
+
+    // 4. Inverted CLMM LP pair (USDC/SOL) normalizes to SOL/USDC so IL & value respond to SOL shock;
+    //    wallet fan-out CLMM LP + Spot shares sum to exact 100%; non-USDC backtest label reflects exact pair.
+    const flippedLpIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 90,
+      wantsBacktest90d: true,
+      leverageAllowed: false,
+      legs: [
+        { id: "lp_flip", kind: "clmm-lp", dex: "orca", baseAsset: "USDC", quoteAsset: "SOL", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 50 } },
+        { id: "spot_paxg", kind: "spot", asset: "PAXG", funding: { source: "wallet", weightPct: 50 } },
+      ],
+    });
+    expect(flippedLpIr.ok).toBe(true);
+    expect(flippedLpIr.ir?.legs[0]?.kind === "clmm-lp" && flippedLpIr.ir.legs[0].baseAsset).toBe("SOL");
+    expect(flippedLpIr.ir?.legs[0]?.kind === "clmm-lp" && flippedLpIr.ir.legs[0].quoteAsset).toBe("USDC");
+    const fanOutCompiled = compileStrategyIR(flippedLpIr.ir!, makeEvidence({ pools: [SOL_POOL, PAXG_POOL] }));
+    const evCrash = evaluateGenUiApp(fanOutCompiled.spec, { shockPct: -30 }, mkt);
+    expect(evCrash.computed.lp_flip_ilUsd).toBeLessThan(-10);
+    const walletEdges = (evCrash.executionEdges ?? []).filter((e) => e.from === WALLET_ROOT_NODE_ID);
+    const shareSum = walletEdges.reduce((acc, e) => acc + (e.sharePct ?? 0), 0);
+    expect(shareSum).toBeCloseTo(100, 1);
+
+    const nonUsdcBtIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 90,
+      wantsBacktest90d: true,
+      leverageAllowed: false,
+      legs: [{ id: "lp_wif_sol", kind: "clmm-lp", dex: "orca", baseAsset: "WIF", quoteAsset: "SOL", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const nonUsdcCompiled = compileStrategyIR(nonUsdcBtIr, makeEvidence({ primaryPool: WIF_POOL, pools: [WIF_POOL, SOL_POOL] }));
+    const nonUsdcBt = nonUsdcCompiled.spec.widgets.find((w) => w.type === "historical-backtest");
+    expect(nonUsdcBt?.type === "historical-backtest" ? nonUsdcBt.title : "").toContain("WIF/SOL");
+    expect(nonUsdcBt?.type === "historical-backtest" ? nonUsdcBt.strategyLabel : "").toContain("WIF/SOL");
+
+    // 5. `/compare` slash command strips connectors ("vs", "and", "và") and deduplicates tickers
+    expect(tryParseExplicitCommandToIR("/compare SOL vs PAXG vs JUP", "en")?.compareSymbols).toEqual(["SOL", "PAXG", "JUP"]);
+    expect(tryParseExplicitCommandToIR("/compare $SOL, $sol, and $PAXG", "en")?.compareSymbols).toEqual(["SOL", "PAXG"]);
+    expect(tryParseExplicitCommandToIR("/compare USDC và USDT", "vi")?.compareSymbols).toEqual(["USDC", "USDT"]);
   });
 });
