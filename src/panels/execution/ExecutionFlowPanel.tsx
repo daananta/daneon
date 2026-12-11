@@ -39,6 +39,10 @@ import {
   type GenUiInspectProps,
 } from "@/components/genui/GenUiElementCommentPopover";
 import {
+  computeExpectedStepBalanceDelta,
+  type ExpectedDeltaTone,
+} from "@/lib/execution-step-delta";
+import {
   buildExecutionFlowFromGenUi,
   buildExecutionScopeKey,
   classifyStepEdge,
@@ -1245,6 +1249,37 @@ export function ExecutionPipelineRunner({
     return map;
   }, [allStorePools]);
 
+  const bestPoolBySymbol = useMemo(() => {
+    const map = new Map<string, SolanaPool>();
+    const consider = (p: SolanaPool | null | undefined) => {
+      if (!p || !p.baseSymbol || !(p.priceUsd > 0)) return;
+      const key = p.baseSymbol.trim().toUpperCase();
+      if (!key) return;
+      const cur = map.get(key);
+      const pSusp = Boolean(p.suspiciousFlags && p.suspiciousFlags.length > 0);
+      const curSusp = Boolean(cur?.suspiciousFlags && cur.suspiciousFlags.length > 0);
+      if (
+        !cur ||
+        (curSusp && !pSusp) ||
+        (curSusp === pSusp && (p.reserveUsd ?? 0) > (cur.reserveUsd ?? 0))
+      ) {
+        map.set(key, p);
+      }
+    };
+    for (const p of allStorePools) consider(p);
+    const marketSnap = linkedGenUiNode?.genUiApp?.strategySource?.market;
+    if (marketSnap?.primaryPool && typeof marketSnap.primaryPool === "object") {
+      consider(marketSnap.primaryPool as SolanaPool);
+    }
+    if (Array.isArray(marketSnap?.pools)) {
+      for (const raw of marketSnap.pools) {
+        if (raw && typeof raw === "object") consider(raw as SolanaPool);
+      }
+    }
+    consider(resolvedPool);
+    return map;
+  }, [allStorePools, linkedGenUiNode?.genUiApp?.strategySource?.market, resolvedPool]);
+
   const resolveSafePoolAddressForMint = useCallback(
     (
       targetMint: string | undefined,
@@ -1700,11 +1735,15 @@ export function ExecutionPipelineRunner({
         const jitoPool = bestPoolByMint.get(JITOSOL_SOLANA_MINT);
         if (jitoPool && jitoPool.priceUsd > 0) return jitoPool.priceUsd;
       }
+      if (symUpper) {
+        const bySym = bestPoolBySymbol.get(symUpper);
+        if (bySym && bySym.priceUsd > 0) return bySym.priceUsd;
+      }
       if (heldPos && heldPos.lastPriceUsd > 0) return heldPos.lastPriceUsd;
       if (heldPos && heldPos.avgEntryPriceUsd > 0) return heldPos.avgEntryPriceUsd;
       return 0;
     },
-    [bestPoolByMint, resolvedPool.baseMint, resolvedPool.priceUsd]
+    [bestPoolByMint, bestPoolBySymbol, resolvedPool.baseMint, resolvedPool.priceUsd]
   );
 
   const resolveAuthoritativeMintDecimals = useCallback(
@@ -7510,9 +7549,12 @@ export function ExecutionPipelineRunner({
         </div>
       )}
 
-      {/* Scrollable Connected Visual Vertical Flowchart */}
-      <div className="daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-3 pb-20">
-        {showFlowGraph && (
+      {/* Pinned 2D Cashflow Graph (stays fixed while scrolling step cards below) */}
+      {showFlowGraph && (
+        <div
+          data-testid="exec-pinned-graph-region"
+          className="shrink-0 border-b border-border/80 bg-surface-0 px-3.5 pt-2.5 pb-2"
+        >
           <StrategyFlowGraph
             graph={flowGraph}
             stepStatusById={graphStepStatusById}
@@ -7520,12 +7562,20 @@ export function ExecutionPipelineRunner({
             focusedStepId={focusedStepId}
             locale={locale}
             expanded={graphExpanded}
+            pinned
             onToggleExpanded={() => setGraphExpanded((prev) => !prev)}
             onHoverStep={setHoveredStepId}
             onSelectStep={handleSelectGraphStep}
             onHideGraph={() => setGraphToggleOverride(false)}
           />
-        )}
+        </div>
+      )}
+
+      {/* Independently Scrollable Step Cards List */}
+      <div
+        data-testid="exec-steps-scroll-region"
+        className="daneon-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-3 pb-20"
+      >
         <ol role="list" data-testid="exec-flowchart-list" className="m-0 list-none p-0">
         {resolvedSteps.map(({ step, live }, stepIdx) => {
           const displayNum = stepIdx + 1;
@@ -8412,6 +8462,47 @@ export function ExecutionPipelineRunner({
                 }
               : null;
 
+          const expectedBalanceDelta = computeExpectedStepBalanceDelta({
+            step,
+            live,
+            simResponse: res,
+            inputPriceUsd: resolveSpotPriceUsd(step.inputMint, step.inputSymbol),
+            outputPriceUsd: resolveSpotPriceUsd(step.outputMint, safeOutSymbol),
+            collateralPriceUsd: resolveSpotPriceUsd(step.inputMint, collateralSym),
+            lpBasePriceUsd: resolveSpotPriceUsd(
+              step.inputMint && step.inputMint !== USDC_MINT ? step.inputMint : config.baseMint,
+              lpPrimarySym
+            ),
+            lpPrimarySym,
+            lpSecondarySym,
+            lpBaseUsedUsd: lpCardPairing?.usedBaseUsd,
+            lpQuoteUsedUsd: lpCardPairing?.usedQuoteUsd,
+            rangeTag: rangeTagCompact ?? undefined,
+            protocolLabel:
+              externalProtocolBadge ??
+              PROTOCOL_SHORT_BADGE_LABELS[step.protocol] ??
+              "Kamino",
+            upstreamJitoOutUi,
+            isAuditStep,
+            isReserveStep,
+            isKaminoSupplyStep,
+            isKaminoBorrowStep,
+            isKaminoRepayStep,
+            isLpStep,
+            isLpWithdrawStep,
+            isUnstakeStep,
+            isExternalManualStep,
+            isVi,
+          });
+          const deltaToneClass = (tone: ExpectedDeltaTone): string =>
+            tone === "out"
+              ? "border-down/25 bg-down/[0.08] text-red-200/95"
+              : tone === "in"
+                ? "border-up/25 bg-up/[0.08] text-emerald-200/95"
+                : tone === "debt"
+                  ? "border-amber-400/30 bg-amber-400/[0.08] text-amber-200/95"
+                  : "border-border/70 bg-surface-1/80 text-zinc-300";
+
           const isGraphFocused = focusedStepId === step.id;
           const isGraphHovered = hoveredStepId === step.id;
 
@@ -8627,6 +8718,26 @@ export function ExecutionPipelineRunner({
                         )}
                       </div>
                     )}
+                  </div>
+
+                  {/* Expected Post-TX Balance Delta Strip (-X asset / +Y asset) */}
+                  <div
+                    data-testid={`exec-step-delta-${displayNum}`}
+                    className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px]"
+                  >
+                    <span className="shrink-0 font-sans text-zinc-500">
+                      {expectedBalanceDelta.prefix}
+                    </span>
+                    {expectedBalanceDelta.chips.map((chip, chipIdx) => (
+                      <span
+                        key={`${step.id}-delta-${chipIdx}`}
+                        className={`inline-flex items-center rounded-[3px] border px-1.5 py-0.5 font-mono font-medium tabular-nums ${deltaToneClass(
+                          chip.tone
+                        )}`}
+                      >
+                        {chip.text}
+                      </span>
+                    ))}
                   </div>
 
                   {/* Row 2: 1 Primary CTA Button + Compact "⋯" Overflow Menu + Status Pill */}

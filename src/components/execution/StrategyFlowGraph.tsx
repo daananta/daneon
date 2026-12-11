@@ -28,6 +28,8 @@ export interface StrategyFlowGraphProps {
   focusedStepId: string | null;
   locale: "vi" | "en";
   expanded?: boolean;
+  /** When true, Graph sits in a fixed header pane above a scrollable step list */
+  pinned?: boolean;
   onToggleExpanded?: () => void;
   onHoverStep: (stepId: string | null) => void;
   onSelectStep: (stepId: string) => void;
@@ -1189,6 +1191,7 @@ export function StrategyFlowGraph({
   focusedStepId,
   locale,
   expanded = false,
+  pinned = false,
   onToggleExpanded,
   onHoverStep,
   onSelectStep,
@@ -1253,7 +1256,13 @@ export function StrategyFlowGraph({
   const hasLoopEdge = graph.edges.some((e) => e.kind === "loop-back");
 
   // Fit SVG height cleanly to container aspect without empty letterboxing or clipping
-  const maxBodyHeight = expanded ? 404 : 256;
+  const maxBodyHeight = pinned
+    ? expanded
+      ? 340
+      : 204
+    : expanded
+      ? 404
+      : 256;
   const usableWidth = Math.max(260, containerWidth - 16);
   const scaleToFit = Math.min(1.08, usableWidth / Math.max(layout.vbW, 1));
   const computedSvgHeight = Math.min(
@@ -1268,7 +1277,7 @@ export function StrategyFlowGraph({
       data-testid="strategy-flow-graph"
       data-topology={graph.topology}
       data-rankdir={layout.rankdir}
-      className="mb-3 overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0"
+      className={`${pinned ? "" : "mb-3 "}overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface-0`}
     >
       {/* Compact 32px Obsidian Header Bar */}
       <div className="flex h-8 items-center justify-between gap-2 border-b border-border bg-surface-1 px-3">
@@ -1352,7 +1361,13 @@ export function StrategyFlowGraph({
       <div
         ref={containerRef}
         className={`w-full overflow-hidden bg-surface-0 px-2 py-1.5 transition-[max-height] duration-200 ${
-          expanded ? "max-h-[420px]" : "max-h-[268px]"
+          pinned
+            ? expanded
+              ? "max-h-[44vh]"
+              : "max-h-[28vh]"
+            : expanded
+              ? "max-h-[420px]"
+              : "max-h-[268px]"
         }`}
       >
         <svg

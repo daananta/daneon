@@ -676,6 +676,11 @@ main:has([data-chart-fullscreen="true"]) {
     opacity 240ms ease-out;
 }
 
+.daneon-ai-drawer[data-resizing="true"],
+.daneon-ai-drawer[data-resizing="true"] .daneon-ai-drawer-inner {
+  transition: none !important;
+}
+
 @starting-style {
   .daneon-ai-drawer[data-state="open"] {
     width: 0;
