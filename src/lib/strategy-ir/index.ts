@@ -5,6 +5,8 @@ export { runAstPhysicsGuard, attachAstPhysicsAudit, type AstGuardOptions } from 
 export { runEconomicInvariantGuard, type EconomicGuardResult } from "./economic-guard";
 export { lowerExecutionPlan, type LowerExecutionPlanInput, type LowerExecutionPlanResult } from "./lowering";
 export { compileStrategyIR, resolvePrimaryAssetBinding } from "./compiler";
+export { buildAstGroundedReplySummary } from "./summary-builder";
+export { buildDefaultTitle } from "./widget-builder";
 export { recompileGenUiSpecForLocale, resolveStrategyTitleForLocale } from "./recompile";
 export { buildPoolBySymbolMap, buildStrategySourceSnapshot } from "./plan-helpers";
 export { resolveAssetPriceUsd, stripTrailingSlashes } from "./formula-helpers";

@@ -170,7 +170,7 @@ export function compileConditionalTriggerLeg(
       max: leg.direction === "drop" ? -5 : Math.max(150, trigDefault * 2),
       step: 1,
       defaultValue: trigDefault,
-      unit: "%",
+      unit: "%", tier: "core",
     });
   }
 

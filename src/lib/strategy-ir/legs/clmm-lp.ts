@@ -68,7 +68,7 @@ export function compileClmmLpLeg(
       max: 85,
       step: 1,
       defaultValue: defaultLower,
-      unit: "%",
+      unit: "%", tier: "core",
     });
     lowerExpr = rKey;
     upperExpr = rKey;
@@ -84,7 +84,7 @@ export function compileClmmLpLeg(
         max: 85,
         step: 1,
         defaultValue: defaultLower,
-        unit: "%",
+        unit: "%", tier: "core",
       },
       {
         key: hiKey,
@@ -94,31 +94,26 @@ export function compileClmmLpLeg(
         max: Math.max(120, Math.ceil(defaultUpper / 10) * 10 * 2),
         step: 1,
         defaultValue: defaultUpper,
-        unit: "%",
+        unit: "%", tier: "core",
       },
     );
     lowerExpr = loKey;
     upperExpr = hiKey;
   }
 
-  // Expose Base APR slider when total leg count is compact (keeps <= 12 sliders globally)
-  let baseAprExpr: string;
-  if (ir.legs.length <= 3) {
-    const aprKey = isSingleLp ? "baseAprPct" : `${p}_aprPct`;
-    inputs.push({
-      key: aprKey,
-      label: isVi ? `APR nền pool ${dexMeta.label} (%)` : `${dexMeta.label} Base APR (%)`,
-      kind: "slider",
-      min: 0,
-      max: aprMax,
-      step: 1,
-      defaultValue: defaultApr,
-      unit: "%",
-    });
-    baseAprExpr = aprKey;
-  } else {
-    baseAprExpr = String(defaultApr);
-  }
+  // Emit Base APR as tier:"advanced" (compiler.ts prioritizes core sliders & freezes overflow >12)
+  const aprKey = isSingleLp ? "baseAprPct" : `${p}_aprPct`;
+  inputs.push({
+    key: aprKey,
+    label: isVi ? `APR nền pool ${dexMeta.label} (%)` : `${dexMeta.label} Base APR (%)`,
+    kind: "slider",
+    min: 0,
+    max: aprMax,
+    step: 1,
+    defaultValue: defaultApr,
+    unit: "%", tier: "advanced",
+  });
+  const baseAprExpr = aprKey;
 
   const shockMult = assetShockMultiplierFormula(leg.baseAsset, primary.symbol);
   const quoteShockMult = assetShockMultiplierFormula(leg.quoteAsset, primary.symbol);
@@ -140,22 +135,18 @@ export function compileClmmLpLeg(
   let swapRatioExpr: string;
   if (leg.swapRatioToBasePct !== undefined) {
     const swDef = Math.round(clampNum(leg.swapRatioToBasePct, 0, 100));
-    if (ir.legs.length <= 4) {
-      const swKey = isSingleLp ? "swapToBasePct" : `${p}_swapPct`;
-      inputs.push({
-        key: swKey,
-        label: isVi ? `Tỷ lệ đổi sang ${leg.baseAsset} (%)` : `Swap to ${leg.baseAsset} (%)`,
-        kind: "slider",
-        min: 0,
-        max: 100,
-        step: 1,
-        defaultValue: swDef,
-        unit: "%",
-      });
-      swapRatioExpr = `(${swKey} / 100)`;
-    } else {
-      swapRatioExpr = String(Number((swDef / 100).toFixed(4)));
-    }
+    const swKey = isSingleLp ? "swapToBasePct" : `${p}_swapPct`;
+    inputs.push({
+      key: swKey,
+      label: isVi ? `Tỷ lệ đổi sang ${leg.baseAsset} (%)` : `Swap to ${leg.baseAsset} (%)`,
+      kind: "slider",
+      min: 0,
+      max: 100,
+      step: 1,
+      defaultValue: swDef,
+      unit: "%", tier: "advanced",
+    });
+    swapRatioExpr = `(${swKey} / 100)`;
   } else {
     swapRatioExpr = `${p}_wBase`;
   }

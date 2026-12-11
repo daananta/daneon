@@ -40,6 +40,7 @@ import {
   resolvePrimaryAssetBinding,
   topologicalSortLegs,
 } from "./plan-helpers";
+import { buildAstGroundedReplySummary } from "./summary-builder";
 import { buildDefaultTitle, buildStrategyWidgets } from "./widget-builder";
 
 export { resolvePrimaryAssetBinding } from "./plan-helpers";
@@ -91,7 +92,7 @@ export function compileStrategyIR(
     globalInputs.push({
       key: "capitalQty", label: isVi ? `Số lượng ${ir.capital.symbol}` : `${ir.capital.symbol} Principal`,
       kind: "slider", min: qtyStep, max: Math.max(500, Math.ceil(qtyDef * 4)), step: qtyStep,
-      defaultValue: qtyDef, unit: ir.capital.symbol,
+      defaultValue: qtyDef, unit: ir.capital.symbol, tier: "core",
     });
     globalComputed.push({ key: "capitalUsd", formula: `capitalQty * ${capPriceExpr}` });
   } else {
@@ -100,7 +101,7 @@ export function compileStrategyIR(
     globalInputs.push({
       key: "capitalUsd", label: isVi ? "Tổng vốn ($)" : "Total Capital ($)",
       kind: "slider", min: capStep, max: Math.max(25_000, Math.ceil((capDef * 4) / capStep) * capStep),
-      step: capStep, defaultValue: capDef, unit: "$",
+      step: capStep, defaultValue: capDef, unit: "$", tier: "core",
     });
   }
 
@@ -108,7 +109,7 @@ export function compileStrategyIR(
   const shockMax = Math.round(clampNum(ir.shockRange.maxPct, 10, 300));
   globalInputs.push({
     key: "shockPct", label: isVi ? `Biến động giá ${primary.symbol} (%)` : `${primary.symbol} Price Shock (%)`,
-    kind: "slider", min: shockMin, max: shockMax, step: 1, defaultValue: 0, unit: "%",
+    kind: "slider", min: shockMin, max: shockMax, step: 1, defaultValue: 0, unit: "%", tier: "core",
   });
   globalComputed.push(
     { key: "shockRatio", formula: "max(1 + shockPct / 100, 0.05)" },
@@ -123,7 +124,7 @@ export function compileStrategyIR(
     globalInputs.push({
       key: "horizonDays", label: isVi ? "Kỳ hạn (ngày)" : "Horizon (days)",
       kind: "slider", min: 1, max: Math.max(180, Math.ceil(hDef * 2)), step: 1,
-      defaultValue: hDef, unit: isVi ? "ngày" : "d",
+      defaultValue: hDef, unit: isVi ? "ngày" : "d", tier: "core",
     });
   } else {
     globalComputed.push({ key: "horizonDays", formula: String(Math.round(ir.horizonDays)) });
@@ -146,7 +147,7 @@ export function compileStrategyIR(
         globalInputs.push({
           key: sliderKey, kind: "slider", min: 0, max: 100, step: 1,
           label: isVi ? `Tỷ trọng ${legShortLabel(wLeg, true)} (%)` : `${legShortLabel(wLeg, false)} Weight (%)`,
-          defaultValue: clampNum(wDef, 0, 100), unit: "%",
+          defaultValue: clampNum(wDef, 0, 100), unit: "%", tier: "core",
         });
         const remExpr = prevEffKeys.length === 0 ? "100" : `max(100 - (${prevEffKeys.join(" + ")}), 0)`;
         globalComputed.push({ key: effKey, formula: `clamp(${sliderKey}, 0, ${remExpr})` });
@@ -240,7 +241,8 @@ export function compileStrategyIR(
     else frozenInputs.push({ key: inp.key, formula: String(inp.defaultValue) });
   };
   for (const inp of globalInputs) pushIn(inp);
-  for (const f of fragments) for (const inp of f.inputs) pushIn(inp);
+  for (const f of fragments) for (const inp of f.inputs) if (inp.tier !== "advanced") pushIn(inp);
+  for (const f of fragments) for (const inp of f.inputs) if (inp.tier === "advanced") pushIn(inp);
 
   // Merge computed vars in topological order (<= 60)
   const mergedComputed: GenUiComputedVar[] = [...frozenInputs, ...globalComputed];
@@ -326,12 +328,7 @@ export function compileStrategyIR(
   };
 
   const spec = attachAstPhysicsAudit(rawSpec, primary.pool, { ilKeys, softWarnings: econ.softWarnings });
-  const capDisplay = isTokenDenom
-    ? `${ir.capital.amount.toLocaleString("en-US")} ${ir.capital.symbol}`
-    : `$${Math.round(ir.capital.amount || 2_000).toLocaleString("en-US")}`;
-  const replySummary = isVi
-    ? `Đã biên dịch mô hình ${title} (${capDisplay}, kỳ hạn ${Math.round(ir.horizonDays)} ngày) từ dữ liệu thật ${primary.symbol}. Kéo thanh trượt để mô phỏng ngay 0ms.`
-    : `Compiled ${title} (${capDisplay}, ${Math.round(ir.horizonDays)}d horizon) from live ${primary.symbol} data. Drag sliders for instant 0ms simulation.`;
+  const replySummary = buildAstGroundedReplySummary(ir, spec, primary, econ.findings, effectiveLocale);
 
   return { spec, primary, title, edgeLabel, replySummary, economicFindings: econ.findings };
 }

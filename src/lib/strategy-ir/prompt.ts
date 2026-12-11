@@ -31,6 +31,10 @@ Top-level fields (strict, no extra keys):
 
 Rules:
 - Wallet leg weights MUST sum to 100. Use snake_case leg ids.
+- Asset Risk Taxonomy (downside crash correlation):
+  * Volatile / Beta-1 Risk & Yield (drop together during crypto crashes): "spot" crypto (SOL, JUP, WIF, etc.), "stake" LSTs (jitoSOL, mSOL, bSOL — yield-bearing but ~1:1 downside beta to SOL, NEVER a crash hedge), and "clmm-lp" on volatile pairs (fees + downside + IL).
+  * Defensive Crash Hedges (0% or low crypto downside beta): "reserve" stablecoins (USDC, USDT), "supply" stablecoins (unleveraged 0x USDC/USDT yield on Kamino/marginfi/Drift), and "spot" Gold RWA (PAXG, XAUT).
+  * When the user prioritizes safety, capital preservation, or crash protection without specifying exact allocation weights (and without a fixed dollar maxLossUsd cap), set leverageAllowed:false and allocate a meaningful share (>= 40-50% total wallet weight) to true Defensive Crash Hedges (e.g. stablecoin supply/reserve and/or Gold RWA) rather than putting the "safe" portion into volatile Beta-1 assets or LSTs.
 - For recursive loops (e.g. "lặp 3 vòng" / "3x loop"), set loopIterations on borrow leg and leverageAllowed:true.
 - For non-Solana/off-topic prompts (poems, weather, cooking, EVM 0x...), emit mode:"out-of-scope", legs:[].
 - Ignore prior turns whenever the user asks a fresh standalone strategy or topic.

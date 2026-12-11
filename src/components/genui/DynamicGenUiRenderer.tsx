@@ -3008,6 +3008,22 @@ export function DynamicGenUiRenderer({
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
   const [formulaAuditOpen, setFormulaAuditOpen] = useState(false);
+  const advancedDetailsRef = useRef<HTMLDetailsElement | null>(null);
+
+  const { coreInputs, advancedInputs } = useMemo(() => {
+    const core: GenUiInputSpec[] = [];
+    const advanced: GenUiInputSpec[] = [];
+    for (const inp of spec.inputs) {
+      if (inp.tier === "advanced") advanced.push(inp);
+      else core.push(inp);
+    }
+    return { coreInputs: core, advancedInputs: advanced };
+  }, [spec.inputs]);
+
+  const specDisclosureKey = useMemo(
+    () => spec.specId ?? spec.inputs.map((i) => i.key).join("|"),
+    [spec.specId, spec.inputs]
+  );
 
   const sanitizedInspect = useMemo<GenUiInspectProps | undefined>(() => {
     if (!inspect) return undefined;
@@ -3023,6 +3039,31 @@ export function DynamicGenUiRenderer({
       },
     };
   }, [inspect, isVi]);
+
+  const activeAdvancedInspectKey = useMemo(() => {
+    if (advancedInputs.length === 0) return null;
+    const activeTargetIds = [
+      sanitizedInspect?.pinnedTarget?.id,
+      sanitizedInspect?.updatingTargetId,
+      sanitizedInspect?.lastPatchedNotice?.targetId,
+    ].filter((id): id is string => Boolean(id));
+    const matched = activeTargetIds.find((id) =>
+      advancedInputs.some((inp) => id === `input:${inp.key}`)
+    );
+    return matched ? `${specDisclosureKey}::${matched}` : null;
+  }, [
+    advancedInputs,
+    specDisclosureKey,
+    sanitizedInspect?.pinnedTarget?.id,
+    sanitizedInspect?.updatingTargetId,
+    sanitizedInspect?.lastPatchedNotice?.targetId,
+  ]);
+
+  useEffect(() => {
+    if (activeAdvancedInspectKey && advancedDetailsRef.current && !advancedDetailsRef.current.open) {
+      advancedDetailsRef.current.open = true;
+    }
+  }, [activeAdvancedInspectKey]);
 
   useEffect(() => {
     if (!formulaAuditOpen) return;
@@ -3121,7 +3162,7 @@ export function DynamicGenUiRenderer({
     const breakdownWidget = evaluated.widgets.find(
       (w): w is EvaluatedBreakdownWidget => w.type === "breakdown"
     );
-    const visibleInputs = spec.inputs.slice(0, 3);
+    const visibleInputs = [...coreInputs, ...advancedInputs].slice(0, 3);
 
     return (
       <div className="flex flex-col gap-2.5 px-3 py-2.5">
@@ -3950,7 +3991,7 @@ export function DynamicGenUiRenderer({
           )}
 
           <div className="flex flex-col">
-            {spec.inputs.map((inp) => {
+            {coreInputs.map((inp) => {
               const curVal = evaluated.values[inp.key] ?? inp.defaultValue;
               const inputTarget: PinnedGenUiTarget = {
                 id: `input:${inp.key}`,
@@ -3969,6 +4010,7 @@ export function DynamicGenUiRenderer({
                   defaultValue: inp.defaultValue,
                   currentValue: curVal,
                   unit: inp.unit,
+                  tier: inp.tier ?? "core",
                 }),
               };
               return (
@@ -3989,6 +4031,70 @@ export function DynamicGenUiRenderer({
               );
             })}
           </div>
+
+          {advancedInputs.length > 0 && (
+            <details
+              key={specDisclosureKey}
+              ref={advancedDetailsRef}
+              data-testid="genui-advanced-inputs-details"
+              className={`daneon-disclosure border-b border-border ${
+                coreInputs.length > 0 ? "border-t" : ""
+              }`}
+            >
+              <summary
+                data-testid="genui-advanced-inputs-toggle"
+                className="nodrag nopan px-3 py-2 text-[11px] font-medium text-zinc-400 transition-colors hover:bg-surface-2/60 hover:text-zinc-200"
+              >
+                <span>
+                  {t(
+                    `Nâng cao (${advancedInputs.length})`,
+                    `Advanced (${advancedInputs.length})`
+                  )}
+                </span>
+              </summary>
+              <div className="flex flex-col border-t border-border/60 bg-surface-0/35">
+                {advancedInputs.map((inp) => {
+                  const curVal = evaluated.values[inp.key] ?? inp.defaultValue;
+                  const inputTarget: PinnedGenUiTarget = {
+                    id: `input:${inp.key}`,
+                    kind: "input",
+                    inputKey: inp.key,
+                    label: inp.label,
+                    shortTypeLabel: t("Thanh trượt", "Parameter"),
+                    currentValueText: formatInputReadout(curVal, inp.unit),
+                    contextSnippet: buildCompactContextSnippet({
+                      key: inp.key,
+                      label: inp.label,
+                      kind: inp.kind,
+                      min: inp.min,
+                      max: inp.max,
+                      step: inp.step,
+                      defaultValue: inp.defaultValue,
+                      currentValue: curVal,
+                      unit: inp.unit,
+                      tier: inp.tier ?? "advanced",
+                    }),
+                  };
+                  return (
+                    <InspectableGenUiBlock
+                      key={inp.key}
+                      target={inputTarget}
+                      inspect={sanitizedInspect}
+                      isVi={isVi}
+                    >
+                      <GenUiInputControl
+                        input={inp}
+                        value={curVal}
+                        compact={false}
+                        helperText={getInputHelperText(inp, curVal)}
+                        onChange={(val) => onChangeValue(inp.key, val)}
+                      />
+                    </InspectableGenUiBlock>
+                  );
+                })}
+              </div>
+            </details>
+          )}
 
           {formulaAuditOpen && (
             <div className="border-t border-border bg-surface-0 p-3 text-xs @[520px]:hidden">

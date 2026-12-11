@@ -46,6 +46,7 @@ export function compileStakeLeg(
       step: 0.1,
       defaultValue: apyDefault,
       unit: "%",
+      tier: "advanced",
     },
   ];
 

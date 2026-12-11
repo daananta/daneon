@@ -51,6 +51,7 @@ export function compileSupplyLeg(
       step: 0.1,
       defaultValue: aprDefault,
       unit: "%",
+      tier: "advanced",
     },
   ];
 

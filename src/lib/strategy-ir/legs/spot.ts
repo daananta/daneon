@@ -87,7 +87,7 @@ export function compileSpotLeg(
       max: Math.max(5, Math.ceil(defaultSlip * 3)),
       step: 0.01,
       defaultValue: defaultSlip,
-      unit: "%",
+      unit: "%", tier: "advanced",
     });
     slippageVarExpr = "slippagePct";
     computed.push({
@@ -120,7 +120,7 @@ export function compileSpotLeg(
       max: 50,
       step: 1,
       defaultValue: slDef,
-      unit: "%",
+      unit: "%", tier: "core",
     });
     computed.push(
       { key: `${p}_slPrice`, formula: `${priceExpr} * (1 - ${slKey} / 100)` },
@@ -145,7 +145,7 @@ export function compileSpotLeg(
       max: tpMax,
       step: 1,
       defaultValue: tpDef,
-      unit: "%",
+      unit: "%", tier: "core",
     });
     computed.push(
       { key: `${p}_tpPrice`, formula: `${priceExpr} * (1 + ${tpKey} / 100)` },

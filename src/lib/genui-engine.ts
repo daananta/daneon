@@ -361,6 +361,7 @@ export const GenUiInputSpecSchema = z.object({
   step: z.number().finite().positive(),
   defaultValue: z.number().finite(),
   unit: z.string().max(16).optional(),
+  tier: z.enum(["core", "advanced"]).optional(),
 });
 export type GenUiInputSpec = z.infer<typeof GenUiInputSpecSchema>;
 
@@ -1554,10 +1555,14 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
       if (kind !== "toggle") {
         step = normalizeAlignedStep(min, max, clampedDefault, step);
       }
+      const rawTier = str(inp.tier);
+      const tier: GenUiInputSpec["tier"] =
+        rawTier === "core" || rawTier === "advanced" ? rawTier : undefined;
       return {
         key, label, kind, min, max, step,
         defaultValue: clampedDefault,
         unit: str(inp.unit).slice(0, 16) || undefined,
+        ...(tier ? { tier } : {}),
       };
     });
 

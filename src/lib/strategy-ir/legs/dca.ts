@@ -48,7 +48,7 @@ export function compileDcaLeg(
       max: Math.max(150, Math.ceil(tpDef / 10) * 10 * 2),
       step: 1,
       defaultValue: tpDef,
-      unit: "%",
+      unit: "%", tier: "core",
     });
   }
   if (leg.stopLossPct !== undefined || isSingleDca) {
@@ -60,7 +60,7 @@ export function compileDcaLeg(
       max: 80,
       step: 1,
       defaultValue: slDef,
-      unit: "%",
+      unit: "%", tier: "core",
     });
   }
 

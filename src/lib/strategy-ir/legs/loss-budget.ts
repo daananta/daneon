@@ -8,6 +8,7 @@ import { finalizeExecutionStepsAndEdges } from "../computed-compactor";
 import { clampNum, resolveAssetPriceUsd, resolveKnownMint } from "../formula-helpers";
 import { lowerExecutionPlan } from "../lowering";
 import { buildPoolBySymbolMap, buildStrategySourceSnapshot } from "../plan-helpers";
+import { buildAstGroundedReplySummary } from "../summary-builder";
 import { isStableAsset } from "../validator";
 import type { StrategyIR } from "../schema";
 import type { CompileStrategyResult, PrimaryAssetBinding, StepIOContract } from "../types";
@@ -222,10 +223,10 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
     evaluatedSpotSymbol: primary.symbol,
     ...(primary.mint ? { evaluatedSpotMint: primary.mint } : {}),
     inputs: [
-      { key: "capitalUsd", label: isVi ? "Tổng vốn ($)" : "Total Capital ($)", kind: "slider", min: 500, max: maxCap, step: capStep, defaultValue: capDefault, unit: "$" },
-      { key: "maxLossBudgetUsd", label: isVi ? `Trần lỗ tối đa (${crashShock}%)` : `Max Loss Budget (${crashShock}%)`, kind: "slider", min: minBudget, max: maxBudget, step: budgetStep, defaultValue: lossDefault, unit: "$" },
-      { key: "horizonDays", label: isVi ? "Kỳ hạn dòng tiền" : "Cashflow Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: daysDefault, unit: isVi ? "ngày" : "d" },
-      { key: "goldShareOfHedgePct", label: isVi ? `Tỷ lệ ${goldSym} trong khiên (%)` : `${goldSym} % of Shield`, kind: "slider", min: 0, max: 80, step: 1, defaultValue: 40, unit: "%" },
+      { key: "capitalUsd", label: isVi ? "Tổng vốn ($)" : "Total Capital ($)", kind: "slider", min: 500, max: maxCap, step: capStep, defaultValue: capDefault, unit: "$", tier: "core" },
+      { key: "maxLossBudgetUsd", label: isVi ? `Trần lỗ tối đa (${crashShock}%)` : `Max Loss Budget (${crashShock}%)`, kind: "slider", min: minBudget, max: maxBudget, step: budgetStep, defaultValue: lossDefault, unit: "$", tier: "core" },
+      { key: "horizonDays", label: isVi ? "Kỳ hạn dòng tiền" : "Cashflow Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: daysDefault, unit: isVi ? "ngày" : "d", tier: "core" },
+      { key: "goldShareOfHedgePct", label: isVi ? `Tỷ lệ ${goldSym} trong khiên (%)` : `${goldSym} % of Shield`, kind: "slider", min: 0, max: 80, step: 1, defaultValue: 40, unit: "%", tier: "core" },
     ],
     computed: [
       { key: "hedgeLossRate", formula: `(goldShareOfHedgePct / 100) * ${goldLoss}` },
@@ -301,8 +302,6 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
     primary,
     title: isVi ? "Bàn 3 Chiến Lược" : "3-Strategy Desk",
     edgeLabel: isVi ? "3 Phương án" : "3 Options",
-    replySummary: isVi
-      ? `Quét ${scan.scannedCount} pool (loại ${scan.filteredOutCount} rủi ro): 3 phương án LP + ${goldSym} + USDC khớp đúng $${capDefault.toLocaleString("en-US")} (${daysDefault} ngày), lỗ tại ${crashShock}% đều ≤ $${lossDefault.toLocaleString("en-US")}.`
-      : `Scanned ${scan.scannedCount} pools (${scan.filteredOutCount} filtered): 3 LP + ${goldSym} + USDC options totaling $${capDefault.toLocaleString("en-US")} (${daysDefault}d), all strictly capped at ≤ $${lossDefault.toLocaleString("en-US")} loss at ${crashShock}%.`,
+    replySummary: buildAstGroundedReplySummary(ir, spec, primary, [], effectiveLocale),
   };
 }

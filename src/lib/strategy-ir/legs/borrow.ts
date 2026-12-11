@@ -58,7 +58,7 @@ export function compileBorrowLeg(
       max: ltvMax,
       step: 1,
       defaultValue: ltvDefault,
-      unit: "%",
+      unit: "%", tier: "core",
     },
     {
       key: aprKey,
@@ -68,7 +68,7 @@ export function compileBorrowLeg(
       max: borrowAprMax,
       step: 0.5,
       defaultValue: borrowAprDefault,
-      unit: "%",
+      unit: "%", tier: "advanced",
     },
   ];
 
@@ -117,7 +117,7 @@ export function compileBorrowLeg(
       max: Math.max(6, loopIter),
       step: 1,
       defaultValue: loopIter,
-      unit: "x",
+      unit: "x", tier: "core",
     });
     const colYieldRateKey =
       colLeg?.kind === "stake"

@@ -322,15 +322,13 @@ export function rehydratePatchedSpec(
   });
 
   const keptStepIds = new Set((patched.executionSteps ?? []).map((s) => s.id));
-  const rawEdges =
-    patched.executionEdges && patched.executionEdges.length > 0
-      ? patched.executionEdges
-      : original.executionEdges ?? [];
-  const executionEdges = rawEdges.filter(
-    (e) =>
-      (e.from === WALLET_ROOT_NODE_ID || keptStepIds.has(e.from)) &&
-      keptStepIds.has(e.to),
-  );
+  const rawEdges = patched.executionEdges?.length ? patched.executionEdges : (original.executionEdges ?? []);
+  const executionEdges = rawEdges.filter((e) => (e.from === WALLET_ROOT_NODE_ID || keptStepIds.has(e.from)) && keptStepIds.has(e.to));
+  const origTierByKey = new Map(original.inputs.map((i) => [i.key, i.tier]));
+  const inputs = patched.inputs.map((inp) => {
+    const tier = inp.tier ?? origTierByKey.get(inp.key);
+    return tier ? { ...inp, tier } : inp;
+  });
 
   return {
     ...patched,
@@ -340,6 +338,7 @@ export function rehydratePatchedSpec(
     evaluatedSpotPriceUsd: patched.evaluatedSpotPriceUsd ?? original.evaluatedSpotPriceUsd,
     evaluatedSpotSymbol: patched.evaluatedSpotSymbol ?? original.evaluatedSpotSymbol,
     evaluatedSpotMint: patched.evaluatedSpotMint ?? original.evaluatedSpotMint,
+    inputs,
     widgets,
     ...(executionEdges.length > 0 ? { executionEdges } : {}),
   };
