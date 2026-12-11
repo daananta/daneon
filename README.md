@@ -16,9 +16,10 @@
 
 Evaluating long-tail Solana tokens, concentrated liquidity (CLMM) ranges, lending health factors, and Token-2022 risks normally requires juggling pool explorers, security checkers, DEX routers, and ad-hoc spreadsheets. **DaNeon** unifies live CoinGecko Pro market depth, Solana Mainnet RPC verification, deterministic zero-`eval` DeFi modeling, and real Mainnet transaction builders in one bilingual (`EN | VI`, defaulting cleanly to `EN`) trading workbench:
 
-- **2D Cashflow DAG (Two-Way Synced):** Composable multi-protocol workflows (`Jito → Kamino → Jupiter → Orca / Raydium / Meteora`) render as an interactive Dagre-laid-out 2D SVG directed graph with diamond splits, conditional repay branches, and live `0ms` slider updates across both Stage 1 (Simulation) and Stage 2 (Execution).
+- **Typed Strategy IR Compiler & Asset/Custody Lowering Pass:** A 1-call LLM translator emits a strict Zod `StrategyIR` (`src/lib/strategy-ir/`, zero math strings, zero regexes) compiled deterministically into exact zero-double-count accounting (`NetEquity = Σ Assets − Σ Debts`), `IL <= 0` CLMM V3 math, and on-chain-valid execution sequences via `lowering.ts` (auto-inserting `Withdraw`, `Remove LP`, and `Jupiter Swap` whenever `(asset, custody)` transitions require it).
+- **Trader-First 2D Cashflow DAG & 0ms Locale SSOT:** Multi-protocol workflows (`Jito → Kamino → Jupiter → Orca / Raydium / Meteora`) render as a Dagre-laid-out 2D SVG graph with 3 semantic edge layers (**Cashflow** with explicit token labels, **Conditional**, and **Protect LTV** / **Loop** back-edges), synchronized with `0ms` sliders and instant `0ms` `EN ↔ VI` re-compilation directly from `StrategyIR` while preserving slider values.
+- **Protocol & Economic Invariant Guard + Zero-`eval` AST Verifier:** `economic-guard.ts` automatically flags same-protocol same-asset Obligation conflicts and negative carry (`-(borrowApr - supplyApr)%/yr`), paired with a recursive-descent zero-`eval` AST physics guard (`ast-guard.ts`, `src/lib/genui-engine.ts`) enforcing `0 NaN`, `0 div0`, slider bounds, and Jensen's Inequality (`IL <= 0`).
 - **Inspect-to-Edit:** DevTools-style hover framing lets traders click any KPI card, chart, slider, or shock table cell to apply instant `0ms` local AST patches (e.g., adding `-40%` / `+80%` shock rows, renaming labels, or adjusting bounds) or surgical pinned AI edits with undo/redo history.
-- **Zero-`eval` AST Math & Hard/Soft Verifier:** Every formula runs through a recursive-descent AST evaluator (`src/lib/genui-engine.ts`) audited by a 5-stage deterministic verifier (`src/lib/harness/math-verifier.ts`) enforcing Jensen's Inequality (`IL <= 0`), range monotonicity, bucketed capital conservation, and strict Hard Errors vs. Soft Warnings with Best-Candidate Selection.
 - **Real 6-Protocol Mainnet TX Execution:** Builds unsigned `VersionedTransaction` payloads across **Jupiter v6**, **Jito Stake Pool**, **Kamino Lend**, **Orca Whirlpool**, **Raydium CLMM**, and **Meteora DLMM**, gated by full-size Mainnet BPF `simulateTransaction` dry-runs and `getSignatureStatuses` finality polling.
 - **Zero Mock / Zero Synthetic Data:** All pool prices, 90-day backtest candles, top holders, and on-chain safety checks come strictly from live CoinGecko Pro / GeckoTerminal APIs and Solana Mainnet RPCs. Upstream failures serve only stale-while-revalidate cached real snapshots or honest empty states—never hardcoded prices or synthetic sine-wave candles.
 
@@ -91,11 +92,11 @@ flowchart LR
   API --> CG["CoinGecko Pro / Onchain & GeckoTerminal API (Zero Mock)"]
   API --> RPC["Multi-RPC Solana Mainnet (Token-2022, .sol SNS, simulateTransaction)"]
   API --> TX["6-Protocol TX Builders (Jupiter · Jito · Kamino · Orca · Raydium · Meteora)"]
-  API --> Planner["0-LLM Deterministic Fast-Path + Bounded ReAct Planner"]
+  API --> Planner["1-Call LLM → Typed Strategy IR (Zod Strict, 0 Regex)"]
 
-  Planner --> Verifier["Zero-eval AST Engine + 5-Stage Hard/Soft Math & Semantic Verifier"]
-  Verifier --> Stage1["Stage 1: 0ms Sliders & Inspect-to-Edit"]
-  Stage1 --> Stage2["Stage 2: 2D Cashflow DAG & Mainnet Execution"]
+  Planner --> Verifier["Deterministic Compiler · Asset/Custody Lowering · Economic & AST Guards"]
+  Verifier --> Stage1["Stage 1: 0ms Sliders, 0ms EN↔VI & Inspect-to-Edit"]
+  Stage1 --> Stage2["Stage 2: Semantic 2D Cashflow DAG & Mainnet Execution"]
   Stage2 --> Shell
 ```
 
@@ -144,7 +145,7 @@ docker run --rm -p 3000:3000 --env-file .env.local -e TRUST_PROXY_PLATFORM=proxy
 ```bash
 pnpm exec tsc --noEmit  # Strict TypeScript check (0 errors)
 pnpm run lint           # ESLint across full codebase (0 errors, 0 warnings)
-pnpm test               # Vitest: 33 test files, 329+ deterministic tests
+pnpm test               # Vitest: 39 test files, 316 tests (37 fast-check properties · 4,640 runs)
 pnpm run build          # Production Next.js 16 Turbopack build (24/24 routes)
 ```
 
