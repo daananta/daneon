@@ -1,5 +1,6 @@
 "use client";
 
+import type { CSSProperties } from "react";
 import { ArrowLeftRight } from "lucide-react";
 import { formatTokenPrice } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
@@ -7,12 +8,10 @@ import type { TradingMode } from "@/store/workbenchStore";
 import {
   formatEditableQuantity,
   formatSwapOutputAmount,
-  PAPER_BUY_PRESETS,
   sanitizePositiveSwapInput,
-  SELL_PCT_PRESETS,
-  SOL_SWAP_PRESETS,
-  SWAP_PRESETS,
 } from "./helpers";
+
+const SLIDER_NOTCHES = [0, 25, 50, 75, 100] as const;
 
 export interface SwapAmountInputCardProps {
   swapMode: TradingMode;
@@ -40,6 +39,12 @@ export interface SwapAmountInputCardProps {
   isSellNegativeInput: boolean;
   isSellOverBalance: boolean;
   availableSellBalance: number | null;
+}
+
+function clampPct(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (value >= 100) return 100;
+  return Math.round(value);
 }
 
 export function SwapAmountInputCard({
@@ -72,6 +77,46 @@ export function SwapAmountInputCard({
   const { t } = useLanguage();
 
   if (!isBuySide) {
+    const canSlideSell =
+      availableSellBalance !== null && availableSellBalance > 0;
+    const sellPct = canSlideSell
+      ? clampPct((parsedSellAmount / availableSellBalance) * 100)
+      : 0;
+
+    const applySellPct = (rawPct: number) => {
+      if (!canSlideSell) return;
+      const pct = clampPct(rawPct);
+      if (pct <= 0) {
+        onChangeSellInput("");
+        return;
+      }
+      const targetQty =
+        pct >= 100
+          ? availableSellBalance
+          : Number(
+              ((availableSellBalance * pct) / 100).toFixed(
+                Math.min(6, resolvedBaseDecimals),
+              ),
+            );
+      if (
+        pct >= 100 ||
+        sellInputUnit === "token" ||
+        activeLivePriceUsd <= 0
+      ) {
+        if (pct >= 100) onSetSellInputUnit("token");
+        onChangeSellInput(
+          formatEditableQuantity(
+            targetQty,
+            Math.min(8, resolvedBaseDecimals),
+          ),
+        );
+      } else {
+        onChangeSellInput(
+          formatEditableQuantity(targetQty * activeLivePriceUsd, 2),
+        );
+      }
+    };
+
     return (
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -90,16 +135,7 @@ export function SwapAmountInputCard({
             <button
               type="button"
               disabled={availableSellBalance <= 0}
-              onClick={() => {
-                if (availableSellBalance <= 0) return;
-                onSetSellInputUnit("token");
-                onChangeSellInput(
-                  formatEditableQuantity(
-                    availableSellBalance,
-                    Math.min(8, resolvedBaseDecimals),
-                  ),
-                );
-              }}
+              onClick={() => applySellPct(100)}
               title={t("Nhấn để điền tối đa", "Click to fill max balance")}
               className="nodrag nopan font-mono tabular-nums text-zinc-400 transition-colors hover:text-accent disabled:cursor-default disabled:hover:text-zinc-400"
             >
@@ -202,70 +238,98 @@ export function SwapAmountInputCard({
           </div>
         )}
 
-        <div className="mt-2 grid grid-cols-4 gap-1">
-          {SELL_PCT_PRESETS.map((pct) => {
-            const canUsePct =
-              availableSellBalance !== null && availableSellBalance > 0;
-            const targetQty = canUsePct
-              ? pct === 100
-                ? availableSellBalance
-                : Number(
-                    ((availableSellBalance * pct) / 100).toFixed(
-                      Math.min(6, resolvedBaseDecimals),
-                    ),
-                  )
-              : 0;
-            const active =
-              canUsePct &&
-              parsedSellAmount > 0 &&
-              Math.abs(parsedSellAmount - targetQty) <=
-                Math.max(1e-6, targetQty * 1e-3);
-
-            return (
-              <button
-                key={pct}
-                type="button"
-                data-testid={`sell-pct-${pct}`}
-                disabled={!canUsePct}
-                onClick={() => {
-                  if (!canUsePct) return;
-                  if (
-                    pct === 100 ||
-                    sellInputUnit === "token" ||
-                    activeLivePriceUsd <= 0
-                  ) {
-                    if (pct === 100) onSetSellInputUnit("token");
-                    onChangeSellInput(
-                      formatEditableQuantity(
-                        targetQty,
-                        Math.min(8, resolvedBaseDecimals),
-                      ),
-                    );
-                  } else {
-                    onChangeSellInput(
-                      formatEditableQuantity(targetQty * activeLivePriceUsd, 2),
-                    );
+        <div className="mt-2 space-y-1">
+          <div className="flex items-center gap-2">
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={sellPct}
+              disabled={!canSlideSell}
+              data-testid="swap-sell-pct-slider"
+              aria-label={t(
+                `Tỷ lệ bán ${baseSymbol} (%)`,
+                `Sell ${baseSymbol} percentage (%)`,
+              )}
+              onChange={(e) => applySellPct(Number(e.target.value))}
+              style={{ "--slider-pct": `${sellPct}%` } as CSSProperties}
+              className="nodrag nopan daneon-slider-coral flex-1 disabled:cursor-not-allowed disabled:opacity-40"
+            />
+            <span
+              data-testid="swap-sell-pct-value"
+              className="w-10 shrink-0 text-right font-mono text-[11px] font-medium tabular-nums text-zinc-300"
+            >
+              {sellPct === 100 && canSlideSell ? t("Max", "Max") : `${sellPct}%`}
+            </span>
+          </div>
+          <div className="flex items-center justify-between pr-12">
+            {SLIDER_NOTCHES.map((pct) => {
+              const active = canSlideSell && sellPct === pct;
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  data-testid={`sell-pct-${pct}`}
+                  disabled={!canSlideSell}
+                  onClick={() => applySellPct(pct)}
+                  title={
+                    pct === 100
+                      ? t("Bán tối đa 100% số dư", "Sell 100% max balance")
+                      : `${pct}%`
                   }
-                }}
-                title={
-                  pct === 100
-                    ? t("Bán tối đa 100% số dư", "Sell 100% max balance")
-                    : `${pct}%`
-                }
-                className={`nodrag nopan whitespace-nowrap rounded-[var(--radius-control)] border px-1 py-1 font-mono text-[10.5px] tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                  active
-                    ? "border-down/50 bg-down/15 font-semibold text-down"
-                    : "border-border/70 bg-surface-1 text-zinc-300 hover:bg-surface-3 hover:text-zinc-100"
-                }`}
-              >
-                {pct === 100 ? t("Tối đa", "Max (100%)") : `${pct}%`}
-              </button>
-            );
-          })}
+                  className={`nodrag nopan cursor-pointer font-mono text-[10px] tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                    active
+                      ? "font-semibold text-down"
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                >
+                  {pct === 100 ? "Max" : `${pct}%`}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
     );
   }
+
+  // BUY side: resolve exact max available quote balance (fallback reference scale when wallet disconnected)
+  const buyDecimals = activeQuoteAsset === "SOL" ? 4 : 2;
+  const maxBuyFromBalance =
+    swapMode === "demo" && activeQuoteAsset === "USDC"
+      ? Math.max(0, Math.floor(demoUsdcBalance * 100) / 100)
+      : swapMode === "real" && realQuoteBalance !== null
+        ? activeQuoteAsset === "SOL"
+          ? Math.max(0, Number((realQuoteBalance - 0.01).toFixed(4)))
+          : Math.max(0, Math.floor(realQuoteBalance * 100) / 100)
+        : null;
+  const effectiveBuyMax =
+    maxBuyFromBalance !== null
+      ? maxBuyFromBalance
+      : activeQuoteAsset === "SOL"
+        ? 10
+        : 5_000;
+  const canSlideBuy = effectiveBuyMax > 0;
+  const buyPct = canSlideBuy
+    ? clampPct((parsedBuyAmount / effectiveBuyMax) * 100)
+    : 0;
+
+  const applyBuyPct = (rawPct: number) => {
+    if (!canSlideBuy) return;
+    const pct = clampPct(rawPct);
+    if (pct <= 0) {
+      onChangeBuyInput("");
+      return;
+    }
+    const rawVal =
+      pct >= 100 ? effectiveBuyMax : (effectiveBuyMax * pct) / 100;
+    const rounded =
+      buyDecimals === 2
+        ? Math.floor(rawVal * 100) / 100
+        : Math.floor(rawVal * 10_000) / 10_000;
+    onChangeBuyInput(formatEditableQuantity(rounded, buyDecimals));
+  };
 
   return (
     <div
@@ -280,11 +344,7 @@ export function SwapAmountInputCard({
         {swapMode === "demo" && activeQuoteAsset === "USDC" ? (
           <button
             type="button"
-            onClick={() => {
-              const maxUsdc = Math.floor(demoUsdcBalance * 100) / 100;
-              if (maxUsdc <= 0) return;
-              onChangeBuyInput(formatEditableQuantity(maxUsdc, 2));
-            }}
+            onClick={() => applyBuyPct(100)}
             title={t("Nhấn để điền tối đa số dư USDC", "Click to fill max USDC")}
             className="nodrag nopan font-mono tabular-nums text-zinc-400 transition-colors hover:text-accent"
           >
@@ -301,19 +361,7 @@ export function SwapAmountInputCard({
           <button
             type="button"
             disabled={realQuoteBalance <= 0}
-            onClick={() => {
-              const maxBal =
-                activeQuoteAsset === "SOL"
-                  ? Math.max(0, Number((realQuoteBalance - 0.01).toFixed(4)))
-                  : Math.floor(realQuoteBalance * 100) / 100;
-              if (maxBal <= 0) return;
-              onChangeBuyInput(
-                formatEditableQuantity(
-                  maxBal,
-                  activeQuoteAsset === "SOL" ? 4 : 2,
-                ),
-              );
-            }}
+            onClick={() => applyBuyPct(100)}
             className="nodrag nopan font-mono tabular-nums text-zinc-400 transition-colors hover:text-accent disabled:cursor-default disabled:hover:text-zinc-400"
           >
             {t("Số dư:", "Bal:")}{" "}
@@ -385,86 +433,57 @@ export function SwapAmountInputCard({
         </div>
       )}
 
-      <div className="mt-2 grid grid-cols-4 gap-1">
-        {activeQuoteAsset === "SOL" ? (
-          SOL_SWAP_PRESETS.map((amt) => {
-            const active = Math.abs(parsedBuyAmount - amt) < 1e-6;
+      <div className="mt-2 space-y-1">
+        <div className="flex items-center gap-2">
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={buyPct}
+            disabled={!canSlideBuy}
+            data-testid="swap-buy-pct-slider"
+            aria-label={t(
+              `Tỷ lệ số dư ${quoteSymbol} (%)`,
+              `${quoteSymbol} balance percentage (%)`,
+            )}
+            onChange={(e) => applyBuyPct(Number(e.target.value))}
+            style={{ "--slider-pct": `${buyPct}%` } as CSSProperties}
+            className="nodrag nopan daneon-slider-emerald flex-1 disabled:cursor-not-allowed disabled:opacity-40"
+          />
+          <span
+            data-testid="swap-buy-pct-value"
+            className="w-10 shrink-0 text-right font-mono text-[11px] font-medium tabular-nums text-zinc-300"
+          >
+            {buyPct === 100 && canSlideBuy ? "Max" : `${buyPct}%`}
+          </span>
+        </div>
+        <div className="flex items-center justify-between pr-12">
+          {SLIDER_NOTCHES.map((pct) => {
+            const active = canSlideBuy && buyPct === pct;
             return (
               <button
-                key={amt}
+                key={pct}
                 type="button"
-                onClick={() => onChangeBuyInput(String(amt))}
-                className={`nodrag nopan rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
+                data-testid={`buy-pct-${pct}`}
+                disabled={!canSlideBuy}
+                onClick={() => applyBuyPct(pct)}
+                title={
+                  pct === 100
+                    ? t(`Dùng tối đa 100% số dư ${quoteSymbol}`, `Use 100% max ${quoteSymbol}`)
+                    : `${pct}%`
+                }
+                className={`nodrag nopan cursor-pointer font-mono text-[10px] tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
                   active
-                    ? "border-accent-solid bg-accent-solid/20 font-semibold text-zinc-50"
-                    : "border-border bg-surface-2 text-zinc-400 hover:bg-surface-3 hover:text-zinc-100"
+                    ? "font-semibold text-up"
+                    : "text-zinc-500 hover:text-zinc-200"
                 }`}
               >
-                {amt} SOL
+                {pct === 100 ? "Max" : `${pct}%`}
               </button>
             );
-          })
-        ) : swapMode === "demo" ? (
-          <>
-            {PAPER_BUY_PRESETS.map((amt) => {
-              const active = Math.abs(parsedBuyAmount - amt) < 1e-6;
-              const exceedsBalance = amt > demoUsdcBalance + 0.005;
-              return (
-                <button
-                  key={amt}
-                  type="button"
-                  onClick={() => onChangeBuyInput(String(amt))}
-                  className={`nodrag nopan cursor-pointer rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
-                    active
-                      ? "border-accent-solid bg-accent-solid/20 font-semibold text-zinc-50"
-                      : exceedsBalance
-                        ? "border-border/60 bg-surface-1 text-zinc-500 opacity-50 hover:opacity-80 hover:text-zinc-300"
-                        : "border-border bg-surface-2 text-zinc-300 hover:bg-surface-3 hover:text-zinc-50"
-                  }`}
-                >
-                  ${amt}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => {
-                const maxUsdc = Math.max(
-                  0,
-                  Math.floor(demoUsdcBalance * 100) / 100,
-                );
-                if (maxUsdc <= 0) return;
-                onChangeBuyInput(formatEditableQuantity(maxUsdc, 2));
-              }}
-              disabled={demoUsdcBalance <= 0}
-              className="nodrag nopan whitespace-nowrap rounded-[var(--radius-control)] border border-border bg-surface-2 px-1 py-1 font-mono text-[11px] text-zinc-300 transition-colors hover:bg-surface-3 hover:text-zinc-50 disabled:opacity-40"
-            >
-              {t("Tối đa", "Max")}
-            </button>
-          </>
-        ) : (
-          SWAP_PRESETS.map((amt) => {
-            const active = Math.abs(parsedBuyAmount - amt) < 1e-6;
-            const exceedsRealBalance =
-              realQuoteBalance !== null && amt > realQuoteBalance + 0.005;
-            return (
-              <button
-                key={amt}
-                type="button"
-                onClick={() => onChangeBuyInput(String(amt))}
-                className={`nodrag nopan cursor-pointer rounded-[var(--radius-control)] border py-1 font-mono text-[11px] tabular-nums transition-colors ${
-                  active
-                    ? "border-accent-solid bg-accent-solid/20 font-semibold text-zinc-50"
-                    : exceedsRealBalance
-                      ? "border-border/60 bg-surface-1 text-zinc-500 opacity-50 hover:opacity-80 hover:text-zinc-300"
-                      : "border-border bg-surface-2 text-zinc-300 hover:bg-surface-3 hover:text-zinc-50"
-                }`}
-              >
-                ${amt >= 1000 ? `${amt / 1000}K` : amt}
-              </button>
-            );
-          })
-        )}
+          })}
+        </div>
       </div>
     </div>
   );
