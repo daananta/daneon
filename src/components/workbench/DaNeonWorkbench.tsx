@@ -2521,6 +2521,16 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             <DockviewWorkspace
               graph={graph}
               pools={pools}
+              poolsError={
+                topPoolsQuery.isError && pools.length === 0
+                  ? topPoolsQuery.error instanceof Error
+                    ? topPoolsQuery.error.message
+                    : "CoinGecko upstream unavailable"
+                  : null
+              }
+              onRetryPools={() => {
+                void queryClient.invalidateQueries({ queryKey: ["solana-pools"] });
+              }}
               activePool={activePool}
               activePoolAddress={activePool?.address ?? activePoolAddress}
               focusNodeRequest={focusNodeRequest}
@@ -2595,10 +2605,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           <span
             aria-hidden="true"
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              isFallbackPools ? "bg-amber-400" : "bg-up"
+              isFallbackPools || (topPoolsQuery.isError && pools.length === 0)
+                ? "bg-amber-400"
+                : "bg-up"
             }`}
           />
-          {isFallbackPools && (
+          {(isFallbackPools || (topPoolsQuery.isError && pools.length === 0)) && (
             <button
               type="button"
               data-testid="workbench-fallback-badge"
@@ -2607,10 +2619,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
               }}
               className="shrink-0 cursor-pointer font-mono text-[10.5px] font-medium text-amber-300 underline decoration-amber-400/50 underline-offset-2 transition hover:text-amber-200"
             >
-              {t("Dữ liệu tạm lưu · Thử lại", "Cached snapshot · Retry")}
+              {pools.length === 0 && topPoolsQuery.isError
+                ? t("CoinGecko tạm gián đoạn · Thử lại", "CoinGecko unavailable · Retry")
+                : t("Dữ liệu tạm lưu · Thử lại", "Cached snapshot · Retry")}
             </button>
           )}
-          {isFallbackPools && (
+          {(isFallbackPools || (topPoolsQuery.isError && pools.length === 0)) && (
             <span aria-hidden="true" className="text-zinc-600">
               ·
             </span>

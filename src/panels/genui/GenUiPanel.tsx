@@ -1078,42 +1078,54 @@ export function GenUiPanel({
             </span>
           </button>
 
-          {livePool && (
-            <button
-              type="button"
-              data-testid="genui-live-spot-toggle"
-              aria-pressed={useLiveSpot}
-              onClick={() => setUseLiveSpot((prev) => !prev)}
-              title={
-                useLiveSpot
-                  ? t(
-                      "Giá cập nhật trực tiếp · Bấm để khóa giá tham chiếu",
-                      "Live market price · Click to lock reference price"
-                    )
-                  : t(
-                      "Giá tham chiếu cố định · Bấm để mở khóa",
-                      "Fixed reference price · Click to unlock live ticks"
-                    )
-              }
-              className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 font-mono text-[11px] font-medium tabular-nums transition-colors ${
-                useLiveSpot
-                  ? "text-zinc-200 hover:bg-surface-2"
-                  : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-200"
-              }`}
-            >
-              {useLiveSpot ? (
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-up"
-                />
-              ) : (
-                <Lock className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
-              )}
-              <span>
-                {livePool.baseSymbol} {formatTokenPrice(livePool.priceUsd)}
-              </span>
-            </button>
-          )}
+          {(() => {
+            const pillSymbol = livePool?.baseSymbol || coupledTarget.symbol;
+            const pillPrice =
+              livePool && Number.isFinite(livePool.priceUsd) && livePool.priceUsd > 0
+                ? livePool.priceUsd
+                : useLiveSpot && liveTickSpot !== null
+                  ? liveTickSpot
+                  : effectiveLockedPrice;
+            if (!pillSymbol || pillPrice === null || !Number.isFinite(pillPrice) || pillPrice <= 0) {
+              return null;
+            }
+            return (
+              <button
+                type="button"
+                data-testid="genui-live-spot-toggle"
+                aria-pressed={useLiveSpot}
+                onClick={() => setUseLiveSpot((prev) => !prev)}
+                title={
+                  useLiveSpot
+                    ? t(
+                        "Giá cập nhật trực tiếp · Bấm để khóa giá tham chiếu",
+                        "Live market price · Click to lock reference price"
+                      )
+                    : t(
+                        "Giá tham chiếu cố định · Bấm để mở khóa",
+                        "Fixed reference price · Click to unlock live ticks"
+                      )
+                }
+                className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 font-mono text-[11px] font-medium tabular-nums transition-colors ${
+                  useLiveSpot
+                    ? "text-zinc-200 hover:bg-surface-2"
+                    : "text-zinc-400 hover:bg-surface-2 hover:text-zinc-200"
+                }`}
+              >
+                {useLiveSpot ? (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-up"
+                  />
+                ) : (
+                  <Lock className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" />
+                )}
+                <span>
+                  {pillSymbol} {formatTokenPrice(pillPrice)}
+                </span>
+              </button>
+            );
+          })()}
           <MathVerifiedPopoverBadge
             spec={effectiveSpec}
             evaluatedComputed={evaluatedComputed}

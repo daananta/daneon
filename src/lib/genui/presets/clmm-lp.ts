@@ -15,6 +15,7 @@ export interface BuildClmmLpVsHodlOptions {
   repaired?: boolean;
   candles90d?: HistoricalCandlePoint[];
   ohlcvSource?: string;
+  explicitBacktestRequested?: boolean;
 }
 
 export function buildClmmLpVsHodlSpec(
@@ -32,6 +33,7 @@ export function buildClmmLpVsHodlSpec(
     repaired = false,
     candles90d,
     ohlcvSource,
+    explicitBacktestRequested = false,
   } = options;
   const sym = pool?.baseSymbol ?? "SOL";
   const quoteSym = pool?.quoteSymbol ?? "USDC";
@@ -322,7 +324,7 @@ export function buildClmmLpVsHodlSpec(
           },
         ],
       },
-      ...(candles90d && candles90d.length >= 3
+      ...((candles90d && candles90d.length >= 3) || explicitBacktestRequested
         ? [
             {
               type: "historical-backtest" as const,
@@ -332,14 +334,18 @@ export function buildClmmLpVsHodlSpec(
               strategy: "clmm-lp" as const,
               symbol: sym,
               source:
-                ohlcvSource === "fallback"
-                  ? isVi
-                    ? "Dữ liệu dự phòng"
-                    : "Fallback Series"
-                  : ohlcvSource === "coingecko-pro"
-                    ? "CoinGecko Pro 90d OHLCV"
-                    : "CoinGecko 90d OHLCV",
-              ...(ohlcvSource === "fallback" ? { isSyntheticFallback: true } : {}),
+                !candles90d || candles90d.length < 3
+                  ? "CoinGecko OHLCV"
+                  : ohlcvSource === "fallback"
+                    ? isVi
+                      ? "Dữ liệu dự phòng"
+                      : "Fallback Series"
+                    : ohlcvSource === "coingecko-pro"
+                      ? "CoinGecko Pro 90d OHLCV"
+                      : "CoinGecko 90d OHLCV",
+              ...(candles90d && candles90d.length >= 3 && ohlcvSource === "fallback"
+                ? { isSyntheticFallback: true }
+                : {}),
               capitalVar: "capitalUsd",
               ...(hasAsymmetricRange
                 ? {
@@ -352,7 +358,7 @@ export function buildClmmLpVsHodlSpec(
               benchmarkLabel: isVi
                 ? `HODL đầu kỳ (${sym}+${quoteSym})`
                 : `Initial Split HODL (${sym}+${quoteSym})`,
-              candles: candles90d,
+              candles: candles90d && candles90d.length >= 3 ? candles90d : [],
             },
           ]
         : []),

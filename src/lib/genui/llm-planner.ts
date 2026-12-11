@@ -1587,10 +1587,14 @@ export async function runLlmReActPlanner(params: {
           { allowKaminoSupply: false },
         ),
     );
+    const isExplicitlyUnleveragedPrompt =
+      resolvedIntent.params.explicitNoLeverage === true ||
+      resolvedIntent.params.protocolSteps.some((s) => s.action === "supply");
     const hallucinatedKaminoOnUnleveragedLp =
       !resolvedIntent.flags.hasLeverageOrBorrow &&
       !resolvedIntent.params.lending &&
-      (isClmmLpIntent ||
+      (isExplicitlyUnleveragedPrompt ||
+        isClmmLpIntent ||
         isMultiBranchIntent ||
         isCrossAssetCompareIntent ||
         (hasPinnedTarget && !existingTargetHasLeverage)) &&

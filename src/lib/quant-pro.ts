@@ -645,6 +645,50 @@ export function runMonteCarloSimulation(
     .filter((c) => Number.isFinite(c.close) && c.close > 0)
     .sort((a, b) => a.timestamp - b.timestamp);
 
+  // Detect sub-daily candles (e.g. 4h fallback for newly launched long-tail pools)
+  // so Monte Carlo daily volatility & block-bootstrap NEVER understate 30d vol by sqrt(barsPerDay).
+  const rawDeltasSec: number[] = [];
+  for (let i = 1; i < validCandles.length; i++) {
+    const tPrev =
+      validCandles[i - 1].timestamp > 1e12
+        ? validCandles[i - 1].timestamp / 1000
+        : validCandles[i - 1].timestamp;
+    const tCurr =
+      validCandles[i].timestamp > 1e12
+        ? validCandles[i].timestamp / 1000
+        : validCandles[i].timestamp;
+    const dt = tCurr - tPrev;
+    if (Number.isFinite(dt) && dt > 0) {
+      rawDeltasSec.push(dt);
+    }
+  }
+  rawDeltasSec.sort((a, b) => a - b);
+  const medianDeltaSec =
+    rawDeltasSec.length > 0 ? rawDeltasSec[Math.floor(rawDeltasSec.length / 2)] : 86_400;
+  const isSubDailySeries = medianDeltaSec >= 60 && medianDeltaSec < 18 * 3_600;
+
+  let dailyCandles = validCandles;
+  let barsPerDayScale = 1;
+  if (isSubDailySeries) {
+    const byUtcDay = new Map<string, OhlcvCandle>();
+    for (const c of validCandles) {
+      const key = toUtcDayKey(c.timestamp);
+      if (!key) continue;
+      const prev = byUtcDay.get(key);
+      if (!prev || c.timestamp >= prev.timestamp) {
+        byUtcDay.set(key, c);
+      }
+    }
+    const collapsed = Array.from(byUtcDay.values()).sort(
+      (a, b) => a.timestamp - b.timestamp
+    );
+    if (collapsed.length >= 3) {
+      dailyCandles = collapsed;
+    } else {
+      barsPerDayScale = clamp(86_400 / medianDeltaSec, 1, 24);
+    }
+  }
+
   const spotPrice =
     Number.isFinite(rawSpot) && rawSpot > 0
       ? rawSpot
@@ -656,9 +700,9 @@ export function runMonteCarloSimulation(
 
   // Extract empirical daily log returns
   const logReturns: number[] = [];
-  for (let i = 1; i < validCandles.length; i++) {
-    const prev = validCandles[i - 1].close;
-    const curr = validCandles[i].close;
+  for (let i = 1; i < dailyCandles.length; i++) {
+    const prev = dailyCandles[i - 1].close;
+    const curr = dailyCandles[i].close;
     if (prev > 0 && curr > 0) {
       logReturns.push(Math.log(curr / prev));
     }
@@ -668,12 +712,16 @@ export function runMonteCarloSimulation(
   let meanLogRet = 0;
   let sigmaLogRet = 0.04; // sensible fallback daily vol (~4%) when <2 returns exist
   if (logReturns.length >= 2) {
-    meanLogRet = logReturns.reduce((s, r) => s + r, 0) / logReturns.length;
-    const sumSq = logReturns.reduce((s, r) => s + (r - meanLogRet) ** 2, 0);
-    sigmaLogRet = Math.sqrt(Math.max(sumSq / (logReturns.length - 1), 1e-10));
+    meanLogRet = (logReturns.reduce((s, r) => s + r, 0) / logReturns.length) * barsPerDayScale;
+    const rawMean = logReturns.reduce((s, r) => s + r, 0) / logReturns.length;
+    const sumSq = logReturns.reduce((s, r) => s + (r - rawMean) ** 2, 0);
+    sigmaLogRet =
+      Math.sqrt(Math.max(sumSq / (logReturns.length - 1), 1e-10)) *
+      Math.sqrt(barsPerDayScale);
   }
 
-  const useBootstrap = validCandles.length >= 8 && logReturns.length >= 7;
+  const useBootstrap =
+    barsPerDayScale === 1 && dailyCandles.length >= 8 && logReturns.length >= 7;
   const method: MonteCarloResult["method"] = useBootstrap
     ? "block-bootstrap"
     : "gbm-fallback";

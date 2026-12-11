@@ -192,10 +192,10 @@ const KNOWN_CUSTOM_ERROR_HINTS: Readonly<Record<number, string>> = {
 };
 
 const NON_BALANCE_HARD_SIM_ERR_RE =
-  /Slippage|6001\b|0x1771|6008\b|RouteNotFound|EmptyRoute|6017\b|0x1781|ExactOutAmountNotMatched|6069\b|0x17b5|ReserveStale|6009\b|InvalidTick|TickArray|InvalidProgramId/i;
+  /Slippage|6001\b|0x1771|6008\b|RouteNotFound|EmptyRoute|6017\b|0x1781|ExactOutAmountNotMatched|6069\b|0x17b5|ReserveStale|6009\b|InvalidTick|TickArray|InvalidProgramId|AccountFrozen|account\s+is\s+frozen|\bfrozen\b|0x11\b|Custom:\s*17\b|InvalidMint|IllegalOwner|OwnerMismatch|TransferHook|Constraint/i;
 
 const PUBLIC_DRY_RUN_BALANCE_ERR_TEXT_RE =
-  /InsufficientFunds|insufficient\s+(?:funds|lamports)|AccountNotFound|account\s+not\s+found|AccountNotInitialized|uninitialized\s+account|token\s+account|not\s+enough|public\s+dry-run\s+signer\s+has\s+0\s+balance|custom(?:\s+program)?\s+error:\s*0x(?:1|bc4|1788|1789)\b|custom(?:\s+error)?\s*(?:1|3012|6024|6025)\b|(?:\bCustom:\s*(?:1|3012|6024|6025)\b)|\b(?:0x1|0xbc4|0x1788|0x1789|3012|6024|6025)\b/i;
+  /InsufficientFunds|insufficient\s+(?:funds|lamports)|AccountNotFound|account\s+not\s+found|AccountNotInitialized|uninitialized\s+account|(?:missing|uninitialized|no)\s+token\s+account|not\s+enough(?:\s+(?:funds|balance|lamports|tokens?|sol|usdc))?|public\s+dry-run\s+signer\s+has\s+0\s+balance|custom(?:\s+program)?\s+error:\s*0x(?:1|bc4|1788|1789)\b|custom(?:\s+error)?\s*(?:1|3012|6024|6025)\b|(?:\bCustom:\s*(?:1|3012|6024|6025)\b)|\b(?:0x1|0xbc4|0x1788|0x1789|3012|6024|6025)\b/i;
 
 const PUBLIC_DRY_RUN_BALANCE_CUSTOM_CODES = new Set([1, 3012, 6024, 6025]);
 
@@ -240,8 +240,15 @@ export function isPublicDryRunBalanceShortageError(params: {
           if (PUBLIC_DRY_RUN_BALANCE_CUSTOM_CODES.has(custom)) {
             return true;
           }
-          // Known non-balance custom codes (e.g. 6001 slippage, 6008 empty route, 6017 exact out)
-          if (custom === 6001 || custom === 6008 || custom === 6009 || custom === 6017 || custom === 6069) {
+          // Known non-balance custom codes (e.g. 17 AccountFrozen, 6001 slippage, 6008 empty route, 6017 exact out)
+          if (
+            custom === 17 ||
+            custom === 6001 ||
+            custom === 6008 ||
+            custom === 6009 ||
+            custom === 6017 ||
+            custom === 6069
+          ) {
             return false;
           }
         }
@@ -366,7 +373,10 @@ export function summarizeSimulationError(
           const code = detailRecord.Custom;
           const hex = `0x${code.toString(16)}`;
           if (logHint) {
-            return `${logHint} (${ixLabel}, Custom ${hex} / ${code})`;
+            const base = `${logHint} (${ixLabel}, Custom ${hex} / ${code})`;
+            return code === 6024 && !/InsufficientFunds/i.test(base)
+              ? `InsufficientFunds (6024 / 0x1788): ${base}`
+              : base;
           }
           const knownHint = KNOWN_CUSTOM_ERROR_HINTS[code];
           if (knownHint) {

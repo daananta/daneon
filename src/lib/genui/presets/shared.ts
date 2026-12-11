@@ -273,8 +273,10 @@ export function attachHistoricalBacktestIfAvailable(
     }
     return spec;
   }
-  const candles = evidence?.ohlcvCandles;
-  if (!candles || candles.length < 3) return spec;
+  const rawCandles = evidence?.ohlcvCandles;
+  const hasRealCandles = Boolean(rawCandles && rawCandles.length >= 3);
+  if (!hasRealCandles && !explicitlyRequested) return spec;
+  const candles = hasRealCandles ? rawCandles! : [];
   if (spec.widgets.length >= 12) return spec;
 
   const sym = pool?.baseSymbol ?? evidence?.primaryPool?.baseSymbol ?? "SOL";
@@ -371,8 +373,9 @@ export function attachHistoricalBacktestIfAvailable(
       !spec.executionSteps?.some((s) => s.protocol === "reserve" || s.action === "hold"));
 
   const isSyntheticFallback =
-    evidence?.ohlcvSource === "fallback" ||
-    /fallback|synthetic/i.test(evidence?.ohlcvSource ?? "");
+    hasRealCandles &&
+    (evidence?.ohlcvSource === "fallback" ||
+      /fallback|synthetic/i.test(evidence?.ohlcvSource ?? ""));
   const backtestWidget: GenUiAppSpec["widgets"][number] = {
     type: "historical-backtest",
     title: hasLeverageOrBorrow
@@ -384,11 +387,13 @@ export function attachHistoricalBacktestIfAvailable(
         : `90d Backtest (${sym}/${quoteSym})`,
     strategy,
     symbol: sym,
-    source: isSyntheticFallback
-      ? "Fallback Series"
-      : evidence?.ohlcvSource === "coingecko-pro"
-        ? "CoinGecko Pro 90d OHLCV"
-        : "CoinGecko 90d OHLCV",
+    source: !hasRealCandles
+      ? "CoinGecko OHLCV"
+      : isSyntheticFallback
+        ? "Fallback Series"
+        : evidence?.ohlcvSource === "coingecko-pro"
+          ? "CoinGecko Pro 90d OHLCV"
+          : "CoinGecko 90d OHLCV",
     ...(isSyntheticFallback ? { isSyntheticFallback: true } : {}),
     ...(capitalVar ? { capitalVar } : {}),
     ...(lowerRangeVar && upperRangeVar

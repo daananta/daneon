@@ -502,6 +502,23 @@ export async function runAgentGenUi(
     const maxLossUsd = overrides.maxLossUsd ?? Math.round(capitalUsd * 0.1);
     const horizonDays = overrides.horizonDays ?? 30;
     const scan = await runner.scanMultiPoolStrategies({ capitalUsd });
+    if (!scan) {
+      return {
+        action: "mutate_params",
+        reply: isVi
+          ? "Không thể tải danh sách pool Solana trực tiếp từ CoinGecko lúc này (không dùng dữ liệu giả). Vui lòng thử lại sau vài giây."
+          : "Live Solana pools from CoinGecko are temporarily unavailable (zero mock fallback used). Please retry in a few seconds.",
+        toolTrace: runner.trace,
+        followUpPrompts: [],
+        newlyAddedNodeIds: [],
+        nextGraph: currentGraph,
+        plannerSource: "local",
+        sessionId: session.sessionId,
+        llmCallsUsed: 0,
+        mathAudit: null,
+        verdictChecklist: null,
+      };
+    }
     const spec = buildMultiPoolLossBudgetSpec({
       scan,
       capitalUsd,
@@ -787,9 +804,13 @@ export async function runAgentGenUi(
       isVi,
       candles90d: runner.evidence.ohlcvCandles,
       ohlcvSource: runner.evidence.ohlcvSource,
+      explicitBacktestRequested: true,
     });
     const vol = runner.evidence.volatility;
+    const candleCount = runner.evidence.ohlcvCandles?.length ?? 0;
+    const hasEnoughRealHistory = candleCount >= 3;
     const isFallbackOhlcv =
+      !hasEnoughRealHistory ||
       runner.evidence.ohlcvSource === "fallback" ||
       vol?.source === "fallback";
     const evalBtApp = evaluateGenUiApp(
@@ -835,9 +856,13 @@ export async function runAgentGenUi(
         action,
         suggestedPreset: inferPresetForSymbol(sym),
         filterQuery: sym,
-        reply: isVi
-          ? `Backtest 90 ngày ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${rangeTag}): ${runner.evidence.ohlcvCandles?.length ?? 0} ${barSourceVi}${vol ? `, σ ${vol.sigmaAnnualPct}%/năm` : ""}${ddSummaryVi}.`
-          : `90d backtest ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${rangeTag}): ${runner.evidence.ohlcvCandles?.length ?? 0} ${barSourceEn}${vol ? `, σ ${vol.sigmaAnnualPct}%/yr` : ""}${ddSummaryEn}.`,
+        reply: !hasEnoughRealHistory
+          ? isVi
+            ? `Chưa đủ lịch sử CoinGecko thật để chạy backtest ${sym}/${quoteSym} (${candleCount} nến hợp lệ; không dựng nến giả). Bạn vẫn có thể kéo thanh trượt để mô phỏng kịch bản sốc giá.`
+            : `Insufficient live CoinGecko history to run a backtest for ${sym}/${quoteSym} (${candleCount} real bars; zero synthetic candles generated). You can still drag sliders to model price shocks.`
+          : isVi
+            ? `Backtest 90 ngày ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${rangeTag}): ${candleCount} ${barSourceVi}${vol ? `, σ ${vol.sigmaAnnualPct}%/năm` : ""}${ddSummaryVi}.`
+            : `90d backtest ${sym}/${quoteSym} (${formatUsdCompact(capitalUsd)}, ${rangeTag}): ${candleCount} ${barSourceEn}${vol ? `, σ ${vol.sigmaAnnualPct}%/yr` : ""}${ddSummaryEn}.`,
         newNodes: [
           ...(action === "replace"
             ? [

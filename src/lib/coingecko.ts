@@ -20,8 +20,12 @@ interface CacheEntry<T> {
   source: DataSource;
 }
 
+interface OhlcvCacheEntry extends CacheEntry<OhlcvCandle[]> {
+  timeframe: "day" | "hour";
+}
+
 const poolCache = new Map<string, CacheEntry<SolanaPool[]>>();
-const ohlcvCache = new Map<string, CacheEntry<OhlcvCandle[]>>();
+const ohlcvCache = new Map<string, OhlcvCacheEntry>();
 const tokenIntelCache = new Map<string, CacheEntry<TokenSafetyIntel>>();
 
 const POOLS_TTL_MS = 60_000; // 60s cache
@@ -729,7 +733,12 @@ export async function fetchPoolOhlcv90d(
   void _fallbackSpotPrice;
   const cached = ohlcvCache.get(poolAddress);
   if (cached && cached.expiresAt > Date.now()) {
-    return { candles: cached.data, source: cached.source, stale: false };
+    return {
+      candles: cached.data,
+      source: cached.source,
+      stale: false,
+      timeframe: cached.timeframe,
+    };
   }
 
   const encodedPool = encodeURIComponent(poolAddress);
@@ -749,6 +758,7 @@ export async function fetchPoolOhlcv90d(
           data: candles,
           expiresAt: Date.now() + OHLCV_TTL_MS,
           source,
+          timeframe: "day",
         });
         return { candles, source, stale: false, timeframe: "day" };
       }
@@ -772,6 +782,7 @@ export async function fetchPoolOhlcv90d(
           data: candles,
           expiresAt: Date.now() + OHLCV_TTL_MS,
           source,
+          timeframe: "hour",
         });
         return { candles, source, stale: false, timeframe: "hour" };
       }
@@ -783,7 +794,12 @@ export async function fetchPoolOhlcv90d(
   // 3. Zero-mock policy: return ONLY stale real cached candles if available,
   // NEVER synthesize fake sine-wave candles.
   if (cached && cached.data.length >= 3) {
-    return { candles: cached.data, source: cached.source, stale: true };
+    return {
+      candles: cached.data,
+      source: cached.source,
+      stale: true,
+      timeframe: cached.timeframe,
+    };
   }
 
   return { candles: [], source: "fallback", stale: false };

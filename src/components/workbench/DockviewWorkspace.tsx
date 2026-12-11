@@ -240,6 +240,8 @@ export interface DockviewWorkspaceHandle {
 export interface DockviewWorkspaceProps {
   graph: WhiteboardGraphState;
   pools: SolanaPool[];
+  poolsError?: string | null;
+  onRetryPools?: () => void;
   activePool: SolanaPool | null;
   activePoolAddress: string;
   focusNodeRequest: { nodeId: string; seq: number } | null;
@@ -709,6 +711,8 @@ function DockCoinChartPane({
 export function DockviewWorkspace({
   graph,
   pools,
+  poolsError,
+  onRetryPools,
   activePool,
   activePoolAddress,
   focusNodeRequest,
@@ -2036,6 +2040,27 @@ export function DockviewWorkspace({
 
   const renderPanelContent = (entry: PortalPanelEntry) => {
     if (entry.component === "boot") {
+      if (poolsError && pools.length === 0) {
+        return (
+          <div
+            data-testid="dock-boot-error"
+            className="flex h-full w-full items-center justify-center bg-surface-1 p-4"
+          >
+            <PanelState
+              status="error"
+              title={t(
+                "Không thể tải dữ liệu pool CoinGecko trực tiếp",
+                "Unable to load live CoinGecko Solana pools"
+              )}
+              description={t(
+                "DaNeon không sử dụng giá giả tĩnh. Nhấn Thử lại để kết nối lại CoinGecko / GeckoTerminal.",
+                "Zero static mock prices used. Click Retry to reconnect to CoinGecko / GeckoTerminal."
+              )}
+              onRetry={onRetryPools}
+            />
+          </div>
+        );
+      }
       return (
         <div
           data-testid="dock-boot-loading"
@@ -2051,6 +2076,18 @@ export function DockviewWorkspace({
 
     if (entry.component === "stats") {
       if (!activePool) {
+        if (poolsError && pools.length === 0) {
+          return (
+            <div className="flex h-full w-full items-center justify-center bg-surface-1 p-3">
+              <PanelState
+                status="error"
+                compact
+                title={t("Chưa có dữ liệu pool", "Pools unavailable")}
+                onRetry={onRetryPools}
+              />
+            </div>
+          );
+        }
         return (
           <div className="h-full w-full p-3">
             <PanelState status="loading" />

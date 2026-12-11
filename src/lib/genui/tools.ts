@@ -205,10 +205,11 @@ function humanizeQuantMathMode(mode: QuantMathMode, isVi: boolean): string {
 export function computeVolatilityFromCandles(
   poolAddress: string,
   spotPrice: number,
-  candles: Array<{ close: number }>,
+  candles: Array<{ close: number; timestamp?: number }>,
   source: string
 ): VolatilityAnalysis & { isSyntheticFallback: boolean } {
-  const closes = candles.map((c) => c.close).filter((v) => Number.isFinite(v) && v > 0);
+  const validBars = candles.filter((c) => Number.isFinite(c.close) && c.close > 0);
+  const closes = validBars.map((c) => c.close);
   const effectiveSpot = closes[closes.length - 1] ?? (spotPrice > 0 ? spotPrice : 1);
   const isSyntheticSource =
     source === "fallback" || /fallback|synthetic/i.test(source);
@@ -233,6 +234,34 @@ export function computeVolatilityFromCandles(
     };
   }
 
+  // Derive actual bar cadence from real timestamps so 4-hour long-tail candles
+  // scale daily/annualized volatility accurately (never understated by sqrt(6)).
+  const deltasSec: number[] = [];
+  for (let i = 1; i < validBars.length; i += 1) {
+    const tPrev = validBars[i - 1].timestamp;
+    const tCurr = validBars[i].timestamp;
+    if (
+      typeof tPrev === "number" &&
+      typeof tCurr === "number" &&
+      Number.isFinite(tPrev) &&
+      Number.isFinite(tCurr)
+    ) {
+      const sPrev = tPrev > 1e12 ? tPrev / 1000 : tPrev;
+      const sCurr = tCurr > 1e12 ? tCurr / 1000 : tCurr;
+      const dt = sCurr - sPrev;
+      if (dt >= 60 && dt <= 7 * 86_400) {
+        deltasSec.push(dt);
+      }
+    }
+  }
+  deltasSec.sort((a, b) => a - b);
+  const medianSec =
+    deltasSec.length > 0 ? deltasSec[Math.floor(deltasSec.length / 2)] : 86_400;
+  const barsPerDay =
+    Math.abs(medianSec - 86_400) <= 3_600
+      ? 1
+      : clamp(86_400 / medianSec, 1 / 7, 24);
+
   const logReturns: number[] = [];
   const pctReturns: number[] = [];
   let peak = closes[0];
@@ -254,7 +283,8 @@ export function computeVolatilityFromCandles(
   const variance =
     logReturns.reduce((acc, r) => acc + (r - mean) ** 2, 0) /
     Math.max(logReturns.length - 1, 1);
-  const sigmaDaily = Math.sqrt(Math.max(variance, 1e-8));
+  const sigmaPerBar = Math.sqrt(Math.max(variance, 1e-8));
+  const sigmaDaily = sigmaPerBar * Math.sqrt(barsPerDay);
   const sigmaDailyPct = Number((sigmaDaily * 100).toFixed(2));
   const sigmaAnnualPct = Number((sigmaDaily * Math.sqrt(365) * 100).toFixed(1));
   const band30dPct = Number((sigmaDaily * Math.sqrt(30) * 100).toFixed(1));
@@ -266,7 +296,8 @@ export function computeVolatilityFromCandles(
     (((closes[closes.length - 1] - closes[0]) / closes[0]) * 100).toFixed(2)
   );
 
-  const recent30 = closes.slice(-30);
+  const recentWindowBars = Math.max(1, Math.round(30 * barsPerDay));
+  const recent30 = closes.slice(-recentWindowBars);
   const high30d = recent30.length > 0 ? Math.max(...recent30) : effectiveSpot * 1.2;
   const low30d = recent30.length > 0 ? Math.min(...recent30) : effectiveSpot * 0.8;
   const suggestedRangeMinPct = -Math.round(clamp(band30dPct * 0.85, 6, 45));
@@ -830,7 +861,7 @@ export class AgentToolRunner {
     capitalUsd?: number;
     maxLossUsd?: number;
     horizonDays?: number;
-  }): Promise<MultiPoolScanEvidence> {
+  }): Promise<MultiPoolScanEvidence | null> {
     const capitalUsd = Math.max(250, Math.round(args.capitalUsd ?? 3_000));
     const cgLabel = this.cgProviderLabel();
     const step = this.startStep(
@@ -871,7 +902,22 @@ export class AgentToolRunner {
           ["USDC", "USDT", "PYUSD"].includes(p.quoteSymbol.toUpperCase()),
       ) ??
       cleanTop[0] ??
-      topRes.pools[0];
+      topRes.pools[0] ??
+      cleanRwa[0] ??
+      rwaRes.pools[0] ??
+      null;
+
+    // Zero-mock guard: when upstream CoinGecko fails on empty cache, never throw
+    // TypeError on undefined solPool or invent hardcoded fallback pools.
+    if (!solPool) {
+      this.finishStep(
+        step,
+        this.isVi
+          ? "Không thể tải danh sách pool CoinGecko trực tiếp (0 pool khả dụng)"
+          : "Live CoinGecko Solana pools temporarily unavailable (0 pools returned)",
+      );
+      return null;
+    }
 
     const secondaryPool =
       cleanTop.find(
@@ -907,7 +953,7 @@ export class AgentToolRunner {
     const buildCandidate = (
       pool: SolanaPool,
       category: MultiPoolScanCandidate["category"],
-      candles: Array<{ close: number }>,
+      candles: Array<{ close: number; timestamp?: number }>,
       source: string,
     ): MultiPoolScanCandidate => {
       const vol = computeVolatilityFromCandles(
@@ -1523,6 +1569,13 @@ export async function executeToolCall(
             100_000_000
           ),
         });
+        if (!scan) {
+          return {
+            error: "Live CoinGecko Solana pools unavailable right now — please retry.",
+            scannedCount: 0,
+            filteredOutCount: 0,
+          };
+        }
         return {
           scannedCount: scan.scannedCount,
           filteredOutCount: scan.filteredOutCount,

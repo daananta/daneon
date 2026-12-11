@@ -459,13 +459,7 @@ export async function POST(request: NextRequest) {
           JUPITER_V6_PROGRAM_ID
         );
         const rpcErr = value.err ?? null;
-        const rawErrSummary = summarizeSimulationError(rpcErr, fullLogs);
-        const errSummary =
-          rawErrSummary &&
-          /(?:6024|0x1788)/i.test(rawErrSummary) &&
-          !/InsufficientFunds/i.test(rawErrSummary)
-            ? `InsufficientFunds (6024 / 0x1788): ${rawErrSummary}`
-            : rawErrSummary;
+        const errSummary = summarizeSimulationError(rpcErr, fullLogs);
         const slot =
           typeof rpcJson.result?.context?.slot === "number"
             ? rpcJson.result.context.slot

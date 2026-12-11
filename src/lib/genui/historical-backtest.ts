@@ -216,9 +216,27 @@ function computeV3LpPositionValue(
   return L * (2 * Math.sqrt(safeP) - sqrtPa - safeP / sqrtPb);
 }
 
+function estimateCandleDurationDays(
+  candles: ReadonlyArray<HistoricalCandlePoint>,
+): number {
+  if (candles.length < 2) return 1;
+  const deltas: number[] = [];
+  for (let i = 1; i < candles.length; i += 1) {
+    const dt = candles[i].t - candles[i - 1].t;
+    if (Number.isFinite(dt) && dt > 0) deltas.push(dt);
+  }
+  if (deltas.length === 0) return 1;
+  deltas.sort((a, b) => a - b);
+  const medianSec = deltas[Math.floor(deltas.length / 2)];
+  // Guard against synthetic/degenerate timestamps (<60s or >7d); daily bars (~86400s) return exact 1
+  if (medianSec < 60 || medianSec > 7 * 86_400) return 1;
+  if (Math.abs(medianSec - 86_400) <= 3_600) return 1;
+  return medianSec / 86_400;
+}
+
 /**
  * Deterministic 90-day historical strategy backtester running instantaneously in the browser
- * on real CoinGecko Pro daily OHLCV closes (0 extra LLM calls on slider drag).
+ * on real CoinGecko Pro daily (or sub-daily 4h) OHLCV closes (0 extra LLM calls on slider drag).
  */
 export function evaluateHistoricalBacktest(
   widget: HistoricalBacktestWidgetInput,
@@ -227,13 +245,20 @@ export function evaluateHistoricalBacktest(
   const cleanCandles = widget.candles.filter(
     (c) => Number.isFinite(c.c) && c.c > 0,
   );
-  const daysCount = cleanCandles.length;
+  const barCount = cleanCandles.length;
+  const barDays = estimateCandleDurationDays(cleanCandles);
+  const daysCount =
+    barCount < 2
+      ? barCount
+      : Math.abs(barDays - 1) < 1e-6
+        ? barCount
+        : Math.max(1, Math.round(barCount * barDays));
   const fallbackSource = widget.source || "CoinGecko Pro 90d OHLCV";
   const isSyntheticFallback =
     widget.isSyntheticFallback === true ||
     /fallback|synthetic|dự phòng/i.test(fallbackSource);
 
-  if (daysCount < 2) {
+  if (barCount < 2) {
     return {
       type: "historical-backtest",
       title: widget.title,
@@ -357,15 +382,16 @@ export function evaluateHistoricalBacktest(
     const x0 = L * unitBase0;
     const y0 = L * unitQuote0;
     const dailyFeeUsd = (capital * (effectiveAprPct / 100)) / 365;
+    const perBarFeeUsd = dailyFeeUsd * barDays;
     let cumFees = 0;
 
-    for (let i = 0; i < daysCount; i += 1) {
+    for (let i = 0; i < barCount; i += 1) {
       const bar = cleanCandles[i];
       const p = bar.c;
       const { inRange, feeFraction } = computeDailyInRangeFraction(bar, pa, pb);
       if (inRange) inRangeDays += 1;
       if (i > 0 && feeFraction > 0) {
-        cumFees += dailyFeeUsd * feeFraction;
+        cumFees += perBarFeeUsd * feeFraction;
       }
       const lpPos = computeV3LpPositionValue(p, pa, pb, sqrtPa, sqrtPb, L);
       const strategyUsd = lpPos + cumFees;
@@ -422,15 +448,16 @@ export function evaluateHistoricalBacktest(
     const unitVal0 = sqrtP0 - sqrtPa + p0 * (1 / sqrtP0 - 1 / sqrtPb);
     const L = lpCapital > 0 ? lpCapital / Math.max(unitVal0, 1e-12) : 0;
     const dailyFeeUsd = (lpCapital * (effectiveAprPct / 100)) / 365;
+    const perBarFeeUsd = dailyFeeUsd * barDays;
     let cumFees = 0;
 
-    for (let i = 0; i < daysCount; i += 1) {
+    for (let i = 0; i < barCount; i += 1) {
       const bar = cleanCandles[i];
       const p = bar.c;
       const { inRange, feeFraction } = computeDailyInRangeFraction(bar, pa, pb);
       if (inRange) inRangeDays += 1;
       if (i > 0 && feeFraction > 0 && lpCapital > 0) {
-        cumFees += dailyFeeUsd * feeFraction;
+        cumFees += perBarFeeUsd * feeFraction;
       }
 
       const lpVal =
@@ -439,7 +466,7 @@ export function evaluateHistoricalBacktest(
           : 0;
       const spotVal = spotCapital * (p / p0);
       const goldVal = goldCapital * goldMultiplierAt(bar.t);
-      const usdcVal = usdcCapital * (1 + (0.045 * i) / 365);
+      const usdcVal = usdcCapital * (1 + (0.045 * i * barDays) / 365);
 
       const strategyUsd = lpVal + spotVal + goldVal + usdcVal;
       const benchmarkUsd = capital * (p / p0);
@@ -517,12 +544,12 @@ export function evaluateHistoricalBacktest(
       sAfter = s0 + shiftUsd * (1 - goldShare);
     }
 
-    for (let i = 0; i < daysCount; i += 1) {
+    for (let i = 0; i < barCount; i += 1) {
       const bar = cleanCandles[i];
       const p = bar.c;
       const ratio = p / p0;
       const goldMult = goldMultiplierAt(bar.t);
-      const usdcYield = 1 + (0.045 * i) / 365;
+      const usdcYield = 1 + (0.045 * i * barDays) / 365;
 
       const beforeUsd = r0 * ratio + g0 * goldMult + s0 * usdcYield;
       const afterUsd = rAfter * ratio + gAfter * goldMult + sAfter * usdcYield;
@@ -553,15 +580,15 @@ export function evaluateHistoricalBacktest(
       });
     }
   } else {
-    // "dca": daily equal-tranche accumulation over real 90d closes vs Day-0 lump-sum Spot
-    const dailyBuyUsd = capital / daysCount;
+    // "dca": equal-tranche accumulation over real OHLCV closes vs Day-0 lump-sum Spot
+    const trancheBuyUsd = capital / barCount;
     let totalTokens = 0;
     let remainingCash = capital;
 
-    for (let i = 0; i < daysCount; i += 1) {
+    for (let i = 0; i < barCount; i += 1) {
       const bar = cleanCandles[i];
       const p = bar.c;
-      const buyAmt = Math.min(remainingCash, dailyBuyUsd);
+      const buyAmt = Math.min(remainingCash, trancheBuyUsd);
       totalTokens += buyAmt / p;
       remainingCash = Math.max(0, remainingCash - buyAmt);
 
@@ -602,7 +629,12 @@ export function evaluateHistoricalBacktest(
   const benchmarkReturnPct = r2((benchmarkReturnUsd / Math.max(capital, 1)) * 100);
   const totalFeesUsd = r2(totalAccruedFees);
   const alphaVsHodlUsd = r2(finalStrategyUsd - finalBenchmarkUsd);
-  const inRangePct = r2((inRangeDays / Math.max(daysCount, 1)) * 100);
+  const inRangeFrac = inRangeDays / Math.max(barCount, 1);
+  const inRangePct = r2(inRangeFrac * 100);
+  const resolvedInRangeDays =
+    Math.abs(barDays - 1) < 1e-6
+      ? inRangeDays
+      : Math.min(daysCount, Math.round(inRangeFrac * daysCount));
 
   const scopeHorizonDays =
     typeof scope.horizonDays === "number" && Number.isFinite(scope.horizonDays)
@@ -639,7 +671,7 @@ export function evaluateHistoricalBacktest(
         ? "HODL rổ LP đầu kỳ (x0·p + y0)"
         : "Giữ nguyên Spot (HODL)"),
     inRangePct,
-    inRangeDays,
+    inRangeDays: resolvedInRangeDays,
     netReturnUsd,
     netReturnPct,
     benchmarkReturnUsd,

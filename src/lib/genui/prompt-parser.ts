@@ -509,7 +509,7 @@ const NEGATED_LEVERAGE_OR_BORROW_PHRASE_RE =
   /(?:\b(?:unleveraged|non[\s-]?leveraged|no\s+(?:leverage|borrow(?:ing)?|debt|margin)|zero\s+(?:leverage|borrow(?:ing)?|debt|margin)|without\s+(?:leverage|borrow(?:ing)?|debt|margin))\b|không\s+(?:dùng\s+|có\s+|sử\s*dụng\s*)?(?:đòn\s*bẩy|vay(?:\s*mượn)?|nợ|margin)|(?<![\d.,])0\s*(?:x\s*)?(?:đòn\s*bẩy|leverage)\b)/gi;
 
 const POSITIVE_BORROW_OR_LTV_CUE_RE =
-  /thế\s*chấp|collateral(?:ize)?|(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|\bltv\b|\blltv\b|đòn\s*bẩy|\bleverage\b/i;
+  /thế\s*chấp|collateral(?:ize)?|(?<!\bcho\s+)\bvay\b|\bborrow(?:ing|ed)?\b|\bltv\b|\blltv\b|đòn\s*bẩy|\bleverage\b|\bmultiply\b|lặp\s*vòng|\bloop(?:ing)?\b|(?:kamino|marginfi|drift)\s+[2-9](?:\.\d+)?x\b|\b[2-9](?:\.\d+)?x\s*(?:multiply|loop|long|short|kamino|marginfi|drift)\b/i;
 
 /**
  * Single Source of Truth (SSOT) helper: detects explicit negation of leverage/borrowing

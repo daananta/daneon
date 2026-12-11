@@ -486,7 +486,7 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
       c: z.number().finite().positive(),
       h: z.number().finite().positive().optional(),
       l: z.number().finite().positive().optional(),
-    })).min(3).max(120),
+    })).min(0).max(120),
     goldCandles: z.array(z.object({
       t: z.number().finite(),
       c: z.number().finite().positive(),
@@ -878,7 +878,8 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
         }];
       })
       .slice(0, 120);
-    if (!title || candles.length < 3) return null;
+    if (!title) return null;
+    const normalizedCandles = candles.length >= 3 ? candles : [];
     const goldCandles = Array.isArray(raw.goldCandles)
       ? raw.goldCandles
           .filter(isRec)
@@ -926,7 +927,7 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
       rebalanceDirection,
       strategyLabel: str(raw.strategyLabel).slice(0, 60) || undefined,
       benchmarkLabel: str(raw.benchmarkLabel).slice(0, 60) || undefined,
-      candles,
+      candles: normalizedCandles,
       ...(goldCandles && goldCandles.length >= 2 ? { goldCandles } : {}),
     };
   }
@@ -1470,6 +1471,26 @@ function normalizeExecutionStep(
   };
 }
 
+function sanitizeToggleInputLabel(rawLabel: string): string {
+  // SSOT guard: strip raw code-like `(0=..., 1=...)` boolean notation from toggle labels
+  // (e.g. "Execution Mode (0=Spot WIF, 1=LP SOL)" -> "LP SOL (Off = Spot WIF)").
+  const match = /^(.*?)\s*\(\s*0\s*=\s*([^,)]+)\s*,\s*1\s*=\s*([^)]+)\s*\)\s*$/i.exec(
+    rawLabel.trim(),
+  );
+  if (!match) return rawLabel;
+  const offLabel = match[2].trim();
+  const onLabel = match[3].trim();
+  if (!offLabel || !onLabel) return rawLabel;
+  const isVi =
+    /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]|\b(?:phương|thực|tắt|bật)\b/i.test(
+      rawLabel,
+    );
+  const cleaned = isVi
+    ? `Thực thi ${onLabel} (tắt = ${offLabel})`
+    : `Execute ${onLabel} (Off = ${offLabel})`;
+  return cleaned.slice(0, 60);
+}
+
 export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null {
   if (!isRec(raw) || !Array.isArray(raw.widgets)) return null;
   const seen = new Set<string>();
@@ -1482,7 +1503,10 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
       seen.add(key);
       const k = str(inp.kind);
       const kind: GenUiInputSpec["kind"] = k === "number" || k === "toggle" ? k : "slider";
-      const label = str(inp.label, key).slice(0, 60);
+      const rawLabel = str(inp.label, key);
+      const label = (
+        kind === "toggle" ? sanitizeToggleInputLabel(rawLabel) : rawLabel
+      ).slice(0, 60);
       const min = kind === "toggle" ? 0 : num(inp.min, 0);
       const rawMax = kind === "toggle" ? 1 : num(inp.max, min + 100);
       let max = rawMax;
@@ -1699,7 +1723,7 @@ export function resolveSpecCoupledPool(
   }
 
   // FallbackPool is for a DIFFERENT token (e.g. SOL activePool while spec is for WIF)
-  // and the WIF pool is not yet hydrated in `allPools`. NEVER pair SOL's symbol/mint
+  // and the WIF pool is not yet hydrated in `allPools`. NEVER pair SOL's symbol/mint/address
   // with WIF's `evaluatedSpotPriceUsd`!
   if (desiredSymbol) {
     const quoteSym = fallbackPool?.quoteSymbol || "USDC";
@@ -1707,10 +1731,10 @@ export function resolveSpecCoupledPool(
     const coupledPool: SolanaPool | null = fallbackPool
       ? {
           ...fallbackPool,
-          address: targetPoolAddr || fallbackPool.address,
+          address: targetPoolAddr || "",
           name: `${desiredSymbol} / ${quoteSym}`,
           baseSymbol: desiredSymbol,
-          baseMint: evalMint || fallbackPool.baseMint,
+          baseMint: evalMint || "",
           priceUsd: resolvedPrice ?? 0,
         }
       : null;

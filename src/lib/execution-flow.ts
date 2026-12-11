@@ -1123,33 +1123,44 @@ export function buildExecutionFlowFromGenUi(params: {
           ? rawOutSymClean.split("/")[1]?.trim() || "USDC"
           : "USDC");
 
-      const inSym = reconcileLpToLst ? upstreamLstSym : rawInSym;
-      const outSym = reconcileLpToLst ? `${upstreamLstSym}/${rawQuoteSym}` : rawOutSym;
+      const baseInSym = reconcileLpToLst ? upstreamLstSym : rawInSym;
+      const baseOutSym = reconcileLpToLst ? `${upstreamLstSym}/${rawQuoteSym}` : rawOutSym;
       const rawLpBaseCandidate =
         rawAction === "lp"
           ? rawOutSymClean.includes("/")
             ? rawOutSymClean.split("/")[0].trim()
-            : /\blp\b/i.test(rawOutSym) && !STABLE_SYMBOLS.has(inSym.toUpperCase())
-              ? inSym
+            : /\blp\b/i.test(rawOutSym) && !STABLE_SYMBOLS.has(baseInSym.toUpperCase())
+              ? baseInSym
               : rawOutSymClean
-          : outSym;
+          : baseOutSym;
       // Guard against degenerate identical LP pairs (e.g. `USDC/USDC` or `USDC + USDC`)
-      const lpBaseSym =
+      const hasDegenerateLpPair =
         rawAction === "lp" &&
         (!rawLpBaseCandidate ||
           rawLpBaseCandidate.toUpperCase() === rawQuoteSym.toUpperCase() ||
           (STABLE_SYMBOLS.has(rawLpBaseCandidate.toUpperCase()) &&
-            STABLE_SYMBOLS.has(rawQuoteSym.toUpperCase())))
-          ? pool?.baseSymbol && !STABLE_SYMBOLS.has(pool.baseSymbol.toUpperCase())
-            ? pool.baseSymbol
-            : "SOL"
-          : rawLpBaseCandidate;
+            STABLE_SYMBOLS.has(rawQuoteSym.toUpperCase())));
+      const lpBaseSym = hasDegenerateLpPair
+        ? pool?.baseSymbol && !STABLE_SYMBOLS.has(pool.baseSymbol.toUpperCase())
+          ? pool.baseSymbol
+          : "SOL"
+        : rawLpBaseCandidate;
       const effectiveLpQuoteSym =
         rawAction === "lp" && rawQuoteSym.toUpperCase() === lpBaseSym.toUpperCase()
           ? lpBaseSym.toUpperCase() === "USDC"
             ? "SOL"
             : "USDC"
           : rawQuoteSym;
+      const inSym =
+        rawAction === "lp" &&
+        hasDegenerateLpPair &&
+        baseInSym.toUpperCase() === effectiveLpQuoteSym.toUpperCase()
+          ? lpBaseSym
+          : baseInSym;
+      const outSym =
+        rawAction === "lp" && hasDegenerateLpPair
+          ? `${lpBaseSym}/${effectiveLpQuoteSym}`
+          : baseOutSym;
       const inMint = resolveMintForSymbol(
         inSym,
         reconcileLpToLst ? upstreamJitoForLp?.outputMint : rawStep.inputMint,
@@ -1191,13 +1202,29 @@ export function buildExecutionFlowFromGenUi(params: {
       );
 
       const replacePairInText = (text: string): string => {
-        if (!reconcileLpToLst || !text) return text;
-        const escapedOld = rawInSym.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const escapedQuote = rawQuoteSym.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        return text.replace(
-          new RegExp(`\\b${escapedOld}\\s*\\/\\s*${escapedQuote}\\b`, "gi"),
-          `${upstreamLstSym}/${rawQuoteSym}`,
-        );
+        if (!text) return text;
+        let next = text;
+        if (reconcileLpToLst) {
+          const escapedOld = rawInSym.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const escapedQuote = rawQuoteSym.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          next = next.replace(
+            new RegExp(`\\b${escapedOld}\\s*\\/\\s*${escapedQuote}\\b`, "gi"),
+            `${upstreamLstSym}/${rawQuoteSym}`,
+          );
+        }
+        if (
+          rawAction === "lp" &&
+          lpBaseSym.toUpperCase() !== effectiveLpQuoteSym.toUpperCase()
+        ) {
+          next = next.replace(
+            /\b([A-Za-z0-9]+)\s*([/+])\s*\1\b/gi,
+            (_m, _dup: string, sep: string) =>
+              sep === "+"
+                ? `${lpBaseSym} + ${effectiveLpQuoteSym}`
+                : `${lpBaseSym}/${effectiveLpQuoteSym}`,
+          );
+        }
+        return next;
       };
       const rawResolvedTitle = replacePairInText(rawStep.title);
       const rawResolvedSubtitle = rawStep.subtitle

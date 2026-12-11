@@ -6537,18 +6537,19 @@ export function ExecutionPipelineRunner({
           `High price impact (${resp.priceImpactPct.toFixed(1)}%)`
         );
       }
-      if (isPublicSignerBalanceLimitedSim(resp)) {
+      const explicitWarning = (isVi ? resp?.warningVi : resp?.warningEn)
+        ?.replace(/\s+/g, " ")
+        .trim();
+      const rawErrorMsg = (result.error || resp?.errSummary || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (isPublicSignerBalanceLimitedSim(resp) && (!resp?.ok || !explicitWarning)) {
         return t(
           "Giới hạn số dư ví chạy thử công khai",
           "dry-run signer balance limited"
         );
       }
-      const rawMsg =
-        result.error ||
-        (isVi ? resp?.warningVi : resp?.warningEn) ||
-        resp?.errSummary ||
-        "";
-      const clean = rawMsg.replace(/\s+/g, " ").trim();
+      const clean = explicitWarning || rawErrorMsg;
       if (!clean) {
         return result.status === "warn"
           ? t("Cần lưu ý on-chain", "on-chain caution")

@@ -1142,24 +1142,33 @@ export function RightAiChatPane({
       let groundedReply = rawReply;
       let groundedTextVi: string | undefined;
       let groundedTextEn: string | undefined;
-      if (
+      const isGenuineExistingSpecEdit =
         finalPayload.action === "update_genui" ||
-        Boolean(pinnedTarget) ||
-        isGenUiEdit
-      ) {
+        ((Boolean(pinnedTarget) || isGenUiEdit) && newlyAddedNodeIds.length === 0);
+      if (isGenuineExistingSpecEdit) {
         const prevNodesById = new Map(
           graphRef.current.nodes.map((n) => [n.id, n])
         );
         const addedIdSet = new Set(newlyAddedNodeIds);
+        const existingGenUiCandidates = finalPayload.nextGraph.nodes.filter(
+          (n) =>
+            n.kind === "genui-app" &&
+            Boolean(n.genUiApp) &&
+            !addedIdSet.has(n.id) &&
+            Boolean(prevNodesById.get(n.id)?.genUiApp) &&
+            (!pinnedTarget?.nodeId || n.id === pinnedTarget.nodeId)
+        );
+        // Prefer the node whose genUiApp ACTUALLY changed (handles multi-tab workspaces accurately!)
         const updatedGenUiNode =
-          finalPayload.nextGraph.nodes.find(
-            (n) =>
-              n.kind === "genui-app" &&
-              Boolean(n.genUiApp) &&
-              !addedIdSet.has(n.id) &&
-              Boolean(prevNodesById.get(n.id)?.genUiApp) &&
-              (!pinnedTarget?.nodeId || n.id === pinnedTarget.nodeId)
-          ) ?? null;
+          existingGenUiCandidates.find((n) => {
+            const prevApp = prevNodesById.get(n.id)?.genUiApp;
+            return (
+              prevApp !== n.genUiApp &&
+              JSON.stringify(prevApp?.widgets ?? null) !==
+                JSON.stringify(n.genUiApp?.widgets ?? null)
+            );
+          }) ??
+          (pinnedTarget?.nodeId ? existingGenUiCandidates[0] ?? null : null);
 
         const prevNode = updatedGenUiNode
           ? prevNodesById.get(updatedGenUiNode.id)
