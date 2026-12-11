@@ -144,11 +144,14 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
   }
 
   const data = parsed.data;
+  const dedupedCompareSymbols = data.compareSymbols
+    ? Array.from(new Map(data.compareSymbols.map((s) => { const n = normalizeAssetSymbol(s); return [n.toUpperCase(), n] as const; })).values())
+    : undefined;
   const ir: StrategyIR = {
     ...data,
     capital: { ...data.capital, symbol: normalizeAssetSymbol(data.capital.symbol) },
     ...(data.crashShockPct !== undefined ? { crashShockPct: -Math.abs(data.crashShockPct) } : {}),
-    ...(data.compareSymbols ? { compareSymbols: data.compareSymbols.map(normalizeAssetSymbol) } : {}),
+    ...(dedupedCompareSymbols ? { compareSymbols: dedupedCompareSymbols } : {}),
     ...(data.whaleSymbol ? { whaleSymbol: normalizeAssetSymbol(data.whaleSymbol) } : {}),
     legs: data.legs.map(normalizeLegFields),
   };
@@ -184,6 +187,20 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
   }
   if (ir.mode === "token-audit" && ir.legs.length === 0) {
     errors.push("token-audit mode requires at least 1 spot leg");
+  }
+  if (ir.mode === "compare") {
+    const cmp = ir.compareSymbols ?? [];
+    if (ir.wantsBacktest90d) {
+      errors.push('compare mode cannot run a 90-day backtest (wantsBacktest90d=true). Use mode="strategy" with concrete legs (e.g. clmm-lp) instead.');
+    }
+    if (ir.legs.length > 0 || ir.maxLossUsd !== undefined) {
+      errors.push('compare mode is only for comparing 2-4 token tickers side-by-side (no legs/maxLossUsd). Use mode="strategy" to compare strategies like LP vs HODL.');
+    }
+    if (cmp.length < 2) {
+      errors.push('compare mode requires at least 2 distinct compareSymbols (e.g. ["SOL","PAXG","JUP"])');
+    } else if (cmp.filter((s) => !isStableAsset(s)).length < 2) {
+      errors.push(`compare mode requires at least 2 distinct non-stablecoin tokens (got ${cmp.join(", ")}). For a trading pair like SOL/USDC CLMM LP vs HODL, use mode="strategy" with a clmm-lp leg.`);
+    }
   }
 
   // Invariant 3: Reference integrity & per-leg domain rules

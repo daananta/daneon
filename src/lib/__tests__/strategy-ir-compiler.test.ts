@@ -14,6 +14,7 @@ import {
   extractRequiredAssets,
   isLossBudgetMode,
   runAstPhysicsGuard,
+  translatePromptToStrategyIR,
   tryParseExplicitCommandToIR,
   validateStrategyIR,
 } from "@/lib/strategy-ir";
@@ -975,5 +976,141 @@ describe("Adversarial & Deep-Edge Regressions (Round 2 Hardening)", () => {
     expect(buildStarterFallbackIR("I have $3,000 with $300 max loss propose 3 strategy options", "en").maxLossUsd).toBe(300);
     expect(buildStarterFallbackIR("Backtest 90 ngày lịch sử thật CoinGecko LP SOL/USDC ±15%", "vi").wantsBacktest90d).toBe(true);
     expect(buildStarterFallbackIR("Audit & rebalance toly.sol", "en").mode).toBe("wallet-audit");
+  });
+
+  it("rejects misclassified mode='compare' for LP/backtest pairs and recovers cleanly via validator feedback", async () => {
+    // 1. Trading pair ["SOL", "USDC"] in mode="compare" (Scenario 2 regression) MUST be rejected
+    const pairCmp = validateStrategyIR({
+      mode: "compare",
+      locale: "en",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 90,
+      shockRange: { minPct: -40, maxPct: 50 },
+      wantsBacktest90d: true,
+      leverageAllowed: false,
+      compareSymbols: ["SOL", "USDC"],
+      legs: [],
+    });
+    expect(pairCmp.ok).toBe(false);
+    expect(pairCmp.errors.some((e) => e.includes("wantsBacktest90d=true"))).toBe(true);
+    expect(pairCmp.errors.some((e) => e.includes("non-stablecoin"))).toBe(true);
+
+    // 2. Even without wantsBacktest90d, ["SOL", "USDC"] pair MUST be rejected in compare mode
+    const pairNoBt = validateStrategyIR({
+      mode: "compare",
+      locale: "en",
+      compareSymbols: ["SOL", "USDC"],
+      legs: [],
+    });
+    expect(pairNoBt.ok).toBe(false);
+    expect(pairNoBt.errors.some((e) => e.includes("non-stablecoin"))).toBe(true);
+
+    // 3. Compare mode with legs, missing compareSymbols, or duplicates collapsing to 1 symbol MUST be rejected
+    const withLegs = validateStrategyIR({
+      mode: "compare",
+      locale: "en",
+      compareSymbols: ["SOL", "PAXG"],
+      legs: [{ id: "lp1", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } }],
+    });
+    expect(withLegs.ok).toBe(false);
+
+    const dupCmp = validateStrategyIR({
+      mode: "compare",
+      locale: "en",
+      compareSymbols: ["SOL", "sol"],
+      legs: [],
+    });
+    expect(dupCmp.ok).toBe(false);
+
+    const missingCmp = validateStrategyIR({
+      mode: "compare",
+      locale: "en",
+      legs: [],
+    });
+    expect(missingCmp.ok).toBe(false);
+
+    // 4. Legitimate multi-token comparisons PASS cleanly (and deduplicate case-insensitively)
+    const validCmp = validateStrategyIR({
+      mode: "compare",
+      locale: "en",
+      compareSymbols: ["SOL", "sol", "PAXG", "JUP"],
+      legs: [],
+    });
+    expect(validCmp.ok).toBe(true);
+    expect(validCmp.ir?.compareSymbols).toEqual(["SOL", "PAXG", "JUP"]);
+
+    const validLstCmp = validateStrategyIR({
+      mode: "compare",
+      locale: "en",
+      compareSymbols: ["jitoSOL", "mSOL"],
+      legs: [],
+    });
+    expect(validLstCmp.ok).toBe(true);
+
+    // 5. Translator retry recovery: if attempt 1 erroneously emits mode="compare" ["SOL","USDC"],
+    //    validator rejects and feeds actionable guidance so attempt 2 compiles Scenario 2 cleanly.
+    let callIdx = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      callIdx += 1;
+      const payload =
+        callIdx === 1
+          ? {
+              mode: "compare",
+              locale: "en",
+              capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+              horizonDays: 90,
+              shockRange: { minPct: -40, maxPct: 50 },
+              wantsBacktest90d: true,
+              leverageAllowed: false,
+              compareSymbols: ["SOL", "USDC"],
+              legs: [],
+            }
+          : {
+              mode: "strategy",
+              locale: "en",
+              capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+              horizonDays: 90,
+              shockRange: { minPct: -40, maxPct: 50 },
+              wantsBacktest90d: true,
+              leverageAllowed: false,
+              legs: [
+                { id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } },
+              ],
+            };
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    try {
+      const res = await translatePromptToStrategyIR({
+        prompt: "Run a real 90-day CoinGecko historical backtest comparing $5,000 SOL/USDC ±15% CLMM LP vs Spot HODL",
+        uiLocale: "en",
+        activeSymbol: "SOL",
+        config: { apiKey: "test-key", baseUrl: "https://example.invalid/v1", model: "deepseek-chat" },
+      });
+      expect(res.llmCallsUsed).toBe(2);
+      expect(res.ir?.mode).toBe("strategy");
+      expect(res.ir?.wantsBacktest90d).toBe(true);
+      expect(res.ir?.horizonDays).toBe(90);
+      expect(res.ir?.legs).toHaveLength(1);
+      expect(res.ir?.legs[0]?.kind).toBe("clmm-lp");
+
+      const candles = Array.from({ length: 30 }, (_, i) => ({
+        t: 1_730_000_000 + i * 86_400,
+        d: `Day ${i + 1}`,
+        c: 100 + (i % 6) - 3,
+        h: 104 + (i % 6) - 3,
+        l: 96 + (i % 6) - 3,
+      }));
+      const compiled = compileStrategyIR(res.ir!, makeEvidence({ ohlcvCandles: candles, ohlcvSource: "CoinGecko Pro" }));
+      expect(compiled.spec.mathAudit?.verified).toBe(true);
+      const bt = compiled.spec.widgets.find((w) => w.type === "historical-backtest");
+      expect(bt?.type).toBe("historical-backtest");
+      expect(bt?.type === "historical-backtest" ? bt.isSyntheticFallback : true).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
