@@ -8,13 +8,16 @@ import {
 } from "@/lib/genui-engine";
 import type { GatheredEvidence } from "@/lib/genui/types";
 import {
+  buildStarterFallbackIR,
   compileStrategyIR,
   detectStructuralInvalidAddress,
   extractRequiredAssets,
+  isLossBudgetMode,
   runAstPhysicsGuard,
   tryParseExplicitCommandToIR,
   validateStrategyIR,
 } from "@/lib/strategy-ir";
+import { rehydratePatchedSpec, stripSpecForLlmPatch } from "@/lib/strategy-ir/computed-compactor";
 import { runAgentGenUi } from "@/lib/agent-genui";
 import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
@@ -662,5 +665,315 @@ describe("10 Immortal Strategy Scenarios — Single Typed IR Compiler", () => {
     const guardAudit = runAstPhysicsGuard(tampered, SOL_POOL);
     expect(guardAudit.verified).toBe(false);
     expect(guardAudit.issues.some((i) => i.includes("IL physics violation"))).toBe(true);
+  });
+});
+
+describe("Adversarial & Deep-Edge Regressions (Round 2 Hardening)", () => {
+  it("compacts >60 computed vars & prunes >10 step dangling edges without dropping netEquityUsd", () => {
+    const ir = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 20_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "st1", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", funding: { source: "wallet", weightPct: 30 } },
+        { id: "b1", kind: "borrow", protocol: "kamino", collateralLegId: "st1", borrowAsset: "USDC", ltvPct: 40 },
+        { id: "lp1", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "leg", legId: "b1", sharePct: 100 } },
+        { id: "st2", kind: "stake", protocol: "marinade", inputAsset: "SOL", outputAsset: "mSOL", funding: { source: "wallet", weightPct: 30 } },
+        { id: "b2", kind: "borrow", protocol: "marginfi", collateralLegId: "st2", borrowAsset: "USDC", ltvPct: 40 },
+        { id: "lp2", kind: "clmm-lp", dex: "raydium", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 20, upperPct: 20, funding: { source: "leg", legId: "b2", sharePct: 100 } },
+        { id: "lp3", kind: "clmm-lp", dex: "meteora", baseAsset: "WIF", quoteAsset: "USDC", lowerPct: 25, upperPct: 25, funding: { source: "wallet", weightPct: 20 } },
+        { id: "res1", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 20 } },
+      ],
+    }).ir!;
+
+    const compiled = compileStrategyIR(ir, makeEvidence());
+    expect(compiled.spec.mathAudit?.verified, compiled.spec.mathAudit?.issues.join("; ")).toBe(true);
+    expect(compiled.spec.computed!.length).toBeLessThanOrEqual(60);
+    expect(compiled.spec.computed!.some((c) => c.key === "netEquityUsd")).toBe(true);
+    const ev = evaluateGenUiApp(compiled.spec, undefined, buildGenUiMarketContext(SOL_POOL));
+    expect(ev.formulaErrors).toEqual([]);
+    expect(ev.computed.netEquityUsd).toBeGreaterThan(19_000);
+
+    // AST guard catches artificially injected dangling edges
+    const badEdgeSpec = {
+      ...compiled.spec,
+      executionEdges: [
+        ...(compiled.spec.executionEdges ?? []),
+        { id: "e_bad", from: WALLET_ROOT_NODE_ID, to: "nonexistent_step", kind: "split" as const },
+      ],
+    };
+    const badAudit = runAstPhysicsGuard(badEdgeSpec, SOL_POOL);
+    expect(badAudit.verified).toBe(false);
+    expect(badAudit.issues.some((i) => i.includes("missing target step"))).toBe(true);
+  });
+
+  it("enforces zero double-count for looped borrow on spot/supply, supports loop+repay, rejects loop downstream consumer, and preserves unspent borrow cash", () => {
+    const mkt = buildGenUiMarketContext(SOL_POOL);
+
+    // Spot + loop borrow
+    const spotLoopIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "sp1", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } },
+        { id: "b1", kind: "borrow", protocol: "kamino", collateralLegId: "sp1", borrowAsset: "USDC", ltvPct: 50, loopIterations: 3 },
+      ],
+    }).ir!;
+    const spotLoopEv = evaluateGenUiApp(
+      compileStrategyIR(spotLoopIr, makeEvidence()).spec,
+      { shockPct: 0, borrowAprPct: 0 },
+      mkt,
+    );
+    expect(spotLoopEv.computed.netEquityUsd).toBeCloseTo(10_000, 2);
+
+    // Supply + loop borrow
+    const supLoopIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "sup1", kind: "supply", protocol: "kamino", asset: "SOL", aprPct: 5, funding: { source: "wallet", weightPct: 100 } },
+        { id: "b1", kind: "borrow", protocol: "kamino", collateralLegId: "sup1", borrowAsset: "USDC", ltvPct: 50, loopIterations: 3 },
+      ],
+    }).ir!;
+    const supLoopEv = evaluateGenUiApp(
+      compileStrategyIR(supLoopIr, makeEvidence()).spec,
+      { shockPct: 0, supplyAprPct: 0, borrowAprPct: 0 },
+      mkt,
+    );
+    expect(supLoopEv.computed.netEquityUsd).toBeCloseTo(10_000, 2);
+
+    // Looped borrow + conditional repay
+    const loopRepayIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 10_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 60,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "st1", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", funding: { source: "wallet", weightPct: 80 } },
+        { id: "b1", kind: "borrow", protocol: "kamino", collateralLegId: "st1", borrowAsset: "USDC", ltvPct: 50, loopIterations: 3 },
+        { id: "r1", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 20 } },
+        { id: "t1", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -25, direction: "drop", action: "repay", sourceLegId: "r1", targetLegId: "b1" },
+      ],
+    }).ir!;
+    const loopRepaySpec = compileStrategyIR(loopRepayIr, makeEvidence()).spec;
+    expect(loopRepaySpec.mathAudit?.verified).toBe(true);
+    const loopRepayCrash = evaluateGenUiApp(loopRepaySpec, { shockPct: -25, stakeApyPct: 0, borrowAprPct: 0 }, mkt);
+    expect(loopRepayCrash.formulaErrors).toEqual([]);
+    expect(loopRepayCrash.computed.b1_repayUsed).toBeCloseTo(2_000, 1);
+    expect(loopRepayCrash.computed.r1_val).toBeCloseTo(0, 1);
+
+    // Looped borrow + downstream consumer MUST be rejected by validator
+    const badLoopConsumer = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "st1", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", funding: { source: "wallet", weightPct: 100 } },
+        { id: "b1", kind: "borrow", protocol: "kamino", collateralLegId: "st1", borrowAsset: "USDC", ltvPct: 50, loopIterations: 3 },
+        { id: "sp2", kind: "spot", asset: "PAXG", funding: { source: "leg", legId: "b1", sharePct: 100 } },
+      ],
+    });
+    expect(badLoopConsumer.ok).toBe(false);
+
+    // Partial downstream share (60%) from non-looped borrow preserves 40% unspent cash
+    const partialIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "st1", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", funding: { source: "wallet", weightPct: 100 } },
+        { id: "b1", kind: "borrow", protocol: "kamino", collateralLegId: "st1", borrowAsset: "USDC", ltvPct: 40 },
+        { id: "lp1", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "leg", legId: "b1", sharePct: 60 } },
+      ],
+    }).ir!;
+    const partialEv = evaluateGenUiApp(
+      compileStrategyIR(partialIr, makeEvidence()).spec,
+      { shockPct: 0, stakeApyPct: 0, borrowAprPct: 0, baseAprPct: 0 },
+      mkt,
+    );
+    expect(partialEv.computed.netEquityUsd).toBeCloseTo(10_000, 2);
+    expect(partialEv.computed.b1_cashHeld).toBeCloseTo(1_600, 2);
+  });
+
+  it("prices non-primary token capital & per-leg SL/DCA/loss-budget accurately and guards maxLossUsd on borrow", () => {
+    const mkt = buildGenUiMarketContext(SOL_POOL);
+
+    // 10 PAXG capital split 50% SOL + 50% PAXG with 10% SL
+    const paxgCapIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 10, denomination: "token", symbol: "PAXG" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "s_sol", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 50 } },
+        { id: "s_paxg", kind: "spot", asset: "PAXG", funding: { source: "wallet", weightPct: 50 }, stopLossPct: 10 },
+      ],
+    }).ir!;
+    const paxgCapEv = evaluateGenUiApp(compileStrategyIR(paxgCapIr, makeEvidence()).spec, undefined, mkt);
+    expect(paxgCapEv.computed.capitalUsd).toBeCloseTo(30_500, 1);
+    expect(paxgCapEv.computed.s_paxg_slPrice).toBeCloseTo(3_050 * 0.9, 1);
+
+    // 100 SOL token-denominated loss-budget scales to $10,000 (not $3,000!)
+    const solLossIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 14,
+      shockRange: { minPct: -40, maxPct: 30 },
+      maxLossUsd: 1_500,
+      crashShockPct: -40,
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [],
+    }).ir!;
+    expect(isLossBudgetMode(solLossIr)).toBe(true);
+    const solLossSpec = compileStrategyIR(solLossIr, makeEvidence()).spec;
+    expect(solLossSpec.inputs.find((i) => i.key === "capitalUsd")?.defaultValue).toBe(10_000);
+
+    // Borrow + maxLossUsd keeps borrow chain intact & adds loss-cap alert
+    const borrowLossIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      maxLossUsd: 500,
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "sp1", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } },
+        { id: "b1", kind: "borrow", protocol: "kamino", collateralLegId: "sp1", borrowAsset: "USDC", ltvPct: 40 },
+      ],
+    }).ir!;
+    expect(isLossBudgetMode(borrowLossIr)).toBe(false);
+    expect(extractRequiredAssets(borrowLossIr).needsMultiPoolScan).toBe(false);
+    const borrowLossSpec = compileStrategyIR(borrowLossIr, makeEvidence()).spec;
+    expect(borrowLossSpec.mathAudit?.verified).toBe(true);
+    expect(borrowLossSpec.executionSteps?.some((s) => s.action === "borrow")).toBe(true);
+    expect(borrowLossSpec.widgets.some((w) => w.type === "alert" && w.conditionFormula.includes("-500"))).toBe(true);
+  });
+
+  it("partitions shared reserve sequentially across 2 repay triggers, respects marginfi protocol, updates live slider labels, swaps SOL->USDC on base-funded LP, and downsamples/rehydrates >120 candles", () => {
+    const mkt = buildGenUiMarketContext(SOL_POOL);
+
+    // 1 reserve -> 2 repays (Kamino + marginfi)
+    const multiRepayIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 20_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: true,
+      legs: [
+        { id: "st1", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", funding: { source: "wallet", weightPct: 40 } },
+        { id: "b1", kind: "borrow", protocol: "kamino", collateralLegId: "st1", borrowAsset: "USDC", ltvPct: 40 },
+        { id: "st2", kind: "stake", protocol: "marinade", inputAsset: "SOL", outputAsset: "mSOL", funding: { source: "wallet", weightPct: 40 } },
+        { id: "b2", kind: "borrow", protocol: "marginfi", collateralLegId: "st2", borrowAsset: "USDC", ltvPct: 40 },
+        { id: "r1", kind: "reserve", asset: "USDC", funding: { source: "wallet", weightPct: 20 } },
+        { id: "t1", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -25, direction: "drop", action: "repay", sourceLegId: "r1", targetLegId: "b1" },
+        { id: "t2", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -25, direction: "drop", action: "repay", sourceLegId: "r1", targetLegId: "b2" },
+      ],
+    }).ir!;
+    const multiRepaySpec = compileStrategyIR(multiRepayIr, makeEvidence()).spec;
+    expect(multiRepaySpec.mathAudit?.verified).toBe(true);
+    const evPre = evaluateGenUiApp(multiRepaySpec, { shockPct: -24, st1_apyPct: 0, st2_apyPct: 0, b1_borrowAprPct: 0, b2_borrowAprPct: 0 }, mkt);
+    const evPost = evaluateGenUiApp(multiRepaySpec, { shockPct: -25, st1_apyPct: 0, st2_apyPct: 0, b1_borrowAprPct: 0, b2_borrowAprPct: 0 }, mkt);
+    expect(evPost.computed.b1_repayUsed + evPost.computed.b2_repayUsed).toBeCloseTo(4_000, 1);
+    expect(evPost.computed.netEquityUsd).toBeLessThan(evPre.computed.netEquityUsd);
+    const marginfiRepay = multiRepaySpec.executionSteps?.find((s) => s.id === "step_t2");
+    expect(marginfiRepay?.protocol).toBe("reserve");
+    expect(marginfiRepay?.title).toContain("marginfi");
+
+    // Live {{var}} interpolation on DCA TP slider drag + VI supply label hygiene
+    const dcaIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "vi",
+      capital: { amount: 4_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 30,
+      shockRange: { minPct: -40, maxPct: 80 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [
+        { id: "dca_sol", kind: "dca", asset: "SOL", tranches: [{ weightPct: 50, triggerDropPct: 0 }, { weightPct: 50, triggerDropPct: -15 }], takeProfitPct: 40, stopLossPct: 25, funding: { source: "wallet", weightPct: 100 } },
+      ],
+    }).ir!;
+    const dcaEvDragged = evaluateGenUiApp(compileStrategyIR(dcaIr, makeEvidence()).spec, { takeProfitPct: 65 }, mkt);
+    expect(dcaEvDragged.executionEdges.find((e) => e.label === "TP")?.conditionLabel).toContain("+65%");
+    expect(dcaEvDragged.executionSteps.find((s) => s.id === "step_dca_sol_tp")?.title).toContain("+65%");
+
+    // Base-funded SOL -> Orca SOL/USDC LP swaps SOL -> USDC (NOT USDC -> SOL)
+    const solLpIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 100, denomination: "token", symbol: "SOL" },
+      horizonDays: 30,
+      shockRange: { minPct: -30, maxPct: 40 },
+      wantsBacktest90d: false,
+      leverageAllowed: false,
+      legs: [{ id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const solLpSpec = compileStrategyIR(solLpIr, makeEvidence()).spec;
+    const prepStep = solLpSpec.executionSteps?.find((s) => s.id === "step_prep_lp_sol");
+    expect(prepStep?.inputSymbol).toBe("SOL");
+    expect(prepStep?.outputSymbol).toBe("USDC");
+
+    // 180 candles downsampled to <=120 & strip/rehydrate round-trip preserves all 120 candles + edges
+    const candles180 = Array.from({ length: 180 }, (_, i) => ({ t: 1_730_000_000 + i * 43_200, d: `D${i + 1}`, c: 100 + (i % 10), h: 105 + (i % 10), l: 95 + (i % 10) }));
+    const btIr = validateStrategyIR({
+      mode: "strategy",
+      locale: "en",
+      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
+      horizonDays: 90,
+      shockRange: { minPct: -40, maxPct: 50 },
+      wantsBacktest90d: true,
+      leverageAllowed: false,
+      legs: [{ id: "lp_bt", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } }],
+    }).ir!;
+    const btCompiled = compileStrategyIR(btIr, makeEvidence({ ohlcvCandles: candles180, ohlcvSource: "CoinGecko Pro" })).spec;
+    expect(btCompiled.mathAudit?.verified).toBe(true);
+    const btW = btCompiled.widgets.find((w) => w.type === "historical-backtest");
+    expect(btW?.type === "historical-backtest" ? btW.candles.length : 0).toBe(120);
+    const stripped = stripSpecForLlmPatch(btCompiled);
+    const strippedBt = stripped.widgets.find((w) => w.type === "historical-backtest");
+    expect(strippedBt?.type === "historical-backtest" ? strippedBt.candles.length : -1).toBe(0);
+    const rehydrated = rehydratePatchedSpec({ ...stripped, executionEdges: [] }, btCompiled);
+    const rehydratedBt = rehydrated.widgets.find((w) => w.type === "historical-backtest");
+    expect(rehydratedBt?.type === "historical-backtest" ? rehydratedBt.candles.length : 0).toBe(120);
+    expect(rehydrated.executionEdges?.length).toBe(btCompiled.executionEdges?.length);
+
+    // Offline Starter Fallback covers all 4 Starter Cards cleanly (0 API key)
+    expect(buildStarterFallbackIR("Run a linked 4-step chain with 100 SOL: Jito -> Kamino 40% -> Orca LP", "en").legs.length).toBe(3);
+    expect(buildStarterFallbackIR("I have $3,000 with $300 max loss propose 3 strategy options", "en").maxLossUsd).toBe(300);
+    expect(buildStarterFallbackIR("Backtest 90 ngày lịch sử thật CoinGecko LP SOL/USDC ±15%", "vi").wantsBacktest90d).toBe(true);
+    expect(buildStarterFallbackIR("Audit & rebalance toly.sol", "en").mode).toBe("wallet-audit");
   });
 });

@@ -37,6 +37,7 @@ import { KNOWN_SOL_DOMAINS } from "@/lib/solana-wallet-client";
 import {
   appendNodeToGraph,
   buildFollowUpPromptsForIR,
+  buildPoolBySymbolMap,
   buildStarterFallbackIR,
   compileStrategyIR,
   detectLocaleSimple,
@@ -45,6 +46,8 @@ import {
   inferPresetForAsset,
   mergePreservedGenUiValues,
   patchPinnedGenUiSpecWithLlm,
+  resolveAssetPriceUsd,
+  stripTrailingSlashes,
   translatePromptToStrategyIR,
   tryParseExplicitCommandToIR,
   type StrategyIR,
@@ -162,7 +165,7 @@ export async function runAgentGenUi(
   const runner = new AgentToolRunner(onTrace, session.sessionId, uiLocale);
 
   const apiKey = process.env.LLM_API_KEY?.trim() || process.env.DEEPSEEK_API_KEY?.trim() || "";
-  const baseUrl = (process.env.LLM_BASE_URL?.trim() || "https://api.deepseek.com/v1").replace(/\/+$/, "");
+  const baseUrl = stripTrailingSlashes(process.env.LLM_BASE_URL?.trim() || "https://api.deepseek.com/v1");
   const model = process.env.LLM_MODEL?.trim() || "deepseek-chat";
   const isThinkingDisabled =
     process.env.LLM_THINKING?.toLowerCase() === "disabled" || baseUrl.includes("deepseek.com");
@@ -576,6 +579,12 @@ export async function runAgentGenUi(
         )
       : null;
 
+  const evidencePoolMap = buildPoolBySymbolMap(runner.evidence);
+  const capitalNotionalUsd =
+    ir.capital.denomination === "token"
+      ? ir.capital.amount * resolveAssetPriceUsd(ir.capital.symbol, compiled.primary, evidencePoolMap)
+      : ir.capital.amount || 2_000;
+
   const built = appendNodeToGraph({
     currentGraph,
     poolAddress: compiled.primary.poolAddress ?? primaryPool?.address ?? effectivePoolAddr,
@@ -584,11 +593,7 @@ export async function runAgentGenUi(
     title: compiled.title,
     edgeLabel: compiled.edgeLabel,
     nodeParams: {
-      capitalUsd: Math.round(
-        ir.capital.denomination === "token"
-          ? ir.capital.amount * compiled.primary.priceUsd
-          : ir.capital.amount || 2_000,
-      ),
+      capitalUsd: Math.round(capitalNotionalUsd),
       horizonDays: Math.round(ir.horizonDays),
     },
     genUiApp: compiled.spec,

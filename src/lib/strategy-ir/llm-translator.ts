@@ -9,6 +9,8 @@ import type {
 } from "@/lib/genui/types";
 import type { SolanaPool } from "@/lib/types";
 import { runAstPhysicsGuard } from "./ast-guard";
+import { rehydratePatchedSpec, stripSpecForLlmPatch } from "./computed-compactor";
+import { stripTrailingSlashes } from "./formula-helpers";
 import type { StrategyIR } from "./schema";
 import { validateStrategyIR } from "./validator";
 
@@ -48,7 +50,7 @@ Top-level fields (strict, no extra keys):
 - capital: { amount: number, denomination: "usd"|"token", symbol: string }
 - horizonDays: number (default 30; honor exact days/weeks e.g. 2 weeks = 14, 60d = 60)
 - shockRange: { minPct: number, maxPct: number } (default { minPct: -40, maxPct: 40 })
-- maxLossUsd?: number (when user sets a max loss budget -> set legs:[] for 3-option optimizer)
+- maxLossUsd?: number (ONLY for unleveraged 3-option loss-budget optimization -> set legs:[]; NEVER set maxLossUsd on leveraged borrow or DCA strategies, use stopLossPct or conditional-trigger instead)
 - crashShockPct?: number (negative %, e.g. -40 when user mentions -40% crash scenario)
 - wantsBacktest90d: boolean (true ONLY if user asks for historical/90d backtest)
 - leverageAllowed: boolean (MUST be false if user says no leverage / supply only / earn yield without borrow!)
@@ -180,7 +182,7 @@ async function callJsonLlm(
       messages,
       ...(cfg.isThinkingDisabled ? { thinking: { type: "disabled" } } : {}),
     };
-    const res = await fetch(`${cfg.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+    const res = await fetch(`${stripTrailingSlashes(cfg.baseUrl)}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -298,8 +300,9 @@ export async function patchPinnedGenUiSpecWithLlm(params: {
   error?: string;
 }> {
   const { prompt, currentSpec, pinnedTarget, pool, locale, config } = params;
+  const compactSpec = stripSpecForLlmPatch(currentSpec);
   const sys = `You surgically edit a GenUiAppSpec JSON based on the user's pinned element request.
-Preserve ALL unrelated inputs, computed vars, widgets, executionSteps, and executionEdges verbatim.
+Preserve ALL unrelated inputs, computed vars, widgets (keep historical-backtest candles:[]), executionSteps, and executionEdges verbatim.
 Never invent NaN/div0 formulas; guard divisions with safeDiv(a, max(b, 1)).
 Return JSON: { "reply": "concise summary in ${locale}", "spec": <full updated GenUiAppSpec> }.`;
 
@@ -307,7 +310,7 @@ Return JSON: { "reply": "concise summary in ${locale}", "spec": <full updated Ge
     pinnedTarget.inputKey ? `, inputKey=${pinnedTarget.inputKey}` : ""
   }${pinnedTarget.widgetIndex !== undefined ? `, widgetIndex=${pinnedTarget.widgetIndex}` : ""}${
     pinnedTarget.itemIndex !== undefined ? `, itemIndex=${pinnedTarget.itemIndex}` : ""
-  }\nEdit request: ${prompt}\n\nCurrent GenUiAppSpec:\n${JSON.stringify(currentSpec)}`;
+  }\nEdit request: ${prompt}\n\nCurrent GenUiAppSpec (candles stripped & auto-restored):\n${JSON.stringify(compactSpec)}`;
 
   const res = await callJsonLlm(
     config,
@@ -317,30 +320,23 @@ Return JSON: { "reply": "concise summary in ${locale}", "spec": <full updated Ge
     ],
     4096,
   );
-  if (!res.content) {
-    return { spec: null, reply: "", llmCallsUsed: 1, usage: res.usage, error: res.error };
-  }
+  if (!res.content) return { spec: null, reply: "", llmCallsUsed: 1, usage: res.usage, error: res.error };
   const obj = parseJsonPayload(res.content) as { reply?: string; spec?: unknown } | null;
-  if (!obj || !obj.spec) {
-    return { spec: null, reply: "", llmCallsUsed: 1, usage: res.usage, error: "invalid_patch_json" };
-  }
+  if (!obj?.spec) return { spec: null, reply: "", llmCallsUsed: 1, usage: res.usage, error: "invalid_patch_json" };
   const norm = parseAndNormalizeGenUiAppSpec(obj.spec);
-  if (!norm) {
-    return { spec: null, reply: "", llmCallsUsed: 1, usage: res.usage, error: "spec_normalize_failed" };
-  }
-  const audit = runAstPhysicsGuard(norm, pool);
+  if (!norm) return { spec: null, reply: "", llmCallsUsed: 1, usage: res.usage, error: "spec_normalize_failed" };
+  const hydrated = rehydratePatchedSpec(norm, currentSpec);
+  const ilKeys = (hydrated.computed ?? [])
+    .map((c) => c.key)
+    .filter((k) => k === "ilUsd" || k === "ilPct" || k.endsWith("_ilUsd") || k.endsWith("_ilPct"));
+  const audit = runAstPhysicsGuard(hydrated, pool, { ilKeys });
   if (!audit.verified) {
-    return {
-      spec: null,
-      reply: "",
-      llmCallsUsed: 1,
-      usage: res.usage,
-      error: audit.issues.join("; "),
-    };
+    return { spec: null, reply: "", llmCallsUsed: 1, usage: res.usage, error: audit.issues.join("; ") };
   }
+  const defaultReply = locale === "vi" ? "Đã cập nhật thành phần." : "Updated element.";
   return {
-    spec: { ...norm, mathAudit: audit },
-    reply: typeof obj.reply === "string" && obj.reply.trim() ? obj.reply.trim() : locale === "vi" ? "Đã cập nhật thành phần." : "Updated element.",
+    spec: { ...hydrated, mathAudit: audit },
+    reply: typeof obj.reply === "string" && obj.reply.trim() ? obj.reply.trim() : defaultReply,
     llmCallsUsed: 1,
     usage: res.usage,
   };

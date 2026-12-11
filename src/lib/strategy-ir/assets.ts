@@ -95,6 +95,15 @@ export interface RequiredAssetsSummary {
   needsMultiPoolScan: boolean;
 }
 
+export function isLossBudgetMode(ir: StrategyIR): boolean {
+  return (
+    ir.mode === "strategy" &&
+    ir.maxLossUsd !== undefined &&
+    ir.maxLossUsd > 0 &&
+    !ir.legs.some((l) => l.kind === "borrow" || l.kind === "dca")
+  );
+}
+
 /**
  * Pure TypeScript extraction of all assets & live data feeds required by a StrategyIR (0 Regex).
  */
@@ -153,10 +162,7 @@ export function extractRequiredAssets(ir: StrategyIR): RequiredAssetsSummary {
     addSymbol(ir.capital.symbol);
   }
 
-  const needsMultiPoolScan =
-    ir.mode === "strategy" &&
-    ir.maxLossUsd !== undefined &&
-    ir.legs.length === 0;
+  const needsMultiPoolScan = isLossBudgetMode(ir);
 
   if (needsMultiPoolScan) {
     addSymbol("SOL");

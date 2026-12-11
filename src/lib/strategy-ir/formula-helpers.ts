@@ -6,7 +6,56 @@ import {
   CLMM_APR_SMOOTH_CAP,
   CLMM_REF_CONC_20PCT,
 } from "@/lib/harness/quant-calculator";
+import type { SolanaPool } from "@/lib/types";
+import type { BorrowLeg, StrategyIR } from "./schema";
+import type { PrimaryAssetBinding } from "./types";
 import { isGoldRwaAsset, isStableAsset, LST_TO_UNDERLYING_MAP } from "./validator";
+
+export function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end -= 1;
+  return url.slice(0, end);
+}
+
+export function findLoopingBorrowForCollateral(
+  ir: StrategyIR,
+  collateralLegId: string,
+): BorrowLeg | undefined {
+  return ir.legs.find(
+    (l): l is BorrowLeg =>
+      l.kind === "borrow" &&
+      l.collateralLegId === collateralLegId &&
+      (l.loopIterations ?? 1) >= 2,
+  );
+}
+
+export function resolveAssetPriceUsd(
+  symbol: string,
+  primary: PrimaryAssetBinding,
+  poolBySymbol: ReadonlyMap<string, SolanaPool>,
+): number {
+  const upper = symbol.trim().toUpperCase();
+  if (isStableAsset(upper)) return 1;
+  const uAsset = underlyingOf(upper);
+  if (uAsset === underlyingOf(primary.symbol)) return primary.priceUsd;
+  const pool = poolBySymbol.get(upper) ?? poolBySymbol.get(uAsset);
+  if (pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0) return pool.priceUsd;
+  if (isGoldRwaAsset(uAsset)) return 3_000;
+  if (uAsset === "SOL") return 150;
+  return primary.priceUsd;
+}
+
+export function resolveAssetPriceExpr(
+  symbol: string,
+  primary: PrimaryAssetBinding,
+  poolBySymbol: ReadonlyMap<string, SolanaPool>,
+): string {
+  const upper = symbol.trim().toUpperCase();
+  if (isStableAsset(upper)) return "1";
+  if (underlyingOf(upper) === underlyingOf(primary.symbol)) return "spotPrice";
+  const price = resolveAssetPriceUsd(symbol, primary, poolBySymbol);
+  return String(Number(price.toPrecision(8)));
+}
 
 export function clampNum(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
@@ -66,6 +115,7 @@ export function buildClmmComputedVars(params: {
   baseAprExpr: string;
   shockRatioExpr: string;
   horizonDaysExpr: string;
+  assetPriceExpr?: string;
 }): Array<{ key: string; formula: string }> {
   const {
     prefix: p,
@@ -75,6 +125,7 @@ export function buildClmmComputedVars(params: {
     baseAprExpr,
     shockRatioExpr,
     horizonDaysExpr,
+    assetPriceExpr = "spotPrice",
   } = params;
   const refConc = CLMM_REF_CONC_20PCT.toFixed(6);
   const k = CLMM_APR_ANCHOR_KNEE;
@@ -84,8 +135,8 @@ export function buildClmmComputedVars(params: {
   return [
     { key: `${p}_d`, formula: `clamp(${lowerPctExpr} / 100, 0.01, 0.95)` },
     { key: `${p}_u`, formula: `clamp(${upperPctExpr} / 100, 0.01, 5)` },
-    { key: `${p}_pa`, formula: `spotPrice * (1 - ${p}_d)` },
-    { key: `${p}_pb`, formula: `spotPrice * (1 + ${p}_u)` },
+    { key: `${p}_pa`, formula: `${assetPriceExpr} * (1 - ${p}_d)` },
+    { key: `${p}_pb`, formula: `${assetPriceExpr} * (1 + ${p}_u)` },
     { key: `${p}_sqA`, formula: `sqrt(max(1 - ${p}_d, 0.01))` },
     { key: `${p}_sqB`, formula: `sqrt(1 + ${p}_u)` },
     {

@@ -8,6 +8,7 @@ import {
   assetShockMultiplierFormula,
   clampNum,
   mapLendingProtocol,
+  resolveAssetPriceExpr,
   resolveKnownMint,
   underlyingOf,
 } from "../formula-helpers";
@@ -25,7 +26,7 @@ export function compileBorrowLeg(
   leg: BorrowLeg,
   ctx: LegCompileContext,
 ): CompiledLegFragment {
-  const { ir, isVi, primary, compiledById, horizonVar, repayTriggerByBorrowId, downstreamFundedByLegId } = ctx;
+  const { ir, isVi, primary, poolBySymbol, compiledById, horizonVar, repayTriggerByBorrowId, downstreamShareByLegId } = ctx;
   const p = leg.id;
   const colLeg = ir.legs.find((l) => l.id === leg.collateralLegId);
   const colFrag = compiledById.get(leg.collateralLegId);
@@ -78,9 +79,26 @@ export function compileBorrowLeg(
   const repayInfo = repayTriggerByBorrowId.get(leg.id);
   const borrowMultExpr = assetShockMultiplierFormula(leg.borrowAsset, primary.symbol);
   const colMultExpr = assetShockMultiplierFormula(colAsset, primary.symbol);
+  const colPriceExpr = resolveAssetPriceExpr(colAsset, primary, poolBySymbol);
+  const loopKey = isSingleBorrow ? "loopCount" : `${p}_loops`;
+
+  const pushRepayAndDebt = () => {
+    if (repayInfo) {
+      const resBudget = ctx.legBudgetVarById.get(repayInfo.reserveLegId) ?? "0";
+      const availExpr =
+        repayInfo.priorRepayVars.length > 0
+          ? `max(${resBudget} - (${repayInfo.priorRepayVars.join(" + ")}), 0)`
+          : resBudget;
+      computed.push(
+        { key: `${p}_repayUsed`, formula: `if(shockPct <= ${repayInfo.triggerVar}, min(${availExpr}, ${p}_debtGross), 0)` },
+        { key: `${p}_debt`, formula: `max(${p}_debtGross - ${p}_repayUsed, 0)` },
+      );
+    } else {
+      computed.push({ key: `${p}_debt`, formula: `${p}_debtGross` });
+    }
+  };
 
   if (isLoop) {
-    const loopKey = isSingleBorrow ? "loopCount" : `${p}_loops`;
     inputs.push({
       key: loopKey,
       label: isVi ? "Số vòng lặp (Loop)" : "Loop Iterations",
@@ -91,12 +109,16 @@ export function compileBorrowLeg(
       defaultValue: loopIter,
       unit: "x",
     });
-    const stakeApyKey =
+    const colYieldRateKey =
       colLeg?.kind === "stake"
         ? ir.legs.filter((l) => l.kind === "stake").length === 1
           ? "stakeApyPct"
           : `${colLeg.id}_apyPct`
-        : "0";
+        : colLeg?.kind === "supply"
+          ? ir.legs.filter((l) => l.kind === "supply").length === 1
+            ? "supplyAprPct"
+            : `${colLeg.id}_aprPct`
+          : "0";
 
     computed.push(
       { key: `${p}_r`, formula: `clamp(${ltvKey} / 100, 0, 0.92)` },
@@ -104,12 +126,15 @@ export function compileBorrowLeg(
       { key: `${p}_debtMult`, formula: `max(${p}_levMult - 1, 0)` },
       { key: `${p}_colGross0`, formula: `${colCapExpr} * ${p}_levMult` },
       { key: `${p}_debt0`, formula: `${colCapExpr} * ${p}_debtMult` },
-      { key: `${p}_colYield`, formula: `${p}_colGross0 * (${stakeApyKey} / 100) * (${horizonVar} / 365)` },
-      { key: `${p}_colVal`, formula: `${p}_colGross0 * ${colMultExpr} * (1 + (${stakeApyKey} / 100) * (${horizonVar} / 365))` },
+      { key: `${p}_colYield`, formula: `${p}_colGross0 * ${colMultExpr} * (${colYieldRateKey} / 100) * (${horizonVar} / 365)` },
+      { key: `${p}_colVal`, formula: `${p}_colGross0 * ${colMultExpr} + ${p}_colYield` },
       { key: `${p}_interest`, formula: `${p}_debt0 * ${borrowMultExpr} * (${aprKey} / 100) * (${horizonVar} / 365)` },
-      { key: `${p}_debt`, formula: `${p}_debt0 * ${borrowMultExpr} + ${p}_interest` },
+      { key: `${p}_debtGross`, formula: `${p}_debt0 * ${borrowMultExpr} + ${p}_interest` },
+    );
+    pushRepayAndDebt();
+    computed.push(
       { key: `${p}_effLtvPct`, formula: `pct(${p}_debtMult, max(${p}_levMult, 1))` },
-      { key: `${p}_liq`, formula: samePriceAxis ? "0" : `spotPrice * safeDiv(${p}_debtMult, max(${p}_levMult * (${liqThresh} / 100), 0.01))` },
+      { key: `${p}_liq`, formula: samePriceAxis ? "0" : `${colPriceExpr} * safeDiv(${p}_debtMult, max(${p}_levMult * (${liqThresh} / 100), 0.01))` },
       { key: `${p}_hf`, formula: `if(${p}_debt <= 0.01, 9.99, clamp(safeDiv(${p}_colVal * (${liqThresh} / 100), max(${p}_debt, 0.01)), 0, 9.99))` },
     );
 
@@ -135,27 +160,24 @@ export function compileBorrowLeg(
       { label: isVi ? `Nợ vay cộng dồn (${leg.borrowAsset})` : `Looped Debt (${leg.borrowAsset})`, formula: `-${p}_debt`, format: "usd_signed", color: "rose" },
     );
   } else {
-    const hasConsumer = (downstreamFundedByLegId.get(leg.id)?.length ?? 0) > 0;
+    const allocatedSharePct = downstreamShareByLegId.get(leg.id) ?? 0;
+    const unspentFrac = Number(Math.max(0, (100 - allocatedSharePct) / 100).toFixed(4));
     computed.push(
       { key: `${p}_debt0`, formula: `${colCapExpr} * (${ltvKey} / 100)` },
       { key: `${p}_interest`, formula: `${p}_debt0 * ${borrowMultExpr} * (${aprKey} / 100) * (${horizonVar} / 365)` },
       { key: `${p}_debtGross`, formula: `${p}_debt0 * ${borrowMultExpr} + ${p}_interest` },
     );
-    if (repayInfo) {
-      const resBudget = ctx.legBudgetVarById.get(repayInfo.reserveLegId) ?? "0";
-      computed.push(
-        { key: `${p}_repayUsed`, formula: `if(shockPct <= ${repayInfo.triggerVar}, min(${resBudget}, ${p}_debtGross), 0)` },
-        { key: `${p}_debt`, formula: `max(${p}_debtGross - ${p}_repayUsed, 0)` },
-      );
-    } else {
-      computed.push({ key: `${p}_debt`, formula: `${p}_debtGross` });
-    }
+    pushRepayAndDebt();
     computed.push(
-      { key: `${p}_liq`, formula: samePriceAxis ? "0" : `spotPrice * safeDiv(${ltvKey}, ${liqThresh})` },
+      { key: `${p}_liq`, formula: samePriceAxis ? "0" : `${colPriceExpr} * safeDiv(${ltvKey}, ${liqThresh})` },
       { key: `${p}_hf`, formula: `if(${p}_debt <= 0.01, 9.99, clamp(safeDiv(${colValExpr} * (${liqThresh} / 100), max(${p}_debt, 0.01)), 0, 9.99))` },
     );
-    if (!hasConsumer) {
-      computed.push({ key: `${p}_cashHeld`, formula: `${p}_debt0 * ${borrowMultExpr}` });
+    if (unspentFrac > 0.0001) {
+      const cashFormula =
+        unspentFrac >= 0.9999
+          ? `${p}_debt0 * ${borrowMultExpr}`
+          : `${p}_debt0 * ${unspentFrac} * ${borrowMultExpr}`;
+      computed.push({ key: `${p}_cashHeld`, formula: cashFormula });
       assetValueVar = `${p}_cashHeld`;
     }
     kpiHighlights.push(
@@ -183,18 +205,18 @@ export function compileBorrowLeg(
       action: "borrow",
       title: isLoop
         ? isVi
-          ? `Vay ${leg.borrowAsset} ${proto.label} (Lặp ×${loopIter})`
-          : `Borrow ${leg.borrowAsset} on ${proto.label} (Loop ×${loopIter})`
+          ? `Vay ${leg.borrowAsset} ${proto.label} (Lặp ×{{${loopKey}}})`
+          : `Borrow ${leg.borrowAsset} on ${proto.label} (Loop ×{{${loopKey}}})`
         : isVi
           ? `Thế chấp ${colAsset} vay ${leg.borrowAsset}`
           : `Collateralize ${colAsset} → Borrow ${leg.borrowAsset}`,
       subtitle: isLoop
         ? isVi
-          ? `Lặp đòn bẩy ${loopIter} vòng tại LTV ${ltvDefault}% · Lãi ${borrowAprDefault}%/năm`
-          : `Recursive ×${loopIter} loop at ${ltvDefault}% LTV · ${borrowAprDefault}% APR`
+          ? `Lặp đòn bẩy {{${loopKey}}} vòng tại LTV {{${ltvKey}}}% · Lãi {{${aprKey}}}%/năm`
+          : `Recursive ×{{${loopKey}}} loop at {{${ltvKey}}}% LTV · {{${aprKey}}}% APR`
         : isVi
-          ? `Thế chấp ${proto.label}, vay LTV ${ltvDefault}% · Ngưỡng thanh lý ${liqThresh}%`
-          : `Isolated borrow on ${proto.label} at ${ltvDefault}% LTV · Liq. threshold ${liqThresh}%`,
+          ? `Thế chấp ${proto.label}, vay LTV {{${ltvKey}}}% · Ngưỡng thanh lý ${liqThresh}%`
+          : `Isolated borrow on ${proto.label} at {{${ltvKey}}}% LTV · Liq. threshold ${liqThresh}%`,
       inputSymbol: colAsset,
       outputSymbol: leg.borrowAsset,
       amountFormula: `${p}_debt0`,
@@ -225,7 +247,7 @@ export function compileBorrowLeg(
         from: entryStepId,
         to: colStepId,
         kind: "loop-back",
-        label: isVi ? `Lặp ×${loopIter}` : `Loop ×${loopIter}`,
+        label: isVi ? `Lặp ×{{${loopKey}}}` : `Loop ×{{${loopKey}}}`,
         amountFormula: `${p}_debt0`,
       });
     }

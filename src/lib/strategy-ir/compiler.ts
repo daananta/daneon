@@ -7,7 +7,11 @@ import type {
 } from "@/lib/genui-engine";
 import type { GatheredEvidence } from "@/lib/genui/types";
 import { attachAstPhysicsAudit } from "./ast-guard";
-import { clampNum } from "./formula-helpers";
+import {
+  compactComputedVarsToLimit,
+  finalizeExecutionStepsAndEdges,
+} from "./computed-compactor";
+import { clampNum, resolveAssetPriceExpr } from "./formula-helpers";
 import { compileClmmLpLeg } from "./legs/clmm-lp";
 import { compileDcaLeg } from "./legs/dca";
 import { compileBorrowLeg, compileSupplyLeg } from "./legs/lending";
@@ -21,9 +25,10 @@ import type {
   CompileStrategyResult,
   LegCompileContext,
 } from "./types";
-import { isStableAsset } from "./validator";
+import { isLossBudgetMode, isStableAsset } from "./validator";
 import {
   buildFallbackMultiPoolScan,
+  buildLegTopologyMaps,
   buildPoolBySymbolMap,
   legShortLabel,
   resolvePrimaryAssetBinding,
@@ -46,7 +51,7 @@ export function compileStrategyIR(
   const isVi = ir.locale === "vi";
   const primary = resolvePrimaryAssetBinding(ir, evidence);
 
-  if (ir.maxLossUsd !== undefined && ir.maxLossUsd > 0) {
+  if (isLossBudgetMode(ir)) {
     const scan = evidence.multiPoolScan ?? buildFallbackMultiPoolScan(primary, evidence);
     return compileLossBudgetStrategy({ ir, scan, primary });
   }
@@ -64,29 +69,8 @@ export function compileStrategyIR(
     .sort((a, b) => (a.kind === "reserve" ? 1 : 0) - (b.kind === "reserve" ? 1 : 0));
   const hasWalletFanOut = walletLegs.length >= 2;
 
-  const downstreamFundedByLegId = new Map<string, string[]>();
-  for (const leg of sortedLegs) {
-    if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger" && leg.funding.source === "leg") {
-      const list = downstreamFundedByLegId.get(leg.funding.legId) ?? [];
-      list.push(leg.id);
-      downstreamFundedByLegId.set(leg.funding.legId, list);
-    }
-  }
-
-  const repayTriggerByBorrowId = new Map<
-    string,
-    { triggerLegId: string; reserveLegId: string; triggerVar: string }
-  >();
-  const singleTrigger = sortedLegs.filter((l) => l.kind === "conditional-trigger").length === 1;
-  for (const leg of sortedLegs) {
-    if (leg.kind === "conditional-trigger" && leg.action === "repay" && leg.targetLegId) {
-      repayTriggerByBorrowId.set(leg.targetLegId, {
-        triggerLegId: leg.id,
-        reserveLegId: leg.sourceLegId,
-        triggerVar: singleTrigger ? "triggerPct" : `${leg.id}_trigPct`,
-      });
-    }
-  }
+  const { downstreamFundedByLegId, downstreamShareByLegId, repayTriggerByBorrowId } =
+    buildLegTopologyMaps(sortedLegs);
 
   const globalInputs: GenUiInputSpec[] = [];
   const globalComputed: GenUiComputedVar[] = [];
@@ -95,6 +79,7 @@ export function compileStrategyIR(
   if (isTokenDenom) {
     const qtyDef = Math.max(0.1, Number(ir.capital.amount.toFixed(4)));
     const qtyStep = qtyDef >= 10 ? 1 : 0.1;
+    const capPriceExpr = resolveAssetPriceExpr(ir.capital.symbol, primary, poolBySymbol);
     globalInputs.push({
       key: "capitalQty",
       label: isVi ? `Số lượng ${ir.capital.symbol}` : `${ir.capital.symbol} Principal`,
@@ -105,7 +90,7 @@ export function compileStrategyIR(
       defaultValue: qtyDef,
       unit: ir.capital.symbol,
     });
-    globalComputed.push({ key: "capitalUsd", formula: "capitalQty * spotPrice" });
+    globalComputed.push({ key: "capitalUsd", formula: `capitalQty * ${capPriceExpr}` });
   } else {
     const capDef = Math.max(100, Math.round(ir.capital.amount || 2_000));
     const capStep = capDef % 500 === 0 ? 500 : capDef % 100 === 0 ? 100 : 50;
@@ -136,7 +121,7 @@ export function compileStrategyIR(
         const sliderKey = `w_${wLeg.id}`;
         globalInputs.push({
           key: sliderKey,
-          label: isVi ? `Tỷ trọng ${legShortLabel(wLeg)} (%)` : `${legShortLabel(wLeg)} Weight (%)`,
+          label: isVi ? `Tỷ trọng ${legShortLabel(wLeg, true)} (%)` : `${legShortLabel(wLeg, false)} Weight (%)`,
           kind: "slider",
           min: 0,
           max: 100,
@@ -217,6 +202,7 @@ export function compileStrategyIR(
       hasWalletFanOut,
       repayTriggerByBorrowId,
       downstreamFundedByLegId,
+      downstreamShareByLegId,
       shockRatioVar: "shockRatio",
       simPriceVar: "simPrice",
       horizonVar: "horizonDays",
@@ -296,12 +282,30 @@ export function compileStrategyIR(
     shockMax,
   });
 
-  const executionSteps: GenUiExecutionStepSpec[] = [];
-  const executionEdges: GenUiExecutionEdgeSpec[] = [];
+  const rawSteps: GenUiExecutionStepSpec[] = [];
+  const rawEdges: GenUiExecutionEdgeSpec[] = [];
   for (const f of fragments) {
-    for (const s of f.executionSteps) if (executionSteps.length < 10) executionSteps.push(s);
-    for (const e of f.executionEdges) if (executionEdges.length < 24) executionEdges.push(e);
+    for (const s of f.executionSteps) rawSteps.push(s);
+    for (const e of f.executionEdges) rawEdges.push(e);
   }
+  const { executionSteps, executionEdges } = finalizeExecutionStepsAndEdges(rawSteps, rawEdges, 10, 24);
+  const compactedComputed = compactComputedVarsToLimit({
+    computed: mergedComputed,
+    widgets,
+    executionSteps,
+    executionEdges,
+    mandatoryKeys: [
+      "capitalUsd",
+      "totalAssetsUsd",
+      "totalDebtUsd",
+      "netEquityUsd",
+      "netPnlUsd",
+      "netRoiPct",
+      "hodlPnlUsd",
+      ...ilKeys,
+    ],
+    limit: 60,
+  });
 
   const { title, badge, edgeLabel } = buildDefaultTitle(ir, primary.symbol);
   const rawSpec: GenUiAppSpec = {
@@ -316,7 +320,7 @@ export function compileStrategyIR(
     evaluatedSpotSymbol: primary.symbol,
     ...(primary.mint ? { evaluatedSpotMint: primary.mint } : {}),
     inputs: mergedInputs,
-    computed: mergedComputed.slice(0, 60),
+    computed: compactedComputed,
     widgets,
     executionSteps,
     executionEdges,

@@ -1,6 +1,7 @@
 import type { GenUiInputSpec, GenUiWidgetSpec } from "@/lib/genui-engine";
 import { buildVerdictChecklistFromEvidence, formatConciseVerdictTitle } from "@/lib/genui/presets/quick-verdict";
 import type { GatheredEvidence } from "@/lib/genui/types";
+import { downsampleCandlesToMax } from "./computed-compactor";
 import { buildShockRowValues } from "./formula-helpers";
 import type { StrategyIR, StrategyLeg } from "./schema";
 import type { CompiledLegFragment, PrimaryAssetBinding } from "./types";
@@ -135,7 +136,7 @@ export function buildStrategyWidgets(params: {
       ...(hasBaseAprSlider ? { baseAprVar: "baseAprPct" } : {}),
       strategyLabel: firstLp ? `${primary.symbol}/USDC CLMM LP` : isVi ? "Chiến lược" : "Strategy",
       benchmarkLabel: isVi ? `Giữ Spot ${primary.symbol}` : `Hold ${primary.symbol} Spot`,
-      candles: evidence.ohlcvCandles ?? [],
+      candles: downsampleCandlesToMax(evidence.ohlcvCandles ?? [], 120),
     });
   }
 
@@ -154,6 +155,21 @@ export function buildStrategyWidgets(params: {
     title: isVi ? "Chỉ số Định lượng Chính" : "Key Quantitative Metrics",
     items: kpiItems,
   });
+
+  if (ir.maxLossUsd !== undefined && ir.maxLossUsd > 0 && widgets.length < 10) {
+    const capLoss = Math.round(ir.maxLossUsd);
+    widgets.push({
+      type: "alert",
+      conditionFormula: `netPnlUsd < -${capLoss}`,
+      severity: "danger",
+      title: isVi ? `Vượt ngưỡng cắt lỗ -$${capLoss.toLocaleString("en-US")}` : `Loss Cap Breached (-$${capLoss.toLocaleString("en-US")})`,
+      message: isVi
+        ? `Lỗ ròng vượt giới hạn $${capLoss.toLocaleString("en-US")} tại kịch bản sốc hiện tại — cân nhắc hạ LTV hoặc giảm quy mô vị thế.`
+        : `Net PnL breaches the -$${capLoss.toLocaleString("en-US")} loss limit at current shock — consider lowering LTV or sizing down.`,
+      metricFormula: "netPnlUsd",
+      metricFormat: "usd_signed",
+    });
+  }
 
   for (const frag of fragments) {
     for (const al of frag.extraAlerts) {

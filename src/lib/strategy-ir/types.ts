@@ -100,10 +100,15 @@ export interface LegCompileContext {
   legBudgetVarById: ReadonlyMap<string, string>;
   /** True when >=2 wallet-funded legs exist (so wallet_root fans out in Y-shape). */
   hasWalletFanOut: boolean;
-  /** Map from borrowLegId -> repay conditional-trigger legId (if a reserve repays this borrow on crash). */
-  repayTriggerByBorrowId: ReadonlyMap<string, { triggerLegId: string; reserveLegId: string; triggerVar: string }>;
+  /** Map from borrowLegId -> repay trigger info including prior borrows drawing from the same reserve. */
+  repayTriggerByBorrowId: ReadonlyMap<
+    string,
+    { triggerLegId: string; reserveLegId: string; triggerVar: string; priorRepayVars: string[] }
+  >;
   /** Map from legId -> all downstream leg IDs that draw funding from this leg. */
   downstreamFundedByLegId: ReadonlyMap<string, string[]>;
+  /** Map from legId -> total downstream sharePct drawn from this leg (0..100). */
+  downstreamShareByLegId: ReadonlyMap<string, number>;
   /** Effective primary asset shock multiplier variable name ("shockRatio"). */
   shockRatioVar: string;
   /** Effective primary asset simulated price variable name ("simPrice"). */

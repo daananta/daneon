@@ -18,6 +18,7 @@ export {
   getLegPrimaryAsset,
   GOLD_RWA_SYMBOLS,
   isGoldRwaAsset,
+  isLossBudgetMode,
   isStableAsset,
   LST_TO_UNDERLYING_MAP,
   normalizeAssetSymbol,
@@ -187,13 +188,16 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
 
   // Invariant 3: Reference integrity & per-leg domain rules
   const outgoingShare = new Map<string, number>();
+  const repayTargetSeen = new Set<string>();
   for (const leg of ir.legs) {
     if (hasLegFunding(leg) && leg.funding.source === "leg") {
       const src = legMap.get(leg.funding.legId);
       if (!src) errors.push(`Leg "${leg.id}" references missing funding.legId "${leg.funding.legId}"`);
       else if (src.id === leg.id) errors.push(`Leg "${leg.id}" cannot fund itself`);
       else if (src.kind === "conditional-trigger") errors.push(`Leg "${leg.id}" cannot be funded by trigger "${src.id}"`);
-      else outgoingShare.set(src.id, (outgoingShare.get(src.id) ?? 0) + leg.funding.sharePct);
+      else if (src.kind === "borrow" && (src.loopIterations ?? 1) >= 2) {
+        errors.push(`Leg "${leg.id}" cannot draw funding from looped borrow "${src.id}" (loopIterations >= 2 recycles all debt into collateral)`);
+      } else outgoingShare.set(src.id, (outgoingShare.get(src.id) ?? 0) + leg.funding.sharePct);
     }
     if (leg.kind === "borrow") {
       const col = legMap.get(leg.collateralLegId);
@@ -220,6 +224,12 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
         if (!tgt) errors.push(`Trigger "${leg.id}" references missing targetLegId "${leg.targetLegId}"`);
         else if (leg.action === "repay" && tgt.kind !== "borrow") {
           errors.push(`Repay trigger "${leg.id}" targetLegId "${leg.targetLegId}" must be a borrow leg`);
+        } else if (leg.action === "repay") {
+          if (repayTargetSeen.has(tgt.id)) {
+            errors.push(`Multiple repay triggers target borrow leg "${tgt.id}"`);
+          } else {
+            repayTargetSeen.add(tgt.id);
+          }
         }
       }
     }

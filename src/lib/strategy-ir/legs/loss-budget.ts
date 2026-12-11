@@ -3,7 +3,8 @@ import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import type { MultiPoolScanEvidence } from "@/lib/genui/types";
 import { attachAstPhysicsAudit } from "../ast-guard";
-import { clampNum, resolveKnownMint } from "../formula-helpers";
+import { clampNum, resolveAssetPriceUsd, resolveKnownMint } from "../formula-helpers";
+import { isStableAsset } from "../validator";
 import type { StrategyIR } from "../schema";
 import type { CompileStrategyResult, PrimaryAssetBinding } from "../types";
 
@@ -60,7 +61,14 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
       : "orca";
   const lpDexLabel = lpProtocol === "raydium" ? "Raydium CLMM" : lpProtocol === "meteora" ? "Meteora DLMM" : "Orca Whirlpool";
 
-  const rawCap = ir.capital.amount >= 500 ? Math.round(ir.capital.amount) : 3_000;
+  const poolMap = new Map<string, typeof primaryCrypto.pool>();
+  poolMap.set(primaryCrypto.pool.baseSymbol.toUpperCase(), primaryCrypto.pool);
+  if (gold?.pool) poolMap.set(gold.pool.baseSymbol.toUpperCase(), gold.pool);
+  const effectiveCapitalUsd =
+    ir.capital.denomination === "token" && !isStableAsset(ir.capital.symbol)
+      ? ir.capital.amount * resolveAssetPriceUsd(ir.capital.symbol, primary, poolMap)
+      : ir.capital.amount;
+  const rawCap = effectiveCapitalUsd >= 500 ? Math.round(effectiveCapitalUsd) : 3_000;
   const maxCap = Math.max(50_000, Math.ceil((rawCap * 4) / 500) * 500);
   const capDefault = clampNum(rawCap, 500, maxCap);
   const capStep = capDefault % 500 === 0 ? 500 : 100;

@@ -8,6 +8,8 @@ import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import {
   assetShockMultiplierFormula,
   clampNum,
+  findLoopingBorrowForCollateral,
+  resolveAssetPriceExpr,
   resolveKnownMint,
 } from "../formula-helpers";
 import type { SpotLeg } from "../schema";
@@ -47,6 +49,9 @@ export function compileSpotLeg(
   );
 
   const multExpr = assetShockMultiplierFormula(leg.asset, primary.symbol);
+  const priceExpr = resolveAssetPriceExpr(leg.asset, primary, poolBySymbol);
+  const loopingBorrow = findLoopingBorrowForCollateral(ir, leg.id);
+  const isLoopedCollateral = Boolean(loopingBorrow);
   let slippageVarExpr = "0";
 
   if (isAuditMode) {
@@ -101,7 +106,7 @@ export function compileSpotLeg(
       unit: "%",
     });
     computed.push(
-      { key: `${p}_slPrice`, formula: `spotPrice * (1 - ${slKey} / 100)` },
+      { key: `${p}_slPrice`, formula: `${priceExpr} * (1 - ${slKey} / 100)` },
       {
         key: `${p}_slLossUsd`,
         formula: isAuditMode
@@ -126,7 +131,7 @@ export function compileSpotLeg(
       unit: "%",
     });
     computed.push(
-      { key: `${p}_tpPrice`, formula: `spotPrice * (1 + ${tpKey} / 100)` },
+      { key: `${p}_tpPrice`, formula: `${priceExpr} * (1 + ${tpKey} / 100)` },
       {
         key: `${p}_tpProfitUsd`,
         formula: isAuditMode
@@ -181,18 +186,14 @@ export function compileSpotLeg(
     );
   }
 
-  breakdownItems.push({
-    label: isVi
-      ? isGoldRwaAsset(leg.asset)
-        ? `Vàng ${leg.asset}`
-        : `Spot ${leg.asset}`
-      : isGoldRwaAsset(leg.asset)
-        ? `${leg.asset} Gold`
-        : `${leg.asset} Spot`,
-    formula: `${p}_val`,
-    format: "usd",
-    color: isGoldRwaAsset(leg.asset) ? "amber" : "sky",
-  });
+  if (!isLoopedCollateral) {
+    breakdownItems.push({
+      label: isVi ? (isGoldRwaAsset(leg.asset) ? `Vàng ${leg.asset}` : `Spot ${leg.asset}`) : isGoldRwaAsset(leg.asset) ? `${leg.asset} Gold` : `${leg.asset} Spot`,
+      formula: `${p}_val`,
+      format: "usd",
+      color: isGoldRwaAsset(leg.asset) ? "amber" : "sky",
+    });
+  }
 
   // Execution Step
   const entryStepId = `step_${p}`;
@@ -328,7 +329,7 @@ export function compileSpotLeg(
     legId: leg.id,
     kind: "spot",
     initialCapitalVar: budgetVar,
-    assetValueVar: `${p}_val`,
+    assetValueVar: isLoopedCollateral ? undefined : `${p}_val`,
     entryStepId,
     outputStepId: entryStepId,
     outputSymbol: leg.asset,

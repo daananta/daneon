@@ -59,7 +59,16 @@ export async function fetchEvidenceForStrategyIR(params: {
 
   // 1. Multi-pool Crypto + RWA scan when maxLossUsd optimizer is active
   if (req.needsMultiPoolScan) {
-    const capUsd = ir.capital.amount >= 500 ? Math.round(ir.capital.amount) : 3_000;
+    const capSymUpper = ir.capital.symbol.trim().toUpperCase();
+    const capPoolHint =
+      activePoolMeta && isTrustedPoolForBaseSymbol(activePoolMeta, capSymUpper)
+        ? activePoolMeta
+        : selectBestPoolForSymbol(runner.evidence.pools, capSymUpper);
+    const estUsd =
+      ir.capital.denomination === "token" && !isStableAsset(capSymUpper)
+        ? ir.capital.amount * (capPoolHint?.priceUsd ?? (capSymUpper === "PAXG" ? 3_000 : 150))
+        : ir.capital.amount;
+    const capUsd = estUsd >= 500 ? Math.round(estUsd) : 3_000;
     const scan = await runner.scanMultiPoolStrategies({ capitalUsd: capUsd });
     if (scan?.primaryCrypto.pool) {
       const p = scan.primaryCrypto.pool;
@@ -107,10 +116,16 @@ export async function fetchEvidenceForStrategyIR(params: {
     ];
   }
 
-  // 3. Compute exact USD notional for Jupiter quote / volatility sizing
+  // 3. Compute exact USD notional for Jupiter quote / volatility sizing (respecting capital.symbol!)
+  const capitalPool =
+    ir.capital.denomination === "token" && !isStableAsset(ir.capital.symbol)
+      ? resolvedPools.find((p) => p && isTrustedPoolForBaseSymbol(p, ir.capital.symbol)) ??
+        selectBestPoolForSymbol(runner.evidence.pools, ir.capital.symbol) ??
+        primaryPool
+      : null;
   const capitalUsd =
-    ir.capital.denomination === "token" && primaryPool && !isStableAsset(ir.capital.symbol)
-      ? Math.round(ir.capital.amount * primaryPool.priceUsd)
+    ir.capital.denomination === "token" && capitalPool && !isStableAsset(ir.capital.symbol)
+      ? Math.round(ir.capital.amount * capitalPool.priceUsd)
       : Math.round(ir.capital.amount || 2_000);
 
   // 4. Fetch on-chain risk audit, live Jupiter quote, and real 90d OHLCV in parallel as needed

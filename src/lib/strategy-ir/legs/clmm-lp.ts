@@ -10,7 +10,9 @@ import {
   buildClmmComputedVars,
   clampNum,
   mapDexProtocol,
+  resolveAssetPriceExpr,
   resolveKnownMint,
+  underlyingOf,
 } from "../formula-helpers";
 import type { ClmmLpLeg } from "../schema";
 import type { CompiledLegFragment, LegCompileContext } from "../types";
@@ -118,6 +120,7 @@ export function compileClmmLpLeg(
   }
 
   const shockMult = assetShockMultiplierFormula(leg.baseAsset, primary.symbol);
+  const basePriceExpr = resolveAssetPriceExpr(leg.baseAsset, primary, poolBySymbol);
   const computed: GenUiComputedVar[] = buildClmmComputedVars({
     prefix: p,
     capitalExpr: budgetVar,
@@ -126,6 +129,7 @@ export function compileClmmLpLeg(
     baseAprExpr,
     shockRatioExpr: shockMult,
     horizonDaysExpr: horizonVar,
+    assetPriceExpr: basePriceExpr,
   });
 
   // Prep swap ratio: explicit user swapRatioToBasePct (e.g. 50% in Diamond chain) or exact V3 wBase
@@ -172,6 +176,19 @@ export function compileClmmLpLeg(
 
   const baseMint = lpPool?.baseMint ?? resolveKnownMint(leg.baseAsset);
   const quoteMint = resolveKnownMint(leg.quoteAsset);
+  const fundedInBase =
+    (leg.funding.source === "wallet" &&
+      ir.capital.denomination === "token" &&
+      underlyingOf(ir.capital.symbol) === underlyingOf(leg.baseAsset)) ||
+    (parentFrag?.outputSymbol !== undefined &&
+      underlyingOf(parentFrag.outputSymbol) === underlyingOf(leg.baseAsset));
+  const prepInSym = fundedInBase ? leg.baseAsset : leg.quoteAsset;
+  const prepOutSym = fundedInBase ? leg.quoteAsset : leg.baseAsset;
+  const prepInMint = fundedInBase ? baseMint : quoteMint;
+  const prepOutMint = fundedInBase ? quoteMint : baseMint;
+  const prepAmtVar = fundedInBase ? `${p}_quoteUsd` : `${p}_prepUsd`;
+  const directAmtVar = fundedInBase ? `${p}_prepUsd` : `${p}_quoteUsd`;
+  const directSym = fundedInBase ? leg.baseAsset : leg.quoteAsset;
 
   const executionSteps: GenUiExecutionStepSpec[] = [
     {
@@ -179,19 +196,19 @@ export function compileClmmLpLeg(
       protocol: "jupiter",
       action: "swap",
       title: isVi
-        ? `Đổi ${leg.quoteAsset} → ${leg.baseAsset} qua Jupiter`
-        : `Swap ${leg.quoteAsset} → ${leg.baseAsset} via Jupiter`,
+        ? `Đổi ${prepInSym} → ${prepOutSym} qua Jupiter`
+        : `Swap ${prepInSym} → ${prepOutSym} via Jupiter`,
       subtitle: isVi
-        ? `Chuẩn bị nhánh ${leg.baseAsset} ghép cặp LP ${dexMeta.label}`
-        : `Prepare ${leg.baseAsset} leg for ${dexMeta.label} LP deposit`,
-      inputSymbol: leg.quoteAsset,
-      outputSymbol: leg.baseAsset,
-      amountFormula: `${p}_prepUsd`,
+        ? `Chuẩn bị nhánh ${prepOutSym} ghép cặp LP ${dexMeta.label}`
+        : `Prepare ${prepOutSym} leg for ${dexMeta.label} LP deposit`,
+      inputSymbol: prepInSym,
+      outputSymbol: prepOutSym,
+      amountFormula: prepAmtVar,
       feedsLpStepId: lpStepId,
       fundingSource: fundingSource === "borrowed" ? "borrowed" : "lp-prep",
       ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
-      ...(quoteMint ? { inputMint: quoteMint } : {}),
-      ...(baseMint ? { outputMint: baseMint } : {}),
+      ...(prepInMint ? { inputMint: prepInMint } : {}),
+      ...(prepOutMint ? { outputMint: prepOutMint } : {}),
       deepLinkUrl: "https://jup.ag/",
     },
     {
@@ -203,11 +220,11 @@ export function compileClmmLpLeg(
         : `Provide ${leg.baseAsset}/${leg.quoteAsset} LP (${dexMeta.label})`,
       subtitle: isSymmetric
         ? isVi
-          ? `Ghép ${leg.baseAsset} + ${leg.quoteAsset} khung ±${defaultLower}%`
-          : `Pair ${leg.baseAsset} + ${leg.quoteAsset} within ±${defaultLower}% range`
+          ? `Ghép ${leg.baseAsset} + ${leg.quoteAsset} khung ±{{${lowerExpr}}}%`
+          : `Pair ${leg.baseAsset} + ${leg.quoteAsset} within ±{{${lowerExpr}}}% range`
         : isVi
-          ? `Ghép ${leg.baseAsset} + ${leg.quoteAsset} khung -${defaultLower}%/+${defaultUpper}%`
-          : `Pair ${leg.baseAsset} + ${leg.quoteAsset} within -${defaultLower}%/+${defaultUpper}%`,
+          ? `Ghép ${leg.baseAsset} + ${leg.quoteAsset} khung -{{${lowerExpr}}}%/+{{${upperExpr}}}%`
+          : `Pair ${leg.baseAsset} + ${leg.quoteAsset} within -{{${lowerExpr}}}%/+{{${upperExpr}}}%`,
       inputSymbol: leg.baseAsset,
       outputSymbol: `${leg.baseAsset}/${leg.quoteAsset}`,
       secondaryInputSymbol: leg.quoteAsset,
@@ -225,7 +242,7 @@ export function compileClmmLpLeg(
   ];
 
   // Explicit 2D Diamond/Merge Edges:
-  // Upstream (borrow or wallet_root) splits into prep swap (base leg) & direct quote leg -> both merge into LP step!
+  // Upstream (borrow or wallet_root) splits into prep swap & direct leg -> both merge into LP step!
   const upstreamNodeId = parentStepId ?? WALLET_ROOT_NODE_ID;
   const executionEdges: GenUiExecutionEdgeSpec[] = [
     {
@@ -233,26 +250,26 @@ export function compileClmmLpLeg(
       from: upstreamNodeId,
       to: prepStepId,
       kind: "split",
-      label: leg.quoteAsset,
-      amountFormula: `${p}_prepUsd`,
-      sharePctFormula: `pct(${p}_prepUsd, max(${budgetVar}, 1))`,
+      label: prepInSym,
+      amountFormula: prepAmtVar,
+      sharePctFormula: `pct(${prepAmtVar}, max(${budgetVar}, 1))`,
     },
     {
       id: `edge_${prepStepId}_${lpStepId}`,
       from: prepStepId,
       to: lpStepId,
       kind: "merge",
-      label: leg.baseAsset,
-      amountFormula: `${p}_prepUsd`,
+      label: prepOutSym,
+      amountFormula: prepAmtVar,
     },
     {
       id: `edge_${upstreamNodeId}_${lpStepId}`,
       from: upstreamNodeId,
       to: lpStepId,
       kind: "merge",
-      label: leg.quoteAsset,
-      amountFormula: `${p}_quoteUsd`,
-      sharePctFormula: `pct(${p}_quoteUsd, max(${budgetVar}, 1))`,
+      label: directSym,
+      amountFormula: directAmtVar,
+      sharePctFormula: `pct(${directAmtVar}, max(${budgetVar}, 1))`,
     },
   ];
 
@@ -271,38 +288,13 @@ export function compileClmmLpLeg(
     executionSteps,
     executionEdges,
     breakdownItems: [
-      {
-        label: isVi ? `Vị thế LP ${leg.baseAsset}/${leg.quoteAsset}` : `${leg.baseAsset}/${leg.quoteAsset} LP Value`,
-        formula: `${p}_lpNoFee`,
-        format: "usd",
-        color: "sky",
-      },
-      {
-        label: isVi ? `Phí LP ${dexMeta.label}` : `${dexMeta.label} LP Fees`,
-        formula: `${p}_feesUsd`,
-        format: "usd",
-        color: "emerald",
-      },
+      { label: isVi ? `Vị thế LP ${leg.baseAsset}/${leg.quoteAsset}` : `${leg.baseAsset}/${leg.quoteAsset} LP Value`, formula: `${p}_lpNoFee`, format: "usd", color: "sky" },
+      { label: isVi ? `Phí LP ${dexMeta.label}` : `${dexMeta.label} LP Fees`, formula: `${p}_feesUsd`, format: "usd", color: "emerald" },
     ],
     kpiHighlights: [
-      {
-        label: isVi ? "Phí LP dự kiến" : "Projected LP Fees",
-        formula: `${p}_feesUsd`,
-        format: "usd_signed",
-        positiveWhen: "gt0",
-      },
-      {
-        label: isVi ? "Tổn thất tạm thời (IL)" : "Impermanent Loss (IL)",
-        formula: `${p}_ilUsd`,
-        format: "usd_signed",
-        positiveWhen: "gt0",
-      },
-      {
-        label: isVi ? "APR hiệu dụng LP" : "Effective LP APR",
-        formula: `${p}_effApr`,
-        format: "pct",
-        positiveWhen: "gt0",
-      },
+      { label: isVi ? "Phí LP dự kiến" : "Projected LP Fees", formula: `${p}_feesUsd`, format: "usd_signed", positiveWhen: "gt0" },
+      { label: isVi ? "Tổn thất tạm thời (IL)" : "Impermanent Loss (IL)", formula: `${p}_ilUsd`, format: "usd_signed", positiveWhen: "gt0" },
+      { label: isVi ? "APR hiệu dụng LP" : "Effective LP APR", formula: `${p}_effApr`, format: "pct", positiveWhen: "gt0" },
     ],
     extraAlerts: [
       {
@@ -311,25 +303,16 @@ export function compileClmmLpLeg(
         severity: "warning",
         title: isVi ? "Vị thế LP ngoài khung giá" : "LP Position Out of Range",
         message: isVi
-          ? `Giá ${leg.baseAsset} vượt ngoài khung [${isSymmetric ? `±${defaultLower}%` : `-${defaultLower}%/+${defaultUpper}%`}] — ngừng tích phí LP.`
-          : `${leg.baseAsset} price moved outside [${isSymmetric ? `±${defaultLower}%` : `-${defaultLower}%/+${defaultUpper}%`}] — LP fees pause until price re-enters.`,
+          ? `Giá ${leg.baseAsset} vượt ngoài khung [${isSymmetric ? `±{{${lowerExpr}}}%` : `-{{${lowerExpr}}}%/+{{${upperExpr}}}%`}] — ngừng tích phí LP.`
+          : `${leg.baseAsset} price moved outside [${isSymmetric ? `±{{${lowerExpr}}}%` : `-{{${lowerExpr}}}%/+{{${upperExpr}}}%`}] — LP fees pause until price re-enters.`,
         metricFormula: `${p}_ilUsd`,
         metricFormat: "usd_signed",
       },
     ],
     extraGauges: [],
     extraScenarioCols: [
-      {
-        label: isVi ? "Phí LP" : "LP Fees",
-        formula: `${p}_feesUsd`,
-        format: "usd",
-      },
-      {
-        label: isVi ? "IL ($)" : "IL ($)",
-        formula: `${p}_ilUsd`,
-        format: "usd_signed",
-        highlightNegative: true,
-      },
+      { label: isVi ? "Phí LP" : "LP Fees", formula: `${p}_feesUsd`, format: "usd" },
+      { label: "IL ($)", formula: `${p}_ilUsd`, format: "usd_signed", highlightNegative: true },
     ],
   };
 }

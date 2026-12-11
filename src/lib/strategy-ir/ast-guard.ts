@@ -1,3 +1,4 @@
+import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
@@ -70,6 +71,21 @@ export function runAstPhysicsGuard(
   if (!schemaRes.ok) {
     for (const err of schemaRes.errors.slice(0, 6)) {
       hardErrors.push(`schema: ${err}`);
+    }
+  }
+
+  let edgesClean = true;
+  if (spec.executionEdges && spec.executionEdges.length > 0) {
+    const stepIds = new Set((spec.executionSteps ?? []).map((s) => s.id));
+    for (const edge of spec.executionEdges) {
+      if (edge.from !== WALLET_ROOT_NODE_ID && !stepIds.has(edge.from)) {
+        edgesClean = false;
+        if (hardErrors.length < 8) hardErrors.push(`edge "${edge.id}" references missing source step "${edge.from}"`);
+      }
+      if (!stepIds.has(edge.to)) {
+        edgesClean = false;
+        if (hardErrors.length < 8) hardErrors.push(`edge "${edge.id}" references missing target step "${edge.to}"`);
+      }
     }
   }
 
@@ -154,7 +170,7 @@ export function runAstPhysicsGuard(
     }
   }
 
-  const checks = [schemaRes.ok, domainClean, finiteClean, ilClean, widgetClean];
+  const checks = [schemaRes.ok && edgesClean, domainClean, finiteClean, ilClean, widgetClean];
   const checksPassed = checks.filter(Boolean).length;
 
   return {

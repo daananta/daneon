@@ -8,6 +8,7 @@ import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import {
   assetShockMultiplierFormula,
   clampNum,
+  findLoopingBorrowForCollateral,
   mapLendingProtocol,
   resolveKnownMint,
 } from "../formula-helpers";
@@ -31,6 +32,9 @@ export function compileSupplyLeg(
     ir.legs.filter((l) => l.kind === "supply").length === 1
       ? "supplyAprPct"
       : `${p}_aprPct`;
+  const loopingBorrow = findLoopingBorrowForCollateral(ir, leg.id);
+  const isLoopedCollateral = Boolean(loopingBorrow);
+  const loopIterations = loopingBorrow?.loopIterations ?? 1;
 
   const inputs: GenUiInputSpec[] = [
     {
@@ -75,13 +79,18 @@ export function compileSupplyLeg(
         ? `Gửi ${leg.asset} trên ${proto.label} (0x)`
         : `Supply ${leg.asset} on ${proto.label} (0x)`,
       subtitle: isVi
-        ? `Gửi kiếm lãi thuần ~${aprDefault}%/năm, không vay đòn bẩy`
-        : `Unleveraged yield deposit (~${aprDefault}% APR), zero borrow`,
+        ? isLoopedCollateral
+          ? `Gửi thế chấp ~{{${aprKey}}}%/năm cho vòng lặp đòn bẩy`
+          : `Gửi kiếm lãi thuần ~{{${aprKey}}}%/năm, không vay đòn bẩy`
+        : isLoopedCollateral
+          ? `Collateral supply (~{{${aprKey}}}% APR) backing recursive loop`
+          : `Unleveraged yield deposit (~{{${aprKey}}}% APR), zero borrow`,
       inputSymbol: leg.asset,
       outputSymbol: receiptSymbol,
       amountFormula: budgetVar,
       fundingSource: leg.funding.source === "wallet" ? "wallet" : "prior-step",
       ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
+      ...(isLoopedCollateral ? { loopIterations } : {}),
       ...(inputMint ? { inputMint } : {}),
       deepLinkUrl: proto.deepLinkUrl,
     },
@@ -113,8 +122,8 @@ export function compileSupplyLeg(
     legId: leg.id,
     kind: "supply",
     initialCapitalVar: budgetVar,
-    assetValueVar: `${p}_val`,
-    yieldIncomeVar: `${p}_yield`,
+    assetValueVar: isLoopedCollateral ? undefined : `${p}_val`,
+    yieldIncomeVar: isLoopedCollateral ? undefined : `${p}_yield`,
     entryStepId,
     outputStepId: entryStepId,
     outputSymbol: receiptSymbol,
@@ -122,22 +131,26 @@ export function compileSupplyLeg(
     computed,
     executionSteps,
     executionEdges,
-    breakdownItems: [
-      {
-        label: isVi ? `Gửi ${leg.asset} (${proto.label})` : `${proto.label} ${leg.asset} Supply`,
-        formula: `${p}_val`,
-        format: "usd",
-        color: "emerald",
-      },
-    ],
-    kpiHighlights: [
-      {
-        label: isVi ? `Lãi gửi ${proto.label}` : `${proto.label} Supply Yield`,
-        formula: `${p}_yield`,
-        format: "usd_signed",
-        positiveWhen: "gt0",
-      },
-    ],
+    breakdownItems: isLoopedCollateral
+      ? []
+      : [
+          {
+            label: isVi ? `Gửi ${leg.asset} (${proto.label})` : `${proto.label} ${leg.asset} Supply`,
+            formula: `${p}_val`,
+            format: "usd",
+            color: "emerald",
+          },
+        ],
+    kpiHighlights: isLoopedCollateral
+      ? []
+      : [
+          {
+            label: isVi ? `Lãi gửi ${proto.label}` : `${proto.label} Supply Yield`,
+            formula: `${p}_yield`,
+            format: "usd_signed",
+            positiveWhen: "gt0",
+          },
+        ],
     extraAlerts: [],
     extraGauges: [],
     extraScenarioCols: [],

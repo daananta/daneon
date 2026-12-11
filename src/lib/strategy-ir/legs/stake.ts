@@ -8,7 +8,9 @@ import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import {
   assetShockMultiplierFormula,
   clampNum,
+  findLoopingBorrowForCollateral,
   mapStakeProtocol,
+  resolveAssetPriceExpr,
   resolveKnownMint,
 } from "../formula-helpers";
 import type { StakeLeg } from "../schema";
@@ -24,18 +26,9 @@ export function compileStakeLeg(
   const protoMeta = mapStakeProtocol(leg.protocol);
   const apyDefault = Number(clampNum(leg.apyPct ?? protoMeta.defaultApy, 0, 25).toFixed(1));
 
-  // Check if a recursive loop borrow uses this stake leg as collateral
-  const loopingBorrow = ir.legs.find(
-    (l) =>
-      l.kind === "borrow" &&
-      l.collateralLegId === leg.id &&
-      (l.loopIterations ?? 1) >= 2,
-  );
+  const loopingBorrow = findLoopingBorrowForCollateral(ir, leg.id);
   const isLoopedCollateral = Boolean(loopingBorrow);
-  const loopIterations =
-    loopingBorrow && loopingBorrow.kind === "borrow"
-      ? loopingBorrow.loopIterations ?? 1
-      : 1;
+  const loopIterations = loopingBorrow?.loopIterations ?? 1;
 
   const apyKey = ir.legs.filter((l) => l.kind === "stake").length === 1
     ? "stakeApyPct"
@@ -55,14 +48,15 @@ export function compileStakeLeg(
   ];
 
   const multExpr = assetShockMultiplierFormula(leg.inputAsset, primary.symbol);
+  const solPriceExpr = resolveAssetPriceExpr("SOL", primary, ctx.poolBySymbol);
   const computed: GenUiComputedVar[] = [
     {
       key: `${p}_yield`,
-      formula: `${budgetVar} * (${apyKey} / 100) * (${horizonVar} / 365)`,
+      formula: `${budgetVar} * ${multExpr} * (${apyKey} / 100) * (${horizonVar} / 365)`,
     },
     {
       key: `${p}_val`,
-      formula: `${budgetVar} * ${multExpr} * (1 + (${apyKey} / 100) * (${horizonVar} / 365))`,
+      formula: `${budgetVar} * ${multExpr} + ${p}_yield`,
     },
   ];
 
@@ -86,14 +80,14 @@ export function compileStakeLeg(
         ? `Stake SOL → ${leg.outputAsset} (${protoMeta.label})`
         : `Stake SOL → ${leg.outputAsset} (${protoMeta.label})`,
       subtitle: isVi
-        ? `Nhận ${leg.outputAsset} sinh lãi staking ~${apyDefault}%/năm`
-        : `Receive ${leg.outputAsset} earning ~${apyDefault}% staking APY`,
+        ? `Nhận ${leg.outputAsset} sinh lãi staking ~{{${apyKey}}}%/năm`
+        : `Receive ${leg.outputAsset} earning ~{{${apyKey}}}% staking APY`,
       inputSymbol: leg.inputAsset,
       outputSymbol: leg.outputAsset,
       amountFormula: budgetVar,
       ...(isTokenCapitalSol
         ? {
-            tokenAmountFormula: `safeDiv(${budgetVar}, max(spotPrice, 0.0001))`,
+            tokenAmountFormula: `safeDiv(${budgetVar}, max(${solPriceExpr}, 0.0001))`,
             tokenAmountUnit: "SOL",
           }
         : {}),

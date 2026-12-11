@@ -5,7 +5,7 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
-import { clampNum, resolveKnownMint } from "../formula-helpers";
+import { clampNum, mapLendingProtocol, resolveKnownMint } from "../formula-helpers";
 import type { ConditionalTriggerLeg, ReserveLeg } from "../schema";
 import type { CompiledLegFragment, LegCompileContext } from "../types";
 
@@ -181,16 +181,18 @@ export function compileConditionalTriggerLeg(
   if (tgtStepId && tgtStepId !== srcStepId) deps.push(tgtStepId);
 
   if (leg.action === "repay") {
+    const targetBorrow = ir.legs.find((l) => l.id === leg.targetLegId && l.kind === "borrow");
+    const proto = mapLendingProtocol(targetBorrow?.kind === "borrow" ? targetBorrow.protocol : "kamino");
     const repayAmtFormula = leg.targetLegId
-      ? `min(${srcBudget}, ${leg.targetLegId}_debt0)`
+      ? `min(${srcBudget}, ${leg.targetLegId}_debtGross)`
       : srcBudget;
     executionSteps.push({
       id: stepId,
-      protocol: "kamino",
+      protocol: proto.execProtocol,
       action: "repay",
       title: isVi
-        ? `Trả nợ Kamino khi ${signedLabel}`
-        : `Repay Kamino Debt at ${signedLabel}`,
+        ? `Trả nợ ${proto.label} khi ${signedLabel}`
+        : `Repay ${proto.label} Debt at ${signedLabel}`,
       subtitle: isVi
         ? `Kích hoạt khi ${signedLabel} — dùng ${srcFrag?.outputSymbol ?? "USDC"} hạ LTV`
         : `Triggers at ${signedLabel} — deploy ${srcFrag?.outputSymbol ?? "USDC"} to lower LTV`,
@@ -200,7 +202,7 @@ export function compileConditionalTriggerLeg(
       conditionFormula: condFormula,
       fundingSource: "prior-step",
       ...(deps.length > 0 ? { dependsOnStepId: deps[0], dependsOnStepIds: deps } : {}),
-      deepLinkUrl: "https://app.kamino.finance/lending",
+      deepLinkUrl: proto.deepLinkUrl,
     });
     if (srcStepId) {
       executionEdges.push({

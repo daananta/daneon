@@ -3,9 +3,59 @@ import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
 import { SOL_MINT } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
 import { resolveKnownMint, underlyingOf } from "./formula-helpers";
-import type { StrategyIR, StrategyLeg } from "./schema";
+import type { ConditionalTriggerLeg, StrategyIR, StrategyLeg } from "./schema";
 import type { PrimaryAssetBinding } from "./types";
 import { extractRequiredAssets } from "./validator";
+
+export function buildLegTopologyMaps(sortedLegs: StrategyLeg[]): {
+  downstreamFundedByLegId: Map<string, string[]>;
+  downstreamShareByLegId: Map<string, number>;
+  repayTriggerByBorrowId: Map<
+    string,
+    { triggerLegId: string; reserveLegId: string; triggerVar: string; priorRepayVars: string[] }
+  >;
+} {
+  const downstreamFundedByLegId = new Map<string, string[]>();
+  const downstreamShareByLegId = new Map<string, number>();
+  for (const leg of sortedLegs) {
+    if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger" && leg.funding.source === "leg") {
+      const list = downstreamFundedByLegId.get(leg.funding.legId) ?? [];
+      list.push(leg.id);
+      downstreamFundedByLegId.set(leg.funding.legId, list);
+      downstreamShareByLegId.set(
+        leg.funding.legId,
+        (downstreamShareByLegId.get(leg.funding.legId) ?? 0) + leg.funding.sharePct,
+      );
+    }
+  }
+
+  const repayTriggerByBorrowId = new Map<
+    string,
+    { triggerLegId: string; reserveLegId: string; triggerVar: string; priorRepayVars: string[] }
+  >();
+  const singleTrigger = sortedLegs.filter((l) => l.kind === "conditional-trigger").length === 1;
+  const triggerByTargetBorrow = new Map<string, ConditionalTriggerLeg>();
+  for (const leg of sortedLegs) {
+    if (leg.kind === "conditional-trigger" && leg.action === "repay" && leg.targetLegId) {
+      triggerByTargetBorrow.set(leg.targetLegId, leg);
+    }
+  }
+  const usedRepayVarsByReserve = new Map<string, string[]>();
+  for (const leg of sortedLegs) {
+    if (leg.kind !== "borrow") continue;
+    const trig = triggerByTargetBorrow.get(leg.id);
+    if (!trig) continue;
+    const prior = [...(usedRepayVarsByReserve.get(trig.sourceLegId) ?? [])];
+    repayTriggerByBorrowId.set(leg.id, {
+      triggerLegId: trig.id,
+      reserveLegId: trig.sourceLegId,
+      triggerVar: singleTrigger ? "triggerPct" : `${trig.id}_trigPct`,
+      priorRepayVars: prior,
+    });
+    usedRepayVarsByReserve.set(trig.sourceLegId, [...prior, `${leg.id}_repayUsed`]);
+  }
+  return { downstreamFundedByLegId, downstreamShareByLegId, repayTriggerByBorrowId };
+}
 
 export function buildPoolBySymbolMap(evidence: GatheredEvidence): Map<string, SolanaPool> {
   const map = new Map<string, SolanaPool>();
@@ -174,7 +224,7 @@ export function topologicalSortLegs(legs: StrategyLeg[]): StrategyLeg[] {
   return out;
 }
 
-export function legShortLabel(leg: StrategyLeg): string {
+export function legShortLabel(leg: StrategyLeg, isVi = false): string {
   switch (leg.kind) {
     case "spot":
     case "reserve":
@@ -182,9 +232,9 @@ export function legShortLabel(leg: StrategyLeg): string {
     case "stake":
       return leg.outputAsset;
     case "supply":
-      return `${leg.asset} Supply`;
+      return isVi ? `gửi ${leg.asset}` : `${leg.asset} Supply`;
     case "borrow":
-      return `${leg.borrowAsset} Borrow`;
+      return isVi ? `vay ${leg.borrowAsset}` : `${leg.borrowAsset} Borrow`;
     case "clmm-lp":
       return `${leg.baseAsset}/${leg.quoteAsset} LP`;
     case "dca":

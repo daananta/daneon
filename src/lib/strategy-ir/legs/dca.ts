@@ -8,6 +8,7 @@ import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import {
   assetShockMultiplierFormula,
   clampNum,
+  resolveAssetPriceExpr,
   resolveKnownMint,
 } from "../formula-helpers";
 import type { DcaLeg } from "../schema";
@@ -65,6 +66,7 @@ export function compileDcaLeg(
   // Each tranche i fills when shockPct <= triggerDropPct_i (e.g. 0% fills immediately, -10% fills on -10% drop).
   // Unfilled tranches remain in USDC reserve!
   const multExpr = assetShockMultiplierFormula(leg.asset, primary.symbol);
+  const assetPriceExpr = resolveAssetPriceExpr(leg.asset, primary, poolBySymbol);
   const filledUsdTerms: string[] = [];
   const filledTokTerms: string[] = [];
   const fullTokTerms: string[] = [];
@@ -78,15 +80,19 @@ export function compileDcaLeg(
 
     filledUsdTerms.push(`(${budgetVar} * ${wFrac} * ${isFilledExpr})`);
     filledTokTerms.push(
-      `safeDiv(${budgetVar} * ${wFrac} * ${isFilledExpr}, max(spotPrice * ${entryRatio}, 0.000001))`,
+      `safeDiv(${budgetVar} * ${wFrac} * ${isFilledExpr}, max(${assetPriceExpr} * ${entryRatio}, 0.000001))`,
     );
     fullTokTerms.push(
-      `safeDiv(${budgetVar} * ${wFrac}, max(spotPrice * ${entryRatio}, 0.000001))`,
+      `safeDiv(${budgetVar} * ${wFrac}, max(${assetPriceExpr} * ${entryRatio}, 0.000001))`,
     );
   }
 
-  const tpExpr = leg.takeProfitPct !== undefined || isSingleDca ? tpKey : String(tpDef);
-  const slExpr = leg.stopLossPct !== undefined || isSingleDca ? slKey : String(slDef);
+  const hasTpSlider = leg.takeProfitPct !== undefined || isSingleDca;
+  const hasSlSlider = leg.stopLossPct !== undefined || isSingleDca;
+  const tpExpr = hasTpSlider ? tpKey : String(tpDef);
+  const slExpr = hasSlSlider ? slKey : String(slDef);
+  const tpDisp = hasTpSlider ? `{{${tpKey}}}` : String(tpDef);
+  const slDisp = hasSlSlider ? `{{${slKey}}}` : String(slDef);
 
   computed.push(
     { key: `${p}_filledUsd`, formula: filledUsdTerms.join(" + ") },
@@ -94,7 +100,7 @@ export function compileDcaLeg(
     { key: `${p}_tokens`, formula: filledTokTerms.join(" + ") },
     {
       key: `${p}_avgEntry`,
-      formula: `if(${p}_tokens > 0.0000001, safeDiv(${p}_filledUsd, ${p}_tokens), spotPrice)`,
+      formula: `if(${p}_tokens > 0.0000001, safeDiv(${p}_filledUsd, ${p}_tokens), ${assetPriceExpr})`,
     },
     {
       key: `${p}_fullAvgEntry`,
@@ -118,7 +124,7 @@ export function compileDcaLeg(
     },
     {
       key: `${p}_val`,
-      formula: `${p}_tokens * (spotPrice * ${multExpr}) + ${p}_cashUsd`,
+      formula: `${p}_tokens * (${assetPriceExpr} * ${multExpr}) + ${p}_cashUsd`,
     },
   );
 
@@ -173,7 +179,7 @@ export function compileDcaLeg(
       label: isImmediate ? `${tr.weightPct}%` : `${leg.asset} ${tr.triggerDropPct}%`,
       ...(!isImmediate ? { conditionLabel: `${leg.asset} ${tr.triggerDropPct}%` } : {}),
       amountFormula: `${budgetVar} * ${wFrac}`,
-      sharePctFormula: String(tr.weightPct),
+      sharePctFormula: `pct(${budgetVar} * ${wFrac}, max(${ctx.totalEquityExpr}, 1))`,
     });
   }
 
@@ -187,11 +193,11 @@ export function compileDcaLeg(
       protocol: "jupiter",
       action: "swap",
       title: isVi
-        ? `Chốt lời DCA ${leg.asset} → USDC (+${tpDef}%)`
-        : `Take-Profit DCA ${leg.asset} → USDC (+${tpDef}%)`,
+        ? `Chốt lời DCA ${leg.asset} → USDC (+${tpDisp}%)`
+        : `Take-Profit DCA ${leg.asset} → USDC (+${tpDisp}%)`,
       subtitle: isVi
         ? `Chốt lời toàn bộ vị thế đã khớp trên giá trung bình`
-        : `Close filled DCA position at +${tpDef}% above avg entry`,
+        : `Close filled DCA position at +${tpDisp}% above avg entry`,
       inputSymbol: leg.asset,
       outputSymbol: "USDC",
       amountFormula: `${budgetVar} * (1 + ${tpExpr} / 100)`,
@@ -208,7 +214,7 @@ export function compileDcaLeg(
       to: tpStepId,
       kind: "conditional",
       label: "TP",
-      conditionLabel: `TP +${tpDef}%`,
+      conditionLabel: `TP +${tpDisp}%`,
       amountFormula: `${budgetVar} * (1 + ${tpExpr} / 100)`,
     });
   }
@@ -220,11 +226,11 @@ export function compileDcaLeg(
       protocol: "jupiter",
       action: "swap",
       title: isVi
-        ? `Cắt lỗ DCA ${leg.asset} → USDC (-${slDef}%)`
-        : `Stop-Loss DCA ${leg.asset} → USDC (-${slDef}%)`,
+        ? `Cắt lỗ DCA ${leg.asset} → USDC (-${slDisp}%)`
+        : `Stop-Loss DCA ${leg.asset} → USDC (-${slDisp}%)`,
       subtitle: isVi
         ? `Thoát toàn bộ sang USDC bảo vệ vốn tại mốc cắt lỗ`
-        : `Exit to USDC at -${slDef}% below avg entry`,
+        : `Exit to USDC at -${slDisp}% below avg entry`,
       inputSymbol: leg.asset,
       outputSymbol: "USDC",
       amountFormula: `${budgetVar} * (1 - ${slExpr} / 100)`,
@@ -241,7 +247,7 @@ export function compileDcaLeg(
       to: slStepId,
       kind: "conditional",
       label: "SL",
-      conditionLabel: `SL -${slDef}%`,
+      conditionLabel: `SL -${slDisp}%`,
       amountFormula: `${budgetVar} * (1 - ${slExpr} / 100)`,
     });
   }
@@ -261,7 +267,7 @@ export function compileDcaLeg(
     breakdownItems: [
       {
         label: isVi ? `Vốn ${leg.asset} đã khớp` : `Filled ${leg.asset} DCA`,
-        formula: `${p}_tokens * (spotPrice * ${multExpr})`,
+        formula: `${p}_tokens * (${assetPriceExpr} * ${multExpr})`,
         format: "usd",
         color: "sky",
       },
@@ -280,7 +286,7 @@ export function compileDcaLeg(
         positiveWhen: "neutral",
       },
       {
-        label: isVi ? `Giá chốt lời TP (+${tpDef}%)` : `TP Target Price (+${tpDef}%)`,
+        label: isVi ? `Giá chốt lời TP (+${tpDisp}%)` : `TP Target Price (+${tpDisp}%)`,
         formula: `${p}_tpPrice`,
         format: "price",
         positiveWhen: "neutral",
