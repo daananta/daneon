@@ -257,8 +257,8 @@ export function lowerExecutionPlan(input: LowerExecutionPlanInput): LowerExecuti
           label: synthIsCond ? swapCondLabel : curAsset,
           ...(synthIsCond && sourceEdge?.conditionLabel ? { conditionLabel: sourceEdge.conditionLabel } : {}),
           amountFormula: amtFormula,
-          ...(isWallet && !synthIsCond
-            ? { sharePctFormula: `pct(${amtFormula}, max(${totalEquityExpr}, 1))` }
+          ...(isWallet
+            ? { sharePctFormula: `pct(${amtFormula}, max(${totalEquityExpr}, 0.0001))` }
             : sourceEdge?.sharePctFormula && !synthIsCond ? { sharePctFormula: sourceEdge.sharePctFormula } : {}),
         });
       }
@@ -328,7 +328,7 @@ export function lowerExecutionPlan(input: LowerExecutionPlanInput): LowerExecuti
         label: flowAsset,
         ...(edge.amountFormula ? { amountFormula: edge.amountFormula } : {}),
         ...(isCoalescable && edge.amountFormula && denomExpr
-          ? { sharePctFormula: `pct(${edge.amountFormula}, max(${denomExpr}, 1))` }
+          ? { sharePctFormula: `pct(${edge.amountFormula}, max(${denomExpr}, 0.0001))` }
           : {}),
       });
     }

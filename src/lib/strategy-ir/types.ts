@@ -156,14 +156,16 @@ export interface LegCompileContext {
   totalEquityExpr: string;
   /** Map from legId -> already-compiled fragment (topological compilation order). */
   compiledById: ReadonlyMap<string, CompiledLegFragment>;
-  /** Formula for the USD amount allocated to each leg (pre-computed for wallet weight sliders or derived share). */
+  /** Formula for the gross USD amount allocated to each leg (pre-computed for wallet weight sliders or derived share). */
   legBudgetVarById: ReadonlyMap<string, string>;
+  /** Formula for the RETAINED USD valuation budget of each leg after deducting any downstream derived `sharePct`. */
+  legRetainedBudgetVarById: ReadonlyMap<string, string>;
   /** True when >=2 wallet-funded legs exist (so wallet_root fans out in Y-shape). */
   hasWalletFanOut: boolean;
   /** Map from borrowLegId -> repay trigger info including prior borrows drawing from the same reserve. */
   repayTriggerByBorrowId: ReadonlyMap<
     string,
-    { triggerLegId: string; reserveLegId: string; triggerVar: string; priorRepayVars: string[] }
+    { triggerLegId: string; reserveLegId: string; triggerVar: string; direction: "drop" | "rise"; priorRepayVars: string[] }
   >;
   /** Map from legId -> all downstream leg IDs that draw funding from this leg. */
   downstreamFundedByLegId: ReadonlyMap<string, string[]>;

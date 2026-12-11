@@ -28,6 +28,7 @@ export function compileSupplyLeg(
   const { ir, isVi, primary, legBudgetVarById, hasWalletFanOut, horizonVar } = ctx;
   const p = leg.id;
   const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
+  const valBudgetVar = ctx.legRetainedBudgetVarById.get(leg.id) ?? budgetVar;
   const proto = mapLendingProtocol(leg.protocol);
   const aprDefault = Number(clampNum(leg.aprPct ?? 6.5, 0, 50).toFixed(1));
   const aprKey =
@@ -55,11 +56,11 @@ export function compileSupplyLeg(
 
   const multExpr = assetShockMultiplierFormula(leg.asset, primary.symbol);
   const repayTerms = collectRepayTermsForSource(leg.id, ctx.repayTriggerByBorrowId);
-  const grossVal = `${budgetVar} * ${multExpr} + ${p}_yield`;
+  const grossVal = `${valBudgetVar} * ${multExpr} + ${p}_yield`;
   const computed: GenUiComputedVar[] = [
     {
       key: `${p}_yield`,
-      formula: `${budgetVar} * ${multExpr} * (${aprKey} / 100) * (${horizonVar} / 365)`,
+      formula: `${valBudgetVar} * ${multExpr} * (${aprKey} / 100) * (${horizonVar} / 365)`,
     },
     {
       key: `${p}_val`,
@@ -109,7 +110,7 @@ export function compileSupplyLeg(
       kind: "split",
       label: resolveWalletAsset(ir),
       amountFormula: budgetVar,
-      sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 1))`,
+      sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 0.0001))`,
     });
   } else if (parentStepId) {
     executionEdges.push({

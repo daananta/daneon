@@ -25,6 +25,7 @@ export function compileSpotLeg(
   const { ir, isVi, primary, evidence, poolBySymbol, legBudgetVarById, hasWalletFanOut } = ctx;
   const p = leg.id;
   const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
+  const valBudgetVar = ctx.legRetainedBudgetVarById.get(leg.id) ?? budgetVar;
   const isAuditMode = ir.mode === "token-audit" && ir.legs.filter((l) => l.kind === "spot").length === 1;
   const assetUpper = leg.asset.toUpperCase();
   const assetPool =
@@ -83,15 +84,15 @@ export function compileSpotLeg(
     slippageVarExpr = "slippagePct";
     computed.push({
       key: `${p}_slipUsd`,
-      formula: `${budgetVar} * (${slippageVarExpr} / 100)`,
+      formula: `${valBudgetVar} * (${slippageVarExpr} / 100)`,
     });
   }
 
   // Value at shock (minus entry slippage if audit mode, minus conditional debt repayment if repay source)
   const repayTerms = collectRepayTermsForSource(leg.id, ctx.repayTriggerByBorrowId);
   const grossSpotVal = isAuditMode
-    ? `max(${budgetVar} - ${p}_slipUsd, 0) * ${multExpr}`
-    : `${budgetVar} * ${multExpr}`;
+    ? `max(${valBudgetVar} - ${p}_slipUsd, 0) * ${multExpr}`
+    : `${valBudgetVar} * ${multExpr}`;
   computed.push({
     key: `${p}_val`,
     formula: repayTerms.length > 0 ? `max(${grossSpotVal} - (${repayTerms.join(" + ")}), 0)` : grossSpotVal,
@@ -229,7 +230,7 @@ export function compileSpotLeg(
       kind: "split",
       label: upstreamAsset,
       amountFormula: budgetVar,
-      sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 1))`,
+      sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 0.0001))`,
     });
   } else if (parentStepId) {
     executionEdges.push({

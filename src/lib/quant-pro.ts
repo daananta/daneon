@@ -560,7 +560,8 @@ export function computeClmmPositionValue(
 
   const lpValueUsd = baseAmount * p + quoteAmount;
   const hodlValueUsd = initialBaseAmount * p + initialQuoteAmount;
-  const ilPct = hodlValueUsd > 0 ? ((lpValueUsd - hodlValueUsd) / hodlValueUsd) * 100 : 0;
+  const rawIlPct = hodlValueUsd > 0 ? ((lpValueUsd - hodlValueUsd) / hodlValueUsd) * 100 : 0;
+  const ilPct = Math.abs(rawIlPct) < 1e-12 ? 0 : Math.min(0, rawIlPct);
 
   return {
     virtualLiquidity: L,

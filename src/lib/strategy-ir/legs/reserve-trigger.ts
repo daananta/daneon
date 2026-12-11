@@ -25,6 +25,7 @@ export function compileReserveLeg(
   const { ir, isVi, legBudgetVarById, hasWalletFanOut, repayTriggerByBorrowId } = ctx;
   const p = leg.id;
   const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
+  const valBudgetVar = ctx.legRetainedBudgetVarById.get(leg.id) ?? budgetVar;
   const isLoopedCollateral = Boolean(findLoopingBorrowForCollateral(ir, leg.id));
 
   // Double-entry accounting: if a conditional repay trigger spends this reserve to pay down a borrow leg,
@@ -36,8 +37,8 @@ export function compileReserveLeg(
       key: `${p}_val`,
       formula:
         repayTerms.length > 0
-          ? `max(${budgetVar} - (${repayTerms.join(" + ")}), 0)`
-          : budgetVar,
+          ? `max(${valBudgetVar} - (${repayTerms.join(" + ")}), 0)`
+          : valBudgetVar,
     },
   ];
 
@@ -82,7 +83,7 @@ export function compileReserveLeg(
       kind: "split",
       label: resolveWalletAsset(ir),
       amountFormula: budgetVar,
-      sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 1))`,
+      sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 0.0001))`,
     });
   } else if (parentStepId) {
     executionEdges.push({
@@ -139,7 +140,7 @@ export function compileConditionalTriggerLeg(
   const tgtFrag = leg.targetLegId ? compiledById.get(leg.targetLegId) : undefined;
   const srcStepId = srcFrag?.outputStepId;
   const tgtStepId = tgtFrag?.outputStepId;
-  const srcBudget = legBudgetVarById.get(leg.sourceLegId) ?? ctx.totalEquityExpr;
+  const srcBudget = ctx.legRetainedBudgetVarById.get(leg.sourceLegId) ?? legBudgetVarById.get(leg.sourceLegId) ?? ctx.totalEquityExpr;
 
   const isSingleTrigger =
     ir.legs.filter((l) => l.kind === "conditional-trigger").length === 1;
@@ -165,7 +166,7 @@ export function compileConditionalTriggerLeg(
             ? `Mốc kích hoạt ${leg.watchAsset} (+%)`
             : `${leg.watchAsset} Trigger Rise (%)`,
       kind: "slider",
-      min: leg.direction === "drop" ? -80 : 5,
+      min: leg.direction === "drop" ? -85 : 5,
       max: leg.direction === "drop" ? -5 : Math.max(150, trigDefault * 2),
       step: 1,
       defaultValue: trigDefault,

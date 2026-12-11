@@ -24,6 +24,7 @@ export function compileClmmLpLeg(
   const { ir, isVi, primary, poolBySymbol, legBudgetVarById, horizonVar } = ctx;
   const p = leg.id;
   const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
+  const valBudgetVar = ctx.legRetainedBudgetVarById.get(leg.id) ?? budgetVar;
   const dexMeta = mapDexProtocol(leg.dex);
   const lpPool =
     poolBySymbol.get(leg.baseAsset.toUpperCase()) ??
@@ -123,7 +124,7 @@ export function compileClmmLpLeg(
   const basePriceExpr = resolveAssetPriceExpr(leg.baseAsset, primary, poolBySymbol);
   const computed: GenUiComputedVar[] = buildClmmComputedVars({
     prefix: p,
-    capitalExpr: budgetVar,
+    capitalExpr: valBudgetVar,
     lowerPctExpr: lowerExpr,
     upperPctExpr: upperExpr,
     baseAprExpr,
@@ -252,7 +253,7 @@ export function compileClmmLpLeg(
       kind: "split",
       label: prepInSym,
       amountFormula: prepAmtVar,
-      sharePctFormula: `pct(${prepAmtVar}, max(${shareDenom}, 1))`,
+      sharePctFormula: `pct(${prepAmtVar}, max(${shareDenom}, 0.0001))`,
     },
     {
       id: `edge_${prepStepId}_${lpStepId}`,
@@ -269,7 +270,7 @@ export function compileClmmLpLeg(
       kind: "merge",
       label: directSym,
       amountFormula: directAmtVar,
-      sharePctFormula: `pct(${directAmtVar}, max(${shareDenom}, 1))`,
+      sharePctFormula: `pct(${directAmtVar}, max(${shareDenom}, 0.0001))`,
     },
   ];
 
@@ -322,7 +323,7 @@ export function compileClmmLpLeg(
     extraAlerts: [
       {
         type: "alert",
-        conditionFormula: `${shockMult} <= (1 - ${p}_d) || ${shockMult} >= (1 + ${p}_u)`,
+        conditionFormula: `${shockMult === "shockRatio" ? "shockRatio" : `${p}_sr`} <= (1 - ${p}_d) || ${shockMult === "shockRatio" ? "shockRatio" : `${p}_sr`} >= (1 + ${p}_u)`,
         severity: "warning",
         title: isVi ? "Vị thế LP ngoài khung giá" : "LP Position Out of Range",
         message: isVi

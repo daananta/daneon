@@ -31,7 +31,7 @@ export function compileBorrowLeg(
   const colLeg = ir.legs.find((l) => l.id === leg.collateralLegId);
   const colFrag = compiledById.get(leg.collateralLegId);
   const colAsset = colLeg ? getLegPrimaryAsset(colLeg) : "SOL";
-  const colCapExpr = colFrag?.initialCapitalVar ?? ctx.totalEquityExpr;
+  const colCapExpr = ctx.legRetainedBudgetVarById.get(leg.collateralLegId) ?? colFrag?.initialCapitalVar ?? ctx.totalEquityExpr;
   const colValExpr = colFrag?.assetValueVar ?? `${colCapExpr} * shockRatio`;
   const proto = mapLendingProtocol(leg.protocol);
 
@@ -84,7 +84,7 @@ export function compileBorrowLeg(
 
   const pushRepayAndDebt = () => {
     if (repayInfo) {
-      const resBudget = ctx.legBudgetVarById.get(repayInfo.reserveLegId) ?? "0";
+      const resBudget = ctx.legRetainedBudgetVarById.get(repayInfo.reserveLegId) ?? ctx.legBudgetVarById.get(repayInfo.reserveLegId) ?? "0";
       const srcLeg = ir.legs.find((l) => l.id === repayInfo.reserveLegId);
       const srcMult = srcLeg ? assetShockMultiplierFormula(getLegPrimaryAsset(srcLeg), primary.symbol) : "1";
       const grossAvail = srcMult === "1" ? resBudget : `(${resBudget} * ${srcMult})`;
@@ -92,8 +92,9 @@ export function compileBorrowLeg(
         repayInfo.priorRepayVars.length > 0
           ? `max(${grossAvail} - (${repayInfo.priorRepayVars.join(" + ")}), 0)`
           : grossAvail;
+      const cmpOp = repayInfo.direction === "rise" ? ">=" : "<=";
       computed.push(
-        { key: `${p}_repayUsed`, formula: `if(shockPct <= ${repayInfo.triggerVar}, min(${availExpr}, ${p}_debtGross), 0)` },
+        { key: `${p}_repayUsed`, formula: `if(shockPct ${cmpOp} ${repayInfo.triggerVar}, min(${availExpr}, ${p}_debtGross), 0)` },
         { key: `${p}_debt`, formula: `max(${p}_debtGross - ${p}_repayUsed, 0)` },
       );
     } else {

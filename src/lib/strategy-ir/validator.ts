@@ -166,6 +166,14 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
           if (leg.sourceLegId === tgt.id || leg.sourceLegId === tgt.collateralLegId) {
             errors.push(`Repay trigger "${leg.id}" cannot use "${leg.sourceLegId}" to repay its own borrow "${tgt.id}"`);
           }
+          const lockedInLoop = ir.legs.find(
+            (b) => b.kind === "borrow" && b.collateralLegId === leg.sourceLegId && (b.loopIterations ?? 1) >= 2,
+          );
+          if (lockedInLoop) {
+            errors.push(
+              `Repay trigger "${leg.id}" cannot draw from "${leg.sourceLegId}" because it is locked as looped collateral for "${lockedInLoop.id}"`,
+            );
+          }
           if (repayTargetSeen.has(tgt.id)) errors.push(`Multiple repay triggers target borrow leg "${tgt.id}"`);
           else repayTargetSeen.add(tgt.id);
         }

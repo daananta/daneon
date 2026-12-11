@@ -24,6 +24,7 @@ export function compileStakeLeg(
   const { ir, isVi, primary, legBudgetVarById, hasWalletFanOut, horizonVar } = ctx;
   const p = leg.id;
   const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
+  const valBudgetVar = ctx.legRetainedBudgetVarById.get(leg.id) ?? budgetVar;
   const protoMeta = mapStakeProtocol(leg.protocol);
   const apyDefault = Number(clampNum(leg.apyPct ?? protoMeta.defaultApy, 0, 25).toFixed(1));
 
@@ -53,11 +54,11 @@ export function compileStakeLeg(
   const computed: GenUiComputedVar[] = [
     {
       key: `${p}_yield`,
-      formula: `${budgetVar} * ${multExpr} * (${apyKey} / 100) * (${horizonVar} / 365)`,
+      formula: `${valBudgetVar} * ${multExpr} * (${apyKey} / 100) * (${horizonVar} / 365)`,
     },
     {
       key: `${p}_val`,
-      formula: `${budgetVar} * ${multExpr} + ${p}_yield`,
+      formula: `${valBudgetVar} * ${multExpr} + ${p}_yield`,
     },
   ];
 
@@ -110,7 +111,7 @@ export function compileStakeLeg(
       kind: "split",
       label: resolveWalletAsset(ir),
       amountFormula: budgetVar,
-      sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 1))`,
+      sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 0.0001))`,
     });
   } else if (parentStepId) {
     executionEdges.push({

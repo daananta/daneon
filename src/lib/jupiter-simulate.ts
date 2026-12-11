@@ -198,6 +198,55 @@ const PUBLIC_DRY_RUN_BALANCE_ERR_TEXT_RE =
   /InsufficientFunds|insufficient\s+(?:funds|lamports)|AccountNotFound|account\s+not\s+found|AccountNotInitialized|uninitialized\s+account|(?:missing|uninitialized|no)\s+token\s+account|not\s+enough(?:\s+(?:funds|balance|lamports|tokens?|sol|usdc))?|public\s+dry-run\s+signer\s+has\s+0\s+balance|custom(?:\s+program)?\s+error:\s*0x(?:1|bc4|1788|1789)\b|custom(?:\s+error)?\s*(?:1|3012|6024|6025)\b|(?:\bCustom:\s*(?:1|3012|6024|6025)\b)|\b(?:0x1|0xbc4|0x1788|0x1789|3012|6024|6025)\b/i;
 
 const PUBLIC_DRY_RUN_BALANCE_CUSTOM_CODES = new Set([1, 3012, 6024, 6025]);
+const NON_BALANCE_HARD_CUSTOM_CODES = new Set([17, 6001, 6008, 6009, 6017, 6069]);
+
+function hasCriticalNonBalanceSimError(params: {
+  rpcErr?: unknown;
+  logs?: ReadonlyArray<string> | null;
+  errSummary?: string | null;
+}): boolean {
+  const { rpcErr, logs, errSummary } = params;
+  const safeLogs = Array.isArray(logs) ? logs : [];
+  const summary = typeof errSummary === "string" ? errSummary : "";
+
+  if (summary && NON_BALANCE_HARD_SIM_ERR_RE.test(summary)) {
+    return true;
+  }
+  if (
+    safeLogs.some(
+      (line) => typeof line === "string" && NON_BALANCE_HARD_SIM_ERR_RE.test(line)
+    )
+  ) {
+    return true;
+  }
+  if (typeof rpcErr === "string" && NON_BALANCE_HARD_SIM_ERR_RE.test(rpcErr)) {
+    return true;
+  }
+  if (typeof rpcErr === "object" && rpcErr !== null) {
+    const rec = rpcErr as Record<string, unknown>;
+    if (Array.isArray(rec.InstructionError)) {
+      const detail = rec.InstructionError[1];
+      if (typeof detail === "string" && NON_BALANCE_HARD_SIM_ERR_RE.test(detail)) {
+        return true;
+      }
+      if (typeof detail === "object" && detail !== null) {
+        const custom = (detail as Record<string, unknown>).Custom;
+        if (typeof custom === "number" && NON_BALANCE_HARD_CUSTOM_CODES.has(custom)) {
+          return true;
+        }
+      }
+    }
+    try {
+      const serialized = JSON.stringify(rpcErr);
+      if (serialized && NON_BALANCE_HARD_SIM_ERR_RE.test(serialized)) {
+        return true;
+      }
+    } catch {
+      // Ignore non-serializable error payloads
+    }
+  }
+  return false;
+}
 
 /**
  * Single Source of Truth (SSOT) detector for Solana `simulateTransaction` failures
@@ -212,16 +261,13 @@ export function isPublicDryRunBalanceShortageError(params: {
   logs?: ReadonlyArray<string> | null;
   errSummary?: string | null;
 }): boolean {
+  if (hasCriticalNonBalanceSimError(params)) {
+    return false;
+  }
+
   const { rpcErr, logs, errSummary } = params;
   const safeLogs = Array.isArray(logs) ? logs : [];
   const summary = typeof errSummary === "string" ? errSummary : "";
-
-  if (summary && NON_BALANCE_HARD_SIM_ERR_RE.test(summary)) {
-    return false;
-  }
-  if (safeLogs.some((line) => typeof line === "string" && NON_BALANCE_HARD_SIM_ERR_RE.test(line))) {
-    return false;
-  }
 
   if (typeof rpcErr === "string" && PUBLIC_DRY_RUN_BALANCE_ERR_TEXT_RE.test(rpcErr)) {
     return true;
@@ -236,21 +282,8 @@ export function isPublicDryRunBalanceShortageError(params: {
       }
       if (typeof detail === "object" && detail !== null) {
         const custom = (detail as Record<string, unknown>).Custom;
-        if (typeof custom === "number") {
-          if (PUBLIC_DRY_RUN_BALANCE_CUSTOM_CODES.has(custom)) {
-            return true;
-          }
-          // Known non-balance custom codes (e.g. 17 AccountFrozen, 6001 slippage, 6008 empty route, 6017 exact out)
-          if (
-            custom === 17 ||
-            custom === 6001 ||
-            custom === 6008 ||
-            custom === 6009 ||
-            custom === 6017 ||
-            custom === 6069
-          ) {
-            return false;
-          }
+        if (typeof custom === "number" && PUBLIC_DRY_RUN_BALANCE_CUSTOM_CODES.has(custom)) {
+          return true;
         }
       }
     }
@@ -271,7 +304,8 @@ export function isPublicDryRunBalanceShortageError(params: {
  * initialization, DESPITE returning a verified positive quote and invoking the target
  * protocol program.
  *
- * Strict safety invariant: NEVER returns true for `connected-wallet` mode.
+ * Strict safety invariant: NEVER returns true for `connected-wallet` mode or when
+ * any critical non-balance risk error (frozen account, slippage, hook, stale reserve) is present.
  */
 export function isPublicDryRunQuoteVerified(params: {
   simulationMode: "connected-wallet" | "public-dry-run" | "rpc-verify";
@@ -287,6 +321,7 @@ export function isPublicDryRunQuoteVerified(params: {
   if (params.simulationMode !== "public-dry-run") return false;
   if (!params.hasValidQuote) return false;
   if (params.targetProgramInvoked === false) return false;
+  if (hasCriticalNonBalanceSimError(params)) return false;
   if (params.signerBalanceLimited === true) return true;
   return isPublicDryRunBalanceShortageError({
     rpcErr: params.rpcErr,

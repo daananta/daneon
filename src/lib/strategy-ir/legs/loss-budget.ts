@@ -80,9 +80,11 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
   const capDefault = clampNum(rawCap, 500, maxCap);
   const capStep = capDefault % 500 === 0 ? 500 : 100;
 
-  const rawLoss = ir.maxLossUsd !== undefined && ir.maxLossUsd >= 50 ? Math.round(ir.maxLossUsd) : Math.round(capDefault * 0.1);
-  const maxBudget = Math.max(5_000, Math.ceil(Math.max(rawLoss * 3, capDefault * 0.5) / 50) * 50);
-  const lossDefault = clampNum(rawLoss, 50, maxBudget);
+  const rawLoss = ir.maxLossUsd !== undefined && ir.maxLossUsd >= 1 ? Math.round(ir.maxLossUsd) : Math.round(capDefault * 0.1);
+  const minBudget = rawLoss >= 50 ? 50 : Math.max(1, Math.min(rawLoss, 10));
+  const budgetStep = rawLoss >= 50 ? 50 : rawLoss >= 10 ? 5 : 1;
+  const maxBudget = Math.max(5_000, Math.ceil(Math.max(rawLoss * 3, capDefault * 0.5) / budgetStep) * budgetStep);
+  const lossDefault = clampNum(rawLoss, minBudget, maxBudget);
   const daysDefault = Math.round(clampNum(ir.horizonDays, 7, 180));
 
   const tiers = [
@@ -214,7 +216,7 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
     ...(primary.mint ? { evaluatedSpotMint: primary.mint } : {}),
     inputs: [
       { key: "capitalUsd", label: isVi ? "Tổng vốn ($)" : "Total Capital ($)", kind: "slider", min: 500, max: maxCap, step: capStep, defaultValue: capDefault, unit: "$" },
-      { key: "maxLossBudgetUsd", label: isVi ? `Trần lỗ tối đa (${crashShock}%)` : `Max Loss Budget (${crashShock}%)`, kind: "slider", min: 50, max: maxBudget, step: 50, defaultValue: lossDefault, unit: "$" },
+      { key: "maxLossBudgetUsd", label: isVi ? `Trần lỗ tối đa (${crashShock}%)` : `Max Loss Budget (${crashShock}%)`, kind: "slider", min: minBudget, max: maxBudget, step: budgetStep, defaultValue: lossDefault, unit: "$" },
       { key: "horizonDays", label: isVi ? "Kỳ hạn dòng tiền" : "Cashflow Horizon", kind: "slider", min: 7, max: 180, step: 1, defaultValue: daysDefault, unit: isVi ? "ngày" : "d" },
       { key: "goldShareOfHedgePct", label: isVi ? `Tỷ lệ ${goldSym} trong khiên (%)` : `${goldSym} % of Shield`, kind: "slider", min: 0, max: 80, step: 1, defaultValue: 40, unit: "%" },
     ],

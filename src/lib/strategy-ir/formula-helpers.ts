@@ -146,7 +146,11 @@ export function buildClmmComputedVars(params: {
   const h = CLMM_APR_KNEE_HEADROOM;
   const cap = CLMM_APR_SMOOTH_CAP;
 
+  const needsShockVar = shockRatioExpr !== "shockRatio";
+  const sr = needsShockVar ? `${p}_sr` : shockRatioExpr;
+
   return [
+    ...(needsShockVar ? [{ key: sr, formula: shockRatioExpr }] : []),
     { key: `${p}_d`, formula: `clamp(${lowerPctExpr} / 100, 0.01, 0.95)` },
     { key: `${p}_u`, formula: `clamp(${upperPctExpr} / 100, 0.01, 5)` },
     { key: `${p}_pa`, formula: `${assetPriceExpr} * (1 - ${p}_d)` },
@@ -171,16 +175,16 @@ export function buildClmmComputedVars(params: {
     },
     {
       key: `${p}_lpNoFee`,
-      formula: `${capitalExpr} * if(${shockRatioExpr} <= (1 - ${p}_d), safeDiv(safeDiv(1, ${p}_sqA) - safeDiv(1, ${p}_sqB), ${p}_u0) * ${shockRatioExpr}, if(${shockRatioExpr} >= (1 + ${p}_u), safeDiv(${p}_sqB - ${p}_sqA, ${p}_u0), safeDiv(2 * sqrt(max(${shockRatioExpr}, 0.0001)) - ${p}_sqA - safeDiv(${shockRatioExpr}, ${p}_sqB), ${p}_u0)))`,
+      formula: `${capitalExpr} * if(${sr} <= (1 - ${p}_d), safeDiv(safeDiv(1, ${p}_sqA) - safeDiv(1, ${p}_sqB), ${p}_u0) * ${sr}, if(${sr} >= (1 + ${p}_u), safeDiv(${p}_sqB - ${p}_sqA, ${p}_u0), safeDiv(2 * sqrt(max(${sr}, 0.0001)) - ${p}_sqA - safeDiv(${sr}, ${p}_sqB), ${p}_u0)))`,
     },
     // IL is strictly <= 0 by Jensen's inequality; min(..., 0) guards IEEE-754 +1e-16 rounding
     {
       key: `${p}_ilUsd`,
-      formula: `min(${p}_lpNoFee - ${capitalExpr} * (${p}_wBase * ${shockRatioExpr} + (1 - ${p}_wBase)), 0)`,
+      formula: `min(${p}_lpNoFee - ${capitalExpr} * (${p}_wBase * ${sr} + (1 - ${p}_wBase)), 0)`,
     },
     {
       key: `${p}_feesUsd`,
-      formula: `${capitalExpr} * (${p}_effApr / 100) * (${horizonDaysExpr} / 365) * if(${shockRatioExpr} > (1 - ${p}_d) && ${shockRatioExpr} < (1 + ${p}_u), 1, 0)`,
+      formula: `${capitalExpr} * (${p}_effApr / 100) * (${horizonDaysExpr} / 365) * if(${sr} > (1 - ${p}_d) && ${sr} < (1 + ${p}_u), 1, 0)`,
     },
     {
       key: `${p}_totalVal`,

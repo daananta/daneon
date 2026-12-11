@@ -22,6 +22,7 @@ export function compileDcaLeg(
   const { ir, isVi, primary, poolBySymbol, legBudgetVarById } = ctx;
   const p = leg.id;
   const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
+  const valBudgetVar = ctx.legRetainedBudgetVarById.get(leg.id) ?? budgetVar;
   const assetPool =
     poolBySymbol.get(leg.asset.toUpperCase()) ??
     (leg.asset.toUpperCase() === primary.symbol.toUpperCase() ? primary.pool : null);
@@ -79,9 +80,9 @@ export function compileDcaLeg(
     const isFilledExpr =
       tr.triggerDropPct >= 0 ? "1" : `if(shockPct <= ${tr.triggerDropPct}, 1, 0)`;
 
-    filledUsdTerms.push(`(${budgetVar} * ${wFrac} * ${isFilledExpr})`);
+    filledUsdTerms.push(`(${valBudgetVar} * ${wFrac} * ${isFilledExpr})`);
     filledTokTerms.push(
-      `safeDiv(${budgetVar} * ${wFrac} * ${isFilledExpr}, max(${assetPriceExpr} * ${entryRatio}, 0.000001))`,
+      `safeDiv(${valBudgetVar} * ${wFrac} * ${isFilledExpr}, max(${assetPriceExpr} * ${entryRatio}, 0.000001))`,
     );
     fullTokTerms.push(
       `safeDiv(${budgetVar} * ${wFrac}, max(${assetPriceExpr} * ${entryRatio}, 0.000001))`,
@@ -97,7 +98,7 @@ export function compileDcaLeg(
 
   computed.push(
     { key: `${p}_filledUsd`, formula: filledUsdTerms.join(" + ") },
-    { key: `${p}_cashUsd`, formula: `max(${budgetVar} - ${p}_filledUsd, 0)` },
+    { key: `${p}_cashUsd`, formula: `max(${valBudgetVar} - ${p}_filledUsd, 0)` },
     { key: `${p}_tokens`, formula: filledTokTerms.join(" + ") },
     {
       key: `${p}_avgEntry`,
@@ -194,7 +195,7 @@ export function compileDcaLeg(
       label: isImmediate ? trancheInputSym : isVi ? `Mua ${leg.asset}` : `Buy ${leg.asset}`,
       ...(!isImmediate ? { conditionLabel: `${leg.asset} ${tr.triggerDropPct}%` } : {}),
       amountFormula: `${budgetVar} * ${wFrac}`,
-      sharePctFormula: `pct(${budgetVar} * ${wFrac}, max(${ctx.totalEquityExpr}, 1))`,
+      sharePctFormula: `pct(${budgetVar} * ${wFrac}, max(${ctx.totalEquityExpr}, 0.0001))`,
     });
   }
 

@@ -158,6 +158,7 @@ export function compileStrategyIR(
   );
 
   const compiledById = new Map<string, CompiledLegFragment>();
+  const legRetainedBudgetVarById = new Map<string, string>();
   const fragments: CompiledLegFragment[] = [];
 
   for (const leg of sortedLegs) {
@@ -170,6 +171,18 @@ export function compileStrategyIR(
       legComputedPrefix.push({ key: budKey, formula: `${parentCap} * ${shareFrac}` });
       legBudgetVarById.set(leg.id, budKey);
     }
+    if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger") {
+      const grossBudget = legBudgetVarById.get(leg.id) ?? "capitalUsd";
+      const dsShare = downstreamShareByLegId.get(leg.id) ?? 0;
+      if (dsShare > 0) {
+        const retFrac = Number(Math.max(0, (100 - dsShare) / 100).toFixed(4));
+        const retKey = `ret_${leg.id}`;
+        legComputedPrefix.push({ key: retKey, formula: retFrac <= 0.0001 ? "0" : `${grossBudget} * ${retFrac}` });
+        legRetainedBudgetVarById.set(leg.id, retKey);
+      } else {
+        legRetainedBudgetVarById.set(leg.id, grossBudget);
+      }
+    }
 
     const legCtx: LegCompileContext = {
       ir,
@@ -180,6 +193,7 @@ export function compileStrategyIR(
       totalEquityExpr: "capitalUsd",
       compiledById,
       legBudgetVarById,
+      legRetainedBudgetVarById,
       hasWalletFanOut,
       repayTriggerByBorrowId,
       downstreamFundedByLegId,
@@ -248,7 +262,7 @@ export function compileStrategyIR(
     { key: "totalDebtUsd", formula: debtVars.length > 0 ? debtVars.join(" + ") : "0" },
     { key: "netEquityUsd", formula: "totalAssetsUsd - totalDebtUsd" },
     { key: "netPnlUsd", formula: "netEquityUsd - capitalUsd" },
-    { key: "netRoiPct", formula: "pct(netPnlUsd, max(capitalUsd, 1))" },
+    { key: "netRoiPct", formula: "pct(netPnlUsd, max(capitalUsd, 0.0001))" },
     { key: "hodlPnlUsd", formula: "capitalUsd * (shockRatio - 1)" },
   );
 

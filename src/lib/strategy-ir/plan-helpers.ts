@@ -13,7 +13,7 @@ export function buildLegTopologyMaps(sortedLegs: StrategyLeg[]): {
   downstreamShareByLegId: Map<string, number>;
   repayTriggerByBorrowId: Map<
     string,
-    { triggerLegId: string; reserveLegId: string; triggerVar: string; priorRepayVars: string[] }
+    { triggerLegId: string; reserveLegId: string; triggerVar: string; direction: "drop" | "rise"; priorRepayVars: string[] }
   >;
 } {
   const downstreamFundedByLegId = new Map<string, string[]>();
@@ -32,7 +32,7 @@ export function buildLegTopologyMaps(sortedLegs: StrategyLeg[]): {
 
   const repayTriggerByBorrowId = new Map<
     string,
-    { triggerLegId: string; reserveLegId: string; triggerVar: string; priorRepayVars: string[] }
+    { triggerLegId: string; reserveLegId: string; triggerVar: string; direction: "drop" | "rise"; priorRepayVars: string[] }
   >();
   const singleTrigger = sortedLegs.filter((l) => l.kind === "conditional-trigger").length === 1;
   const triggerByTargetBorrow = new Map<string, ConditionalTriggerLeg>();
@@ -51,6 +51,7 @@ export function buildLegTopologyMaps(sortedLegs: StrategyLeg[]): {
       triggerLegId: trig.id,
       reserveLegId: trig.sourceLegId,
       triggerVar: singleTrigger ? "triggerPct" : `${trig.id}_trigPct`,
+      direction: trig.direction,
       priorRepayVars: prior,
     });
     usedRepayVarsByReserve.set(trig.sourceLegId, [...prior, `${leg.id}_repayUsed`]);
@@ -259,8 +260,18 @@ export function buildStrategySourceSnapshot(params: {
   const req = extractRequiredAssets(ir);
   const wanted = new Set<string>([
     primary.symbol.toUpperCase(),
+    ir.capital.symbol.toUpperCase(),
     ...req.poolSymbols.map((s) => s.toUpperCase()),
   ]);
+  for (const leg of ir.legs) {
+    if (leg.kind === "spot" || leg.kind === "supply" || leg.kind === "dca") wanted.add(leg.asset.toUpperCase());
+    else if (leg.kind === "stake") wanted.add(leg.outputAsset.toUpperCase());
+    else if (leg.kind === "borrow") wanted.add(leg.borrowAsset.toUpperCase());
+    else if (leg.kind === "clmm-lp") {
+      wanted.add(leg.baseAsset.toUpperCase());
+      wanted.add(leg.quoteAsset.toUpperCase());
+    }
+  }
 
   const compactPools: SolanaPool[] = [];
   const seenAddr = new Set<string>();
