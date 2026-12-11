@@ -1365,7 +1365,9 @@ export function buildExecutionFlowFromGenUi(params: {
               : actionKind === "kamino-repay"
                 ? `Trả nợ ${inSym} trên Kamino Lend`
                 : actionKind === "lp-withdraw"
-                  ? `Rút vị thế ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
+                  ? rawStep.protocol === "kamino"
+                    ? `Rút ${inSym} đang gửi trên Kamino Lend`
+                    : `Rút vị thế ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"}`
                   : actionKind === "unstake"
                     ? `Unstake ${inSym} → ${outSym}`
                     : actionKind === "lp-deposit"
@@ -1381,7 +1383,9 @@ export function buildExecutionFlowFromGenUi(params: {
               : actionKind === "kamino-repay"
                 ? `Repay ${inSym} debt on Kamino Lend`
                 : actionKind === "lp-withdraw"
-                  ? `Withdraw ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} position`
+                  ? rawStep.protocol === "kamino"
+                    ? `Withdraw supplied ${inSym} from Kamino Lend`
+                    : `Withdraw ${lpBaseSym}/${secondaryInputSymbol ?? "USDC"} position`
                   : actionKind === "unstake"
                     ? `Unstake ${inSym} → ${outSym}`
                     : actionKind === "lp-deposit"

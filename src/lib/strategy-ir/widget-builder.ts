@@ -9,12 +9,12 @@ import type { CompiledLegFragment, PrimaryAssetBinding } from "./types";
 export function buildDefaultTitle(
   ir: StrategyIR,
   primarySym: string,
+  targetLocale?: "vi" | "en",
 ): { title: string; badge: string; edgeLabel: string } {
-  const isVi = ir.locale === "vi";
-  if (ir.title?.trim()) {
-    const t = ir.title.trim();
-    return { title: t.slice(0, 72), badge: t.slice(0, 56), edgeLabel: t.slice(0, 32) };
-  }
+  const effectiveLocale = targetLocale ?? ir.locale;
+  const isVi = effectiveLocale === "vi";
+  // Always compile title deterministically from typed IR in `effectiveLocale`
+  // (never echo raw LLM `ir.title` which may embed stale capital like "$20k" or mix languages).
   if (ir.mode === "token-audit") {
     return {
       title: isVi ? `Đánh giá ${primarySym}` : `${primarySym} Check`,
@@ -24,18 +24,18 @@ export function buildDefaultTitle(
   }
   if (ir.wantsBacktest90d) {
     return {
-      title: isVi ? `Backtest 90d · ${primarySym}` : `90d Backtest · ${primarySym}`,
+      title: isVi ? `Backtest 90 ngày · ${primarySym}` : `90d Backtest · ${primarySym}`,
       badge: isVi ? `Backtest 90 ngày · ${primarySym}` : `90d Backtest · ${primarySym}`,
-      edgeLabel: "Backtest 90d",
+      edgeLabel: isVi ? "Backtest 90 ngày" : "90d Backtest",
     };
   }
   const loopLeg = ir.legs.find((l) => l.kind === "borrow" && (l.loopIterations ?? 1) >= 2);
   if (loopLeg && loopLeg.kind === "borrow") {
     const n = loopLeg.loopIterations ?? 3;
     return {
-      title: isVi ? `Loop ×${n} ${primarySym} (${ir.horizonDays}d)` : `${primarySym} Loop ×${n} (${ir.horizonDays}d)`,
+      title: isVi ? `Lặp ×${n} ${primarySym} (${ir.horizonDays} ngày)` : `${primarySym} Loop ×${n} (${ir.horizonDays}d)`,
       badge: isVi ? `Chiến lược Lặp ×${n} · ${primarySym}` : `Recursive Loop ×${n} · ${primarySym}`,
-      edgeLabel: `Loop ×${n}`,
+      edgeLabel: isVi ? `Lặp ×${n}` : `Loop ×${n}`,
     };
   }
   if (ir.legs.length === 1 && ir.legs[0].kind === "dca") {
@@ -78,16 +78,18 @@ export function buildDefaultTitle(
 
 export function buildStrategyWidgets(params: {
   ir: StrategyIR;
+  targetLocale?: "vi" | "en";
   primary: PrimaryAssetBinding;
   evidence: GatheredEvidence;
   sortedLegs: StrategyLeg[];
   fragments: CompiledLegFragment[];
   mergedInputs: GenUiInputSpec[];
+  economicAlerts?: Extract<GenUiWidgetSpec, { type: "alert" }>[];
   shockMin: number;
   shockMax: number;
 }): GenUiWidgetSpec[] {
-  const { ir, primary, evidence, sortedLegs, fragments, mergedInputs, shockMin, shockMax } = params;
-  const isVi = ir.locale === "vi";
+  const { ir, targetLocale, primary, evidence, sortedLegs, fragments, mergedInputs, economicAlerts = [], shockMin, shockMax } = params;
+  const isVi = (targetLocale ?? ir.locale) === "vi";
   const widgets: GenUiWidgetSpec[] = [];
 
   if (ir.mode === "token-audit" && (evidence.risk || evidence.jupiter)) {
@@ -172,12 +174,16 @@ export function buildStrategyWidgets(params: {
     });
   }
 
+  for (const al of economicAlerts) {
+    if (widgets.length < 9) widgets.push(al);
+  }
+
   for (const frag of fragments) {
     for (const al of frag.extraAlerts) {
-      if (widgets.length < 10) widgets.push(al);
+      if (widgets.length < 9) widgets.push(al);
     }
     for (const gg of frag.extraGauges) {
-      if (widgets.length < 10) widgets.push(gg);
+      if (widgets.length < 9) widgets.push(gg);
     }
   }
 

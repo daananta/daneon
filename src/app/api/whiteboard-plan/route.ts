@@ -212,7 +212,7 @@ const ExecutionFlowConfigSchema = z.object({
   baseMint: z.string().max(64),
   poolAddress: z.string().max(64),
   steps: z.array(ExecutionStepSpecSchema).max(20),
-  edges: z.array(GenUiExecutionEdgeSpecSchema).max(24).optional(),
+  edges: z.array(GenUiExecutionEdgeSpecSchema).max(32).optional(),
 });
 
 const NodeParamsSchema = z.object({

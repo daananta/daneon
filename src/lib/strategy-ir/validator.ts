@@ -14,6 +14,7 @@ import {
 } from "./schema";
 
 export {
+  canonicalOnChainAsset,
   extractRequiredAssets,
   getLegPrimaryAsset,
   GOLD_RWA_SYMBOLS,
@@ -22,6 +23,8 @@ export {
   isStableAsset,
   LST_TO_UNDERLYING_MAP,
   normalizeAssetSymbol,
+  resolveWalletAsset,
+  sameOnChainAsset,
   sanitizeLegId,
   STABLE_ASSET_SYMBOLS,
   type RequiredAssetsSummary,

@@ -1,17 +1,23 @@
-import type { GenUiAppSpec } from "@/lib/genui-engine";
+import type { GenUiAppSpec, GenUiExecutionEdgeSpec, GenUiExecutionStepSpec } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
-import type { MultiPoolScanEvidence } from "@/lib/genui/types";
+import type { GatheredEvidence, MultiPoolScanEvidence } from "@/lib/genui/types";
+import { resolveWalletAsset, sameOnChainAsset } from "../assets";
 import { attachAstPhysicsAudit } from "../ast-guard";
+import { finalizeExecutionStepsAndEdges } from "../computed-compactor";
 import { clampNum, resolveAssetPriceUsd, resolveKnownMint } from "../formula-helpers";
+import { lowerExecutionPlan } from "../lowering";
+import { buildStrategySourceSnapshot } from "../plan-helpers";
 import { isStableAsset } from "../validator";
 import type { StrategyIR } from "../schema";
-import type { CompileStrategyResult, PrimaryAssetBinding } from "../types";
+import type { CompileStrategyResult, PrimaryAssetBinding, StepIOContract } from "../types";
 
 export interface LossBudgetCompileInput {
   ir: StrategyIR;
   scan: MultiPoolScanEvidence;
   primary: PrimaryAssetBinding;
+  evidence: GatheredEvidence;
+  targetLocale?: "vi" | "en";
 }
 
 function v3CrashLossRate(r: number, crashRatio: number): number {
@@ -39,8 +45,9 @@ function v3ReturnExpr(r: number): string {
  * Guarantees: exact 100% capital conservation (`sum === capitalUsd`) & `|crashLossUsd| <= maxLossBudgetUsd`.
  */
 export function compileLossBudgetStrategy(input: LossBudgetCompileInput): CompileStrategyResult {
-  const { ir, scan, primary } = input;
-  const isVi = ir.locale === "vi";
+  const { ir, scan, primary, evidence, targetLocale } = input;
+  const effectiveLocale = targetLocale ?? ir.locale;
+  const isVi = effectiveLocale === "vi";
   const primaryCrypto = scan.primaryCrypto;
   const gold = scan.goldRwa;
 
@@ -101,6 +108,74 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
   const shockRows = Array.from(new Set([crashShock, -30, -15, 0, 25])).sort((a, b) => a - b);
   const goldMint = gold?.pool.baseMint ?? resolveKnownMint(goldSym);
   const usdcMint = resolveKnownMint("USDC");
+  const quoteMint = resolveKnownMint(quoteSym);
+  const walletAsset = resolveWalletAsset(ir);
+  const fundedInPrimary = sameOnChainAsset(walletAsset, primarySym);
+  const prepInSym = fundedInPrimary ? primarySym : quoteSym;
+  const prepOutSym = fundedInPrimary ? quoteSym : primarySym;
+  const prepInMint = fundedInPrimary ? primary.mint : quoteMint;
+  const prepOutMint = fundedInPrimary ? quoteMint : primary.mint;
+  const prepAmtFormula = fundedInPrimary ? "balLpQuoteEntryUsd" : "balLpBaseEntryUsd";
+  const directSym = fundedInPrimary ? primarySym : quoteSym;
+  const directAmtFormula = fundedInPrimary ? "balLpBaseEntryUsd" : "balLpQuoteEntryUsd";
+  const goldInMint = resolveKnownMint(walletAsset);
+  const rawSteps: GenUiExecutionStepSpec[] = [
+    {
+      id: "step_prep_lp", protocol: "jupiter", action: "swap",
+      title: isVi ? `Đổi ${prepInSym} → ${prepOutSym} chuẩn bị LP` : `Swap ${prepInSym} → ${prepOutSym} for LP`,
+      subtitle: isVi ? "Tỷ trọng chuẩn V3 khung ±22%" : "Exact V3 pair weight for ±22% range",
+      inputSymbol: prepInSym, outputSymbol: prepOutSym, amountFormula: prepAmtFormula,
+      feedsLpStepId: "step_lp_bal", fundingSource: "lp-prep",
+      ...(prepInMint ? { inputMint: prepInMint } : {}), ...(prepOutMint ? { outputMint: prepOutMint } : {}),
+      deepLinkUrl: "https://jup.ag/",
+    },
+    {
+      id: "step_lp_bal", protocol: lpProtocol, action: "lp",
+      title: isVi ? `Nạp LP ${primarySym}/${quoteSym} ±22% (${lpDexLabel})` : `Provide ${primarySym}/${quoteSym} ±22% LP (${lpDexLabel})`,
+      subtitle: isVi ? "Nhánh sinh phí chính của phương án Cân bằng" : "Core fee leg of Balanced option",
+      inputSymbol: primarySym, outputSymbol: `${primarySym}/${quoteSym}`, secondaryInputSymbol: quoteSym,
+      ...(quoteMint ? { secondaryInputMint: quoteMint } : {}),
+      amountFormula: "balLpCapitalUsd", rangeLowFormula: "22", rangeHighFormula: "22",
+      fundingSource: "wallet", dependsOnStepId: "step_prep_lp", dependsOnStepIds: ["step_prep_lp"],
+      ...(primary.mint ? { inputMint: primary.mint, outputMint: primary.mint } : {}),
+      ...(primaryCrypto.pool.address ? { poolAddress: primaryCrypto.pool.address } : {}),
+      deepLinkUrl: "https://www.orca.so/pools",
+    },
+    {
+      id: "step_gold_shield", protocol: "jupiter", action: "swap",
+      title: isVi ? `Mua vàng ${goldSym} phòng vệ` : `Buy ${goldSym} Gold Shield`,
+      subtitle: isVi ? "Giảm biến động danh mục khi thị trường sập" : "Low-beta gold hedge during drawdowns",
+      inputSymbol: walletAsset, outputSymbol: goldSym, amountFormula: "balGoldCapitalUsd", fundingSource: "wallet",
+      ...(goldInMint ? { inputMint: goldInMint } : {}), ...(goldMint ? { outputMint: goldMint } : {}),
+      ...(gold?.pool.address ? { poolAddress: gold.pool.address } : {}),
+      deepLinkUrl: "https://jup.ag/",
+    },
+    {
+      id: "step_usdc_reserve", protocol: "reserve", action: "hold",
+      title: isVi ? "Giữ dự phòng USDC" : "Hold USDC Reserve",
+      subtitle: isVi ? "Bộ đệm thanh khoản giữ lỗ dưới ngân sách" : "Liquidity buffer keeping loss within cap",
+      inputSymbol: "USDC", outputSymbol: "USDC", amountFormula: "balUsdcCapitalUsd", fundingSource: "wallet",
+      ...(usdcMint ? { inputMint: usdcMint, outputMint: usdcMint } : {}), deepLinkUrl: "https://solscan.io/",
+    },
+  ];
+  const rawEdges: GenUiExecutionEdgeSpec[] = [
+    { id: "e_w_prep", from: WALLET_ROOT_NODE_ID, to: "step_prep_lp", kind: "split", label: prepInSym, amountFormula: prepAmtFormula, sharePctFormula: `pct(${prepAmtFormula}, max(capitalUsd, 1))` },
+    { id: "e_prep_lp", from: "step_prep_lp", to: "step_lp_bal", kind: "merge", label: prepOutSym, amountFormula: prepAmtFormula },
+    { id: "e_w_lp_q", from: WALLET_ROOT_NODE_ID, to: "step_lp_bal", kind: "merge", label: directSym, amountFormula: directAmtFormula, sharePctFormula: `pct(${directAmtFormula}, max(capitalUsd, 1))` },
+    { id: "e_w_gold", from: WALLET_ROOT_NODE_ID, to: "step_gold_shield", kind: "split", label: walletAsset, amountFormula: "balGoldCapitalUsd", sharePctFormula: "balGoldWeightPct" },
+    { id: "e_w_usdc", from: WALLET_ROOT_NODE_ID, to: "step_usdc_reserve", kind: "split", label: walletAsset, amountFormula: "balUsdcCapitalUsd", sharePctFormula: "balUsdcWeightPct" },
+  ];
+  const rawContracts: Record<string, StepIOContract> = {
+    step_prep_lp: { requiredAsset: prepInSym, requiredCustody: "wallet", producedAsset: prepOutSym, producedCustody: "wallet", legId: "bal_lp", budgetFormula: "balLpCapitalUsd" },
+    step_lp_bal: { requiredAsset: directSym, secondaryRequiredAsset: prepOutSym, requiredCustody: "wallet", producedAsset: `${primarySym}/${quoteSym}`, producedCustody: "lp", custodyDex: lpProtocol, legId: "bal_lp", budgetFormula: "balLpCapitalUsd" },
+    step_gold_shield: { requiredAsset: walletAsset, requiredCustody: "wallet", producedAsset: goldSym, producedCustody: "wallet", legId: "bal_gold", budgetFormula: "balGoldCapitalUsd" },
+    step_usdc_reserve: { requiredAsset: "USDC", requiredCustody: "wallet", producedAsset: "USDC", producedCustody: "wallet", legId: "bal_usdc", budgetFormula: "balUsdcCapitalUsd" },
+  };
+  const lowered = lowerExecutionPlan({
+    ir, isVi, steps: rawSteps, edges: rawEdges, contracts: rawContracts,
+    totalEquityExpr: "capitalUsd", hasWalletFanOut: true,
+  });
+  const { executionSteps, executionEdges } = finalizeExecutionStepsAndEdges(lowered.steps, lowered.edges, 16, 32);
 
   const makeCard = (
     id: string,
@@ -201,49 +276,14 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
         ],
       },
     ],
-    executionSteps: [
-      {
-        id: "step_prep_lp", protocol: "jupiter", action: "swap",
-        title: isVi ? `Đổi USDC → ${primarySym} chuẩn bị LP` : `Swap USDC → ${primarySym} for LP`,
-        subtitle: isVi ? "Tỷ trọng chuẩn V3 khung ±22%" : "Exact V3 base weight for ±22% range",
-        inputSymbol: "USDC", outputSymbol: primarySym, amountFormula: "balLpBaseEntryUsd",
-        feedsLpStepId: "step_lp_bal", fundingSource: "lp-prep",
-        ...(primary.mint ? { outputMint: primary.mint } : {}), deepLinkUrl: "https://jup.ag/",
-      },
-      {
-        id: "step_lp_bal", protocol: lpProtocol, action: "lp",
-        title: isVi ? `Nạp LP ${primarySym}/${quoteSym} ±22% (${lpDexLabel})` : `Provide ${primarySym}/${quoteSym} ±22% LP (${lpDexLabel})`,
-        subtitle: isVi ? "Nhánh sinh phí chính của phương án Cân bằng" : "Core fee leg of Balanced option",
-        inputSymbol: primarySym, outputSymbol: `${primarySym}/${quoteSym}`, secondaryInputSymbol: quoteSym,
-        amountFormula: "balLpCapitalUsd", rangeLowFormula: "22", rangeHighFormula: "22",
-        fundingSource: "wallet", dependsOnStepId: "step_prep_lp", dependsOnStepIds: ["step_prep_lp"],
-        ...(primary.mint ? { inputMint: primary.mint, outputMint: primary.mint } : {}),
-        ...(primaryCrypto.pool.address ? { poolAddress: primaryCrypto.pool.address } : {}),
-        deepLinkUrl: "https://www.orca.so/pools",
-      },
-      {
-        id: "step_gold_shield", protocol: "jupiter", action: "swap",
-        title: isVi ? `Mua vàng ${goldSym} phòng vệ` : `Buy ${goldSym} Gold Shield`,
-        subtitle: isVi ? "Giảm biến động danh mục khi thị trường sập" : "Low-beta gold hedge during drawdowns",
-        inputSymbol: "USDC", outputSymbol: goldSym, amountFormula: "balGoldCapitalUsd", fundingSource: "wallet",
-        ...(goldMint ? { outputMint: goldMint } : {}), ...(gold?.pool.address ? { poolAddress: gold.pool.address } : {}),
-        deepLinkUrl: "https://jup.ag/",
-      },
-      {
-        id: "step_usdc_reserve", protocol: "reserve", action: "hold",
-        title: isVi ? "Giữ dự phòng USDC" : "Hold USDC Reserve",
-        subtitle: isVi ? "Bộ đệm thanh khoản giữ lỗ dưới ngân sách" : "Liquidity buffer keeping loss within cap",
-        inputSymbol: "USDC", outputSymbol: "USDC", amountFormula: "balUsdcCapitalUsd", fundingSource: "wallet",
-        ...(usdcMint ? { inputMint: usdcMint, outputMint: usdcMint } : {}), deepLinkUrl: "https://solscan.io/",
-      },
-    ],
-    executionEdges: [
-      { id: "e_w_prep", from: WALLET_ROOT_NODE_ID, to: "step_prep_lp", kind: "split", label: primarySym, amountFormula: "balLpBaseEntryUsd" },
-      { id: "e_prep_lp", from: "step_prep_lp", to: "step_lp_bal", kind: "merge", label: primarySym, amountFormula: "balLpBaseEntryUsd" },
-      { id: "e_w_lp_q", from: WALLET_ROOT_NODE_ID, to: "step_lp_bal", kind: "merge", label: quoteSym, amountFormula: "balLpQuoteEntryUsd" },
-      { id: "e_w_gold", from: WALLET_ROOT_NODE_ID, to: "step_gold_shield", kind: "split", label: goldSym, amountFormula: "balGoldCapitalUsd", sharePctFormula: "balGoldWeightPct" },
-      { id: "e_w_usdc", from: WALLET_ROOT_NODE_ID, to: "step_usdc_reserve", kind: "split", label: "USDC", amountFormula: "balUsdcCapitalUsd", sharePctFormula: "balUsdcWeightPct" },
-    ],
+    executionSteps,
+    executionEdges,
+    strategySource: buildStrategySourceSnapshot({
+      ir,
+      compiledLocale: effectiveLocale,
+      evidence: { ...evidence, multiPoolScan: scan },
+      primary,
+    }),
   };
 
   const spec = attachAstPhysicsAudit(rawSpec, primary.pool);

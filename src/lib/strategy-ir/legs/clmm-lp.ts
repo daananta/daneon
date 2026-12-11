@@ -5,6 +5,7 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
+import { resolveWalletAsset, sameOnChainAsset } from "../assets";
 import {
   assetShockMultiplierFormula,
   buildClmmComputedVars,
@@ -12,7 +13,6 @@ import {
   mapDexProtocol,
   resolveAssetPriceExpr,
   resolveKnownMint,
-  underlyingOf,
 } from "../formula-helpers";
 import type { ClmmLpLeg } from "../schema";
 import type { CompiledLegFragment, LegCompileContext } from "../types";
@@ -176,12 +176,11 @@ export function compileClmmLpLeg(
 
   const baseMint = lpPool?.baseMint ?? resolveKnownMint(leg.baseAsset);
   const quoteMint = resolveKnownMint(leg.quoteAsset);
-  const fundedInBase =
-    (leg.funding.source === "wallet" &&
-      ir.capital.denomination === "token" &&
-      underlyingOf(ir.capital.symbol) === underlyingOf(leg.baseAsset)) ||
-    (parentFrag?.outputSymbol !== undefined &&
-      underlyingOf(parentFrag.outputSymbol) === underlyingOf(leg.baseAsset));
+  const upstreamAsset =
+    leg.funding.source === "wallet"
+      ? resolveWalletAsset(ir)
+      : (parentFrag?.producedAsset ?? parentFrag?.outputSymbol ?? leg.quoteAsset);
+  const fundedInBase = sameOnChainAsset(upstreamAsset, leg.baseAsset);
   const prepInSym = fundedInBase ? leg.baseAsset : leg.quoteAsset;
   const prepOutSym = fundedInBase ? leg.quoteAsset : leg.baseAsset;
   const prepInMint = fundedInBase ? baseMint : quoteMint;
@@ -284,6 +283,29 @@ export function compileClmmLpLeg(
     entryStepId: prepStepId,
     outputStepId: lpStepId,
     outputSymbol: `${leg.baseAsset}/${leg.quoteAsset}`,
+    producedAsset: `${leg.baseAsset}/${leg.quoteAsset}`,
+    producedCustody: "lp",
+    custodyDex: leg.dex,
+    stepContracts: {
+      [prepStepId]: {
+        requiredAsset: prepInSym,
+        requiredCustody: "wallet",
+        producedAsset: prepOutSym,
+        producedCustody: "wallet",
+        legId: leg.id,
+        budgetFormula: budgetVar,
+      },
+      [lpStepId]: {
+        requiredAsset: directSym,
+        secondaryRequiredAsset: prepOutSym,
+        requiredCustody: "wallet",
+        producedAsset: `${leg.baseAsset}/${leg.quoteAsset}`,
+        producedCustody: "lp",
+        custodyDex: leg.dex,
+        legId: leg.id,
+        budgetFormula: budgetVar,
+      },
+    },
     inputs,
     computed,
     executionSteps,

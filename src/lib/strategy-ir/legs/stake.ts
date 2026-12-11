@@ -5,6 +5,7 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
+import { resolveWalletAsset } from "../assets";
 import {
   assetShockMultiplierFormula,
   clampNum,
@@ -107,7 +108,7 @@ export function compileStakeLeg(
       from: WALLET_ROOT_NODE_ID,
       to: entryStepId,
       kind: "split",
-      label: leg.inputAsset,
+      label: resolveWalletAsset(ir),
       amountFormula: budgetVar,
       sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 1))`,
     });
@@ -117,7 +118,7 @@ export function compileStakeLeg(
       from: parentStepId,
       to: entryStepId,
       kind: "handoff",
-      label: parentFrag?.outputSymbol ?? "SOL",
+      label: parentFrag?.producedAsset ?? parentFrag?.outputSymbol ?? leg.inputAsset,
       amountFormula: budgetVar,
     });
   }
@@ -133,6 +134,18 @@ export function compileStakeLeg(
     entryStepId,
     outputStepId: entryStepId,
     outputSymbol: leg.outputAsset,
+    producedAsset: leg.outputAsset,
+    producedCustody: "wallet",
+    stepContracts: {
+      [entryStepId]: {
+        requiredAsset: leg.inputAsset,
+        requiredCustody: "wallet",
+        producedAsset: leg.outputAsset,
+        producedCustody: "wallet",
+        legId: leg.id,
+        budgetFormula: budgetVar,
+      },
+    },
     inputs,
     computed,
     executionSteps,

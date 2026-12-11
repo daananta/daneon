@@ -42,6 +42,31 @@ export function isGoldRwaAsset(symbol: string): boolean {
   return GOLD_RWA_SYMBOLS.has(symbol.trim().toUpperCase());
 }
 
+/**
+ * Canonical on-chain SPL asset symbol preserving distinct liquid staking tokens
+ * (`jitoSOL`, `mSOL`, `bSOL` stay distinct from native `SOL`), while unifying
+ * `USD` -> `USDC` and `WSOL` -> `SOL` (0 Regex).
+ */
+export function canonicalOnChainAsset(symbol: string): string {
+  const norm = normalizeAssetSymbol(symbol);
+  const upper = norm.toUpperCase();
+  if (upper === "USD") return "USDC";
+  if (upper === "WSOL") return "SOL";
+  return norm;
+}
+
+export function sameOnChainAsset(a: string, b: string): boolean {
+  return canonicalOnChainAsset(a).toUpperCase() === canonicalOnChainAsset(b).toUpperCase();
+}
+
+export function resolveWalletAsset(ir: StrategyIR): string {
+  const norm = canonicalOnChainAsset(ir.capital.symbol);
+  if (ir.capital.denomination === "usd") {
+    return isStableAsset(norm) ? norm : "USDC";
+  }
+  return norm;
+}
+
 export function isValidIdentifierChar(code: number, isFirst: boolean): boolean {
   const isLower = code >= 97 && code <= 122;
   const isUpper = code >= 65 && code <= 90;

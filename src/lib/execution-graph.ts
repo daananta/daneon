@@ -382,7 +382,7 @@ export function detectFlowTopology(
   const dagInSources = new Map<string, Set<string>>();
   const dagOutTargets = new Map<string, Set<string>>();
   for (const e of activeEdges) {
-    if (e.kind === "loop-back" || e.kind === "conditional") continue;
+    if (e.kind === "loop-back" || e.kind === "repay-target" || e.kind === "conditional") continue;
     if (e.from === e.to) continue;
     let inSet = dagInSources.get(e.to);
     if (!inSet) {
@@ -452,7 +452,7 @@ export function computeSafeExecutionOrder(
   const brokenCycleEdges: string[] = [];
   const candidateEdges: ExecutionGraphEdge[] = [];
   for (const edge of graph.edges) {
-    if (edge.kind === "loop-back") continue;
+    if (edge.kind === "loop-back" || edge.kind === "repay-target") continue;
     if (!indexById.has(edge.from) || !indexById.has(edge.to)) continue;
     if (edge.from === edge.to) {
       brokenCycleEdges.push(edge.id);
@@ -638,7 +638,7 @@ export function buildExecutionFlowGraph(
     const key = `${edge.from}=>${edge.to}::${edge.kind}`;
     if (edgeKeys.has(key)) return;
     edgeKeys.add(key);
-    if (edge.kind !== "loop-back") {
+    if (edge.kind !== "loop-back" && edge.kind !== "repay-target") {
       pairConnected.add(`${edge.from}=>${edge.to}`);
     }
     edges.push(edge);
@@ -658,7 +658,7 @@ export function buildExecutionFlowGraph(
     const toOk = capitalById.has(raw.to);
     if (!fromOk || !toOk) continue;
     if (raw.from === raw.to && raw.kind !== "loop-back") continue;
-    if (raw.kind !== "conditional" && raw.kind !== "loop-back") {
+    if (raw.kind !== "conditional" && raw.kind !== "loop-back" && raw.kind !== "repay-target") {
       if (raw.amountUsd !== undefined && raw.amountUsd < 0.01) continue;
       if (
         raw.amountUsd === undefined &&
@@ -1047,7 +1047,10 @@ export function buildExecutionFlowGraph(
 
   if (hasWalletRoot) {
     const walletOutgoing = edges.filter(
-      (e) => e.from === WALLET_ROOT_NODE_ID && e.kind !== "loop-back",
+      (e) =>
+        e.from === WALLET_ROOT_NODE_ID &&
+        e.kind !== "loop-back" &&
+        e.kind !== "repay-target",
     );
     const seenTargets = new Set<string>();
     let walletTotalUsd = 0;
@@ -1095,7 +1098,7 @@ export function buildExecutionFlowGraph(
 
   const incomingByStepId = new Map<string, ExecutionGraphEdge[]>();
   for (const e of edges) {
-    if (e.kind === "loop-back") continue;
+    if (e.kind === "loop-back" || e.kind === "repay-target") continue;
     let list = incomingByStepId.get(e.to);
     if (!list) {
       list = [];

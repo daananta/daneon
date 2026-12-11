@@ -5,15 +5,18 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
+import { resolveWalletAsset } from "../assets";
 import {
+  assetShockMultiplierFormula,
   clampNum,
   collectRepayTermsForSource,
   findLoopingBorrowForCollateral,
   mapLendingProtocol,
   resolveKnownMint,
 } from "../formula-helpers";
+import { splitLpPairAssets } from "../lowering-steps";
 import type { ConditionalTriggerLeg, ReserveLeg } from "../schema";
-import type { CompiledLegFragment, LegCompileContext } from "../types";
+import type { CompiledLegFragment, LegCompileContext, StepIOContract } from "../types";
 
 export function compileReserveLeg(
   leg: ReserveLeg,
@@ -77,7 +80,7 @@ export function compileReserveLeg(
       from: WALLET_ROOT_NODE_ID,
       to: entryStepId,
       kind: "split",
-      label: leg.asset,
+      label: resolveWalletAsset(ir),
       amountFormula: budgetVar,
       sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 1))`,
     });
@@ -87,7 +90,7 @@ export function compileReserveLeg(
       from: parentStepId,
       to: entryStepId,
       kind: "handoff",
-      label: parentFrag?.outputSymbol ?? leg.asset,
+      label: parentFrag?.producedAsset ?? parentFrag?.outputSymbol ?? leg.asset,
       amountFormula: budgetVar,
     });
   }
@@ -100,6 +103,11 @@ export function compileReserveLeg(
     entryStepId,
     outputStepId: entryStepId,
     outputSymbol: leg.asset,
+    producedAsset: leg.asset,
+    producedCustody: "wallet",
+    stepContracts: {
+      [entryStepId]: { requiredAsset: leg.asset, requiredCustody: "wallet", producedAsset: leg.asset, producedCustody: "wallet", legId: leg.id, budgetFormula: budgetVar },
+    },
     inputs: [],
     computed,
     executionSteps,
@@ -179,33 +187,45 @@ export function compileConditionalTriggerLeg(
   const executionSteps: GenUiExecutionStepSpec[] = [];
   const executionEdges: GenUiExecutionEdgeSpec[] = [];
   const extraAlerts: CompiledLegFragment["extraAlerts"] = [];
-
-  const deps: string[] = [];
-  if (srcStepId) deps.push(srcStepId);
-  if (tgtStepId && tgtStepId !== srcStepId) deps.push(tgtStepId);
+  const stepContracts: Record<string, StepIOContract> = {};
+  const srcUnderlying = srcFrag?.producedAsset ?? srcFrag?.outputSymbol ?? "USDC";
 
   if (leg.action === "repay") {
     const targetBorrow = ir.legs.find((l) => l.id === leg.targetLegId && l.kind === "borrow");
     const proto = mapLendingProtocol(targetBorrow?.kind === "borrow" ? targetBorrow.protocol : "kamino");
-    const repayAmtFormula = leg.targetLegId
-      ? `min(${srcBudget}, ${leg.targetLegId}_debtGross)`
-      : srcBudget;
+    const repayAsset = targetBorrow?.kind === "borrow" ? targetBorrow.borrowAsset : srcUnderlying;
+    const repayMint = resolveKnownMint(repayAsset);
+    const srcMult = assetShockMultiplierFormula(srcUnderlying, ctx.primary.symbol);
+    const grossAvail = srcMult === "1" ? srcBudget : `(${srcBudget} * ${srcMult})`;
+    const repayInfo = leg.targetLegId ? ctx.repayTriggerByBorrowId.get(leg.targetLegId) : undefined;
+    const availExpr =
+      repayInfo && repayInfo.priorRepayVars.length > 0
+        ? `max(${grossAvail} - (${repayInfo.priorRepayVars.join(" + ")}), 0)`
+        : grossAvail;
+    const repayAmtFormula = leg.targetLegId ? `min(${availExpr}, ${leg.targetLegId}_debtGross)` : availExpr;
+    stepContracts[stepId] = {
+      requiredAsset: repayAsset,
+      requiredCustody: "wallet",
+      producedAsset: repayAsset,
+      producedCustody: "wallet",
+      legId: leg.id,
+      budgetFormula: repayAmtFormula,
+    };
     executionSteps.push({
       id: stepId,
       protocol: proto.execProtocol,
       action: "repay",
-      title: isVi
-        ? `Trả nợ ${proto.label} khi ${signedLabel}`
-        : `Repay ${proto.label} Debt at ${signedLabel}`,
+      title: isVi ? `Trả nợ ${proto.label} khi ${signedLabel}` : `Repay ${proto.label} Debt at ${signedLabel}`,
       subtitle: isVi
-        ? `Kích hoạt khi ${signedLabel} — dùng ${srcFrag?.outputSymbol ?? "USDC"} hạ LTV`
-        : `Triggers at ${signedLabel} — deploy ${srcFrag?.outputSymbol ?? "USDC"} to lower LTV`,
-      inputSymbol: srcFrag?.outputSymbol ?? "USDC",
-      outputSymbol: srcFrag?.outputSymbol ?? "USDC",
+        ? `Kích hoạt khi ${signedLabel} — dùng ${repayAsset} hạ LTV`
+        : `Triggers at ${signedLabel} — deploy ${repayAsset} to lower LTV`,
+      inputSymbol: repayAsset,
+      outputSymbol: repayAsset,
       amountFormula: repayAmtFormula,
       conditionFormula: condFormula,
       fundingSource: "prior-step",
-      ...(deps.length > 0 ? { dependsOnStepId: deps[0], dependsOnStepIds: deps } : {}),
+      ...(srcStepId ? { dependsOnStepId: srcStepId, dependsOnStepIds: [srcStepId] } : {}),
+      ...(repayMint ? { inputMint: repayMint, outputMint: repayMint } : {}),
       deepLinkUrl: proto.deepLinkUrl,
     });
     if (srcStepId) {
@@ -214,19 +234,19 @@ export function compileConditionalTriggerLeg(
         from: srcStepId,
         to: stepId,
         kind: "conditional",
-        label: isVi ? "Trả nợ" : "Repay",
+        label: isVi ? `Trả nợ ${repayAsset}` : `Repay ${repayAsset}`,
         conditionLabel: signedLabel,
         amountFormula: repayAmtFormula,
       });
     }
     if (tgtStepId && tgtStepId !== srcStepId) {
       executionEdges.push({
-        id: `edge_cond_${tgtStepId}_${stepId}`,
-        from: tgtStepId,
-        to: stepId,
-        kind: "conditional",
-        label: isVi ? "Bảo vệ LTV" : "Guard LTV",
-        conditionLabel: signedLabel,
+        id: `edge_repay_target_${stepId}_${tgtStepId}`,
+        from: stepId,
+        to: tgtStepId,
+        kind: "repay-target",
+        label: isVi ? "Hạ LTV" : "Lower LTV",
+        amountFormula: repayAmtFormula,
       });
     }
     extraAlerts.push({
@@ -240,66 +260,50 @@ export function compileConditionalTriggerLeg(
     });
   } else if (leg.action === "take-profit" || leg.action === "stop-loss") {
     const isTp = leg.action === "take-profit";
-    const sellAsset = srcFrag?.outputSymbol ?? leg.watchAsset;
+    const rawSellAsset = srcFrag?.producedAsset ?? srcFrag?.outputSymbol ?? leg.watchAsset;
+    const sellAsset = srcFrag?.producedCustody === "lp" ? splitLpPairAssets(rawSellAsset).base : rawSellAsset;
     const sellMint = resolveKnownMint(sellAsset);
+    const usdcMint = resolveKnownMint("USDC");
     const amtExpr = `${srcBudget} * max(1 + (${trigExpr} / 100), 0.05)`;
+    stepContracts[stepId] = { requiredAsset: sellAsset, requiredCustody: "wallet", producedAsset: "USDC", producedCustody: "wallet", legId: leg.id, budgetFormula: amtExpr };
     executionSteps.push({
-      id: stepId,
-      protocol: "jupiter",
-      action: "swap",
+      id: stepId, protocol: "jupiter", action: "swap",
       title: isTp
-        ? isVi
-          ? `Chốt lời ${sellAsset} → USDC (${signedLabel})`
-          : `Take-Profit ${sellAsset} → USDC (${signedLabel})`
-        : isVi
-          ? `Cắt lỗ ${sellAsset} → USDC (${signedLabel})`
-          : `Stop-Loss ${sellAsset} → USDC (${signedLabel})`,
+        ? isVi ? `Chốt lời ${sellAsset} → USDC (${signedLabel})` : `Take-Profit ${sellAsset} → USDC (${signedLabel})`
+        : isVi ? `Cắt lỗ ${sellAsset} → USDC (${signedLabel})` : `Stop-Loss ${sellAsset} → USDC (${signedLabel})`,
       subtitle: isTp
-        ? isVi
-          ? `Tự động khóa lợi nhuận về USDC`
-          : `Automatically lock in profits to USDC`
-        : isVi
-          ? `Tự động thoát về USDC giới hạn rủi ro`
-          : `Automatically exit to USDC to cap loss`,
-      inputSymbol: sellAsset,
-      outputSymbol: "USDC",
-      amountFormula: amtExpr,
-      conditionFormula: condFormula,
+        ? isVi ? "Tự động khóa lợi nhuận về USDC" : "Automatically lock in profits to USDC"
+        : isVi ? "Tự động thoát về USDC giới hạn rủi ro" : "Automatically exit to USDC to cap loss",
+      inputSymbol: sellAsset, outputSymbol: "USDC", amountFormula: amtExpr, conditionFormula: condFormula,
       fundingSource: "prior-step",
       ...(srcStepId ? { dependsOnStepId: srcStepId, dependsOnStepIds: [srcStepId] } : {}),
-      ...(sellMint ? { inputMint: sellMint } : {}),
+      ...(sellMint ? { inputMint: sellMint } : {}), ...(usdcMint ? { outputMint: usdcMint } : {}),
       deepLinkUrl: "https://jup.ag/limit",
     });
     if (srcStepId) {
       executionEdges.push({
-        id: `edge_cond_${srcStepId}_${stepId}`,
-        from: srcStepId,
-        to: stepId,
-        kind: "conditional",
-        label: isTp ? "TP" : "SL",
-        conditionLabel: signedLabel,
-        amountFormula: amtExpr,
+        id: `edge_cond_${srcStepId}_${stepId}`, from: srcStepId, to: stepId,
+        kind: "conditional", label: isTp ? "TP" : "SL", conditionLabel: signedLabel, amountFormula: amtExpr,
       });
     }
   } else {
     // buy-dip
     const buyMint = resolveKnownMint(leg.watchAsset);
+    const srcMint = resolveKnownMint(srcUnderlying);
+    stepContracts[stepId] = { requiredAsset: srcUnderlying, requiredCustody: "wallet", producedAsset: leg.watchAsset, producedCustody: "wallet", legId: leg.id, budgetFormula: srcBudget };
     executionSteps.push({
       id: stepId,
       protocol: "jupiter",
       action: "swap",
-      title: isVi
-        ? `Bắt đáy ${leg.watchAsset} khi ${signedLabel}`
-        : `Buy Dip ${leg.watchAsset} at ${signedLabel}`,
-      subtitle: isVi
-        ? `Giải ngân dự phòng mua ${leg.watchAsset} tại vùng chiết khấu`
-        : `Deploy reserve into ${leg.watchAsset} on dip trigger`,
-      inputSymbol: srcFrag?.outputSymbol ?? "USDC",
+      title: isVi ? `Bắt đáy ${leg.watchAsset} khi ${signedLabel}` : `Buy Dip ${leg.watchAsset} at ${signedLabel}`,
+      subtitle: isVi ? `Giải ngân dự phòng mua ${leg.watchAsset} tại vùng chiết khấu` : `Deploy reserve into ${leg.watchAsset} on dip trigger`,
+      inputSymbol: srcUnderlying,
       outputSymbol: leg.watchAsset,
       amountFormula: srcBudget,
       conditionFormula: condFormula,
       fundingSource: "prior-step",
       ...(srcStepId ? { dependsOnStepId: srcStepId, dependsOnStepIds: [srcStepId] } : {}),
+      ...(srcMint ? { inputMint: srcMint } : {}),
       ...(buyMint ? { outputMint: buyMint } : {}),
       deepLinkUrl: "https://jup.ag/limit",
     });
@@ -321,6 +325,7 @@ export function compileConditionalTriggerLeg(
     kind: "conditional-trigger",
     entryStepId: stepId,
     outputStepId: stepId,
+    stepContracts,
     inputs,
     computed: [],
     executionSteps,

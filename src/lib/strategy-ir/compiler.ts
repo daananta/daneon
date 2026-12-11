@@ -11,6 +11,7 @@ import {
   compactComputedVarsToLimit,
   finalizeExecutionStepsAndEdges,
 } from "./computed-compactor";
+import { runEconomicInvariantGuard } from "./economic-guard";
 import { clampNum, resolveAssetPriceExpr } from "./formula-helpers";
 import { compileClmmLpLeg } from "./legs/clmm-lp";
 import { compileDcaLeg } from "./legs/dca";
@@ -19,17 +20,21 @@ import { compileLossBudgetStrategy } from "./legs/loss-budget";
 import { compileConditionalTriggerLeg, compileReserveLeg } from "./legs/reserve-trigger";
 import { compileSpotLeg } from "./legs/spot";
 import { compileStakeLeg } from "./legs/stake";
+import { lowerExecutionPlan } from "./lowering";
 import type { BorrowLeg, ConditionalTriggerLeg, StrategyIR, StrategyLeg } from "./schema";
 import type {
   CompiledLegFragment,
+  CompileStrategyOptions,
   CompileStrategyResult,
   LegCompileContext,
+  StepIOContract,
 } from "./types";
 import { isLossBudgetMode, isStableAsset } from "./validator";
 import {
   buildFallbackMultiPoolScan,
   buildLegTopologyMaps,
   buildPoolBySymbolMap,
+  buildStrategySourceSnapshot,
   legShortLabel,
   resolvePrimaryAssetBinding,
   topologicalSortLegs,
@@ -42,18 +47,20 @@ export { resolvePrimaryAssetBinding } from "./plan-helpers";
  * Deterministic Typed Strategy IR Compiler.
  * Compiles ANY valid `StrategyIR` + live market evidence into a 100% verified `GenUiAppSpec`
  * with zero-double-count equity accounting, `IL <= 0`, isolated liquidation math,
- * 2D DAG execution edges, and real 90d CoinGecko backtest integration.
+ * Asset & Custody lowered 2D DAG execution, protocol/economic guard, and 0ms locale SSOT.
  */
 export function compileStrategyIR(
   ir: StrategyIR,
   evidence: GatheredEvidence,
+  options?: CompileStrategyOptions,
 ): CompileStrategyResult {
-  const isVi = ir.locale === "vi";
+  const effectiveLocale = options?.targetLocale ?? ir.locale;
+  const isVi = effectiveLocale === "vi";
   const primary = resolvePrimaryAssetBinding(ir, evidence);
 
   if (isLossBudgetMode(ir)) {
     const scan = evidence.multiPoolScan ?? buildFallbackMultiPoolScan(primary, evidence);
-    return compileLossBudgetStrategy({ ir, scan, primary });
+    return compileLossBudgetStrategy({ ir, scan, primary, evidence, targetLocale: effectiveLocale });
   }
 
   const poolBySymbol = buildPoolBySymbolMap(evidence);
@@ -81,28 +88,18 @@ export function compileStrategyIR(
     const qtyStep = qtyDef >= 10 ? 1 : 0.1;
     const capPriceExpr = resolveAssetPriceExpr(ir.capital.symbol, primary, poolBySymbol);
     globalInputs.push({
-      key: "capitalQty",
-      label: isVi ? `Số lượng ${ir.capital.symbol}` : `${ir.capital.symbol} Principal`,
-      kind: "slider",
-      min: qtyStep,
-      max: Math.max(500, Math.ceil(qtyDef * 4)),
-      step: qtyStep,
-      defaultValue: qtyDef,
-      unit: ir.capital.symbol,
+      key: "capitalQty", label: isVi ? `Số lượng ${ir.capital.symbol}` : `${ir.capital.symbol} Principal`,
+      kind: "slider", min: qtyStep, max: Math.max(500, Math.ceil(qtyDef * 4)), step: qtyStep,
+      defaultValue: qtyDef, unit: ir.capital.symbol,
     });
     globalComputed.push({ key: "capitalUsd", formula: `capitalQty * ${capPriceExpr}` });
   } else {
     const capDef = Math.max(100, Math.round(ir.capital.amount || 2_000));
     const capStep = capDef % 500 === 0 ? 500 : capDef % 100 === 0 ? 100 : 50;
     globalInputs.push({
-      key: "capitalUsd",
-      label: isVi ? "Tổng vốn ($)" : "Total Capital ($)",
-      kind: "slider",
-      min: capStep,
-      max: Math.max(25_000, Math.ceil((capDef * 4) / capStep) * capStep),
-      step: capStep,
-      defaultValue: capDef,
-      unit: "$",
+      key: "capitalUsd", label: isVi ? "Tổng vốn ($)" : "Total Capital ($)",
+      kind: "slider", min: capStep, max: Math.max(25_000, Math.ceil((capDef * 4) / capStep) * capStep),
+      step: capStep, defaultValue: capDef, unit: "$",
     });
   }
 
@@ -120,14 +117,9 @@ export function compileStrategyIR(
       if (i < walletLegs.length - 1) {
         const sliderKey = `w_${wLeg.id}`;
         globalInputs.push({
-          key: sliderKey,
+          key: sliderKey, kind: "slider", min: 0, max: 100, step: 1,
           label: isVi ? `Tỷ trọng ${legShortLabel(wLeg, true)} (%)` : `${legShortLabel(wLeg, false)} Weight (%)`,
-          kind: "slider",
-          min: 0,
-          max: 100,
-          step: 1,
-          defaultValue: clampNum(wDef, 0, 100),
-          unit: "%",
+          defaultValue: clampNum(wDef, 0, 100), unit: "%",
         });
         const remExpr = prevEffKeys.length === 0 ? "100" : `max(100 - (${prevEffKeys.join(" + ")}), 0)`;
         globalComputed.push({ key: effKey, formula: `clamp(${sliderKey}, 0, ${remExpr})` });
@@ -146,14 +138,9 @@ export function compileStrategyIR(
   if (needsHorizon) {
     const hDef = Math.round(clampNum(ir.horizonDays, 1, 365));
     globalInputs.push({
-      key: "horizonDays",
-      label: isVi ? "Kỳ hạn (ngày)" : "Horizon (days)",
-      kind: "slider",
-      min: 1,
-      max: Math.max(180, Math.ceil(hDef * 2)),
-      step: 1,
-      defaultValue: hDef,
-      unit: isVi ? "ngày" : "d",
+      key: "horizonDays", label: isVi ? "Kỳ hạn (ngày)" : "Horizon (days)",
+      kind: "slider", min: 1, max: Math.max(180, Math.ceil(hDef * 2)), step: 1,
+      defaultValue: hDef, unit: isVi ? "ngày" : "d",
     });
   } else {
     globalComputed.push({ key: "horizonDays", formula: String(Math.round(ir.horizonDays)) });
@@ -162,14 +149,8 @@ export function compileStrategyIR(
   const shockMin = Math.round(clampNum(ir.shockRange.minPct, -90, -10));
   const shockMax = Math.round(clampNum(ir.shockRange.maxPct, 10, 300));
   globalInputs.push({
-    key: "shockPct",
-    label: isVi ? `Biến động giá ${primary.symbol} (%)` : `${primary.symbol} Price Shock (%)`,
-    kind: "slider",
-    min: shockMin,
-    max: shockMax,
-    step: 1,
-    defaultValue: 0,
-    unit: "%",
+    key: "shockPct", label: isVi ? `Biến động giá ${primary.symbol} (%)` : `${primary.symbol} Price Shock (%)`,
+    kind: "slider", min: shockMin, max: shockMax, step: 1, defaultValue: 0, unit: "%",
   });
   globalComputed.push(
     { key: "shockRatio", formula: "max(1 + shockPct / 100, 0.05)" },
@@ -271,43 +252,48 @@ export function compileStrategyIR(
     { key: "hodlPnlUsd", formula: "capitalUsd * (shockRatio - 1)" },
   );
 
+  // Protocol & Economic Invariant Pass (same-protocol same-asset conflict & negative carry)
+  const econ = runEconomicInvariantGuard({ ir, isVi, legBudgetVarById });
+  for (const c of econ.extraComputed) {
+    if (!seenComp.has(c.key)) {
+      seenComp.add(c.key);
+      mergedComputed.push(c);
+    }
+  }
+
   const widgets = buildStrategyWidgets({
     ir,
+    targetLocale: effectiveLocale,
     primary,
     evidence,
     sortedLegs,
     fragments,
     mergedInputs,
+    economicAlerts: econ.alerts,
     shockMin,
     shockMax,
   });
 
   const rawSteps: GenUiExecutionStepSpec[] = [];
   const rawEdges: GenUiExecutionEdgeSpec[] = [];
+  const rawContracts: Record<string, StepIOContract> = {};
   for (const f of fragments) {
     for (const s of f.executionSteps) rawSteps.push(s);
     for (const e of f.executionEdges) rawEdges.push(e);
+    if (f.stepContracts) Object.assign(rawContracts, f.stepContracts);
   }
-  const { executionSteps, executionEdges } = finalizeExecutionStepsAndEdges(rawSteps, rawEdges, 10, 24);
+  const lowered = lowerExecutionPlan({
+    ir, isVi, steps: rawSteps, edges: rawEdges, contracts: rawContracts,
+    totalEquityExpr: "capitalUsd", hasWalletFanOut,
+  });
+  const { executionSteps, executionEdges } = finalizeExecutionStepsAndEdges(lowered.steps, lowered.edges, 16, 32);
   const compactedComputed = compactComputedVarsToLimit({
-    computed: mergedComputed,
-    widgets,
-    executionSteps,
-    executionEdges,
-    mandatoryKeys: [
-      "capitalUsd",
-      "totalAssetsUsd",
-      "totalDebtUsd",
-      "netEquityUsd",
-      "netPnlUsd",
-      "netRoiPct",
-      "hodlPnlUsd",
-      ...ilKeys,
-    ],
+    computed: mergedComputed, widgets, executionSteps, executionEdges,
+    mandatoryKeys: ["capitalUsd", "totalAssetsUsd", "totalDebtUsd", "netEquityUsd", "netPnlUsd", "netRoiPct", "hodlPnlUsd", ...ilKeys],
     limit: 60,
   });
 
-  const { title, badge, edgeLabel } = buildDefaultTitle(ir, primary.symbol);
+  const { title, badge, edgeLabel } = buildDefaultTitle(ir, primary.symbol, effectiveLocale);
   const rawSpec: GenUiAppSpec = {
     version: "1.0",
     badge,
@@ -319,14 +305,11 @@ export function compileStrategyIR(
     evaluatedSpotPriceUsd: primary.priceUsd,
     evaluatedSpotSymbol: primary.symbol,
     ...(primary.mint ? { evaluatedSpotMint: primary.mint } : {}),
-    inputs: mergedInputs,
-    computed: compactedComputed,
-    widgets,
-    executionSteps,
-    executionEdges,
+    inputs: mergedInputs, computed: compactedComputed, widgets, executionSteps, executionEdges,
+    strategySource: buildStrategySourceSnapshot({ ir, compiledLocale: effectiveLocale, evidence, primary }),
   };
 
-  const spec = attachAstPhysicsAudit(rawSpec, primary.pool, { ilKeys });
+  const spec = attachAstPhysicsAudit(rawSpec, primary.pool, { ilKeys, softWarnings: econ.softWarnings });
   const capDisplay = isTokenDenom
     ? `${ir.capital.amount.toLocaleString("en-US")} ${ir.capital.symbol}`
     : `$${Math.round(ir.capital.amount || 2_000).toLocaleString("en-US")}`;
@@ -334,5 +317,5 @@ export function compileStrategyIR(
     ? `Đã biên dịch mô hình ${title} (${capDisplay}, kỳ hạn ${Math.round(ir.horizonDays)} ngày) từ dữ liệu thật ${primary.symbol}. Kéo thanh trượt để mô phỏng ngay 0ms.`
     : `Compiled ${title} (${capDisplay}, ${Math.round(ir.horizonDays)}d horizon) from live ${primary.symbol} data. Drag sliders for instant 0ms simulation.`;
 
-  return { spec, primary, title, edgeLabel, replySummary };
+  return { spec, primary, title, edgeLabel, replySummary, economicFindings: econ.findings };
 }

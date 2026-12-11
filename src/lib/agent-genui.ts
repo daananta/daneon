@@ -160,7 +160,7 @@ export async function runAgentGenUi(
     signal,
   } = req;
 
-  const uiLocale = detectLocaleSimple(prompt, locale);
+  const uiLocale = locale ?? detectLocaleSimple(prompt, locale);
   const session = getOrCreateHarnessSession(incomingSessionId);
   const runner = new AgentToolRunner(onTrace, session.sessionId, uiLocale);
 
@@ -391,7 +391,8 @@ export async function runAgentGenUi(
     }
   }
 
-  const isVi = ir.locale === "vi";
+  const displayLocale = locale ?? ir.locale;
+  const isVi = displayLocale === "vi";
 
   // 4A. Out-of-scope guardrail
   if (ir.mode === "out-of-scope") {
@@ -568,7 +569,9 @@ export async function runAgentGenUi(
     resolvedBoardPools,
   });
 
-  const compiled = compileStrategyIR(ir, runner.evidence);
+  const compiled = compileStrategyIR(ir, runner.evidence, {
+    targetLocale: displayLocale,
+  });
   const verdictChecklist =
     ir.mode === "token-audit" && (runner.evidence.risk || runner.evidence.jupiter)
       ? buildVerdictChecklistFromEvidence(

@@ -4058,7 +4058,7 @@ export function DynamicGenUiRenderer({
               )}
               {activeAlerts.length > 0 && (
                 <div className="flex shrink-0 flex-col">
-                  {activeAlerts.slice(0, 1).map(({ widget: alert, origIdx }) => {
+                  {activeAlerts.slice(0, 5).map(({ widget: alert, origIdx }) => {
                     const alertTarget: PinnedGenUiTarget = {
                       id: `widget:${origIdx}`,
                       kind: "alert",

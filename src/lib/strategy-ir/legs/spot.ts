@@ -5,6 +5,7 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
+import { resolveWalletAsset, sameOnChainAsset } from "../assets";
 import {
   assetShockMultiplierFormula,
   clampNum,
@@ -14,8 +15,8 @@ import {
   resolveKnownMint,
 } from "../formula-helpers";
 import type { SpotLeg } from "../schema";
-import type { CompiledLegFragment, LegCompileContext } from "../types";
-import { isGoldRwaAsset, isStableAsset } from "../validator";
+import type { CompiledLegFragment, LegCompileContext, StepIOContract } from "../types";
+import { isGoldRwaAsset } from "../validator";
 
 export function compileSpotLeg(
   leg: SpotLeg,
@@ -30,9 +31,13 @@ export function compileSpotLeg(
     poolBySymbol.get(assetUpper) ??
     (assetUpper === primary.symbol.toUpperCase() ? primary.pool : null);
   const assetMint = assetPool?.baseMint ?? resolveKnownMint(leg.asset);
-  const capUpper = ir.capital.symbol.toUpperCase();
-  const capIsSameAsset =
-    ir.capital.denomination === "token" && capUpper === assetUpper;
+  const parentFrag =
+    leg.funding.source === "leg" ? ctx.compiledById.get(leg.funding.legId) : undefined;
+  const upstreamAsset =
+    leg.funding.source === "wallet"
+      ? resolveWalletAsset(ir)
+      : (parentFrag?.producedAsset ?? parentFrag?.outputSymbol ?? "USDC");
+  const upstreamMint = resolveKnownMint(upstreamAsset);
 
   const inputs: GenUiInputSpec[] = [];
   const computed: GenUiComputedVar[] = [];
@@ -167,10 +172,7 @@ export function compileSpotLeg(
 
   // Execution Step
   const entryStepId = `step_${p}`;
-  const isStable = isStableAsset(leg.asset);
-  const needsSwap = !isStable && !capIsSameAsset;
-  const parentFrag =
-    leg.funding.source === "leg" ? ctx.compiledById.get(leg.funding.legId) : undefined;
+  const needsSwap = !sameOnChainAsset(upstreamAsset, leg.asset);
   const parentStepId = parentFrag?.outputStepId;
   const fundingSource =
     leg.funding.source === "wallet"
@@ -178,6 +180,17 @@ export function compileSpotLeg(
       : parentFrag?.kind === "borrow"
         ? "borrowed"
         : "prior-step";
+
+  const stepContracts: Record<string, StepIOContract> = {
+    [entryStepId]: {
+      requiredAsset: needsSwap ? upstreamAsset : leg.asset,
+      requiredCustody: "wallet",
+      producedAsset: leg.asset,
+      producedCustody: "wallet",
+      legId: leg.id,
+      budgetFormula: budgetVar,
+    },
+  };
 
   executionSteps.push({
     id: entryStepId,
@@ -192,16 +205,17 @@ export function compileSpotLeg(
         : `Hold ${leg.asset}`,
     subtitle: needsSwap
       ? isVi
-        ? `Hoán đổi sang ${leg.asset} tại giá thị trường`
-        : `Swap into ${leg.asset} at live market route`
+        ? `Hoán đổi ${upstreamAsset} → ${leg.asset} tại giá thị trường`
+        : `Swap ${upstreamAsset} → ${leg.asset} at live market route`
       : isVi
         ? `Nắm giữ trực tiếp ${leg.asset}`
         : `Hold ${leg.asset} directly in wallet`,
-    inputSymbol: needsSwap ? (parentFrag?.outputSymbol ?? "USDC") : leg.asset,
+    inputSymbol: needsSwap ? upstreamAsset : leg.asset,
     outputSymbol: leg.asset,
     amountFormula: budgetVar,
     fundingSource,
     ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
+    ...(needsSwap && upstreamMint ? { inputMint: upstreamMint } : assetMint ? { inputMint: assetMint } : {}),
     ...(assetMint ? { outputMint: assetMint } : {}),
     ...(assetPool?.address ? { poolAddress: assetPool.address } : {}),
     deepLinkUrl: needsSwap ? "https://jup.ag/" : "https://solscan.io/",
@@ -213,7 +227,7 @@ export function compileSpotLeg(
       from: WALLET_ROOT_NODE_ID,
       to: entryStepId,
       kind: "split",
-      label: leg.asset,
+      label: upstreamAsset,
       amountFormula: budgetVar,
       sharePctFormula: `pct(${budgetVar}, max(${ctx.totalEquityExpr}, 1))`,
     });
@@ -223,7 +237,7 @@ export function compileSpotLeg(
       from: parentStepId,
       to: entryStepId,
       kind: "handoff",
-      label: parentFrag?.outputSymbol ?? "USDC",
+      label: upstreamAsset,
       amountFormula: budgetVar,
     });
   }
@@ -303,6 +317,9 @@ export function compileSpotLeg(
     entryStepId,
     outputStepId: entryStepId,
     outputSymbol: leg.asset,
+    producedAsset: leg.asset,
+    producedCustody: "wallet",
+    stepContracts,
     inputs,
     computed,
     executionSteps,

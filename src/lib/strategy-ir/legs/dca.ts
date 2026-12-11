@@ -5,6 +5,7 @@ import type {
   GenUiInputSpec,
 } from "@/lib/genui-engine";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
+import { isStableAsset, resolveWalletAsset } from "../assets";
 import {
   assetShockMultiplierFormula,
   clampNum,
@@ -12,7 +13,7 @@ import {
   resolveKnownMint,
 } from "../formula-helpers";
 import type { DcaLeg } from "../schema";
-import type { CompiledLegFragment, LegCompileContext } from "../types";
+import type { CompiledLegFragment, LegCompileContext, StepIOContract } from "../types";
 
 export function compileDcaLeg(
   leg: DcaLeg,
@@ -133,7 +134,13 @@ export function compileDcaLeg(
     leg.funding.source === "leg" ? ctx.compiledById.get(leg.funding.legId) : undefined;
   const parentStepId = parentFrag?.outputStepId;
   const upstreamId = parentStepId ?? WALLET_ROOT_NODE_ID;
+  const upstreamAsset =
+    leg.funding.source === "wallet"
+      ? resolveWalletAsset(ir)
+      : (parentFrag?.producedAsset ?? parentFrag?.outputSymbol ?? "USDC");
+  const trancheInputSym = isStableAsset(upstreamAsset) ? upstreamAsset : "USDC";
   const trancheStepIds: string[] = [];
+  const stepContracts: Record<string, StepIOContract> = {};
 
   for (let i = 0; i < leg.tranches.length; i += 1) {
     const tr = leg.tranches[i];
@@ -141,6 +148,14 @@ export function compileDcaLeg(
     const stepId = `step_${p}_t${i + 1}`;
     trancheStepIds.push(stepId);
     const isImmediate = tr.triggerDropPct >= 0;
+    stepContracts[stepId] = {
+      requiredAsset: trancheInputSym,
+      requiredCustody: "wallet",
+      producedAsset: leg.asset,
+      producedCustody: "wallet",
+      legId: leg.id,
+      budgetFormula: budgetVar,
+    };
 
     executionSteps.push({
       id: stepId,
@@ -160,7 +175,7 @@ export function compileDcaLeg(
         : isVi
           ? `Lệnh chờ khớp khi ${leg.asset} giảm về ${tr.triggerDropPct}%`
           : `Limit tranche triggers when ${leg.asset} drops ${tr.triggerDropPct}%`,
-      inputSymbol: "USDC",
+      inputSymbol: trancheInputSym,
       outputSymbol: leg.asset,
       amountFormula: `${budgetVar} * ${wFrac}`,
       ...(!isImmediate ? { conditionFormula: `shockPct <= ${tr.triggerDropPct}` } : {}),
@@ -176,7 +191,7 @@ export function compileDcaLeg(
       from: upstreamId,
       to: stepId,
       kind: isImmediate ? "split" : "conditional",
-      label: isImmediate ? `${tr.weightPct}%` : `${leg.asset} ${tr.triggerDropPct}%`,
+      label: isImmediate ? trancheInputSym : isVi ? `Mua ${leg.asset}` : `Buy ${leg.asset}`,
       ...(!isImmediate ? { conditionLabel: `${leg.asset} ${tr.triggerDropPct}%` } : {}),
       amountFormula: `${budgetVar} * ${wFrac}`,
       sharePctFormula: `pct(${budgetVar} * ${wFrac}, max(${ctx.totalEquityExpr}, 1))`,
@@ -260,6 +275,9 @@ export function compileDcaLeg(
     entryStepId: firstTrancheId,
     outputStepId: firstTrancheId,
     outputSymbol: leg.asset,
+    producedAsset: leg.asset,
+    producedCustody: "wallet",
+    stepContracts,
     inputs,
     computed,
     executionSteps,
@@ -272,7 +290,7 @@ export function compileDcaLeg(
         color: "sky",
       },
       {
-        label: isVi ? "USDC chờ khớp bậc dưới" : "Pending USDC Tranches",
+        label: isVi ? `${trancheInputSym} chờ khớp bậc dưới` : `Pending ${trancheInputSym} Tranches`,
         formula: `${p}_cashUsd`,
         format: "usd",
         color: "emerald",

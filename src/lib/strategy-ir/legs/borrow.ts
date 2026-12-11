@@ -148,7 +148,7 @@ export function compileBorrowLeg(
     kpiHighlights.push(
       { label: isVi ? "Đòn bẩy cộng dồn" : "Effective Leverage", formula: `${p}_levMult`, format: "number", positiveWhen: "neutral" },
       { label: isVi ? "LTV hiệu dụng (%)" : "Effective LTV (%)", formula: `${p}_effLtvPct`, format: "pct", positiveWhen: "neutral" },
-      { label: "Health Factor", formula: `${p}_hf`, format: "number", positiveWhen: "gt0" },
+      { label: isVi ? "Hệ số sức khỏe (HF)" : "Health Factor", formula: `${p}_hf`, format: "number", positiveWhen: "gt0" },
     );
     if (!samePriceAxis) {
       kpiHighlights.push({
@@ -186,7 +186,7 @@ export function compileBorrowLeg(
     kpiHighlights.push(
       { label: isVi ? `Giá thanh lý ${proto.label}` : `${proto.label} Liq. Price`, formula: `${p}_liq`, format: "price", positiveWhen: "neutral" },
       { label: isVi ? "Chi phí lãi vay" : "Borrow Interest", formula: `-${p}_interest`, format: "usd_signed", positiveWhen: "gt0" },
-      { label: "Health Factor", formula: `${p}_hf`, format: "number", positiveWhen: "gt0" },
+      { label: isVi ? "Hệ số sức khỏe (HF)" : "Health Factor", formula: `${p}_hf`, format: "number", positiveWhen: "gt0" },
     );
     breakdownItems.push({
       label: isVi ? `Nợ vay ${proto.label} (${leg.borrowAsset})` : `${proto.label} Debt (${leg.borrowAsset})`,
@@ -270,6 +270,19 @@ export function compileBorrowLeg(
     entryStepId,
     outputStepId: entryStepId,
     outputSymbol: leg.borrowAsset,
+    producedAsset: leg.borrowAsset,
+    producedCustody: "wallet",
+    stepContracts: {
+      [entryStepId]: {
+        requiredAsset: colAsset,
+        requiredCustody: "wallet",
+        acceptedSupplyProtocol: leg.protocol,
+        producedAsset: leg.borrowAsset,
+        producedCustody: "wallet",
+        legId: leg.id,
+        budgetFormula: colCapExpr,
+      },
+    },
     inputs,
     computed,
     executionSteps,
@@ -283,8 +296,8 @@ export function compileBorrowLeg(
         severity: "danger",
         title: isVi ? "Cảnh báo rủi ro thanh lý" : "Liquidation Risk Alert",
         message: isVi
-          ? `Health Factor < 1.15 trên ${proto.label} — cân nhắc hạ LTV hoặc tăng dự phòng trả nợ.`
-          : `Health Factor < 1.15 on ${proto.label} — reduce LTV or keep USDC repay buffer.`,
+          ? `Hệ số sức khỏe (HF) < 1.15 trên ${proto.label} — cân nhắc hạ LTV hoặc tăng dự phòng ${leg.borrowAsset} trả nợ.`
+          : `Health Factor < 1.15 on ${proto.label} — reduce LTV or keep ${leg.borrowAsset} repay buffer.`,
         metricFormula: `${p}_hf`,
         metricFormat: "number",
       },
@@ -292,7 +305,7 @@ export function compileBorrowLeg(
     extraGauges: [
       {
         type: "gauge",
-        label: isVi ? `Health Factor (${proto.label})` : `${proto.label} Health Factor`,
+        label: isVi ? `Hệ số sức khỏe (${proto.label})` : `${proto.label} Health Factor`,
         valueFormula: `min(${p}_hf, 3)`,
         min: 0.8,
         max: 3,
@@ -305,7 +318,7 @@ export function compileBorrowLeg(
           : `Liquidation threshold ${liqThresh}% · Liquidated at HF ≤ 1.0`,
       },
     ],
-    extraScenarioCols: [{ label: "Health Factor", formula: `${p}_hf`, format: "number" }],
+    extraScenarioCols: [{ label: isVi ? "Hệ số HF" : "Health Factor", formula: `${p}_hf`, format: "number" }],
     ...(!samePriceAxis
       ? {
           chartRefX: {

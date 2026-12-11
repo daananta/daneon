@@ -32,6 +32,7 @@ import { useLanguage } from "@/lib/i18n";
 import type { GenUiAppSpec } from "@/lib/genui-engine";
 import type { PinnedGenUiTarget } from "@/lib/genui/element-patch";
 import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
+import { resolveStrategyTitleForLocale } from "@/lib/strategy-ir/recompile";
 import { PanelState } from "@/components/ui/PanelState";
 import { TerminalHeaderStrip } from "@/components/terminal/TerminalHeaderStrip";
 import { TerminalRightStats } from "@/components/terminal/TerminalRightStats";
@@ -460,7 +461,8 @@ function formatExecutionFlowTabTitle(
 function localizeNodeTitle(
   node: WhiteboardNodeItem,
   locale: "vi" | "en",
-  poolsByAddress?: Map<string, SolanaPool>
+  poolsByAddress?: Map<string, SolanaPool>,
+  allNodes?: ReadonlyArray<WhiteboardNodeItem>
 ): string {
   const isVi = locale === "vi";
   if (node.kind === "new-tab") {
@@ -506,6 +508,12 @@ function localizeNodeTitle(
   }
 
   if (node.kind === "execution-flow") {
+    const srcId = node.executionFlowConfig?.sourceGenUiNodeId;
+    const linked = srcId ? allNodes?.find((n) => n.id === srcId) : undefined;
+    const irTitle = resolveStrategyTitleForLocale(linked?.genUiApp, locale);
+    if (irTitle) {
+      return `${isVi ? "Quy trình · " : "Flow · "}${irTitle}`;
+    }
     const baseTitle = node.executionFlowConfig
       ? isVi
         ? node.executionFlowConfig.titleVi
@@ -515,6 +523,8 @@ function localizeNodeTitle(
   }
 
   if (node.kind === "genui-app") {
+    const irTitle = resolveStrategyTitleForLocale(node.genUiApp, locale);
+    if (irTitle) return irTitle;
     return localizePersistedTabTitle(node.title, locale);
   }
 
@@ -1202,7 +1212,8 @@ export function DockviewWorkspace({
             title: localizeNodeTitle(
               firstNode,
               localeRef.current,
-              poolsByAddressRef.current
+              poolsByAddressRef.current,
+              currentNodes
             ),
             params: { nodeId: firstNode.id },
             minimumWidth: 320,
@@ -1235,7 +1246,8 @@ export function DockviewWorkspace({
               title: localizeNodeTitle(
                 node,
                 localeRef.current,
-                poolsByAddressRef.current
+                poolsByAddressRef.current,
+                currentNodes
               ),
               params: { nodeId: node.id },
               position: { referencePanel: firstPanel, direction: "within" },
@@ -1523,7 +1535,8 @@ export function DockviewWorkspace({
                   title: localizeNodeTitle(
                     node,
                     localeRef.current,
-                    poolsByAddressRef.current
+                    poolsByAddressRef.current,
+                    graphNodesRef.current
                   ),
                   params: { nodeId: node.id },
                   minimumWidth: 320,
@@ -1830,7 +1843,7 @@ export function DockviewWorkspace({
     api.getPanel(CORE_TRADES_ID)?.api.setTitle(tradesTitle);
     for (const node of graph.nodes) {
       const panel = api.getPanel(dynamicPanelId(node.id));
-      const nextTitle = localizeNodeTitle(node, locale, poolsByAddress);
+      const nextTitle = localizeNodeTitle(node, locale, poolsByAddress, graph.nodes);
       if (panel && panel.title !== nextTitle) {
         panel.api.setTitle(nextTitle);
       }
@@ -1870,7 +1883,7 @@ export function DockviewWorkspace({
 
     for (const node of graph.nodes) {
       const pid = dynamicPanelId(node.id);
-      const localizedTitle = localizeNodeTitle(node, locale, poolsByAddress);
+      const localizedTitle = localizeNodeTitle(node, locale, poolsByAddress, graph.nodes);
       const existing = api.getPanel(pid);
       if (existing) {
         if (existing.title !== localizedTitle) {

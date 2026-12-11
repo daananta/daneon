@@ -2,8 +2,11 @@ export * from "./schema";
 export * from "./validator";
 export * from "./types";
 export { runAstPhysicsGuard, attachAstPhysicsAudit, type AstGuardOptions } from "./ast-guard";
+export { runEconomicInvariantGuard, type EconomicGuardResult } from "./economic-guard";
+export { lowerExecutionPlan, type LowerExecutionPlanInput, type LowerExecutionPlanResult } from "./lowering";
 export { compileStrategyIR, resolvePrimaryAssetBinding } from "./compiler";
-export { buildPoolBySymbolMap } from "./plan-helpers";
+export { recompileGenUiSpecForLocale, resolveStrategyTitleForLocale } from "./recompile";
+export { buildPoolBySymbolMap, buildStrategySourceSnapshot } from "./plan-helpers";
 export { resolveAssetPriceUsd, stripTrailingSlashes } from "./formula-helpers";
 export { fetchEvidenceForStrategyIR } from "./evidence-fetcher";
 export {

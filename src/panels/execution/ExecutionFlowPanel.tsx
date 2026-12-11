@@ -63,6 +63,10 @@ import { formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import { resolveSpecCoupledPool } from "@/lib/genui-engine";
 import type { PinnedGenUiTarget } from "@/lib/genui/element-patch";
 import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
+import {
+  recompileGenUiSpecForLocale,
+  resolveStrategyTitleForLocale,
+} from "@/lib/strategy-ir/recompile";
 import { useLanguage } from "@/lib/i18n";
 import { isPublicDryRunBalanceShortageError } from "@/lib/jupiter-simulate";
 import {
@@ -6226,6 +6230,124 @@ export function ExecutionPipelineRunner({
         });
       }
 
+      // 4b) Demo Kamino Supply Withdraw: release supplied `defi:kamino-supply:<mint>` back to wallet cash/spot
+      if (isDemoMode && isLpWithdrawStep && step.protocol === "kamino") {
+        const latestWallet = useWorkbenchStore.getState().paperWallet;
+        const withdrawIsStable =
+          step.outputMint === USDC_MINT ||
+          step.inputMint === USDC_MINT ||
+          isStableSymbol(step.outputSymbol || step.inputSymbol);
+        const targetMint = withdrawIsStable
+          ? USDC_MINT
+          : step.inputMint || step.outputMint || SOL_MINT;
+        const exactKey = `${DEMO_KAMINO_SUPPLY_PREFIX}${targetMint}`;
+        const matchingKey = latestWallet.positions[exactKey]
+          ? exactKey
+          : Object.keys(latestWallet.positions).find((k) =>
+              k.startsWith(DEMO_KAMINO_SUPPLY_PREFIX)
+            );
+        if (!matchingKey) {
+          return failDemoBalance(
+            t(
+              `Chưa có vị thế gửi ${step.outputSymbol || step.inputSymbol} trên Kamino Lend trong Ví Demo để rút.`,
+              `No active Kamino Lend ${step.outputSymbol || step.inputSymbol} supply position in Demo wallet to withdraw.`
+            )
+          );
+        }
+        const supPos = latestWallet.positions[matchingKey];
+        const nextPositions = { ...latestWallet.positions };
+        if (withdrawIsStable) {
+          const withdrawUsd = roundToCents(Math.min(effectiveUsd, supPos.amount));
+          const remAmt = Number(Math.max(0, supPos.amount - withdrawUsd).toFixed(4));
+          if (remAmt < 0.01) delete nextPositions[matchingKey];
+          else {
+            nextPositions[matchingKey] = {
+              ...supPos,
+              amount: remAmt,
+              costBasisUsd: remAmt,
+              updatedAt: nowIso,
+            };
+          }
+          const withdrawTrade: PaperTradeRecord = {
+            id: makePaperDefiTradeId("sell"),
+            side: "sell",
+            mint: matchingKey,
+            symbol: supPos.symbol,
+            inAmountUi: withdrawUsd,
+            inSymbol: supPos.symbol,
+            outAmountUi: withdrawUsd,
+            outSymbol: "USDC",
+            effectivePriceUsd: 1,
+            notionalUsd: withdrawUsd,
+            priceImpactPct: 0,
+            routeLabels: ["Kamino Lend"],
+            mainnetSlot: sim.response.slot,
+            unitsConsumed: sim.response.unitsConsumed,
+            timestamp: nowIso,
+          };
+          setPaperWallet({
+            ...latestWallet,
+            usdcBalance: roundToCents(latestWallet.usdcBalance + withdrawUsd),
+            positions: nextPositions,
+            trades: [withdrawTrade, ...latestWallet.trades].slice(0, MAX_PAPER_TRADES),
+          });
+        } else {
+          const origMint = matchingKey.slice(DEMO_KAMINO_SUPPLY_PREFIX.length);
+          const unitPx = supPos.lastPriceUsd > 0 ? supPos.lastPriceUsd : 1;
+          const reqQty = effectiveUsd > 0 && unitPx > 0 ? effectiveUsd / unitPx : supPos.amount;
+          const releaseQty = Number(Math.min(supPos.amount, reqQty).toFixed(8));
+          const frac = supPos.amount > 0 ? releaseQty / supPos.amount : 1;
+          const releaseCost = Number((supPos.costBasisUsd * frac).toFixed(4));
+          const remQty = Number(Math.max(0, supPos.amount - releaseQty).toFixed(8));
+          if (remQty < PAPER_DUST_EPSILON) delete nextPositions[matchingKey];
+          else {
+            nextPositions[matchingKey] = {
+              ...supPos,
+              amount: remQty,
+              costBasisUsd: Number(Math.max(0, supPos.costBasisUsd - releaseCost).toFixed(4)),
+              updatedAt: nowIso,
+            };
+          }
+          const curSpot = nextPositions[origMint];
+          const cleanSym = cleanLpBaseSymbol(step.outputSymbol || step.inputSymbol, "SOL");
+          const nextSpotAmt = Number(((curSpot?.amount ?? 0) + releaseQty).toFixed(8));
+          const nextSpotCost = Number(((curSpot?.costBasisUsd ?? 0) + releaseCost).toFixed(4));
+          nextPositions[origMint] = {
+            mint: origMint,
+            symbol: curSpot?.symbol || cleanSym,
+            poolAddress: curSpot?.poolAddress || resolveSafePoolAddressForMint(origMint) || "",
+            decimals: supPos.decimals,
+            amount: nextSpotAmt,
+            avgEntryPriceUsd: nextSpotAmt > 0 ? nextSpotCost / nextSpotAmt : unitPx,
+            costBasisUsd: nextSpotCost,
+            lastPriceUsd: unitPx,
+            updatedAt: nowIso,
+          };
+          const withdrawTrade: PaperTradeRecord = {
+            id: makePaperDefiTradeId("sell"),
+            side: "sell",
+            mint: matchingKey,
+            symbol: supPos.symbol,
+            inAmountUi: releaseQty,
+            inSymbol: supPos.symbol,
+            outAmountUi: releaseQty,
+            outSymbol: cleanSym,
+            effectivePriceUsd: unitPx,
+            notionalUsd: roundToCents(releaseQty * unitPx) || effectiveUsd,
+            priceImpactPct: 0,
+            routeLabels: ["Kamino Lend"],
+            mainnetSlot: sim.response.slot,
+            unitsConsumed: sim.response.unitsConsumed,
+            timestamp: nowIso,
+          };
+          setPaperWallet({
+            ...latestWallet,
+            positions: nextPositions,
+            trades: [withdrawTrade, ...latestWallet.trades].slice(0, MAX_PAPER_TRADES),
+          });
+        }
+      }
+
       // 5) Demo CLMM LP Withdraw: release matching LP position back into Demo USDC
       if (isDemoMode && isLpWithdrawStep && step.protocol !== "kamino") {
         const latestWallet = useWorkbenchStore.getState().paperWallet;
@@ -6983,13 +7105,16 @@ export function ExecutionPipelineRunner({
   );
 
   const standaloneTitle = useMemo(() => {
-    const raw = localizeGenUiTitle(
-      isVi ? config.titleVi || config.titleEn : config.titleEn || config.titleVi,
-      locale
-    );
+    const irTitle = resolveStrategyTitleForLocale(linkedGenUiNode?.genUiApp, locale);
+    const raw =
+      irTitle ??
+      localizeGenUiTitle(
+        isVi ? config.titleVi || config.titleEn : config.titleEn || config.titleVi,
+        locale
+      );
     if (/^(?:Quy trình|Flow)\s*·/i.test(raw)) return raw;
     return `${isVi ? "Quy trình" : "Flow"} · ${raw}`;
-  }, [config.titleEn, config.titleVi, isVi, locale]);
+  }, [config.titleEn, config.titleVi, isVi, linkedGenUiNode?.genUiApp, locale]);
 
   return (
     <div
@@ -9325,7 +9450,7 @@ export function ExecutionFlowPanel({
   const updateNode = useWorkbenchStore((s) => s.updateNode);
 
   const sourceGenUiId = node.executionFlowConfig?.sourceGenUiNodeId;
-  const linkedGenUiNode = useMemo(
+  const rawLinkedGenUiNode = useMemo(
     () =>
       sourceGenUiId
         ? allNodes.find((n) => n.id === sourceGenUiId) ?? null
@@ -9333,18 +9458,41 @@ export function ExecutionFlowPanel({
     [allNodes, sourceGenUiId]
   );
 
+  // Single Source of Truth 0ms locale re-compile for popped-out Execution Flow tabs
+  const recompiledLinked = useMemo(() => {
+    if (!rawLinkedGenUiNode?.genUiApp) {
+      return { node: rawLinkedGenUiNode, recompiled: false, title: undefined as string | undefined };
+    }
+    const res = recompileGenUiSpecForLocale(rawLinkedGenUiNode.genUiApp, locale);
+    if (!res.recompiled) {
+      return { node: rawLinkedGenUiNode, recompiled: false, title: undefined as string | undefined };
+    }
+    return {
+      node: {
+        ...rawLinkedGenUiNode,
+        title: res.title ?? rawLinkedGenUiNode.title,
+        genUiApp: res.spec,
+      },
+      recompiled: true,
+      title: res.title,
+    };
+  }, [rawLinkedGenUiNode, locale]);
+  const linkedGenUiNode = recompiledLinked.node;
+
   // Prefix popped-out tab title cleanly ("Quy trình · ..." / "Flow · ...") so it never
   // duplicates the parent GenUI strategy tab title identically in the Dockview tab strip.
   useEffect(() => {
     const curTitle = node.title.trim();
-    if (!curTitle) return;
-    const stripped = curTitle.replace(/^(?:Quy trình|Flow)\s*·\s*/i, "").trim();
+    if (!curTitle && !recompiledLinked.title) return;
+    const stripped = recompiledLinked.title
+      ? recompiledLinked.title
+      : curTitle.replace(/^(?:Quy trình|Flow)\s*·\s*/i, "").trim();
     const desiredPrefix = isVi ? "Quy trình · " : "Flow · ";
     const nextTitle = `${desiredPrefix}${stripped}`;
     if (curTitle !== nextTitle) {
       updateNode(node.id, { title: nextTitle });
     }
-  }, [isVi, node.id, node.title, updateNode]);
+  }, [isVi, node.id, node.title, recompiledLinked.title, updateNode]);
 
   // Lock standalone popped-out flow to linked GenUI's coupled `(symbol, mint, priceUsd)`
   const resolvedPool = useMemo(() => {
@@ -9367,14 +9515,21 @@ export function ExecutionFlowPanel({
 
   const config = useMemo(
     () =>
-      node.executionFlowConfig ??
-      buildExecutionFlowFromGenUi({
-        genUiNode: linkedGenUiNode,
-        pool: resolvedPool,
-        allPools,
-        isVi,
-      }),
-    [node.executionFlowConfig, linkedGenUiNode, resolvedPool, allPools, isVi]
+      recompiledLinked.recompiled && linkedGenUiNode
+        ? buildExecutionFlowFromGenUi({
+            genUiNode: linkedGenUiNode,
+            pool: resolvedPool,
+            allPools,
+            isVi,
+          })
+        : node.executionFlowConfig ??
+          buildExecutionFlowFromGenUi({
+            genUiNode: linkedGenUiNode,
+            pool: resolvedPool,
+            allPools,
+            isVi,
+          }),
+    [recompiledLinked.recompiled, node.executionFlowConfig, linkedGenUiNode, resolvedPool, allPools, isVi]
   );
 
   return (

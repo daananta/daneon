@@ -13,6 +13,8 @@ const MAX_PHYSICAL_VALUE = 1e15;
 export interface AstGuardOptions {
   /** Optional explicit computed keys that represent Impermanent Loss (must be <= 0). */
   ilKeys?: string[];
+  /** Optional structured protocol/economic warnings attached by `economic-guard.ts`. */
+  softWarnings?: string[];
 }
 
 function buildTestVectors(
@@ -65,7 +67,7 @@ export function runAstPhysicsGuard(
 ): GenUiMathAudit {
   const marketCtx = buildGenUiMarketContext(pool);
   const hardErrors: string[] = [];
-  const softWarnings: string[] = [];
+  const softWarnings: string[] = [...(options?.softWarnings ?? [])];
 
   const schemaRes = validateGenUiSpec(spec, marketCtx);
   if (!schemaRes.ok) {

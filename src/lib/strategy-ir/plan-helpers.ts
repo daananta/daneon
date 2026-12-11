@@ -1,3 +1,4 @@
+import type { GenUiStrategySource } from "@/lib/genui-engine";
 import type { GatheredEvidence, MultiPoolScanEvidence } from "@/lib/genui/types";
 import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
 import { SOL_MINT } from "@/lib/solana-onchain";
@@ -5,7 +6,7 @@ import type { SolanaPool } from "@/lib/types";
 import { resolveKnownMint, underlyingOf } from "./formula-helpers";
 import type { ConditionalTriggerLeg, StrategyIR, StrategyLeg } from "./schema";
 import type { PrimaryAssetBinding } from "./types";
-import { extractRequiredAssets } from "./validator";
+import { extractRequiredAssets, isLossBudgetMode } from "./validator";
 
 export function buildLegTopologyMaps(sortedLegs: StrategyLeg[]): {
   downstreamFundedByLegId: Map<string, string[]>;
@@ -242,4 +243,71 @@ export function legShortLabel(leg: StrategyLeg, isVi = false): string {
     case "conditional-trigger":
       return leg.action;
   }
+}
+
+/**
+ * Builds a compact, JSON-serializable snapshot attached to `GenUiAppSpec.strategySource`
+ * so the UI can re-compile in 0ms on `EN ↔ VI` toggle without network calls or bulky candles.
+ */
+export function buildStrategySourceSnapshot(params: {
+  ir: StrategyIR;
+  compiledLocale: "vi" | "en";
+  evidence: GatheredEvidence;
+  primary: PrimaryAssetBinding;
+}): GenUiStrategySource {
+  const { ir, compiledLocale, evidence, primary } = params;
+  const req = extractRequiredAssets(ir);
+  const wanted = new Set<string>([
+    primary.symbol.toUpperCase(),
+    ...req.poolSymbols.map((s) => s.toUpperCase()),
+  ]);
+
+  const compactPools: SolanaPool[] = [];
+  const seenAddr = new Set<string>();
+  const addPool = (p: SolanaPool | null | undefined) => {
+    if (!p || !p.address || seenAddr.has(p.address)) return;
+    if (wanted.has(p.baseSymbol.toUpperCase()) || compactPools.length < 4) {
+      seenAddr.add(p.address);
+      compactPools.push(p);
+    }
+  };
+  addPool(primary.pool);
+  addPool(evidence.primaryPool);
+  for (const p of evidence.pools) {
+    if (compactPools.length >= 12) break;
+    if (wanted.has(p.baseSymbol.toUpperCase())) addPool(p);
+  }
+  if (evidence.poolsByMint) {
+    for (const p of Object.values(evidence.poolsByMint)) {
+      if (compactPools.length >= 12) break;
+      if (wanted.has(p.baseSymbol.toUpperCase())) addPool(p);
+    }
+  }
+
+  let compactScan: MultiPoolScanEvidence | undefined;
+  if (isLossBudgetMode(ir) && evidence.multiPoolScan) {
+    compactScan = {
+      ...evidence.multiPoolScan,
+      solCandles90d: [],
+      goldCandles90d: [],
+    };
+  }
+
+  const auditJupiter =
+    ir.mode === "token-audit"
+      ? (evidence.jupiter ?? (primary.mint ? evidence.jupiterByMint?.[primary.mint] : undefined))
+      : undefined;
+
+  return {
+    compiledLocale,
+    ir: ir as unknown as Record<string, unknown>,
+    market: {
+      primaryPool: primary.pool ?? evidence.primaryPool ?? null,
+      pools: compactPools,
+      ...(evidence.ohlcvSource ? { ohlcvSource: evidence.ohlcvSource } : {}),
+      ...(compactScan ? { multiPoolScan: compactScan } : {}),
+      ...(ir.mode === "token-audit" && evidence.risk ? { risk: evidence.risk } : {}),
+      ...(auditJupiter ? { jupiter: auditJupiter } : {}),
+    },
+  };
 }

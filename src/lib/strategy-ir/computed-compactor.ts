@@ -220,8 +220,8 @@ export function compactComputedVarsToLimit(params: {
 export function finalizeExecutionStepsAndEdges(
   rawSteps: GenUiExecutionStepSpec[],
   rawEdges: GenUiExecutionEdgeSpec[],
-  maxSteps = 10,
-  maxEdges = 24,
+  maxSteps = 16,
+  maxEdges = 32,
 ): {
   executionSteps: GenUiExecutionStepSpec[];
   executionEdges: GenUiExecutionEdgeSpec[];
@@ -242,13 +242,28 @@ export function finalizeExecutionStepsAndEdges(
     return next;
   });
 
+  const seenEdgeIds = new Set<string>();
+  const clampEdgeId = (rawId: string | undefined, idx: number): string => {
+    const base = (rawId?.trim() || `edge_${idx + 1}`).slice(0, 60);
+    if (!seenEdgeIds.has(base)) {
+      seenEdgeIds.add(base);
+      return base;
+    }
+    let n = 2;
+    while (seenEdgeIds.has(`${base.slice(0, 56)}_${n}`)) n += 1;
+    const unique = `${base.slice(0, 56)}_${n}`;
+    seenEdgeIds.add(unique);
+    return unique;
+  };
+
   const executionEdges = rawEdges
     .filter(
       (e) =>
         (e.from === WALLET_ROOT_NODE_ID || keptIds.has(e.from)) &&
         keptIds.has(e.to),
     )
-    .slice(0, maxEdges);
+    .slice(0, maxEdges)
+    .map((e, idx) => ({ ...e, id: clampEdgeId(e.id, idx) }));
 
   return { executionSteps, executionEdges };
 }
@@ -265,6 +280,7 @@ export function stripSpecForLlmPatch(spec: GenUiAppSpec): GenUiAppSpec {
     ),
   };
   delete stripped.mathAudit;
+  delete stripped.strategySource;
   return stripped;
 }
 

@@ -577,6 +577,7 @@ export const GenUiExecutionEdgeKindSchema = z.enum([
   "merge",
   "conditional",
   "loop-back",
+  "repay-target",
 ]);
 export type GenUiExecutionEdgeKind = z.infer<
   typeof GenUiExecutionEdgeKindSchema
@@ -672,6 +673,20 @@ export const GenUiMathAuditSchema = z.object({
 });
 export type GenUiMathAudit = z.infer<typeof GenUiMathAuditSchema>;
 
+export const GenUiStrategySourceSchema = z.object({
+  compiledLocale: z.enum(["vi", "en"]),
+  ir: z.record(z.string(), z.unknown()),
+  market: z.object({
+    primaryPool: z.unknown().nullable(),
+    pools: z.array(z.unknown()).max(16),
+    ohlcvSource: z.string().max(120).optional(),
+    multiPoolScan: z.unknown().optional(),
+    risk: z.unknown().optional(),
+    jupiter: z.unknown().optional(),
+  }),
+});
+export type GenUiStrategySource = z.infer<typeof GenUiStrategySourceSchema>;
+
 export const GenUiAppSpecSchema = z.object({
   version: z.literal("1.0"),
   badge: z.string().min(1).max(60),
@@ -679,8 +694,8 @@ export const GenUiAppSpecSchema = z.object({
   inputs: z.array(GenUiInputSpecSchema).max(12),
   computed: z.array(GenUiComputedVarSchema).max(60).optional(),
   widgets: z.array(GenUiWidgetSpecSchema).min(1).max(12),
-  executionSteps: z.array(GenUiExecutionStepSpecSchema).max(10).optional(),
-  executionEdges: z.array(GenUiExecutionEdgeSpecSchema).max(24).optional(),
+  executionSteps: z.array(GenUiExecutionStepSpecSchema).max(16).optional(),
+  executionEdges: z.array(GenUiExecutionEdgeSpecSchema).max(32).optional(),
   notes: z.string().max(300).optional(),
   specId: z.string().min(1).max(80).optional(),
   swapTargetSymbol: z.string().min(1).max(20).optional(),
@@ -689,6 +704,7 @@ export const GenUiAppSpecSchema = z.object({
   evaluatedSpotSymbol: z.string().min(1).max(20).optional(),
   evaluatedSpotMint: z.string().min(32).max(48).optional(),
   mathAudit: GenUiMathAuditSchema.optional(),
+  strategySource: GenUiStrategySourceSchema.optional(),
 });
 export type GenUiAppSpec = z.infer<typeof GenUiAppSpecSchema>;
 
@@ -1179,6 +1195,12 @@ const EXEC_EDGE_KIND_ALIASES: Record<string, GenUiExecutionEdgeKind> = {
   loopback: "loop-back",
   loop: "loop-back",
   cycle: "loop-back",
+  "repay-target": "repay-target",
+  repay_target: "repay-target",
+  repay: "repay-target",
+  "state-effect": "repay-target",
+  state_effect: "repay-target",
+  protect: "repay-target",
 };
 
 function normalizeExecutionEdge(
@@ -1591,17 +1613,21 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     ? raw.executionSteps
         .map((step, idx) => normalizeExecutionStep(step, idx, seenStepIds))
         .filter((s): s is GenUiExecutionStepSpec => s !== null)
-        .slice(0, 10)
+        .slice(0, 16)
     : undefined;
   const seenEdgeIds = new Set<string>();
   const executionEdges = Array.isArray(raw.executionEdges)
     ? raw.executionEdges
         .map((edge, idx) => normalizeExecutionEdge(edge, idx, seenEdgeIds))
         .filter((e): e is GenUiExecutionEdgeSpec => e !== null)
-        .slice(0, 24)
+        .slice(0, 32)
     : undefined;
   const parsedAudit =
     raw.mathAudit !== undefined ? GenUiMathAuditSchema.safeParse(raw.mathAudit) : null;
+  const parsedStrategySource =
+    raw.strategySource !== undefined
+      ? GenUiStrategySourceSchema.safeParse(raw.strategySource)
+      : null;
   const evaluatedSpotPriceUsdRaw = optNum(raw.evaluatedSpotPriceUsd);
   const evaluatedSpotPriceUsd =
     evaluatedSpotPriceUsdRaw !== undefined && evaluatedSpotPriceUsdRaw > 0
@@ -1629,6 +1655,7 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     ...(evaluatedSpotSymbol ? { evaluatedSpotSymbol } : {}),
     ...(evaluatedSpotMint ? { evaluatedSpotMint } : {}),
     ...(parsedAudit?.success ? { mathAudit: parsedAudit.data } : {}),
+    ...(parsedStrategySource?.success ? { strategySource: parsedStrategySource.data } : {}),
   });
   return parsed.success ? parsed.data : null;
 }

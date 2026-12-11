@@ -42,6 +42,7 @@ import {
 import { useLanguage } from "@/lib/i18n";
 import { useLiveMintTick } from "@/lib/live-tick-hub";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
+import { recompileGenUiSpecForLocale } from "@/lib/strategy-ir/recompile";
 import { findLatestStrategyRunForNode } from "@/lib/strategy-runs";
 import type { SolanaPool } from "@/lib/types";
 import { ExecutionPipelineRunner } from "@/panels/execution/ExecutionFlowPanel";
@@ -188,14 +189,21 @@ export function GenUiPanel({
     () => spec ?? buildLeverageLpCashflowFallbackSpec(pool, isVi),
     [spec, pool, isVi]
   );
-  const effectiveSpec = useMemo(
-    () => localizeGenUiSpecForLocale(baseSpec, locale),
-    [baseSpec, locale]
-  );
-  const localizedTitle = useMemo(
-    () => localizeGenUiTitle(title, locale),
-    [title, locale]
-  );
+  const localizedSpecResult = useMemo(() => {
+    const irRecompiled = recompileGenUiSpecForLocale(baseSpec, locale);
+    if (irRecompiled.recompiled) {
+      return {
+        spec: irRecompiled.spec,
+        title: irRecompiled.title ?? localizeGenUiTitle(title, locale),
+      };
+    }
+    return {
+      spec: localizeGenUiSpecForLocale(baseSpec, locale),
+      title: localizeGenUiTitle(title, locale),
+    };
+  }, [baseSpec, locale, title]);
+  const effectiveSpec = localizedSpecResult.spec;
+  const localizedTitle = localizedSpecResult.title;
 
   const allStorePools = useWorkbenchStore((s) => s.pools);
 

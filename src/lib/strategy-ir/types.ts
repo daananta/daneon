@@ -9,6 +9,56 @@ import type { GatheredEvidence } from "@/lib/genui/types";
 import type { SolanaPool } from "@/lib/types";
 import type { StrategyIR, StrategyLeg } from "./schema";
 
+export type AssetCustody = "wallet" | "protocol-supply" | "collateral" | "lp";
+
+export type LendingProtocolId = "kamino" | "marginfi" | "drift";
+
+export interface StepIOContract {
+  /** On-chain SPL asset symbol required as input (e.g. "SOL", "USDC", "jitoSOL"). */
+  requiredAsset: string;
+  /** Custody required at step entry. */
+  requiredCustody: AssetCustody;
+  /** For `borrow`, collateral already supplied on the same lending protocol needs no withdraw. */
+  acceptedSupplyProtocol?: LendingProtocolId;
+  /** Optional secondary input asset (e.g. quoteAsset for CLMM LP). */
+  secondaryRequiredAsset?: string;
+  /** Underlying on-chain SPL asset symbol produced by this step (e.g. "USDC" even if receipt is "kUSDC"). */
+  producedAsset: string;
+  /** Custody of the produced asset after this step completes. */
+  producedCustody: AssetCustody;
+  /** Lending protocol hosting the asset when producedCustody === "protocol-supply" or "collateral". */
+  custodyProtocol?: LendingProtocolId;
+  /** DEX hosting liquidity when producedCustody === "lp". */
+  custodyDex?: "orca" | "raydium" | "meteora";
+  /** Owning leg ID for deterministic coalesced lowering transitions. */
+  legId?: string;
+  /** Budget/amount formula used when synthesizing coalesced upstream conversions. */
+  budgetFormula?: string;
+}
+
+export type EconomicInvariantKind = "same-protocol-same-asset" | "negative-carry";
+
+export interface EconomicInvariantFinding {
+  kind: EconomicInvariantKind;
+  severity: "warning" | "danger";
+  protocol: LendingProtocolId;
+  borrowProtocol?: LendingProtocolId;
+  asset: string;
+  supplyLegId: string;
+  borrowLegId: string;
+  supplyAprPct?: number;
+  borrowAprPct?: number;
+  carrySpreadPct?: number;
+  title: string;
+  message: string;
+  warningCode: string;
+}
+
+export interface CompileStrategyOptions {
+  /** Explicit UI display locale override (single source of truth for EN/VI output). */
+  targetLocale?: "vi" | "en";
+}
+
 export interface PrimaryAssetBinding {
   symbol: string;
   mint: string;
@@ -47,8 +97,18 @@ export interface CompiledLegFragment {
   entryStepId?: string;
   /** Terminal execution step ID whose output feeds downstream legs. */
   outputStepId?: string;
-  /** Output asset symbol passed downstream. */
+  /** Output asset symbol passed downstream (may be receipt like kUSDC). */
   outputSymbol?: string;
+  /** Underlying on-chain SPL asset produced by this leg (e.g. "USDC" for supply USDC). */
+  producedAsset?: string;
+  /** Custody state produced by this leg's output step. */
+  producedCustody?: AssetCustody;
+  /** Lending protocol holding custody when producedCustody === "protocol-supply". */
+  custodyProtocol?: LendingProtocolId;
+  /** DEX holding liquidity when producedCustody === "lp". */
+  custodyDex?: "orca" | "raydium" | "meteora";
+  /** Per-step asset & custody I/O contracts consumed by the Execution Lowering Pass. */
+  stepContracts?: Record<string, StepIOContract>;
   /** Sliders introduced by this leg (subject to global <= 12 budget). */
   inputs: GenUiInputSpec[];
   /** Computed variables in topological order. */
@@ -123,4 +183,5 @@ export interface CompileStrategyResult {
   title: string;
   edgeLabel: string;
   replySummary: string;
+  economicFindings?: EconomicInvariantFinding[];
 }

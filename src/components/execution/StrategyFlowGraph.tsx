@@ -62,6 +62,7 @@ interface RoutedEdge {
   edge: ExecutionGraphEdge;
   path: string;
   isLoopArc: boolean;
+  isStateEffect: boolean;
   isSlConditional: boolean;
   samplePoints: Point[];
   pill: EdgePillLayout | null;
@@ -77,14 +78,14 @@ interface DagreLayoutResult {
   vbH: number;
 }
 
-type ArrowTone = "neutral" | "split" | "up" | "hover" | "accent" | "amber" | "coral";
+type ArrowTone = "neutral" | "split" | "up" | "hover" | "accent" | "amber" | "coral" | "protect";
 
 const STEP_NODE_WIDTH = 196;
 const STEP_NODE_HEIGHT = 62;
 const WALLET_NODE_WIDTH = 126;
 const WALLET_NODE_HEIGHT = 52;
 const PILL_HEIGHT = 20;
-const MAX_PILL_CHARS = 20;
+const MAX_PILL_CHARS = 34;
 
 const STABLE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USDS", "USD"]);
 
@@ -116,6 +117,7 @@ const ARROW_TONE_COLORS: Record<ArrowTone, string> = {
   accent: "#7aa7e8",
   amber: "#d99b43",
   coral: "#de6a4f",
+  protect: "#4fb8a6",
 };
 
 function isStableSym(symbol: string | undefined): boolean {
@@ -187,11 +189,28 @@ function estimateMonoPx(text: string, fontSize: number): number {
   return text.length * fontSize * 0.62;
 }
 
+function resolveNodeProtocolBadge(node: ExecutionGraphNode, isVi: boolean): string {
+  if (!node.protocol) return "";
+  if (node.protocol === "reserve") {
+    const text = `${node.title} ${node.subtitle ?? ""}`.toLowerCase();
+    if (text.includes("marginfi")) return "marginfi";
+    if (text.includes("drift")) return "Drift";
+    const sym = (node.outputSymbol || node.inputSymbol || "").trim();
+    if (sym && sym.length <= 10) return sym;
+    return isVi ? "Ví" : "Reserve";
+  }
+  return PROTOCOL_SHORT_LABELS[node.protocol];
+}
+
 function cleanProtocolSuffix(title: string): string {
   return title
     .trim()
     .replace(
-      /\s+(?:qua|via|trên|on)\s+(?:Jupiter(?:\s+v6)?|Orca(?:\s+Whirlpool)?|Raydium(?:\s+CLMM)?|Meteora(?:\s+DLMM)?|Kamino(?:\s+Lend)?|Jito(?:\s+Stake\s+Pool)?)\s*$/i,
+      /\s+(?:qua|via|trên|on|từ|from)\s+(?:Jupiter(?:\s+v6)?|Orca(?:\s+Whirlpool)?|Raydium(?:\s+CLMM)?|Meteora(?:\s+DLMM)?|Kamino(?:\s+Lend)?|Jito(?:\s+Stake\s+Pool)?|marginfi|Drift)\s*(?:\(0x\))?\s*$/i,
+      ""
+    )
+    .replace(
+      /\s*\((?:Orca(?:\s+Whirlpool)?|Raydium(?:\s+CLMM)?|Meteora(?:\s+DLMM)?|Kamino(?:\s+Lend)?|Jito|Marinade|BlazeStake)\)\s*$/i,
       ""
     )
     .trim();
@@ -246,7 +265,8 @@ function truncateTitleWordAware(
 }
 
 function estimatePillWidth(text: string, edgeKind: ExecutionGraphEdge["kind"], minWidth: number): number {
-  const isSans = edgeKind === "conditional" || edgeKind === "loop-back";
+  const isSans =
+    edgeKind === "conditional" || edgeKind === "loop-back" || edgeKind === "repay-target";
   const textPx = isSans ? estimateSansPx(text, 10.5) : estimateMonoPx(text, 10.5);
   return Math.max(minWidth, Math.ceil(textPx + 18));
 }
@@ -277,29 +297,76 @@ function formatNodeMetric(node: ExecutionGraphNode): string {
   return formatCompactUsd(node.amountUsd);
 }
 
-function formatEdgePillText(edge: ExecutionGraphEdge, isVi: boolean): string | null {
+export function formatEdgePillText(edge: ExecutionGraphEdge, isVi: boolean): string | null {
+  const hasPct = typeof edge.sharePct === "number" && Number.isFinite(edge.sharePct) && edge.sharePct > 0;
+  const hasUsd = typeof edge.amountUsd === "number" && Number.isFinite(edge.amountUsd) && edge.amountUsd >= 1;
+  const cleanLabel = edge.label?.trim() || "";
+
+  // 1. Recursive loop arc
   if (edge.kind === "loop-back") {
     const raw =
-      edge.label?.trim() ||
+      cleanLabel ||
       (isVi
         ? `Lặp ×${edge.loopIterations ?? 2}`
         : `Loop ×${edge.loopIterations ?? 2}`);
     return truncateText(raw, MAX_PILL_CHARS);
   }
 
-  if (edge.kind === "conditional") {
-    const raw =
-      edge.conditionLabel?.trim() ||
-      edge.label?.trim() ||
-      (isVi ? "Điều kiện" : "Condition");
-    return truncateText(raw, MAX_PILL_CHARS);
+  // 2. State Effect / Protection edge (e.g. Repay -> Borrow reducing debt / lowering LTV)
+  if (edge.kind === "repay-target") {
+    const act = cleanLabel || (isVi ? "Hạ LTV" : "Lower LTV");
+    if (hasUsd) {
+      return truncateText(`${act} · -${formatCompactUsd(edge.amountUsd!)}`, MAX_PILL_CHARS);
+    }
+    return truncateText(act, MAX_PILL_CHARS);
   }
 
-  const hasPct = typeof edge.sharePct === "number" && Number.isFinite(edge.sharePct) && edge.sharePct > 0;
-  const hasUsd = typeof edge.amountUsd === "number" && Number.isFinite(edge.amountUsd) && edge.amountUsd >= 1;
-  const cleanLabel = edge.label?.trim() || "";
+  // 3. Conditional trigger flow: preserve BOTH condition AND action/scale
+  if (edge.kind === "conditional") {
+    const cond = edge.conditionLabel?.trim() || "";
+    const act = cleanLabel;
+    const amt = hasUsd ? formatCompactUsd(edge.amountUsd!) : "";
+    if (cond && act) {
+      if (cond.toLowerCase().includes(act.toLowerCase())) {
+        return truncateText(amt ? `${cond} · ${amt}` : cond, MAX_PILL_CHARS);
+      }
+      const withAmt = amt ? `${cond} · ${act} ${amt}` : `${cond} · ${act}`;
+      if (withAmt.length <= MAX_PILL_CHARS) return withAmt;
+      // Preserve intact multi-word Vietnamese/English action verbs (e.g. "Trả nợ", "Bắt đáy", "Buy Dip")
+      // by dropping only a trailing asset symbol word before falling back to truncation.
+      const words = act.split(/\s+/).filter(Boolean);
+      const compactAct =
+        words.length >= 2 && words[words.length - 1].length <= 8
+          ? words.slice(0, -1).join(" ")
+          : act;
+      const compact = amt ? `${cond} · ${compactAct} ${amt}` : `${cond} · ${compactAct}`;
+      return truncateText(compact, MAX_PILL_CHARS);
+    }
+    if (cond) {
+      return truncateText(amt ? `${cond} · ${amt}` : cond, MAX_PILL_CHARS);
+    }
+    if (act) {
+      return truncateText(amt ? `${act} · ${amt}` : act, MAX_PILL_CHARS);
+    }
+    return isVi ? "Điều kiện" : "Condition";
+  }
+
+  // 4. Value Flow (`split` / `merge` / `handoff`): ALWAYS preserve asset token symbol
+  const asset = cleanLabel && !cleanLabel.endsWith("%") ? cleanLabel : "";
 
   if (edge.kind === "split" || edge.kind === "merge") {
+    if (hasPct && hasUsd && asset) {
+      return truncateText(
+        `${formatSharePct(edge.sharePct!)} · ${formatCompactUsd(edge.amountUsd!)} ${asset}`,
+        MAX_PILL_CHARS
+      );
+    }
+    if (hasPct && asset) {
+      return truncateText(`${formatSharePct(edge.sharePct!)} ${asset}`, MAX_PILL_CHARS);
+    }
+    if (hasUsd && asset) {
+      return truncateText(`${formatCompactUsd(edge.amountUsd!)} ${asset}`, MAX_PILL_CHARS);
+    }
     if (hasPct && hasUsd) {
       return truncateText(
         `${formatSharePct(edge.sharePct!)} · ${formatCompactUsd(edge.amountUsd!)}`,
@@ -309,28 +376,24 @@ function formatEdgePillText(edge: ExecutionGraphEdge, isVi: boolean): string | n
     if (hasPct) {
       return truncateText(formatSharePct(edge.sharePct!), MAX_PILL_CHARS);
     }
-    if (hasUsd && cleanLabel && cleanLabel.length <= 8) {
-      const combined = `${formatCompactUsd(edge.amountUsd!)} ${cleanLabel}`;
-      if (combined.length <= MAX_PILL_CHARS) return combined;
-    }
     if (hasUsd) {
       return formatCompactUsd(edge.amountUsd!);
     }
-    if (cleanLabel) {
-      return truncateText(cleanLabel, MAX_PILL_CHARS);
+    if (asset) {
+      return truncateText(asset, MAX_PILL_CHARS);
     }
     return null;
   }
 
-  // handoff: keep compact so pills never crowd LR ranksep
-  if (cleanLabel && !isStableSym(cleanLabel) && cleanLabel.length <= 12) {
-    return truncateText(cleanLabel, MAX_PILL_CHARS);
+  // handoff: show both USD value & asset symbol when available
+  if (hasUsd && asset) {
+    return truncateText(`${formatCompactUsd(edge.amountUsd!)} ${asset}`, MAX_PILL_CHARS);
+  }
+  if (asset) {
+    return truncateText(asset, MAX_PILL_CHARS);
   }
   if (hasUsd) {
     return formatCompactUsd(edge.amountUsd!);
-  }
-  if (cleanLabel) {
-    return truncateText(cleanLabel, MAX_PILL_CHARS);
   }
   return null;
 }
@@ -338,7 +401,7 @@ function formatEdgePillText(edge: ExecutionGraphEdge, isVi: boolean): string | n
 function isStopLossConditional(edge: ExecutionGraphEdge): boolean {
   if (edge.kind !== "conditional") return false;
   const text = `${edge.conditionLabel ?? ""} ${edge.label ?? ""}`;
-  return /(?:cắt\s*lỗ|\bSL\b|stop[\s-]*loss|-\s*\d)/i.test(text);
+  return /(?:cắt\s*lỗ|\bSL\b|stop[\s-]*loss)/i.test(text);
 }
 
 function dedupePoints(points: Point[]): Point[] {
@@ -600,6 +663,192 @@ function buildLoopBackOuterArc(
   };
 }
 
+function pointsHitOtherNode(
+  samplePoints: Point[],
+  srcId: string,
+  tgtId: string,
+  allNodes: PositionedNode[],
+  pad = 10
+): boolean {
+  for (let i = 1; i < samplePoints.length - 1; i += 1) {
+    const pt = samplePoints[i];
+    for (const n of allNodes) {
+      if (n.node.id === srcId || n.node.id === tgtId) continue;
+      if (
+        pt.x >= n.x - pad &&
+        pt.x <= n.x + n.width + pad &&
+        pt.y >= n.y - pad &&
+        pt.y <= n.y + n.height + pad
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Routes non-layout state-effect / protection arcs (e.g. `Repay -> Borrow`) cleanly
+ * without pulling or distorting the Dagre value-flow hierarchy.
+ * Uses a graceful direct curved arc when clear of intermediate nodes, falling back to
+ * an obstacle-free outer-perimeter channel above/beside the graph.
+ */
+function buildStateEffectArc(
+  src: PositionedNode,
+  tgt: PositionedNode,
+  rankdir: "LR" | "TB",
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  allNodes: PositionedNode[],
+  effectIdx: number
+): { path: string; samplePoints: Point[]; apex: Point } {
+  const dy = tgt.cy - src.cy;
+  const dx = tgt.cx - src.cx;
+
+  // Candidate 1: direct gently-bowed quadratic arc between facing edges
+  let p0: Point;
+  let p2: Point;
+  let ctrl: Point;
+  const isSideBySide = Math.abs(dy) < 30 && Math.abs(dx) > src.width * 0.85;
+  if (isSideBySide) {
+    p0 = dx > 0 ? { x: src.x + src.width, y: src.cy } : { x: src.x, y: src.cy };
+    p2 = dx > 0 ? { x: tgt.x - 1.6, y: tgt.cy } : { x: tgt.x + tgt.width + 1.6, y: tgt.cy };
+    ctrl = { x: (p0.x + p2.x) / 2, y: (p0.y + p2.y) / 2 - 18 - effectIdx * 14 };
+  } else if (Math.abs(dy) >= 24) {
+    p0 = dy > 0 ? { x: src.cx, y: src.y + src.height } : { x: src.cx, y: src.y };
+    p2 = dy > 0 ? { x: tgt.cx, y: tgt.y - 1.6 } : { x: tgt.cx, y: tgt.y + tgt.height + 1.6 };
+    const bow = dx <= 0 ? 28 : -28;
+    ctrl = { x: (p0.x + p2.x) / 2 + bow, y: (p0.y + p2.y) / 2 };
+  } else {
+    p0 = { x: src.cx, y: src.y };
+    p2 = { x: tgt.cx, y: tgt.y - 1.6 };
+    ctrl = { x: (p0.x + p2.x) / 2, y: Math.min(p0.y, p2.y) - 34 - effectIdx * 22 };
+  }
+  const directSamples = sampleQuadratic(p0, ctrl, p2, 16);
+  if (!pointsHitOtherNode(directSamples, src.node.id, tgt.node.id, allNodes, 8)) {
+    const path = `M ${p0.x.toFixed(1)} ${p0.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    return {
+      path,
+      samplePoints: directSamples,
+      apex: polylineArcMidpoint(directSamples),
+    };
+  }
+
+  // Fallback: obstacle-free outer-perimeter channel (top in LR, left in TB — opposite to loop-back!)
+  // Route around outer flanks whenever intermediate nodes sit above (LR) or left of (TB) either endpoint.
+  if (rankdir === "LR") {
+    const channelY = bounds.minY - 30 - effectIdx * 28;
+    const hasNodeAbove = (ref: PositionedNode) =>
+      allNodes.some(
+        (other) =>
+          other.node.id !== ref.node.id &&
+          other.y + other.height <= ref.y + 2 &&
+          other.x < ref.x + ref.width - 4 &&
+          other.x + other.width > ref.x + 4
+      );
+    const srcBlockedAbove = hasNodeAbove(src);
+    const tgtBlockedAbove = hasNodeAbove(tgt);
+    if (srcBlockedAbove || tgtBlockedAbove) {
+      const srcGoRight = src.cx >= tgt.cx;
+      const startPt: Point = srcBlockedAbove
+        ? srcGoRight
+          ? { x: src.x + src.width, y: src.cy }
+          : { x: src.x, y: src.cy }
+        : { x: src.cx, y: src.y };
+      const endPt: Point = tgtBlockedAbove
+        ? srcGoRight
+          ? { x: tgt.x - 1.6, y: tgt.cy }
+          : { x: tgt.x + tgt.width + 1.6, y: tgt.cy }
+        : { x: tgt.cx, y: tgt.y - 1.6 };
+      const rightFlank = bounds.maxX + 26 + effectIdx * 18;
+      const leftFlank = bounds.minX - 26 - effectIdx * 18;
+      const waypoints: Point[] = [startPt];
+      if (srcBlockedAbove) {
+        const sx = srcGoRight ? rightFlank : leftFlank;
+        waypoints.push({ x: sx, y: startPt.y }, { x: sx, y: channelY });
+      } else {
+        waypoints.push({ x: startPt.x, y: channelY });
+      }
+      if (tgtBlockedAbove) {
+        const tx = srcGoRight ? leftFlank : rightFlank;
+        waypoints.push({ x: tx, y: channelY }, { x: tx, y: endPt.y });
+      } else {
+        waypoints.push({ x: endPt.x, y: channelY });
+      }
+      waypoints.push(endPt);
+      const built = buildDagEdgeSpline(waypoints, "LR");
+      return {
+        path: built.path,
+        samplePoints: built.samplePoints,
+        apex: { x: (src.cx + tgt.cx) / 2, y: channelY },
+      };
+    }
+    const startPt: Point = { x: src.cx, y: src.y };
+    const endPt: Point = { x: tgt.cx, y: tgt.y - 1.6 };
+    const ctrlY = (channelY - 0.125 * (startPt.y + endPt.y)) / 0.75;
+    const c1: Point = { x: startPt.x, y: ctrlY };
+    const c2: Point = { x: endPt.x, y: ctrlY };
+    const path = `M ${startPt.x.toFixed(1)} ${startPt.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${endPt.x.toFixed(1)} ${endPt.y.toFixed(1)}`;
+    const samplePoints = sampleCubic(startPt, c1, c2, endPt, 20);
+    return {
+      path,
+      samplePoints,
+      apex: { x: (startPt.x + endPt.x) / 2, y: channelY },
+    };
+  }
+
+  const channelX = bounds.minX - 42 - effectIdx * 34;
+  const hasNodeLeft = (ref: PositionedNode) =>
+    allNodes.some(
+      (other) =>
+        other.node.id !== ref.node.id &&
+        other.x + other.width <= ref.x + 2 &&
+        other.y < ref.y + ref.height - 4 &&
+        other.y + other.height > ref.y + 4
+    );
+  const srcBlockedLeft = hasNodeLeft(src);
+  const tgtBlockedLeft = hasNodeLeft(tgt);
+  if (srcBlockedLeft || tgtBlockedLeft) {
+    const startPt: Point = srcBlockedLeft
+      ? { x: src.cx, y: src.y + src.height }
+      : { x: src.x, y: src.cy };
+    const endPt: Point = tgtBlockedLeft
+      ? { x: tgt.cx, y: tgt.y - 1.6 }
+      : { x: tgt.x - 1.6, y: tgt.cy };
+    const bottomFlank = bounds.maxY + 26 + effectIdx * 18;
+    const topFlank = bounds.minY - 26 - effectIdx * 18;
+    const waypoints: Point[] = [startPt];
+    if (srcBlockedLeft) {
+      waypoints.push({ x: startPt.x, y: bottomFlank }, { x: channelX, y: bottomFlank });
+    } else {
+      waypoints.push({ x: channelX, y: startPt.y });
+    }
+    if (tgtBlockedLeft) {
+      waypoints.push({ x: channelX, y: topFlank }, { x: endPt.x, y: topFlank });
+    } else {
+      waypoints.push({ x: channelX, y: endPt.y });
+    }
+    waypoints.push(endPt);
+    const built = buildDagEdgeSpline(waypoints, "TB");
+    return {
+      path: built.path,
+      samplePoints: built.samplePoints,
+      apex: { x: channelX, y: (src.cy + tgt.cy) / 2 },
+    };
+  }
+  const startPt: Point = { x: src.x, y: src.cy };
+  const endPt: Point = { x: tgt.x - 1.6, y: tgt.cy };
+  const ctrlX = (channelX - 0.125 * (startPt.x + endPt.x)) / 0.75;
+  const c1: Point = { x: ctrlX, y: startPt.y };
+  const c2: Point = { x: ctrlX, y: endPt.y };
+  const path = `M ${startPt.x.toFixed(1)} ${startPt.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${endPt.x.toFixed(1)} ${endPt.y.toFixed(1)}`;
+  const samplePoints = sampleCubic(startPt, c1, c2, endPt, 20);
+  return {
+    path,
+    samplePoints,
+    apex: { x: channelX, y: (startPt.y + endPt.y) / 2 },
+  };
+}
+
 function repelEdgePills(
   pills: EdgePillLayout[],
   nodes: PositionedNode[],
@@ -670,9 +919,14 @@ function computeDagreLayout(
 
   const dagEdges: ExecutionGraphEdge[] = [];
   const loopBackEdges: ExecutionGraphEdge[] = [];
+  const stateEffectEdges: ExecutionGraphEdge[] = [];
 
   for (const edge of graph.edges) {
     if (!nodeById.has(edge.from) || !nodeById.has(edge.to)) continue;
+    if (edge.kind === "repay-target") {
+      stateEffectEdges.push(edge);
+      continue;
+    }
     if (edge.kind === "loop-back" || edge.from === edge.to) {
       loopBackEdges.push(edge);
       continue;
@@ -688,7 +942,7 @@ function computeDagreLayout(
     dagEdges.push(edge);
   }
 
-  // Ensure LR ranksep breathes slightly if a DAG edge carries a wider pill (e.g. "33.3% · $3.3K")
+  // Ensure LR ranksep breathes slightly if a DAG edge carries a wider pill (e.g. "50% · $10K USDC")
   let maxDagPillW = 0;
   const dagPillMeta = new Map<string, { text: string; width: number }>();
   for (const edge of dagEdges) {
@@ -700,7 +954,7 @@ function computeDagreLayout(
     }
   }
 
-  const lrRanksep = Math.max(106, Math.min(144, maxDagPillW + 28));
+  const lrRanksep = Math.max(114, Math.min(176, maxDagPillW + 28));
 
   const g = new graphlib.Graph({ multigraph: true });
   g.setDefaultEdgeLabel(() => ({}));
@@ -804,6 +1058,7 @@ function computeDagreLayout(
       edge,
       path: built.path,
       isLoopArc: false,
+      isStateEffect: false,
       isSlConditional: isStopLossConditional(edge),
       samplePoints: built.samplePoints,
       pill,
@@ -841,6 +1096,45 @@ function computeDagreLayout(
       edge,
       path: arc.path,
       isLoopArc: true,
+      isStateEffect: false,
+      isSlConditional: false,
+      samplePoints: arc.samplePoints,
+      pill,
+    });
+  });
+
+  // 2b. Route non-layout state-effect / protection edges (`repay-target`: Repay -> Borrow)
+  stateEffectEdges.forEach((edge, effectIdx) => {
+    const src = positionedById.get(edge.from);
+    const tgt = positionedById.get(edge.to);
+    if (!src || !tgt) return;
+    const arc = buildStateEffectArc(
+      src,
+      tgt,
+      rankdir,
+      { minX: nodeMinX, maxX: nodeMaxX, minY: nodeMinY, maxY: nodeMaxY },
+      positionedNodes,
+      effectIdx
+    );
+    const pillText = formatEdgePillText(edge, isVi);
+    let pill: EdgePillLayout | null = null;
+    if (pillText) {
+      pill = {
+        edgeId: edge.id,
+        text: pillText,
+        x: arc.apex.x,
+        y: arc.apex.y,
+        width: estimatePillWidth(pillText, edge.kind, 48),
+        height: PILL_HEIGHT,
+      };
+      pillsToRepel.push(pill);
+    }
+
+    routedEdges.push({
+      edge,
+      path: arc.path,
+      isLoopArc: false,
+      isStateEffect: true,
       isSlConditional: false,
       samplePoints: arc.samplePoints,
       pill,
@@ -954,6 +1248,9 @@ export function StrategyFlowGraph({
 
   const activeStepId = hoveredStepId ?? focusedStepId;
   const topologyLabel = TOPOLOGY_LABELS[graph.topology]?.[locale] ?? TOPOLOGY_LABELS.linear[locale];
+  const hasConditionalEdge = graph.edges.some((e) => e.kind === "conditional");
+  const hasProtectEdge = graph.edges.some((e) => e.kind === "repay-target");
+  const hasLoopEdge = graph.edges.some((e) => e.kind === "loop-back");
 
   // Fit SVG height cleanly to container aspect without empty letterboxing or clipping
   const maxBodyHeight = expanded ? 404 : 256;
@@ -985,6 +1282,35 @@ export function StrategyFlowGraph({
           >
             {topologyLabel}
           </span>
+          {(hasConditionalEdge || hasProtectEdge || hasLoopEdge) && (
+            <div
+              data-testid="strategy-flow-edge-legend"
+              className="hidden items-center gap-2.5 pl-1.5 text-[10px] text-zinc-400 @md:flex"
+            >
+              <span className="inline-flex items-center gap-1">
+                <span className="inline-block h-0 w-3 border-t-[1.5px] border-zinc-400" aria-hidden="true" />
+                <span>{isVi ? "Dòng tiền" : "Cashflow"}</span>
+              </span>
+              {hasConditionalEdge && (
+                <span className="inline-flex items-center gap-1 text-amber-300/90">
+                  <span className="inline-block h-0 w-3 border-t-[1.5px] border-dashed border-amber-400" aria-hidden="true" />
+                  <span>{isVi ? "Điều kiện" : "Conditional"}</span>
+                </span>
+              )}
+              {hasProtectEdge && (
+                <span className="inline-flex items-center gap-1 text-teal-300/90">
+                  <span className="inline-block h-0 w-3 border-t-[1.5px] border-dotted border-teal-400" aria-hidden="true" />
+                  <span>{isVi ? "Hạ LTV" : "Protect LTV"}</span>
+                </span>
+              )}
+              {hasLoopEdge && (
+                <span className="inline-flex items-center gap-1 text-sky-300/90">
+                  <span className="inline-block h-0 w-3 border-t-[1.5px] border-dashed border-sky-400" aria-hidden="true" />
+                  <span>{isVi ? "Vòng lặp" : "Loop"}</span>
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -1062,7 +1388,7 @@ export function StrategyFlowGraph({
           {/* Layer 1: Smooth Directed Edges & Outer Loop Arcs */}
           <g>
             {layout.edges.map((routed) => {
-              const { edge, path, isLoopArc, isSlConditional } = routed;
+              const { edge, path, isLoopArc, isStateEffect, isSlConditional } = routed;
               const isTouchingActive =
                 activeStepId !== null &&
                 (edge.from === activeStepId || edge.to === activeStepId);
@@ -1074,7 +1400,12 @@ export function StrategyFlowGraph({
               let dashArray: string | undefined;
               let tone: ArrowTone = "neutral";
 
-              if (isLoopArc || edge.kind === "loop-back") {
+              if (isStateEffect || edge.kind === "repay-target") {
+                stroke = ARROW_TONE_COLORS.protect;
+                strokeWidth = isTouchingActive ? 2.1 : 1.65;
+                dashArray = "6 3 2 3";
+                tone = "protect";
+              } else if (isLoopArc || edge.kind === "loop-back") {
                 stroke = ARROW_TONE_COLORS.accent;
                 strokeWidth = isTouchingActive ? 2 : 1.5;
                 dashArray = "5 3";
@@ -1140,7 +1471,7 @@ export function StrategyFlowGraph({
           {/* Layer 2: Opaque Zero-Overlap Edge Label Pills */}
           <g>
             {layout.edges.map((routed) => {
-              const { edge, pill, isLoopArc, isSlConditional } = routed;
+              const { edge, pill, isLoopArc, isStateEffect, isSlConditional } = routed;
               if (!pill) return null;
               const isTouchingActive =
                 activeStepId !== null &&
@@ -1151,7 +1482,10 @@ export function StrategyFlowGraph({
               let borderStroke = "#3b404c";
               let textColor = "#cfd2d8";
 
-              if (isLoopArc || edge.kind === "loop-back") {
+              if (isStateEffect || edge.kind === "repay-target") {
+                borderStroke = isTouchingActive ? "#4fb8a6" : "rgba(79, 184, 166, 0.65)";
+                textColor = "#6fd4c3";
+              } else if (isLoopArc || edge.kind === "loop-back") {
                 borderStroke = isTouchingActive ? "#7aa7e8" : "rgba(122, 167, 232, 0.55)";
                 textColor = "#93bdf2";
               } else if (edge.kind === "conditional") {
@@ -1199,7 +1533,9 @@ export function StrategyFlowGraph({
                     fontWeight={500}
                     style={{
                       fontFamily:
-                        edge.kind === "conditional" || edge.kind === "loop-back"
+                        edge.kind === "conditional" ||
+                        edge.kind === "loop-back" ||
+                        edge.kind === "repay-target"
                           ? "var(--font-sans)"
                           : "var(--font-mono)",
                     }}
@@ -1293,9 +1629,7 @@ export function StrategyFlowGraph({
                   ));
               const isDimmedNode = activeStepId !== null && !isAdjacentToActive;
 
-              const protocolLabel = node.protocol
-                ? PROTOCOL_SHORT_LABELS[node.protocol]
-                : "";
+              const protocolLabel = resolveNodeProtocolBadge(node, isVi);
               const stepNumStr =
                 status === "executed"
                   ? "✓"
@@ -1331,11 +1665,9 @@ export function StrategyFlowGraph({
                 displayProtocol ? protocolStartX + protocolWidthPx + 5 : protocolStartX
               );
 
-              // Bottom row: full dedicated 176px width (x=10..186) exclusively for action title
+              // Bottom row: full dedicated 176px width (x=10..186) exclusively for crisp action title
               const rawTitleBase =
-                node.shortTitle && !node.shortTitle.endsWith("…")
-                  ? node.shortTitle
-                  : cleanProtocolSuffix(node.title) || node.shortTitle || node.title;
+                cleanProtocolSuffix(node.title) || node.shortTitle || node.title;
               const shortTitle = truncateTitleWordAware(rawTitleBase, width - 20, 11.5, 25);
 
               // Border & status dot tone (strictly restrained Obsidian palette)

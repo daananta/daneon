@@ -496,7 +496,9 @@ function finalizeLocalPatch(
       }),
   values?: Record<string, number>
 ): LocalGenUiPatchResult {
-  const normalized = parseAndNormalizeGenUiAppSpec(candidateSpec);
+  const { strategySource: _droppedSource, ...patchedWithoutIrSource } = candidateSpec;
+  void _droppedSource;
+  const normalized = parseAndNormalizeGenUiAppSpec(patchedWithoutIrSource);
   if (!normalized) return { applied: false };
 
   const effectivePool = resolveEffectivePoolForSpec(originalSpec, pool);
