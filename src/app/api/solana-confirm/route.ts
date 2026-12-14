@@ -1,3 +1,5 @@
+import { fetchSwapReceipt, type SwapReceipt } from "@/lib/swap-receipt";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import { NextRequest, NextResponse } from "next/server";
 import {
   resolveSolanaRpcCandidates,
@@ -7,8 +9,8 @@ import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export const maxDuration = 30;
 
-const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,96}$/;
-const RPC_TIMEOUT_MS = 5_000;
+const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
+const RPC_TIMEOUT_MS = 3_500;
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 
 function sanitizeRpcErrorMessage(raw: unknown, fallback: string): string {
@@ -58,6 +60,8 @@ export interface SolanaConfirmResponse {
   slot: number | null;
   confirmationStatus: string | null;
   err: unknown | null;
+  receipt?: SwapReceipt | null;
+  messageMismatch?: boolean;
   currentBlockHeight?: number | null;
   rpcEndpointLabel: string;
 }
@@ -91,6 +95,10 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const messageHash = request.nextUrl.searchParams.get("messageHash") ?? undefined;
+  if (messageHash !== undefined && !/^[0-9a-f]{64}$/.test(messageHash)) {
+    return NextResponse.json({ error: "Invalid message digest" }, { status: 400, headers: NO_STORE_HEADERS });
+  }
   const rawLvbh = request.nextUrl.searchParams.get("lastValidBlockHeight");
   let lastValidBlockHeight: number | null = null;
   if (rawLvbh !== null && rawLvbh.trim() !== "") {
@@ -108,6 +116,8 @@ export async function GET(request: NextRequest) {
   let lastLabel =
     candidates.length > 0 ? sanitizeRpcEndpointLabel(candidates[0]) : "solana-rpc";
 
+  let missing: SolanaConfirmResponse | null = null;
+  let unindexed: SolanaConfirmResponse | null = null;
   for (const rpcUrl of candidates) {
     const rpcLabel = sanitizeRpcEndpointLabel(rpcUrl);
     lastLabel = rpcLabel;
@@ -115,7 +125,7 @@ export async function GET(request: NextRequest) {
     const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
     try {
       const res = await fetch(rpcUrl, {
-        method: "POST",
+        method: "POST", redirect: "error",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -131,6 +141,8 @@ export async function GET(request: NextRequest) {
         continue;
       }
       const json = (await res.json()) as {
+        id?: number;
+        jsonrpc?: string;
         result?: {
           value?: Array<{
             slot?: number;
@@ -140,7 +152,7 @@ export async function GET(request: NextRequest) {
         };
         error?: { message?: string };
       };
-      if (json.error && !json.result) {
+      if (json.error) {
         lastError = sanitizeRpcErrorMessage(
           json.error.message,
           `${rpcLabel} RPC error`
@@ -148,13 +160,18 @@ export async function GET(request: NextRequest) {
         continue;
       }
 
-      const entry = json.result?.value?.[0] ?? null;
-      if (!entry) {
+      const list = json.result?.value;
+      if (json.id !== 1 || json.jsonrpc !== "2.0" || !Array.isArray(list) || list.length !== 1) {
+        lastError = "Incomplete RPC status response";
+        continue;
+      }
+      const entry = list[0];
+      if (entry === null) {
         let currentBlockHeight: number | null = null;
         if (lastValidBlockHeight !== null) {
           try {
             const bhRes = await fetch(rpcUrl, {
-              method: "POST",
+              method: "POST", redirect: "error",
               headers: {
                 "Content-Type": "application/json",
                 Accept: "application/json",
@@ -171,11 +188,14 @@ export async function GET(request: NextRequest) {
             if (bhRes.ok) {
               const bhJson = (await bhRes.json()) as {
                 result?: unknown;
+                error?: unknown;
+                jsonrpc?: string;
+                id?: number;
               };
               if (
+                bhJson.id === 2 && bhJson.jsonrpc === "2.0" && !bhJson.error &&
                 typeof bhJson.result === "number" &&
-                Number.isFinite(bhJson.result) &&
-                bhJson.result >= 0
+                Number.isSafeInteger(bhJson.result) && bhJson.result > 0
               ) {
                 currentBlockHeight = bhJson.result;
               }
@@ -183,52 +203,33 @@ export async function GET(request: NextRequest) {
           } catch {
             // Keep pending status if optional block-height check fails
           }
-
-          if (
-            currentBlockHeight !== null &&
-            currentBlockHeight > lastValidBlockHeight
-          ) {
-            const expiredPayload: SolanaConfirmResponse = {
-              status: "expired",
-              slot: null,
-              confirmationStatus: null,
-              err: "Blockhash expired before transaction landed",
-              currentBlockHeight,
-              rpcEndpointLabel: rpcLabel,
-            };
-            return NextResponse.json(expiredPayload, {
-              status: 200,
-              headers: NO_STORE_HEADERS,
-            });
-          }
         }
-
-        const payload: SolanaConfirmResponse = {
-          status: "pending",
-          slot: null,
-          confirmationStatus: null,
-          err: null,
-          ...(currentBlockHeight !== null ? { currentBlockHeight } : {}),
-          rpcEndpointLabel: rpcLabel,
-        };
-        return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
+        // An RPC may be behind or not retain history. Other nodes can still
+        // have a confirmed signature after the blockhash window closes.
+        const expired = lastValidBlockHeight !== null && currentBlockHeight !== null &&
+          currentBlockHeight > lastValidBlockHeight;
+        if (!missing || missing.status === "expired") {
+          missing = {
+            status: expired ? "expired" : "pending", slot: null, confirmationStatus: null,
+            err: expired ? "Blockhash expired. Check wallet history." : null,
+            currentBlockHeight, rpcEndpointLabel: rpcLabel,
+          };
+        }
+        continue;
       }
 
-      const slot = typeof entry.slot === "number" ? entry.slot : null;
-      const err = entry.err ?? null;
-      const confirmationStatus =
-        typeof entry.confirmationStatus === "string" ? entry.confirmationStatus : null;
-
-      let status: SolanaConfirmResponse["status"] = "pending";
-      if (err !== null) {
-        status = "failed";
-      } else if (confirmationStatus === "finalized") {
-        status = "finalized";
-      } else if (confirmationStatus === "confirmed") {
-        status = "confirmed";
-      } else if (confirmationStatus === "processed") {
-        status = "processed";
+      const { slot, err, confirmationStatus } = entry;
+      if (typeof slot !== "number" || !Number.isSafeInteger(slot) || slot <= 0 || err === undefined ||
+          (err !== null && !(typeof err === "string" && err.length) &&
+            !(typeof err === "object" && !Array.isArray(err) && Object.keys(err).length)) ||
+          (confirmationStatus !== "processed" && confirmationStatus !== "confirmed" &&
+            confirmationStatus !== "finalized")) {
+        lastError = "Invalid RPC signature status";
+        continue;
       }
+      // A processed error may be on a fork. Keep polling before declaring failure.
+      const status = err === null ? confirmationStatus :
+        confirmationStatus === "processed" ? "pending" : "failed";
 
       const payload: SolanaConfirmResponse = {
         status,
@@ -237,6 +238,27 @@ export async function GET(request: NextRequest) {
         err,
         rpcEndpointLabel: rpcLabel,
       };
+      if (status === "confirmed" || status === "finalized") {
+        const query = request.nextUrl.searchParams;
+        const wallet = query.get("wallet") ?? "";
+        const inputMint = query.get("inputMint") ?? "";
+        const outputMint = query.get("outputMint") ?? "";
+        if ([wallet, inputMint, outputMint].every(v => isValidSolanaPubkey(v))) {
+          // Indexer lag must not downgrade a confirmed signature or invent a fill.
+          const result = await fetchSwapReceipt(rpcUrl, {
+            wallet, signature, inputMint, outputMint, slot, messageHash,
+          }, controller.signal).catch(() => null);
+          if (!result) {
+            if (!unindexed || status === "finalized") unindexed = { ...payload, receipt: null };
+            continue;
+          }
+          Object.assign(payload, result);
+          if (unindexed?.status === "finalized" && unindexed.slot === slot) {
+            payload.status = payload.confirmationStatus = "finalized";
+          }
+        }
+      }
+      if (unindexed && status !== "confirmed" && status !== "finalized") continue;
       return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
     } catch (err) {
       lastError = `${rpcLabel}: ${sanitizeRpcErrorMessage(err, "RPC failed")}`;
@@ -245,6 +267,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  if (unindexed || missing) return NextResponse.json(unindexed ?? missing, { headers: NO_STORE_HEADERS });
   return NextResponse.json(
     {
       error: sanitizeRpcErrorMessage(

@@ -1,3 +1,4 @@
+import { grossFeeApr } from "@/lib/market-risk/pool-fees";
 import { graphlib, layout as dagreLayout } from "@dagrejs/dagre";
 import { computeExecutionQuality } from "@/lib/quant";
 import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
@@ -460,10 +461,8 @@ export function evaluateCustomCalc(
   pool: SolanaPool | null
 ): CustomCalcEvaluation {
   const spot = pool && pool.priceUsd > 0 ? pool.priceUsd : 100;
-  const feeRate = ((pool?.feeTierBps ?? 25) / 10_000);
-  const tvl = Math.max(pool?.reserveUsd ?? 2_000_000, 10_000);
-  const vol24h = Math.max(pool?.volume24hUsd ?? 1_500_000, 10_000);
-  const baseAprPct = clampNum(((vol24h * feeRate) / tvl) * 365 * 100, 4, 240);
+  const gross = pool && grossFeeApr(pool.volume24hUsd, pool.reserveUsd, pool.feeTierBps);
+  const baseAprPct = clampNum(gross ?? 0, 0, 240);
 
   if (config.mode === "bag-recovery") {
     const entryPrice = Math.max(getSliderValue(config, "varA", spot * 1.4), spot * 0.01);
@@ -479,12 +478,11 @@ export function evaluateCustomCalc(
     const neededPumpPct = ((newAvgEntry - spot) / spot) * 100;
 
     // Moderate CLMM fee boost (2.2x base APR) deployed across combined recovery capital
-    const effAprPct = clampNum(baseAprPct * 2.2, 8, 220);
+    const effAprPct = clampNum(baseAprPct * 2.2, 0, 220);
     const dailyFeeUsd = ((currentValueUsd + freshUsdc) * (effAprPct / 100)) / 365;
     const daysToBreakeven =
-      unrealizedLossUsd <= 1
-        ? 0
-        : Math.min(999, Math.round(unrealizedLossUsd / Math.max(dailyFeeUsd, 0.5)));
+      unrealizedLossUsd === 0 ? 0 : dailyFeeUsd > 0 ? Math.ceil(unrealizedLossUsd / dailyFeeUsd) : null;
+    const recovery = daysToBreakeven == null ? "—" : daysToBreakeven === 0 ? "In Profit" : `${daysToBreakeven}d`;
 
     const fmtPrice = (p: number) =>
       p >= 100
@@ -494,7 +492,7 @@ export function evaluateCustomCalc(
           : `$${p.toFixed(4)}`;
 
     return {
-      primaryPill: `Avg ${fmtPrice(newAvgEntry)} · ${daysToBreakeven}d LP`,
+      primaryPill: `Avg ${fmtPrice(newAvgEntry)} · ${recovery} LP`,
       kpis: [
         {
           label: "DCA Avg Entry",
@@ -503,8 +501,8 @@ export function evaluateCustomCalc(
         },
         {
           label: "LP Breakeven",
-          value: daysToBreakeven === 0 ? "In Profit" : `${daysToBreakeven}d`,
-          tone: daysToBreakeven <= 90 ? "positive" : daysToBreakeven <= 240 ? "warning" : "negative",
+          value: recovery,
+          tone: daysToBreakeven == null ? "neutral" : daysToBreakeven <= 90 ? "positive" : daysToBreakeven <= 240 ? "warning" : "negative",
         },
         {
           label: "Pump Needed",
@@ -512,7 +510,7 @@ export function evaluateCustomCalc(
           tone: neededPumpPct <= 0 ? "positive" : neededPumpPct <= 25 ? "warning" : "negative",
         },
       ],
-      detailLine: `Unrealized gap $${Math.round(unrealizedLossUsd).toLocaleString("en-US")} · Est. LP yield ${effAprPct.toFixed(1)}% APR ($${dailyFeeUsd.toFixed(1)}/d)`,
+      detailLine: gross === null ? "LP fee data unavailable" : `Unrealized gap $${Math.round(unrealizedLossUsd).toLocaleString("en-US")} · Est. LP yield ${effAprPct.toFixed(1)}% APR ($${dailyFeeUsd.toFixed(1)}/d)`,
     };
   }
 
@@ -523,8 +521,17 @@ export function evaluateCustomCalc(
     const spreadPct = ((spot - tradFiRef) / tradFiRef) * 100;
     const exec = pool
       ? computeExecutionQuality(pool, tradeSize)
-      : { estimatedSlippagePct: 0.35 };
+      : { estimatedSlippagePct: null };
     const frictionPct = exec.estimatedSlippagePct;
+    if (frictionPct == null) return {
+      primaryPill: "Net —",
+      kpis: [
+        { label: "Spread", value: pool ? `${spreadPct.toFixed(2)}%` : "—", tone: "neutral" },
+        { label: "Fee + Slip", value: "—", tone: "neutral" },
+        { label: "Net Arb", value: "—", tone: "neutral" },
+      ],
+      detailLine: "Pool fee or depth unavailable",
+    };
     const netEdgePct = Math.abs(spreadPct) - frictionPct;
     const netArbUsd = (tradeSize * netEdgePct) / 100;
 
@@ -573,8 +580,17 @@ export function evaluateCustomCalc(
     baseAprPct,
   });
   const inRangeFraction = clampNum(1 - maxOorRiskPct / 100, 0.35, 0.95);
-  const effectiveFeeAprPct = clampNum(clmmSmooth.effectiveAprPct * inRangeFraction, 2, 260);
+  const effectiveFeeAprPct = clampNum(clmmSmooth.effectiveAprPct * inRangeFraction, 0, 260);
 
+  if (effectiveFeeAprPct <= 0) return {
+    primaryPill: gross === null ? "LP fee data unavailable" : "No modeled fee income",
+    kpis: [
+      { label: "Min Capital", value: "—", tone: "neutral" },
+      { label: "Optimal Range", value: "—", tone: "neutral" },
+      { label: "Eff. Fee APR", value: gross === null ? "—" : "0%", tone: "neutral" },
+    ],
+    detailLine: "A positive fee estimate is required to size an LP income target.",
+  };
   const requiredCapitalUsd = Math.round(
     (targetMonthlyFee * 12) / (effectiveFeeAprPct / 100)
   );

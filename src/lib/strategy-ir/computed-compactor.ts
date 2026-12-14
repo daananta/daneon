@@ -1,3 +1,5 @@
+import { completeGraph, projectionReason } from "./execution-availability";
+import { replayBindingIssue } from "@/lib/genui-engine";
 import type {
   GenUiAppSpec,
   GenUiComputedVar,
@@ -216,10 +218,7 @@ export function compactComputedVarsToLimit(params: {
     : list;
 }
 
-/**
- * Filters execution steps (capped at `maxSteps`) and prunes any dangling `dependsOnStepIds`
- * or `executionEdges` referencing dropped steps.
- */
+/** Refuse a partial graph. A surviving prefix cannot stand in for the user's whole allocation. */
 export function finalizeExecutionStepsAndEdges(
   rawSteps: GenUiExecutionStepSpec[],
   rawEdges: GenUiExecutionEdgeSpec[],
@@ -229,22 +228,9 @@ export function finalizeExecutionStepsAndEdges(
   executionSteps: GenUiExecutionStepSpec[];
   executionEdges: GenUiExecutionEdgeSpec[];
 } {
-  const keptSteps = rawSteps.slice(0, maxSteps);
-  const keptIds = new Set(keptSteps.map((s) => s.id));
-
-  const executionSteps = keptSteps.map((s) => {
-    const cleanDeps = (s.dependsOnStepIds ?? []).filter((id) => keptIds.has(id));
-    const cleanDep = s.dependsOnStepId && keptIds.has(s.dependsOnStepId)
-      ? s.dependsOnStepId
-      : cleanDeps[0];
-    const next: GenUiExecutionStepSpec = { ...s };
-    if (cleanDep) next.dependsOnStepId = cleanDep;
-    else delete next.dependsOnStepId;
-    if (cleanDeps.length > 0) next.dependsOnStepIds = cleanDeps;
-    else delete next.dependsOnStepIds;
-    return next;
-  });
-
+  if (!completeGraph(rawSteps, rawEdges, maxSteps, maxEdges)) {
+    return { executionSteps: [], executionEdges: [] };
+  }
   const seenEdgeIds = new Set<string>();
   const clampEdgeId = (rawId: string | undefined, idx: number): string => {
     const base = (rawId?.trim() || `edge_${idx + 1}`).slice(0, 60);
@@ -259,16 +245,8 @@ export function finalizeExecutionStepsAndEdges(
     return unique;
   };
 
-  const executionEdges = rawEdges
-    .filter(
-      (e) =>
-        (e.from === WALLET_ROOT_NODE_ID || keptIds.has(e.from)) &&
-        keptIds.has(e.to),
-    )
-    .slice(0, maxEdges)
-    .map((e, idx) => ({ ...e, id: clampEdgeId(e.id, idx) }));
-
-  return { executionSteps, executionEdges };
+  const executionEdges = rawEdges.map((e, idx) => ({ ...e, id: clampEdgeId(e.id, idx) }));
+  return { executionSteps: rawSteps, executionEdges };
 }
 
 /**
@@ -279,7 +257,7 @@ export function stripSpecForLlmPatch(spec: GenUiAppSpec): GenUiAppSpec {
   const stripped: GenUiAppSpec = {
     ...spec,
     widgets: spec.widgets.map((w) =>
-      w.type === "historical-backtest" ? { ...w, candles: [] } : w,
+      w.type === "historical-backtest" ? { ...w, candles: [], goldCandles: undefined } : w,
     ),
   };
   delete stripped.mathAudit;
@@ -287,39 +265,30 @@ export function stripSpecForLlmPatch(spec: GenUiAppSpec): GenUiAppSpec {
   return stripped;
 }
 
-export function downsampleCandlesToMax<T>(candles: T[], max = 120): T[] {
-  if (candles.length <= max) return candles;
-  const out: T[] = [];
-  const step = (candles.length - 1) / (max - 1);
-  for (let i = 0; i < max; i += 1) {
-    out.push(candles[Math.round(i * step)]);
-  }
-  return out;
-}
-
 export function rehydratePatchedSpec(
   patched: GenUiAppSpec,
   original: GenUiAppSpec,
 ): GenUiAppSpec {
+  // A patch drops the original IR. Capture an invalid binding before the
+  // snapshot that proves the mismatch is gone.
+  const issue = replayBindingIssue(original);
+  // Keep the original IR if it is the only record that a replay was required.
+  if (issue === "invalid-replay") {
+    return { ...original, projectionOnly: "coverage", executionSteps: [], executionEdges: [] };
+  }
   const origBacktests = original.widgets.filter(
     (w): w is Extract<GenUiWidgetSpec, { type: "historical-backtest" }> =>
       w.type === "historical-backtest",
-  );
+  ).map(w => issue && w.strategy === "clmm-lp" ? { ...w, candles: [], source: issue } : w);
+  // The patch can change the presentation around a replay. Only the original
+  // owns its labels, pricing inputs, token identity and observed candles.
   let btIdx = 0;
-  const widgets = patched.widgets.map((w) => {
-    if (w.type !== "historical-backtest") return w;
-    const src =
-      origBacktests.find((ob) => ob.symbol === w.symbol && ob.strategy === w.strategy) ??
-      origBacktests[btIdx];
-    btIdx += 1;
-    if (!src) return { ...w, candles: downsampleCandlesToMax(w.candles, 120) };
-    return {
-      ...w,
-      candles: downsampleCandlesToMax(w.candles.length >= 2 ? w.candles : src.candles, 120),
-      source: src.source,
-      isSyntheticFallback: src.isSyntheticFallback,
-    };
-  });
+  const widgets: GenUiWidgetSpec[] = [];
+  for (const widget of patched.widgets) {
+    if (widget.type !== "historical-backtest") widgets.push(widget);
+    else if (btIdx < origBacktests.length) widgets.push(origBacktests[btIdx++]);
+  }
+  for (const replay of origBacktests.slice(btIdx)) widgets.unshift(replay);
 
   const keptStepIds = new Set((patched.executionSteps ?? []).map((s) => s.id));
   const rawEdges = patched.executionEdges?.length ? patched.executionEdges : (original.executionEdges ?? []);
@@ -332,14 +301,18 @@ export function rehydratePatchedSpec(
 
   return {
     ...patched,
-    specId: patched.specId ?? original.specId,
-    swapTargetSymbol: patched.swapTargetSymbol ?? original.swapTargetSymbol,
-    swapTargetPoolAddress: patched.swapTargetPoolAddress ?? original.swapTargetPoolAddress,
-    evaluatedSpotPriceUsd: patched.evaluatedSpotPriceUsd ?? original.evaluatedSpotPriceUsd,
-    evaluatedSpotSymbol: patched.evaluatedSpotSymbol ?? original.evaluatedSpotSymbol,
-    evaluatedSpotMint: patched.evaluatedSpotMint ?? original.evaluatedSpotMint,
+    specId: original.specId ?? patched.specId,
+    swapTargetSymbol: original.swapTargetSymbol,
+    swapTargetPoolAddress: original.swapTargetPoolAddress,
+    evaluatedSpotPriceUsd: original.evaluatedSpotPriceUsd,
+    evaluatedSpotSymbol: original.evaluatedSpotSymbol,
+    evaluatedSpotMint: original.evaluatedSpotMint,
+    strategySource: undefined,
+    projectionOnly: projectionReason(original) ?? (original.strategySource ? "legacy" : patched.projectionOnly),
     inputs,
     widgets,
-    ...(executionEdges.length > 0 ? { executionEdges } : {}),
+    ...(origBacktests.length
+      ? { executionSteps: issue ? [] : original.executionSteps, executionEdges: issue ? [] : original.executionEdges }
+      : { executionEdges }),
   };
 }

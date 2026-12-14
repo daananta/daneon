@@ -150,12 +150,15 @@ describe("solana-wallet-surgery exit slippage direction, Token-2022 PAXG & dange
             recommendedSplits: 1,
           };
         }
+        const observedAt = Date.now();
         return {
           quote: {
+            network: "solana",
             inputMint: params.inputMint,
             outputMint: params.outputMint,
             inAmount: params.amountRaw,
             outAmount: "2000000000",
+            observedAt, inputDecimals: params.inputDecimals, otherAmountThreshold: "1990000000",
             inAmountUi: 10,
             outAmountUi: 2000,
             outputDecimals: 6,
@@ -168,7 +171,7 @@ describe("solana-wallet-surgery exit slippage direction, Token-2022 PAXG & dange
             slippageSavingsPct: 0.05,
             slippageSavingsUsd: 1,
             slippageBps: 50,
-            routePlan: [],
+            routePlan: [{ inputMint: params.inputMint, outputMint: params.outputMint, ammKey: "pool", dexLabel: "Orca", percent: 100 }],
             dexLabels: ["Orca"],
             verdict: "Clean Direct Fill",
             verdictDetail: "Live exit route",
@@ -177,7 +180,7 @@ describe("solana-wallet-surgery exit slippage direction, Token-2022 PAXG & dange
             timeTakenMs: 20,
           },
           comparisonCurve: [],
-          fetchedAt: "2026-12-06T00:00:00Z",
+          fetchedAt: new Date(observedAt).toISOString(),
           recommendedSplits: 1,
         };
       });
@@ -259,6 +262,7 @@ describe("solana-wallet-surgery exit slippage direction, Token-2022 PAXG & dange
     }
 
     // 2. Token-2022 PAXG mint is classified as gold bucket ($3,000), NOT risky, and compliance extensions yield "warning" (NEVER "danger"!)
+    expect(report.auditedHoldings.find(h => h.mint === solanaOnchain.SOL_MINT)?.exitSlippagePct).toBe(0.45);
     const paxgAudit = report.auditedHoldings.find((h) => h.mint === PAXG_T2022_MINT);
     expect(paxgAudit?.bucket).toBe("gold");
     expect(paxgAudit?.riskLevel).toBe("warning");
@@ -283,11 +287,12 @@ describe("solana-wallet-surgery exit slippage direction, Token-2022 PAXG & dange
     const surgeryBt = surgerySpec.widgets.find((w) => w.type === "historical-backtest");
     expect(surgeryBt?.type === "historical-backtest" && surgeryBt.isSyntheticFallback).toBe(true);
 
-    // 3. Unroutable honeypot sell is flagged 99.99% exit slippage & danger
+    // 3. Keep risk visible even when no real exit quote exists.
     const honeypotAudit = report.auditedHoldings.find((h) => h.mint === HONEYPOT_MINT);
-    expect(honeypotAudit?.exitSlippagePct).toBe(99.99);
+    expect(honeypotAudit?.exitSlippagePct).toBeNull();
+    expect(report.maxExitSlippagePct).toBeNull();
     expect(honeypotAudit?.riskLevel).toBe("danger");
-    expect(honeypotAudit?.flagsEn.some((f) => f.includes("No Jupiter exit liquidity"))).toBe(true);
+    expect(honeypotAudit?.flagsEn.some((f) => f.includes("Jupiter exit quote unavailable"))).toBe(true);
 
     // 4. Token-2022 transferHook + paused + defaultAccountState=frozen are all caught & flagged danger
     const hookAudit = report.auditedHoldings.find((h) => h.mint === HOOK_T2022_MINT);

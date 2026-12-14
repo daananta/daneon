@@ -63,5 +63,5 @@ export async function GET(request: NextRequest) {
     verdict,
     criticalAlerts,
     fetchedAt: new Date().toISOString(),
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 }

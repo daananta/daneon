@@ -59,7 +59,7 @@ export interface WhiteboardNodeParams {
 export interface AgentToolStep {
   id: string;
   tool: string;
-  status: "running" | "done";
+  status: "running" | "done" | "unavailable";
   label: string;
   summary?: string;
 }

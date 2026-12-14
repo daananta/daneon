@@ -14,8 +14,8 @@ function buildConciseVerdictHeadline(
 ): { summary: string; tooltip: string } {
   if (unsafeChecks.length === 0) {
     const clearText = isVi
-      ? "Mint/Freeze đã hủy · An toàn"
-      : "Mint/Freeze revoked · Clear";
+      ? "Đạt kiểm tra cơ bản trước lệnh"
+      : "Baseline order checks passed";
     return { summary: clearText, tooltip: clearText };
   }
 
@@ -156,10 +156,10 @@ function buildConciseVerdictHeadline(
     }
   } else if (primary.id === "liquidity") {
     if (primary.status === "fail") {
-      headline = /wash-trade/i.test(detailAll)
+      headline = /low pool activity/i.test(detailAll)
         ? isVi
-          ? "Ít giao dịch thật (wash-trade)"
-          : "Thin activity · wash-trade risk"
+          ? "Ít giao dịch trong pool"
+          : "Low pool activity"
         : isVi
           ? `Thanh khoản mỏng (${tvlMatch?.[1] ?? "< $10K"})`
           : `Thin liquidity (${tvlMatch?.[1] ?? "< $10K"})`;
@@ -178,13 +178,17 @@ function buildConciseVerdictHeadline(
         ? isVi
           ? "Cảnh báo Honeypot"
           : "Honeypot flagged"
-        : isVi
-          ? `Trượt giá cao ${pctMatch?.[1] ?? "≥10%"}`
-          : `High slippage ${pctMatch?.[1] ?? "≥10%"}`;
+        : /no executable sell liquidity/i.test(detailAll)
+          ? isVi ? "Thiếu thanh khoản bán" : "No sell liquidity"
+          : /spoofed token/i.test(detailAll)
+            ? isVi ? "Cảnh báo token giả mạo" : "Spoofed token warning"
+            : isVi
+              ? `Tác động giá cao ${pctMatch?.[1] ?? "≥10%"}`
+              : `High price impact ${pctMatch?.[1] ?? "≥10%"}`;
     } else {
       headline = pctMatch
         ? isVi
-          ? `Trượt giá ${pctMatch[1]}`
+          ? `Tác động giá ${pctMatch[1]}`
           : `Price impact ${pctMatch[1]}`
         : isVi
           ? "Chưa có báo giá Jupiter"
@@ -208,7 +212,9 @@ export interface VerdictChecklistCardProps {
   isBuySide?: boolean;
   quoteSymbol?: string;
   liveImpactPct: number | null;
+  intelPending: boolean;
   intelError: boolean;
+  rpcVerified: boolean;
   onRetryIntel: () => void;
 }
 
@@ -221,7 +227,9 @@ export function VerdictChecklistCard({
   isBuySide = true,
   quoteSymbol = "USDC",
   liveImpactPct,
+  intelPending,
   intelError,
+  rpcVerified,
   onRetryIntel,
 }: VerdictChecklistCardProps) {
   const { locale, t } = useLanguage();
@@ -274,7 +282,7 @@ export function VerdictChecklistCard({
             : `high-volatility alt/meme tier (${baseSymbol})`;
 
   const isHighRisk = verdictTier === "danger" || unsafeFailCount > 0;
-  const isSafeVerdict = verdictTier === "safe" && !hasRiskWarnings;
+  const isSafeVerdict = rpcVerified && verdictTier === "safe" && !hasRiskWarnings;
   const dotClass = isHighRisk
     ? "bg-down"
     : isSafeVerdict
@@ -291,6 +299,11 @@ export function VerdictChecklistCard({
   ];
   const { summary: primaryFindingText, tooltip: primaryFindingTooltip } =
     buildConciseVerdictHeadline(unsafeChecks, isVi);
+  const rpcStatus = !rpcVerified && !isHighRisk
+    ? intelPending
+      ? t("Đang kiểm tra mint qua RPC…", "Checking mint via Solana RPC…")
+      : t("Chưa xác minh RPC", "RPC checks unavailable")
+    : null;
 
   return (
     <section
@@ -311,10 +324,10 @@ export function VerdictChecklistCard({
             />
             <span
               data-testid="pretrade-verdict-summary"
-              title={primaryFindingTooltip}
+              title={rpcStatus ?? primaryFindingTooltip}
               className={`truncate font-medium ${summaryTextClass}`}
             >
-              {primaryFindingText}
+              {rpcStatus ?? primaryFindingText}
             </span>
           </span>
         </summary>
@@ -415,7 +428,7 @@ export function VerdictChecklistCard({
           </UiTooltip>
         )}
         <span className="text-[var(--ink-muted)]">
-          {t("Ảnh hưởng giá:", "Price Impact:")}{" "}
+          {isBuySide ? t("Tác động mua", "Buy impact") : t("Tác động bán", "Sell impact")}{" "}
           <span
             className={`font-semibold ${
               liveImpactPct === null

@@ -659,7 +659,7 @@ export function WhalePanel({
   const displayPrice =
     liveTick.priceUsd ?? data?.priceUsd ?? fallbackPool?.priceUsd ?? 0;
   const displayChange24h =
-    data?.priceChange24h ?? fallbackPool?.priceChange24h ?? 0;
+    data ? data.priceChange24h : fallbackPool?.priceChange24h ?? null;
   const displayAvatar = data?.imageUrl ?? fallbackPool?.baseImageUrl ?? null;
 
   const provenanceSources = useMemo<ProvenancePopoverSource[]>(() => {
@@ -753,7 +753,7 @@ export function WhalePanel({
               </span>
               <span
                 className={`font-semibold ${
-                  displayChange24h >= 0 ? "text-up" : "text-down"
+                  displayChange24h == null ? "text-zinc-400" : displayChange24h >= 0 ? "text-up" : "text-down"
                 }`}
               >
                 {formatSignedPct(displayChange24h)}

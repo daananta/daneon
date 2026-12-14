@@ -9,7 +9,8 @@ import {
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import * as splStakePool from "@solana/spl-stake-pool";
-import { PUBLIC_DRY_RUN_SIGNER } from "@/lib/jupiter-simulate";
+import { exactAmountUi, uiAmountToRawString } from "@/lib/swap-utils";
+import { stakePoolOutput } from "./stake-pool-amount";
 import {
   buildProtocolDeepLink,
   JITOSOL_MINT,
@@ -21,7 +22,6 @@ import {
   buildSolscanProgramOrAccountUrl,
   JITO_STAKE_POOL_ADDRESS,
   resolveLiveSpotPriceUsd,
-  resolvePublicDryRunTokenHolder,
   sanitizeProtocolTxError,
   simulateVersionedTxBase64,
   withFailoverConnection,
@@ -125,23 +125,25 @@ export async function buildJitoProtocolTx(
     const userPubkey = new PublicKey(req.userPublicKey);
     const stakePoolPubkey = new PublicKey(JITO_STAKE_POOL_ADDRESS);
 
-    // Resolve exact SOL / jitoSOL amount
-    let inputAmountUi = req.inputAmountUi ?? 0;
-    if (inputAmountUi <= 0 && req.amountRaw && /^\d+$/.test(req.amountRaw)) {
-      inputAmountUi = Number(req.amountRaw) / 1e9;
+    // USD sizing can be truncated to lamports. Never resize an explicit quantity.
+    let raw = req.amountRaw;
+    if (raw === undefined && req.inputAmountUi !== undefined) {
+      raw = uiAmountToRawString(req.inputAmountUi, 9);
     }
-    if (inputAmountUi <= 0) {
-      const spotUsd = await resolveLiveSpotPriceUsd(
-        isUnstake ? JITOSOL_MINT : SOL_MINT
-      );
+    if (raw === undefined && req.amountUsd && req.amountUsd > 0) {
+      const spotUsd = await resolveLiveSpotPriceUsd(isUnstake ? JITOSOL_MINT : SOL_MINT);
       if (!Number.isFinite(spotUsd) || spotUsd <= 0) {
-        return makeFailure(
-          "Live USD price unavailable for token sizing — refusing unsafe fallback",
-          "PRICE_UNAVAILABLE"
-        );
+        return makeFailure("Live price unavailable for token sizing", "PRICE_UNAVAILABLE");
       }
-      const safeUsd = req.amountUsd ?? 100;
-      inputAmountUi = safeUsd / spotUsd;
+      raw = uiAmountToRawString(req.amountUsd / spotUsd, 9);
+    }
+    const inputAmountUi = exactAmountUi(raw, 9);
+    if (inputAmountUi === null || (req.inputAmountUi !== undefined && req.inputAmountUi !== inputAmountUi)) {
+      return makeFailure("Expected whole lamports matching the requested amount", "INVALID_AMOUNT");
+    }
+    const inputAtoms = Number(raw);
+    if (!isUnstake && inputAtoms < MIN_STAKE_LAMPORTS) {
+      return makeFailure("Minimum Demo stake is 0.005 SOL", "INVALID_AMOUNT");
     }
 
     if (isUnstake) {
@@ -149,19 +151,6 @@ export async function buildJitoProtocolTx(
       // Constructed directly via StakePoolInstruction.withdrawSol with
       // sourceTransferAuthority = userPubkey so ZERO ephemeral delegate Keypair is created.
       try {
-        let effectiveUnstakePubkey = userPubkey;
-        let effectiveUnstakeUi = inputAmountUi;
-        if (req.dryRunMode && req.userPublicKey === PUBLIC_DRY_RUN_SIGNER) {
-          const holder = await resolvePublicDryRunTokenHolder(JITOSOL_MINT, 0.05);
-          if (holder) {
-            effectiveUnstakePubkey = new PublicKey(holder.owner);
-            effectiveUnstakeUi = Math.min(
-              inputAmountUi,
-              Math.max(0.01, holder.balanceUi * 0.5)
-            );
-          }
-        }
-
         const nativeRes = await withFailoverConnection(
           async ({ connection, rpcUrl }) => {
             const stakePoolAccount = await splStakePool.getStakePoolAccount(
@@ -173,12 +162,8 @@ export async function buildJitoProtocolTx(
               throw new Error("JITO_SOL_WITHDRAW_AUTHORITY_REQUIRED");
             }
 
-            const totalLamports = Number(stakePool.totalLamports.toString());
-            const poolTokenSupply = Number(stakePool.poolTokenSupply.toString());
-            const solPerJitoSol =
-              poolTokenSupply > 0 ? totalLamports / poolTokenSupply : 1.15;
-            const outSolUi = effectiveUnstakeUi * solPerJitoSol;
-            const outLamportsRaw = Math.max(1, Math.round(outSolUi * 1e9));
+            if (stakePool.poolMint.toBase58() !== JITOSOL_MINT) throw new Error("Jito mint mismatch");
+            const outLamportsRaw = stakePoolOutput(stakePool, inputAtoms, "unstake");
 
             // Check reserve SOL balance before choosing direct withdrawSol vs instant Jupiter swap
             const reserveBalance = await connection.getBalance(
@@ -196,38 +181,33 @@ export async function buildJitoProtocolTx(
             );
             const sourcePoolAccount = getAssociatedTokenAddressSync(
               stakePool.poolMint,
-              effectiveUnstakePubkey
+              userPubkey
             );
-            const poolTokens = Math.max(
-              1,
-              Math.round(effectiveUnstakeUi * 1e9)
-            );
-
             const instructions: TransactionInstruction[] = [
               splStakePool.StakePoolInstruction.withdrawSol({
                 stakePool: stakePoolPubkey,
                 withdrawAuthority,
-                sourceTransferAuthority: effectiveUnstakePubkey,
+                sourceTransferAuthority: userPubkey,
                 sourcePoolAccount,
                 reserveStake: stakePool.reserveStake,
-                destinationSystemAccount: effectiveUnstakePubkey,
+                destinationSystemAccount: userPubkey,
                 managerFeeAccount: stakePool.managerFeeAccount,
                 poolMint: stakePool.poolMint,
-                poolTokens,
+                poolTokens: inputAtoms,
               }),
             ];
 
             const { blockhash, lastValidBlockHeight } =
               await connection.getLatestBlockhash("processed");
             const msg = new TransactionMessage({
-              payerKey: effectiveUnstakePubkey,
+              payerKey: userPubkey,
               recentBlockhash: blockhash,
               instructions,
             }).compileToV0Message();
             const tx = new VersionedTransaction(msg);
             assertOnlyAllowedSigners(
               tx,
-              [effectiveUnstakePubkey],
+              [userPubkey],
               "jito:withdrawSol"
             );
             const txBase64 = Buffer.from(tx.serialize()).toString("base64");
@@ -243,11 +223,8 @@ export async function buildJitoProtocolTx(
               txBase64,
               lastValidBlockHeight,
               simulation,
-              outSolUi: inputAmountUi * solPerJitoSol,
-              outLamportsRaw: Math.max(
-                1,
-                Math.round(inputAmountUi * solPerJitoSol * 1e9)
-              ),
+              outSolUi: outLamportsRaw / 1e9,
+              outLamportsRaw,
             };
           }
         );
@@ -269,8 +246,8 @@ export async function buildJitoProtocolTx(
               },
             ],
             simulation: nativeRes.simulation,
-            inAmountUi: Number(inputAmountUi.toFixed(6)),
-            outAmountUi: Number(nativeRes.outSolUi.toFixed(6)),
+            inAmountUi: inputAmountUi,
+            outAmountUi: nativeRes.outSolUi,
             outAmountRaw: String(nativeRes.outLamportsRaw),
             outSymbol: "SOL",
             priceImpactPct: 0,
@@ -307,7 +284,7 @@ export async function buildJitoProtocolTx(
         outputMint: SOL_MINT,
         outputSymbol: "SOL",
         inputAmountUi,
-        amountRaw: String(Math.max(1_000_000, Math.round(inputAmountUi * 1e9))),
+        amountRaw: String(inputAtoms),
       });
       return {
         ...jupUnstake,
@@ -324,11 +301,8 @@ export async function buildJitoProtocolTx(
     }
 
     // Native Jito Stake Pool `DepositSol` (SOL -> jitoSOL) invoking SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy
-    const lamports = Math.max(
-      MIN_STAKE_LAMPORTS,
-      Math.round(inputAmountUi * 1e9)
-    );
-    const effectiveSolUi = lamports / 1e9;
+    const lamports = inputAtoms;
+    const effectiveSolUi = inputAmountUi;
 
     const built = await withFailoverConnection(async ({ connection, rpcUrl }) => {
       const stakePoolAccount = await splStakePool.getStakePoolAccount(
@@ -336,15 +310,9 @@ export async function buildJitoProtocolTx(
         stakePoolPubkey
       );
       const stakePool = stakePoolAccount.account.data;
-      const totalLamports = Number(stakePool.totalLamports.toString());
-      const poolTokenSupply = Number(stakePool.poolTokenSupply.toString());
-      const jitoSolPerSol =
-        totalLamports > 0 ? poolTokenSupply / totalLamports : 0.87;
-      const estimatedJitoSolUi = effectiveSolUi * jitoSolPerSol;
-      const estimatedJitoSolRaw = Math.max(
-        1,
-        Math.round(estimatedJitoSolUi * 1e9)
-      );
+      if (stakePool.poolMint.toBase58() !== JITOSOL_MINT) throw new Error("Jito mint mismatch");
+      const estimatedJitoSolRaw = stakePoolOutput(stakePool, inputAtoms, "stake");
+      const estimatedJitoSolUi = estimatedJitoSolRaw / 1e9;
 
       // Construct StakePoolInstruction.depositSol directly with fundingAccount = userPubkey
       // so ZERO ephemeral transfer Keypair is ever generated or discarded.
@@ -431,8 +399,8 @@ export async function buildJitoProtocolTx(
           ]
         : [],
       simulation: built.simulation,
-      inAmountUi: Number(effectiveSolUi.toFixed(6)),
-      outAmountUi: Number(built.estimatedJitoSolUi.toFixed(6)),
+      inAmountUi: effectiveSolUi,
+      outAmountUi: built.estimatedJitoSolUi,
       outAmountRaw: String(built.estimatedJitoSolRaw),
       outSymbol: "jitoSOL",
       priceImpactPct: 0,

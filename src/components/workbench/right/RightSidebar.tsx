@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MessageSquare, Plus, X } from "lucide-react";
+import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState } from "@/whiteboard/types";
 import type { ParsedSlashCommand } from "@/lib/commands";
 import type { PinnedElementContext } from "@/lib/genui/types";
@@ -26,6 +27,7 @@ function clampSidebarWidth(rawWidth: number): number {
 }
 
 export interface RightSidebarProps {
+  onExplorePool: (pool: SolanaPool) => void;
   open: boolean;
   onClose: () => void;
   graph: WhiteboardGraphState;
@@ -44,6 +46,7 @@ export interface RightSidebarProps {
 }
 
 export function RightSidebar({
+  onExplorePool,
   open,
   onClose,
   graph,
@@ -296,6 +299,7 @@ export function RightSidebar({
 
       {/* Dedicated AI Copilot Pane (always mounted so chat turns persist across close/open) */}
       <RightAiChatPane
+        onExplorePool={onExplorePool}
         visible={open}
         graph={graph}
         activePoolAddress={activePoolAddress}

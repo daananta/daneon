@@ -1,10 +1,12 @@
+import { outgoingShares } from "./allocation";
 import type { GenUiStrategySource } from "@/lib/genui-engine";
 import type { GatheredEvidence, MultiPoolScanEvidence } from "@/lib/genui/types";
 import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
-import { SOL_MINT } from "@/lib/solana-onchain";
+import { detectTokenImpersonation } from "@/lib/solana-assets";
 import type { SolanaPool } from "@/lib/types";
-import { resolveKnownMint, underlyingOf } from "./formula-helpers";
+import { MissingMarketEvidence, resolveKnownMint } from "./formula-helpers";
 import type { ConditionalTriggerLeg, StrategyIR, StrategyLeg } from "./schema";
+import { singleLpReplay } from "./lp-replay";
 import type { PrimaryAssetBinding } from "./types";
 import { extractRequiredAssets, isLossBudgetMode } from "./validator";
 
@@ -17,16 +19,13 @@ export function buildLegTopologyMaps(sortedLegs: StrategyLeg[]): {
   >;
 } {
   const downstreamFundedByLegId = new Map<string, string[]>();
-  const downstreamShareByLegId = new Map<string, number>();
+  const { totals: downstreamShareByLegId, errors } = outgoingShares(sortedLegs);
+  if (errors.length) throw new Error(errors.join(" / "));
   for (const leg of sortedLegs) {
     if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger" && leg.funding.source === "leg") {
       const list = downstreamFundedByLegId.get(leg.funding.legId) ?? [];
       list.push(leg.id);
       downstreamFundedByLegId.set(leg.funding.legId, list);
-      downstreamShareByLegId.set(
-        leg.funding.legId,
-        (downstreamShareByLegId.get(leg.funding.legId) ?? 0) + leg.funding.sharePct,
-      );
     }
   }
 
@@ -61,10 +60,19 @@ export function buildLegTopologyMaps(sortedLegs: StrategyLeg[]): {
 
 export function buildPoolBySymbolMap(evidence: GatheredEvidence): Map<string, SolanaPool> {
   const map = new Map<string, SolanaPool>();
+  const ambiguous = new Set<string>();
   const add = (p: SolanaPool | null | undefined) => {
     if (!p || !Number.isFinite(p.priceUsd) || p.priceUsd <= 0) return;
     const sym = p.baseSymbol.trim().toUpperCase();
-    if (sym && !map.has(sym)) map.set(sym, p);
+    const identity = detectTokenImpersonation(sym, p.baseMint);
+    if (!p.baseMint || !p.address || p.suspiciousFlags?.length || identity.isFakeCanonical || identity.isHomograph) return;
+    if ((sym === "JITOSOL" || sym === "MSOL" || sym === "BSOL") && resolveKnownMint(sym) !== p.baseMint) return;
+    const existing = map.get(sym);
+    if (existing && existing !== evidence.primaryPool && existing.baseMint !== p.baseMint) {
+      ambiguous.add(sym);
+      map.delete(sym);
+    }
+    if (sym && !ambiguous.has(sym) && !map.has(sym)) map.set(sym, p);
   };
   add(evidence.primaryPool);
   for (const p of evidence.pools) add(p);
@@ -79,39 +87,31 @@ export function resolvePrimaryAssetBinding(
   evidence: GatheredEvidence,
 ): PrimaryAssetBinding {
   const req = extractRequiredAssets(ir);
-  const targetSym = req.primaryAsset;
-  const targetUpper = underlyingOf(targetSym);
+  const replay = singleLpReplay(ir);
+  const targetSym = replay?.baseAsset ?? req.primaryAsset;
   const poolMap = buildPoolBySymbolMap(evidence);
 
-  const matchedPool =
-    poolMap.get(targetSym.toUpperCase()) ??
-    poolMap.get(targetUpper) ??
-    (evidence.primaryPool && underlyingOf(evidence.primaryPool.baseSymbol) === targetUpper
-      ? evidence.primaryPool
-      : null);
+  // An audit must be able to inspect an impostor at its exact mint. Do not
+  // let that pool participate in pricing other strategies or assets.
+  const auditPool = ir.mode === "token-audit" &&
+    evidence.primaryPool?.baseSymbol.toUpperCase() === targetSym.toUpperCase()
+    ? evidence.primaryPool : null;
+  // A jitoSOL/SOL pool is not SOL/SOL. Only native SOL and its wrapper
+  // share an identity for purposes of matching a historical market.
+  const exact = poolMap.get(targetSym.toUpperCase());
+  const solAlias = targetSym.toUpperCase() === "SOL" ? poolMap.get("WSOL")
+    : targetSym.toUpperCase() === "WSOL" ? poolMap.get("SOL") : undefined;
+  const matchedPool = auditPool ?? exact ?? solAlias;
 
-  const fallbackPool = matchedPool ?? evidence.primaryPool ?? evidence.pools[0] ?? null;
-  const poolMatches =
-    Boolean(matchedPool) ||
-    (fallbackPool !== null && underlyingOf(fallbackPool.baseSymbol) === targetUpper);
-
-  const pool = poolMatches ? (matchedPool ?? fallbackPool) : null;
-  const priceUsd =
-    pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0
-      ? pool.priceUsd
-      : targetUpper === "PAXG"
-        ? 3_000
-        : targetUpper === "SOL"
-          ? 150
-          : 1;
-  const mint = pool?.baseMint ?? resolveKnownMint(targetSym) ?? SOL_MINT;
-
+  if (!matchedPool?.baseMint || !matchedPool.address || !Number.isFinite(matchedPool.priceUsd) || matchedPool.priceUsd <= 0) {
+    throw new MissingMarketEvidence(targetSym);
+  }
   return {
-    symbol: pool?.baseSymbol ?? targetSym,
-    mint,
-    priceUsd,
-    ...(pool?.address ? { poolAddress: pool.address } : {}),
-    pool,
+    symbol: matchedPool.baseSymbol,
+    mint: matchedPool.baseMint,
+    priceUsd: matchedPool.priceUsd,
+    poolAddress: matchedPool.address,
+    pool: matchedPool,
   };
 }
 
@@ -119,70 +119,42 @@ export function buildFallbackMultiPoolScan(
   primary: PrimaryAssetBinding,
   evidence: GatheredEvidence,
 ): MultiPoolScanEvidence {
-  const solPool: SolanaPool = primary.pool ?? {
-    address: primary.poolAddress ?? "HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ",
-    name: `${primary.symbol} / USDC`,
-    baseSymbol: primary.symbol,
-    quoteSymbol: "USDC",
-    baseMint: primary.mint,
-    quoteMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-    dexId: "orca",
-    dexName: "Orca",
-    priceUsd: primary.priceUsd,
-    priceChange24h: 0,
-    volume24hUsd: 25_000_000,
-    reserveUsd: 15_000_000,
-    buys24h: 6_200,
-    sells24h: 5_800,
-    feeTierBps: 25,
-    estimatedBaseApr: 48,
-    fdvUsd: 0,
-    poolCreatedAt: "2024-01-01T00:00:00Z",
-    healthScore: 90,
-    healthLabel: "Strong",
-    isSolPaired: false,
-    geckoTerminalUrl: "https://www.geckoterminal.com/solana/pools/HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ",
-    jupiterSwapUrl: `https://jup.ag/swap/USDC-${primary.symbol}`,
-  };
-  const baseApr = Math.max(15, solPool.estimatedBaseApr || 48);
-  const aprAt = (r: number) =>
-    computeClmmSmoothEffectiveApr({
-      spotPrice: solPool.priceUsd,
-      lowerPrice: solPool.priceUsd * (1 - r),
-      upperPrice: solPool.priceUsd * (1 + r),
-      baseAprPct: baseApr,
+  const poolMap = buildPoolBySymbolMap(evidence);
+  const solPool = poolMap.get("SOL") ?? poolMap.get("WSOL");
+  if (!solPool) throw new MissingMarketEvidence("SOL");
+  const goldPool = poolMap.get("PAXG");
+  if (!goldPool) throw new MissingMarketEvidence("PAXG");
+  const candidate = (pool: SolanaPool, category: "crypto-major" | "rwa-gold") => {
+    const aprAt = (r: number) => computeClmmSmoothEffectiveApr({
+      spotPrice: pool.priceUsd,
+      lowerPrice: pool.priceUsd * (1 - r),
+      upperPrice: pool.priceUsd * (1 + r),
+      baseAprPct: pool.estimatedBaseApr ?? 0,
     }).effectiveAprPct;
-  const goldPool = evidence.pools.find((p) => p.baseSymbol.toUpperCase() === "PAXG") ?? null;
-
-  return {
-    primaryCrypto: {
-      pool: solPool,
-      category: "crypto-major",
-      sigmaAnnualPct: evidence.volatility?.sigmaAnnualPct ?? 72,
-      maxDrawdown90dPct: evidence.volatility?.maxDrawdown90dPct ?? 28,
+    const vol = pool.address === primary.poolAddress && evidence.volatility?.source !== "fallback"
+      ? evidence.volatility : null;
+    return {
+      pool, category,
+      sigmaAnnualPct: vol?.sigmaAnnualPct ?? null,
+      maxDrawdown90dPct: vol?.maxDrawdown90dPct ?? null,
       smoothAprWidePct: aprAt(0.35),
       smoothAprMidPct: aprAt(0.22),
       smoothAprTightPct: aprAt(0.12),
-    },
+    };
+  };
+  const jupiter = evidence.jupiter?.quote;
+  return {
+    primaryCrypto: candidate(solPool, "crypto-major"),
     secondaryCrypto: null,
-    goldRwa: goldPool
-      ? {
-          pool: goldPool,
-          category: "rwa-gold",
-          sigmaAnnualPct: 14,
-          maxDrawdown90dPct: 6,
-          smoothAprWidePct: 6,
-          smoothAprMidPct: 8,
-          smoothAprTightPct: 10,
-        }
-      : null,
+    goldRwa: candidate(goldPool, "rwa-gold"),
     equityRwa: null,
-    scannedCount: Math.max(evidence.pools.length, 12),
-    filteredOutCount: 2,
-    jupiterSlippagePct: evidence.jupiter?.quote.jupiterPriceImpactPct ?? 0.08,
+    scannedCount: new Set([...evidence.pools, solPool, goldPool].map((p) => p.address)).size,
+    filteredOutCount: 0,
+    jupiterSlippagePct: jupiter?.source === "jupiter-live" && jupiter.outputMint === solPool.baseMint
+      ? jupiter.jupiterPriceImpactPct : null,
     solCandles90d: evidence.ohlcvCandles ?? [],
     goldCandles90d: evidence.goldOhlcvCandles ?? [],
-    ohlcvSource: evidence.ohlcvSource ?? "coingecko",
+    ohlcvSource: evidence.ohlcvSource ?? "unavailable",
   };
 }
 
@@ -319,10 +291,11 @@ export function buildStrategySourceSnapshot(params: {
 
   const auditJupiter =
     ir.mode === "token-audit"
-      ? (evidence.jupiter ?? (primary.mint ? evidence.jupiterByMint?.[primary.mint] : undefined))
+      ? [evidence.jupiterByMint?.[primary.mint], evidence.jupiter].find(j => j?.quote.outputMint === primary.mint)
       : undefined;
 
   return {
+    planVersion: 2,
     compiledLocale,
     ir: ir as unknown as Record<string, unknown>,
     market: {
@@ -330,7 +303,7 @@ export function buildStrategySourceSnapshot(params: {
       pools: compactPools,
       ...(evidence.ohlcvSource ? { ohlcvSource: evidence.ohlcvSource } : {}),
       ...(compactScan ? { multiPoolScan: compactScan } : {}),
-      ...(ir.mode === "token-audit" && evidence.risk ? { risk: evidence.risk } : {}),
+      ...(ir.mode === "token-audit" && evidence.risk?.mint === primary.mint ? { risk: evidence.risk } : {}),
       ...(auditJupiter ? { jupiter: auditJupiter } : {}),
     },
   };

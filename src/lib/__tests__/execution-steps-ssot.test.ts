@@ -1,3 +1,4 @@
+import { PAXG_POOL as priceOfGold } from "./helpers/pbt-strategy-ir-arbs";
 import { describe, expect, it } from "vitest";
 import {
   buildExecutionFlowFromGenUi,
@@ -342,7 +343,7 @@ describe("Single Source of Truth: GenUiAppSpec.executionSteps", () => {
       ],
     }).ir!;
     const compiled = compileStrategyIR(multiIr, {
-      pools: [MOCK_SOL_POOL],
+      pools: [MOCK_SOL_POOL, priceOfGold],
       primaryPool: MOCK_SOL_POOL,
       risk: null,
       jupiter: null,

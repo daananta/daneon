@@ -1,13 +1,25 @@
+import { effectiveFeeBps, verifiedClmm } from "@/lib/market-risk/pool-fees";
+import { DAY_SEC, FOUR_HOURS_SEC } from "@/lib/market-risk/closed-candles";
+import { quantile } from "@/lib/quant-pro";
+import { plannerBuyQuote } from "@/lib/ticket-quote";
 import {
   fetchPoolOhlcv90d,
   fetchSolanaPools,
   fetchTokenSafetyAndTrades,
 } from "@/lib/coingecko";
+import { fetchLpReplay } from "./pool-replay";
+import { unavailableReplay } from "./replay-summary";
+import { isReplayProvider, replayEvidenceIssue } from "./replay-series";
+import { MIN_RWA_RESERVE_USD } from "./types";
 import { formatUsdCompact } from "@/lib/format";
 import {
+  detectTokenImpersonation,
   evaluatePreTradeVerdict,
   evaluateUnifiedSolanaRisk,
   fetchJupiterLiveQuote,
+  fetchJupiterDirectSwapQuote,
+  USDC_MINT,
+  SOL_MINT,
   fetchSolanaMintOnChainIntel,
   formatPreTradeVerdictHeadline,
   parseCoinGeckoAuthorityFlag,
@@ -113,17 +125,14 @@ export async function resolvePoolByAddress(
   const cached = poolMetadataCache.get(poolAddress);
   if (cached) return cached;
 
-  const [topRes, rwaRes, memeRes] = await Promise.allSettled([
-    fetchSolanaPools("", "top-solana"),
-    fetchSolanaPools("", "rwa"),
-    fetchSolanaPools("", "meme"),
-  ]);
-
-  for (const r of [topRes, rwaRes, memeRes]) {
-    if (r.status === "fulfilled") {
-      cachePools(r.value.pools);
-    }
-  }
+  // Reuse the terminal's server-side snapshot before spending quota on
+  // another request. Only look up the requested address on a cache miss.
+  const top = await fetchSolanaPools("", "top-solana");
+  if (!top.stale) cachePools(top.pools);
+  const match = poolMetadataCache.get(poolAddress);
+  if (match) return match;
+  const exact = await fetchSolanaPools(poolAddress, "top-solana");
+  if (!exact.stale) cachePools(exact.pools);
   return poolMetadataCache.get(poolAddress) ?? null;
 }
 
@@ -151,7 +160,9 @@ export function isTrustedPoolForBaseSymbol(
     base === target ||
     (target === "SOL" && base === "WSOL") ||
     (target === "WSOL" && base === "SOL");
-  if (!baseMatches) return false;
+  if (!baseMatches || !pool.baseMint || pool.suspiciousFlags?.length) return false;
+  const identity = detectTokenImpersonation(base, pool.baseMint);
+  if (identity.isFakeCanonical || identity.isHomograph) return false;
   if (isCrossAssetGoldOrRwaQuotedPool(pool) && !GOLD_OR_RWA_QUOTE_RE.test(target)) {
     return false;
   }
@@ -167,16 +178,10 @@ export function selectBestPoolForSymbol(
   targetBaseSymbol: string,
 ): SolanaPool | null {
   const trusted = pools.filter((p) => isTrustedPoolForBaseSymbol(p, targetBaseSymbol));
-  if (trusted.length === 0) return null;
-  const cleanUsd = trusted.filter(
-    (p) =>
-      USD_STABLE_QUOTE_SYMBOLS.has((p.quoteSymbol || "").trim().toUpperCase()) &&
-      !(p.suspiciousFlags && p.suspiciousFlags.length > 0),
-  );
-  if (cleanUsd.length > 0) return cleanUsd[0];
-  const cleanAny = trusted.filter((p) => !(p.suspiciousFlags && p.suspiciousFlags.length > 0));
-  if (cleanAny.length > 0) return cleanAny[0];
-  return trusted[0];
+  if (!trusted.length || new Set(trusted.map(p => p.baseMint)).size !== 1) return null;
+  const stable = (p: SolanaPool) => Number(USD_STABLE_QUOTE_SYMBOLS.has(p.quoteSymbol.toUpperCase()));
+  return trusted.sort((a, b) => stable(b) - stable(a) || b.reserveUsd - a.reserveUsd ||
+    (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1) || a.address.localeCompare(b.address))[0];
 }
 
 export function buildSafePriceMap(pools: SolanaPool[]): Record<string, number> {
@@ -211,74 +216,31 @@ function humanizeQuantMathMode(mode: QuantMathMode, isVi: boolean): string {
 
 export function computeVolatilityFromCandles(
   poolAddress: string,
-  spotPrice: number,
+  _spotPrice: number,
   candles: Array<{ close: number; timestamp?: number }>,
   source: string
 ): VolatilityAnalysis & { isSyntheticFallback: boolean } {
-  const validBars = candles
-    .filter((c) => Number.isFinite(c.close) && c.close > 0)
-    .slice();
-  if (
-    validBars.length >= 2 &&
-    validBars.every((b) => typeof b.timestamp === "number" && Number.isFinite(b.timestamp))
-  ) {
-    validBars.sort((a, b) => (a.timestamp as number) - (b.timestamp as number));
+  if (candles.length < 3 || /fallback|synthetic/i.test(source) ||
+      candles.some(c => !Number.isFinite(c.close) || c.close <= 0)) {
+    throw new RangeError("At least three observed prices are required for volatility");
   }
-  const closes = validBars.map((c) => c.close);
-  const effectiveSpot = closes[closes.length - 1] ?? (spotPrice > 0 ? spotPrice : 1);
-  const isSyntheticSource =
-    source === "fallback" || /fallback|synthetic/i.test(source);
-
-  if (closes.length < 3) {
-    return {
-      poolAddress,
-      candleCount: closes.length,
-      source: "fallback",
-      isSyntheticFallback: true,
-      spotPrice: effectiveSpot,
-      sigmaDailyPct: 4.2,
-      sigmaAnnualPct: 80.2,
-      band30dPct: 23.0,
-      var95Pct: -6.9,
-      maxDrawdown90dPct: -18.5,
-      periodReturnPct: 0,
-      high30d: effectiveSpot * 1.22,
-      low30d: effectiveSpot * 0.78,
-      suggestedRangeMinPct: -18,
-      suggestedRangeMaxPct: 24,
-    };
+  // Undated in-memory vectors keep the daily convention explicitly. Provider bars must be contiguous.
+  const assumedDaily = candles.every(c => c.timestamp === undefined);
+  const bars = candles.map((c, i) => {
+    const t = c.timestamp ?? NaN;
+    return { close: c.close, time: assumedDaily ? i * DAY_SEC : t > 1e12 ? t / 1000 : t };
+  }).sort((a, b) => a.time - b.time);
+  const intervalSeconds = bars[1].time - bars[0].time;
+  if ((intervalSeconds !== DAY_SEC && intervalSeconds !== FOUR_HOURS_SEC) ||
+      bars.some((bar, i) => !Number.isSafeInteger(bar.time) || bar.time < 0 ||
+        (i > 0 && bar.time !== bars[i - 1].time + intervalSeconds))) {
+    throw new RangeError("Expected contiguous daily or four-hour observations");
   }
-
-  // Derive actual bar cadence from real timestamps so 4-hour long-tail candles
-  // scale daily/annualized volatility accurately (never understated by sqrt(6)).
-  const deltasSec: number[] = [];
-  for (let i = 1; i < validBars.length; i += 1) {
-    const tPrev = validBars[i - 1].timestamp;
-    const tCurr = validBars[i].timestamp;
-    if (
-      typeof tPrev === "number" &&
-      typeof tCurr === "number" &&
-      Number.isFinite(tPrev) &&
-      Number.isFinite(tCurr)
-    ) {
-      const sPrev = tPrev > 1e12 ? tPrev / 1000 : tPrev;
-      const sCurr = tCurr > 1e12 ? tCurr / 1000 : tCurr;
-      const dt = sCurr - sPrev;
-      if (dt >= 60 && dt <= 7 * 86_400) {
-        deltasSec.push(dt);
-      }
-    }
-  }
-  deltasSec.sort((a, b) => a - b);
-  const medianSec =
-    deltasSec.length > 0 ? deltasSec[Math.floor(deltasSec.length / 2)] : 86_400;
-  const barsPerDay =
-    Math.abs(medianSec - 86_400) <= 3_600
-      ? 1
-      : clamp(86_400 / medianSec, 1 / 7, 24);
-
+  const closes = bars.map(b => b.close);
+  const effectiveSpot = closes[closes.length - 1];
+  const barsPerDay = DAY_SEC / intervalSeconds;
   const logReturns: number[] = [];
-  const pctReturns: number[] = [];
+  const returns: number[] = [];
   let peak = closes[0];
   let maxDd = 0;
 
@@ -289,8 +251,10 @@ export function computeVolatilityFromCandles(
     if (dd < maxDd) maxDd = dd;
 
     if (i > 0) {
-      logReturns.push(Math.log(c / closes[i - 1]));
-      pctReturns.push(((c - closes[i - 1]) / closes[i - 1]) * 100);
+      const r = (c - closes[i - 1]) / closes[i - 1];
+      if (!Number.isFinite(r * 100) || r <= -1) throw new RangeError("Unrepresentable return");
+      logReturns.push(Math.log1p(r));
+      returns.push(r);
     }
   }
 
@@ -298,36 +262,35 @@ export function computeVolatilityFromCandles(
   const variance =
     logReturns.reduce((acc, r) => acc + (r - mean) ** 2, 0) /
     Math.max(logReturns.length - 1, 1);
-  const sigmaPerBar = Math.sqrt(Math.max(variance, 1e-8));
+  const sigmaPerBar = Math.sqrt(Math.max(variance, 0));
   const sigmaDaily = sigmaPerBar * Math.sqrt(barsPerDay);
   const sigmaDailyPct = Number((sigmaDaily * 100).toFixed(2));
   const sigmaAnnualPct = Number((sigmaDaily * Math.sqrt(365) * 100).toFixed(1));
   const band30dPct = Number((sigmaDaily * Math.sqrt(30) * 100).toFixed(1));
 
-  const sortedPct = [...pctReturns].sort((a, b) => a - b);
-  const idx5 = Math.max(0, Math.floor(0.05 * sortedPct.length));
-  const var95Pct = Number((sortedPct[idx5] ?? -5).toFixed(2));
-  const periodReturnPct = Number(
-    (((closes[closes.length - 1] - closes[0]) / closes[0]) * 100).toFixed(2)
-  );
-
-  const recentWindowBars = Math.max(1, Math.round(30 * barsPerDay));
-  const recent30 = closes.slice(-recentWindowBars);
-  const high30d = recent30.length > 0 ? Math.max(...recent30) : effectiveSpot * 1.2;
-  const low30d = recent30.length > 0 ? Math.min(...recent30) : effectiveSpot * 0.8;
+  returns.sort((a, b) => a - b);
+  const tail = Number((100 * quantile(returns, 0.05)).toFixed(2));
+  const var95Pct = Object.is(tail, -0) ? 0 : tail;
+  const worstBarReturnPct = Number((100 * returns[0]).toFixed(2));
+  const periodReturn = (effectiveSpot - closes[0]) / closes[0];
+  if (!Number.isFinite(periodReturn * 100)) throw new RangeError("Unrepresentable period return");
+  const periodReturnPct = Number((periodReturn * 100).toFixed(2));
+  const recent30 = closes.slice(-30 * barsPerDay);
+  const high30d = Math.max(...recent30);
+  const low30d = Math.min(...recent30);
   const suggestedRangeMinPct = -Math.round(clamp(band30dPct * 0.85, 6, 45));
   const suggestedRangeMaxPct = Math.round(clamp(band30dPct * 1.12, 8, 70));
 
   return {
     poolAddress,
     candleCount: closes.length,
-    source: isSyntheticSource ? "fallback" : source,
-    isSyntheticFallback: isSyntheticSource,
+    source, intervalSeconds, assumedDaily,
+    isSyntheticFallback: false,
     spotPrice: effectiveSpot,
     sigmaDailyPct,
     sigmaAnnualPct,
     band30dPct,
-    var95Pct,
+    var95Pct, worstBarReturnPct,
     maxDrawdown90dPct: Number(maxDd.toFixed(2)),
     periodReturnPct,
     high30d,
@@ -335,6 +298,16 @@ export function computeVolatilityFromCandles(
     suggestedRangeMinPct,
     suggestedRangeMaxPct,
   };
+}
+
+function observedVolatility(...args: Parameters<typeof computeVolatilityFromCandles>) {
+  if (args[2].some(c => c.timestamp == null)) return null;
+  try {
+    return computeVolatilityFromCandles(...args);
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
+  }
 }
 
 export class AgentToolRunner {
@@ -381,8 +354,14 @@ export class AgentToolRunner {
     return step;
   }
 
-  private finishStep(step: AgentToolStep, summary: string): void {
-    step.status = "done";
+  finishIncompleteSteps() {
+    for (const step of this.trace) {
+      if (step.status === "running") this.finishStep(step, this.isVi ? "Chưa có dữ liệu" : "Data unavailable", false);
+    }
+  }
+
+  private finishStep(step: AgentToolStep, summary: string, available = true): void {
+    step.status = available ? "done" : "unavailable";
     step.summary = summary;
     this.onTrace?.({ ...step });
   }
@@ -419,7 +398,7 @@ export class AgentToolRunner {
     if (/^w?sol$/i.test(cleanQuery)) {
       const top = await fetchSolanaPools("", "top-solana");
       source = top.source;
-      const solBase = top.pools.filter((p) => isTrustedPoolForBaseSymbol(p, "SOL"));
+      const solBase = (top.stale ? [] : top.pools).filter((p) => isTrustedPoolForBaseSymbol(p, "SOL"));
       const solUsd = solBase.filter((p) =>
         USD_STABLE_QUOTE_SYMBOLS.has(p.quoteSymbol.toUpperCase())
       );
@@ -427,14 +406,14 @@ export class AgentToolRunner {
         .slice()
         .sort(
           (a, b) =>
-            b.reserveUsd * 0.6 + b.volume24hUsd * 0.4 - (a.reserveUsd * 0.6 + a.volume24hUsd * 0.4)
+            b.reserveUsd * 0.6 + (b.volume24hUsd ?? 0) * 0.4 - (a.reserveUsd * 0.6 + (a.volume24hUsd ?? 0) * 0.4)
         );
       pools = ranked;
     } else if (cleanQuery.length >= 2) {
       const res = await fetchSolanaPools(cleanQuery, preset);
       source = res.source;
       const upper = cleanQuery.toUpperCase();
-      const trustedExact = res.pools.filter((p) => isTrustedPoolForBaseSymbol(p, upper));
+      const trustedExact = (res.stale ? [] : res.pools).filter((p) => isTrustedPoolForBaseSymbol(p, upper));
       const otherExact = res.pools.filter(
         (p) => p.baseSymbol.toUpperCase() === upper && !isTrustedPoolForBaseSymbol(p, upper),
       );
@@ -446,16 +425,16 @@ export class AgentToolRunner {
         const bUsd = USD_STABLE_QUOTE_SYMBOLS.has(b.quoteSymbol.toUpperCase()) ? 1 : 0;
         if (aUsd !== bUsd) return bUsd - aUsd;
         return (
-          b.reserveUsd * 0.45 + b.volume24hUsd * 0.55 - (a.reserveUsd * 0.45 + a.volume24hUsd * 0.55)
+          b.reserveUsd * 0.45 + (b.volume24hUsd ?? 0) * 0.55 - (a.reserveUsd * 0.45 + (a.volume24hUsd ?? 0) * 0.55)
         );
       };
       trustedExact.sort(rankPool);
       otherExact.sort(rankPool);
-      pools = [...trustedExact, ...partial, ...otherExact];
+      pools = res.stale ? [] : [...trustedExact, ...partial, ...otherExact];
     } else {
       const res = await fetchSolanaPools("", preset);
       source = res.source;
-      pools = res.pools;
+      pools = res.stale ? [] : res.pools;
     }
 
     cachePools(pools);
@@ -481,10 +460,8 @@ export class AgentToolRunner {
         }
       }
       if (!this.evidence.primaryPool) {
-        const preferredPrimary =
-          (cleanQuery.length >= 2 ? selectBestPoolForSymbol(pools, cleanQuery) : null) ??
-          pools.find((p) => !isCrossAssetGoldOrRwaQuotedPool(p)) ??
-          null;
+        const preferredPrimary = cleanQuery.length >= 2 ? selectBestPoolForSymbol(pools, cleanQuery)
+          : pools.find(p => isTrustedPoolForBaseSymbol(p, p.baseSymbol));
         if (preferredPrimary) {
           this.evidence.primaryPool = preferredPrimary;
         }
@@ -495,7 +472,7 @@ export class AgentToolRunner {
     const summary = topPool
       ? `${topPool.baseSymbol}/${topPool.quoteSymbol} (${topPool.dexName}) · TVL ${formatUsdCompact(topPool.reserveUsd)} · Vol ${formatUsdCompact(topPool.volume24hUsd)}`
       : `No direct Solana pool found for "${cleanQuery || preset}"`;
-    this.finishStep(step, summary);
+    this.finishStep(step, summary, pools.length > 0);
 
     return {
       source,
@@ -510,7 +487,7 @@ export class AgentToolRunner {
         dexName: p.dexName,
         priceUsd: p.priceUsd,
         priceChange24h: p.priceChange24h,
-        volume24hUsd: Math.round(p.volume24hUsd),
+        volume24hUsd: p.volume24hUsd == null ? null : Math.round(p.volume24hUsd),
         reserveUsd: Math.round(p.reserveUsd),
         feeTierBps: p.feeTierBps,
         estimatedBaseApr: p.estimatedBaseApr,
@@ -536,8 +513,8 @@ export class AgentToolRunner {
     const step = this.startStep(
       "inspect_token_and_onchain_risk",
       this.isVi
-        ? `Solana RPC + CoinGecko: Kiểm tra bytecode ${symbol}, Token-2022 & ví cá voi`
-        : `Solana RPC + CoinGecko X-Ray: Auditing ${symbol} bytecode, Token-2022 & whale tape`
+        ? `Solana RPC + CoinGecko · Kiểm tra mint ${symbol}, Token-2022 & ví cá voi`
+        : `Solana RPC + CoinGecko · Checking ${symbol} mint, Token-2022 and holders`
     );
 
     const [coingecko, onChain] = await Promise.all([
@@ -545,21 +522,9 @@ export class AgentToolRunner {
       fetchSolanaMintOnChainIntel(args.mint),
     ]);
 
-    const matchingJupQuote =
-      this.evidence.jupiterByMint?.[args.mint]?.quote ??
-      (this.evidence.jupiter?.quote.outputMint === args.mint
-        ? this.evidence.jupiter.quote
-        : null);
-    const matchingJupUnroutable =
-      matchingJupQuote !== null &&
-      matchingJupQuote.source === "amm-fallback" &&
-      Number(matchingJupQuote.outAmount ?? "0") <= 0;
-    const matchingJupImpact =
-      matchingJupQuote !== null && !matchingJupUnroutable
-        ? Number.isFinite(matchingJupQuote.jupiterPriceImpactPct)
-          ? matchingJupQuote.jupiterPriceImpactPct
-          : matchingJupQuote.priceImpactPct
-        : null;
+    const candidate = this.evidence.jupiterByMint?.[args.mint] ?? this.evidence.jupiter;
+    const matchingJupQuote = candidate ? plannerBuyQuote(candidate, args.mint, candidate.quote.inAmountUi) : null;
+    const matchingJupImpact = matchingJupQuote?.priceImpactPct ?? null;
     const unified = evaluateUnifiedSolanaRisk(onChain, coingecko, {
       jupiterImpactPct: matchingJupImpact,
     });
@@ -601,7 +566,7 @@ export class AgentToolRunner {
       : cgAuthActive(coingecko.freezeAuthority);
 
     const poolTxns24h =
-      matchedPool && (matchedPool.buys24h > 0 || matchedPool.sells24h > 0)
+      matchedPool?.buys24h != null && matchedPool.sells24h != null
         ? matchedPool.buys24h + matchedPool.sells24h
         : null;
     const transferFeeBps =
@@ -628,10 +593,9 @@ export class AgentToolRunner {
       ),
       top10Pct: effectiveTop10Pct,
       tvlUsd: matchedPool?.reserveUsd ?? null,
-      volume24hUsd: matchedPool && matchedPool.volume24hUsd > 0 ? matchedPool.volume24hUsd : null,
+      volume24hUsd: matchedPool?.volume24hUsd ?? null,
       txns24h: poolTxns24h,
       jupiterImpactPct: matchingJupImpact,
-      noSellLiquidity: matchingJupUnroutable,
       isHoneypot: coingecko.isHoneypot,
       tradeAmountUsd: matchingJupQuote?.amountUsd ?? 2_000,
     });
@@ -688,13 +652,11 @@ export class AgentToolRunner {
       (this.evidence.primaryPool?.baseMint === args.outputMint
         ? this.evidence.primaryPool
         : null);
-    const amountUsd = Math.max(50, Math.round(args.amountUsd || 5000));
-    const poolReserveUsd = Math.max(
-      1000,
-      args.poolReserveUsd || jupPool?.reserveUsd || this.evidence.primaryPool?.reserveUsd || 250_000
-    );
-    const feeBps = args.feeBps ?? jupPool?.feeTierBps ?? this.evidence.primaryPool?.feeTierBps ?? 25;
-
+    const amountUsd = args.amountUsd;
+    const atoms = Math.round(amountUsd * 1e6);
+    if (!Number.isSafeInteger(atoms) || atoms <= 0 || atoms / 1e6 !== amountUsd) return { available: false };
+    const poolReserveUsd = args.poolReserveUsd;
+    const feeBps = jupPool ? effectiveFeeBps(jupPool) ?? undefined : args.feeBps;
     const step = this.startStep(
       "check_jupiter_execution",
       this.isVi
@@ -702,21 +664,19 @@ export class AgentToolRunner {
         : `Jupiter Live Quote: Simulating ${formatUsdCompact(amountUsd)} swap & AMM slippage`
     );
 
-    const bundle = await fetchJupiterLiveQuote({
-      outputMint: args.outputMint,
-      amountUsd,
-      poolReserveUsd,
-      feeBps,
-    });
-
-    const jupImpact = Number.isFinite(bundle.quote.jupiterPriceImpactPct)
-      ? bundle.quote.jupiterPriceImpactPct
-      : bundle.quote.priceImpactPct;
+    const intent = { inputMint: USDC_MINT, outputMint: args.outputMint, amountRaw: String(atoms), slippageBps: 50 };
+    const bundle = await fetchJupiterDirectSwapQuote({ ...intent, inputDecimals: 6, poolReserveUsd, feeBps }).catch(() => null);
+    const live = plannerBuyQuote(bundle, args.outputMint, amountUsd);
+    if (!bundle || !live) {
+      this.finishStep(step, this.isVi ? "Chưa có báo giá Jupiter khớp lệnh" : "No matching Jupiter quote", false);
+      return { available: false };
+    }
+    const jupImpact = live.jupiterPriceImpactPct;
     const singleImpact = bundle.quote.singlePoolImpactPct;
     const recommendedSplits =
       jupImpact >= 1.0
         ? clamp(Math.ceil(jupImpact / 0.45), 2, 10)
-        : jupImpact >= 0.5 && singleImpact >= 1.2
+        : jupImpact >= 0.5 && singleImpact !== null && singleImpact >= 1.2
           ? clamp(Math.ceil(jupImpact / 0.35), 2, 6)
           : 1;
 
@@ -742,7 +702,7 @@ export class AgentToolRunner {
     }
 
     const jupPoolTxns24h =
-      jupPool && (jupPool.buys24h > 0 || jupPool.sells24h > 0)
+      jupPool?.buys24h != null && jupPool.sells24h != null
         ? jupPool.buys24h + jupPool.sells24h
         : null;
     const jupFeeBps =
@@ -783,23 +743,16 @@ export class AgentToolRunner {
       ),
       top10Pct: matchedRisk?.effectiveTop10Pct ?? null,
       tvlUsd: poolReserveUsd,
-      volume24hUsd: jupPool && jupPool.volume24hUsd > 0 ? jupPool.volume24hUsd : null,
+      volume24hUsd: jupPool?.volume24hUsd ?? null,
       txns24h: jupPoolTxns24h,
-      jupiterImpactPct:
-        bundle.quote.source === "amm-fallback" &&
-        Number(bundle.quote.outAmount ?? "0") <= 0
-          ? null
-          : jupImpact,
-      noSellLiquidity:
-        bundle.quote.source === "amm-fallback" &&
-        Number(bundle.quote.outAmount ?? "0") <= 0,
+      jupiterImpactPct: jupImpact,
       isHoneypot: matchedRisk?.coingecko.isHoneypot ?? null,
       tradeAmountUsd: amountUsd,
     });
 
     this.finishStep(
       step,
-      `Jupiter ${jupImpact.toFixed(2)}% vs Single-Pool ${singleImpact.toFixed(2)}% (${bundle.quote.verdict}${recommendedSplits > 1 ? ` · Split ${recommendedSplits}x` : ""})`
+      `Jupiter ${jupImpact.toFixed(2)}% vs Single-Pool ${singleImpact === null ? "—" : singleImpact.toFixed(2) + "%"} (${bundle.quote.verdict}${recommendedSplits > 1 ? ` · Split ${recommendedSplits}x` : ""})`
     );
 
     return {
@@ -823,6 +776,30 @@ export class AgentToolRunner {
     };
   }
 
+  async observe<T>(tool: string, label: string, task: () => Promise<T>): Promise<T | null> {
+    const step = this.startStep(tool, label);
+    const [result] = await Promise.allSettled([Promise.resolve().then(task)]);
+    const available = result.status === "fulfilled" && result.value != null;
+    this.finishStep(step, available ? label : (this.isVi ? "Chưa có dữ liệu" : "Unavailable"), available);
+    return available ? result.value : null;
+  }
+
+  async loadLpReplay(pool: SolanaPool, requestedDays?: number) {
+    const pair = `${pool.baseSymbol}/${pool.quoteSymbol}`;
+    const step = this.startStep("lp_price_replay", this.isVi
+      ? `Đối chiếu nến ${pair} và giá USD cùng thời điểm`
+      : `Matching ${pair} candles with USD marks`);
+    const { candles, market, source } = await fetchLpReplay(pool, Date.now(), requestedDays);
+    const issue = !isReplayProvider(source) ? source : candles.length < 2 ? "unavailable"
+      : replayEvidenceIssue(market, candles, source);
+    this.evidence.ohlcvMarket = market;
+    this.evidence.ohlcvSource = issue ?? source;
+    this.evidence.ohlcvCandles = issue ? [] : candles;
+    this.finishStep(step, issue
+      ? unavailableReplay(issue, this.isVi, market)
+      : `${source} · ${candles.length} × ${market.intervalSeconds / 3600}h · ${pool.dexId}`, !issue);
+  }
+
   async analyzeOhlcvVolatility90d(args: {
     poolAddress: string;
     spotPrice?: number;
@@ -831,20 +808,21 @@ export class AgentToolRunner {
     const spot =
       args.spotPrice && args.spotPrice > 0
         ? args.spotPrice
-        : this.evidence.primaryPool?.priceUsd || 100;
+        : this.evidence.primaryPool?.priceUsd ?? 0;
 
     const cgLabel = this.cgProviderLabel();
     const step = this.startStep(
       "analyze_ohlcv_volatility_90d",
       this.isVi
-        ? `${cgLabel} OHLCV: Tính biến động 90 ngày, VaR95 & biên khung CLMM`
-        : `${cgLabel} OHLCV: Computing 90d volatility, VaR95 & calibrated CLMM range`
+        ? `${cgLabel} OHLCV: Ước tính biến động, phân vị lợi suất 5% và biên CLMM`
+        : `${cgLabel} OHLCV: Estimating volatility, fifth percentile of returns and CLMM range`
     );
 
-    const { candles, source } = await fetchPoolOhlcv90d(args.poolAddress, spot);
-    const analysis = computeVolatilityFromCandles(args.poolAddress, spot, candles, source);
-    const effectiveSource = analysis.isSyntheticFallback ? "fallback" : source;
-
+    const market = [this.evidence.primaryPool, ...this.evidence.pools].find(p => p?.address === args.poolAddress)
+      ?? await resolvePoolByAddress(args.poolAddress);
+    const { candles, source, stale, unavailableReason } = await fetchPoolOhlcv90d(args.poolAddress, market ?? undefined);
+    const analysis = stale ? null : observedVolatility(args.poolAddress, market?.priceUsd ?? spot, candles, source);
+    const effectiveSource = analysis ? source : unavailableReason ?? "unavailable";
     this.evidence.volatility = analysis;
     this.evidence.ohlcvCandles = candles.map((c) => ({
       t: c.timestamp,
@@ -853,15 +831,15 @@ export class AgentToolRunner {
       h: c.high,
       l: c.low,
     }));
-    this.evidence.ohlcvSource = effectiveSource;
+    this.evidence.ohlcvSource = stale ? `${effectiveSource} (cached)` : effectiveSource;
 
+    if (!analysis) {
+      this.finishStep(step, this.isVi ? "Chưa đủ dữ liệu biến động" : "Volatility history unavailable", false);
+      return { available: false, source: effectiveSource, candleCount: candles.length };
+    }
     this.finishStep(
       step,
-      analysis.isSyntheticFallback
-        ? this.isVi
-          ? `Dữ liệu dự phòng (${analysis.candleCount} nến) · σ ước tính ${analysis.sigmaAnnualPct}%/năm`
-          : `Fallback series (${analysis.candleCount} bars) · est. σ ${analysis.sigmaAnnualPct}%/yr`
-        : `${analysis.candleCount}d OHLCV · σ ${analysis.sigmaAnnualPct}%/yr · VaR95 ${analysis.var95Pct}% · Range [${analysis.suggestedRangeMinPct}%, +${analysis.suggestedRangeMaxPct}%]`
+      `${analysis.candleCount} × ${analysis.intervalSeconds / 3600}h OHLCV · σ ${analysis.sigmaAnnualPct}%/yr · ${this.isVi ? "P5 lợi suất mỗi nến" : "P5 return per bar"} ${analysis.var95Pct}% · ${this.isVi ? "Nến thấp nhất" : "Worst bar return"} ${analysis.worstBarReturnPct}% · Range [${analysis.suggestedRangeMinPct}%, +${analysis.suggestedRangeMaxPct}%]`
     );
 
     return {
@@ -877,7 +855,7 @@ export class AgentToolRunner {
     maxLossUsd?: number;
     horizonDays?: number;
   }): Promise<MultiPoolScanEvidence | null> {
-    const capitalUsd = Math.max(250, Math.round(args.capitalUsd ?? 3_000));
+    const capitalUsd = Math.max(1, args.capitalUsd ?? 3_000);
     const cgLabel = this.cgProviderLabel();
     const step = this.startStep(
       "scan_multi_pool_strategies",
@@ -892,16 +870,20 @@ export class AgentToolRunner {
     ]);
 
     const allRaw = [...topRes.pools, ...rwaRes.pools];
-    const cleanTop = topRes.pools.filter(
+    const cleanTop = (topRes.stale ? [] : topRes.pools).filter(
       (p) =>
         !(p.suspiciousFlags && p.suspiciousFlags.length > 0) &&
         p.reserveUsd >= 350_000 &&
-        p.healthScore >= 60,
+        p.healthScore != null && p.healthScore >= 60,
     );
-    const cleanRwa = rwaRes.pools.filter(
+    const freshRwa = rwaRes.stale ? [] : rwaRes.pools;
+    const goldReserves = freshRwa
+      .filter(p => isTrustedPoolForBaseSymbol(p, "PAXG") && Number.isFinite(p.reserveUsd))
+      .map(p => p.reserveUsd);
+    const cleanRwa = freshRwa.filter(
       (p) =>
         !(p.suspiciousFlags && p.suspiciousFlags.length > 0) &&
-        p.reserveUsd >= 150_000,
+        p.reserveUsd >= MIN_RWA_RESERVE_USD,
     );
     const filteredOutCount = Math.max(
       0,
@@ -911,15 +893,13 @@ export class AgentToolRunner {
     cachePools([...cleanTop, ...cleanRwa]);
 
     const solPool =
+      cleanTop.find((p) => isTrustedPoolForBaseSymbol(p, "SOL") &&
+        p.quoteSymbol.toUpperCase() === "USDC" && verifiedClmm(p, SOL_MINT, USDC_MINT)) ??
       cleanTop.find(
         (p) =>
-          p.baseSymbol.toUpperCase() === "SOL" &&
+          isTrustedPoolForBaseSymbol(p, "SOL") &&
           ["USDC", "USDT", "PYUSD"].includes(p.quoteSymbol.toUpperCase()),
       ) ??
-      cleanTop[0] ??
-      topRes.pools[0] ??
-      cleanRwa[0] ??
-      rwaRes.pools[0] ??
       null;
 
     // Zero-mock guard: when upstream CoinGecko fails on empty cache, never throw
@@ -945,24 +925,28 @@ export class AgentToolRunner {
       ) ?? null;
 
     const goldPool =
-      cleanRwa.find((p) => p.baseSymbol.toUpperCase() === "PAXG") ?? null;
+      cleanRwa.find((p) => isTrustedPoolForBaseSymbol(p, "PAXG")) ?? null;
     const equityPool =
-      cleanRwa.find((p) => p.baseSymbol.toUpperCase() === "NVDAX") ?? null;
+      cleanRwa.find((p) => isTrustedPoolForBaseSymbol(p, "NVDAX")) ?? null;
 
+    const readFreshSeries = async (pool: SolanaPool) => {
+      const result = await fetchPoolOhlcv90d(pool.address, pool, true);
+      return result.stale ? { candles: [], source: "fallback" as const } : result;
+    };
     const [solOhlcv, secOhlcv, goldOhlcv, jupBundle] = await Promise.all([
-      fetchPoolOhlcv90d(solPool.address, solPool.priceUsd),
+      readFreshSeries(solPool),
       secondaryPool
-        ? fetchPoolOhlcv90d(secondaryPool.address, secondaryPool.priceUsd)
+        ? readFreshSeries(secondaryPool)
         : Promise.resolve({ candles: [], source: "fallback" as const }),
       goldPool
-        ? fetchPoolOhlcv90d(goldPool.address, goldPool.priceUsd)
+        ? readFreshSeries(goldPool)
         : Promise.resolve({ candles: [], source: "fallback" as const }),
       fetchJupiterLiveQuote({
         outputMint: solPool.baseMint,
         amountUsd: capitalUsd,
         poolReserveUsd: solPool.reserveUsd,
-        feeBps: solPool.feeTierBps,
-      }),
+        feeBps: effectiveFeeBps(solPool) ?? undefined,
+      }).catch(() => null),
     ]);
 
     const buildCandidate = (
@@ -971,13 +955,13 @@ export class AgentToolRunner {
       candles: Array<{ close: number; timestamp?: number }>,
       source: string,
     ): MultiPoolScanCandidate => {
-      const vol = computeVolatilityFromCandles(
+      const vol = observedVolatility(
         pool.address,
         pool.priceUsd,
         candles,
         source,
       );
-      const baseApr = Math.max(12, Math.min(pool.estimatedBaseApr || 45, 450));
+      const baseApr = Math.max(0, Math.min(pool.estimatedBaseApr || 0, 450));
       const wide = computeClmmSmoothEffectiveApr({
         spotPrice: pool.priceUsd,
         lowerPrice: pool.priceUsd * 0.65,
@@ -1000,8 +984,8 @@ export class AgentToolRunner {
       return {
         pool,
         category,
-        sigmaAnnualPct: vol.sigmaAnnualPct,
-        maxDrawdown90dPct: vol.maxDrawdown90dPct,
+        sigmaAnnualPct: vol?.sigmaAnnualPct ?? null,
+        maxDrawdown90dPct: vol?.maxDrawdown90dPct ?? null,
         smoothAprWidePct: Number(wide.toFixed(1)),
         smoothAprMidPct: Number(mid.toFixed(1)),
         smoothAprTightPct: Number(tight.toFixed(1)),
@@ -1045,15 +1029,14 @@ export class AgentToolRunner {
     }));
 
     const scan: MultiPoolScanEvidence = {
+      goldReserveUsd: goldReserves.length ? Math.max(...goldReserves) : null,
       primaryCrypto,
       secondaryCrypto,
       goldRwa,
       equityRwa,
       scannedCount: allRaw.length,
       filteredOutCount,
-      jupiterSlippagePct: Number(
-        (jupBundle.quote.jupiterPriceImpactPct ?? 0).toFixed(3),
-      ),
+      jupiterSlippagePct: plannerBuyQuote(jupBundle, solPool.baseMint, capitalUsd)?.jupiterPriceImpactPct ?? null,
       solCandles90d,
       goldCandles90d,
       ohlcvSource: solOhlcv.source,
@@ -1061,7 +1044,7 @@ export class AgentToolRunner {
 
     this.evidence.primaryPool = solPool;
     this.evidence.pools = cleanTop.length > 0 ? cleanTop : topRes.pools;
-    this.evidence.volatility = computeVolatilityFromCandles(
+    this.evidence.volatility = observedVolatility(
       solPool.address,
       solPool.priceUsd,
       solOhlcv.candles,
@@ -1070,7 +1053,8 @@ export class AgentToolRunner {
     this.evidence.ohlcvCandles = solCandles90d;
     this.evidence.ohlcvSource = solOhlcv.source;
     this.evidence.goldOhlcvCandles = goldCandles90d;
-    this.evidence.jupiter = { ...jupBundle, recommendedSplits: 1 };
+    this.evidence.jupiter = jupBundle && plannerBuyQuote(jupBundle, solPool.baseMint, capitalUsd)
+      ? { ...jupBundle, recommendedSplits: 1 } : null;
     this.evidence.multiPoolScan = scan;
 
     const scannedLabels = [
@@ -1085,7 +1069,7 @@ export class AgentToolRunner {
 
     this.finishStep(
       step,
-      `Scanned ${allRaw.length} pools (filtered ${filteredOutCount} risky) → ${scannedLabels} · 90d σ=${primaryCrypto.sigmaAnnualPct}% · Jupiter ${scan.jupiterSlippagePct}%`,
+      `Scanned ${allRaw.length} pools (filtered ${filteredOutCount} risky) → ${scannedLabels} · σ=${primaryCrypto.sigmaAnnualPct === null ? "N/A" : primaryCrypto.sigmaAnnualPct + "%"} · Jupiter ${scan.jupiterSlippagePct === null ? "N/A" : scan.jupiterSlippagePct + "%"}`,
     );
 
     return scan;
@@ -1133,6 +1117,7 @@ export class AgentToolRunner {
 
     this.finishStep(
       step,
+      report.riskySharePct == null || report.ledger?.readOnly ? `${report.label} · ${report.ledger?.partial || report.riskySharePct == null ? "Partial valuation" : "Net equity"} ${formatUsdCompact(report.totalValueUsd)} · read only` :
       `${report.label}: ${formatUsdCompact(report.totalValueUsd)} across ${report.tokenCount} tokens · Risky ${report.riskySharePct.toFixed(0)}% · ${report.token2022Count} Token-2022 · ${report.redFlagCount} alerts`,
     );
 
@@ -1150,7 +1135,7 @@ export class AgentToolRunner {
     const enriched: QuantMathInput = {
       ...args,
       spotPrice: args.spotPrice ?? this.evidence.primaryPool?.priceUsd,
-      baseAprPct: args.baseAprPct ?? this.evidence.primaryPool?.estimatedBaseApr,
+      baseAprPct: args.baseAprPct ?? this.evidence.primaryPool?.estimatedBaseApr ?? undefined,
     };
     const result = computeQuantMath(enriched);
     if (this.sessionId) {
@@ -1279,7 +1264,7 @@ export const AGENT_TOOLS = [
     function: {
       name: "analyze_ohlcv_volatility_90d",
       description:
-        "Fetch real 90-day daily OHLCV candles from CoinGecko Pro and compute annualized volatility sigma, 30d expected band, empirical daily VaR95, max drawdown, and volatility-calibrated CLMM [rangeMinPct, rangeMaxPct].",
+        "Read available closed daily or 4-hour OHLCV bars. Report source, sample length, intervalSeconds, annualized sigma, 30d modeled band, signed fifth percentile of returns per bar (var95Pct), worstBarReturnPct, sample drawdown and suggested CLMM range.",
       parameters: {
         type: "object",
         properties: {
@@ -1644,7 +1629,7 @@ export async function executeToolCall(
           label: report.label,
           address: report.address,
           totalValueUsd: report.totalValueUsd,
-          riskySharePct: report.riskySharePct,
+          riskySharePct: report.ledger?.partial ? null : report.riskySharePct,
           tokenCount: report.tokenCount,
           token2022Count: report.token2022Count,
           redFlagCount: report.redFlagCount,

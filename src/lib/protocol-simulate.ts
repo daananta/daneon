@@ -2,14 +2,17 @@ import { z } from "zod";
 import {
   isPublicDryRunBalanceShortageError,
   isPublicDryRunQuoteVerified,
+  PUBLIC_DRY_RUN_SIGNER,
 } from "@/lib/jupiter-simulate";
 import {
+  KNOWN_MINT_DECIMALS,
   SOL_MINT,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   USDC_MINT,
-  type PreTradeVerdictSummary,
-} from "@/lib/solana-onchain";
+} from "@/lib/solana-assets";
+import type { PreTradeVerdictSummary } from "@/lib/pretrade-risk";
+import { exactAmountUi, uiAmountToRawString } from "@/lib/swap-utils";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
 export const EXECUTION_PROTOCOLS = [
@@ -180,6 +183,12 @@ export interface ProtocolSimulateResponse {
   slot: number | null;
   unitsConsumed: number | null;
   priceImpactPct: number | null;
+  inputMint?: string;
+  outputMint?: string;
+  inputDecimals?: number;
+  outputDecimals?: number;
+  signerBalanceLimited?: boolean;
+  dryRunResized?: boolean;
   inAmountUi?: number | null;
   outAmountUi: number | null;
   outSymbol: string | null;
@@ -208,6 +217,31 @@ export interface ProtocolSimulateResponse {
   rpcEndpointLabel: string;
   auditVerdict?: PreTradeVerdictSummary | null;
   lpDepositSplit?: LpDepositSplitPreview | null;
+}
+
+/** Only settle a complete, full-size USDC leg against the original strategy step. */
+export function verifiedDemoSwap(
+  sim: ProtocolSimulateResponse,
+  order: { inputMint: string; outputMint: string; sell: boolean; amountUsd: number; tokenQty?: number },
+) {
+  const { inputMint, outputMint, sell, amountUsd, tokenQty } = order;
+  if (sim.ok !== true || sim.protocol !== "jupiter" ||
+      sim.simulationMode !== "public-dry-run" || sim.simulatedSigner !== PUBLIC_DRY_RUN_SIGNER ||
+      sim.verificationScope !== "bpf-tx-simulation" || !Number.isSafeInteger(sim.slot) || Number(sim.slot) <= 0 ||
+      !sim.programIdsInvoked?.includes(PROTOCOL_PROGRAM_IDS.jupiter.programId) ||
+      inputMint === outputMint || sim.inputMint !== inputMint || sim.outputMint !== outputMint ||
+      (sell ? outputMint : inputMint) !== USDC_MINT) return null;
+
+  const { inAmountUi, outAmountUi, inputDecimals, outputDecimals } = sim;
+  if (typeof inAmountUi !== "number" || typeof outAmountUi !== "number" ||
+      inputDecimals === undefined || outputDecimals === undefined ||
+      (KNOWN_MINT_DECIMALS[inputMint] ?? inputDecimals) !== inputDecimals ||
+      (KNOWN_MINT_DECIMALS[outputMint] ?? outputDecimals) !== outputDecimals ||
+      exactAmountUi(uiAmountToRawString(inAmountUi, inputDecimals), inputDecimals) !== inAmountUi ||
+      exactAmountUi(uiAmountToRawString(outAmountUi, outputDecimals), outputDecimals) !== outAmountUi ||
+      (!sell && inAmountUi !== amountUsd) ||
+      (tokenQty !== undefined && inAmountUi !== tokenQty)) return null;
+  return { inAmountUi, outAmountUi, inputDecimals, outputDecimals };
 }
 
 /**

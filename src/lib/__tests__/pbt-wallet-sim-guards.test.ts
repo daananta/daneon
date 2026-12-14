@@ -746,9 +746,15 @@ describe("Layer 3 PBT — Paper Wallet, Dry-Run Simulation Guards & On-Chain Saf
         ),
         (raw) => {
           const pct = normalizeJupiterPriceImpactPct(raw);
-          expect(Number.isFinite(pct)).toBe(true);
-          expect(pct).toBeGreaterThanOrEqual(0);
-          expect(pct).toBeLessThanOrEqual(99.99);
+          const n = Number(raw);
+          if (raw === "" || !Number.isFinite(n) || n < 0 || n > 1) {
+            expect(pct).toBeNull();
+          } else {
+            expect(Number.isFinite(pct)).toBe(true);
+            expect(pct).toBeGreaterThanOrEqual(0);
+            expect(pct).toBeLessThanOrEqual(100);
+            expect(pct).toBeCloseTo(n * 100, 11);
+          }
         },
       ),
       { seed: 2026121307, numRuns: 150 },

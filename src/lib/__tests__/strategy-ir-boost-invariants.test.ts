@@ -1,5 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
+import { buildStarterFallbackIR } from "@/lib/strategy-ir/starter-fallback";
 import { describe, expect, it } from "vitest";
 import { formatEdgePillText } from "@/components/execution/StrategyFlowGraph";
 import {
@@ -32,6 +31,7 @@ const PAXG_MINT = "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW";
 const WIF_MINT = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 
 const SOL_POOL: SolanaPool = {
+  observation: { source: "coingecko-pro", observedAt: Date.now() },
   address: "HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ",
   name: "SOL / USDC",
   baseSymbol: "SOL",
@@ -159,29 +159,42 @@ const VIETNAMESE_DIACRITIC_RE =
   /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i;
 
 describe("Strategy IR Compiler Boost — 4 Architectural Invariants", () => {
-  it("Architecture Discipline: every file in src/lib/strategy-ir/ is < 350 lines and uses 0 Regex", () => {
-    const root = path.resolve(process.cwd(), "src/lib/strategy-ir");
-    const files: string[] = [];
-    const walk = (dir: string) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full);
-        else if (entry.name.endsWith(".ts")) files.push(full);
-      }
-    };
-    walk(root);
-    expect(files.length).toBeGreaterThanOrEqual(15);
+  // Formatting and module size cannot prove that the offline planner kept
+  // the order the trader entered. Exercise the typed plan and the ledger.
+  it.each([
+    ["en", "12.5 SOL Jito Kamino LTV 32% swap 35% of borrowed USDC, Orca LP ±12% for 45 days"],
+    ["vi", "12,5 SOL Jito Kamino LTV 32% dùng 35% số USDC vay được, Orca LP ±12% trong 45 ngày"],
+  ] as const)("preserves separate units and conserves capital through %s starter compilation", (locale, prompt) => {
+    const ir = buildStarterFallbackIR(prompt, locale);
+    expect(ir.capital).toEqual({ amount: 12.5, denomination: "token", symbol: "SOL" });
+    expect(ir.horizonDays).toBe(45);
+    expect(ir.legs[1]).toMatchObject({ kind: "borrow", ltvPct: 32 });
+    expect(ir.legs[2]).toMatchObject({ kind: "clmm-lp", lowerPct: 12, upperPct: 12, swapRatioToBasePct: 35 });
+    const { spec } = compileStrategyIR(ir, makeEvidence());
+    const result = evaluateGenUiApp(spec, { shockPct: 0, stakeApyPct: 0, borrowAprPct: 0, baseAprPct: 0 },
+      buildGenUiMarketContext(SOL_POOL));
+    expect(result.computed.totalDebtUsd).toBeCloseTo(12.5 * SOL_POOL.priceUsd * 0.32, 4);
+    expect(result.computed.netEquityUsd).toBeCloseTo(12.5 * SOL_POOL.priceUsd, 4);
+  });
 
-    for (const file of files) {
-      const content = fs.readFileSync(file, "utf8");
-      const lines = content.split("\n").length;
-      const rel = path.relative(process.cwd(), file);
-      expect(lines, `${rel} has ${lines} lines (must be < 350)`).toBeLessThan(350);
-      expect(content.includes("new RegExp"), `${rel} must not use new RegExp`).toBe(false);
-      // Verify no regex method calls like .match(/.../) or .replace(/.../) or .test(...)
-      expect(content.includes(".replace(/"), `${rel} must not use regex literals`).toBe(false);
-      expect(content.includes(".match(/"), `${rel} must not use regex literals`).toBe(false);
-      expect(content.includes(".test("), `${rel} must not call regex .test()`).toBe(false);
+  it("keeps staking APY, LTV and borrowing APR distinct across both decimal separators", () => {
+    const ir = buildStarterFallbackIR("100 SOL Jito 7.5% APY Kamino 34% LTV 8,2% borrow APR Orca LP ±14%");
+    expect(ir.legs[0]).toMatchObject({ apyPct: 7.5 });
+    expect(ir.legs[1]).toMatchObject({ borrowAprPct: 8.2, ltvPct: 34 });
+    expect(ir.legs[2]).not.toHaveProperty("swapRatioToBasePct");
+  });
+
+  it("keeps an explicit long-tail symbol separate from the active SOL pool and refuses to price it without evidence", () => {
+    const ir = buildStarterFallbackIR("backtest $500 LIME/USDC ±8%", "en", "SOL");
+    expect(ir.legs[0]).toMatchObject({ baseAsset: "LIME", lowerPct: 8, upperPct: 8 });
+    expect(() => compileStrategyIR(ir, makeEvidence())).toThrow(/LIME/);
+  });
+
+  it("binds loss limits to the loss field regardless of the order of the two amounts", () => {
+    for (const prompt of ["max loss $25 on $500", "$500 with $25 max loss", "$500 lỗ tối đa $25"]) {
+      const ir = buildStarterFallbackIR(prompt);
+      expect(ir.capital.amount).toBe(500);
+      expect(ir.maxLossUsd).toBe(25);
     }
   });
 

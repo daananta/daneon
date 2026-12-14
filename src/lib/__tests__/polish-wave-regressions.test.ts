@@ -1,3 +1,4 @@
+import { solAuditFixture } from "./helpers/token-audit-fixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -36,6 +37,7 @@ import type { SolanaPool } from "@/lib/types";
 import { DEFAULT_NODE_PARAMS } from "@/whiteboard/types";
 
 const SOL_POOL: SolanaPool = {
+  observation: { source: "coingecko-pro", observedAt: Date.now() },
   address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
   name: "SOL / USDC",
   baseSymbol: "SOL",
@@ -269,13 +271,7 @@ describe("Polish & Regression Suite (Live Infrastructure + StrategyIR)", () => {
         leverageAllowed: false,
         legs: [{ id: "spot", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } }],
       }).ir!;
-      const compiled = compileStrategyIR(ir, {
-        pools: [SOL_POOL],
-        primaryPool: SOL_POOL,
-        risk: null,
-        jupiter: null,
-        volatility: null,
-      });
+      const compiled = compileStrategyIR(ir, solAuditFixture(SOL_POOL, 500).evidence);
       const flowNoTitle = buildExecutionFlowFromGenUi({
         genUiNode: {
           id: "n1",
@@ -392,6 +388,7 @@ describe("Polish & Regression Suite (Live Infrastructure + StrategyIR)", () => {
         label: "toly.sol",
         source: "mainnet-rpc",
         rpcSource: "mainnet",
+        balanceSlot: 5345,
         totalValueUsd: 120_000,
         riskyBeforeUsd: 100_000,
         goldBeforeUsd: 0,
@@ -460,6 +457,9 @@ describe("Polish & Regression Suite (Live Infrastructure + StrategyIR)", () => {
           report: tolyReport,
           pool: SOL_POOL,
           isVi,
+        });
+        expect(spec.widgets.find(w => w.type === "holdings-audit")).toMatchObject({
+          balance: { source: "mainnet-rpc", slot: 5345, observedAt: Date.parse(tolyReport.fetchedAt) },
         });
         expect(spec.mathAudit?.verified).toBe(true);
         expect(spec.executionSteps?.some((s) => s.protocol === "jupiter")).toBe(true);

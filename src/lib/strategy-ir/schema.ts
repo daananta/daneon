@@ -86,7 +86,7 @@ export const ClmmLpLegSchema = z
   .object({
     id: LegIdSchema,
     kind: z.literal("clmm-lp"),
-    dex: z.enum(["orca", "raydium", "meteora"]),
+    dex: z.enum(["orca", "raydium", "meteora", "model"]),
     baseAsset: SymbolSchema,
     quoteAsset: SymbolSchema,
     lowerPct: z

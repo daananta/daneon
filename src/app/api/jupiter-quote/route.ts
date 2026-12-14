@@ -1,29 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
+import { positiveAtoms } from "@/lib/swap-intent";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   fetchJupiterDirectSwapQuote,
+  MissingMintDecimals,
   fetchJupiterLiveQuote,
   USDC_MINT,
 } from "@/lib/solana-onchain";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
-function parseNumericParam(
-  raw: string | null,
-  fallback: number,
-  min: number,
-  max: number
-): number {
-  if (raw === null || raw.trim() === "") return fallback;
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return fallback;
-  return Math.min(max, Math.max(min, num));
-}
-
 function parseOptionalDecimals(raw: string | null): number | undefined {
   if (raw === null || raw.trim() === "") return undefined;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 18) return undefined;
-  return Math.round(parsed);
+  if (!/^\d+$/.test(raw) || !Number.isInteger(parsed) || parsed < 0 || parsed > 18) return undefined;
+  return parsed;
 }
 
 export async function GET(request: NextRequest) {
@@ -69,33 +59,29 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const poolReserveUsd = parseNumericParam(
-    sp.get("poolReserveUsd"),
-    500_000,
-    0,
-    5_000_000_000
-  );
-  const feeBps = parseNumericParam(sp.get("feeBps"), 25, 0, 1_000);
-  const slippageBps = Math.round(
-    parseNumericParam(sp.get("slippageBps"), 50, 1, 5_000)
-  );
+  const poolReserveUsd = Number(sp.get("poolReserveUsd") ?? 0);
+  const feeBps = sp.has("feeBps") ? Number(sp.get("feeBps")) : undefined;
+  if (!Number.isFinite(poolReserveUsd) || poolReserveUsd < 0 || (sp.has("poolReserveUsd") && !sp.get("poolReserveUsd")?.trim()) ||
+      (feeBps !== undefined && (!sp.get("feeBps")?.trim() || !Number.isFinite(feeBps) || feeBps < 0 || feeBps > 10_000))) {
+    return NextResponse.json({ error: "Invalid pool comparison parameters" }, { status: 400 });
+  }
+  const slippageBps = Number(sp.get("slippageBps") ?? 50);
+  if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 5000 ||
+      (sp.has("amountRaw") && sp.has("amountUsd"))) {
+    return NextResponse.json({ error: "Invalid slippage or ambiguous amount" }, { status: 400 });
+  }
   const inputDecimals = parseOptionalDecimals(sp.get("inputDecimals"));
   const outputDecimals = parseOptionalDecimals(sp.get("outputDecimals"));
+  if ((sp.has("inputDecimals") && inputDecimals === undefined) ||
+      (sp.has("outputDecimals") && outputDecimals === undefined)) {
+    return NextResponse.json({ error: "Decimals must be an integer between 0 and 18" }, { status: 400 });
+  }
   const amountRaw = (sp.get("amountRaw") || "").trim();
 
   // Fast 2-way exact quote mode (used by live Buy & Sell Swap UI for exact fractional amounts)
-  if (amountRaw) {
-    if (amountRaw.length > 30 || !/^\d+$/.test(amountRaw)) {
-      return NextResponse.json(
-        { error: "amountRaw must be a positive integer string up to 30 digits" },
-        { status: 400 }
-      );
-    }
-    if (BigInt(amountRaw) <= BigInt(0)) {
-      return NextResponse.json(
-        { error: "amountRaw must be greater than zero" },
-        { status: 400 }
-      );
+  if (sp.has("amountRaw")) {
+    if (!positiveAtoms(amountRaw)) {
+      return NextResponse.json({ error: "amountRaw must be a positive u64" }, { status: 400 });
     }
 
     const bundle = await fetchJupiterDirectSwapQuote({
@@ -107,7 +93,11 @@ export async function GET(request: NextRequest) {
       slippageBps,
       poolReserveUsd,
       feeBps,
+    }).catch(err => {
+      if (err instanceof MissingMintDecimals) return null;
+      throw err;
     });
+    if (!bundle) return NextResponse.json({ error: "Mint decimals unavailable. Cannot verify quantities." }, { status: 503 });
 
     return NextResponse.json({
       quote: bundle.quote,
@@ -116,12 +106,14 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const amountUsd = parseNumericParam(
-    sp.get("amountUsd"),
-    2_000,
-    0.01,
-    10_000_000
-  );
+  if (inputMint !== USDC_MINT || (inputDecimals !== undefined && inputDecimals !== 6)) {
+    return NextResponse.json({ error: "amountUsd requires USDC input" }, { status: 400 });
+  }
+  const amountUsd = Number(sp.get("amountUsd") ?? 2000);
+  if (!Number.isFinite(amountUsd) || amountUsd < 0.01 || amountUsd > 10_000_000 ||
+      Math.round(amountUsd * 1_000_000) / 1_000_000 !== amountUsd) {
+    return NextResponse.json({ error: "Invalid USDC quantity" }, { status: 400 });
+  }
 
   const bundle = await fetchJupiterLiveQuote({
     outputMint,
@@ -130,7 +122,11 @@ export async function GET(request: NextRequest) {
     poolReserveUsd,
     feeBps,
     slippageBps,
+  }).catch(err => {
+    if (err instanceof MissingMintDecimals) return null;
+    throw err;
   });
+  if (!bundle) return NextResponse.json({ error: "Mint decimals unavailable. Cannot verify quantities." }, { status: 503 });
 
   return NextResponse.json({
     quote: bundle.quote,

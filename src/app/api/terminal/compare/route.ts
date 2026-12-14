@@ -1,3 +1,4 @@
+import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
 import {
   comparePoolsActiveFirst,
@@ -15,7 +16,7 @@ export interface MultiCompareItem {
   pool: SolanaPool;
   candles: TerminalCandle[];
   rsi14: number | null;
-  volToTvl: number;
+  volToTvl: number | null;
   top10HolderPct: number | null;
   holdersCount: number | null;
   tokenProgram: "spl-token" | "token-2022" | "unknown";
@@ -151,7 +152,7 @@ async function fetchJsonTimed(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithCoinGeckoBudget(url, {
       headers,
       signal: controller.signal,
       cache: "no-store",
@@ -319,9 +320,9 @@ async function resolvePoolForSymbol(rawSym: string): Promise<SolanaPool | null> 
     // Prefer active liquid pools above $0-volume/0-trade pools, then USDC/SOL quote
     exactMatches.sort((a, b) => {
       const aActive =
-        a.volume24hUsd > 0 && (a.buys24h || 0) + (a.sells24h || 0) > 0 ? 1 : 0;
+        a.volume24hUsd != null && a.volume24hUsd > 0 && (a.buys24h || 0) + (a.sells24h || 0) > 0 ? 1 : 0;
       const bActive =
-        b.volume24hUsd > 0 && (b.buys24h || 0) + (b.sells24h || 0) > 0 ? 1 : 0;
+        b.volume24hUsd != null && b.volume24hUsd > 0 && (b.buys24h || 0) + (b.sells24h || 0) > 0 ? 1 : 0;
       if (aActive !== bActive) return bActive - aActive;
       const aPreferred =
         a.quoteSymbol.toUpperCase() === "USDC" ||
@@ -395,7 +396,7 @@ async function resolveAiMemePools(): Promise<SolanaPool[]> {
   }
 
   const combinedAi = [...aiTrendingHits, ...aiSearchedPools].sort(
-    (a, b) => b.volume24hUsd - a.volume24hUsd
+    (a, b) => (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1)
   );
   const distinctAi = dedupeDistinctTokens(combinedAi, 3);
   if (distinctAi.length >= 3) {
@@ -404,7 +405,7 @@ async function resolveAiMemePools(): Promise<SolanaPool[]> {
 
   // Top up with highest-volume live trending Solana meme pools
   const combinedAll = [...distinctAi, ...filteredTrending].sort(
-    (a, b) => b.volume24hUsd - a.volume24hUsd
+    (a, b) => (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1)
   );
   return dedupeDistinctTokens(combinedAll, 3);
 }
@@ -440,7 +441,7 @@ async function resolveTopPools(): Promise<SolanaPool[]> {
   const nonStable = pools.filter(
     (p) => !["USDC", "USDT", "PYUSD", "USDS"].includes(p.baseSymbol.toUpperCase())
   );
-  const sorted = nonStable.sort((a, b) => b.volume24hUsd - a.volume24hUsd);
+  const sorted = nonStable.sort((a, b) => (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1));
   return dedupeDistinctTokens(sorted, 3);
 }
 
@@ -535,9 +536,9 @@ async function enrichPoolForCompare(pool: SolanaPool): Promise<MultiCompareItem>
 
   const rsi14 = computeRsi14(candles.map((c) => c.close));
   const volToTvl =
-    pool.reserveUsd > 0
+    pool.reserveUsd > 0 && pool.volume24hUsd != null
       ? Number((pool.volume24hUsd / pool.reserveUsd).toFixed(2))
-      : 0;
+      : null;
 
   const top10HolderPct =
     onChainRes?.top10SupplyPct ?? tokenMeta.top10HolderPct ?? null;

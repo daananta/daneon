@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { ArrowRight, Crosshair, Lock, Redo2, Undo2 } from "lucide-react";
 import {
   DynamicGenUiRenderer,
@@ -45,6 +46,7 @@ import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
 import { recompileGenUiSpecForLocale } from "@/lib/strategy-ir/recompile";
 import { findLatestStrategyRunForNode } from "@/lib/strategy-runs";
 import type { SolanaPool } from "@/lib/types";
+import { capturedMarket, executionIssue, projectionNotice } from "@/lib/strategy-ir/execution-availability";
 import { ExecutionPipelineRunner } from "@/panels/execution/ExecutionFlowPanel";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import { DEFAULT_NODE_PARAMS, type WhiteboardNodeItem } from "@/whiteboard/types";
@@ -60,11 +62,7 @@ export interface GenUiPanelProps {
   onResetValues?: () => void;
   onEvolveGenUi?: () => void;
   onOpenExecutionFlow?: () => void;
-  onApplyAmountToSwap?: (
-    amountUsd: number,
-    poolAddress?: string,
-    symbol?: string
-  ) => void;
+  onApplyAmountToSwap?: import("@/terminal/swap-prefill").ApplyUsdcBuy;
   onRunPrompt?: (prompt: string) => void;
   onOpenPortfolio?: () => void;
   walletAddress?: string | null;
@@ -125,7 +123,7 @@ export function GenUiPanel({
 }: GenUiPanelProps) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
-  const [activeStage, setActiveStage] = useState<"analyze" | "execute">(
+  const [selectedStage, setActiveStage] = useState<"analyze" | "execute">(
     "analyze"
   );
   const [useLiveSpot, setUseLiveSpot] = useState(false);
@@ -279,10 +277,11 @@ export function GenUiPanel({
     return coupledBasePool;
   }, [coupledBasePool, useLiveSpot, liveTickSpot, effectiveLockedPrice]);
 
+  const analysisPool = livePool ?? capturedMarket(effectiveSpec);
   const evaluatedComputed = useMemo(() => {
-    const marketCtx = buildGenUiMarketContext(livePool);
+    const marketCtx = buildGenUiMarketContext(analysisPool);
     return evaluateGenUiApp(effectiveSpec, values, marketCtx).computed;
-  }, [effectiveSpec, values, livePool]);
+  }, [effectiveSpec, values, analysisPool]);
 
   // Build synthetic linked node so live slider edits update every pipeline step instantaneously
   const liveLinkedNode = useMemo<WhiteboardNodeItem>(
@@ -432,6 +431,9 @@ export function GenUiPanel({
     ? latestLinkedRun.steps.filter((s) => s.state === "executed").length
     : 0;
   const totalFlowSteps = liveStepsPreview.length;
+  const projection = executionIssue(effectiveSpec, livePool);
+  const hasPipeline = !projection && !!livePool && flowConfig.steps.length > 0;
+  const activeStage = hasPipeline ? selectedStage : "analyze";
   const latestRunTotalSteps = latestLinkedRun
     ? latestLinkedRun.steps.length
     : totalFlowSteps;
@@ -700,7 +702,8 @@ export function GenUiPanel({
       if (!comment) return;
 
       // 1. Try 0ms deterministic local patcher first
-      const localPatched = tryApplyLocalGenUiPatch(
+      const localPatched = target.kind === "execution-step" && effectiveSpec.specId?.startsWith("sim_")
+        ? { applied: false as const } : tryApplyLocalGenUiPatch(
         effectiveSpec,
         target,
         comment,
@@ -846,7 +849,7 @@ export function GenUiPanel({
         )}
       </div>
 
-      <button
+      {hasPipeline ? <button
         type="button"
         data-testid="genui-open-workflow-cta"
         onClick={() => {
@@ -862,7 +865,9 @@ export function GenUiPanel({
           )}
         </span>
         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
+      </button> : (
+        <span className="shrink-0 text-xs text-zinc-400">{t("Chỉ mô phỏng", "Simulation only")}</span>
+      )}
     </div>
   );
 
@@ -893,7 +898,7 @@ export function GenUiPanel({
     >
       {/* Guided 2-Step Journey Header (44px) */}
       <div
-        className={`flex h-11 shrink-0 items-center justify-between gap-2.5 border-b border-border bg-surface-0 px-3.5 ${
+        className={`flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-1 border-b border-border bg-surface-0 px-2 py-1 @[540px]:gap-2.5 @[540px]:px-3.5 ${
           mode === "board" ? "cursor-grab active:cursor-grabbing" : ""
         }`}
       >
@@ -927,7 +932,7 @@ export function GenUiPanel({
             >
               <span
                 aria-hidden="true"
-                className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-semibold transition-colors ${
+                className={`hidden h-4.5 w-4.5 shrink-0 items-center justify-center @[490px]:flex rounded-full font-mono text-[10.5px] font-semibold transition-colors ${
                   activeStage === "analyze"
                     ? "border border-zinc-500/70 bg-surface-3 text-zinc-50"
                     : "border border-up/45 bg-up/15 text-up"
@@ -938,11 +943,11 @@ export function GenUiPanel({
               <span>{t("Mô phỏng", "Simulate")}</span>
             </button>
 
-            {/* Clean Directional Connector: Step 1 -> Step 2 */}
+            {hasPipeline && <>
             <div
               aria-hidden="true"
               data-testid="genui-stage-connector"
-              className="flex shrink-0 items-center"
+              className="hidden @[490px]:flex shrink-0 items-center"
             >
               <span
                 className={`h-px w-4 transition-colors @[680px]:w-7 @3xl:w-9 ${
@@ -973,7 +978,7 @@ export function GenUiPanel({
             >
               <span
                 aria-hidden="true"
-                className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-semibold transition-colors ${
+                className={`hidden h-4.5 w-4.5 shrink-0 items-center justify-center @[490px]:flex rounded-full font-mono text-[10.5px] font-semibold transition-colors ${
                   allPipelineStepsDone
                     ? "border border-up/45 bg-up/15 text-up"
                     : activeStage === "execute"
@@ -989,11 +994,12 @@ export function GenUiPanel({
                   · {latestRunDoneSteps}/{latestLinkedRun.steps.length}
                 </span>
               ) : (
-                <span className="font-mono text-[11px] font-normal tabular-nums text-zinc-500">
+                <span className="hidden font-mono text-[11px] font-normal tabular-nums text-zinc-500 @[490px]:inline">
                   · {totalFlowSteps}
                 </span>
               )}
             </button>
+            </>}
           </div>
         </div>
 
@@ -1001,7 +1007,7 @@ export function GenUiPanel({
           <div
             role="group"
             aria-label={t("Lịch sử chỉnh sửa", "Edit history")}
-            className="flex shrink-0 items-center gap-0.5"
+            className={`${canUndo || canRedo ? "flex" : "hidden @[520px]:flex"} shrink-0 items-center gap-0.5`}
           >
             <button
               type="button"
@@ -1175,20 +1181,30 @@ export function GenUiPanel({
         </div>
       )}
 
+      {projection && <p role="status" className="border-b border-amber-400/25 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+        {projectionNotice(projection, isVi)}
+      </p>}
       {/* Edge-to-Edge Full-Bleed Workspace (Left Parameter Rail persists across BOTH Stage 1 & Stage 2!) */}
       <div className="min-h-0 flex-1 overflow-y-auto daneon-scroll @[520px]:overflow-hidden">
         <DynamicGenUiRenderer
           spec={effectiveSpec}
           values={values}
-          pool={livePool}
+          pool={analysisPool}
+          priceEvidence={useLiveSpot && liveTickSpot !== null
+            ? { live: true, source: liveTick.source, observedAt: liveTick.updatedAt }
+            : undefined}
           mode="expanded"
           onChangeValue={onChangeValue}
           onResetValues={onResetValues}
-          onApplyAmountToSwap={onApplyAmountToSwap}
-          onOpenExecutionFlow={() => {
+          onApplyAmountToSwap={projection || !onApplyAmountToSwap ? undefined : (...args) => {
+            const issue = executionIssue(effectiveSpec, livePool);
+            if (issue) toast.warning(projectionNotice(issue, isVi));
+            else onApplyAmountToSwap(...args);
+          }}
+          onOpenExecutionFlow={hasPipeline ? () => {
             setPinnedTarget(null);
             setActiveStage("execute");
-          }}
+          } : undefined}
           rightContentOverride={stage2Runner}
           rightFooter={stage1Footer}
           inspect={inspectProps}

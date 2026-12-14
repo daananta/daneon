@@ -1,6 +1,11 @@
 "use client";
 
+import { demoPriceSources } from "@/lib/demo/positions";
+
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useExitQuote } from "./right-panel/useExitQuote";
+import { isLiveTicketQuote } from "@/lib/ticket-quote";
+import { effectiveFeeBps } from "@/lib/market-risk/pool-fees";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2, PieChart, Route, Wallet } from "lucide-react";
 import { toast } from "sonner";
@@ -13,17 +18,14 @@ import {
   computePaperPortfolioStats,
   sanitizePositionPoolAddress,
 } from "@/lib/paper-wallet";
-import {
-  evaluatePreTradeVerdict,
-  parseCoinGeckoAuthorityFlag,
-  type JupiterLiveQuote,
-} from "@/lib/solana-onchain";
+import { evaluatePreTradeVerdict, parseCoinGeckoAuthorityFlag } from "@/lib/pretrade-risk";
+import { ticketParams } from "@/lib/ticket-quote";
+import { useQuoteRefresh, useTicketQuote } from "./right-panel/useTicketQuote";
 import type {
   SolanaInjectedProvider,
   SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
 import {
-  computeMinReceivedUi,
   computeQuoteRateUsd,
   DEFAULT_SWAP_SETTINGS,
   formatSlippageBpsLabel,
@@ -35,19 +37,20 @@ import {
   type PriorityFeeTier,
 } from "@/lib/swap-utils";
 import type { SolanaPool } from "@/lib/types";
+import { isAwaitingStatus, unresolvedSwap } from "@/lib/swap-confirmation";
+import { matchesPrefill } from "@/terminal/swap-prefill";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
 import { DemoPortfolioMini } from "./right-panel/DemoPortfolioMini";
 import {
   formatEditableQuantity,
+  matchesTypedQuantity,
   formatUtcShortDate,
   KNOWN_MINT_DECIMALS,
   MIN_DEMO_BUY_USD,
   MIN_DEMO_SELL_USD,
-  QUOTE_REFRESH_INTERVAL_SEC,
   SOL_MINT,
   USDC_MINT,
-  type JupiterQuotePayload,
   type SolanaIntelPayload,
 } from "./right-panel/helpers";
 import { JupiterSwapForm } from "./right-panel/JupiterSwapForm";
@@ -61,6 +64,8 @@ export interface TerminalRightStatsProps {
   open?: boolean;
   pool: SolanaPool | null;
   poolDetail: TerminalPoolDetail | null;
+  poolPriceAt?: number | null;
+  poolPriceStale?: boolean;
   coinOverview: TerminalCoinOverview | null;
   detailLoading?: boolean;
   walletAddress?: string | null;
@@ -69,7 +74,7 @@ export interface TerminalRightStatsProps {
   onOpenWalletConnect?: () => void;
   onOpenPortfolioTab?: () => void;
   onSelectPoolForSell?: (poolAddress: string, symbol: string) => void;
-  externalSwapAmount?: { amountUsd: number; seq: number } | null;
+  externalSwapAmount?: import("@/store/workbenchStore").SwapAmountPrefill | null;
   allPools?: SolanaPool[];
   className?: string;
   updatedAt?: number | null;
@@ -83,6 +88,8 @@ export function TerminalRightStats({
   open = true,
   pool,
   poolDetail,
+  poolPriceAt,
+  poolPriceStale,
   coinOverview,
   detailLoading = false,
   walletAddress,
@@ -99,7 +106,11 @@ export function TerminalRightStats({
   error = null,
 }: TerminalRightStatsProps) {
   const { locale, t } = useLanguage();
-  const [swapAmountInput, setSwapAmountInput] = useState<string>("200");
+  const poolAddress = poolDetail?.address ?? pool?.address ?? "";
+  const baseMint = poolDetail?.baseToken.address ?? pool?.baseMint ?? "";
+  const [buyInput, setBuyInput] = useState({ poolAddress, baseMint, value: "200" });
+  const swapAmountInput = buyInput.poolAddress === poolAddress && buyInput.baseMint === baseMint ? buyInput.value : "";
+  const setSwapAmountInput = (value: string) => setBuyInput({ poolAddress, baseMint, value });
   const [copiedKey, setCopiedKey] = useState<"mint" | "pool" | null>(null);
 
   // Global Demo Mode & virtual balance from shared Zustand store
@@ -222,55 +233,27 @@ export function TerminalRightStats({
     string | null
   >(null);
   const [prefillFlash, setPrefillFlash] = useState(false);
-  const lastPrefillSeqRef = useRef<number>(0);
-
   useEffect(() => {
-    if (
-      !externalSwapAmount ||
-      externalSwapAmount.seq === lastPrefillSeqRef.current
-    ) {
-      return;
-    }
-    lastPrefillSeqRef.current = externalSwapAmount.seq;
-    const clamped = Math.min(
-      1_000_000,
-      Math.max(1, Math.round(externalSwapAmount.amountUsd)),
-    );
-    let flashTimer: ReturnType<typeof setTimeout> | null = null;
+    if (!open || !externalSwapAmount || !matchesPrefill(externalSwapAmount, poolAddress, baseMint)) return;
     const timer = window.setTimeout(() => {
+      const store = useWorkbenchStore.getState();
+      if (store.activePoolAddress !== poolAddress || store.swapAmountPrefill !== externalSwapAmount ||
+          !matchesPrefill(externalSwapAmount, poolAddress, baseMint)) return;
+      useWorkbenchStore.setState({ swapAmountPrefill: null });
       setQuoteAssetByPool({ poolAddress: "", asset: "USDC" });
-      setSwapAmountInput(String(clamped));
+      setBuyInput({ poolAddress, baseMint, value: String(externalSwapAmount.amountUsdc) });
       setTradeSide("buy");
       setActiveRailTab("swap");
       setPrefillFlash(true);
-      flashTimer = setTimeout(() => setPrefillFlash(false), 1200);
     }, 0);
-    return () => {
-      window.clearTimeout(timer);
-      if (flashTimer) clearTimeout(flashTimer);
-    };
-  }, [externalSwapAmount]);
+    return () => window.clearTimeout(timer);
+  }, [externalSwapAmount, poolAddress, baseMint, open]);
+  useEffect(() => {
+    if (!prefillFlash) return;
+    const timer = window.setTimeout(() => setPrefillFlash(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [prefillFlash]);
 
-  const [jupiterQuoteState, setJupiterQuoteState] = useState<{
-    key: string;
-    amountRaw: string;
-    slippageBps: number;
-    quote: JupiterLiveQuote;
-  } | null>(null);
-  const [jupiterLoading, setJupiterLoading] = useState(false);
-  const [jupiterErrorState, setJupiterErrorState] = useState<{
-    key: string;
-    message: string;
-  } | null>(null);
-  const [quoteRetryTick, setQuoteRetryTick] = useState(0);
-  const [quoteCountdownSec, setQuoteCountdownSec] = useState<number>(
-    QUOTE_REFRESH_INTERVAL_SEC,
-  );
-  const quoteCountdownRef = useRef<number>(QUOTE_REFRESH_INTERVAL_SEC);
-  const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
-
-  const poolAddress = poolDetail?.address ?? pool?.address ?? "";
-  const baseMint = poolDetail?.baseToken.address ?? pool?.baseMint ?? "";
   const baseSymbol = poolDetail?.baseToken.symbol ?? pool?.baseSymbol ?? "TOKEN";
   const isSolQuotedPool = Boolean(
     baseMint &&
@@ -310,7 +293,7 @@ export function TerminalRightStats({
       setSellInputUnit("token");
       setSellInputByMint({
         mint: baseMint,
-        value: formatEditableQuantity(amount, Math.min(8, decimals)),
+        value: formatEditableQuantity(amount, decimals),
       });
       setPendingCrossPoolSell(null);
     }, 0);
@@ -323,8 +306,8 @@ export function TerminalRightStats({
 
   // Shared TanStack Query for Solana RPC + CoinGecko Security Audit
   const intelQuery = useQuery<SolanaIntelPayload>({
-    queryKey: ["solana-intel", baseMint],
-    enabled: Boolean(open && baseMint && poolAddress),
+    queryKey: ["solana-intel", baseMint, poolAddress],
+    enabled: Boolean(open && baseMint && poolAddress && (poolDetail || error || swapMode === "real")),
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
       const qs = new URLSearchParams({
@@ -376,7 +359,7 @@ export function TerminalRightStats({
 
   const heldPaperEntries = useMemo(
     () =>
-      Object.values(paperWallet.positions).map((pos) => ({
+      demoPriceSources(paperWallet.positions).map((pos) => ({
         mint: pos.mint,
         poolAddress: sanitizePositionPoolAddress(
           pos.mint,
@@ -413,7 +396,7 @@ export function TerminalRightStats({
   const realUsdcBalance = useMemo(() => {
     if (!walletPortfolio) return null;
     const found = walletPortfolio.holdings.find((h) => h.mint === USDC_MINT);
-    return found ? found.amount : 0;
+    return found ? found.amount : walletPortfolio.tokenCount > walletPortfolio.holdings.length ? null : 0;
   }, [walletPortfolio]);
 
   const realSolBalance = useMemo(() => {
@@ -446,13 +429,12 @@ export function TerminalRightStats({
 
   const realBaseHolding = useMemo<{ amount: number; decimals: number | null } | null>(() => {
     if (!walletPortfolio || !baseMint) return null;
+    // Native SOL and a persistent WSOL ATA share a mint, not spendable funds.
+    if (baseMint === SOL_MINT) return { amount: walletPortfolio.solBalance, decimals: 9 };
     const matches = walletPortfolio.holdings.filter((h) => h.mint === baseMint);
     if (matches.length > 0) {
       const totalAmount = matches.reduce((sum, h) => sum + h.amount, 0);
       return { amount: totalAmount, decimals: matches[0].decimals };
-    }
-    if (baseMint === SOL_MINT) {
-      return { amount: walletPortfolio.solBalance, decimals: 9 };
     }
     // If wallet holds more tokens than the top-12 RPC slice, do NOT falsely claim balance = 0
     if (walletPortfolio.tokenCount > walletPortfolio.holdings.length) {
@@ -486,8 +468,13 @@ export function TerminalRightStats({
   const activeOutputMint = isBuySide ? baseMint : quoteMint;
   const activeInputDecimals = isBuySide ? quoteDecimals : resolvedBaseDecimals;
   const activeOutputDecimals = isBuySide ? resolvedBaseDecimals : quoteDecimals;
+  const typedAmount = isBuySide ? parsedBuyAmount : parsedSellRawInput;
+  const typedDecimals = !isBuySide && sellInputUnit === "usd" ? 6 : activeInputDecimals;
+  const invalidPrecision = typedAmount > 0 && !matchesTypedQuantity(
+    isBuySide ? swapAmountInput : sellAmountInput, typedAmount, typedDecimals,
+  );
   const activeAmountRaw =
-    activeInputAmountUi > 0
+    activeInputAmountUi > 0 && !invalidPrecision
       ? uiAmountToRawString(activeInputAmountUi, activeInputDecimals)
       : "0";
 
@@ -505,12 +492,12 @@ export function TerminalRightStats({
     swapMode === "demo" &&
     !isBuySide &&
     Boolean(heldActivePosition) &&
-    parsedSellAmount > (heldActivePosition?.amount ?? 0) + 1e-6;
+    parsedSellAmount > (heldActivePosition?.amount ?? 0);
   const isDemoBuyOverBalance =
     swapMode === "demo" &&
     isBuySide &&
     activeQuoteAsset === "USDC" &&
-    parsedBuyAmount > paperWallet.usdcBalance + 1e-4;
+    parsedBuyAmount > paperWallet.usdcBalance;
   const isDemoDustBuy =
     swapMode === "demo" &&
     isBuySide &&
@@ -522,7 +509,7 @@ export function TerminalRightStats({
     !isBuySide &&
     Boolean(heldActivePosition && heldActivePosition.amount > 0) &&
     parsedSellAmount > 0 &&
-    parsedSellAmount < (heldActivePosition?.amount ?? 0) - 1e-6 &&
+    parsedSellAmount < (heldActivePosition?.amount ?? 0) &&
     activeLivePriceUsd > 0 &&
     parsedSellAmount * activeLivePriceUsd < MIN_DEMO_SELL_USD;
   const isRealBuyOverBalance =
@@ -546,24 +533,8 @@ export function TerminalRightStats({
         : null
       : realQuoteBalance;
 
-  const jupiterQuote =
-    activeInputAmountUi > 0 && jupiterQuoteState?.key === quoteScopeKey
-      ? jupiterQuoteState.quote
-      : null;
-  const quoteMatchesSlippage =
-    jupiterQuoteState?.key === quoteScopeKey &&
-    jupiterQuoteState.slippageBps === slippageBps;
-  const quoteIsFreshForAmount =
-    jupiterQuoteState?.key === quoteScopeKey &&
-    jupiterQuoteState.amountRaw === activeAmountRaw;
-  const isQuoteFetching = jupiterLoading && activeInputAmountUi > 0;
-  const jupiterError =
-    activeInputAmountUi > 0 && jupiterErrorState?.key === quoteScopeKey
-      ? jupiterErrorState.message
-      : null;
-
-  const reserveUsd = poolDetail?.reserveUsd ?? pool?.reserveUsd ?? 500_000;
-  const feeTierBps = poolDetail?.feeTierBps ?? pool?.feeTierBps ?? 25;
+  const reserveUsd = poolDetail?.reserveUsd ?? pool?.reserveUsd ?? 0;
+  const feeTierBps = poolDetail ? effectiveFeeBps(poolDetail) : pool ? effectiveFeeBps(pool) : null;
   const jupiterSwapUrl = baseMint
     ? isBuySide
       ? `https://jup.ag/swap/${quoteSymbol}-${baseMint}`
@@ -584,111 +555,16 @@ export function TerminalRightStats({
       ? `https://www.coingecko.com/en/coins/${pool.coingeckoCoinId}`
       : geckoTerminalUrl;
 
-  const effectiveRiskAmountUsd = isBuySide
-    ? parsedBuyAmount > 0
-      ? activeQuoteAsset === "SOL"
-        ? solPriceUsd > 0
-          ? parsedBuyAmount * solPriceUsd
-          : 0
-        : parsedBuyAmount
-      : 0
-    : parsedSellAmount > 0 && activeLivePriceUsd > 0
-      ? parsedSellAmount * activeLivePriceUsd
-      : 0;
-
   const simScopeKey = `${poolAddress}:${baseMint}:${quoteMint}:${tradeSide}:${activeAmountRaw}:${slippageBps}:${priorityFeeTier}:${jitoMev ? "jito" : "std"}:${walletAddress ?? "public"}`;
 
-  // Live 2-Way Jupiter Quote fetch (Buy: USDC|SOL -> Token, Sell: Token -> USDC|SOL)
-  useEffect(() => {
-    if (
-      !open ||
-      !baseMint ||
-      baseMint === quoteMint ||
-      activeInputAmountUi <= 0 ||
-      activeAmountRaw === "0"
-    ) {
-      return;
-    }
-    const controller = new AbortController();
-    const targetScope = quoteScopeKey;
-    const targetAmountRaw = activeAmountRaw;
-    const targetSlippageBps = slippageBps;
-
-    const timer = setTimeout(() => {
-      setJupiterLoading(true);
-      setJupiterErrorState((prev) => (prev?.key === targetScope ? null : prev));
-      const qs = new URLSearchParams({
-        inputMint: activeInputMint,
-        outputMint: activeOutputMint,
-        amountRaw: targetAmountRaw,
-        slippageBps: String(targetSlippageBps),
-        poolReserveUsd: String(Math.round(reserveUsd)),
-        feeBps: String(feeTierBps),
-      });
-      // Only pass explicit decimals when authoritatively known (let server fetch RPC decimals otherwise)
-      if (isBuySide || authoritativeBaseDecimals !== null) {
-        qs.set("inputDecimals", String(activeInputDecimals));
-      }
-      if (!isBuySide || authoritativeBaseDecimals !== null) {
-        qs.set("outputDecimals", String(activeOutputDecimals));
-      }
-
-      fetch(`/api/jupiter-quote?${qs.toString()}`, { signal: controller.signal })
-        .then(async (res) => {
-          const data = (await res.json()) as JupiterQuotePayload;
-          if (!res.ok || !data?.quote) {
-            throw new Error(data?.error || `HTTP ${res.status}`);
-          }
-          setJupiterQuoteState({
-            key: targetScope,
-            amountRaw: targetAmountRaw,
-            slippageBps: targetSlippageBps,
-            quote: data.quote,
-          });
-          setLastFetchedAt(Date.now());
-          quoteCountdownRef.current = QUOTE_REFRESH_INTERVAL_SEC;
-          setQuoteCountdownSec(QUOTE_REFRESH_INTERVAL_SEC);
-        })
-        .catch((err) => {
-          if ((err as { name?: string })?.name === "AbortError") return;
-          const msg =
-            err instanceof Error ? err.message : "Jupiter quote unavailable";
-          setJupiterErrorState({ key: targetScope, message: msg });
-          if (quoteRetryTick > 0) {
-            toast.error(
-              t("Lỗi lấy báo giá Jupiter", "Jupiter quote failed"),
-              { description: msg },
-            );
-          }
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setJupiterLoading(false);
-        });
-    }, 240);
-
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [
-    open,
-    baseMint,
-    quoteMint,
-    quoteScopeKey,
-    activeInputAmountUi,
-    activeInputMint,
-    activeOutputMint,
-    activeAmountRaw,
-    activeInputDecimals,
-    activeOutputDecimals,
-    authoritativeBaseDecimals,
-    isBuySide,
-    slippageBps,
-    reserveUsd,
-    feeTierBps,
-    quoteRetryTick,
-    t,
-  ]);
+  const intent = { inputMint: activeInputMint, outputMint: activeOutputMint, amountRaw: activeAmountRaw, slippageBps };
+  const inputDecimals = isBuySide ? quoteDecimals : authoritativeBaseDecimals;
+  const outputDecimals = isBuySide ? authoritativeBaseDecimals : quoteDecimals;
+  const ticketKey = open && baseMint && baseMint !== quoteMint && activeInputAmountUi > 0 && activeAmountRaw !== "0"
+    ? JSON.stringify([quoteScopeKey, activeAmountRaw, slippageBps, inputDecimals, outputDecimals])
+    : null;
+  const ticket = useTicketQuote(ticketKey, ticketParams(intent, inputDecimals, outputDecimals, reserveUsd, feeTierBps));
+  const { jupiterQuote, jupiterError, isQuoteFetching, lastFetchedAt } = ticket;
 
   const handleCopy = async (text: string, key: "mint" | "pool") => {
     if (!text) return;
@@ -723,15 +599,11 @@ export function TerminalRightStats({
 
   // Valuation metrics (for collapsible Pool & Contract Details)
   const marketCapUsd =
-    coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? null;
-  const rawFdvUsd =
-    coinOverview?.fdvUsd ?? poolDetail?.fdvUsd ?? pool?.fdvUsd ?? null;
+    coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? pool?.marketCapUsd ?? null;
   const fdvUsd =
-    rawFdvUsd !== null && marketCapUsd !== null
-      ? Math.max(rawFdvUsd, marketCapUsd)
-      : rawFdvUsd;
-  const vol24h = poolDetail?.volumeUsd.h24 ?? pool?.volume24hUsd ?? 0;
-  const volToLiq = reserveUsd > 0 ? vol24h / reserveUsd : 0;
+    coinOverview?.fdvUsd ?? poolDetail?.fdvUsd ?? pool?.fdvUsd ?? null;
+  const vol24h = poolDetail ? poolDetail.volumeUsd.h24 : pool?.volume24hUsd ?? null;
+  const volToLiq = reserveUsd > 0 && vol24h != null ? vol24h / reserveUsd : null;
   const circulatingSupply = coinOverview?.circulatingSupply ?? null;
   const poolCreatedAt = poolDetail?.poolCreatedAt ?? pool?.poolCreatedAt ?? null;
 
@@ -772,19 +644,11 @@ export function TerminalRightStats({
   );
   const top10Pct = onChain?.top10SupplyPct ?? cgSafety?.top10HolderPct ?? null;
   const liveTvlUsd = poolDetail?.reserveUsd ?? pool?.reserveUsd ?? null;
-  const liveVolume24hUsd = vol24h > 0 ? vol24h : null;
-  const liveTxns24h = poolDetail?.transactions?.h24
-    ? poolDetail.transactions.h24.buys + poolDetail.transactions.h24.sells
-    : pool && (pool.buys24h > 0 || pool.sells24h > 0)
-      ? pool.buys24h + pool.sells24h
-      : null;
-  const isUnroutableQuote = Boolean(
-    quoteIsFreshForAmount &&
-      jupiterQuote?.source === "amm-fallback" &&
-      Number(jupiterQuote.outAmount ?? "0") <= 0,
-  );
+  const liveVolume24hUsd = vol24h;
+  const buys = poolDetail ? poolDetail.transactions.h24.buys : pool?.buys24h;
+  const sells = poolDetail ? poolDetail.transactions.h24.sells : pool?.sells24h;
+  const liveTxns24h = buys != null && sells != null ? buys + sells : null;
   const liveJupiterImpactPct =
-    quoteIsFreshForAmount &&
     jupiterQuote?.source === "jupiter-live" &&
     typeof jupiterQuote.priceImpactPct === "number"
       ? jupiterQuote.priceImpactPct
@@ -842,6 +706,11 @@ export function TerminalRightStats({
     return 30;
   }, [baseSymbol, change24hPct]);
 
+  const inputPriceUsd = isBuySide ? (activeQuoteAsset === "SOL" ? solPriceUsd : 1) : activeLivePriceUsd;
+  const effectiveRiskAmountUsd = activeInputAmountUi > 0 && inputPriceUsd > 0
+    ? activeInputAmountUi * inputPriceUsd
+    : 0;
+
   const verdict = useMemo(
     () =>
       evaluatePreTradeVerdict({
@@ -864,7 +733,6 @@ export function TerminalRightStats({
         txns24h: liveTxns24h,
         jupiterImpactPct: liveJupiterImpactPct,
         isHoneypot: cgSafety?.isHoneypot ?? null,
-        noSellLiquidity: isUnroutableQuote,
         tradeAmountUsd: effectiveRiskAmountUsd > 0 ? effectiveRiskAmountUsd : 200,
         stopLossPct: stressDropPct,
       }),
@@ -888,7 +756,6 @@ export function TerminalRightStats({
       liveTxns24h,
       liveJupiterImpactPct,
       cgSafety?.isHoneypot,
-      isUnroutableQuote,
       effectiveRiskAmountUsd,
       stressDropPct,
     ],
@@ -898,7 +765,29 @@ export function TerminalRightStats({
     isBuySide && baseMint !== SOL_MINT && intelLoading && !solanaIntel;
   const verdictTier = verdict.level;
   const dangerConfirmKey = `${swapMode}:${baseMint}:${quoteMint}:${swapAmountInput}`;
+  const validEntry = !!jupiterQuote && isLiveTicketQuote(jupiterQuote, intent) &&
+    jupiterQuote.outputDecimals === activeOutputDecimals && canSimulateSwap;
+  const exitQuote = useExitQuote(
+    open && isBuySide && validEntry ? jupiterQuote : null, intent, quoteDecimals, lastFetchedAt,
+  );
+  const matchingPool = poolDetail?.baseToken.address === baseMint &&
+    (!pool || poolDetail.address === pool.address) ? poolDetail : null;
+  const previous = useWorkbenchStore(s => unresolvedSwap(s.liveTrades, walletAddress ?? null, intent));
+  const liveBlock = previous && isAwaitingStatus(previous)
+    ? t("Lệnh trùng đang chờ xác nhận. Xem Danh mục.", "Identical swap pending. Check Portfolio.")
+    : jitoMev && swapMode === "real"
+    ? t("Hãy tắt tip Jito để ký. Tip chỉ dành cho mô phỏng.", "Turn off Jito tip to sign. Tips are simulation-only.")
+    : !open || !validEntry
+    ? t("Cần báo giá Jupiter mới khớp lệnh.", "Waiting for a matching Jupiter quote.")
+    : isBuySide && verdictTier === "danger"
+      ? t("Đã khóa mua do rủi ro cao.", "High risk. Live buy blocked.")
+      : isBuySide && !exitQuote.value
+        ? t("Cần xác minh báo giá bán lại.", "Waiting for a verified exit quote.")
+        : (isBuySide && (exitQuote.value?.exitImpactPct ?? 0) >= 10) || jupiterQuote.priceImpactPct >= 10
+          ? t("Tác động giá từ 10%. Đã khóa ký.", "Price impact ≥10%. Signing blocked.")
+          : null;
   const awaitingDangerConfirm =
+    swapMode === "demo" &&
     isBuySide &&
     verdictTier === "danger" &&
     paperDangerConfirmScope === dangerConfirmKey;
@@ -914,6 +803,7 @@ export function TerminalRightStats({
     handlePrepareAndSignSwap,
     handleExecutePaperTrade,
   } = useSwapExecution({
+    liveBlock, lastFetchedAt,
     poolAddress,
     baseMint,
     baseSymbol,
@@ -953,47 +843,7 @@ export function TerminalRightStats({
     onClearSellInput: () => setSellInputByMint({ mint: baseMint, value: "" }),
   });
 
-  // Quote staleness countdown & automatic 15s refresh while Swap ticket is active
-  useEffect(() => {
-    if (
-      !open ||
-      !baseMint ||
-      baseMint === quoteMint ||
-      activeInputAmountUi <= 0 ||
-      activeAmountRaw === "0" ||
-      swapSigning ||
-      paperExecuting
-    ) {
-      return;
-    }
-    quoteCountdownRef.current = QUOTE_REFRESH_INTERVAL_SEC;
-    const id = window.setInterval(() => {
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "hidden"
-      ) {
-        return;
-      }
-      const next = quoteCountdownRef.current - 1;
-      if (next <= 0) {
-        quoteCountdownRef.current = QUOTE_REFRESH_INTERVAL_SEC;
-        setQuoteCountdownSec(QUOTE_REFRESH_INTERVAL_SEC);
-        setQuoteRetryTick((tick) => tick + 1);
-      } else {
-        quoteCountdownRef.current = next;
-        setQuoteCountdownSec(next);
-      }
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [
-    open,
-    baseMint,
-    quoteMint,
-    activeInputAmountUi,
-    activeAmountRaw,
-    swapSigning,
-    paperExecuting,
-  ]);
+  const quoteCountdownSec = useQuoteRefresh(ticketKey, swapSigning || paperExecuting, ticket);
 
   const effectiveUpdatedAt =
     updatedAt ?? (intelQuery.dataUpdatedAt || lastFetchedAt || null);
@@ -1008,7 +858,7 @@ export function TerminalRightStats({
       }
       return unique.slice(0, 2).join(" → ");
     }
-    return poolDetail?.dexName ?? pool?.dexName ?? t("Trực tiếp", "Direct");
+    return "—";
   })();
 
   if (!pool && !poolDetail) {
@@ -1032,25 +882,17 @@ export function TerminalRightStats({
   const rawQuoteRate = computeQuoteRateUsd({
     side: tradeSide,
     inAmountUi: activeInputAmountUi,
-    outAmountUi: quoteIsFreshForAmount ? jupiterQuote?.outAmountUi : null,
+    outAmountUi: jupiterQuote?.outAmountUi ?? null,
     fallbackSpotPriceUsd: activeLivePriceUsd,
   });
   const effectiveQuoteRateUsd =
     activeQuoteAsset === "SOL" &&
-    quoteIsFreshForAmount &&
     typeof jupiterQuote?.outAmountUi === "number" &&
     jupiterQuote.outAmountUi > 0
       ? solPriceUsd > 0
         ? rawQuoteRate * solPriceUsd
         : activeLivePriceUsd
       : rawQuoteRate;
-  const minReceivedUi = computeMinReceivedUi(
-    quoteIsFreshForAmount ? jupiterQuote?.outAmountUi : null,
-    slippageBps,
-    quoteMatchesSlippage && quoteIsFreshForAmount
-      ? jupiterQuote?.minOutAmountUi
-      : undefined,
-  );
 
   const handleToggleSellUnit = () => {
     const nextUnit: "token" | "usd" = sellInputUnit === "token" ? "usd" : "token";
@@ -1081,7 +923,7 @@ export function TerminalRightStats({
           setSellAmountInput(
             formatEditableQuantity(
               usdVal / activeLivePriceUsd,
-              Math.min(8, resolvedBaseDecimals),
+              resolvedBaseDecimals,
             ),
           );
         }
@@ -1236,7 +1078,9 @@ export function TerminalRightStats({
               isBuySide={isBuySide}
               quoteSymbol={quoteSymbol}
               liveImpactPct={liveJupiterImpactPct}
-              intelError={Boolean(intelError)}
+              intelPending={!solanaIntel && (intelLoading || (detailLoading && !intelError))}
+              intelError={Boolean(intelError) || (!!onChain && !onChain.ok)}
+              rpcVerified={onChain?.ok === true}
               onRetryIntel={() => void intelQuery.refetch()}
             />
 
@@ -1255,6 +1099,25 @@ export function TerminalRightStats({
               )}
               <JupiterSwapForm
                 swapMode={swapMode}
+                liveBlock={liveBlock}
+                missingHolderShare={isBuySide && baseMint !== SOL_MINT && top10Pct === null && !intelPendingForBuy}
+                exitQuote={exitQuote}
+                poolPriceAt={poolPriceAt}
+                poolPriceStale={poolPriceStale}
+                referencePrice={matchingPool?.priceUsd}
+                sizeMarket={open && isBuySide && canSimulateSwap && !isDemoSolQuoteMode &&
+                  authoritativeBaseDecimals !== null ? {
+                    poolAddress,
+                    rpc: intelError ? null : onChain,
+                    poolSymbol: matchingPool?.quoteToken.symbol ?? pool?.quoteSymbol,
+                    poolQuoteMint: matchingPool?.quoteToken.address ?? pool?.quoteMint ?? "",
+                    image: matchingPool?.baseToken.imageUrl,
+                    dex: matchingPool?.dexName ?? pool?.dexName,
+                    request: {
+                      intent, quoteDecimals, baseDecimals: authoritativeBaseDecimals,
+                      minimumRaw: swapMode === "demo" ? uiAmountToRawString(MIN_DEMO_BUY_USD, quoteDecimals) : "1",
+                    },
+                  } : null}
                 isBuySide={isBuySide}
                 onSelectSide={(side) => {
                   setTradeSide(side);
@@ -1274,6 +1137,7 @@ export function TerminalRightStats({
                   setPaperDangerConfirmScope(null);
                 }}
                 parsedBuyAmount={parsedBuyAmount}
+                invalidDecimals={invalidPrecision ? typedDecimals : null}
                 isBuyNegativeInput={isBuyNegativeInput}
                 isBuyOverBalance={isBuyOverBalance}
                 isDemoBuyOverBalance={isDemoBuyOverBalance}
@@ -1301,14 +1165,9 @@ export function TerminalRightStats({
                 jupiterQuote={jupiterQuote}
                 jupiterError={jupiterError}
                 isQuoteFetching={isQuoteFetching}
-                quoteIsFreshForAmount={quoteIsFreshForAmount}
                 activeInputAmountUi={activeInputAmountUi}
                 quoteCountdownSec={quoteCountdownSec}
-                onRefreshQuote={() => {
-                  quoteCountdownRef.current = QUOTE_REFRESH_INTERVAL_SEC;
-                  setQuoteCountdownSec(QUOTE_REFRESH_INTERVAL_SEC);
-                  setQuoteRetryTick((v) => v + 1);
-                }}
+                onRefreshQuote={ticket.refresh}
                 routePopoverOpen={routePopoverOpen}
                 onRoutePopoverOpenChange={setRoutePopoverOpen}
                 routeTriggerRef={routeTriggerRef}
@@ -1319,13 +1178,12 @@ export function TerminalRightStats({
                 jitoMev={jitoMev}
                 rawQuoteRate={rawQuoteRate}
                 effectiveQuoteRateUsd={effectiveQuoteRateUsd}
-                minReceivedUi={minReceivedUi}
                 stopEventPropagation={stopEventPropagation}
                 isDemoSolQuoteMode={isDemoSolQuoteMode}
                 awaitingDangerConfirm={awaitingDangerConfirm}
                 onCancelDangerConfirm={() => setPaperDangerConfirmScope(null)}
                 swapStatus={swapStatus}
-                canSimulateSwap={canSimulateSwap}
+                canSimulateSwap={canSimulateSwap && validEntry}
                 canSignWithWallet={canSignWithWallet}
                 intelPendingForBuy={intelPendingForBuy}
                 simLoading={simLoading}
@@ -1335,7 +1193,7 @@ export function TerminalRightStats({
                 jupiterSwapUrl={jupiterSwapUrl}
                 onSimulateSwap={() => void handleSimulateSwap()}
                 onExecutePaperTrade={(bypass) => void handleExecutePaperTrade(bypass)}
-                onPrepareAndSignSwap={(bypass) => void handlePrepareAndSignSwap(bypass)}
+                onPrepareAndSignSwap={() => void handlePrepareAndSignSwap()}
                 onOpenWalletConnect={onOpenWalletConnect}
               />
 
@@ -1375,7 +1233,7 @@ export function TerminalRightStats({
             {swapMode === "demo" ? (
               <DemoPortfolioMini
                 paperStats={paperStats}
-                trades={paperWallet.trades}
+                trades={paperWallet.trades.filter(tr => !tr.demoReceipt)}
                 baseMint={baseMint}
                 imageUrlByMint={imageUrlByMint}
                 onOpenPortfolioTab={onOpenPortfolioTab}
@@ -1387,7 +1245,7 @@ export function TerminalRightStats({
                     setSellAmountInput(
                       formatEditableQuantity(
                         pos.amount,
-                        Math.min(8, resolvedBaseDecimals),
+                        resolvedBaseDecimals,
                       ),
                     );
                     return;

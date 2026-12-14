@@ -1,3 +1,4 @@
+import { SOL_POOL, PAXG_POOL } from "./helpers/pbt-strategy-ir-arbs";
 import { describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import {
@@ -8,6 +9,9 @@ import {
   TransactionMessage,
   VersionedTransaction,
 } from "@solana/web3.js";
+import { getAssociatedTokenAddressSync, createCloseAccountInstruction } from "@solana/spl-token";
+import { decodeSwapTransaction, verifySwapTransaction } from "@/lib/verify-swap-transaction";
+import * as policy from "@/lib/execution-policy";
 import { POST as jupiterSwapPOST } from "@/app/api/jupiter-swap/route";
 import { POST as protocolTxPOST } from "@/app/api/protocol-tx/route";
 import { GET as solanaConfirmGET } from "@/app/api/solana-confirm/route";
@@ -60,6 +64,31 @@ import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
 const VALID_USER_PUBKEY = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
 const RANDOM_TOKEN_MINT = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
 
+// Synthetic v1 layout for offline instruction checks only. No RPC or signing.
+function swapFixture(extra?: TransactionInstruction): VersionedTransaction {
+  const payer = new PublicKey(VALID_USER_PUBKEY);
+  const src = getAssociatedTokenAddressSync(new PublicKey(USDC_MINT), payer, true);
+  const dst = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), payer, true);
+  const programId = new PublicKey(PROTOCOL_PROGRAM_IDS.jupiter.programId);
+  const data = Buffer.alloc(36);
+  data.set(Buffer.from("e517cb977ae3ad2a", "hex"));
+  data.writeUInt32LE(1, 8);
+  data.writeBigUInt64LE(BigInt("100000000"), 17);
+  data.writeBigUInt64LE(BigInt("1600000000"), 25);
+  data.writeUInt16LE(50, 33);
+  const route = new TransactionInstruction({
+    programId, data,
+    keys: [new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"), payer, src,
+      dst, programId, new PublicKey(SOL_MINT), programId,
+      new PublicKey("D8cy77BBepLMngZx6ZukaTff5hCt1HrWyKk3Hnd9oitf"), programId]
+      .map((pubkey, i) => ({ pubkey, isSigner: i === 1, isWritable: i === 2 || i === 3 })),
+  });
+  return new VersionedTransaction(new TransactionMessage({
+    payerKey: payer, recentBlockhash: "11111111111111111111111111111111",
+    instructions: [route, createCloseAccountInstruction(dst, payer, payer), ...(extra ? [extra] : [])],
+  }).compileToV0Message());
+}
+
 function makeValidEmptyV0TxBase64(): string {
   const payer = new PublicKey(VALID_USER_PUBKEY);
   const msg = new TransactionMessage({
@@ -87,6 +116,8 @@ describe("Phase 3 Integration: /api/jupiter-swap fail-closed, impersonation & ze
         if (url.includes("/swap/v1/quote")) {
           return new Response(
             JSON.stringify({
+              inputMint: USDC_MINT, outputMint: RANDOM_TOKEN_MINT, inAmount: "100000000",
+              otherAmountThreshold: "497500000", slippageBps: 50,
               outAmount: "500000000",
               priceImpactPct: "0.001",
               routePlan: [{ swapInfo: { label: "Orca" } }],
@@ -109,6 +140,7 @@ describe("Phase 3 Integration: /api/jupiter-swap fail-closed, impersonation & ze
           slippageBps: 50,
           userPublicKey: VALID_USER_PUBKEY,
           outputSymbol: "JUP",
+          expectedOutAmountRaw: "500000000", minimumOutAmountRaw: "497500000",
           riskOverrideConfirmed: false,
         }),
       });
@@ -181,7 +213,7 @@ describe("Phase 3 Integration: /api/jupiter-swap fail-closed, impersonation & ze
           slippageBps: 50,
           userPublicKey: VALID_USER_PUBKEY,
           outputSymbol: "SOL",
-          expectedOutAmountRaw: "1000000000",
+          expectedOutAmountRaw: "1000000000", minimumOutAmountRaw: "995000000",
         }),
       });
       const res = await jupiterSwapPOST(req);
@@ -193,10 +225,49 @@ describe("Phase 3 Integration: /api/jupiter-swap fail-closed, impersonation & ze
     }
   });
 
-  it("runs exact-TX simulateTransaction inside /api/jupiter-swap and blocks on revert (422), succeeding (200) with real JUP6 CPI", async () => {
+  it("rejects recipient, amount, slippage and additional transfer mismatches", () => {
+    const order = {
+      wallet: VALID_USER_PUBKEY, inputMint: USDC_MINT, outputMint: SOL_MINT,
+      amountRaw: "100000000", quotedOut: "1600000000", minimumOut: "1592000000",
+      slippageBps: 50, priorityFeeTier: "auto" as const,
+    };
+    const tx = swapFixture();
+    expect(verifySwapTransaction(tx, order)).toBe(true);
+    for (const change of [{ inputMint: RANDOM_TOKEN_MINT }, { amountRaw: "100000001" },
+      { minimumOut: "1592000001" }, { slippageBps: 49 }, { quotedOut: "1600000001" }]) {
+      expect(verifySwapTransaction(tx, { ...order, ...change })).toBe(false);
+    }
+    const extra = SystemProgram.transfer({
+      fromPubkey: new PublicKey(VALID_USER_PUBKEY), toPubkey: new PublicKey(RANDOM_TOKEN_MINT), lamports: 1,
+    });
+    expect(verifySwapTransaction(swapFixture(extra), order)).toBe(false);
+    expect(() => decodeSwapTransaction(Uint8Array.from([...tx.serialize(), 0]))).toThrow();
+    expect(verifySwapTransaction(decodeSwapTransaction(tx.serialize()), order)).toBe(true);
+    const signed = swapFixture();
+    signed.signatures[0][0] = 1;
+    expect(verifySwapTransaction(signed, order)).toBe(false);
+    for (const index of [0, 5, 6, 7, 8]) {
+      const badAccount = swapFixture();
+      badAccount.message.compiledInstructions[0].accountKeyIndexes[index] = 0;
+      expect(verifySwapTransaction(badAccount, order)).toBe(false);
+    }
+    const emptyRoute = swapFixture();
+    emptyRoute.message.compiledInstructions[0].data[8] = 0;
+    expect(verifySwapTransaction(emptyRoute, order)).toBe(false);
+    const accounts = tx.message.compiledInstructions[0].accountKeyIndexes;
+    accounts[3] = accounts[2];
+    expect(verifySwapTransaction(tx, order)).toBe(false);
+  });
+
+  it("simulates the verified payload, blocking revert (422) and accepting a successful simulated JUP6 invocation", async () => {
     resetRateLimitStore();
-    const validTxB64 = makeValidEmptyV0TxBase64();
+    const validTxB64 = Buffer.from(swapFixture().serialize()).toString("base64");
     let simulateShouldFail = true;
+    let height = 480_199_985;
+    let existingWrapped = false;
+    let genesis = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+    let expiry: number | undefined = 480_200_000;
+    let simulated: unknown[] = [];
 
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -205,6 +276,8 @@ describe("Phase 3 Integration: /api/jupiter-swap fail-closed, impersonation & ze
         if (url.includes("/swap/v1/quote")) {
           return new Response(
             JSON.stringify({
+              inputMint: USDC_MINT, outputMint: SOL_MINT, inAmount: "100000000",
+              otherAmountThreshold: "1592000000", slippageBps: 50,
               outAmount: "1600000000",
               priceImpactPct: "0.0008",
               routePlan: [{ swapInfo: { label: "Orca Whirlpool" } }],
@@ -216,13 +289,20 @@ describe("Phase 3 Integration: /api/jupiter-swap fail-closed, impersonation & ze
           return new Response(
             JSON.stringify({
               swapTransaction: validTxB64,
-              lastValidBlockHeight: 480_200_000,
+              lastValidBlockHeight: expiry,
             }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }
         const bodyText = typeof init?.body === "string" ? init.body : "";
+        const rpc = (result: unknown) => Response.json({ jsonrpc: "2.0", id: 1, result });
+        if (bodyText.includes("getGenesisHash")) return rpc(genesis);
+        if (bodyText.includes("getBlockHeight")) return rpc(height);
+        if (bodyText.includes("getAccountInfo")) return rpc({
+          context: { slot: 480_123_456 }, value: existingWrapped ? { lamports: 1 } : null,
+        });
         if (bodyText.includes("simulateTransaction")) {
+          simulated = JSON.parse(bodyText).params;
           return new Response(
             JSON.stringify({
               jsonrpc: "2.0",
@@ -267,7 +347,7 @@ describe("Phase 3 Integration: /api/jupiter-swap fail-closed, impersonation & ze
           slippageBps: 50,
           userPublicKey: VALID_USER_PUBKEY,
           outputSymbol: "SOL",
-          expectedOutAmountRaw: "1600000000",
+          expectedOutAmountRaw: "1600000000", minimumOutAmountRaw: "1592000000",
         }),
       });
       const failRes = await jupiterSwapPOST(failReq);
@@ -287,10 +367,11 @@ describe("Phase 3 Integration: /api/jupiter-swap fail-closed, impersonation & ze
           slippageBps: 50,
           userPublicKey: VALID_USER_PUBKEY,
           outputSymbol: "SOL",
-          expectedOutAmountRaw: "1600000000",
+          expectedOutAmountRaw: "1600000000", minimumOutAmountRaw: "1592000000",
         }),
       });
-      const okRes = await jupiterSwapPOST(okReq);
+      const attempt = () => jupiterSwapPOST(new NextRequest(okReq.clone()));
+      const okRes = await attempt();
       const okJson = await okRes.json();
       expect(okRes.status).toBe(200);
       expect(okJson.swapTransaction).toBe(validTxB64);
@@ -303,6 +384,25 @@ describe("Phase 3 Integration: /api/jupiter-swap fail-closed, impersonation & ze
         Buffer.from(okJson.swapTransaction, "base64")
       );
       expect(deserialized.version).toBe(0);
+      expect(simulated).toEqual([okJson.swapTransaction, expect.objectContaining({
+        sigVerify: false, replaceRecentBlockhash: false,
+      })]);
+      expect(okJson.simulation.currentBlockHeight).toBe(height);
+      const blocked = async (status: number) => {
+        const r = await attempt();
+        expect(r.status).toBe(status);
+        expect(await r.json()).not.toHaveProperty("swapTransaction");
+      };
+      height++;
+      await blocked(422);
+      height--;
+      existingWrapped = true;
+      await blocked(422);
+      existingWrapped = false;
+      genesis = "devnet";
+      await blocked(422);
+      expiry = undefined;
+      await blocked(502);
     } finally {
       fetchSpy.mockRestore();
     }
@@ -404,6 +504,8 @@ describe("Phase 3 Integration: /api/protocol-tx & real CPI verification invarian
         if (url.includes("/swap/v1/quote")) {
           return new Response(
             JSON.stringify({
+              inputMint: USDC_MINT, outputMint: SOL_MINT, inAmount: "100000000",
+              otherAmountThreshold: "1492500000", slippageBps: 50,
               outAmount: "1500000000",
               priceImpactPct: "0.0005",
               routePlan: [{ swapInfo: { label: "Raydium CLMM" } }],
@@ -459,7 +561,13 @@ describe("Phase 3 Integration: /api/protocol-tx & real CPI verification invarian
           slippageBps: 50,
         }),
       });
-      const res = await protocolTxPOST(req);
+      const locked = await protocolTxPOST(req.clone() as NextRequest);
+      expect(locked.status).toBe(403);
+      expect((await locked.json()).code).toBe("SIMULATION_ONLY");
+      expect(fetchSpy).not.toHaveBeenCalled();
+      // Keep exercising the dormant builder/relay invariants behind the release gate.
+      const gate = vi.spyOn(policy, "canSignMainnet").mockReturnValueOnce(true);
+      const res = await protocolTxPOST(req).finally(() => gate.mockRestore());
       const json = await res.json();
       expect(res.status).toBe(200);
       expect(json.ok).toBe(true);
@@ -557,9 +665,9 @@ describe("Phase 3 Integration: sessionId isolation, normalizeWidget metadata, Un
   });
 
   it("enforces 5-snapshot cap on Undo/Redo, grounds shock-row patch replies, and localizes dynamic columns VI <-> EN", () => {
-    const emptyEvidence: GatheredEvidence = {
-      pools: [],
-      primaryPool: null,
+    const pricedEvidence: GatheredEvidence = {
+      pools: [SOL_POOL, PAXG_POOL],
+      primaryPool: SOL_POOL,
       risk: null,
       jupiter: null,
       volatility: null,
@@ -576,7 +684,7 @@ describe("Phase 3 Integration: sessionId isolation, normalizeWidget metadata, Un
         { id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } },
       ],
     }).ir!;
-    const baseSpec = compileStrategyIR(clmmIr, emptyEvidence).spec;
+    const baseSpec = compileStrategyIR(clmmIr, pricedEvidence).spec;
 
     // 1. Test 5-snapshot history cap + Undo/Redo transitions
     let history = createEmptySpecHistory();
@@ -833,9 +941,9 @@ describe("Mainnet Security & Correctness Regressions (HIGH-1/2/3, LOW-4, MEDIUM-
       fetchSpy.mockRestore();
     }
 
-    const emptyEvidence: GatheredEvidence = {
-      pools: [],
-      primaryPool: null,
+    const pricedEvidence: GatheredEvidence = {
+      pools: [SOL_POOL, PAXG_POOL],
+      primaryPool: SOL_POOL,
       risk: null,
       jupiter: null,
       volatility: null,
@@ -856,7 +964,7 @@ describe("Mainnet Security & Correctness Regressions (HIGH-1/2/3, LOW-4, MEDIUM-
         { id: "lp", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, swapRatioToBasePct: 50, funding: { source: "leg", legId: "borrow", sharePct: 100 } },
       ],
     }).ir!;
-    const msolBuilt = compileStrategyIR(msolIr, emptyEvidence);
+    const msolBuilt = compileStrategyIR(msolIr, pricedEvidence);
     const msolStakeStep = msolBuilt.spec.executionSteps?.find(
       (s) => s.id === "step_stake"
     );
@@ -883,7 +991,7 @@ describe("Mainnet Security & Correctness Regressions (HIGH-1/2/3, LOW-4, MEDIUM-
         { id: "lp_orca", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 50 } },
       ],
     }).ir!;
-    const mbMsol = compileStrategyIR(mbMsolIr, emptyEvidence);
+    const mbMsol = compileStrategyIR(mbMsolIr, pricedEvidence);
     const mbStakeStep = mbMsol.spec.executionSteps?.find(
       (s) => s.id === "step_stake_lst"
     );
@@ -911,7 +1019,7 @@ describe("Mainnet Security & Correctness Regressions (HIGH-1/2/3, LOW-4, MEDIUM-
         { id: "lp", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, swapRatioToBasePct: 50, funding: { source: "leg", legId: "borrow", sharePct: 100 } },
       ],
     }).ir!;
-    const marginfiBuilt = compileStrategyIR(marginfiIr, emptyEvidence);
+    const marginfiBuilt = compileStrategyIR(marginfiIr, pricedEvidence);
     const marginfiBorrowStep = marginfiBuilt.spec.executionSteps?.find(
       (s) => s.id === "step_borrow"
     );
@@ -936,7 +1044,7 @@ describe("Mainnet Security & Correctness Regressions (HIGH-1/2/3, LOW-4, MEDIUM-
         { id: "lp", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, swapRatioToBasePct: 50, funding: { source: "leg", legId: "borrow", sharePct: 100 } },
       ],
     }).ir!;
-    const driftBuilt = compileStrategyIR(driftIr, emptyEvidence);
+    const driftBuilt = compileStrategyIR(driftIr, pricedEvidence);
     const driftBorrowStep = driftBuilt.spec.executionSteps?.find(
       (s) => s.id === "step_borrow"
     );
@@ -962,7 +1070,7 @@ describe("Mainnet Security & Correctness Regressions (HIGH-1/2/3, LOW-4, MEDIUM-
         { id: "spot_sol", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 40 } },
       ],
     }).ir!;
-    const splitBuilt = compileStrategyIR(splitIr, emptyEvidence);
+    const splitBuilt = compileStrategyIR(splitIr, pricedEvidence);
     const splitLpStep = splitBuilt.spec.executionSteps?.find(
       (s) => s.id === "step_lp"
     );
@@ -1181,7 +1289,13 @@ describe("Mainnet Backend Hardening Regressions (HIGH-1/2/3/4 & MEDIUM-1/2/4)", 
           skipPreflight: true,
         }),
       });
-      const res = await solanaSendPOST(req);
+      const locked = await solanaSendPOST(req.clone() as NextRequest);
+      expect(locked.status).toBe(403);
+      expect((await locked.json()).code).toBe("SIMULATION_ONLY");
+      expect(fetchSpy).not.toHaveBeenCalled();
+      // Keep exercising the dormant builder/relay invariants behind the release gate.
+      const gate = vi.spyOn(policy, "canSignMainnet").mockReturnValueOnce(true);
+      const res = await solanaSendPOST(req).finally(() => gate.mockRestore());
       const json = await res.json();
       expect(res.status).toBe(200);
       expect(json.ok).toBe(true);
@@ -1248,6 +1362,8 @@ describe("Mainnet Backend Hardening Regressions (HIGH-1/2/3/4 & MEDIUM-1/2/4)", 
         if (url.includes("/swap/v1/quote")) {
           return new Response(
             JSON.stringify({
+              inputMint: USDC_MINT, outputMint: SOL_MINT, inAmount: "100000000",
+              otherAmountThreshold: "1492500000", slippageBps: 50,
               outAmount: "1500000000",
               priceImpactPct: "0.0005",
               routePlan: [{ swapInfo: { label: "Orca Whirlpool" } }],
@@ -1284,6 +1400,7 @@ describe("Mainnet Backend Hardening Regressions (HIGH-1/2/3/4 & MEDIUM-1/2/4)", 
           slippageBps: 50,
           userPublicKey: VALID_USER_PUBKEY,
           outputSymbol: "SOL",
+          expectedOutAmountRaw: "1500000000", minimumOutAmountRaw: "1492500000",
         }),
       });
       const swapRes = await jupiterSwapPOST(swapReq);
@@ -1306,6 +1423,7 @@ describe("Mainnet Backend Hardening Regressions (HIGH-1/2/3/4 & MEDIUM-1/2/4)", 
             slippageBps: 50,
             userPublicKey: VALID_USER_PUBKEY,
             outputSymbol: "SOL",
+            expectedOutAmountRaw: "1500000000", minimumOutAmountRaw: "1492500000",
           }),
         }
       );

@@ -1,3 +1,7 @@
+import { SOL_MINT as solMint, USDC_MINT as usdcMint, CANONICAL_SOLANA_MINTS, detectTokenImpersonation } from "@/lib/solana-assets";
+import { fresh } from "@/lib/market-risk/policy";
+import { executionBinding } from "@/lib/strategy-ir/execution-availability";
+import { STABLE_MINTS } from "@/lib/wallet-ledger";
 import { formatUsdCompact } from "@/lib/format";
 import type { GenUiAppSpec } from "@/lib/genui-engine";
 import { verifyAndAttachMathAudit } from "@/lib/harness/math-verifier";
@@ -20,6 +24,8 @@ export function buildWalletPortfolioStressSpec(
       ? `Kịch bản giảm giá ${sym}, phí CLMM LP & phòng vệ USDC/PAXG`
       : `${sym} drawdown stress-test, LP fees & USDC/PAXG hedge`,
     inputs: [
+      { key: "scenarioAprPct", label: isVi ? "APR phí giả định" : "Assumed fee APR", kind: "slider",
+        min: 0, max: 450, step: 0.1, defaultValue: clamp(pool?.estimatedBaseApr ?? 0, 0, 450), unit: "%" },
       {
         key: "portfolioUsd",
         label: isVi ? "Tổng giá trị ví ($)" : "Wallet Value",
@@ -82,7 +88,7 @@ export function buildWalletPortfolioStressSpec(
       {
         key: "lpFeesUsd",
         formula:
-          "portfolioUsd * (effLpAllocPct / 100) * (safeDiv(160 * max(baseApr, 12), 160 + max(baseApr, 12)) / 100) * (horizonDays / 365) * if(abs(solShockPct) > 35, 0.45, 1)",
+          "portfolioUsd * (effLpAllocPct / 100) * (safeDiv(160 * scenarioAprPct, 160 + scenarioAprPct) / 100) * (horizonDays / 365) * if(abs(solShockPct) > 35, 0.45, 1)",
       },
       {
         key: "lpValueUsd",
@@ -187,6 +193,8 @@ export interface BuildWalletSurgeryOptions {
   report: WalletSurgeryReport;
   pool?: SolanaPool | null;
   rebalanceTargetPool?: SolanaPool | null;
+  solPool?: SolanaPool | null;
+  paxgPool?: SolanaPool | null;
   isVi?: boolean;
 }
 
@@ -194,6 +202,7 @@ export function buildWalletSurgerySpec(
   options: BuildWalletSurgeryOptions,
 ): GenUiAppSpec {
   const { report, pool = null, rebalanceTargetPool = null, isVi = true } = options;
+  if (report.ledger?.readOnly || report.riskySharePct == null || report.topRiskSharePct == null) throw new Error("Cannot rebalance an incomplete or encumbered wallet");
   const r0 = Math.max(0, Number(report.riskyBeforeUsd.toFixed(2)));
   const g0 = Math.max(0, Number(report.goldBeforeUsd.toFixed(2)));
   const rawS0 = Math.max(0, Number(report.stableBeforeUsd.toFixed(2)));
@@ -221,24 +230,7 @@ export function buildWalletSurgerySpec(
           ? 25
           : 20;
 
-  const auditItems = (
-    report.auditedHoldings.length > 0
-      ? report.auditedHoldings
-      : [
-          {
-            symbol: "USDC",
-            mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-            valueUsd: total0,
-            weightPct: 100,
-            bucket: "stable" as const,
-            tokenProgram: "spl-token" as const,
-            exitSlippagePct: 0,
-            riskLevel: "ok" as const,
-            flagsVi: [],
-            flagsEn: [],
-          },
-        ]
-  )
+  const auditItems = report.auditedHoldings
     .slice(0, 8)
     .map((h) => ({
       symbol: h.symbol,
@@ -271,10 +263,17 @@ export function buildWalletSurgerySpec(
       ? `${report.redFlagCount} On-Chain Alert(s) · ${report.riskySharePct.toFixed(0)}% Volatile Exposure`
       : `High Risk Concentration (${report.riskySharePct.toFixed(0)}% Volatile Exposure)`;
 
+  const impact = report.maxExitSlippagePct == null
+    ? (isVi ? "Chưa đủ báo giá bán" : "Exit quotes incomplete")
+    : (isVi ? "Tác động giá bán lớn nhất đã đo " : "Highest quoted exit impact ") +
+      report.maxExitSlippagePct.toFixed(2) + "%";
   const alertMsg = isVi
-    ? `Tài sản lớn nhất ${report.topRiskSymbol} (${report.topRiskSharePct.toFixed(0)}%) · ${report.token2022Count} Token-2022 · Trượt giá thoát lệnh tối đa ${report.maxExitSlippagePct.toFixed(2)}%. Kéo thanh tái cân bằng để giảm lỗ khi thị trường sập.`
-    : `Top exposure ${report.topRiskSymbol} (${report.topRiskSharePct.toFixed(0)}%) · ${report.token2022Count} Token-2022 · Max exit slippage ${report.maxExitSlippagePct.toFixed(2)}%. Drag the rebalance slider to protect downside.`;
+    ? `Tỷ trọng ${report.topRiskSymbol} ${report.topRiskSharePct.toFixed(0)}% · ${report.token2022Count} Token-2022 · ${impact}.`
+    : `${report.topRiskSymbol} exposure ${report.topRiskSharePct.toFixed(0)}% · ${report.token2022Count} Token-2022 · ${impact}.`;
 
+  // The sell instruction spends one mint. A basket weight is not spendable by that mint.
+  const riskyHolding = report.auditedHoldings.find((h) => h.bucket === "risky");
+  const sellableUsd = Math.min(r0, riskyHolding?.valueUsd ?? 0);
   const computedVars: GenUiAppSpec["computed"] = isStableTreasury
     ? [
         { key: "shiftUsd", formula: `${s0} * (rebalanceShiftPct / 100)` },
@@ -314,7 +313,7 @@ export function buildWalletSurgerySpec(
           { key: "crash30SavedUsd", formula: "afterCrash30LossUsd - beforeCrash30LossUsd" },
         ]
       : [
-          { key: "shiftUsd", formula: `${r0} * (rebalanceShiftPct / 100)` },
+          { key: "shiftUsd", formula: `${sellableUsd} * (rebalanceShiftPct / 100)` },
           { key: "shiftLegAUsd", formula: "shiftUsd * (goldSharePct / 100)" },
           { key: "shiftLegBUsd", formula: "shiftUsd * (1 - goldSharePct / 100)" },
           { key: "riskyAfterUsd", formula: `max(${r0} - shiftUsd, 0)` },
@@ -336,32 +335,35 @@ export function buildWalletSurgerySpec(
     rebalanceTargetPool?.baseSymbol || (isStableTreasury ? "SOL" : "PAXG");
   const swapTargetAddr = rebalanceTargetPool?.address || undefined;
 
-  const riskyHolding = report.auditedHoldings.find((h) => h.bucket === "risky");
-  const rawRiskySym = (
-    riskyHolding?.symbol ||
-    report.topRiskSymbol ||
-    pool?.baseSymbol ||
-    "SOL"
-  ).trim();
-  const riskySym =
-    rawRiskySym.toUpperCase() === "USDC" ||
-    rawRiskySym.toUpperCase() === "USDT" ||
-    rawRiskySym.toUpperCase() === "PAXG"
-      ? "SOL"
-      : rawRiskySym;
-  const solMint = "So11111111111111111111111111111111111111112";
-  const usdcMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-  const riskyMint =
-    riskyHolding?.mint ||
-    (pool && pool.baseSymbol.toUpperCase() === riskySym.toUpperCase()
-      ? pool.baseMint
-      : undefined) ||
-    (riskySym.toUpperCase() === "SOL" ? solMint : undefined);
-  const paxgMint =
-    rebalanceTargetPool &&
-    rebalanceTargetPool.baseSymbol.toUpperCase() === "PAXG"
-      ? rebalanceTargetPool.baseMint
-      : undefined;
+  const riskyMint = riskyHolding?.mint;
+  const rawSym = (riskyHolding?.symbol || report.topRiskSymbol || "").trim();
+  const identity = detectTokenImpersonation(rawSym, riskyMint);
+  const ambiguous = !rawSym || rawSym === "—" || identity.isFakeCanonical || identity.isHomograph;
+  const riskySym = ambiguous && riskyMint ? riskyMint.slice(0, 4) + "…" + riskyMint.slice(-4) : rawSym;
+  const solPool = options.solPool ?? (pool?.baseMint === solMint ? pool : null);
+  const paxgPool = options.paxgPool ?? (rebalanceTargetPool?.baseSymbol.toUpperCase() === "PAXG" ? rebalanceTargetPool : null);
+  const paxgMint = paxgPool?.baseMint && CANONICAL_SOLANA_MINTS.PAXG.has(paxgPool.baseMint) ? paxgPool.baseMint : undefined;
+
+  // Treasury totals are useful for a scenario. A debit needs one specific, spendable mint.
+  const rows = report.ledger?.spotRows ?? [];
+  const debitMint = isStableTreasury ? usdcMint : isGoldTreasury ? paxgMint : riskyMint;
+  const debitUsd = isStableTreasury ? s0 : isGoldTreasury ? g0 : sellableUsd;
+  const holding = rows.find(h => h.mint === debitMint);
+  const fundingMismatch = !holding || !(debitUsd > 0) || Math.abs(holding.valueUsd - debitUsd) > 0.005001 ||
+    (isStableTreasury && rows.some(h => STABLE_MINTS.has(h.mint) && (h.mint !== usdcMint || h.priceUsd !== 1))) ||
+    (isGoldTreasury && rows.some(h => CANONICAL_SOLANA_MINTS.PAXG.has(h.mint) && h.mint !== paxgMint));
+  const needsSol = isStableTreasury || isGoldTreasury;
+  const identityMismatch = !paxgMint || paxgPool?.baseSymbol.toUpperCase() !== "PAXG" ||
+    (needsSol && (solPool?.baseMint !== solMint || solPool.baseSymbol.toUpperCase() !== "SOL")) ||
+    (!needsSol && (ambiguous || !riskyMint || riskyMint === usdcMint)) ||
+    !rebalanceTargetPool || rebalanceTargetPool.address !== (isStableTreasury ? solPool : paxgPool)?.address ||
+    rebalanceTargetPool.baseMint !== (isStableTreasury ? solMint : paxgMint) ||
+    [rebalanceTargetPool, paxgPool, ...(needsSol ? [solPool] : [])].some(p => !p?.address || p.suspiciousFlags?.length);
+  const times = [Date.parse(report.fetchedAt), paxgPool?.observation?.observedAt ?? 0,
+    rebalanceTargetPool?.observation?.observedAt ?? 0, ...(needsSol ? [solPool?.observation?.observedAt ?? 0] : [])];
+  const now = Date.now();
+  const projectionOnly = identityMismatch ? "identity" : fundingMismatch ? "funding" :
+    times.every(t => fresh(t, now)) ? undefined : "stale";
 
   const rebalanceExecutionSteps: NonNullable<GenUiAppSpec["executionSteps"]> =
     isStableTreasury
@@ -381,9 +383,7 @@ export function buildWalletSurgerySpec(
             conditionFormula: "shiftLegBUsd >= 1",
             inputMint: usdcMint,
             outputMint: solMint,
-            ...(pool?.baseSymbol.toUpperCase() === "SOL" && pool.address
-              ? { poolAddress: pool.address }
-              : {}),
+            ...(solPool?.baseMint === solMint ? { poolAddress: solPool.address } : {}),
           },
           {
             id: "step_rebal_buy_paxg",
@@ -400,9 +400,7 @@ export function buildWalletSurgerySpec(
             conditionFormula: "shiftLegAUsd >= 1",
             inputMint: usdcMint,
             ...(paxgMint ? { outputMint: paxgMint } : {}),
-            ...(swapTargetAddr && swapTargetSym.toUpperCase() === "PAXG"
-              ? { poolAddress: swapTargetAddr }
-              : {}),
+            ...(paxgPool && paxgMint ? { poolAddress: paxgPool.address } : {}),
           },
         ]
       : isGoldTreasury
@@ -422,7 +420,7 @@ export function buildWalletSurgerySpec(
               amountFormula: "shiftUsd",
               fundingSource: "wallet",
               conditionFormula: "shiftUsd >= 1",
-              ...(paxgMint ? { inputMint: paxgMint } : {}),
+              ...(paxgMint ? { inputMint: paxgMint, poolAddress: paxgPool?.address } : {}),
               outputMint: usdcMint,
             },
             {
@@ -444,9 +442,7 @@ export function buildWalletSurgerySpec(
               conditionFormula: "shiftLegBUsd >= 1",
               inputMint: usdcMint,
               outputMint: solMint,
-              ...(pool?.baseSymbol.toUpperCase() === "SOL" && pool.address
-                ? { poolAddress: pool.address }
-                : {}),
+              ...(solPool?.baseMint === solMint ? { poolAddress: solPool.address } : {}),
             },
           ]
         : [
@@ -467,7 +463,7 @@ export function buildWalletSurgerySpec(
               conditionFormula: "shiftUsd >= 1",
               ...(riskyMint ? { inputMint: riskyMint } : {}),
               outputMint: usdcMint,
-              ...(pool?.address && pool.baseSymbol.toUpperCase() === riskySym.toUpperCase()
+              ...(pool?.address && pool.baseMint === riskyMint
                 ? { poolAddress: pool.address }
                 : {}),
             },
@@ -490,9 +486,7 @@ export function buildWalletSurgerySpec(
               conditionFormula: "shiftLegAUsd >= 1",
               inputMint: usdcMint,
               ...(paxgMint ? { outputMint: paxgMint } : {}),
-              ...(swapTargetAddr && swapTargetSym.toUpperCase() === "PAXG"
-                ? { poolAddress: swapTargetAddr }
-                : {}),
+              ...(paxgPool && paxgMint ? { poolAddress: paxgPool.address } : {}),
             },
           ];
 
@@ -500,9 +494,15 @@ export function buildWalletSurgerySpec(
     version: "1.0",
     badge: isVi ? `Tái cân bằng Ví · ${report.label}` : `Wallet Rebalance · ${report.label}`,
     subtitle: isVi
-      ? `Chẩn đoán ${report.tokenCount} token (${formatUsdCompact(total0)}) qua Solana RPC Token-2022 & Jupiter · Mô phỏng tái cân bằng Trước → Sau`
-      : `Audited ${report.tokenCount} holdings (${formatUsdCompact(total0)}) via Solana RPC Token-2022 & Jupiter · Before → After Rebalance`,
+      ? `Kiểm tra ${auditItems.length}/${report.tokenCount} token theo giá trị (${formatUsdCompact(total0)}) · Mô phỏng tái cân bằng`
+      : `Checked ${auditItems.length} of ${report.tokenCount} holdings by value (${formatUsdCompact(total0)}) · Rebalance scenario`,
     swapTargetSymbol: swapTargetSym,
+    projectionOnly,
+    ...(rebalanceTargetPool ? {
+      evaluatedSpotSymbol: rebalanceTargetPool.baseSymbol,
+      evaluatedSpotMint: rebalanceTargetPool.baseMint,
+      evaluatedSpotPriceUsd: rebalanceTargetPool.priceUsd,
+    } : {}),
     ...(swapTargetAddr ? { swapTargetPoolAddress: swapTargetAddr } : {}),
     inputs: [
       {
@@ -516,8 +516,8 @@ export function buildWalletSurgerySpec(
               ? "Đa dạng hóa sang SOL+USDC"
               : "Diversify to SOL+USDC"
             : isVi
-              ? "Chuyển sang phòng thủ"
-              : "Shift to Defense",
+              ? `Bán ${riskySym} (%)`
+              : `Sell ${riskySym} (%)`,
         kind: "slider",
         min: 0,
         max: 80,
@@ -596,47 +596,52 @@ export function buildWalletSurgerySpec(
             positiveWhen: "gt0",
           },
           {
-            label: isVi ? "Lệnh Swap Jupiter" : "Jupiter Swap Size",
+            label: isVi ? "Vốn dự kiến tái cân bằng" : "Modeled rebalance amount",
             formula: "shiftUsd",
             format: "usd",
             positiveWhen: "neutral",
           },
         ],
       },
-      {
-        type: "holdings-audit",
+      ...(auditItems.length ? [{
+        type: "holdings-audit" as const,
         title: isVi
           ? `Chẩn đoán On-Chain & Trượt giá Jupiter (${report.label})`
           : `On-Chain & Jupiter Exit Audit (${report.label})`,
         walletLabel: report.label,
+        ...(Date.parse(report.fetchedAt) > 0 ? { balance: {
+          source: report.source, observedAt: Date.parse(report.fetchedAt),
+          ...(report.source === "mainnet-rpc" && report.balanceSlot ? { slot: report.balanceSlot } : {}),
+        } } : {}),
         items: auditItems,
-      },
+      }] : []),
       ...(report.solCandles90d.length >= 3
         ? [
             {
               type: "historical-backtest" as const,
               title: isVi
-                ? "Backtest 90 ngày: Sau vs Trước tái cân bằng"
-                : "90d Backtest: Rebalanced vs Original Wallet",
+                ? "Mô phỏng tái cân bằng theo giá SOL"
+                : "Rebalance scenario · SOL proxy for volatile holdings",
               strategy: "wallet-rebalance" as const,
-              symbol: report.topRiskSymbol === "USDC" || report.topRiskSymbol === "PAXG" ? "SOL" : report.topRiskSymbol || "SOL",
+              symbol: "SOL",
               source:
                 report.ohlcvSource === "fallback"
                   ? isVi
                     ? "⚠ Chuỗi mô phỏng dự phòng (OHLCV không khả dụng)"
                     : "⚠ Synthetic Fallback Series (OHLCV unavailable)"
                   : report.ohlcvSource === "geckoterminal-public"
-                    ? "CoinGecko 90d OHLCV"
-                    : "CoinGecko Pro 90d OHLCV",
+                    ? "GeckoTerminal OHLCV"
+                    : "CoinGecko OHLCV",
               ...(report.ohlcvSource === "fallback" ? { isSyntheticFallback: true } : {}),
               hedgeWeightVar: "rebalanceShiftPct",
               goldShareVar: "goldSharePct",
               rebalanceDirection,
               riskyBeforeUsd: r0,
+              sellableUsd,
               goldBeforeUsd: g0,
               stableBeforeUsd: s0,
-              strategyLabel: isVi ? "Sau tái cân bằng (PAXG + USDC)" : "After Rebalance (PAXG + USDC)",
-              benchmarkLabel: isVi ? "Giữ nguyên ví ban đầu" : "Original Wallet",
+              strategyLabel: isVi ? "Sau tái cân bằng (mô hình)" : "After rebalance (model)",
+              benchmarkLabel: isVi ? "Ban đầu (theo SOL)" : "Before (SOL proxy)",
               candles: report.solCandles90d,
               ...(report.goldCandles90d.length >= 2
                 ? { goldCandles: report.goldCandles90d }
@@ -733,5 +738,9 @@ export function buildWalletSurgerySpec(
     executionSteps: rebalanceExecutionSteps,
   };
 
-  return verifyAndAttachMathAudit(spec, pool);
+  const verified = verifyAndAttachMathAudit(spec, pool);
+  if (projectionOnly) return verified;
+  const ready = { ...verified, walletExecution: { observedAt: Math.min(...times), binding: "" } };
+  ready.walletExecution.binding = executionBinding(ready);
+  return ready;
 }

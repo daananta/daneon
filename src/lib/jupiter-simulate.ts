@@ -1,3 +1,4 @@
+import { positiveAtoms } from "./swap-intent";
 import { z } from "zod";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 
@@ -340,6 +341,34 @@ export function isPublicDryRunQuoteVerified(params: {
     logs: params.logs,
     errSummary: params.errSummary,
   });
+}
+
+/** Missing JSON-RPC fields must never be treated as an explicit err: null. */
+export function simulationEvidenceError(slot: number | null, rpcErr: unknown, invoked: boolean) {
+  if (slot === null || !Number.isSafeInteger(slot) || slot <= 0) return "Missing simulation slot";
+  if (rpcErr === undefined) return "Incomplete simulation result";
+  if (!invoked) return "Target program invocation missing in simulation logs";
+  return null;
+}
+
+/** Settlement requires evidence for this exact order, even for virtual balances. */
+export function verifiedSimulationOutput(
+  sim: Partial<JupiterSimulateResponse> & { targetProgramInvoked?: boolean },
+  amountRaw: string,
+  minimum: string,
+  wallet?: string,
+): string | null {
+  const out = sim.outAmount;
+  if (!positiveAtoms(out) || !positiveAtoms(minimum) || BigInt(out) < BigInt(minimum) ||
+      !positiveAtoms(amountRaw) || sim.simulatedAmountRaw !== amountRaw ||
+      sim.isDownscaledDryRun !== false || sim.targetProgramInvoked !== true ||
+      !Number.isSafeInteger(sim.slot) || Number(sim.slot) <= 0 ||
+      sim.simulatedSigner !== (wallet ?? PUBLIC_DRY_RUN_SIGNER) ||
+      sim.simulationMode !== (wallet ? "connected-wallet" : "public-dry-run")) return null;
+  if (sim.ok === true && sim.rpcErr === null) return out;
+  if (!wallet && sim.ok === false && sim.rpcErr != null && sim.signerBalanceLimited === true &&
+      isPublicDryRunQuoteVerified({ ...sim, ok: false, simulationMode: "public-dry-run", hasValidQuote: true })) return out;
+  return null;
 }
 
 function extractLogErrorMessage(logs: ReadonlyArray<string>): string | null {

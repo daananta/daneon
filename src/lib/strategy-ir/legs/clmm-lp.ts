@@ -4,9 +4,11 @@ import type {
   GenUiExecutionStepSpec,
   GenUiInputSpec,
 } from "@/lib/genui-engine";
+import { matchesLpVenue } from "@/lib/market-risk/pool-fees";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import { resolveWalletAsset, sameOnChainAsset } from "../assets";
 import {
+  addInventoryConstraint,
   assetShockMultiplierFormula,
   buildClmmComputedVars,
   clampNum,
@@ -25,32 +27,30 @@ export function compileClmmLpLeg(
   const p = leg.id;
   const budgetVar = legBudgetVarById.get(leg.id) ?? ctx.totalEquityExpr;
   const valBudgetVar = ctx.legRetainedBudgetVarById.get(leg.id) ?? budgetVar;
-  const dexMeta = mapDexProtocol(leg.dex);
+  const dexMeta = leg.dex === "model" ? null : mapDexProtocol(leg.dex);
+  const venue = dexMeta?.label ?? "CLMM";
   const lpPool =
     poolBySymbol.get(leg.baseAsset.toUpperCase()) ??
     (leg.baseAsset.toUpperCase() === primary.symbol.toUpperCase() ? primary.pool : null);
-  const matchesDex = (pool: typeof lpPool): boolean => {
-    if (!pool) return false;
-    const d = `${pool.dexId} ${pool.dexName}`.toLowerCase();
-    return d.includes(leg.dex);
-  };
-  const exactDexPool =
-    ctx.evidence.pools.find(
-      (pool) =>
-        pool.baseSymbol.toUpperCase() === leg.baseAsset.toUpperCase() && matchesDex(pool),
-    ) ?? (matchesDex(lpPool) ? lpPool : null);
+  const exactDexPool = ir.wantsBacktest90d && ir.legs.length === 1
+    ? primary.pool
+    : ctx.evidence.pools.find(pool =>
+        pool.baseMint === lpPool?.baseMint && pool.quoteMint === resolveKnownMint(leg.quoteAsset) &&
+        !pool.suspiciousFlags?.length && matchesLpVenue(pool.dexId, leg.dex),
+      );
 
   const isSingleLp = ir.legs.filter((l) => l.kind === "clmm-lp").length === 1;
   const isSymmetric = Math.abs(leg.lowerPct - leg.upperPct) < 0.5;
   const defaultLower = Math.round(clampNum(leg.lowerPct, 2, 85));
   const defaultUpper = Math.round(clampNum(leg.upperPct, 2, 200));
 
-  const rawPoolApr =
-    leg.poolAprPct !== undefined
-      ? clampNum(leg.poolAprPct, 0, 250)
-      : lpPool && Number.isFinite(lpPool.estimatedBaseApr) && lpPool.estimatedBaseApr > 0
-        ? Math.round(clampNum(lpPool.estimatedBaseApr, 10, 120) / 5) * 5
-        : 45;
+  // A price anchor can belong to a different venue or quote pair. Never
+  // import its income into an LP leg just because the base symbol matches.
+  const observedApr = exactDexPool?.address && exactDexPool.baseMint === lpPool?.baseMint &&
+    exactDexPool.quoteMint === resolveKnownMint(leg.quoteAsset) && matchesLpVenue(exactDexPool.dexId, leg.dex) &&
+    exactDexPool.feeTierBps != null ? exactDexPool.estimatedBaseApr : null;
+  const apr = leg.poolAprPct ?? observedApr;
+  const rawPoolApr = apr != null && Number.isFinite(apr) ? clampNum(apr, 0, 250) : 0;
   const defaultApr = Number(rawPoolApr.toFixed(1));
   const aprMax = Math.max(200, Math.ceil((defaultApr * 1.65) / 25) * 25);
 
@@ -105,11 +105,15 @@ export function compileClmmLpLeg(
   const aprKey = isSingleLp ? "baseAprPct" : `${p}_aprPct`;
   inputs.push({
     key: aprKey,
-    label: isVi ? `APR nền pool ${dexMeta.label} (%)` : `${dexMeta.label} Base APR (%)`,
+    label: leg.poolAprPct !== undefined
+      ? (isVi ? `APR giả định ${venue} (%)` : `${venue} Assumed APR (%)`)
+      : observedApr != null && Number.isFinite(observedApr)
+        ? (isVi ? `APR ước tính từ pool ${venue} (%)` : `${venue} pool APR estimate (%)`)
+        : (isVi ? "Thiếu dữ liệu phí · giả định APR 0%" : "Fees unavailable · assuming 0% APR"),
     kind: "slider",
     min: 0,
     max: aprMax,
-    step: 1,
+    step: 0.1,
     defaultValue: defaultApr,
     unit: "%", tier: "advanced",
   });
@@ -119,9 +123,11 @@ export function compileClmmLpLeg(
   const quoteShockMult = assetShockMultiplierFormula(leg.quoteAsset, primary.symbol);
   const alertSrVar = shockMult === "shockRatio" && quoteShockMult === "1" ? "shockRatio" : `${p}_sr`;
   const basePriceExpr = resolveAssetPriceExpr(leg.baseAsset, primary, poolBySymbol);
+  const manualSplit = leg.swapRatioToBasePct !== undefined;
+  const deployed = manualSplit ? `${p}_deployed` : budgetVar;
   const computed: GenUiComputedVar[] = buildClmmComputedVars({
     prefix: p,
-    capitalExpr: valBudgetVar,
+    capitalExpr: manualSplit ? `(${valBudgetVar} * ${p}_investedFraction)` : valBudgetVar,
     lowerPctExpr: lowerExpr,
     upperPctExpr: upperExpr,
     baseAprExpr,
@@ -155,6 +161,52 @@ export function compileClmmLpLeg(
     { key: `${p}_prepUsd`, formula: `${budgetVar} * ${swapRatioExpr}` },
     { key: `${p}_quoteUsd`, formula: `max(${budgetVar} - ${p}_prepUsd, 0)` },
   );
+
+  if (manualSplit) {
+    addInventoryConstraint(computed, p, budgetVar, valBudgetVar, swapRatioExpr, shockMult, quoteShockMult);
+  }
+
+  const model: CompiledLegFragment = {
+    legId: leg.id,
+    kind: "clmm-lp",
+    initialCapitalVar: budgetVar,
+    assetValueVar: `${p}_totalVal`,
+    yieldIncomeVar: `${p}_feesUsd`,
+    ilUsdVar: `${p}_ilUsd`,
+    inputs,
+    computed,
+    executionSteps: [],
+    executionEdges: [],
+    breakdownItems: [
+      { label: isVi ? `Vị thế LP ${leg.baseAsset}/${leg.quoteAsset}` : `${leg.baseAsset}/${leg.quoteAsset} LP Value`, formula: `${p}_lpNoFee`, format: "usd", color: "sky" },
+      ...(manualSplit ? [{ label: isVi ? "Token còn lại trong ví" : "Unpaired tokens in wallet", formula: `${p}_idle`, format: "usd" as const, color: "amber" as const }] : []),
+      { label: isVi ? `Phí LP ${venue}` : `${venue} LP Fees`, formula: `${p}_feesUsd`, format: "usd", color: "emerald" },
+    ],
+    kpiHighlights: [
+      { label: isVi ? "Phí LP dự kiến" : "Projected LP Fees", formula: `${p}_feesUsd`, format: "usd_signed", positiveWhen: "gt0" },
+      { label: isVi ? "Tổn thất tạm thời (IL)" : "Impermanent Loss (IL)", formula: `${p}_ilUsd`, format: "usd_signed", positiveWhen: "gt0" },
+      { label: isVi ? "APR hiệu dụng LP" : "Effective LP APR", formula: `${p}_effApr`, format: "pct", positiveWhen: "gt0" },
+    ],
+    extraAlerts: [
+      {
+        type: "alert",
+        conditionFormula: `${alertSrVar} <= (1 - ${p}_d) || ${alertSrVar} >= (1 + ${p}_u)`,
+        severity: "warning",
+        title: isVi ? "Vị thế LP ngoài khung giá" : "LP Position Out of Range",
+        message: isVi
+          ? `Giá ${leg.baseAsset} vượt ngoài khung [${isSymmetric ? `±{{${lowerExpr}}}%` : `-{{${lowerExpr}}}%/+{{${upperExpr}}}%`}] — ngừng tích phí LP.`
+          : `${leg.baseAsset} price moved outside [${isSymmetric ? `±{{${lowerExpr}}}%` : `-{{${lowerExpr}}}%/+{{${upperExpr}}}%`}] — LP fees pause until price re-enters.`,
+        metricFormula: `${p}_ilUsd`,
+        metricFormat: "usd_signed",
+      },
+    ],
+    extraGauges: [],
+    extraScenarioCols: [
+      { label: isVi ? "Phí LP" : "LP Fees", formula: `${p}_feesUsd`, format: "usd" },
+      { label: "IL ($)", formula: `${p}_ilUsd`, format: "usd_signed", highlightNegative: true },
+    ],
+  };
+  if (!dexMeta || leg.dex === "model") return model;
 
   // Execution Steps & 2D Diamond/Merge DAG Edges
   const prepStepId = `step_prep_${p}`;
@@ -223,7 +275,7 @@ export function compileClmmLpLeg(
       outputSymbol: `${leg.baseAsset}/${leg.quoteAsset}`,
       secondaryInputSymbol: leg.quoteAsset,
       ...(quoteMint ? { secondaryInputMint: quoteMint } : {}),
-      amountFormula: budgetVar,
+      amountFormula: deployed,
       rangeLowFormula: lowerExpr,
       rangeHighFormula: upperExpr,
       fundingSource,
@@ -269,12 +321,7 @@ export function compileClmmLpLeg(
   ];
 
   return {
-    legId: leg.id,
-    kind: "clmm-lp",
-    initialCapitalVar: budgetVar,
-    assetValueVar: `${p}_totalVal`,
-    yieldIncomeVar: `${p}_feesUsd`,
-    ilUsdVar: `${p}_ilUsd`,
+    ...model,
     entryStepId: prepStepId,
     outputStepId: lpStepId,
     outputSymbol: `${leg.baseAsset}/${leg.quoteAsset}`,
@@ -301,36 +348,7 @@ export function compileClmmLpLeg(
         budgetFormula: budgetVar,
       },
     },
-    inputs,
-    computed,
     executionSteps,
     executionEdges,
-    breakdownItems: [
-      { label: isVi ? `Vị thế LP ${leg.baseAsset}/${leg.quoteAsset}` : `${leg.baseAsset}/${leg.quoteAsset} LP Value`, formula: `${p}_lpNoFee`, format: "usd", color: "sky" },
-      { label: isVi ? `Phí LP ${dexMeta.label}` : `${dexMeta.label} LP Fees`, formula: `${p}_feesUsd`, format: "usd", color: "emerald" },
-    ],
-    kpiHighlights: [
-      { label: isVi ? "Phí LP dự kiến" : "Projected LP Fees", formula: `${p}_feesUsd`, format: "usd_signed", positiveWhen: "gt0" },
-      { label: isVi ? "Tổn thất tạm thời (IL)" : "Impermanent Loss (IL)", formula: `${p}_ilUsd`, format: "usd_signed", positiveWhen: "gt0" },
-      { label: isVi ? "APR hiệu dụng LP" : "Effective LP APR", formula: `${p}_effApr`, format: "pct", positiveWhen: "gt0" },
-    ],
-    extraAlerts: [
-      {
-        type: "alert",
-        conditionFormula: `${alertSrVar} <= (1 - ${p}_d) || ${alertSrVar} >= (1 + ${p}_u)`,
-        severity: "warning",
-        title: isVi ? "Vị thế LP ngoài khung giá" : "LP Position Out of Range",
-        message: isVi
-          ? `Giá ${leg.baseAsset} vượt ngoài khung [${isSymmetric ? `±{{${lowerExpr}}}%` : `-{{${lowerExpr}}}%/+{{${upperExpr}}}%`}] — ngừng tích phí LP.`
-          : `${leg.baseAsset} price moved outside [${isSymmetric ? `±{{${lowerExpr}}}%` : `-{{${lowerExpr}}}%/+{{${upperExpr}}}%`}] — LP fees pause until price re-enters.`,
-        metricFormula: `${p}_ilUsd`,
-        metricFormat: "usd_signed",
-      },
-    ],
-    extraGauges: [],
-    extraScenarioCols: [
-      { label: isVi ? "Phí LP" : "LP Fees", formula: `${p}_feesUsd`, format: "usd" },
-      { label: "IL ($)", formula: `${p}_ilUsd`, format: "usd_signed", highlightNegative: true },
-    ],
   };
 }

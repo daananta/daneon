@@ -1,3 +1,5 @@
+import { denied, readIntent } from "@/lib/harness/intent";
+import { explicitReplayPair } from "./lp-replay";
 import type { StrategyIR } from "./schema";
 import { normalizeAssetSymbol, validateStrategyIR } from "./validator";
 
@@ -47,6 +49,26 @@ function splitWords(text: string): string[] {
   }
   if (cur) out.push(cur);
   return out;
+}
+
+// Match only an explicitly scoped USDC conversion. A collateral LTV or
+// a staking rate elsewhere in the prompt cannot set the LP allocation.
+function readBorrowedSwapPct(text: string): number | undefined {
+  const explicit = /(?:swap|đổi|dùng|convert)\s+(\d{1,3})\s*%\s*(?:of\s+(?:the\s+)?)?(?:borrowed\s+|số\s+)?usdc\b/i.exec(text);
+  if (explicit && Number(explicit[1]) <= 100) return Number(explicit[1]);
+  return /\b50\s*\/\s*50\b/.test(text) ? 50 : undefined;
+}
+
+function starterTerms(text: string) {
+  const days = Number(/\b(\d{1,3})\s*(?:days?|ngày|d)\b/i.exec(text)?.[1]);
+  const range = Number(/(?:±|\+\/-)\s*(\d{1,2})\s*%/.exec(text)?.[1]);
+  const ltv = Number(/(?:\bltv\b\s*(?:of\s+)?|kamino\s+)(\d{1,2})\s*%/i.exec(text)?.[1] ??
+    /\b(\d{1,2})\s*%\s*ltv\b/i.exec(text)?.[1]);
+  return {
+    days: days >= 1 && days <= 730 ? days : 30,
+    range: range >= 2 && range <= 85 ? range : 15,
+    ltv: ltv > 0 && ltv <= 95 ? ltv : 40,
+  };
 }
 
 export function detectLocaleSimple(prompt: string, uiLocale?: "vi" | "en"): "vi" | "en" {
@@ -143,19 +165,56 @@ export function tryParseExplicitCommandToIR(
   return null;
 }
 
+// Read explicit amounts before splitWords removes separators in $3,000 or 0.05 SOL.
+function tokenizeAmounts(text: string) {
+  let normalized = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i].toUpperCase();
+    if (ch !== "," || !"0123456789".includes(text[i-1]) || !"0123456789".includes(text[i+1])) {
+      normalized += ch;
+      continue;
+    }
+    const group = text.slice(i+1, i+4);
+    const thousands = group.length === 3 && group.split("").every(c => "0123456789".includes(c)) &&
+      !"0123456789".includes(text[i+4]) && !(text[i-1] === "0" && !"0123456789".includes(text[i-2]));
+    if (!thousands) normalized += ".";
+  }
+  return splitWords(normalized);
+}
+
+/** An explicit quantity of either LP token is valued at the entry close. */
+function replayPrincipal(parts: string[], base: string, quote: string): StrategyIR["capital"] | undefined {
+  const symbols = new Set([base.toUpperCase(), quote.toUpperCase(), "SOL"]);
+  for (const [i, part] of parts.entries()) {
+    const token = /^(\d+(?:\.\d+)?)(K)?([\p{L}_][\p{L}\p{N}_-]*)?$/u.exec(part);
+    if (!token) continue;
+    const symbol = token[3] ?? parts[i + 1]?.split("/")[0];
+    if (!symbol || !symbols.has(symbol) || ["D", "DAY", "DAYS", "NGÀY"].includes(symbol)) continue;
+    const amount = Number(token[1]) * (token[2] ? 1000 : 1);
+    return { denomination: "token", amount, symbol };
+  }
+}
+
 /**
- * Lean offline / no-API-key fallback ONLY for the 4 Starter Cards (plus `.sol` wallet audit).
+ * Deterministic templates for starter cards and recognized VI/EN requests.
  * Emits typed `StrategyIR` directly so it compiles through the exact same `StrategyCompiler`.
- * ZERO Regex!
  */
 export function buildStarterFallbackIR(
   prompt: string,
   uiLocale?: "vi" | "en",
   activeSymbol = "SOL",
+  activeQuote = "USDC",
 ): StrategyIR {
   const locale = detectLocaleSimple(prompt, uiLocale);
   const lower = prompt.toLowerCase();
   const words = splitWords(prompt);
+
+  const t = readIntent(prompt, locale);
+  const none: StrategyIR = {
+    mode: "out-of-scope", locale, capital: { amount: 0, denomination: "usd", symbol: "USDC" },
+    horizonDays: 30, shockRange: { minPct: -40, maxPct: 40 }, wantsBacktest90d: false,
+    leverageAllowed: false, legs: [],
+  };
 
   // Starter Card 4: Wallet audit / rebalance (.sol or Base58 wallet)
   const solDomain = words.find((w) => w.toLowerCase().endsWith(".sol") && w.length > 4);
@@ -177,88 +236,111 @@ export function buildStarterFallbackIR(
       shockRange: { minPct: -40, maxPct: 40 },
       wantsBacktest90d: false,
       leverageAllowed: false,
-      targetWallet: wantsDemo ? "demo" : solDomain ?? base58Wallet ?? "toly.sol",
+      targetWallet: wantsDemo ? "demo" : solDomain ?? base58Wallet,
       legs: [],
     };
   }
 
+  const parts = tokenizeAmounts(prompt);
+  if (t.invalid || t.blockedBuy || denied(t.text, "trade|stake|staking|giao dich")) return none;
+  const capital = t.capital;
+  const common = { ...none, mode: "strategy" as const, horizonDays: t.days ?? 30 };
+  if (capital && t.split && !t.borrow && !t.stake && t.reserve === undefined && !t.loss &&
+      t.split[0] !== t.split[1] && !/\b(?:dca|stake|lp|supply|borrow|stop|cat lo)\b/.test(t.text)) {
+    return { ...common, capital, legs: t.split.map((asset, i) => ({
+      id: "spot_" + i, kind: "spot", asset, funding: { source: "wallet", weightPct: 50 },
+    })) };
+  }
+  if (capital && t.weights && !t.borrow && !t.stake && !t.loss && !t.reserve && !t.equal &&
+      t.weights.length <= 4 && t.weights.reduce((total, w) => total + w.pct, 0) === 100 &&
+      t.weights.every(w => w.pct > 0 && Number.isInteger(w.pct)) &&
+      new Set(t.weights.map(w => w.asset)).size === t.weights.length && !/\b(?:lp|dca|supply|trigger|backtest)\b/.test(t.text)) {
+    return { ...common, capital, legs: t.weights.map(({ asset, pct }, i) => ({
+      id: "spot_" + i, kind: "spot", asset, funding: { source: "wallet", weightPct: pct },
+    })) };
+  }
+  const terms = starterTerms(lower);
+  if (capital && t.stake && /\bjito\b/.test(t.text) && !t.banned.includes("jito") && !t.borrow &&
+      (t.noLp || !/\b(?:lp|clmm)\b/.test(t.text)) && !t.equal && !t.loss && !t.reserve &&
+      !/\b(?:dca|supply|mua|buy|marinade|blazestake|backtest)\b/.test(t.text)) {
+    return { ...common, capital, legs: [
+      { id: "stake_jito", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL",
+        apyPct: t.stakeApy ?? 7, funding: { source: "wallet", weightPct: 100 } },
+    ] };
+  }
   // Starter Card 1: 100 SOL Jito -> Kamino 40% -> Orca +-15% Diamond Chain
-  if (lower.includes("jito") && lower.includes("kamino") && (lower.includes("orca") || lower.includes("lp"))) {
+  if (capital && !t.noBorrow && !t.noLp && !t.onlyStake && !t.banned.length && !t.loss &&
+      t.reserve === undefined && lower.includes("jito") && lower.includes("kamino") && lower.includes("orca") &&
+      !/\b(?:loop|vong|dca|backtest|raydium|meteora|supply)\b/.test(t.text)) {
+    const pct = readBorrowedSwapPct(lower);
     const ir: StrategyIR = {
       mode: "strategy",
       locale,
-      capital: { amount: 100, denomination: "token", symbol: "SOL" },
-      horizonDays: 30,
+      capital,
+      horizonDays: t.days ?? terms.days,
       shockRange: { minPct: -30, maxPct: 40 },
       wantsBacktest90d: false,
       leverageAllowed: true,
       legs: [
-        { id: "stake_jito", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: 7, funding: { source: "wallet", weightPct: 100 } },
-        { id: "borrow_kamino", kind: "borrow", protocol: "kamino", collateralLegId: "stake_jito", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 8, liquidationThresholdPct: 80, loopIterations: 1 },
-        { id: "lp_orca", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, swapRatioToBasePct: 50, funding: { source: "leg", legId: "borrow_kamino", sharePct: 100 } },
+        { id: "stake_jito", kind: "stake", protocol: "jito", inputAsset: "SOL", outputAsset: "jitoSOL", apyPct: t.stakeApy ?? 7, funding: { source: "wallet", weightPct: 100 } },
+        { id: "borrow_kamino", kind: "borrow", protocol: "kamino", collateralLegId: "stake_jito", borrowAsset: "USDC", ltvPct: terms.ltv, borrowAprPct: t.borrowApr ?? 8, liquidationThresholdPct: 80, loopIterations: 1 },
+        { id: "lp_orca", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: terms.range, upperPct: terms.range, ...(pct !== undefined ? { swapRatioToBasePct: pct } : {}), funding: { source: "leg", legId: "borrow_kamino", sharePct: 100 } },
       ],
     };
-    return validateStrategyIR(ir).ir ?? ir;
+    return validateStrategyIR(ir).ir ?? none;
   }
 
   // Starter Card 2: $3,000 Crypto + RWA Loss Budget 3-Option Desk
-  if (
-    lower.includes("3 phương án") ||
-    lower.includes("3 strategy") ||
-    lower.includes("3 options") ||
-    lower.includes("lỗ tối đa") ||
-    lower.includes("lỗ quá") ||
-    lower.includes("max loss")
-  ) {
+  if (capital && t.loss && !t.borrow && !t.stake && !t.noLp && !t.buy && !t.reserve) {
     return {
       mode: "strategy",
       locale,
-      capital: { amount: 3_000, denomination: "usd", symbol: "USDC" },
-      horizonDays: 30,
+      capital,
+      horizonDays: t.days ?? terms.days,
       shockRange: { minPct: -30, maxPct: 30 },
-      maxLossUsd: 300,
-      crashShockPct: -30,
+      maxLossUsd: t.loss,
+      crashShockPct: t.crashShockPct ?? -30,
       wantsBacktest90d: false,
       leverageAllowed: false,
       legs: [],
     };
   }
 
-  // Starter Card 3: 90d Real CoinGecko Backtest CLMM LP +-15%
-  if (lower.includes("backtest") || lower.includes("clmm") || lower.includes(" lp ")) {
-    const matchedTicker =
+  // Starter Card 3 defaults to 90d. A shorter requested replay keeps its own horizon.
+  if (t.replay && !t.noLp && !t.borrow && !t.stake) {
+    const pair = explicitReplayPair(prompt);
+    const matchedTicker = pair?.baseAsset ??
       words
         .map((w) => w.replace("$", "").split("/")[0].toUpperCase())
         .find((w) => KNOWN_TICKERS.includes(w)) ?? activeSymbol;
+    const quote = pair?.quoteAsset ?? (matchedTicker.toUpperCase() === activeSymbol.toUpperCase() ? activeQuote : "USDC");
+    const quantity = replayPrincipal(parts, matchedTicker, quote);
     return {
       mode: "strategy",
       locale,
-      capital: { amount: 5_000, denomination: "usd", symbol: "USDC" },
-      horizonDays: 90,
+      capital: quantity ?? capital ?? { amount: 5000, denomination: "usd", symbol: "USDC" },
+      horizonDays: t.days ?? 90,
       shockRange: { minPct: -40, maxPct: 50 },
       wantsBacktest90d: true,
       leverageAllowed: false,
       legs: [
-        { id: "lp_main", kind: "clmm-lp", dex: "orca", baseAsset: matchedTicker, quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } },
+        {
+          id: "lp_main", kind: "clmm-lp", dex: "model", baseAsset: matchedTicker,
+          quoteAsset: quote,
+          lowerPct: terms.range, upperPct: terms.range,
+          funding: { source: "wallet", weightPct: 100 },
+        },
       ],
     };
   }
 
-  // Generic offline fallback: token-audit spot check for mentioned or active asset
-  const targetSym =
-    words
-      .map((w) => w.replace("$", "").toUpperCase())
-      .find((w) => KNOWN_TICKERS.includes(w)) ?? activeSymbol;
-  return {
-    mode: "token-audit",
-    locale,
-    capital: { amount: 2_000, denomination: "usd", symbol: "USDC" },
-    horizonDays: 30,
-    shockRange: { minPct: -30, maxPct: 50 },
-    wantsBacktest90d: false,
-    leverageAllowed: false,
-    legs: [
-      { id: "spot_main", kind: "spot", asset: targetSym, funding: { source: "wallet", weightPct: 100 }, stopLossPct: 15, takeProfitPct: 35 },
-    ],
-  };
+  // A non-starter is never an implicit $2,000 trade in the open chart.
+  if (capital && t.buy && t.target && !t.stake && !t.borrow && !t.loss && t.reserve === undefined &&
+      !t.equal && !/\b(?:dca|lp|clmm|supply|and|va)\b/.test(t.text)) {
+    return { ...common, mode: "token-audit", capital, legs: [
+      { id: "spot_main", kind: "spot", asset: t.target, funding: { source: "wallet", weightPct: 100 },
+        ...(t.stop !== undefined ? { stopLossPct: t.stop } : {}), ...(t.take !== undefined ? { takeProfitPct: t.take } : {}) },
+    ] };
+  }
+  return none;
 }

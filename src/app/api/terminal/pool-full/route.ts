@@ -1,5 +1,9 @@
+import { includedById, solanaPoolIdentity } from "@/lib/market-risk/pool-identity";
+import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
+import { measurement } from "@/lib/market-risk/pool-metrics";
+import { clmmVenue, marketFee } from "@/lib/market-risk/pool-fees";
 import { NextRequest, NextResponse } from "next/server";
-import { getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { freshPoolSnapshot, fetchJsonWithFallback, getCoinGeckoApiConfig, fetchRawTokenInfo } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type {
@@ -22,15 +26,20 @@ interface PoolFullPayload {
   coinOverview: TerminalCoinOverview;
 }
 
-const poolFullCache = new Map<string, CacheEntry<PoolFullPayload>>();
+const poolFullCache = new Map<string, CacheEntry<PoolFullPayload> & { fetchedAt: string }>();
 const coinDetailCache = new Map<string, CacheEntry<RawCoinGeckoCoin>>();
 
 const POOL_FULL_TTL_MS = 30_000;
+const MAX_STALE_MS = 5 * 60_000;
 const COIN_DETAIL_TTL_MS = 60_000;
 const POOL_FULL_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=30";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
-const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+function mintDecimals(value: unknown) {
+  const n = toNullableNum(value);
+  return n !== null && Number.isInteger(n) && n >= 0 && n <= 18 ? n : null;
+}
 
 function getOnchainApiConfig() {
   const cfg = getCoinGeckoApiConfig();
@@ -52,7 +61,7 @@ async function fetchJsonTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithCoinGeckoBudget(url, {
       headers,
       signal: controller.signal,
       cache: "no-store",
@@ -64,34 +73,6 @@ async function fetchJsonTimeout(
   } finally {
     clearTimeout(timer);
   }
-}
-
-async function fetchOnchainWithFallback(path: string): Promise<{
-  json: unknown;
-  source: "coingecko-pro" | "geckoterminal-public";
-}> {
-  const cfg = getOnchainApiConfig();
-  if (cfg.mode === "coingecko-pro") {
-    try {
-      const json = await fetchJsonTimeout(
-        `${cfg.onchainBaseUrl}${path}`,
-        cfg.onchainHeaders
-      );
-      return { json, source: "coingecko-pro" };
-    } catch {
-      const json = await fetchJsonTimeout(
-        `https://api.geckoterminal.com/api/v2${path}`,
-        { Accept: "application/json;version=20230302" }
-      );
-      return { json, source: "geckoterminal-public" };
-    }
-  }
-
-  const json = await fetchJsonTimeout(
-    `${cfg.onchainBaseUrl}${path}`,
-    cfg.onchainHeaders
-  );
-  return { json, source: "geckoterminal-public" };
 }
 
 interface RawCoinGeckoCoin {
@@ -183,16 +164,8 @@ async function fetchCoinGeckoCoinOverview(
   return null;
 }
 
-function toNum(val: unknown, fallback = 0): number {
-  if (val === null || val === undefined || val === "") return fallback;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : fallback;
-}
-
 function toNullableNum(val: unknown): number | null {
-  if (val === null || val === undefined || val === "") return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
+  return measurement(val, "signed");
 }
 
 function toNonEmptyStr(val: unknown): string | null {
@@ -242,25 +215,6 @@ function normalizeSocialUrl(
   return handle ? safeHttpUrl(`${prefix}${handle}`) : null;
 }
 
-function inferFeeBps(
-  poolFeePct: string | number | null | undefined,
-  name: string,
-  dexId: string
-): number {
-  const explicit = toNullableNum(poolFeePct);
-  if (explicit !== null && explicit >= 0 && explicit <= 25) {
-    return Math.round(explicit * 100);
-  }
-  const match = name.match(/(\d+(?:\.\d+)?)%/);
-  if (match) {
-    return Math.round(parseFloat(match[1]) * 100);
-  }
-  const d = dexId.toLowerCase();
-  if (d.includes("meteora")) return 20;
-  if (d.includes("orca")) return 30;
-  return 25;
-}
-
 function cleanDexName(dexId: string, includedDexName?: string): string {
   if (includedDexName) return includedDexName;
   const d = dexId.toLowerCase();
@@ -273,15 +227,16 @@ function cleanDexName(dexId: string, includedDexName?: string): string {
 }
 
 function parseMultiWindow(
-  obj?: Record<string, string | number | null | undefined>
+  obj?: Record<string, string | number | null | undefined>, signed = false
 ): MultiWindowMetric {
+  const read = (value: unknown) => measurement(value, signed ? "signed" : "unsigned");
   return {
-    m5: toNum(obj?.m5, 0),
-    m15: toNum(obj?.m15, 0),
-    m30: toNum(obj?.m30, 0),
-    h1: toNum(obj?.h1, 0),
-    h6: toNum(obj?.h6, 0),
-    h24: toNum(obj?.h24, 0),
+    m5: read(obj?.m5),
+    m15: read(obj?.m15),
+    m30: read(obj?.m30),
+    h1: read(obj?.h1),
+    h6: read(obj?.h6),
+    h24: read(obj?.h24),
   };
 }
 
@@ -294,17 +249,13 @@ interface RawTxBucket {
 }
 
 function parseTxBucket(raw?: RawTxBucket | null): WindowTxStats {
-  const buys = Math.max(0, Math.round(toNum(raw?.buys, 0)));
-  const sells = Math.max(0, Math.round(toNum(raw?.sells, 0)));
-  const buyers = Math.max(0, Math.round(toNum(raw?.buyers, 0)));
-  const sellers = Math.max(0, Math.round(toNum(raw?.sellers, 0)));
-  const explicitUnique = toNullableNum(raw?.unique_traders);
-  const uniqueTraders =
-    explicitUnique !== null
-      ? Math.max(0, Math.round(explicitUnique))
-      : buyers + sellers;
-
-  return { buys, sells, buyers, sellers, uniqueTraders };
+  const count = (value: unknown) => {
+    const n = toNullableNum(value);
+    return n != null && Number.isSafeInteger(n) && n >= 0 ? n : null;
+  };
+  // A trader may be on both sides. Summing buyers and sellers double counts them.
+  return { buys: count(raw?.buys), sells: count(raw?.sells), buyers: count(raw?.buyers),
+    sellers: count(raw?.sellers), uniqueTraders: count(raw?.unique_traders) };
 }
 
 interface RawPoolDetailResponse {
@@ -317,6 +268,7 @@ interface RawPoolDetailResponse {
       pool_fee_percentage?: string | number | null;
       pool_created_at?: string | null;
       base_token_price_usd?: string | number | null;
+      quote_token_price_usd?: string | number | null;
       base_token_price_native_currency?: string | number | null;
       market_cap_usd?: string | number | null;
       fdv_usd?: string | number | null;
@@ -419,54 +371,53 @@ export async function GET(request: NextRequest) {
         poolDetail: cached.data.poolDetail,
         coinOverview: cached.data.coinOverview,
         source: cached.source,
-        fetchedAt: new Date().toISOString(),
+        fetchedAt: cached.fetchedAt,
+        stale: false,
       },
       { headers: { "Cache-Control": POOL_FULL_CACHE_CONTROL } }
     );
   }
 
   try {
-    const poolRes = await fetchOnchainWithFallback(
+    const snapshot = freshPoolSnapshot(pool);
+    const poolRes = snapshot ?? await fetchJsonWithFallback(
       `/networks/solana/pools/${encodeURIComponent(
         pool
       )}?include=base_token,quote_token,dex`
     );
 
+    const fetchedAt = "observedAt" in poolRes ? new Date(poolRes.observedAt).toISOString() : poolRes.fetchedAt;
     const raw = poolRes.json as RawPoolDetailResponse;
     const attr = raw?.data?.attributes;
-    if (!attr?.address) {
+    if (!attr?.address || attr.address !== pool) {
       return NextResponse.json(
         { error: "Pool not found on Solana" },
         { status: 404 }
       );
     }
 
-    const includedMap = new Map<
-      string,
-      NonNullable<RawPoolDetailResponse["included"]>[number]
-    >();
-    for (const item of raw.included || []) {
-      if (item.id) includedMap.set(item.id, item);
-    }
+    const priceUsd = measurement(attr.base_token_price_usd);
+    const quotePriceUsd = measurement(attr.quote_token_price_usd);
+    if (priceUsd == null || priceUsd <= 0) return NextResponse.json({ error: "Missing base price" }, { status: 502 });
+    const includedMap = includedById(raw.included);
+    const pair = raw.data && solanaPoolIdentity(raw.data, includedMap);
+    if (!pair) return NextResponse.json({ error: "Pool identity conflict or missing mint" }, { status: 502 });
 
     const baseRelId = raw.data?.relationships?.base_token?.data?.id || "";
     const quoteRelId = raw.data?.relationships?.quote_token?.data?.id || "";
-    const dexId = raw.data?.relationships?.dex?.data?.id || "raydium";
+    const dexId = raw.data?.relationships?.dex?.data?.id || "unknown";
 
     const baseInc = includedMap.get(baseRelId)?.attributes;
     const quoteInc = includedMap.get(quoteRelId)?.attributes;
     const dexInc = includedMap.get(dexId)?.attributes;
 
-    const rawName = attr.name || attr.pool_name || "TOKEN / SOL";
+    const rawName = attr.name || attr.pool_name || "TOKEN / TOKEN";
     const cleanedPair = rawName.replace(/\s+\d+(\.\d+)?%$/, "").trim();
     const pairParts = cleanedPair.split("/").map((s) => s.trim());
 
-    const baseMint =
-      baseInc?.address || baseRelId.replace(/^solana_/, "") || SOL_MINT;
-    const quoteMint =
-      quoteInc?.address || quoteRelId.replace(/^solana_/, "") || USDC_MINT;
+    const { baseMint, quoteMint } = pair;
     const baseSymbol = baseInc?.symbol || pairParts[0] || "TOKEN";
-    const quoteSymbol = quoteInc?.symbol || pairParts[1] || "USDC";
+    const quoteSymbol = quoteInc?.symbol || pairParts[1] || "TOKEN";
     const baseName = baseInc?.name || baseSymbol;
     const quoteName = quoteInc?.name || quoteSymbol;
 
@@ -474,9 +425,7 @@ export async function GET(request: NextRequest) {
 
     // Fetch token info & (if known already) CoinGecko coin overview in parallel
     const [tokenInfoSettled, earlyCoinSettled] = await Promise.allSettled([
-      fetchOnchainWithFallback(
-        `/networks/solana/tokens/${encodeURIComponent(baseMint)}/info`
-      ),
+      fetchRawTokenInfo(baseMint),
       initialCoinId
         ? fetchCoinGeckoCoinOverview(initialCoinId)
         : Promise.resolve(null),
@@ -487,6 +436,13 @@ export async function GET(request: NextRequest) {
         ? (tokenInfoSettled.value.json as RawTokenInfoResponse)?.data?.attributes
         : undefined;
 
+    if (tokenInfoAttr?.address && tokenInfoAttr.address !== baseMint) {
+      return NextResponse.json({ error: "Token metadata mint mismatch" }, { status: 502 });
+    }
+    const normalizeId = (id?: string | null) => baseMint === SOL_MINT && id === "wrapped-solana" ? "solana" : id;
+    if (initialCoinId && tokenInfoAttr?.coingecko_coin_id && normalizeId(initialCoinId) !== normalizeId(tokenInfoAttr.coingecko_coin_id)) {
+      return NextResponse.json({ error: "Conflicting token metadata" }, { status: 502 });
+    }
     const resolvedCoinId =
       initialCoinId || toNonEmptyStr(tokenInfoAttr?.coingecko_coin_id);
 
@@ -497,14 +453,17 @@ export async function GET(request: NextRequest) {
       cgCoin = await fetchCoinGeckoCoinOverview(resolvedCoinId);
     }
 
-    const isWrappedSol =
-      resolvedCoinId === "wrapped-solana" || baseMint === SOL_MINT;
+    if (cgCoin?.id && resolvedCoinId && normalizeId(cgCoin.id) !== normalizeId(resolvedCoinId)) cgCoin = null;
+    if (baseMint !== SOL_MINT && (resolvedCoinId === "wrapped-solana" || resolvedCoinId === "solana")) {
+      return NextResponse.json({ error: "Token identifier conflicts with SOL mint" }, { status: 502 });
+    }
+    const isWrappedSol = baseMint === SOL_MINT;
     const displayCoinId = isWrappedSol ? "solana" : resolvedCoinId;
 
-    const poolMcapUsd = toNullableNum(attr.market_cap_usd);
-    const poolFdvUsd = toNullableNum(attr.fdv_usd);
-    const cgMcapUsd = toNullableNum(cgCoin?.market_data?.market_cap?.usd);
-    const cgFdvUsd = toNullableNum(
+    const poolMcapUsd = measurement(attr.market_cap_usd);
+    const poolFdvUsd = measurement(attr.fdv_usd);
+    const cgMcapUsd = measurement(cgCoin?.market_data?.market_cap?.usd);
+    const cgFdvUsd = measurement(
       cgCoin?.market_data?.fully_diluted_valuation?.usd
     );
 
@@ -515,7 +474,10 @@ export async function GET(request: NextRequest) {
       ? cgFdvUsd ?? poolFdvUsd
       : poolFdvUsd ?? cgFdvUsd;
 
-    const feeTierBps = inferFeeBps(attr.pool_fee_percentage, rawName, dexId);
+    const identity = { address: attr.address, baseMint, quoteMint, dexId };
+    const poolAccount = clmmVenue(dexId) ?
+      (await (await import("@/lib/market-risk/orca-fees")).clmmAccounts([identity]))(identity) : null;
+    const fee = poolAccount?.fee ?? marketFee(rawName, attr.pool_fee_percentage, Date.parse(fetchedAt));
     const baseImageUrl =
       toNonEmptyStr(baseInc?.image_url) ||
       toNonEmptyStr(tokenInfoAttr?.image_url) ||
@@ -527,16 +489,15 @@ export async function GET(request: NextRequest) {
       name: `${baseSymbol} / ${quoteSymbol}`,
       dexId,
       dexName: cleanDexName(dexId, dexInc?.name),
-      feeTierBps,
+      ...fee,
+      ...(poolAccount ? { clmmObservation: poolAccount.clmmObservation } : {}),
+      ...(poolRes.source !== "fallback" ? { observation: { source: poolRes.source, observedAt: Date.parse(fetchedAt) } } : {}),
       poolCreatedAt: toNonEmptyStr(attr.pool_created_at),
       baseToken: {
         address: baseMint,
         symbol: baseSymbol,
         name: baseName,
-        decimals: Math.max(
-          0,
-          Math.round(toNum(baseInc?.decimals ?? tokenInfoAttr?.decimals, 9))
-        ),
+        decimals: mintDecimals(baseInc?.decimals ?? tokenInfoAttr?.decimals),
         imageUrl: baseImageUrl,
         coingeckoCoinId: displayCoinId,
       },
@@ -544,15 +505,16 @@ export async function GET(request: NextRequest) {
         address: quoteMint,
         symbol: quoteSymbol,
         name: quoteName,
-        decimals: Math.max(0, Math.round(toNum(quoteInc?.decimals, 6))),
+        decimals: mintDecimals(quoteInc?.decimals),
         imageUrl: toNonEmptyStr(quoteInc?.image_url),
       },
-      priceUsd: toNum(attr.base_token_price_usd, 0),
-      priceNative: toNum(attr.base_token_price_native_currency, 0),
+      priceUsd,
+      ...(quotePriceUsd && quotePriceUsd > 0 ? { quotePriceUsd } : {}),
+      priceNative: measurement(attr.base_token_price_native_currency),
       marketCapUsd: effectiveMarketCapUsd,
       fdvUsd: effectiveFdvUsd,
-      reserveUsd: toNum(attr.reserve_in_usd, 0),
-      priceChangePct: parseMultiWindow(attr.price_change_percentage),
+      reserveUsd: measurement(attr.reserve_in_usd),
+      priceChangePct: parseMultiWindow(attr.price_change_percentage, true),
       volumeUsd: parseMultiWindow(attr.volume_usd),
       transactions: {
         m5: parseTxBucket(attr.transactions?.m5),
@@ -660,6 +622,7 @@ export async function GET(request: NextRequest) {
     setBoundedMap(poolFullCache, pool, {
       data: { poolDetail, coinOverview },
       source: poolRes.source,
+      fetchedAt,
       expiresAt: Date.now() + POOL_FULL_TTL_MS,
     });
 
@@ -668,20 +631,22 @@ export async function GET(request: NextRequest) {
         poolDetail,
         coinOverview,
         source: poolRes.source,
-        fetchedAt: new Date().toISOString(),
+        fetchedAt,
+        stale: false,
       },
       { headers: { "Cache-Control": POOL_FULL_CACHE_CONTROL } }
     );
   } catch (err) {
-    if (cached) {
+    if (cached && Date.now() - Date.parse(cached.fetchedAt) < MAX_STALE_MS) {
       return NextResponse.json(
         {
           poolDetail: cached.data.poolDetail,
           coinOverview: cached.data.coinOverview,
           source: cached.source,
-          fetchedAt: new Date().toISOString(),
+          fetchedAt: cached.fetchedAt,
+          stale: true,
         },
-        { headers: { "Cache-Control": POOL_FULL_CACHE_CONTROL } }
+        { headers: { "Cache-Control": "no-store" } }
       );
     }
     return NextResponse.json(

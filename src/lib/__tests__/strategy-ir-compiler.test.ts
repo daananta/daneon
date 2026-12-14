@@ -27,6 +27,7 @@ const WIF_MINT = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 const PAXG_MINT = "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW";
 
 const SOL_POOL: SolanaPool = {
+  observation: { source: "coingecko-pro", observedAt: Date.now() },
   address: "HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ",
   name: "SOL / USDC",
   baseSymbol: "SOL",
@@ -201,13 +202,15 @@ describe("10 Immortal Strategy Scenarios — Single Typed IR Compiler", () => {
       ],
     }).ir!;
 
+    const observedAt = Date.now();
     const evidence = makeEvidence({
       primaryPool: WIF_POOL,
       jupiter: {
         quote: {
           inputMint: USDC_MINT,
           outputMint: WIF_MINT,
-          inAmount: "2500000000",
+          inAmount: "2500000000", network: "solana", inputDecimals: 6, observedAt,
+          otherAmountThreshold: "21143750000",
           outAmount: "21250000000",
           inAmountUi: 2_500,
           outAmountUi: 21_250,
@@ -221,7 +224,7 @@ describe("10 Immortal Strategy Scenarios — Single Typed IR Compiler", () => {
           slippageSavingsPct: 0.13,
           slippageSavingsUsd: 3.25,
           slippageBps: 50,
-          routePlan: [],
+          routePlan: [{ dexLabel: "Raydium", percent: 100, inputMint: USDC_MINT, outputMint: WIF_MINT, ammKey: WIF_POOL.address }],
           dexLabels: ["Raydium"],
           verdict: "Clean Direct Fill",
           verdictDetail: "Direct fill via Raydium",
@@ -230,7 +233,7 @@ describe("10 Immortal Strategy Scenarios — Single Typed IR Compiler", () => {
           timeTakenMs: 42,
         },
         comparisonCurve: [],
-        fetchedAt: "2026-12-11T00:00:00Z",
+        fetchedAt: new Date(observedAt).toISOString(),
         recommendedSplits: 1,
       },
     });
@@ -366,8 +369,12 @@ describe("10 Immortal Strategy Scenarios — Single Typed IR Compiler", () => {
     const mkt = buildGenUiMarketContext(SOL_POOL);
     const ev = evaluateGenUiApp(compiled.spec, undefined, mkt);
 
-    // Exact isolated liquidation price = $100 * (40 / 80) = $50
-    expect(ev.computed.borrow_kamino_liq).toBeCloseTo(50, 2);
+    // 30-day interest raises debt while staking increases collateral units.
+    const projectedDebt = 4000 * (1 + 0.08 * 30 / 365);
+    const projectedUnits = 100 * Math.pow(1.07, 30 / 365);
+    const growth = 1 + ev.computed.stake_jito_yield / 10_000;
+    expect(Math.pow(growth, 365 / 30)).toBeCloseTo(1.07, 6);
+    expect(ev.computed.borrow_kamino_liq).toBeCloseTo(projectedDebt / (0.8 * projectedUnits), 6);
 
     // Zero double-count check: with 0 rates and 0 shock, Equity === $10,000 (NOT $14,000!)
     const evZero = evaluateGenUiApp(

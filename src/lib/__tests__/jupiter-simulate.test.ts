@@ -274,7 +274,8 @@ describe("POST /api/jupiter-simulate invalid input guards (zero network)", () =>
           quoteUrls.push(url);
           return new Response(
             JSON.stringify({
-              outAmount: "5000000000",
+              inputMint: USDC_MINT, outputMint: SOL_MINT, inAmount: "500000000",
+              slippageBps: 50, otherAmountThreshold: "4975000000", outAmount: "5000000000",
               priceImpactPct: "0.002",
               routePlan: [{ swapInfo: { label: "Orca Whirlpool" } }],
             }),
@@ -355,7 +356,11 @@ describe("POST /api/jupiter-simulate invalid input guards (zero network)", () =>
         const url = typeof input === "string" ? input : input.toString();
         if (url.includes("/swap/v1/quote")) {
           return new Response(
-            JSON.stringify({ outAmount: "1000000", priceImpactPct: "0.01", routePlan: [] }),
+            JSON.stringify({
+              inputMint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", outputMint: USDC_MINT,
+              inAmount: "10000000", outAmount: "1000000", otherAmountThreshold: "995000", slippageBps: 50,
+              priceImpactPct: "0.01", routePlan: [{ swapInfo: { label: "Orca" } }],
+            }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }
@@ -444,7 +449,7 @@ describe("POST /api/jupiter-simulate invalid input guards (zero network)", () =>
 });
 
 describe("Live Wallet safety routes: /api/jupiter-swap guard, /api/solana-confirm & .sol SNS resolution", () => {
-  it("blocks impersonator token swaps on POST /api/jupiter-swap with HTTP 403 unless riskOverrideConfirmed is true", async () => {
+  it("blocks impersonator token swaps on POST /api/jupiter-swap with HTTP 403 even when riskOverrideConfirmed is true", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
       const blocked = await swapPost(
@@ -455,6 +460,7 @@ describe("Live Wallet safety routes: /api/jupiter-swap guard, /api/solana-confir
             inputMint: USDC_MINT,
             outputMint: "FakeUsdtScamMint111111111111111111111111111",
             outputSymbol: "USDT",
+            riskOverrideConfirmed: true,
             amountRaw: "100000000",
             userPublicKey: PUBLIC_DRY_RUN_SIGNER,
           }),
@@ -520,13 +526,13 @@ describe("Live Wallet safety routes: /api/jupiter-swap guard, /api/solana-confir
         const bodyText = typeof init?.body === "string" ? init.body : "";
         if (bodyText.includes("getBalance")) {
           return new Response(
-            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: 1_500_000_000 } }),
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { context: { slot: 1 }, value: 1_500_000_000 } }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }
         if (bodyText.includes("getTokenAccountsByOwner")) {
           return new Response(
-            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }),
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { context: { slot: 1 }, value: [] } }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }
@@ -587,13 +593,13 @@ describe("Live Wallet safety routes: /api/jupiter-swap guard, /api/solana-confir
         }
         if (bodyText.includes("getBalance")) {
           return new Response(
-            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: 2_000_000_000 } }),
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { context: { slot: 1 }, value: 2_000_000_000 } }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }
         if (bodyText.includes("getTokenAccountsByOwner")) {
           return new Response(
-            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }),
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { context: { slot: 1 }, value: [] } }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }

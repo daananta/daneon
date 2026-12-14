@@ -1,3 +1,5 @@
+import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
+import { matchesExactIn } from "@/lib/swap-intent";
 import { NextRequest, NextResponse } from "next/server";
 import {
   extractInvokedProgramIdsFromLogs,
@@ -8,6 +10,7 @@ import {
   PUBLIC_DRY_RUN_SIGNER,
   resolveSolanaRpcCandidates,
   sanitizeRpcEndpointLabel,
+  simulationEvidenceError,
   summarizeSimulationError,
   type JupiterSimulateResponse,
   type JupiterSimulationMode,
@@ -30,8 +33,8 @@ type JupiterSimulateRouteResponse = JupiterSimulateResponse & {
   targetProgramInvoked: boolean;
 };
 
-const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
-const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
+const JUPITER_QUOTE_URL = "https://api.jup.ag/swap/v1/quote";
+const JUPITER_SWAP_URL = "https://api.jup.ag/swap/v1/swap";
 const JUPITER_TIMEOUT_MS = 5_000;
 const JUPITER_MAX_ATTEMPTS = 2;
 const RPC_SIMULATE_TIMEOUT_MS = 5_000;
@@ -125,7 +128,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    return await fetchWithJupiterKey(url, {
       ...init,
       signal: controller.signal,
       cache: "no-store",
@@ -259,7 +262,9 @@ export async function POST(request: NextRequest) {
     const quoteJson = (await quoteRes
       .json()
       .catch(() => ({}))) as RawJupiterQuote;
-    if (!quoteRes.ok || !quoteJson?.outAmount) {
+    priceImpactPct = normalizeJupiterPriceImpactPct(quoteJson?.priceImpactPct);
+    if (!quoteRes.ok || priceImpactPct === null || !quoteJson?.outAmount ||
+        !matchesExactIn(quoteJson, { inputMint, outputMint, amountRaw, slippageBps })) {
       const errMsg = sanitizeUpstreamText(
         quoteJson?.error,
         `Jupiter quote unavailable (HTTP ${quoteRes.status})`
@@ -281,7 +286,7 @@ export async function POST(request: NextRequest) {
         simulatedSigner,
         simulatedAmountRaw: amountRaw,
         isDownscaledDryRun: false,
-        rpcEndpointLabel: "lite-api.jup.ag",
+        rpcEndpointLabel: "api.jup.ag",
         latencyMs: Math.max(1, Date.now() - startedAt),
         error: errMsg,
       };
@@ -292,7 +297,6 @@ export async function POST(request: NextRequest) {
     }
 
     outAmount = String(quoteJson.outAmount);
-    priceImpactPct = normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct);
     routeLabels = Array.from(
       new Set(
         (quoteJson.routePlan ?? [])
@@ -374,7 +378,7 @@ export async function POST(request: NextRequest) {
         simulatedSigner,
         simulatedAmountRaw: amountRaw,
         isDownscaledDryRun: false,
-        rpcEndpointLabel: "lite-api.jup.ag",
+        rpcEndpointLabel: "api.jup.ag",
         latencyMs: Math.max(1, Date.now() - startedAt),
         error: errMsg,
       };
@@ -435,7 +439,7 @@ export async function POST(request: NextRequest) {
           lastRpcError = `${rpcLabel} returned malformed simulation JSON`;
           continue;
         }
-        if (rpcJson.error && !rpcJson.result?.value) {
+        if (rpcJson.error) {
           lastRpcError = sanitizeUpstreamText(
             rpcJson.error.message,
             `${rpcLabel} RPC error (${rpcJson.error.code ?? "unknown"})`
@@ -458,8 +462,7 @@ export async function POST(request: NextRequest) {
         const targetProgramInvoked = programIdsInvoked.includes(
           JUPITER_V6_PROGRAM_ID
         );
-        const rpcErr = value.err ?? null;
-        const errSummary = summarizeSimulationError(rpcErr, fullLogs);
+        const rpcErr = value.err;
         const slot =
           typeof rpcJson.result?.context?.slot === "number"
             ? rpcJson.result.context.slot
@@ -467,9 +470,10 @@ export async function POST(request: NextRequest) {
         const unitsConsumed =
           typeof value.unitsConsumed === "number" ? value.unitsConsumed : null;
 
-        // MEDIUM-1: Strictly gate `signerBalanceLimited = true` on verified Jupiter v6 CPI invocation.
+        const evidenceError = simulationEvidenceError(slot, rpcErr, targetProgramInvoked);
+        const errSummary = evidenceError ?? summarizeSimulationError(rpcErr, fullLogs);
         const signerBalanceLimited =
-          rpcErr !== null &&
+          !evidenceError && rpcErr !== null &&
           simulationMode === "public-dry-run" &&
           targetProgramInvoked &&
           isPublicDryRunBalanceShortageError({
@@ -479,7 +483,7 @@ export async function POST(request: NextRequest) {
           });
 
         const payload: JupiterSimulateRouteResponse = {
-          ok: rpcErr === null,
+          ok: !evidenceError && rpcErr === null,
           rpcErr,
           errSummary,
           slot,

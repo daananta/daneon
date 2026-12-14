@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { fetchJsonWithFallback } from "@/lib/coingecko";
+import { isChartTimeframe } from "@/lib/live-candles/series";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type { ChartTimeframe, TerminalCandle } from "@/terminal/types";
@@ -9,79 +10,11 @@ type DataSource = "coingecko-pro" | "geckoterminal-public" | "fallback";
 interface CacheEntry<T> {
   data: T;
   source: DataSource;
+  fetchedAt: string;
   expiresAt: number;
 }
 
 const candlesCache = new Map<string, CacheEntry<TerminalCandle[]>>();
-
-const VALID_TIMEFRAMES: ReadonlySet<ChartTimeframe> = new Set([
-  "1m",
-  "5m",
-  "15m",
-  "1h",
-  "4h",
-  "1d",
-]);
-
-function getOnchainApiConfig() {
-  const cfg = getCoinGeckoApiConfig();
-  if (cfg.tierMode === "pro") {
-    return {
-      mode: "coingecko-pro" as const,
-      baseUrl: cfg.onchainBaseUrl,
-      headers: cfg.onchainHeaders,
-    };
-  }
-  return {
-    mode: "geckoterminal-public" as const,
-    baseUrl: cfg.onchainBaseUrl,
-    headers: cfg.onchainHeaders,
-  };
-}
-
-async function fetchOnchainJson(path: string): Promise<{
-  json: unknown;
-  source: "coingecko-pro" | "geckoterminal-public";
-}> {
-  const cfg = getOnchainApiConfig();
-
-  const tryFetch = async (
-    baseUrl: string,
-    headers: Record<string, string>,
-    source: "coingecko-pro" | "geckoterminal-public"
-  ) => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 9_000);
-    try {
-      const res = await fetch(`${baseUrl}${path}`, {
-        headers,
-        signal: controller.signal,
-        cache: "no-store",
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const json = await res.json();
-      return { json, source };
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  if (cfg.mode === "coingecko-pro") {
-    try {
-      return await tryFetch(cfg.baseUrl, cfg.headers, "coingecko-pro");
-    } catch {
-      return await tryFetch(
-        "https://api.geckoterminal.com/api/v2",
-        { Accept: "application/json;version=20230302" },
-        "geckoterminal-public"
-      );
-    }
-  }
-
-  return await tryFetch(cfg.baseUrl, cfg.headers, "geckoterminal-public");
-}
 
 function buildOhlcvPath(
   pool: string,
@@ -176,7 +109,8 @@ function normalizeOhlcvList(rawList: unknown): TerminalCandle[] {
   return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
 }
 
-const CANDLES_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=30";
+const CANDLES_CACHE_CONTROL = "public, s-maxage=15, must-revalidate";
+const MAX_STALE_MS = 5 * 60_000;
 
 export async function GET(request: NextRequest) {
   const clientIp = getClientIp(request);
@@ -207,8 +141,11 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const rawTf = (sp.get("tf") || "15m").trim().toLowerCase() as ChartTimeframe;
-  const tf: ChartTimeframe = VALID_TIMEFRAMES.has(rawTf) ? rawTf : "15m";
+  const rawTf = (sp.get("tf") || "15m").trim().toLowerCase();
+  if (!isChartTimeframe(rawTf)) {
+    return NextResponse.json({ error: "Unsupported candle timeframe" }, { status: 400 });
+  }
+  const tf = rawTf;
 
   const rawLimit = Number(sp.get("limit") || "300");
   const limit = Number.isFinite(rawLimit)
@@ -234,30 +171,37 @@ export async function GET(request: NextRequest) {
         tf,
         candles: cached.data,
         source: cached.source,
-        fetchedAt: new Date().toISOString(),
+        fetchedAt: cached.fetchedAt,
+        stale: false,
       },
       { headers: { "Cache-Control": CANDLES_CACHE_CONTROL } }
     );
   }
 
   try {
-    const { json, source } = await fetchOnchainJson(path);
+    const { json, source } = await fetchJsonWithFallback(path);
     const rawList = (
       json as { data?: { attributes?: { ohlcv_list?: unknown[] } } }
     )?.data?.attributes?.ohlcv_list;
 
+    if (!Array.isArray(rawList)) throw new Error("Missing OHLCV");
     const normalized = normalizeOhlcvList(rawList);
+    if (rawList.length > 0 && normalized.length === 0) throw new Error("Invalid OHLCV");
     const candles =
       beforeTimestamp !== undefined
         ? normalized.filter((c) => c.time < beforeTimestamp)
         : normalized;
 
+    const fetchedAt = new Date().toISOString();
     if (candles.length > 0) {
       setBoundedMap(candlesCache, cacheKey, {
         data: candles,
         source,
+        fetchedAt,
         expiresAt: Date.now() + ttlMs,
       });
+    } else {
+      candlesCache.delete(cacheKey);
     }
 
     return NextResponse.json(
@@ -266,34 +210,29 @@ export async function GET(request: NextRequest) {
         tf,
         candles,
         source,
-        fetchedAt: new Date().toISOString(),
+        fetchedAt,
+        stale: false,
       },
       { headers: { "Cache-Control": CANDLES_CACHE_CONTROL } }
     );
   } catch (err) {
-    if (cached && cached.data.length > 0) {
+    if (cached && cached.data.length > 0 && Date.now() - Date.parse(cached.fetchedAt) < MAX_STALE_MS) {
       return NextResponse.json(
         {
           pool,
           tf,
           candles: cached.data,
           source: cached.source,
-          fetchedAt: new Date().toISOString(),
+          fetchedAt: cached.fetchedAt,
+          stale: true,
         },
-        { headers: { "Cache-Control": CANDLES_CACHE_CONTROL } }
+        { headers: { "Cache-Control": "no-store" } }
       );
     }
     return NextResponse.json(
-      {
-        pool,
-        tf,
-        candles: [] as TerminalCandle[],
-        source: "fallback" as DataSource,
-        error:
-          err instanceof Error ? err.message : "Failed to fetch pool candles",
-        fetchedAt: new Date().toISOString(),
-      },
-      { status: 200, headers: { "Cache-Control": "no-store" } }
+      { pool, tf, code: err instanceof Error && err.message === "HTTP 429"
+          ? "HISTORY_RATE_LIMITED" : "HISTORY_UNAVAILABLE", error: "Pool history unavailable" },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

@@ -162,7 +162,7 @@ export function NewTabPanel({
       // Group duplicate BTC wrappers (cbBTC & WBTC) so Top 8 showcases 8 distinct assets
       const familyKey = sym === "CBBTC" || sym === "WBTC" ? "BTC_WRAP" : sym;
       const existing = bestByAssetFamily.get(familyKey);
-      if (!existing || p.volume24hUsd > existing.volume24hUsd) {
+      if (!existing || (p.volume24hUsd ?? -1) > (existing.volume24hUsd ?? -1)) {
         bestByAssetFamily.set(familyKey, p);
       }
     }
@@ -182,7 +182,7 @@ export function NewTabPanel({
         const pa = symbolPriorityIndex(a.baseSymbol);
         const pb = symbolPriorityIndex(b.baseSymbol);
         if (pa !== pb) return pa - pb;
-        return b.volume24hUsd - a.volume24hUsd;
+        return (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1);
       })
       .slice(0, 8);
   }, [pools, activePool, activeLiveTick.priceUsd]);
@@ -237,7 +237,7 @@ export function NewTabPanel({
               : 2;
         if (aExact !== bExact) return aExact - bExact;
 
-        return b.volume24hUsd - a.volume24hUsd;
+        return (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1);
       })
       .slice(0, 6);
   }, [trimmed, isSlashQuery, pools, remoteState]);
@@ -584,7 +584,7 @@ export function NewTabPanel({
                           </div>
                           <div
                             className={`text-[11px] ${
-                              pool.priceChange24h >= 0 ? "text-up" : "text-down"
+                              pool.priceChange24h == null ? "text-zinc-400" : pool.priceChange24h >= 0 ? "text-up" : "text-down"
                             }`}
                           >
                             {formatSignedPct(pool.priceChange24h)}
@@ -700,7 +700,7 @@ export function NewTabPanel({
                       </span>
                       <span
                         className={`shrink-0 text-[11px] font-medium ${
-                          pool.priceChange24h >= 0 ? "text-up" : "text-down"
+                          pool.priceChange24h == null ? "text-zinc-400" : pool.priceChange24h >= 0 ? "text-up" : "text-down"
                         }`}
                       >
                         {formatSignedPct(pool.priceChange24h)}

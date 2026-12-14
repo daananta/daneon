@@ -1,5 +1,11 @@
 "use client";
 
+import { effectiveFeeBps } from "@/lib/market-risk/pool-fees";
+import { readExitQuote } from "@/lib/round-trip-quotes";
+import { uiAmountToRawString } from "@/lib/swap-utils";
+import { ENTRY_QUOTE_MAX_AGE_MS, isLiveTicketQuote, quoteIsCurrent } from "@/lib/ticket-quote";
+import { feePercent } from "@/lib/market-risk/pool-fees";
+
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -39,7 +45,8 @@ import type {
   SolanaMintOnChainIntel,
   UnifiedSolanaRiskSummary,
 } from "@/lib/solana-onchain";
-import type { OhlcvCandle, SolanaPool, TokenSafetyIntel } from "@/lib/types";
+import { currentBasketHistory, loadBasketHistory } from "@/lib/quant-history";
+import type { SolanaPool, TokenSafetyIntel } from "@/lib/types";
 import {
   NODE_KIND_META,
   createDefaultCustomCalcConfig,
@@ -146,32 +153,6 @@ function formatSliderUnit(
   return `${value.toLocaleString("en-US")}x`;
 }
 
-function buildDeterministicCandles(
-  pool: SolanaPool,
-  horizonDays: number
-): OhlcvCandle[] {
-  const days = Math.min(Math.max(Math.round(horizonDays), 7), 90);
-  const spot = pool.priceUsd > 0 ? pool.priceUsd : 1;
-  const clamped24h = Math.min(Math.max(pool.priceChange24h, -25), 35);
-  const impliedStart = spot / Math.max(1 + (clamped24h / 100) * 1.4, 0.35);
-  const candles: OhlcvCandle[] = [];
-
-  for (let i = 0; i < days; i += 1) {
-    const frac = days > 1 ? i / (days - 1) : 1;
-    const close = impliedStart + (spot - impliedStart) * frac;
-    candles.push({
-      timestamp: i * 86_400_000,
-      dateLabel: `D${i + 1}`,
-      open: close,
-      high: close * 1.01,
-      low: close * 0.99,
-      close,
-      volume: pool.volume24hUsd,
-    });
-  }
-  return candles;
-}
-
 function QuantKindIcon({
   kind,
   className,
@@ -236,6 +217,16 @@ export function QuantPanel({
     return pool;
   }, [pool, liveTick.priceUsd]);
 
+  // The allocation sliders can reuse the same series until a new UTC day closes.
+  const needGold = node.kind === "rwa-basket" && node.params.goldWeightPct > 0;
+  const basketQuery = useQuery({
+    queryKey: ["basket-history", pool?.address, pool?.baseMint, pool?.quoteMint, needGold],
+    enabled: node.kind === "rwa-basket" && !!pool?.address,
+    staleTime: 5 * 60_000,
+    refetchInterval: () => 86_400_000 - Date.now() % 86_400_000 + 1_000,
+    retry: false,
+    queryFn: ({ signal }) => loadBasketHistory(pool!, needGold, signal),
+  });
   const isSafetyXRay = node.kind === "safety-xray";
   const safetyMint = isSafetyXRay ? (effectivePool?.baseMint ?? "") : "";
   const safetyPoolAddr = isSafetyXRay ? (effectivePool?.address ?? "") : "";
@@ -258,29 +249,50 @@ export function QuantPanel({
     },
   });
 
+  const comparisonFee = effectivePool ? effectiveFeeBps(effectivePool) : null;
+  const buyIntent = {
+    inputMint: USDC_MINT_ADDR, outputMint: safetyMint,
+    amountRaw: uiAmountToRawString(node.params.capitalUsd, 6), slippageBps: 50,
+  };
   const safetyQuoteQuery = useQuery<JupiterLiveQuoteBundle>({
     queryKey: [
       "safety-xray-jupiter",
       safetyMint,
       node.params.capitalUsd,
       effectivePool?.reserveUsd ?? 0,
-      effectivePool?.feeTierBps ?? 25,
+      comparisonFee,
     ],
-    enabled: Boolean(isSafetyXRay && safetyMint && safetyMint !== USDC_MINT_ADDR),
-    staleTime: 30_000,
+    enabled: Boolean(isSafetyXRay && safetyMint && safetyMint !== USDC_MINT_ADDR && buyIntent.amountRaw !== "0"),
+    staleTime: query => Math.max(0, (Date.parse(query.state.data?.fetchedAt ?? "") || 0)
+      + ENTRY_QUOTE_MAX_AGE_MS - query.state.dataUpdatedAt),
     retry: 1,
     queryFn: async ({ signal }) => {
       const qs = new URLSearchParams({
-        outputMint: safetyMint,
-        amountUsd: String(Math.max(100, node.params.capitalUsd)),
-        poolReserveUsd: String(Math.max(0, Math.round(effectivePool?.reserveUsd ?? 500_000))),
-        feeBps: String(effectivePool?.feeTierBps ?? 25),
+        ...buyIntent, inputDecimals: "6", slippageBps: String(buyIntent.slippageBps),
+        poolReserveUsd: String(effectivePool?.reserveUsd ?? 0),
       });
+      if (comparisonFee !== null) qs.set("feeBps", String(comparisonFee));
       const res = await fetch(`/api/jupiter-quote?${qs.toString()}`, { signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as JupiterLiveQuoteBundle;
     },
   });
+
+  const entry = safetyQuoteQuery.data?.quote;
+  const buy = entry && !safetyQuoteQuery.isStale && !safetyQuoteQuery.isError &&
+    quoteIsCurrent(entry.observedAt, safetyQuoteQuery.dataUpdatedAt) && entry.inputDecimals === 6 &&
+    entry.observedAt === Date.parse(safetyQuoteQuery.data?.fetchedAt ?? "") &&
+    isLiveTicketQuote(entry, buyIntent) ? entry : null;
+  const exitQuery = useQuery<Awaited<ReturnType<typeof readExitQuote>>>({
+    queryKey: ["safety-xray-exit", safetyMint, buy?.inAmount, buy?.outAmount, buy?.outputDecimals,
+      buy?.contextSlot, safetyQuoteQuery.data?.fetchedAt],
+    enabled: Boolean(isSafetyXRay && buy),
+    retry: false,
+    staleTime: query => Math.max(0, (query.state.data?.observedAt ?? 0)
+      + ENTRY_QUOTE_MAX_AGE_MS - query.state.dataUpdatedAt),
+    queryFn: ({ signal }) => buy ? readExitQuote(buy, buyIntent, 6, signal) : Promise.resolve(null),
+  });
+  const exit = buy && !exitQuery.isStale && !exitQuery.isError ? exitQuery.data : null;
 
   const kindLabel =
     NODE_KIND_LABELS_I18N[node.kind]?.[locale] ?? node.title;
@@ -381,9 +393,9 @@ export function QuantPanel({
 
     switch (node.kind) {
       case "safety-xray": {
-        const total = effectivePool.buys24h + effectivePool.sells24h;
-        const buyShare =
-          total > 0 ? Math.round((effectivePool.buys24h / total) * 100) : 50;
+        const { buys24h, sells24h } = effectivePool;
+        const total = buys24h == null || sells24h == null ? null : buys24h + sells24h;
+        const buyShare = buys24h != null && total != null && total > 0 ? Math.round((buys24h / total) * 100) : null;
         const exec = computeExecutionQuality(effectivePool, params.capitalUsd);
         const liqTone: QuantKpiTone =
           effectivePool.reserveUsd >= 100_000
@@ -391,7 +403,7 @@ export function QuantPanel({
             : effectivePool.reserveUsd >= 10_000
               ? "warning"
               : "negative";
-        const rawHealth: string = effectivePool.healthLabel;
+        const rawHealth: string = effectivePool.healthLabel ?? t("Chưa đủ dữ liệu", "Insufficient data");
         const localizedHealthLabel =
           rawHealth === "Strong"
             ? t("Mạnh", "Strong")
@@ -411,25 +423,26 @@ export function QuantPanel({
             },
             {
               label: t("Lực mua 24h", "24h Buy Flow"),
-              value: `${buyShare}%`,
-              tone: (buyShare >= 50 ? "positive" : "negative") as QuantKpiTone,
+              value: buyShare == null ? total === 0 ? t("Không giao dịch", "No trades") : "—" : `${buyShare}%`,
+              tone: (buyShare == null || buyShare === 50 ? "neutral" : buyShare > 50 ? "positive" : "negative") as QuantKpiTone,
             },
             {
-              label: t("Lệnh an toàn 1%", "1% Safe Order"),
-              value: formatUsdCompact(exec.maxSafeOrder1PctUsd),
+              label: t("Mức 1% gồm phí", "1% incl. fee"),
+              value: exec.maxSafeOrder1PctUsd == null ? "—" :
+                "$" + exec.maxSafeOrder1PctUsd.toLocaleString("en-US", { maximumFractionDigits: 2 }),
               tone: "info" as QuantKpiTone,
             },
             {
-              label: t("Trượt giá ước tính", "Est. Impact"),
-              value: `${exec.estimatedSlippagePct.toFixed(2)}%`,
-              tone: (exec.estimatedSlippagePct < 1
+              label: t("Tác động + phí", "Impact + fee"),
+              value: exec.estimatedSlippagePct == null ? "—" : `${exec.estimatedSlippagePct.toFixed(2)}%`,
+              tone: (exec.estimatedSlippagePct == null ? "neutral" : exec.estimatedSlippagePct < 1
                 ? "positive"
                 : exec.estimatedSlippagePct < 2.5
                   ? "warning"
                   : "negative") as QuantKpiTone,
             },
           ],
-          detail: `${localizedHealthLabel} · ${effectivePool.dexName} · ${t("Phí pool", "Pool fee")} ${(effectivePool.feeTierBps / 100).toFixed(2)}%`,
+          detail: `${localizedHealthLabel} · ${effectivePool.dexName} · ${t("Phí pool", "Pool fee")} ${feePercent(comparisonFee)} · ${t("Mô hình độ sâu 42% TVL", "Modeled depth 42% of TVL")}`,
           buySharePct: buyShare,
         };
       }
@@ -437,7 +450,7 @@ export function QuantPanel({
       case "jupiter-routing": {
         const exec = computeExecutionQuality(effectivePool, params.capitalUsd);
         const slipTone: QuantKpiTone =
-          exec.estimatedSlippagePct < 0.85
+          exec.estimatedSlippagePct == null ? "neutral" : exec.estimatedSlippagePct < 0.85
             ? "positive"
             : exec.estimatedSlippagePct < 2.5
               ? "warning"
@@ -445,19 +458,20 @@ export function QuantPanel({
         return {
           kpis: [
             {
-              label: t("Trượt giá dự kiến", "Est. Impact"),
-              value: `${exec.estimatedSlippagePct.toFixed(2)}%`,
+              label: t("Tác động + phí", "Impact + fee"),
+              value: exec.estimatedSlippagePct == null ? "—" : `${exec.estimatedSlippagePct.toFixed(2)}%`,
               tone: slipTone,
             },
             {
-              label: t("Trần lệnh 1%", "1% Safe Cap"),
-              value: formatUsdCompact(exec.maxSafeOrder1PctUsd),
+              label: t("Mức 1% gồm phí", "1% incl. fee"),
+              value: exec.maxSafeOrder1PctUsd == null ? "—" :
+                "$" + exec.maxSafeOrder1PctUsd.toLocaleString("en-US", { maximumFractionDigits: 2 }),
               tone: "info" as QuantKpiTone,
             },
             {
-              label: t("Khuyến nghị chia lệnh", "Rec. Splits"),
-              value: `${exec.recommendedSplits}×`,
-              tone: (exec.recommendedSplits === 1
+              label: t("Số phần mô phỏng", "Modeled parts"),
+              value: exec.recommendedSplits == null ? "—" : `${exec.recommendedSplits}×`,
+              tone: (exec.recommendedSplits == null ? "neutral" : exec.recommendedSplits === 1
                 ? "positive"
                 : "warning") as QuantKpiTone,
             },
@@ -467,34 +481,44 @@ export function QuantPanel({
               tone: "neutral" as QuantKpiTone,
             },
           ],
-          detail: `${t("Cỡ lệnh chia mỗi lần", "Per-split order")}: ${formatUsdCompact(params.capitalUsd / Math.max(1, exec.recommendedSplits))} · TVL ${formatUsdCompact(effectivePool.reserveUsd)}`,
+          detail: t("Giả định độ sâu phục hồi về 42% TVL giữa các lệnh. Giá khớp có thể khác.",
+            "Assumes depth returns to 42% of TVL between trades. Fills may differ."),
         };
       }
 
       case "clmm-monte-carlo": {
-        const lp = computeLpSimulation({
-          pool: effectivePool,
-          candles: [],
-          capitalUsd: params.capitalUsd,
-          rangeMinPct: params.rangeMinPct,
-          rangeMaxPct: params.rangeMaxPct,
-        });
+        if (!(effectivePool.priceUsd > 0) || !(params.capitalUsd > 0) ||
+            !(params.rangeMinPct > -100 && params.rangeMaxPct > params.rangeMinPct)) {
+          return { kpis: [], detail: t("Giá, vốn hoặc biên LP không hợp lệ.", "Invalid spot, capital or LP range.") };
+        }
+        let lp;
+        try {
+          lp = computeLpSimulation({
+            pool: effectivePool,
+            candles: [],
+            capitalUsd: params.capitalUsd,
+            rangeMinPct: params.rangeMinPct,
+            rangeMaxPct: params.rangeMaxPct,
+          });
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          return { kpis: [], detail: t("Không thể định giá chính xác ở thang giá này.",
+            "Price or value exceeds numerical precision.") };
+        }
         return {
           kpis: [
             {
               label: t("Phí APR ước tính", "Est. Fee APR"),
-              value: `${lp.estFeeApr.toFixed(1)}%`,
-              tone: "positive" as QuantKpiTone,
+              value: lp.estFeeApr == null ? "—" : `${lp.estFeeApr.toFixed(1)}%`,
+              tone: (lp.estFeeApr ? "positive" : "neutral") as QuantKpiTone,
             },
             {
-              label: t("Lãi ròng 30N", "30d Net PnL"),
-              value: formatSignedUsd(lp.net30dExpectedUsd),
-              tone: (lp.net30dExpectedUsd >= 0
-                ? "positive"
-                : "negative") as QuantKpiTone,
+              label: t("Phí 30N trong khung", "30d in-range fees"),
+              value: lp.estFees30dUsd == null ? "—" : formatUsdCompact(lp.estFees30dUsd),
+              tone: "neutral" as QuantKpiTone,
             },
             {
-              label: t("Hiệu suất vốn", "Capital Eff."),
+              label: t("Hiệu suất mô hình", "Modeled Efficiency"),
               value: `${lp.capitalEfficiency.toFixed(1)}×`,
               tone: "info" as QuantKpiTone,
             },
@@ -504,7 +528,12 @@ export function QuantPanel({
               tone: "neutral" as QuantKpiTone,
             },
           ],
-          detail: `${t("Phí 30N", "30d Fees")}: +${formatUsdCompact(lp.estFees30dUsd)} · ${t("IL biên dưới", "IL at min")}: ${formatSignedPct(lp.ilAtMinPct)}`,
+          detail: `${t("IL biên dưới", "IL at min")} ${formatSignedPct(lp.ilAtMinPct)} · ${t("IL biên trên", "IL at max")} ${formatSignedPct(lp.ilAtMaxPct)}`,
+          syntheticNotice: lp.estFeeApr == null
+            ? t("Thiếu phí hoặc khối lượng. Chỉ tính IL theo mô hình V3. Chưa dùng lịch sử.",
+                "Fee or volume unavailable. V3 impermanent loss scenario only. No historical data used.")
+            : t("Giả định thanh khoản luôn trong khung và khối lượng 24h lặp lại. Phí chưa trừ IL. Chưa dùng lịch sử.",
+                "Assumes the position stays in range and 24h volume repeats. Fees exclude IL. No historical data used."),
         };
       }
 
@@ -515,16 +544,22 @@ export function QuantPanel({
           Math.max(0, params.usdcWeightPct)
         );
         const activeWeight = Math.max(0, 100 - effGoldWeight - effUsdcWeight);
-        const candles = buildDeterministicCandles(
-          effectivePool,
-          params.horizonDays
-        );
+        const history = currentBasketHistory(basketQuery.data, effectivePool, needGold);
+        if (!history || basketQuery.isError) return { kpis: [], detail: basketQuery.isPending
+          ? t("Đang đối chiếu giá đóng cửa UTC…", "Matching UTC closing prices…")
+          : t("Thiếu chuỗi giá đóng cửa liên tiếp cho các tài sản trong rổ.",
+            "No continuous series of closed daily prices for the requested assets.") };
+        const count = Math.min(Math.round(params.horizonDays) + 1, history.candles.length,
+          needGold ? history.goldCandles.length : Infinity);
+        const candles = history.candles.slice(-count);
+        const isUsdc = effectivePool.baseMint === USDC_MINT_ADDR;
         const basket = computeBasketBacktest({
-          candles,
-          activeWeightPct: activeWeight,
-          goldWeightPct: effGoldWeight,
-          usdcWeightPct: effUsdcWeight,
+          candles, goldCandles: history.goldCandles.slice(-count),
+          activeWeightPct: activeWeight + (isUsdc ? effUsdcWeight : 0),
+          goldWeightPct: effGoldWeight, usdcWeightPct: isUsdc ? 0 : effUsdcWeight,
         });
+        if (!basket.available) return { kpis: [], detail: t("Không đủ ngày trùng nhau.", "Insufficient overlapping days.") };
+        const sources = Array.from(new Set([history.markets.primary.source, history.markets.gold?.source].filter(Boolean))).join(" + ");
         return {
           kpis: [
             {
@@ -552,11 +587,10 @@ export function QuantPanel({
               tone: "neutral" as QuantKpiTone,
             },
           ],
-          detail: `${t("Kỳ hạn mô phỏng", "Horizon")}: ${params.horizonDays}d · ${effectivePool.baseSymbol} ${activeWeight}% + PAXG ${effGoldWeight}% + USDC ${effUsdcWeight}%`,
-          syntheticNotice: t(
-            "Mô phỏng rổ RWA sử dụng chuỗi giá nội suy tổng hợp từ biến động 24h (không phải dữ liệu OHLCV lịch sử đầy đủ).",
-            "RWA basket backtest uses synthetic price interpolation from 24h change (not full historical OHLCV candles)."
-          ),
+          detail: `${count - 1}d · ${candles[0].dateLabel} → ${candles[count - 1].dateLabel} UTC · ${sources}`,
+          syntheticNotice: t("Tái cân bằng hằng ngày, chưa trừ chi phí. Alpha là chênh lệch lợi suất so với tài sản chính.",
+            "Daily rebalancing before costs. Alpha is the return difference versus the primary asset.") +
+            (!isUsdc && effUsdcWeight ? t(" Giả định 1 USDC = 1 USD.", " Assumes 1 USDC = 1 USD.") : ""),
         };
       }
 
@@ -609,7 +643,7 @@ export function QuantPanel({
       default:
         return null;
     }
-  }, [node, effectivePool, isVi, t]);
+  }, [node, effectivePool, comparisonFee, isVi, t, needGold, basketQuery.data, basketQuery.isError, basketQuery.isPending]);
 
   return (
     <div
@@ -717,12 +751,6 @@ export function QuantPanel({
             const intel = safetyIntelQuery.data;
             const onChain = intel?.onChain;
             const cg = intel?.coingecko;
-            const jupQuote = safetyQuoteQuery.data?.quote;
-            const fallbackExec = computeExecutionQuality(
-              effectivePool,
-              node.params.capitalUsd
-            );
-
             const mintActive = onChain?.ok
               ? Boolean(onChain.mintAuthority)
               : parseAuthorityFlag(cg?.mintAuthority);
@@ -761,13 +789,6 @@ export function QuantPanel({
                     Number.isFinite(cg.top10HolderPct)
                   ? cg.top10HolderPct
                   : null;
-
-            const jupImpactPct =
-              typeof jupQuote?.jupiterPriceImpactPct === "number" &&
-              Number.isFinite(jupQuote.jupiterPriceImpactPct)
-                ? jupQuote.jupiterPriceImpactPct
-                : fallbackExec.estimatedSlippagePct;
-            const isLiveJupiterQuote = jupQuote?.source === "jupiter-live";
 
             const verdict = intel?.verdict ?? null;
             const verdictClass =
@@ -980,48 +1001,20 @@ export function QuantPanel({
                     )}
                   </div>
 
-                  {/* 5. Jupiter Exit Slippage Check */}
                   <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 @md:col-span-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className="text-zinc-400">
-                        {t(
-                          `Trượt giá thoát Jupiter (${formatUsdCompact(node.params.capitalUsd)})`,
-                          `Jupiter Slippage Check (${formatUsdCompact(node.params.capitalUsd)})`
-                        )}
-                      </span>
-                      <div className="flex items-center gap-2 font-mono tabular-nums">
-                        <span
-                          className={`font-semibold ${
-                            jupImpactPct < 1
-                              ? "text-up"
-                              : jupImpactPct < 2.5
-                                ? "text-amber-300"
-                                : "text-down"
-                          }`}
-                        >
-                          {jupImpactPct.toFixed(2)}%
-                        </span>
-                        <span className="rounded-[3px] border border-border bg-surface-2 px-1.5 py-0.5 text-[9.5px] text-zinc-400">
-                          {isLiveJupiterQuote
-                            ? "Jupiter v1"
-                            : safetyQuoteQuery.isLoading
-                              ? t("Đang báo giá...", "Quoting...")
-                              : t("Ước tính AMM", "AMM est.")}
-                        </span>
-                      </div>
+                    <div className="flex justify-between gap-2 text-[11px]">
+                      <span>{t("Tác động giá mua", "Buy price impact")} · {node.params.capitalUsd.toLocaleString("en-US", { maximumFractionDigits: 6 })} USDC</span>
+                      <span className="font-mono">{buy ? `${buy.priceImpactPct.toFixed(2)}%` : "—"}</span>
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-500">
-                      <span className="truncate">
-                        {jupQuote?.dexLabels && jupQuote.dexLabels.length > 0
-                          ? `${t("Tuyến", "Route")}: ${jupQuote.dexLabels.slice(0, 3).join(" → ")}`
-                          : `${effectivePool.dexName} · ${t("Lệnh an toàn 1%", "1% safe size")}: ${formatUsdCompact(fallbackExec.maxSafeOrder1PctUsd)}`}
-                      </span>
-                      {jupQuote && jupQuote.slippageSavingsPct > 0.02 && (
-                        <span className="shrink-0 font-mono text-up">
-                          {t("Tiết kiệm", "Saves")} {jupQuote.slippageSavingsPct.toFixed(2)}% {t("vs 1 pool", "vs single pool")}
-                        </span>
-                      )}
+                    <div className="flex justify-between gap-2 text-[11px]">
+                      <span>{t("Tác động giá bán lại", "Sell-back price impact")} · {safetySymbol} → USDC</span>
+                      <span className="font-mono">{exit ? `${exit.exitImpactPct.toFixed(2)}%` : "—"}</span>
                     </div>
+                    <p className="mt-1 text-[10px] text-zinc-400">
+                      {exit ? t("Jupiter · bán lại đúng lượng dự kiến nhận khi mua.", "Jupiter · selling the exact expected buy output.")
+                        : safetyQuoteQuery.isFetching || exitQuery.isFetching ? t("Đang lấy báo giá…", "Quoting…")
+                        : t("Chưa xác minh được đường bán lại.", "Exit route unconfirmed.")}
+                    </p>
                   </div>
                 </div>
 

@@ -1,0 +1,378 @@
+{
+  "asOf": "2026-12-12T11:51:33.783Z",
+  "selected": {
+    "pool": {
+      "address": "A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq",
+      "base": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+      "quote": "So11111111111111111111111111111111111111112",
+      "source": "coingecko-pro",
+      "observedAt": 1797076281359,
+      "dex": "pumpswap",
+      "reserve": 354828.1524,
+      "activity": {
+        "hourly": 30510.1207090542,
+        "baseline": 67427.89902451076,
+        "changePct": -54.75148840398624,
+        "buys": 159,
+        "sells": 147,
+        "sellPct": 48.03921568627451
+      },
+      "liquidity": {
+        "hour": {
+          "added": 0,
+          "removed": 0,
+          "net": 0,
+          "largest": null,
+          "outflowPct": 0
+        },
+        "day": {
+          "added": 0,
+          "removed": 0,
+          "net": 0,
+          "largest": null,
+          "outflowPct": 0
+        },
+        "observedAt": 1797076290132
+      }
+    },
+    "holders": {
+      "top10": 16.761,
+      "updatedAt": 1797076282000,
+      "source": "coingecko-pro",
+      "observedAt": 1797076286536
+    },
+    "tape": {
+      "source": "coingecko-pro",
+      "observedAt": 1797076287562,
+      "first": 1797073103000,
+      "last": 1797076274000,
+      "count": 300,
+      "flagged": 3,
+      "sellPct": 45.6717094222406,
+      "makerPct": 7.383555601742818,
+      "largestPct": 0.47943667500662823
+    }
+  },
+  "routes": [
+    {
+      "address": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+      "base": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+      "quote": "So11111111111111111111111111111111111111112",
+      "source": "coingecko-pro",
+      "observedAt": 1797076293780,
+      "dex": "meteora",
+      "reserve": 64061.2333,
+      "activity": {
+        "hourly": 15386.0780282396,
+        "baseline": 25769.59820641848,
+        "changePct": -40.293682870044265,
+        "buys": 170,
+        "sells": 254,
+        "sellPct": 59.905660377358494
+      },
+      "liquidity": null
+    },
+    {
+      "address": "BAhUDZLgFnHA3Rrc5tjBfsqPdKNSnG85PJ9oQqWhoLBP",
+      "base": "So11111111111111111111111111111111111111112",
+      "quote": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "source": "coingecko-pro",
+      "observedAt": 1797076293780,
+      "dex": "meteora-dlmm-pro",
+      "reserve": 1321.6775,
+      "activity": {
+        "hourly": 15376.3948790367,
+        "baseline": 13297.3262589422,
+        "changePct": 15.635238089284043,
+        "buys": 244,
+        "sells": 113,
+        "sellPct": 31.652661064425768
+      },
+      "liquidity": null
+    }
+  ],
+  "history": {
+    "hour": {
+      "through": 1797073200000,
+      "count": 168,
+      "observed": 164,
+      "worst": -24.41982082223054,
+      "p05": -8.927449695259348,
+      "source": "coingecko-pro",
+      "observedAt": 1797076305185
+    },
+    "day": {
+      "through": 1797033600000,
+      "count": 30,
+      "observed": 30,
+      "worst": -26.304721593883606,
+      "p05": -17.571143304041247,
+      "source": "coingecko-pro",
+      "observedAt": 1797076305121
+    },
+    "trend": {
+      "start": {
+        "at": 1796471920586,
+        "count": 23610
+      },
+      "end": {
+        "at": 1797075710271,
+        "count": 32038
+      },
+      "observedAt": 1797076305127
+    },
+    "top": {
+      "pct": 6.6765,
+      "updatedAt": 1797076282330
+    }
+  },
+  "orders": [
+    {
+      "entry": {
+        "fetchedAt": "2026-12-12T11:51:33.243Z",
+        "source": "jupiter-live",
+        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "inAmount": "50000000",
+        "outAmount": "18862954127",
+        "otherAmountThreshold": "18768639357",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.2624,
+        "contextSlot": 480594996,
+        "routePlan": [
+          {
+            "dexLabel": "Meteora DLMM Pro",
+            "ammKey": "BAhUDZLgFnHA3Rrc5tjBfsqPdKNSnG85PJ9oQqWhoLBP",
+            "percent": 100,
+            "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "Meteora DLMM",
+            "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump"
+          }
+        ]
+      },
+      "exit": {
+        "fetchedAt": "2026-12-12T11:51:33.321Z",
+        "source": "jupiter-live",
+        "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "inAmount": "18862954127",
+        "outAmount": "49893060",
+        "otherAmountThreshold": "49643595",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0,
+        "contextSlot": 480594996,
+        "routePlan": [
+          {
+            "dexLabel": "Pump.fun Amm",
+            "ammKey": "A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq",
+            "percent": 100,
+            "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+          }
+        ]
+      }
+    },
+    {
+      "entry": {
+        "fetchedAt": "2026-12-12T11:51:33.244Z",
+        "source": "jupiter-live",
+        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "inAmount": "100000000",
+        "outAmount": "37690889980",
+        "otherAmountThreshold": "37502435531",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.355,
+        "contextSlot": 480594996,
+        "routePlan": [
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo",
+            "percent": 100,
+            "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "Meteora DLMM",
+            "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump"
+          }
+        ]
+      },
+      "exit": {
+        "fetchedAt": "2026-12-12T11:51:33.352Z",
+        "source": "jupiter-live",
+        "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "inAmount": "37690889980",
+        "outAmount": "99665415",
+        "otherAmountThreshold": "99167088",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0,
+        "contextSlot": 480594996,
+        "routePlan": [
+          {
+            "dexLabel": "Pump.fun Amm",
+            "ammKey": "A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq",
+            "percent": 100,
+            "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+          }
+        ]
+      }
+    },
+    {
+      "entry": {
+        "fetchedAt": "2026-12-12T11:51:33.246Z",
+        "source": "jupiter-live",
+        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "inAmount": "200000000",
+        "outAmount": "75226830981",
+        "otherAmountThreshold": "74850696827",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.5598,
+        "contextSlot": 480594980,
+        "routePlan": [
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo",
+            "percent": 100,
+            "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "Meteora DLMM",
+            "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump"
+          }
+        ]
+      },
+      "exit": {
+        "fetchedAt": "2026-12-12T11:51:33.250Z",
+        "source": "jupiter-live",
+        "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "inAmount": "75226830981",
+        "outAmount": "198808752",
+        "otherAmountThreshold": "197814709",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.036,
+        "contextSlot": 480594982,
+        "routePlan": [
+          {
+            "dexLabel": "Pump.fun Amm",
+            "ammKey": "A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq",
+            "percent": 100,
+            "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+          }
+        ]
+      }
+    }
+  ],
+  "refreshed": {
+    "entry": {
+      "fetchedAt": "2026-12-12T11:51:55.726Z",
+      "source": "jupiter-live",
+      "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+      "inAmount": "50000000",
+      "outAmount": "18682060134",
+      "otherAmountThreshold": "18588649834",
+      "outputDecimals": 6,
+      "slippageBps": 50,
+      "priceImpactPct": 0,
+      "contextSlot": 480595101,
+      "routePlan": [
+        {
+          "dexLabel": "BisonFi",
+          "ammKey": "2vPjbPRnz7V1SLGr56CmLLc7JspzfSfccWp3Th5KbrMJ",
+          "percent": 100,
+          "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "outputMint": "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"
+        },
+        {
+          "dexLabel": "Meteora DLMM",
+          "ammKey": "AhSTBCBQZhW4DeGXwCnc4c21jV6asLdkogDGtdQnti5r",
+          "percent": 100,
+          "inputMint": "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
+          "outputMint": "So11111111111111111111111111111111111111112"
+        },
+        {
+          "dexLabel": "Meteora DLMM",
+          "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+          "percent": 100,
+          "inputMint": "So11111111111111111111111111111111111111112",
+          "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump"
+        }
+      ]
+    },
+    "exit": {
+      "fetchedAt": "2026-12-12T11:51:55.800Z",
+      "source": "jupiter-live",
+      "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+      "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "inAmount": "18682060134",
+      "outAmount": "49669849",
+      "otherAmountThreshold": "49421500",
+      "outputDecimals": 6,
+      "slippageBps": 50,
+      "priceImpactPct": 0.1427,
+      "contextSlot": 480595101,
+      "routePlan": [
+        {
+          "dexLabel": "Meteora DLMM",
+          "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+          "percent": 100,
+          "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+          "outputMint": "So11111111111111111111111111111111111111112"
+        },
+        {
+          "dexLabel": "BisonFi",
+          "ammKey": "8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo",
+          "percent": 100,
+          "inputMint": "So11111111111111111111111111111111111111112",
+          "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        }
+      ]
+    }
+  }
+}

@@ -308,6 +308,7 @@ export function detectInstantCommandFromNaturalPrompt(prompt: string): ParsedSla
 
   // Never intercept strategy/portfolio/defensive/loss-budget/simulation/multi-clause analytical prompts
   if (
+    /\?|\b(?:why|explain|how|without|no|not|avoid|never|don't|sign|execute)\b|tại sao|không|đừng|vì sao|chỉ phân tích|ký giao dịch/i.test(trimmed) ||
     BESPOKE_AGENT_GUARD_RE.test(trimmed) ||
     STRATEGY_NUMERIC_CUE_RE.test(trimmed) ||
     (trimmed.length > 90 && /\d/.test(trimmed))

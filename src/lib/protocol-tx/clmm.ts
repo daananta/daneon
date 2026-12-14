@@ -939,10 +939,9 @@ export async function buildOrcaProtocolTx(
         poolAddress: poolAddr,
       });
 
-      // In dryRunMode cap size slightly if huge so Binance Vault dry-run doesn't exceed token balance while preserving exact CPI
-      const effectiveTokenAUi = req.dryRunMode
-        ? Math.min(Math.max(0.02, desiredTokenAUi), 50)
-        : Math.max(0.0001, desiredTokenAUi);
+      // The public simulation must exercise the requested size, including
+      // large positions and low-priced tokens. A balance error is evidence.
+      const effectiveTokenAUi = req.dryRunMode ? desiredTokenAUi : Math.max(0.0001, desiredTokenAUi);
       const inputTokenAmount = new BN(
         Math.max(1, Math.round(effectiveTokenAUi * 10 ** tokenA.decimals)).toString()
       );
@@ -1388,9 +1387,7 @@ export async function buildRaydiumProtocolTx(
         tokenAWeight,
         poolAddress: poolAddr,
       });
-      const effectiveMintAUi = req.dryRunMode
-        ? Math.min(Math.max(0.02, desiredMintAUi), 50)
-        : Math.max(0.0001, desiredMintAUi);
+      const effectiveMintAUi = req.dryRunMode ? desiredMintAUi : Math.max(0.0001, desiredMintAUi);
 
       const baseAmount = new BN(
         Math.max(1, Math.round(effectiveMintAUi * 10 ** poolInfo.mintA.decimals)).toString()
@@ -1808,9 +1805,7 @@ export async function buildMeteoraProtocolTx(
         tokenAWeight: tokenXWeight,
         poolAddress: poolAddr,
       });
-      const effectiveXUi = req.dryRunMode
-        ? Math.min(Math.max(0.02, desiredXUi), 50)
-        : Math.max(0.0001, desiredXUi);
+      const effectiveXUi = req.dryRunMode ? desiredXUi : Math.max(0.0001, desiredXUi);
       const totalXAmount = new BN(
         Math.max(1, Math.round(effectiveXUi * 10 ** tokenXDecimals)).toString()
       );
@@ -2060,66 +2055,63 @@ export async function fetchWalletClmmPositions(
       );
       checks.push({ mint: mintStr, protocol: "raydium", pda: raydiumPda });
     } catch {
-      // Ignore malformed mint
+      throw new Error("Invalid LP position mint");
     }
   }
 
   if (checks.length === 0) return [];
 
-  try {
-    const infos = await withFailoverConnection(({ connection }) =>
-      connection.getMultipleAccountsInfo(
-        checks.map((c) => c.pda),
-        "processed"
-      )
-    );
-    const positions: OnChainDefiPosition[] = [];
-    for (let i = 0; i < checks.length; i += 1) {
-      const info = infos[i];
-      if (!info) continue;
-      const check = checks[i];
-      const expectedOwner = PROTOCOL_PROGRAM_IDS[check.protocol].programId;
-      if (info.owner.toBase58() !== expectedOwner) continue;
+  const infos = await withFailoverConnection(({ connection }) =>
+    connection.getMultipleAccountsInfo(
+      checks.map((c) => c.pda),
+      "processed"
+    )
+  );
+  if (infos.length !== checks.length) throw new Error("Incomplete LP account response");
+  const positions: OnChainDefiPosition[] = [];
+  for (let i = 0; i < checks.length; i += 1) {
+    const info = infos[i];
+    if (!info) continue;
+    const check = checks[i];
+    const expectedOwner = PROTOCOL_PROGRAM_IDS[check.protocol].programId;
+    if (info.owner.toBase58() !== expectedOwner) continue;
 
-      let poolAddr: string | undefined;
-      let metaText = "Active LP NFT";
-      if (check.protocol === "orca" && info.data.length >= 96) {
-        try {
-          const parsed = orca.ParsablePosition.parse(check.pda, info);
-          if (parsed) {
-            poolAddr = parsed.whirlpool.toBase58();
-            metaText = `Ticks ${parsed.tickLowerIndex}..${parsed.tickUpperIndex}`;
-          }
-        } catch {
-          // Keep default metadata
+    let poolAddr: string | undefined;
+    let metaText = "Active LP NFT";
+    if (check.protocol === "orca" && info.data.length >= 96) {
+      try {
+        const parsed = orca.ParsablePosition.parse(check.pda, info);
+        if (parsed) {
+          poolAddr = parsed.whirlpool.toBase58();
+          metaText = `Ticks ${parsed.tickLowerIndex}..${parsed.tickUpperIndex}`;
         }
-      } else if (check.protocol === "raydium" && info.data.length >= 73) {
-        try {
-          poolAddr = new PublicKey(info.data.subarray(41, 73)).toBase58();
-        } catch {
-          // Keep default metadata
-        }
+      } catch {
+        // Keep default metadata
       }
-
-      positions.push({
-        id: `${check.protocol}-lp-${check.mint}`,
-        protocol: check.protocol,
-        protocolLabel: PROTOCOL_PROGRAM_IDS[check.protocol].label,
-        kind: "clmm-lp",
-        label: `${PROTOCOL_PROGRAM_IDS[check.protocol].label} Position`,
-        mint: check.mint,
-        positionAddress: check.pda.toBase58(),
-        poolAddress: poolAddr,
-        symbol: "LP NFT",
-        valueUsd: 0,
-        metaText,
-        solscanUrl: `https://solscan.io/account/${encodeURIComponent(
-          check.pda.toBase58()
-        )}`,
-      });
+    } else if (check.protocol === "raydium" && info.data.length >= 73) {
+      try {
+        poolAddr = new PublicKey(info.data.subarray(41, 73)).toBase58();
+      } catch {
+        // Keep default metadata
+      }
     }
-    return positions;
-  } catch {
-    return [];
+
+    positions.push({
+      id: `${check.protocol}-lp-${check.mint}`,
+      protocol: check.protocol,
+      protocolLabel: PROTOCOL_PROGRAM_IDS[check.protocol].label,
+      kind: "clmm-lp",
+      label: `${PROTOCOL_PROGRAM_IDS[check.protocol].label} Position`,
+      mint: check.mint,
+      positionAddress: check.pda.toBase58(),
+      poolAddress: poolAddr,
+      symbol: "LP NFT",
+      valueUsd: 0,
+      metaText,
+      solscanUrl: `https://solscan.io/account/${encodeURIComponent(
+        check.pda.toBase58()
+      )}`,
+    });
   }
+  return positions;
 }

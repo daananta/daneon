@@ -28,6 +28,7 @@ import {
 } from "@/whiteboard/types";
 
 const MOCK_SOL_POOL: SolanaPool = {
+  observation: { source: "coingecko-pro", observedAt: Date.now() },
   address: "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
   name: "SOL / USDC",
   baseSymbol: "SOL",
@@ -35,6 +36,10 @@ const MOCK_SOL_POOL: SolanaPool = {
   baseMint: "So11111111111111111111111111111111111111112",
   quoteMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
   dexId: "orca",
+  clmmObservation: { source: "solana-rpc", venue: "orca", slot: 1, observedAt: Date.now(),
+    address: "5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6",
+    baseMint: "So11111111111111111111111111111111111111112",
+    quoteMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" },
   dexName: "Orca",
   feeTierBps: 20,
   priceUsd: 80,

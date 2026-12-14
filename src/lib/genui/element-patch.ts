@@ -1,7 +1,10 @@
+import { compileStrategyIR } from "@/lib/strategy-ir/compiler";
+import { preservePresentation, reconstructEvidenceFromSpec } from "@/lib/strategy-ir/recompile";
+import { validateStrategyIR } from "@/lib/strategy-ir/validator";
 import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
-  parseAndNormalizeGenUiAppSpec,
+  GenUiAppSpecSchema,
   resolveSpecCoupledPool,
   type EvaluatedGenUiApp,
   type EvaluatedScenarioTableWidget,
@@ -243,38 +246,15 @@ export function getQuickCommentSuggestions(
 ): string[] {
   switch (target.kind) {
     case "scenario-table":
-      return isVi
-        ? ["Thêm mốc -40% và +80%", "Thêm cột quy đổi VND", "Xóa dòng +30%"]
-        : ["Add -40% and +80% rows", "Add % ROI column", "Remove +30% row"];
-    case "kpi-item":
-    case "kpi-grid":
-      return isVi
-        ? ["Thêm thẻ ROI quy năm (%)", "Thêm thẻ quy đổi sang VND", "Đổi tên nhãn ngắn gọn hơn"]
-        : ["Add annualized ROI (%) card", "Add breakeven price card", "Shorten label"];
+      return isVi ? ["Thêm mốc -40% và +80%", "Xóa dòng +30%"] : ["Add -40% and +80% rows", "Remove +30% row"];
     case "chart":
-      return isVi
-        ? ["Mở rộng trục X đến ±60%", "Thêm đường cắt lỗ -15%", "Thêm đường so sánh HODL"]
-        : ["Expand X axis to ±60%", "Add -15% stop-loss line", "Add HODL comparison curve"];
+      return isVi ? ["Mở rộng trục X đến ±60%"] : ["Expand X axis to ±60%"];
     case "input":
-      return isVi
-        ? ["Tăng giới hạn tối đa gấp đôi", "Đổi bước nhảy thành 1", "Đổi giá trị mặc định"]
-        : ["Double max limit", "Set step to 1", "Change default value"];
-    case "historical-backtest":
-      return isVi
-        ? ["Thêm cột so sánh hiệu quả theo tháng", "Thêm thẻ phí trung bình mỗi ngày"]
-        : ["Add monthly return breakdown", "Add daily average fee KPI"];
-    case "breakdown":
-      return isVi
-        ? ["Tách riêng phần phí dự kiến", "Hiển thị thêm tỷ trọng % chi tiết"]
-        : ["Split out expected fees separately", "Clarify allocation labels"];
+      return isVi ? ["Đổi bước nhảy thành 1", "Rút gọn nhãn"] : ["Set step to 1", "Shorten label"];
     case "execution-step":
-      return isVi
-        ? ["Đổi sàn DEX sang Raydium", "Thêm ghi chú trượt giá & phí mạng"]
-        : ["Switch DEX to Raydium", "Add slippage & gas note"];
+      return [];
     default:
-      return isVi
-        ? ["Bổ sung thêm dữ liệu chi tiết", "Viết lại nhãn dễ hiểu hơn"]
-        : ["Add more detail here", "Make this label clearer"];
+      return [];
   }
 }
 
@@ -282,6 +262,8 @@ const COMPLEX_EDIT_RE =
   /(?:thêm\s*cột|cột\s*mới|add\s+(?:a\s+)?column|new\s+column|\bvnd\b|quy\s*đổi|công\s*thức|formula|đường\s*(?:cắt\s*lỗ|chốt\s*lời|so\s*sánh|hodl)|stop[\s-]*loss|take[\s-]*profit|add\s+(?:a\s+)?(?:curve|line|series|card|kpi|slider|alert)|thêm\s*(?:thẻ|đường|biểu\s*đồ|thanh\s*trượt|cảnh\s*báo|bước|chỉ\s*số|tỷ\s*lệ)|so\s*sánh\s*với|compare\s+with|tách\s*riêng|giải\s*thích|explain|roi|sharpe|breakeven|hòa\s*vốn)/i;
 
 function extractRenameTarget(comment: string): string | null {
+  comment = comment.trim().replace(/^rename (?:the )?(?:capital |principal )?(?:slider|input) (?:to|as) /i, "Rename to ")
+    .replace(/^đổi (?:tên|nhãn) (?:thanh trượt|slider)(?: vốn)? (?:thành|sang|là) /i, "Đổi tên thành ");
   const quoted = comment.match(
     /(?:đổi\s*(?:tên|nhãn|tiêu\s*đề)\s*(?:thành|sang|là|:)?|rename\s*(?:label|title)?\s*(?:to|as|:)?)\s*["“”'`]([^"“”'`]{1,64})["“”'`]/i
   );
@@ -496,10 +478,26 @@ function finalizeLocalPatch(
       }),
   values?: Record<string, number>
 ): LocalGenUiPatchResult {
-  const { strategySource: _droppedSource, ...patchedWithoutIrSource } = candidateSpec;
-  void _droppedSource;
-  const normalized = parseAndNormalizeGenUiAppSpec(patchedWithoutIrSource);
-  if (!normalized) return { applied: false };
+  // Re-normalizing an entire compiled spec for a label edit can change other
+  // slider limits. Validate the exact candidate and keep the original structure.
+  const normalized = candidateSpec;
+  const source = normalized.strategySource;
+  if (source) {
+    const changedInputs = normalized.inputs.filter((i, n) => i.label !== originalSpec.inputs[n]?.label);
+    const changedRows = normalized.widgets.filter((w, n) => {
+      const before = originalSpec.widgets[n];
+      return w.type === "scenario-table" && before?.type === w.type &&
+        JSON.stringify(w.rowValues) !== JSON.stringify(before.rowValues);
+    });
+    for (const input of changedInputs) source.inputLabels = { ...source.inputLabels, [input.key]: input.label };
+    for (const w of changedRows) {
+      if (w.type === "scenario-table") source.scenarioRows = { ...source.scenarioRows, [w.rowVar]: w.rowValues };
+    }
+    // A legacy visual customization without a typed representation must not be
+    // silently discarded on the next locale change or strategy recompile.
+    if (!changedInputs.length && !changedRows.length) delete normalized.strategySource;
+  }
+  if (!GenUiAppSpecSchema.safeParse(normalized).success) return { applied: false };
 
   const effectivePool = resolveEffectivePoolForSpec(originalSpec, pool);
   const marketCtx = buildGenUiMarketContext(effectivePool);
@@ -511,17 +509,9 @@ function finalizeLocalPatch(
     effectivePool,
     Boolean(originalSpec.mathAudit?.repaired)
   );
-  const preservedSemantic = originalSpec.mathAudit?.semanticFidelity;
-  const nextSpec: GenUiAppSpec =
-    preservedSemantic && audited.mathAudit
-      ? {
-          ...audited,
-          mathAudit: {
-            ...audited.mathAudit,
-            semanticFidelity: preservedSemantic,
-          },
-        }
-      : audited;
+  if (!audited.mathAudit?.verified) return { applied: false };
+  const nextSpec = audited;
+  if (originalSpec.mathAudit?.softWarnings) audited.mathAudit.softWarnings = originalSpec.mathAudit.softWarnings;
 
   if (typeof summary === "function") {
     const resolved = summary(nextSpec, evaluated);
@@ -553,8 +543,8 @@ export function tryApplyLocalGenUiPatch(
   isVi: boolean,
   values?: Record<string, number>
 ): LocalGenUiPatchResult {
-  const comment = rawComment.trim();
-  if (!comment || COMPLEX_EDIT_RE.test(comment)) {
+  const comment = rawComment.trim().replace(/^(?:Chỉnh sửa|Update) \[[^\n]*?\]:\s*/i, "");
+  if (!comment || /(?:không|đừng|\bnever\b|\bdo not\b|\bdon.t\b)/i.test(comment) || COMPLEX_EDIT_RE.test(comment)) {
     return { applied: false };
   }
 
@@ -597,8 +587,8 @@ export function tryApplyLocalGenUiPatch(
       if (pcts.length > 0) {
         const existingRows = w.rowValues;
         const merged = Array.from(new Set([...existingRows, ...pcts]))
-          .sort((a, b) => a - b)
-          .slice(0, 16);
+          .sort((a, b) => a - b);
+        if (merged.length > 16 || pcts.length !== rawRowNums.length) return { applied: false };
         const addedRows = Array.from(
           new Set(
             pcts.filter(
@@ -713,6 +703,9 @@ export function tryApplyLocalGenUiPatch(
       );
     }
 
+    const capital = inp.key === "capitalUsd" || inp.key === "capitalQty";
+    if (capital && inp.max > 500_000_000 && /double|gấp|x2/i.test(comment)) return { applied: false };
+    if (!capital && /(?:gấp|double|x2|nhân|tối\s*(?:đa|thiểu)|trần|sàn|\bmax\b|\bmin\b)/i.test(comment)) return { applied: false };
     if (/(?:gấp\s*đôi|nhân\s*2|x2|\bdouble\b)/i.test(comment) && /(?:tối\s*đa|trần|\bmax\b|giới\s*hạn)/i.test(comment)) {
       const nextMax = Math.max(inp.max * 2, inp.min + Math.max(inp.step, 1));
       inp.max = nextMax;
@@ -729,6 +722,7 @@ export function tryApplyLocalGenUiPatch(
     const nums = parseNumericTokens(comment);
     if (nums.length === 1) {
       const num = nums[0];
+      if (num > 1e9 || (capital && num <= 0)) return { applied: false };
       if (/(?:tối\s*đa|trần|\bmax\b|giới\s*hạn\s*trên)/i.test(comment) && num > inp.min) {
         inp.max = num;
         if (inp.defaultValue > inp.max) inp.defaultValue = inp.max;
@@ -763,8 +757,7 @@ export function tryApplyLocalGenUiPatch(
         );
       }
       if (/(?:mặc\s*định|\bdefault\b)/i.test(comment)) {
-        if (num > inp.max) inp.max = num;
-        if (num < inp.min) inp.min = num;
+        if (num > inp.max || num < inp.min) return { applied: false };
         inp.defaultValue = num;
         return finalizeLocalPatch(
           spec,
@@ -884,95 +877,23 @@ export function tryApplyLocalGenUiPatch(
       );
     }
 
-    const dexSwitch = comment.match(
-      /(?:đổi|chuyển|\bswitch\b|\bchange\b|\buse\b).{0,32}\b(orca|raydium|meteora)\b/i
-    );
-    if (dexSwitch?.[1] && (step.action === "lp" || step.protocol === "orca" || step.protocol === "raydium" || step.protocol === "meteora")) {
-      const prevProto = step.protocol;
-      const nextProto = dexSwitch[1].toLowerCase() as "orca" | "raydium" | "meteora";
-      const displayDex =
-        nextProto === "orca" ? "Orca" : nextProto === "raydium" ? "Raydium" : "Meteora";
-      const displayVenue =
-        nextProto === "orca"
-          ? "Orca Whirlpool"
-          : nextProto === "raydium"
-            ? "Raydium CLMM"
-            : "Meteora DLMM";
-      const pairBaseUpper = step.inputSymbol.trim().toUpperCase();
-      const replaceDexText = (txt: string): string =>
-        txt
-          .replace(/\b(?:Orca\s+Whirlpool|Raydium\s+CLMM|Meteora\s+DLMM)\b/gi, displayVenue)
-          .replace(/(?<!\/)\b(Orca|Raydium|Meteora)\b(?!\/)/gi, (match) =>
-            match.toUpperCase() === pairBaseUpper && prevProto !== match.toLowerCase()
-              ? match
-              : displayDex,
-          )
-          .replace(/\bWhirlpool\b/gi, nextProto === "orca" ? "Whirlpool" : nextProto === "raydium" ? "CLMM" : "DLMM");
-      step.protocol = nextProto;
-      step.title = replaceDexText(step.title);
-      if (step.subtitle) {
-        step.subtitle = replaceDexText(step.subtitle);
-      }
-      // Keep tab badge, subtitle, notes, sliders, widgets, and paired prep-swap 100% synced with the new LP DEX
-      clone.badge = replaceDexText(clone.badge);
-      clone.subtitle = replaceDexText(clone.subtitle);
-      if (clone.notes) {
-        clone.notes = replaceDexText(clone.notes);
-      }
-      for (const inp of clone.inputs) {
-        inp.label = replaceDexText(inp.label);
-      }
-      for (const w of clone.widgets) {
-        if ("title" in w && typeof w.title === "string") {
-          w.title = replaceDexText(w.title);
-        }
-        if (w.type === "kpi-grid") {
-          for (const it of w.items) {
-            it.label = replaceDexText(it.label);
-            if (it.subtitle) it.subtitle = replaceDexText(it.subtitle);
-          }
-        } else if (w.type === "breakdown") {
-          for (const it of w.items) {
-            it.label = replaceDexText(it.label);
-          }
-        } else if (w.type === "chart") {
-          for (const s of w.series) {
-            s.label = replaceDexText(s.label);
-          }
-        } else if (w.type === "scenario-table") {
-          for (const col of w.columns) {
-            col.label = replaceDexText(col.label);
-          }
-        } else if (w.type === "alert") {
-          w.message = replaceDexText(w.message);
-        } else if (w.type === "gauge") {
-          w.label = replaceDexText(w.label);
-          if (w.caption) w.caption = replaceDexText(w.caption);
-        }
-      }
-      for (const otherStep of clone.executionSteps) {
-        if (otherStep.id !== step.id && otherStep.feedsLpStepId === step.id) {
-          otherStep.title = replaceDexText(otherStep.title);
-          if (otherStep.subtitle) {
-            otherStep.subtitle = replaceDexText(otherStep.subtitle);
-          }
-        }
-      }
-      if (clone.executionEdges) {
-        for (const edge of clone.executionEdges) {
-          if (edge.label) edge.label = replaceDexText(edge.label);
-          if (edge.conditionLabel) edge.conditionLabel = replaceDexText(edge.conditionLabel);
-        }
-      }
-      return finalizeLocalPatch(
-        spec,
-        clone,
-        pool,
-        isVi ? `Đã đổi bước LP sang ${displayDex}` : `Switched LP step to ${displayDex}`
-      );
-    }
-
-    return { applied: false };
+    const venues = comment.toLowerCase().match(/\b(?:orca|raydium|meteora)\b/g);
+    const dex = venues?.at(-1);
+    if (step.action !== "lp" || !/(?:đổi|chuyển|\bswitch\b|\bchange\b|\buse\b)/i.test(comment) ||
+        (dex !== "raydium" && dex !== "orca" && dex !== "meteora")) return { applied: false };
+    const ir = validateStrategyIR(spec.strategySource?.ir).ir;
+    const lps = ir?.legs.filter(l => l.kind === "clmm-lp");
+    if (!ir || ir.wantsBacktest90d || lps?.length !== 1 || lps[0].dex !== step.protocol ||
+        dex === lps[0].dex || (venues && venues.length > 1 && venues[0] !== lps[0].dex)) return { applied: false };
+    // Rebuild deep links, steps and pool binding from typed IR. Text replacement
+    // used to leave the previous venue's pool and URL on the new LP step.
+    lps[0].dex = dex;
+    const rebuilt = compileStrategyIR(ir, reconstructEvidenceFromSpec(spec), { targetLocale: isVi ? "vi" : "en" });
+    if (!rebuilt.spec.mathAudit?.verified) return { applied: false };
+    const nextSpec = preservePresentation(rebuilt.spec, spec);
+    return { applied: true, nextSpec, summary: isVi
+      ? "Đã đổi mô phỏng LP sang " + dex + ". APR là giả định."
+      : "Changed the modeled LP to " + dex + ". APR is an assumption." };
   }
 
   // 6. Generic title/label rename for other widget kinds

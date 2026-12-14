@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "appVersion": "0.1.0",
+  "network": "solana",
+  "kind": "Recorded market and quote extracts. No fills or proof of provider authenticity.",
+  "baseMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+  "cashMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "cashDecimals": 6,
+  "costLimitBps": 60,
+  "sellPoolLimitBps": 5,
+  "quoteSlippageBps": 50,
+  "costPct": "100 * (spentRaw - returnedRaw) / spentRaw",
+  "costPass": "returnedRaw * 10000 >= spentRaw * (10000 - costLimitBps)",
+  "firstSellPoolSharePct": "100 * spentRaw / (1e6 * reserveUsd), assuming 1 USDC = 1 USD",
+  "assumptions": [
+    "The input size is a reference for exposure. TVL is total pool value, not executable depth.",
+    "Each pair sells exactly the quoted output, before network fees or fill slippage.",
+    "The December 12 extracts have no per-hop quantities. The December 13 extract has hop quantities but omits mint precision and per-quote source fields.",
+    "The BisonFi sell hop lacks observed TVL. The cap can exclude a size even with partial route coverage.",
+    "These cases use no random seed. Live quotes are independent and may differ."
+  ],
+  "captures": [
+    {
+      "case": "earlier",
+      "file": "src/lib/__tests__/fixtures/punch-order-sizes.json",
+      "sha256": "fbd255683ece996fab1d08ef76942df340760df22d3fe15b0e251d852900c1a0",
+      "poolSource": "coingecko-pro",
+      "pool": "A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq",
+      "poolObservedAt": "2026-12-12T11:09:44.233Z",
+      "asOf": null,
+      "quotes": [
+        {
+          "buyAt": "2026-12-12T11:10:00.449Z",
+          "sellAt": "2026-12-12T11:10:00.550Z",
+          "buySlot": 480583393,
+          "sellSlot": 480583393,
+          "spentRaw": "50000000",
+          "tokenRaw": "19317703411",
+          "returnedRaw": "49721632",
+          "costPct": "0.55673600",
+          "fits60bps": true
+        },
+        {
+          "buyAt": "2026-12-12T11:10:00.450Z",
+          "sellAt": "2026-12-12T11:10:00.576Z",
+          "buySlot": 480583393,
+          "sellSlot": 480583393,
+          "spentRaw": "100000000",
+          "tokenRaw": "38597819823",
+          "returnedRaw": "99283637",
+          "costPct": "0.71636300",
+          "fits60bps": false
+        },
+        {
+          "buyAt": "2026-12-12T11:10:00.451Z",
+          "sellAt": "2026-12-12T11:10:00.566Z",
+          "buySlot": 480583393,
+          "sellSlot": 480583393,
+          "spentRaw": "200000000",
+          "tokenRaw": "77134342904",
+          "returnedRaw": "198108870",
+          "costPct": "0.94556500",
+          "fits60bps": false
+        }
+      ]
+    },
+    {
+      "case": "refresh",
+      "file": "src/lib/replay/punch-market.json",
+      "sha256": "f035360befd198c29bbfb1f5ea2ab33da220a58750b8ae6c33069b533f78c1c7",
+      "poolSource": "coingecko-pro",
+      "pool": "A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq",
+      "poolObservedAt": "2026-12-12T11:51:21.359Z",
+      "asOf": "2026-12-12T11:51:33.783Z",
+      "quotes": [
+        {
+          "buyAt": "2026-12-12T11:51:33.243Z",
+          "sellAt": "2026-12-12T11:51:33.321Z",
+          "buySlot": 480594996,
+          "sellSlot": 480594996,
+          "spentRaw": "50000000",
+          "tokenRaw": "18862954127",
+          "returnedRaw": "49893060",
+          "costPct": "0.21388000",
+          "fits60bps": true
+        },
+        {
+          "buyAt": "2026-12-12T11:51:33.244Z",
+          "sellAt": "2026-12-12T11:51:33.352Z",
+          "buySlot": 480594996,
+          "sellSlot": 480594996,
+          "spentRaw": "100000000",
+          "tokenRaw": "37690889980",
+          "returnedRaw": "99665415",
+          "costPct": "0.33458500",
+          "fits60bps": true
+        },
+        {
+          "buyAt": "2026-12-12T11:51:33.246Z",
+          "sellAt": "2026-12-12T11:51:33.250Z",
+          "buySlot": 480594980,
+          "sellSlot": 480594982,
+          "spentRaw": "200000000",
+          "tokenRaw": "75226830981",
+          "returnedRaw": "198808752",
+          "costPct": "0.59562400",
+          "fits60bps": true
+        },
+        {
+          "buyAt": "2026-12-12T11:51:55.726Z",
+          "sellAt": "2026-12-12T11:51:55.800Z",
+          "buySlot": 480595101,
+          "sellSlot": 480595101,
+          "spentRaw": "50000000",
+          "tokenRaw": "18682060134",
+          "returnedRaw": "49669849",
+          "costPct": "0.66030200",
+          "fits60bps": false
+        }
+      ]
+    },
+    {
+      "case": "pool-limit",
+      "file": "src/lib/replay/punch-pool-limit.json",
+      "sha256": "65e57053d5a3205fa37866b23e49249cf2da500c60cd0033944940a354f86cc7",
+      "poolSource": "coingecko-pro",
+      "pool": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+      "poolObservedAt": "2026-12-13T08:03:01.481Z",
+      "asOf": "2026-12-13T08:03:01.481Z",
+      "quotes": [
+        {
+          "buyAt": "2026-12-13T08:03:00.994Z",
+          "sellAt": "2026-12-13T08:03:01.087Z",
+          "buySlot": 480933676,
+          "sellSlot": 480933676,
+          "spentRaw": "50000000",
+          "tokenRaw": "25407068189",
+          "returnedRaw": "49702553",
+          "costPct": "0.59489400",
+          "fits60bps": true,
+          "firstSellPoolOverCap": true
+        },
+        {
+          "buyAt": "2026-12-13T08:03:01.061Z",
+          "sellAt": "2026-12-13T08:03:01.140Z",
+          "buySlot": 480933676,
+          "sellSlot": 480933676,
+          "spentRaw": "100000000",
+          "tokenRaw": "50802877106",
+          "returnedRaw": "99355518",
+          "costPct": "0.64448200",
+          "fits60bps": false,
+          "firstSellPoolOverCap": true
+        },
+        {
+          "buyAt": "2026-12-13T08:03:01.034Z",
+          "sellAt": "2026-12-13T08:03:01.114Z",
+          "buySlot": 480933676,
+          "sellSlot": 480933676,
+          "spentRaw": "200000000",
+          "tokenRaw": "101485763289",
+          "returnedRaw": "198252459",
+          "costPct": "0.87377050",
+          "fits60bps": false,
+          "firstSellPoolOverCap": true
+        }
+      ],
+      "reserveUsd": "58207.8778"
+    }
+  ]
+}

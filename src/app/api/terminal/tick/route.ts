@@ -1,14 +1,21 @@
+import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { NextRequest, NextResponse } from "next/server";
 import { getCoinGeckoApiConfig } from "@/lib/coingecko";
 import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
+import { mintAccount } from "@/lib/market-risk/mint-rpc";
+import {
+  KNOWN_MINT_DECIMALS,
+  SOL_MINT,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  USDC_MINT,
+} from "@/lib/solana-assets";
 
-const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
-const SOL_MINT = "So11111111111111111111111111111111111111112";
 
-const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
+const JUPITER_QUOTE_URL = "https://api.jup.ag/swap/v1/quote";
 const TICK_CACHE_TTL_MS = 900;
 const TICK_CACHE_CONTROL = "public, s-maxage=1, stale-while-revalidate=2";
 const COINGECKO_FALLBACK_CACHE_TTL_MS = 15_000;
@@ -26,30 +33,6 @@ export interface TerminalTickPayload {
   source: "Jupiter · Solana" | "CoinGecko Pro" | "GeckoTerminal" | "USDC Peg";
   routeLabel?: string;
 }
-
-// Permanent in-memory decimals cache pre-populated with major Solana mints
-const mintDecimalsCache = new Map<string, number>([
-  [SOL_MINT, 9],
-  [USDC_MINT, 6],
-  [USDT_MINT, 6],
-  ["cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", 8], // cbBTC
-  ["7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs", 8], // WETH
-  ["JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", 6], // JUP
-  ["DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", 5], // BONK
-  ["EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", 6], // WIF
-  ["Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", 8], // NVDAx
-  ["5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", 6], // PAXG (Token-2022)
-  ["C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", 8], // PAXG (Wormhole)
-  ["2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", 6], // PYUSD
-  ["27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4", 6], // JLP
-  ["mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", 9], // mSOL
-  ["J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", 9], // jitoSOL
-  ["4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R", 6], // RAY
-  ["rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof", 8], // RENDER
-  ["HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3", 6], // PYTH
-  ["orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE", 6], // ORCA
-  ["jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL", 9], // JTO
-]);
 
 const KNOWN_SYMBOL_TO_MINT: Record<string, string> = {
   SOL: SOL_MINT,
@@ -74,6 +57,17 @@ const KNOWN_SYMBOL_TO_MINT: Record<string, string> = {
   JTO: "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
 };
 
+// Preserve the tick allowlist. Symbol lookup defaults to Wormhole PAXG,
+// but direct mint lookup also supports the 6-decimal Token-2022 asset.
+const mintDecimalsCache = new Map<string, number>();
+for (const mint of [
+  ...Object.values(KNOWN_SYMBOL_TO_MINT),
+  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW",
+]) {
+  const decimals = KNOWN_MINT_DECIMALS[mint];
+  if (decimals !== undefined) mintDecimalsCache.set(mint, decimals);
+}
+
 const poolToMintCache = new Map<string, string>();
 const mintToPoolCache = new Map<string, string>();
 const tickCache = new Map<
@@ -91,7 +85,7 @@ async function fetchJsonTimed(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithJupiterKey(url, {
       ...init,
       signal: controller.signal,
       cache: "no-store",
@@ -110,55 +104,15 @@ async function resolveMintDecimals(mint: string): Promise<number | null> {
   if (cached !== undefined) return cached;
 
   const rpcCandidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
-  for (const rpcUrl of rpcCandidates) {
-    const json = (await fetchJsonTimed(
-      rpcUrl,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "getAccountInfo",
-          params: [mint, { encoding: "jsonParsed" }],
-        }),
-      },
-      RPC_DECIMALS_TIMEOUT_MS
-    )) as {
-      result?: {
-        value?: {
-          data?: {
-            parsed?: {
-              info?: { decimals?: number };
-            };
-          };
-        } | null;
-      };
-      error?: { code?: number; message?: string };
-    } | null;
-
-    if (!json || json.error) {
-      continue;
-    }
-
-    const dec = json.result?.value?.data?.parsed?.info?.decimals;
-    if (
-      typeof dec === "number" &&
-      Number.isInteger(dec) &&
-      dec >= 0 &&
-      dec <= 18
-    ) {
-      setBoundedMap(mintDecimalsCache, mint, dec);
-      return dec;
-    }
-
-    // Definitive non-error RPC answer with null account means mint does not exist on-chain
-    if (json.result && json.result.value === null) {
-      return null;
-    }
-  }
-
-  return null;
+  const { accountRes } = await mintAccount(rpcCandidates, mint, RPC_DECIMALS_TIMEOUT_MS);
+  const account = accountRes.value;
+  if (!accountRes.ok || !account || (account.owner !== TOKEN_PROGRAM_ID && account.owner !== TOKEN_2022_PROGRAM_ID)) return null;
+  const parsed = account.data?.parsed;
+  const dec = parsed?.info?.decimals;
+  if (parsed?.type !== "mint" || !parsed.info?.isInitialized || typeof dec !== "number" ||
+    !Number.isInteger(dec) || dec < 0 || dec > 18) return null;
+  setBoundedMap(mintDecimalsCache, mint, dec);
+  return dec;
 }
 
 function isExcessiveJupiterImpact(

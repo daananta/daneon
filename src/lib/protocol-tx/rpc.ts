@@ -1,3 +1,6 @@
+import { supportsLargestAccounts } from "../market-risk/mint-rpc";
+import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
+import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import {
   Connection,
   PublicKey,
@@ -12,6 +15,7 @@ import {
   MAX_SIMULATION_LOG_LINES,
   resolveSolanaRpcCandidates,
   sanitizeRpcEndpointLabel,
+  simulationEvidenceError,
   summarizeSimulationError,
 } from "@/lib/jupiter-simulate";
 import {
@@ -26,6 +30,9 @@ import {
   USDC_MINT,
 } from "@/lib/solana-onchain";
 import type { ProtocolSimulationEvidence, TxBuildableProtocol } from "./types";
+
+import { checkSigningWindow, type SigningWindow } from "@/lib/swap-rpc";
+import { hasSigningWindow } from "@/lib/swap-intent";
 
 const RPC_TIMEOUT_MS = 9_000;
 const POOL_DISCOVERY_TIMEOUT_MS = 5_000;
@@ -309,23 +316,9 @@ export function isExpectedPublicDryRunBalanceError(params: {
     return false;
   }
 
-  if (
-    isPublicDryRunBalanceShortageError({
-      rpcErr: params.rpcErr,
-      logs: params.logs,
-      errSummary: params.errSummary,
-    })
-  ) {
-    return true;
-  }
-
-  if (/ObligationEmpty|NoBorrow/i.test(summary)) {
-    return true;
-  }
-
-  return params.logs.some((line) =>
-    /ZeroAmount|NoBorrow|ObligationCollateralEmpty/i.test(line)
-  );
+  return isPublicDryRunBalanceShortageError({
+    rpcErr: params.rpcErr, logs: params.logs, errSummary: params.errSummary,
+  });
 }
 
 /**
@@ -337,6 +330,7 @@ export async function simulateVersionedTxBase64(params: {
   txBase64: string;
   targetProgramId: string;
   dryRunMode?: boolean;
+  signing?: SigningWindow;
   preferredRpcUrl?: string;
 }): Promise<ProtocolSimulationEvidence> {
   const baseCandidates = getPrimaryRpcCandidates();
@@ -355,10 +349,10 @@ export async function simulateVersionedTxBase64(params: {
     const rpcLabel = sanitizeRpcEndpointLabel(rpcUrl);
     lastLabel = rpcLabel;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), params.signing ? 4_000 : RPC_TIMEOUT_MS);
     try {
       const res = await fetch(rpcUrl, {
-        method: "POST",
+        method: "POST", redirect: "error",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
@@ -372,7 +366,7 @@ export async function simulateVersionedTxBase64(params: {
             {
               encoding: "base64",
               sigVerify: false,
-              replaceRecentBlockhash: true,
+              replaceRecentBlockhash: !params.signing,
               commitment: "processed",
             },
           ],
@@ -387,6 +381,8 @@ export async function simulateVersionedTxBase64(params: {
       }
 
       const json = (await res.json()) as {
+        id?: unknown;
+        jsonrpc?: unknown;
         result?: {
           context?: { slot?: number };
           value?: {
@@ -398,7 +394,7 @@ export async function simulateVersionedTxBase64(params: {
         error?: { code?: number; message?: string };
       };
 
-      if (json.error && !json.result) {
+      if (json.error) {
         lastErr = sanitizeProtocolTxError(
           json.error.message,
           `${rpcLabel} simulation RPC error`
@@ -421,6 +417,11 @@ export async function simulateVersionedTxBase64(params: {
         };
       }
 
+      if (params.signing && (!json.result?.value || json.result.value.err === undefined ||
+          json.id !== 1 || json.jsonrpc !== "2.0")) {
+        lastErr = "Incomplete simulation RPC response";
+        continue;
+      }
       const value = json.result?.value;
       const slot =
         typeof json.result?.context?.slot === "number"
@@ -435,13 +436,19 @@ export async function simulateVersionedTxBase64(params: {
       const targetProgramInvoked = programIdsInvoked.includes(
         params.targetProgramId
       );
-      const rpcErr = value?.err ?? null;
-      const errSummary = rpcErr
-        ? summarizeSimulationError(rpcErr, rawLogs)
-        : null;
+      const rpcErr = value?.err;
+      let evidenceError = simulationEvidenceError(slot, rpcErr, targetProgramInvoked);
+      let currentBlockHeight: number | undefined;
+      if (params.signing && !evidenceError && rpcErr === null && slot !== null) {
+        const window = await checkSigningWindow(rpcUrl, slot, params.signing, controller.signal);
+        currentBlockHeight = window.height;
+        evidenceError = window.error ?? (hasSigningWindow(params.signing.lastValidBlockHeight, window.height)
+          ? null : "Swap blockhash expired or too close to expiry. Refresh the quote.");
+      }
+      const errSummary = evidenceError ?? summarizeSimulationError(rpcErr, rawLogs);
 
-      const signerBalanceLimited = isExpectedPublicDryRunBalanceError({
-        dryRunMode: Boolean(params.dryRunMode),
+      const signerBalanceLimited = !evidenceError && isExpectedPublicDryRunBalanceError({
+        dryRunMode: !params.signing && Boolean(params.dryRunMode),
         targetProgramInvoked,
         rpcErr,
         logs: rawLogs,
@@ -451,15 +458,12 @@ export async function simulateVersionedTxBase64(params: {
       // Strict verification invariant:
       // Must invoke the ACTUAL target protocol program ID in BPF VM logs!
       const ok =
-        targetProgramInvoked && (rpcErr === null || signerBalanceLimited);
+        !evidenceError && (rpcErr === null || signerBalanceLimited);
 
       return {
         ok,
         rpcErr,
-        errSummary:
-          !targetProgramInvoked && rpcErr === null
-            ? `Simulation completed without invoking target program ${params.targetProgramId}`
-            : errSummary,
+        errSummary,
         slot,
         unitsConsumed,
         programsInvoked,
@@ -468,6 +472,7 @@ export async function simulateVersionedTxBase64(params: {
         targetProgramId: params.targetProgramId,
         targetProgramInvoked,
         rpcEndpointLabel: rpcLabel,
+        ...(currentBlockHeight !== undefined ? { currentBlockHeight } : {}),
         ...(signerBalanceLimited ? { signerBalanceLimited: true } : {}),
       };
     } catch (err) {
@@ -546,10 +551,10 @@ export async function resolveLiveSpotPriceUsd(mint: string): Promise<number> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5_500);
   try {
-    const url = `https://lite-api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(
+    const url = `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(
       mint
     )}&outputMint=${encodeURIComponent(USDC_MINT)}&amount=${oneUnitRaw.toString()}&slippageBps=50`;
-    const res = await fetch(url, {
+    const res = await fetchWithJupiterKey(url, {
       method: "GET",
       headers: { Accept: "application/json" },
       signal: controller.signal,
@@ -581,10 +586,10 @@ export async function resolveLiveSpotPriceUsd(mint: string): Promise<number> {
   const revController = new AbortController();
   const revTimer = setTimeout(() => revController.abort(), 5_500);
   try {
-    const url = `https://lite-api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(
+    const url = `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(
       USDC_MINT
     )}&outputMint=${encodeURIComponent(mint)}&amount=100000000&slippageBps=50`;
-    const res = await fetch(url, {
+    const res = await fetchWithJupiterKey(url, {
       method: "GET",
       headers: { Accept: "application/json" },
       signal: revController.signal,
@@ -714,7 +719,7 @@ export async function resolveVerifiedDexPoolAddress(params: {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), POOL_DISCOVERY_TIMEOUT_MS);
     try {
-      const res = await fetch(endpoint.url, {
+      const res = await fetchWithCoinGeckoBudget(endpoint.url, {
         method: "GET",
         headers: endpoint.headers,
         signal: controller.signal,
@@ -803,14 +808,12 @@ export async function resolvePublicDryRunTokenHolder(
 
   try {
     const mintPk = new PublicKey(mint);
-    const found = await withFailoverConnection(async ({ connection }) => {
-      // 1. Primary path: standard Solana RPC `getTokenLargestAccounts`
+    const found = await withFailoverConnection(async ({ connection, rpcUrl }) => {
+      // Indexed reads are unavailable on the default public endpoints.
       try {
-        const largest = await connection.getTokenLargestAccounts(
-          mintPk,
-          "processed"
-        );
-        const topAccounts = (largest.value ?? [])
+        const largest = supportsLargestAccounts(rpcUrl)
+          ? await connection.getTokenLargestAccounts(mintPk, "processed") : null;
+        const topAccounts = (largest?.value ?? [])
           .filter((entry) => Number(entry.uiAmountString ?? "0") >= minUiAmount)
           .slice(0, 10);
         if (topAccounts.length > 0) {

@@ -1,6 +1,11 @@
 "use client";
 
+import { prepareUsdcBuy } from "@/terminal/swap-prefill";
+import { marketSnapshot, type PoolResponse } from "@/terminal/pool-snapshot";
+import { ExitReplay, type ReplayData } from "./ExitReplay";
+
 import dynamic from "next/dynamic";
+import { SOL_MINT, CANONICAL_SOLANA_MINTS } from "@/lib/solana-assets";
 import {
   Component,
   useCallback,
@@ -19,13 +24,12 @@ import {
   ExternalLink,
   Loader2,
   MessageSquare,
-  Monitor,
   PieChart,
   Search,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { PoolPreset, SolanaPool } from "@/lib/types";
+import type { SolanaPool } from "@/lib/types";
+import { poolPresetOptions, selectPools } from "./pool-presets";
 import type { GenUiAppSpec } from "@/lib/genui-engine";
 import {
   buildPinnedElementEditPrompt,
@@ -41,6 +45,7 @@ import {
   type ParsedSlashCommand,
 } from "@/lib/commands";
 import { buildExecutionFlowFromGenUi } from "@/lib/execution-flow";
+import { usePendingSwaps } from "./usePendingSwaps";
 import {
   DOCK_LAYOUT_STORAGE_KEY,
   GRAPH_STORAGE_KEY,
@@ -49,7 +54,6 @@ import {
   WATCH_WALLET_STORAGE_KEY,
   safeLocalStorageSet,
   useWorkbenchStore,
-  type CoingeckoModeLabel,
   type SavedWorkspaceRecord,
 } from "@/store/workbenchStore";
 import type {
@@ -84,7 +88,7 @@ const DockviewWorkspace = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="flex h-full w-full items-center justify-center bg-surface-0">
+      <div className="flex h-full w-full items-center justify-center bg-surface-0 max-md:sticky max-md:left-0 max-md:w-screen">
         <PanelState status="loading" compact />
       </div>
     ),
@@ -165,31 +169,12 @@ class WorkbenchErrorBoundary extends Component<
 
 export interface DaNeonWorkbenchProps {
   initialTierLabel?: string;
+  replay?: ReplayData | null;
 }
 
 export const AI_SIDEBAR_PREF_STORAGE_KEY = "daneon_ai_sidebar_open_v1";
 
-export type PresetPoolTelemetryState = {
-  isFallback: boolean;
-  label: CoingeckoModeLabel;
-};
-
-const presetPoolTelemetryMap = new Map<PoolPreset, PresetPoolTelemetryState>();
-
-export function resolveAggregateCoingeckoModeLabel(
-  states: ReadonlyMap<PoolPreset, PresetPoolTelemetryState>
-): CoingeckoModeLabel {
-  let hasPro = false;
-  for (const entry of states.values()) {
-    if (entry.isFallback) {
-      return "Offline snapshot";
-    }
-    if (entry.label === "CoinGecko Pro") {
-      hasPro = true;
-    }
-  }
-  return hasPro ? "CoinGecko Pro" : "CoinGecko API";
-}
+export { resolveAggregateCoingeckoModeLabel, type PresetPoolTelemetryState } from "./pool-presets";
 
 export function shouldAutoOpenAiSidebar(
   innerWidth: number,
@@ -198,44 +183,6 @@ export function shouldAutoOpenAiSidebar(
   if (storedPref === "closed") return false;
   if (innerWidth < 1024) return false;
   return true;
-}
-
-async function fetchPoolsPreset(
-  preset: PoolPreset,
-  signal?: AbortSignal
-): Promise<SolanaPool[]> {
-  const res = await fetch(`/api/pools?preset=${encodeURIComponent(preset)}`, {
-    signal,
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-  const data = (await res.json()) as {
-    pools?: SolanaPool[];
-    source?: string;
-    stale?: boolean;
-    error?: string;
-    apiMode?: { hasKey?: boolean; label?: string };
-  };
-  const pools = Array.isArray(data.pools) ? data.pools : [];
-  const isStaleOrUnavailable =
-    data.stale === true || data.source === "fallback";
-  const nextEntry: PresetPoolTelemetryState = isStaleOrUnavailable
-    ? { isFallback: true, label: "Offline snapshot" }
-    : {
-        isFallback: false,
-        label: data.apiMode?.hasKey ? "CoinGecko Pro" : "CoinGecko API",
-      };
-  presetPoolTelemetryMap.set(preset, nextEntry);
-  useWorkbenchStore
-    .getState()
-    .setCoingeckoModeLabel(
-      resolveAggregateCoingeckoModeLabel(presetPoolTelemetryMap)
-    );
-  if (pools.length === 0 && data.error) {
-    throw new Error(data.error);
-  }
-  return pools;
 }
 
 function nextRootPosition(nodes: WhiteboardNodeItem[]): { x: number; y: number } {
@@ -251,26 +198,13 @@ function nextRootPosition(nodes: WhiteboardNodeItem[]): { x: number; y: number }
 }
 
 function findPrimarySolPool(poolList: SolanaPool[]): SolanaPool | null {
-  return (
-    poolList.find(
-      (p) =>
-        (p.baseSymbol.toUpperCase() === "SOL" ||
-          p.baseSymbol.toUpperCase() === "WSOL") &&
-        (p.quoteSymbol.toUpperCase() === "USDC" ||
-          p.quoteSymbol.toUpperCase() === "USDT")
-    ) ??
-    poolList.find(
-      (p) =>
-        p.baseSymbol.toUpperCase() === "SOL" ||
-        p.baseSymbol.toUpperCase() === "WSOL"
-    ) ??
-    poolList[0] ??
-    null
-  );
+  const clean = poolList.filter(p => !p.suspiciousFlags?.length && p.priceUsd > 0);
+  return clean.find(p => p.baseMint === SOL_MINT && CANONICAL_SOLANA_MINTS.USDC.has(p.quoteMint)) ??
+    clean.find(p => p.baseMint === SOL_MINT && CANONICAL_SOLANA_MINTS.USDT.has(p.quoteMint)) ??
+    clean.find(p => p.baseMint === SOL_MINT) ?? clean[0] ?? null;
 }
 
-export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
-  void _props;
+export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
   const { locale, setLocale, t, tk } = useLanguage();
   const queryClient = useQueryClient();
 
@@ -303,11 +237,15 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const coingeckoModeLabel = useWorkbenchStore((s) => s.coingeckoModeLabel);
   const isFallbackPools = coingeckoModeLabel === "Offline snapshot";
   const hydrated = useWorkbenchStore((s) => s.hydrated);
+  const demoMode = useWorkbenchStore(s => s.tradingMode === "demo");
+  const replayDialog = useRef<HTMLDialogElement>(null);
+  const showReplay = hydrated && demoMode && replay;
   const hydrateFromStorage = useWorkbenchStore((s) => s.hydrateFromStorage);
 
   // Local ephemeral UI state
   const [extraPools, setExtraPools] = useState<SolanaPool[]>([]);
   const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
+  usePendingSwaps(wallet?.address ?? null);
   const [walletOpen, setWalletOpen] = useState(false);
   const [externalInspectWallet, setExternalInspectWallet] = useState<{
     address: string;
@@ -325,29 +263,6 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   const [aiRunning, setAiRunning] = useState(false);
   const [pendingAiNodeId, setPendingAiNodeId] = useState<string | null>(null);
   const pendingAiNodeIdRef = useRef<string | null>(null);
-  const [viewportBannerDismissed, setViewportBannerDismissed] = useState(false);
-  const [isNarrowViewport, setIsNarrowViewport] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return;
-    }
-    let cancelled = false;
-    const mq = window.matchMedia("(max-width: 1023px)");
-    const sync = () => {
-      if (cancelled) return;
-      setIsNarrowViewport(mq.matches && window.innerWidth < 1024);
-    };
-    void Promise.resolve().then(sync);
-    mq.addEventListener("change", sync);
-    window.addEventListener("resize", sync);
-    return () => {
-      cancelled = true;
-      mq.removeEventListener("change", sync);
-      window.removeEventListener("resize", sync);
-    };
-  }, []);
-
   const [externalPromptRequest, setExternalPromptRequest] = useState<{
     text: string;
     seq: number;
@@ -367,6 +282,34 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
   const dockHandleRef = useRef<DockviewWorkspaceHandle | null>(null);
   const [swapPaneVisible, setSwapPaneVisible] = useState(true);
+  const stageRef = useRef<HTMLElement>(null);
+  const [showingOrder, setShowingOrder] = useState(false);
+  useEffect(() => {
+    if (!showingOrder) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const observer = new ResizeObserver(() => {
+      if (stage.clientWidth < 768) stage.scrollLeft = stage.scrollWidth;
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [showingOrder]);
+
+  // Keep a single Dockview instance and a single order form across resizes.
+  const toggleOrderPanel = () => {
+    // On narrow screens the non-modal Assistant overlays the requested panel.
+    // Dismiss it without overwriting the user's desktop layout preference.
+    if (window.matchMedia("(max-width: 1023px)").matches) setRightOpen(false);
+    const stage = stageRef.current;
+    if (!stage || stage.clientWidth >= 768) {
+      dockHandleRef.current?.setSwapVisible(!swapPaneVisible);
+      return;
+    }
+    if (!swapPaneVisible) dockHandleRef.current?.setSwapVisible(true);
+    requestAnimationFrame(() => {
+      stage.scrollLeft = showingOrder ? 0 : stage.scrollWidth;
+    });
+  };
   const hasBootstrappedRootRef = useRef(false);
   const hasInitializedAiSidebarRef = useRef(false);
   const poolsErrorToastedRef = useRef(false);
@@ -404,20 +347,21 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   }, [setRightOpen]);
 
   // React Query: shared preset pools (deduplicated with CoinPickerDropdown)
-  const topPoolsQuery = useQuery<SolanaPool[]>({
-    queryKey: ["solana-pools", "top-solana"],
-    staleTime: 30_000,
-    queryFn: ({ signal }) => fetchPoolsPreset("top-solana", signal),
+  const topPoolsQuery = useQuery({
+    ...poolPresetOptions("top-solana"),
+    select: selectPools,
   });
-  const rwaPoolsQuery = useQuery<SolanaPool[]>({
-    queryKey: ["solana-pools", "rwa"],
-    staleTime: 30_000,
-    queryFn: ({ signal }) => fetchPoolsPreset("rwa", signal),
+  const rwaPoolsQuery = useQuery({
+    ...poolPresetOptions("rwa"),
+    // The picker populates this shared bucket on demand. Prioritize the active chart on cold start.
+    enabled: topPoolsQuery.isError || (topPoolsQuery.isSuccess && !topPoolsQuery.data.length),
+    select: selectPools,
   });
-  const memePoolsQuery = useQuery<SolanaPool[]>({
-    queryKey: ["solana-pools", "meme"],
-    staleTime: 30_000,
-    queryFn: ({ signal }) => fetchPoolsPreset("meme", signal),
+  const memePoolsQuery = useQuery({
+    ...poolPresetOptions("meme"),
+    // The picker populates this shared bucket on demand. Prioritize the active chart on cold start.
+    enabled: topPoolsQuery.isError || (topPoolsQuery.isSuccess && !topPoolsQuery.data.length),
+    select: selectPools,
   });
 
   // Surface pool fetch errors via Sonner toast with retry action
@@ -545,62 +489,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       void fetch(`/api/terminal/pool-full?pool=${encodeURIComponent(addr)}`)
         .then((res) => (res.ok ? res.json() : null))
         .then(
-          (data: {
-            poolDetail?: {
-              address: string;
-              name: string;
-              dexId: string;
-              dexName: string;
-              feeTierBps: number;
-              baseToken: {
-                address: string;
-                symbol: string;
-                imageUrl?: string | null;
-                coingeckoCoinId?: string | null;
-              };
-              quoteToken: { address: string; symbol: string };
-              priceUsd: number;
-              priceChangePct?: { h24?: number };
-              volumeUsd?: { h24?: number };
-              reserveUsd: number;
-              fdvUsd?: number | null;
-              transactions?: { h24?: { buys: number; sells: number } };
-              geckoTerminalUrl?: string;
-              jupiterSwapUrl?: string;
-            } | null;
-          } | null) => {
-            const d = data?.poolDetail;
-            if (!d?.address) return;
-            const hydratedPool: SolanaPool = {
-              address: d.address,
-              name: d.name || `${d.baseToken.symbol} / ${d.quoteToken.symbol}`,
-              baseSymbol: d.baseToken.symbol,
-              quoteSymbol: d.quoteToken.symbol,
-              baseMint: d.baseToken.address,
-              quoteMint: d.quoteToken.address,
-              baseImageUrl: d.baseToken.imageUrl ?? undefined,
-              coingeckoCoinId: d.baseToken.coingeckoCoinId ?? undefined,
-              dexId: d.dexId || "solana",
-              dexName: d.dexName || "Solana DEX",
-              feeTierBps: d.feeTierBps || 25,
-              priceUsd: d.priceUsd || 0,
-              priceChange24h: d.priceChangePct?.h24 ?? 0,
-              volume24hUsd: d.volumeUsd?.h24 ?? 0,
-              reserveUsd: d.reserveUsd || 0,
-              fdvUsd: d.fdvUsd ?? 0,
-              buys24h: d.transactions?.h24?.buys ?? 0,
-              sells24h: d.transactions?.h24?.sells ?? 0,
-              poolCreatedAt: null,
-              estimatedBaseApr: 0,
-              healthScore: 80,
-              healthLabel: "Strong",
-              isSolPaired: d.quoteToken.symbol.toUpperCase() === "SOL",
-              geckoTerminalUrl:
-                d.geckoTerminalUrl ||
-                `https://www.geckoterminal.com/solana/pools/${d.address}`,
-              jupiterSwapUrl:
-                d.jupiterSwapUrl || `https://jup.ag/swap/USDC-${d.baseToken.address}`,
-            };
+          (data: PoolResponse | null) => {
+            const hydratedPool = marketSnapshot(data, addr);
+            if (!hydratedPool) {
+              hydratingPoolsRef.current.delete(addr);
+              return;
+            }
             setExtraPools((prev) => {
               if (prev.some((p) => p.address === hydratedPool.address)) return prev;
               return [...prev, hydratedPool];
@@ -888,7 +782,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
   );
 
   const handleSelectRelatedPool = useCallback(
-    (poolAddress: string, name?: string) => {
+    (poolAddress: string) => {
       const trimmed = poolAddress.trim();
       if (!trimmed) return;
       const existingPool = poolsByAddress.get(trimmed);
@@ -904,60 +798,9 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             `/api/terminal/pool-full?pool=${encodeURIComponent(trimmed)}`
           );
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = (await res.json()) as {
-            poolDetail?: {
-              address: string;
-              name: string;
-              dexId: string;
-              dexName: string;
-              feeTierBps: number;
-              baseToken: { address: string; symbol: string; imageUrl?: string | null; coingeckoCoinId?: string | null };
-              quoteToken: { address: string; symbol: string };
-              priceUsd: number;
-              priceChangePct?: { h24?: number };
-              volumeUsd?: { h24?: number };
-              reserveUsd: number;
-              fdvUsd?: number | null;
-              transactions?: { h24?: { buys: number; sells: number } };
-              geckoTerminalUrl?: string;
-              jupiterSwapUrl?: string;
-            } | null;
-          };
-          const d = data.poolDetail;
-          if (d?.address) {
-            const hydratedPool: SolanaPool = {
-              address: d.address,
-              name: d.name || name || `${d.baseToken.symbol} / ${d.quoteToken.symbol}`,
-              baseSymbol: d.baseToken.symbol,
-              quoteSymbol: d.quoteToken.symbol,
-              baseMint: d.baseToken.address,
-              quoteMint: d.quoteToken.address,
-              baseImageUrl: d.baseToken.imageUrl ?? undefined,
-              coingeckoCoinId: d.baseToken.coingeckoCoinId ?? undefined,
-              dexId: d.dexId || "solana",
-              dexName: d.dexName || "Solana DEX",
-              feeTierBps: d.feeTierBps || 25,
-              priceUsd: d.priceUsd || 0,
-              priceChange24h: d.priceChangePct?.h24 ?? 0,
-              volume24hUsd: d.volumeUsd?.h24 ?? 0,
-              reserveUsd: d.reserveUsd || 0,
-              fdvUsd: d.fdvUsd ?? 0,
-              buys24h: d.transactions?.h24?.buys ?? 0,
-              sells24h: d.transactions?.h24?.sells ?? 0,
-              poolCreatedAt: null,
-              estimatedBaseApr: 0,
-              healthScore: 80,
-              healthLabel: "Strong",
-              isSolPaired: d.quoteToken.symbol.toUpperCase() === "SOL",
-              geckoTerminalUrl:
-                d.geckoTerminalUrl ||
-                `https://www.geckoterminal.com/solana/pools/${d.address}`,
-              jupiterSwapUrl:
-                d.jupiterSwapUrl || `https://jup.ag/swap/USDC-${d.baseToken.address}`,
-            };
-            handleSelectPrimaryPool(hydratedPool);
-            return;
-          }
+          const hydratedPool = marketSnapshot(await res.json(), trimmed);
+          if (!hydratedPool) throw new Error("Missing or stale pool");
+          handleSelectPrimaryPool(hydratedPool);
         } catch {
           toast.error(
             t("Không thể tải pool DEX này.", "Failed to load selected DEX pool.")
@@ -1077,6 +920,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
 
   // Open or focus the dedicated Portfolio ("Danh mục") tab in Dockview
   const handleOpenPortfolioTab = useCallback(() => {
+    if (window.matchMedia("(max-width: 1023px)").matches) setRightOpen(false);
+    if (stageRef.current) stageRef.current.scrollLeft = 0;
     const curState = useWorkbenchStore.getState();
     const existing = curState.graph.nodes.find((n) => n.kind === "portfolio");
     if (existing) {
@@ -1106,7 +951,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       edges: prev.edges,
     }));
     requestFocusNode(newId);
-  }, [activePool, setGraph, requestFocusNode, t]);
+  }, [activePool, setGraph, requestFocusNode, setRightOpen, t]);
 
   const handleOpenPoolChartFromPortfolio = useCallback(
     (poolAddress: string, symbol: string) => {
@@ -1117,7 +962,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           handleSelectPrimaryPool(matched);
           return;
         }
-        handleSelectRelatedPool(cleanAddr, symbol);
+        handleSelectRelatedPool(cleanAddr);
         return;
       }
       if (symbol.trim()) {
@@ -1731,152 +1576,36 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
     ]
   );
 
-  // Bridge live GenUI Micro-App capital slider straight into Jupiter Swap (always matching target token/pool!)
+  const prefillRequest = useRef(0);
+  useEffect(() => () => { prefillRequest.current++; }, [activePoolAddress]);
   const handleApplyAmountToSwap = useCallback(
-    (amountUsd: number, poolAddress?: string, symbol?: string) => {
-      if (!Number.isFinite(amountUsd) || amountUsd <= 0) return;
-      const rounded = Math.min(1_000_000, Math.max(1, Math.round(amountUsd)));
-      const cleanPool = poolAddress?.trim() ?? "";
-      const cleanSym = symbol?.trim().toUpperCase() ?? "";
-
-      const applyWithLabel = (resolvedSymbol?: string) => {
-        // Automatically reveal Jupiter Swap rail when pushing an order from AI Lab / Pipeline
+    (amountUsd: number, poolAddress?: string, outputMint?: string) => {
+      const seq = ++prefillRequest.current;
+      const unavailable = () => toast.error(t(
+        "Chưa xác minh được cặp mint, giá USDC hoặc số tiền. Hãy kiểm tra lại phiếu mua.",
+        "Mint pair, USDC mark or amount unavailable. Check the buy ticket.",
+      ));
+      if (!poolAddress || !outputMint) { unavailable(); return; }
+      const isCurrent = () => seq === prefillRequest.current &&
+        useWorkbenchStore.getState().activePoolAddress === activePoolAddress;
+      const apply = (pool: SolanaPool | null) => {
+        if (!isCurrent()) return;
+        const value = pool && prepareUsdcBuy(pool, poolAddress, outputMint, amountUsd);
+        if (!value) { unavailable(); return; }
+        if (!poolsByAddress.has(poolAddress)) registerExtraPools([pool]);
+        setActivePoolAddress(poolAddress);
         dockHandleRef.current?.setSwapVisible(true);
-        requestSwapAmountPrefill(rounded);
-        const symSuffix = resolvedSymbol ? ` (${resolvedSymbol})` : "";
-        toast.success(
-          t(
-            `Đã đẩy $${rounded.toLocaleString("en-US")}${symSuffix} vào khung Hoán đổi Jupiter`,
-            `Applied $${rounded.toLocaleString("en-US")}${symSuffix} to Jupiter Swap`
-          )
-        );
+        requestSwapAmountPrefill(value);
+        toast.info(t("Kiểm tra lại lệnh mua", "Review buy ticket") + ` · ${value.amountUsdc} USDC → ${pool.baseSymbol}`);
       };
-
-      if (cleanPool) {
-        const known = poolsByAddress.get(cleanPool);
-        if (known) {
-          if (cleanPool !== activePoolAddress) {
-            setActivePoolAddress(cleanPool);
-          }
-          applyWithLabel(known.baseSymbol || cleanSym || undefined);
-          return;
-        }
-        // Pool not yet in local registry (e.g. PAXG/USDC from Wallet Surgery): hydrate & switch before prefill
-        void (async () => {
-          try {
-            const res = await fetch(
-              `/api/terminal/pool-full?pool=${encodeURIComponent(cleanPool)}`
-            );
-            if (res.ok) {
-              const json = (await res.json()) as {
-                poolDetail?: {
-                  address: string;
-                  name: string;
-                  dexId: string;
-                  dexName: string;
-                  feeTierBps: number;
-                  baseToken: {
-                    address: string;
-                    symbol: string;
-                    imageUrl?: string | null;
-                    coingeckoCoinId?: string | null;
-                  };
-                  quoteToken: { address: string; symbol: string };
-                  priceUsd: number;
-                  priceChangePct?: { h24?: number };
-                  volumeUsd?: { h24?: number };
-                  reserveUsd: number;
-                  fdvUsd?: number | null;
-                  transactions?: { h24?: { buys: number; sells: number } };
-                  geckoTerminalUrl?: string;
-                  jupiterSwapUrl?: string;
-                } | null;
-              };
-              const d = json.poolDetail;
-              if (d?.address) {
-                registerExtraPools([
-                  {
-                    address: d.address,
-                    name: d.name || `${d.baseToken.symbol} / ${d.quoteToken.symbol}`,
-                    baseSymbol: d.baseToken.symbol,
-                    quoteSymbol: d.quoteToken.symbol,
-                    baseMint: d.baseToken.address,
-                    quoteMint: d.quoteToken.address,
-                    baseImageUrl: d.baseToken.imageUrl ?? undefined,
-                    coingeckoCoinId: d.baseToken.coingeckoCoinId ?? undefined,
-                    dexId: d.dexId || "solana",
-                    dexName: d.dexName || "Solana DEX",
-                    feeTierBps: d.feeTierBps || 25,
-                    priceUsd: d.priceUsd || 0,
-                    priceChange24h: d.priceChangePct?.h24 ?? 0,
-                    volume24hUsd: d.volumeUsd?.h24 ?? 0,
-                    reserveUsd: d.reserveUsd || 0,
-                    fdvUsd: d.fdvUsd ?? 0,
-                    buys24h: d.transactions?.h24?.buys ?? 0,
-                    sells24h: d.transactions?.h24?.sells ?? 0,
-                    poolCreatedAt: null,
-                    estimatedBaseApr: 0,
-                    healthScore: 80,
-                    healthLabel: "Strong",
-                    isSolPaired: d.quoteToken.symbol.toUpperCase() === "SOL",
-                    geckoTerminalUrl:
-                      d.geckoTerminalUrl ||
-                      `https://www.geckoterminal.com/solana/pools/${d.address}`,
-                    jupiterSwapUrl:
-                      d.jupiterSwapUrl || `https://jup.ag/swap/USDC-${d.baseToken.address}`,
-                  },
-                ]);
-                setActivePoolAddress(d.address);
-                applyWithLabel(d.baseToken.symbol);
-                return;
-              }
-            }
-          } catch {
-            // Fall through to symbol lookup below
-          }
-          if (cleanSym) {
-            const symMatch = pools.find(
-              (p) =>
-                p.baseSymbol.toUpperCase() === cleanSym &&
-                !(p.suspiciousFlags && p.suspiciousFlags.length > 0)
-            );
-            if (symMatch) {
-              setActivePoolAddress(symMatch.address);
-              applyWithLabel(symMatch.baseSymbol);
-              return;
-            }
-          }
-          setActivePoolAddress(cleanPool);
-          applyWithLabel(cleanSym || undefined);
-        })();
-        return;
-      }
-
-      if (cleanSym) {
-        const symMatch = pools.find(
-          (p) =>
-            p.baseSymbol.toUpperCase() === cleanSym &&
-            !(p.suspiciousFlags && p.suspiciousFlags.length > 0)
-        );
-        if (symMatch) {
-          setActivePoolAddress(symMatch.address);
-          applyWithLabel(symMatch.baseSymbol);
-          return;
-        }
-      }
-
-      applyWithLabel(activePool?.baseSymbol);
+      const known = poolsByAddress.get(poolAddress);
+      if (known && prepareUsdcBuy(known, poolAddress, outputMint, amountUsd)) { apply(known); return; }
+      if (known && known.baseMint !== outputMint) { unavailable(); return; }
+      void fetch(`/api/terminal/pool-full?pool=${encodeURIComponent(poolAddress)}`)
+        .then(async (res) => res.ok ? marketSnapshot(await res.json(), poolAddress) : null)
+        .then(apply, () => { if (isCurrent()) unavailable(); });
     },
-    [
-      poolsByAddress,
-      pools,
-      activePool,
-      activePoolAddress,
-      registerExtraPools,
-      setActivePoolAddress,
-      requestSwapAmountPrefill,
-      t,
-    ]
+    [poolsByAddress, activePoolAddress, registerExtraPools, setActivePoolAddress, requestSwapAmountPrefill, t]
   );
 
   // Open or focus a linked Multi-Step On-Chain Execution Flow tab from any GenUI Micro-App
@@ -2027,10 +1756,11 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       const curState = useWorkbenchStore.getState();
       const fallbackAddr =
         curState.activePoolAddress || curState.pools[0]?.address || "";
-      const hydratedNodes = result.nextGraph.nodes.map((n) => ({
-        ...n,
-        poolAddress: n.poolAddress || fallbackAddr,
-      }));
+      const hydratedNodes = result.nextGraph.nodes.map(n => {
+        const existing = curState.graph.nodes.find(old => old.id === n.id);
+        if (existing && n.id !== result.updatedNodeId && !result.newlyAddedNodeIds?.includes(n.id)) return existing;
+        return { ...n, poolAddress: n.poolAddress || fallbackAddr };
+      });
 
       const targetNewTabId =
         pendingAiNodeIdRef.current ??
@@ -2063,7 +1793,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       let finalNodes: WhiteboardNodeItem[] = hydratedNodes;
       let finalEdges = result.nextGraph.edges;
       let focusTargetId: string | null =
-        primaryNew?.id ??
+        result.updatedNodeId ?? primaryNew?.id ??
         newlyAddedIds[newlyAddedIds.length - 1] ??
         hydratedNodes[hydratedNodes.length - 1]?.id ??
         null;
@@ -2122,6 +1852,15 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         ];
       }
 
+      // A scoped edit only replaces the simulation, preserving other tabs, edges and panel positions.
+      if (result.action === "update_genui" && result.updatedNodeId) {
+        const patch = finalNodes.find(n => n.id === result.updatedNodeId);
+        if (!patch?.genUiApp) return;
+        finalNodes = curState.graph.nodes.map(n => n.id === patch.id ? {
+          ...n, title: patch.title, params: patch.params, genUiApp: patch.genUiApp, genUiValues: patch.genUiValues,
+        } : n);
+        finalEdges = curState.graph.edges;
+      }
       const nextGraph: WhiteboardGraphState = {
         nodes: finalNodes,
         edges: finalEdges,
@@ -2129,6 +1868,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
       setGraph(nextGraph);
 
       if (focusTargetId) {
+        if (window.innerWidth < 1024) setRightOpen(false);
+        if (stageRef.current) stageRef.current.scrollLeft = 0;
         requestFocusNode(focusTargetId);
       }
 
@@ -2159,16 +1900,16 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           });
       }
     },
-    [setGraph, requestFocusNode, poolsByAddress, registerExtraPools]
+    [setGraph, setRightOpen, requestFocusNode, poolsByAddress, registerExtraPools]
   );
 
   return (
     <div className="flex h-dvh max-h-dvh min-h-0 w-full max-w-full flex-col overflow-hidden bg-surface-0 text-[var(--foreground)]">
-      {/* Crisp 44px Pro Top Bar */}
-      <header className="relative z-[100] flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-1 px-2.5 min-[1280px]:gap-3 min-[1280px]:px-3">
+      {/* Keep the wallet mode and the order toggle visible on narrow screens. */}
+      <header className="relative z-[100] flex h-11 shrink-0 items-center justify-between gap-2 max-md:h-auto max-md:flex-wrap max-md:gap-1.5 max-md:py-1.5 border-b border-border bg-surface-1 px-2.5 min-[1280px]:gap-3 min-[1280px]:px-3">
         {/* Zone 1 (Left): Brand + Coin Picker (⌘K) + Primary Navigation (Swap | Portfolio) */}
-        <div className="flex min-w-0 shrink-0 items-center gap-2 min-[1280px]:gap-2.5">
-          <span className="shrink-0 text-[14px] font-bold tracking-tight text-zinc-50">
+        <div className="flex min-w-0 shrink-0 items-center gap-2 max-md:w-full max-md:justify-between max-md:gap-1 min-[1280px]:gap-2.5">
+          <span className="shrink-0 text-[14px] font-bold tracking-tight text-zinc-50 max-md:hidden">
             DaNeon
           </span>
 
@@ -2206,9 +1947,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
                 type="button"
                 data-testid="toggle-swap-pane-btn"
                 aria-pressed={swapPaneVisible}
-                onClick={() => {
-                  dockHandleRef.current?.setSwapVisible(!swapPaneVisible);
-                }}
+                onClick={toggleOrderPanel}
                 className={`daneon-primary-nav-item inline-flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border px-2 text-[11.5px] transition-colors min-[1280px]:px-2.5 ${
                   swapPaneVisible
                     ? "border-zinc-500/80 bg-surface-2 font-semibold text-zinc-50"
@@ -2221,7 +1960,8 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
                   }`}
                   aria-hidden="true"
                 />
-                <span className="inline">{t("Hoán đổi", "Swap")}</span>
+                <span className="hidden md:inline">{t("Hoán đổi", "Swap")}</span>
+                <span className="md:hidden">{showingOrder ? t("Biểu đồ", "Chart") : t("Đặt lệnh", "Order")}</span>
               </button>
             </UiTooltip>
 
@@ -2390,7 +2130,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </div>
 
         {/* Zone 3 (Right): Account (Demo / Wallet) | Lang | Assistant */}
-        <div className="flex shrink-0 items-center gap-1.5 min-[1280px]:gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 max-md:w-full max-md:justify-between min-[1280px]:gap-2">
           <AccountModePopover
             wallet={wallet}
             open={walletOpen}
@@ -2468,7 +2208,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
                 className="h-3.5 w-3.5 shrink-0"
                 aria-hidden="true"
               />
-              <span className="hidden min-[1060px]:inline">
+              <span className="hidden max-md:inline min-[1060px]:inline">
                 {t("Trợ lý", "Assistant")}
               </span>
               {aiRunning && (
@@ -2482,30 +2222,17 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </div>
       </header>
 
-      {/* Dismissible <1024px Desktop-Recommended Banner (strictly hidden at >=1024px via both JS and CSS) */}
-      {isNarrowViewport && !viewportBannerDismissed && (
-        <div
-          role="status"
-          data-testid="narrow-viewport-banner"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5 text-[11px] text-zinc-200 lg:hidden min-[1024px]:hidden"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <Monitor className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-            <span className="truncate">{tk("desktopRecommended")}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setViewportBannerDismissed(true)}
-            aria-label={t("Đóng thông báo", "Dismiss notice")}
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-control)] text-zinc-400 transition hover:bg-surface-3 hover:text-zinc-100"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      )}
+      {showReplay && <ExitReplay recording={showReplay} dialog={replayDialog} onViewOrder={() => {
+        if (window.innerWidth < 1024) setRightOpen(false);
+        if (!swapPaneVisible) dockHandleRef.current?.setSwapVisible(true);
+        requestAnimationFrame(() => {
+          const stage = stageRef.current;
+          if (stage && stage.clientWidth < 768) stage.scrollLeft = stage.scrollWidth;
+        });
+      }} />}
 
       {/* Primary Dockview Pro Terminal Stage + Side-by-Side Docked DaNeon AI Sidebar */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-clip">
         <WorkbenchErrorBoundary
           resetLabel={t("Đặt lại bố cục", "Reset Layout")}
           errorTitle={t("Đã xảy ra lỗi hiển thị bố cục", "Workspace layout error")}
@@ -2517,7 +2244,14 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             handleRunSlashCommand({ kind: "reset" });
           }}
         >
-          <main className="relative z-0 isolate h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-0">
+          <main ref={stageRef}
+            className="relative z-0 isolate h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-0 max-md:overflow-x-auto"
+            onScroll={event => {
+              const stage = event.currentTarget;
+              setShowingOrder(stage.scrollLeft > (stage.scrollWidth - stage.clientWidth) / 2);
+            }}
+          >
+            <div className={swapPaneVisible ? "h-full max-md:min-w-[200vw]" : "h-full"}>
             <DockviewWorkspace
               graph={graph}
               pools={pools}
@@ -2581,9 +2315,21 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
                 dockHandleRef.current = handle;
               }}
             />
+            </div>
           </main>
 
           <RightSidebar
+            onExplorePool={pool => {
+              handleSelectPrimaryPool(pool);
+              if (window.innerWidth < 1024) setRightOpen(false);
+              if (window.innerWidth < 768) {
+                dockHandleRef.current?.setSwapVisible(true);
+                requestAnimationFrame(() => {
+                  const stage = stageRef.current;
+                  if (stage) stage.scrollLeft = stage.scrollWidth;
+                });
+              }
+            }}
             open={rightOpen}
             onClose={() => handleSetRightOpenWithPref(false)}
             graph={graph}
@@ -2599,9 +2345,9 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
         </WorkbenchErrorBoundary>
       </div>
 
-      {/* Discreet 24px Pro Status Bar with Live Indicator & CoinGecko Attribution */}
-      <footer className="flex h-6 shrink-0 items-center justify-between gap-3 border-t border-border bg-surface-status px-3 text-[11px] text-[var(--ink-muted)]">
-        <div className="flex min-w-0 items-center gap-2">
+      {/* Let the retry control wrap without clipping the attribution on phones. */}
+      <footer className="flex min-h-6 shrink-0 items-center justify-between gap-x-3 border-t border-border bg-surface-status px-3 text-[11px] text-[var(--ink-muted)]">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2">
           <span
             aria-hidden="true"
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -2625,7 +2371,7 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             </button>
           )}
           {(isFallbackPools || (topPoolsQuery.isError && pools.length === 0)) && (
-            <span aria-hidden="true" className="text-zinc-600">
+            <span aria-hidden="true" className="hidden text-zinc-600 sm:inline">
               ·
             </span>
           )}
@@ -2634,14 +2380,14 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
             target="_blank"
             rel="noopener noreferrer"
             data-testid="workbench-coingecko-attribution"
-            className="inline-flex items-center gap-1 text-zinc-300 transition hover:text-zinc-100"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-zinc-300 transition hover:text-zinc-100"
           >
             <span>
               {t("Powered by CoinGecko API", "Powered by CoinGecko API")}
             </span>
             <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
           </a>
-          <span aria-hidden="true" className="text-zinc-600">
+          <span aria-hidden="true" className="hidden text-zinc-600 sm:inline">
             ·
           </span>
           <a
@@ -2655,7 +2401,12 @@ export function DaNeonWorkbench(_props: DaNeonWorkbenchProps) {
           </a>
         </div>
         <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-zinc-500">
-          <span>Solana Mainnet · Jupiter</span>
+          {showReplay && <button type="button" data-testid="reopen-replay" aria-haspopup="dialog"
+            onClick={() => replayDialog.current?.showModal()}
+            className="px-1 font-sans text-accent hover:underline">
+            {t("Xem lại", "Exit replay")}
+          </button>}
+          <span className="hidden sm:inline">Solana Mainnet · Jupiter</span>
           <span aria-hidden="true" className="hidden text-zinc-700 md:inline">
             |
           </span>

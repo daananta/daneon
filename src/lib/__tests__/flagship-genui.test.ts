@@ -31,6 +31,7 @@ function makePool(overrides: Partial<SolanaPool> = {}): SolanaPool {
     quoteMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
     dexId: "orca",
     dexName: "Orca",
+    observation: { source: "coingecko-pro", observedAt: Date.now() },
     priceUsd: 80,
     priceChange24h: -2.4,
     volume24hUsd: 85_000_000,
@@ -529,6 +530,8 @@ describe("Flagship 3: Real Wallet Surgery & Before -> After Rebalance", () => {
 
   it("Scenario 2: builds exact unleveraged asymmetric CLMM LP (-12% to +20%), 3-step Orca Stage 2, and hoists 90d backtest above shock table", () => {
     const solPool = makePool({ priceUsd: 100, estimatedBaseApr: 65 });
+    solPool.clmmObservation = { source: "solana-rpc", venue: "orca", slot: 1, observedAt: Date.now(),
+      address: solPool.address, baseMint: solPool.baseMint, quoteMint: solPool.quoteMint };
 
     const flatCandles: HistoricalCandlePoint[] = Array.from({ length: 30 }, (_, i) => ({
       t: 1_700_000_000_000 + i * 86_400_000,

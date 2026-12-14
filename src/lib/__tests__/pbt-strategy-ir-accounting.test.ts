@@ -65,7 +65,7 @@ describe("Layer 1A PBT — Strategy IR Equity Conservation & Hard Leverage Lock"
         if (ir.capital.denomination === "token" && !isStableAsset(ir.capital.symbol)) {
           const capKey = ir.capital.symbol.toUpperCase();
           const expectedUnit = ASSET_PRICES_USD[capKey];
-          if (expectedUnit && capKey !== "JITOSOL") {
+          if (expectedUnit) {
             const expectedCapUsd = ev.scope.capitalQty * expectedUnit;
             expect(Math.abs(capitalUsd - expectedCapUsd)).toBeLessThanOrEqual(
               Math.max(1e-2, expectedCapUsd * 1e-5),
@@ -172,9 +172,10 @@ describe("Layer 1A PBT — Strategy IR Equity Conservation & Hard Leverage Lock"
       horizonDays: 30,
       leverageAllowed: true,
       legs: [
-        { id: "kamino_sol_collateral_position_alpha", kind: "supply", protocol: "kamino", asset: "SOL", aprPct: 45, funding: { source: "wallet", weightPct: 50 } },
+        { id: "kamino_sol_collateral_position_alpha", kind: "supply", protocol: "kamino", asset: "SOL", aprPct: 45, funding: { source: "wallet", weightPct: 25 } },
+        { id: "kamino_sol_collateral_position_bravo", kind: "supply", protocol: "marginfi", asset: "SOL", aprPct: 45, funding: { source: "wallet", weightPct: 25 } },
         { id: "kamino_usdc_borrow_position_beta_01", kind: "borrow", protocol: "kamino", collateralLegId: "kamino_sol_collateral_position_alpha", borrowAsset: "USDC", ltvPct: 40, borrowAprPct: 40 },
-        { id: "kamino_usdc_borrow_position_beta_02", kind: "borrow", protocol: "marginfi", collateralLegId: "kamino_sol_collateral_position_alpha", borrowAsset: "USDT", ltvPct: 30, borrowAprPct: 38 },
+        { id: "kamino_usdc_borrow_position_beta_02", kind: "borrow", protocol: "marginfi", collateralLegId: "kamino_sol_collateral_position_bravo", borrowAsset: "USDT", ltvPct: 30, borrowAprPct: 38 },
         { id: "orca_dca_accumulation_tranche_delta", kind: "dca", asset: "WIF", tranches: [{ weightPct: 100, triggerDropPct: 0 }], funding: { source: "wallet", weightPct: 50 } },
       ],
     }).ir!;

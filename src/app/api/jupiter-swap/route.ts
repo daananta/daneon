@@ -1,5 +1,10 @@
+import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { NextRequest, NextResponse } from "next/server";
-import { PublicKey, VersionedTransaction } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
+import { honorsMinimum, matchesExactIn, positiveAtoms } from "@/lib/swap-intent";
+import { decodeSwapTransaction, verifySwapTransaction, wrappedSolAccount } from "@/lib/verify-swap-transaction";
+import { PRIORITY_FEE_TIERS } from "@/lib/swap-utils";
+import { canSignMainnet } from "@/lib/execution-policy";
 import { z } from "zod";
 import { getCoinGeckoApiConfig } from "@/lib/coingecko";
 import {
@@ -27,8 +32,8 @@ import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 export const maxDuration = 30;
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" } as const;
-const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
-const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
+const JUPITER_QUOTE_URL = "https://api.jup.ag/swap/v1/quote";
+const JUPITER_SWAP_URL = "https://api.jup.ag/swap/v1/swap";
 const REQUEST_TIMEOUT_MS = 8_000;
 const TOKEN_SYMBOL_TIMEOUT_MS = 2_500;
 const TOKEN_SYMBOL_CACHE_TTL_MS = 5 * 60_000;
@@ -65,15 +70,17 @@ const JupiterSwapRequestSchema = z.object({
     .refine(isValidSolanaPubkey, "Invalid userPublicKey"),
   outputSymbol: z.string().trim().max(32).optional(),
   riskOverrideConfirmed: z.boolean().optional().default(false),
-  expectedOutAmountRaw: z
-    .string()
-    .trim()
-    .max(30)
-    .regex(/^\d+$/, "expectedOutAmountRaw must be a positive integer string")
-    .optional(),
+  expectedOutAmountRaw: z.string().optional(),
+  minimumOutAmountRaw: z.string().optional(),
 });
 
 interface RawJupiterQuote {
+  inputMint?: string;
+  outputMint?: string;
+  inAmount?: string;
+  otherAmountThreshold?: string;
+  slippageBps?: number;
+  swapMode?: string;
   outAmount?: string;
   priceImpactPct?: string | number;
   routePlan?: Array<{
@@ -98,7 +105,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    return await fetchWithJupiterKey(url, {
       ...init,
       signal: controller.signal,
       cache: "no-store",
@@ -240,6 +247,7 @@ export async function POST(request: NextRequest) {
     outputSymbol,
     riskOverrideConfirmed,
     expectedOutAmountRaw,
+    minimumOutAmountRaw,
   } = parsed.data;
 
   if (inputMint === outputMint) {
@@ -251,14 +259,14 @@ export async function POST(request: NextRequest) {
 
   // Server-side Pre-Swap Danger Gate for client-supplied impersonator / homograph symbols
   // (runs before network calls; server-resolved on-chain symbol is also verified in step 1b)
-  if (outputSymbol && !riskOverrideConfirmed) {
+  if (outputSymbol) {
     const imp = detectTokenImpersonation(outputSymbol, outputMint);
     if (imp.isHomograph || imp.isFakeCanonical) {
       return NextResponse.json(
         {
           error:
             imp.reasonEn ||
-            `Blocked high-risk token impersonating ${imp.normalizedSymbol}. Pass riskOverrideConfirmed: true to override.`,
+            `Blocked high-risk token impersonating ${imp.normalizedSymbol}.`,
           code: "DANGER_RISK_CONFIRM_REQUIRED",
         },
         { status: 403, headers: NO_STORE_HEADERS }
@@ -266,27 +274,43 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  try {
-    if (BigInt(amountRaw) <= BigInt(0)) {
-      return NextResponse.json(
-        { error: "amountRaw must be greater than zero" },
-        { status: 400, headers: NO_STORE_HEADERS }
-      );
-    }
-  } catch {
+  if (!canSignMainnet("terminal", "jupiter") || riskOverrideConfirmed) {
     return NextResponse.json(
-      { error: "Invalid amountRaw" },
+      { error: "Live risk checks cannot be overridden.", code: "RISK_OVERRIDE_DISABLED" },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+  if (jitoMev) {
+    return NextResponse.json(
+      { error: "Tip transfers are simulation-only. Turn off Jito tip to sign.", code: "TIP_DISABLED" },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+  if (!positiveAtoms(amountRaw) || !positiveAtoms(expectedOutAmountRaw) || !positiveAtoms(minimumOutAmountRaw) ||
+      !honorsMinimum(expectedOutAmountRaw, minimumOutAmountRaw, slippageBps)) {
+    return NextResponse.json(
+      { error: "A valid exact input and displayed minimum output are required.", code: "QUOTE_REQUIRED" },
       { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
   try {
+    // /swap uses the encoded outAmount and slippage, not the quoted
+    // otherAmountThreshold. Round down the allowed bps for tiny atom amounts.
+    const expected = BigInt(expectedOutAmountRaw);
+    const requestBps = Math.min(slippageBps, Number(
+      (expected - BigInt(minimumOutAmountRaw)) * BigInt(10_000) / expected
+    ));
+    if (requestBps < 1) {
+      return NextResponse.json({ code: "QUOTE_TOO_SMALL", error: "Too few output units for this slippage." },
+        { status: 422, headers: NO_STORE_HEADERS });
+    }
     // 1. Fetch fresh unsigned route quote from Jupiter v1
     const quoteUrl = `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
       inputMint
     )}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(
       amountRaw
-    )}&slippageBps=${slippageBps}`;
+    )}&slippageBps=${requestBps}&instructionVersion=V1&asLegacyTransaction=true`;
 
     const quoteRes = await fetchWithTimeout(quoteUrl, {
       method: "GET",
@@ -325,22 +349,32 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 1b. Server-side Pre-Swap Danger Gate when acquiring non-USDC/non-SOL tokens
-    // (Never blocks selling back into USDC or SOL so users can always exit positions!)
+    if (!matchesExactIn(quoteJson, { ...parsed.data, slippageBps: requestBps }, minimumOutAmountRaw)) {
+      return NextResponse.json(
+        { code: "QUOTE_INTENT_MISMATCH", error: "The route changed or fell below the displayed minimum. Review a fresh quote." },
+        { status: 409, headers: NO_STORE_HEADERS }
+      );
+    }
+    const impactPct = normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct);
+    if (impactPct === null || impactPct >= 10) {
+      return NextResponse.json(
+        { code: "PRICE_IMPACT_BLOCKED", error: "Live price impact is missing, invalid or ≥10%." },
+        { status: 422, headers: NO_STORE_HEADERS }
+      );
+    }
     const isSafeExitTarget = outputMint === USDC_MINT || outputMint === SOL_MINT;
-    if (!riskOverrideConfirmed && !isSafeExitTarget) {
-      const impactPct = normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct);
+    if (!isSafeExitTarget) {
       const [onChain, resolvedSymbol] = await Promise.all([
         fetchSolanaMintOnChainIntel(outputMint).catch(() => null),
         resolveOnChainTokenSymbol(outputMint).catch(() => null),
       ]);
 
       // Fail closed when on-chain RPC safety verification is unavailable
-      if (!onChain || !onChain.ok) {
+      if (!onChain?.ok || !resolvedSymbol) {
         return NextResponse.json(
           {
             error:
-              "On-chain safety verification unavailable — retry or pass riskOverrideConfirmed=true if manually verified",
+              "Token identity or on-chain verification unavailable. Retry later.",
             code: "SAFETY_GATE_UNAVAILABLE",
           },
           { status: 503, headers: NO_STORE_HEADERS }
@@ -362,7 +396,7 @@ export async function POST(request: NextRequest) {
             {
               error:
                 imp.reasonEn ||
-                `Blocked high-risk token impersonating ${imp.normalizedSymbol}. Pass riskOverrideConfirmed: true to override.`,
+                `Blocked high-risk token impersonating ${imp.normalizedSymbol}.`,
               code: "DANGER_RISK_CONFIRM_REQUIRED",
             },
             { status: 403, headers: NO_STORE_HEADERS }
@@ -398,7 +432,7 @@ export async function POST(request: NextRequest) {
         top10Pct: onChain.top10SupplyPct ?? null,
         jupiterImpactPct: impactPct,
       });
-      if (impactPct >= 10 || verdict.level === "danger") {
+      if (verdict.level === "danger") {
         const failedLabels = verdict.checks
           .filter((c) => c.status === "fail")
           .map((c) => c.detailEn)
@@ -408,7 +442,7 @@ export async function POST(request: NextRequest) {
           {
             error:
               failedLabels ||
-              `Blocked high-risk swap (${impactPct.toFixed(2)}% price impact). Pass riskOverrideConfirmed: true to override.`,
+              `Blocked high-risk swap (${impactPct.toFixed(2)}% price impact).`,
             code: "DANGER_RISK_CONFIRM_REQUIRED",
             priceImpactPct: impactPct,
             verdict,
@@ -419,32 +453,13 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. Build unsigned VersionedTransaction via Jupiter Swap API (never touches private keys)
-    const prioritizationFeeLamports = jitoMev
-      ? {
-          jitoTipLamports:
-            priorityFeeTier === "turbo"
-              ? 1_000_000
-              : priorityFeeTier === "fast"
-                ? 300_000
-                : 100_000,
-        }
-      : priorityFeeTier === "turbo"
-        ? {
-            priorityLevelWithMaxLamports: {
-              maxLamports: 2_000_000,
-              priorityLevel: "veryHigh",
-              global: false,
-            },
-          }
-        : priorityFeeTier === "fast"
-          ? {
-              priorityLevelWithMaxLamports: {
-                maxLamports: 500_000,
-                priorityLevel: "high",
-                global: false,
-              },
-            }
-          : "auto";
+    const prioritizationFeeLamports = {
+      priorityLevelWithMaxLamports: {
+        maxLamports: PRIORITY_FEE_TIERS.find(t => t.id === priorityFeeTier)!.maxLamports,
+        priorityLevel: priorityFeeTier === "turbo" ? "veryHigh" : priorityFeeTier === "fast" ? "high" : "medium",
+        global: false,
+      },
+    };
 
     const swapRes = await fetchWithTimeout(JUPITER_SWAP_URL, {
       method: "POST",
@@ -455,6 +470,8 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         quoteResponse: quoteJson,
         userPublicKey,
+        // Require static keys for independent instruction verification in the wallet UI.
+        asLegacyTransaction: true,
         wrapAndUnwrapSol: true,
         dynamicComputeUnitLimit: true,
         prioritizationFeeLamports,
@@ -473,9 +490,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (!Number.isSafeInteger(swapJson.lastValidBlockHeight) || !swapJson.lastValidBlockHeight ||
+        swapJson.lastValidBlockHeight <= 0) {
+      return NextResponse.json({ code: "MISSING_EXPIRY", error: "Invalid swap blockhash expiry." },
+        { status: 502, headers: NO_STORE_HEADERS });
+    }
+
     // 2b. Verify deserializable VersionedTransaction and strict signer/feePayer invariant
     try {
-      const swapTx = VersionedTransaction.deserialize(
+      const swapTx = decodeSwapTransaction(
         Buffer.from(swapJson.swapTransaction, "base64")
       );
       assertOnlyAllowedSigners(
@@ -483,6 +506,15 @@ export async function POST(request: NextRequest) {
         [new PublicKey(userPublicKey)],
         "jupiter:swap"
       );
+      if (!verifySwapTransaction(swapTx, {
+        wallet: userPublicKey, inputMint, outputMint, amountRaw, slippageBps: requestBps,
+        quotedOut: quoteJson.outAmount, minimumOut: minimumOutAmountRaw, priorityFeeTier,
+      })) {
+        return NextResponse.json({
+          code: "UNSUPPORTED_SWAP_INSTRUCTIONS",
+          error: "Cannot verify this route's accounts, amounts or fees. Signing is blocked.",
+        }, { status: 422, headers: NO_STORE_HEADERS });
+      }
     } catch (signerErr) {
       return NextResponse.json(
         {
@@ -504,11 +536,16 @@ export async function POST(request: NextRequest) {
       )
     );
 
-    // 3. ZERO-TOCTOU, ZERO-BYPASS: ALWAYS run simulateTransaction on the EXACT swapTransaction being returned!
+    // Simulate the original blockhash. A fresh blockhash on the RPC node
+    // would mask expiry of the payload actually handed to the wallet.
     const simulation = await simulateVersionedTxBase64({
       txBase64: swapJson.swapTransaction,
       targetProgramId: PROTOCOL_PROGRAM_IDS.jupiter.programId,
       dryRunMode: false,
+      signing: {
+        lastValidBlockHeight: swapJson.lastValidBlockHeight,
+        wrappedSolAccount: [inputMint, outputMint].includes(SOL_MINT) ? wrappedSolAccount(userPublicKey) : undefined,
+      },
     });
     if (
       !simulation.ok ||
@@ -523,9 +560,7 @@ export async function POST(request: NextRequest) {
           code: "SIMULATION_FAILED",
           simulation,
           outAmount: String(quoteJson.outAmount),
-          priceImpactPct: normalizeJupiterPriceImpactPct(
-            quoteJson.priceImpactPct
-          ),
+          priceImpactPct: impactPct,
           routeLabels,
         },
         { status: 422, headers: NO_STORE_HEADERS }
@@ -535,12 +570,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         swapTransaction: swapJson.swapTransaction,
-        lastValidBlockHeight:
-          typeof swapJson.lastValidBlockHeight === "number"
-            ? swapJson.lastValidBlockHeight
-            : null,
+        lastValidBlockHeight: swapJson.lastValidBlockHeight,
         outAmount: String(quoteJson.outAmount),
-        priceImpactPct: normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct),
+        otherAmountThreshold: quoteJson.otherAmountThreshold,
+        priceImpactPct: impactPct,
         routeLabels,
         simulation,
       },

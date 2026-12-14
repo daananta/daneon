@@ -1,11 +1,7 @@
+import Decimal from "decimal.js";
 import type { JupiterSimulateResponse } from "@/lib/jupiter-simulate";
-import {
-  KNOWN_MINT_DECIMALS,
-  SOL_MINT,
-  USDC_MINT,
-  type JupiterLiveQuote,
-  type SolanaMintOnChainIntel,
-} from "@/lib/solana-onchain";
+import { KNOWN_MINT_DECIMALS, SOL_MINT, USDC_MINT } from "@/lib/solana-assets";
+import type { SolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import { sanitizeDecimalInput } from "@/lib/swap-utils";
 import type { TokenSafetyIntel } from "@/lib/types";
 
@@ -15,7 +11,6 @@ export const SWAP_PRESETS = [100, 1000, 2000, 5000] as const;
 export const SOL_SWAP_PRESETS = [0.5, 1, 5, 10] as const;
 export const PAPER_BUY_PRESETS = [100, 200, 500] as const;
 export const SELL_PCT_PRESETS = [25, 50, 75, 100] as const;
-export const QUOTE_REFRESH_INTERVAL_SEC = 15;
 export const MIN_DEMO_BUY_USD = 1;
 export const MIN_DEMO_SELL_USD = 0.01;
 
@@ -24,11 +19,6 @@ export interface SolanaIntelPayload {
   onChain?: SolanaMintOnChainIntel | null;
   riskScore?: number;
   verdict?: string;
-}
-
-export interface JupiterQuotePayload {
-  quote?: JupiterLiveQuote | null;
-  error?: string;
 }
 
 export interface SwapStatusNotice {
@@ -65,23 +55,21 @@ export function rawAmountToUi(rawAmount: string, decimals: number): number {
   return Number.isFinite(num) ? num : 0;
 }
 
-/**
- * Formats a token quantity for an input box by strictly TRUNCATING (flooring) at
- * `maxDecimals` (up to 8) so clicking "Max" never rounds UP above wallet balance
- * and never drops small residual dust on 8-decimal tokens like cbBTC.
- */
+/** Reject a clamped or rounded typed amount before requesting any quote. */
+export function matchesTypedQuantity(text: string, parsed: number, decimals: number) {
+  if (!Number.isFinite(parsed) || parsed <= 0 || !Number.isInteger(decimals) || decimals < 0 || decimals > 18) return false;
+  const value = text.trim().replace(",", ".");
+  if (!/^\d*\.?\d+$|^\d+\.$/.test(value)) return false;
+  const typed = new Decimal(value);
+  return typed.decimalPlaces() <= decimals && typed.eq(parsed) &&
+    typed.times(10 ** decimals).lte(Number.MAX_SAFE_INTEGER);
+}
+
+/** Keep the mint's precision on Max. Truncate without rounding the balance up. */
 export function formatEditableQuantity(amount: number, maxDecimals = 8): string {
   if (!Number.isFinite(amount) || amount <= 0) return "";
-  const safeDec = Math.min(8, Math.max(0, Math.round(maxDecimals)));
-  const guardDec = Math.min(18, safeDec + 4);
-  const raw = amount.toFixed(guardDec);
-  if (/e/i.test(raw)) {
-    return amount.toFixed(safeDec).replace(/\.?0+$/, "");
-  }
-  const [intPart, fracRaw = ""] = raw.split(".");
-  if (safeDec === 0) return intPart;
-  const fracPart = fracRaw.slice(0, safeDec).replace(/0+$/, "");
-  return fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
+  const decimals = Math.min(18, Math.max(0, Math.floor(maxDecimals)));
+  return new Decimal(amount).toDecimalPlaces(decimals, Decimal.ROUND_DOWN).toFixed();
 }
 
 export function formatSwapOutputAmount(amount: number, isUsdc: boolean): string {

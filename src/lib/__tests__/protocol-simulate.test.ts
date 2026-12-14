@@ -259,6 +259,8 @@ describe("POST /api/protocol-simulate invalid input guards (zero network)", () =
         if (url.includes("/swap/v1/quote")) {
           return new Response(
             JSON.stringify({
+              inputMint: USDC_MINT, outputMint: PAXG_T2022_MINT, inAmount: "4000000000",
+              swapMode: "ExactIn", slippageBps: 50, otherAmountThreshold: "1057188",
               outAmount: "1062500",
               priceImpactPct: "0.0025",
               routePlan: [{ swapInfo: { label: "Meteora DLMM" } }],
@@ -398,6 +400,8 @@ describe("POST /api/protocol-simulate invalid input guards (zero network)", () =
           if (url.includes(`inputMint=${USDC_MINT}`) && url.includes(`outputMint=${SOL_MINT}`)) {
             return new Response(
               JSON.stringify({
+                inputMint: USDC_MINT, outputMint: SOL_MINT, inAmount: "150000000",
+                swapMode: "ExactIn", slippageBps: 50, otherAmountThreshold: "1492500000",
                 outAmount: "1500000000",
                 priceImpactPct: "0.0005",
                 routePlan: [{ swapInfo: { label: "Orca" } }],
@@ -407,6 +411,8 @@ describe("POST /api/protocol-simulate invalid input guards (zero network)", () =
           }
           return new Response(
             JSON.stringify({
+              inputMint: SOL_MINT, outputMint: USDC_MINT, inAmount: "1500000000",
+              swapMode: "ExactIn", slippageBps: 50, otherAmountThreshold: "149250000",
               outAmount: "150000000",
               priceImpactPct: "0.001",
               routePlan: [{ swapInfo: { label: "Orca" } }],

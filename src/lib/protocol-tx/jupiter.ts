@@ -1,3 +1,4 @@
+import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { getCoinGeckoApiConfig } from "@/lib/coingecko";
 import {
@@ -13,7 +14,8 @@ import {
   SOL_MINT,
   USDC_MINT,
 } from "@/lib/solana-onchain";
-import { uiAmountToRawString } from "@/lib/swap-utils";
+import { matchesExactIn } from "@/lib/swap-intent";
+import { exactAmountUi, uiAmountToRawString } from "@/lib/swap-utils";
 import {
   assertOnlyAllowedSigners,
   buildSolscanProgramOrAccountUrl,
@@ -26,8 +28,8 @@ import {
 import type { ProtocolTxRequest, ProtocolTxResponse } from "./types";
 
 const JUPITER_PROGRAM_ID = PROTOCOL_PROGRAM_IDS.jupiter.programId;
-const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
-const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
+const JUPITER_QUOTE_URL = "https://api.jup.ag/swap/v1/quote";
+const JUPITER_SWAP_URL = "https://api.jup.ag/swap/v1/swap";
 const REQUEST_TIMEOUT_MS = 8_000;
 const TOKEN_SYMBOL_TIMEOUT_MS = 2_500;
 const TOKEN_SYMBOL_CACHE_TTL_MS = 5 * 60_000;
@@ -62,7 +64,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    return await fetchWithJupiterKey(url, {
       ...init,
       signal: controller.signal,
       cache: "no-store",
@@ -290,7 +292,11 @@ export async function buildJupiterProtocolTx(
       headers: { Accept: "application/json" },
     });
     const quoteJson = (await quoteRes.json()) as RawJupiterQuote;
-    if (!quoteRes.ok || !quoteJson?.outAmount) {
+    const input = exactAmountUi(amountRaw, inDecimals);
+    const outAmountUi = exactAmountUi(quoteJson?.outAmount, outDecimals);
+    if (!quoteRes.ok || input === null || outAmountUi === null ||
+        (req.inputAmountUi !== undefined && req.inputAmountUi !== input) ||
+        !matchesExactIn(quoteJson, { inputMint, outputMint, amountRaw, slippageBps })) {
       return makeFailure(
         quoteJson?.error || `Jupiter quote unavailable (HTTP ${quoteRes.status})`,
         "JUPITER_QUOTE_UNAVAILABLE"
@@ -298,10 +304,10 @@ export async function buildJupiterProtocolTx(
     }
 
     const outAmountRaw = String(quoteJson.outAmount);
-    const outAmountUi = Number(outAmountRaw) / 10 ** outDecimals;
-    const priceImpactPct = normalizeJupiterPriceImpactPct(
-      quoteJson.priceImpactPct
-    );
+    const priceImpactPct = normalizeJupiterPriceImpactPct(quoteJson.priceImpactPct);
+    if (priceImpactPct === null) {
+      return makeFailure("Jupiter price impact is missing or invalid.", "JUPITER_QUOTE_UNAVAILABLE");
+    }
     const routeLabels = Array.from(
       new Set(
         (quoteJson.routePlan ?? [])
@@ -501,8 +507,8 @@ export async function buildJupiterProtocolTx(
           ]
         : [],
       simulation,
-      inAmountUi: Number(inAmountUi.toFixed(6)),
-      outAmountUi: Number(outAmountUi.toFixed(6)),
+      inAmountUi: input,
+      outAmountUi,
       outAmountRaw,
       outSymbol,
       priceImpactPct,

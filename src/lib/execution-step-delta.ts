@@ -42,10 +42,10 @@ function cleanSym(symbol: string | undefined, fallback = "TOKEN"): string {
 
 function formatQty(qty: number, isStable: boolean): string {
   if (!Number.isFinite(qty) || qty <= 0) return "0";
+  if (qty < 0.01) {
+    return qty.toLocaleString("en-US", { maximumSignificantDigits: 4 });
+  }
   if (isStable) {
-    if (qty >= 100) {
-      return Math.round(qty).toLocaleString("en-US");
-    }
     return qty.toLocaleString("en-US", {
       minimumFractionDigits: qty >= 1 ? 0 : 2,
       maximumFractionDigits: 2,
@@ -60,14 +60,12 @@ function formatQty(qty: number, isStable: boolean): string {
   if (qty >= 1) {
     return qty.toLocaleString("en-US", { maximumFractionDigits: 3 });
   }
-  if (qty >= 0.01) {
-    return qty.toLocaleString("en-US", { maximumFractionDigits: 4 });
-  }
-  return qty.toLocaleString("en-US", { maximumFractionDigits: 6 });
+  return qty.toLocaleString("en-US", { maximumFractionDigits: 4 });
 }
 
 function formatUsdApprox(usd: number): string {
   if (!Number.isFinite(usd) || usd <= 0) return "$0";
+  if (usd < 0.01) return "<$0.01";
   if (usd >= 100) return `$${Math.round(usd).toLocaleString("en-US")}`;
   return `$${usd.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 }
@@ -221,7 +219,7 @@ export function computeExpectedStepBalanceDelta(
   const liveTokenUnit = (live.tokenAmountUnit ?? step.tokenAmountUnit ?? "").trim().toUpperCase();
 
   // 2. Zero-allocation step
-  if (amountUsd < 0.01 && !liveTokenQty) {
+  if (amountUsd === 0 && !liveTokenQty && !isSimulated) {
     return {
       prefix,
       chips: [
@@ -361,7 +359,7 @@ export function computeExpectedStepBalanceDelta(
     const collatSym = cleanSym(live.collateralSymbol ?? step.collateralSymbol ?? inSym, "jitoSOL");
     const collatUsd = Math.max(0, live.collateralAmountUsd ?? step.collateralAmountUsd ?? 0);
     const collatQty = resolveQty(
-      upstreamJitoOutUi ??
+      (hasSimIn ? simResponse!.inAmountUi : null) ?? upstreamJitoOutUi ??
         (liveTokenQty !== null && (!liveTokenUnit || liveTokenUnit === collatSym.toUpperCase())
           ? liveTokenQty
           : null),
@@ -446,18 +444,15 @@ export function computeExpectedStepBalanceDelta(
 
   // 9. CLMM Remove LP (DEX LP -> wallet base + quote)
   if (isLpWithdrawStep && isDexProtocol) {
-    const baseUsd = amountUsd * 0.5;
-    const quoteUsd = amountUsd * 0.5;
-    const baseQty = resolveQty(null, baseUsd, lpBasePriceUsd || inputPriceUsd, lpPrimarySym);
-    const quoteQty = resolveQty(null, quoteUsd, isStableSym(lpSecondarySym) ? 1 : outputPriceUsd, lpSecondarySym);
+    // No observed split is available here. The Demo receipt supplies actual
+    // inventory quantities when the pool has a recorded redemption.
     return {
       prefix,
       chips: [
         { text: `-LP ${lpPrimarySym}/${lpSecondarySym}`, tone: "neutral" },
-        { text: formatSignedAsset("+", baseQty, baseUsd, lpPrimarySym), tone: "in" },
-        { text: formatSignedAsset("+", quoteQty, quoteUsd, lpSecondarySym), tone: "in" },
+        { text: isVi ? "Chưa xác định lượng token nhận lại" : "Redemption amounts unknown", tone: "neutral" },
       ],
-      isSimulated,
+      isSimulated: false,
     };
   }
 

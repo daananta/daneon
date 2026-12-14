@@ -1,3 +1,5 @@
+import { solAuditFixture } from "./helpers/token-audit-fixture";
+import { PAXG_POOL as priceOfGold } from "./helpers/pbt-strategy-ir-arbs";
 import { describe, expect, it } from "vitest";
 import {
   JITOSOL_SOLANA_MINT,
@@ -24,16 +26,22 @@ import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
 import type { SolanaPool } from "@/lib/types";
 import { DEFAULT_NODE_PARAMS } from "@/whiteboard/layout";
 import type { WhiteboardNodeItem } from "@/whiteboard/types";
+import { buildSimulateAllToastDescription } from "@/panels/execution/step-presentation";
 import {
-  buildSimulateAllToastDescription,
   normalizeCollateralAmount,
   normalizeLpRangePctBounds,
   resolveLpDisplayPairSymbols,
+  resolvePipelineMetrics,
+  snapshotDisplayPrices,
+  stepPriceUsd,
   sanitizeDuplicateLpPairText,
-} from "@/panels/execution/ExecutionFlowPanel";
+} from "@/lib/execution-step-metrics";
 
 const MOCK_ORCA_SOL_POOL: SolanaPool = {
+  observation: { source: "coingecko-pro", observedAt: Date.now() },
   address: "pool_orca_sol_usdc",
+  clmmObservation: { source: "solana-rpc", slot: 100, observedAt: Date.now(), address: "pool_orca_sol_usdc",
+    venue: "orca", baseMint: SOL_MINT, quoteMint: USDC_MINT },
   name: "SOL / USDC",
   baseSymbol: "SOL",
   quoteSymbol: "USDC",
@@ -175,6 +183,8 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     // 2. Pure CLMM LP on Raydium pool -> Audit + Jupiter exact V3 base prep (~46.38%) + Raydium CLMM
     const raydiumSolPool: SolanaPool = {
       ...MOCK_ORCA_SOL_POOL,
+      address: "pool_raydium_sol_usdc",
+      clmmObservation: { ...MOCK_ORCA_SOL_POOL.clmmObservation!, address: "pool_raydium_sol_usdc", venue: "raydium" },
       dexId: "raydium-clmm",
       dexName: "Raydium CLMM",
     };
@@ -275,13 +285,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
         { id: "entry", kind: "spot", asset: "SOL", funding: { source: "wallet", weightPct: 100 } },
       ],
     }).ir!;
-    const verdictSpec = compileStrategyIR(verdictIr, {
-      pools: [MOCK_ORCA_SOL_POOL],
-      primaryPool: MOCK_ORCA_SOL_POOL,
-      risk: null,
-      jupiter: null,
-      volatility: null,
-    }).spec;
+    const verdictSpec = compileStrategyIR(verdictIr, solAuditFixture(MOCK_ORCA_SOL_POOL, 2000).evidence).spec;
     const verdictNode = makeGenUiNode(
       "node_genui_verdict",
       "Phán quyết SOL",
@@ -449,7 +453,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
 
   it("interpolates {{triggerPct}} live in Stage 2 step subtitles and updates dynamically when slider changes (VI & EN)", () => {
     const evidence: GatheredEvidence = {
-      pools: [MOCK_ORCA_SOL_POOL],
+      pools: [MOCK_ORCA_SOL_POOL, priceOfGold],
       primaryPool: MOCK_ORCA_SOL_POOL,
       risk: null,
       jupiter: null,
@@ -563,7 +567,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     expect(lpStep?.title).toContain("Orca");
     expect(lpStep?.poolAddress).toBeUndefined();
 
-    // 2. buildExecutionFlowFromGenUi picks matching Orca pool when allPools includes one
+    // 2. A different open tab must never promote an unverified plan to an executable one.
     const clmmNode = makeGenUiNode("node_orca_on_meteora", "SOL/USDC LP", directSpec, meteoraSolPool);
     const flowWithoutOrcaPool = buildExecutionFlowFromGenUi({
       genUiNode: clmmNode,
@@ -571,9 +575,8 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       allPools: [meteoraSolPool],
       isVi: false,
     });
-    const flowLpNoOrca = flowWithoutOrcaPool.steps.find((s) => s.id === "step_clmm_lp");
-    expect(flowLpNoOrca?.protocol).toBe("orca");
-    expect(flowLpNoOrca?.poolAddress).toBeUndefined();
+    expect(directSpec.projectionOnly).toBe("venue");
+    expect(flowWithoutOrcaPool.steps).toEqual([]);
 
     const flowWithOrcaPool = buildExecutionFlowFromGenUi({
       genUiNode: clmmNode,
@@ -581,9 +584,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       allPools: [meteoraSolPool, MOCK_ORCA_SOL_POOL],
       isVi: false,
     });
-    const flowLpWithOrca = flowWithOrcaPool.steps.find((s) => s.id === "step_clmm_lp");
-    expect(flowLpWithOrca?.protocol).toBe("orca");
-    expect(flowLpWithOrca?.poolAddress).toBe(MOCK_ORCA_SOL_POOL.address);
+    expect(flowWithOrcaPool.steps).toEqual([]);
 
     // 3. When active pool ALREADY matches requested DEX, poolAddress IS attached
     const matchingSpec = compileStrategyIR(orcaIr, {
@@ -596,6 +597,14 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     expect(
       matchingSpec.executionSteps?.find((s) => s.id === "step_clmm_lp")?.poolAddress,
     ).toBe(MOCK_ORCA_SOL_POOL.address);
+
+    const bound = buildExecutionFlowFromGenUi({
+      genUiNode: { ...clmmNode, genUiApp: matchingSpec }, pool: MOCK_ORCA_SOL_POOL,
+      allPools: [meteoraSolPool, MOCK_ORCA_SOL_POOL], isVi: false,
+    });
+    expect(bound.steps.find(s => s.id === "step_clmm_lp")).toMatchObject({
+      protocol: "orca", poolAddress: MOCK_ORCA_SOL_POOL.address,
+    });
 
     // 4. Raydium & Meteora IR legs on Orca active pool never leak Orca poolAddress
     for (const dex of ["raydium", "meteora"] as const) {
@@ -726,5 +735,49 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     expect(errToast).toContain("Step 3 (Kamino Lend): Insufficient balance");
     expect(errToast).toContain("1 error");
     expect(errToast).toContain("3/5 PASS");
+  });
+});
+
+describe("execution step pricing", () => {
+  const borrow = {
+    id: "loan", protocol: "kamino" as const, actionKind: "kamino-borrow" as const, stepNumber: 1,
+    titleVi: "Vay", titleEn: "Borrow", subtitleVi: "", subtitleEn: "",
+    inputMint: JITOSOL_SOLANA_MINT, inputSymbol: "jitoSOL", outputMint: USDC_MINT, outputSymbol: "USDC",
+    collateralAmountFormula: "stakedQty", collateralAmountUsd: 2, collateralSymbol: "jitoSOL",
+    amountUsd: 100, deepLinkLabel: "", deepLinkUrl: "",
+  };
+  const config = { baseSymbol: "SOL", steps: [borrow] };
+
+  it("retains token units without manufacturing jitoSOL dollars from SOL or the open chart", () => {
+    const sol = MOCK_ORCA_SOL_POOL;
+    for (const prices of [new Map(), new Map([[SOL_MINT, sol]])]) {
+      const [{ live }] = resolvePipelineMetrics(config, null, sol, prices);
+      expect(live.tokenAmountUi).toBe(2);
+      expect(live.tokenAmountUnit).toBe("jitoSOL");
+      expect(live.collateralAmountUsd).toBe(0); // No USD sizing override.
+    }
+  });
+
+  it("never borrows the price of a different mint with the same symbol", () => {
+    const sol = MOCK_ORCA_SOL_POOL;
+    const other = { ...sol, baseMint: "unrelated", priceUsd: 2, reserveUsd: 9e9 };
+    expect(stepPriceUsd(other.baseMint, "SOL", sol, new Map([[SOL_MINT, sol]]))).toBe(0);
+    expect(stepPriceUsd(other.baseMint, "USDC", sol, new Map())).toBe(0);
+    const result = snapshotDisplayPrices({ primaryPool: sol, pools: [other, null,
+      { ...other, baseMint: SOL_MINT, suspiciousFlags: ["untrusted"] },
+      { ...other, baseMint: SOL_MINT, priceUsd: Infinity }, { priceUsd: 123 }] });
+    expect(result.get(SOL_MINT)?.price).toBe(150);
+    expect(result.get(other.baseMint)?.price).toBe(2);
+    expect(result.size).toBe(2);
+  });
+
+  it("uses a matching price and preserves explicit collateral notional", () => {
+    const lst = { ...MOCK_ORCA_SOL_POOL, baseMint: JITOSOL_SOLANA_MINT, baseSymbol: "jitoSOL", priceUsd: 171 };
+    const [{ live }] = resolvePipelineMetrics(config, null, MOCK_ORCA_SOL_POOL, new Map([[lst.baseMint, lst]]));
+    expect(live).toMatchObject({ tokenAmountUi: 2, collateralAmountUsd: 342 });
+    const usd = { ...borrow, collateralAmountFormula: "collateralUsd", collateralAmountUsd: 329 };
+    const [resolved] = resolvePipelineMetrics({ ...config, steps: [usd] }, null, MOCK_ORCA_SOL_POOL, new Map());
+    expect(resolved.live.collateralAmountUsd).toBe(329);
+    expect(resolved.live.tokenAmountUi).toBeUndefined();
   });
 });

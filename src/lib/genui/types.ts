@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ReplayMarket } from "./replay-series";
 import type {
   GenUiAppSpec,
   GenUiMathAudit,
@@ -28,7 +29,7 @@ export interface LlmUsageTelemetry {
   cacheHitTokens: number;
   cacheMissTokens: number;
   cacheHitRatePct: number;
-  estimatedCostUsd: number;
+  estimatedCostUsd: number | null;
   model: string;
 }
 
@@ -51,6 +52,7 @@ export interface AgentGenUiRequest {
   currentGraph: WhiteboardGraphState;
   activePoolAddress: string;
   activeSpotPriceUsd?: number;
+  selectedNodeId?: string;
   locale?: "vi" | "en";
   sessionId?: string;
   conversationHistory?: ConversationTurn[];
@@ -97,7 +99,8 @@ export type LlmPlannerFailureReason =
   | "routing_rejected";
 
 export interface AgentGenUiResponse {
-  action?: "replace" | "tail_chain" | "branch" | "mutate_params" | "update_genui";
+  updatedNodeId?: string;
+  action?: "reply" | "replace" | "tail_chain" | "branch" | "mutate_params" | "update_genui";
   reply: string;
   toolTrace: AgentToolStep[];
   followUpPrompts: string[];
@@ -122,7 +125,11 @@ export interface VolatilityAnalysis {
   sigmaDailyPct: number;
   sigmaAnnualPct: number;
   band30dPct: number;
+  /** Signed fifth percentile of single-bar returns. This is not a positive loss bound. */
   var95Pct: number;
+  worstBarReturnPct: number;
+  intervalSeconds: number;
+  assumedDaily: boolean;
   maxDrawdown90dPct: number;
   periodReturnPct: number;
   high30d: number;
@@ -144,21 +151,25 @@ export interface RiskInspectionResult {
 export interface MultiPoolScanCandidate {
   pool: SolanaPool;
   category: "crypto-major" | "crypto-eco" | "rwa-gold" | "rwa-equity";
-  sigmaAnnualPct: number;
-  maxDrawdown90dPct: number;
+  sigmaAnnualPct: number | null;
+  maxDrawdown90dPct: number | null;
   smoothAprWidePct: number;
   smoothAprMidPct: number;
   smoothAprTightPct: number;
 }
 
+export const MIN_RWA_RESERVE_USD = 150_000;
+
 export interface MultiPoolScanEvidence {
+  /** Highest trusted PAXG liquidity observed, including pools below the allocation floor. */
+  goldReserveUsd?: number | null;
   primaryCrypto: MultiPoolScanCandidate;
   secondaryCrypto: MultiPoolScanCandidate | null;
   goldRwa: MultiPoolScanCandidate | null;
   equityRwa: MultiPoolScanCandidate | null;
   scannedCount: number;
   filteredOutCount: number;
-  jupiterSlippagePct: number;
+  jupiterSlippagePct: number | null;
   solCandles90d: HistoricalCandlePoint[];
   goldCandles90d: HistoricalGoldPoint[];
   ohlcvSource: string;
@@ -173,6 +184,7 @@ export interface GatheredEvidence {
   jupiter: (JupiterLiveQuoteBundle & { recommendedSplits: number }) | null;
   jupiterByMint?: Record<string, JupiterLiveQuoteBundle & { recommendedSplits: number }>;
   volatility: VolatilityAnalysis | null;
+  ohlcvMarket?: ReplayMarket;
   ohlcvCandles?: HistoricalCandlePoint[];
   ohlcvSource?: string;
   goldOhlcvCandles?: HistoricalGoldPoint[];

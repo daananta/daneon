@@ -67,13 +67,13 @@ export interface PanelRendererProps {
   onEvolveGenUi?: (nodeId: string) => void;
   onFocusNode?: (nodeId: string) => void;
   onOpenExecutionFlow?: (nodeId: string) => void;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
+  onApplyAmountToSwap?: import("@/terminal/swap-prefill").ApplyUsdcBuy;
   onRunPrompt?: (prompt: string) => void;
   onOpenPortfolio?: () => void;
   walletAddress?: string | null;
   walletProvider?: SolanaInjectedProvider | null;
   walletPortfolio?: SolanaWalletPortfolio | null;
-  externalSwapAmount?: { amountUsd: number; seq: number } | null;
+  externalSwapAmount?: import("@/store/workbenchStore").SwapAmountPrefill | null;
   onOpenWalletConnect?: () => void;
   isWatchlisted?: (poolAddress: string) => boolean;
   onToggleWatchlist?: (pool: SolanaPool) => void;

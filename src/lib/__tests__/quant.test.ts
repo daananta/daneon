@@ -1,3 +1,5 @@
+import { createDefaultCustomCalcConfig, evaluateCustomCalc } from "@/whiteboard/layout";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   computeBasketBacktest,
@@ -50,6 +52,18 @@ function makeCandles(closes: number[], startTs = 1_700_000_000): OhlcvCandle[] {
 }
 
 describe("quant.ts deterministic LP, Shockwave, Basket Backtest & Execution Math", () => {
+  it.each([0, null])("never projects a fee floor or infinite capital for tier %s", feeTierBps => {
+    const pool = makePool({ feeTierBps, estimatedBaseApr: feeTierBps });
+    const lp = computeLpSimulation({ pool, candles: [], capitalUsd: 1000, rangeMinPct: -10, rangeMaxPct: 10 });
+    expect(lp.estFeeApr).toBe(feeTierBps);
+    expect(lp.estFees30dUsd).toBe(feeTierBps);
+    expect(lp.inRangePct).toBeNull();
+    expect(lp.net30dExpectedUsd).toBeNull();
+    const c = evaluateCustomCalc(createDefaultCustomCalcConfig("goal-seek-lp", pool), pool);
+    expect(c.kpis[0].value).toBe("—");
+    expect(c.kpis[2].value).toBe(feeTierBps === null ? "—" : "0%");
+  });
+
   it("enforces strict IL <= 0 (Jensen's Inequality) across symmetric and highly asymmetric CLMM ranges", () => {
     const pool = makePool({ priceUsd: 100 });
     const candles = makeCandles([100, 102, 99, 104, 97, 101, 100]);
@@ -76,7 +90,8 @@ describe("quant.ts deterministic LP, Shockwave, Basket Backtest & Execution Math
       }
 
       // Fees 30d uses exact 30/365 convention
-      const expected30d = Number(((10_000 * (sim.estFeeApr / 100) * 30) / 365).toFixed(2));
+      expect(sim.estFeeApr).not.toBeNull();
+      const expected30d = Number(((10_000 * (sim.estFeeApr! / 100) * 30) / 365).toFixed(2));
       expect(sim.estFees30dUsd).toBeCloseTo(expected30d, 2);
     }
   });
@@ -129,20 +144,20 @@ describe("quant.ts deterministic LP, Shockwave, Basket Backtest & Execution Math
     expect(solPairedShock.unhedgedImpactPct).toBeLessThan(usdcShock.unhedgedImpactPct);
   });
 
-  it("holds gold flat at 100 when goldCandles are omitted (zero fabricated sine-wave drift) and joins real goldCandles by timestamp", () => {
+  it("requires full gold coverage and rebalances on the same daily grid as the portfolio route", () => {
     const startTs = 1_700_000_000;
     const solCandles = makeCandles([100, 90, 80, 110, 120], startTs);
 
-    // 100% Gold without real goldCandles -> strictly flat 100.0 (never synthetic sine wave!)
+    // A requested gold position cannot be replaced by cash.
     const flatGold = computeBasketBacktest({
       candles: solCandles,
       activeWeightPct: 0,
       goldWeightPct: 100,
       usdcWeightPct: 0,
     });
-    expect(flatGold.basketReturnPct).toBe(0);
-    expect(flatGold.maxDrawdownPct).toBe(0);
-    expect(flatGold.series.every((p) => p.basketIndex === 100)).toBe(true);
+    expect(flatGold.basketReturnPct).toBeNull();
+    expect(flatGold.maxDrawdownPct).toBeNull();
+    expect(flatGold.series).toEqual([]);
 
     // With staggered real goldCandles (only days 0, 2, 4), lookup aligns strictly by timestamp
     const goldCandles: OhlcvCandle[] = [
@@ -157,12 +172,14 @@ describe("quant.ts deterministic LP, Shockwave, Basket Backtest & Execution Math
       goldWeightPct: 50,
       usdcWeightPct: 0,
     });
-    // Day 5: SOL = 120 (+20%), Gold = 2200/2000 = 110 (+10%) => 50/50 basket = 115 (+15%)
-    expect(joined.basketReturnPct).toBeCloseTo(15, 2);
-    expect(joined.benchmarkReturnPct).toBeCloseTo(20, 2);
-    expect(joined.series[1].basketIndex).toBeCloseTo(0.5 * 90 + 0.5 * 100, 2); // day 2 holds day 1 gold (2000)
+    expect(joined.available).toBe(false);
+    const all = computeBasketBacktest({ candles: solCandles, goldCandles: makeCandles([2000, 2000, 2100, 2100, 2200], startTs),
+      activeWeightPct: 50, goldWeightPct: 50, usdcWeightPct: 0 });
+    const factor = 0.95 * (80 / 90 + 2100 / 2000) / 2 * (110 / 80 + 1) / 2 * (120 / 110 + 2200 / 2100) / 2;
+    expect(all.basketReturnPct).toBeCloseTo(100 * (factor - 1), 2);
+    expect(all.benchmarkReturnPct).toBe(20);
+    expect(all.series[1].basketIndex).toBe(95);
 
-    // Edge case: < 2 candles returns safe zeroed structure
     const empty = computeBasketBacktest({
       candles: solCandles.slice(0, 1),
       activeWeightPct: 50,
@@ -170,7 +187,7 @@ describe("quant.ts deterministic LP, Shockwave, Basket Backtest & Execution Math
       usdcWeightPct: 25,
     });
     expect(empty.series).toHaveLength(0);
-    expect(empty.basketReturnPct).toBe(0);
+    expect(empty.basketReturnPct).toBeNull();
   });
 
   it("scales execution slippage monotonically with order size and recommends splits on thin liquidity", () => {
@@ -178,7 +195,7 @@ describe("quant.ts deterministic LP, Shockwave, Basket Backtest & Execution Math
     const small = computeExecutionQuality(thinPool, 500);
     const large = computeExecutionQuality(thinPool, 25_000);
 
-    expect(large.estimatedSlippagePct).toBeGreaterThan(small.estimatedSlippagePct);
+    expect(large.estimatedSlippagePct).toBeGreaterThan(small.estimatedSlippagePct!);
     expect(large.recommendedSplits).toBeGreaterThan(1);
     expect(large.verdict).toBe("High Slippage Risk");
     expect(small.verdict).toBe("Clean Fill");
@@ -209,6 +226,43 @@ describe("quant.ts deterministic LP, Shockwave, Basket Backtest & Execution Math
     }
     for (const pt of inRangePts) {
       expect(pt.feesIncludedUsd).toBeGreaterThan(pt.lpValueUsd);
+    }
+  });
+});
+
+describe("Fee-inclusive impact budget", () => {
+  it("bounds both sides of the final cent by exact cross multiplication", () => {
+    fc.assert(fc.property(fc.integer({ min: 1, max: 2_000_000_000 }),
+      fc.integer({ min: 0, max: 999 }), (reserveCents, tenths) => {
+        const pool = makePool({ reserveUsd: reserveCents / 100, feeTierBps: tenths / 10 });
+        const { maxSafeOrder1PctUsd: cap } = computeExecutionQuality(pool, 1);
+        const cents = BigInt(Math.round(cap! * 100));
+        // 100*x / (0.42*TVL + x) + tenths/1000 <= 1
+        const fits = (x: bigint) => BigInt(10_000_000) * x <=
+          BigInt(1000 - tenths) * (BigInt(42 * reserveCents) + BigInt(100) * x);
+        expect(fits(cents)).toBe(true);
+        expect(fits(cents + BigInt(1))).toBe(false);
+      }), { seed: 2026121301, numRuns: 1000 });
+    const pool = makePool({ reserveUsd: 1_000_000, feeTierBps: 30 });
+    expect(computeExecutionQuality(pool, 2960.72)).toMatchObject({ maxSafeOrder1PctUsd: 2960.72, recommendedSplits: 1 });
+    expect(computeExecutionQuality(pool, 2960.72).estimatedSlippagePct).toBeLessThan(1);
+    expect(computeExecutionQuality(pool, 2960.73).estimatedSlippagePct).toBeGreaterThan(1);
+    expect(computeExecutionQuality(pool, 2960.73).recommendedSplits).toBe(2);
+    expect(computeExecutionQuality(pool, 2960.72 * 50).recommendedSplits).toBe(50);
+  });
+
+  it("cannot split away fees of 1% or above, and cannot price an adaptive base fee as final", () => {
+    for (const bps of [100, 101, 500]) {
+      expect(computeExecutionQuality(makePool({ feeTierBps: bps }), 5)).toMatchObject({
+        maxSafeOrder1PctUsd: 0, recommendedSplits: null,
+      });
+    }
+    for (const pool of [makePool({ feeTierBps: null }), makePool({ feeTierBps: 30,
+      feeObservation: { source: "orca-rpc", adaptive: true, baseBps: 30, observedAt: 100, slot: 120 } })]) {
+      expect(computeExecutionQuality(pool, 100)).toMatchObject({
+        maxSafeOrder1PctUsd: null, estimatedSlippagePct: null, recommendedSplits: null, verdict: "Unavailable",
+      });
+      expect(computeLpSimulation({ pool, capitalUsd: 1, candles: [], rangeMinPct: -10, rangeMaxPct: 10 }).estFeeApr).toBeNull();
     }
   });
 });

@@ -17,6 +17,11 @@ import {
 import type { StakeLeg } from "../schema";
 import type { CompiledLegFragment, LegCompileContext } from "../types";
 
+// APY is effective annual growth. Lending APR remains linear in time.
+export function stakingReturnExpr(apy: string, days: string): string {
+  return `(pow(1 + ${apy} / 100, ${days} / 365) - 1)`;
+}
+
 export function compileStakeLeg(
   leg: StakeLeg,
   ctx: LegCompileContext,
@@ -55,7 +60,7 @@ export function compileStakeLeg(
   const computed: GenUiComputedVar[] = [
     {
       key: `${p}_yield`,
-      formula: `${valBudgetVar} * ${multExpr} * (${apyKey} / 100) * (${horizonVar} / 365)`,
+      formula: `${valBudgetVar} * ${multExpr} * ${stakingReturnExpr(apyKey, horizonVar)}`,
     },
     {
       key: `${p}_val`,

@@ -402,7 +402,7 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
         async (rawLen, price) => {
           clearCoinGeckoCachesForTest();
           const rawRows = Array.from({ length: rawLen }, (_, i) => [
-            BASE_TS - i * 86_400,
+            (Math.floor(Date.now() / 86_400_000) - i - 1) * 86_400,
             price,
             price * 1.01,
             price * 0.99,
@@ -411,12 +411,14 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
           ]);
           vi.spyOn(globalThis, "fetch").mockResolvedValue(
             new Response(
-              JSON.stringify({ data: { attributes: { ohlcv_list: rawRows } } }),
+              JSON.stringify({ meta: { base: { address: SOL_MINT }, quote: { address: USDC_MINT } }, data: { attributes: { ohlcv_list: rawRows } } }),
               { status: 200, headers: { "content-type": "application/json" } },
             ),
           );
 
-          const res = await fetchPoolOhlcv90d(`PoolShort_${rawLen}_${price.toFixed(6)}`, price);
+          const address = `PoolShort_${rawLen}_${price.toFixed(6)}`;
+          const res = await fetchPoolOhlcv90d(address, { address, baseMint: SOL_MINT, quoteMint: USDC_MINT }, true);
+          expect(res.unavailableReason).toBe("short-history");
           expect(res.candles).toEqual([]);
           expect(res.source).toBe("fallback");
         },
@@ -513,9 +515,13 @@ describe("Layer 2 PBT — AST Engine, Historical Backtest & Quant Invariants", (
 
           const m = analytics.correlation.matrix;
           for (let i = 0; i < m.length; i += 1) {
-            expect(m[i][i]).toBe(1);
+            const series = i === 0 ? cA : cB;
+            const returns = series.slice(1).map((c, j) => c.close / series[j].close - 1);
+            if (Math.max(...returns) - Math.min(...returns) > 1e-12) expect(m[i][i]).toBe(1);
+            if (m[i][i] == null) expect(Math.max(...returns) - Math.min(...returns)).toBeLessThan(1e-12);
             for (let j = 0; j < m.length; j += 1) {
               expect(m[i][j]).toBe(m[j][i]);
+              if (m[i][i] == null || m[j][j] == null) { expect(m[i][j]).toBeNull(); continue; }
               expect(m[i][j]).toBeGreaterThanOrEqual(-1);
               expect(m[i][j]).toBeLessThanOrEqual(1);
             }

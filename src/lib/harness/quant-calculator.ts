@@ -97,6 +97,7 @@ const fmtPrice = (n: number): string => {
   const v = rPrice(n);
   if (v === 0) return "0";
   const abs = Math.abs(v);
+  if (abs < 1e-9) return String(v);
   if (abs < 0.01) {
     const exp = Math.floor(Math.log10(abs));
     const decimals = Math.min(12, Math.max(4, 3 - exp));
@@ -146,13 +147,13 @@ export function computeClmmSmoothEffectiveApr(params: {
   rawEffectiveAprPct: number;
   effectiveAprPct: number;
 } {
-  const p0 = Math.max(params.spotPrice, 1e-12);
-  const pa = Math.min(Math.max(params.lowerPrice, 1e-12), p0 * 0.999);
-  const pb = Math.max(params.upperPrice, p0 * 1.001);
-  const baseApr = Math.max(0, Number.isFinite(params.baseAprPct) ? params.baseAprPct : 0);
+  const { spotPrice, lowerPrice: pa, upperPrice: pb, baseAprPct: baseApr } = params;
+  if (![spotPrice, pa, pb].every(p => Number.isFinite(p) && p > 0) || pa >= pb ||
+      !Number.isFinite(baseApr) || baseApr < 0) throw new RangeError("Invalid V3 fee inputs");
 
-  // Exact Uniswap V3 / Orca two-sided capital efficiency without flat clamping:
-  // L_conc / L_full = 2 / (2 - sqrt(pa/p0) - sqrt(p0/pb))
+  // Model one-sided fee potential at the nearest active boundary.
+  // The scenario caps concentration at 50x, in line with Strategy IR.
+  const p0 = Math.min(pb, Math.max(pa, spotPrice));
   const denom = Math.max(2 - Math.sqrt(pa / p0) - Math.sqrt(p0 / pb), 0.04);
   const rawConcentration = 2 / denom;
   const relativeMultiplier = rawConcentration / CLMM_REF_CONC_20PCT;
@@ -217,12 +218,12 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
 
   // Solve exact virtual liquidity L from V(p0) = capitalUsd
   const unitValueAtEntry = (sqrtP0 - sqrtPa) + p0 * (1 / sqrtP0 - 1 / sqrtPb);
-  const L = capitalUsd / Math.max(unitValueAtEntry, 1e-12);
+  const L = capitalUsd / unitValueAtEntry;
   const x0 = L * (1 / sqrtP0 - 1 / sqrtPb);
   const y0 = L * (sqrtP0 - sqrtPa);
 
   const evalAtPrice = (p: number) => {
-    const safeP = Math.max(p, 1e-12);
+    const safeP = Math.max(p, 0);
     const hodlValueUsd = x0 * safeP + y0;
     let lpValueUsd: number;
     let inRange = false;
@@ -242,7 +243,7 @@ function computeClmmLp(input: QuantMathInput): QuantMathResult {
   const fullHorizonFeeUsd = capitalUsd * (effectiveAprPct / 100) * (horizonDays / 365);
 
   const scenarios = shocks.map((shockPct) => {
-    const price = Math.max(p0 * (1 + shockPct / 100), 1e-12);
+    const price = Math.max(p0 * (1 + shockPct / 100), 0);
     const { lpValueUsd, hodlValueUsd, ilPct, inRange } = evalAtPrice(price);
     const feeIncomeUsd = inRange ? fullHorizonFeeUsd : 0;
     const totalValueUsd = lpValueUsd + feeIncomeUsd;
@@ -489,7 +490,7 @@ function computeSpotLpSplit(input: QuantMathInput): QuantMathResult {
     const sqrtPb = Math.sqrt(upper);
     const L =
       lpCapitalUsd /
-      Math.max(sqrtP0 - sqrtPa + spotPrice * (1 / sqrtP0 - 1 / sqrtPb), 1e-12);
+      (sqrtP0 - sqrtPa + spotPrice * (1 / sqrtP0 - 1 / sqrtPb));
     const valV3 = (p: number) =>
       p <= lower
         ? L * (1 / sqrtPa - 1 / sqrtPb) * p
@@ -620,7 +621,7 @@ function computeStakeBorrowLpChain(input: QuantMathInput): QuantMathResult {
       : [-30, -20, -15, -10, 0, 15, 30, 40];
 
   // Leg 1: Jito Liquid Staking (non-rebasing LST appreciation vs SOL)
-  const jitoGrowthFactor = 1 + (stakeApyPct / 100) * (horizonDays / 365);
+  const jitoGrowthFactor = Math.pow(1 + stakeApyPct / 100, horizonDays / 365);
 
   // Leg 2: Kamino Isolated Collateral & Borrow (STRICTLY isolated from Orca LP / uncollected fees)
   const borrowUsd =
@@ -671,14 +672,14 @@ function computeStakeBorrowLpChain(input: QuantMathInput): QuantMathResult {
   });
 
   const unitVal0 = (sqrtP0 - sqrtPa) + p0 * (1 / sqrtP0 - 1 / sqrtPb);
-  const L = lpPrincipalUsd / Math.max(unitVal0, 1e-12);
+  const L = lpPrincipalUsd / unitVal0;
   const x0 = L * (1 / sqrtP0 - 1 / sqrtPb);
   const y0 = L * (sqrtP0 - sqrtPa);
   const fullHorizonLpFeeUsd =
     lpPrincipalUsd * (effectiveAprPct / 100) * (horizonDays / 365);
 
   const evalShock = (shockPct: number) => {
-    const price = Math.max(p0 * (1 + shockPct / 100), 1e-12);
+    const price = Math.max(p0 * (1 + shockPct / 100), 0);
     const collateralValUsd = solQty * jitoGrowthFactor * price;
     const stakingYieldUsd = solQty * (jitoGrowthFactor - 1) * price;
     const ltvAtShockPct =

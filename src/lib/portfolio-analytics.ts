@@ -3,19 +3,21 @@ import {
   computePaperPortfolioStats,
   type PaperWalletState,
 } from "@/lib/paper-wallet";
+import { STABLE_MINTS, walletLedger } from "./wallet-ledger";
+import { KNOWN_MINT_DECIMALS } from "./solana-assets";
 import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
+import {
+  DEMO_DEFI_MINT_PREFIX, DEMO_KAMINO_COLLATERAL_PREFIX, DEMO_KAMINO_SUPPLY_PREFIX,
+  DEMO_KAMINO_DEBT_PREFIX, DEMO_LP_PREFIX, demoUnderlyingMint,
+} from "@/lib/demo/positions";
 
 export type PortfolioAssetGroup = "stable" | "crypto" | "rwa";
-export type PortfolioRiskLevel = "low" | "medium" | "high";
+export type PortfolioRiskLevel = "low" | "medium" | "high" | "unknown";
 
 export const PORTFOLIO_USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const PORTFOLIO_SOL_MINT = "So11111111111111111111111111111111111111112";
 
-export const DEMO_DEFI_MINT_PREFIX = "defi:";
-export const DEMO_KAMINO_COLLATERAL_PREFIX = "defi:kamino-collateral:";
-export const DEMO_KAMINO_SUPPLY_PREFIX = "defi:kamino-supply:";
-export const DEMO_KAMINO_DEBT_PREFIX = "defi:kamino-debt:";
-export const DEMO_LP_PREFIX = "defi:lp:";
+export * from "@/lib/demo/positions";
 
 export type DemoDefiPositionKind =
   | "kamino-collateral"
@@ -37,13 +39,6 @@ export function classifySyntheticDemoDefiMint(
 export function isSyntheticDemoDefiMint(mint: string): boolean {
   return Boolean(mint && mint.startsWith(DEMO_DEFI_MINT_PREFIX));
 }
-
-const STABLE_MINTS = new Set<string>([
-  PORTFOLIO_USDC_MINT,
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
-  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
-  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", // USDS
-]);
 
 const STABLE_SYMBOLS = new Set<string>([
   "USDC",
@@ -143,30 +138,14 @@ export function classifyPortfolioAssetGroup(
   mint?: string,
 ): PortfolioAssetGroup {
   const cleanSym = symbol.trim().toUpperCase();
-  if (mint && isSyntheticDemoDefiMint(mint)) {
-    const kind = classifySyntheticDemoDefiMint(mint);
-    if (
-      kind === "kamino-supply" &&
-      (mint.endsWith(`:${PORTFOLIO_USDC_MINT}`) ||
-        /^K?(?:USDC|USDT|PYUSD|USDS)\b/.test(cleanSym))
-    ) {
-      return "stable";
-    }
-    if (kind === "kamino-debt") {
-      return "stable";
-    }
+  if (mint) {
+    const asset = demoUnderlyingMint(mint);
+    if (STABLE_MINTS.has(asset)) return "stable";
+    if (RWA_MINTS.has(asset)) return "rwa";
     return "crypto";
   }
-  if ((mint && STABLE_MINTS.has(mint)) || STABLE_SYMBOLS.has(cleanSym)) {
-    return "stable";
-  }
-  if (
-    (mint && RWA_MINTS.has(mint)) ||
-    RWA_SYMBOLS.has(cleanSym)
-  ) {
-    return "rwa";
-  }
-  return "crypto";
+  if (STABLE_SYMBOLS.has(cleanSym)) return "stable";
+  return RWA_SYMBOLS.has(cleanSym) ? "rwa" : "crypto";
 }
 
 export function resolveAssetColor(
@@ -228,6 +207,7 @@ export interface PortfolioPositionRow {
   tokenProgram: "native-sol" | "spl-token" | "token-2022";
   canSellDemo: boolean;
   isDefiPosition?: boolean;
+  positionId?: string;
   defiKind?: DemoDefiPositionKind;
 }
 
@@ -252,7 +232,9 @@ export interface PortfolioAnalyticsSnapshot {
   realizedPnlUsd: number | null;
   unrealizedPnlUsd: number | null;
   riskLevel: PortfolioRiskLevel;
-  riskySharePct: number;
+  riskySharePct: number | null;
+  partial: boolean;
+  grossAssetsUsd: number;
   rwaSharePct: number;
   topVolatileSymbol: string | null;
   topVolatileSharePct: number;
@@ -276,22 +258,23 @@ function finalizeSnapshot(params: {
   unrealizedPnlUsd: number | null;
   token2022Count: number;
   debtUsd?: number;
+  partial?: boolean;
   demoDefiPositions?: PortfolioPositionRow[];
 }): PortfolioAnalyticsSnapshot {
   const sorted = [...params.rawRows]
-    .filter((r) => Number.isFinite(r.valueUsd) && r.valueUsd > 0.005)
+    .filter((r) => Number.isFinite(r.valueUsd) && r.valueUsd > 0)
     .sort((a, b) => b.valueUsd - a.valueUsd);
 
   const grossAssetsUsd = sorted.reduce((acc, r) => acc + r.valueUsd, 0);
   const cleanDebtUsd =
     typeof params.debtUsd === "number" &&
     Number.isFinite(params.debtUsd) &&
-    params.debtUsd > 0.005
-      ? Number(params.debtUsd.toFixed(2))
+    params.debtUsd > 0
+      ? Number(params.debtUsd.toFixed(6))
       : 0;
-  const totalEquityUsd = Number(
-    Math.max(0, grossAssetsUsd - cleanDebtUsd).toFixed(2),
-  );
+  const totalEquityUsd = params.mode === "demo"
+    ? Number((grossAssetsUsd - cleanDebtUsd).toFixed(6))
+    : Number((grossAssetsUsd - cleanDebtUsd).toFixed(2));
   const weights = normalizeAllocationPercentages(sorted.map((r) => r.valueUsd));
 
   const rows: PortfolioPositionRow[] = sorted.map((r, idx) => ({
@@ -341,7 +324,10 @@ function finalizeSnapshot(params: {
   const topVolatileSharePct = topVolatile?.weightPct ?? 0;
 
   let riskLevel: PortfolioRiskLevel = "low";
-  if (grossAssetsUsd > 0) {
+  if (params.partial) riskLevel = "unknown";
+  else if (cleanDebtUsd > 0 && totalEquityUsd <= 0) {
+    riskLevel = "high";
+  } else if (grossAssetsUsd > 0) {
     if (cryptoPct >= 75 || topVolatileSharePct >= 60) {
       riskLevel = "high";
     } else if (cryptoPct >= 35 || topVolatileSharePct >= 30 || riskySharePct >= 50) {
@@ -353,7 +339,7 @@ function finalizeSnapshot(params: {
     mode: params.mode,
     totalEquityUsd,
     stableUsd,
-    availableUsdcUsd: Number(Math.max(0, params.availableUsdcUsd).toFixed(2)),
+    availableUsdcUsd: Number(Math.max(0, params.availableUsdcUsd).toFixed(params.mode === "demo" ? 6 : 2)),
     baselineUsdc: params.baselineUsdc,
     stablePct,
     positionsValueUsd,
@@ -362,7 +348,9 @@ function finalizeSnapshot(params: {
     realizedPnlUsd: params.realizedPnlUsd,
     unrealizedPnlUsd: params.unrealizedPnlUsd,
     riskLevel,
-    riskySharePct,
+    partial: !!params.partial,
+    grossAssetsUsd,
+    riskySharePct: params.partial ? null : riskySharePct,
     rwaSharePct,
     topVolatileSymbol: topVolatile?.symbol ?? null,
     topVolatileSharePct,
@@ -383,7 +371,7 @@ export function buildDemoPortfolioAnalytics(
   const stats = computePaperPortfolioStats(paperWallet, livePricesByMint);
   const rawRows: Omit<PortfolioPositionRow, "weightPct" | "color">[] = [];
 
-  if (stats.usdcBalance > 0.005) {
+  if (stats.usdcBalance > 0) {
     rawRows.push({
       mint: PORTFOLIO_USDC_MINT,
       symbol: "USDC",
@@ -410,7 +398,7 @@ export function buildDemoPortfolioAnalytics(
     const defiKind = classifySyntheticDemoDefiMint(pos.mint);
     if (defiKind === "kamino-debt") {
       const absDebt = Math.abs(pos.marketValueUsd);
-      if (absDebt > 0.005) {
+      if (absDebt > 0) {
         defiDebtUsd += absDebt;
         demoDefiPositions.push({
           mint: pos.mint,
@@ -421,7 +409,7 @@ export function buildDemoPortfolioAnalytics(
           amount: pos.amount,
           avgEntryPriceUsd: 1,
           livePriceUsd: 1,
-          valueUsd: -Number(absDebt.toFixed(2)),
+          valueUsd: -absDebt,
           weightPct: 0,
           unrealizedPnlUsd: 0,
           unrealizedPnlPct: 0,
@@ -463,7 +451,7 @@ export function buildDemoPortfolioAnalytics(
       ...(isDefiPos ? { isDefiPosition: true, defiKind } : {}),
     };
     rawRows.push(rowBase);
-    if (isDefiPos && pos.marketValueUsd > 0.005) {
+    if (isDefiPos && pos.amount > 0) {
       demoDefiPositions.push({
         ...rowBase,
         weightPct: 0,
@@ -483,6 +471,11 @@ export function buildDemoPortfolioAnalytics(
     unrealizedPnlUsd: stats.unrealizedPnlUsd,
     token2022Count: demoToken2022Count,
     debtUsd: defiDebtUsd,
+    partial: paperWallet.readOnly || stats.positions.some(p => {
+      const mint = demoUnderlyingMint(p.mint);
+      return !p.mint.startsWith(DEMO_KAMINO_DEBT_PREFIX) && mint !== PORTFOLIO_USDC_MINT &&
+        !(Number.isFinite(livePricesByMint[mint]) && livePricesByMint[mint] > 0);
+    }),
     demoDefiPositions,
   });
 }
@@ -495,7 +488,7 @@ export function buildLivePortfolioAnalytics(
   if (!portfolio) {
     return finalizeSnapshot({
       mode: "live",
-      rawRows: [],
+      rawRows: [], partial: true,
       availableUsdcUsd: 0,
       baselineUsdc: null,
       totalPnlUsd: null,
@@ -506,8 +499,9 @@ export function buildLivePortfolioAnalytics(
     });
   }
 
+  const ledger = walletLedger(portfolio);
   const rawRows: Omit<PortfolioPositionRow, "weightPct" | "color">[] =
-    portfolio.holdings
+    ledger.spotRows
       .filter((h) => Number.isFinite(h.amount) && h.amount > 0)
       .map((h) => {
         const group = classifyPortfolioAssetGroup(h.symbol, h.mint);
@@ -519,12 +513,8 @@ export function buildLivePortfolioAnalytics(
             ? tickPrice
             : Number.isFinite(h.priceUsd) && h.priceUsd > 0
               ? h.priceUsd
-              : group === "stable"
-                ? 1
-                : 0;
-        const valueUsd = Number(
-          (livePriceUsd > 0 ? h.amount * livePriceUsd : h.valueUsd).toFixed(2),
-        );
+              : 0;
+        const valueUsd = h.amount * livePriceUsd;
         return {
           mint: h.mint,
           symbol: h.symbol,
@@ -547,9 +537,23 @@ export function buildLivePortfolioAnalytics(
     .filter((r) => r.mint === PORTFOLIO_USDC_MINT)
     .reduce((sum, r) => sum + r.valueUsd, 0);
 
+  // Keep protocol marks tied to their obligation. They are not liquid wallet balances.
+  for (const p of ledger.assets) {
+    const mint = p.mint ?? "";
+    const amount = p.amountUi && p.amountUi > 0 ? p.amountUi : 0;
+    rawRows.push({
+      mint, positionId: p.id, symbol: p.symbol, name: p.label,
+      group: mint ? classifyPortfolioAssetGroup(p.symbol, mint) : "crypto",
+      amount, livePriceUsd: amount ? p.valueUsd / amount : 0, avgEntryPriceUsd: null, valueUsd: p.valueUsd,
+      unrealizedPnlPct: null, unrealizedPnlUsd: null, poolAddress: "",
+      decimals: KNOWN_MINT_DECIMALS[mint] ?? 0, tokenProgram: KNOWN_TOKEN_2022_MINTS.has(mint) ? "token-2022" : "spl-token",
+      isDefiPosition: true, defiKind: p.kind === "clmm-lp" ? "clmm-lp" : "kamino-collateral", canSellDemo: false,
+    });
+  }
   return finalizeSnapshot({
     mode: "live",
     rawRows,
+    debtUsd: ledger.debt, partial: ledger.partial,
     availableUsdcUsd: liveUsdcUsd,
     baselineUsdc: null,
     totalPnlUsd: null,

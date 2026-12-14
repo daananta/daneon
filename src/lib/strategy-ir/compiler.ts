@@ -1,3 +1,6 @@
+import { clmmVenue, verifiedClmm } from "@/lib/market-risk/pool-fees";
+import type { ProjectionReason } from "./execution-availability";
+import { retainedFraction, shareFraction } from "./allocation";
 import type {
   GenUiAppSpec,
   GenUiComputedVar,
@@ -5,7 +8,7 @@ import type {
   GenUiExecutionStepSpec,
   GenUiInputSpec,
 } from "@/lib/genui-engine";
-import type { GatheredEvidence } from "@/lib/genui/types";
+import { MIN_RWA_RESERVE_USD, type GatheredEvidence } from "@/lib/genui/types";
 import { attachAstPhysicsAudit } from "./ast-guard";
 import {
   compactComputedVarsToLimit,
@@ -13,7 +16,8 @@ import {
 } from "./computed-compactor";
 import { precomputeWalletDerivedBudgets } from "./computed-inline";
 import { runEconomicInvariantGuard } from "./economic-guard";
-import { clampNum, resolveAssetPriceExpr } from "./formula-helpers";
+import { executionBinding } from "./execution-availability";
+import { clampNum, MissingMarketEvidence, resolveAssetPriceExpr, stableMark, stableMarkText } from "./formula-helpers";
 import { compileClmmLpLeg } from "./legs/clmm-lp";
 import { compileDcaLeg } from "./legs/dca";
 import { compileBorrowLeg, compileSupplyLeg } from "./legs/lending";
@@ -21,6 +25,7 @@ import { compileLossBudgetStrategy } from "./legs/loss-budget";
 import { compileConditionalTriggerLeg, compileReserveLeg } from "./legs/reserve-trigger";
 import { compileSpotLeg } from "./legs/spot";
 import { compileStakeLeg } from "./legs/stake";
+import { bindReplayVenue, replaySpotCapitalExpr } from "./lp-replay";
 import { lowerExecutionPlan } from "./lowering";
 import type { BorrowLeg, ConditionalTriggerLeg, StrategyIR, StrategyLeg } from "./schema";
 import type {
@@ -30,7 +35,7 @@ import type {
   LegCompileContext,
   StepIOContract,
 } from "./types";
-import { isLossBudgetMode, isStableAsset } from "./validator";
+import { isLossBudgetMode, isStableAsset, repeatedCollateral } from "./validator";
 import {
   buildFallbackMultiPoolScan,
   buildLegTopologyMaps,
@@ -45,23 +50,27 @@ import { buildDefaultTitle, buildStrategyWidgets } from "./widget-builder";
 
 export { resolvePrimaryAssetBinding } from "./plan-helpers";
 
-/**
- * Deterministic Typed Strategy IR Compiler.
- * Compiles ANY valid `StrategyIR` + live market evidence into a 100% verified `GenUiAppSpec`
- * with zero-double-count equity accounting, `IL <= 0`, isolated liquidation math,
- * Asset & Custody lowered 2D DAG execution, protocol/economic guard, and 0ms locale SSOT.
- */
+/** Compile projections and execution instructions from the same validated strategy. */
 export function compileStrategyIR(
   ir: StrategyIR,
   evidence: GatheredEvidence,
   options?: CompileStrategyOptions,
 ): CompileStrategyResult {
+  const repeated = repeatedCollateral(ir);
+  if (repeated !== undefined) throw new Error(`Collateral "${repeated}" backs multiple loans`);
   const effectiveLocale = options?.targetLocale ?? ir.locale;
   const isVi = effectiveLocale === "vi";
+  if (!Number.isFinite(ir.capital.amount) || ir.capital.amount <= 0) throw new MissingMarketEvidence("capital");
   const primary = resolvePrimaryAssetBinding(ir, evidence);
+  ir = bindReplayVenue(ir, evidence, primary.pool);
 
   if (isLossBudgetMode(ir)) {
     const scan = evidence.multiPoolScan ?? buildFallbackMultiPoolScan(primary, evidence);
+    const gold = scan.goldRwa?.pool;
+    if (!gold || !Number.isFinite(gold.priceUsd) || gold.priceUsd <= 0 ||
+        !Number.isFinite(gold.reserveUsd) || gold.reserveUsd < MIN_RWA_RESERVE_USD) {
+      throw new MissingMarketEvidence("PAXG", gold?.reserveUsd ?? scan.goldReserveUsd);
+    }
     return compileLossBudgetStrategy({ ir, scan, primary, evidence, targetLocale: effectiveLocale });
   }
 
@@ -84,11 +93,14 @@ export function compileStrategyIR(
   const globalInputs: GenUiInputSpec[] = [];
   const globalComputed: GenUiComputedVar[] = [];
 
-  const isTokenDenom = ir.capital.denomination === "token" && !isStableAsset(ir.capital.symbol);
+  const replaySpot = replaySpotCapitalExpr(ir, primary.pool);
+  const isTokenDenom = ir.capital.denomination === "token";
+  const mark = isStableAsset(ir.capital.symbol)
+    ? stableMark(ir.capital.symbol, replaySpot !== undefined && primary.pool ? [primary.pool] : poolBySymbol.values()) : undefined;
   if (isTokenDenom) {
-    const qtyDef = Math.max(0.1, Number(ir.capital.amount.toFixed(4)));
-    const qtyStep = qtyDef >= 10 ? 1 : 0.1;
-    const capPriceExpr = resolveAssetPriceExpr(ir.capital.symbol, primary, poolBySymbol);
+    const qtyDef = ir.capital.amount;
+    const qtyStep = qtyDef >= 10 && Number.isInteger(qtyDef) ? 1 : Math.min(0.1, qtyDef);
+    const capPriceExpr = replaySpot ?? resolveAssetPriceExpr(ir.capital.symbol, primary, poolBySymbol);
     globalInputs.push({
       key: "capitalQty", label: isVi ? `Số lượng ${ir.capital.symbol}` : `${ir.capital.symbol} Principal`,
       kind: "slider", min: qtyStep, max: Math.max(500, Math.ceil(qtyDef * 4)), step: qtyStep,
@@ -96,8 +108,8 @@ export function compileStrategyIR(
     });
     globalComputed.push({ key: "capitalUsd", formula: `capitalQty * ${capPriceExpr}` });
   } else {
-    const capDef = Math.max(100, Math.round(ir.capital.amount || 2_000));
-    const capStep = capDef % 500 === 0 ? 500 : capDef % 100 === 0 ? 100 : 50;
+    const capDef = ir.capital.amount;
+    const capStep = capDef % 500 === 0 ? 500 : capDef % 100 === 0 ? 100 : capDef % 50 === 0 ? 50 : Math.min(1, capDef);
     globalInputs.push({
       key: "capitalUsd", label: isVi ? "Tổng vốn ($)" : "Total Capital ($)",
       kind: "slider", min: capStep, max: Math.max(25_000, Math.ceil((capDef * 4) / capStep) * capStep),
@@ -139,13 +151,13 @@ export function compileStrategyIR(
     const prevEffKeys: string[] = [];
     for (let i = 0; i < walletLegs.length; i += 1) {
       const wLeg = walletLegs[i];
-      const wDef = Math.round(wLeg.funding.source === "wallet" ? wLeg.funding.weightPct : 0);
+      const wDef = wLeg.funding.source === "wallet" ? wLeg.funding.weightPct : 0;
       const effKey = `effW_${wLeg.id}`;
       const budKey = `bud_${wLeg.id}`;
       if (i < walletLegs.length - 1) {
         const sliderKey = `w_${wLeg.id}`;
         globalInputs.push({
-          key: sliderKey, kind: "slider", min: 0, max: 100, step: 1,
+          key: sliderKey, kind: "slider", min: 0, max: 100, step: 0.01,
           label: isVi ? `Tỷ trọng ${legShortLabel(wLeg, true)} (%)` : `${legShortLabel(wLeg, false)} Weight (%)`,
           defaultValue: clampNum(wDef, 0, 100), unit: "%", tier: "core",
         });
@@ -169,7 +181,7 @@ export function compileStrategyIR(
     if (leg.kind !== "borrow" && leg.kind !== "conditional-trigger" && leg.funding.source === "leg" && !legBudgetVarById.has(leg.id)) {
       const parentFrag = compiledById.get(leg.funding.legId);
       const parentCap = parentFrag?.initialCapitalVar ?? "capitalUsd";
-      const shareFrac = Number((leg.funding.sharePct / 100).toFixed(4));
+      const shareFrac = shareFraction(leg.funding.sharePct);
       const budKey = `bud_${leg.id}`;
       legComputedPrefix.push({ key: budKey, formula: `${parentCap} * ${shareFrac}` });
       legBudgetVarById.set(leg.id, budKey);
@@ -178,9 +190,9 @@ export function compileStrategyIR(
       const grossBudget = legBudgetVarById.get(leg.id) ?? "capitalUsd";
       const dsShare = downstreamShareByLegId.get(leg.id) ?? 0;
       if (dsShare > 0) {
-        const retFrac = Number(Math.max(0, (100 - dsShare) / 100).toFixed(4));
+        const retFrac = retainedFraction(dsShare);
         const retKey = `ret_${leg.id}`;
-        legComputedPrefix.push({ key: retKey, formula: retFrac <= 0.0001 ? "0" : `${grossBudget} * ${retFrac}` });
+        legComputedPrefix.push({ key: retKey, formula: retFrac === "0" ? "0" : `${grossBudget} * ${retFrac}` });
         legRetainedBudgetVarById.set(leg.id, retKey);
       } else {
         legRetainedBudgetVarById.set(leg.id, grossBudget);
@@ -304,7 +316,27 @@ export function compileStrategyIR(
     ir, isVi, steps: rawSteps, edges: rawEdges, contracts: rawContracts,
     totalEquityExpr: "capitalUsd", hasWalletFanOut,
   });
-  const { executionSteps, executionEdges } = finalizeExecutionStepsAndEdges(lowered.steps, lowered.edges, 16, 32);
+  const auditOnly = ir.mode === "token-audit" && poolBySymbol.get(primary.symbol.toUpperCase())?.baseMint !== primary.mint;
+  const lpIds = new Set(sortedLegs.filter(l => l.kind === "clmm-lp").map(l => l.id));
+  // An LP exit has two independent balances. A downstream scalar USD budget
+  // cannot specify which of those balances pays for another leg.
+  const spendsLp = sortedLegs.some(l => "funding" in l && l.funding.source === "leg" && lpIds.has(l.funding.legId));
+  const { executionSteps, executionEdges } = auditOnly || spendsLp
+    ? { executionSteps: [], executionEdges: [] }
+    : finalizeExecutionStepsAndEdges(lowered.steps, lowered.edges);
+  const markets = [primary.pool, ...evidence.pools];
+  let projectionOnly: ProjectionReason | undefined;
+  if (auditOnly) projectionOnly = "identity";
+  else if (mark && mark.usd !== 1) projectionOnly = "funding";
+  else if (spendsLp) projectionOnly = "lp-output";
+  else if (executionSteps.length !== lowered.steps.length || executionEdges.length !== lowered.edges.length) projectionOnly = "coverage";
+  else if (sortedLegs.some(l => l.kind === "borrow" && (l.loopIterations ?? 1) > 1)) projectionOnly = "loop";
+  else if (executionSteps.some(s => s.action === "withdraw" && ["orca", "raydium", "meteora"].includes(s.protocol))) projectionOnly = "lp-output";
+  else if (sortedLegs.some(l => l.kind === "clmm-lp" && l.dex === "model") ||
+    executionSteps.some(s => s.action === "lp" && !markets.some(pool =>
+      pool && s.poolAddress === pool.address && s.protocol === clmmVenue(pool.dexId) && verifiedClmm(pool, s.inputMint, s.secondaryInputMint)))) {
+    projectionOnly = "venue";
+  }
   const compactedComputed = compactComputedVarsToLimit({
     computed: mergedComputed, widgets, executionSteps, executionEdges,
     mandatoryKeys: ["capitalUsd", "totalAssetsUsd", "totalDebtUsd", "netEquityUsd", "netPnlUsd", "netRoiPct", "hodlPnlUsd", ...ilKeys],
@@ -314,10 +346,12 @@ export function compileStrategyIR(
   const { title, badge, edgeLabel } = buildDefaultTitle(ir, primary.symbol, effectiveLocale);
   const rawSpec: GenUiAppSpec = {
     version: "1.0",
+    ...(projectionOnly ? { projectionOnly } : {}),
     badge,
-    subtitle: isVi
-      ? `Biên dịch định lượng từ ${ir.legs.length} khối chiến lược · Giá ${primary.symbol} trực tiếp`
-      : `Compiled from ${ir.legs.length} typed strategy block(s) · Live ${primary.symbol} pricing`,
+    ...(mark ? { notes: stableMarkText(mark, isVi) } : {}),
+    subtitle: (isVi
+      ? `Biên dịch định lượng từ ${ir.legs.length} khối chiến lược · Giá ${primary.symbol} tại thời điểm tính`
+      : `Compiled from ${ir.legs.length} typed strategy block(s) · ${primary.symbol} price snapshot`) + (mark ? " · " + stableMarkText(mark, isVi) : ""),
     swapTargetSymbol: primary.symbol,
     ...(primary.poolAddress ? { swapTargetPoolAddress: primary.poolAddress } : {}),
     evaluatedSpotPriceUsd: primary.priceUsd,
@@ -327,6 +361,7 @@ export function compileStrategyIR(
     strategySource: buildStrategySourceSnapshot({ ir, compiledLocale: effectiveLocale, evidence, primary }),
   };
 
+  rawSpec.strategySource!.executionBinding = executionBinding(rawSpec);
   const spec = attachAstPhysicsAudit(rawSpec, primary.pool, { ilKeys, softWarnings: econ.softWarnings });
   const replySummary = buildAstGroundedReplySummary(ir, spec, primary, econ.findings, effectiveLocale);
 

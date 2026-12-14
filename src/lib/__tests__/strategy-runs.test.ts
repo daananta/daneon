@@ -182,5 +182,10 @@ describe("Strategy Workflow Pipeline & Honest Demo Accounting", () => {
 
     expect(computeStrategyRunLiveStatus(completedRun, 45).rangeState).toBe("below_range");
     expect(computeStrategyRunLiveStatus(completedRun, 75).rangeState).toBe("above_range");
+    for (const missing of [null, undefined, NaN, 0, -1, Infinity]) {
+      expect(computeStrategyRunLiveStatus(completedRun, missing)).toMatchObject({
+        rangeState: "unknown", priceChangePct: null, livePriceUsd: null, progressPct: 100,
+      });
+    }
   });
 });

@@ -151,6 +151,7 @@ export interface BuiltProtocolTransaction {
 }
 
 export interface ProtocolSimulationEvidence {
+  currentBlockHeight?: number;
   ok: boolean;
   rpcErr: unknown | null;
   errSummary: string | null;
@@ -173,6 +174,7 @@ export interface ProtocolTxResponse {
   actionKind: ProtocolTxActionKind;
   transactions: BuiltProtocolTransaction[];
   simulation: ProtocolSimulationEvidence;
+  dryRunResized?: boolean;
   inAmountUi: number | null;
   outAmountUi: number | null;
   outAmountRaw: string | null;

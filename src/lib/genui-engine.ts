@@ -1,4 +1,9 @@
+import { effectiveFeeBps } from "./market-risk/pool-fees";
+import { completeGraph, matchesCapturedMarket, projectionReasons } from "./strategy-ir/execution-availability";
 import { z } from "zod";
+import { normalizeSpotAssetSymbol, replayBindingIssue, requiresLpReplay } from "./genui/replay-binding";
+export { replayBindingIssue } from "./genui/replay-binding";
+import { DAY_SECONDS, ReplayMarketSchema, replayOpen, sameReplayMarket } from "./genui/replay-series";
 import {
   evaluateHistoricalBacktest,
   type EvaluatedHistoricalBacktestWidget,
@@ -372,6 +377,12 @@ export const GenUiComputedVarSchema = z.object({
 });
 export type GenUiComputedVar = z.infer<typeof GenUiComputedVarSchema>;
 
+const BalanceReading = z.object({
+  source: z.enum(["mainnet-rpc", "demo-wallet"]),
+  observedAt: z.number().int().positive().max(8_640_000_000_000_000),
+  slot: z.number().int().positive().optional(),
+});
+
 export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("kpi-grid"),
@@ -460,10 +471,12 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
     type: z.literal("historical-backtest"),
     title: z.string().min(1).max(80),
     strategy: z.enum(["clmm-lp", "spot-lp-hedge", "dca", "wallet-rebalance"]),
-    symbol: z.string().min(1).max(16),
+    symbol: z.string().min(1).max(20),
     source: z.string().max(96).optional(),
+    market: ReplayMarketSchema.optional(),
     isSyntheticFallback: z.boolean().optional(),
     capitalVar: z.string().max(40).optional(),
+    capitalSide: z.enum(["base", "quote"]).optional(),
     rangeVar: z.string().max(40).optional(),
     defaultRangePct: z.number().finite().positive().optional(),
     lowerRangeVar: z.string().max(40).optional(),
@@ -473,6 +486,7 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
     lpWeightVar: z.string().max(40).optional(),
     goldShareVar: z.string().max(40).optional(),
     goldShareOfHedge: z.number().min(0).max(1).optional(),
+    sellableUsd: z.number().finite().min(0).optional(),
     riskyBeforeUsd: z.number().finite().min(0).optional(),
     goldBeforeUsd: z.number().finite().min(0).optional(),
     stableBeforeUsd: z.number().finite().min(0).optional(),
@@ -485,6 +499,9 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
       t: z.number().finite(),
       d: z.string().max(20),
       c: z.number().finite().positive(),
+      quoteUsd: z.number().finite().positive().optional(),
+      baseUsd: z.number().finite().positive().optional(),
+      directQuoteUsd: z.number().finite().positive().optional(),
       h: z.number().finite().positive().optional(),
       l: z.number().finite().positive().optional(),
     })).min(0).max(120),
@@ -519,6 +536,7 @@ export const GenUiWidgetSpecSchema = z.discriminatedUnion("type", [
     type: z.literal("holdings-audit"),
     title: z.string().min(1).max(80),
     walletLabel: z.string().max(60).optional(),
+    balance: BalanceReading.optional(),
     items: z.array(z.object({
       symbol: z.string().min(1).max(20),
       mint: z.string().max(64).optional(),
@@ -675,6 +693,10 @@ export const GenUiMathAuditSchema = z.object({
 export type GenUiMathAudit = z.infer<typeof GenUiMathAuditSchema>;
 
 export const GenUiStrategySourceSchema = z.object({
+  planVersion: z.literal(2).optional(),
+  executionBinding: z.string().max(100_000).optional(),
+  inputLabels: z.record(z.string().max(64), z.string().min(1).max(64)).optional(),
+  scenarioRows: z.record(z.string().max(64), z.array(z.number().finite().min(-95).max(500)).max(16)).optional(),
   compiledLocale: z.enum(["vi", "en"]),
   ir: z.record(z.string(), z.unknown()),
   market: z.object({
@@ -689,6 +711,11 @@ export const GenUiStrategySourceSchema = z.object({
 export type GenUiStrategySource = z.infer<typeof GenUiStrategySourceSchema>;
 
 export const GenUiAppSpecSchema = z.object({
+  projectionOnly: z.enum(projectionReasons).optional(),
+  walletExecution: z.object({
+    observedAt: z.number().int().positive(),
+    binding: z.string().min(1).max(100_000),
+  }).optional(),
   version: z.literal("1.0"),
   badge: z.string().min(1).max(60),
   subtitle: z.string().min(1).max(180),
@@ -869,7 +896,7 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
   }
   if (type === "historical-backtest" && Array.isArray(raw.candles)) {
     const title = str(raw.title);
-    const symbol = str(raw.symbol, "SOL").slice(0, 16);
+    const symbol = str(raw.symbol, "SOL").slice(0, 20);
     const stratRaw = str(raw.strategy);
     const strategy =
       stratRaw === "spot-lp-hedge" ||
@@ -877,26 +904,43 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
       stratRaw === "wallet-rebalance"
         ? stratRaw
         : "clmm-lp";
+    const market = ReplayMarketSchema.optional().safeParse(raw.market);
     const candles = raw.candles
       .filter(isRec)
       .flatMap((c) => {
         const t = num(c.t, NaN);
         const close = num(c.c, NaN);
-        const d = str(c.d);
+        const open = market.success && market.data ? replayOpen(t, market.data) : undefined;
+        const d = market.success && market.data ? open?.d : str(c.d);
         if (!Number.isFinite(t) || !Number.isFinite(close) || close <= 0 || !d) return [];
         const h = optNum(c.h);
         const l = optNum(c.l);
+        const quoteUsd = optNum(c.quoteUsd);
+        const baseUsd = optNum(c.baseUsd);
+        const directQuoteUsd = optNum(c.directQuoteUsd);
+        if ((c.h !== undefined && (h === undefined || h <= 0)) ||
+            (c.l !== undefined && (l === undefined || l <= 0)) ||
+            (c.baseUsd !== undefined && (baseUsd === undefined || baseUsd <= 0)) ||
+            (c.directQuoteUsd !== undefined && (directQuoteUsd === undefined || directQuoteUsd <= 0)) ||
+            (c.quoteUsd !== undefined && (quoteUsd === undefined || quoteUsd <= 0))) return [];
         return [{
-          t,
+          t: open?.t ?? t,
           d: d.slice(0, 20),
           c: close,
+          ...(quoteUsd !== undefined ? { quoteUsd } : {}),
+          ...(baseUsd !== undefined ? { baseUsd } : {}),
+          ...(directQuoteUsd !== undefined ? { directQuoteUsd } : {}),
           ...(h !== undefined && h > 0 ? { h } : {}),
           ...(l !== undefined && l > 0 ? { l } : {}),
         }];
       })
       .slice(0, 120);
     if (!title) return null;
-    const normalizedCandles = candles.length >= 3 ? candles : [];
+    const capitalSide = raw.capitalSide === "base" || raw.capitalSide === "quote" ? raw.capitalSide : undefined;
+    const valid = stratRaw === strategy && market.success && raw.candles.length === candles.length && capitalSide === raw.capitalSide &&
+      (raw.isSyntheticFallback === undefined || typeof raw.isSyntheticFallback === "boolean");
+    const oneDay = market.success && market.data?.requestedDays === 1 && market.data.intervalSeconds === DAY_SECONDS;
+    const normalizedCandles = valid && candles.length >= (oneDay ? 2 : 3) ? candles : [];
     const goldCandles = Array.isArray(raw.goldCandles)
       ? raw.goldCandles
           .filter(isRec)
@@ -923,10 +967,12 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
       title: title.slice(0, 80),
       strategy,
       symbol,
-      source: str(raw.source).slice(0, 96) || undefined,
+      source: valid ? str(raw.source).slice(0, 96) || undefined : "invalid-candle",
+      market: market.success ? market.data : undefined,
       isSyntheticFallback:
         typeof raw.isSyntheticFallback === "boolean" ? raw.isSyntheticFallback : undefined,
       capitalVar: sanitizeKey(raw.capitalVar, "") || undefined,
+      capitalSide,
       rangeVar: sanitizeKey(raw.rangeVar, "") || undefined,
       defaultRangePct:
         defaultRangeRaw !== undefined && defaultRangeRaw > 0 ? defaultRangeRaw : undefined,
@@ -938,6 +984,7 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
       goldShareVar: sanitizeKey(raw.goldShareVar, "") || undefined,
       goldShareOfHedge:
         goldShare !== undefined ? Math.min(1, Math.max(0, goldShare)) : undefined,
+      sellableUsd: optNum(raw.sellableUsd),
       riskyBeforeUsd: optNum(raw.riskyBeforeUsd),
       goldBeforeUsd: optNum(raw.goldBeforeUsd),
       stableBeforeUsd: optNum(raw.stableBeforeUsd),
@@ -1056,6 +1103,7 @@ function normalizeWidget(raw: unknown): GenUiWidgetSpec | null {
           type: "holdings-audit",
           title: title.slice(0, 80),
           walletLabel: str(raw.walletLabel).slice(0, 60) || undefined,
+          balance: BalanceReading.safeParse(raw.balance).data,
           items,
         }
       : null;
@@ -1618,15 +1666,16 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     ? raw.executionSteps
         .map((step, idx) => normalizeExecutionStep(step, idx, seenStepIds))
         .filter((s): s is GenUiExecutionStepSpec => s !== null)
-        .slice(0, 16)
     : undefined;
   const seenEdgeIds = new Set<string>();
   const executionEdges = Array.isArray(raw.executionEdges)
     ? raw.executionEdges
         .map((edge, idx) => normalizeExecutionEdge(edge, idx, seenEdgeIds))
         .filter((e): e is GenUiExecutionEdgeSpec => e !== null)
-        .slice(0, 32)
     : undefined;
+  const partialGraph = (Array.isArray(raw.executionSteps) && executionSteps?.length !== raw.executionSteps.length) ||
+    (Array.isArray(raw.executionEdges) && executionEdges?.length !== raw.executionEdges.length) ||
+    !completeGraph(executionSteps ?? [], executionEdges ?? []);
   const parsedAudit =
     raw.mathAudit !== undefined ? GenUiMathAuditSchema.safeParse(raw.mathAudit) : null;
   const parsedStrategySource =
@@ -1650,8 +1699,10 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     inputs,
     computed: computed?.length ? computed : undefined,
     widgets,
-    ...(executionSteps && executionSteps.length > 0 ? { executionSteps } : {}),
-    ...(executionEdges && executionEdges.length > 0 ? { executionEdges } : {}),
+    walletExecution: raw.walletExecution,
+    projectionOnly: partialGraph ? "coverage" : raw.strategySource && !parsedStrategySource?.success ? "legacy" : raw.projectionOnly,
+    ...(!partialGraph && executionSteps?.length ? { executionSteps } : {}),
+    ...(!partialGraph && executionEdges?.length ? { executionEdges } : {}),
     notes: str(raw.notes).slice(0, 300) || undefined,
     ...(specId ? { specId } : {}),
     swapTargetSymbol: str(raw.swapTargetSymbol).slice(0, 20) || undefined,
@@ -1663,11 +1714,6 @@ export function parseAndNormalizeGenUiAppSpec(raw: unknown): GenUiAppSpec | null
     ...(parsedStrategySource?.success ? { strategySource: parsedStrategySource.data } : {}),
   });
   return parsed.success ? parsed.data : null;
-}
-
-function normalizeSpotAssetSymbol(symbol: string | null | undefined): string {
-  const clean = (symbol ?? "").trim().replace(/^\$+/, "").toUpperCase();
-  return clean === "WSOL" ? "SOL" : clean;
 }
 
 /**
@@ -1704,39 +1750,27 @@ export function resolveSpecCoupledPool(
   const desiredSymbol = evalSymbol || (!isStableSwapTarget ? swapSym : "");
   const desiredNorm = normalizeSpotAssetSymbol(desiredSymbol);
 
-  const matchesPool = (candidate: SolanaPool | null | undefined): boolean => {
-    if (!candidate) return false;
-    if (evalMint && candidate.baseMint === evalMint) return true;
-    if (targetPoolAddr && candidate.address === targetPoolAddr) {
-      if (!desiredNorm || normalizeSpotAssetSymbol(candidate.baseSymbol) === desiredNorm) {
-        return true;
-      }
-    }
-    if (desiredNorm) {
-      return normalizeSpotAssetSymbol(candidate.baseSymbol) === desiredNorm;
-    }
-    return true;
-  };
-
-  let matched: SolanaPool | null = null;
-  if (matchesPool(fallbackPool)) {
-    matched = fallbackPool;
-  } else if (Array.isArray(allPools) && allPools.length > 0) {
-    matched =
-      (targetPoolAddr
-        ? allPools.find(
-            (p) =>
-              p.address === targetPoolAddr &&
-              (!desiredNorm || normalizeSpotAssetSymbol(p.baseSymbol) === desiredNorm),
-          )
-        : undefined) ??
-      (evalMint ? allPools.find((p) => p.baseMint === evalMint) : undefined) ??
-      (desiredNorm
-        ? allPools.find((p) => normalizeSpotAssetSymbol(p.baseSymbol) === desiredNorm)
-        : undefined) ??
-      null;
+  const replay = spec?.widgets?.find(w => w.type === "historical-backtest");
+  if (replay?.market) {
+    const market = replay.market;
+    const exact = [fallbackPool, ...(allPools ?? [])].find(
+      (p): p is SolanaPool => !!p && sameReplayMarket(market, p),
+    );
+    return {
+      pool: exact ? { ...exact, priceUsd: evalPrice ?? exact.priceUsd } : null,
+      symbol: market.baseSymbol, mint: market.baseMint,
+      priceUsd: evalPrice ?? exact?.priceUsd ?? null, poolMatchedTarget: !!exact,
+    };
   }
 
+  // A captured mint and venue are constraints. Matching just a ticker can
+  // attach another pool's fees, TVL and swap destination to this spot price.
+  const candidates = [fallbackPool, ...(allPools ?? [])].filter((p): p is SolanaPool =>
+    !!p && (!spec?.strategySource || matchesCapturedMarket(spec, p)) &&
+    (!evalMint || p.baseMint === evalMint) && (!targetPoolAddr || p.address === targetPoolAddr) &&
+    (!desiredNorm || normalizeSpotAssetSymbol(p.baseSymbol) === desiredNorm));
+  const ambiguous = !!desiredNorm && !evalMint && new Set(candidates.map(p => p.baseMint)).size > 1;
+  const matched = ambiguous ? null : candidates[0];
   if (matched) {
     const resolvedPrice =
       evalPrice ??
@@ -1754,27 +1788,9 @@ export function resolveSpecCoupledPool(
     };
   }
 
-  // FallbackPool is for a DIFFERENT token (e.g. SOL activePool while spec is for WIF)
-  // and the WIF pool is not yet hydrated in `allPools`. NEVER pair SOL's symbol/mint/address
-  // with WIF's `evaluatedSpotPriceUsd`!
-  if (desiredSymbol) {
-    const quoteSym = fallbackPool?.quoteSymbol || "USDC";
-    const resolvedPrice = evalPrice;
-    const coupledPool: SolanaPool | null = fallbackPool
-      ? {
-          ...fallbackPool,
-          address: targetPoolAddr || "",
-          name: `${desiredSymbol} / ${quoteSym}`,
-          baseSymbol: desiredSymbol,
-          baseMint: evalMint || "",
-          priceUsd: resolvedPrice ?? 0,
-        }
-      : null;
+  if (desiredSymbol || evalMint || targetPoolAddr) {
     return {
-      pool: coupledPool,
-      symbol: desiredSymbol,
-      mint: evalMint || null,
-      priceUsd: resolvedPrice,
+      pool: null, symbol: desiredSymbol, mint: evalMint || null, priceUsd: evalPrice,
       poolMatchedTarget: false,
     };
   }
@@ -1806,20 +1822,26 @@ export interface GenUiMarketExtras {
 }
 
 export function buildGenUiMarketContext(pool: SolanaPool | null, extras?: GenUiMarketExtras): Record<string, number> {
-  const spotPrice = pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0 ? pool.priceUsd : 150;
-  const tvl = pool && Number.isFinite(pool.reserveUsd) && pool.reserveUsd >= 0 ? pool.reserveUsd : 10_000_000;
-  const vol24h = pool && Number.isFinite(pool.volume24hUsd) && pool.volume24hUsd >= 0 ? pool.volume24hUsd : 25_000_000;
-  const feeBps = pool && Number.isFinite(pool.feeTierBps) && pool.feeTierBps >= 0 ? pool.feeTierBps : 25;
-  const baseApr = pool && Number.isFinite(pool.estimatedBaseApr) ? pool.estimatedBaseApr : 35;
-  const change24h = pool && Number.isFinite(pool.priceChange24h) ? pool.priceChange24h : 0;
-  const fdv = pool?.fdvUsd != null && Number.isFinite(pool.fdvUsd) ? pool.fdvUsd : 0;
-  const sigmaAnnual = extras?.sigmaAnnual != null && Number.isFinite(extras.sigmaAnnual) ? extras.sigmaAnnual : 0.75;
-  const high30d = extras?.high30d != null && Number.isFinite(extras.high30d) ? extras.high30d : spotPrice * 1.25;
-  const low30d = extras?.low30d != null && Number.isFinite(extras.low30d) ? extras.low30d : spotPrice * 0.75;
+  const spotPrice = pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0 ? pool.priceUsd : 0;
+  const tvl = pool && Number.isFinite(pool.reserveUsd) && pool.reserveUsd >= 0 ? pool.reserveUsd : 0;
+  const vol24h = pool?.volume24hUsd;
+  const feeBps = pool && effectiveFeeBps(pool);
+  const baseApr = pool?.estimatedBaseApr;
+  const change24h = pool?.priceChange24h;
+  const fdv = pool?.fdvUsd;
+  const { sigmaAnnual, high30d, low30d } = extras ?? {};
   return {
-    spotPrice, price: spotPrice, tvl, reserveUsd: tvl, vol24h, volume24hUsd: vol24h,
-    feeBps, feeRate: feeBps / 10_000, baseApr, change24h, fdv, marketCap: fdv,
-    sigmaAnnual, high30d, low30d, usdToVnd: 25_400,
+    spotPrice, price: spotPrice, tvl, reserveUsd: tvl,
+    ...(vol24h != null && Number.isFinite(vol24h) && vol24h >= 0 ? { vol24h, volume24hUsd: vol24h } : {}),
+    ...(change24h != null && Number.isFinite(change24h) ? { change24h } : {}),
+    ...(feeBps != null && Number.isFinite(feeBps) && feeBps >= 0 ? { feeBps, feeRate: feeBps / 10_000 } : {}),
+    ...(baseApr != null && Number.isFinite(baseApr) && baseApr >= 0 && feeBps != null && vol24h != null ? { baseApr } : {}),
+    ...(fdv != null && Number.isFinite(fdv) && fdv >= 0 ? { fdv } : {}),
+    ...(pool?.marketCapUsd != null && Number.isFinite(pool.marketCapUsd) ? { marketCap: pool.marketCapUsd } : {}),
+    ...(sigmaAnnual != null && Number.isFinite(sigmaAnnual) && sigmaAnnual >= 0 ? { sigmaAnnual } : {}),
+    ...(high30d != null && Number.isFinite(high30d) && high30d > 0 ? { high30d } : {}),
+    ...(low30d != null && Number.isFinite(low30d) && low30d > 0 ? { low30d } : {}),
+    usdToVnd: 25_400,
   };
 }
 
@@ -1958,6 +1980,7 @@ export interface EvaluatedHoldingsAuditWidget {
   type: "holdings-audit";
   title: string;
   walletLabel?: string;
+  balance?: z.infer<typeof BalanceReading>;
   items: Array<{
     symbol: string;
     mint?: string;
@@ -2047,6 +2070,7 @@ function runComputed(
   errs: Set<string>,
   skipKey?: string,
   domainWarns?: Set<string>,
+  strict = false,
 ) {
   const scope: Record<string, number> = { ...base };
   const computed: Record<string, number> = {};
@@ -2055,7 +2079,7 @@ function runComputed(
       computed[c.key] = scope[c.key] ?? 0;
       continue;
     }
-    const r = evaluateSafeFormula(c.formula, scope);
+    const r = evaluateSafeFormula(c.formula, scope, { strict });
     if (!r.ok && r.error) errs.add(`computed.${c.key}: ${r.error}`);
     if (domainWarns && r.domainWarnings?.length) {
       for (const w of r.domainWarnings) {
@@ -2066,6 +2090,17 @@ function runComputed(
     computed[c.key] = r.value;
   }
   return { scope, computed };
+}
+
+/** Stress the same dependency graph as a scenario row, without rendering widgets.
+ * Pass normalized values from evaluateGenUiApp. Do not turn domain errors into thresholds. */
+export function evaluateShockScope(
+  spec: GenUiAppSpec, values: Record<string, number>, market: Record<string, number>, shockPct: number,
+) {
+  if (!Number.isFinite(shockPct) || shockPct < -95 || shockPct > 100) return null;
+  const errors = new Set<string>();
+  const { scope } = runComputed({ ...market, ...values, shockPct }, spec.computed, errors, "shockPct", errors, true);
+  return errors.size ? null : scope;
 }
 
 export function evaluateGenUiApp(
@@ -2093,6 +2128,7 @@ export function evaluateGenUiApp(
     return r.value;
   };
   const { scope, computed } = runComputed(baseScope, spec.computed, errs, undefined, domainWarns);
+  const replayIssue = replayBindingIssue(spec);
   const widgets: EvaluatedGenUiWidget[] = [];
   const allKpis: EvaluatedKpiItem[] = [];
   let activeDangerCount = 0;
@@ -2236,7 +2272,7 @@ export function evaluateGenUiApp(
         items: raw.map((it) => ({ ...it, formatted: formatGenUiValue(it.value, it.format), sharePct: totalAbs > 0 ? (Math.abs(it.value) / totalAbs) * 100 : 0 })),
       });
     } else if (w.type === "historical-backtest") {
-      widgets.push(evaluateHistoricalBacktest(w, scope));
+      widgets.push(evaluateHistoricalBacktest(replayIssue ? { ...w, candles: [], source: replayIssue } : w, scope));
     } else if (w.type === "strategy-cards") {
       const options = w.options.map((o) => {
         const lpWeightPct = Math.min(100, Math.max(0, ev(`strategy.${o.id}.lp`, o.lpWeightFormula, scope)));
@@ -2290,6 +2326,7 @@ export function evaluateGenUiApp(
         type: "holdings-audit",
         title: w.title,
         walletLabel: w.walletLabel,
+        balance: w.balance,
         items: w.items.map((it) => ({
           ...it,
           valueFormatted: formatGenUiValue(it.valueUsd, "usd"),
@@ -2306,7 +2343,10 @@ export function evaluateGenUiApp(
   const SHOCK_TRIGGER_CONDITION_RE =
     /\b(?:shockPct|simPrice|priceChange|dropPct|spotShock|priceShock|targetPrice|tpPrice|slPrice)\b/i;
 
-  const executionSteps: EvaluatedExecutionStep[] = (spec.executionSteps ?? []).map(
+  // A multi-leg what-if still needs its allocation graph for accounting.
+  // Execution authorization is checked separately in executionIssue.
+  const blockReplayActions = replayIssue && requiresLpReplay(spec);
+  const executionSteps: EvaluatedExecutionStep[] = blockReplayActions ? [] : (spec.executionSteps ?? []).map(
     (step) => {
       const rawAmt = ev(`exec.${step.id}.amount`, step.amountFormula, scope);
       const amountUsd = Math.max(0, Math.round(rawAmt * 100) / 100);
@@ -2380,7 +2420,7 @@ export function evaluateGenUiApp(
     },
   );
 
-  const executionEdges: EvaluatedExecutionEdge[] = (spec.executionEdges ?? []).map(
+  const executionEdges: EvaluatedExecutionEdge[] = blockReplayActions ? [] : (spec.executionEdges ?? []).map(
     (edge, idx) => {
       const id = edge.id || `edge_${idx + 1}_${edge.from}_${edge.to}`.slice(0, 60);
       const amountUsd = edge.amountFormula
@@ -2438,8 +2478,17 @@ export function buildLeverageLpCashflowFallbackSpec(
   pool: SolanaPool | null,
   isVi = false,
 ): GenUiAppSpec {
-  const baseSym = pool?.baseSymbol?.trim() || "SOL";
-  const quoteSym = pool?.quoteSymbol?.trim() || "USDC";
+  if (!pool || !Number.isFinite(pool.priceUsd) || pool.priceUsd <= 0 ||
+      buildGenUiMarketContext(pool).baseApr == null) {
+    const title = isVi ? "Thiếu dữ liệu LP" : "LP inputs unavailable";
+    const message = isVi ? "Cần giá, thanh khoản, khối lượng và phí của pool để mô phỏng."
+      : "Pool price, liquidity, volume and fees are needed for this simulation.";
+    return { version: "1.0", badge: title, subtitle: message, inputs: [], widgets: [
+      { type: "alert", title, message, severity: "warning", conditionFormula: "1" },
+    ] };
+  }
+  const baseSym = pool.baseSymbol;
+  const quoteSym = pool.quoteSymbol;
   const collateralSym = baseSym.toUpperCase() === "USDC" ? "SOL" : baseSym;
   const pair = `${baseSym}/${quoteSym}`;
   return {
@@ -2472,7 +2521,7 @@ export function buildLeverageLpCashflowFallbackSpec(
       { key: "lpAssetValueUsd", formula: "if(simPrice <= pa, liqL * (safeDiv(1, sqrtPa) - safeDiv(1, sqrtPb)) * simPrice, if(simPrice >= pb, liqL * (sqrtPb - sqrtPa), liqL * (2 * sqrt(max(simPrice, 0.000001)) - sqrtPa - safeDiv(simPrice, sqrtPb))))" },
       { key: "rawConc", formula: "safeDiv(2, max(2 - sqrt(safeDiv(pa, max(spotPrice, 0.000001))) - sqrt(safeDiv(spotPrice, max(pb, 0.000001))), 0.04))" },
       { key: "relMult", formula: "safeDiv(rawConc, 10.3787)" },
-      { key: "refBaseApr", formula: "max(baseApr, 1)" },
+      { key: "refBaseApr", formula: "baseApr" },
       { key: "anchoredBaseApr", formula: "if(refBaseApr <= 200, refBaseApr, 200 + safeDiv(40 * (refBaseApr - 200), 40 + (refBaseApr - 200)))" },
       { key: "inRangeFlag", formula: "if(simPrice > pa, if(simPrice < pb, 1, 0), 0)" },
       { key: "effectiveFeeApr", formula: "safeDiv(260 * anchoredBaseApr * relMult, max((260 - anchoredBaseApr) + anchoredBaseApr * relMult, 0.01)) * if(inRangeFlag > 0, 1, 0)" },

@@ -1,0 +1,234 @@
+{
+  "pool": {
+    "source": "coingecko-pro",
+    "fetchedAt": "2026-12-12T11:09:44.233Z",
+    "address": "A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq",
+    "dex": "PumpSwap",
+    "baseMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+    "quoteMint": "So11111111111111111111111111111111111111112",
+    "liquidityUsd": 350313.5418,
+    "volume24hUsd": 7100645.58897028
+  },
+  "orders": [
+    {
+      "entry": {
+        "fetchedAt": "2026-12-12T11:10:00.449Z",
+        "source": "jupiter-live",
+        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "inAmount": "50000000",
+        "outAmount": "19317703411",
+        "otherAmountThreshold": "19221114894",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.2551,
+        "contextSlot": 480583393,
+        "dexLabels": [
+          "PancakeSwap",
+          "Meteora DLMM"
+        ],
+        "routePlan": [
+          {
+            "dexLabel": "PancakeSwap",
+            "ammKey": "DJNtGuBGEQiUCWE8F981M2C3ZghZt2XLD8f2sQdZ6rsZ",
+            "percent": 100,
+            "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "Meteora DLMM",
+            "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump"
+          }
+        ]
+      },
+      "exit": {
+        "fetchedAt": "2026-12-12T11:10:00.550Z",
+        "source": "jupiter-live",
+        "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "inAmount": "19317703411",
+        "outAmount": "49721632",
+        "otherAmountThreshold": "49473024",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.3024,
+        "contextSlot": 480583393,
+        "dexLabels": [
+          "Meteora DLMM",
+          "BisonFi",
+          "Byreal"
+        ],
+        "routePlan": [
+          {
+            "dexLabel": "Meteora DLMM",
+            "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+            "percent": 100,
+            "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "FJnaiidSLXFweWkgbinxEHRykVHsnkzDcYbNDR3RF5LN",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+          },
+          {
+            "dexLabel": "Byreal",
+            "ammKey": "23XoPQqGw9WMsLoqTu8HMzJLD6RnXsufbKyWPLJywsCT",
+            "percent": 100,
+            "inputMint": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+            "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+          }
+        ]
+      }
+    },
+    {
+      "entry": {
+        "fetchedAt": "2026-12-12T11:10:00.450Z",
+        "source": "jupiter-live",
+        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "inAmount": "100000000",
+        "outAmount": "38597819823",
+        "otherAmountThreshold": "38404830724",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.3521,
+        "contextSlot": 480583393,
+        "dexLabels": [
+          "BisonFi",
+          "Meteora DLMM"
+        ],
+        "routePlan": [
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo",
+            "percent": 100,
+            "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "Meteora DLMM",
+            "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump"
+          }
+        ]
+      },
+      "exit": {
+        "fetchedAt": "2026-12-12T11:10:00.576Z",
+        "source": "jupiter-live",
+        "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "inAmount": "38597819823",
+        "outAmount": "99283637",
+        "otherAmountThreshold": "98787219",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.3655,
+        "contextSlot": 480583393,
+        "dexLabels": [
+          "Meteora DLMM",
+          "BisonFi",
+          "Byreal"
+        ],
+        "routePlan": [
+          {
+            "dexLabel": "Meteora DLMM",
+            "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+            "percent": 100,
+            "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "FJnaiidSLXFweWkgbinxEHRykVHsnkzDcYbNDR3RF5LN",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+          },
+          {
+            "dexLabel": "Byreal",
+            "ammKey": "23XoPQqGw9WMsLoqTu8HMzJLD6RnXsufbKyWPLJywsCT",
+            "percent": 100,
+            "inputMint": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+            "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+          }
+        ]
+      }
+    },
+    {
+      "entry": {
+        "fetchedAt": "2026-12-12T11:10:00.451Z",
+        "source": "jupiter-live",
+        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "inAmount": "200000000",
+        "outAmount": "77134342904",
+        "otherAmountThreshold": "76748671190",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.4313,
+        "contextSlot": 480583393,
+        "dexLabels": [
+          "BisonFi",
+          "Pump.fun Amm"
+        ],
+        "routePlan": [
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo",
+            "percent": 100,
+            "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "Pump.fun Amm",
+            "ammKey": "A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump"
+          }
+        ]
+      },
+      "exit": {
+        "fetchedAt": "2026-12-12T11:10:00.566Z",
+        "source": "jupiter-live",
+        "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+        "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "inAmount": "77134342904",
+        "outAmount": "198108870",
+        "otherAmountThreshold": "197118326",
+        "outputDecimals": 6,
+        "slippageBps": 50,
+        "priceImpactPct": 0.5165,
+        "contextSlot": 480583393,
+        "dexLabels": [
+          "Meteora DLMM",
+          "BisonFi"
+        ],
+        "routePlan": [
+          {
+            "dexLabel": "Meteora DLMM",
+            "ammKey": "AaCGocTxrRjqqRPsncCAYBGZJPS2faqsJzdpDizFufss",
+            "percent": 100,
+            "inputMint": "NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump",
+            "outputMint": "So11111111111111111111111111111111111111112"
+          },
+          {
+            "dexLabel": "BisonFi",
+            "ammKey": "8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo",
+            "percent": 100,
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+          }
+        ]
+      }
+    }
+  ]
+}

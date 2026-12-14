@@ -1,6 +1,12 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { describeDemoReceipt } from "@/lib/demo/receipt";
+
+import { hasUsdcFill, receiptMismatch } from "@/lib/swap-confirmation";
+import { exportOrdersCsv } from "@/lib/orders-csv";
+import { canSignMainnet } from "@/lib/execution-policy";
+
+import { Fragment, useMemo, useRef, useState } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import {
   AlertTriangle,
@@ -21,6 +27,7 @@ import {
 import { toast } from "sonner";
 import { CoinIcon, unwrapCanonicalMint } from "@/components/ui/CoinIcon";
 import {
+  formatSignedPct,
   formatSignedUsd,
   formatTokenPrice,
   formatUsdCompact,
@@ -32,18 +39,22 @@ import {
   INITIAL_PAPER_USDC,
   buildSafePoolPricesByMint,
   executePaperSell,
+  isCurrentDemoWallet,
   rawAmountToUi,
   sanitizePositionPoolAddress,
   type PaperTradeRecord,
 } from "@/lib/paper-wallet";
-import { KNOWN_MINT_DECIMALS } from "@/lib/solana-onchain";
-import { uiAmountToRawString } from "@/lib/swap-utils";
+import { KNOWN_MINT_DECIMALS } from "@/lib/solana-assets";
+import type { JupiterLiveQuote } from "@/lib/solana-onchain";
+import { verifiedSimulationOutput, type JupiterSimulateResponse } from "@/lib/jupiter-simulate";
+import { matchesExactIn } from "@/lib/swap-intent";
+import { exactAmountUi, uiAmountToRawString } from "@/lib/swap-utils";
 import {
   PORTFOLIO_SOL_MINT,
   PORTFOLIO_USDC_MINT,
   buildDemoPortfolioAnalytics,
   buildLivePortfolioAnalytics,
-  isSyntheticDemoDefiMint,
+  demoPriceSources,
   type PortfolioPositionRow,
 } from "@/lib/portfolio-analytics";
 import {
@@ -70,7 +81,10 @@ export interface PortfolioPanelProps {
 
 function formatUsdExact(val: number): string {
   if (!Number.isFinite(val)) return "$0.00";
-  const safeVal = Math.abs(val) < 0.005 ? 0 : val;
+  if (val !== 0 && Math.abs(val) < 0.01) {
+    return "$" + val.toLocaleString("en-US", { maximumFractionDigits: 6 });
+  }
+  const safeVal = val;
   const abs = Math.abs(safeVal);
   if (abs < 1_000) {
     return `$${safeVal.toLocaleString("en-US", {
@@ -97,36 +111,23 @@ function formatQtyAdaptive(amount: number): string {
   return amount.toLocaleString("en-US", { maximumFractionDigits: maxFrac });
 }
 
-function formatPortfolioSignedPct(value: number): string {
-  if (!Number.isFinite(value)) return "0.0%";
-  const abs = Math.abs(value);
-  if (abs < 0.005) return "0.0%";
-  const sign = value > 0 ? "+" : "-";
-  if (abs < 0.1) return `${sign}${abs.toFixed(2)}%`;
-  return `${sign}${abs.toFixed(1)}%`;
-}
-
 function formatPnlDisplay(
   pnlUsd: number,
   pnlPct?: number | null
 ): { usdText: string; pctText: string | null; toneClass: string } {
-  if (!Number.isFinite(pnlUsd) || Math.abs(pnlUsd) < 0.01) {
+  if (!Number.isFinite(pnlUsd)) return { usdText: "—", pctText: null, toneClass: "text-zinc-400" };
+  if (pnlUsd === 0) {
     return {
       usdText: "$0.00",
       pctText: pnlPct !== undefined && pnlPct !== null ? "0.0%" : null,
       toneClass: "text-zinc-400",
     };
   }
-  const sign = pnlUsd > 0 ? "+" : "-";
-  const abs = Math.abs(pnlUsd);
   return {
-    usdText: `${sign}$${abs.toLocaleString("en-US", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`,
+    usdText: formatSignedUsd(pnlUsd),
     pctText:
       pnlPct !== undefined && pnlPct !== null
-        ? formatPortfolioSignedPct(pnlPct)
+        ? formatSignedPct(pnlPct)
         : null,
     toneClass: pnlUsd > 0 ? "text-up" : "text-down",
   };
@@ -179,12 +180,14 @@ const HISTORY_INITIAL_VISIBLE = 8;
 const HISTORY_MAX_VISIBLE = 20;
 
 function computeTradeUnitPrice(tr: {
-  side: "buy" | "sell";
+  demoReceipt?: PaperTradeRecord["demoReceipt"];
+  side: PaperTradeRecord["side"];
   inAmountUi: number;
   outAmountUi: number;
   notionalUsd: number;
   effectivePriceUsd?: number;
 }): number | null {
+  if (tr.demoReceipt) return null;
   if (
     typeof tr.effectivePriceUsd === "number" &&
     Number.isFinite(tr.effectivePriceUsd) &&
@@ -208,16 +211,15 @@ function formatLiveOrderStatus(
   status: LiveTradeRecord["confirmationStatus"],
   isVi: boolean
 ): string {
-  if (status === "finalized" || status === "confirmed") {
-    return isVi ? "Đã khớp" : "Confirmed";
-  }
+  if (status === "finalized") return isVi ? "Đã hoàn tất" : "Finalized";
+  if (status === "confirmed") return isVi ? "Đã xác nhận" : "Confirmed";
+  if (status === "expired") return isVi ? "Hết hạn, kiểm tra ví" : "Expired, check wallet";
   if (status === "failed") {
     return isVi ? "Thất bại" : "Failed";
   }
   return isVi ? "Đang xác nhận" : "Confirming";
 }
 
-const JUPITER_V6_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 const LIVE_CONFIRM_MAX_ATTEMPTS = 15;
 const LIVE_CONFIRM_POLL_INTERVAL_MS = 2_000;
 const HIGH_PRICE_IMPACT_CONFIRM_PCT = 3;
@@ -251,10 +253,16 @@ export function PortfolioPanel({
   const requestFocusNode = useWorkbenchStore((s) => s.requestFocusNode);
   const closeStrategyRun = useWorkbenchStore((s) => s.closeStrategyRun);
   const removeStrategyRun = useWorkbenchStore((s) => s.removeStrategyRun);
+  async function editRun(action: "close" | "remove", id: string) {
+    const saved = await (action === "close" ? closeStrategyRun(id) : removeStrategyRun(id));
+    if (!saved) toast.error(t("Chưa lưu thay đổi. Hãy tải lại danh sách chiến lược.",
+      "Changes were not saved. Reload the strategy list."));
+  }
   const setPaperWallet = useWorkbenchStore((s) => s.setPaperWallet);
   const recordLiveTrade = useWorkbenchStore((s) => s.recordLiveTrade);
   const requestWalletRefresh = useWorkbenchStore((s) => s.requestWalletRefresh);
 
+  const demoSellPending = useRef(false);
   const [sellingMint, setSellingMint] = useState<string | null>(null);
   const [rebalancingLive, setRebalancingLive] = useState(false);
   const [showLiveRebalanceBar, setShowLiveRebalanceBar] = useState(false);
@@ -268,15 +276,16 @@ export function PortfolioPanel({
   const sourceMode: "demo" | "live" = tradingMode === "real" ? "live" : "demo";
 
   const filteredLiveTrades = useMemo(() => {
-    if (!walletAddress) return liveTrades;
+    if (!walletAddress) return [];
     // Strictly scope live trade history to the active wallet address (never leak another wallet's swaps)
     return liveTrades.filter((tr) => tr.walletAddress === walletAddress);
   }, [liveTrades, walletAddress]);
 
   const filteredStrategyRuns = useMemo(() => {
     const targetMode = sourceMode === "live" ? "real" : "demo";
-    return strategyRuns.filter((r) => r.tradingMode === targetMode);
-  }, [strategyRuns, sourceMode]);
+    return strategyRuns.filter((r) => r.tradingMode === targetMode &&
+      (targetMode === "demo" || (!!walletAddress && r.walletAddress === walletAddress)));
+  }, [strategyRuns, sourceMode, walletAddress]);
 
   const handleExportLiveOrdersCsv = () => {
     if (filteredLiveTrades.length === 0) return;
@@ -288,9 +297,14 @@ export function PortfolioPanel({
       "InSymbol",
       "OutAmount",
       "OutSymbol",
-      "FillPriceUSD",
-      "NotionalUSD",
-      "PriceImpactPct",
+      "AmountSource",
+      "SpentRaw",
+      "ReceivedRaw",
+      "NetworkFeeLamports",
+      "OrderCheck",
+      "FillPriceUSDC",
+      "NotionalUSDC",
+      "QuotedImpactPct",
       "Route",
       "ConfirmationStatus",
       "Slot",
@@ -305,19 +319,21 @@ export function PortfolioPanel({
       tr.inSymbol,
       String(tr.outAmountUi),
       tr.outSymbol,
-      (() => {
-        const px = computeTradeUnitPrice(tr);
-        return px !== null ? String(px) : "";
-      })(),
-      tr.notionalUsd.toFixed(2),
+      tr.receipt ? "on-chain" : "quote",
+      tr.receipt?.spentRaw ?? "",
+      tr.receipt?.receivedRaw ?? "",
+      String(tr.receipt?.feeLamports ?? ""),
+      receiptMismatch(tr) ? "mismatch" : tr.receipt && tr.messageHash ? "matched" : "unverified",
+      hasUsdcFill(tr) ? String(computeTradeUnitPrice(tr) ?? "") : "",
+      hasUsdcFill(tr) ? tr.notionalUsd.toFixed(2) : "",
       tr.priceImpactPct.toFixed(4),
-      `"${(tr.routeLabels.join(" -> ") || "Jupiter Direct").replace(/"/g, '""')}"`,
+      tr.routeLabels.join(" -> "),
       tr.confirmationStatus,
       tr.mainnetSlot !== null ? String(tr.mainnetSlot) : "",
       tr.unitsConsumed !== null ? String(tr.unitsConsumed) : "",
       tr.signature,
     ]);
-    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const csv = exportOrdersCsv(header, rows);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -348,26 +364,28 @@ export function PortfolioPanel({
       "Route",
       "SimulatedSlot",
       "ComputeUnits",
+      "InventoryChanges",
     ];
     const rows = paperWallet.trades.map((tr) => [
       tr.timestamp,
-      tr.side.toUpperCase(),
-      String(tr.inAmountUi),
-      tr.inSymbol,
-      String(tr.outAmountUi),
-      tr.outSymbol,
+      tr.demoReceipt ? "DEFI" : tr.inSymbol !== "USDC" && tr.outSymbol !== "USDC" ? "SWAP" : tr.side.toUpperCase(),
+      tr.demoReceipt ? "" : String(tr.inAmountUi),
+      tr.demoReceipt ? "" : tr.inSymbol,
+      tr.demoReceipt ? "" : String(tr.outAmountUi),
+      tr.demoReceipt ? "" : tr.outSymbol,
       (() => {
         const px = computeTradeUnitPrice(tr);
         return px !== null ? String(px) : "";
       })(),
-      tr.notionalUsd.toFixed(2),
-      typeof tr.realizedPnlUsd === "number" ? tr.realizedPnlUsd.toFixed(2) : "",
-      tr.priceImpactPct.toFixed(4),
-      `"${(tr.routeLabels.join(" -> ") || "Jupiter Direct").replace(/"/g, '""')}"`,
+      tr.notionalUsd.toFixed(6),
+      typeof tr.realizedPnlUsd === "number" ? tr.realizedPnlUsd.toFixed(6) : "",
+      tr.demoReceipt ? "" : tr.priceImpactPct.toFixed(4),
+      tr.routeLabels.join(" -> "),
       tr.mainnetSlot !== null ? String(tr.mainnetSlot) : "",
       tr.unitsConsumed !== null ? String(tr.unitsConsumed) : "",
+      tr.demoReceipt ? describeDemoReceipt(tr.demoReceipt, false) : "",
     ]);
-    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const csv = exportOrdersCsv(header, rows);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -390,19 +408,14 @@ export function PortfolioPanel({
   const poolAddressByMint = useMemo(() => {
     const best = new Map<
       string,
-      { address: string; reserveUsd: number; suspicious: boolean }
+      { address: string; reserveUsd: number }
     >();
     for (const p of pools) {
-      if (!p.baseMint || !p.address) continue;
-      const suspicious = Boolean(p.suspiciousFlags && p.suspiciousFlags.length > 0);
+      if (!p.baseMint || !p.address || p.suspiciousFlags?.length) continue;
       const reserveUsd = Number.isFinite(p.reserveUsd) ? p.reserveUsd : 0;
       const cur = best.get(p.baseMint);
-      if (
-        !cur ||
-        (cur.suspicious && !suspicious) ||
-        (cur.suspicious === suspicious && reserveUsd > cur.reserveUsd)
-      ) {
-        best.set(p.baseMint, { address: p.address, reserveUsd, suspicious });
+      if (!cur || reserveUsd > cur.reserveUsd) {
+        best.set(p.baseMint, { address: p.address, reserveUsd });
       }
     }
     const map: Record<string, string> = {};
@@ -416,8 +429,8 @@ export function PortfolioPanel({
   const liveEntries = useMemo(() => {
     const seen = new Set<string>();
     const list: Array<{ mint: string; poolAddress?: string }> = [];
-    for (const pos of Object.values(paperWallet.positions)) {
-      if (pos.mint && !isSyntheticDemoDefiMint(pos.mint) && !seen.has(pos.mint)) {
+    for (const pos of demoPriceSources(paperWallet.positions)) {
+      if (!seen.has(pos.mint)) {
         seen.add(pos.mint);
         const safePool = sanitizePositionPoolAddress(
           pos.mint,
@@ -441,7 +454,8 @@ export function PortfolioPanel({
     }
     for (const run of filteredStrategyRuns) {
       const refPool = run.poolAddress ? poolsByAddress.get(run.poolAddress) : undefined;
-      const trackMint = refPool?.baseMint || run.baseMint;
+      if (refPool && (refPool.baseMint !== run.baseMint || refPool.suspiciousFlags?.length)) continue;
+      const trackMint = run.baseMint;
       if (trackMint && trackMint !== PORTFOLIO_USDC_MINT && !seen.has(trackMint)) {
         seen.add(trackMint);
         list.push({
@@ -484,7 +498,7 @@ export function PortfolioPanel({
 
   const isWatchOnlyWallet = Boolean(walletAddress && walletMode === "watch");
   const canSignLiveWallet = Boolean(
-    sourceMode === "live" &&
+    canSignMainnet("portfolio", "jupiter") && sourceMode === "live" &&
       walletAddress &&
       !isWatchOnlyWallet &&
       walletProvider?.signAndSendTransaction
@@ -492,7 +506,7 @@ export function PortfolioPanel({
 
   // Computes concrete overweight volatile legs to trim into USDC during a 1-click Live Rebalance
   const liveRebalanceLegs = useMemo(() => {
-    if (!canSignLiveWallet) return [];
+    if (!canSignLiveWallet || snapshot.partial || snapshot.defiDebtUsd) return [];
     const legs: Array<{
       row: PortfolioPositionRow;
       trimFraction: number;
@@ -501,7 +515,7 @@ export function PortfolioPanel({
     }> = [];
     for (const row of snapshot.rows) {
       if (
-        row.mint === PORTFOLIO_USDC_MINT ||
+        row.isDefiPosition || row.mint === PORTFOLIO_USDC_MINT ||
         row.group === "stable" ||
         row.group === "rwa" ||
         row.valueUsd < 5
@@ -525,7 +539,7 @@ export function PortfolioPanel({
       if (legs.length >= 3) break;
     }
     return legs;
-  }, [canSignLiveWallet, snapshot.rows]);
+  }, [canSignLiveWallet, snapshot.rows, snapshot.partial, snapshot.defiDebtUsd]);
 
   const executeLiveJupiterSell = async (
     row: PortfolioPositionRow,
@@ -539,6 +553,8 @@ export function PortfolioPanel({
     usdcOutUi?: number;
     error?: string;
   }> => {
+    if (row.isDefiPosition) return { ok: false, error: t("Tài sản đang khóa", "Position is locked") };
+    if (!canSignMainnet("portfolio", "jupiter")) return { ok: false, error: t("Hãy mở Swap để xem báo giá trước khi bán.", "Open Swap to review an exit quote.") };
     if (!walletAddress || !walletProvider?.signAndSendTransaction) {
       return {
         ok: false,
@@ -1048,84 +1064,48 @@ export function PortfolioPanel({
   };
 
   const handleQuickDemoSell = async (row: PortfolioPositionRow) => {
-    if (!row.canSellDemo || sellingMint) return;
+    if (!row.canSellDemo || demoSellPending.current || sellingMint || !isCurrentDemoWallet(paperWallet, useWorkbenchStore.getState())) return;
+    demoSellPending.current = true;
     setSellingMint(row.mint);
     try {
-      const knownDec = KNOWN_MINT_DECIMALS[row.mint];
-      const decimals =
-        knownDec !== undefined
-          ? knownDec
-          : Number.isInteger(row.decimals)
-            ? row.decimals
-            : 6;
+      const position = paperWallet.positions[row.mint];
+      const decimals = KNOWN_MINT_DECIMALS[row.mint] ?? position?.decimals;
+      if (!position || position.amount !== row.amount || !Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+        throw new Error(t("Hãy tải lại vị thế", "Refresh this position"));
+      }
       const amountRaw = uiAmountToRawString(row.amount, decimals);
-      if (amountRaw === "0") {
-        throw new Error(
-          t("Số lượng vị thế quá nhỏ để bán", "Position quantity is too small to sell")
-        );
+      if (amountRaw === "0" || rawAmountToUi(amountRaw, decimals) !== row.amount) {
+        throw new Error(t("Không xác minh được lượng bán", "Cannot verify the sell quantity"));
       }
 
+      const intent = { inputMint: row.mint, outputMint: PORTFOLIO_USDC_MINT, amountRaw, slippageBps: 50 };
+      const qs = new URLSearchParams({ ...intent, slippageBps: "50", inputDecimals: String(decimals), outputDecimals: "6" });
+      const quoteRes = await fetch(`/api/jupiter-quote?${qs}`, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+      const { quote } = await quoteRes.json() as { quote?: JupiterLiveQuote };
+      if (!quoteRes.ok || quote?.source !== "jupiter-live" || !quote.otherAmountThreshold ||
+          quote.outputDecimals !== 6 || !matchesExactIn(quote, intent)) {
+        throw new Error(t("Không xác minh được báo giá bán.", "Could not verify the sell quote."));
+      }
       const res = await fetch("/api/jupiter-simulate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          inputMint: row.mint,
-          outputMint: PORTFOLIO_USDC_MINT,
-          amountRaw,
-          slippageBps: 50,
-        }),
+        body: JSON.stringify(intent),
+        signal: AbortSignal.timeout(18_000),
       });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        outAmount?: string | null;
-        priceImpactPct?: number | null;
-        routeLabels?: string[];
-        programsInvoked?: string[];
-        programIdsInvoked?: string[];
-        targetProgramInvoked?: boolean;
-        slot?: number | null;
-        unitsConsumed?: number | null;
-        errSummary?: string | null;
-        simulationMode?: string;
-        signerBalanceLimited?: boolean;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await res.json() as Partial<JupiterSimulateResponse> & { error?: string };
+      const out = res.ok && verifiedSimulationOutput(data, amountRaw, quote.otherAmountThreshold);
+      if (!out) {
+        throw new Error(data.errSummary || data.error || t(
+          "Không xác minh được kết quả bán. Hãy thử lại.", "Could not verify the sell result. Retry."));
       }
-
-      // Accept strictly passing Mainnet simulations; only allow public-dry-run signer-balance fallback
-      // on non-SOL/non-USDC altcoins when Jupiter v6 program invocation was verified in BPF logs.
-      const jupiterProgramInvoked =
-        data.targetProgramInvoked === true ||
-        (Array.isArray(data.programIdsInvoked) &&
-          data.programIdsInvoked.includes(JUPITER_V6_PROGRAM_ID)) ||
-        (Array.isArray(data.programsInvoked) &&
-          data.programsInvoked.some((p) => /Jupiter|JUP6Lkb/i.test(p)));
-      const accepted =
-        Boolean(data.outAmount && /^\d+$/.test(data.outAmount) && Number(data.outAmount) > 0) &&
-        (Boolean(data.ok) ||
-          (row.mint !== PORTFOLIO_SOL_MINT &&
-            row.mint !== PORTFOLIO_USDC_MINT &&
-            data.simulationMode === "public-dry-run" &&
-            data.signerBalanceLimited === true &&
-            jupiterProgramInvoked &&
-            typeof data.slot === "number"));
-
-      if (!accepted || !data.outAmount) {
-        throw new Error(
-          data.errSummary ||
-            t(
-              "Không xác nhận được tuyến bán qua Jupiter Mainnet",
-              "Failed to verify Jupiter Mainnet sell route"
-            )
-        );
+      if (!isCurrentDemoWallet(paperWallet, useWorkbenchStore.getState())) {
+        throw new Error(t("Ví Demo đã thay đổi. Lệnh cũ đã hủy.", "Demo wallet changed. Previous order cancelled."));
       }
-
-      const usdcReceived = rawAmountToUi(data.outAmount, 6);
-      const latestPaper = useWorkbenchStore.getState().paperWallet;
-      const exec = executePaperSell(latestPaper, {
+      const usdcReceived = exactAmountUi(out, 6);
+      if (usdcReceived === null) {
+        throw new Error(t("Số USDC nhận về vượt độ chính xác của Ví Demo.", "USDC proceeds exceed Demo wallet precision."));
+      }
+      const exec = executePaperSell(paperWallet, {
         mint: row.mint,
         symbol: row.symbol,
         tokenSold: row.amount,
@@ -1140,7 +1120,10 @@ export function PortfolioPanel({
       if (!exec.ok) {
         throw new Error(exec.error);
       }
-      setPaperWallet(exec.state);
+      if (exec.trade.inAmountUi !== row.amount || exec.trade.outAmountUi !== usdcReceived ||
+          !await setPaperWallet(exec.state, paperWallet)) {
+        throw new Error(t("Không thể lưu lệnh Demo. Số dư chưa đổi.", "Demo fill not saved. Balance unchanged."));
+      }
       const slotStr =
         typeof data.slot === "number"
           ? `Slot #${data.slot.toLocaleString("en-US")}`
@@ -1162,12 +1145,30 @@ export function PortfolioPanel({
         { description: err instanceof Error ? err.message : undefined }
       );
     } finally {
+      demoSellPending.current = false;
       setSellingMint(null);
     }
   };
 
-  const riskBadgeMeta =
-    snapshot.riskLevel === "high"
+  // The analytics sample may exclude unpriced, sub-cent and non-displayed
+  // holdings. Never infer an empty wallet or low risk from that subtotal.
+  const pricedSpotRows = snapshot.rows.filter(row => !row.isDefiPosition);
+  const omittedHoldings = sourceMode === "live"
+    ? Math.max(0, (walletPortfolio?.tokenCount ?? 0) - pricedSpotRows.length) : 0;
+  const incomplete = snapshot.partial || omittedHoldings > 0;
+  const unvaluedRows = omittedHoldings ? (walletPortfolio?.holdings ?? []).filter(h =>
+    !pricedSpotRows.some(row => row.mint === h.mint && row.tokenProgram === h.tokenProgram)) : [];
+  const noValuation = incomplete && snapshot.rows.length === 0 && !snapshot.defiDebtUsd;
+  const emptyHoldingsLabel = noValuation
+    ? t("Chưa tính được tỷ trọng theo USD.", "USD allocation unavailable.")
+    : t("Chưa có tài sản nào.", "No holdings to display.");
+  const riskBadgeMeta = incomplete
+    ? {
+        label: t("Thiếu dữ liệu", "Partial"),
+        tone: "text-amber-300",
+        pill: "border-amber-400/35 bg-amber-400/10 text-amber-300",
+      }
+    : snapshot.riskLevel === "high"
       ? {
           label: t("Cao", "High"),
           tone: "text-down",
@@ -1272,7 +1273,7 @@ export function PortfolioPanel({
     let cumLen = 0;
     return positiveRows.map((row) => {
       const key =
-        "tokenProgram" in row && row.tokenProgram
+        "positionId" in row && row.positionId ? row.positionId : "tokenProgram" in row && row.tokenProgram
           ? `${row.mint}:${row.tokenProgram}`
           : row.mint;
       const rawLen = (row.weightPct / totalWeight) * DONUT_CIRCUMFERENCE;
@@ -1335,6 +1336,18 @@ export function PortfolioPanel({
               className="font-mono text-[11px] tabular-nums text-zinc-400"
             >
               {shortenSolanaAddress(walletAddress)}
+            </span>
+          )}
+          {incomplete && omittedHoldings === 0 && (
+            <span className="text-[11px] text-amber-300">
+              {isDemo && paperWallet.readOnly ? t("Bản lưu Demo không đầy đủ · Chỉ đọc", "Incomplete Demo snapshot · Read only")
+                : isDemo ? t("Có giá ghi nhận lần cuối", "Includes last known prices")
+                : t("Thiếu dữ liệu ví hoặc DeFi", "Incomplete wallet or DeFi data")}
+            </span>
+          )}
+          {omittedHoldings > 0 && (
+            <span className="text-[11px] text-amber-300">
+              {t(`Chưa tính ${omittedHoldings} tài sản`, `${omittedHoldings} ${omittedHoldings === 1 ? "holding" : "holdings"} excluded`)}
             </span>
           )}
         </div>
@@ -1473,18 +1486,19 @@ export function PortfolioPanel({
               {/* KPI 1: Total Equity */}
               <div className="flex min-w-0 flex-col justify-between rounded-[var(--radius-panel)] border border-border bg-surface-1 px-3 py-2.5">
                 <div className="whitespace-nowrap text-[11px] font-medium text-zinc-400">
-                  {t("Tổng tài sản", "Total Equity")}
+                  {incomplete ? isDemo ? t("Ước tính từ giá cũ", "Last-mark estimate") : t("Giá trị đã tính", "Priced subtotal")
+                    : t("Giá trị ròng", "Net equity")}
                 </div>
                 <div
                   data-testid="portfolio-kpi-equity"
                   className="mt-1 font-mono text-[15px] leading-tight font-semibold tabular-nums text-zinc-50"
                 >
-                  {formatUsdExact(snapshot.totalEquityUsd)}
+                  {noValuation ? "—" : formatUsdExact(snapshot.totalEquityUsd)}
                 </div>
                 <div
                   title={
                     isDemo
-                      ? (snapshot.defiDebtUsd ?? 0) > 0.01
+                      ? (snapshot.defiDebtUsd ?? 0) > 0
                         ? `${snapshot.rows.length} ${t("tài sản", "assets")} · ${t("Nợ Kamino", "Kamino Debt")}: -${formatUsdExact(snapshot.defiDebtUsd ?? 0)}`
                         : undefined
                       : undefined
@@ -1492,7 +1506,7 @@ export function PortfolioPanel({
                   className="mt-1 truncate text-[11px] text-zinc-400"
                 >
                   {isDemo
-                    ? (snapshot.defiDebtUsd ?? 0) > 0.01
+                    ? (snapshot.defiDebtUsd ?? 0) > 0
                       ? t(
                           `${snapshot.rows.length} tài sản · Nợ -${formatUsdExact(snapshot.defiDebtUsd ?? 0)}`,
                           `${snapshot.rows.length} assets · Debt -${formatUsdExact(snapshot.defiDebtUsd ?? 0)}`
@@ -1501,6 +1515,11 @@ export function PortfolioPanel({
                           `${snapshot.rows.length} tài sản`,
                           `${snapshot.rows.length} ${snapshot.rows.length === 1 ? "asset" : "assets"}`
                         )
+                    : snapshot.defiDebtUsd
+                      ? t(`Nợ đã ghi nhận −${formatUsdExact(snapshot.defiDebtUsd)}`, `Recorded debt −${formatUsdExact(snapshot.defiDebtUsd)}`)
+                    : omittedHoldings > 0
+                      ? t(`Đã tính ${pricedSpotRows.length}/${walletPortfolio?.tokenCount} tài sản`,
+                          `${pricedSpotRows.length} of ${walletPortfolio?.tokenCount} valued`)
                     : (walletPortfolio?.defiPositions?.length ?? 0) > 0
                       ? t(
                           `${snapshot.rows.length} tài sản · ${walletPortfolio!.defiPositions!.length} DeFi`,
@@ -1550,17 +1569,17 @@ export function PortfolioPanel({
                 ) : (
                   <>
                     <div className="mt-1 font-mono text-[15px] leading-tight font-semibold tabular-nums text-zinc-100">
-                      {formatUsdCompact(snapshot.positionsValueUsd)}
+                      {noValuation ? "—" : formatUsdCompact(snapshot.positionsValueUsd)}
                     </div>
                     <div
                       title={
-                        liveToken2022Count > 0
+                        snapshot.riskySharePct == null ? undefined : liveToken2022Count > 0
                           ? `${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")} · ${liveToken2022Count.toLocaleString("en-US")} Token-2022`
                           : `${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")}`
                       }
                       className="mt-1 truncate text-[11px] text-zinc-400"
                     >
-                      {liveToken2022Count > 0
+                      {snapshot.riskySharePct == null ? "—" : liveToken2022Count > 0
                         ? `${snapshot.riskySharePct.toFixed(1)}% ${t("biến động", "volatile")} · ${liveToken2022Count.toLocaleString("en-US")} T22`
                         : `${snapshot.riskySharePct.toFixed(1)}% ${t("tổng tài sản", "of portfolio")}`}
                     </div>
@@ -1580,21 +1599,21 @@ export function PortfolioPanel({
                   className="mt-1 flex flex-wrap items-baseline gap-1 font-mono text-[15px] leading-tight font-semibold tabular-nums text-zinc-50"
                 >
                   <span>
-                    {formatUsdExact(
+                    {noValuation ? "—" : formatUsdExact(
                       isDemo ? snapshot.availableUsdcUsd : snapshot.stableUsd
                     )}
                   </span>
-                  <span className="text-[11.5px] font-medium text-zinc-400">
+                  {!incomplete && <span className="text-[11.5px] font-medium text-zinc-400">
                     (
-                    {(isDemo && snapshot.totalEquityUsd > 0
-                      ? (snapshot.availableUsdcUsd / snapshot.totalEquityUsd) * 100
+                    {(isDemo && snapshot.grossAssetsUsd > 0
+                      ? (snapshot.availableUsdcUsd / snapshot.grossAssetsUsd) * 100
                       : snapshot.stablePct
                     ).toFixed(1)}
                     %)
-                  </span>
+                  </span>}
                 </div>
                 <div className="mt-1 truncate text-[11px] text-zinc-400">
-                  {isDemo
+                  {incomplete ? "—" : isDemo
                     ? snapshot.stableUsd - snapshot.availableUsdcUsd > 0.01
                       ? t(
                           `Tổng Stablecoin: ${formatUsdExact(snapshot.stableUsd)}`,
@@ -1617,21 +1636,21 @@ export function PortfolioPanel({
                   <span
                     className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] font-semibold ${riskBadgeMeta.pill}`}
                   >
-                    {snapshot.rows.length === 0 ? t("Trống", "Empty") : riskBadgeMeta.label}
+                    {!incomplete && snapshot.rows.length === 0 ? t("Trống", "Empty") : riskBadgeMeta.label}
                   </span>
                 </div>
                 <div
                   data-testid="portfolio-kpi-risk"
                   className={`mt-1 truncate font-mono text-[15px] leading-tight font-semibold tabular-nums ${riskBadgeMeta.tone}`}
                 >
-                  {snapshot.rows.length === 0
+                  {incomplete ? t("Chưa đủ dữ liệu", "Incomplete") : snapshot.rows.length === 0
                     ? t("Ví trống ($0)", "Empty Wallet ($0)")
                     : snapshot.topVolatileSymbol
                       ? `${snapshot.topVolatileSymbol.replace(/\s*\([^)]*\)\s*/g, "").trim() || snapshot.topVolatileSymbol} ${snapshot.topVolatileSharePct.toFixed(1)}%`
                       : t("100% Tiền mặt", "100% Cash")}
                 </div>
                 <div className="mt-1 truncate text-[11px] text-zinc-400">
-                  {snapshot.rwaSharePct > 0
+                  {incomplete ? "—" : snapshot.rwaSharePct > 0
                     ? `Crypto ${pureCryptoSharePct.toFixed(1)}% · RWA ${snapshot.rwaSharePct.toFixed(1)}%`
                     : `Crypto ${pureCryptoSharePct.toFixed(1)}% · Stable ${snapshot.stablePct.toFixed(1)}%`}
                 </div>
@@ -1645,7 +1664,7 @@ export function PortfolioPanel({
             >
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-1.5">
                 <span className="text-xs font-semibold text-zinc-100">
-                  {t("Tài sản", "Assets")} ({snapshot.rows.length})
+                  {t("Tài sản", "Assets")} ({snapshot.rows.length + unvaluedRows.length})
                 </span>
               </div>
               <div
@@ -1669,20 +1688,20 @@ export function PortfolioPanel({
                     </tr>
                   </thead>
                   <tbody>
-                    {snapshot.rows.length === 0 ? (
+                    {snapshot.rows.length === 0 && !unvaluedRows.length ? (
                       <tr>
                         <td
                           colSpan={3}
                           className="px-3 py-5 text-center font-sans text-xs text-zinc-400"
                         >
-                          {t("Chưa có tài sản nào.", "No holdings to display.")}
+                          {emptyHoldingsLabel}
                         </td>
                       </tr>
                     ) : (
                       snapshot.rows.map((row, idx) => {
-                        const rowKey = row.tokenProgram
+                        const rowKey = row.positionId ?? (row.tokenProgram
                           ? `${row.mint}:${row.tokenProgram}`
-                          : row.mint;
+                          : row.mint);
                         const isExpanded = expandedAssetKey === rowKey;
                         const isLast = idx === snapshot.rows.length - 1;
                         const drawerId = `portfolio-asset-detail-${idx}`;
@@ -1699,8 +1718,8 @@ export function PortfolioPanel({
                           row.mint !== PORTFOLIO_USDC_MINT &&
                           (!row.isDefiPosition || Boolean(row.poolAddress));
                         const canSell =
-                          row.canSellDemo ||
-                          (canSignLiveWallet &&
+                          (row.canSellDemo && !paperWallet.readOnly) ||
+                          (canSignLiveWallet && !row.isDefiPosition &&
                             row.mint !== PORTFOLIO_USDC_MINT &&
                             row.amount > 0);
 
@@ -1775,7 +1794,7 @@ export function PortfolioPanel({
                               </td>
                               <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-zinc-100">
                                 <span className="inline-flex items-center justify-end gap-1.5">
-                                  <span>{formatUsdExact(row.valueUsd)}</span>
+                                  <span>{row.valueUsd > 0 ? formatUsdExact(row.valueUsd) : "—"}</span>
                                   {isExpanded ? (
                                     <ChevronDown
                                       className="h-3.5 w-3.5 shrink-0 text-zinc-400"
@@ -1891,6 +1910,20 @@ export function PortfolioPanel({
                         );
                       })
                     )}
+                    {unvaluedRows.map(h => (
+                      <tr key={h.tokenProgram + h.mint} className="border-t border-border text-zinc-300">
+                        <td className="px-3 py-2" title={h.mint}>
+                          <div className="flex items-center gap-2">
+                            <CoinIcon symbol={h.symbol} mint={h.mint} imageUrl={h.logoUrl} size={16} />
+                            <span className="truncate">{h.symbol}</span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">{formatQtyAdaptive(h.amount)}</td>
+                        <td className="px-3 py-2 text-right text-zinc-400">
+                          {h.priceUsd > 0 ? "<$0.01" : t("Thiếu giá", "Unpriced")}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -1912,7 +1945,7 @@ export function PortfolioPanel({
                         {snapshot.demoDefiPositions.length})
                       </span>
                     </div>
-                    {(snapshot.defiDebtUsd ?? 0) > 0.01 && (
+                    {(snapshot.defiDebtUsd ?? 0) > 0 && (
                       <span className="shrink-0 font-mono text-[10.5px] font-medium tabular-nums text-down">
                         {t("Nợ vay", "Debt")}: -{formatUsdExact(snapshot.defiDebtUsd ?? 0)}
                       </span>
@@ -1953,7 +1986,7 @@ export function PortfolioPanel({
                                       : "CLMM LP"}
                               </span>
                             </div>
-                            {pos.defiKind !== "clmm-lp" && pos.amount > 0 && (
+                            {(pos.defiKind !== "clmm-lp" || pos.mint.includes(":inventory:")) && pos.amount > 0 && (
                               <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-400">
                                 {formatQtyAdaptive(pos.amount)}{" "}
                                 {pos.defiKind === "kamino-debt" ? "USDC" : ""}
@@ -2032,6 +2065,7 @@ export function PortfolioPanel({
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
+                            {pos.valueUsd === 0 && <span>{t("Chưa định giá", "Unpriced")}</span>}
                             {pos.valueUsd !== 0 && (
                               <span
                                 className={`font-mono text-xs font-semibold tabular-nums ${
@@ -2074,53 +2108,9 @@ export function PortfolioPanel({
 
                 <div className="divide-y divide-border">
                   {filteredStrategyRuns.map((run) => {
-                    // Resolve the ACTUAL tracked reference pool & price symbol so we NEVER mislabel SOL's price as jitoSOL!
-                    const refPoolByAddr = run.poolAddress
-                      ? poolsByAddress.get(run.poolAddress)
-                      : undefined;
-                    const refPoolByMint = pools.find(
-                      (p) => p.baseMint === run.baseMint
-                    );
-                    const solPool = pools.find(
-                      (p) => p.baseMint === PORTFOLIO_SOL_MINT
-                    );
-                    const solLivePrice =
-                      livePricesByMint[PORTFOLIO_SOL_MINT] ?? solPool?.priceUsd ?? 0;
-                    const upperRunSym = (run.baseSymbol || "").trim().toUpperCase();
-                    const isLstSymbol =
-                      upperRunSym === "JITOSOL" ||
-                      upperRunSym === "MSOL" ||
-                      upperRunSym === "BSOL";
-                    const entryMatchesSolSpot =
-                      solLivePrice > 0 &&
-                      run.entryPriceUsd > 0 &&
-                      Math.abs(run.entryPriceUsd - solLivePrice) / solLivePrice <= 0.08;
-
-                    let livePrice: number;
-                    if (refPoolByAddr) {
-                      livePrice =
-                        livePricesByMint[refPoolByAddr.baseMint] ??
-                        (refPoolByAddr.priceUsd > 0
-                          ? refPoolByAddr.priceUsd
-                          : run.entryPriceUsd);
-                    } else if (
-                      run.baseMint === PORTFOLIO_SOL_MINT ||
-                      (isLstSymbol && entryMatchesSolSpot)
-                    ) {
-                      livePrice =
-                        solLivePrice > 0 ? solLivePrice : run.entryPriceUsd;
-                    } else if (refPoolByMint) {
-                      livePrice =
-                        livePricesByMint[refPoolByMint.baseMint] ??
-                        (refPoolByMint.priceUsd > 0
-                          ? refPoolByMint.priceUsd
-                          : run.entryPriceUsd);
-                    } else {
-                      livePrice =
-                        livePricesByMint[run.baseMint] ?? run.entryPriceUsd;
-                    }
-
-                    const liveStatus = computeStrategyRunLiveStatus(run, livePrice);
+                    const ref = run.poolAddress ? poolsByAddress.get(run.poolAddress) : undefined;
+                    const mismatched = ref && (ref.baseMint !== run.baseMint || !!ref.suspiciousFlags?.length);
+                    const liveStatus = computeStrategyRunLiveStatus(run, mismatched ? null : livePricesByMint[run.baseMint]);
                     const linkedTargetNode = run.sourceGenUiNodeId
                       ? graphNodes.find((n) => n.id === run.sourceGenUiNodeId) ??
                         graphNodes.find(
@@ -2154,7 +2144,7 @@ export function PortfolioPanel({
                     const strategyDrawerId = `portfolio-strategy-detail-${run.id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
                     const priceDeltaPct = liveStatus.priceChangePct;
                     const priceDeltaTone =
-                      Math.abs(priceDeltaPct) < 0.05
+                      priceDeltaPct === null || Math.abs(priceDeltaPct) < 0.05
                         ? "text-zinc-400"
                         : priceDeltaPct > 0
                           ? "text-up"
@@ -2216,6 +2206,7 @@ export function PortfolioPanel({
                                 ·{" "}
                                 {liveStatus.rangeState === "in_range"
                                   ? t("Trong khung", "In range")
+                                  : liveStatus.rangeState === "unknown" ? t("Chưa có giá", "Price unavailable")
                                   : t("Ngoài khung", "Out of range")}
                               </span>
                             )}
@@ -2257,10 +2248,10 @@ export function PortfolioPanel({
                                   </span>
                                   <span className="text-zinc-200">
                                     {formatPositionPrice(run.entryPriceUsd)} →{" "}
-                                    {formatPositionPrice(liveStatus.livePriceUsd)}{" "}
-                                    <span className={priceDeltaTone}>
-                                      ({formatPortfolioSignedPct(priceDeltaPct)})
-                                    </span>
+                                    {liveStatus.livePriceUsd == null ? "—" : formatPositionPrice(liveStatus.livePriceUsd)}{" "}
+                                    {priceDeltaPct !== null && <span className={priceDeltaTone}>
+                                      ({formatSignedPct(priceDeltaPct)})
+                                    </span>}
                                   </span>
                                 </div>
                               )}
@@ -2456,7 +2447,7 @@ export function PortfolioPanel({
                               {run.status !== "closed" ? (
                                 <button
                                   type="button"
-                                  onClick={() => closeStrategyRun(run.id)}
+                                  onClick={() => editRun("close", run.id)}
                                   className="inline-flex h-6 items-center rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-400 transition-colors hover:border-down/50 hover:text-down"
                                 >
                                   {t("Đóng chiến lược", "Close strategy")}
@@ -2465,7 +2456,7 @@ export function PortfolioPanel({
                                 <button
                                   type="button"
                                   aria-label={t("Xóa chiến lược", "Remove strategy")}
-                                  onClick={() => removeStrategyRun(run.id)}
+                                  onClick={() => editRun("remove", run.id)}
                                   className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-0 px-2 text-[11px] font-medium text-zinc-400 transition-colors hover:border-down/50 hover:text-down"
                                 >
                                   <X className="h-3 w-3" aria-hidden="true" />
@@ -2571,12 +2562,13 @@ export function PortfolioPanel({
                               const isExpanded = expandedTradeId === tr.id;
                               const isLast = idx === visibleLiveTrades.length - 1;
                               const drawerId = `portfolio-live-trade-${idx}`;
-                              const unitPrice = computeTradeUnitPrice(tr);
+                              const unitPrice = hasUsdcFill(tr) ? computeTradeUnitPrice(tr) : null;
+                              const mismatch = receiptMismatch(tr);
                               const routeStr =
                                 tr.routeLabels.length > 0
                                   ? tr.routeLabels.slice(0, 3).join(" → ")
                                   : "Jupiter Direct";
-                              const statusTone =
+                              const statusTone = mismatch ? "border-down/35 bg-down/10 text-down" :
                                 tr.confirmationStatus === "finalized" ||
                                 tr.confirmationStatus === "confirmed"
                                   ? "border-up/35 bg-up/10 text-up"
@@ -2633,6 +2625,8 @@ export function PortfolioPanel({
                                           size={16}
                                         />
                                         <span className="min-w-0 break-words">
+                                          {mismatch && <strong className="text-down">{t("Lệch lệnh · ", "Mismatch · ")}</strong>}
+                                          {tr.receipt ? t("Đối soát · ", "On-chain · ") : t("Báo giá · ", "Quote · ")}
                                           {tr.inAmountUi.toLocaleString("en-US", {
                                             maximumFractionDigits: tr.inSymbol === "USDC" ? 2 : 4,
                                           })}{" "}
@@ -2648,7 +2642,7 @@ export function PortfolioPanel({
                                     </td>
                                     <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-zinc-100">
                                       <span className="inline-flex items-center justify-end gap-1.5">
-                                        <span>{formatUsdExact(tr.notionalUsd)}</span>
+                                        <span>{tr.notionalUsd > 0 ? (hasUsdcFill(tr) ? "" : "≈") + formatUsdExact(tr.notionalUsd) : "—"}</span>
                                         {isExpanded ? (
                                           <ChevronDown
                                             className="h-3.5 w-3.5 shrink-0 text-zinc-400"
@@ -2674,15 +2668,15 @@ export function PortfolioPanel({
                                           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                                             <div className="flex flex-col">
                                               <span className="font-sans text-[10px] text-zinc-500">
-                                                {t("Giá khớp", "Fill Price")}
+                                                {t("Giá khớp (USDC)", "Fill price (USDC)")}
                                               </span>
                                               <span className="text-zinc-200">
-                                                {unitPrice !== null ? formatPositionPrice(unitPrice) : "—"}
+                                                {unitPrice !== null ? formatPositionPrice(unitPrice).replace(/^\$/, "") : "—"}
                                               </span>
                                             </div>
                                             <div className="flex flex-col">
                                               <span className="font-sans text-[10px] text-zinc-500">
-                                                {t("Trượt giá", "Impact")}
+                                                {t("Tác động dự kiến", "Quoted impact")}
                                               </span>
                                               <span className="text-zinc-200">
                                                 {tr.priceImpactPct.toFixed(2)}%
@@ -2706,6 +2700,14 @@ export function PortfolioPanel({
                                                 {formatLiveOrderStatus(tr.confirmationStatus, isVi)}
                                               </span>
                                             </div>
+                                            {tr.receipt?.feeLamports != null && (
+                                              <div className="flex flex-col">
+                                                <span className="font-sans text-[10px] text-zinc-500">
+                                                  {t("Phí mạng", "Network fee")}
+                                                </span>
+                                                <span>{tr.receipt.feeLamports.toLocaleString("en-US")} lamports</span>
+                                              </div>
+                                            )}
                                             {(tr.mainnetSlot !== null || tr.unitsConsumed !== null) && (
                                               <div className="flex flex-col">
                                                 <span className="font-sans text-[10px] text-zinc-500">
@@ -2821,7 +2823,7 @@ export function PortfolioPanel({
                           const routeStr =
                             tr.routeLabels.length > 0
                               ? tr.routeLabels.slice(0, 3).join(" → ")
-                              : "Jupiter Direct";
+                              : tr.demoReceipt ? "DeFi" : "—";
                           const toggleTrade = () =>
                             setExpandedTradeId((cur) => (cur === tr.id ? null : tr.id));
 
@@ -2856,36 +2858,44 @@ export function PortfolioPanel({
                                 </td>
                                 <td className="px-2 py-2 text-zinc-200">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <span
-                                      className={`shrink-0 rounded border px-1.5 py-0.2 font-sans text-[9.5px] font-semibold ${
-                                        tr.side === "buy"
-                                          ? "border-up/35 bg-up/10 text-up"
-                                          : "border-down/35 bg-down/10 text-down"
-                                      }`}
-                                    >
-                                      {tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}
-                                    </span>
-                                    <CoinIcon
-                                      symbol={
-                                        tr.symbol ||
-                                        (tr.side === "buy" ? tr.outSymbol : tr.inSymbol)
-                                      }
-                                      mint={tr.mint}
-                                      imageUrl={getMintImageUrl(tr.mint)}
-                                      size={16}
-                                    />
-                                    <span className="min-w-0 break-words">
-                                      {tr.inAmountUi.toLocaleString("en-US", {
-                                        maximumFractionDigits: tr.inSymbol === "USDC" ? 2 : 4,
-                                      })}{" "}
-                                      {tr.inSymbol} →{" "}
-                                      <strong className="text-zinc-50">
-                                        {tr.outAmountUi.toLocaleString("en-US", {
-                                          maximumFractionDigits: tr.outSymbol === "USDC" ? 2 : 4,
+                                    {tr.demoReceipt ? (
+                                      <span className="min-w-0 break-words">
+                                        <strong className="mr-1 text-zinc-400">DeFi</strong>
+                                        {describeDemoReceipt(tr.demoReceipt, isVi)}
+                                      </span>
+                                    ) : <>
+                                      <span
+                                        className={`shrink-0 rounded border px-1.5 py-0.2 font-sans text-[9.5px] font-semibold ${
+                                          tr.side === "buy"
+                                            ? "border-up/35 bg-up/10 text-up"
+                                            : "border-down/35 bg-down/10 text-down"
+                                        }`}
+                                      >
+                                        {tr.inSymbol !== "USDC" && tr.outSymbol !== "USDC" ? t("ĐỔI", "SWAP") :
+                                          tr.side === "buy" ? t("MUA", "BUY") : t("BÁN", "SELL")}
+                                      </span>
+                                      <CoinIcon
+                                        symbol={
+                                          tr.symbol ||
+                                          (tr.side === "buy" ? tr.outSymbol : tr.inSymbol)
+                                        }
+                                        mint={tr.mint}
+                                        imageUrl={getMintImageUrl(tr.mint)}
+                                        size={16}
+                                      />
+                                      <span className="min-w-0 break-words">
+                                        {tr.inAmountUi.toLocaleString("en-US", {
+                                          maximumFractionDigits: 18,
                                         })}{" "}
-                                        {tr.outSymbol}
-                                      </strong>
-                                    </span>
+                                        {tr.inSymbol} →{" "}
+                                        <strong className="text-zinc-50">
+                                          {tr.outAmountUi.toLocaleString("en-US", {
+                                            maximumFractionDigits: 18,
+                                          })}{" "}
+                                          {tr.outSymbol}
+                                        </strong>
+                                      </span>
+                                    </>}
                                   </div>
                                 </td>
                                 <td className="whitespace-nowrap px-3 py-2 text-right text-zinc-100">
@@ -2939,7 +2949,7 @@ export function PortfolioPanel({
                                           {t("Trượt giá", "Impact")}
                                         </span>
                                         <span className="text-zinc-200">
-                                          {tr.priceImpactPct.toFixed(2)}%
+                                          {tr.demoReceipt ? "—" : `${tr.priceImpactPct.toFixed(2)}%`}
                                         </span>
                                       </div>
                                       <div className="flex flex-col">
@@ -2955,7 +2965,7 @@ export function PortfolioPanel({
                                           {t("Trạng thái", "Status")}
                                         </span>
                                         <span className="mt-0.5 inline-flex w-fit rounded border border-up/35 bg-up/10 px-1.5 py-0.2 font-sans text-[10px] font-semibold text-up">
-                                          {t("Đã khớp", "Filled")}
+                                          {tr.demoReceipt ? t("Đã ghi sổ", "Booked") : t("Đã khớp", "Filled")}
                                         </span>
                                       </div>
                                       {(tr.mainnetSlot !== null || tr.unitsConsumed !== null) && (
@@ -3016,13 +3026,13 @@ export function PortfolioPanel({
                   data-testid="portfolio-total-pct"
                   className="font-mono text-[11px] tabular-nums text-zinc-400"
                 >
-                  {totalPctSum.toFixed(1)}%
+                  {noValuation ? "—" : totalPctSum.toFixed(1) + "%"}
                 </span>
               </div>
 
               {snapshot.rows.length === 0 ? (
                 <div className="px-3 py-5 text-center text-xs text-zinc-400">
-                  {t("Chưa có tài sản nào.", "No holdings to display.")}
+                  {emptyHoldingsLabel}
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center justify-center gap-7 px-4 py-3.5 @[520px]:justify-start">

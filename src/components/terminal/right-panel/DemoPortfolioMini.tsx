@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { classifySyntheticDemoDefiMint, isSyntheticDemoDefiMint } from "@/lib/portfolio-analytics";
 import { CoinIcon } from "@/components/ui/CoinIcon";
 import {
   formatSignedPct,
@@ -61,19 +62,10 @@ export function DemoPortfolioMini({
   const { locale, t } = useLanguage();
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
 
-  // Align Total Equity & Total PnL to exact displayed cent rows (Available USDC + Σ Position $)
-  // so sub-cent rounding tails never create a confusing 1¢ mismatch between Total Equity and its breakdown.
-  const usdcCents = Math.round(paperStats.usdcBalance * 100);
-  const displayedUsdcBalance = usdcCents / 100;
-  const positionsCents = paperStats.positions.reduce(
-    (sum, pos) => sum + Math.round(pos.marketValueUsd * 100),
-    0,
-  );
-  const displayedEquityCents = usdcCents + positionsCents;
-  const displayedEquityUsd = displayedEquityCents / 100;
-  const depositedCents = Math.round(paperStats.depositedUsdc * 100);
-  const displayedTotalPnlUsd = (displayedEquityCents - depositedCents) / 100;
-  const hasNonZeroTotalPnl = Math.abs(displayedTotalPnlUsd) >= 0.005;
+  const displayedUsdcBalance = paperStats.usdcBalance;
+  const displayedEquityUsd = paperStats.totalEquityUsd;
+  const displayedTotalPnlUsd = paperStats.totalPnlUsd;
+  const hasNonZeroTotalPnl = displayedTotalPnlUsd !== 0;
 
   const formatCompactUsd = (val: number) =>
     `$${val.toLocaleString("en-US", {
@@ -138,7 +130,8 @@ export function DemoPortfolioMini({
         <div className="divide-y divide-border/70">
           {paperStats.positions.map((pos) => {
             const hasPositionPnl = Math.abs(pos.unrealizedPnlUsd) >= 0.005;
-            const displayedPosValueUsd = Math.round(pos.marketValueUsd * 100) / 100;
+            const displayedPosValueUsd = pos.marketValueUsd;
+            const kind = classifySyntheticDemoDefiMint(pos.mint);
             return (
               <div
                 key={pos.mint}
@@ -167,7 +160,7 @@ export function DemoPortfolioMini({
                       $
                       {displayedPosValueUsd.toLocaleString("en-US", {
                         minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
+                        maximumFractionDigits: Math.abs(displayedPosValueUsd) < 0.01 ? 6 : 2,
                       })}
                     </div>
                     {hasPositionPnl && (
@@ -181,7 +174,13 @@ export function DemoPortfolioMini({
                       </div>
                     )}
                   </div>
-                  <button
+                  {isSyntheticDemoDefiMint(pos.mint) ? (
+                    <span className={kind === "kamino-debt" ? "text-down" : "text-zinc-400"}>
+                      {kind === "kamino-debt" ? t("Nợ", "Debt") :
+                        kind === "clmm-lp" ? "LP" :
+                        kind === "kamino-supply" ? t("Đã gửi", "Supplied") : t("Đã khóa", "Locked")}
+                    </span>
+                  ) : <button
                     type="button"
                     data-testid={`mini-sell-${pos.symbol}`}
                     title={
@@ -204,7 +203,7 @@ export function DemoPortfolioMini({
                     className="nodrag nopan inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-control)] border border-down/35 bg-down/10 px-2 font-sans text-[11px] font-semibold text-down transition-colors hover:bg-down/20"
                   >
                     {t("Bán", "Sell")}
-                  </button>
+                  </button>}
                 </div>
               </div>
             );
@@ -235,8 +234,9 @@ export function DemoPortfolioMini({
           <div className="daneon-scroll mt-1.5 max-h-52 divide-y divide-border/70 overflow-y-auto pr-0.5 font-mono text-[11px] tabular-nums">
             {trades.slice(0, 10).map((tr) => {
               const isExpanded = expandedOrderId === tr.id;
-              const inSym = tr.side === "buy" ? "USDC" : tr.symbol;
-              const outSym = tr.side === "buy" ? tr.symbol : "USDC";
+              const inSym = tr.inSymbol;
+              const outSym = tr.outSymbol;
+              const assetSwap = inSym !== "USDC" && outSym !== "USDC";
               const tokenQty = tr.side === "buy" ? tr.outAmountUi : tr.inAmountUi;
               const shortTime = formatShortTime(tr.timestamp, locale);
               return (
@@ -256,11 +256,11 @@ export function DemoPortfolioMini({
                           tr.side === "buy" ? "text-up" : "text-down"
                         }`}
                       >
-                        {tr.side === "buy" ? t("Mua", "Buy") : t("Bán", "Sell")}
+                        {assetSwap ? t("Đổi", "Swap") : tr.side === "buy" ? t("Mua", "Buy") : t("Bán", "Sell")}
                       </span>
                       <span className="min-w-0 truncate text-right font-mono text-[11px] tabular-nums">
                         <span className="text-zinc-300">
-                          {formatWalletQty(tokenQty)} {tr.symbol}
+                          {formatWalletQty(tokenQty)} {tr.side === "buy" ? outSym : inSym}
                         </span>
                         <span className="mx-1 text-zinc-500" aria-hidden="true">
                           ·
@@ -295,11 +295,11 @@ export function DemoPortfolioMini({
                         </span>
                         <span className="truncate text-zinc-100">
                           {tr.inAmountUi.toLocaleString("en-US", {
-                            maximumFractionDigits: 4,
+                            maximumFractionDigits: 18,
                           })}{" "}
                           {inSym} →{" "}
                           {tr.outAmountUi.toLocaleString("en-US", {
-                            maximumFractionDigits: 4,
+                            maximumFractionDigits: 18,
                           })}{" "}
                           {outSym}
                         </span>

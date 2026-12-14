@@ -1,3 +1,7 @@
+import Decimal from "decimal.js";
+import { fresh } from "../market-risk/policy";
+import { retainedFraction } from "./allocation";
+import { MIN_RWA_RESERVE_USD } from "@/lib/genui/types";
 import { KNOWN_SYMBOL_MINTS } from "@/lib/execution-flow";
 import type { GenUiExecutionStepProtocol } from "@/lib/genui-engine";
 import {
@@ -7,6 +11,7 @@ import {
   CLMM_REF_CONC_20PCT,
 } from "@/lib/harness/quant-calculator";
 import type { SolanaPool } from "@/lib/types";
+import { defaultLiqThresholdForAsset, sameOnChainAsset } from "./assets";
 import type { BorrowLeg, StrategyIR } from "./schema";
 import type { PrimaryAssetBinding } from "./types";
 import { isGoldRwaAsset, isStableAsset, LST_TO_UNDERLYING_MAP } from "./validator";
@@ -50,22 +55,69 @@ export function resolveBorrowDescendantBudgetExpr(
 ): { borrowLegId: string; expr: string } | null {
   const byId = new Map(ir.legs.map((l) => [l.id, l]));
   let cur = byId.get(legId);
-  let mult = Math.max(0, (100 - (downstreamShareByLegId.get(legId) ?? 0)) / 100);
+  let mult = new Decimal(retainedFraction(downstreamShareByLegId.get(legId) ?? 0));
   const seen = new Set<string>();
   while (cur && !seen.has(cur.id)) {
     seen.add(cur.id);
     if (cur.kind === "borrow") {
-      const f = Number(mult.toFixed(6));
+      const f = mult.toFixed();
       return {
         borrowLegId: cur.id,
-        expr: f <= 0.0001 ? "0" : f >= 0.9999 ? `${cur.id}_debt0` : `(${cur.id}_debt0 * ${f})`,
+        expr: f === "0" ? "0" : f === "1" ? `${cur.id}_debt0` : `(${cur.id}_debt0 * ${f})`,
       };
     }
     if (cur.kind === "conditional-trigger" || cur.funding.source !== "leg") return null;
-    mult *= cur.funding.sharePct / 100;
+    mult = mult.times(cur.funding.sharePct).div(100);
     cur = byId.get(cur.funding.legId);
   }
   return null;
+}
+
+/** Stop compilation when a price cannot be tied to the requested asset. */
+export class MissingMarketEvidence extends Error {
+  constructor(readonly asset: string, readonly reserveUsd?: number | null) {
+    super(`Missing verified pool or price for ${asset}`);
+  }
+
+  describe(isVi: boolean) {
+    if (this.asset === "capital") return isVi ? "Hãy nhập số vốn lớn hơn 0." : "Enter a positive starting amount.";
+    if (this.asset === "PAXG" && typeof this.reserveUsd === "number" &&
+        Number.isFinite(this.reserveUsd) && this.reserveUsd >= 0 && this.reserveUsd < MIN_RWA_RESERVE_USD) {
+      const liquidity = Math.floor(this.reserveUsd).toLocaleString("en-US");
+      const minimum = MIN_RWA_RESERVE_USD.toLocaleString("en-US");
+      return isVi
+        ? `Thanh khoản pool PAXG đạt $${liquidity}, dưới mức $${minimum} cần cho chiến lược này. Chưa tạo lệnh. Thử lại khi thanh khoản tăng hoặc chọn mô phỏng SOL/USDC.`
+        : `PAXG pool liquidity is $${liquidity}, below the $${minimum} required for this strategy. No orders created. Retry when liquidity rises or try the SOL/USDC simulation.`;
+    }
+    return isVi
+      ? `Chưa có dữ liệu giá đáng tin cậy cho ${this.asset}. Đã dừng tính lãi/lỗ và tạo lệnh. Hãy chọn đúng pool hoặc thử lại.`
+      : `No reliable price for ${this.asset}. P&L and orders are unavailable. Select the correct pool or retry.`;
+  }
+}
+
+/** Amounts in stable tokens are quantities. Only a matching mint can price them. */
+export function stableMark(symbol: string, pools: Iterable<SolanaPool>) {
+  const upper = symbol.trim().toUpperCase();
+  const mint = resolveKnownMint(upper === "USD" ? "USDC" : upper);
+  if (!mint || !isStableAsset(upper)) throw new MissingMarketEvidence(upper);
+  const candidates = [...pools].filter(p => !p.suspiciousFlags?.length && p.address && p.baseMint !== p.quoteMint);
+  for (const side of ["base", "quote"] as const) {
+    for (const pool of candidates) {
+      if ((side === "base" ? pool.baseMint : pool.quoteMint) !== mint) continue;
+      const usd = side === "base" ? pool.priceUsd : pool.quotePriceUsd;
+      if (usd === undefined) continue;
+      if (!Number.isFinite(usd) || usd <= 0 || (pool.observation && !fresh(pool.observation.observedAt, Date.now()))) {
+        throw new MissingMarketEvidence(upper);
+      }
+      return { symbol: upper, mint, usd, side, address: pool.address, observedAt: pool.observation?.observedAt };
+    }
+  }
+  return { symbol: upper, mint, usd: 1, side: "assumed" as const };
+}
+
+export function stableMarkText(mark: ReturnType<typeof stableMark>, isVi: boolean) {
+  const source = mark.side === "assumed" ? (isVi ? "giả định" : "assumed") : (isVi ? "giá pool" : "pool mark");
+  return `1 ${mark.symbol} = $${mark.usd} (${source})`;
 }
 
 export function resolveAssetPriceUsd(
@@ -74,14 +126,12 @@ export function resolveAssetPriceUsd(
   poolBySymbol: ReadonlyMap<string, SolanaPool>,
 ): number {
   const upper = symbol.trim().toUpperCase();
-  if (isStableAsset(upper)) return 1;
-  const uAsset = underlyingOf(upper);
-  if (uAsset === underlyingOf(primary.symbol)) return primary.priceUsd;
-  const pool = poolBySymbol.get(upper) ?? poolBySymbol.get(uAsset);
+  if (isStableAsset(upper)) return stableMark(upper, poolBySymbol.values()).usd;
+  if (sameOnChainAsset(upper, primary.symbol)) return primary.priceUsd;
+  const pool = poolBySymbol.get(upper) ?? (upper === "SOL" ? poolBySymbol.get("WSOL")
+    : upper === "WSOL" ? poolBySymbol.get("SOL") : undefined);
   if (pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0) return pool.priceUsd;
-  if (isGoldRwaAsset(uAsset)) return 3_000;
-  if (uAsset === "SOL") return 150;
-  return primary.priceUsd;
+  throw new MissingMarketEvidence(upper);
 }
 
 export function resolveAssetPriceExpr(
@@ -90,8 +140,8 @@ export function resolveAssetPriceExpr(
   poolBySymbol: ReadonlyMap<string, SolanaPool>,
 ): string {
   const upper = symbol.trim().toUpperCase();
-  if (isStableAsset(upper)) return "1";
-  if (underlyingOf(upper) === underlyingOf(primary.symbol)) return "spotPrice";
+  if (isStableAsset(upper)) return String(resolveAssetPriceUsd(upper, primary, poolBySymbol));
+  if (sameOnChainAsset(upper, primary.symbol)) return "spotPrice";
   const price = resolveAssetPriceUsd(symbol, primary, poolBySymbol);
   return String(Number(price.toPrecision(8)));
 }
@@ -109,6 +159,10 @@ export function round2(n: number): number {
 export function resolveKnownMint(symbol: string): string | undefined {
   const upper = symbol.trim().toUpperCase();
   return KNOWN_SYMBOL_MINTS[upper];
+}
+
+export function modeledThreshold(leg: BorrowLeg, collateral: string) {
+  return leg.liquidationThresholdPct ?? defaultLiqThresholdForAsset(collateral);
 }
 
 export function underlyingOf(symbol: string): string {
@@ -168,7 +222,7 @@ export function buildClmmComputedVars(params: {
     horizonDaysExpr,
     assetPriceExpr = "spotPrice",
   } = params;
-  const refConc = CLMM_REF_CONC_20PCT.toFixed(6);
+  const refConc = CLMM_REF_CONC_20PCT;
   const k = CLMM_APR_ANCHOR_KNEE;
   const h = CLMM_APR_KNEE_HEADROOM;
   const cap = CLMM_APR_SMOOTH_CAP;
@@ -319,4 +373,24 @@ export function buildShockRowValues(
   return Array.from(set)
     .sort((a, b) => a - b)
     .slice(0, 10);
+}
+
+export function addInventoryConstraint(
+  computed: Array<{ key: string; formula: string }>,
+  p: string, budgetVar: string, valBudgetVar: string, swapRatioExpr: string,
+  shockMult: string, quoteShockMult: string,
+): void {
+  // A V3 deposit must fit BOTH inventories. Excess tokens stay in the wallet,
+  // receive the appropriate price shock, and never earn LP fees.
+  const deployed = `${p}_deployed`;
+  const w = `${p}_wBase`;
+  const f = `${p}_investedFraction`;
+  const i = computed.findIndex((item) => item.key === w);
+  computed.splice(i + 1, 0,
+    { key: f, formula: `clamp(min(safeDiv(${swapRatioExpr}, ${w}), safeDiv(1 - ${swapRatioExpr}, 1 - ${w})), 0, 1)` },
+    { key: deployed, formula: `${budgetVar} * ${f}` },
+    { key: `${p}_idle`, formula: `${valBudgetVar} * (max(${swapRatioExpr} - ${w} * ${f}, 0) * ${shockMult} + max(1 - ${swapRatioExpr} - (1 - ${w}) * ${f}, 0) * ${quoteShockMult})` },
+  );
+  const total = computed.find((item) => item.key === `${p}_totalVal`)!;
+  total.formula += ` + ${p}_idle`;
 }

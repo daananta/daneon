@@ -1,3 +1,5 @@
+import { walletLedger } from "../wallet-ledger";
+import { PAXG_POOL as priceOfGold } from "./helpers/pbt-strategy-ir-arbs";
 import { describe, expect, it } from "vitest";
 import {
   buildExecutionFlowFromGenUi,
@@ -48,9 +50,12 @@ import type { SolanaPool } from "@/lib/types";
 import { DEFAULT_NODE_PARAMS, type WhiteboardNodeItem } from "@/whiteboard/types";
 
 const MOCK_SOL_POOL: SolanaPool = {
+  observation: { source: "coingecko-pro", observedAt: Date.now() },
   address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
   name: "SOL / USDC",
   dexId: "orca-whirlpool",
+  clmmObservation: { source: "solana-rpc", venue: "orca", slot: 1, observedAt: Date.now(),
+    address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE", baseMint: SOL_MINT, quoteMint: USDC_MINT },
   dexName: "Orca Whirlpool",
   baseSymbol: "SOL",
   baseMint: SOL_MINT,
@@ -299,12 +304,15 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
       rangeMinPct: -50,
       rangeMaxPct: 50,
     });
-    expect(narrow.estFeeApr).toBeGreaterThan(mid.estFeeApr);
-    expect(mid.estFeeApr).toBeGreaterThan(wide.estFeeApr);
+    expect(narrow.estFeeApr).toBeGreaterThan(mid.estFeeApr!);
+    expect(mid.estFeeApr).toBeGreaterThan(wide.estFeeApr!);
 
     // 3. Monte Carlo barrier survival is strictly tighter for narrower bounds
+    const observed = [100, 103, 99, 102, 104, 97, 95, 101, 99].map((close, i) => ({
+      timestamp: 1_700_000_000 + i * 86_400, dateLabel: String(i), open: close, high: close, low: close, close, volume: 1,
+    }));
     const mcTight = runMonteCarloSimulation({
-      candles: [],
+      candles: observed,
       spotPrice: 100,
       capitalUsd: 5_000,
       rangeMinPct: -5,
@@ -315,7 +323,7 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
       seed: 42,
     });
     const mcWide = runMonteCarloSimulation({
-      candles: [],
+      candles: observed,
       spotPrice: 100,
       capitalUsd: 5_000,
       rangeMinPct: -40,
@@ -443,16 +451,25 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
       fetchedAt: new Date().toISOString(),
     };
 
+    riskyReport.ledger = walletLedger({ ...riskyReport, solBalance: 80, solPriceUsd: 100,
+      holdings: [
+        { ...riskyReport.auditedHoldings[0], priceUsd: 100, decimals: 9 },
+        { mint: priceOfGold.baseMint, symbol: "PAXG", name: "PAXG", amount: 0.4, priceUsd: 2500,
+          decimals: 6, valueUsd: 1000, tokenProgram: "token-2022" },
+        { mint: USDC_MINT, symbol: "USDC", name: "USDC", amount: 1000, priceUsd: 1,
+          decimals: 6, valueUsd: 1000, tokenProgram: "spl-token" },
+      ] });
     const surgerySpec = buildWalletSurgerySpec({
       report: riskyReport,
       pool: MOCK_SOL_POOL,
+      rebalanceTargetPool: priceOfGold,
       isVi: true,
     });
     const surgeryNode: WhiteboardNodeItem = {
       id: "node_surgery",
       kind: "genui-app",
       title: "Phẫu thuật ví Demo",
-      poolAddress: MOCK_SOL_POOL.address,
+      poolAddress: priceOfGold.address,
       collapsed: false,
       expanded: true,
       params: { ...DEFAULT_NODE_PARAMS },
@@ -461,7 +478,8 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
     };
     const surgeryFlow = buildExecutionFlowFromGenUi({
       genUiNode: surgeryNode,
-      pool: MOCK_SOL_POOL,
+      pool: priceOfGold,
+      allPools: [MOCK_SOL_POOL, priceOfGold],
       isVi: true,
     });
     expect(surgeryFlow.steps[1].actionKind).toBe("sell");
@@ -476,7 +494,7 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
       computePipelineTotalUsdcRequired(
         surgeryFlow.steps.map((step) => ({
           step,
-          live: resolveLiveStepMetrics(step, surgeryNode, MOCK_SOL_POOL),
+          live: resolveLiveStepMetrics(step, surgeryNode, priceOfGold),
         })),
       ),
     ).toBe(0);
@@ -698,7 +716,8 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
         smoothAprWidePct: 55,
       },
       secondaryCrypto: null,
-      goldRwa: null,
+      goldRwa: { pool: priceOfGold, category: "rwa-gold", sigmaAnnualPct: null, maxDrawdown90dPct: null,
+        smoothAprWidePct: 0, smoothAprMidPct: 0, smoothAprTightPct: 0 },
       equityRwa: null,
       solCandles90d: [],
       goldCandles90d: [],
@@ -717,7 +736,7 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
       legs: [],
     }).ir!;
     const budgetSpec = compileStrategyIR(budgetIr, {
-      pools: [MOCK_SOL_POOL],
+      pools: [MOCK_SOL_POOL, priceOfGold],
       primaryPool: MOCK_SOL_POOL,
       risk: null,
       jupiter: null,

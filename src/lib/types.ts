@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export interface SolanaPool {
+  /** Observation time of the market snapshot. Never use compilation time as a quote timestamp. */
+  observation?: { source: "coingecko-pro" | "geckoterminal-public"; observedAt: number };
   address: string;
   name: string;
   baseSymbol: string;
@@ -12,17 +14,22 @@ export interface SolanaPool {
   dexId: string;
   dexName: string;
   priceUsd: number;
-  priceChange24h: number;
-  volume24hUsd: number;
+  quotePriceUsd?: number;
+  priceChange24h: number | null;
+  volume24hUsd: number | null;
+  activity1hPct?: number | null;
   reserveUsd: number;
   fdvUsd: number | null;
-  buys24h: number;
-  sells24h: number;
+  marketCapUsd?: number | null;
+  buys24h: number | null;
+  sells24h: number | null;
   poolCreatedAt: string | null;
-  feeTierBps: number;
-  estimatedBaseApr: number;
-  healthScore: number;
-  healthLabel: "Strong" | "Moderate" | "Thin";
+  feeTierBps: number | null;
+  feeObservation?: import("./market-risk/pool-fees").FeeObservation;
+  clmmObservation?: import("./market-risk/pool-fees").ClmmObservation;
+  estimatedBaseApr: number | null;
+  healthScore: number | null;
+  healthLabel: "Strong" | "Moderate" | "Thin" | null;
   isSolPaired: boolean;
   geckoTerminalUrl: string;
   jupiterSwapUrl: string;
@@ -62,11 +69,12 @@ export interface TokenSafetyIntel {
   freezeAuthority: string | null;
   holdersCount: number | null;
   top10HolderPct: number | null;
+  holderUpdatedAt?: number;
   categories: string[];
   recentTrades: RecentPoolTrade[];
   whaleTradesCount: number;
   anomalousTradesCount: number;
-  buyVolumeSharePct: number;
+  buyVolumeSharePct: number | null;
   verdict: "Clean" | "Caution" | "High Risk";
   verdictReasons: string[];
   source: "coingecko-pro" | "geckoterminal-public" | "fallback";
@@ -139,34 +147,34 @@ export interface LpSimulationResult {
   maxPrice: number;
   capitalUsd: number;
   capitalEfficiency: number;
-  inRangePct: number;
-  estFeeApr: number;
-  estFees30dUsd: number;
+  inRangePct: number | null;
+  estFeeApr: number | null;
+  estFees30dUsd: number | null;
   ilAtMinPct: number;
   ilAtMaxPct: number;
-  net30dExpectedUsd: number;
-  breakevenDropPct: number;
+  net30dExpectedUsd: number | null;
+  breakevenDropPct: number | null;
   payoffCurve: Array<{
     priceChangePct: number;
     simulatedPrice: number;
     lpValueUsd: number;
     hodlValueUsd: number;
     ilPct: number;
-    feesIncludedUsd: number;
+    feesIncludedUsd: number | null;
   }>;
 }
 
 export interface ExecutionQualityResult {
   orderSizeUsd: number;
-  estimatedSlippagePct: number;
-  slippageCostUsd: number;
-  maxSafeOrder1PctUsd: number;
-  recommendedSplits: number;
-  verdict: "Clean Fill" | "Noticeable Impact" | "High Slippage Risk";
+  estimatedSlippagePct: number | null;
+  slippageCostUsd: number | null;
+  maxSafeOrder1PctUsd: number | null;
+  recommendedSplits: number | null;
+  verdict: "Unavailable" | "Clean Fill" | "Noticeable Impact" | "High Slippage Risk";
   depthCurve: Array<{
     sizeUsd: number;
-    slippagePct: number;
-    costUsd: number;
+    slippagePct: number | null;
+    costUsd: number | null;
   }>;
 }
 
@@ -195,14 +203,22 @@ export interface BasketPoint {
   benchmarkIndex: number;
 }
 
-export interface BasketBacktestResult {
+export type BasketBacktestResult = {
+  series: BasketPoint[];
+  sharpeProxy: number | null;
+} & ({
+  available: true;
   basketReturnPct: number;
   benchmarkReturnPct: number;
   alphaPct: number;
   maxDrawdownPct: number;
-  sharpeProxy: number;
-  series: BasketPoint[];
-}
+} | {
+  available: false;
+  basketReturnPct: null;
+  benchmarkReturnPct: null;
+  alphaPct: null;
+  maxDrawdownPct: null;
+});
 
 export interface DecisionLogEntry {
   id: string;

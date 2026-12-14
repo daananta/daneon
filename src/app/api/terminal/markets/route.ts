@@ -1,3 +1,5 @@
+import { measurement } from "@/lib/market-risk/pool-metrics";
+import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
 import { fetchSolanaPools, getCoinGeckoApiConfig } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -40,9 +42,7 @@ function parseCategory(raw: string | null): MarketCategory {
 }
 
 function toFinite(val: unknown): number | null {
-  if (val === null || val === undefined || val === "") return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
+  return measurement(val, "signed");
 }
 
 function toNum(val: unknown, fallback = 0): number {
@@ -111,24 +111,15 @@ function normalizeMarketCoins(payload: unknown): TerminalMarketCoin[] {
       image: item.image || "",
       solanaMint: null,
       currentPrice,
-      marketCap: Math.max(0, toNum(item.market_cap)),
+      marketCap: measurement(item.market_cap),
       marketCapRank: toFinite(item.market_cap_rank),
       fdv: toFinite(item.fully_diluted_valuation),
-      totalVolume: Math.max(0, toNum(item.total_volume)),
+      totalVolume: toFinite(item.total_volume),
       high24h: toFinite(item.high_24h),
       low24h: toFinite(item.low_24h),
-      priceChange1hPct: Number(
-        toNum(item.price_change_percentage_1h_in_currency).toFixed(2)
-      ),
-      priceChange24hPct: Number(
-        toNum(
-          item.price_change_percentage_24h_in_currency ??
-            item.price_change_percentage_24h
-        ).toFixed(2)
-      ),
-      priceChange7dPct: Number(
-        toNum(item.price_change_percentage_7d_in_currency).toFixed(2)
-      ),
+      priceChange1hPct: toFinite(item.price_change_percentage_1h_in_currency),
+      priceChange24hPct: toFinite(item.price_change_percentage_24h_in_currency ?? item.price_change_percentage_24h),
+      priceChange7dPct: toFinite(item.price_change_percentage_7d_in_currency),
       circulatingSupply: toFinite(item.circulating_supply),
       totalSupply: toFinite(item.total_supply),
       maxSupply: toFinite(item.max_supply),
@@ -151,7 +142,7 @@ async function fetchMarketsJson(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithCoinGeckoBudget(url, {
       headers,
       signal: controller.signal,
       cache: "no-store",
@@ -235,15 +226,15 @@ async function fetchCategoryMarkets(category: MarketCategory): Promise<{
       image: p.baseImageUrl || "",
       solanaMint: p.baseMint,
       currentPrice: p.priceUsd,
-      marketCap: p.fdvUsd || p.reserveUsd,
+      marketCap: p.marketCapUsd ?? null,
       marketCapRank: null,
       fdv: p.fdvUsd,
       totalVolume: p.volume24hUsd,
       high24h: null,
       low24h: null,
-      priceChange1hPct: 0,
-      priceChange24hPct: Number(p.priceChange24h.toFixed(2)),
-      priceChange7dPct: 0,
+      priceChange1hPct: null,
+      priceChange24hPct: p.priceChange24h,
+      priceChange7dPct: null,
       circulatingSupply: null,
       totalSupply: null,
       maxSupply: null,
@@ -274,14 +265,14 @@ function pickBestPoolForSymbol(
   const scored = [...candidates].sort((a, b) => {
     const aTx = Math.max(0, (a.buys24h || 0) + (a.sells24h || 0));
     const bTx = Math.max(0, (b.buys24h || 0) + (b.sells24h || 0));
-    const aActive = a.volume24hUsd > 0 && aTx > 0 ? 1 : 0;
-    const bActive = b.volume24hUsd > 0 && bTx > 0 ? 1 : 0;
+    const aActive = (a.volume24hUsd ?? 0) > 0 && aTx > 0 ? 1 : 0;
+    const bActive = (b.volume24hUsd ?? 0) > 0 && bTx > 0 ? 1 : 0;
     if (aActive !== bActive) return bActive - aActive;
 
     const aStable = ["USDC", "USDT"].includes(a.quoteSymbol.toUpperCase()) ? 1 : 0;
     const bStable = ["USDC", "USDT"].includes(b.quoteSymbol.toUpperCase()) ? 1 : 0;
-    const aScore = a.volume24hUsd + a.reserveUsd * 0.5 + aStable * 100_000;
-    const bScore = b.volume24hUsd + b.reserveUsd * 0.5 + bStable * 100_000;
+    const aScore = (a.volume24hUsd ?? 0) + a.reserveUsd * 0.5 + aStable * 100_000;
+    const bScore = (b.volume24hUsd ?? 0) + b.reserveUsd * 0.5 + bStable * 100_000;
     return bScore - aScore;
   });
 

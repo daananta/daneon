@@ -16,7 +16,8 @@ import {
 } from "@/lib/protocol-simulate";
 import { setBoundedMap } from "@/lib/rate-limit";
 import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
-import { uiAmountToRawString } from "@/lib/swap-utils";
+import { exactAmountUi, uiAmountToRawString } from "@/lib/swap-utils";
+
 import {
   assertOnlyAllowedSigners,
   buildSolscanProgramOrAccountUrl,
@@ -38,6 +39,12 @@ import type {
   ProtocolTxRequest,
   ProtocolTxResponse,
 } from "./types";
+
+function builtAmount(raw: string, decimals: number): number {
+  const amount = exactAmountUi(raw, decimals);
+  if (amount === null) throw new Error("Kamino instruction amount is not representable in UI units");
+  return amount;
+}
 
 const KAMINO_PROGRAM_ID = PROTOCOL_PROGRAM_IDS.kamino.programId;
 const ADDRESS_LOOKUP_TABLE_PROGRAM_ID =
@@ -517,7 +524,8 @@ async function ensureReservesLoadedForMints(
 
 async function loadUserVanillaObligationSafe(
   market: klend.KaminoMarket,
-  walletAddress: string
+  walletAddress: string,
+  strictRead = false
 ): Promise<klend.KaminoObligation | null> {
   try {
     const ownerAddr = address(walletAddress);
@@ -548,14 +556,17 @@ async function loadUserVanillaObligationSafe(
       if (!market.getReserveByAddress(address(reserveStr))) {
         try {
           await market.reloadSingleReserve(address(reserveStr));
-        } catch {
-          // Ignore individual reserve load error
+        } catch (error) {
+          if (strictRead) throw error;
         }
       }
     }
 
-    return await market.getUserVanillaObligation(ownerAddr);
-  } catch {
+    const obligation = await market.getUserVanillaObligation(ownerAddr);
+    if (strictRead && !obligation) throw new Error("Obligation disappeared during read");
+    return obligation;
+  } catch (error) {
+    if (strictRead) throw error;
     return null;
   }
 }
@@ -886,6 +897,7 @@ export async function buildKaminoProtocolTx(
     >[0]["currentLedgerInstant"];
 
     let action: klend.KaminoAction;
+    let dryRunResized = false;
     let inAmountUi = 0;
     let outAmountUi = 0;
     let outAmountRaw = "0";
@@ -927,6 +939,7 @@ export async function buildKaminoProtocolTx(
         dryRunJitoHolderBalanceUi !== null &&
         supplyUi > dryRunJitoHolderBalanceUi * 0.8
       ) {
+        dryRunResized = true;
         supplyUi = Math.max(0.05, dryRunJitoHolderBalanceUi * 0.5);
       }
       const rawStr = uiAmountToRawString(supplyUi, decimals);
@@ -945,8 +958,8 @@ export async function buildKaminoProtocolTx(
         extraComputeBudget: 400_000,
         includeAtaIxs: true,
       });
-      inAmountUi = supplyUi;
-      outAmountUi = supplyUi;
+      inAmountUi = builtAmount(rawStr, decimals);
+      outAmountUi = inAmountUi;
       outAmountRaw = rawStr;
       outSymbol = `k${MINT_SYMBOL_FALLBACK[supplyMint] ?? "USDC"}`;
       labelVi = `Gửi ${supplyUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${MINT_SYMBOL_FALLBACK[supplyMint] ?? "token"} vào Kamino Lend`;
@@ -1032,7 +1045,7 @@ export async function buildKaminoProtocolTx(
         });
 
         inAmountUi = 0;
-        outAmountUi = borrowUi;
+        outAmountUi = builtAmount(borrowRaw, borrowDecimals);
         outAmountRaw = borrowRaw;
         outSymbol =
           MINT_SYMBOL_FALLBACK[borrowMint] ?? req.outputSymbol ?? "USDC";
@@ -1074,6 +1087,7 @@ export async function buildKaminoProtocolTx(
           dryRunJitoHolderBalanceUi !== null &&
           collateralUi > dryRunJitoHolderBalanceUi * 0.8
         ) {
+          dryRunResized = true;
           collateralUi = Math.max(0.1, dryRunJitoHolderBalanceUi * 0.5);
           if (
             !USD_PEGGED_MINTS.has(collateralMint) &&
@@ -1119,8 +1133,8 @@ export async function buildKaminoProtocolTx(
           includeAtaIxs: true,
         });
         routeLabel = "Kamino Lend (Deposit + Borrow)";
-        inAmountUi = collateralUi;
-        outAmountUi = borrowUi;
+        inAmountUi = builtAmount(collateralRaw, colDecimals);
+        outAmountUi = builtAmount(borrowRaw, borrowDecimals);
         outAmountRaw = borrowRaw;
         outSymbol =
           MINT_SYMBOL_FALLBACK[borrowMint] ?? req.outputSymbol ?? "USDC";
@@ -1168,8 +1182,8 @@ export async function buildKaminoProtocolTx(
         extraComputeBudget: 400_000,
         includeAtaIxs: true,
       });
-      inAmountUi = repayUi;
-      outAmountUi = repayUi;
+      inAmountUi = builtAmount(rawStr, decimals);
+      outAmountUi = inAmountUi;
       outAmountRaw = rawStr;
       outSymbol = MINT_SYMBOL_FALLBACK[repayMint] ?? "USDC";
       labelVi = `Trả nợ ${repayUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} trên Kamino Lend`;
@@ -1216,8 +1230,8 @@ export async function buildKaminoProtocolTx(
         extraComputeBudget: 400_000,
         includeAtaIxs: true,
       });
-      inAmountUi = withdrawUi;
-      outAmountUi = withdrawUi;
+      inAmountUi = builtAmount(rawStr, decimals);
+      outAmountUi = inAmountUi;
       outAmountRaw = rawStr;
       outSymbol = MINT_SYMBOL_FALLBACK[withdrawMint] ?? "USDC";
       labelVi = `Rút ${withdrawUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${outSymbol} từ Kamino Lend`;
@@ -1427,8 +1441,9 @@ export async function buildKaminoProtocolTx(
       actionKind,
       transactions: ok ? builtTransactions : [],
       simulation,
-      inAmountUi: Number(inAmountUi.toFixed(6)),
-      outAmountUi: Number(outAmountUi.toFixed(6)),
+      ...(dryRunResized ? { dryRunResized } : {}),
+      inAmountUi,
+      outAmountUi,
       outAmountRaw,
       outSymbol,
       priceImpactPct: 0,
@@ -1479,82 +1494,84 @@ export async function buildKaminoProtocolTx(
 export async function fetchKaminoUserPositions(
   walletAddress: string
 ): Promise<OnChainDefiPosition[]> {
-  try {
-    const { market } = await loadKaminoMainMarket();
-    const obligation = await loadUserVanillaObligationSafe(
-      market,
-      walletAddress
-    );
-    if (!obligation) return [];
+  const { market } = await loadKaminoMainMarket();
+  const obligation = await loadUserVanillaObligationSafe(
+    market,
+    walletAddress, true
+  );
+  if (!obligation) return [];
 
-    const positions: OnChainDefiPosition[] = [];
-    const ltvPct =
-      typeof obligation.loanToValue === "function"
-        ? Number(obligation.loanToValue().mul(100).toFixed(1))
-        : null;
+  const positions: OnChainDefiPosition[] = [];
+  const ltvPct =
+    typeof obligation.loanToValue === "function"
+      ? Number(obligation.loanToValue().mul(100).toFixed(1))
+      : null;
 
-    for (const dep of obligation.deposits.values()) {
-      const marketVal = Number(dep.marketValueRefreshed?.toString() ?? "0");
-      if (!Number.isFinite(marketVal) || marketVal < 0.1) continue;
-      const mintStr = String(dep.mintAddress);
-      const sym =
-        MINT_SYMBOL_FALLBACK[mintStr] ??
-        market.getReserveByAddress(dep.reserveAddress)?.symbol ??
-        `${mintStr.slice(0, 4)}…`;
-      const reserve = market.getReserveByAddress(dep.reserveAddress);
-      const dec = reserve?.stats?.decimals ?? 6;
-      const amtUi = Number(dep.amount?.toString() ?? "0") / 10 ** dec;
-      positions.push({
-        id: `kamino-dep-${String(dep.reserveAddress)}`,
-        protocol: "kamino",
-        protocolLabel: "Kamino Lend",
-        kind: "lending-deposit",
-        label: `Kamino Collateral / Supply · ${sym}`,
-        mint: mintStr,
-        positionAddress: String(obligation.obligationAddress),
-        poolAddress: KAMINO_MAIN_MARKET_ADDRESS,
-        amountUi: Number(amtUi.toFixed(6)),
-        symbol: sym,
-        valueUsd: Number(marketVal.toFixed(2)),
-        metaText: ltvPct !== null && ltvPct > 0 ? `LTV ${ltvPct}%` : "Supply",
-        solscanUrl: `https://solscan.io/account/${encodeURIComponent(
-          String(obligation.obligationAddress)
-        )}`,
-      });
-    }
-
-    for (const brw of obligation.borrows.values()) {
-      const marketVal = Number(brw.marketValueRefreshed?.toString() ?? "0");
-      if (!Number.isFinite(marketVal) || marketVal < 0.1) continue;
-      const mintStr = String(brw.mintAddress);
-      const sym =
-        MINT_SYMBOL_FALLBACK[mintStr] ??
-        market.getReserveByAddress(brw.reserveAddress)?.symbol ??
-        `${mintStr.slice(0, 4)}…`;
-      const reserve = market.getReserveByAddress(brw.reserveAddress);
-      const dec = reserve?.stats?.decimals ?? 6;
-      const amtUi = Number(brw.amount?.toString() ?? "0") / 10 ** dec;
-      positions.push({
-        id: `kamino-brw-${String(brw.reserveAddress)}`,
-        protocol: "kamino",
-        protocolLabel: "Kamino Lend",
-        kind: "lending-borrow",
-        label: `Kamino Borrow · ${sym}`,
-        mint: mintStr,
-        positionAddress: String(obligation.obligationAddress),
-        poolAddress: KAMINO_MAIN_MARKET_ADDRESS,
-        amountUi: Number(amtUi.toFixed(6)),
-        symbol: sym,
-        valueUsd: -Number(marketVal.toFixed(2)),
-        metaText: ltvPct !== null ? `LTV ${ltvPct}%` : "Debt",
-        solscanUrl: `https://solscan.io/account/${encodeURIComponent(
-          String(obligation.obligationAddress)
-        )}`,
-      });
-    }
-
-    return positions;
-  } catch {
-    return [];
+  for (const dep of obligation.deposits.values()) {
+    const marketVal = Number(dep.marketValueRefreshed?.toString());
+    if (!Number.isFinite(marketVal) || marketVal < 0) throw new Error("Unpriced Kamino position");
+    const mintStr = String(dep.mintAddress);
+    const sym =
+      MINT_SYMBOL_FALLBACK[mintStr] ??
+      market.getReserveByAddress(dep.reserveAddress)?.symbol ??
+      `${mintStr.slice(0, 4)}…`;
+    const reserve = market.getReserveByAddress(dep.reserveAddress);
+    const dec = reserve?.stats?.decimals;
+    if (dec == null || !Number.isInteger(dec) || dec < 0 || dec > 18) throw new Error("Missing Kamino reserve decimals");
+    const amtUi = Number(dep.amount?.toString()) / 10 ** dec;
+    if (amtUi === 0 && marketVal === 0) continue;
+    if (!Number.isFinite(amtUi) || amtUi <= 0) throw new Error("Invalid Kamino amount");
+    positions.push({
+      id: `kamino-dep-${String(dep.reserveAddress)}`,
+      protocol: "kamino",
+      protocolLabel: "Kamino Lend",
+      kind: "lending-deposit",
+      label: `Kamino Collateral / Supply · ${sym}`,
+      mint: mintStr,
+      positionAddress: String(obligation.obligationAddress),
+      poolAddress: KAMINO_MAIN_MARKET_ADDRESS,
+      amountUi: amtUi,
+      symbol: sym,
+      valueUsd: marketVal,
+      metaText: ltvPct !== null && ltvPct > 0 ? `LTV ${ltvPct}%` : "Supply",
+      solscanUrl: `https://solscan.io/account/${encodeURIComponent(
+        String(obligation.obligationAddress)
+      )}`,
+    });
   }
+
+  for (const brw of obligation.borrows.values()) {
+    const marketVal = Number(brw.marketValueRefreshed?.toString());
+    if (!Number.isFinite(marketVal) || marketVal < 0) throw new Error("Unpriced Kamino position");
+    const mintStr = String(brw.mintAddress);
+    const sym =
+      MINT_SYMBOL_FALLBACK[mintStr] ??
+      market.getReserveByAddress(brw.reserveAddress)?.symbol ??
+      `${mintStr.slice(0, 4)}…`;
+    const reserve = market.getReserveByAddress(brw.reserveAddress);
+    const dec = reserve?.stats?.decimals;
+    if (dec == null || !Number.isInteger(dec) || dec < 0 || dec > 18) throw new Error("Missing Kamino reserve decimals");
+    const amtUi = Number(brw.amount?.toString()) / 10 ** dec;
+    if (amtUi === 0 && marketVal === 0) continue;
+    if (!Number.isFinite(amtUi) || amtUi <= 0) throw new Error("Invalid Kamino amount");
+    positions.push({
+      id: `kamino-brw-${String(brw.reserveAddress)}`,
+      protocol: "kamino",
+      protocolLabel: "Kamino Lend",
+      kind: "lending-borrow",
+      label: `Kamino Borrow · ${sym}`,
+      mint: mintStr,
+      positionAddress: String(obligation.obligationAddress),
+      poolAddress: KAMINO_MAIN_MARKET_ADDRESS,
+      amountUi: amtUi,
+      symbol: sym,
+      valueUsd: -marketVal,
+      metaText: ltvPct !== null ? `LTV ${ltvPct}%` : "Debt",
+      solscanUrl: `https://solscan.io/account/${encodeURIComponent(
+        String(obligation.obligationAddress)
+      )}`,
+    });
+  }
+
+  return positions;
 }

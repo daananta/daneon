@@ -1,3 +1,7 @@
+import { computeClmmPositionValue, computeProPortfolioAnalytics } from "./quant-pro";
+import { computeSinglePoolImpactPct, modeledOrderCapUsd } from "./pretrade-risk";
+import Decimal from "decimal.js";
+import { effectiveFeeBps, modelFeeApr } from "./market-risk/pool-fees";
 import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
 import type {
   BasketBacktestResult,
@@ -24,15 +28,19 @@ export function computeLpSimulation(params: {
   rangeMaxPct: number;
 }): LpSimulationResult {
   const { pool, candles, capitalUsd, rangeMinPct, rangeMaxPct } = params;
-  const spotPrice = pool.priceUsd > 0 ? pool.priceUsd : 1;
-  const minPrice = Math.max(spotPrice * (1 + rangeMinPct / 100), spotPrice * 0.05);
-  const maxPrice = Math.max(spotPrice * (1 + rangeMaxPct / 100), minPrice * 1.04);
+  if (!Number.isFinite(pool.priceUsd) || pool.priceUsd <= 0 || !Number.isFinite(capitalUsd) || capitalUsd <= 0) {
+    throw new RangeError("Positive spot and principal required for CLMM");
+  }
+  const spotPrice = pool.priceUsd;
+  if (!Number.isFinite(rangeMinPct) || !Number.isFinite(rangeMaxPct) || rangeMinPct <= -100 || rangeMaxPct <= rangeMinPct) {
+    throw new RangeError("Invalid CLMM interval");
+  }
+  const minPrice = spotPrice * (1 + rangeMinPct / 100);
+  const maxPrice = spotPrice * (1 + rangeMaxPct / 100);
 
   // Exact two-sided Uniswap V3 / Orca CLMM efficiency & smooth strictly monotonic APR
-  const feeRate = pool.feeTierBps / 10_000;
-  const tvl = Math.max(pool.reserveUsd, 10_000);
-  const dailyPoolFeeYield = (pool.volume24hUsd * feeRate) / tvl;
-  const baseAprPct = clamp(dailyPoolFeeYield * 365 * 100, 1, 250);
+  const gross = modelFeeApr(pool.volume24hUsd, pool.reserveUsd, effectiveFeeBps(pool));
+  const baseAprPct = gross ?? 0;
 
   const clmmEff = computeClmmSmoothEffectiveApr({
     spotPrice,
@@ -42,83 +50,15 @@ export function computeLpSimulation(params: {
   });
   const capitalEfficiency = Number(clmmEff.rawConcentration.toFixed(2));
 
-  // Measure real historical In-Range % from 30d OHLCV candles, or smooth range-dependent probability when candles are absent
-  let inRangeCount = 0;
-  if (candles.length > 0) {
-    for (const c of candles) {
-      const mid = (c.high + c.low) / 2;
-      if (mid >= minPrice && mid <= maxPrice) {
-        inRangeCount += 1;
-      } else if (c.high >= minPrice && c.low <= maxPrice) {
-        inRangeCount += 0.5;
-      }
-    }
-  }
-  const halfWidthPct = Math.max(1, (Math.abs(rangeMinPct) + Math.abs(rangeMaxPct)) / 2);
-  const fallbackRangeProb = clamp(Math.round(100 * (1 - Math.exp(-halfWidthPct / 18))), 12, 98);
-  const inRangePct =
-    candles.length > 0
-      ? clamp(Math.round((inRangeCount / candles.length) * 100), 5, 100)
-      : fallbackRangeProb;
+  // Closing marks in range, distinct from time in range or intrabar overlap.
+  const inRangePct = candles.length && candles.every(c => Number.isFinite(c?.close) && c.close > 0)
+    ? Math.round(100 * candles.filter(c => c.close > minPrice && c.close < maxPrice).length / candles.length)
+    : null;
+  const estFeeApr = gross == null ? null : Number(clamp(clmmEff.effectiveAprPct, 0, 260).toFixed(1));
+  const estFees30dUsd = estFeeApr === null ? null : Number(((capitalUsd * (estFeeApr / 100) * 30) / 365).toFixed(2));
 
-  // Active in-range APR strictly decreases as bounds widen (exact 30/365 fee convention)
-  const estFeeApr = Number(clamp(clmmEff.effectiveAprPct, 0.1, 260).toFixed(1));
-  const estFees30dUsd = Number(((capitalUsd * (estFeeApr / 100) * 30) / 365).toFixed(2));
-
-  // Helper: Exact Uniswap V3 / CLMM value at target price P vs initial-inventory HODL (x0*P + y0).
-  // By concavity (Jensen's Inequality), IL = (lpValue - hodlValue) / hodlValue is strictly <= 0 for ALL ranges!
-  const computeClmmValue = (targetPrice: number) => {
-    const p0 = spotPrice;
-    const pa = minPrice;
-    const pb = maxPrice;
-    const safeTarget = Math.max(targetPrice, 1e-9);
-    const sqrtP0 = Math.sqrt(p0);
-    const sqrtPa = Math.sqrt(pa);
-    const sqrtPb = Math.sqrt(pb);
-
-    let L: number;
-    let x0: number;
-    let y0: number;
-
-    if (p0 <= pa) {
-      x0 = capitalUsd / p0;
-      y0 = 0;
-      const invDiff = 1 / sqrtPa - 1 / sqrtPb;
-      L = invDiff > 1e-12 ? x0 / invDiff : 0;
-    } else if (p0 >= pb) {
-      x0 = 0;
-      y0 = capitalUsd;
-      const diff = sqrtPb - sqrtPa;
-      L = diff > 1e-12 ? y0 / diff : 0;
-    } else {
-      const unitX0 = 1 / sqrtP0 - 1 / sqrtPb;
-      const unitY0 = sqrtP0 - sqrtPa;
-      const denom = unitX0 * p0 + unitY0;
-      L = denom > 1e-12 ? capitalUsd / denom : 0;
-      x0 = L * unitX0;
-      y0 = L * unitY0;
-    }
-
-    let lpValue: number;
-    if (safeTarget <= pa) {
-      const xAll = L * (1 / sqrtPa - 1 / sqrtPb);
-      lpValue = xAll * safeTarget;
-    } else if (safeTarget >= pb) {
-      const yAll = L * (sqrtPb - sqrtPa);
-      lpValue = yAll;
-    } else {
-      const sqrtP = Math.sqrt(safeTarget);
-      const x = L * (1 / sqrtP - 1 / sqrtPb);
-      const y = L * (sqrtP - sqrtPa);
-      lpValue = x * safeTarget + y;
-    }
-
-    const hodlValue = x0 * safeTarget + y0;
-    const rawIlPct = hodlValue > 0 ? ((lpValue - hodlValue) / hodlValue) * 100 : 0;
-    const ilPct = Math.abs(rawIlPct) < 1e-9 ? 0 : Math.min(0, rawIlPct);
-
-    return { lpValue, hodlValue, ilPct };
-  };
+  const computeClmmValue = (targetPrice: number) =>
+    computeClmmPositionValue({ spotPrice, minPrice, maxPrice, capitalUsd, targetPrice });
 
   const atMin = computeClmmValue(minPrice);
   const atMax = computeClmmValue(maxPrice);
@@ -126,25 +66,22 @@ export function computeLpSimulation(params: {
   const shockSteps = [-40, -30, -20, -10, 0, 10, 20, 35, 50];
   const payoffCurve = shockSteps.map((pct) => {
     const simulatedPrice = spotPrice * (1 + pct / 100);
-    const { lpValue, hodlValue, ilPct } = computeClmmValue(simulatedPrice);
+    const { lpValueUsd: lpValue, hodlValueUsd: hodlValue, ilPct } = computeClmmValue(simulatedPrice);
     const feeWeight =
-      simulatedPrice >= minPrice && simulatedPrice <= maxPrice ? 1 : 0;
+      simulatedPrice > minPrice && simulatedPrice < maxPrice ? 1 : 0;
     return {
       priceChangePct: pct,
       simulatedPrice: Number(simulatedPrice.toPrecision(5)),
       lpValueUsd: Number(lpValue.toFixed(2)),
       hodlValueUsd: Number(hodlValue.toFixed(2)),
       ilPct: Number(ilPct.toFixed(2)),
-      feesIncludedUsd: Number((lpValue + estFees30dUsd * feeWeight).toFixed(2)),
+      feesIncludedUsd: estFees30dUsd === null ? null : Number((lpValue + estFees30dUsd * feeWeight).toFixed(2)),
     };
   });
 
-  // Net expected 30d PnL assuming average drift with 30d fee offset vs mild IL
-  const avgIlDragUsd = Math.abs(atMin.ilPct) * 0.25 * (capitalUsd / 100);
-  const net30dExpectedUsd = Number((estFees30dUsd - avgIlDragUsd).toFixed(2));
-  const breakevenDropPct = Number(
-    clamp(-(estFees30dUsd / Math.max(capitalUsd, 1)) * 100 * 1.4, -35, -1).toFixed(1)
-  );
+  // Do not infer expected PnL or a break-even point from an arbitrary fraction of boundary IL.
+  const net30dExpectedUsd = null;
+  const breakevenDropPct = null;
 
   return {
     spotPrice,
@@ -170,46 +107,25 @@ export function computeExecutionQuality(
   pool: SolanaPool,
   orderSizeUsd: number
 ): ExecutionQualityResult {
-  // Effective single-side liquidity depth in an AMM pool is ~50% of TVL (tighter for CLMM)
-  const singleSideDepth = Math.max(pool.reserveUsd * 0.42, 2_500);
-  const feePct = pool.feeTierBps / 100;
-
+  const fee = effectiveFeeBps(pool);
+  const maxSafeOrder1PctUsd = modeledOrderCapUsd(pool.reserveUsd, fee);
   const calcSlippage = (size: number) => {
-    // Constant-product impact: size / (depth + size) + pool fee
-    const priceImpact = (size / (singleSideDepth + size)) * 100;
-    return Number(clamp(priceImpact + feePct, feePct, 65).toFixed(2));
+    if (maxSafeOrder1PctUsd == null || !pool.reserveUsd || fee == null || !Number.isFinite(size) || size <= 0) return null;
+    return computeSinglePoolImpactPct(size, pool.reserveUsd, fee);
   };
-
+  const cost = (size: number, pct: number | null) => pct === null ? null : Number((size * pct / 100).toFixed(2));
   const estimatedSlippagePct = calcSlippage(orderSizeUsd);
-  const slippageCostUsd = Number(((orderSizeUsd * estimatedSlippagePct) / 100).toFixed(2));
-
-  // Max order size keeping total price impact under ~1.0% (excluding fee)
-  const maxSafeOrder1PctUsd = Math.round(singleSideDepth * 0.0101);
-  const recommendedSplits =
-    orderSizeUsd <= maxSafeOrder1PctUsd
-      ? 1
-      : clamp(Math.ceil(orderSizeUsd / Math.max(maxSafeOrder1PctUsd, 250)), 2, 12);
-
-  let verdict: ExecutionQualityResult["verdict"] = "Clean Fill";
-  if (estimatedSlippagePct >= 2.5) {
-    verdict = "High Slippage Risk";
-  } else if (estimatedSlippagePct >= 0.85) {
-    verdict = "Noticeable Impact";
-  }
-
+  const slippageCostUsd = cost(orderSizeUsd, estimatedSlippagePct);
+  const recommendedSplits = maxSafeOrder1PctUsd && estimatedSlippagePct !== null && orderSizeUsd > 0
+    ? new Decimal(orderSizeUsd).div(maxSafeOrder1PctUsd).ceil().toNumber() : null;
+  const verdict: ExecutionQualityResult["verdict"] = pool.reserveUsd === 0 && orderSizeUsd > 0 ? "High Slippage Risk"
+    : estimatedSlippagePct === null ? "Unavailable"
+    : estimatedSlippagePct >= 2.5 ? "High Slippage Risk" : estimatedSlippagePct >= 0.85 ? "Noticeable Impact" : "Clean Fill";
   const sizeSteps = [250, 1000, 2500, 5000, 10000, 25000, 50000];
-  if (!sizeSteps.includes(Math.round(orderSizeUsd))) {
-    sizeSteps.push(Math.round(orderSizeUsd));
-    sizeSteps.sort((a, b) => a - b);
-  }
-
-  const depthCurve = sizeSteps.map((sizeUsd) => {
+  if (Number.isFinite(orderSizeUsd) && orderSizeUsd > 0 && !sizeSteps.includes(orderSizeUsd)) sizeSteps.push(orderSizeUsd);
+  const depthCurve = sizeSteps.sort((a, b) => a - b).map(sizeUsd => {
     const slippagePct = calcSlippage(sizeUsd);
-    return {
-      sizeUsd,
-      slippagePct,
-      costUsd: Number(((sizeUsd * slippagePct) / 100).toFixed(2)),
-    };
+    return { sizeUsd, slippagePct, costUsd: cost(sizeUsd, slippagePct) };
   });
 
   return {
@@ -344,112 +260,33 @@ export function computeBasketBacktest(params: {
   usdcWeightPct: number;
 }): BasketBacktestResult {
   const { candles, goldCandles, activeWeightPct, goldWeightPct, usdcWeightPct } = params;
-  if (candles.length < 2) {
-    return {
-      basketReturnPct: 0,
-      benchmarkReturnPct: 0,
-      alphaPct: 0,
-      maxDrawdownPct: 0,
-      sharpeProxy: 0,
-      series: [],
-    };
+  const unavailable: BasketBacktestResult = { available: false, series: [], basketReturnPct: null,
+    benchmarkReturnPct: null, alphaPct: null, maxDrawdownPct: null, sharpeProxy: null };
+  const valid = (items: OhlcvCandle[]) => items.length >= 3 && items.every((c, i) =>
+    Number.isFinite(c?.close) && c.close > 0 && Number.isFinite(c.timestamp) &&
+    Math.abs(c.timestamp) < 8.64e12 && (i === 0 || c.timestamp - items[i - 1].timestamp === 86_400));
+  if (!valid(candles) || ![activeWeightPct, goldWeightPct, usdcWeightPct].every(w => Number.isFinite(w) && w >= 0) ||
+      Math.abs(activeWeightPct + goldWeightPct + usdcWeightPct - 100) > 1e-8) return unavailable;
+  const alignedCloses: Record<string, number[]> = { primary: candles.map(c => c.close), USDC: candles.map(() => 1) };
+  if (goldWeightPct > 0) {
+    if (!goldCandles || !valid(goldCandles)) return unavailable;
+    const marks = new Map(goldCandles.map(c => [c.timestamp, c.close]));
+    if (candles.some(c => !marks.has(c.timestamp))) return unavailable;
+    alignedCloses.PAXG = candles.map(c => marks.get(c.timestamp)!);
   }
-
-  const totalW = Math.max(activeWeightPct + goldWeightPct + usdcWeightPct, 1);
-  const wActive = activeWeightPct / totalW;
-  const wGold = goldWeightPct / totalW;
-  const wUsdc = usdcWeightPct / totalW;
-
-  const firstClose = candles[0].close || 1;
-  const sortedGold =
-    Array.isArray(goldCandles) && goldCandles.length >= 2
-      ? goldCandles
-          .filter((g) => Number.isFinite(g.timestamp) && Number.isFinite(g.close) && g.close > 0)
-          .slice()
-          .sort((a, b) => a.timestamp - b.timestamp)
-      : [];
-
-  const lookupGoldClose = (ts: number): number | null => {
-    if (sortedGold.length < 2) return null;
-    if (ts <= sortedGold[0].timestamp) return sortedGold[0].close;
-    const lastG = sortedGold[sortedGold.length - 1];
-    if (ts >= lastG.timestamp) return lastG.close;
-    let lo = 0;
-    let hi = sortedGold.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (sortedGold[mid].timestamp <= ts) lo = mid;
-      else hi = mid - 1;
-    }
-    return sortedGold[lo].close;
-  };
-  const goldBaseClose = lookupGoldClose(candles[0].timestamp);
-
-  // Use real timestamp-aligned gold candles when provided; otherwise hold gold flat (100) — NEVER fabricate sine-wave drift!
-  const getGoldIndex = (ts: number): number => {
-    if (goldBaseClose && goldBaseClose > 0) {
-      const gc = lookupGoldClose(ts);
-      if (gc && gc > 0) return (gc / goldBaseClose) * 100;
-    }
-    return 100;
-  };
-
-  let peak = 100;
-  let maxDd = 0;
-  const dailyReturns: number[] = [];
-
-  const series = candles.map((c, idx) => {
-    const assetIdx = (c.close / firstClose) * 100;
-    const goldIdx = getGoldIndex(c.timestamp);
-    const usdcIdx = 100;
-
-    const basketIndex = Number(
-      (wActive * assetIdx + wGold * goldIdx + wUsdc * usdcIdx).toFixed(2)
-    );
-    const benchmarkIndex = Number(assetIdx.toFixed(2));
-
-    if (basketIndex > peak) peak = basketIndex;
-    const dd = ((basketIndex - peak) / peak) * 100;
-    if (dd < maxDd) maxDd = dd;
-
-    if (idx > 0) {
-      const prevAssetIdx = (candles[idx - 1].close / firstClose) * 100;
-      const prevGoldIdx = getGoldIndex(candles[idx - 1].timestamp);
-      const prevBasket = wActive * prevAssetIdx + wGold * prevGoldIdx + wUsdc * 100;
-      if (prevBasket > 0) {
-        dailyReturns.push((basketIndex - prevBasket) / prevBasket);
-      }
-    }
-
-    return {
-      dateLabel: c.dateLabel,
-      basketIndex,
-      benchmarkIndex,
-    };
-  });
-
-  const last = series[series.length - 1];
-  const basketReturnPct = Number((last.basketIndex - 100).toFixed(2));
-  const benchmarkReturnPct = Number((last.benchmarkIndex - 100).toFixed(2));
-  const alphaPct = Number((basketReturnPct - benchmarkReturnPct).toFixed(2));
-
-  const mean =
-    dailyReturns.length > 0
-      ? dailyReturns.reduce((a, b) => a + b, 0) / dailyReturns.length
-      : 0;
-  const variance =
-    dailyReturns.length > 1
-      ? dailyReturns.reduce((a, r) => a + (r - mean) ** 2, 0) / dailyReturns.length
-      : 0.0001;
-  const stdDev = Math.sqrt(Math.max(variance, 1e-8));
-  const sharpeProxy = Number(clamp((mean / stdDev) * Math.sqrt(365), -4, 6).toFixed(2));
-
-  return {
-    basketReturnPct,
-    benchmarkReturnPct,
-    alphaPct,
-    maxDrawdownPct: Number(maxDd.toFixed(2)),
-    sharpeProxy,
-    series,
-  };
+  let result;
+  try {
+    result = computeProPortfolioAnalytics({
+      dates: candles.map(c => new Date(c.timestamp * 1000).toISOString().slice(0, 10)),
+      alignedCloses, primaryAsset: "primary", capitalUsd: 100,
+      weights: { primary: activeWeightPct, PAXG: goldWeightPct, USDC: usdcWeightPct },
+    });
+  } catch (error) {
+    if (error instanceof RangeError) return unavailable;
+    throw error;
+  }
+  return { available: true, basketReturnPct: result.basketReturnPct, benchmarkReturnPct: result.benchmarkReturnPct,
+    alphaPct: result.alphaPct, maxDrawdownPct: result.maxDrawdownPct, sharpeProxy: result.sharpeRatio,
+    series: result.backtestSeries.map(({ basketIndex, benchmarkIndex }, i) =>
+      ({ dateLabel: candles[i].dateLabel, basketIndex, benchmarkIndex })) };
 }

@@ -1,3 +1,4 @@
+import { canSignMainnet } from "@/lib/execution-policy";
 import { NextRequest, NextResponse } from "next/server";
 import { VersionedTransaction } from "@solana/web3.js";
 import { z } from "zod";
@@ -84,6 +85,13 @@ export async function POST(request: NextRequest) {
         details: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`),
       },
       { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  if (!canSignMainnet("pipeline", "relay")) {
+    return NextResponse.json(
+      { ok: false, transactions: [], code: "SIMULATION_ONLY", error: "Pipeline signing and relay are disabled. Use the Terminal for a single swap." },
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
 

@@ -16,7 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { PoolPreset, SolanaPool } from "@/lib/types";
+import type { SolanaPool } from "@/lib/types";
+import { poolPresetOptions, poolSearchOptions, selectPools } from "./pool-presets";
 import {
   SLASH_COMMAND_CATALOG,
   parseSlashCommand,
@@ -100,27 +101,6 @@ function TokenAvatar({
   );
 }
 
-async function fetchPoolsPreset(
-  preset: PoolPreset,
-  signal?: AbortSignal
-): Promise<SolanaPool[]> {
-  const res = await fetch(`/api/pools?preset=${encodeURIComponent(preset)}`, {
-    signal,
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-  const data = (await res.json()) as {
-    pools?: SolanaPool[];
-    error?: string;
-  };
-  const pools = Array.isArray(data.pools) ? data.pools : [];
-  if (pools.length === 0 && data.error) {
-    throw new Error(data.error);
-  }
-  return pools;
-}
-
 export function CoinPickerDropdown({
   activePool,
   watchlistAddresses,
@@ -137,7 +117,7 @@ export function CoinPickerDropdown({
 
   const [open, setOpen] = useState(false);
   const [pickerMode, setPickerMode] = useState<"switch" | "add-tab">("switch");
-  const [activeTab, setActiveTab] = useState<CoinPickerTabKey>("all");
+  const [activeTab, setActiveTab] = useState<CoinPickerTabKey>("top-solana");
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
@@ -161,20 +141,19 @@ export function CoinPickerDropdown({
   );
 
   // Shared React Query pool buckets (deduplicated with DaNeonWorkbench)
-  const topQuery = useQuery<SolanaPool[]>({
-    queryKey: ["solana-pools", "top-solana"],
-    staleTime: 30_000,
-    queryFn: ({ signal }) => fetchPoolsPreset("top-solana", signal),
+  const topQuery = useQuery({
+    ...poolPresetOptions("top-solana"),
+    select: selectPools,
   });
-  const rwaQuery = useQuery<SolanaPool[]>({
-    queryKey: ["solana-pools", "rwa"],
-    staleTime: 30_000,
-    queryFn: ({ signal }) => fetchPoolsPreset("rwa", signal),
+  const rwaQuery = useQuery({
+    ...poolPresetOptions("rwa"),
+    enabled: open && (activeTab === "all" || activeTab === "rwa" || activeTab === "watchlist"),
+    select: selectPools,
   });
-  const memeQuery = useQuery<SolanaPool[]>({
-    queryKey: ["solana-pools", "meme"],
-    staleTime: 30_000,
-    queryFn: ({ signal }) => fetchPoolsPreset("meme", signal),
+  const memeQuery = useQuery({
+    ...poolPresetOptions("meme"),
+    enabled: open && (activeTab === "all" || activeTab === "meme" || activeTab === "watchlist"),
+    select: selectPools,
   });
 
   // Debounce server search when not in "/" command mode
@@ -188,22 +167,9 @@ export function CoinPickerDropdown({
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  const searchRemoteQuery = useQuery<{ pools: SolanaPool[]; source: string }>({
-    queryKey: ["solana-pools-search", debouncedQuery],
-    enabled: debouncedQuery.length > 0,
-    staleTime: 20_000,
-    queryFn: async ({ signal }) => {
-      const res = await fetch(
-        `/api/pools?q=${encodeURIComponent(debouncedQuery)}&preset=top-solana`,
-        { signal }
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { pools?: SolanaPool[]; source?: string };
-      return {
-        pools: Array.isArray(data.pools) ? data.pools : [],
-        source: typeof data.source === "string" ? data.source : "fallback",
-      };
-    },
+  const searchRemoteQuery = useQuery({
+    ...poolSearchOptions(debouncedQuery),
+    enabled: open && debouncedQuery.length >= 2,
   });
 
   // Notify parent registry ONLY when live remote search yields genuine non-fallback pools
@@ -220,15 +186,15 @@ export function CoinPickerDropdown({
   const handleRefreshAll = useCallback(async () => {
     setRefreshingAll(true);
     try {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["solana-pools"] }),
-      ]);
+      const queryKey = debouncedQuery.length >= 2
+        ? ["solana-pools-search", debouncedQuery] : ["solana-pools"];
+      await queryClient.invalidateQueries({ queryKey });
     } catch {
       toast.error(t("Không thể làm mới danh sách pool.", "Failed to refresh pools."));
     } finally {
       setRefreshingAll(false);
     }
-  }, [queryClient, t]);
+  }, [debouncedQuery, queryClient, t]);
 
   const closePopover = useCallback(() => {
     setOpen(false);
@@ -354,7 +320,10 @@ export function CoinPickerDropdown({
   const isCommandMode = searchQuery.trim().startsWith("/");
 
   const displayedPools = useMemo(() => {
-    const trimmed = searchQuery.trim().toLowerCase();
+    const raw = searchQuery.trim();
+    const trimmed = raw.toLowerCase();
+    const addressQuery = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(raw);
+    const exact = (pool: SolanaPool) => [pool.baseMint, pool.quoteMint, pool.address].includes(raw);
     let baseList: SolanaPool[];
 
     const tabSource =
@@ -375,7 +344,7 @@ export function CoinPickerDropdown({
       for (const p of allDedupedPools) {
         const hay =
           `${p.baseSymbol} ${p.quoteSymbol} ${p.name} ${p.dexName} ${p.address}`.toLowerCase();
-        if (hay.includes(trimmed) && !seen.has(p.address)) {
+        if ((addressQuery ? exact(p) : hay.includes(trimmed)) && !seen.has(p.address)) {
           seen.add(p.address);
           merged.push(p);
         }
@@ -385,7 +354,7 @@ export function CoinPickerDropdown({
           const hay =
             `${p.baseSymbol} ${p.quoteSymbol} ${p.name} ${p.dexName} ${p.address}`.toLowerCase();
           if (
-            (debouncedQuery.toLowerCase() === trimmed || hay.includes(trimmed)) &&
+            (addressQuery ? exact(p) : debouncedQuery.toLowerCase() === trimmed || hay.includes(trimmed)) &&
             !seen.has(p.address)
           ) {
             seen.add(p.address);
@@ -405,7 +374,9 @@ export function CoinPickerDropdown({
       if (sortKey === "symbol") {
         return a.baseSymbol.localeCompare(b.baseSymbol) * dir;
       }
-      return ((a[sortKey] ?? 0) - (b[sortKey] ?? 0)) * dir;
+      const left = a[sortKey], right = b[sortKey];
+      if (left == null || right == null) return Number(left == null) - Number(right == null);
+      return (left - right) * dir;
     });
     return sorted;
   }, [
@@ -537,10 +508,11 @@ export function CoinPickerDropdown({
 
   const trimmedCoinQuery = !isCommandMode ? searchQuery.trim() : "";
   const isSearchingRemote =
-    trimmedCoinQuery.length > 0 &&
-    activeTab !== "watchlist" &&
+    trimmedCoinQuery.length >= 2 &&
     (searchRemoteQuery.isFetching || trimmedCoinQuery !== debouncedQuery);
 
+  const searching = trimmedCoinQuery.length >= 2;
+  const searchUnavailable = searching && !isSearchingRemote && searchRemoteQuery.isError;
   const isLoadingTab =
     activeTab === "all"
       ? topQuery.isPending && allDedupedPools.length === 0
@@ -625,7 +597,7 @@ export function CoinPickerDropdown({
             "Chọn cặp coin (⌘K) hoặc chạy lệnh (/)",
             "Switch coin (⌘K) or run slash command (/)"
           )}
-          className={`inline-flex h-7 max-w-[216px] shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-left transition ${
+          className={`inline-flex h-7 max-w-[216px] shrink-0 max-md:min-w-0 max-md:shrink max-md:px-1.5 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-left transition ${
             open
               ? "border-border-focus bg-surface-3 text-white"
               : "border-border bg-surface-2 text-zinc-100 hover:border-border-focus hover:bg-surface-3"
@@ -866,14 +838,20 @@ export function CoinPickerDropdown({
 
                 {/* Accessible Sortable Market Table */}
                 <div className="daneon-scroll max-h-[380px] overflow-y-auto">
-                  {isLoadingTab || (displayedPools.length === 0 && isSearchingRemote) ? (
+                  {(searchUnavailable || (searching && searchRemoteQuery.data?.stale)) && displayedPools.length > 0 && (
+                    <p role="status" className="px-3 py-2 text-[11px] text-amber-300">
+                      {t("CoinGecko chưa trả kết quả mới. Đang hiện dữ liệu đã lưu.", "CoinGecko search unavailable. Showing cached matches.")}
+                    </p>
+                  )}
+                  {(!searching && isLoadingTab) || (displayedPools.length === 0 && isSearchingRemote) ? (
                     <div className="p-4">
                       <PanelState status="loading" />
                     </div>
-                  ) : hasErrorTab ? (
+                  ) : (searching ? searchUnavailable && !displayedPools.length : hasErrorTab) ? (
                     <div className="p-4">
                       <PanelState
                         status="error"
+                        title={searchUnavailable ? t("CoinGecko tạm thời không trả kết quả. Thử lại sau.", "CoinGecko search unavailable. Retry shortly.") : undefined}
                         onRetry={() => void handleRefreshAll()}
                       />
                     </div>
@@ -882,7 +860,7 @@ export function CoinPickerDropdown({
                       <PanelState
                         status="empty"
                         title={
-                          activeTab === "watchlist"
+                          !searching && activeTab === "watchlist"
                             ? t(
                                 "Chưa có coin nào trong danh sách theo dõi",
                                 "No watchlisted pools yet"
@@ -954,7 +932,7 @@ export function CoinPickerDropdown({
                         {displayedPools.map((pool) => {
                           const isSelected = activePool?.address === pool.address;
                           const isWatched = watchlistSet.has(pool.address);
-                          const isUp = pool.priceChange24h >= 0;
+                          const isUp = pool.priceChange24h == null ? null : pool.priceChange24h >= 0;
                           const isSuspicious =
                             Array.isArray(pool.suspiciousFlags) &&
                             pool.suspiciousFlags.length > 0;
@@ -1030,10 +1008,13 @@ export function CoinPickerDropdown({
                               </td>
                               <td
                                 className={`px-2 py-2 text-right text-xs font-medium ${
-                                  isUp ? "text-up" : "text-down"
+                                  isUp == null ? "text-zinc-400" : isUp ? "text-up" : "text-down"
                                 }`}
                               >
                                 {formatSignedPct(pool.priceChange24h)}
+                                <span className="mt-0.5 block whitespace-nowrap text-[10px] font-normal text-zinc-400 sm:hidden">
+                                  {t("TK", "Liq")} {pool.reserveUsd > 0 ? formatUsdCompact(pool.reserveUsd) : "—"}
+                                </span>
                               </td>
                               <td className="hidden px-2 py-2 text-right text-xs text-zinc-300 sm:table-cell">
                                 {formatUsdCompact(pool.volume24hUsd)}
@@ -1075,7 +1056,7 @@ export function CoinPickerDropdown({
             )}
 
             {/* Keyboard Shortcut Footer */}
-            <div className="flex items-center justify-between border-t border-border bg-surface-1 px-3 py-1.5 text-[11px] text-zinc-400">
+            <div className="hidden sm:flex items-center justify-between border-t border-border bg-surface-1 px-3 py-1.5 text-[11px] text-zinc-400">
               <span>
                 <kbd className="rounded border border-border bg-surface-2 px-1 py-0.5 font-mono text-[11px] text-zinc-300">
                   ⌘K

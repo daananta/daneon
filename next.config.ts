@@ -109,6 +109,16 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  // --webpack is useful in environments that disallow Turbopack worker
+  // sockets. Run the same Tailwind loader before Next processes globals.css.
+  webpack(config) {
+    config.module.rules.push({
+      test: /[\\/]app[\\/]globals\.css$/,
+      enforce: "pre",
+      loader: "@tailwindcss/turbopack",
+    });
+    return config;
+  },
   turbopack: {
     rules: {
       "*.css": {

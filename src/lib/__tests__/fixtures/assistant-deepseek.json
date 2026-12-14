@@ -1,0 +1,454 @@
+[
+  {
+    "locale": "vi",
+    "prompt": "Tôi có 1,25 SOL. Chỉ stake qua Marinade để nhận mSOL trong 45 ngày, giả định APY 6,2%. Không vay và không LP.",
+    "expected": "1.25 SOL / stake:marinade→mSOL 100% 6.2 / 45d, no debt",
+    "ir": {
+      "mode": "strategy",
+      "locale": "vi",
+      "title": "Stake 1,25 SOL qua Marinade nhận mSOL 45 ngày",
+      "capital": {
+        "amount": 1.25,
+        "denomination": "token",
+        "symbol": "SOL"
+      },
+      "horizonDays": 45,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "stake_marinade",
+          "kind": "stake",
+          "protocol": "marinade",
+          "inputAsset": "SOL",
+          "outputAsset": "mSOL",
+          "apyPct": 6.2,
+          "funding": {
+            "source": "wallet",
+            "weightPct": 100
+          }
+        }
+      ]
+    }
+  },
+  {
+    "locale": "vi",
+    "prompt": "Cho tôi mô phỏng gửi 875 USDC vào Kamino trong 35 ngày với APR 5,4%. Không vay thêm, không mua SOL.",
+    "expected": "875 USDC / supply:kamino:USDC 100% 5.4 / 35d, no debt",
+    "ir": {
+      "mode": "strategy",
+      "locale": "vi",
+      "title": "Gửi 875 USDC vào Kamino 35 ngày",
+      "capital": {
+        "amount": 875,
+        "denomination": "usd",
+        "symbol": "USDC"
+      },
+      "horizonDays": 35,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "supply_kamino",
+          "kind": "supply",
+          "protocol": "kamino",
+          "asset": "USDC",
+          "aprPct": 5.4,
+          "funding": {
+            "source": "wallet",
+            "weightPct": 100
+          }
+        }
+      ]
+    }
+  },
+  {
+    "locale": "vi",
+    "prompt": "Vốn 650 USDC. Phân bổ 65% WIF và 35% JUP. Không đòn bẩy, không dùng SOL.",
+    "expected": "650 USDC / spot:WIF 65%, spot:JUP 35%, no debt",
+    "ir": {
+      "mode": "strategy",
+      "locale": "vi",
+      "title": "Phân bổ 65% WIF / 35% JUP",
+      "capital": {
+        "amount": 650,
+        "denomination": "usd",
+        "symbol": "USDC"
+      },
+      "horizonDays": 30,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "spot_wif",
+          "kind": "spot",
+          "asset": "WIF",
+          "funding": {
+            "source": "wallet",
+            "weightPct": 65
+          }
+        },
+        {
+          "id": "spot_jup",
+          "kind": "spot",
+          "asset": "JUP",
+          "funding": {
+            "source": "wallet",
+            "weightPct": 35
+          }
+        }
+      ]
+    }
+  },
+  {
+    "locale": "vi",
+    "prompt": "Mua 135 USDC token PUNCH, cắt lỗ 11%, chốt lời 26%. Chỉ mô phỏng lệnh.",
+    "expected": "135 USDC / token-audit: PUNCH 100%, SL11 TP26, no debt",
+    "ir": {
+      "mode": "token-audit",
+      "locale": "vi",
+      "title": "Mua 135 USDC PUNCH, SL -11%, TP +26%",
+      "capital": {
+        "amount": 135,
+        "denomination": "usd",
+        "symbol": "USDC"
+      },
+      "horizonDays": 30,
+      "shockRange": {
+        "minPct": -30,
+        "maxPct": 50
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "buy_punch",
+          "kind": "spot",
+          "asset": "PUNCH",
+          "funding": {
+            "source": "wallet",
+            "weightPct": 100
+          },
+          "stopLossPct": 11,
+          "takeProfitPct": 26
+        }
+      ]
+    }
+  },
+  {
+    "locale": "vi",
+    "prompt": "Mô phỏng LP SOL/USDC trên Raydium với 780 USDC, biên ±9% trong 28 ngày. Không đi vay.",
+    "expected": "780 USDC / Raydium SOL/USDC 100% ±9 / 28d, no debt",
+    "ir": {
+      "mode": "strategy",
+      "locale": "vi",
+      "title": "LP SOL/USDC Raydium ±9% trong 28 ngày",
+      "capital": {
+        "amount": 780,
+        "denomination": "usd",
+        "symbol": "USDC"
+      },
+      "horizonDays": 28,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "lp_sol_usdc",
+          "kind": "clmm-lp",
+          "dex": "raydium",
+          "baseAsset": "SOL",
+          "quoteAsset": "USDC",
+          "lowerPct": 9,
+          "upperPct": 9,
+          "funding": {
+            "source": "wallet",
+            "weightPct": 100
+          }
+        }
+      ]
+    }
+  },
+  {
+    "locale": "vi",
+    "prompt": "DCA vào SOL với 940 USDC, chia ba lần. Mua 25% lúc này, 35% nếu giảm 8% và 40% nếu giảm 15%. Không vay.",
+    "expected": "940 USDC / DCA SOL [25@0,35@-8,40@-15], no debt",
+    "ir": {
+      "mode": "strategy",
+      "locale": "vi",
+      "title": "DCA vào SOL với 940 USDC",
+      "capital": {
+        "amount": 940,
+        "denomination": "usd",
+        "symbol": "USDC"
+      },
+      "horizonDays": 30,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "dca_sol",
+          "kind": "dca",
+          "asset": "SOL",
+          "tranches": [
+            {
+              "weightPct": 25,
+              "triggerDropPct": 0
+            },
+            {
+              "weightPct": 35,
+              "triggerDropPct": -8
+            },
+            {
+              "weightPct": 40,
+              "triggerDropPct": -15
+            }
+          ],
+          "funding": {
+            "source": "wallet",
+            "weightPct": 100
+          }
+        }
+      ]
+    }
+  },
+  {
+    "locale": "en",
+    "prompt": "Stake 2.75 SOL through BlazeStake for bSOL for 42 days at 6.4% APY. No loans. No LP.",
+    "expected": "2.75 SOL / stake:blazestake→bSOL 100% 6.4 / 42d, no debt",
+    "ir": {
+      "mode": "strategy",
+      "locale": "en",
+      "title": "Stake 2.75 SOL via BlazeStake for bSOL (42d)",
+      "capital": {
+        "amount": 2.75,
+        "denomination": "token",
+        "symbol": "SOL"
+      },
+      "horizonDays": 42,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "stake_blazestake",
+          "kind": "stake",
+          "protocol": "blazestake",
+          "inputAsset": "SOL",
+          "outputAsset": "bSOL",
+          "apyPct": 6.4,
+          "funding": {
+            "source": "wallet",
+            "weightPct": 100
+          }
+        }
+      ]
+    }
+  },
+  {
+    "locale": "en",
+    "prompt": "Stake 12 SOL via Jito, use jitoSOL as collateral and borrow USDC from Kamino at 22% LTV for 55 days. Assume 8.5% borrow APR. No LP or looping.",
+    "expected": "12 SOL / stake:jito→jitoSOL then borrow:kamino:USDC LTV22 APR8.5 / 55d no LP or loops",
+    "ir": {
+      "mode": "strategy",
+      "locale": "en",
+      "title": "Jito stake + Kamino borrow 22% LTV",
+      "capital": {
+        "amount": 12,
+        "denomination": "token",
+        "symbol": "SOL"
+      },
+      "horizonDays": 55,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": true,
+      "legs": [
+        {
+          "id": "stake_jito",
+          "kind": "stake",
+          "protocol": "jito",
+          "inputAsset": "SOL",
+          "outputAsset": "jitoSOL",
+          "funding": {
+            "source": "wallet",
+            "weightPct": 100
+          }
+        },
+        {
+          "id": "borrow_kamino",
+          "kind": "borrow",
+          "protocol": "kamino",
+          "collateralLegId": "stake_jito",
+          "borrowAsset": "USDC",
+          "ltvPct": 22,
+          "borrowAprPct": 8.5,
+          "loopIterations": 1
+        }
+      ]
+    }
+  },
+  {
+    "locale": "en",
+    "prompt": "I have 1250 USDC. Keep 25% in USDC as a reserve and supply the other 75% as USDC on Drift for 63 days. No borrowing.",
+    "expected": "1250 USDC / reserve:USDC25 + supply:drift:USDC75 / 63d, no debt",
+    "ir": {
+      "mode": "strategy",
+      "locale": "en",
+      "title": "USDC reserve + Drift supply (63d)",
+      "capital": {
+        "amount": 1250,
+        "denomination": "usd",
+        "symbol": "USDC"
+      },
+      "horizonDays": 63,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "reserve_usdc",
+          "kind": "reserve",
+          "asset": "USDC",
+          "funding": {
+            "source": "wallet",
+            "weightPct": 25
+          }
+        },
+        {
+          "id": "supply_drift",
+          "kind": "supply",
+          "protocol": "drift",
+          "asset": "USDC",
+          "funding": {
+            "source": "wallet",
+            "weightPct": 75
+          }
+        }
+      ]
+    }
+  },
+  {
+    "locale": "en",
+    "prompt": "On a SOL chart, check buying $85 worth of bonk, stop loss 9%, take profit 21%. Do not buy SOL.",
+    "expected": "85 USDC / token-audit BONK SL9 TP21, no SOL or debt",
+    "ir": {
+      "mode": "token-audit",
+      "locale": "en",
+      "capital": {
+        "amount": 85,
+        "denomination": "usd",
+        "symbol": "USDC"
+      },
+      "horizonDays": 30,
+      "shockRange": {
+        "minPct": -30,
+        "maxPct": 50
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "buy_bonk",
+          "kind": "spot",
+          "asset": "BONK",
+          "funding": {
+            "source": "wallet",
+            "weightPct": 100
+          },
+          "stopLossPct": 9,
+          "takeProfitPct": 21
+        }
+      ]
+    }
+  },
+  {
+    "locale": "en",
+    "prompt": "Model 3.5 SOL in a Meteora SOL/USDC LP at ±12% for 21 days. No borrowing and no Orca.",
+    "expected": "3.5 SOL / Meteora SOL/USDC 100% ±12 / 21d, no debt",
+    "ir": {
+      "mode": "strategy",
+      "locale": "en",
+      "title": "3.5 SOL Meteora SOL/USDC LP ±12% (21d)",
+      "capital": {
+        "amount": 3.5,
+        "denomination": "token",
+        "symbol": "SOL"
+      },
+      "horizonDays": 21,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": [
+        {
+          "id": "lp_meteora_sol_usdc",
+          "kind": "clmm-lp",
+          "dex": "meteora",
+          "baseAsset": "SOL",
+          "quoteAsset": "USDC",
+          "lowerPct": 12,
+          "upperPct": 12,
+          "funding": {
+            "source": "wallet",
+            "weightPct": 100
+          }
+        }
+      ]
+    }
+  },
+  {
+    "locale": "en",
+    "prompt": "My max loss budget is $78 in a 30% crash. Compare three unleveraged crypto and RWA plans for $1,560 over 36 days.",
+    "expected": "1560 USDC / budget $78 crash -30 / 36d, no debt",
+    "ir": {
+      "mode": "strategy",
+      "locale": "en",
+      "title": "Three unleveraged plans, $1,560, 36d, $78 max loss in -30% crash",
+      "capital": {
+        "amount": 1560,
+        "denomination": "usd",
+        "symbol": "USDC"
+      },
+      "horizonDays": 36,
+      "shockRange": {
+        "minPct": -40,
+        "maxPct": 40
+      },
+      "crashShockPct": -30,
+      "maxLossUsd": 78,
+      "wantsBacktest90d": false,
+      "leverageAllowed": false,
+      "legs": []
+    }
+  }
+]

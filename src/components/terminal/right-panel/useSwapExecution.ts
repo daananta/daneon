@@ -1,17 +1,23 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { VersionedTransaction } from "@solana/web3.js";
+import { isAwaitingStatus, readSwapStatus, receiptMismatch, unresolvedSwap } from "@/lib/swap-confirmation";
+import { decodeSwapTransaction, verifySwapTransaction } from "@/lib/verify-swap-transaction";
+import { canSignMainnet } from "@/lib/execution-policy";
+import { isLiveTicketQuote, quoteIsCurrent } from "@/lib/ticket-quote";
+import { hasSigningWindow, honorsMinimum, swapMessageHash } from "@/lib/swap-intent";
 import { toast } from "sonner";
 import { formatSignedUsd, formatTokenPrice } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import {
   isPublicDryRunQuoteVerified,
+  verifiedSimulationOutput,
   type JupiterSimulateResponse,
 } from "@/lib/jupiter-simulate";
 import {
   executePaperBuy,
   executePaperSell,
+  isCurrentDemoWallet,
   type PaperPosition,
   type PaperWalletState,
 } from "@/lib/paper-wallet";
@@ -20,8 +26,8 @@ import type {
   PreTradeVerdictSummary,
 } from "@/lib/solana-onchain";
 import type { SolanaInjectedProvider } from "@/lib/solana-wallet-client";
-import type { PriorityFeeTier } from "@/lib/swap-utils";
-import { useWorkbenchStore, type LiveTradeRecord } from "@/store/workbenchStore";
+import { exactAmountUi, type PriorityFeeTier } from "@/lib/swap-utils";
+import { useWorkbenchStore, type LiveTradeRecord, type WorkbenchStoreState } from "@/store/workbenchStore";
 import {
   formatSwapOutputAmount,
   localizeExecutionError,
@@ -146,6 +152,8 @@ export interface UseSwapExecutionParams {
   isBuySide: boolean;
   quoteScopeKey: string;
   simScopeKey: string;
+  liveBlock: string | null;
+  lastFetchedAt: number | null;
   activeInputMint: string;
   activeOutputMint: string;
   activeAmountRaw: string;
@@ -170,13 +178,14 @@ export interface UseSwapExecutionParams {
   walletProvider: SolanaInjectedProvider | null;
   paperWallet: PaperWalletState;
   heldActivePosition: PaperPosition | null;
-  setPaperWallet: (next: PaperWalletState) => void;
+  setPaperWallet: WorkbenchStoreState["setPaperWallet"];
   recordLiveTrade: (trade: LiveTradeRecord) => void;
   requestWalletRefresh: () => void;
   onClearSellInput: () => void;
 }
 
 export function useSwapExecution({
+  liveBlock, lastFetchedAt,
   poolAddress,
   baseMint,
   baseSymbol,
@@ -218,6 +227,16 @@ export function useSwapExecution({
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
 
+  const tradingMode = useWorkbenchStore((s) => s.tradingMode);
+  const signing = useRef(false);
+  const settlingDemo = useRef(false);
+  const activeOrder = useRef<string | null>(null);
+  const order = [tradingMode, simScopeKey, activeOutputDecimals, resolvedBaseDecimals,
+    tradingMode === "real" ? liveBlock : "", lastFetchedAt].join(":");
+  useEffect(() => {
+    activeOrder.current = order;
+    return () => { activeOrder.current = null; };
+  }, [order, walletProvider]);
   const [paperExecuting, setPaperExecuting] = useState(false);
   const [swapSigning, setSwapSigning] = useState(false);
   const [swapStatusState, setSwapStatusState] = useState<
@@ -246,8 +265,22 @@ export function useSwapExecution({
     simResultState?.key === simScopeKey ? simResultState.data : null;
   const simError =
     simErrorState?.key === simScopeKey ? simErrorState.message : null;
-  const swapStatus: SwapStatusNotice | null =
-    swapStatusState?.key === quoteScopeKey ? swapStatusState : null;
+  const currentNotice = swapStatusState?.key === quoteScopeKey ? swapStatusState : null;
+  const recorded = useWorkbenchStore(s => currentNotice?.signature && tradingMode === "real"
+    ? s.liveTrades.find(tr => tr.signature === currentNotice.signature && tr.walletAddress === walletAddress)
+    : undefined);
+  const swapStatus: SwapStatusNotice | null = recorded && receiptMismatch(recorded)
+    ? { kind: "error", signature: recorded.signature,
+        message: t("Lệnh và biên nhận không khớp. Kiểm tra Solscan.", "Order and receipt differ. Check Solscan.") }
+    : recorded?.confirmationStatus === "failed" || recorded?.confirmationStatus === "expired"
+      ? { kind: "error", signature: recorded.signature, message: recorded.confirmationStatus === "failed"
+          ? t("Giao dịch thất bại trên chuỗi.", "On-chain swap failed.")
+          : t("Hết hạn. Kiểm tra ví trước khi gửi lại.", "Expired. Check wallet history before retrying.") }
+      : recorded && !isAwaitingStatus(recorded)
+        ? { kind: "success", signature: recorded.signature, message: recorded.receipt
+            ? t("Đã đối soát số dư trên chuỗi.", "On-chain balances reconciled.")
+            : t("Đã xác nhận chữ ký, chưa đối soát số khớp.", "Signature confirmed. Fill amounts unverified.") }
+        : currentNotice;
 
   const handleSimulateSwap = async () => {
     if (!canSimulateSwap) return;
@@ -419,7 +452,9 @@ export function useSwapExecution({
     }
   };
 
-  const handlePrepareAndSignSwap = async (bypassDangerGate = false) => {
+  const handlePrepareAndSignSwap = async () => {
+    if (signing.current || useWorkbenchStore.getState().tradingMode !== "real" ||
+        !canSignMainnet("terminal", "jupiter")) return;
     if (
       !walletAddress ||
       !walletProvider?.signAndSendTransaction ||
@@ -439,16 +474,26 @@ export function useSwapExecution({
       return;
     }
 
-    if (
-      isBuySide &&
-      verdictTier === "danger" &&
-      !bypassDangerGate &&
-      paperDangerConfirmScope !== dangerConfirmKey
-    ) {
-      setPaperDangerConfirmScope(dangerConfirmKey);
+    if (liveBlock || !lastFetchedAt || !quoteIsCurrent(lastFetchedAt, Date.now()) ||
+        !jupiterQuote?.otherAmountThreshold || jupiterQuote.source !== "jupiter-live" ||
+        !isLiveTicketQuote(jupiterQuote, {
+          inputMint: activeInputMint, outputMint: activeOutputMint,
+          amountRaw: activeAmountRaw, slippageBps,
+        })) {
+      toast.error(liveBlock || t("Hãy làm mới báo giá.", "Refresh the quote before signing."));
       return;
     }
 
+    const previous = unresolvedSwap(useWorkbenchStore.getState().liveTrades, walletAddress, {
+      inputMint: activeInputMint, outputMint: activeOutputMint, amountRaw: activeAmountRaw, slippageBps,
+    });
+    if (previous && (isAwaitingStatus(previous) || !window.confirm(t(
+      "Lệnh trước đã hết hạn nhưng chưa rõ kết quả. Bạn đã kiểm tra lịch sử ví và vẫn muốn gửi lệnh mới?",
+      "Previous blockhash expired with an unknown outcome. Have you checked wallet history and still want a new swap?",
+    )))) return;
+    const expectedOutAmountRaw = jupiterQuote.outAmount;
+    const minimumOutAmountRaw = jupiterQuote.otherAmountThreshold;
+    signing.current = true;
     setSwapSigning(true);
     setSwapStatusState(null);
     const targetScope = quoteScopeKey;
@@ -482,7 +527,7 @@ export function useSwapExecution({
           : rawPreflightReceipt;
       setSimResultState({ key: targetSimScope, data: preflightReceipt });
 
-      if (!simRes.ok || !preflightReceipt.ok) {
+      if (!simRes.ok || !verifiedSimulationOutput(simData, activeAmountRaw, minimumOutAmountRaw, walletAddress)) {
         throw new Error(
           preflightReceipt.errSummary ||
             localizeExecutionError(
@@ -496,11 +541,11 @@ export function useSwapExecution({
         );
       }
 
-      const expectedOutAmountRaw =
-        preflightReceipt.outAmount?.trim() ||
-        jupiterQuote?.outAmount?.trim() ||
-        undefined;
+      if (activeOrder.current !== order) {
+        throw new Error(t("Lệnh đã thay đổi. Hãy kiểm tra lại.", "Order changed. Review again."));
+      }
       const res = await fetch("/api/jupiter-swap", {
+        signal: AbortSignal.timeout(20_000),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -512,20 +557,22 @@ export function useSwapExecution({
           jitoMev,
           userPublicKey: walletAddress,
           outputSymbol: isBuySide ? baseSymbol : quoteSymbol,
-          riskOverrideConfirmed: Boolean(bypassDangerGate),
-          ...(expectedOutAmountRaw && /^\d+$/.test(expectedOutAmountRaw)
-            ? { expectedOutAmountRaw }
-            : {}),
+          expectedOutAmountRaw,
+          minimumOutAmountRaw,
         }),
       });
       const data = (await res.json()) as {
         swapTransaction?: string;
         lastValidBlockHeight?: number | null;
+        otherAmountThreshold?: string;
         outAmount?: string;
         priceImpactPct?: number;
         routeLabels?: string[];
         simulation?: {
           ok?: boolean;
+          targetProgramInvoked?: boolean;
+          currentBlockHeight?: number;
+          rpcErr?: unknown;
           slot?: number | null;
           unitsConsumed?: number | null;
           programsInvoked?: string[];
@@ -538,9 +585,12 @@ export function useSwapExecution({
       if (!res.ok || !data.swapTransaction) {
         throw new Error(data.error || `Swap builder returned HTTP ${res.status}`);
       }
-      if (data.simulation && data.simulation.ok === false) {
+      if (data.simulation?.ok !== true || data.simulation.rpcErr !== null ||
+          data.simulation.targetProgramInvoked !== true || !Number.isSafeInteger(data.simulation.slot) ||
+          Number(data.simulation.slot) <= 0 ||
+          !hasSigningWindow(data.lastValidBlockHeight, data.simulation.currentBlockHeight)) {
         throw new Error(
-          data.simulation.errSummary ||
+          data.simulation?.errSummary ||
             t(
               "Mô phỏng trực tiếp giao dịch sắp ký thất bại trên Mainnet — đã hủy ký để bảo vệ ví.",
               "Exact-transaction Mainnet simulation failed — aborted before wallet signing."
@@ -548,51 +598,8 @@ export function useSwapExecution({
         );
       }
 
-      // TOCTOU Route Drift Guard: verify live Jupiter outAmount has not drifted below simulated preflight output
-      const rawSimOut = preflightReceipt.outAmount?.trim() ?? "";
-      const rawLiveOut =
-        typeof data.outAmount === "string" ? data.outAmount.trim() : "";
-      if (/^\d+$/.test(rawSimOut) && /^\d+$/.test(rawLiveOut)) {
-        const simOut = BigInt(rawSimOut);
-        const liveOut = BigInt(rawLiveOut);
-        if (simOut > BigInt(0) && liveOut > BigInt(0)) {
-          const safeSlippageBps = Number.isFinite(slippageBps)
-            ? Math.max(0, Math.round(slippageBps))
-            : 50;
-          const minAcceptable =
-            (simOut *
-              BigInt(
-                Math.max(100, 10_000 - Math.min(5_000, safeSlippageBps + 50)),
-              )) /
-            BigInt(10_000);
-          if (liveOut < minAcceptable) {
-            const simOutUi = rawAmountToUi(rawSimOut, activeOutputDecimals);
-            const liveOutUi = rawAmountToUi(rawLiveOut, activeOutputDecimals);
-            const outSym = isBuySide ? baseSymbol : quoteSymbol;
-            const outIsUsdc = isBuySide
-              ? baseMint === USDC_MINT
-              : activeQuoteAsset === "USDC";
-            const driftPct =
-              simOutUi > 0 ? ((simOutUi - liveOutUi) / simOutUi) * 100 : 0;
-            const driftMsg = t(
-              `Tuyến Jupiter thực tế đã trượt -${driftPct.toFixed(2)}% thấp hơn đầu ra mô phỏng (${formatSwapOutputAmount(liveOutUi, outIsUsdc)} so với ${formatSwapOutputAmount(simOutUi, outIsUsdc)} ${outSym}) — đã tự động hủy ký ví, vui lòng thử lại.`,
-              `Live Jupiter route drifted -${driftPct.toFixed(2)}% below simulated output (${formatSwapOutputAmount(liveOutUi, outIsUsdc)} vs ${formatSwapOutputAmount(simOutUi, outIsUsdc)} ${outSym}) — wallet signing aborted, please retry.`,
-            );
-            setSwapStatusState({
-              key: targetScope,
-              kind: "error",
-              message: driftMsg,
-            });
-            toast.error(
-              t(
-                "Đã chặn ký ví: Tuyến Jupiter trượt giá",
-                "Signing aborted: Live Jupiter route drifted",
-              ),
-              { description: driftMsg },
-            );
-            return;
-          }
-        }
+      if (!honorsMinimum(data.outAmount, data.otherAmountThreshold, slippageBps, minimumOutAmountRaw)) {
+        throw new Error(t("Mức nhận tối thiểu đã đổi. Hãy xem lại.", "Minimum received changed. Review a new quote."));
       }
 
       const binStr = atob(data.swapTransaction);
@@ -601,7 +608,22 @@ export function useSwapExecution({
         txBytes[i] = binStr.charCodeAt(i);
       }
 
-      const versionedTx = VersionedTransaction.deserialize(txBytes);
+      const versionedTx = decodeSwapTransaction(txBytes);
+      if (!verifySwapTransaction(versionedTx, {
+        wallet: walletAddress, inputMint: activeInputMint, outputMint: activeOutputMint,
+        amountRaw: activeAmountRaw, slippageBps, quotedOut: data.outAmount ?? "",
+        minimumOut: minimumOutAmountRaw, priorityFeeTier,
+      })) {
+        throw new Error(t("Không xác thực được lệnh Jupiter. Đã hủy ký.", "Unverified swap instructions. Signing cancelled."));
+      }
+      const messageHash = await swapMessageHash(versionedTx.message.serialize());
+      if (versionedTx.message.header.numRequiredSignatures !== 1 ||
+          versionedTx.message.staticAccountKeys[0]?.toBase58() !== walletAddress ||
+          walletProvider.publicKey?.toBase58() !== walletAddress ||
+          activeOrder.current !== order || !quoteIsCurrent(lastFetchedAt, Date.now(), 30_000) ||
+          useWorkbenchStore.getState().tradingMode !== "real") {
+        throw new Error(t("Ví, lệnh hoặc báo giá đã thay đổi. Đã hủy ký.", "Wallet, order or quote changed. Signing cancelled."));
+      }
       const signed = await walletProvider.signAndSendTransaction(versionedTx);
       const signature =
         typeof signed === "string"
@@ -610,147 +632,72 @@ export function useSwapExecution({
             ? String(signed.signature)
             : "";
 
+      if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) {
+        throw new Error(t("Ví chưa trả mã giao dịch hợp lệ. Kiểm tra lịch sử ví trước khi thử lại.",
+          "Wallet did not return a valid signature. Check wallet history before retrying."));
+      }
       setPaperDangerConfirmScope(null);
 
-      let confirmationStatus:
-        | "finalized"
-        | "confirmed"
-        | "processed"
-        | "submitted"
-        | "failed" = "submitted";
-      let confirmedSlot: number | null = preflightReceipt.slot;
-      let confirmErrText: string | null = null;
+      const quotedOutUi = rawAmountToUi(data.outAmount!, activeOutputDecimals);
+      const quotedValue = isBuySide ? activeInputAmountUi : quotedOutUi;
+      const pending: LiveTradeRecord = {
+        id: `live_${signature}`, signature, messageHash, walletAddress, side: tradeSide,
+        mint: baseMint, symbol: baseSymbol, inputMint: activeInputMint, outputMint: activeOutputMint,
+        amountRaw: activeAmountRaw, quotedOutRaw: data.outAmount, minimumOutRaw: minimumOutAmountRaw,
+        inAmountUi: activeInputAmountUi, inSymbol: isBuySide ? quoteSymbol : baseSymbol,
+        outAmountUi: quotedOutUi, outSymbol: isBuySide ? baseSymbol : quoteSymbol,
+        solUsdAtSubmission: activeQuoteAsset === "SOL" && solPriceUsd > 0 ? solPriceUsd : undefined,
+        notionalUsd: activeQuoteAsset === "SOL" ? quotedValue * Math.max(0, solPriceUsd) : quotedValue,
+        priceImpactPct: data.priceImpactPct ?? jupiterQuote.priceImpactPct,
+        routeLabels: data.routeLabels ?? preflightReceipt.routeLabels,
+        lastValidBlockHeight: data.lastValidBlockHeight,
+        mainnetSlot: null, unitsConsumed: null, confirmationStatus: "submitted", timestamp: new Date().toISOString(),
+      };
+      recordLiveTrade(pending);
 
-      if (signature) {
-        setSwapStatusState({
-          key: targetScope,
-          kind: "success",
-          message: t(
-            "Đã gửi giao dịch — đang chờ xác nhận Mainnet...",
-            "Submitted — awaiting Solana Mainnet confirmation...",
-          ),
-          signature,
-        });
-
-        for (let attempt = 0; attempt < MAINNET_CONFIRM_MAX_ATTEMPTS; attempt += 1) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, MAINNET_CONFIRM_POLL_INTERVAL_MS),
-          );
-          try {
-            const confirmParams = new URLSearchParams({ signature });
-            if (
-              typeof data.lastValidBlockHeight === "number" &&
-              Number.isFinite(data.lastValidBlockHeight) &&
-              data.lastValidBlockHeight > 0
-            ) {
-              confirmParams.set(
-                "lastValidBlockHeight",
-                String(Math.floor(data.lastValidBlockHeight)),
-              );
-            }
-            const confRes = await fetch(
-              `/api/solana-confirm?${confirmParams.toString()}`,
-            );
-            if (!confRes.ok) continue;
-            const confJson = (await confRes.json()) as {
-              status?:
-                | "finalized"
-                | "confirmed"
-                | "processed"
-                | "failed"
-                | "expired"
-                | "pending";
-              slot?: number | null;
-              err?: unknown;
-            };
-            if (typeof confJson.slot === "number") {
-              confirmedSlot = confJson.slot;
-            }
-            if (
-              confJson.status === "finalized" ||
-              confJson.status === "confirmed"
-            ) {
-              confirmationStatus = confJson.status;
-              break;
-            }
-            if (confJson.status === "processed") {
-              confirmationStatus = "processed";
-            }
-            if (confJson.status === "expired") {
-              confirmationStatus = "failed";
-              confirmErrText = t(
-                "Blockhash giao dịch đã hết hạn trước khi được xác nhận trên Solana Mainnet.",
-                "Transaction blockhash expired before confirmation on Solana Mainnet.",
-              );
-              break;
-            }
-            if (confJson.status === "failed") {
-              confirmationStatus = "failed";
-              confirmErrText =
-                typeof confJson.err === "string"
-                  ? confJson.err
-                  : "On-chain transaction reverted during confirmation";
-              break;
-            }
-          } catch {
-            // Continue polling until timeout
-          }
+      setSwapStatusState({
+        key: targetScope, kind: "success", signature,
+        message: t("Đã gửi giao dịch, đang chờ xác nhận Mainnet...", "Submitted, awaiting Solana Mainnet confirmation..."),
+      });
+      let result = pending;
+      const deadline = Date.now() + MAINNET_CONFIRM_POLL_INTERVAL_MS * MAINNET_CONFIRM_MAX_ATTEMPTS;
+      for (let attempt = 0; attempt < MAINNET_CONFIRM_MAX_ATTEMPTS; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, MAINNET_CONFIRM_POLL_INTERVAL_MS));
+        const latest = useWorkbenchStore.getState().liveTrades.find(t => t.signature === signature);
+        if (latest && !isAwaitingStatus(latest)) {
+          result = latest;
+          break;
+        }
+        try {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          const next = await readSwapStatus(result, AbortSignal.timeout(Math.min(remaining, 12_000)));
+          if (!next) continue;
+          recordLiveTrade(next);
+          result = useWorkbenchStore.getState().liveTrades.find(t => t.signature === signature) ?? next;
+          if (!isAwaitingStatus(result)) break;
+        } catch {
+          // A transport failure is not evidence of a failed swap.
         }
       }
-
-      const rawOut = data.outAmount ?? preflightReceipt.outAmount ?? "0";
-      const outUi = rawAmountToUi(rawOut, activeOutputDecimals);
-      const notionalUsd = isBuySide
-        ? activeQuoteAsset === "SOL"
-          ? solPriceUsd > 0
-            ? activeInputAmountUi * solPriceUsd
-            : outUi > 0 && activeLivePriceUsd > 0
-              ? outUi * activeLivePriceUsd
-              : activeInputAmountUi
-          : activeInputAmountUi
-        : activeQuoteAsset === "SOL"
-          ? solPriceUsd > 0
-            ? outUi * solPriceUsd
-            : activeLivePriceUsd > 0
-              ? activeInputAmountUi * activeLivePriceUsd
-              : outUi
-          : outUi;
-
-      recordLiveTrade({
-        id: `live_${tradeSide}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        walletAddress,
-        side: tradeSide,
-        mint: baseMint,
-        symbol: baseSymbol,
-        inAmountUi: Number(activeInputAmountUi.toFixed(6)),
-        inSymbol: isBuySide ? quoteSymbol : baseSymbol,
-        outAmountUi: Number(outUi.toFixed(6)),
-        outSymbol: isBuySide ? baseSymbol : quoteSymbol,
-        notionalUsd: Number(notionalUsd.toFixed(2)),
-        priceImpactPct:
-          typeof data.priceImpactPct === "number"
-            ? data.priceImpactPct
-            : (preflightReceipt.priceImpactPct ?? 0),
-        routeLabels:
-          Array.isArray(data.routeLabels) && data.routeLabels.length > 0
-            ? data.routeLabels
-            : preflightReceipt.routeLabels,
-        signature,
-        mainnetSlot: confirmedSlot,
-        unitsConsumed: preflightReceipt.unitsConsumed,
-        confirmationStatus,
-        timestamp: new Date().toISOString(),
-      });
-
+      const { receipt, inAmountUi: inUi, outAmountUi: outUi, mainnetSlot: confirmedSlot, confirmationStatus } = result;
       requestWalletRefresh();
+      if (receiptMismatch(result)) {
+        const message = t("Giao dịch hoặc số dư thực tế lệch lệnh. Kiểm tra Solscan trước khi giao dịch tiếp.",
+          "Transaction or balances differ from the reviewed order. Check Solscan before trading again.");
+        setSwapStatusState({ key: targetScope, kind: "error", message, signature });
+        toast.warning(message);
+        return;
+      }
 
+      if (confirmationStatus === "expired") {
+        const message = t("Blockhash đã hết hạn. Kiểm tra ví trước khi gửi lại.", "Blockhash expired. Check wallet history before retrying.");
+        setSwapStatusState({ key: targetScope, kind: "error", message, signature });
+        toast.warning(message);
+        return;
+      }
       if (confirmationStatus === "failed") {
-        const failMsg =
-          confirmErrText ||
-          t(
-            "Giao dịch bị lỗi khi xác nhận trên Solana Mainnet",
-            "Transaction failed during Solana Mainnet confirmation",
-          );
+        const failMsg = t("Giao dịch bị lỗi khi xác nhận trên Solana Mainnet", "Transaction failed during Solana Mainnet confirmation");
         setSwapStatusState({
           key: targetScope,
           kind: "error",
@@ -768,12 +715,14 @@ export function useSwapExecution({
           ? ` · Slot #${confirmedSlot.toLocaleString("en-US")}`
           : "";
       const cuSuffix =
-        preflightReceipt.unitsConsumed !== null
-          ? ` · ${preflightReceipt.unitsConsumed.toLocaleString("en-US")} CU`
+        receipt?.unitsConsumed != null
+          ? ` · ${receipt.unitsConsumed.toLocaleString("en-US")} CU`
           : "";
       const isConfirmedFinal =
         confirmationStatus === "finalized" || confirmationStatus === "confirmed";
-      const msg = isConfirmedFinal
+      const msg = isConfirmedFinal && !receipt
+        ? t("Đã xác nhận chữ ký, chưa đối soát số khớp.", "Signature confirmed. Fill amounts unverified.")
+        : isConfirmedFinal
         ? t(
             `Đã xác nhận trên Solana Mainnet${slotSuffix}`,
             `Confirmed on Solana Mainnet${slotSuffix}`,
@@ -791,12 +740,9 @@ export function useSwapExecution({
         message: msg,
         signature: signature || undefined,
       });
-      const swapDesc = `${
-        isBuySide
-          ? `${activeInputAmountUi} ${quoteSymbol} → ${outUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol}`
-          : `${activeInputAmountUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${baseSymbol} → ${outUi.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${quoteSymbol}`
-      }${cuSuffix}`;
-      if (isConfirmedFinal) {
+      const label = receipt ? t("Số dư on-chain", "On-chain balances") : t("Báo giá", "Quote");
+      const swapDesc = `${label} · ${inUi} ${pending.inSymbol} → ${outUi} ${pending.outSymbol}${cuSuffix}`;
+      if (isConfirmedFinal && receipt) {
         toast.success(msg, { description: swapDesc });
       } else {
         toast.warning(msg, { description: swapDesc });
@@ -815,11 +761,18 @@ export function useSwapExecution({
         description: msg,
       });
     } finally {
+      signing.current = false;
       setSwapSigning(false);
     }
   };
 
   const handleExecutePaperTrade = async (bypassDangerGate = false) => {
+    if (settlingDemo.current) return;
+    if (paperWallet.readOnly) {
+      toast.error(t("Dữ liệu Demo không đầy đủ. Ví đang ở chế độ chỉ đọc.", "Demo data is incomplete. The wallet is read only."));
+      return;
+    }
+    if (!isCurrentDemoWallet(paperWallet, useWorkbenchStore.getState())) return;
     if (!baseMint || baseMint === USDC_MINT) {
       toast.error(
         t(
@@ -859,7 +812,7 @@ export function useSwapExecution({
         );
         return;
       }
-      if (parsedBuyAmount > paperWallet.usdcBalance + 1e-4) {
+      if (parsedBuyAmount > paperWallet.usdcBalance) {
         toast.error(
           t(
             `Số dư USDC không đủ ($${paperWallet.usdcBalance.toFixed(2)} khả dụng)`,
@@ -888,7 +841,7 @@ export function useSwapExecution({
       }
       if (
         parsedSellAmount <= 0 ||
-        parsedSellAmount > heldActivePosition.amount + 1e-6
+        parsedSellAmount > heldActivePosition.amount
       ) {
         toast.error(
           t(
@@ -900,7 +853,7 @@ export function useSwapExecution({
       }
       const isFullClose =
         heldActivePosition.amount > 0 &&
-        Math.abs(parsedSellAmount - heldActivePosition.amount) <= 1e-6;
+        parsedSellAmount === heldActivePosition.amount;
       if (
         !isFullClose &&
         activeLivePriceUsd > 0 &&
@@ -916,6 +869,16 @@ export function useSwapExecution({
       }
     }
 
+    const minimum = jupiterQuote?.otherAmountThreshold;
+    if (!canSimulateSwap || !lastFetchedAt || !quoteIsCurrent(lastFetchedAt, Date.now()) ||
+        !minimum || jupiterQuote?.source !== "jupiter-live" ||
+        jupiterQuote.outputDecimals !== activeOutputDecimals ||
+        !isLiveTicketQuote(jupiterQuote, { inputMint: activeInputMint, outputMint: activeOutputMint,
+          amountRaw: activeAmountRaw, slippageBps })) {
+      toast.error(t("Hãy làm mới báo giá Jupiter.", "Refresh the Jupiter quote."));
+      return;
+    }
+    settlingDemo.current = true;
     setPaperExecuting(true);
     setSimErrorState(null);
     const targetScope = simScopeKey;
@@ -947,67 +910,44 @@ export function useSwapExecution({
         );
       }
 
+      if (!isCurrentDemoWallet(paperWallet, useWorkbenchStore.getState())) {
+        throw new Error(t("Ví Demo đã thay đổi. Lệnh cũ đã hủy.", "Demo wallet changed. Previous order cancelled."));
+      }
       const receipt = normalizeSimulateReceipt(data);
       setSimResultState({ key: targetScope, data: receipt });
 
-      const jupiterProgramInvoked = isJupiterProgramInvokedInSim({
-        targetProgramInvoked: data.targetProgramInvoked,
-        programIdsInvoked: data.programIdsInvoked,
-        programsInvoked:
-          Array.isArray(data.programsInvoked) && data.programsInvoked.length > 0
-            ? data.programsInvoked
-            : receipt.programsInvoked,
-      });
-      const hasValidOutAmount = Boolean(
-        receipt.outAmount &&
-          /^\d+$/.test(receipt.outAmount) &&
-          Number(receipt.outAmount) > 0,
-      );
-      // SSOT Demo Mode gate: Demo paperWallet balance was already strictly verified above.
-      // When Jupiter returns a verified live Mainnet quote + BPF invocation and fails solely
-      // because the public dry-run signer lacks balance (e.g. Custom 6024 / 0x1788 / 0x1 / 3012),
-      // do NOT block Demo Buy or Demo Sell. Real connected wallet signing keeps strict ok === true!
-      const acceptedPublicDryRunBalanceShortage = isPublicDryRunQuoteVerified({
-        simulationMode: receipt.simulationMode,
-        ok: receipt.ok,
-        hasValidQuote: hasValidOutAmount,
-        targetProgramInvoked: jupiterProgramInvoked,
-        signerBalanceLimited: receipt.signerBalanceLimited,
-        rpcErr: receipt.rpcErr,
-        logs: receipt.logs,
-        errSummary: receipt.errSummary,
-      });
-      const acceptedByMainnet =
-        hasValidOutAmount &&
-        (receipt.ok || (acceptedPublicDryRunBalanceShortage && receipt.slot !== null));
-
-      if (!acceptedByMainnet || !receipt.outAmount) {
+      const verifiedOut = verifiedSimulationOutput(data, amountRaw, minimum);
+      const received = exactAmountUi(verifiedOut, isBuySide ? tokenDecimals : 6);
+      const paid = exactAmountUi(amountRaw, isBuySide ? 6 : tokenDecimals);
+      if (received === null || paid === null) {
         throw new Error(
           localizeExecutionError(
             receipt.errSummary ||
               t(
-                "Mô phỏng Solana Mainnet không xác nhận được tuyến hoán đổi",
-                "Solana Mainnet simulation did not verify a valid swap route",
+                "Không xác minh được lượng nhận tối thiểu. Hãy làm mới báo giá.",
+                "Could not verify the minimum output. Refresh the quote.",
               ),
             isVi,
           ),
         );
       }
 
+      if (activeOrder.current !== order || !quoteIsCurrent(lastFetchedAt, Date.now(), 30_000) || useWorkbenchStore.getState().tradingMode !== "demo") {
+        throw new Error(t("Lệnh Demo đã thay đổi. Vui lòng thử lại.", "Demo order changed. Review again."));
+      }
       const slotText =
         receipt.slot !== null
           ? `Slot #${receipt.slot.toLocaleString("en-US")}`
           : "Mainnet";
 
       if (isBuySide) {
-        const tokenReceived = rawAmountToUi(receipt.outAmount, tokenDecimals);
-        const latestPaper = useWorkbenchStore.getState().paperWallet;
-        const exec = executePaperBuy(latestPaper, {
+        const tokenReceived = received;
+        const exec = executePaperBuy(paperWallet, {
           mint: baseMint,
           symbol: baseSymbol,
           poolAddress,
           decimals: tokenDecimals,
-          usdcSpent: parsedBuyAmount,
+          usdcSpent: paid,
           tokenReceived,
           priceImpactPct:
             receipt.priceImpactPct ?? jupiterQuote?.priceImpactPct ?? 0,
@@ -1018,7 +958,11 @@ export function useSwapExecution({
         if (!exec.ok) {
           throw new Error(exec.error);
         }
-        setPaperWallet(exec.state);
+        if (exec.trade.inAmountUi !== paid || exec.trade.outAmountUi !== received ||
+            !await setPaperWallet(exec.state, paperWallet, () =>
+              activeOrder.current === order && quoteIsCurrent(lastFetchedAt, Date.now(), 30_000))) {
+          throw new Error(t("Không thể lưu lệnh Demo. Số dư chưa đổi.", "Demo fill not saved. Balance unchanged."));
+        }
         setPaperDangerConfirmScope(null);
         const execPricePart =
           exec.trade.effectivePriceUsd > 0
@@ -1034,12 +978,11 @@ export function useSwapExecution({
           },
         );
       } else {
-        const usdcReceived = rawAmountToUi(receipt.outAmount, 6);
-        const latestPaper = useWorkbenchStore.getState().paperWallet;
-        const exec = executePaperSell(latestPaper, {
+        const usdcReceived = received;
+        const exec = executePaperSell(paperWallet, {
           mint: baseMint,
           symbol: baseSymbol,
-          tokenSold: parsedSellAmount,
+          tokenSold: paid,
           usdcReceived,
           priceImpactPct:
             receipt.priceImpactPct ?? jupiterQuote?.priceImpactPct ?? 0,
@@ -1050,7 +993,11 @@ export function useSwapExecution({
         if (!exec.ok) {
           throw new Error(exec.error);
         }
-        setPaperWallet(exec.state);
+        if (exec.trade.inAmountUi !== paid || exec.trade.outAmountUi !== received ||
+            !await setPaperWallet(exec.state, paperWallet, () =>
+              activeOrder.current === order && quoteIsCurrent(lastFetchedAt, Date.now(), 30_000))) {
+          throw new Error(t("Không thể lưu lệnh Demo. Số dư chưa đổi.", "Demo fill not saved. Balance unchanged."));
+        }
         onClearSellInput();
         const pnlStr =
           typeof exec.trade.realizedPnlUsd === "number"
@@ -1083,6 +1030,7 @@ export function useSwapExecution({
         description: msg,
       });
     } finally {
+      settlingDemo.current = false;
       setPaperExecuting(false);
     }
   };

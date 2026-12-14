@@ -82,7 +82,7 @@ function makeRugOnChainIntel(): SolanaMintOnChainIntel {
     slot: 477_700_000,
     rpcHost: "api.mainnet-beta.solana.com",
     error: null,
-    fetchedAt: "2026-12-05T10:00:00Z",
+    fetchedAt: new Date().toISOString(),
   };
 }
 
@@ -112,6 +112,7 @@ function makeRugCoinGeckoSafety(): TokenSafetyIntel {
 }
 
 function makeRugEvidence(): GatheredEvidence {
+  const observedAt = Date.now();
   const onChain = makeRugOnChainIntel();
   const coingecko = makeRugCoinGeckoSafety();
   const unified = evaluateUnifiedSolanaRisk(onChain, coingecko, {
@@ -133,6 +134,8 @@ function makeRugEvidence(): GatheredEvidence {
       quote: {
         inputMint: USDC_MINT,
         outputMint: FAKE_USDT_POOL.baseMint,
+        network: "solana", inputDecimals: 6, observedAt,
+        otherAmountThreshold: "199000",
         inAmount: "2000000000",
         outAmount: "200000",
         inAmountUi: 2000,
@@ -147,7 +150,7 @@ function makeRugEvidence(): GatheredEvidence {
         slippageSavingsPct: -99.74,
         slippageSavingsUsd: -1994.8,
         slippageBps: 50,
-        routePlan: [],
+        routePlan: [{ inputMint: USDC_MINT, outputMint: FAKE_USDT_POOL.baseMint, percent: 100, dexLabel: "Orca", ammKey: SOL_MINT }],
         dexLabels: ["Raydium"],
         verdict: "Thin Global Liquidity",
         verdictDetail: "Extreme 99.99% impact",
@@ -156,7 +159,7 @@ function makeRugEvidence(): GatheredEvidence {
         timeTakenMs: 120,
       },
       comparisonCurve: [],
-      fetchedAt: "2026-12-05T10:00:00Z",
+      fetchedAt: new Date(observedAt).toISOString(),
       recommendedSplits: 10,
     },
     volatility: null,
@@ -420,6 +423,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     }).ir!;
     const spec = compileStrategyIR(ir, rugEvidence).spec;
 
+    expect(spec.executionSteps ?? []).toEqual([]);
     const audit = verifyGenUiSpecMath(spec, FAKE_USDT_POOL);
     expect(audit.verified, `Issues: ${audit.issues.join("; ")}`).toBe(true);
     expect(audit.checksPassed).toBe(5);
@@ -585,21 +589,21 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     };
     const nvdaxCg: TokenSafetyIntel = {
       ...makeRugCoinGeckoSafety(),
-      mint: nvdaxMint,
-      symbol: "NVDAx",
+      mint: nvdaxMint, poolAddress: "nvdax_pool",
+      symbol: "NVDAx", name: "NVDAx",
       top10HolderPct: 65,
     };
     const solOnChain: SolanaMintOnChainIntel = {
       ...makeRugOnChainIntel(),
-      mint: SOL_MINT,
+      mint: SOL_MINT, decimals: 9, supplyUi: 100_000,
       mintAuthority: null,
       freezeAuthority: null,
       top10SupplyPct: 58,
     };
     const solCg: TokenSafetyIntel = {
       ...makeRugCoinGeckoSafety(),
-      mint: SOL_MINT,
-      symbol: "SOL",
+      mint: SOL_MINT, poolAddress: solPool.address,
+      symbol: "SOL", name: "Solana",
       top10HolderPct: 58,
     };
 
@@ -650,12 +654,15 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     ).toBe(false);
 
     // Also verify jupiterByMint isolates SOL's Jupiter slippage from a secondary token's high slippage
+    const observedAt = Date.now();
     const multiJupEvidence: GatheredEvidence = {
       ...multiEvidence,
       jupiter: {
         quote: {
           inputMint: USDC_MINT,
           outputMint: nvdaxMint,
+          network: "solana", inputDecimals: 6, observedAt,
+          otherAmountThreshold: "696500000",
           inAmount: "1000000000",
           outAmount: "700000000",
           inAmountUi: 1000,
@@ -670,7 +677,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
           slippageSavingsPct: 0,
           slippageSavingsUsd: 0,
           slippageBps: 50,
-          routePlan: [],
+          routePlan: [{ inputMint: USDC_MINT, outputMint: nvdaxMint, percent: 100, dexLabel: "Orca", ammKey: SOL_MINT }],
           dexLabels: ["Orca"],
           verdict: "Thin Global Liquidity",
           verdictDetail: "High NVDAx impact",
@@ -679,7 +686,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
           timeTakenMs: 20,
         },
         comparisonCurve: [],
-        fetchedAt: "2026-12-06T00:00:00Z",
+        fetchedAt: new Date(observedAt).toISOString(),
         recommendedSplits: 4,
       },
       jupiterByMint: {
@@ -687,6 +694,8 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
           quote: {
             inputMint: USDC_MINT,
             outputMint: SOL_MINT,
+            network: "solana", inputDecimals: 6, observedAt,
+            otherAmountThreshold: "15920000000",
             inAmount: "1000000000",
             outAmount: "16000000000",
             inAmountUi: 1000,
@@ -701,7 +710,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
             slippageSavingsPct: 0.01,
             slippageSavingsUsd: 0.1,
             slippageBps: 50,
-            routePlan: [],
+            routePlan: [{ inputMint: USDC_MINT, outputMint: SOL_MINT, percent: 100, dexLabel: "Orca", ammKey: SOL_MINT }],
             dexLabels: ["Orca"],
             verdict: "Clean Direct Fill",
             verdictDetail: "SOL live quote",
@@ -710,7 +719,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
             timeTakenMs: 15,
           },
           comparisonCurve: [],
-          fetchedAt: "2026-12-06T00:00:00Z",
+          fetchedAt: new Date(observedAt).toISOString(),
           recommendedSplits: 1,
         },
       },
@@ -720,7 +729,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     expect(isolatedSolVerdict.effectiveSlippagePct).toBeCloseTo(0.02, 2);
   });
 
-  it("Scenario 4 BONK: unifies live Jupiter 0.283% slippage across checklist, warn count, banner & KPI (never contradicting with 1.50% TVL fallback) and localizes VI labels", () => {
+  it("Scenario 4 BONK: unifies quoted Jupiter 0.283% impact across checklist, warn count, banner & KPI (never contradicting with 1.50% TVL fallback) and localizes VI labels", () => {
     const bonkMint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
     const bonkPool: SolanaPool = {
       address: "bonk_usdc_pool",
@@ -750,18 +759,19 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
 
     const bonkOnChain: SolanaMintOnChainIntel = {
       ...makeRugOnChainIntel(),
-      mint: bonkMint,
+      mint: bonkMint, decimals: 5, supplyUi: 1_000_000_000,
       mintAuthority: null,
       freezeAuthority: null,
       top10SupplyPct: 54.2,
     };
     const bonkCg: TokenSafetyIntel = {
       ...makeRugCoinGeckoSafety(),
-      mint: bonkMint,
-      symbol: "BONK",
+      mint: bonkMint, poolAddress: bonkPool.address,
+      symbol: "BONK", name: "BONK",
       top10HolderPct: 54.2,
     };
 
+    const observedAt = Date.now();
     const bonkEvidence: GatheredEvidence = {
       pools: [bonkPool],
       primaryPool: bonkPool,
@@ -790,6 +800,8 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
         quote: {
           inputMint: USDC_MINT,
           outputMint: bonkMint,
+          network: "solana", inputDecimals: 6, observedAt,
+          otherAmountThreshold: "19502000000000",
           inAmount: "1000000000",
           outAmount: "19600000000000",
           inAmountUi: 1000,
@@ -804,7 +816,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
           slippageSavingsPct: 1.277,
           slippageSavingsUsd: 12.77,
           slippageBps: 50,
-          routePlan: [],
+          routePlan: [{ inputMint: USDC_MINT, outputMint: bonkMint, percent: 100, dexLabel: "Orca", ammKey: SOL_MINT }],
           dexLabels: ["Orca", "Raydium"],
           verdict: "Aggregator Advantage",
           verdictDetail: "Live Jupiter BONK route 0.283%",
@@ -813,7 +825,7 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
           timeTakenMs: 22,
         },
         comparisonCurve: [],
-        fetchedAt: "2026-12-07T00:00:00Z",
+        fetchedAt: new Date(observedAt).toISOString(),
         recommendedSplits: 1,
       },
       jupiterByMint: {},
@@ -821,18 +833,26 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     };
 
     // 1. Verdict checklist uses live 0.283% (PASS) -> strictly 1 warning (Top-10 only), NEVER 2 warnings / 1.50%
+    // A nested response for a different pool must have exactly the same effect as missing risk evidence.
+    const missing = buildVerdictChecklistFromEvidence({ ...bonkEvidence, risk: null, risksByMint: {} }, bonkPool, 1000, 20);
+    const mismatched = { ...bonkEvidence.risk!, coingecko: { ...bonkCg, poolAddress: FAKE_USDT_POOL.address } };
+    const wrong = buildVerdictChecklistFromEvidence({ ...bonkEvidence, risk: mismatched,
+      risksByMint: { [bonkMint]: mismatched } }, bonkPool, 1000, 20);
+    expect(wrong.checks).toEqual(missing.checks);
     const bonkVerdict = buildVerdictChecklistFromEvidence(bonkEvidence, bonkPool, 1_000, 20);
     expect(bonkVerdict.level).toBe("caution");
+    expect(bonkVerdict.checks).not.toEqual(missing.checks);
     expect(bonkVerdict.warnCount).toBe(1);
     expect(bonkVerdict.failedCount).toBe(0);
     expect(bonkVerdict.passedCount).toBe(5);
     expect(bonkVerdict.effectiveSlippagePct).toBeCloseTo(0.283, 3);
     const slipCheck = bonkVerdict.checks.find((c) => c.id === "slippage");
     expect(slipCheck?.status).toBe("pass");
-    expect(slipCheck?.labelVi).toBe("Trượt giá thật Jupiter");
+    expect(slipCheck?.labelVi).toBe("Tác động giá Jupiter");
+    expect(slipCheck?.labelEn).toBe("Jupiter price impact");
     expect(slipCheck?.detailVi).toContain("0.28%");
 
-    // 2. Compiled token-audit spec aligns banner, live slippage cost ($2.80 at 0.28%), and clean VI copy
+    // 2. Compiled token-audit spec aligns banner, modeled impact ($2.83 at 0.283%), and clean VI copy
     const bonkIr = validateStrategyIR({
       mode: "token-audit",
       locale: "vi",
@@ -847,11 +867,18 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
     const audit = verifyGenUiSpecMath(spec, bonkPool);
     expect(audit.verified, audit.issues.join("; ")).toBe(true);
     const ev = evaluateGenUiApp(spec, undefined, buildGenUiMarketContext(bonkPool));
-    expect(ev.computed.buy_bonk_slipUsd).toBeCloseTo(2.8, 1);
+    expect(ev.computed.buy_bonk_slipUsd).toBeCloseTo(2.83, 6);
+    const old = { ...bonkEvidence, jupiter: { ...bonkEvidence.jupiter!, fetchedAt: new Date(observedAt - 40_000).toISOString() } };
+    expect(buildVerdictChecklistFromEvidence(old, bonkPool, 1000).effectiveSlippagePct).not.toBe(0.283);
+    expect(buildVerdictChecklistFromEvidence(bonkEvidence, bonkPool, 999).effectiveSlippagePct).not.toBe(0.283);
+    const large = { ...bonkEvidence, jupiter: { ...bonkEvidence.jupiter!, quote: {
+      ...bonkEvidence.jupiter!.quote, jupiterPriceImpactPct: 65.45, priceImpactPct: 65.45,
+    } } };
+    expect(compileStrategyIR(bonkIr, large).spec.inputs.find(i => i.key === "slippagePct")?.defaultValue).toBe(65.45);
     const alert = spec.widgets.find((w) => w.type === "alert");
     expect(alert?.type === "alert" && alert.title).toBe("Lưu ý · 1 cảnh báo");
 
-    // 3. Without a live Jupiter quote, evaluatePreTradeVerdict honestly labels AMM TVL fallback (never "Trượt giá thật Jupiter")
+    // 3. An estimated single-pool impact must be labeled separately.
     const tvlOnlyVerdict = evaluatePreTradeVerdict({
       baseMint: bonkMint,
       baseSymbol: "BONK",
@@ -864,7 +891,8 @@ describe("evaluatePreTradeVerdict 6-check pure Checklist Verdict engine (zero /1
       tradeAmountUsd: 1_000,
     });
     const tvlSlipCheck = tvlOnlyVerdict.checks.find((c) => c.id === "slippage");
-    expect(tvlSlipCheck?.labelVi).toBe("Ước tính trượt giá AMM");
+    expect(tvlSlipCheck?.labelVi).toBe("Tác động giá AMM ước tính");
+    expect(tvlSlipCheck?.labelEn).toBe("Estimated AMM impact");
     expect(tvlSlipCheck?.detailVi).toContain("chờ báo giá Jupiter");
   });
 });

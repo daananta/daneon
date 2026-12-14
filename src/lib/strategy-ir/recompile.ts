@@ -1,8 +1,10 @@
-import type { GenUiAppSpec } from "@/lib/genui-engine";
+import { projectionReason } from "./execution-availability";
+import { replayBindingIssue, type GenUiAppSpec } from "@/lib/genui-engine";
 import type { GatheredEvidence, MultiPoolScanEvidence } from "@/lib/genui/types";
 import type { SolanaPool } from "@/lib/types";
 import { compileStrategyIR } from "./compiler";
-import { resolvePrimaryAssetBinding } from "./plan-helpers";
+import { MissingMarketEvidence } from "./formula-helpers";
+import { extractRequiredAssets } from "./assets";
 import { validateStrategyIR } from "./validator";
 import { buildDefaultTitle } from "./widget-builder";
 
@@ -17,7 +19,7 @@ function isSolanaPoolLike(val: unknown): val is SolanaPool {
   );
 }
 
-function reconstructEvidenceFromSpec(spec: GenUiAppSpec): GatheredEvidence {
+export function reconstructEvidenceFromSpec(spec: GenUiAppSpec): GatheredEvidence {
   const market = spec.strategySource?.market;
   const rawPools = Array.isArray(market?.pools)
     ? market.pools.filter(isSolanaPoolLike)
@@ -32,11 +34,13 @@ function reconstructEvidenceFromSpec(spec: GenUiAppSpec): GatheredEvidence {
     if (p.baseMint && !poolsByMint[p.baseMint]) poolsByMint[p.baseMint] = p;
   }
 
+  const issue = replayBindingIssue(spec);
   const btWidget = spec.widgets.find(
     (w): w is Extract<(typeof spec.widgets)[number], { type: "historical-backtest" }> =>
       w.type === "historical-backtest",
   );
 
+  const source = issue ?? (btWidget?.isSyntheticFallback ? "synthetic-source" : btWidget?.source ?? market?.ohlcvSource);
   return {
     pools: rawPools,
     primaryPool,
@@ -44,14 +48,32 @@ function reconstructEvidenceFromSpec(spec: GenUiAppSpec): GatheredEvidence {
     risk: (market?.risk as GatheredEvidence["risk"]) ?? null,
     jupiter: (market?.jupiter as GatheredEvidence["jupiter"]) ?? null,
     volatility: null,
-    ...(btWidget?.candles ? { ohlcvCandles: btWidget.candles } : {}),
-    ...(btWidget?.source || market?.ohlcvSource
-      ? { ohlcvSource: btWidget?.source ?? market?.ohlcvSource }
-      : {}),
+    ...(btWidget?.market ? { ohlcvMarket: btWidget.market } : {}),
+    ...(btWidget?.candles ? { ohlcvCandles: issue ? [] : btWidget.candles } : {}),
+    ...(source ? { ohlcvSource: source } : {}),
     ...(market?.multiPoolScan
       ? { multiPoolScan: market.multiPoolScan as MultiPoolScanEvidence }
       : {}),
   };
+}
+
+/** Reapply only explicit display preferences, never copy formulas or steps. */
+export function preservePresentation(spec: GenUiAppSpec, previous: GenUiAppSpec) {
+  if (!spec.strategySource || !previous.strategySource) return spec;
+  const { inputLabels, scenarioRows } = previous.strategySource;
+  if (inputLabels) {
+    spec.strategySource.inputLabels = inputLabels;
+    for (const input of spec.inputs) {
+      if (Object.hasOwn(inputLabels, input.key)) input.label = inputLabels[input.key];
+    }
+  }
+  if (scenarioRows) {
+    spec.strategySource.scenarioRows = scenarioRows;
+    for (const w of spec.widgets) {
+      if (w.type === "scenario-table" && Object.hasOwn(scenarioRows, w.rowVar)) w.rowValues = scenarioRows[w.rowVar];
+    }
+  }
+  return spec;
 }
 
 /**
@@ -64,9 +86,7 @@ export function resolveStrategyTitleForLocale(
   if (!spec?.strategySource) return null;
   const parsed = validateStrategyIR(spec.strategySource.ir);
   if (!parsed.ok || !parsed.ir) return null;
-  const evidence = reconstructEvidenceFromSpec(spec);
-  const primary = resolvePrimaryAssetBinding(parsed.ir, evidence);
-  return buildDefaultTitle(parsed.ir, primary.symbol, targetLocale).title;
+  return buildDefaultTitle(parsed.ir, spec.evaluatedSpotSymbol ?? extractRequiredAssets(parsed.ir).primaryAsset, targetLocale).title;
 }
 
 /**
@@ -79,25 +99,40 @@ export function recompileGenUiSpecForLocale(
   targetLocale: "vi" | "en",
 ): { spec: GenUiAppSpec; title?: string; recompiled: boolean } {
   const source = spec.strategySource;
-  if (!source) return { spec, recompiled: false };
+  if (source?.planVersion !== 2 || replayBindingIssue(spec)) return { spec, recompiled: false };
+  // A language change must not restore a truncated plan or refresh its observation clock.
+  const blocked = projectionReason(spec);
+  if (blocked && blocked !== spec.projectionOnly) return { spec, recompiled: false };
 
   const validated = validateStrategyIR(source.ir);
   if (!validated.ok || !validated.ir) return { spec, recompiled: false };
 
   const evidence = reconstructEvidenceFromSpec(spec);
   if (source.compiledLocale === targetLocale) {
-    const primary = resolvePrimaryAssetBinding(validated.ir, evidence);
+    const title = resolveStrategyTitleForLocale(spec, targetLocale);
     return {
       spec,
-      title: buildDefaultTitle(validated.ir, primary.symbol, targetLocale).title,
+      title: title ?? undefined,
       recompiled: true,
     };
   }
 
-  const compiled = compileStrategyIR(validated.ir, evidence, { targetLocale });
+  let compiled;
+  try {
+    compiled = compileStrategyIR(validated.ir, evidence, { targetLocale });
+  } catch (error) {
+    // Legacy snapshots without source data can still translate their static labels.
+    if (error instanceof MissingMarketEvidence) return { spec, recompiled: false };
+    throw error;
+  }
+  if (compiled.spec.projectionOnly !== spec.projectionOnly || compiled.primary.mint !== spec.evaluatedSpotMint ||
+      compiled.spec.swapTargetPoolAddress !== spec.swapTargetPoolAddress ||
+      compiled.spec.inputs.some(i => i.defaultValue !== spec.inputs.find(original => original.key === i.key)?.defaultValue)) {
+    return { spec, recompiled: false };
+  }
   return {
     spec: {
-      ...compiled.spec,
+      ...preservePresentation(compiled.spec, spec),
       ...(spec.specId ? { specId: spec.specId } : {}),
     },
     title: compiled.title,

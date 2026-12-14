@@ -5,6 +5,7 @@ import type {
 } from "@/lib/genui/historical-backtest";
 import {
   KNOWN_MINT_DECIMALS,
+  detectTokenImpersonation,
   MAJOR_ECOSYSTEM_MINTS,
   REGULATED_CUSTODY_FREEZE_MINTS,
   REGULATED_STABLE_AND_RWA_MINTS,
@@ -14,6 +15,8 @@ import {
   fetchJupiterDirectSwapQuote,
   fetchSolanaMintOnChainIntel,
 } from "@/lib/solana-onchain";
+import { positiveAtoms } from "./swap-intent";
+import { isLiveTicketQuote, quoteIsCurrent } from "./ticket-quote";
 import { uiAmountToRawString } from "@/lib/swap-utils";
 import type {
   SolanaWalletHolding,
@@ -21,16 +24,7 @@ import type {
 } from "@/lib/solana-wallet-client";
 import { fetchSolanaWalletPortfolio } from "@/lib/solana-wallet-rpc";
 
-const STABLE_MINTS = new Set<string>([
-  USDC_MINT,
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
-  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
-  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", // USDS
-  "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH", // USDG
-  "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr", // EURC
-  "9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u", // FDUSD
-  "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6", // USDY (Ondo Treasury RWA)
-]);
+import { STABLE_MINTS, walletLedger } from "./wallet-ledger";
 
 const STABLE_SYMBOLS = new Set<string>([
   "USDC",
@@ -73,17 +67,19 @@ export interface WalletSurgeryReport {
   label: string;
   source: "mainnet-rpc" | "demo-wallet";
   rpcSource: string;
+  balanceSlot?: number;
   totalValueUsd: number;
+  ledger?: ReturnType<typeof walletLedger>;
   riskyBeforeUsd: number;
   goldBeforeUsd: number;
   stableBeforeUsd: number;
-  riskySharePct: number;
+  riskySharePct: number | null;
   tokenCount: number;
   token2022Count: number;
   redFlagCount: number;
   topRiskSymbol: string;
-  topRiskSharePct: number;
-  maxExitSlippagePct: number;
+  topRiskSharePct: number | null;
+  maxExitSlippagePct: number | null;
   auditedHoldings: AuditedWalletHolding[];
   solCandles90d: HistoricalCandlePoint[];
   goldCandles90d: HistoricalGoldPoint[];
@@ -92,15 +88,11 @@ export interface WalletSurgeryReport {
 }
 
 function isStableHolding(h: SolanaWalletHolding): boolean {
-  return (
-    STABLE_MINTS.has(h.mint) || STABLE_SYMBOLS.has(h.symbol.trim().toUpperCase())
-  );
+  return STABLE_MINTS.has(h.mint);
 }
 
 function isGoldHolding(h: SolanaWalletHolding): boolean {
-  return (
-    GOLD_MINTS.has(h.mint) || GOLD_SYMBOLS.has(h.symbol.trim().toUpperCase())
-  );
+  return GOLD_MINTS.has(h.mint);
 }
 
 function r2(n: number): number {
@@ -121,34 +113,34 @@ async function fetchSolAndGoldOhlcv90d(): Promise<{
     const solPool =
       topRes.pools.find(
         (p) =>
-          p.baseSymbol.toUpperCase() === "SOL" &&
+          p.baseMint === SOL_MINT &&
           p.quoteSymbol.toUpperCase() === "USDC" &&
           !(p.suspiciousFlags && p.suspiciousFlags.length > 0),
-      ) ?? topRes.pools[0];
+      );
     const paxgPool = rwaRes.pools.find(
       (p) =>
-        p.baseSymbol.toUpperCase() === "PAXG" &&
+        GOLD_MINTS.has(p.baseMint) &&
         !(p.suspiciousFlags && p.suspiciousFlags.length > 0),
     );
 
     const [solOhlcv, goldOhlcv] = await Promise.all([
-      solPool
-        ? fetchPoolOhlcv90d(solPool.address, solPool.priceUsd)
+      solPool && !topRes.stale
+        ? fetchPoolOhlcv90d(solPool.address, solPool, true)
         : Promise.resolve({ candles: [], source: "fallback" as const }),
-      paxgPool
-        ? fetchPoolOhlcv90d(paxgPool.address, paxgPool.priceUsd)
+      paxgPool && !rwaRes.stale
+        ? fetchPoolOhlcv90d(paxgPool.address, paxgPool, true)
         : Promise.resolve({ candles: [], source: "fallback" as const }),
     ]);
 
     return {
-      solCandles90d: solOhlcv.candles.map((c) => ({
+      solCandles90d: ("stale" in solOhlcv && solOhlcv.stale ? [] : solOhlcv.candles).map((c) => ({
         t: c.timestamp,
         d: c.dateLabel,
         c: c.close,
         h: c.high,
         l: c.low,
       })),
-      goldCandles90d: goldOhlcv.candles.map((c) => ({
+      goldCandles90d: ("stale" in goldOhlcv && goldOhlcv.stale ? [] : goldOhlcv.candles).map((c) => ({
         t: c.timestamp,
         c: c.close,
       })),
@@ -171,15 +163,12 @@ export async function runWalletSurgeryAudit(params: {
       address?.trim() || "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY",
     ));
 
-  const valuedHoldings = portfolio.holdings
-    .filter((h) => Number.isFinite(h.valueUsd) && h.valueUsd > 0.01)
+  const ledger = walletLedger(portfolio);
+  const valuedHoldings = ledger.spotRows
+    .filter(h => h.amount > 0 && h.priceUsd > 0 && Number.isFinite(h.valueUsd) && h.valueUsd > 0)
     .sort((a, b) => b.valueUsd - a.valueUsd);
-
-  const rawHoldingsSum = valuedHoldings.reduce((acc, h) => acc + h.valueUsd, 0);
-  const totalValueUsd = r2(
-    rawHoldingsSum > 0 ? rawHoldingsSum : Math.max(0, portfolio.totalValueUsd),
-  );
-  const weightDenom = Math.max(totalValueUsd, 0.01);
+  const totalValueUsd = ledger.net;
+  const weightDenom = Math.max(ledger.spot + ledger.locked, 0.01);
 
   // Audit top 10 valued positions via Solana Mainnet RPC + Jupiter v1 in parallel, plus 90d OHLCV
   const topToAudit = valuedHoldings.slice(0, 10);
@@ -203,20 +192,20 @@ export async function runWalletSurgeryAudit(params: {
         let hasTransferHook = false;
         let isPaused = false;
         let defaultAccountStateFrozen = false;
-        let noExitLiquidity = false;
+        let unverifiedExit = false;
         let mintAuthorityActive = false;
         let freezeAuthorityActive = false;
         let transferFeeBps = 0;
-        let exitSlippagePct: number | null = stable ? 0 : null;
+        let exitSlippagePct: number | null = h.mint === USDC_MINT ? 0 : null;
         let tokenProgram = h.tokenProgram;
 
-        if (!stable) {
-          const isNativeSol = h.mint === SOL_MINT || h.tokenProgram === "native-sol";
+        if (h.mint !== USDC_MINT) {
+          const isNativeSol = h.mint === SOL_MINT;
           const quoteProbeUsd = Math.min(Math.max(Math.round(h.valueUsd), 100), 50_000);
           const inputDecimals =
             Number.isInteger(h.decimals) && h.decimals >= 0 && h.decimals <= 18
               ? h.decimals
-              : (KNOWN_MINT_DECIMALS[h.mint] ?? 6);
+              : KNOWN_MINT_DECIMALS[h.mint];
           const impliedPrice =
             h.priceUsd > 0
               ? h.priceUsd
@@ -232,8 +221,9 @@ export async function runWalletSurgeryAudit(params: {
               : impliedPrice > 0
                 ? quoteProbeUsd / impliedPrice
                 : 0;
-          const exitAmountRaw =
-            probeTokenQty > 0
+          const exitAmountRaw = h.valueUsd <= 50_000 && h.amountRaw !== undefined
+            ? positiveAtoms(h.amountRaw) ? h.amountRaw : "0"
+            : probeTokenQty > 0 && inputDecimals !== undefined
               ? uiAmountToRawString(probeTokenQty, inputDecimals)
               : "0";
 
@@ -248,8 +238,6 @@ export async function runWalletSurgeryAudit(params: {
                   amountRaw: exitAmountRaw,
                   inputDecimals,
                   outputDecimals: 6,
-                  poolReserveUsd: isNativeSol ? 15_000_000 : 1_000_000,
-                  feeBps: 25,
                 })
               : Promise.resolve(null),
           ]);
@@ -272,26 +260,19 @@ export async function runWalletSurgeryAudit(params: {
 
           if (jupRes.status === "fulfilled" && jupRes.value?.quote) {
             const q = jupRes.value.quote;
-            if (q.source === "jupiter-live" && q.outAmount !== "0") {
+            if (isLiveTicketQuote(q, { inputMint: h.mint, outputMint: USDC_MINT, amountRaw: exitAmountRaw, slippageBps: 50 }) &&
+                q.inputDecimals === inputDecimals && q.outputDecimals === 6 && q.priceImpactPct === q.jupiterPriceImpactPct &&
+                q.observedAt === Date.parse(jupRes.value.fetchedAt) && quoteIsCurrent(q.observedAt, Date.now())) {
               const imp = q.jupiterPriceImpactPct;
-              if (Number.isFinite(imp)) {
+              if (imp !== null && Number.isFinite(imp)) {
                 exitSlippagePct = r2(imp);
-              }
-            } else if (q.source === "amm-fallback") {
-              // Never falsely flag canonical major/bridged/regulated mints as "No Exit Liquidity"
-              // during transient Jupiter rate-limit / timeout blips.
-              const isCanonicalLiquid =
-                isNativeSol ||
-                MAJOR_ECOSYSTEM_MINTS.has(h.mint) ||
-                TRUSTED_BRIDGED_AND_LST_MINTS.has(h.mint) ||
-                REGULATED_STABLE_AND_RWA_MINTS.has(h.mint);
-              if (!isCanonicalLiquid) {
-                noExitLiquidity = true;
-                exitSlippagePct = 99.99;
               }
             }
           }
-          if (h.valueUsd > 50_000 && exitSlippagePct !== null && !noExitLiquidity) {
+          // An unavailable quote can be a rate limit or timeout. Keep the
+          // risk flag without manufacturing an exit price or liquidity diagnosis.
+          unverifiedExit = exitSlippagePct === null;
+          if (h.valueUsd > 50_000 && exitSlippagePct !== null) {
             flagsVi.push("Trượt giá đo ở ngưỡng $50K");
             flagsEn.push("Exit probe capped at $50K");
           }
@@ -328,9 +309,9 @@ export async function runWalletSurgeryAudit(params: {
           flagsVi.push(`Phí chuyển ${(transferFeeBps / 100).toFixed(2)}%`);
           flagsEn.push(`TransferFee ${(transferFeeBps / 100).toFixed(2)}%`);
         }
-        if (noExitLiquidity) {
-          flagsVi.push("Không có thanh khoản bán trên Jupiter");
-          flagsEn.push("No Jupiter exit liquidity");
+        if (unverifiedExit) {
+          flagsVi.push("Chưa xác minh được giá bán trên Jupiter");
+          flagsEn.push("Jupiter exit quote unavailable");
         } else if (exitSlippagePct !== null && exitSlippagePct >= 3) {
           flagsVi.push(`Trượt giá xả cao ${exitSlippagePct.toFixed(1)}%`);
           flagsEn.push(`High exit slippage ${exitSlippagePct.toFixed(1)}%`);
@@ -346,10 +327,19 @@ export async function runWalletSurgeryAudit(params: {
         const isRegulatedRwaOrCustody =
           REGULATED_STABLE_AND_RWA_MINTS.has(h.mint) ||
           REGULATED_CUSTODY_FREEZE_MINTS.has(h.mint);
+        const identity = detectTokenImpersonation(h.symbol, h.mint);
+        const sym = h.symbol.trim().toUpperCase();
+        const unverified = identity.isFakeCanonical || identity.isHomograph ||
+          (!stable && STABLE_SYMBOLS.has(sym)) || (!gold && GOLD_SYMBOLS.has(sym));
+        if (unverified) {
+          flagsVi.push("Mint không khớp với mã tài sản đã xác minh");
+          flagsEn.push("Unverified mint for this symbol");
+        }
         const isDanger =
-          isPaused ||
+          unverified || isPaused ||
           defaultAccountStateFrozen ||
-          noExitLiquidity ||
+          (unverifiedExit && h.mint !== SOL_MINT && !MAJOR_ECOSYSTEM_MINTS.has(h.mint) &&
+            !TRUSTED_BRIDGED_AND_LST_MINTS.has(h.mint) && !isRegulatedRwaOrCustody) ||
           (!isRegulatedRwaOrCustody &&
             (hasPermanentDelegate ||
               hasTransferHook ||
@@ -357,7 +347,7 @@ export async function runWalletSurgeryAudit(params: {
           (exitSlippagePct !== null && exitSlippagePct >= 5);
         const isWarn =
           !isDanger &&
-          (hasPermanentDelegate ||
+          (unverifiedExit || hasPermanentDelegate ||
             hasTransferHook ||
             mintAuthorityActive ||
             freezeAuthorityActive ||
@@ -398,23 +388,26 @@ export async function runWalletSurgeryAudit(params: {
     else riskyBeforeUsd += h.valueUsd;
   }
 
+  for (const p of ledger.assets) {
+    if (p.mint && STABLE_MINTS.has(p.mint)) stableBeforeUsd += p.valueUsd;
+    else if (p.mint && GOLD_MINTS.has(p.mint)) goldBeforeUsd += p.valueUsd;
+    else riskyBeforeUsd += p.valueUsd;
+  }
   riskyBeforeUsd = r2(riskyBeforeUsd);
   goldBeforeUsd = r2(goldBeforeUsd);
   stableBeforeUsd = r2(stableBeforeUsd);
 
-  const riskySharePct = r2((riskyBeforeUsd / totalValueUsd) * 100);
+  const riskySharePct = ledger.partial || ledger.spot + ledger.locked <= 0 ? null : r2((riskyBeforeUsd / weightDenom) * 100);
   const topRisk =
     auditedTop.find((h) => h.bucket === "risky") ?? auditedTop[0] ?? null;
   const redFlagCount = auditedTop.filter(
     (h) => h.riskLevel === "danger" || h.riskLevel === "warning",
   ).length;
-  const maxExitSlippagePct = auditedTop.reduce(
-    (acc, h) =>
-      h.exitSlippagePct !== null && h.exitSlippagePct > acc
-        ? h.exitSlippagePct
-        : acc,
-    0,
-  );
+  const measurements = auditedTop.filter(h => h.mint !== USDC_MINT).map(h => h.exitSlippagePct);
+  // Do not let partial coverage look like a bound across the portfolio.
+  const maxExitSlippagePct = !ledger.readOnly && valuedHoldings.length === auditedTop.length &&
+    measurements.length && measurements.every(x => x !== null)
+    ? r2(Math.max(...measurements)) : null;
 
   return {
     address: portfolio.address,
@@ -425,11 +418,13 @@ export async function runWalletSurgeryAudit(params: {
         : portfolio.address === "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"
           ? "Binance Vault"
           : portfolioOverride
-            ? "Ví Demo $1K"
+            ? "Demo"
             : `${portfolio.address.slice(0, 4)}…${portfolio.address.slice(-4)}`),
     source: portfolioOverride ? "demo-wallet" : "mainnet-rpc",
     rpcSource: portfolio.rpcSource,
+    ...(!portfolioOverride && portfolio.balanceSlot ? { balanceSlot: portfolio.balanceSlot } : {}),
     totalValueUsd,
+    ledger,
     riskyBeforeUsd,
     goldBeforeUsd,
     stableBeforeUsd,
@@ -440,9 +435,9 @@ export async function runWalletSurgeryAudit(params: {
       auditedTop.filter((h) => h.tokenProgram === "token-2022").length,
     ),
     redFlagCount,
-    topRiskSymbol: topRisk?.symbol ?? "SOL",
-    topRiskSharePct: topRisk?.weightPct ?? riskySharePct,
-    maxExitSlippagePct: r2(maxExitSlippagePct),
+    topRiskSymbol: topRisk?.symbol ?? "—",
+    topRiskSharePct: ledger.partial ? null : topRisk?.weightPct ?? riskySharePct,
+    maxExitSlippagePct,
     auditedHoldings: auditedTop,
     solCandles90d: ohlcvBundle.solCandles90d,
     goldCandles90d: ohlcvBundle.goldCandles90d,

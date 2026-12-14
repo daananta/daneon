@@ -198,3 +198,54 @@ describe("portfolio-analytics", () => {
     expect(depegSnap.rows[0].livePriceUsd).toBeCloseTo(0.92, 2);
   });
 });
+
+describe("Reconciliation by mint, position and obligation", () => {
+  const wallet: SolanaWalletPortfolio = {
+    address: "owner", solBalance: 0, solPriceUsd: 120, rpcSource: "rpc", fetchedAt: new Date().toISOString(),
+    tokenCount: 1, token2022Count: 0, totalValueUsd: 100,
+    holdings: [{ mint: PORTFOLIO_USDC_MINT, symbol: "USDC", name: "Cash", decimals: 6,
+      amount: 100, priceUsd: 1, valueUsd: 100, tokenProgram: "spl-token" }],
+    defiPositions: [
+      { id: "deposit", mint: PORTFOLIO_SOL_MINT, kind: "lending-deposit", amountUi: 1, symbol: "SOL",
+        label: "Supply", protocol: "kamino", protocolLabel: "Kamino", solscanUrl: "", valueUsd: 120 },
+      { id: "loan", mint: PORTFOLIO_USDC_MINT, kind: "lending-borrow", amountUi: 80, symbol: "USDC",
+        label: "Debt", protocol: "kamino", protocolLabel: "Kamino", solscanUrl: "", valueUsd: -80 },
+    ],
+  };
+  it("counts collateral once, subtracts debt, and does not make locked cash spendable", () => {
+    const snap = buildLivePortfolioAnalytics(wallet, {}, {});
+    expect(snap).toMatchObject({ totalEquityUsd: 140, grossAssetsUsd: 220, defiDebtUsd: 80,
+      partial: false, availableUsdcUsd: 100, stableUsd: 100 });
+    expect(snap.rows.find(r => r.positionId === "deposit")).toMatchObject({ isDefiPosition: true, canSellDemo: false });
+    const [deposit, loan] = wallet.defiPositions!;
+    const stable = buildLivePortfolioAnalytics({ ...wallet, defiPositions: [
+      { ...deposit, symbol: "USDC", mint: PORTFOLIO_USDC_MINT, amountUi: 120 }, loan,
+    ] }, {}, {});
+    expect(stable.stableUsd).toBe(220);
+    expect(stable.availableUsdcUsd).toBe(100);
+    const insolvent = buildLivePortfolioAnalytics({ ...wallet, defiPositions: [{ ...loan, valueUsd: -130 }] }, {}, {});
+    expect(insolvent.totalEquityUsd).toBe(-30);
+    expect(insolvent.riskLevel).toBe("high");
+  });
+  it("marks duplicates and missing valuations partial without inflating the priced subtotal", () => {
+    const [deposit, loan] = wallet.defiPositions!;
+    for (const bad of [
+      { ...wallet, holdings: [...wallet.holdings, ...wallet.holdings] },
+      { ...wallet, tokenCount: 11 },
+      { ...wallet, defiPositions: [deposit, deposit, loan, loan] },
+      { ...wallet, defiPositions: [deposit, loan, { ...loan, id: "bad", valueUsd: 100 }] },
+      { ...wallet, defiPositions: [deposit, loan, { ...deposit, id: "lp", valueUsd: 0 }] },
+    ]) {
+      expect(buildLivePortfolioAnalytics(bad, {}, {})).toMatchObject({
+        totalEquityUsd: 140, riskLevel: "unknown", riskySharePct: null, partial: true,
+      });
+    }
+  });
+  it("does not infer the risk group of an unknown mint from its symbol", () => {
+    const holding = { ...wallet.holdings[0], mint: "other" };
+    expect(classifyPortfolioAssetGroup("PAXG", holding.mint)).toBe("crypto");
+    expect(classifyPortfolioAssetGroup("kUSDC", "defi:kamino-supply:other")).toBe("crypto");
+    expect(buildLivePortfolioAnalytics({ ...wallet, holdings: [holding], defiPositions: [] }, {}, {}))
+      .toMatchObject({ stableUsd: 0, availableUsdcUsd: 0, riskLevel: "high" });
+  });
+});

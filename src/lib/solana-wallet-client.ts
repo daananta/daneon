@@ -1,5 +1,8 @@
 import { PublicKey } from "@solana/web3.js";
-import type { PaperWalletState } from "@/lib/paper-wallet";
+import { DEMO_KAMINO_DEBT_PREFIX, DEMO_LP_PREFIX, demoUnderlyingMint } from "./demo/positions";
+import { SOL_MINT, USDC_MINT } from "./solana-assets";
+import { uiAmountToRawString } from "./swap-utils";
+import { buildSafePoolPricesByMint, computePaperPortfolioStats, type PaperWalletState } from "@/lib/paper-wallet";
 import type { SolanaPool } from "@/lib/types";
 
 export interface SolanaWalletHolding {
@@ -8,6 +11,7 @@ export interface SolanaWalletHolding {
   name: string;
   logoUrl?: string | null;
   amount: number;
+  amountRaw?: string;
   decimals: number;
   priceUsd: number;
   valueUsd: number;
@@ -16,7 +20,7 @@ export interface SolanaWalletHolding {
 
 export interface SolanaWalletDefiPosition {
   id: string;
-  protocol: "kamino" | "orca" | "raydium" | "meteora" | "jito";
+  protocol: "kamino" | "orca" | "raydium" | "meteora" | "jito" | "demo";
   protocolLabel: string;
   kind: "lending-deposit" | "lending-borrow" | "clmm-lp" | "liquid-staking";
   label: string;
@@ -33,6 +37,9 @@ export interface SolanaWalletDefiPosition {
 export interface SolanaWalletPortfolio {
   address: string;
   solBalance: number;
+  balanceSlot?: number;
+  unpricedCount?: number;
+  defiIncomplete?: boolean;
   solPriceUsd: number;
   totalValueUsd: number;
   tokenCount: number;
@@ -216,16 +223,16 @@ export function buildWalletGenUiPrompt(
           .join(", ")
       : `${formatHoldingAmount(portfolio.solBalance)} SOL`;
 
-  const totalUsdText = `$${Math.round(portfolio.totalValueUsd).toLocaleString(
-    "en-US"
-  )}`;
+  const totalUsdText = portfolio.tokenCount > 0 && portfolio.unpricedCount === portfolio.tokenCount
+    ? (locale === "vi" ? "chưa xác định" : "unknown")
+    : `$${Math.round(portfolio.totalValueUsd).toLocaleString("en-US")}`;
 
   if (locale === "en") {
     const t22NoteEn =
       portfolio.token2022Count > 0
         ? ` (${portfolio.token2022Count} Token-2022 account${portfolio.token2022Count === 1 ? "" : "s"})`
         : "";
-    return `Analyze Solana wallet portfolio ${shortAddr} with total value ${totalUsdText}${t22NoteEn} holding: ${holdingsText}. Simulate SOL crash stress-tests (-50% to +80%), CLMM LP fee yield + USDC/PAXG Gold hedge allocation, scenario PnL matrix, and drawdown chart.`;
+    return `Analyze Solana wallet portfolio ${shortAddr} with ${portfolio.unpricedCount ? "priced subtotal" : "total value"} ${totalUsdText}${t22NoteEn} holding: ${holdingsText}. Simulate SOL crash stress-tests (-50% to +80%), CLMM LP fee yield + USDC/PAXG Gold hedge allocation, scenario PnL matrix, and drawdown chart.`;
   }
 
   const t22Note =
@@ -233,7 +240,7 @@ export function buildWalletGenUiPrompt(
       ? ` (có ${portfolio.token2022Count} tài khoản Token-2022)`
       : "";
 
-  return `Phân tích danh mục ví Solana ${shortAddr} tổng giá trị ${totalUsdText}${t22Note} gồm: ${holdingsText}. Mô phỏng Stress-Test sập giá SOL (-50% đến +80%), tính lợi nhuận rải LP + tỷ trọng phòng vệ USDC/Vàng PAXG, ma trận kịch bản lãi/lỗ (USD & VND) và biểu đồ drawdown.`;
+  return `Phân tích danh mục ví Solana ${shortAddr} ${portfolio.unpricedCount ? "phần đã có giá" : "tổng giá trị"} ${totalUsdText}${t22Note} gồm: ${holdingsText}. Mô phỏng Stress-Test sập giá SOL (-50% đến +80%), tính lợi nhuận rải LP + tỷ trọng phòng vệ USDC/Vàng PAXG, ma trận kịch bản lãi/lỗ (USD & VND) và biểu đồ drawdown.`;
 }
 
 export function buildWalletSurgeryPrompt(
@@ -254,93 +261,49 @@ export function buildDemoWalletPortfolioSnapshot(
   pools: SolanaPool[],
   livePricesByMint?: Record<string, number>,
 ): SolanaWalletPortfolio {
-  const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-  const SOL_MINT = "So11111111111111111111111111111111111111112";
-  const priceByMint = new Map<string, number>();
-  for (const p of pools) {
-    if (p.baseMint && p.priceUsd > 0 && !priceByMint.has(p.baseMint)) {
-      priceByMint.set(p.baseMint, p.priceUsd);
-    }
+  const prices = buildSafePoolPricesByMint(pools);
+  for (const [mint, price] of Object.entries(livePricesByMint ?? {})) {
+    if (Number.isFinite(price) && price > 0) prices[mint] = price;
   }
-  if (livePricesByMint) {
-    for (const [mint, price] of Object.entries(livePricesByMint)) {
-      if (mint && Number.isFinite(price) && price > 0) {
-        priceByMint.set(mint, price);
-      }
-    }
-  }
-
+  const stats = computePaperPortfolioStats(paperWallet, prices);
   const holdings: SolanaWalletHolding[] = [];
-  let solBalance = 0;
-  const solPriceUsd = priceByMint.get(SOL_MINT) ?? 0;
-
-  if (paperWallet.usdcBalance > 0.01) {
+  const defiPositions: SolanaWalletDefiPosition[] = [];
+  let unpricedCount = 0;
+  if (paperWallet.usdcBalance > 0) {
     holdings.push({
-      mint: USDC_MINT,
-      symbol: "USDC",
-      name: "USD Coin",
-      decimals: 6,
-      amount: Number(paperWallet.usdcBalance.toFixed(4)),
-      priceUsd: 1,
-      valueUsd: Number(paperWallet.usdcBalance.toFixed(2)),
-      tokenProgram: "spl-token",
+      mint: USDC_MINT, symbol: "USDC", name: "USD Coin", decimals: 6,
+      amount: paperWallet.usdcBalance, amountRaw: uiAmountToRawString(paperWallet.usdcBalance, 6),
+      priceUsd: 1, valueUsd: stats.usdcBalance, tokenProgram: "spl-token",
     });
   }
-
-  let defiAssetsUsd = 0;
-  let defiDebtUsd = 0;
-
-  for (const pos of Object.values(paperWallet.positions)) {
-    if (!pos || pos.amount <= 1e-8) continue;
-    const rawLivePrice =
-      priceByMint.get(pos.mint) ?? pos.lastPriceUsd ?? pos.avgEntryPriceUsd;
-    const livePrice = Number.isFinite(rawLivePrice) ? rawLivePrice : 0;
-
-    if (typeof pos.mint === "string" && pos.mint.startsWith("defi:")) {
-      if (pos.mint.startsWith("defi:kamino-debt:") || livePrice < 0) {
-        const absDebtUsd = Math.abs(pos.amount * livePrice);
-        if (absDebtUsd > 0.01) {
-          defiDebtUsd += absDebtUsd;
-        }
-      } else {
-        const assetUsd = pos.amount * livePrice;
-        if (assetUsd > 0.01) {
-          defiAssetsUsd += assetUsd;
-        }
-      }
+  for (const pos of stats.positions) {
+    const debt = pos.mint.startsWith(DEMO_KAMINO_DEBT_PREFIX);
+    const mint = debt ? USDC_MINT : demoUnderlyingMint(pos.mint);
+    if (mint !== USDC_MINT && !(prices[mint] > 0)) unpricedCount++;
+    if (pos.mint.startsWith("defi:")) {
+      const lp = pos.mint.startsWith(DEMO_LP_PREFIX);
+      const venue = pos.mint.split(":")[2];
+      const protocol = !lp ? "kamino" : venue === "raydium" || venue === "meteora" || venue === "orca" ? venue : "demo";
+      defiPositions.push({
+        id: pos.mint, mint, protocol, protocolLabel: protocol, label: pos.symbol,
+        kind: debt ? "lending-borrow" : lp ? "clmm-lp" : "lending-deposit",
+        symbol: pos.symbol, amountUi: pos.amount, valueUsd: pos.marketValueUsd, solscanUrl: "",
+      });
       continue;
     }
-
-    const valueUsd = Number((pos.amount * livePrice).toFixed(2));
-    if (valueUsd <= 0.01) continue;
-    if (pos.mint === SOL_MINT) solBalance = pos.amount;
     holdings.push({
-      mint: pos.mint,
-      symbol: pos.symbol,
-      name: pos.symbol,
-      decimals: pos.decimals || 6,
-      amount: Number(pos.amount.toFixed(6)),
-      priceUsd: livePrice,
-      valueUsd,
-      tokenProgram: pos.mint === SOL_MINT ? "native-sol" : "spl-token",
+      mint, symbol: pos.symbol, name: pos.symbol, decimals: pos.decimals, amount: pos.amount,
+      amountRaw: uiAmountToRawString(pos.amount, pos.decimals),
+      priceUsd: pos.livePriceUsd, valueUsd: pos.marketValueUsd,
+      tokenProgram: mint === SOL_MINT ? "native-sol" : "spl-token",
     });
   }
-
   holdings.sort((a, b) => b.valueUsd - a.valueUsd);
-  const holdingsUsd = holdings.reduce((acc, h) => acc + h.valueUsd, 0);
-  const totalValueUsd = Number(
-    Math.max(0, holdingsUsd + defiAssetsUsd - defiDebtUsd).toFixed(2),
-  );
-
   return {
     address: "DemoWallet1111111111111111111111111111111111",
-    rpcSource: "demo-paper-wallet",
-    fetchedAt: new Date().toISOString(),
-    solBalance,
-    solPriceUsd,
-    totalValueUsd,
-    tokenCount: holdings.length,
-    token2022Count: 0,
-    holdings,
+    rpcSource: "demo-paper-wallet", fetchedAt: new Date().toISOString(),
+    solBalance: paperWallet.positions[SOL_MINT]?.amount ?? 0, solPriceUsd: prices[SOL_MINT] ?? 0,
+    totalValueUsd: stats.totalEquityUsd, tokenCount: holdings.length, token2022Count: 0,
+    holdings, defiPositions, unpricedCount, defiIncomplete: paperWallet.readOnly,
   };
 }

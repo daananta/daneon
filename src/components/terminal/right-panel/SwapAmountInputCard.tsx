@@ -1,5 +1,7 @@
 "use client";
 
+import Decimal from "decimal.js";
+
 import type { CSSProperties } from "react";
 import { ArrowLeftRight } from "lucide-react";
 import { formatTokenPrice } from "@/lib/format";
@@ -14,6 +16,7 @@ import {
 const SLIDER_NOTCHES = [0, 25, 50, 75, 100] as const;
 
 export interface SwapAmountInputCardProps {
+  quoteSelector?: React.ReactNode;
   swapMode: TradingMode;
   isBuySide: boolean;
   activeQuoteAsset: "USDC" | "SOL";
@@ -48,6 +51,7 @@ function clampPct(value: number): number {
 }
 
 export function SwapAmountInputCard({
+  quoteSelector,
   swapMode,
   isBuySide,
   activeQuoteAsset,
@@ -90,14 +94,9 @@ export function SwapAmountInputCard({
         onChangeSellInput("");
         return;
       }
-      const targetQty =
-        pct >= 100
-          ? availableSellBalance
-          : Number(
-              ((availableSellBalance * pct) / 100).toFixed(
-                Math.min(6, resolvedBaseDecimals),
-              ),
-            );
+      const targetQty = pct >= 100 ? availableSellBalance :
+        new Decimal(availableSellBalance).times(pct).div(100)
+          .toDecimalPlaces(resolvedBaseDecimals, Decimal.ROUND_DOWN).toNumber();
       if (
         pct >= 100 ||
         sellInputUnit === "token" ||
@@ -107,7 +106,7 @@ export function SwapAmountInputCard({
         onChangeSellInput(
           formatEditableQuantity(
             targetQty,
-            Math.min(8, resolvedBaseDecimals),
+            resolvedBaseDecimals,
           ),
         );
       } else {
@@ -295,14 +294,14 @@ export function SwapAmountInputCard({
   }
 
   // BUY side: resolve exact max available quote balance (fallback reference scale when wallet disconnected)
-  const buyDecimals = activeQuoteAsset === "SOL" ? 4 : 2;
+  const buyDecimals = activeQuoteAsset === "SOL" ? 4 : 6;
   const maxBuyFromBalance =
     swapMode === "demo" && activeQuoteAsset === "USDC"
-      ? Math.max(0, Math.floor(demoUsdcBalance * 100) / 100)
+      ? Math.max(0, demoUsdcBalance)
       : swapMode === "real" && realQuoteBalance !== null
         ? activeQuoteAsset === "SOL"
           ? Math.max(0, Number((realQuoteBalance - 0.01).toFixed(4)))
-          : Math.max(0, Math.floor(realQuoteBalance * 100) / 100)
+          : Math.max(0, realQuoteBalance)
         : null;
   const effectiveBuyMax =
     maxBuyFromBalance !== null
@@ -322,12 +321,8 @@ export function SwapAmountInputCard({
       onChangeBuyInput("");
       return;
     }
-    const rawVal =
-      pct >= 100 ? effectiveBuyMax : (effectiveBuyMax * pct) / 100;
-    const rounded =
-      buyDecimals === 2
-        ? Math.floor(rawVal * 100) / 100
-        : Math.floor(rawVal * 10_000) / 10_000;
+    const rounded = new Decimal(effectiveBuyMax).times(pct).div(100)
+      .toDecimalPlaces(buyDecimals, Decimal.ROUND_DOWN).toNumber();
     onChangeBuyInput(formatEditableQuantity(rounded, buyDecimals));
   };
 
@@ -339,7 +334,7 @@ export function SwapAmountInputCard({
     >
       <div className="flex items-center justify-between gap-2 text-[11px]">
         <span className="font-mono font-medium text-zinc-400">
-          {t(`TRẢ (${quoteSymbol})`, `PAY (${quoteSymbol})`)}
+          {t("Chi trả", "Pay")}
         </span>
         {swapMode === "demo" && activeQuoteAsset === "USDC" ? (
           <button
@@ -350,7 +345,6 @@ export function SwapAmountInputCard({
           >
             {t("Số dư:", "Bal:")}{" "}
             <span className="font-medium text-zinc-200">
-              $
               {demoUsdcBalance.toLocaleString("en-US", {
                 maximumFractionDigits: 2,
               })}{" "}
@@ -366,9 +360,8 @@ export function SwapAmountInputCard({
           >
             {t("Số dư:", "Bal:")}{" "}
             <span className="font-medium text-zinc-200">
-              {activeQuoteAsset === "USDC" ? "$" : ""}
               {realQuoteBalance.toLocaleString("en-US", {
-                maximumFractionDigits: activeQuoteAsset === "SOL" ? 4 : 2,
+                maximumFractionDigits: activeQuoteAsset === "SOL" ? 9 : 6,
               })}{" "}
               {quoteSymbol}
             </span>
@@ -385,14 +378,6 @@ export function SwapAmountInputCard({
               : "border-border hover:border-zinc-600 focus-within:border-border-focus focus-within:ring-1 focus-within:ring-accent-solid/30"
         }`}
       >
-        {activeQuoteAsset === "USDC" && (
-          <span
-            className="select-none font-mono text-sm font-semibold text-zinc-400"
-            aria-hidden="true"
-          >
-            $
-          </span>
-        )}
         <input
           type="text"
           inputMode="decimal"
@@ -415,9 +400,11 @@ export function SwapAmountInputCard({
           placeholder="0.00"
           className="nodrag nopan min-w-0 flex-1 bg-transparent font-mono text-[15px] font-semibold tabular-nums text-white placeholder:text-zinc-600 outline-none focus:outline-none focus-visible:outline-none"
         />
-        <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-300">
-          {quoteSymbol}
-        </span>
+        {quoteSelector ?? (
+          <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-300">
+            {quoteSymbol}
+          </span>
+        )}
       </div>
 
       {activeQuoteAsset === "SOL" && parsedBuyAmount > 0 && solPriceUsd > 0 && (

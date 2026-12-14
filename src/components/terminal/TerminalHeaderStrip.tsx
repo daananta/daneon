@@ -1,5 +1,7 @@
 "use client";
 
+import { feePercent } from "@/lib/market-risk/pool-fees";
+
 import { useState } from "react";
 import { MessageSquare, Minimize2, Star } from "lucide-react";
 import { UiTooltip } from "@/components/ui/Tooltip";
@@ -22,6 +24,7 @@ export interface TerminalHeaderStripProps {
   inCanvas?: boolean;
   shrinkHint?: string;
   livePriceUsd?: number | null;
+  livePriceSource?: string;
   liveTickDirection?: "up" | "down" | "flat";
   updatedAt?: number | null;
   isStale?: boolean;
@@ -53,7 +56,10 @@ export function TerminalHeaderStrip({
   onClose,
   inCanvas = false,
   livePriceUsd,
+  livePriceSource,
   liveTickDirection,
+  updatedAt,
+  isStale,
   compact = false,
 }: TerminalHeaderStripProps) {
   const { t } = useLanguage();
@@ -69,8 +75,8 @@ export function TerminalHeaderStrip({
     pool?.baseSymbol ??
     t("Đang tải thị trường...", "Loading market...");
   const dexName = poolDetail?.dexName ?? pool?.dexName ?? "Solana DEX";
-  const feeTierBps = poolDetail?.feeTierBps ?? pool?.feeTierBps ?? 25;
-  const feePctLabel = `${(feeTierBps / 100).toFixed(2)}%`;
+  const feeTierBps = poolDetail?.feeTierBps ?? pool?.feeTierBps ?? null;
+  const feePctLabel = feePercent(feeTierBps);
 
   const imageUrl =
     poolDetail?.baseToken.imageUrl ??
@@ -86,8 +92,8 @@ export function TerminalHeaderStrip({
   const priceUsd = hasLiveTick
     ? livePriceUsd
     : (poolDetail?.priceUsd ?? pool?.priceUsd ?? 0);
-  const change24h = poolDetail?.priceChangePct.h24 ?? pool?.priceChange24h ?? 0;
-  const volume24h = poolDetail?.volumeUsd.h24 ?? pool?.volume24hUsd ?? 0;
+  const change24h = poolDetail ? poolDetail.priceChangePct.h24 : pool?.priceChange24h ?? null;
+  const volume24h = poolDetail ? poolDetail.volumeUsd.h24 : pool?.volume24hUsd ?? null;
   const reserveUsd = poolDetail?.reserveUsd ?? pool?.reserveUsd ?? 0;
   const marketCapUsd =
     coinOverview?.marketCapUsd ?? poolDetail?.marketCapUsd ?? null;
@@ -96,7 +102,7 @@ export function TerminalHeaderStrip({
   const low24h = coinOverview?.low24hUsd ?? null;
   const rank = coinOverview?.marketCapRank ?? null;
 
-  const isPositive = change24h >= 0;
+  const isPositive = change24h == null ? null : change24h >= 0;
 
   return (
     <div
@@ -137,7 +143,7 @@ export function TerminalHeaderStrip({
           </h1>
 
           {rank !== null && rank > 0 && (
-            <span className="rounded-[var(--radius-control)] bg-surface-2 px-1 py-0.5 font-mono text-[10px] font-medium leading-none tabular-nums text-zinc-400">
+            <span className="hidden rounded-[var(--radius-control)] bg-surface-2 px-1 py-0.5 font-mono text-[10px] font-medium leading-none tabular-nums text-zinc-400 sm:inline">
               #{rank}
             </span>
           )}
@@ -179,7 +185,12 @@ export function TerminalHeaderStrip({
         <div className="ml-0.5 flex items-center gap-1.5 border-l border-border pl-2.5">
           {priceUsd > 0 ? (
             <>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5" title={livePriceSource}>
+                {hasLiveTick && livePriceSource && (
+                  <span className="text-[10px] text-zinc-400">
+                    {livePriceSource.startsWith("Jupiter") ? "Jupiter" : livePriceSource}
+                  </span>
+                )}
                 {hasLiveTick && (
                   <span
                     aria-hidden="true"
@@ -204,7 +215,7 @@ export function TerminalHeaderStrip({
               </div>
               <span
                 className={`rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tabular-nums ${
-                  isPositive ? "bg-up/12 text-up" : "bg-down/12 text-down"
+                  isPositive == null ? "text-zinc-400" : isPositive ? "bg-up/12 text-up" : "bg-down/12 text-down"
                 }`}
               >
                 {formatSignedPct(change24h)}
@@ -218,6 +229,12 @@ export function TerminalHeaderStrip({
 
       {/* Right KPI Strip + Provenance Popover + Controls */}
       <div className="flex shrink-0 items-center gap-x-3 gap-y-1">
+        {isStale && poolDetail && (
+          <span role="status" className="text-[11px] text-amber-300">
+            {t("Dữ liệu pool đã lưu", "Cached pool data")}
+            {updatedAt ? ` · ${new Date(updatedAt).toLocaleTimeString([], { hour12: false })}` : ""}
+          </span>
+        )}
         {!compact && (
           <div className="hidden @[640px]:flex items-center gap-3 leading-tight tabular-nums">
             <div className="hidden @[860px]:block">
@@ -241,7 +258,7 @@ export function TerminalHeaderStrip({
                 {t("KL 24h", "24h Vol")}
               </div>
               <div className="font-mono text-[11px] font-medium text-zinc-200">
-                {volume24h > 0 ? formatUsdCompact(volume24h) : "—"}
+                {formatUsdCompact(volume24h)}
               </div>
             </div>
             <div>

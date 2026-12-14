@@ -246,7 +246,7 @@ function CompareMiniChartCard({
               </span>
               <span
                 className={`font-semibold ${
-                  pool.priceChange24h >= 0 ? "text-up" : "text-down"
+                  pool.priceChange24h == null ? "text-zinc-400" : pool.priceChange24h >= 0 ? "text-up" : "text-down"
                 }`}
               >
                 {formatSignedPct(pool.priceChange24h)}
@@ -452,9 +452,12 @@ export function ComparePanel({
         bestTop10: null as string | null,
       };
     }
-    const maxBy = (fn: (i: MultiCompareItem) => number) =>
-      rawItems.reduce((best, cur) => (fn(cur) > fn(best) ? cur : best)).pool
-        .address;
+    const maxBy = (fn: (i: MultiCompareItem) => number | null) => {
+      const valid = rawItems.filter((i) => fn(i) != null);
+      return valid.length
+        ? valid.reduce((best, cur) => fn(cur)! > fn(best)! ? cur : best).pool.address
+        : null;
+    };
     const validTop10 = rawItems.filter((i) => i.top10HolderPct !== null);
     const minTop10 =
       validTop10.length > 0
@@ -798,7 +801,7 @@ export function ComparePanel({
                       </td>
                       <td
                         className={`px-3 py-1.5 text-right font-semibold ${
-                          item.pool.priceChange24h >= 0
+                          item.pool.priceChange24h == null ? "text-zinc-400" : item.pool.priceChange24h >= 0
                             ? "text-up"
                             : "text-down"
                         } ${leaders.bestChange === addr ? "bg-surface-2/70" : ""}`}
@@ -830,7 +833,7 @@ export function ComparePanel({
                             : "text-zinc-300"
                         }`}
                       >
-                        {item.volToTvl.toFixed(2)}x
+                        {item.volToTvl == null ? "—" : `${item.volToTvl.toFixed(2)}x`}
                       </td>
                       <td className="px-3 py-1.5 text-right">
                         <span

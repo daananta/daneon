@@ -9,18 +9,19 @@ function cleanZero(value: number): number {
 }
 
 function round2(value: number): number {
-  if (!Number.isFinite(value)) return 0;
+  if (!Number.isFinite(value)) throw new RangeError("Unrepresentable estimate");
   return cleanZero(Number(value.toFixed(2)));
 }
 
 function round4(value: number): number {
-  if (!Number.isFinite(value)) return 0;
+  if (!Number.isFinite(value)) throw new RangeError("Unrepresentable estimate");
   return cleanZero(Number(value.toFixed(4)));
 }
 
 function roundPrice(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) return 0;
-  return cleanZero(Number(value.toPrecision(6)));
+  const price = Number(value.toPrecision(6));
+  if (!Number.isFinite(price) || price <= 0) throw new RangeError("Unrepresentable price");
+  return price;
 }
 
 /**
@@ -152,7 +153,8 @@ export interface PortfolioBacktestPoint {
 
 export interface CorrelationMatrixResult {
   labels: string[];
-  matrix: number[][];
+  /** Constant price or return series have no defined Pearson coefficient. */
+  matrix: (number | null)[][];
 }
 
 export interface ProPortfolioAnalyticsParams {
@@ -173,8 +175,11 @@ export interface ProPortfolioAnalyticsResult {
   benchmarkReturnPct: number;
   alphaPct: number;
   annualizedVolatilityPct: number;
-  sharpeRatio: number;
-  sortinoRatio: number;
+  sharpeRatio: number | null;
+  sortinoRatio: number | null;
+  sharpeUnavailable: "zero-variance" | "near-zero-variance" | null;
+  sortinoUnavailable: "no-downside" | null;
+  returnCount: number;
   maxDrawdownPct: number;
   var95Pct: number;
   var95Usd: number;
@@ -185,9 +190,9 @@ export interface ProPortfolioAnalyticsResult {
   correlation: CorrelationMatrixResult;
 }
 
-function pearsonCorrelation(xs: number[], ys: number[]): number {
+function pearsonCorrelation(xs: number[], ys: number[]): number | null {
   const n = Math.min(xs.length, ys.length);
-  if (n < 2) return 0;
+  if (n < 2) return null;
 
   let sumX = 0;
   let sumY = 0;
@@ -209,8 +214,8 @@ function pearsonCorrelation(xs: number[], ys: number[]): number {
     varY += dy * dy;
   }
 
-  const denom = Math.sqrt(varX * varY);
-  if (!Number.isFinite(denom) || denom <= 1e-14) return 0;
+  const denom = Math.sqrt(varX) * Math.sqrt(varY);
+  if (!Number.isFinite(denom) || Math.sqrt(varX) <= Number.EPSILON * 8 || Math.sqrt(varY) <= Number.EPSILON * 8) return null;
   return clamp(cov / denom, -1, 1);
 }
 
@@ -220,113 +225,36 @@ function pearsonCorrelation(xs: number[], ys: number[]): number {
  * - Annualized Volatility, Sharpe Ratio, Sortino Ratio (365-day crypto convention)
  * - Max Drawdown & Alpha
  * - Historical VaR (95%, 99%) and Conditional VaR / Expected Shortfall (95%)
- * - Exact NxN Pearson Correlation Matrix bounded in [-1, 1] with 1.0 diagonal
+ * - Exact NxN Pearson Correlation Matrix bounded in [-1, 1] with nulls for undefined entries
  */
 export function computeProPortfolioAnalytics(
   params: ProPortfolioAnalyticsParams
 ): ProPortfolioAnalyticsResult {
   const { alignedCloses, weights, dates, capitalUsd } = params;
-  const safeCapital = Number.isFinite(capitalUsd) && capitalUsd > 0 ? capitalUsd : 0;
   const labels = Object.keys(alignedCloses);
-
-  if (labels.length === 0) {
-    return {
-      primaryAsset: params.primaryAsset || "",
-      weights: {},
-      weightsPct: {},
-      capitalUsd: safeCapital,
-      sampleDays: 0,
-      basketReturnPct: 0,
-      benchmarkReturnPct: 0,
-      alphaPct: 0,
-      annualizedVolatilityPct: 0,
-      sharpeRatio: 0,
-      sortinoRatio: 0,
-      maxDrawdownPct: 0,
-      var95Pct: 0,
-      var95Usd: 0,
-      var99Pct: 0,
-      cvar95Pct: 0,
-      cvar95Usd: 0,
-      backtestSeries: [],
-      correlation: { labels: [], matrix: [] },
-    };
+  const alignedLen = dates.length;
+  const safeCapital = capitalUsd;
+  if (!Number.isFinite(capitalUsd) || capitalUsd <= 0 || !labels.length || alignedLen < 3 ||
+      dates.some((date, i) => !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+        new Date(date).toISOString().slice(0, 10) !== date ||
+        (i > 0 && Date.parse(date) - Date.parse(dates[i - 1]) !== 86_400_000)) ||
+      labels.some(sym => alignedCloses[sym].length !== alignedLen ||
+        alignedCloses[sym].some(c => !Number.isFinite(c) || c <= 0)) ||
+      (params.primaryAsset && !labels.includes(params.primaryAsset))) {
+    throw new RangeError("Expected positive capital and at least three aligned, consecutive daily closes");
   }
-
-  // Determine aligned length across all series and dates
-  let alignedLen = dates.length;
-  for (const sym of labels) {
-    alignedLen = Math.min(alignedLen, (alignedCloses[sym] || []).length);
+  const entries = Object.entries(weights);
+  const total = entries.reduce((a, [, value]) => a + value, 0);
+  if (total <= 0 || !Number.isFinite(total) ||
+      entries.some(([sym, value]) => !Number.isFinite(value) || value < 0 || (value > 0 && !labels.includes(sym)))) {
+    throw new RangeError("Invalid weights or missing history for a weighted asset");
   }
-
-  // Normalize non-negative portfolio weights (accepts either 0..1 decimals or 0..100 percentages)
-  const rawWeights: Record<string, number> = {};
-  let totalRawWeight = 0;
-  for (const sym of labels) {
-    const w = weights[sym];
-    const validW = typeof w === "number" && Number.isFinite(w) && w > 0 ? w : 0;
-    rawWeights[sym] = validW;
-    totalRawWeight += validW;
-  }
-
-  const primaryAsset =
-    (params.primaryAsset && alignedCloses[params.primaryAsset] ? params.primaryAsset : null) ||
-    labels.find((sym) => rawWeights[sym] > 0) ||
-    labels[0];
-
+  const primaryAsset = params.primaryAsset || labels.find(sym => weights[sym] > 0)!;
   const normalizedWeights: Record<string, number> = {};
   const weightsPct: Record<string, number> = {};
-  if (totalRawWeight > 0) {
-    for (const sym of labels) {
-      normalizedWeights[sym] = rawWeights[sym] / totalRawWeight;
-      weightsPct[sym] = round2(normalizedWeights[sym] * 100);
-    }
-  } else {
-    for (const sym of labels) {
-      normalizedWeights[sym] = sym === primaryAsset ? 1 : 0;
-      weightsPct[sym] = sym === primaryAsset ? 100 : 0;
-    }
-  }
-
-  // Build identity correlation matrix default for insufficient history
-  const identityMatrix = labels.map((_, i) =>
-    labels.map((__, j) => (i === j ? 1 : 0))
-  );
-
-  if (alignedLen < 2) {
-    const singlePoint: PortfolioBacktestPoint[] =
-      alignedLen === 1
-        ? [
-            {
-              date: dates[0],
-              dateLabel: formatUtcDateLabel(dates[0]),
-              basketIndex: 100,
-              benchmarkIndex: 100,
-              drawdownPct: 0,
-            },
-          ]
-        : [];
-    return {
-      primaryAsset,
-      weights: normalizedWeights,
-      weightsPct,
-      capitalUsd: safeCapital,
-      sampleDays: alignedLen,
-      basketReturnPct: 0,
-      benchmarkReturnPct: 0,
-      alphaPct: 0,
-      annualizedVolatilityPct: 0,
-      sharpeRatio: 0,
-      sortinoRatio: 0,
-      maxDrawdownPct: 0,
-      var95Pct: 0,
-      var95Usd: 0,
-      var99Pct: 0,
-      cvar95Pct: 0,
-      cvar95Usd: 0,
-      backtestSeries: singlePoint,
-      correlation: { labels, matrix: identityMatrix },
-    };
+  for (const sym of labels) {
+    normalizedWeights[sym] = (weights[sym] ?? 0) / total;
+    weightsPct[sym] = round2(normalizedWeights[sym] * 100);
   }
 
   // Compute exact daily simple returns for each asset
@@ -337,7 +265,8 @@ export function computeProPortfolioAnalytics(
     for (let t = 1; t < alignedLen; t++) {
       const prev = closes[t - 1];
       const curr = closes[t];
-      rets[t - 1] = prev > 0 && curr > 0 ? (curr - prev) / prev : 0;
+      rets[t - 1] = (curr - prev) / prev;
+      if (!Number.isFinite(rets[t - 1]) || rets[t - 1] <= -1) throw new RangeError("Unrepresentable return");
     }
     assetReturns[sym] = rets;
   }
@@ -370,9 +299,9 @@ export function computeProPortfolioAnalytics(
     }
     portfolioReturns[t - 1] = rp;
 
-    basketValue = Math.max(basketValue * (1 + rp), 0);
-    const rb = assetReturns[primaryAsset][t - 1];
-    benchmarkValue = Math.max(benchmarkValue * (1 + rb), 0);
+    basketValue *= 1 + rp;
+    benchmarkValue = (alignedCloses[primaryAsset][t] / alignedCloses[primaryAsset][0]) * 100;
+    if (!(basketValue > 0) || !(benchmarkValue > 0)) throw new RangeError("Unrepresentable index");
 
     if (basketValue > peakBasket) {
       peakBasket = basketValue;
@@ -393,7 +322,7 @@ export function computeProPortfolioAnalytics(
 
   const basketReturnPct = round2(basketValue - 100);
   const benchmarkReturnPct = round2(benchmarkValue - 100);
-  const alphaPct = round2(basketReturnPct - benchmarkReturnPct);
+  const alphaPct = round2(basketValue - benchmarkValue);
 
   // Annualized volatility, Sharpe, and Sortino (365d crypto convention, MAR = 0)
   const meanDaily =
@@ -417,16 +346,12 @@ export function computeProPortfolioAnalytics(
   const sqrt365 = Math.sqrt(365);
   const annualizedVolatilityPct = round2(dailyStd * sqrt365 * 100);
 
-  const sharpeRatio =
-    dailyStd > 1e-12 ? round2(clamp((meanDaily / dailyStd) * sqrt365, -20, 20)) : 0;
-
-  let sortinoRatio = 0;
-  if (downsideDev > 1e-12) {
-    sortinoRatio = round2(clamp((meanDaily / downsideDev) * sqrt365, -25, 25));
-  } else if (meanDaily > 1e-12) {
-    // No negative return days in window; bound finitely for clean JSON serialization
-    sortinoRatio = round2(clamp(Math.max(sharpeRatio * 1.5, 10), 0, 25));
-  }
+  // Distinguish a missing denominator from a measured zero return. Do not clip ratios to a score.
+  const sharpeUnavailable = dailyStd === 0 ? "zero-variance"
+    : dailyStd <= Number.EPSILON * 8 ? "near-zero-variance" : null;
+  const sortinoUnavailable = downsideDev === 0 ? "no-downside" : null;
+  const sharpeRatio = sharpeUnavailable ? null : round2((meanDaily / dailyStd) * sqrt365);
+  const sortinoRatio = sortinoUnavailable ? null : round2((meanDaily / downsideDev) * sqrt365);
 
   // Historical Value-at-Risk (95%, 99%) and Conditional VaR / Expected Shortfall (95%)
   const sortedReturns = [...portfolioReturns].sort((a, b) => a - b);
@@ -446,13 +371,11 @@ export function computeProPortfolioAnalytics(
 
   // Exact symmetric NxN Pearson Correlation Matrix
   const m = labels.length;
-  const matrix: number[][] = Array.from({ length: m }, () => new Array(m).fill(0));
+  const matrix: CorrelationMatrixResult["matrix"] = Array.from({ length: m }, () => new Array(m).fill(null));
   for (let i = 0; i < m; i++) {
-    matrix[i][i] = 1;
-    for (let j = i + 1; j < m; j++) {
-      const corr = round4(
-        pearsonCorrelation(assetReturns[labels[i]], assetReturns[labels[j]])
-      );
+    for (let j = i; j < m; j++) {
+      const raw = pearsonCorrelation(assetReturns[labels[i]], assetReturns[labels[j]]);
+      const corr = raw == null ? null : round4(raw);
       matrix[i][j] = corr;
       matrix[j][i] = corr;
     }
@@ -470,6 +393,9 @@ export function computeProPortfolioAnalytics(
     annualizedVolatilityPct,
     sharpeRatio,
     sortinoRatio,
+    sharpeUnavailable,
+    sortinoUnavailable,
+    returnCount: numReturns,
     maxDrawdownPct: round2(maxDrawdown),
     var95Pct,
     var95Usd,
@@ -510,12 +436,10 @@ export interface ClmmPositionValuation {
 export function computeClmmPositionValue(
   params: ClmmPositionParams
 ): ClmmPositionValuation {
-  const { spotPrice, minPrice, maxPrice, capitalUsd, targetPrice } = params;
-  const p0 = Math.max(spotPrice, 1e-12);
-  const pa = Math.max(minPrice, 1e-12);
-  const pb = Math.max(maxPrice, pa * (1 + 1e-6));
-  const p = Math.max(targetPrice, 1e-12);
-  const cap = Math.max(capitalUsd, 0);
+  const { spotPrice: p0, minPrice: pa, maxPrice: pb, targetPrice: p, capitalUsd: cap } = params;
+  if (![p0, pa, pb, p, cap].every(n => Number.isFinite(n) && n > 0) || pa >= pb) {
+    throw new RangeError("Invalid V3 price, capital or interval");
+  }
 
   const sqrtP0 = Math.sqrt(p0);
   const sqrtPa = Math.sqrt(pa);
@@ -539,7 +463,8 @@ export function computeClmmPositionValue(
     unitValAtEntry = unitX0 * p0 + unitY0;
   }
 
-  const L = unitValAtEntry > 1e-15 ? cap / unitValAtEntry : 0;
+  const L = cap / unitValAtEntry;
+  if (!(L > 0) || !Number.isFinite(L)) throw new RangeError("Unrepresentable V3 liquidity");
   const initialBaseAmount = L * unitX0;
   const initialQuoteAmount = L * unitY0;
 
@@ -560,7 +485,10 @@ export function computeClmmPositionValue(
 
   const lpValueUsd = baseAmount * p + quoteAmount;
   const hodlValueUsd = initialBaseAmount * p + initialQuoteAmount;
-  const rawIlPct = hodlValueUsd > 0 ? ((lpValueUsd - hodlValueUsd) / hodlValueUsd) * 100 : 0;
+  if (!(lpValueUsd > 0) || !(hodlValueUsd > 0) || !Number.isFinite(lpValueUsd) || !Number.isFinite(hodlValueUsd)) {
+    throw new RangeError("Unrepresentable V3 valuation");
+  }
+  const rawIlPct = ((lpValueUsd - hodlValueUsd) / hodlValueUsd) * 100;
   const ilPct = Math.abs(rawIlPct) < 1e-12 ? 0 : Math.min(0, rawIlPct);
 
   return {
@@ -605,6 +533,8 @@ export interface MonteCarloResult {
   minPrice: number;
   maxPrice: number;
   empiricalDailyVolPct: number;
+  /** Number of day/path samples hitting a numerical limit, including capped log steps. */
+  clippedSteps: number;
   fanChart: MonteCarloFanPoint[];
   probStayInRangePct: number;
   probTouchLowerPct: number;
@@ -642,62 +572,30 @@ export function runMonteCarloSimulation(
   const paths = Math.max(50, Math.min(10_000, Math.round(params.paths ?? 1000)));
   const seed = params.seed ?? 42;
 
-  const validCandles = [...(candles || [])]
-    .filter((c) => Number.isFinite(c.close) && c.close > 0)
-    .sort((a, b) => a.timestamp - b.timestamp);
-
-  // Detect sub-daily candles (e.g. 4h fallback for newly launched long-tail pools)
-  // so Monte Carlo daily volatility & block-bootstrap NEVER understate 30d vol by sqrt(barsPerDay).
-  const rawDeltasSec: number[] = [];
-  for (let i = 1; i < validCandles.length; i++) {
-    const tPrev =
-      validCandles[i - 1].timestamp > 1e12
-        ? validCandles[i - 1].timestamp / 1000
-        : validCandles[i - 1].timestamp;
-    const tCurr =
-      validCandles[i].timestamp > 1e12
-        ? validCandles[i].timestamp / 1000
-        : validCandles[i].timestamp;
-    const dt = tCurr - tPrev;
-    if (Number.isFinite(dt) && dt > 0) {
-      rawDeltasSec.push(dt);
-    }
+  if (!Number.isFinite(paths) || !Number.isFinite(horizonDays) || !Number.isSafeInteger(seed) ||
+      !Number.isFinite(rawSpot) || rawSpot <= 0 || !Number.isFinite(rawCapital) || rawCapital <= 0 ||
+      !Number.isFinite(feeAprPct) || feeAprPct < 0 || !Number.isFinite(rangeMinPct) ||
+      !Number.isFinite(rangeMaxPct) || rangeMinPct <= -100 || rangeMinPct >= rangeMaxPct) {
+    throw new RangeError("Missing spot, capital or fee, or invalid interval");
   }
-  rawDeltasSec.sort((a, b) => a - b);
-  const medianDeltaSec =
-    rawDeltasSec.length > 0 ? rawDeltasSec[Math.floor(rawDeltasSec.length / 2)] : 86_400;
-  const isSubDailySeries = medianDeltaSec >= 60 && medianDeltaSec < 18 * 3_600;
-
-  let dailyCandles = validCandles;
-  let barsPerDayScale = 1;
-  if (isSubDailySeries) {
-    const byUtcDay = new Map<string, OhlcvCandle>();
-    for (const c of validCandles) {
-      const key = toUtcDayKey(c.timestamp);
-      if (!key) continue;
-      const prev = byUtcDay.get(key);
-      if (!prev || c.timestamp >= prev.timestamp) {
-        byUtcDay.set(key, c);
-      }
-    }
-    const collapsed = Array.from(byUtcDay.values()).sort(
-      (a, b) => a.timestamp - b.timestamp
-    );
-    if (collapsed.length >= 3) {
-      dailyCandles = collapsed;
-    } else {
-      barsPerDayScale = clamp(86_400 / medianDeltaSec, 1, 24);
-    }
+  const validCandles = [...candles].sort((a, b) => a.timestamp - b.timestamp);
+  const seconds = (c: OhlcvCandle) => c.timestamp > 1e12 ? c.timestamp / 1000 : c.timestamp;
+  if (validCandles.length < 3 || validCandles.some(c => !Number.isFinite(c.close) || c.close <= 0 ||
+      !Number.isFinite(c.timestamp))) throw new RangeError("Insufficient history");
+  const step = seconds(validCandles[1]) - seconds(validCandles[0]);
+  if (![86_400, 14_400].includes(step) ||
+      validCandles.some((c, i) => i > 0 && seconds(c) - seconds(validCandles[i - 1]) !== step)) {
+    throw new RangeError("Irregular cadence");
   }
-
-  const spotPrice =
-    Number.isFinite(rawSpot) && rawSpot > 0
-      ? rawSpot
-      : validCandles[validCandles.length - 1]?.close || 1;
-  const capitalUsd = Number.isFinite(rawCapital) && rawCapital > 0 ? rawCapital : 0;
-
-  const minPrice = Math.max(spotPrice * (1 + rangeMinPct / 100), spotPrice * 0.001);
-  const maxPrice = Math.max(spotPrice * (1 + rangeMaxPct / 100), minPrice * 1.001);
+  // Downsample 4h closes from the latest close backwards, never using a partial day as a whole day.
+  const stride = 86_400 / step;
+  const daily = validCandles.filter((_, i) => (validCandles.length - 1 - i) % stride === 0);
+  const dailyCandles = daily.length >= 3 ? daily : validCandles;
+  const barsPerDayScale = daily.length >= 3 ? 1 : stride;
+  const spotPrice = rawSpot;
+  const capitalUsd = rawCapital;
+  const minPrice = spotPrice * (1 + rangeMinPct / 100);
+  const maxPrice = spotPrice * (1 + rangeMaxPct / 100);
 
   // Extract empirical daily log returns
   const logReturns: number[] = [];
@@ -710,16 +608,11 @@ export function runMonteCarloSimulation(
   }
 
   // Empirical daily volatility
-  let meanLogRet = 0;
-  let sigmaLogRet = 0.04; // sensible fallback daily vol (~4%) when <2 returns exist
-  if (logReturns.length >= 2) {
-    meanLogRet = (logReturns.reduce((s, r) => s + r, 0) / logReturns.length) * barsPerDayScale;
-    const rawMean = logReturns.reduce((s, r) => s + r, 0) / logReturns.length;
-    const sumSq = logReturns.reduce((s, r) => s + (r - rawMean) ** 2, 0);
-    sigmaLogRet =
-      Math.sqrt(Math.max(sumSq / (logReturns.length - 1), 1e-10)) *
-      Math.sqrt(barsPerDayScale);
-  }
+  const rawMean = logReturns.reduce((s, r) => s + r, 0) / logReturns.length;
+  const meanLogRet = rawMean * barsPerDayScale;
+  const sumSq = logReturns.reduce((s, r) => s + (r - rawMean) ** 2, 0);
+  const sigmaLogRet = Math.sqrt(sumSq / (logReturns.length - 1)) * Math.sqrt(barsPerDayScale);
+  if (!Number.isFinite(sigmaLogRet) || !Number.isFinite(meanLogRet)) throw new RangeError("Unrepresentable log return");
 
   const useBootstrap =
     barsPerDayScale === 1 && dailyCandles.length >= 8 && logReturns.length >= 7;
@@ -729,29 +622,12 @@ export function runMonteCarloSimulation(
 
   const rng = mulberry32(seed);
   const blockSize = 3;
-  const gbmSigma = clamp(sigmaLogRet, 0.002, 0.35);
+  const gbmSigma = sigmaLogRet;
   // meanLogRet is ALREADY the empirical mean of log(P_t / P_{t-1}) = mu - 0.5*sigma^2; do NOT double-subtract Itô drift!
-  const gbmDrift = clamp(meanLogRet, -0.05, 0.05);
+  const gbmDrift = meanLogRet;
 
-  // Pre-compute CLMM entry reserves & virtual liquidity L once
-  const entryPosition = computeClmmPositionValue({
-    spotPrice,
-    minPrice,
-    maxPrice,
-    capitalUsd,
-    targetPrice: spotPrice,
-  });
-  const L = entryPosition.virtualLiquidity;
-  const x0 = entryPosition.initialBaseAmount;
-  const y0 = entryPosition.initialQuoteAmount;
-  const sqrtPa = Math.sqrt(minPrice);
-  const sqrtPb = Math.sqrt(maxPrice);
-  const xAllBelow = L * (1 / sqrtPa - 1 / sqrtPb);
-  const yAllAbove = L * (sqrtPb - sqrtPa);
-
-  // Daily fee accrual strictly on days where simulated price stays inside [minPrice, maxPrice]
-  const safeFeeApr = Number.isFinite(feeAprPct) && feeAprPct > 0 ? feeAprPct : 0;
-  const dailyFeeUsd = (capitalUsd * (safeFeeApr / 100)) / 365;
+  // A close touching either barrier receives no fee for that day.
+  const dailyFeeUsd = (capitalUsd * (feeAprPct / 100)) / 365;
 
   // Store price trajectories by day for fan chart percentiles
   const dayPrices: Float64Array[] = Array.from(
@@ -759,7 +635,6 @@ export function runMonteCarloSimulation(
     () => new Float64Array(paths)
   );
   const lpNetPnls = new Float64Array(paths);
-  const hodlNetPnls = new Float64Array(paths);
 
   let stayInRangeCount = 0;
   let touchLowerCount = 0;
@@ -786,7 +661,17 @@ export function runMonteCarloSimulation(
   };
 
   const nRet = logReturns.length;
-  const maxSimPrice = Math.min(1e150, Math.max(spotPrice * 1e12, 1e18));
+  // Use relative bounds so changing token denomination cannot displace a flat path.
+  const minSimPrice = Math.max(Number.MIN_VALUE, spotPrice * 1e-12);
+  const maxSimPrice = Math.min(Number.MAX_VALUE, spotPrice * 1e12);
+  let clippedSteps = 0;
+  const advance = (price: number, logReturn: number) => {
+    const step = clamp(logReturn, -30, 30);
+    const raw = price * Math.exp(step);
+    const next = clamp(raw, minSimPrice, maxSimPrice);
+    if (step !== logReturn || next !== raw) clippedSteps++;
+    return next;
+  };
 
   for (let p = 0; p < paths; p++) {
     let price = spotPrice;
@@ -803,26 +688,24 @@ export function runMonteCarloSimulation(
       while (day <= horizonDays) {
         const startIdx = Math.floor(rng() * nRet);
         for (let k = 0; k < blockSize && day <= horizonDays; k++, day++) {
-          const r = clamp(logReturns[(startIdx + k) % nRet], -30, 30);
-          price = clamp(price * Math.exp(r), 1e-12, maxSimPrice);
+          price = advance(price, logReturns[(startIdx + k) % nRet]);
           dayPrices[day][p] = price;
 
           if (price <= minPrice) touchedLower = true;
           if (price >= maxPrice) touchedUpper = true;
-          if (price >= minPrice && price <= maxPrice) inRangeDays += 1;
+          if (price > minPrice && price < maxPrice) inRangeDays += 1;
         }
       }
     } else {
       // Empirical-sigma Geometric Brownian Motion fallback (<8 candles)
       for (let day = 1; day <= horizonDays; day++) {
         const z = nextGaussian();
-        const step = clamp(gbmDrift + gbmSigma * z, -30, 30);
-        price = clamp(price * Math.exp(step), 1e-12, maxSimPrice);
+        price = advance(price, gbmDrift + gbmSigma * z);
         dayPrices[day][p] = price;
 
         if (price <= minPrice) touchedLower = true;
         if (price >= maxPrice) touchedUpper = true;
-        if (price >= minPrice && price <= maxPrice) inRangeDays += 1;
+        if (price > minPrice && price < maxPrice) inRangeDays += 1;
       }
     }
 
@@ -832,25 +715,11 @@ export function runMonteCarloSimulation(
     if (!touchedLower && !touchedUpper) stayInRangeCount += 1;
     totalInRangeDays += inRangeDays;
 
-    // Terminal exact CLMM position valuation
-    let lpTerminalValue: number;
-    if (price <= minPrice) {
-      lpTerminalValue = xAllBelow * price;
-    } else if (price >= maxPrice) {
-      lpTerminalValue = yAllAbove;
-    } else {
-      const sqrtP = Math.sqrt(price);
-      const x = L * (1 / sqrtP - 1 / sqrtPb);
-      const y = L * (sqrtP - sqrtPa);
-      lpTerminalValue = x * price + y;
-    }
-
+    const terminal = computeClmmPositionValue({ spotPrice, minPrice, maxPrice, capitalUsd, targetPrice: price });
     const accruedFees = inRangeDays * dailyFeeUsd;
-    const lpNet = lpTerminalValue + accruedFees - capitalUsd;
-    const hodlNet = x0 * price + y0 - capitalUsd;
-
+    const lpNet = terminal.lpValueUsd + accruedFees - capitalUsd;
+    const hodlNet = terminal.hodlValueUsd - capitalUsd;
     lpNetPnls[p] = lpNet;
-    hodlNetPnls[p] = hodlNet;
     sumLpNet += lpNet;
     sumHodlNet += hodlNet;
     sumFees += accruedFees;
@@ -883,6 +752,7 @@ export function runMonteCarloSimulation(
     spotPrice: roundPrice(spotPrice),
     minPrice: roundPrice(minPrice),
     maxPrice: roundPrice(maxPrice),
+    clippedSteps,
     empiricalDailyVolPct: round2(sigmaLogRet * 100),
     fanChart,
     probStayInRangePct: round2((stayInRangeCount / paths) * 100),
@@ -895,7 +765,7 @@ export function runMonteCarloSimulation(
     p5LpNetUsd: round2(quantile(sortedLpNet, 0.05)),
     p50LpNetUsd: round2(quantile(sortedLpNet, 0.5)),
     p95LpNetUsd: round2(quantile(sortedLpNet, 0.95)),
-    expectedLpFinalUsd: round2(capitalUsd + expectedLpNetUsd),
+    expectedLpFinalUsd: round2(capitalUsd + sumLpNet / paths),
     expectedHodlNetUsd,
   };
 }

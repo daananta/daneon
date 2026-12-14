@@ -4,6 +4,7 @@ import type {
   GenUiExecutionStepSpec,
   GenUiInputSpec,
 } from "@/lib/genui-engine";
+import { plannerBuyQuote } from "@/lib/ticket-quote";
 import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import { resolveWalletAsset, sameOnChainAsset } from "../assets";
 import { splitLpPairAssets } from "../lowering-steps";
@@ -30,8 +31,8 @@ export function compileSpotLeg(
   const isAuditMode = ir.mode === "token-audit" && ir.legs.filter((l) => l.kind === "spot").length === 1;
   const assetUpper = leg.asset.toUpperCase();
   const assetPool =
-    poolBySymbol.get(assetUpper) ??
-    (assetUpper === primary.symbol.toUpperCase() ? primary.pool : null);
+    (assetUpper === primary.symbol.toUpperCase() ? primary.pool : null) ??
+    poolBySymbol.get(assetUpper);
   const assetMint = assetPool?.baseMint ?? resolveKnownMint(leg.asset);
   const parentFrag =
     leg.funding.source === "leg" ? ctx.compiledById.get(leg.funding.legId) : undefined;
@@ -70,21 +71,20 @@ export function compileSpotLeg(
   let slippageVarExpr = "0";
 
   if (isAuditMode) {
-    const jupQuote =
-      (assetMint ? evidence.jupiterByMint?.[assetMint]?.quote : undefined) ??
-      evidence.jupiter?.quote ??
-      null;
-    const rawSlip =
-      jupQuote && Number.isFinite(jupQuote.jupiterPriceImpactPct)
-        ? jupQuote.jupiterPriceImpactPct
-        : 0.25;
-    const defaultSlip = Number(clampNum(rawSlip, 0, 25).toFixed(2));
+    const jupQuote = assetMint && ir.capital.symbol.toUpperCase() === "USDC" &&
+      leg.funding.source === "wallet" && !hasWalletFanOut
+      ? plannerBuyQuote(evidence.jupiterByMint?.[assetMint], assetMint, ir.capital.amount)
+        ?? plannerBuyQuote(evidence.jupiter, assetMint, ir.capital.amount)
+      : null;
+    const defaultSlip = jupQuote?.jupiterPriceImpactPct ?? 0.25;
     inputs.push({
       key: "slippagePct",
-      label: isVi ? "Trượt giá Jupiter (%)" : "Jupiter Slippage (%)",
+      label: jupQuote
+        ? isVi ? `Giả định theo báo giá mua ${ir.capital.amount} USDC (%)` : `Entry assumption from ${ir.capital.amount} USDC quote (%)`
+        : isVi ? "Tác động giá mua giả định (%)" : "Assumed entry impact (%)",
       kind: "slider",
       min: 0,
-      max: Math.max(5, Math.ceil(defaultSlip * 3)),
+      max: Math.min(100, Math.max(5, Math.ceil(defaultSlip * 3))),
       step: 0.01,
       defaultValue: defaultSlip,
       unit: "%", tier: "advanced",
@@ -98,9 +98,9 @@ export function compileSpotLeg(
 
   // Value at shock (minus entry slippage if audit mode, minus conditional debt repayment if repay source)
   const repayTerms = collectRepayTermsForSource(leg.id, ctx.repayTriggerByBorrowId);
-  const grossSpotVal = isAuditMode
-    ? `max(${valBudgetVar} - ${p}_slipUsd, 0) * ${multExpr}`
-    : `${valBudgetVar} * ${multExpr}`;
+  const invested = isAuditMode ? `max(${valBudgetVar} - ${p}_slipUsd, 0)` : valBudgetVar;
+  const grossSpotVal = `${invested} * ${multExpr}`;
+  const exitValue = (key: string, sign: "+" | "-") => `${invested} * (1 ${sign} ${key} / 100)`;
   computed.push({
     key: `${p}_val`,
     formula: repayTerms.length > 0 ? `max(${grossSpotVal} - (${repayTerms.join(" + ")}), 0)` : grossSpotVal,
@@ -126,9 +126,7 @@ export function compileSpotLeg(
       { key: `${p}_slPrice`, formula: `${priceExpr} * (1 - ${slKey} / 100)` },
       {
         key: `${p}_slLossUsd`,
-        formula: isAuditMode
-          ? `-(${budgetVar} * (${slKey} / 100) + ${p}_slipUsd)`
-          : `-(${budgetVar} * (${slKey} / 100))`,
+        formula: `${exitValue(slKey, "-")} - ${valBudgetVar}`,
       },
     );
   }
@@ -151,22 +149,20 @@ export function compileSpotLeg(
       { key: `${p}_tpPrice`, formula: `${priceExpr} * (1 + ${tpKey} / 100)` },
       {
         key: `${p}_tpProfitUsd`,
-        formula: isAuditMode
-          ? `${budgetVar} * (${tpKey} / 100) - ${p}_slipUsd`
-          : `${budgetVar} * (${tpKey} / 100)`,
+        formula: `${exitValue(tpKey, "+")} - ${valBudgetVar}`,
       },
     );
   }
 
   if (isAuditMode && slKey && tpKey) {
-    computed.push({ key: `${p}_rrRatio`, formula: `safeDiv(${tpKey}, max(${slKey}, 1))` });
+    computed.push({ key: `${p}_rrRatio`, formula: `safeDiv(${p}_tpProfitUsd, -${p}_slLossUsd)` });
     kpiHighlights.push(
       { label: isVi ? `Giá cắt lỗ (${leg.asset})` : `Stop-Loss Price (${leg.asset})`, formula: `${p}_slPrice`, format: "price", positiveWhen: "neutral" },
-      { label: isVi ? "Lỗ tối đa tại SL" : "Max Loss at SL", formula: `${p}_slLossUsd`, format: "usd_signed", positiveWhen: "gt0" },
+      { label: isVi ? "Lãi/lỗ mô phỏng tại SL" : "Modeled P&L at SL", formula: `${p}_slLossUsd`, format: "usd_signed", positiveWhen: "gt0" },
       { label: isVi ? `Giá chốt lời (${leg.asset})` : `Take-Profit Price (${leg.asset})`, formula: `${p}_tpPrice`, format: "price", positiveWhen: "neutral" },
-      { label: isVi ? "Lãi mục tiêu tại TP" : "Target Profit at TP", formula: `${p}_tpProfitUsd`, format: "usd_signed", positiveWhen: "gt0" },
-      { label: isVi ? "Phí trượt giá Jupiter" : "Jupiter Slippage Cost", formula: `${p}_slipUsd`, format: "usd", positiveWhen: "neutral" },
-      { label: isVi ? "Tỷ lệ R:R" : "Reward : Risk", formula: `${p}_rrRatio`, format: "number", positiveWhen: "gt0" },
+      { label: isVi ? "Lãi/lỗ mô phỏng tại TP" : "Modeled P&L at TP", formula: `${p}_tpProfitUsd`, format: "usd_signed", positiveWhen: "gt0" },
+      { label: isVi ? "Tác động giá khi mua" : "Entry price impact", formula: `${p}_slipUsd`, format: "usd", positiveWhen: "neutral" },
+      { label: isVi ? "R:R sau tác động giá mua" : "Reward/risk after entry impact", formula: `${p}_rrRatio`, format: "number", positiveWhen: "gt0" },
     );
   }
 
@@ -254,7 +250,7 @@ export function compileSpotLeg(
   // Synthesize conditional TP / SL execution branches when specified on non-USDC spot leg (and not duplicated by explicit trigger legs)
   if (tpKey && !hasExplicitTp && !sameOnChainAsset(leg.asset, "USDC") && (leg.takeProfitPct !== undefined || isAuditMode)) {
     const tpStepId = `step_${p}_tp`;
-    stepContracts[tpStepId] = { requiredAsset: leg.asset, requiredCustody: "wallet", producedAsset: "USDC", producedCustody: "wallet", legId: leg.id, budgetFormula: `${budgetVar} * (1 + ${tpKey} / 100)` };
+    stepContracts[tpStepId] = { requiredAsset: leg.asset, requiredCustody: "wallet", producedAsset: "USDC", producedCustody: "wallet", legId: leg.id, budgetFormula: exitValue(tpKey, "+") };
     executionSteps.push({
       id: tpStepId,
       protocol: "jupiter",
@@ -263,11 +259,11 @@ export function compileSpotLeg(
         ? `Chốt lời ${leg.asset} → USDC`
         : `Take-Profit ${leg.asset} → USDC`,
       subtitle: isVi
-        ? `Bán tự động khi ${leg.asset} đạt mục tiêu lãi`
-        : `Auto-sell when ${leg.asset} hits take-profit target`,
+        ? `Kịch bản khi ${leg.asset} đạt mục tiêu lãi, không tự bán`
+        : `Scenario only when ${leg.asset} hits target. No automatic sale.`,
       inputSymbol: leg.asset,
       outputSymbol: "USDC",
-      amountFormula: `${budgetVar} * (1 + ${tpKey} / 100)`,
+      amountFormula: exitValue(tpKey, "+"),
       conditionFormula: `shockPct >= ${tpKey}`,
       fundingSource: "prior-step",
       dependsOnStepId: entryStepId,
@@ -282,13 +278,13 @@ export function compileSpotLeg(
       kind: "conditional",
       label: "TP",
       conditionLabel: `${leg.asset} +{{${tpKey}}}%`,
-      amountFormula: `${budgetVar} * (1 + ${tpKey} / 100)`,
+      amountFormula: exitValue(tpKey, "+"),
     });
   }
 
   if (slKey && !hasExplicitSl && !sameOnChainAsset(leg.asset, "USDC") && (leg.stopLossPct !== undefined || isAuditMode)) {
     const slStepId = `step_${p}_sl`;
-    stepContracts[slStepId] = { requiredAsset: leg.asset, requiredCustody: "wallet", producedAsset: "USDC", producedCustody: "wallet", legId: leg.id, budgetFormula: `${budgetVar} * (1 - ${slKey} / 100)` };
+    stepContracts[slStepId] = { requiredAsset: leg.asset, requiredCustody: "wallet", producedAsset: "USDC", producedCustody: "wallet", legId: leg.id, budgetFormula: exitValue(slKey, "-") };
     executionSteps.push({
       id: slStepId,
       protocol: "jupiter",
@@ -297,11 +293,11 @@ export function compileSpotLeg(
         ? `Cắt lỗ ${leg.asset} → USDC`
         : `Stop-Loss ${leg.asset} → USDC`,
       subtitle: isVi
-        ? `Thoát vị thế về USDC bảo vệ vốn`
-        : `Exit to USDC to cap downside`,
+        ? `Kịch bản cắt lỗ về USDC, không tự bán`
+        : `Exit scenario to USDC. No automatic sale.`,
       inputSymbol: leg.asset,
       outputSymbol: "USDC",
-      amountFormula: `${budgetVar} * (1 - ${slKey} / 100)`,
+      amountFormula: exitValue(slKey, "-"),
       conditionFormula: `shockPct <= -${slKey}`,
       fundingSource: "prior-step",
       dependsOnStepId: entryStepId,
@@ -316,7 +312,7 @@ export function compileSpotLeg(
       kind: "conditional",
       label: "SL",
       conditionLabel: `${leg.asset} -{{${slKey}}}%`,
-      amountFormula: `${budgetVar} * (1 - ${slKey} / 100)`,
+      amountFormula: exitValue(slKey, "-"),
     });
   }
 

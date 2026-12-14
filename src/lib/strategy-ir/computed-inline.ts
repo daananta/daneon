@@ -1,3 +1,4 @@
+import { retainedFraction, shareFraction } from "./allocation";
 import type {
   GenUiComputedVar,
   GenUiExecutionEdgeSpec,
@@ -83,7 +84,7 @@ export function precomputeWalletDerivedBudgets(params: {
       if (!legBudgetVarById.has(leg.id) && leg.funding.source === "leg") {
         const parentBud = legBudgetVarById.get(leg.funding.legId);
         if (parentBud) {
-          const shareFrac = Number((leg.funding.sharePct / 100).toFixed(4));
+          const shareFrac = shareFraction(leg.funding.sharePct);
           const budKey = `bud_${leg.id}`;
           globalComputed.push({ key: budKey, formula: `${parentBud} * ${shareFrac}` });
           legBudgetVarById.set(leg.id, budKey);
@@ -98,9 +99,9 @@ export function precomputeWalletDerivedBudgets(params: {
     if (!grossBudget || legRetainedBudgetVarById.has(leg.id)) continue;
     const dsShare = downstreamShareByLegId.get(leg.id) ?? 0;
     if (dsShare > 0) {
-      const retFrac = Number(Math.max(0, (100 - dsShare) / 100).toFixed(4));
+      const retFrac = retainedFraction(dsShare);
       const retKey = `ret_${leg.id}`;
-      globalComputed.push({ key: retKey, formula: retFrac <= 0.0001 ? "0" : `${grossBudget} * ${retFrac}` });
+      globalComputed.push({ key: retKey, formula: retFrac === "0" ? "0" : `${grossBudget} * ${retFrac}` });
       legRetainedBudgetVarById.set(leg.id, retKey);
     } else {
       legRetainedBudgetVarById.set(leg.id, grossBudget);

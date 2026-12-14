@@ -2,7 +2,7 @@ import type { GenUiInputSpec, GenUiWidgetSpec } from "@/lib/genui-engine";
 import { buildVerdictChecklistFromEvidence, formatConciseVerdictTitle } from "@/lib/genui/presets/quick-verdict";
 import type { GatheredEvidence } from "@/lib/genui/types";
 import { getLegPrimaryAsset, isGoldRwaAsset } from "./assets";
-import { downsampleCandlesToMax } from "./computed-compactor";
+import { replayCapitalSide, replayIssue, singleLpReplay } from "./lp-replay";
 import { buildShockRowValues } from "./formula-helpers";
 import type { BorrowLeg, ClmmLpLeg, ConditionalTriggerLeg, StrategyIR, StrategyLeg } from "./schema";
 import type { CompiledLegFragment, PrimaryAssetBinding } from "./types";
@@ -19,6 +19,7 @@ function legVenueQualifier(rootLeg: WalletRootLeg, allLegs: StrategyLeg[]): stri
   if (proto === "kamino") return "Kamino";
   if (proto === "marginfi") return "marginfi";
   if (proto === "drift") return "Drift";
+  if (rootLeg.kind === "clmm-lp" && rootLeg.dex === "model") return "CLMM";
   if (rootLeg.kind === "clmm-lp") return rootLeg.dex === "orca" ? "Orca" : rootLeg.dex === "raydium" ? "Raydium" : "Meteora";
   if (rootLeg.kind === "stake") return rootLeg.protocol === "jito" ? "Jito" : rootLeg.protocol === "marinade" ? "Marinade" : "Blaze";
   return "";
@@ -84,13 +85,18 @@ export function buildDefaultTitle(
     .sort((a, b) => (b.funding.source === "wallet" ? b.funding.weightPct : 0) - (a.funding.source === "wallet" ? a.funding.weightPct : 0));
 
   if (ir.wantsBacktest90d) {
+    const replay = singleLpReplay(ir);
+    if (replay) {
+      const pair = `${replay.baseAsset}/${replay.quoteAsset}`;
+      return { title: `Backtest · ${pair}`, badge: `Backtest · ${pair}`, edgeLabel: "Backtest" };
+    }
     if (walletLegs.length >= 2) {
       const lead = composeBranchTags(walletLegs.slice(0, 2), ir.legs, isVi, true);
       const extra = walletLegs.length > 2 ? (isVi ? ` (+${walletLegs.length - 2} nhánh)` : ` (+${walletLegs.length - 2} legs)`) : "";
       return {
-        title: clipConcise(isVi ? `Backtest 90 ngày · ${lead}${extra}` : `90d Backtest · ${lead}${extra}`, 56),
-        badge: clipConcise(isVi ? `Backtest 90 ngày · ${walletLegs.length} nhánh` : `90d Backtest · ${walletLegs.length} Legs`, 60),
-        edgeLabel: isVi ? "Backtest 90 ngày" : "90d Backtest",
+        title: clipConcise(isVi ? `Kịch bản · ${lead}${extra}` : `Scenario · ${lead}${extra}`, 56),
+        badge: clipConcise(isVi ? `Kịch bản · ${walletLegs.length} nhánh` : `Scenario · ${walletLegs.length} Legs`, 60),
+        edgeLabel: isVi ? "Kịch bản" : "Scenario",
       };
     }
     return {
@@ -188,9 +194,9 @@ export function buildStrategyWidgets(params: {
       title: formatConciseVerdictTitle(verdict, isVi),
       message:
         summaryDetails ||
-        (isVi
-          ? `Mint/Freeze đã hủy · Trượt giá Jupiter ${verdict.effectiveSlippagePct.toFixed(2)}%`
-          : `Mint/Freeze revoked · Live Jupiter slippage ${verdict.effectiveSlippagePct.toFixed(2)}%`),
+        (isVi ? verdict.checks.find(c => c.id === "slippage")?.detailVi
+          : verdict.checks.find(c => c.id === "slippage")?.detailEn) ||
+        (isVi ? "Xem chi tiết kiểm tra." : "See checklist details."),
       metricFormula: "slippagePct",
       metricFormat: "pct",
     });
@@ -198,19 +204,22 @@ export function buildStrategyWidgets(params: {
 
   if (ir.wantsBacktest90d) {
     const firstLp = ir.legs.find((l) => l.kind === "clmm-lp");
+    const issue = firstLp ? replayIssue(ir, evidence, primary.pool) : undefined;
+    const capitalSide = replayCapitalSide(ir);
     const isSymLp = firstLp && Math.abs(firstLp.lowerPct - firstLp.upperPct) < 0.5;
     const hasBaseAprSlider = mergedInputs.some((i) => i.key === "baseAprPct");
     const pairLabel = firstLp ? `${firstLp.baseAsset}/${firstLp.quoteAsset}` : `${primary.symbol}/USDC`;
     widgets.push({
       type: "historical-backtest",
       title: isVi
-        ? `Backtest 90 ngày thật CoinGecko · ${pairLabel}`
-        : `Real 90d CoinGecko Backtest · ${pairLabel}`,
+        ? `Mô phỏng trên giá CoinGecko · ${pairLabel}`
+        : `CoinGecko price replay · ${pairLabel}`,
       strategy: firstLp ? "clmm-lp" : ir.legs.some((l) => l.kind === "dca") ? "dca" : "spot-lp-hedge",
       symbol: primary.symbol,
-      source: evidence.ohlcvSource ?? "CoinGecko Pro 90d OHLCV",
-      isSyntheticFallback: evidence.ohlcvSource === "fallback",
-      capitalVar: "capitalUsd",
+      source: issue ?? evidence.ohlcvSource ?? "OHLCV unavailable",
+      ...(evidence.ohlcvMarket && !issue ? { market: evidence.ohlcvMarket } : {}),
+      isSyntheticFallback: evidence.ohlcvSource === "fallback" || evidence.ohlcvSource === "synthetic-source" || issue === "synthetic-source",
+      ...(capitalSide ? { capitalVar: "capitalQty", capitalSide } : { capitalVar: "capitalUsd" }),
       ...(firstLp
         ? isSymLp
           ? { rangeVar: "rangePct", defaultRangePct: firstLp.lowerPct }
@@ -218,8 +227,11 @@ export function buildStrategyWidgets(params: {
         : {}),
       ...(hasBaseAprSlider ? { baseAprVar: "baseAprPct" } : {}),
       strategyLabel: firstLp ? `${pairLabel} CLMM LP` : isVi ? "Chiến lược" : "Strategy",
-      benchmarkLabel: isVi ? `Giữ Spot ${primary.symbol}` : `Hold ${primary.symbol} Spot`,
-      candles: downsampleCandlesToMax(evidence.ohlcvCandles ?? [], 120),
+      benchmarkLabel: firstLp
+        ? isVi ? `Giữ rổ ban đầu (${pairLabel})` : `Initial split HODL (${pairLabel})`
+        : isVi ? `Giữ Spot ${primary.symbol}` : `Hold ${primary.symbol} Spot`,
+      // Sampling here changes accrual and hides intervening losses.
+      candles: issue ? [] : (evidence.ohlcvCandles ?? []).slice(-120),
     });
   }
 

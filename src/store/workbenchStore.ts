@@ -1,21 +1,23 @@
 "use client";
 
-import { create } from "zustand";
+import { create, type StoreApi } from "zustand";
+import type { SwapPrefill } from "@/terminal/swap-prefill";
+import { mergeTrade } from "@/lib/swap-confirmation";
 import {
   createInitialPaperWallet,
-  loadPaperWallet,
-  resetPaperWallet,
+  loadDemoSnapshot,
   savePaperWallet,
+  saveRealRunHistory,
   topUpPaperUsdcTo,
   type PaperWalletState,
+  type DemoSnapshot,
 } from "@/lib/paper-wallet";
-import {
-  loadStrategyRuns,
-  saveStrategyRuns,
-  type StrategyRunRecord,
-} from "@/lib/strategy-runs";
+import type { StrategyRunRecord } from "@/lib/strategy-runs";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
+
+import { MAX_STRATEGY_RUNS } from "@/lib/demo/stored-runs";
+import { reconcilesReceipt } from "@/lib/demo/reconcile";
 
 export type TradingMode = "demo" | "real";
 export type CoingeckoModeLabel =
@@ -39,12 +41,22 @@ export interface FocusNodeRequest {
   seq: number;
 }
 
-export interface SwapAmountPrefill {
-  amountUsd: number;
+export interface SwapAmountPrefill extends SwapPrefill {
   seq: number;
 }
 
 export interface LiveTradeRecord {
+  receipt?: import("@/lib/swap-receipt").SwapReceipt | null;
+  lastValidBlockHeight?: number | null;
+  messageHash?: string;
+  messageMismatch?: boolean;
+  statusObservedAt?: number;
+  solUsdAtSubmission?: number;
+  quotedOutRaw?: string;
+  minimumOutRaw?: string;
+  inputMint?: string;
+  outputMint?: string;
+  amountRaw?: string;
   id: string;
   walletAddress: string;
   side: "buy" | "sell";
@@ -60,7 +72,7 @@ export interface LiveTradeRecord {
   signature: string;
   mainnetSlot: number | null;
   unitsConsumed: number | null;
-  confirmationStatus: "finalized" | "confirmed" | "processed" | "submitted" | "failed";
+  confirmationStatus: "finalized" | "confirmed" | "processed" | "submitted" | "expired" | "failed";
   timestamp: string;
 }
 
@@ -91,6 +103,7 @@ export interface WorkbenchStoreState {
   swapAmountPrefill: SwapAmountPrefill | null;
   tradingMode: TradingMode;
   paperWallet: PaperWalletState;
+  paperWalletUnsaved: boolean;
   liveTrades: LiveTradeRecord[];
   strategyRuns: StrategyRunRecord[];
   coingeckoModeLabel: CoingeckoModeLabel;
@@ -112,15 +125,18 @@ export interface WorkbenchStoreState {
   toggleWatchlist: (poolAddress: string) => void;
   setRightOpen: (open: boolean) => void;
   requestFocusNode: (nodeId: string) => void;
-  requestSwapAmountPrefill: (amountUsd: number) => void;
+  requestSwapAmountPrefill: (value: SwapPrefill) => void;
   setTradingMode: (mode: TradingMode) => void;
-  setPaperWallet: (next: PaperWalletState) => void;
-  topUpPaperWalletUsdc: (targetUsdc: number) => void;
-  resetPaperWalletState: () => void;
+  setPaperWallet: (next: PaperWalletState, expected: PaperWalletState, current?: () => boolean) => Promise<boolean>;
+  topUpPaperWalletUsdc: (targetUsdc: number, expected: PaperWalletState) => Promise<boolean>;
+  resetPaperWalletState: (expected: PaperWalletState) => Promise<boolean>;
   recordLiveTrade: (trade: LiveTradeRecord) => void;
-  upsertStrategyRun: (run: StrategyRunRecord) => void;
-  closeStrategyRun: (runId: string) => void;
-  removeStrategyRun: (runId: string) => void;
+  upsertStrategyRun: (run: StrategyRunRecord, current?: () => boolean) => Promise<boolean>;
+  commitDemoStep: (before: PaperWalletState, after: PaperWalletState, run: StrategyRunRecord,
+    stepId: string, current?: () => boolean) => Promise<boolean>;
+  closeStrategyRun: (runId: string) => Promise<boolean>;
+  removeStrategyRun: (runId: string) => Promise<boolean>;
+  removeStrategyRuns: (runIds: readonly string[]) => Promise<boolean>;
   setCoingeckoModeLabel: (label: CoingeckoModeLabel) => void;
   requestWalletRefresh: () => void;
   setSavedWorkspaces: (workspaces: SavedWorkspaceRecord[]) => void;
@@ -338,6 +354,109 @@ function isValidWorkspaceRecord(v: unknown): v is SavedWorkspaceRecord {
   );
 }
 
+function withRun(runs: StrategyRunRecord[], run: StrategyRunRecord) {
+  let retained = 0;
+  return [run, ...runs.filter(r => r.id !== run.id)]
+    .filter(r => r.tradingMode !== run.tradingMode || ++retained <= MAX_STRATEGY_RUNS);
+}
+
+type LedgerActions = Pick<WorkbenchStoreState, "setPaperWallet" | "topUpPaperWalletUsdc" | "resetPaperWalletState" |
+  "commitDemoStep" | "upsertStrategyRun" | "closeStrategyRun" | "removeStrategyRun" | "removeStrategyRuns">;
+
+function ledgerActions(
+  set: StoreApi<WorkbenchStoreState>["setState"], get: StoreApi<WorkbenchStoreState>["getState"],
+): LedgerActions {
+  async function writeDemo(
+    expected: PaperWalletState, update: (store: WorkbenchStoreState) => DemoSnapshot | null,
+    current?: () => boolean,
+  ) {
+    const saved = await savePaperWallet(expected, () => {
+      const store = get();
+      if (store.tradingMode !== "demo" || store.paperWallet !== expected || (current && !current())) return null;
+      return update(store);
+    }, next => set({ ...next, paperWalletUnsaved: false }));
+    if (!saved && get().paperWallet === expected && get().tradingMode === "demo") set({ paperWalletUnsaved: true });
+    return saved;
+  }
+
+  // Edits to the same run that waited behind a close, removal or settlement
+  // must be retried against the new record. Unrelated runs use the latest list.
+  async function editRuns(
+    mode: TradingMode, ids: readonly string[], change: (runs: StrategyRunRecord[]) => StrategyRunRecord[],
+    current?: () => boolean, keepLocalProgress = false,
+  ) {
+    const { paperWallet, strategyRuns } = get();
+    const prior = ids.map(id => strategyRuns.find(r => r.id === id));
+    if (prior.some(r => r && r.tradingMode !== mode)) return false;
+    if (mode === "real") {
+      const updated = change(strategyRuns);
+      const saved = saveRealRunHistory(paperWallet, updated);
+      // A storage failure cannot undo a live step. Keep its local record,
+      // but never publish a failed close or deletion.
+      if (saved || keepLocalProgress) set({ strategyRuns: saved ?? updated });
+      return saved !== null;
+    }
+    return writeDemo(paperWallet, store => {
+      if (ids.some((id, i) => store.strategyRuns.find(r => r.id === id) !== prior[i])) return null;
+      return { paperWallet, strategyRuns: change(store.strategyRuns) };
+    }, current);
+  }
+
+  const removeStrategyRuns: LedgerActions["removeStrategyRuns"] = async ids => {
+    const { strategyRuns } = get();
+    const targets = new Set(ids);
+    const rows = strategyRuns.filter(r => targets.has(r.id));
+    if (!rows.length || rows.length !== targets.size) return false;
+    return editRuns(rows[0].tradingMode, ids, runs => runs.filter(r => !targets.has(r.id)));
+  };
+
+  return {
+    setPaperWallet: (next, expected, current) =>
+      writeDemo(expected, store => ({ paperWallet: next, strategyRuns: store.strategyRuns }), current),
+
+    topUpPaperWalletUsdc: (target, expected) => writeDemo(expected, store => {
+      const next = topUpPaperUsdcTo(expected, target);
+      return next === expected ? null : { paperWallet: next, strategyRuns: store.strategyRuns };
+    }),
+
+    resetPaperWalletState: expected => writeDemo(expected, store => ({
+      paperWallet: createInitialPaperWallet(),
+      strategyRuns: store.strategyRuns.filter(r => r.tradingMode !== "demo"),
+    })),
+
+    commitDemoStep: (before, after, run, stepId, current) => {
+      const expectedRun = get().strategyRuns.find(r => r.id === run.id);
+      return writeDemo(before, store => {
+        const prior = store.strategyRuns.find(r => r.id === run.id);
+        const step = run.steps.find(s => s.stepId === stepId);
+        if (prior !== expectedRun || (prior && prior.tradingMode !== "demo") ||
+            run.tradingMode !== "demo" || prior?.status === "closed" ||
+            prior?.steps.some(s => s.stepId === stepId && s.state === "executed") ||
+            step?.state !== "executed" || !step.demoReceipt ||
+            !reconcilesReceipt(before, after, step.demoReceipt) ||
+            after.trades[0]?.id !== JSON.stringify([run.id, stepId]) ||
+            before.trades.some(trade => trade.id === after.trades[0].id)) return null;
+        return { paperWallet: after, strategyRuns: withRun(store.strategyRuns, run) };
+      }, current);
+    },
+
+    upsertStrategyRun: async (run, current) => {
+      if (run.tradingMode === "demo" && get().strategyRuns.some(r => r.id === run.id && r.status === "closed")) return false;
+      return editRuns(run.tradingMode, [run.id], runs => withRun(runs, run), current, true);
+    },
+
+    closeStrategyRun: async id => {
+      const prior = get().strategyRuns.find(r => r.id === id);
+      if (!prior || prior.status === "closed") return false;
+      return editRuns(prior.tradingMode, [id], runs => runs.map(r => r.id === id
+        ? { ...r, status: "closed", updatedAt: new Date().toISOString() } : r));
+    },
+
+    removeStrategyRun: id => removeStrategyRuns([id]),
+    removeStrategyRuns,
+  };
+}
+
 export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   dockLayoutJson: null,
   graph: EMPTY_GRAPH,
@@ -352,6 +471,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   swapAmountPrefill: null,
   tradingMode: "demo",
   paperWallet: createInitialPaperWallet(),
+  paperWalletUnsaved: false,
   liveTrades: [],
   strategyRuns: [],
   coingeckoModeLabel: "CoinGecko API",
@@ -421,7 +541,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
   setPools: (pools) => set({ pools }),
 
   setActivePoolAddress: (poolAddress) => {
-    set({ activePoolAddress: poolAddress });
+    set((s) => ({ activePoolAddress: poolAddress, swapAmountPrefill: s.swapAmountPrefill?.poolAddress === poolAddress ? s.swapAmountPrefill : null }));
     const storage = getStorage();
     if (storage) {
       try {
@@ -462,13 +582,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     }
   },
 
-  requestSwapAmountPrefill: (amountUsd) => {
-    if (!Number.isFinite(amountUsd)) return;
-    const clamped = Math.min(1_000_000, Math.max(1, Math.round(amountUsd)));
-    const prevSeq = get().swapAmountPrefill?.seq ?? 0;
-    set({
-      swapAmountPrefill: { amountUsd: clamped, seq: prevSeq + 1 },
-    });
+  requestSwapAmountPrefill: (value) => {
+    if (get().activePoolAddress !== value.poolAddress) return;
+    set({ swapAmountPrefill: { ...value, seq: (get().swapAmountPrefill?.seq ?? 0) + 1 } });
   },
 
   setTradingMode: (mode) => {
@@ -479,53 +595,16 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
     }
   },
 
-  setPaperWallet: (next) => {
-    savePaperWallet(next);
-    set({ paperWallet: next });
-  },
-
-  topUpPaperWalletUsdc: (targetUsdc) => {
-    const next = topUpPaperUsdcTo(get().paperWallet, targetUsdc);
-    savePaperWallet(next);
-    set({ paperWallet: next });
-  },
-
-  resetPaperWalletState: () => {
-    const fresh = resetPaperWallet();
-    const remainingRuns = get().strategyRuns.filter((r) => r.tradingMode !== "demo");
-    saveStrategyRuns(remainingRuns);
-    set({ paperWallet: fresh, strategyRuns: remainingRuns });
-  },
+  ...ledgerActions(set, get),
 
   recordLiveTrade: (trade) => {
-    const next = [trade, ...get().liveTrades].slice(0, 100);
+    const history = get().liveTrades;
+    const index = trade.signature ? history.findIndex(t => t.signature === trade.signature) : -1;
+    const merged = mergeTrade(history[index], trade);
+    if (!merged) return;
+    const next = index < 0 ? [merged, ...history].slice(0, 100) : history.map((t, i) => i === index ? merged : t);
     set({ liveTrades: next });
     writeStorageJson(LIVE_TRADES_STORAGE_KEY, next);
-  },
-
-  upsertStrategyRun: (run) => {
-    const prev = get().strategyRuns;
-    const exists = prev.some((r) => r.id === run.id);
-    const next = exists
-      ? prev.map((r) => (r.id === run.id ? run : r))
-      : [run, ...prev].slice(0, 40);
-    saveStrategyRuns(next);
-    set({ strategyRuns: next });
-  },
-
-  closeStrategyRun: (runId) => {
-    const now = new Date().toISOString();
-    const next = get().strategyRuns.map((r) =>
-      r.id === runId ? { ...r, status: "closed" as const, updatedAt: now } : r
-    );
-    saveStrategyRuns(next);
-    set({ strategyRuns: next });
-  },
-
-  removeStrategyRun: (runId) => {
-    const next = get().strategyRuns.filter((r) => r.id !== runId);
-    saveStrategyRuns(next);
-    set({ strategyRuns: next });
   },
 
   setCoingeckoModeLabel: (label) => set({ coingeckoModeLabel: label }),
@@ -542,7 +621,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
 
   hydrateFromStorage: () => {
     const storage = getStorage();
-    if (!storage) return;
+    if (!storage) {
+      // A blocked storage getter is not evidence of a new $1,000 account.
+      if (typeof window !== "undefined" && !get().hydrated) set(loadDemoSnapshot(null));
+      return;
+    }
 
     const patch: Partial<WorkbenchStoreState> = { hydrated: true };
 
@@ -579,8 +662,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()((set, get) => ({
       }
     }
 
-    patch.paperWallet = loadPaperWallet();
-    patch.strategyRuns = loadStrategyRuns();
+    Object.assign(patch, loadDemoSnapshot(storage), { paperWalletUnsaved: false });
 
     const savedLiveTrades = readStorageJson(LIVE_TRADES_STORAGE_KEY);
     if (Array.isArray(savedLiveTrades)) {

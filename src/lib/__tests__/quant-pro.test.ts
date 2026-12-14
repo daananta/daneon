@@ -112,7 +112,7 @@ describe("alignMultiAssetCandles", () => {
 });
 
 describe("computeProPortfolioAnalytics", () => {
-  it("computes symmetric bounded Pearson correlation matrix with 1.0 diagonal & zero USDC cross-corr", () => {
+  it("computes Pearson correlation for variable returns and leaves constant USDC undefined", () => {
     const solCandles = makeCandles(REALISTIC_SOL_CLOSES);
     const paxgCandles = makeCandles(REALISTIC_PAXG_CLOSES);
     // Construct an exact positive-linearly-related series and exact inverse-return series
@@ -138,9 +138,10 @@ describe("computeProPortfolioAnalytics", () => {
 
     for (let i = 0; i < 4; i++) {
       expect(matrix[i]).toHaveLength(4);
-      expect(matrix[i][i]).toBe(1);
+      expect(matrix[i][i]).toBe(i === 3 ? null : 1);
       for (let j = 0; j < 4; j++) {
         expect(matrix[i][j]).toBe(matrix[j][i]);
+        if (i === 3 || j === 3) { expect(matrix[i][j]).toBeNull(); continue; }
         expect(matrix[i][j]).toBeGreaterThanOrEqual(-1);
         expect(matrix[i][j]).toBeLessThanOrEqual(1);
         expect(Number.isFinite(matrix[i][j])).toBe(true);
@@ -149,9 +150,9 @@ describe("computeProPortfolioAnalytics", () => {
 
     // Scaled SOL series has identical daily returns -> correlation == 1
     expect(matrix[0][1]).toBe(1);
-    // Constant USDC has zero variance -> 0 off-diagonal correlation, never NaN
-    expect(matrix[0][3]).toBe(0);
-    expect(matrix[2][3]).toBe(0);
+    // Constant USDC has no defined correlation, including with itself.
+    expect(matrix[0][3]).toBeNull();
+    expect(matrix[2][3]).toBeNull();
     // Defensive gold series vs volatile SOL in fixture should be negatively correlated
     expect(matrix[0][2]).toBeLessThan(0);
   });
@@ -436,11 +437,14 @@ vi.mock("@/lib/coingecko", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/coingecko")>();
   const mockPool = (address: string, baseSymbol: string, quoteSymbol: string, priceUsd: number): SolanaPool => ({
     address,
+    observation: { source: "coingecko-pro", observedAt: Date.now() },
     name: `${baseSymbol} / ${quoteSymbol}`,
     baseSymbol,
     quoteSymbol,
-    baseMint: `${baseSymbol}_MINT`,
-    quoteMint: `${quoteSymbol}_MINT`,
+    baseMint: baseSymbol === "NVDAx" ? "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh" : baseSymbol === "PAXG"
+      ? "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW"
+      : "So11111111111111111111111111111111111111112",
+    quoteMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
     dexId: "raydium",
     dexName: "Raydium CLMM",
     priceUsd,
@@ -467,6 +471,9 @@ vi.mock("@/lib/coingecko", async (importOriginal) => {
   return {
     ...actual,
     fetchSolanaPools: vi.fn(async (query?: string) => {
+      if (query === "7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm") {
+        return { pools: [mockPool(query, "NVDAx", "USDC", 145.2)], source: "coingecko-pro" as const };
+      }
       if (query?.toUpperCase() === "PAXG") {
         return {
           pools: [mockPool("PAXG_POOL_1", "PAXG", "USDC", 2725)],
@@ -479,27 +486,31 @@ vi.mock("@/lib/coingecko", async (importOriginal) => {
       };
     }),
     fetchPoolOhlcv90d: vi.fn(async (poolAddress: string) => {
-      if (poolAddress === "PAXG_POOL_1") {
-        return {
-          candles: makeCandles(REALISTIC_PAXG_CLOSES),
-          source: "coingecko-pro" as const,
-        };
-      }
-      if (poolAddress === "SOL_USDC_POOL_1") {
-        return {
-          candles: makeCandles(REALISTIC_SOL_CLOSES),
-          source: "coingecko-pro" as const,
-        };
-      }
-      return {
-        candles: makeCandles(nvdaxCloses),
-        source: "coingecko-pro" as const,
-      };
+      const values = poolAddress === "PAXG_POOL_1" ? REALISTIC_PAXG_CLOSES
+        : poolAddress === "SOL_USDC_POOL_1" ? REALISTIC_SOL_CLOSES : nvdaxCloses;
+      const start = (Math.floor(Date.now() / 86_400_000) - values.length) * 86_400_000;
+      return { candles: makeCandles(values, new Date(start).toISOString()),
+        timeframe: "day", observedAt: Date.now(), source: "coingecko-pro" as const };
     }),
   };
 });
 
 describe("POST /api/quant route", () => {
+  it("refuses to redistribute a requested gold hedge when PAXG history is unavailable", async () => {
+    const { POST } = await import("@/app/api/quant/route");
+    const { fetchSolanaPools } = await import("@/lib/coingecko");
+    const primary = await fetchSolanaPools("7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm");
+    vi.mocked(fetchSolanaPools).mockResolvedValueOnce(primary).mockResolvedValueOnce({ pools: [], source: "coingecko-pro" });
+    const res = await POST(new NextRequest("http://localhost/api/quant", {
+      method: "POST", body: JSON.stringify({
+        poolAddress: "7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm",
+        baseSymbol: "NVDAx", spotPrice: 145, goldWeightPct: 25, usdcWeightPct: 15,
+      }),
+    }));
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ code: "HISTORY_UNAVAILABLE", missingAsset: "PAXG" });
+  });
+
   it("returns monteCarlo, portfolio, correlation, candleCount, source, computedAt with multi-asset alignment", async () => {
     const { POST } = await import("@/app/api/quant/route");
     const req = new NextRequest("http://localhost:3000/api/quant", {
@@ -543,7 +554,7 @@ describe("POST /api/quant route", () => {
     expect(data.correlation.labels).toEqual(["NVDAx", "PAXG", "SOL", "USDC"]);
     expect(data.correlation.matrix).toHaveLength(4);
     for (let i = 0; i < 4; i++) {
-      expect(data.correlation.matrix[i][i]).toBe(1);
+      expect(data.correlation.matrix[i][i]).toBe(i === 3 ? null : 1);
       for (let j = 0; j < 4; j++) {
         expect(data.correlation.matrix[i][j]).toBe(data.correlation.matrix[j][i]);
       }
@@ -578,6 +589,9 @@ describe("GET /api/terminal/trades-holders & /api/terminal/markets routes", () =
 
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      if (url.endsWith("/api/v3/key")) return Response.json({
+        monthly_call_credit: 500000, current_total_monthly_calls: 1, current_remaining_monthly_calls: 499999,
+      });
       if (url.includes("/trades")) {
         return new Response(
           JSON.stringify({
@@ -635,7 +649,7 @@ describe("GET /api/terminal/trades-holders & /api/terminal/markets routes", () =
                     label: null,
                     amount: "10000000",
                     percentage: "2.5",
-                    value: "11000000",
+                    // No USD value supplied. Only matching pool metadata can price it.
                   },
                 ],
               },
@@ -661,14 +675,14 @@ describe("GET /api/terminal/trades-holders & /api/terminal/markets routes", () =
                   transactions: { h24: { buys: 4200, sells: 3800 } },
                 },
                 relationships: {
-                  base_token: { data: { id: "solana_JUP_TEST_MINT" } },
+                  base_token: { data: { id: "solana_JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" } },
                   quote_token: { data: { id: "solana_USDC_MINT" } },
                   dex: { data: { id: "raydium-clmm" } },
                 },
               },
             ],
             included: [
-              { id: "solana_JUP_TEST_MINT", type: "token", attributes: { symbol: "JUP", address: "JUP_TEST_MINT" } },
+              { id: "solana_JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", type: "token", attributes: { symbol: "JUP", address: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" } },
               { id: "solana_USDC_MINT", type: "token", attributes: { symbol: "USDC", address: "USDC_MINT" } },
               { id: "raydium-clmm", type: "dex", attributes: { name: "Raydium CLMM" } },
             ],
@@ -699,6 +713,7 @@ describe("GET /api/terminal/trades-holders & /api/terminal/markets routes", () =
       expect(body.trades[1].isAnomalous).toBe(true);
 
       expect(body.holders).toHaveLength(2);
+      expect(body.holders[1].valueUsd).toBe(11_000_000);
       expect(body.holders[0]).toEqual({
         rank: 1,
         address: "Holder111",

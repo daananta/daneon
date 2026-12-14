@@ -194,14 +194,16 @@ describe("buildGenUiMarketContext & formatGenUiValue", () => {
     expect(ctx.baseApr).toBe(68.4);
     expect(ctx.change24h).toBe(4.5);
     expect(ctx.fdv).toBe(92_000_000_000);
-    expect(ctx.marketCap).toBe(92_000_000_000);
+    expect(ctx.marketCap).toBeUndefined();
+    expect(buildGenUiMarketContext({ ...SAMPLE_POOL, marketCapUsd: 120_000_000_000 }).marketCap).toBe(120_000_000_000);
     expect(ctx.sigmaAnnual).toBe(0.88);
     expect(ctx.high30d).toBe(225);
     expect(ctx.low30d).toBe(140);
     expect(ctx.usdToVnd).toBe(25_400);
 
     const fallbackCtx = buildGenUiMarketContext(null);
-    expect(fallbackCtx.spotPrice).toBeGreaterThan(0);
+    expect(fallbackCtx).toMatchObject({ spotPrice: 0, tvl: 0 });
+    for (const key of ["vol24h", "baseApr", "feeBps", "change24h", "marketCap", "fdv"]) expect(fallbackCtx[key]).toBeUndefined();
     expect(fallbackCtx.usdToVnd).toBe(25_400);
   });
 
@@ -428,12 +430,18 @@ describe("evaluateGenUiApp & built-in fallback specs", () => {
       low30d: Number.NaN,
     });
     expect(Object.values(safeCtx).every(Number.isFinite)).toBe(true);
-    expect(safeCtx.spotPrice).toBe(150);
+    expect(safeCtx.spotPrice).toBe(0);
     expect(safeCtx.usdToVnd).toBe(25_400);
 
     const nullLev = evaluateGenUiApp(buildLeverageLpCashflowFallbackSpec(null), undefined, buildGenUiMarketContext(null));
     expect(nullLev.formulaErrors).toEqual([]);
-    expect(nullLev.summaryKpis).toHaveLength(3);
+    expect(nullLev.summaryKpis).toEqual([]);
+    expect(nullLev.widgets[0]).toMatchObject({ type: "alert", severity: "warning" });
+    for (const key of ["baseApr", "feeBps", "sigmaAnnual", "low30d", "high30d"]) expect(safeCtx[key]).toBeUndefined();
+    const zeroFee = { ...SAMPLE_POOL, estimatedBaseApr: 0, feeTierBps: 0 };
+    const free = evaluateGenUiApp(buildLeverageLpCashflowFallbackSpec(zeroFee), {}, buildGenUiMarketContext(zeroFee));
+    expect(free.formulaErrors).toEqual([]);
+    expect(free.computed.grossFeesUsd).toBe(0);
 
     const minimalSpec = parseAndNormalizeGenUiAppSpec({
       badge: "Empty Inputs App",

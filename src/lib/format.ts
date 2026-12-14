@@ -1,4 +1,5 @@
-export function formatUsdCompact(value: number): string {
+export function formatUsdCompact(value: number | null): string {
+  if (value === null) return "—";
   if (!Number.isFinite(value)) return "$0";
   const clean = Math.abs(value) < 0.005 ? 0 : value;
   const abs = Math.abs(clean);
@@ -40,20 +41,23 @@ export function formatTokenPrice(price: number): string {
   return `$${price.toPrecision(4)}`;
 }
 
-export function formatSignedPct(value: number): string {
-  if (!Number.isFinite(value)) return "0.0%";
-  const normalized = Math.abs(value) < 0.05 ? 0 : value;
-  const sign = normalized > 0 ? "+" : "";
-  return `${sign}${normalized.toFixed(1)}%`;
+export function formatSignedPct(value: number | null): string {
+  if (value === null) return "—";
+  if (!Number.isFinite(value) || value === 0) return "0.0%";
+  const abs = Math.abs(value);
+  const sign = value > 0 ? "+" : "-";
+  if (abs < 0.0001) return `${sign}<0.0001%`;
+  return `${sign}${abs.toFixed(abs < 0.01 ? 4 : abs < 0.1 ? 2 : 1)}%`;
 }
 
 export function formatSignedUsd(value: number): string {
   if (!Number.isFinite(value)) return "$0";
   const abs = Math.abs(value);
-  if (abs < 0.005) return "$0";
+  if (abs === 0) return "$0";
   const sign = value > 0 ? "+" : "-";
+  if (abs < 0.000001) return `${sign}<$0.000001`;
   return `${sign}$${abs.toLocaleString("en-US", {
     minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: abs < 0.01 ? 6 : 2,
   })}`;
 }

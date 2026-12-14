@@ -1,0 +1,160 @@
+import WebSocket from "ws";
+import type { ChartTimeframe, TerminalCandle } from "@/terminal/types";
+import { coinGeckoBudget, type CoinGeckoBudget } from "@/lib/coingecko-budget";
+import { mergeLiveBar, parsePoolBar, type CandleEvent, type StreamStop } from "./series";
+
+type Send = (event: CandleEvent) => void;
+type Budget = Pick<CoinGeckoBudget, "canStream" | "recordFrame">;
+type Feed = { viewers: Set<Send>; subscribed: boolean; close: () => void };
+const identifier = JSON.stringify({ channel: "OnchainOHLCV" });
+const MAX_STREAMS = 4;
+const MAX_VIEWERS = 96;
+const MAX_PER_IP = 8;
+
+function connect() {
+  const key = process.env.COINGECKO_API_KEY?.trim();
+  if (!key) throw new Error("CoinGecko key unavailable");
+  return new WebSocket("wss://stream.coingecko.com/v1", {
+    headers: { "x-cg-pro-api-key": key },
+    followRedirects: false, handshakeTimeout: 6000, maxPayload: 32_768, perMessageDeflate: false,
+  });
+}
+
+// One upstream subscription per visible Solana pool and timeframe per Node process.
+// Only normalized candles and feed status ever leave this module.
+export class CandleHub {
+  private feeds = new Map<string, Feed>();
+  private clients = new Map<string, number>();
+  private viewers = 0;
+
+  constructor(private readonly budget: Budget, private readonly dial = connect) {}
+
+  private stopForBudget() {
+    // The allowance is shared. Do not wait for each other pool's next billable response.
+    for (const feed of this.feeds.values()) {
+      for (const send of feed.viewers) send({ type: "snapshot", reason: "budget" });
+    }
+  }
+
+  watch(pool: string, tf: ChartTimeframe, ip: string, send: Send): () => void {
+    const key = pool + ":" + tf;
+    const count = this.clients.get(ip) ?? 0;
+    const existing = this.feeds.get(key);
+    if ((!existing && this.feeds.size >= MAX_STREAMS) || this.viewers >= MAX_VIEWERS || count >= MAX_PER_IP) {
+      send({ type: "snapshot", reason: "capacity" });
+      return () => {};
+    }
+    const feed = existing ?? { viewers: new Set<Send>(), subscribed: false, close: () => {} };
+    this.clients.set(ip, count + 1);
+    this.viewers += 1;
+    const leave = () => {
+      if (!feed.viewers.delete(notify)) return;
+      this.viewers -= 1;
+      const remaining = (this.clients.get(ip) ?? 1) - 1;
+      if (remaining > 0) this.clients.set(ip, remaining);
+      else this.clients.delete(ip);
+      if (feed.viewers.size === 0) {
+        this.feeds.delete(key);
+        feed.close();
+      }
+    };
+    const notify: Send = event => {
+      try {
+        send(event);
+      } catch {
+        // A cancelled or stalled downstream must not keep a paid feed alive.
+        leave();
+      }
+      if (event.type === "snapshot") leave();
+    };
+    feed.viewers.add(notify);
+    if (!existing) {
+      this.feeds.set(key, feed);
+      void this.start(feed, pool, tf);
+    } else if (feed.subscribed) {
+      notify({ type: "subscribed" });
+    }
+    return leave;
+  }
+
+  private async start(feed: Feed, pool: string, tf: ChartTimeframe) {
+    const publish = (event: CandleEvent) => {
+      for (const viewer of feed.viewers) viewer(event);
+    };
+    const fallback = (reason: StreamStop) => publish({ type: "snapshot", reason });
+    if (!await this.budget.canStream()) return this.stopForBudget();
+    if (!feed.viewers.size) return;
+
+    let socket: WebSocket;
+    try {
+      socket = this.dial();
+    } catch {
+      return fallback("unavailable");
+    }
+    let lastContact = Date.now();
+    const opened = lastContact;
+    let pending: TerminalCandle[] = [];
+    let phase: "welcome" | "confirm" | "pool" | "live" = "welcome";
+
+    // Keep the most recent complete sample for each bucket. A flush may straddle a minute.
+    const flush = setInterval(() => {
+      if (!pending.length) return;
+      const bars = pending;
+      pending = [];
+      publish({ type: "candles", pool, tf, bars });
+    }, 1000);
+    const heartbeat = setInterval(async () => {
+      const now = Date.now();
+      if ((!feed.subscribed && now - opened >= 10_000) || now - lastContact > 35_000) {
+        return fallback("unavailable");
+      }
+      if (!await this.budget.canStream()) return this.stopForBudget();
+      publish({ type: "heartbeat" });
+    }, 10_000);
+    feed.close = () => {
+      clearInterval(flush);
+      clearInterval(heartbeat);
+      pending = [];
+      socket.terminate();
+    };
+    socket.on("error", () => fallback("unavailable"));
+    socket.on("close", () => fallback("unavailable"));
+    socket.on("ping", () => { lastContact = Date.now(); });
+    socket.on("message", data => {
+      if (!feed.viewers.size) return;
+      if (!this.budget.recordFrame()) return this.stopForBudget();
+      lastContact = Date.now();
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(data.toString());
+      } catch {
+        return fallback("unavailable");
+      }
+      if (!msg || typeof msg !== "object" || msg.type === "reject_subscription" ||
+          (typeof msg.code === "number" && msg.code >= 4000)) return fallback("unavailable");
+      if (msg.type === "welcome" && phase === "welcome") {
+        phase = "confirm";
+        socket.send(JSON.stringify({ command: "subscribe", identifier }));
+      } else if (msg.type === "confirm_subscription" && msg.identifier === identifier && phase === "confirm") {
+        phase = "pool";
+        socket.send(JSON.stringify({
+          command: "message", identifier,
+          data: JSON.stringify({ "network_id:pool_addresses": ["solana:" + pool],
+            interval: tf, token: "base", action: "set_pools" }),
+        }));
+      } else if (msg.code === 2000 && phase === "pool") {
+        phase = "live";
+        feed.subscribed = true;
+        publish({ type: "subscribed" });
+      } else if (phase === "live") {
+        const bar = parsePoolBar(msg, pool, tf, lastContact);
+        if (bar) pending = mergeLiveBar(pending, bar);
+      }
+    });
+  }
+}
+
+const node = globalThis as typeof globalThis & { __daNeonCandles?: CandleHub };
+export function candleHub() {
+  return node.__daNeonCandles ??= new CandleHub(coinGeckoBudget());
+}

@@ -50,6 +50,31 @@ const BASE_FLAGS = {
 };
 
 describe("computeExpectedStepBalanceDelta", () => {
+  it("retains cents when a borrowed balance is split between the swap and LP", () => {
+    const delta = computeExpectedStepBalanceDelta({
+      ...BASE_FLAGS,
+      step: makeStep({ amountUsd: 1159.50 }),
+      live: makeLive({ amountUsd: 1159.50 }),
+      inputPriceUsd: 1,
+      outputPriceUsd: 57.975,
+      isVi: false,
+    });
+    expect(delta.chips[0].text).toBe("-1,159.5 USDC");
+  });
+
+  it("keeps sub-cent payments and one lamport visible", () => {
+    const delta = computeExpectedStepBalanceDelta({
+      ...BASE_FLAGS,
+      step: makeStep({ amountUsd: 0.000001 }),
+      live: makeLive({ amountUsd: 0.000001 }),
+      simResponse: { inAmountUi: 0.000001, outAmountUi: 0.000000001 } as ProtocolSimulateResponse,
+      inputPriceUsd: 1,
+      outputPriceUsd: 1000,
+      isVi: false,
+    });
+    expect(delta.chips.map(chip => chip.text)).toEqual(["-0.000001 USDC", "+0.000000001 SOL"]);
+  });
+
   it("formats Swap USDC -> SOL with exact -X USDC and +Y SOL from live prices, and upgrades to simulated quote", () => {
     const step = makeStep({});
     const est = computeExpectedStepBalanceDelta({
@@ -230,8 +255,7 @@ describe("computeExpectedStepBalanceDelta", () => {
     });
     expect(lpRem.chips).toEqual([
       { text: "-LP SOL/USDC", tone: "neutral" },
-      { text: "+35.088 SOL", tone: "in" },
-      { text: "+2,000 USDC", tone: "in" },
+      { text: "Redemption amounts unknown", tone: "neutral" },
     ]);
 
     const audit = computeExpectedStepBalanceDelta({

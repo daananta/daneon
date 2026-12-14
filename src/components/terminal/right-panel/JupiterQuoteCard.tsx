@@ -4,6 +4,7 @@ import type { RefObject, SyntheticEvent } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { PanelState } from "@/components/ui/PanelState";
+import { formatQuoteAtoms } from "@/lib/quote-display";
 import { formatTokenPrice } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
 import type { JupiterLiveQuote } from "@/lib/solana-onchain";
@@ -18,7 +19,6 @@ export interface JupiterQuoteCardProps {
   jupiterQuote: JupiterLiveQuote | null;
   jupiterError: string | null;
   isQuoteFetching: boolean;
-  quoteIsFreshForAmount: boolean;
   activeInputAmountUi: number;
   quoteCountdownSec: number;
   onRefreshQuote: () => void;
@@ -32,7 +32,6 @@ export interface JupiterQuoteCardProps {
   jitoMev: boolean;
   rawQuoteRate: number;
   effectiveQuoteRateUsd: number;
-  minReceivedUi: number | null;
   stopEventPropagation: (e: SyntheticEvent) => void;
 }
 
@@ -44,7 +43,6 @@ export function JupiterQuoteCard({
   jupiterQuote,
   jupiterError,
   isQuoteFetching,
-  quoteIsFreshForAmount,
   activeInputAmountUi,
   quoteCountdownSec,
   onRefreshQuote,
@@ -58,11 +56,14 @@ export function JupiterQuoteCard({
   jitoMev,
   rawQuoteRate,
   effectiveQuoteRateUsd,
-  minReceivedUi,
   stopEventPropagation,
 }: JupiterQuoteCardProps) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
+  const live = jupiterQuote?.source === "jupiter-live" ? jupiterQuote : null;
+  const output = live ? formatQuoteAtoms(live.outAmount, live.outputDecimals) : "—";
+  const floor = live ? formatQuoteAtoms(live.otherAmountThreshold, live.outputDecimals) : "—";
+  const unit = isBuySide ? baseSymbol : quoteSymbol;
   const activePriorityTierMeta =
     PRIORITY_FEE_TIERS.find((tier) => tier.id === priorityFeeTier) ??
     PRIORITY_FEE_TIERS[0];
@@ -84,18 +85,11 @@ export function JupiterQuoteCard({
           }`}
         >
           <div className="flex items-center justify-between gap-1.5">
-            <span
-              data-testid="jupiter-quote-out"
-              className="whitespace-nowrap text-[11.5px] font-semibold text-zinc-100"
-            >
-              {t("Nhận", "Receive")}{" "}
-              {quoteIsFreshForAmount &&
-              typeof jupiterQuote?.outAmountUi === "number"
-                ? `${formatSwapOutputAmount(
-                    jupiterQuote.outAmountUi,
-                    !isBuySide && activeQuoteAsset === "USDC",
-                  )} ${isBuySide ? baseSymbol : quoteSymbol}`
-                : "—"}
+            <span data-testid="jupiter-quote-out" className="min-w-0">
+              <span className="block font-sans text-[11px] text-zinc-400">{t("Dự kiến nhận", "Est. receive")}</span>
+              <strong className="break-words text-[15px] leading-snug text-zinc-100">
+                {output === "—" ? "—" : `+${output} ${unit}`}
+              </strong>
             </span>
             <button
               type="button"
@@ -128,11 +122,12 @@ export function JupiterQuoteCard({
               {t("Tuyến", "Route")}
             </span>
             <Popover.Root
-              open={routePopoverOpen}
+              open={Boolean(live) && routePopoverOpen}
               onOpenChange={onRoutePopoverOpenChange}
             >
               <Popover.Trigger asChild>
                 <button
+                  disabled={!live}
                   ref={routeTriggerRef}
                   type="button"
                   data-testid="jupiter-route-pill"
@@ -144,7 +139,7 @@ export function JupiterQuoteCard({
                   )}
                   className="nodrag nopan inline-flex min-w-0 max-w-[235px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-accent/25 bg-accent/10 px-2 py-0.5 font-sans text-[11px] font-medium text-accent transition-colors hover:border-accent/45 hover:bg-accent/18"
                 >
-                  <span className="truncate">{routeLabelText}</span>
+                  <span className="truncate">{live ? routeLabelText : "—"}</span>
                   <ChevronDown
                     className="h-3 w-3 shrink-0 opacity-80"
                     aria-hidden="true"
@@ -206,7 +201,7 @@ export function JupiterQuoteCard({
                   <div className="mt-2.5 space-y-1 border-t border-[var(--border)] pt-2 font-mono text-[11px] tabular-nums">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-sans text-zinc-400">
-                        {t("Trượt giá dự kiến", "Price Impact")}
+                        {t("Tác động giá", "Price Impact")}
                       </span>
                       <span className="text-zinc-200">
                         {typeof jupiterQuote?.priceImpactPct === "number"
@@ -241,7 +236,7 @@ export function JupiterQuoteCard({
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-sans text-zinc-400">
-                        {t("Bảo vệ MEV (Jito)", "Jito MEV")}
+                        {t("Tiền tip Jito", "Jito tip")}
                       </span>
                       <span
                         className={
@@ -260,6 +255,13 @@ export function JupiterQuoteCard({
                       <span className="text-up">0%</span>
                     </div>
                   </div>
+                  {live && <details className="mt-2 border-t border-border pt-2 text-[11px] leading-relaxed text-zinc-400">
+                    <summary className="cursor-pointer text-accent">{t("Xem phép tính", "Show your math")}</summary>
+                    <p>Jupiter · Slot {live.contextSlot ?? "—"} · {live.slippageBps} bps</p>
+                    <p className="break-all font-mono">{t("Tối thiểu", "Minimum")} = {live.otherAmountThreshold ?? "—"} / 10^{live.outputDecimals ?? "?"} = {floor} {unit}</p>
+                    <p>{t("Dùng ngưỡng gốc do Jupiter trả về. Tác động giá khác với giới hạn trượt giá.",
+                      "Uses the raw Jupiter threshold. Price impact and slippage tolerance are distinct.")}</p>
+                  </details>}
                 </Popover.Content>
               </Popover.Portal>
             </Popover.Root>
@@ -276,8 +278,7 @@ export function JupiterQuoteCard({
               </span>
               <span className="truncate text-zinc-200">
                 1 {baseSymbol} ≈{" "}
-                {activeQuoteAsset === "SOL" &&
-                quoteIsFreshForAmount &&
+                {!live ? "—" : activeQuoteAsset === "SOL" &&
                 typeof jupiterQuote?.outAmountUi === "number" &&
                 jupiterQuote.outAmountUi > 0 &&
                 rawQuoteRate > 0
@@ -289,19 +290,14 @@ export function JupiterQuoteCard({
             </div>
             <div
               data-testid="swap-min-received-row"
-              className="flex items-center justify-between gap-2"
+              className="flex flex-wrap items-baseline justify-between gap-x-1"
             >
               <span className="font-sans text-zinc-400">
-                {t("Nhận tối thiểu", "Min. received")}{" "}
+                {t("Tối thiểu", "Minimum")}{" "}
                 <span className="font-mono text-zinc-400">({slippageLabel})</span>
               </span>
-              <span className="truncate font-medium text-zinc-200">
-                {minReceivedUi !== null
-                  ? `${formatSwapOutputAmount(
-                      minReceivedUi,
-                      !isBuySide && activeQuoteAsset === "USDC",
-                    )} ${isBuySide ? baseSymbol : quoteSymbol}`
-                  : "—"}
+              <span className="ml-auto min-w-0 break-words text-right font-medium text-zinc-200">
+                {floor === "—" ? "—" : `${floor} ${unit}`}
               </span>
             </div>
           </div>

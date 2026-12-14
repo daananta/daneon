@@ -110,6 +110,11 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const rawSlot = request.nextUrl.searchParams.get("minContextSlot");
+  const minSlot = Number(rawSlot ?? 0);
+  if (rawSlot !== null && (!/^[1-9]\d*$/.test(rawSlot) || !Number.isSafeInteger(minSlot))) {
+    return NextResponse.json({ error: "Invalid minimum slot" }, { status: 400, headers: NO_STORE_HEADERS });
+  }
   const rawInput = (request.nextUrl.searchParams.get("address") || "").trim();
 
   if (!rawInput) {
@@ -142,7 +147,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const portfolio = await fetchSolanaWalletPortfolio(resolvedAddress);
+    const portfolio = await fetchSolanaWalletPortfolio(resolvedAddress, minSlot);
     return NextResponse.json(
       snsDomain ? { ...portfolio, snsDomain } : portfolio,
       { headers: NO_STORE_HEADERS }

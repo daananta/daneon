@@ -1,4 +1,13 @@
+import { computePoolHealth, measurement } from "./market-risk/pool-metrics";
+import { includedById, solanaPoolIdentity } from "./market-risk/pool-identity";
+export { observedFeeBps } from "./market-risk/pool-fees";
+import { clmmVenue, marketFee, modelFeeApr } from "./market-risk/pool-fees";
+import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { setBoundedMap } from "./rate-limit";
+import { boundary, closedCandles, DAY_SEC, FOUR_HOURS_SEC, poolReplayPath, seriesError, type CandleError } from "./market-risk/closed-candles";
+import { amount, CONCENTRATION, fresh } from "./market-risk/policy";
+import { holderShare, tokenQuality } from "./market-risk/observations";
+import { activity } from "./market-risk/trading-activity";
 import {
   CANONICAL_SOLANA_MINTS,
   detectTokenImpersonation,
@@ -21,19 +30,18 @@ interface CacheEntry<T> {
 }
 
 interface OhlcvCacheEntry extends CacheEntry<OhlcvCandle[]> {
+  observedAt: number;
   timeframe: "day" | "hour";
 }
 
-const poolCache = new Map<string, CacheEntry<SolanaPool[]>>();
+const poolCache = new Map<string, CacheEntry<SolanaPool[]> & { observedAt: number }>();
+const MAX_SNAPSHOT_MS = 5 * 60_000;
 const ohlcvCache = new Map<string, OhlcvCacheEntry>();
 const tokenIntelCache = new Map<string, CacheEntry<TokenSafetyIntel>>();
 
 const POOLS_TTL_MS = 60_000; // 60s cache
 const OHLCV_TTL_MS = 120_000; // 2m cache for 90d daily candles
 const INTEL_TTL_MS = 120_000; // 2m cache for token safety + recent trades
-
-const SOL_MINT = "So11111111111111111111111111111111111111112";
-const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
 export type CoinGeckoTierMode = "pro" | "demo" | "public";
 
@@ -129,17 +137,6 @@ export function getCoinGeckoModeLabel(): {
   };
 }
 
-function inferFeeBps(name: string, dexId: string): number {
-  const match = name.match(/(\d+(?:\.\d+)?)%/);
-  if (match) {
-    return Math.round(parseFloat(match[1]) * 100);
-  }
-  const lowerDex = dexId.toLowerCase();
-  if (lowerDex.includes("meteora")) return 20;
-  if (lowerDex.includes("orca")) return 30;
-  return 25;
-}
-
 function cleanDexName(dexId: string, includedDexName?: string): string {
   if (includedDexName) return includedDexName;
   const d = dexId.toLowerCase();
@@ -151,49 +148,21 @@ function cleanDexName(dexId: string, includedDexName?: string): string {
   return dexId || "Solana DEX";
 }
 
-function computePoolHealth(
-  reserveUsd: number,
-  volume24hUsd: number,
-  buys: number,
-  sells: number
-): {
-  score: number;
-  label: "Strong" | "Moderate" | "Thin";
-} {
-  let score = 40;
-  if (reserveUsd >= 5_000_000) score += 35;
-  else if (reserveUsd >= 1_000_000) score += 28;
-  else if (reserveUsd >= 250_000) score += 18;
-  else if (reserveUsd >= 75_000) score += 8;
-  else score -= 12;
-
-  const volToTvl = volume24hUsd / Math.max(reserveUsd, 1);
-  if (volToTvl >= 0.15 && volToTvl <= 6) score += 15;
-  else if (volToTvl > 15) score -= 10;
-
-  const totalTx = buys + sells;
-  if (totalTx >= 500) score += 10;
-  else if (totalTx >= 100) score += 5;
-  else if (totalTx === 0 || volume24hUsd <= 0) score -= 25;
-
-  const clamped = Math.max(15, Math.min(99, Math.round(score)));
-  const label: "Strong" | "Moderate" | "Thin" =
-    clamped >= 75 ? "Strong" : clamped >= 50 ? "Moderate" : "Thin";
-  return { score: clamped, label };
-}
-
 interface RawPoolItem {
   id?: string;
   attributes?: {
     address?: string;
     name?: string;
     base_token_price_usd?: string | null;
+    quote_token_price_usd?: string | null;
+    pool_fee_percentage?: string | number | null;
     price_change_percentage?: { h24?: string | null };
-    volume_usd?: { h24?: string | null };
+    volume_usd?: { h1?: string; h6?: string; h24?: string | null };
     reserve_in_usd?: string | null;
     fdv_usd?: string | null;
+    market_cap_usd?: string | null;
     pool_created_at?: string | null;
-    transactions?: { h24?: { buys?: number; sells?: number } };
+    transactions?: Partial<Record<"h1" | "h6" | "h24", { buys?: number; sells?: number }>>;
   };
   relationships?: {
     base_token?: { data?: { id?: string } };
@@ -214,14 +183,22 @@ interface RawIncludedItem {
   };
 }
 
+type PoolSnapshot = { data: RawPoolItem; included: RawIncludedItem[] };
+const poolSnapshots = new Map<string, CacheEntry<PoolSnapshot> & { fetchedAt: string }>();
+
+// The list response includes the same pool and relationship records used
+// by the terminal. Reuse only a recent, exact case-sensitive address match.
+export function freshPoolSnapshot(address: string) {
+  const snapshot = poolSnapshots.get(address);
+  if (!snapshot || snapshot.expiresAt <= Date.now()) return null;
+  return { json: snapshot.data, source: snapshot.source, fetchedAt: snapshot.fetchedAt };
+}
+
 function normalizePools(payload: {
   data?: RawPoolItem[];
   included?: RawIncludedItem[];
-}): SolanaPool[] {
-  const includedMap = new Map<string, RawIncludedItem>();
-  for (const inc of payload.included || []) {
-    if (inc.id) includedMap.set(inc.id, inc);
-  }
+}, source: DataSource, observedAt: number): SolanaPool[] {
+  const includedMap = includedById(payload.included);
 
   const results: SolanaPool[] = [];
   const seen = new Set<string>();
@@ -230,50 +207,55 @@ function normalizePools(payload: {
     const attr = item.attributes;
     if (!attr?.address || seen.has(attr.address)) continue;
 
-    const priceUsd = Number(attr.base_token_price_usd || 0);
-    const reserveUsd = Number(attr.reserve_in_usd || 0);
-    const volume24hUsd = Number(attr.volume_usd?.h24 || 0);
-    if (!Number.isFinite(priceUsd) || priceUsd <= 0 || reserveUsd < 10_000) continue;
+    const priceUsd = measurement(attr.base_token_price_usd);
+    const quotePriceUsd = measurement(attr.quote_token_price_usd);
+    const reserveUsd = measurement(attr.reserve_in_usd);
+    const volume24hUsd = measurement(attr.volume_usd?.h24);
+    if (priceUsd == null || priceUsd <= 0 || reserveUsd == null || reserveUsd < 10_000) continue;
 
+    const identity = solanaPoolIdentity(item, includedMap);
+    if (!identity) continue;
     seen.add(attr.address);
 
     const baseTokenId = item.relationships?.base_token?.data?.id || "";
     const quoteTokenId = item.relationships?.quote_token?.data?.id || "";
-    const dexId = item.relationships?.dex?.data?.id || "raydium";
+    const dexId = item.relationships?.dex?.data?.id || "unknown";
 
     const baseMeta = includedMap.get(baseTokenId);
     const quoteMeta = includedMap.get(quoteTokenId);
     const dexMeta = includedMap.get(dexId);
 
-    const rawName = attr.name || "TOKEN / SOL";
+    const rawName = attr.name || "TOKEN / TOKEN";
     const cleanedPair = rawName.replace(/\s+\d+(\.\d+)?%$/, "").trim();
     const pairParts = cleanedPair.split("/").map((s) => s.trim());
 
     const rawBaseSym = baseMeta?.attributes?.symbol || pairParts[0] || "TOKEN";
-    const rawQuoteSym = quoteMeta?.attributes?.symbol || pairParts[1] || "SOL";
+    const rawQuoteSym = quoteMeta?.attributes?.symbol || pairParts[1] || "TOKEN";
     // Normalize leading cashtag `$` returned by CoinGecko for memecoins (e.g. `$WIF` -> `WIF`)
     const baseSymbol = rawBaseSym.trim().replace(/^\$+/, "") || rawBaseSym.trim() || "TOKEN";
-    const quoteSymbol = rawQuoteSym.trim().replace(/^\$+/, "") || rawQuoteSym.trim() || "SOL";
-    const baseMint =
-      baseMeta?.attributes?.address || baseTokenId.replace(/^solana_/, "") || SOL_MINT;
-    const quoteMint =
-      quoteMeta?.attributes?.address || quoteTokenId.replace(/^solana_/, "") || USDC_MINT;
+    const quoteSymbol = rawQuoteSym.trim().replace(/^\$+/, "") || rawQuoteSym.trim() || "TOKEN";
+    const { baseMint, quoteMint } = identity;
 
-    const buys24h = Number(attr.transactions?.h24?.buys || 0);
-    const sells24h = Number(attr.transactions?.h24?.sells || 0);
-    const feeTierBps = inferFeeBps(rawName, dexId);
-    const estimatedBaseApr = Number(
-      Math.min(
-        ((volume24hUsd * (feeTierBps / 10_000)) / Math.max(reserveUsd, 1)) * 365 * 100,
-        450
-      ).toFixed(1)
-    );
+    if (source && baseMeta && quoteMeta && dexMeta &&
+        baseTokenId === "solana_" + baseMint && quoteTokenId === "solana_" + quoteMint &&
+        item.id === "solana_" + attr.address) {
+      setBoundedMap(poolSnapshots, attr.address, {
+        data: { data: item, included: [baseMeta, quoteMeta, dexMeta] },
+        source, fetchedAt: new Date(observedAt).toISOString(), expiresAt: observedAt + 15_000,
+      }, 64);
+    }
+    const buys24h = measurement(attr.transactions?.h24?.buys, "count");
+    const sells24h = measurement(attr.transactions?.h24?.sells, "count");
+    const fee = marketFee(rawName, attr.pool_fee_percentage, observedAt);
+    const estimatedBaseApr = modelFeeApr(volume24hUsd, reserveUsd, fee.feeTierBps);
 
-    const health = computePoolHealth(reserveUsd, volume24hUsd, buys24h, sells24h);
+    const health = volume24hUsd === null || buys24h === null || sells24h === null
+      ? { score: null, label: null } : computePoolHealth(reserveUsd, volume24hUsd, buys24h, sells24h);
     const isSolPaired =
       quoteSymbol.toUpperCase() === "SOL" || quoteSymbol.toUpperCase() === "WSOL";
 
     results.push({
+      ...(source !== "fallback" ? { observation: { source, observedAt } } : {}),
       address: attr.address,
       name: `${baseSymbol} / ${quoteSymbol}`,
       baseSymbol,
@@ -285,14 +267,17 @@ function normalizePools(payload: {
       dexId,
       dexName: cleanDexName(dexId, dexMeta?.attributes?.name),
       priceUsd,
-      priceChange24h: Number(attr.price_change_percentage?.h24 || 0),
+      ...(quotePriceUsd != null && quotePriceUsd > 0 ? { quotePriceUsd } : {}),
+      priceChange24h: measurement(attr.price_change_percentage?.h24, "signed"),
       volume24hUsd,
       reserveUsd,
-      fdvUsd: attr.fdv_usd ? Number(attr.fdv_usd) : null,
+      activity1hPct: activity(attr, observedAt).changePct,
+      fdvUsd: measurement(attr.fdv_usd),
+      marketCapUsd: measurement(attr.market_cap_usd),
       buys24h,
       sells24h,
       poolCreatedAt: attr.pool_created_at || null,
-      feeTierBps,
+      ...fee,
       estimatedBaseApr,
       healthScore: health.score,
       healthLabel: health.label,
@@ -305,12 +290,34 @@ function normalizePools(payload: {
   return results;
 }
 
-async function fetchJsonWithFallback(
+// One upstream request per path while simultaneous readers wait. Never cache an error.
+// Honor upstream Retry-After for this resource only. Other pools and intervals stay usable.
+const retryAfter = new Map<string, number>();
+function deferMarketRead(url: string, hint: string | null) {
+  if (!hint) return;
+  const retryAt = /^\d+$/.test(hint) ? Date.now() + Number(hint) * 1000 : Date.parse(hint);
+  if (Number.isFinite(retryAt) && retryAt > Date.now()) setBoundedMap(retryAfter, url, retryAt, 128);
+}
+
+const pendingMarketReads = new Map<string, ReturnType<typeof readMarketJson>>();
+export function fetchJsonWithFallback(proPath: string, publicPath: string | null = proPath) {
+  const key = JSON.stringify([proPath, publicPath]);
+  const existing = pendingMarketReads.get(key);
+  if (existing) return existing;
+  const pending = readMarketJson(proPath, publicPath).finally(() => {
+    if (pendingMarketReads.get(key) === pending) pendingMarketReads.delete(key);
+  });
+  setBoundedMap(pendingMarketReads, key, pending, 128);
+  return pending;
+}
+
+async function readMarketJson(
   proPath: string,
-  publicPath: string = proPath
+  publicPath: string | null = proPath
 ): Promise<{
   json: unknown;
   source: "coingecko-pro" | "geckoterminal-public";
+  observedAt: number;
 }> {
   const cfg = getApiConfig();
   const tryFetch = async (
@@ -319,19 +326,23 @@ async function fetchJsonWithFallback(
     headers: Record<string, string>,
     source: "coingecko-pro" | "geckoterminal-public"
   ) => {
+    const url = baseUrl + path;
+    if ((retryAfter.get(url) ?? 0) > Date.now()) throw new Error("HTTP 429");
+    retryAfter.delete(url);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 9_000);
     try {
-      const res = await fetch(`${baseUrl}${path}`, {
+      const res = await fetchWithCoinGeckoBudget(url, {
         headers,
         signal: controller.signal,
         cache: "no-store",
       });
       if (!res.ok) {
+        if (res.status === 429) deferMarketRead(url, res.headers?.get("retry-after") ?? null);
         throw new Error(`HTTP ${res.status}`);
       }
       const json = await res.json();
-      return { json, source };
+      return { json, source, observedAt: Date.now() };
     } finally {
       clearTimeout(timer);
     }
@@ -340,7 +351,8 @@ async function fetchJsonWithFallback(
   if (cfg.mode === "coingecko-pro") {
     try {
       return await tryFetch(cfg.baseUrl, proPath, cfg.headers, "coingecko-pro");
-    } catch {
+    } catch (error) {
+      if (!publicPath) throw error;
       // Automatic fallback to public GeckoTerminal if Pro path fails or rate-limits
       return await tryFetch(
         "https://api.geckoterminal.com/api/v2",
@@ -351,6 +363,7 @@ async function fetchJsonWithFallback(
     }
   }
 
+  if (!publicPath) throw new Error("CoinGecko Pro data unavailable");
   return await tryFetch(cfg.baseUrl, publicPath, cfg.headers, "geckoterminal-public");
 }
 
@@ -386,10 +399,10 @@ export function classifyPoolHygiene(pool: SolanaPool): {
     flags.push("spam-ticker");
   }
 
-  const totalTx = Math.max(0, (pool.buys24h || 0) + (pool.sells24h || 0));
+  const totalTx = pool.buys24h == null || pool.sells24h == null ? NaN : pool.buys24h + pool.sells24h;
   const reserveUsd = Number.isFinite(pool.reserveUsd) ? pool.reserveUsd : 0;
-  const volume24hUsd = Number.isFinite(pool.volume24hUsd) ? pool.volume24hUsd : 0;
-  const change24h = Number.isFinite(pool.priceChange24h) ? pool.priceChange24h : 0;
+  const volume24hUsd = pool.volume24hUsd ?? NaN;
+  const change24h = pool.priceChange24h ?? NaN;
 
   const isCanonical = isCanonicalMintMatch(pool);
   const isSpoofedTvl =
@@ -477,8 +490,8 @@ function isCanonicalMintMatch(pool: SolanaPool): boolean {
 export function comparePoolsActiveFirst(a: SolanaPool, b: SolanaPool): number {
   const aTx = Math.max(0, (a.buys24h || 0) + (a.sells24h || 0));
   const bTx = Math.max(0, (b.buys24h || 0) + (b.sells24h || 0));
-  const aVol = Number.isFinite(a.volume24hUsd) ? Math.max(0, a.volume24hUsd) : 0;
-  const bVol = Number.isFinite(b.volume24hUsd) ? Math.max(0, b.volume24hUsd) : 0;
+  const aVol = (a.volume24hUsd ?? -1);
+  const bVol = (b.volume24hUsd ?? -1);
 
   // Tier 2: genuine active pool (both volume > 0 AND trades > 0)
   // Tier 1: partial activity (only one of volume or trades > 0)
@@ -517,34 +530,44 @@ export async function fetchSolanaPools(
 ): Promise<{
   pools: SolanaPool[];
   source: DataSource;
+  fetchedAt?: string;
   stale?: boolean;
   error?: string;
 }> {
   const cleanQuery = (query || "").trim();
-  const cacheKey = `${preset}::${(cleanQuery || "__default__").toLowerCase()}`;
+  const searchKey = SOLANA_PUBKEY_RE.test(cleanQuery) ? cleanQuery : cleanQuery.toLowerCase();
+  const cacheKey = `${preset}::${searchKey || "__default__"}`;
   const cached = poolCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { pools: cached.data, source: cached.source, stale: false };
-  }
+  const snapshot = (entry: NonNullable<typeof cached>, stale: boolean) => ({
+    pools: entry.data, source: entry.source, fetchedAt: new Date(entry.observedAt).toISOString(), stale,
+  });
+  if (cached && cached.expiresAt > Date.now()) return snapshot(cached, false);
 
   let lastError: string | undefined;
 
   try {
     let pools: SolanaPool[] = [];
+    let observedAt = Infinity;
+    const fromResponse = (result: Awaited<ReturnType<typeof fetchJsonWithFallback>>) => {
+      // A composite view is only as recent as its oldest observation.
+      observedAt = Math.min(observedAt, result.observedAt);
+      return normalizePools(result.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] },
+        result.source, result.observedAt);
+    };
     let source: "coingecko-pro" | "geckoterminal-public" = "geckoterminal-public";
 
     if (cleanQuery.length >= 2) {
       const searchPath = `/search/pools?query=${encodeURIComponent(cleanQuery)}&network=solana&include=base_token,quote_token,dex`;
-      const res = await fetchJsonWithFallback(searchPath);
+      const res = await sharedRead(searchPath);
       source = res.source;
-      pools = normalizePools(res.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] });
+      pools = fromResponse(res);
     } else if (preset === "rwa") {
       // Query real Solana tokenized stock & tokenized gold pools (NVDAx + PAXG)
       const [nvdaRes, paxgRes] = await Promise.allSettled([
-        fetchJsonWithFallback(
+        sharedRead(
           `/search/pools?query=NVDAx&network=solana&include=base_token,quote_token,dex`
         ),
-        fetchJsonWithFallback(
+        sharedRead(
           `/search/pools?query=PAXG&network=solana&include=base_token,quote_token,dex`
         ),
       ]);
@@ -552,45 +575,36 @@ export async function fetchSolanaPools(
       const lists: SolanaPool[][] = [];
       if (nvdaRes.status === "fulfilled") {
         source = nvdaRes.value.source;
-        lists.push(
-          normalizePools(
-            nvdaRes.value.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] }
-          )
-        );
+        lists.push(fromResponse(nvdaRes.value));
       }
       if (paxgRes.status === "fulfilled") {
         source = paxgRes.value.source;
-        lists.push(
-          normalizePools(
-            paxgRes.value.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] }
-          )
-        );
+        lists.push(fromResponse(paxgRes.value));
       }
       pools = mergeUniquePools(lists);
     } else if (preset === "meme") {
       const memeProPath = `/networks/solana/trending_pools?include=base_token,quote_token,dex`;
       const res = await fetchJsonWithFallback(memeProPath);
       source = res.source;
-      pools = normalizePools(res.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] });
+      pools = fromResponse(res);
     } else {
       // Default top-solana: use Pro-exclusive /pools/megafilter with automatic fallback to /networks/solana/pools
       const proMegafilterPath = `/pools/megafilter?networks=solana&include=base_token,quote_token,dex&sort=h24_volume_usd_desc&reserve_in_usd_min=50000`;
       const publicPoolsPath = `/networks/solana/pools?include=base_token,quote_token,dex&sort=h24_volume_usd_desc&page=1`;
       const res = await fetchJsonWithFallback(proMegafilterPath, publicPoolsPath);
       source = res.source;
-      pools = normalizePools(res.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] });
+      pools = fromResponse(res);
     }
 
     // If non-RWA curated list returned too few clean pools, top up from trending pools
-    if (cleanQuery.length < 2 && preset !== "rwa") {
+    if (cleanQuery.length < 2 && preset === "top-solana") {
       const cleanCount = pools.filter((p) => !classifyPoolHygiene(p).suspicious).length;
-      if (cleanCount < 6) {
+      if (cleanCount === 0) {
         const trending = await fetchJsonWithFallback(
           `/networks/solana/trending_pools?include=base_token,quote_token,dex`
         );
-        const extra = normalizePools(
-          trending.json as { data?: RawPoolItem[]; included?: RawIncludedItem[] }
-        );
+        const extra = fromResponse(trending);
+        source = trending.source;
         pools = mergeUniquePools([pools, extra]);
       }
     }
@@ -643,44 +657,34 @@ export async function fetchSolanaPools(
     }
 
     if (pools.length > 0) {
-      setBoundedMap(poolCache, cacheKey, {
-        data: pools,
-        expiresAt: Date.now() + POOLS_TTL_MS,
-        source,
-      });
-      return { pools, source, stale: false };
+      if (pools.some(p => clmmVenue(p.dexId))) {
+        const { clmmAccounts } = await import("./market-risk/orca-fees");
+        const checked = await clmmAccounts(pools);
+        pools = pools.map(pool => {
+          const match = checked(pool);
+          if (!match) return pool;
+          const { fee, clmmObservation } = match;
+          return { ...pool, clmmObservation, ...fee,
+            estimatedBaseApr: modelFeeApr(pool.volume24hUsd, pool.reserveUsd, fee ? fee.feeTierBps : pool.feeTierBps) };
+        });
+      }
+      const entry = { data: pools, expiresAt: observedAt + POOLS_TTL_MS, source, observedAt };
+      setBoundedMap(poolCache, cacheKey, entry);
+      return snapshot(entry, false);
     }
 
-    // Explicit search queries with 0 matches must return an authentic empty result,
-    // NEVER unrelated cached or synthetic pools!
+    // A confirmed empty search supersedes the last match, even on a later outage.
     if (cleanQuery.length >= 2) {
+      poolCache.delete(cacheKey);
       return { pools: [], source, stale: false };
     }
   } catch (err) {
-    lastError =
-      err instanceof Error && err.message
-        ? err.message
-        : "CoinGecko / GeckoTerminal upstream unavailable";
-    if (cleanQuery.length >= 2) {
-      if (cached && cached.data.length > 0) {
-        return {
-          pools: cached.data,
-          source: cached.source,
-          stale: true,
-          error: lastError,
-        };
-      }
-      return { pools: [], source: "fallback", stale: false, error: lastError };
-    }
+    lastError = err instanceof Error && err.message ? err.message : "CoinGecko / GeckoTerminal upstream unavailable";
   }
 
-  // Zero-mock policy: return ONLY the latest real cached snapshot (stale-while-revalidate),
-  // or an honest empty array with error status when cache is empty. NEVER return static fake prices.
-  if (cached && cached.data.length > 0) {
+  if (cached && Date.now() - cached.observedAt < MAX_SNAPSHOT_MS) {
     return {
-      pools: cached.data,
-      source: cached.source,
-      stale: true,
+      ...snapshot(cached, true),
       error: lastError ?? "CoinGecko / GeckoTerminal upstream unavailable",
     };
   }
@@ -693,116 +697,68 @@ export async function fetchSolanaPools(
   };
 }
 
-function parseRawOhlcvList(
-  list: number[][],
-  includeHourLabel = false
-): OhlcvCandle[] {
-  return [...list]
-    .reverse()
-    .map((row) => {
-      const [ts, open, high, low, close, volume] = row;
-      const d = new Date(ts * 1000);
-      const dateLabel = includeHourLabel
-        ? `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${String(d.getUTCHours()).padStart(2, "0")}h`
-        : d.toLocaleDateString("en-US", {
-            month: "short",
-            day: "numeric",
-          });
-      return {
-        timestamp: ts,
-        dateLabel,
-        open: Number(open),
-        high: Number(high),
-        low: Number(low),
-        close: Number(close),
-        volume: Number(volume || 0),
-      };
-    })
-    .filter((c) => Number.isFinite(c.close) && c.close > 0);
-}
+type HistoryMarket = Pick<SolanaPool, "address" | "baseMint" | "quoteMint">;
+type HistoryIssue = CandleError | "rate-limited" | "provider-error" | "short-history";
 
 export async function fetchPoolOhlcv90d(
   poolAddress: string,
-  _fallbackSpotPrice?: number
+  market?: HistoryMarket,
+  dailyOnly = false,
 ): Promise<{
   candles: OhlcvCandle[];
   source: DataSource;
   stale?: boolean;
   timeframe?: "day" | "hour";
+  observedAt?: number;
+  unavailableReason?: HistoryIssue;
 }> {
-  void _fallbackSpotPrice;
-  const cached = ohlcvCache.get(poolAddress);
-  if (cached && cached.expiresAt > Date.now()) {
-    return {
-      candles: cached.data,
-      source: cached.source,
-      stale: false,
-      timeframe: cached.timeframe,
-    };
-  }
+  const unavailable = (unavailableReason: HistoryIssue) =>
+    ({ candles: [], source: "fallback" as const, stale: false, unavailableReason });
+  if (!market || !market.baseMint || !market.quoteMint || market.address !== poolAddress ||
+      market.baseMint === market.quoteMint) return unavailable("pool-mismatch");
+  const key = JSON.stringify([poolAddress, market.baseMint, market.quoteMint, dailyOnly]);
+  const cached = ohlcvCache.get(key);
+  const current = (entry: OhlcvCacheEntry) => {
+    const step = entry.timeframe === "day" ? DAY_SEC : FOUR_HOURS_SEC;
+    return !seriesError(entry.data, boundary(Date.now(), step), step);
+  };
+  const snapshot = (entry: OhlcvCacheEntry, stale: boolean) => ({
+    candles: entry.data, source: entry.source, observedAt: entry.observedAt,
+    timeframe: entry.timeframe, stale,
+  });
+  if (cached && fresh(cached.observedAt, Date.now(), OHLCV_TTL_MS) && current(cached)) return snapshot(cached, false);
 
-  const encodedPool = encodeURIComponent(poolAddress);
-
-  // 1. Primary: real 90-day daily candles from CoinGecko Pro / GeckoTerminal
-  try {
-    const dayPath = `/networks/solana/pools/${encodedPool}/ohlcv/day?aggregate=1&limit=90&currency=usd`;
-    const { json, source } = await fetchJsonWithFallback(dayPath);
-    const list: number[][] =
-      (json as { data?: { attributes?: { ohlcv_list?: number[][] } } })?.data?.attributes
-        ?.ohlcv_list || [];
-
-    if (list.length >= 3) {
-      const candles = parseRawOhlcvList(list, false);
-      if (candles.length >= 3) {
-        setBoundedMap(ohlcvCache, poolAddress, {
-          data: candles,
-          expiresAt: Date.now() + OHLCV_TTL_MS,
-          source,
-          timeframe: "day",
-        });
-        return { candles, source, stale: false, timeframe: "day" };
+  for (const timeframe of ["day", "hour"] as const) {
+    if (dailyOnly && timeframe === "hour") break;
+    const step = timeframe === "day" ? DAY_SEC : FOUR_HOURS_SEC;
+    const through = boundary(Date.now(), step);
+    try {
+      const { json, source, observedAt } = await fetchPoolReplayBars(poolAddress, timeframe, "usd", through - 1);
+      const parsed = closedCandles(json, { ...market, step, through, rejectDuplicates: true });
+      if (parsed.error) {
+        ohlcvCache.delete(key);
+        return unavailable(parsed.error);
       }
-    }
-  } catch {
-    // Proceed to 4h real candle lookup for newer long-tail pools
-  }
-
-  // 2. Real hourly (4h) candles fallback for newly launched long-tail pools with <3 daily candles
-  try {
-    const hourPath = `/networks/solana/pools/${encodedPool}/ohlcv/hour?aggregate=4&limit=90&currency=usd`;
-    const { json, source } = await fetchJsonWithFallback(hourPath);
-    const list: number[][] =
-      (json as { data?: { attributes?: { ohlcv_list?: number[][] } } })?.data?.attributes
-        ?.ohlcv_list || [];
-
-    if (list.length >= 3) {
-      const candles = parseRawOhlcvList(list, true);
-      if (candles.length >= 3) {
-        setBoundedMap(ohlcvCache, poolAddress, {
-          data: candles,
-          expiresAt: Date.now() + OHLCV_TTL_MS,
-          source,
-          timeframe: "hour",
-        });
-        return { candles, source, stale: false, timeframe: "hour" };
+      const candles = parsed.candles;
+      if (candles.length < 3) {
+        ohlcvCache.delete(key);
+        continue;
       }
+      const issue = seriesError(candles, boundary(Date.now(), step), step);
+      if (issue || !fresh(observedAt, Date.now(), OHLCV_TTL_MS)) {
+        ohlcvCache.delete(key);
+        return unavailable(issue ?? "stale-history");
+      }
+      const entry = { data: candles, expiresAt: observedAt + OHLCV_TTL_MS, observedAt, source, timeframe };
+      setBoundedMap(ohlcvCache, key, entry);
+      return snapshot(entry, false);
+    } catch (error) {
+      if (cached && ohlcvCache.get(key) === cached && fresh(cached.observedAt, Date.now(), MAX_SNAPSHOT_MS) &&
+          current(cached)) return snapshot(cached, true);
+      return unavailable(error instanceof Error && error.message === "HTTP 429" ? "rate-limited" : "provider-error");
     }
-  } catch {
-    // Proceed to stale real cache or honest empty array
   }
-
-  // 3. Zero-mock policy: return ONLY stale real cached candles if available,
-  // NEVER synthesize fake sine-wave candles.
-  if (cached && cached.data.length >= 3) {
-    return {
-      candles: cached.data,
-      source: cached.source,
-      stale: true,
-      timeframe: cached.timeframe,
-    };
-  }
-
-  return { candles: [], source: "fallback", stale: false };
+  return unavailable("short-history");
 }
 
 // Keep alias for backwards compatibility
@@ -860,6 +816,40 @@ function isActiveAuthority(val: string | null): boolean {
   return true;
 }
 
+// Deduplicate simultaneous requests for the same public market data.
+const recentReads = new Map<string, { expiresAt: number; request: ReturnType<typeof fetchJsonWithFallback> }>();
+function sharedRead(path: string, publicPath: string | null = path) {
+  const key = JSON.stringify([path, publicPath]);
+  const cached = recentReads.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.request;
+  const request = fetchJsonWithFallback(path, publicPath);
+  setBoundedMap(recentReads, key, { expiresAt: Date.now() + 10_000, request }, 64);
+  void request.catch(() => {
+    if (recentReads.get(key)?.request === request) recentReads.delete(key);
+  });
+  return request;
+}
+
+export async function fetchPoolReplayBars(
+  address: string,
+  timeframe: "day" | "hour",
+  currency: "usd" | "token",
+  before: number,
+  token: "base" | "quote" = "base",
+) {
+  const path = poolReplayPath(address, timeframe, currency, before, token);
+  return { ...await sharedRead(path), path };
+}
+
+export function fetchRawPoolTrades(pool: string) {
+  const path = `/networks/solana/pools/${encodeURIComponent(pool)}/trades`;
+  return sharedRead(path + "?include_anomalous=true", path);
+}
+
+export function fetchRawTokenInfo(mint: string) {
+  return sharedRead(`/networks/solana/tokens/${encodeURIComponent(mint)}/info`);
+}
+
 export async function fetchTokenSafetyAndTrades(
   mint: string,
   poolAddress: string,
@@ -872,8 +862,8 @@ export async function fetchTokenSafetyAndTrades(
   }
 
   const [infoRes, tradesRes] = await Promise.allSettled([
-    fetchJsonWithFallback(`/networks/solana/tokens/${encodeURIComponent(mint)}/info`),
-    fetchJsonWithFallback(`/networks/solana/pools/${encodeURIComponent(poolAddress)}/trades`),
+    fetchRawTokenInfo(mint),
+    poolAddress ? fetchRawPoolTrades(poolAddress) : Promise.resolve(null),
   ]);
 
   let source: DataSource = "fallback";
@@ -887,60 +877,53 @@ export async function fetchTokenSafetyAndTrades(
   let freezeAuthority: string | null = null;
   let holdersCount: number | null = null;
   let top10HolderPct: number | null = null;
+  let holderUpdatedAt: number | undefined;
   let categories: string[] = [];
 
   if (infoRes.status === "fulfilled") {
     source = infoRes.value.source;
     const attr = (infoRes.value.json as RawTokenInfoPayload)?.data?.attributes;
-    if (attr) {
+    if (attr?.address === mint) {
       symbol = attr.symbol || fallbackSymbol;
       name = attr.name || symbol;
       imageUrl = attr.image_url || null;
-      const parsedScore = attr.gt_score != null ? Number(attr.gt_score) : NaN;
-      gtScore = Number.isFinite(parsedScore) ? Number(parsedScore.toFixed(1)) : null;
+      const quality = tokenQuality(infoRes.value, mint);
+      gtScore = quality?.score ?? null;
       gtVerified = Boolean(attr.gt_verified);
-
-      if (typeof attr.is_honeypot === "boolean") {
-        isHoneypot = attr.is_honeypot;
-      } else if (typeof attr.is_honeypot === "string") {
-        const lower = attr.is_honeypot.toLowerCase();
-        isHoneypot = lower === "yes" || lower === "true";
-      }
+      isHoneypot = quality?.honeypot ?? null;
 
       mintAuthority = parseAuthorityFlag(attr.mint_authority);
       freezeAuthority = parseAuthorityFlag(attr.freeze_authority);
 
-      const parsedHolders = attr.holders?.count != null ? Number(attr.holders.count) : NaN;
-      holdersCount = Number.isFinite(parsedHolders) ? Math.round(parsedHolders) : null;
-
-      const parsedTop10 =
-        attr.holders?.distribution_percentage?.top_10 != null
-          ? Number(attr.holders.distribution_percentage.top_10)
-          : NaN;
-      top10HolderPct = Number.isFinite(parsedTop10) ? Number(parsedTop10.toFixed(1)) : null;
+      const parsedHolders = amount(attr.holders?.count);
+      holdersCount = Number.isSafeInteger(parsedHolders) ? parsedHolders : null;
+      const ownership = holderShare(infoRes.value, mint);
+      top10HolderPct = ownership?.top10 ?? null;
+      holderUpdatedAt = ownership?.updatedAt;
 
       categories = Array.isArray(attr.categories) ? attr.categories.slice(0, 6) : [];
     }
   }
 
   const allTrades: RecentPoolTrade[] = [];
-  if (tradesRes.status === "fulfilled") {
+  if (tradesRes.status === "fulfilled" && tradesRes.value) {
     if (source === "fallback") source = tradesRes.value.source;
     const rawTrades = (tradesRes.value.json as { data?: RawTradeItem[] })?.data || [];
     for (const item of rawTrades) {
       const a = item.attributes;
-      if (!a?.tx_hash) continue;
+      if (!a?.tx_hash || !a.block_timestamp || !["buy", "sell"].includes(a.kind?.toLowerCase() ?? "")) continue;
       const vol = Number(a.volume_in_usd || 0);
-      const price = Number(a.price_to_in_usd || a.price_from_in_usd || 0);
       const kind = a.kind?.toLowerCase() === "sell" ? "sell" : "buy";
+      const price = Number(kind === "sell" ? a.price_from_in_usd : a.price_to_in_usd);
+      if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(vol) || vol <= 0) continue;
       allTrades.push({
         txHash: a.tx_hash,
-        blockTimestamp: a.block_timestamp || new Date().toISOString(),
+        blockTimestamp: a.block_timestamp,
         kind,
         volumeUsd: Number.isFinite(vol) ? vol : 0,
         priceUsd: Number.isFinite(price) ? price : 0,
         traderAddress: a.tx_from_address || "",
-        isAnomalous: Boolean(a.is_anomalous),
+        isAnomalous: a.is_anomalous === true,
       });
     }
   }
@@ -958,7 +941,7 @@ export async function fetchTokenSafetyAndTrades(
 
   const totalTradeVol = buyVol + sellVol;
   const buyVolumeSharePct =
-    totalTradeVol > 0 ? Number(((buyVol / totalTradeVol) * 100).toFixed(1)) : 50;
+    totalTradeVol > 0 ? Number(((buyVol / totalTradeVol) * 100).toFixed(1)) : null;
 
   // Deterministic On-Chain Risk Verdict (zero LLM guessing)
   const verdictReasons: string[] = [];
@@ -972,23 +955,23 @@ export async function fetchTokenSafetyAndTrades(
     riskPoints += 2;
     verdictReasons.push(`Mint authority active (${mintAuthority}) — issuer can mint supply`);
   } else {
-    verdictReasons.push("Mint authority revoked or safe");
+    verdictReasons.push(mintAuthority === null ? "Mint authority unverified" : "Mint authority inactive");
   }
   if (isActiveAuthority(freezeAuthority)) {
     riskPoints += 2;
     verdictReasons.push(`Freeze authority active (${freezeAuthority}) — accounts can be frozen`);
   } else {
-    verdictReasons.push("Freeze authority disabled");
+    verdictReasons.push(freezeAuthority === null ? "Freeze authority unverified" : "Freeze authority inactive");
   }
   if (top10HolderPct !== null) {
-    if (top10HolderPct >= 60) {
+    if (top10HolderPct >= CONCENTRATION.high) {
       riskPoints += 2;
-      verdictReasons.push(`High whale concentration: Top-10 wallets hold ${top10HolderPct}%`);
-    } else if (top10HolderPct >= 35) {
+      verdictReasons.push(`High concentration · Top 10 hold ${top10HolderPct}%`);
+    } else if (top10HolderPct >= CONCENTRATION.elevated) {
       riskPoints += 1;
-      verdictReasons.push(`Moderate concentration: Top-10 wallets hold ${top10HolderPct}%`);
+      verdictReasons.push(`Elevated concentration · Top 10 hold ${top10HolderPct}%`);
     } else {
-      verdictReasons.push(`Well-distributed holders: Top-10 hold ${top10HolderPct}%`);
+      verdictReasons.push(`Top 10 hold ${top10HolderPct}%`);
     }
   }
   if (gtScore !== null) {
@@ -1004,8 +987,9 @@ export async function fetchTokenSafetyAndTrades(
     verdictReasons.push(`${anomalousTradesCount} anomalous swaps flagged in recent pool tape`);
   }
 
-  const verdict: TokenSafetyIntel["verdict"] =
-    riskPoints >= 4 ? "High Risk" : riskPoints >= 2 ? "Caution" : "Clean";
+  const needsReview = riskPoints >= 2 || top10HolderPct === null || top10HolderPct >= CONCENTRATION.elevated ||
+    anomalousTradesCount > 0 || mintAuthority === null || freezeAuthority === null;
+  const verdict: TokenSafetyIntel["verdict"] = riskPoints >= 4 ? "High Risk" : needsReview ? "Caution" : "Clean";
 
   const intel: TokenSafetyIntel = {
     mint,
@@ -1020,6 +1004,7 @@ export async function fetchTokenSafetyAndTrades(
     freezeAuthority,
     holdersCount,
     top10HolderPct,
+    holderUpdatedAt,
     categories,
     recentTrades: allTrades.slice(0, 12),
     whaleTradesCount,
@@ -1042,6 +1027,9 @@ export async function fetchTokenSafetyAndTrades(
 }
 
 export function clearCoinGeckoCachesForTest(): void {
+  retryAfter.clear();
+  poolSnapshots.clear();
+  recentReads.clear();
   poolCache.clear();
   ohlcvCache.clear();
   tokenIntelCache.clear();

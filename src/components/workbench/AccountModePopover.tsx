@@ -1,8 +1,11 @@
 "use client";
 
+import { hasDemoWriteLock } from "@/lib/demo/reconcile";
+
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useMemo,
   useRef,
@@ -39,7 +42,7 @@ import {
 import {
   PORTFOLIO_SOL_MINT,
   PORTFOLIO_USDC_MINT,
-  isSyntheticDemoDefiMint,
+  demoPriceSources,
 } from "@/lib/portfolio-analytics";
 import {
   DEMO_WATCH_WALLETS,
@@ -110,6 +113,13 @@ function formatHeaderUsdCompact(value: number): string {
   return `${sign}$${Math.round(abs)}`;
 }
 
+function pricedSubtotal(portfolio: SolanaWalletPortfolio, compact = false) {
+  const count = portfolio.unpricedCount ?? 0;
+  if (count > 0 && count === portfolio.tokenCount) return "—";
+  const usd = compact ? formatHeaderUsdCompact(portfolio.totalValueUsd) : formatUsdCompact(portfolio.totalValueUsd);
+  return count ? "≥ " + usd : usd;
+}
+
 export function AccountModePopover({
   wallet,
   open,
@@ -123,6 +133,20 @@ export function AccountModePopover({
   const tradingMode = useWorkbenchStore((s) => s.tradingMode);
   const setTradingMode = useWorkbenchStore((s) => s.setTradingMode);
   const paperWallet = useWorkbenchStore((s) => s.paperWallet);
+  const paperWalletUnsaved = useWorkbenchStore((s) => s.paperWalletUnsaved);
+  const demoReadOnly = paperWallet.readOnly || !hasDemoWriteLock();
+  const unsavedWarning = paperWallet.readOnly
+    ? t("Không đọc được đầy đủ ví hoặc chiến lược Demo. Chỉ có thể xem dữ liệu. Kiểm tra bộ nhớ và tải lại trang.",
+        "The Demo wallet or run history is incomplete. This view is read only. Check browser storage and reload.")
+    : demoReadOnly
+      ? t("Demo chỉ đọc. Hãy mở bằng HTTPS trên trình duyệt hỗ trợ Web Locks.",
+          "Demo is read only. Use HTTPS and a browser with Web Locks support.")
+      : t("Chưa xác nhận được thay đổi Demo. Hãy tải lại và kiểm tra số dư cùng lịch sử trước khi thử lại.",
+          "Could not confirm the Demo change. Reload and review your balance and runs before retrying.");
+  useEffect(() => {
+    if (paperWalletUnsaved) toast.warning(unsavedWarning, { id: "demo-unsaved" });
+    else toast.dismiss("demo-unsaved");
+  }, [paperWalletUnsaved, unsavedWarning]);
   const resetPaperWalletState = useWorkbenchStore((s) => s.resetPaperWalletState);
   const pools = useWorkbenchStore((s) => s.pools);
   const coingeckoModeLabel = useWorkbenchStore((s) => s.coingeckoModeLabel);
@@ -176,11 +200,10 @@ export function AccountModePopover({
     [poolImageByMint]
   );
 
-  // Subscribe to live prices for all held Demo spot tokens so equity & rows stay real-time
+  // Spot and locked inventory share the underlying token price.
   const heldEntries = useMemo(
     () =>
-      Object.values(paperWallet.positions)
-        .filter((pos) => pos.mint && !isSyntheticDemoDefiMint(pos.mint))
+      demoPriceSources(paperWallet.positions)
         .map((pos) => ({
           mint: pos.mint,
           poolAddress: sanitizePositionPoolAddress(
@@ -232,7 +255,7 @@ export function AccountModePopover({
           amount: pos.amount,
           valueUsd: pos.marketValueUsd,
         });
-      } else if (pos.marketValueUsd < -0.005) {
+      } else if (pos.marketValueUsd < 0) {
         items.push({
           mint: pos.mint,
           symbol: pos.symbol,
@@ -315,10 +338,11 @@ export function AccountModePopover({
           );
         }
         const portfolio = data as SolanaWalletPortfolio;
-        const resolvedAddress =
-          portfolio.address && isValidSolanaPubkey(portfolio.address)
-            ? portfolio.address
-            : clean;
+        if (!isValidSolanaPubkey(portfolio.address) || (!isSolDomain && portfolio.address !== clean) ||
+            (opts.mode === "connected" && opts.provider?.publicKey?.toBase58() !== clean)) {
+          throw new Error(locale === "vi" ? "Địa chỉ ví đã thay đổi. Hãy kết nối lại." : "Wallet changed. Reconnect.");
+        }
+        const resolvedAddress = portfolio.address;
         const displayName = isSolDomain ? clean.toLowerCase() : opts.walletName;
         onWalletChange({
           address: resolvedAddress,
@@ -330,8 +354,8 @@ export function AccountModePopover({
         setTradingMode("real");
         toast.success(
           locale === "vi"
-            ? `Đã tải ví ${isSolDomain ? clean.toLowerCase() : shortenSolanaAddress(resolvedAddress)} (${formatUsdCompact(portfolio.totalValueUsd)})`
-            : `Loaded wallet ${isSolDomain ? clean.toLowerCase() : shortenSolanaAddress(resolvedAddress)} (${formatUsdCompact(portfolio.totalValueUsd)})`
+            ? `Đã tải ví ${isSolDomain ? clean.toLowerCase() : shortenSolanaAddress(resolvedAddress)} (${pricedSubtotal(portfolio)})`
+            : `Loaded wallet ${isSolDomain ? clean.toLowerCase() : shortenSolanaAddress(resolvedAddress)} (${pricedSubtotal(portfolio)})`
         );
       } catch (err) {
         const msg =
@@ -374,33 +398,44 @@ export function AccountModePopover({
     };
   }, [externalInspectAddress, onOpenChange, fetchWalletPortfolio, setTradingMode]);
 
-  // Auto-refresh live wallet balances after a confirmed on-chain swap
+  // Parent callbacks are recreated on every market tick. A tick must not
+  // cancel a pending balance read or restore a previously disconnected wallet.
+  const finishRefresh = useEffectEvent((address: string, fresh: SolanaWalletPortfolio | null) => {
+    if (wallet?.address !== address) return;
+    if (!fresh) {
+      toast.warning(t("Chưa cập nhật được số dư. Kiểm tra ví trước khi gửi lệnh tiếp.",
+        "Balances could not be refreshed. Check your wallet before the next order."));
+      return;
+    }
+    if ((fresh.balanceSlot ?? 0) >= (wallet.portfolio?.balanceSlot ?? 0)) {
+      onWalletChange({ ...wallet, portfolio: fresh });
+    }
+  });
+  const address = wallet?.address;
   useEffect(() => {
     if (walletRefreshSeq === lastRefreshSeqRef.current) return;
     lastRefreshSeqRef.current = walletRefreshSeq;
-    if (!wallet?.address) return;
-
-    let cancelled = false;
-    fetch(`/api/solana-wallet?address=${encodeURIComponent(wallet.address)}`)
-      .then(async (res) => {
+    if (!address) return;
+    const controller = new AbortController();
+    const minSlot = useWorkbenchStore.getState().liveTrades.reduce((max, tr) =>
+      tr.walletAddress === address && (tr.confirmationStatus === "confirmed" || tr.confirmationStatus === "finalized") &&
+        Number.isSafeInteger(tr.mainnetSlot) ? Math.max(max, tr.mainnetSlot ?? 0) : max, 0);
+    const params = new URLSearchParams({ address });
+    if (minSlot) params.set("minContextSlot", String(minSlot));
+    fetch("/api/solana-wallet?" + params, { cache: "no-store", signal: controller.signal })
+      .then(async res => {
         if (!res.ok) return null;
-        return (await res.json()) as SolanaWalletPortfolio;
+        const fresh: SolanaWalletPortfolio = await res.json();
+        return fresh?.address === address && Number.isSafeInteger(fresh.balanceSlot) &&
+          (fresh.balanceSlot ?? 0) >= minSlot ? fresh : null;
       })
-      .then((fresh) => {
-        if (!cancelled && fresh) {
-          onWalletChange({
-            ...wallet,
-            portfolio: fresh,
-          });
-        }
-      })
-      .catch(() => {
-        // Silent background balance refresh failure
+      .then(fresh => {
+        if (!controller.signal.aborted) finishRefresh(address, fresh);
+      }, () => {
+        if (!controller.signal.aborted) finishRefresh(address, null);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [walletRefreshSeq, wallet, onWalletChange]);
+    return () => controller.abort();
+  }, [walletRefreshSeq, address]);
 
   const handleConnectBrowserWallet = async (detected: DetectedSolanaWallet) => {
     setLoading(true);
@@ -491,8 +526,8 @@ export function AccountModePopover({
   };
 
   const isDemo = tradingMode === "demo";
-  const equityLabel = formatUsdClean(stats.totalEquityUsd);
-  const hasVisiblePnl = Math.abs(stats.totalPnlUsd) >= 0.01;
+  const equityLabel = paperWallet.readOnly ? "—" : formatUsdClean(stats.totalEquityUsd);
+  const hasVisiblePnl = !paperWallet.readOnly && stats.totalPnlUsd !== 0;
   const portfolio = wallet?.portfolio ?? null;
 
   const triggerTitle = isDemo
@@ -659,7 +694,7 @@ export function AccountModePopover({
               </span>
               {portfolio && (
                 <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
-                  · {formatHeaderUsdCompact(portfolio.totalValueUsd)}
+                  · {pricedSubtotal(portfolio, true)}
                 </span>
               )}
               <ChevronDown
@@ -678,7 +713,7 @@ export function AccountModePopover({
               </span>
               {portfolio && (
                 <span className="hidden font-mono text-[11px] tabular-nums text-zinc-400 sm:inline">
-                  · {formatHeaderUsdCompact(portfolio.totalValueUsd)}
+                  · {pricedSubtotal(portfolio, true)}
                 </span>
               )}
               <ChevronDown
@@ -807,6 +842,9 @@ export function AccountModePopover({
               aria-labelledby={demoTabId}
               className="daneon-scroll max-h-[min(70vh,510px)] overflow-y-auto p-3 text-xs"
             >
+              {(demoReadOnly || paperWalletUnsaved) && (
+                <p role="alert" data-testid="demo-unsaved" className="mb-2 text-amber-300">{unsavedWarning}</p>
+              )}
               {/* Summary Row: Total Equity + PnL | Available USDC */}
               <div className="grid grid-cols-2 divide-x divide-border border-b border-border pb-2.5 font-mono text-[11px] tabular-nums">
                 <div className="pr-2.5">
@@ -835,7 +873,7 @@ export function AccountModePopover({
                     {t("USDC khả dụng", "Available USDC")}
                   </div>
                   <div className="mt-0.5 text-[13px] font-semibold text-zinc-100">
-                    {formatUsdClean(stats.usdcBalance)}
+                    {paperWallet.readOnly ? "—" : formatUsdClean(stats.usdcBalance)}
                   </div>
                 </div>
               </div>
@@ -906,13 +944,17 @@ export function AccountModePopover({
                 <button
                   type="button"
                   data-testid="topbar-demo-reset"
-                  onClick={() => {
-                    resetPaperWalletState();
+                  disabled={demoReadOnly}
+                  onClick={async () => {
+                    if (!await resetPaperWalletState(paperWallet)) {
+                      toast.error(t("Chưa xác nhận được việc đặt lại ví Demo. Hãy tải lại để kiểm tra.", "Demo reset could not be confirmed. Reload to check the balance."));
+                      return;
+                    }
                     toast.success(
                       t("Đã đặt lại Demo về $1,000", "Demo reset to $1,000")
                     );
                   }}
-                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 text-[11.5px] font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100 ${
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 text-[11.5px] font-medium text-zinc-300 transition hover:border-border-focus hover:bg-surface-3 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 ${
                     onOpenPortfolio ? "shrink-0" : "w-full"
                   }`}
                 >
@@ -990,7 +1032,12 @@ export function AccountModePopover({
 
                         <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
                           <span className="font-mono text-base font-bold tabular-nums text-zinc-50">
-                            {formatUsdCompact(portfolio.totalValueUsd)}
+                            {pricedSubtotal(portfolio)}
+                            {!!portfolio.unpricedCount && (
+                              <span className="ml-2 font-sans text-[11px] font-normal text-amber-300">
+                                {t(`${portfolio.unpricedCount} tài sản chưa có giá`, `${portfolio.unpricedCount} unpriced ${portfolio.unpricedCount === 1 ? "asset" : "assets"}`)}
+                              </span>
+                            )}
                           </span>
                           <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-zinc-400">
                             <CoinIcon
@@ -1043,7 +1090,7 @@ export function AccountModePopover({
                       <div className="divide-y divide-border/70 border-t border-border">
                         {portfolio.holdings.slice(0, 5).map((h) => (
                           <div
-                            key={h.mint}
+                            key={h.tokenProgram + h.mint}
                             className="flex items-center justify-between gap-2 py-1.5 font-mono text-[11px] tabular-nums"
                           >
                             <div className="flex min-w-0 items-center gap-2">
@@ -1066,7 +1113,7 @@ export function AccountModePopover({
                               </span>
                             </div>
                             <span className="shrink-0 font-medium text-zinc-100">
-                              {formatUsdCompact(h.valueUsd)}
+                              {h.priceUsd > 0 ? formatUsdCompact(h.valueUsd) : "—"}
                             </span>
                           </div>
                         ))}

@@ -1,5 +1,10 @@
 "use client";
 
+import { StrategyInsights, type InsightTarget, type PriceEvidence } from "./StrategyInsights";
+import { ReplayEvidence, ReplayInventory } from "./ReplayEvidence";
+import { invalidLpReplayStructure } from "@/lib/genui/replay-binding";
+import { replaySourceLabel, replaySpan, unavailableReplay } from "@/lib/genui/replay-summary";
+
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
@@ -94,6 +99,7 @@ function buildWidgetContextSnippet(specWidget: GenUiWidgetSpec | undefined): str
 }
 
 export interface DynamicGenUiRendererProps {
+  priceEvidence?: PriceEvidence;
   spec: GenUiAppSpec;
   values: Record<string, number>;
   pool: SolanaPool | null;
@@ -101,7 +107,7 @@ export interface DynamicGenUiRendererProps {
   onChangeValue: (key: string, value: number) => void;
   onResetValues?: () => void;
   onExpand?: () => void;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
+  onApplyAmountToSwap?: import("@/terminal/swap-prefill").ApplyUsdcBuy;
   onOpenExecutionFlow?: () => void;
   /** Optional replacement for the right analysis canvas (e.g. embedded Stage 2 Execution Pipeline). */
   rightContentOverride?: React.ReactNode;
@@ -1964,10 +1970,10 @@ function HistoricalBacktestWidgetView({
   const safeId = backtest.title.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 20) || "bt";
   const inRangeLabel =
     backtest.strategy === "wallet-rebalance"
-      ? t("Ngày bảo vệ tốt hơn", "Protected Days")
+      ? t("Nến bảo vệ tốt hơn", "Protected closes")
       : backtest.strategy === "dca"
-        ? t("Ngày vượt Lump-Sum", "Days Above Spot")
-        : t("Thời gian trong khung", "In-Range Time");
+        ? t("Nến không kém Spot", "At or above spot")
+        : t("Nến đóng trong khung", "Closes in range");
 
   const netTone =
     backtest.netReturnUsd > 0
@@ -1989,60 +1995,7 @@ function HistoricalBacktestWidgetView({
     fontSize: 11,
   };
 
-  // Recover exact realized historical LP fees for CLMM backtests (or read direct field if present)
-  const realizedFeesUsd = (() => {
-    const direct = (
-      backtest as EvaluatedHistoricalBacktestWidget & { realizedFeesUsd?: number }
-    ).realizedFeesUsd;
-    if (typeof direct === "number" && Number.isFinite(direct) && direct > 0.01) {
-      return direct;
-    }
-    if (
-      backtest.strategy === "clmm-lp" &&
-      typeof backtest.totalFeesUsd === "number" &&
-      Number.isFinite(backtest.totalFeesUsd) &&
-      backtest.totalFeesUsd > 0.01
-    ) {
-      return backtest.totalFeesUsd;
-    }
-    if (
-      backtest.strategy === "clmm-lp" &&
-      backtest.lowerBoundPrice !== null &&
-      backtest.upperBoundPrice !== null &&
-      backtest.upperBoundPrice > backtest.lowerBoundPrice &&
-      backtest.points.length >= 2
-    ) {
-      const firstPt = backtest.points[0];
-      const lastPt = backtest.points[backtest.points.length - 1];
-      const p0 = firstPt.price;
-      const pEnd = lastPt.price;
-      const capital0 = firstPt.strategyUsd;
-      const pa = backtest.lowerBoundPrice;
-      const pb = backtest.upperBoundPrice;
-      if (p0 > 0.05 && pEnd > 0.05 && capital0 > 0 && pa > 0 && pb > pa) {
-        const sqrtP0 = Math.sqrt(p0);
-        const sqrtPa = Math.sqrt(pa);
-        const sqrtPb = Math.sqrt(pb);
-        const unitVal0 = sqrtP0 - sqrtPa + p0 * (1 / sqrtP0 - 1 / sqrtPb);
-        if (unitVal0 > 1e-9) {
-          const L = capital0 / unitVal0;
-          const lpPosEnd =
-            pEnd <= pa
-              ? L * (1 / sqrtPa - 1 / sqrtPb) * pEnd
-              : pEnd >= pb
-                ? L * (sqrtPb - sqrtPa)
-                : L * (2 * Math.sqrt(pEnd) - sqrtPa - pEnd / sqrtPb);
-          const fees = backtest.finalStrategyUsd - lpPosEnd;
-          if (Number.isFinite(fees) && fees > 0.01) {
-            return Math.round(fees * 100) / 100;
-          }
-        }
-      }
-    }
-    return null;
-  })();
-
-  if (backtest.points.length < 2 || backtest.daysCount < 2) {
+  if (backtest.points.length < 2) {
     return (
       <div
         data-testid="genui-historical-backtest"
@@ -2052,11 +2005,14 @@ function HistoricalBacktestWidgetView({
           <div className="flex min-w-0 items-center gap-1.5">
             <TrendingUp className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
             <span className="truncate text-xs font-semibold text-zinc-100">
-              {backtest.title}
+              {backtest.strategy === "clmm-lp"
+                ? t("Backtest LP", "LP backtest") + (backtest.market
+                  ? ` · ${backtest.market.baseSymbol}/${backtest.market.quoteSymbol}` : "")
+                : backtest.title}
             </span>
           </div>
           <span className="font-mono text-[11px] text-amber-300">
-            CoinGecko OHLCV
+            {t("Chưa có kết quả", "Replay unavailable")}
           </span>
         </div>
         <div
@@ -2069,10 +2025,7 @@ function HistoricalBacktestWidgetView({
             aria-hidden="true"
           />
           <span>
-            {t(
-              "Chưa đủ lịch sử CoinGecko thật để chạy backtest (không dựng dữ liệu nến giả).",
-              "Insufficient live CoinGecko history for backtest (zero synthetic candles generated)."
-            )}
+            {unavailableReplay(backtest.source, locale === "vi", backtest.market)}
           </span>
         </div>
       </div>
@@ -2100,87 +2053,42 @@ function HistoricalBacktestWidgetView({
             <span className="h-[2px] w-2.5 rounded-full bg-zinc-400" />
             {backtest.benchmarkLabel}
           </span>
-          <span
-            className={`font-mono text-[11px] tabular-nums ${
-              backtest.isSyntheticFallback ? "text-amber-300" : "text-zinc-500"
-            }`}
-          >
-            {backtest.isSyntheticFallback
-              ? `${backtest.source} · ${backtest.daysCount}${t(" ngày", "d")}`
-              : /coingecko/i.test(backtest.source)
-                ? `CoinGecko · ${backtest.daysCount}${t(" ngày", "d")}`
-                : `${backtest.source} · ${backtest.daysCount}${t(" ngày", "d")}`}
+          <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+            {replaySourceLabel(backtest)} · {backtest.points.length} {t("nến", "bars")}
           </span>
         </div>
       </div>
 
-      {backtest.isSyntheticFallback && (
-        <div
-          role="alert"
-          data-testid="backtest-synthetic-warning"
-          className="mb-2 flex items-start gap-1.5 border-l-2 border-l-amber-400/70 bg-surface-2/80 px-2.5 py-1.5 text-[11px] leading-snug text-zinc-300"
-        >
-          <AlertTriangle
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400"
-            aria-hidden="true"
-          />
-          <span>
-            {t(
-              "Dữ liệu OHLCV 90 ngày trực tiếp tạm thời không khả dụng — đường cong bên dưới là chuỗi nến tổng hợp minh họa, không phải lợi nhuận lịch sử thật.",
-              "Live 90-day OHLCV data was temporarily unavailable — the equity curve below uses illustrative synthetic candles, not historical returns."
-            )}
-          </span>
-        </div>
-      )}
-
-      {/* 4 90-Day Historical (or Synthetic Fallback) Metrics — flat hairline strip */}
+      {backtest.strategy === "clmm-lp" && <ReplayEvidence replay={backtest} />}
       <div className="mb-2 grid grid-cols-2 divide-y divide-border border border-border bg-surface-0/60 @xl:grid-cols-4 @xl:divide-x @xl:divide-y-0">
         <div className="px-3 py-1.5">
           <div className="truncate text-[10.5px] text-zinc-400">{inRangeLabel}</div>
           <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-zinc-100">
-            {backtest.inRangePct.toFixed(1)}%
+            {(100 * backtest.inRangeBars / backtest.points.length).toFixed(1)}%
           </div>
           <div className="text-[10.5px] font-mono tabular-nums text-zinc-500">
-            {backtest.inRangeDays}/{backtest.daysCount} {t("ngày", "days")}
+            {backtest.inRangeBars}/{backtest.points.length} {t("nến", "bars")}
           </div>
         </div>
 
         <div className="px-3 py-1.5">
           <div className="truncate text-[10.5px] text-zinc-400">
-            {backtest.isSyntheticFallback
-              ? t(
-                  `Lợi nhuận ${backtest.daysCount} ngày (mô phỏng)`,
-                  `${backtest.daysCount}d Net Return (Synthetic)`
-                )
-              : t(
-                  `Lợi nhuận ròng ${backtest.daysCount} ngày`,
-                  `Real ${backtest.daysCount}d Net Return`
-                )}
+            {t("Lãi/lỗ", "PnL")} · {replaySpan(backtest.elapsedSeconds, locale === "vi")}
           </div>
           <div className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${netTone}`}>
             {formatGenUiValue(backtest.netReturnUsd, "usd_signed")}
           </div>
           <div className="flex flex-wrap items-center gap-x-1.5 font-mono text-[10.5px] tabular-nums text-zinc-500">
             <span>{formatGenUiValue(backtest.netReturnPct, "pct_signed")}</span>
-            {realizedFeesUsd !== null && (
-              <span
-                data-testid="backtest-realized-fees"
-                className="font-medium text-up"
-              >
-                ·{" "}
-                {t(
-                  `Phí ${backtest.daysCount} ngày:`,
-                  `${backtest.daysCount}d Fees:`
-                )}{" "}
-                +{formatGenUiValue(realizedFeesUsd, "usd")}
-              </span>
+            {backtest.strategy === "clmm-lp" && (
+              <span>· LP {formatGenUiValue(backtest.finalStrategyUsd, "usd")}</span>
             )}
           </div>
         </div>
 
         <div className="px-3 py-1.5">
           <div className="truncate text-[10.5px] text-zinc-400">
-            {t("Max Drawdown lịch sử", "Historical Max DD")}
+            {t("Sụt giảm theo nến", "Max DD at close")}
           </div>
           <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-down">
             {formatGenUiValue(backtest.maxDrawdownPct, "pct_signed")}
@@ -2197,13 +2105,15 @@ function HistoricalBacktestWidgetView({
           <div className="truncate text-[10.5px] text-zinc-400">
             {backtest.strategy === "wallet-rebalance"
               ? t("Hơn ví cũ (+/- $)", "vs Original (+/- $)")
-              : t("So với HODL (+/- $)", "vs HODL (+/- $)")}
+              : t("So với HODL", "vs HODL")}
           </div>
           <div className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${alphaTone}`}>
             {formatGenUiValue(backtest.alphaVsHodlUsd, "usd_signed")}
           </div>
           <div className="text-[10.5px] font-mono tabular-nums text-zinc-500">
-            {t("Cuối kỳ:", "End:")} {formatGenUiValue(backtest.finalStrategyUsd, "usd")}
+            {backtest.strategy === "clmm-lp"
+              ? `HODL ${formatGenUiValue(backtest.finalBenchmarkUsd, "usd")}`
+              : `${t("Cuối kỳ", "End")} ${formatGenUiValue(backtest.finalStrategyUsd, "usd")}`}
           </div>
         </div>
       </div>
@@ -2287,19 +2197,20 @@ function HistoricalBacktestWidgetView({
           </AreaChart>
         </ResponsiveContainer>
       </div>
+      <ReplayInventory replay={backtest} />
     </div>
   );
 }
 
 function StrategyCardsWidgetView({
   widget,
-  targetSymbol,
+  targetMint,
   onApplyAmountToSwap,
   onOpenExecutionFlow,
 }: {
   widget: EvaluatedStrategyCardsWidget;
-  targetSymbol?: string;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
+  targetMint?: string;
+  onApplyAmountToSwap?: import("@/terminal/swap-prefill").ApplyUsdcBuy;
   onOpenExecutionFlow?: () => void;
 }) {
   const { t } = useLanguage();
@@ -2443,7 +2354,7 @@ function StrategyCardsWidgetView({
 
               {/* Direct Execution Actions */}
               <div className="nodrag nopan flex items-center gap-1.5 pt-1">
-                {onApplyAmountToSwap && (
+                {onApplyAmountToSwap && targetMint && opt.targetPoolAddress && (
                   <button
                     type="button"
                     data-testid={`strategy-apply-swap-${opt.id}`}
@@ -2452,13 +2363,7 @@ function StrategyCardsWidgetView({
                       e.stopPropagation();
                       if (opt.swapAmountUsd < 1) return;
                       setSelectedId(opt.id);
-                      const cardSymbol =
-                        opt.poolsSummary.split("/")[0]?.trim() || targetSymbol;
-                      onApplyAmountToSwap(
-                        Math.round(opt.swapAmountUsd),
-                        opt.targetPoolAddress,
-                        cardSymbol
-                      );
+                      onApplyAmountToSwap(opt.swapAmountUsd, opt.targetPoolAddress, targetMint);
                     }}
                     className={`inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-[var(--radius-control)] border px-2 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                       isSelected
@@ -2477,7 +2382,7 @@ function StrategyCardsWidgetView({
                     </span>
                   </button>
                 )}
-                {onOpenExecutionFlow && (
+                {onOpenExecutionFlow && opt.id === "balanced" && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -2485,7 +2390,7 @@ function StrategyCardsWidgetView({
                       setSelectedId(opt.id);
                       onOpenExecutionFlow();
                     }}
-                    title={t("Mở luồng thực thi nhiều bước", "Open multi-step execution flow")}
+                    title={t("Mở luồng của phương án cân bằng", "Open Balanced option flow")}
                     className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-[var(--radius-control)] border border-border bg-surface-2 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-accent/50 hover:text-accent"
                   >
                     <Workflow className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -2521,6 +2426,11 @@ function HoldingsAuditWidgetView({
           </span>
         )}
       </div>
+      {widget.balance && <div className="flex flex-wrap gap-x-2 px-3 py-1.5 text-[10.5px] text-zinc-400">
+        <span>{t("Số dư", "Balances")} · {widget.balance.source === "mainnet-rpc" ? "Solana RPC" : t("Ví Demo", "Demo wallet")}</span>
+        <span>{new Date(widget.balance.observedAt).toISOString().slice(0, 19).replace("T", " ")} UTC</span>
+        {widget.balance.source === "mainnet-rpc" && <span>{t("Slot thấp nhất", "Earliest slot")} {widget.balance.slot ?? "—"}</span>}
+      </div>}
       <div
         role="region"
         tabIndex={0}
@@ -2540,7 +2450,7 @@ function HoldingsAuditWidgetView({
                 {t("Tỷ trọng", "Wt")}
               </th>
               <th scope="col" className="whitespace-nowrap px-2.5 py-1.5 text-right font-medium">
-                {t("Trượt xả", "Exit Slip.")}
+                {t("Tác động giá bán", "Exit impact")}
               </th>
             </tr>
           </thead>
@@ -2937,8 +2847,8 @@ export function MathVerifiedPopoverBadge({
           ) : (
             <div className="rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2 text-[11px] text-zinc-300">
               {t(
-                "Bộ tính định lượng xác định · mọi công thức được kiểm định ở các điểm biên.",
-                "Deterministic quant engine · all formulas verified across boundary cases."
+                "Chưa có kết quả kiểm tra công thức.",
+                "Formula checks unavailable."
               )}
             </div>
           )}
@@ -2946,7 +2856,7 @@ export function MathVerifiedPopoverBadge({
           {computedList.length > 0 && (
             <div className="mt-2.5">
               <div className="mb-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                <span>{t("Công thức đã kiểm chứng", "Verified Formulas")}</span>
+                <span>{t("Công thức mô phỏng", "Simulation formulas")}</span>
                 <span className="font-mono tabular-nums text-zinc-400">
                   {computedList.length}
                 </span>
@@ -2993,6 +2903,7 @@ export function MathVerifiedPopoverBadge({
 }
 
 export function DynamicGenUiRenderer({
+  priceEvidence,
   spec,
   values,
   pool,
@@ -3007,18 +2918,24 @@ export function DynamicGenUiRenderer({
 }: DynamicGenUiRendererProps) {
   const { locale, t } = useLanguage();
   const isVi = locale === "vi";
+  const [insight, setInsight] = useState<InsightTarget | null>(null);
   const [formulaAuditOpen, setFormulaAuditOpen] = useState(false);
+  const [mobileInputsOpen, setMobileInputsOpen] = useState(false);
+  const [showBacktestScenario, setShowBacktestScenario] = useState(false);
   const advancedDetailsRef = useRef<HTMLDetailsElement | null>(null);
 
+  const replaySpec = spec.widgets.find(w => w.type === "historical-backtest" && w.strategy === "clmm-lp");
+  const historyOnly = !!replaySpec && !showBacktestScenario && !rightContentOverride && mode !== "compact";
   const { coreInputs, advancedInputs } = useMemo(() => {
     const core: GenUiInputSpec[] = [];
     const advanced: GenUiInputSpec[] = [];
     for (const inp of spec.inputs) {
+      if (historyOnly && (inp.key === "shockPct" || inp.key === "horizonDays")) continue;
       if (inp.tier === "advanced") advanced.push(inp);
       else core.push(inp);
     }
     return { coreInputs: core, advancedInputs: advanced };
-  }, [spec.inputs]);
+  }, [spec.inputs, historyOnly]);
 
   const specDisclosureKey = useMemo(
     () => spec.specId ?? spec.inputs.map((i) => i.key).join("|"),
@@ -3102,14 +3019,14 @@ export function DynamicGenUiRenderer({
 
     if (hasClmmLp) {
       return t(
-        "Giả định mô hình: Phí CLMM ngừng cộng dồn khi giá ra ngoài khung; sốc giá altcoin tham chiếu theo beta lịch sử với SOL.",
-        "Model assumptions: CLMM fees pause out of range; altcoin shocks follow historical SOL beta."
+        "Giả định mô hình: Phí CLMM ngừng cộng dồn khi giá ra ngoài khung; các crypto khác dùng beta giả định 0,85.",
+        "Model assumptions: CLMM fees pause out of range; other crypto assets use an assumed 0.85 beta."
       );
     }
 
     return t(
-      "Giả định mô hình: Sốc giá giả lập tức thời, chưa gồm phí mạng; sốc giá altcoin tham chiếu theo beta lịch sử với SOL.",
-      "Model assumptions: Price shocks are instantaneous excluding network fees; altcoin shocks follow historical SOL beta."
+      "Giả định mô hình: Sốc giá giả lập tức thời, chưa gồm phí mạng; các crypto khác dùng beta giả định 0,85.",
+      "Model assumptions: Price shocks are instantaneous excluding network fees; other crypto assets use an assumed 0.85 beta."
     );
   }, [
     evaluated.widgets,
@@ -3147,6 +3064,10 @@ export function DynamicGenUiRenderer({
     });
     return list;
   }, [pool, t]);
+
+  if (invalidLpReplayStructure(spec)) {
+    return <p role="alert" className="p-3 text-xs text-amber-300">{unavailableReplay("invalid-replay", isVi)}</p>;
+  }
 
   // COMPACT MODE
   if (mode === "compact") {
@@ -3352,6 +3273,24 @@ export function DynamicGenUiRenderer({
   });
 
   const getInputHelperText = (inp: GenUiInputSpec, val: number): string | null => {
+    if (replaySpec?.type === "historical-backtest" && replaySpec.capitalSide &&
+        inp.key === replaySpec.capitalVar && !rightContentOverride) {
+      const entry = evaluated.widgets.find(w => w.type === "historical-backtest")?.points[0];
+      if (!entry) return null;
+      const start = t("Đầu kỳ", "Entry") + " · " + formatGenUiValue(entry.strategyUsd, "usd");
+      const scenario = t("Giả định", "What-if") + " · " + formatGenUiValue(evaluated.scope.capitalUsd, "usd");
+      return showBacktestScenario ? start + " / " + scenario : start;
+    }
+    if (replaySpec?.type === "historical-backtest" && !rightContentOverride &&
+        [replaySpec.rangeVar, replaySpec.lowerRangeVar, replaySpec.upperRangeVar].includes(inp.key)) {
+      const replay = evaluated.widgets.find(w => w.type === "historical-backtest");
+      if (!replay?.market || !replay.lowerBoundPrice || !replay.upperBoundPrice) return null;
+      const format = (price: number) => Number(price.toPrecision(6)).toString();
+      const band = inp.key === replaySpec.lowerRangeVar ? format(replay.lowerBoundPrice)
+        : inp.key === replaySpec.upperRangeVar ? format(replay.upperBoundPrice)
+        : `${format(replay.lowerBoundPrice)} – ${format(replay.upperBoundPrice)}`;
+      return `${t("Đầu kỳ", "Entry")} · ${band} ${replay.market.quoteSymbol}`;
+    }
     if (isWeightNormalized && allocationWeightKeys.has(inp.key)) {
       const effComputedKey = `eff${inp.key.charAt(0).toUpperCase()}${inp.key.slice(1)}`;
       const computedEffVal = evaluated.computed[effComputedKey];
@@ -3486,6 +3425,7 @@ export function DynamicGenUiRenderer({
                 sanitizedInspect?.lastPatchedNotice?.targetId === kpiTarget.id &&
                   sanitizedInspect?.updatingTargetId !== kpiTarget.id
               );
+              const showMath = mode === "expanded" && !sanitizedInspect?.inspectMode && !!specItem?.formula;
               const kpiBlockInspect: GenUiInspectProps | undefined =
                 isThisKpiPatched && sanitizedInspect
                   ? { ...sanitizedInspect, lastPatchedNotice: null }
@@ -3499,16 +3439,21 @@ export function DynamicGenUiRenderer({
                   className={`flex min-w-0 ${orphanSpanClass}`.trim()}
                 >
                   <div
-                    className={`flex w-full min-w-0 flex-col justify-between px-3.5 py-1.5 ${orphanSpanClass} ${
+                    className={`relative flex w-full min-w-0 flex-col justify-between px-3.5 py-1.5 ${orphanSpanClass} ${
                       isThisKpiPatched
                         ? "bg-up/[0.04] ring-1 ring-inset ring-up/45"
                         : ""
                     }`.trim()}
                   >
+                    {showMath && <button type="button" data-testid={`kpi-math-${origIdx}-${kIdx}`} aria-haspopup="dialog"
+                      aria-label={t("Xem phép tính", "Show your math") + " · " + displayLabel}
+                      className="absolute inset-0 z-[1] rounded-sm hover:bg-accent/5 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+                      onClick={() => setInsight({ widget: origIdx, item: kIdx })} />}
                     <div className="flex flex-wrap items-start justify-between gap-x-1.5 gap-y-0.5">
                       <div className="min-w-0 flex-1 line-clamp-2 break-words text-[11px] leading-snug font-medium text-[var(--ink-muted)]">
                         {displayLabel}
                       </div>
+                      {showMath && <span aria-hidden className="font-mono text-[10px] text-accent/80">ƒx</span>}
                       {isThisKpiPatched && (
                         <span
                           data-testid="genui-inspect-patched-pill"
@@ -3658,7 +3603,9 @@ export function DynamicGenUiRenderer({
         widgetIndex: origIdx,
         label: widget.title,
         shortTypeLabel: t("Backtest 90 ngày", "90d Backtest"),
-        currentValueText: `${formatGenUiValue(widget.netReturnUsd, "usd_signed")} · ${widget.daysCount}${t("n", "d")}`,
+        currentValueText: widget.points.length < 2
+          ? unavailableReplay(widget.source, isVi, widget.market)
+          : `${formatGenUiValue(widget.netReturnUsd, "usd_signed")} · ${replaySpan(widget.elapsedSeconds, isVi)}`,
         contextSnippet: buildWidgetContextSnippet(specWidget),
       };
       return (
@@ -3694,7 +3641,7 @@ export function DynamicGenUiRenderer({
         >
           <StrategyCardsWidgetView
             widget={widget}
-            targetSymbol={spec.swapTargetSymbol ?? pool?.baseSymbol}
+            targetMint={pool?.baseMint}
             onApplyAmountToSwap={onApplyAmountToSwap}
             onOpenExecutionFlow={onOpenExecutionFlow}
           />
@@ -3752,6 +3699,10 @@ export function DynamicGenUiRenderer({
               {t("điểm biên", "boundary pts")}
             </span>
           </div>
+          <p className="text-[11px] leading-snug text-zinc-400">
+            {t("Kiểm tra công thức tại các điểm mẫu. Hãy tự đối chiếu vốn, tài sản và rủi ro trước khi giao dịch.",
+              "Formulas tested at sample points. Review capital, assets and risk before trading.")}
+          </p>
           {spec.mathAudit.semanticFidelity && (
             <div
               className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-[11px] ${
@@ -3922,15 +3873,22 @@ export function DynamicGenUiRenderer({
     <div className="@container relative flex min-h-full w-full flex-col bg-surface-1 @[520px]:h-full">
       <div className="grid min-h-0 flex-1 grid-cols-1 @[520px]:h-full @[520px]:grid-cols-[232px_minmax(0,1fr)] @[520px]:grid-rows-[minmax(0,1fr)] @[520px]:overflow-hidden @3xl:grid-cols-[264px_minmax(0,1fr)] @5xl:grid-cols-[272px_minmax(0,1fr)]">
         {/* LEFT RAIL: Edge-to-Edge Flat Hairline Parameter Rail (Hearted Design #2) */}
-        <aside className="order-2 flex min-w-0 flex-col border-t border-border bg-surface-1 @[520px]:order-1 @[520px]:min-h-0 @[520px]:border-r @[520px]:border-t-0 @[520px]:overflow-y-auto daneon-scroll">
+        <aside className="order-first flex min-w-0 flex-col border-b border-border bg-surface-1 @[520px]:order-1 @[520px]:border-b-0 @[520px]:min-h-0 @[520px]:border-r @[520px]:border-t-0 @[520px]:overflow-y-auto daneon-scroll">
           <div className="sticky top-0 z-10 flex h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-surface-1 px-3">
-            <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[10.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <button type="button" data-testid="mobile-strategy-inputs"
+              onClick={() => setMobileInputsOpen(open => !open)} aria-expanded={mobileInputsOpen}
+              className="flex h-full flex-1 items-center gap-2 text-xs font-medium text-zinc-200 @[520px]:hidden">
+              <SlidersHorizontal className="size-3.5 text-accent" />
+              {t("Chỉnh thông số", "Edit parameters")}
+              <ChevronDown className={`size-3.5 transition-transform ${mobileInputsOpen ? "rotate-180" : ""}`} />
+            </button>
+            <div className="hidden min-w-0 items-center gap-1.5 whitespace-nowrap text-[10.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)] @[520px]:flex">
               <SlidersHorizontal
                 className="h-3 w-3 shrink-0 text-zinc-400"
                 aria-hidden="true"
               />
               <span className="truncate">
-                {t("Thông số", "Parameters")} · {spec.inputs.length}
+                {t("Thông số", "Parameters")} · {coreInputs.length + advancedInputs.length}
               </span>
             </div>
             <div className="nodrag nopan flex items-center gap-1">
@@ -3990,111 +3948,114 @@ export function DynamicGenUiRenderer({
             </div>
           )}
 
-          <div className="flex flex-col">
-            {coreInputs.map((inp) => {
-              const curVal = evaluated.values[inp.key] ?? inp.defaultValue;
-              const inputTarget: PinnedGenUiTarget = {
-                id: `input:${inp.key}`,
-                kind: "input",
-                inputKey: inp.key,
-                label: inp.label,
-                shortTypeLabel: t("Thanh trượt", "Parameter"),
-                currentValueText: formatInputReadout(curVal, inp.unit),
-                contextSnippet: buildCompactContextSnippet({
-                  key: inp.key,
+          <div className={`${mobileInputsOpen ? "block" : "hidden"} max-h-[44dvh] overflow-y-auto @[520px]:contents`}>
+            <div className="flex flex-col">
+              {coreInputs.map((inp) => {
+                const curVal = evaluated.values[inp.key] ?? inp.defaultValue;
+                const inputTarget: PinnedGenUiTarget = {
+                  id: `input:${inp.key}`,
+                  kind: "input",
+                  inputKey: inp.key,
                   label: inp.label,
-                  kind: inp.kind,
-                  min: inp.min,
-                  max: inp.max,
-                  step: inp.step,
-                  defaultValue: inp.defaultValue,
-                  currentValue: curVal,
-                  unit: inp.unit,
-                  tier: inp.tier ?? "core",
-                }),
-              };
-              return (
-                <InspectableGenUiBlock
-                  key={inp.key}
-                  target={inputTarget}
-                  inspect={sanitizedInspect}
-                  isVi={isVi}
-                >
-                  <GenUiInputControl
-                    input={inp}
-                    value={curVal}
-                    compact={false}
-                    helperText={getInputHelperText(inp, curVal)}
-                    onChange={(val) => onChangeValue(inp.key, val)}
-                  />
-                </InspectableGenUiBlock>
-              );
-            })}
-          </div>
-
-          {advancedInputs.length > 0 && (
-            <details
-              key={specDisclosureKey}
-              ref={advancedDetailsRef}
-              data-testid="genui-advanced-inputs-details"
-              className={`daneon-disclosure border-b border-border ${
-                coreInputs.length > 0 ? "border-t" : ""
-              }`}
-            >
-              <summary
-                data-testid="genui-advanced-inputs-toggle"
-                className="nodrag nopan px-3 py-2 text-[11px] font-medium text-zinc-400 transition-colors hover:bg-surface-2/60 hover:text-zinc-200"
-              >
-                <span>
-                  {t(
-                    `Nâng cao (${advancedInputs.length})`,
-                    `Advanced (${advancedInputs.length})`
-                  )}
-                </span>
-              </summary>
-              <div className="flex flex-col border-t border-border/60 bg-surface-0/35">
-                {advancedInputs.map((inp) => {
-                  const curVal = evaluated.values[inp.key] ?? inp.defaultValue;
-                  const inputTarget: PinnedGenUiTarget = {
-                    id: `input:${inp.key}`,
-                    kind: "input",
-                    inputKey: inp.key,
+                  shortTypeLabel: t("Thanh trượt", "Parameter"),
+                  currentValueText: formatInputReadout(curVal, inp.unit),
+                  contextSnippet: buildCompactContextSnippet({
+                    key: inp.key,
                     label: inp.label,
-                    shortTypeLabel: t("Thanh trượt", "Parameter"),
-                    currentValueText: formatInputReadout(curVal, inp.unit),
-                    contextSnippet: buildCompactContextSnippet({
-                      key: inp.key,
+                    kind: inp.kind,
+                    min: inp.min,
+                    max: inp.max,
+                    step: inp.step,
+                    defaultValue: inp.defaultValue,
+                    currentValue: curVal,
+                    unit: inp.unit,
+                    tier: inp.tier ?? "core",
+                  }),
+                };
+                return (
+                  <InspectableGenUiBlock
+                    key={inp.key}
+                    target={inputTarget}
+                    inspect={sanitizedInspect}
+                    isVi={isVi}
+                  >
+                    <GenUiInputControl
+                      input={inp}
+                      value={curVal}
+                      compact={false}
+                      helperText={getInputHelperText(inp, curVal)}
+                      onChange={(val) => onChangeValue(inp.key, val)}
+                    />
+                  </InspectableGenUiBlock>
+                );
+              })}
+            </div>
+
+            {advancedInputs.length > 0 && (
+              <details
+                key={specDisclosureKey}
+                ref={advancedDetailsRef}
+                data-testid="genui-advanced-inputs-details"
+                className={`daneon-disclosure border-b border-border ${
+                  coreInputs.length > 0 ? "border-t" : ""
+                }`}
+              >
+                <summary
+                  data-testid="genui-advanced-inputs-toggle"
+                  className="nodrag nopan px-3 py-2 text-[11px] font-medium text-zinc-400 transition-colors hover:bg-surface-2/60 hover:text-zinc-200"
+                >
+                  <span>
+                    {t(
+                      `Nâng cao (${advancedInputs.length})`,
+                      `Advanced (${advancedInputs.length})`
+                    )}
+                  </span>
+                </summary>
+                <div className="flex flex-col border-t border-border/60 bg-surface-0/35">
+                  {advancedInputs.map((inp) => {
+                    const curVal = evaluated.values[inp.key] ?? inp.defaultValue;
+                    const inputTarget: PinnedGenUiTarget = {
+                      id: `input:${inp.key}`,
+                      kind: "input",
+                      inputKey: inp.key,
                       label: inp.label,
-                      kind: inp.kind,
-                      min: inp.min,
-                      max: inp.max,
-                      step: inp.step,
-                      defaultValue: inp.defaultValue,
-                      currentValue: curVal,
-                      unit: inp.unit,
-                      tier: inp.tier ?? "advanced",
-                    }),
-                  };
-                  return (
-                    <InspectableGenUiBlock
-                      key={inp.key}
-                      target={inputTarget}
-                      inspect={sanitizedInspect}
-                      isVi={isVi}
-                    >
-                      <GenUiInputControl
-                        input={inp}
-                        value={curVal}
-                        compact={false}
-                        helperText={getInputHelperText(inp, curVal)}
-                        onChange={(val) => onChangeValue(inp.key, val)}
-                      />
-                    </InspectableGenUiBlock>
-                  );
-                })}
-              </div>
-            </details>
-          )}
+                      shortTypeLabel: t("Thanh trượt", "Parameter"),
+                      currentValueText: formatInputReadout(curVal, inp.unit),
+                      contextSnippet: buildCompactContextSnippet({
+                        key: inp.key,
+                        label: inp.label,
+                        kind: inp.kind,
+                        min: inp.min,
+                        max: inp.max,
+                        step: inp.step,
+                        defaultValue: inp.defaultValue,
+                        currentValue: curVal,
+                        unit: inp.unit,
+                        tier: inp.tier ?? "advanced",
+                      }),
+                    };
+                    return (
+                      <InspectableGenUiBlock
+                        key={inp.key}
+                        target={inputTarget}
+                        inspect={sanitizedInspect}
+                        isVi={isVi}
+                      >
+                        <GenUiInputControl
+                          input={inp}
+                          value={curVal}
+                          compact={false}
+                          helperText={getInputHelperText(inp, curVal)}
+                          onChange={(val) => onChangeValue(inp.key, val)}
+                        />
+                      </InspectableGenUiBlock>
+                    );
+                  })}
+                </div>
+              </details>
+            )}
+
+          </div>
 
           {formulaAuditOpen && (
             <div className="border-t border-border bg-surface-0 p-3 text-xs @[520px]:hidden">
@@ -4191,75 +4152,89 @@ export function DynamicGenUiRenderer({
                 </div>
               )}
 
-              {/* Band 1: Balanced Full-Width Hairline KPI Strip */}
-              {kpiWidgets.map((widget, idx) => renderWidget(widget, "kpi", idx))}
-
-              {gaugeWidgets.map((widget, idx) => renderWidget(widget, "gauge", idx))}
-
-              {/* Interactive Flagship Cards (3-Strategy Cards / Holdings Audit) */}
-              {topCardWidgets.map((widget, idx) =>
-                renderWidget(widget, "topcard", idx)
-              )}
-
-              {/* When a backtest-focused spec places historical-backtest ahead of charts, promote it directly under KPIs */}
-              {showBacktestAsHero &&
-                backtestWidgets.map((widget, idx) =>
-                  renderWidget(widget, "backtest_hero", idx)
-                )}
-
-              {/* Band 2: Hero Visual Row — Payoff Chart (65%) paired with Capital Split (35%) */}
-              {primaryHeroChart && pairedBreakdown ? (
-                <div className="grid shrink-0 grid-cols-1 divide-y divide-border border-b border-border @[640px]:grid-cols-[minmax(0,1.65fr)_minmax(240px,1fr)] @[640px]:divide-x @[640px]:divide-y-0">
-                  <div className="min-w-0">
-                    {renderWidget(primaryHeroChart, "hero_chart", 0)}
-                  </div>
-                  <div className="min-w-0">
-                    {renderWidget(pairedBreakdown, "hero_split", 0)}
-                  </div>
-                </div>
-              ) : primaryHeroChart ? (
-                <div className="shrink-0 border-b border-border">
-                  {renderWidget(primaryHeroChart, "hero_chart", 0)}
-                </div>
-              ) : null}
-
-              {remainingCharts.map((widget, idx) => (
-                <div key={`chart_extra_${idx}`} className="shrink-0 border-b border-border">
-                  {renderWidget(widget, "chart_extra", idx)}
-                </div>
-              ))}
-
-              {/* Respect explicit backtest-first spec ordering (e.g. 90d Backtest specs) while keeping Shock Matrix first on standard payoff specs */}
-              {showBacktestAsHero ? (
-                tableWidgets.map((widget, idx) =>
-                  renderWidget(widget, "table", idx)
-                )
-              ) : showBacktestBeforeTable ? (
+              {showBacktestAsHero && (
                 <>
-                  {backtestWidgets.map((widget, idx) =>
-                    renderWidget(widget, "backtest", idx)
-                  )}
-                  {tableWidgets.map((widget, idx) =>
-                    renderWidget(widget, "table", idx)
-                  )}
-                </>
-              ) : (
-                <>
-                  {tableWidgets.map((widget, idx) =>
-                    renderWidget(widget, "table", idx)
-                  )}
-                  {backtestWidgets.map((widget, idx) =>
-                    renderWidget(widget, "backtest", idx)
-                  )}
+                  {backtestWidgets.map((widget, idx) => renderWidget(widget, "backtest_hero", idx))}
+                  <button type="button" data-testid="backtest-scenario-toggle"
+                    aria-expanded={showBacktestScenario}
+                    onClick={() => setShowBacktestScenario(open => !open)}
+                    className="flex w-full shrink-0 items-center justify-between gap-2 border-y border-border bg-surface-2/50 px-3.5 py-3 text-left text-xs font-medium text-zinc-200 hover:bg-surface-2">
+                    {t("Kịch bản giả định theo thông số", "What-if scenario · slider assumptions")}
+                    <ChevronDown className={`size-3.5 ${showBacktestScenario ? "rotate-180" : ""}`} />
+                  </button>
                 </>
               )}
 
-              {/* Any Remaining Capital Breakdowns */}
-              {remainingBreakdowns.map((widget, idx) => (
-                <div key={`split_extra_${idx}`} className="shrink-0 border-b border-border">
-                  {renderWidget(widget, "split_extra", idx)}
-                </div>
-              ))}
+              {(!showBacktestAsHero || showBacktestScenario) && (
+                <>
+                  {!sanitizedInspect?.inspectMode && <StrategyInsights spec={spec} pool={pool} evaluated={evaluated}
+                    market={marketCtx} priceEvidence={priceEvidence} target={insight} select={setInsight} />}
+                  {/* Band 1: Balanced Full-Width Hairline KPI Strip */}
+                  {kpiWidgets.map((widget, idx) => renderWidget(widget, "kpi", idx))}
+
+                  {gaugeWidgets.map((widget, idx) => renderWidget(widget, "gauge", idx))}
+
+                  {/* Interactive Flagship Cards (3-Strategy Cards / Holdings Audit) */}
+                  {topCardWidgets.map((widget, idx) =>
+                    renderWidget(widget, "topcard", idx)
+                  )}
+
+                  {/* Band 2: Hero Visual Row — Payoff Chart (65%) paired with Capital Split (35%) */}
+                  {primaryHeroChart && pairedBreakdown ? (
+                    <div className="grid shrink-0 grid-cols-1 divide-y divide-border border-b border-border @[640px]:grid-cols-[minmax(0,1.65fr)_minmax(240px,1fr)] @[640px]:divide-x @[640px]:divide-y-0">
+                      <div className="min-w-0">
+                        {renderWidget(primaryHeroChart, "hero_chart", 0)}
+                      </div>
+                      <div className="min-w-0">
+                        {renderWidget(pairedBreakdown, "hero_split", 0)}
+                      </div>
+                    </div>
+                  ) : primaryHeroChart ? (
+                    <div className="shrink-0 border-b border-border">
+                      {renderWidget(primaryHeroChart, "hero_chart", 0)}
+                    </div>
+                  ) : null}
+
+                  {remainingCharts.map((widget, idx) => (
+                    <div key={`chart_extra_${idx}`} className="shrink-0 border-b border-border">
+                      {renderWidget(widget, "chart_extra", idx)}
+                    </div>
+                  ))}
+
+                  {/* Respect explicit backtest-first spec ordering (e.g. 90d Backtest specs) while keeping Shock Matrix first on standard payoff specs */}
+                  {showBacktestAsHero ? (
+                    tableWidgets.map((widget, idx) =>
+                      renderWidget(widget, "table", idx)
+                    )
+                  ) : showBacktestBeforeTable ? (
+                    <>
+                      {backtestWidgets.map((widget, idx) =>
+                        renderWidget(widget, "backtest", idx)
+                      )}
+                      {tableWidgets.map((widget, idx) =>
+                        renderWidget(widget, "table", idx)
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {tableWidgets.map((widget, idx) =>
+                        renderWidget(widget, "table", idx)
+                      )}
+                      {backtestWidgets.map((widget, idx) =>
+                        renderWidget(widget, "backtest", idx)
+                      )}
+                    </>
+                  )}
+
+                  {/* Any Remaining Capital Breakdowns */}
+                  {remainingBreakdowns.map((widget, idx) => (
+                    <div key={`split_extra_${idx}`} className="shrink-0 border-b border-border">
+                      {renderWidget(widget, "split_extra", idx)}
+                    </div>
+                  ))}
+
+                </>
+              )}
 
               {spec.notes && (
                 <div className="shrink-0 bg-surface-0/50 px-3.5 py-2.5 text-[11px] leading-snug text-[var(--ink-muted)]">
@@ -4267,7 +4242,7 @@ export function DynamicGenUiRenderer({
                 </div>
               )}
 
-              {modelAssumptionsFootnote && (
+              {!historyOnly && modelAssumptionsFootnote && (
                 <p
                   data-testid="genui-model-assumptions"
                   className="shrink-0 border-t border-border/60 px-3.5 py-2 text-[11px] leading-relaxed text-zinc-500"
@@ -4313,7 +4288,7 @@ export function DynamicGenUiRenderer({
                   }`}
                 >
                   {evaluated.formulaErrors.length === 0
-                    ? t("0 lỗi · Công thức đã kiểm định", "0 errors · Formulas verified")
+                    ? t("Không có lỗi tính toán ở giá trị hiện tại", "No calculation errors at current inputs")
                     : `${evaluated.formulaErrors.length} ${t("cảnh báo", "warnings")}`}
                 </span>
               </div>

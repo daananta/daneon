@@ -1,7 +1,6 @@
-import {
-  evaluatePreTradeVerdict,
-  type PreTradeVerdictSummary,
-} from "@/lib/solana-onchain";
+import { plannerBuyQuote } from "@/lib/ticket-quote";
+import { fresh } from "@/lib/market-risk/policy";
+import { evaluatePreTradeVerdict, type PreTradeVerdictSummary } from "@/lib/pretrade-risk";
 import type { SolanaPool } from "@/lib/types";
 import type { GatheredEvidence } from "../types";
 
@@ -20,37 +19,20 @@ export function buildVerdictChecklistFromEvidence(
   tradeAmountUsd?: number,
   stopLossPct = 20,
 ): PreTradeVerdictSummary {
-  const poolMint = pool?.baseMint?.trim() || null;
-  const primaryMint = evidence?.primaryPool?.baseMint?.trim() || null;
-  const poolHasDedicatedEvidence = Boolean(
-    poolMint &&
-      (evidence?.risksByMint?.[poolMint] || evidence?.jupiterByMint?.[poolMint]),
-  );
-  const initialPool =
-    pool && (!primaryMint || (poolMint !== primaryMint && poolHasDedicatedEvidence))
-      ? pool
-      : (evidence?.primaryPool ?? pool ?? null);
-  const targetMint =
-    (initialPool?.baseMint ?? evidence?.risk?.mint ?? "").trim() || null;
-
-  const risk =
-    (targetMint ? evidence?.risksByMint?.[targetMint] : undefined) ??
-    (evidence?.risk && (!targetMint || evidence.risk.mint.trim() === targetMint)
-      ? evidence.risk
-      : null);
-  const resolvedPool =
-    initialPool ??
-    (risk?.mint ? evidence?.poolsByMint?.[risk.mint.trim()] : undefined) ??
-    null;
-
-  const rawJup =
-    (targetMint ? evidence?.jupiterByMint?.[targetMint]?.quote : undefined) ??
-    (evidence?.jupiter?.quote &&
-    (!targetMint || evidence.jupiter.quote.outputMint.trim() === targetMint)
-      ? evidence.jupiter.quote
-      : null);
-  const jup =
-    rawJup && (!targetMint || rawJup.outputMint.trim() === targetMint) ? rawJup : null;
+  const initialPool = pool ?? evidence?.primaryPool ?? null;
+  const targetMint = (initialPool?.baseMint ?? evidence?.risk?.mint ?? "").trim();
+  const candidate = evidence?.risksByMint?.[targetMint] ?? evidence?.risk;
+  const risk = targetMint && candidate?.mint === targetMint && candidate.onChain?.mint === targetMint &&
+      candidate.onChain.extensions && candidate.coingecko &&
+      (!initialPool || !candidate.coingecko.poolAddress || candidate.coingecko.poolAddress === initialPool.address) &&
+      (!candidate.coingecko.mint || candidate.coingecko.mint === targetMint) &&
+      (!initialPool || candidate.poolAddress === initialPool.address) &&
+      fresh(Date.parse(candidate.onChain.fetchedAt), Date.now()) ? candidate : null;
+  const resolvedPool = initialPool ?? evidence?.poolsByMint?.[targetMint] ?? null;
+  const jup = targetMint && tradeAmountUsd != null
+    ? plannerBuyQuote(evidence?.jupiterByMint?.[targetMint], targetMint, tradeAmountUsd)
+      ?? plannerBuyQuote(evidence?.jupiter, targetMint, tradeAmountUsd)
+    : null;
 
   const mintAuthorityActive = risk
     ? risk.onChain.ok
@@ -63,20 +45,10 @@ export function buildVerdictChecklistFromEvidence(
       : parseCoinGeckoAuthorityFlag(risk.coingecko.freezeAuthority)
     : null;
 
-  const jupUnroutable =
-    jup !== null &&
-    jup.source === "amm-fallback" &&
-    Number(jup.outAmount ?? "0") <= 0;
-
-  const jupiterImpactPct =
-    jup !== null && !jupUnroutable
-      ? Number.isFinite(jup.jupiterPriceImpactPct)
-        ? jup.jupiterPriceImpactPct
-        : jup.priceImpactPct
-      : null;
+  const jupiterImpactPct = jup?.jupiterPriceImpactPct ?? null;
 
   const poolTxns24h =
-    resolvedPool && (resolvedPool.buys24h > 0 || resolvedPool.sells24h > 0)
+    resolvedPool?.buys24h != null && resolvedPool.sells24h != null
       ? resolvedPool.buys24h + resolvedPool.sells24h
       : null;
 
@@ -111,11 +83,11 @@ export function buildVerdictChecklistFromEvidence(
     ),
     top10Pct: risk?.effectiveTop10Pct ?? null,
     tvlUsd: resolvedPool?.reserveUsd ?? null,
-    volume24hUsd: resolvedPool && resolvedPool.volume24hUsd > 0 ? resolvedPool.volume24hUsd : null,
+    volume24hUsd: resolvedPool?.volume24hUsd ?? null,
     txns24h: poolTxns24h,
     jupiterImpactPct,
     isHoneypot: risk?.coingecko.isHoneypot ?? null,
-    noSellLiquidity: jupUnroutable,
+    // A failed buy quote says nothing about the reverse route.
     tradeAmountUsd: tradeAmountUsd ?? jup?.amountUsd ?? 2_000,
     stopLossPct,
   });

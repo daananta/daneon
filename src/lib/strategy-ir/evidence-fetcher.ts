@@ -4,6 +4,8 @@ import {
   selectBestPoolForSymbol,
 } from "@/lib/genui/tools";
 import type { SolanaPool } from "@/lib/types";
+import { MissingMarketEvidence, stableMark } from "./formula-helpers";
+import { matchesReplayPair, singleLpReplay } from "./lp-replay";
 import type { StrategyIR } from "./schema";
 import { extractRequiredAssets, isGoldRwaAsset, isStableAsset } from "./validator";
 
@@ -29,21 +31,25 @@ function inferSearchPreset(symbol: string): "rwa" | "meme" | "top-solana" {
 }
 
 /**
- * Fetches live CoinGecko pools, Jupiter quotes, Solana RPC risk intel, and real 90d OHLCV
+ * Fetches live CoinGecko pools, Jupiter quotes, Solana RPC risk intel, and closed OHLCV
  * strictly for the exact assets declared inside a validated `StrategyIR` (0 Regex!).
  */
 export async function fetchEvidenceForStrategyIR(params: {
   ir: StrategyIR;
   runner: AgentToolRunner;
   activePoolMeta: SolanaPool | null;
+  activePoolAddress?: string;
+  replayDays?: number;
   resolvedBoardPools: SolanaPool[];
+  signal?: AbortSignal;
 }): Promise<SolanaPool | null> {
   const { ir, runner, activePoolMeta, resolvedBoardPools } = params;
+  params.signal?.throwIfAborted();
   const req = extractRequiredAssets(ir);
 
-  // Seed trusted board pools into runner evidence
+  // Board pools are planning snapshots only. Signing must refresh mint and quote independently.
   const seedPool = (pool: SolanaPool | null) => {
-    if (!pool || !pool.address) return;
+    if (!pool || !pool.address || !isTrustedPoolForBaseSymbol(pool, pool.baseSymbol)) return;
     if (!runner.evidence.pools.some((p) => p.address === pool.address)) {
       runner.evidence.pools.push(pool);
     }
@@ -57,6 +63,27 @@ export async function fetchEvidenceForStrategyIR(params: {
   seedPool(activePoolMeta);
   for (const p of resolvedBoardPools) seedPool(p);
 
+  // The chart's address is an identity constraint. Never replace an unavailable
+  // selected pool with a different market for the same ticker.
+  const lp = singleLpReplay(ir);
+  if (lp) {
+    const missing = () => new MissingMarketEvidence(`${lp.baseAsset}/${lp.quoteAsset}`);
+    if (params.activePoolAddress && params.activePoolAddress !== activePoolMeta?.address) throw missing();
+    const matches = (p: SolanaPool) => isTrustedPoolForBaseSymbol(p, lp.baseAsset) && matchesReplayPair(p, lp);
+    let selected = activePoolMeta;
+    if (!selected) {
+      await runner.searchCoinGeckoPools({ query: lp.baseAsset, preset: inferSearchPreset(lp.baseAsset) });
+      const candidates = runner.evidence.pools.filter(matches);
+      if (candidates.length !== 1) throw missing();
+      selected = candidates[0];
+    }
+    if (!matches(selected)) throw missing();
+    runner.evidence.primaryPool = selected;
+    runner.evidence.pools = [selected, ...runner.evidence.pools.filter(p => p.address !== selected.address)];
+    await runner.loadLpReplay(selected, params.replayDays);
+    return selected;
+  }
+
   // 1. Multi-pool Crypto + RWA scan when maxLossUsd optimizer is active
   if (req.needsMultiPoolScan) {
     const capSymUpper = ir.capital.symbol.trim().toUpperCase();
@@ -64,12 +91,10 @@ export async function fetchEvidenceForStrategyIR(params: {
       activePoolMeta && isTrustedPoolForBaseSymbol(activePoolMeta, capSymUpper)
         ? activePoolMeta
         : selectBestPoolForSymbol(runner.evidence.pools, capSymUpper);
-    const estUsd =
-      ir.capital.denomination === "token" && !isStableAsset(capSymUpper)
-        ? ir.capital.amount * (capPoolHint?.priceUsd ?? (capSymUpper === "PAXG" ? 3_000 : 150))
-        : ir.capital.amount;
-    const capUsd = estUsd >= 500 ? Math.round(estUsd) : 3_000;
-    const scan = await runner.scanMultiPoolStrategies({ capitalUsd: capUsd });
+    const isToken = ir.capital.denomination === "token" && !isStableAsset(capSymUpper);
+    const estUsd = isToken ? ir.capital.amount * (capPoolHint?.priceUsd ?? 0)
+      : ir.capital.amount * (ir.capital.denomination === "token" ? stableMark(capSymUpper, runner.evidence.pools).usd : 1);
+    const scan = estUsd > 0 ? await runner.scanMultiPoolStrategies({ capitalUsd: estUsd }) : null;
     if (scan?.primaryCrypto.pool) {
       const p = scan.primaryCrypto.pool;
       runner.evidence.primaryPool = p;
@@ -81,13 +106,13 @@ export async function fetchEvidenceForStrategyIR(params: {
 
   // 2. Fetch live CoinGecko pools for every required volatile/RWA asset in parallel
   const resolveSymbolPool = async (symbol: string): Promise<SolanaPool | null> => {
-    if (isStableAsset(symbol)) return null;
-    const existing =
-      (activePoolMeta && isTrustedPoolForBaseSymbol(activePoolMeta, symbol)
-        ? activePoolMeta
-        : null) ??
-      selectBestPoolForSymbol(runner.evidence.pools, symbol) ??
-      selectBestPoolForSymbol(resolvedBoardPools, symbol);
+    if (isStableAsset(symbol) && ir.mode !== "token-audit") return null;
+    if (activePoolMeta && activePoolMeta.baseSymbol.toUpperCase() === symbol.toUpperCase() &&
+        !isTrustedPoolForBaseSymbol(activePoolMeta, symbol)) throw new MissingMarketEvidence(symbol);
+    const pinned = isTrustedPoolForBaseSymbol(activePoolMeta, symbol) ? activePoolMeta : null;
+    const known = [...runner.evidence.pools, ...resolvedBoardPools].filter(p => isTrustedPoolForBaseSymbol(p, symbol));
+    if (!pinned && new Set(known.map(p => p.baseMint)).size > 1) throw new AmbiguousMint(symbol);
+    const existing = pinned ?? selectBestPoolForSymbol(known, symbol);
     if (existing) {
       seedPool(existing);
       return existing;
@@ -96,18 +121,21 @@ export async function fetchEvidenceForStrategyIR(params: {
       query: symbol,
       preset: inferSearchPreset(symbol),
     });
-    const found = selectBestPoolForSymbol(runner.evidence.pools, symbol);
+    params.signal?.throwIfAborted();
+    const matches = runner.evidence.pools.filter(p => isTrustedPoolForBaseSymbol(p, symbol));
+    if (new Set(matches.map(p => p.baseMint)).size > 1) throw new AmbiguousMint(symbol);
+    const found = selectBestPoolForSymbol(matches, symbol);
     if (found) seedPool(found);
     return found;
   };
 
   const resolvedPools = await Promise.all(req.poolSymbols.map(resolveSymbolPool));
+  params.signal?.throwIfAborted();
   const primaryPool =
     resolvedPools.find((p) => p && isTrustedPoolForBaseSymbol(p, req.primaryAsset)) ??
-    resolvedPools.find((p): p is SolanaPool => p !== null) ??
-    activePoolMeta ??
     null;
 
+  if (!primaryPool && (ir.mode === "token-audit" || ir.mode === "whale")) throw new MissingMarketEvidence(req.primaryAsset);
   if (primaryPool) {
     runner.evidence.primaryPool = primaryPool;
     runner.evidence.pools = [
@@ -120,13 +148,11 @@ export async function fetchEvidenceForStrategyIR(params: {
   const capitalPool =
     ir.capital.denomination === "token" && !isStableAsset(ir.capital.symbol)
       ? resolvedPools.find((p) => p && isTrustedPoolForBaseSymbol(p, ir.capital.symbol)) ??
-        selectBestPoolForSymbol(runner.evidence.pools, ir.capital.symbol) ??
-        primaryPool
+        selectBestPoolForSymbol(runner.evidence.pools, ir.capital.symbol)
       : null;
-  const capitalUsd =
-    ir.capital.denomination === "token" && capitalPool && !isStableAsset(ir.capital.symbol)
-      ? Math.round(ir.capital.amount * capitalPool.priceUsd)
-      : Math.round(ir.capital.amount || 2_000);
+  const capitalUsd = ir.capital.denomination !== "token" ? ir.capital.amount : ir.capital.amount *
+    (isStableAsset(ir.capital.symbol) ? stableMark(ir.capital.symbol, runner.evidence.pools).usd : capitalPool?.priceUsd ?? 0);
+  if (!(capitalUsd > 0)) throw new MissingMarketEvidence(ir.capital.symbol);
 
   // 4. Fetch on-chain risk audit, live Jupiter quote, and real 90d OHLCV in parallel as needed
   if (primaryPool) {
@@ -140,13 +166,14 @@ export async function fetchEvidenceForStrategyIR(params: {
         }),
       );
     }
-    if (req.needsJupiterQuote) {
+    if (req.needsJupiterQuote && capitalUsd > 0 && ir.capital.symbol.toUpperCase() === "USDC") {
       tasks.push(
         runner.checkJupiterExecution({
           outputMint: primaryPool.baseMint,
-          amountUsd: Math.max(50, capitalUsd),
+          // Legacy API name. This parameter is a USDC quantity for ExactIn.
+          amountUsd: ir.capital.amount,
           poolReserveUsd: primaryPool.reserveUsd,
-          feeBps: primaryPool.feeTierBps,
+          feeBps: primaryPool.feeTierBps ?? undefined,
         }),
       );
     }
@@ -155,14 +182,23 @@ export async function fetchEvidenceForStrategyIR(params: {
         runner.analyzeOhlcvVolatility90d({
           poolAddress: primaryPool.address,
           spotPrice: primaryPool.priceUsd,
-          capitalUsd: Math.max(100, capitalUsd),
+          capitalUsd,
         }),
       );
     }
     if (tasks.length > 0) {
-      await Promise.all(tasks);
+      await Promise.allSettled(tasks);
+      params.signal?.throwIfAborted();
     }
   }
 
   return primaryPool;
+}
+
+export class AmbiguousMint extends MissingMarketEvidence {
+  override describe(vi: boolean) {
+    return vi
+      ? "Có nhiều mint cùng mã " + this.asset + ". Hãy kiểm tra mint và mở đúng pool trước khi phân tích."
+      : "Multiple mints share " + this.asset + ". Verify the mint and open its pool before continuing.";
+  }
 }

@@ -1,3 +1,4 @@
+import { outgoingShares } from "./allocation";
 import {
   defaultLiqThresholdForAsset,
   getLegPrimaryAsset,
@@ -29,6 +30,16 @@ export {
   STABLE_ASSET_SYMBOLS,
   type RequiredAssetsSummary,
 } from "./assets";
+
+/** Each collateral position is indivisible until the IR can represent a shared debt ceiling. */
+export function repeatedCollateral(ir: StrategyIR): string | undefined {
+  const pledged = new Set<string>();
+  for (const leg of ir.legs) {
+    if (leg.kind !== "borrow") continue;
+    if (pledged.has(leg.collateralLegId)) return leg.collateralLegId;
+    pledged.add(leg.collateralLegId);
+  }
+}
 
 export interface ValidationResult {
   ok: boolean;
@@ -120,7 +131,9 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
   }
 
   // Invariant 3: Reference integrity & per-leg domain rules
-  const outgoingShare = new Map<string, number>();
+  const repeated = repeatedCollateral(ir);
+  if (repeated !== undefined) errors.push(`Collateral "${repeated}" backs multiple loans`);
+  errors.push(...outgoingShares(ir.legs).errors);
   const repayTargetSeen = new Set<string>();
   for (const leg of ir.legs) {
     if (hasLegFunding(leg) && leg.funding.source === "leg") {
@@ -130,7 +143,7 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
       else if (src.kind === "conditional-trigger") errors.push(`Leg "${leg.id}" cannot be funded by trigger "${src.id}"`);
       else if (src.kind === "borrow" && (src.loopIterations ?? 1) >= 2) {
         errors.push(`Leg "${leg.id}" cannot draw funding from looped borrow "${src.id}" (loopIterations >= 2 recycles all debt into collateral)`);
-      } else outgoingShare.set(src.id, (outgoingShare.get(src.id) ?? 0) + leg.funding.sharePct);
+      }
     }
     if (leg.kind === "borrow") {
       const col = legMap.get(leg.collateralLegId);
@@ -144,6 +157,10 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
           errors.push(`Borrow "${leg.id}" ltvPct (${leg.ltvPct}%) must be < liquidationThresholdPct (${liqThreshold}%)`);
         }
       }
+    }
+    if (leg.kind === "clmm-lp" && leg.dex === "model" &&
+        (!ir.wantsBacktest90d || ir.mode !== "strategy" || ir.legs.length !== 1 || ir.maxLossUsd)) {
+      errors.push("A hypothetical CLMM is only valid for a standalone LP replay.");
     }
     if (leg.kind === "clmm-lp" && leg.baseAsset.toUpperCase() === leg.quoteAsset.toUpperCase()) {
       errors.push(`CLMM LP "${leg.id}" has identical baseAsset and quoteAsset ("${leg.baseAsset}")`);
@@ -180,9 +197,7 @@ export function validateStrategyIR(raw: unknown): ValidationResult {
       }
     }
   }
-  for (const [srcId, total] of outgoingShare.entries()) {
-    if (total > 100.01) errors.push(`Total sharePct drawn from "${srcId}" is ${round2(total)}% (> 100%)`);
-  }
+
 
   // Invariant 4: Acyclic DAG check
   const adj = new Map<string, string[]>();

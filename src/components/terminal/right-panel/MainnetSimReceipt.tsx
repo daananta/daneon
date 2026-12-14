@@ -117,10 +117,12 @@ export function MainnetSimReceipt({
       {simResult && (
         <details className="daneon-disclosure nodrag nopan border-t border-border pt-1.5">
           <summary className="text-[11px] font-medium text-zinc-400 hover:text-zinc-100">
-            {t("Chi tiết", "Details")}
+            Solana RPC · simulateTransaction
           </summary>
 
           <div className="mt-2 space-y-2">
+            <p className="text-[11px] text-zinc-400">{t("Kết quả mô phỏng tại slot ghi bên dưới. Khi gửi, giá và trạng thái tài khoản có thể đổi.",
+              "Simulation at the slot below. Prices and account state can change before submission.")}</p>
             <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
               <div className="rounded border border-border bg-surface-2 px-2 py-1">
                 <div className="font-sans text-[10px] text-zinc-500">Slot</div>

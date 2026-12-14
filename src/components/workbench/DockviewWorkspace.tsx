@@ -3,7 +3,8 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
+import { refreshMarket } from "@/terminal/pool-snapshot";
+import { usePoolFull } from "@/components/terminal/usePoolFull";
 import {
   DefaultTab,
   createDockview,
@@ -21,7 +22,6 @@ import type {
   SolanaInjectedProvider,
   SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
-import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
 import type {
   WhiteboardGraphState,
   WhiteboardNodeItem,
@@ -253,8 +253,8 @@ export interface DockviewWorkspaceProps {
   onTransformNewTabWithSlash: (nodeId: string, cmd: ParsedSlashCommand) => void;
   onTransformNewTabWithPrompt: (nodeId: string, prompt: string) => void;
   onOpenExecutionFlowForNode?: (genUiNodeId: string) => void;
-  externalSwapAmount?: { amountUsd: number; seq: number } | null;
-  onApplyAmountToSwap?: (amountUsd: number, poolAddress?: string, symbol?: string) => void;
+  externalSwapAmount?: import("@/store/workbenchStore").SwapAmountPrefill | null;
+  onApplyAmountToSwap?: import("@/terminal/swap-prefill").ApplyUsdcBuy;
   pendingAiNodeId?: string | null;
   aiRunning?: boolean;
   onRunSlashCommand?: (cmd: ParsedSlashCommand) => void;
@@ -556,11 +556,6 @@ function findCenterAnchor(api: DockviewApi): {
   return null;
 }
 
-interface PoolFullPayload {
-  poolDetail: TerminalPoolDetail | null;
-  coinOverview: TerminalCoinOverview | null;
-}
-
 interface DockCoinChartPaneProps {
   pool: SolanaPool | null;
   isWatchlisted: (poolAddress: string) => boolean;
@@ -576,69 +571,26 @@ function DockCoinChartPane({
   const poolAddress = pool?.address ?? "";
   const [liveTickState, setLiveTickState] = useState<{
     address: string;
+    source: string;
     priceUsd: number;
     direction: "up" | "down" | "flat";
   } | null>(null);
 
-  const poolFullQuery = useQuery<PoolFullPayload>({
-    queryKey: ["terminal-pool-full", poolAddress],
-    enabled: Boolean(poolAddress),
-    staleTime: 30_000,
-    retry: 1,
-    queryFn: async ({ signal }) => {
-      const res = await fetch(
-        `/api/terminal/pool-full?pool=${encodeURIComponent(poolAddress)}`,
-        { signal }
-      );
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const json = (await res.json()) as {
-        poolDetail?: TerminalPoolDetail | null;
-        coinOverview?: TerminalCoinOverview | null;
-      };
-      return {
-        poolDetail: json.poolDetail ?? null,
-        coinOverview: json.coinOverview ?? null,
-      };
-    },
-  });
+  // Remove the live indicator when the feed goes quiet, including during a pause.
+  useEffect(() => {
+    if (!liveTickState) return;
+    const timer = window.setTimeout(() => setLiveTickState(null), 30_000);
+    return () => window.clearTimeout(timer);
+  }, [liveTickState]);
+
+  const poolFullQuery = usePoolFull(poolAddress);
 
   // Keep global pools store in sync with fresher pool-full 24h% & stats so Top Bar matches Chart Sub-Header on every coin
   useEffect(() => {
-    const detail = poolFullQuery.data?.poolDetail;
-    if (!detail?.address) return;
-    const freshChange = detail.priceChangePct?.h24;
-    const currentPools = useWorkbenchStore.getState().pools;
-    const idx = currentPools.findIndex((p) => p.address === detail.address);
-    if (idx === -1) return;
-    const cur = currentPools[idx];
-    const nextChange =
-      typeof freshChange === "number" && Number.isFinite(freshChange)
-        ? freshChange
-        : cur.priceChange24h;
-    const nextPrice =
-      typeof detail.priceUsd === "number" && detail.priceUsd > 0
-        ? detail.priceUsd
-        : cur.priceUsd;
-    if (
-      Math.abs(cur.priceChange24h - nextChange) > 0.05 ||
-      Math.abs(cur.priceUsd - nextPrice) / Math.max(cur.priceUsd, 1e-9) > 0.002
-    ) {
-      const updated = [...currentPools];
-      updated[idx] = {
-        ...cur,
-        priceUsd: nextPrice,
-        priceChange24h: nextChange,
-        volume24hUsd:
-          detail.volumeUsd?.h24 && detail.volumeUsd.h24 > 0
-            ? detail.volumeUsd.h24
-            : cur.volume24hUsd,
-        reserveUsd: detail.reserveUsd > 0 ? detail.reserveUsd : cur.reserveUsd,
-      };
-      useWorkbenchStore.getState().setPools(updated);
-    }
-  }, [poolFullQuery.data?.poolDetail]);
+    const store = useWorkbenchStore.getState();
+    const updated = refreshMarket(store.pools, poolFullQuery.data);
+    if (updated !== store.pools) store.setPools(updated);
+  }, [poolFullQuery.data]);
 
   const handleLivePriceTick = useCallback(
     (tick: LivePriceTickEvent) => {
@@ -646,6 +598,7 @@ function DockCoinChartPane({
       if (!poolAddress) return;
       setLiveTickState({
         address: poolAddress,
+        source: tick.source,
         priceUsd: tick.priceUsd,
         direction: tick.direction,
       });
@@ -690,7 +643,9 @@ function DockCoinChartPane({
         onToggleWatchlist={() => onToggleWatchlist(pool)}
         livePriceUsd={liveTick?.priceUsd ?? null}
         liveTickDirection={liveTick?.direction}
-        updatedAt={poolFullQuery.dataUpdatedAt || null}
+        livePriceSource={liveTick?.source}
+        updatedAt={poolFullQuery.data?.fetchedAt ?? null}
+        isStale={poolFullQuery.isError || poolFullQuery.data?.stale}
       />
       {poolFullQuery.isError && (
         <div className="shrink-0 border-b border-border bg-surface-0 px-2.5 py-1.5">
@@ -889,65 +844,14 @@ export function DockviewWorkspace({
 
   // React Query: fetch pool-full metadata & coin overview for active primary pool
   const resolvedPoolAddress = activePool?.address || activePoolAddress;
-  const poolFullQuery = useQuery<PoolFullPayload>({
-    queryKey: ["terminal-pool-full", resolvedPoolAddress],
-    enabled: Boolean(resolvedPoolAddress),
-    staleTime: 30_000,
-    retry: 1,
-    queryFn: async ({ signal }) => {
-      const res = await fetch(
-        `/api/terminal/pool-full?pool=${encodeURIComponent(resolvedPoolAddress)}`,
-        { signal }
-      );
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const json = (await res.json()) as {
-        poolDetail?: TerminalPoolDetail | null;
-        coinOverview?: TerminalCoinOverview | null;
-      };
-      return {
-        poolDetail: json.poolDetail ?? null,
-        coinOverview: json.coinOverview ?? null,
-      };
-    },
-  });
+  const poolFullQuery = usePoolFull(resolvedPoolAddress, true);
 
   // Keep global pools store in sync with fresher pool-full 24h% & stats so Top Bar matches Chart Sub-Header on every coin
   useEffect(() => {
-    const detail = poolFullQuery.data?.poolDetail;
-    if (!detail?.address) return;
-    const freshChange = detail.priceChangePct?.h24;
-    const currentPools = useWorkbenchStore.getState().pools;
-    const idx = currentPools.findIndex((p) => p.address === detail.address);
-    if (idx === -1) return;
-    const cur = currentPools[idx];
-    const nextChange =
-      typeof freshChange === "number" && Number.isFinite(freshChange)
-        ? freshChange
-        : cur.priceChange24h;
-    const nextPrice =
-      typeof detail.priceUsd === "number" && detail.priceUsd > 0
-        ? detail.priceUsd
-        : cur.priceUsd;
-    if (
-      Math.abs(cur.priceChange24h - nextChange) > 0.05 ||
-      Math.abs(cur.priceUsd - nextPrice) / Math.max(cur.priceUsd, 1e-9) > 0.002
-    ) {
-      const updated = [...currentPools];
-      updated[idx] = {
-        ...cur,
-        priceUsd: nextPrice,
-        priceChange24h: nextChange,
-        volume24hUsd:
-          detail.volumeUsd?.h24 && detail.volumeUsd.h24 > 0
-            ? detail.volumeUsd.h24
-            : cur.volume24hUsd,
-        reserveUsd: detail.reserveUsd > 0 ? detail.reserveUsd : cur.reserveUsd,
-      };
-      useWorkbenchStore.getState().setPools(updated);
-    }
-  }, [poolFullQuery.data?.poolDetail]);
+    const store = useWorkbenchStore.getState();
+    const updated = refreshMarket(store.pools, poolFullQuery.data);
+    if (updated !== store.pools) store.setPools(updated);
+  }, [poolFullQuery.data]);
 
   // Surface pool-full API failure via Sonner toast (deduped)
   useEffect(() => {
@@ -995,9 +899,12 @@ export function DockviewWorkspace({
           minimumWidth: 320,
           minimumHeight: TRADES_COLLAPSED_HEIGHT,
         });
-      api
-        .getPanel(CORE_STATS_ID)
-        ?.group.api.setConstraints({ minimumWidth: 292, maximumWidth: 420 });
+      // The mobile stage contains a chart and a full-width order pane side by side.
+      const phoneWidth = window.innerWidth < 768 ? window.innerWidth : null;
+      api.getPanel(CORE_STATS_ID)?.group.api.setConstraints({
+        minimumWidth: phoneWidth ?? 292,
+        maximumWidth: phoneWidth ?? 420,
+      });
     } catch {
       // Ignore constraint errors on disposed groups
     }
@@ -1751,6 +1658,7 @@ export function DockviewWorkspace({
     });
     ro.observe(el);
     const handleWindowResize = () => {
+      applyCoreConstraints(api);
       scheduleLayout(el.clientWidth, el.clientHeight);
     };
     window.addEventListener("resize", handleWindowResize);
@@ -2113,6 +2021,8 @@ export function DockviewWorkspace({
             open
             className="w-full"
             pool={activePool}
+            poolPriceAt={poolFullQuery.data?.fetchedAt}
+            poolPriceStale={poolFullQuery.isError || poolFullQuery.isStale || poolFullQuery.data?.stale}
             poolDetail={poolDetail}
             coinOverview={coinOverview}
             detailLoading={detailLoading}

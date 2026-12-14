@@ -27,7 +27,7 @@ export const ASSET_PRICES_USD: Readonly<Record<string, number>> = {
   PAXG: 3_120,
   WIF: 0.68,
   JUP: 0.95,
-  JITOSOL: 142.5, // underlying SOL via spotPrice
+  JITOSOL: 158.2,
   USDC: 1,
   USDT: 1,
 };
@@ -43,6 +43,7 @@ function makePool(
   return {
     address: `Pool_${symbol}_${dexId}_111111111111111111111111111`.slice(0, 44),
     name: `${symbol} / USDC`,
+    observation: { source: "coingecko-pro", observedAt: Date.now() },
     baseSymbol: symbol,
     quoteSymbol: "USDC",
     baseMint: mint,

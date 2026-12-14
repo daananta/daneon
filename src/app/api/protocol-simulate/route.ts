@@ -1,6 +1,8 @@
+import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
+import { plannerBuyQuote } from "@/lib/ticket-quote";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { fetchTokenSafetyAndTrades, getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { fetchTokenSafetyAndTrades, getCoinGeckoApiConfig, observedFeeBps } from "@/lib/coingecko";
 import {
   extractInvokedProgramIdsFromLogs,
   extractInvokedProgramsFromLogs,
@@ -8,11 +10,12 @@ import {
   PUBLIC_DRY_RUN_SIGNER,
   resolveSolanaRpcCandidates,
   sanitizeRpcEndpointLabel,
+  simulationEvidenceError,
   summarizeSimulationError,
 } from "@/lib/jupiter-simulate";
 import {
   buildProtocolDeepLink,
-  isExpectedPublicDryRunQuoteVerified,
+  isPublicDryRunQuoteVerified,
   JITOSOL_MINT,
   KNOWN_PROTOCOL_OWNER_LABELS,
   PROTOCOL_LABELS,
@@ -31,7 +34,8 @@ import {
   readJsonBodyWithLimit,
   setBoundedMap,
 } from "@/lib/rate-limit";
-import { uiAmountToRawString } from "@/lib/swap-utils";
+import { matchesExactIn } from "@/lib/swap-intent";
+import { exactAmountUi, uiAmountToRawString } from "@/lib/swap-utils";
 import {
   evaluatePreTradeVerdict,
   fetchJupiterLiveQuote,
@@ -56,8 +60,8 @@ const USD_PEGGED_INPUT_MINTS = new Set<string>([
 export type { ProtocolSimulateResponse };
 export const maxDuration = 60;
 
-const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
-const JUPITER_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap";
+const JUPITER_QUOTE_URL = "https://api.jup.ag/swap/v1/quote";
+const JUPITER_SWAP_URL = "https://api.jup.ag/swap/v1/swap";
 const JUPITER_TIMEOUT_MS = 8_000;
 const RPC_TIMEOUT_MS = 7_500;
 const POOL_META_TIMEOUT_MS = 4_500;
@@ -67,6 +71,9 @@ const NO_STORE_HEADERS = {
 } as const;
 
 const ProtocolSimulateRouteRequestSchema = ProtocolSimulateRequestSchema.extend({
+  amountUsd: z.coerce.number().finite().min(0.000001).max(10_000_000).optional().default(1000),
+  actionKind: z.string().optional(),
+  inputAmountUi: z.number().finite().positive().max(1_000_000_000).optional(),
   collateralAmountUsd: z
     .union([
       z.coerce.number().finite().positive().max(100_000_000),
@@ -75,7 +82,11 @@ const ProtocolSimulateRouteRequestSchema = ProtocolSimulateRequestSchema.extend(
     ])
     .transform((value) => (typeof value === "number" ? value : undefined))
     .optional(),
-});
+}).refine(p => p.amountUsd >= 1 || (
+  p.protocol === "kamino" && p.actionKind === "kamino-repay" && !p.userPublicKey &&
+  p.inputMint === USDC_MINT && (p.inputAmountUi === undefined || p.inputAmountUi === p.amountUsd) &&
+  exactAmountUi(uiAmountToRawString(p.amountUsd, 6), 6) === p.amountUsd
+), "Sub-dollar simulations require an exact public dry-run USDC repayment");
 
 const CORE_IMMUTABLE_DECIMALS: Readonly<Record<string, number>> = {
   [USDC_MINT]: 6,
@@ -138,6 +149,9 @@ interface RawRpcSimulateResponse {
 
 interface JupiterMainnetSimResult {
   ok: boolean;
+  inputDecimals?: number;
+  outputDecimals?: number;
+  rpcErr?: unknown;
   slot: number | null;
   unitsConsumed: number | null;
   inAmountUi: number | null;
@@ -196,7 +210,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    return await fetchWithJupiterKey(url, {
       ...init,
       signal: controller.signal,
       cache: "no-store",
@@ -215,7 +229,7 @@ async function resolveMintDecimals(mint: string): Promise<number | null> {
     const intel = await fetchSolanaMintOnChainIntel(mint);
     if (
       intel.ok &&
-      typeof intel.decimals === "number" &&
+      typeof intel.decimals === "number" && Number.isInteger(intel.decimals) &&
       intel.decimals >= 0 &&
       intel.decimals <= 18
     ) {
@@ -233,6 +247,7 @@ async function fetchPoolLiveMeta(
   poolAddress?: string
 ): Promise<{
   tvlUsd: number | null;
+  feeBps?: number | null;
   priceUsd: number | null;
   volume24hUsd: number | null;
   txns24h: number | null;
@@ -266,6 +281,8 @@ async function fetchPoolLiveMeta(
       const json = (await res.json()) as {
         data?: {
           attributes?: {
+            name?: string;
+            pool_fee_percentage?: string | number | null;
             reserve_in_usd?: string | number | null;
             base_token_price_usd?: string | number | null;
             volume_usd?: { h24?: string | number | null } | null;
@@ -286,6 +303,7 @@ async function fetchPoolLiveMeta(
           ? Math.max(0, (Number.isFinite(buys24h) ? buys24h : 0) + (Number.isFinite(sells24h) ? sells24h : 0))
           : null;
       return {
+        feeBps: observedFeeBps(attrs?.name ?? "", attrs?.pool_fee_percentage),
         tvlUsd: Number.isFinite(tvl) && tvl > 0 ? tvl : null,
         priceUsd: Number.isFinite(price) && price > 0 ? price : null,
         volume24hUsd: Number.isFinite(vol24h) && vol24h > 0 ? vol24h : null,
@@ -318,22 +336,23 @@ async function resolveInputRawAmountForUsd(
       error: `Unable to verify on-chain decimals for unlisted input mint (${inputMint.slice(0, 8)}…) — refusing unsafe fallback`,
     };
   }
-  if (
-    typeof inputAmountUi === "number" &&
-    Number.isFinite(inputAmountUi) &&
-    inputAmountUi > 0
-  ) {
-    const raw = uiAmountToRawString(inputAmountUi, inDecimals);
-    return { amountRaw: raw === "0" ? "1" : raw, inDecimals, error: null };
-  }
-  if (USD_PEGGED_INPUT_MINTS.has(inputMint)) {
-    const raw = uiAmountToRawString(Math.max(0.01, amountUsd), inDecimals);
-    return { amountRaw: raw === "0" ? "1" : raw, inDecimals, error: null };
+  if (inputAmountUi !== undefined || USD_PEGGED_INPUT_MINTS.has(inputMint)) {
+    const requested = inputAmountUi ?? amountUsd;
+    const amountRaw = uiAmountToRawString(requested, inDecimals);
+    return {
+      amountRaw,
+      inDecimals,
+      error: exactAmountUi(amountRaw, inDecimals) === requested
+        ? null : "Input amount cannot be represented in whole token units",
+    };
   }
 
   // Non-stablecoin inputMint: convert USD notional to inputMint raw atoms via Jupiter quote (USDC -> inputMint)
   try {
-    const usdcAtoms = uiAmountToRawString(Math.max(1, amountUsd), 6);
+    const usdcAtoms = uiAmountToRawString(amountUsd, 6);
+    if (exactAmountUi(usdcAtoms, 6) !== amountUsd) {
+      return { amountRaw: "0", inDecimals, error: "Invalid USDC precision" };
+    }
     const priceQuoteRes = await fetchWithTimeout(
       `${JUPITER_QUOTE_URL}?inputMint=${encodeURIComponent(
         USDC_MINT
@@ -347,8 +366,9 @@ async function resolveInputRawAmountForUsd(
     if (
       priceQuoteRes.ok &&
       typeof priceQuoteJson?.outAmount === "string" &&
-      /^\d+$/.test(priceQuoteJson.outAmount) &&
-      BigInt(priceQuoteJson.outAmount) > BigInt(0)
+      matchesExactIn(priceQuoteJson, {
+        inputMint: USDC_MINT, outputMint: inputMint, amountRaw: usdcAtoms, slippageBps,
+      }) && exactAmountUi(priceQuoteJson.outAmount, inDecimals) !== null
     ) {
       return {
         amountRaw: priceQuoteJson.outAmount,
@@ -430,20 +450,12 @@ async function runRealJupiterMainnetSimulation(params: {
       logs: [],
       errSummary:
         resolvedInput.error || "Unable to compute valid raw input amount for swap",
-      rpcEndpointLabel: "lite-api.jup.ag",
+      rpcEndpointLabel: "api.jup.ag",
       impliedSpotPriceUsd: null,
     };
   }
 
-  const inRawNum = Number(resolvedInput.amountRaw);
-  const inAmountUi =
-    Number.isFinite(inRawNum) && inRawNum > 0
-      ? Number(
-          (inRawNum / 10 ** resolvedInput.inDecimals).toFixed(
-            resolvedInput.inDecimals >= 8 ? 6 : 4
-          )
-        )
-      : null;
+  const inAmountUi = exactAmountUi(resolvedInput.amountRaw, resolvedInput.inDecimals);
 
   // Always quote & simulate the FULL requested order size (no silent $50 downscaling!)
   const quoteRes = await fetchWithTimeout(
@@ -457,7 +469,11 @@ async function runRealJupiterMainnetSimulation(params: {
   );
 
   const quoteJson = (await quoteRes.json()) as RawJupiterQuote;
-  if (!quoteRes.ok || !quoteJson?.outAmount) {
+  const outAmountUi = exactAmountUi(quoteJson?.outAmount, outDecimals);
+  const priceImpactPct = normalizeJupiterPriceImpactPct(quoteJson?.priceImpactPct);
+  if (!quoteRes.ok || priceImpactPct === null || inAmountUi === null || outAmountUi === null || !matchesExactIn(quoteJson, {
+    inputMint, outputMint, amountRaw: resolvedInput.amountRaw, slippageBps,
+  })) {
     return {
       ok: false,
       slot: null,
@@ -471,21 +487,14 @@ async function runRealJupiterMainnetSimulation(params: {
       logs: [],
       errSummary: sanitizeRpcErrorMessage(
         quoteJson?.error,
-        `Jupiter quote unavailable (HTTP ${quoteRes.status})`
+        quoteRes.ok ? "Jupiter quote does not match the requested swap or token precision" :
+          `Jupiter quote unavailable (HTTP ${quoteRes.status})`
       ),
-      rpcEndpointLabel: "lite-api.jup.ag",
+      rpcEndpointLabel: "api.jup.ag",
       impliedSpotPriceUsd: null,
     };
   }
 
-  const outRawNum = Number(quoteJson.outAmount);
-  const outAmountUi =
-    Number.isFinite(outRawNum) && outRawNum > 0
-      ? Number((outRawNum / 10 ** outDecimals).toFixed(outDecimals >= 8 ? 6 : 4))
-      : null;
-  const priceImpactPct = normalizeJupiterPriceImpactPct(
-    quoteJson.priceImpactPct
-  );
   const routeLabels = Array.from(
     new Set(
       (quoteJson.routePlan ?? [])
@@ -494,8 +503,8 @@ async function runRealJupiterMainnetSimulation(params: {
     )
   );
   const impliedSpotPriceUsd =
-    USD_PEGGED_INPUT_MINTS.has(inputMint) && outAmountUi !== null && outAmountUi > 0
-      ? amountUsd / outAmountUi
+    USD_PEGGED_INPUT_MINTS.has(inputMint)
+      ? inAmountUi / outAmountUi
       : null;
 
   // Build real unsigned VersionedTransaction via Jupiter Swap v1 for the exact full quote
@@ -551,7 +560,7 @@ async function runRealJupiterMainnetSimulation(params: {
         swapJson?.error,
         `Jupiter swap transaction build failed (HTTP ${swapRes.status})`
       ),
-      rpcEndpointLabel: "lite-api.jup.ag",
+      rpcEndpointLabel: "api.jup.ag",
       impliedSpotPriceUsd,
     };
   }
@@ -606,7 +615,7 @@ async function runRealJupiterMainnetSimulation(params: {
         }
 
         const rpcJson = (await rpcRes.json()) as RawRpcSimulateResponse;
-        if (rpcJson.error && !rpcJson.result?.value) {
+        if (rpcJson.error) {
           lastRpcError = sanitizeRpcErrorMessage(
             rpcJson.error.message,
             `${rpcLabel} RPC error (${rpcJson.error.code ?? "unknown"})`
@@ -626,8 +635,7 @@ async function runRealJupiterMainnetSimulation(params: {
         const logs = fullLogs.slice(0, MAX_SIMULATION_LOG_LINES);
         const programsInvoked = extractInvokedProgramsFromLogs(fullLogs);
         const programIdsInvoked = extractInvokedProgramIdsFromLogs(fullLogs);
-        const rpcErr = value.err ?? null;
-        const errSummary = summarizeSimulationError(rpcErr, fullLogs);
+        const rpcErr = value.err;
         const slot =
           typeof rpcJson.result?.context?.slot === "number"
             ? rpcJson.result.context.slot
@@ -635,8 +643,13 @@ async function runRealJupiterMainnetSimulation(params: {
         const unitsConsumed =
           typeof value.unitsConsumed === "number" ? value.unitsConsumed : null;
 
+        const evidenceError = simulationEvidenceError(slot, rpcErr,
+          programIdsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.programId));
         return {
-          ok: rpcErr === null,
+          ok: rpcErr === null && !evidenceError,
+          rpcErr,
+          inputDecimals: resolvedInput.inDecimals,
+          outputDecimals: outDecimals,
           slot,
           unitsConsumed,
           inAmountUi,
@@ -646,7 +659,7 @@ async function runRealJupiterMainnetSimulation(params: {
           programsInvoked,
           programIdsInvoked,
           logs,
-          errSummary,
+          errSummary: evidenceError ?? summarizeSimulationError(rpcErr, fullLogs),
           rpcEndpointLabel: rpcLabel,
           impliedSpotPriceUsd,
         };
@@ -757,18 +770,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const rawInputAmountUi =
-    typeof rawBody === "object" &&
-    rawBody !== null &&
-    "inputAmountUi" in rawBody
-      ? Number((rawBody as Record<string, unknown>).inputAmountUi)
-      : NaN;
-  const inputAmountUi =
-    Number.isFinite(rawInputAmountUi) &&
-    rawInputAmountUi > 0 &&
-    rawInputAmountUi <= 1_000_000_000
-      ? rawInputAmountUi
-      : undefined;
+  const { inputAmountUi } = parsed.data;
   const rawActionKind =
     typeof rawBody === "object" &&
     rawBody !== null &&
@@ -861,8 +863,8 @@ export async function POST(request: NextRequest) {
           ? await fetchJupiterLiveQuote({
               outputMint,
               amountUsd,
-              poolReserveUsd: poolMeta.tvlUsd ?? 1_000_000,
-              feeBps: 25,
+              poolReserveUsd: poolMeta.tvlUsd ?? 0,
+              feeBps: poolMeta.feeBps ?? undefined,
             }).catch(() => null)
           : null;
 
@@ -895,15 +897,7 @@ export async function POST(request: NextRequest) {
         transferFeeBps === 0 && onChain.extensions.transferFeeConfig?.configAuthority
       );
       const top10Pct = onChain.top10SupplyPct ?? cgSafety.top10HolderPct ?? null;
-      const jupUnroutable =
-        jupRes?.quote?.source === "amm-fallback" &&
-        Number(jupRes.quote.outAmount ?? "0") <= 0;
-      const jupiterImpactPct =
-        !jupUnroutable &&
-        jupRes?.quote?.source === "jupiter-live" &&
-        typeof jupRes.quote.priceImpactPct === "number"
-          ? jupRes.quote.priceImpactPct
-          : null;
+      const jupiterImpactPct = plannerBuyQuote(jupRes, outputMint, amountUsd)?.priceImpactPct ?? null;
 
       const auditVerdict = evaluatePreTradeVerdict({
         baseMint: outputMint,
@@ -925,7 +919,6 @@ export async function POST(request: NextRequest) {
         txns24h: poolMeta.txns24h,
         jupiterImpactPct,
         isHoneypot: cgSafety.isHoneypot,
-        noSellLiquidity: jupUnroutable,
         tradeAmountUsd: amountUsd,
         stopLossPct: 20,
       });
@@ -1066,17 +1059,13 @@ export async function POST(request: NextRequest) {
         inputAmountUi,
       });
 
-      const jupiterProgramInvoked =
-        sim.programIdsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.programId) ||
-        sim.programsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.label);
-      const dryRunQuoteVerified = isExpectedPublicDryRunQuoteVerified({
-        simulationMode,
-        ok: sim.ok,
-        outAmountUi: sim.outAmountUi,
-        errSummary: sim.errSummary,
-        logs: sim.logs,
-        targetProgramInvoked: jupiterProgramInvoked,
-      });
+      const jupiterProgramInvoked = sim.programIdsInvoked.includes(PROTOCOL_PROGRAM_IDS.jupiter.programId);
+      const dryRunQuoteVerified = sim.rpcErr != null && Number.isSafeInteger(sim.slot) &&
+        Number(sim.slot) > 0 && jupiterProgramInvoked && isPublicDryRunQuoteVerified({
+          simulationMode, ok: sim.ok, hasValidQuote: sim.outAmountUi !== null,
+          targetProgramInvoked: jupiterProgramInvoked, rpcErr: sim.rpcErr,
+          errSummary: sim.errSummary, logs: sim.logs,
+        });
       const effectiveOk = sim.ok || dryRunQuoteVerified;
 
       const impactWarn = buildHighImpactWarning(sim.priceImpactPct);
@@ -1108,15 +1097,6 @@ export async function POST(request: NextRequest) {
       const impactSuffixEn =
         sim.priceImpactPct !== null ? ` · ${sim.priceImpactPct.toFixed(2)}% impact` : "";
 
-      const dryRunLogs = dryRunQuoteVerified
-        ? [
-            "[DaNeon] Live Jupiter v6 quote verified; public dry-run signer has 0 balance (connect funded wallet for full BPF transfer).",
-            ...sim.logs.filter(
-              (line) => !/failed:\s*custom program error:\s*0x1788/i.test(line)
-            ),
-          ]
-        : sim.logs;
-
       const payload: ProtocolSimulateResponse = {
         ok: effectiveOk,
         protocol,
@@ -1124,6 +1104,9 @@ export async function POST(request: NextRequest) {
         slot: sim.slot,
         unitsConsumed: sim.unitsConsumed,
         priceImpactPct: sim.priceImpactPct,
+        inputMint, outputMint,
+        inputDecimals: sim.inputDecimals, outputDecimals: sim.outputDecimals,
+        signerBalanceLimited: dryRunQuoteVerified,
         inAmountUi: sim.inAmountUi,
         outAmountUi: sim.outAmountUi,
         outSymbol,
@@ -1131,17 +1114,17 @@ export async function POST(request: NextRequest) {
         programsInvoked: sim.programsInvoked,
         programIdsInvoked: sim.programIdsInvoked,
         verificationScope: "bpf-tx-simulation",
-        logs: dryRunLogs,
-        verifiedProgramId: PROTOCOL_PROGRAM_IDS.jupiter.programId,
-        verifiedProgramName: PROTOCOL_PROGRAM_IDS.jupiter.label,
+        logs: sim.logs,
+        verifiedProgramId: jupiterProgramInvoked ? PROTOCOL_PROGRAM_IDS.jupiter.programId : null,
+        verifiedProgramName: jupiterProgramInvoked ? PROTOCOL_PROGRAM_IDS.jupiter.label : null,
         summaryVi: effectiveOk
           ? `✓ Đã xác thực tuyến Jupiter (${inDisplayText} → ~${outText}${impactSuffix}).`
           : `Mô phỏng Jupiter gặp cảnh báo/lỗi trên Solana Mainnet.`,
         summaryEn: effectiveOk
           ? `✓ Jupiter route verified (${inDisplayText} → ~${outText}${impactSuffixEn}).`
           : `Jupiter simulation flagged an on-chain error or warning.`,
-        warningVi,
-        warningEn,
+        warningVi: warningVi ?? (dryRunQuoteVerified ? "Ví mô phỏng thiếu số dư. Chỉ dùng báo giá cho Ví Demo." : null),
+        warningEn: warningEn ?? (dryRunQuoteVerified ? "Unfunded simulator. Quote valid for Demo only." : null),
         deepLinkUrl: deepLink.url,
         deepLinkLabel: deepLink.label,
         solscanUrl: `https://solscan.io/account/${encodeURIComponent(simulatedSigner)}`,
@@ -1201,10 +1184,7 @@ export async function POST(request: NextRequest) {
       resolvedActionKind = "kamino-withdraw";
     }
 
-    const txBuildRes = await buildProtocolTransaction({
-      protocol,
-      actionKind: resolvedActionKind,
-      userPublicKey: simulatedSigner,
+    const pair = {
       inputMint:
         protocol === "jito" && !data.inputMint
           ? resolvedActionKind === "unstake"
@@ -1218,6 +1198,12 @@ export async function POST(request: NextRequest) {
           : protocol === "kamino"
             ? data.outputMint ?? USDC_MINT
             : outputMint,
+    };
+    const txBuildRes = await buildProtocolTransaction({
+      protocol,
+      actionKind: resolvedActionKind,
+      userPublicKey: simulatedSigner,
+      ...pair,
       outputSymbol:
         protocol === "orca" || protocol === "raydium" || protocol === "meteora"
           ? rawOutSymbol.includes("/")
@@ -1249,6 +1235,9 @@ export async function POST(request: NextRequest) {
       slot: sim.slot,
       unitsConsumed: sim.unitsConsumed,
       priceImpactPct: txBuildRes.priceImpactPct,
+      ...pair,
+      dryRunResized: txBuildRes.dryRunResized,
+      signerBalanceLimited: sim.signerBalanceLimited,
       inAmountUi: txBuildRes.inAmountUi,
       outAmountUi: txBuildRes.outAmountUi,
       outSymbol: txBuildRes.outSymbol ?? outSymbol,

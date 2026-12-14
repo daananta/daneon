@@ -1,3 +1,4 @@
+import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
 import {
   comparePoolsActiveFirst,
@@ -60,8 +61,8 @@ export interface CrossTabIntelResponse {
   dexName: string;
   imageUrl: string | null;
   priceUsd: number;
-  priceChange24h: number;
-  volume24hUsd: number;
+  priceChange24h: number | null;
+  volume24hUsd: number | null;
   reserveUsd: number;
   candles: TerminalCandle[];
   spikes: CandleSpikeItem[];
@@ -130,7 +131,7 @@ async function fetchJsonTimed(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithCoinGeckoBudget(url, {
       headers,
       signal: controller.signal,
       cache: "no-store",
@@ -693,8 +694,8 @@ async function resolvePoolFromSymbol(symbolInput: string): Promise<{
   imageUrl: string | null;
   coingeckoCoinId: string | null;
   priceUsd: number;
-  priceChange24h: number;
-  volume24hUsd: number;
+  priceChange24h: number | null;
+  volume24hUsd: number | null;
   reserveUsd: number;
 } | null> {
   const clean = symbolInput.replace(/^\$+/, "").trim().toUpperCase();
@@ -780,8 +781,8 @@ async function computeCrossIntel(params: {
   let imageUrl: string | null = null;
   let coingeckoCoinId: string | null = null;
   let priceUsd = 0;
-  let priceChange24h = 0;
-  let volume24hUsd = 0;
+  let priceChange24h: number | null = null;
+  let volume24hUsd: number | null = null;
   let reserveUsd = 0;
 
   if (!poolAddress) {
@@ -892,10 +893,10 @@ async function computeCrossIntel(params: {
 
     const p = Number(attr?.base_token_price_usd);
     if (Number.isFinite(p) && p > 0) priceUsd = p;
-    const pc = Number(attr?.price_change_percentage?.h24);
+    const pc = Number(attr?.price_change_percentage?.h24 ?? NaN);
     if (Number.isFinite(pc)) priceChange24h = pc;
-    const vol = Number(attr?.volume_usd?.h24);
-    if (Number.isFinite(vol) && vol > 0) volume24hUsd = vol;
+    const vol = Number(attr?.volume_usd?.h24 ?? NaN);
+    if (Number.isFinite(vol) && vol >= 0) volume24hUsd = vol;
     const res = Number(attr?.reserve_in_usd);
     if (Number.isFinite(res) && res > 0) reserveUsd = res;
   }

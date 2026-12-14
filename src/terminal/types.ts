@@ -10,34 +10,38 @@ export interface TerminalCandle {
 }
 
 export interface MultiWindowMetric {
-  m5: number;
-  m15: number;
-  m30: number;
-  h1: number;
-  h6: number;
-  h24: number;
+  m5: number | null;
+  m15: number | null;
+  m30: number | null;
+  h1: number | null;
+  h6: number | null;
+  h24: number | null;
 }
 
 export interface WindowTxStats {
-  buys: number;
-  sells: number;
-  buyers: number;
-  sellers: number;
-  uniqueTraders: number;
+  buys: number | null;
+  sells: number | null;
+  buyers: number | null;
+  sellers: number | null;
+  uniqueTraders: number | null;
 }
 
 export interface TerminalPoolDetail {
+  observation?: import("@/lib/types").SolanaPool["observation"];
+  clmmObservation?: import("@/lib/market-risk/pool-fees").ClmmObservation;
+  quotePriceUsd?: number;
   address: string;
   name: string;
   dexId: string;
   dexName: string;
-  feeTierBps: number;
+  feeTierBps: number | null;
+  feeObservation?: import("@/lib/market-risk/pool-fees").FeeObservation;
   poolCreatedAt: string | null;
   baseToken: {
     address: string;
     symbol: string;
     name: string;
-    decimals: number;
+    decimals: number | null;
     imageUrl: string | null;
     coingeckoCoinId: string | null;
   };
@@ -45,14 +49,14 @@ export interface TerminalPoolDetail {
     address: string;
     symbol: string;
     name: string;
-    decimals: number;
+    decimals: number | null;
     imageUrl: string | null;
   };
   priceUsd: number;
-  priceNative: number;
+  priceNative: number | null;
   marketCapUsd: number | null;
   fdvUsd: number | null;
-  reserveUsd: number;
+  reserveUsd: number | null;
   priceChangePct: MultiWindowMetric;
   volumeUsd: MultiWindowMetric;
   transactions: {
@@ -80,11 +84,11 @@ export interface TerminalTradeItem {
 }
 
 export interface TerminalTopHolder {
-  rank: number;
+  rank: number | null;
   address: string;
   label: string | null;
   amount: number;
-  percentage: number;
+  percentage: number | null;
   valueUsd: number | null;
 }
 
@@ -93,11 +97,12 @@ export interface TerminalRelatedPool {
   name: string;
   dexName: string;
   priceUsd: number;
-  priceChange24hPct: number;
+  priceChange24hPct: number | null;
   volume24hUsd: number;
   reserveUsd: number;
-  txns24h: number;
-  feeTierBps: number;
+  txns24h: number | null;
+  feeTierBps: number | null;
+  feeObservation?: import("@/lib/market-risk/pool-fees").FeeObservation;
 }
 
 export interface TerminalCoinOverview {
@@ -143,15 +148,15 @@ export interface TerminalMarketCoin {
   image: string;
   solanaMint?: string | null;
   currentPrice: number;
-  marketCap: number;
+  marketCap: number | null;
   marketCapRank: number | null;
   fdv: number | null;
-  totalVolume: number;
+  totalVolume: number | null;
   high24h: number | null;
   low24h: number | null;
-  priceChange1hPct: number;
-  priceChange24hPct: number;
-  priceChange7dPct: number;
+  priceChange1hPct: number | null;
+  priceChange24hPct: number | null;
+  priceChange7dPct: number | null;
   circulatingSupply: number | null;
   totalSupply: number | null;
   maxSupply: number | null;

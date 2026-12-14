@@ -19,32 +19,49 @@ import {
   getClientIp,
   readJsonBodyWithLimit,
 } from "@/lib/rate-limit";
+import { CANONICAL_SOLANA_MINTS, SOL_MINT, USDC_MINT, detectTokenImpersonation } from "@/lib/solana-assets";
+import { boundary, DAY_SEC, seriesError } from "@/lib/market-risk/closed-candles";
+import { fresh } from "@/lib/market-risk/policy";
+import { effectiveFeeBps, modelFeeApr } from "@/lib/market-risk/pool-fees";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type { OhlcvCandle, SolanaPool } from "@/lib/types";
 
 export const maxDuration = 30;
 
-const FALLBACK_SOL_USDC_POOL = "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
+function currentPool(pool: SolanaPool) {
+  const identity = detectTokenImpersonation(pool.baseSymbol, pool.baseMint);
+  return !identity.isHomograph && !identity.isFakeCanonical && !pool.suspiciousFlags?.length &&
+    !!pool.observation && fresh(pool.observation.observedAt, Date.now()) &&
+    !!pool.baseMint && !!pool.quoteMint && pool.baseMint !== pool.quoteMint;
+}
+
+// Permit numeric strings from clients, but never coerce null, booleans or blanks into zero.
+const numeric = (schema: z.ZodNumber) => z.preprocess(
+  v => typeof v === "string" && /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(v.trim()) ? Number(v) : v, schema,
+);
 
 const QuantRequestSchema = z.object({
   poolAddress: z
     .string()
     .trim()
     .refine(isValidSolanaPubkey, "poolAddress must be a valid Solana address"),
+  mode: z.enum(["analysis", "history"]).default("analysis"),
+  baseMint: z.string().refine(isValidSolanaPubkey).optional(),
+  quoteMint: z.string().refine(isValidSolanaPubkey).optional(),
   baseSymbol: z.string().trim().min(1).max(24).optional(),
-  spotPrice: z.coerce.number().positive("spotPrice must be positive"),
-  capitalUsd: z.coerce.number().positive().max(100_000_000).default(10_000),
-  rangeMinPct: z.coerce.number().min(-95).max(400).default(-15),
-  rangeMaxPct: z.coerce.number().min(-90).max(500).default(20),
-  feeTierBps: z.coerce.number().min(0).max(5000).optional(),
-  volume24hUsd: z.coerce.number().min(0).optional(),
-  reserveUsd: z.coerce.number().min(0).optional(),
-  feeAprPct: z.coerce.number().min(0).max(1000).optional(),
-  goldWeightPct: z.coerce.number().min(0).max(100).default(25),
-  usdcWeightPct: z.coerce.number().min(0).max(100).default(15),
-  horizonDays: z.coerce.number().int().min(1).max(180).default(30),
-  paths: z.coerce.number().int().min(100).max(5000).default(1000),
-  seed: z.coerce.number().int().default(42),
+  spotPrice: numeric(z.number().positive("spotPrice must be positive")),
+  capitalUsd: numeric(z.number().positive().max(100_000_000)).default(10_000),
+  rangeMinPct: numeric(z.number().min(-95).max(400)).default(-15),
+  rangeMaxPct: numeric(z.number().min(-90).max(500)).default(20),
+  feeTierBps: numeric(z.number().min(0).max(5000)).optional(),
+  volume24hUsd: numeric(z.number().min(0)).optional(),
+  reserveUsd: numeric(z.number().min(0)).optional(),
+  feeAprPct: numeric(z.number().min(0).max(1000)).optional(),
+  goldWeightPct: numeric(z.number().min(0).max(100)).default(25),
+  usdcWeightPct: numeric(z.number().min(0).max(100)).default(15),
+  horizonDays: numeric(z.number().int().min(1).max(180)).default(30),
+  paths: numeric(z.number().int().min(100).max(5000)).default(1000),
+  seed: numeric(z.number().int()).default(42),
 });
 
 function clamp(value: number, min: number, max: number): number {
@@ -54,25 +71,16 @@ function clamp(value: number, min: number, max: number): number {
 function selectBestPaxgPool(pools: SolanaPool[]): SolanaPool | null {
   if (pools.length === 0) return null;
   const exactBase = pools
-    .filter((p) => p.baseSymbol.toUpperCase() === "PAXG")
+    .filter((p) => CANONICAL_SOLANA_MINTS.PAXG.has(p.baseMint) && !p.suspiciousFlags?.length)
     .sort(comparePoolsActiveFirst);
   if (exactBase.length > 0) return exactBase[0];
-
-  const mentionsPaxg = pools
-    .filter(
-      (p) =>
-        p.baseSymbol.toUpperCase().includes("PAXG") ||
-        p.name.toUpperCase().includes("PAXG")
-    )
-    .sort(comparePoolsActiveFirst);
-  if (mentionsPaxg.length > 0) return mentionsPaxg[0];
 
   return null;
 }
 
 function selectBestSolPool(pools: SolanaPool[]): SolanaPool | null {
   if (pools.length === 0) return null;
-  const solStable = pools
+  const solStable = pools.filter((p) => p.baseMint === SOL_MINT)
     .filter((p) => {
       const base = p.baseSymbol.toUpperCase();
       const quote = p.quoteSymbol.toUpperCase();
@@ -81,7 +89,7 @@ function selectBestSolPool(pools: SolanaPool[]): SolanaPool | null {
     .sort(comparePoolsActiveFirst);
   if (solStable.length > 0) return solStable[0];
 
-  const solBase = pools
+  const solBase = pools.filter((p) => p.baseMint === SOL_MINT)
     .filter((p) => {
       const base = p.baseSymbol.toUpperCase();
       return base === "SOL" || base === "WSOL";
@@ -100,34 +108,18 @@ function computeInRangeFeeAprPct(params: {
   volume24hUsd?: number;
   reserveUsd?: number;
   explicitFeeAprPct?: number;
-}): number {
+}): number | null {
   if (
     params.explicitFeeAprPct !== undefined &&
     Number.isFinite(params.explicitFeeAprPct)
   ) {
-    return Number(clamp(params.explicitFeeAprPct, 0, CLMM_APR_SMOOTH_CAP).toFixed(1));
+    return params.explicitFeeAprPct;
   }
 
-  const minPrice = Math.max(
-    params.spotPrice * (1 + params.rangeMinPct / 100),
-    params.spotPrice * 0.05
-  );
-  const maxPrice = Math.max(
-    params.spotPrice * (1 + params.rangeMaxPct / 100),
-    minPrice * 1.04
-  );
-
-  let baseAprPct = 24;
-  if (
-    params.volume24hUsd !== undefined &&
-    params.reserveUsd !== undefined &&
-    params.reserveUsd > 0
-  ) {
-    const feeRate = (params.feeTierBps ?? 25) / 10_000;
-    const tvl = Math.max(params.reserveUsd, 10_000);
-    const dailyPoolFeeYield = (params.volume24hUsd * feeRate) / tvl;
-    baseAprPct = clamp(dailyPoolFeeYield * 365 * 100, 1, 250);
-  }
+  const minPrice = params.spotPrice * (1 + params.rangeMinPct / 100);
+  const maxPrice = params.spotPrice * (1 + params.rangeMaxPct / 100);
+  const baseAprPct = modelFeeApr(params.volume24hUsd ?? null, params.reserveUsd ?? 0, params.feeTierBps ?? null);
+  if (baseAprPct == null) return null;
 
   // Canonical anchored two-sided CLMM APR from quant-calculator.ts so Quant Panel,
   // GenUI Micro-Apps, and Historical Backtest all report identical in-range APRs.
@@ -138,7 +130,7 @@ function computeInRangeFeeAprPct(params: {
     baseAprPct,
   });
 
-  return Number(clamp(effectiveAprPct, 0.1, CLMM_APR_SMOOTH_CAP).toFixed(1));
+  return Number(clamp(effectiveAprPct, 0, CLMM_APR_SMOOTH_CAP).toFixed(1));
 }
 
 export async function POST(request: NextRequest) {
@@ -182,178 +174,135 @@ export async function POST(request: NextRequest) {
   }
 
   const input = parsed.data;
-  const rangeMinPct = Math.min(input.rangeMinPct, input.rangeMaxPct - 1);
-  const rangeMaxPct = Math.max(input.rangeMaxPct, rangeMinPct + 1);
+  if (input.goldWeightPct + input.usdcWeightPct > 100 || input.rangeMinPct >= input.rangeMaxPct) {
+    return NextResponse.json({ error: "Invalid range or portfolio weights" }, { status: 400 });
+  }
+  const historyIssue = (missingAsset: string, reason: string) => NextResponse.json({
+    error: "No matching continuous daily series. Requested assets were not substituted.",
+    code: "HISTORY_UNAVAILABLE", missingAsset, reason,
+  }, { status: 422, headers: { "Cache-Control": "no-store" } });
 
-  // Fetch primary pool 90d candles + real Solana PAXG & SOL pool candidates in parallel
-  const [primaryOhlcv, paxgPoolsRes, solPoolsRes] = await Promise.all([
-    fetchPoolOhlcv90d(input.poolAddress),
-    fetchSolanaPools("PAXG", "rwa"),
-    fetchSolanaPools("SOL", "top-solana"),
+  // Resolve the actual pair before reading candles. A caller-supplied ticker is only a consistency check.
+  const exact = await fetchSolanaPools(input.poolAddress);
+  const pool = exact.pools.find(p => p.address === input.poolAddress);
+  if (exact.stale || !pool || !currentPool(pool)) return historyIssue(input.poolAddress, "unverified-pool");
+  const name = (s: string) => s.trim().replace(/^\$+/, "").toUpperCase().replace(/^WSOL$/, "SOL");
+  const isGold = CANONICAL_SOLANA_MINTS.PAXG.has(pool.baseMint);
+  const isSol = pool.baseMint === SOL_MINT;
+  const isUsdc = pool.baseMint === USDC_MINT;
+  const primarySymbol = isGold ? "PAXG" : isSol ? "SOL" : isUsdc ? "USDC" : pool.baseSymbol;
+  const expectedMint = CANONICAL_SOLANA_MINTS[name(pool.baseSymbol)];
+  if (!primarySymbol || Object.hasOwn(Object.prototype, primarySymbol) ||
+      (expectedMint && !expectedMint.has(pool.baseMint)) ||
+      (input.baseSymbol && name(input.baseSymbol) !== name(primarySymbol)) ||
+      (input.baseMint && pool.baseMint !== input.baseMint) ||
+      (input.quoteMint && pool.quoteMint !== input.quoteMint)) return historyIssue(input.poolAddress, "pool-mismatch");
+
+  const needGold = input.goldWeightPct > 0 && !isGold;
+  const needSol = !isSol && input.mode !== "history";
+  const [primary, goldPools, solPools] = await Promise.all([
+    fetchPoolOhlcv90d(pool.address, pool, true),
+    needGold ? fetchSolanaPools("PAXG", "rwa") : null,
+    needSol ? fetchSolanaPools("SOL", "top-solana") : null,
   ]);
-
-  const paxgPool = selectBestPaxgPool(paxgPoolsRes.pools);
-  const solPool = selectBestSolPool(solPoolsRes.pools);
-  const solPoolAddress = solPool?.address || FALLBACK_SOL_USDC_POOL;
-
-  const matchedPool =
-    [...solPoolsRes.pools, ...paxgPoolsRes.pools].find(
-      (p) => p.address === input.poolAddress
-    ) || null;
-
-  const inferredSymbol =
-    input.baseSymbol ||
-    matchedPool?.baseSymbol ||
-    (input.poolAddress === FALLBACK_SOL_USDC_POOL ? "SOL" : "ASSET");
-  const primarySymbol = inferredSymbol.trim() || "ASSET";
-  const primaryUpper = primarySymbol.toUpperCase();
-
-  const needPaxgFetch =
-    primaryUpper !== "PAXG" &&
-    paxgPool !== null &&
-    paxgPool.address !== input.poolAddress;
-  const needSolFetch =
-    primaryUpper !== "SOL" &&
-    primaryUpper !== "WSOL" &&
-    solPoolAddress !== input.poolAddress;
-
-  const [paxgOhlcv, solOhlcv] = await Promise.all([
-    needPaxgFetch && paxgPool
-      ? fetchPoolOhlcv90d(paxgPool.address)
-      : Promise.resolve(null),
-    needSolFetch
-      ? fetchPoolOhlcv90d(solPoolAddress)
-      : Promise.resolve(null),
+  const goldPool = goldPools && !goldPools.stale ? selectBestPaxgPool(goldPools.pools.filter(currentPool)) : null;
+  const solPool = solPools && !solPools.stale ? selectBestSolPool(solPools.pools.filter(currentPool)) : null;
+  if (needGold && !goldPool) return historyIssue("PAXG", "unverified-pool");
+  const [gold, sol] = await Promise.all([
+    goldPool ? fetchPoolOhlcv90d(goldPool.address, goldPool, true) : null,
+    solPool ? fetchPoolOhlcv90d(solPool.address, solPool, true) : null,
   ]);
-
-  const assetSources: Record<string, string> = {
-    [primarySymbol]: primaryOhlcv.source,
-    USDC: "constant-peg",
+  const now = Date.now();
+  const through = boundary(now, DAY_SEC);
+  const issue = (series: typeof primary) => {
+    if (series.stale || !series.observedAt || !fresh(series.observedAt, now) ||
+        series.source === "fallback" || series.timeframe !== "day" || series.candles.length < 3)
+      return series.unavailableReason ?? "insufficient-or-stale-history";
+    return seriesError(series.candles, through, DAY_SEC);
   };
-
-  // Build synchronous multi-asset OHLCV map from real CoinGecko Pro candles
-  const fullSeriesMap: Record<string, OhlcvCandle[]> = {
-    [primarySymbol]: primaryOhlcv.candles,
-  };
-
-  if (primaryUpper !== "PAXG" && paxgOhlcv && paxgOhlcv.candles.length >= 3) {
-    fullSeriesMap["PAXG"] = paxgOhlcv.candles;
-    assetSources["PAXG"] = paxgOhlcv.source;
+  const primaryIssue = issue(primary);
+  if (primaryIssue) return historyIssue(primarySymbol, primaryIssue);
+  if (gold) {
+    const reason = issue(gold);
+    if (reason) return historyIssue("PAXG", reason);
   }
 
-  if (
-    primaryUpper !== "SOL" &&
-    primaryUpper !== "WSOL" &&
-    solOhlcv &&
-    solOhlcv.candles.length >= 3
-  ) {
-    fullSeriesMap["SOL"] = solOhlcv.candles;
-    assetSources["SOL"] = solOhlcv.source;
-  }
-
-  let aligned = alignMultiAssetCandles(fullSeriesMap);
-
-  // If a secondary pool had very short/non-overlapping history (<5 common days),
-  // gracefully drop the sparse secondary series so primary + remaining real series stay intact.
-  if (aligned.dates.length < 5 && Object.keys(fullSeriesMap).length > 1) {
-    const candidates: Array<Record<string, OhlcvCandle[]>> = [];
-    if (fullSeriesMap["PAXG"]) {
-      candidates.push({
-        [primarySymbol]: primaryOhlcv.candles,
-        PAXG: fullSeriesMap["PAXG"],
-      });
-    }
-    if (fullSeriesMap["SOL"]) {
-      candidates.push({
-        [primarySymbol]: primaryOhlcv.candles,
-        SOL: fullSeriesMap["SOL"],
-      });
-    }
-    candidates.push({ [primarySymbol]: primaryOhlcv.candles });
-
-    for (const candidate of candidates) {
-      const attempt = alignMultiAssetCandles(candidate);
-      if (attempt.dates.length > aligned.dates.length) {
-        aligned = attempt;
-        if (aligned.dates.length >= 5) break;
-      }
-    }
-  }
-
-  // Append USDC at constant 1.0 on the exact aligned UTC date grid
-  const alignedCloses: Record<string, number[]> = { ...aligned.alignedCloses };
-  if (primaryUpper !== "USDC") {
-    alignedCloses["USDC"] = aligned.dates.map(() => 1.0);
-  }
-
-  // Build portfolio weights (primary asset + PAXG gold hedge + USDC dry powder; SOL tracked in correlation matrix)
-  const goldW = clamp(input.goldWeightPct, 0, 100);
-  const usdcW = clamp(input.usdcWeightPct, 0, 100);
-  const activeW = Math.max(0, 100 - goldW - usdcW);
-
-  const weights: Record<string, number> = {};
-  for (const sym of Object.keys(alignedCloses)) {
-    weights[sym] = 0;
-  }
-
-  if (primaryUpper === "PAXG") {
-    weights[primarySymbol] = activeW + goldW;
-    if ("USDC" in alignedCloses) weights["USDC"] = usdcW;
-  } else if (primaryUpper === "USDC") {
-    weights[primarySymbol] = activeW + usdcW;
-    if ("PAXG" in alignedCloses) weights["PAXG"] = goldW;
-  } else {
-    weights[primarySymbol] = activeW;
-    if ("PAXG" in alignedCloses) weights["PAXG"] = goldW;
-    if ("USDC" in alignedCloses) weights["USDC"] = usdcW;
-  }
-
-  const portfolio = computeProPortfolioAnalytics({
-    alignedCloses,
-    weights,
-    dates: aligned.dates,
-    capitalUsd: input.capitalUsd,
-    primaryAsset: primarySymbol,
+  const provenance = (p: SolanaPool, series: typeof primary) => ({
+    network: "solana", poolAddress: p.address, baseMint: p.baseMint, quoteMint: p.quoteMint,
+    source: series.source, observedAt: series.observedAt, currency: "usd", intervalSeconds: DAY_SEC,
+    start: series.candles[0].timestamp, throughExclusive: through, closes: series.candles.length,
   });
+  const markets = { primary: provenance(pool, primary), gold: gold && goldPool ? provenance(goldPool, gold) : null };
+  if (input.mode === "history") {
+    return NextResponse.json({
+      markets, candles: primary.candles, goldCandles: isGold ? primary.candles : gold?.candles ?? [],
+      computedAt: new Date(now).toISOString(),
+    }, { headers: { "Cache-Control": "no-store" } });
+  }
 
-  const feeAprPct = computeInRangeFeeAprPct({
-    spotPrice: input.spotPrice,
-    rangeMinPct,
-    rangeMaxPct,
-    feeTierBps: input.feeTierBps ?? matchedPool?.feeTierBps,
-    volume24hUsd: input.volume24hUsd ?? matchedPool?.volume24hUsd,
-    reserveUsd: input.reserveUsd ?? matchedPool?.reserveUsd,
-    explicitFeeAprPct: input.feeAprPct,
-  });
+  const seriesMap: Record<string, OhlcvCandle[]> = { [primarySymbol]: primary.candles };
+  const assetSources: Record<string, string> = { [primarySymbol]: primary.source };
+  if (gold) { seriesMap.PAXG = gold.candles; assetSources.PAXG = gold.source; }
+  // An optional correlation series must never shorten the weighted portfolio's return window.
+  const length = Math.min(primary.candles.length, gold?.candles.length ?? Infinity);
+  const includeSol = !!sol && !issue(sol) && sol.candles.length >= length;
+  if (includeSol && sol) { seriesMap.SOL = sol.candles; assetSources.SOL = sol.source; }
+  const aligned = alignMultiAssetCandles(seriesMap);
+  if (aligned.dates.length !== length) return historyIssue(primarySymbol, "unaligned-series");
+  const { alignedCloses, dates } = aligned;
+  if (!isUsdc) {
+    alignedCloses.USDC = dates.map(() => 1);
+    assetSources.USDC = "constant-peg-assumption";
+  }
+  const weights = Object.fromEntries(Object.keys(alignedCloses).map(sym => [sym, 0]));
+  weights[primarySymbol] = 100 - input.goldWeightPct - input.usdcWeightPct;
+  if (input.goldWeightPct > 0) weights.PAXG += input.goldWeightPct;
+  weights.USDC += input.usdcWeightPct;
 
-  const monteCarlo = runMonteCarloSimulation({
-    candles: primaryOhlcv.candles,
-    spotPrice: input.spotPrice,
-    capitalUsd: input.capitalUsd,
-    rangeMinPct,
-    rangeMaxPct,
-    feeAprPct,
-    horizonDays: input.horizonDays,
-    paths: input.paths,
-    seed: input.seed,
-  });
+  try {
+    const portfolio = computeProPortfolioAnalytics({
+      alignedCloses, weights, dates, capitalUsd: input.capitalUsd, primaryAsset: primarySymbol,
+    });
 
-  const isSyntheticFallback =
-    primaryOhlcv.source === "fallback" || primaryOhlcv.candles.length < 3;
-
-  return NextResponse.json({
-    monteCarlo,
-    portfolio,
-    correlation: portfolio.correlation,
-    candleCount: primaryOhlcv.candles.length,
-    alignedDays: aligned.dates.length,
-    feeAprUsedPct: feeAprPct,
-    source: primaryOhlcv.source,
-    isSyntheticFallback,
-    warning: isSyntheticFallback
-      ? "Insufficient live CoinGecko history for backtest (zero synthetic candles generated)."
-      : null,
-    assetSources,
-    computedAt: new Date().toISOString(),
-  });
+    const { rangeMinPct, rangeMaxPct } = input;
+    const feeTierBps = input.feeTierBps ?? effectiveFeeBps(pool) ?? undefined;
+    const feeAprPct = computeInRangeFeeAprPct({
+      spotPrice: input.spotPrice, rangeMinPct, rangeMaxPct, feeTierBps,
+      volume24hUsd: input.volume24hUsd ?? pool.volume24hUsd ?? undefined,
+      reserveUsd: input.reserveUsd ?? pool.reserveUsd, explicitFeeAprPct: input.feeAprPct,
+    });
+    const feeSource = input.feeAprPct !== undefined ? "scenario-apr" : feeAprPct === null ? "unavailable"
+      : [input.feeTierBps, input.volume24hUsd, input.reserveUsd].some(v => v !== undefined)
+        ? "modeled-with-scenario-inputs" : "modeled-from-market";
+    const monteCarlo = feeAprPct == null ? null : runMonteCarloSimulation({
+      candles: primary.candles, spotPrice: input.spotPrice, capitalUsd: input.capitalUsd,
+      rangeMinPct, rangeMaxPct, feeAprPct, horizonDays: input.horizonDays, paths: input.paths, seed: input.seed,
+    });
+    const warnings = [
+      length < 15 && "Fewer than 14 daily returns. Annualized estimates and tail metrics are unstable.",
+      !monteCarlo && "Missing fee data. No LP projection.",
+      monteCarlo?.clippedSteps && "Simulation hit numerical bounds. Extreme tail results are truncated.",
+      needSol && !includeSol && "No SOL comparison covering the requested window.",
+      !isUsdc && input.usdcWeightPct > 0 && "USDC held at 1 USD by assumption. Depeg risk excluded.",
+    ].filter(Boolean);
+    return NextResponse.json({
+      monteCarlo, portfolio, correlation: portfolio.correlation, candleCount: primary.candles.length,
+      alignedDays: dates.length, feeAprUsedPct: feeAprPct, feeSource, source: primary.source,
+      isSyntheticFallback: false, warning: warnings.join(" ") || null, assetSources,
+      markets: { ...markets, sol: includeSol && solPool && sol ? provenance(solPool, sol) : null },
+      assumptions: {
+        spotPrice: input.spotPrice, spotSource: "scenario", portfolio: "daily rebalance without costs",
+        riskFreeRate: 0, annualizationDays: 365, lp: "hypothetical V3 with a USD quote and daily closing marks",
+        feeTierBps: feeTierBps ?? null, volume24hUsd: input.volume24hUsd ?? pool.volume24hUsd,
+        reserveUsd: input.reserveUsd ?? pool.reserveUsd,
+        overrides: (["feeAprPct", "feeTierBps", "volume24hUsd", "reserveUsd"] as const).filter(k => input[k] != null),
+      },
+      computedAt: new Date(now).toISOString(),
+    });
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return NextResponse.json({ code: "UNREPRESENTABLE_ESTIMATE",
+      error: "These prices or returns exceed numerical precision." },
+      { status: 422, headers: { "Cache-Control": "no-store" } });
+  }
 }

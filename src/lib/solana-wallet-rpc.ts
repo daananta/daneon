@@ -1,3 +1,6 @@
+import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
+import { positiveAtoms } from "@/lib/swap-intent";
 import { getCoinGeckoApiConfig } from "@/lib/coingecko";
 import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
 import { fetchKaminoUserPositions } from "@/lib/protocol-tx/kamino";
@@ -23,7 +26,6 @@ interface KnownTokenMeta {
   name: string;
   decimals: number;
   logoUrl?: string;
-  stableFallbackUsd?: number;
 }
 
 const KNOWN_SOLANA_TOKENS: Record<string, KnownTokenMeta> = {
@@ -40,7 +42,6 @@ const KNOWN_SOLANA_TOKENS: Record<string, KnownTokenMeta> = {
     decimals: 6,
     logoUrl:
       "https://coin-images.coingecko.com/coins/images/6319/small/usdc.png",
-    stableFallbackUsd: 1,
   },
   Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: {
     symbol: "USDT",
@@ -48,7 +49,6 @@ const KNOWN_SOLANA_TOKENS: Record<string, KnownTokenMeta> = {
     decimals: 6,
     logoUrl:
       "https://coin-images.coingecko.com/coins/images/325/small/Tether.png",
-    stableFallbackUsd: 1,
   },
   JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: {
     symbol: "JUP",
@@ -131,7 +131,6 @@ const KNOWN_SOLANA_TOKENS: Record<string, KnownTokenMeta> = {
     decimals: 6,
     logoUrl:
       "https://coin-images.coingecko.com/coins/images/31212/small/PYUSD_Logo_%282%29.png",
-    stableFallbackUsd: 1,
   },
   "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": {
     symbol: "RAY",
@@ -194,149 +193,85 @@ function getRpcCandidates(): string[] {
   return resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
 }
 
-interface JsonRpcResult<T> {
-  ok: boolean;
-  status: number;
-  value: T | null;
-  errorCode: number | null;
-  errorMessage: string | null;
-}
-
-async function callSolanaRpc<T>(
-  rpcUrl: string,
-  method: string,
-  params: unknown[]
-): Promise<JsonRpcResult<T>> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
-  try {
-    const res = await fetch(rpcUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      signal: controller.signal,
-      cache: "no-store",
-    });
-
-    const text = await res.text();
-    let parsed: {
-      result?: { value?: T };
-      error?: { code?: number; message?: string };
-    } | null = null;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      return {
-        ok: false,
-        status: res.status,
-        value: null,
-        errorCode: res.status,
-        errorMessage: `Non-JSON RPC response (${res.status})`,
-      };
-    }
-
-    if (parsed?.error) {
-      return {
-        ok: false,
-        status: res.status,
-        value: null,
-        errorCode: parsed.error.code ?? res.status,
-        errorMessage: parsed.error.message || "RPC error",
-      };
-    }
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        value: null,
-        errorCode: res.status,
-        errorMessage: `HTTP ${res.status}`,
-      };
-    }
-
-    return {
-      ok: true,
-      status: res.status,
-      value: (parsed?.result?.value ?? null) as T | null,
-      errorCode: null,
-      errorMessage: null,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 0,
-      value: null,
-      errorCode: null,
-      errorMessage: err instanceof Error ? err.message : "RPC fetch failed",
-    };
-  } finally {
-    clearTimeout(timer);
+async function callSolanaRpc<T>(rpcUrl: string, method: string, params: unknown[], minSlot: number) {
+  const res = await fetch(rpcUrl, {
+    method: "POST", redirect: "error",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: AbortSignal.timeout(RPC_TIMEOUT_MS), cache: "no-store",
+  });
+  if (!res.ok) throw new Error("Balance RPC unavailable");
+  const body = await res.json();
+  const slot = body?.result?.context?.slot;
+  if (body?.error || body?.id !== 1 || body.jsonrpc !== "2.0" ||
+      !Number.isSafeInteger(slot) || slot < Math.max(1, minSlot) || body.result.value == null) {
+    throw new Error("Incomplete or stale balance RPC response");
   }
+  return { value: body.result.value as T, slot: slot as number };
 }
 
 interface RawParsedTokenAccount {
-  account?: {
-    data?: {
-      parsed?: {
-        info?: {
-          mint?: string;
-          tokenAmount?: {
-            amount?: string;
-            decimals?: number;
-            uiAmount?: number | null;
-            uiAmountString?: string;
-          };
-        };
-      };
-    };
+  pubkey: string;
+  account: {
+    owner: string;
+    data: { parsed: { info: {
+      mint: string;
+      owner: string;
+      tokenAmount: { amount: string; decimals: number };
+    } } };
   };
 }
 
 interface AggregatedMintBalance {
   mint: string;
-  amount: number;
+  atoms: bigint;
   decimals: number;
   tokenProgram: "spl-token" | "token-2022";
 }
 
-function parseTokenAccounts(
-  accounts: RawParsedTokenAccount[] | null,
-  tokenProgram: "spl-token" | "token-2022",
-  agg: Map<string, AggregatedMintBalance>
-): void {
-  if (!Array.isArray(accounts)) return;
-  for (const item of accounts) {
-    const info = item?.account?.data?.parsed?.info;
-    const mint = info?.mint?.trim();
-    if (!mint) continue;
-    const ta = info?.tokenAmount;
-    const decimals =
-      typeof ta?.decimals === "number" && Number.isFinite(ta.decimals)
-        ? ta.decimals
-        : 0;
-    const uiAmount =
-      typeof ta?.uiAmount === "number" && Number.isFinite(ta.uiAmount)
-        ? ta.uiAmount
-        : ta?.uiAmountString
-          ? Number(ta.uiAmountString)
-          : ta?.amount
-            ? Number(ta.amount) / 10 ** decimals
-            : 0;
-
-    if (!Number.isFinite(uiAmount) || uiAmount <= 0) continue;
-
-    const existing = agg.get(mint);
-    if (existing) {
-      existing.amount += uiAmount;
-    } else {
-      agg.set(mint, {
-        mint,
-        amount: uiAmount,
-        decimals,
-        tokenProgram,
-      });
+// Never mix partial replies from different nodes. A failed token request must
+// not turn into an empty balance or get cached as the user's portfolio.
+async function readBalanceSnapshot(rpcUrl: string, wallet: string, minSlot: number) {
+  const context = { commitment: "confirmed", ...(minSlot ? { minContextSlot: minSlot } : {}) };
+  const loadAccounts = (programId: string) => callSolanaRpc<RawParsedTokenAccount[]>(
+    rpcUrl, "getTokenAccountsByOwner", [wallet, { programId }, { encoding: "jsonParsed", ...context }], minSlot,
+  );
+  const [sol, spl, token2022] = await Promise.all([
+    callSolanaRpc<number>(rpcUrl, "getBalance", [wallet, context], minSlot),
+    loadAccounts(TOKEN_PROGRAM_ID), loadAccounts(TOKEN_2022_PROGRAM_ID),
+  ]);
+  if (!Number.isSafeInteger(sol.value) || sol.value < 0) throw new Error("Invalid native SOL balance");
+  const accounts = new Set<string>();
+  const agg = new Map<string, AggregatedMintBalance>();
+  for (const [result, programId, tokenProgram] of [
+    [spl, TOKEN_PROGRAM_ID, "spl-token"], [token2022, TOKEN_2022_PROGRAM_ID, "token-2022"],
+  ] as const) {
+    if (!Array.isArray(result.value)) throw new Error("Missing token accounts");
+    for (const row of result.value) {
+      const info = row?.account?.data?.parsed?.info;
+      const token = info?.tokenAmount;
+      if (!isValidSolanaPubkey(row?.pubkey) || accounts.has(row.pubkey) || row.account.owner !== programId ||
+          info?.owner !== wallet || !isValidSolanaPubkey(info.mint) || !token ||
+          !Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 255 ||
+          (token.amount !== "0" && !positiveAtoms(token.amount))) throw new Error("Inconsistent token account");
+      accounts.add(row.pubkey);
+      const entry = agg.get(info.mint) ?? {
+        mint: info.mint, atoms: BigInt(0), decimals: token.decimals, tokenProgram,
+      };
+      if (entry.tokenProgram !== tokenProgram || entry.decimals !== token.decimals) {
+        throw new Error("Conflicting token metadata");
+      }
+      entry.atoms += BigInt(token.amount);
+      agg.set(info.mint, entry);
     }
   }
+  const allEntries = Array.from(agg.values()).filter(e => e.atoms > BigInt(0))
+    .map(e => ({ ...e, amount: Number(e.atoms) / 10 ** e.decimals }));
+  return {
+    solBalance: sol.value / 1e9, solAtoms: String(sol.value), allEntries, rpcSource: getSanitizedRpcHost(rpcUrl),
+    balanceSlot: Math.min(sol.slot, spl.slot, token2022.slot),
+    fetchedAt: new Date().toISOString(),
+  };
 }
 
 async function fetchJsonWithTimeout(
@@ -346,7 +281,7 @@ async function fetchJsonWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PRICE_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithCoinGeckoBudget(url, {
       headers,
       signal: controller.signal,
       cache: "no-store",
@@ -394,15 +329,15 @@ async function fetchBatchTokenPricesUsd(
     )) as Record<string, { usd?: number }> | null;
 
     if (json && typeof json === "object") {
-      const lowerMap = new Map<string, number>();
+      const byMint = new Map<string, number>();
       for (const [addr, rec] of Object.entries(json)) {
         const usd = Number(rec?.usd);
         if (Number.isFinite(usd) && usd > 0) {
-          lowerMap.set(addr.toLowerCase(), usd);
+          byMint.set(addr, usd);
         }
       }
       for (const m of batch) {
-        const usd = lowerMap.get(m.toLowerCase());
+        const usd = byMint.get(m);
         if (usd !== undefined) {
           prices.set(m, usd);
           setBoundedMap(priceCache, m, { data: usd, expiresAt: now + 45_000 });
@@ -433,27 +368,20 @@ async function fetchBatchTokenPricesUsd(
     )?.data?.attributes?.token_prices;
 
     if (tokenPrices && typeof tokenPrices === "object") {
-      const lowerMap = new Map<string, number>();
+      const byMint = new Map<string, number>();
       for (const [addr, rawUsd] of Object.entries(tokenPrices)) {
         const usd = Number(rawUsd);
         if (Number.isFinite(usd) && usd > 0) {
-          lowerMap.set(addr.toLowerCase(), usd);
+          byMint.set(addr, usd);
         }
       }
       for (const m of stillMissing) {
-        const usd = lowerMap.get(m.toLowerCase());
+        const usd = byMint.get(m);
         if (usd !== undefined) {
           prices.set(m, usd);
           setBoundedMap(priceCache, m, { data: usd, expiresAt: now + 45_000 });
         }
       }
-    }
-  }
-
-  // 3. Stablecoin safety fallback ($1.00) if upstream price call was momentarily throttled
-  for (const m of batch) {
-    if (!prices.has(m) && KNOWN_SOLANA_TOKENS[m]?.stableFallbackUsd) {
-      prices.set(m, KNOWN_SOLANA_TOKENS[m].stableFallbackUsd!);
     }
   }
 
@@ -531,73 +459,25 @@ async function fetchUnknownTokenMetadata(
 }
 
 export async function fetchSolanaWalletPortfolio(
-  address: string
+  address: string, minSlot = 0,
 ): Promise<SolanaWalletPortfolio> {
   const cleanAddr = address.trim();
   const cached = portfolioCache.get(cleanAddr);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached && cached.expiresAt > Date.now() && (cached.data.balanceSlot ?? 0) >= minSlot) {
     return cached.data;
   }
 
-  const candidates = getRpcCandidates();
-  let usedRpcUrl = candidates[0] || "https://api.mainnet-beta.solana.com";
-  let lamports = 0;
-  let balanceOk = false;
-  let splAccounts: RawParsedTokenAccount[] | null = null;
-  let t22Accounts: RawParsedTokenAccount[] | null = null;
-  let lastRpcError = "All Solana Mainnet RPC endpoints failed";
-
-  for (const rpcUrl of candidates) {
-    const [balRes, splRes, t22Res] = await Promise.all([
-      callSolanaRpc<number>(rpcUrl, "getBalance", [cleanAddr]),
-      callSolanaRpc<RawParsedTokenAccount[]>(rpcUrl, "getTokenAccountsByOwner", [
-        cleanAddr,
-        { programId: TOKEN_PROGRAM_ID },
-        { encoding: "jsonParsed" },
-      ]),
-      callSolanaRpc<RawParsedTokenAccount[]>(rpcUrl, "getTokenAccountsByOwner", [
-        cleanAddr,
-        { programId: TOKEN_2022_PROGRAM_ID },
-        { encoding: "jsonParsed" },
-      ]),
-    ]);
-
-    const hitRateLimit =
-      balRes.status === 429 ||
-      balRes.errorCode === 429 ||
-      splRes.status === 429 ||
-      splRes.errorCode === 429;
-
-    if (balRes.ok || splRes.ok || t22Res.ok) {
-      usedRpcUrl = rpcUrl;
-      if (balRes.ok && typeof balRes.value === "number") {
-        lamports = Math.max(0, balRes.value);
-        balanceOk = true;
-      }
-      if (splRes.ok) splAccounts = splRes.value;
-      if (t22Res.ok) t22Accounts = t22Res.value;
-      if (!hitRateLimit) break;
-    } else {
-      lastRpcError =
-        balRes.errorMessage ||
-        splRes.errorMessage ||
-        t22Res.errorMessage ||
-        lastRpcError;
+  let balances: Awaited<ReturnType<typeof readBalanceSnapshot>> | undefined;
+  for (const endpoint of getRpcCandidates()) {
+    try {
+      balances = await readBalanceSnapshot(endpoint, cleanAddr, minSlot);
+      break;
+    } catch {
+      // Retry the complete native, SPL and Token-2022 snapshot on another node.
     }
   }
-
-  if (!balanceOk && splAccounts === null && t22Accounts === null) {
-    throw new Error(
-      `Solana Mainnet RPC unavailable across all endpoints (${lastRpcError})`
-    );
-  }
-
-  const aggregated = new Map<string, AggregatedMintBalance>();
-  parseTokenAccounts(splAccounts, "spl-token", aggregated);
-  parseTokenAccounts(t22Accounts, "token-2022", aggregated);
-
-  const solBalance = Number((lamports / 1e9).toFixed(6));
-  const allEntries = Array.from(aggregated.values());
+  if (!balances) throw new Error("No complete Solana balance snapshot available. Retry shortly.");
+  const { solBalance, solAtoms, allEntries, rpcSource, balanceSlot, fetchedAt } = balances;
   const token2022Count = allEntries.filter(
     (e) => e.tokenProgram === "token-2022"
   ).length;
@@ -623,15 +503,15 @@ export async function fetchSolanaWalletPortfolio(
   const holdings: SolanaWalletHolding[] = [];
 
   if (solBalance > 0) {
-    const solValueUsd = Number((solBalance * solPriceUsd).toFixed(2));
+    const solValueUsd = solBalance * solPriceUsd;
     holdings.push({
       mint: SOL_MINT,
       symbol: "SOL",
       name: "Solana",
       logoUrl: KNOWN_SOLANA_TOKENS[SOL_MINT].logoUrl ?? null,
-      amount: solBalance,
+      amount: solBalance, amountRaw: solAtoms,
       decimals: 9,
-      priceUsd: Number(solPriceUsd.toFixed(4)),
+      priceUsd: solPriceUsd,
       valueUsd: solValueUsd,
       tokenProgram: "native-sol",
     });
@@ -641,7 +521,7 @@ export async function fetchSolanaWalletPortfolio(
     // Skip wrapped SOL if zero or combine neatly as separate wSOL SPL holding
     const known = KNOWN_SOLANA_TOKENS[entry.mint];
     const priceUsd = priceMap.get(entry.mint) ?? 0;
-    const valueUsd = Number((entry.amount * priceUsd).toFixed(2));
+    const valueUsd = entry.amount * priceUsd;
     holdings.push({
       mint: entry.mint,
       symbol:
@@ -653,12 +533,10 @@ export async function fetchSolanaWalletPortfolio(
           ? "Wrapped SOL"
           : known?.name ?? "Solana Token",
       logoUrl: known?.logoUrl ?? null,
-      amount: Number(entry.amount.toFixed(Math.min(entry.decimals, 6))),
+      amount: entry.amount,
+      amountRaw: entry.atoms.toString(),
       decimals: entry.decimals,
-      priceUsd:
-        priceUsd >= 1
-          ? Number(priceUsd.toFixed(4))
-          : Number(priceUsd.toPrecision(5)),
+      priceUsd,
       valueUsd,
       tokenProgram: entry.tokenProgram,
     });
@@ -670,6 +548,8 @@ export async function fetchSolanaWalletPortfolio(
   });
 
   const topHoldings = holdings.slice(0, 12);
+  const cash = holdings.find(h => h.mint === USDC_MINT);
+  if (cash && !topHoldings.includes(cash)) topHoldings.push(cash);
 
   // Enrich any unknown mints that made the top 12 with real symbols/logos
   const unknownTopMints = topHoldings
@@ -698,21 +578,26 @@ export async function fetchSolanaWalletPortfolio(
   const nftMints = allEntries
     .filter((e) => e.decimals === 0 && Math.abs(e.amount - 1) < 1e-9)
     .map((e) => e.mint);
-  let defiPositions: SolanaWalletPortfolio["defiPositions"] = [];
-  try {
-    const withTimeout = <T,>(p: Promise<T>, fallback: T): Promise<T> =>
-      Promise.race([
-        p.catch(() => fallback),
-        new Promise<T>((resolve) => setTimeout(() => resolve(fallback), 3_500)),
+  async function readPositions<T>(request: Promise<T>): Promise<T | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        request,
+        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 3500); }),
       ]);
-    const [kaminoPos, clmmPos] = await Promise.all([
-      withTimeout(fetchKaminoUserPositions(cleanAddr), []),
-      withTimeout(fetchWalletClmmPositions(nftMints), []),
-    ]);
-    defiPositions = [...kaminoPos, ...clmmPos];
-  } catch {
-    defiPositions = [];
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  const [kamino, clmm] = await Promise.all([
+    readPositions(fetchKaminoUserPositions(cleanAddr)),
+    readPositions(fetchWalletClmmPositions(nftMints)),
+  ]);
+  const defiPositions = [...kamino ?? [], ...clmm ?? []];
+  const defiIncomplete = kamino === null || clmm === null || nftMints.length > 24 ||
+    defiPositions.some(p => !Number.isFinite(p.valueUsd) || p.valueUsd === 0);
 
   const portfolio: SolanaWalletPortfolio = {
     address: cleanAddr,
@@ -721,16 +606,17 @@ export async function fetchSolanaWalletPortfolio(
     totalValueUsd,
     tokenCount,
     token2022Count,
-    holdings: topHoldings,
-    defiPositions,
-    rpcSource: getSanitizedRpcHost(usedRpcUrl),
-    fetchedAt: new Date().toISOString(),
+    // The display list is bounded separately from the rows used for accounting.
+    holdings: holdings.slice(0, 100),
+    defiPositions, defiIncomplete,
+    rpcSource, balanceSlot, fetchedAt,
+    unpricedCount: holdings.filter(h => !priceMap.has(h.mint)).length,
   };
 
-  if (balanceOk || allEntries.length > 0) {
+  if ((portfolioCache.get(cleanAddr)?.data.balanceSlot ?? 0) <= balanceSlot) {
     setBoundedMap(portfolioCache, cleanAddr, {
       data: portfolio,
-      expiresAt: Date.now() + WALLET_CACHE_TTL_MS,
+      expiresAt: Date.parse(fetchedAt) + WALLET_CACHE_TTL_MS,
     });
   }
 

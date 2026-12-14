@@ -1,7 +1,10 @@
+import { executionIssue } from "./strategy-ir/execution-availability";
+import Decimal from "decimal.js";
 import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
   evaluateSafeFormula,
+  replayBindingIssue,
   type EvaluatedExecutionEdge,
   type GenUiAppSpec,
   type GenUiExecutionEdgeSpec,
@@ -11,7 +14,7 @@ import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import type { PaperWalletState } from "@/lib/paper-wallet";
 import type { ExecutionProtocol } from "@/lib/protocol-simulate";
-import { SOL_MINT, USDC_MINT } from "@/lib/solana-onchain";
+import { SOL_MINT, USDC_MINT } from "@/lib/solana-assets";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardNodeItem } from "@/whiteboard/types";
 
@@ -23,10 +26,12 @@ export const KNOWN_SYMBOL_MINTS: Readonly<Record<string, string>> = {
   SOL: SOL_MINT,
   WSOL: SOL_MINT,
   USDC: USDC_MINT,
+  USDS: "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",
   USDT: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
   PYUSD: "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
   PAXG: PAXG_SOLANA_MINT,
   JITOSOL: JITOSOL_SOLANA_MINT,
+  BSOL: "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1",
   MSOL: "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
   NVDAX: NVDAX_SOLANA_MINT,
   AAPLX: "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp",
@@ -63,6 +68,10 @@ const STABLE_MINTS = new Set([
   "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6",
   "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",
 ]);
+
+export function isStableMint(mint: string): boolean {
+  return STABLE_MINTS.has(mint);
+}
 
 export function isStableSymbol(symbol: string | null | undefined): boolean {
   const upper = (symbol ?? "").trim().toUpperCase();
@@ -314,7 +323,7 @@ export interface StepAmountDisplay {
 
 function formatAdaptiveTokenQty(qty: number): string {
   const abs = Math.abs(qty);
-  const maxFrac = abs >= 1 ? 2 : abs >= 0.01 ? 4 : 6;
+  const maxFrac = abs >= 1 ? 6 : 9;
   return qty.toLocaleString("en-US", { maximumFractionDigits: maxFrac });
 }
 
@@ -343,7 +352,7 @@ export function formatStepAmountDisplay(
     rawUnit || (!isStableSymbol(step.inputSymbol) ? step.inputSymbol.trim() : "");
   const tokenUnit = inferredUnit || null;
   const usdVal = Number.isFinite(live.amountUsd) && live.amountUsd > 0 ? live.amountUsd : 0;
-  const usdRoundedStr = Math.round(usdVal).toLocaleString("en-US");
+  const usdRoundedStr = usdVal.toLocaleString("en-US", { maximumFractionDigits: 6 });
 
   const isBorrow = isKaminoBorrowAction(step);
   const isNonStableInput = !isStableSymbol(step.inputSymbol);
@@ -387,7 +396,7 @@ export function formatStepAmountDisplay(
     metricPrimaryText: `$${usdRoundedStr}`,
     metricUsdApproxText: null,
     usdRoundedStr,
-    isZero: usdVal < 1 && tokenQty === null,
+    isZero: usdVal === 0 && tokenQty === null,
   };
 }
 
@@ -943,6 +952,21 @@ export function buildExecutionFlowFromGenUi(params: {
   const spec: GenUiAppSpec | undefined = genUiNode?.genUiApp;
   const signalText =
     `${prompt} ${genUiNode?.title ?? ""} ${spec?.badge ?? ""} ${spec?.subtitle ?? ""}`.toLowerCase();
+
+  // A replay without a typed deposit route is analysis only. Never synthesize
+  // Jupiter/Orca steps from its title, sliders or a different open pool.
+  const replay = spec?.widgets.find(w => w.type === "historical-backtest" && w.strategy === "clmm-lp");
+  if (spec && (executionIssue(spec, pool) ||
+      (!spec.executionSteps?.length && (spec.strategySource || replay)) || replayBindingIssue(spec))) {
+    return {
+      titleEn: "Analysis only", titleVi: "Chỉ phân tích",
+      sourceGenUiNodeId: genUiNode?.id, specId: spec.specId,
+      baseSymbol: spec.evaluatedSpotSymbol ?? "",
+      baseMint: spec.evaluatedSpotMint ?? "",
+      poolAddress: spec.swapTargetPoolAddress ?? "",
+      steps: [], edges: [],
+    };
+  }
 
   // SINGLE SOURCE OF TRUTH: When GenUiAppSpec declares `executionSteps`, compile the
   // pipeline directly from those AST formulas — NEVER override with legacy keyword if/else!
@@ -3203,15 +3227,15 @@ export interface PipelineDemoFundingCheck {
   tokenShortfalls: PipelineDemoTokenShortfall[];
 }
 
-function roundCents(value: number): number {
+function roundMicros(value: number): number {
   if (!Number.isFinite(value)) return 0;
-  return Math.round(Math.max(0, value) * 100) / 100;
+  return Math.round(Math.max(0, value) * 1e6) / 1e6;
 }
 
-function computeCentsShortfall(requiredUsd: number, availableUsd: number): number {
-  const reqCents = Math.round(Math.max(0, requiredUsd) * 100);
-  const availCents = Math.round(Math.max(0, availableUsd) * 100);
-  return Math.max(0, reqCents - availCents) / 100;
+function computeMicroShortfall(requiredUsd: number, availableUsd: number): number {
+  const requiredMicros = Math.round(Math.max(0, requiredUsd) * 1e6);
+  const availableMicros = Math.round(Math.max(0, availableUsd) * 1e6);
+  return Math.max(0, requiredMicros - availableMicros) / 1e6;
 }
 
 /**
@@ -3244,20 +3268,6 @@ export function computePipelineDemoFundingCheck(
       );
     }
   }
-
-  const positionsList = Object.values(paperWallet.positions ?? {});
-  const findHeldPosition = (mint: string, symbolUpper: string) => {
-    if (mint && paperWallet.positions?.[mint]) {
-      return paperWallet.positions[mint];
-    }
-    if (!symbolUpper) return undefined;
-    return positionsList.find(
-      (pos) =>
-        pos.symbol.trim().toUpperCase() === symbolUpper ||
-        (symbolUpper === "SOL" && pos.mint === SOL_MINT) ||
-        (symbolUpper === "WSOL" && pos.mint === SOL_MINT),
-    );
-  };
 
   // Track non-USDC outputs produced by earlier active steps in this pipeline so chained
   // steps (e.g. Step 2 Buy SOL -> Step 3 Stake SOL) are never double-counted.
@@ -3323,8 +3333,7 @@ export function computePipelineDemoFundingCheck(
 
     const producedEarlier =
       step.fundingSource !== "wallet" &&
-      ((Boolean(step.inputMint) && producedMints.has(step.inputMint)) ||
-        (Boolean(inBaseUpper) && producedSymbols.has(inBaseUpper)));
+      (step.inputMint ? producedMints.has(step.inputMint) : Boolean(inBaseUpper) && producedSymbols.has(inBaseUpper));
 
     if (!isLpDeposit && isNonStableInput && !producedEarlier) {
       // Wallet-funded non-USDC token step (e.g. Stake 97 SOL -> jitoSOL, or root SOL collateral on Kamino)
@@ -3338,7 +3347,7 @@ export function computePipelineDemoFundingCheck(
         typeof rawReqUsd === "number" && Number.isFinite(rawReqUsd) && rawReqUsd >= 1;
 
       if (hasPositiveQty || hasPositiveUsd) {
-        const heldPos = findHeldPosition(step.inputMint, inBaseUpper);
+        const heldPos = paperWallet.positions[step.inputMint];
         const unitPriceUsd =
           hasPositiveQty && hasPositiveUsd
             ? rawReqUsd / (rawQty as number)
@@ -3366,9 +3375,9 @@ export function computePipelineDemoFundingCheck(
             ? rawReqUsd / unitPriceUsd
             : 0;
         const requiredUsd = hasPositiveUsd
-          ? roundCents(rawReqUsd)
+          ? roundMicros(rawReqUsd)
           : unitPriceUsd > 0
-            ? roundCents(requiredQty * unitPriceUsd)
+            ? roundMicros(requiredQty * unitPriceUsd)
             : 0;
 
         const tokenKey = step.inputMint || heldPos?.mint || inBaseUpper;
@@ -3379,23 +3388,23 @@ export function computePipelineDemoFundingCheck(
         const usedHeldQty = Math.min(heldQtyForStep, requiredQty);
         remainingHeldQtyByKey.set(
           tokenKey,
-          Math.max(0, heldQtyForStep - usedHeldQty),
+          new Decimal(heldQtyForStep).minus(usedHeldQty).toNumber(),
         );
 
-        const heldUsdForStep = roundCents(heldQtyForStep * unitPriceUsd);
+        const heldUsdForStep = roundMicros(heldQtyForStep * unitPriceUsd);
         const usableForStep = Math.min(requiredUsd, heldUsdForStep);
-        const tokenShortfallUsd = computeCentsShortfall(requiredUsd, heldUsdForStep);
+        const tokenShortfallUsd = computeMicroShortfall(requiredUsd, heldUsdForStep);
 
         totalRequiredTokenUsd += requiredUsd;
         usableHeldTokenUsd += usableForStep;
 
-        if (requiredQty > heldQtyForStep + 1e-6 || tokenShortfallUsd > 0.01) {
+        if (requiredQty > heldQtyForStep || (requiredQty === 0 && tokenShortfallUsd > 0)) {
           tokenShortfalls.push({
             stepId: step.id,
             symbol: step.inputSymbol.trim() || inBaseUpper,
             mint: step.inputMint || heldPos?.mint || "",
-            requiredQty: Math.round(requiredQty * 10_000) / 10_000,
-            heldQty: Math.round(heldQtyForStep * 10_000) / 10_000,
+            requiredQty,
+            heldQty: heldQtyForStep,
             requiredUsd,
             heldUsd: heldUsdForStep,
             shortfallUsd: tokenShortfallUsd,
@@ -3420,16 +3429,16 @@ export function computePipelineDemoFundingCheck(
     recordProducedOutput();
   }
 
-  const cleanRequiredUsdc = roundCents(requiredUsdc);
-  const cleanAvailableUsdc = roundCents(paperWallet.usdcBalance);
-  const usdcShortfall = computeCentsShortfall(cleanRequiredUsdc, cleanAvailableUsdc);
-  const totalRequiredUsd = roundCents(cleanRequiredUsdc + totalRequiredTokenUsd);
-  const availableUsd = roundCents(cleanAvailableUsdc + usableHeldTokenUsd);
-  const equityShortfall = computeCentsShortfall(totalRequiredUsd, availableUsd);
-  const shortfallUsd = Math.max(usdcShortfall, equityShortfall);
+  const cleanRequiredUsdc = roundMicros(requiredUsdc);
+  const cleanAvailableUsdc = roundMicros(paperWallet.usdcBalance);
+  const usdcShortfall = computeMicroShortfall(cleanRequiredUsdc, cleanAvailableUsdc);
+  const totalRequiredUsd = roundMicros(cleanRequiredUsdc + totalRequiredTokenUsd);
+  const availableUsd = roundMicros(cleanAvailableUsdc + usableHeldTokenUsd);
+  // Cash cannot substitute for a required token without an explicit swap.
+  const shortfallUsd = roundMicros(usdcShortfall + tokenShortfalls.reduce((n, item) => n + item.shortfallUsd, 0));
 
   return {
-    hasShortfall: shortfallUsd > 0.01,
+    hasShortfall: shortfallUsd > 0 || tokenShortfalls.length > 0,
     totalRequiredUsd,
     availableUsd,
     shortfallUsd,

@@ -77,12 +77,12 @@ export function SwapSettingsPopover({
           type="button"
           data-testid="swap-slippage-btn"
           aria-label={t(
-            `Cài đặt giao dịch: trượt giá ${slippageLabel}, phí ưu tiên ${activePriorityTierMeta.labelVi}${jitoMev ? ", bảo vệ MEV" : ""}`,
-            `Swap settings: slippage ${slippageLabel}, priority fee ${activePriorityTierMeta.labelEn}${jitoMev ? ", Jito MEV on" : ""}`,
+            `Cài đặt giao dịch: trượt giá ${slippageLabel}, phí ưu tiên ${activePriorityTierMeta.labelVi}${jitoMev ? ", Jito tip" : ""}`,
+            `Swap settings: slippage ${slippageLabel}, priority fee ${activePriorityTierMeta.labelEn}${jitoMev ? ", Jito tip on" : ""}`,
           )}
           title={t(
-            "Chỉnh trượt giá, phí ưu tiên & bảo vệ MEV",
-            "Configure slippage, priority fee & Jito MEV",
+            "Chỉnh trượt giá, phí ưu tiên & Jito tip",
+            "Configure slippage, priority fee & Jito tip",
           )}
           onClick={stopEventPropagation}
           onPointerDown={stopEventPropagation}
@@ -300,7 +300,7 @@ export function SwapSettingsPopover({
             </div>
           </div>
 
-          {/* Jito MEV Protection Toggle */}
+          {/* Jito tip Protection Toggle */}
           <div className="mt-2.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border bg-surface-1 px-2.5 py-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1 text-[11px] font-semibold text-zinc-100">
@@ -310,12 +310,12 @@ export function SwapSettingsPopover({
                   }`}
                   aria-hidden="true"
                 />
-                <span>{t("Chống MEV (Jito)", "Jito MEV Protection")}</span>
+                <span>{t("Tiền tip Jito", "Jito tip")}</span>
               </div>
               <p className="mt-0.5 text-[10px] leading-snug text-zinc-400">
                 {t(
-                  "Ưu tiên tuyến Jito tip giảm nguy cơ kẹp giá",
-                  "Route with Jito tip to reduce sandwich attacks",
+                  "Thêm tip. Ví chọn đường gửi, vẫn có rủi ro MEV.",
+                  "Adds a tip. Wallet chooses the route. MEV is still possible.",
                 )}
               </p>
             </div>

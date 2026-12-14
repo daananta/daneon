@@ -201,7 +201,7 @@ export function unwrapCanonicalMint(mint?: string | null): string | null {
   if (!mint) return null;
   const trimmed = mint.trim();
   if (!trimmed || trimmed === "__others__") return null;
-  if (trimmed.startsWith("defi:lp:")) return null;
+  if (trimmed.startsWith("defi:lp:") && !trimmed.includes(":inventory:")) return null;
   if (trimmed.startsWith("defi:")) {
     const parts = trimmed.split(":");
     const candidate = parts[parts.length - 1]?.trim();

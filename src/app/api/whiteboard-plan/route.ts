@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { uiAmountToRawString } from "@/lib/swap-utils";
+import { SOL_MINT } from "@/lib/solana-assets";
 import {
   runAgentGenUi,
   type ConversationTurn,
@@ -7,6 +9,7 @@ import {
 import type { PinnedElementContext } from "@/lib/genui/types";
 import {
   GenUiExecutionEdgeSpecSchema,
+  GenUiAppSpecSchema,
   parseAndNormalizeGenUiAppSpec,
 } from "@/lib/genui-engine";
 import {
@@ -305,11 +308,26 @@ const DemoHoldingSchema = z.object({
   symbol: z.string().min(1).max(24),
   name: z.string().min(1).max(64),
   decimals: z.number().int().min(0).max(18),
+  amountRaw: z.string().regex(/^[1-9]\d{0,19}$/).optional(),
   amount: z.number().finite().min(0),
   priceUsd: z.number().finite().min(0),
   valueUsd: z.number().finite().min(0),
   tokenProgram: z.enum(["native-sol", "spl-token", "token-2022"]).default("spl-token"),
-});
+}).refine(h => (h.tokenProgram !== "native-sol" || h.mint === SOL_MINT) &&
+  (h.amountRaw === undefined || h.amountRaw === uiAmountToRawString(h.amount, h.decimals)));
+
+const DemoPositionSchema = z.object({
+  id: z.string().min(1).max(320),
+  mint: z.string().min(1).max(320),
+  protocol: z.enum(["kamino", "orca", "raydium", "meteora", "jito", "demo"]),
+  protocolLabel: z.string().max(40),
+  kind: z.enum(["lending-deposit", "lending-borrow", "clmm-lp", "liquid-staking"]),
+  label: z.string().max(128),
+  symbol: z.string().max(128),
+  amountUi: z.number().finite().positive(),
+  valueUsd: z.number().finite(),
+  solscanUrl: z.literal("").default(""),
+}).refine(p => p.kind === "lending-borrow" ? p.valueUsd <= 0 : p.valueUsd >= 0);
 
 const DemoPortfolioSchema = z.object({
   address: z.string().min(1).max(64),
@@ -317,35 +335,38 @@ const DemoPortfolioSchema = z.object({
   fetchedAt: z.string().max(48).default(() => new Date().toISOString()),
   solBalance: z.number().finite().min(0).default(0),
   solPriceUsd: z.number().finite().min(0).default(0),
-  totalValueUsd: z.number().finite().min(0),
+  totalValueUsd: z.number().finite(),
+  unpricedCount: z.number().int().nonnegative().optional(),
+  defiIncomplete: z.boolean().optional(),
+  defiPositions: z.array(DemoPositionSchema).max(100).optional(),
   tokenCount: z.number().int().min(0),
   token2022Count: z.number().int().min(0).default(0),
-  holdings: z.array(DemoHoldingSchema).max(20),
+  holdings: z.array(DemoHoldingSchema).max(100),
 });
 
 function parseDemoPortfolio(raw: unknown): SolanaWalletPortfolio | null {
   if (!raw || typeof raw !== "object") return null;
   const parsed = DemoPortfolioSchema.safeParse(raw);
-  return parsed.success ? parsed.data : null;
+  return parsed.success ? { ...parsed.data, rpcSource: "demo-paper-wallet",
+    defiIncomplete: parsed.data.defiIncomplete || !parsed.data.defiPositions } : null;
 }
 
 function parseIncomingGraph(
   rawGraph: unknown,
   activePoolAddress: string
-): WhiteboardGraphState {
-  const parsed = GraphStateSchema.safeParse(rawGraph);
-  if (!parsed.success) {
-    return { nodes: [], edges: [] };
-  }
+): WhiteboardGraphState | null {
+  const parsed = GraphStateSchema.safeParse(rawGraph ?? {});
+  if (!parsed.success) return null;
 
   const persistentNodes = parsed.data.nodes.filter((n) => n.kind !== "new-tab");
   const persistentIds = new Set(persistentNodes.map((n) => sanitizeNodeId(n.id, "node")));
 
+  if (persistentIds.size !== persistentNodes.length) return null;
   return {
     nodes: persistentNodes.map((n) => {
       const normalizedGenUiApp =
         n.genUiApp !== undefined
-          ? parseAndNormalizeGenUiAppSpec(n.genUiApp) ?? undefined
+          ? GenUiAppSpecSchema.safeParse(n.genUiApp).data ?? parseAndNormalizeGenUiAppSpec(n.genUiApp) ?? undefined
           : undefined;
       return {
         id: sanitizeNodeId(n.id, "node"),
@@ -499,7 +520,7 @@ export async function POST(request: NextRequest) {
         ? rawActiveSpotPrice
         : undefined;
     const requestedSessionId =
-      typeof body.sessionId === "string" && body.sessionId.trim()
+      typeof body.sessionId === "string" && /^ses_[a-f0-9]{32}$/.test(body.sessionId)
         ? body.sessionId.trim().slice(0, 64)
         : undefined;
     const scopeKey = hashClientKey(clientIp);
@@ -515,6 +536,8 @@ export async function POST(request: NextRequest) {
       body.currentGraph,
       activePoolAddress
     );
+    if (!currentGraph) return NextResponse.json({ error: "Invalid workspace. No changes applied." }, { status: 400 });
+    const selectedNodeId = typeof body.selectedNodeId === "string" ? sanitizeNodeId(body.selectedNodeId, "node") : undefined;
     const conversationHistory = parseConversationHistory(
       body.conversationHistory
     );
@@ -538,6 +561,9 @@ export async function POST(request: NextRequest) {
           : undefined;
     const forceLlmRetry = body.forceLlmRetry === true;
     const pinnedTarget = parsePinnedTarget(body.pinnedTarget);
+    if (body.pinnedTarget != null && !pinnedTarget) {
+      return NextResponse.json({ error: "Invalid pinned target. No changes applied." }, { status: 400 });
+    }
     const wantsStream = body.stream === true;
 
     if (wantsStream) {
@@ -559,7 +585,7 @@ export async function POST(request: NextRequest) {
             const result = await runWithSessionClientScope(scopeKey, () =>
               runAgentGenUi({
                 prompt,
-                currentGraph,
+                currentGraph, selectedNodeId,
                 activePoolAddress,
                 ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
                 locale,
@@ -584,15 +610,13 @@ export async function POST(request: NextRequest) {
                   : {}),
               },
             });
-          } catch (err) {
+          } catch {
             if (!closed && !request.signal.aborted) {
               emit({
                 type: "error",
                 error: turn.isDeadlineExceeded()
                   ? "Request timed out after 50s — please retry."
-                  : err instanceof Error
-                    ? err.message
-                    : "Agent whiteboard planner failed",
+                  : locale === "vi" ? "Không thể phân tích lúc này. Bảng chưa thay đổi." : "Analysis unavailable. Workspace unchanged.",
               });
             }
           } finally {
@@ -617,7 +641,8 @@ export async function POST(request: NextRequest) {
       return new Response(readableStream, {
         headers: {
           "Content-Type": "application/x-ndjson; charset=utf-8",
-          "Cache-Control": "no-cache",
+          "Cache-Control": "no-store",
+          "X-Accel-Buffering": "no",
         },
       });
     }
@@ -628,7 +653,7 @@ export async function POST(request: NextRequest) {
       result = await runWithSessionClientScope(scopeKey, () =>
         runAgentGenUi({
           prompt,
-          currentGraph,
+          currentGraph, selectedNodeId,
           activePoolAddress,
           ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
           locale,
@@ -641,7 +666,7 @@ export async function POST(request: NextRequest) {
           signal: turn.controller.signal,
         })
       );
-    } catch (err) {
+    } catch {
       if (turn.isDeadlineExceeded()) {
         return NextResponse.json(
           { error: "Request timed out after 50s — please retry." },
@@ -654,7 +679,7 @@ export async function POST(request: NextRequest) {
           { status: 499, headers: { "Cache-Control": "no-store" } }
         );
       }
-      throw err;
+      return NextResponse.json({ error: "Analysis unavailable. Workspace unchanged." }, { status: 503 });
     } finally {
       turn.cleanup();
     }
@@ -664,7 +689,7 @@ export async function POST(request: NextRequest) {
       ...(result.fallbackNotice !== undefined
         ? { fallbackNotice: result.fallbackNotice }
         : {}),
-    });
+    }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json(
       { error: "Invalid whiteboard plan request payload" },

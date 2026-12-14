@@ -1,9 +1,17 @@
 "use client";
 
+import { plannerContext, plannerContextChanged, selectedSimulation } from "@/lib/genui/planner-context";
+import { budgetPrompt, chainPrompt, followUpQuestions, walletAuditPrompt } from "@/lib/genui/assistant-starters";
+import { lpReplayPrompt } from "@/lib/genui/replay-starter";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUp,
+  ArrowUpRight,
+  ChartNoAxesCombined,
+  GitFork,
+  Layers,
+  Wallet,
   CheckCircle2,
   ChevronDown,
   Loader2,
@@ -11,6 +19,7 @@ import {
   Plus,
   RotateCcw,
 } from "lucide-react";
+import { PoolDiscovery } from "./PoolDiscovery";
 import { toast } from "sonner";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
@@ -43,6 +52,7 @@ import {
   type ParsedSlashCommand,
 } from "@/lib/commands";
 import { useLanguage } from "@/lib/i18n";
+import { demoUnderlyingMint } from "@/lib/demo/positions";
 import { getMintTickSnapshot } from "@/lib/live-tick-hub";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import { PanelState } from "@/components/ui/PanelState";
@@ -117,49 +127,11 @@ export function humanizeFallbackReason(reason: string | undefined, locale: "vi" 
   if (key === "deterministic_fast_path") {
     return null;
   }
-  if (key === "math_audit_failed") {
-    return isVi
-      ? "Đã chuẩn hóa công thức bằng mô hình định lượng tiêu chuẩn để đảm bảo số liệu chính xác."
-      : "Standardized formulas using the verified quant model to ensure numeric accuracy.";
-  }
-  if (key === "semantic_mismatch" || key === "semantic_fidelity_failed") {
-    return isVi
-      ? "Đã áp dụng mô hình định lượng tiêu chuẩn để giữ đủ các thông số bạn yêu cầu."
-      : "Applied the verified quant model to preserve all requested parameters.";
-  }
-  if (key === "routing_rejected") {
-    return isVi
-      ? "Đã chọn mô hình định lượng chuyên biệt cho chiến lược này."
-      : "Selected the specialized quant model for this strategy.";
-  }
-  if (key === "no_api_key") {
-    return isVi
-      ? "Đang sử dụng bộ tính định lượng trực tiếp."
-      : "Using the built-in quant calculator.";
-  }
-  if (
-    key === "llm_unavailable" ||
-    key === "timeout" ||
-    key === "rate_limit" ||
-    key === "api_error"
-  ) {
-    return isVi
-      ? "Kết nối AI tạm gián đoạn — đã tạo mô hình từ dữ liệu thị trường trực tiếp."
-      : "AI service temporarily busy — built the model directly from live market data.";
-  }
-  if (
-    key === "truncated" ||
-    key === "json_parse" ||
-    key === "schema_invalid" ||
-    key === "pinned_edit_failed"
-  ) {
-    return isVi
-      ? "Phản hồi AI chưa đầy đủ — đã hoàn thiện mô hình từ dữ liệu thị trường trực tiếp."
-      : "Incomplete AI response — completed the model from live market data.";
-  }
-  return isVi
-    ? "Đã tạo mô hình định lượng trực tiếp từ dữ liệu thị trường."
-    : "Built the quant model directly from live market data.";
+  if (key.startsWith("intent_")) return isVi ? "Bản dịch sai ràng buộc." : "Constraint mismatch.";
+  if (key === "no_api_key") return isVi ? "Chế độ cục bộ" : "Local mode";
+  if (key === "rate_limit") return isVi ? "AI đang bị giới hạn lượt gọi." : "AI rate limit reached.";
+  if (key === "timeout") return isVi ? "AI phản hồi quá chậm." : "AI timed out.";
+  return isVi ? "Không nhận được kết quả AI hợp lệ." : "No valid AI response.";
 }
 
 export type HarnessMathAudit = GenUiMathAudit;
@@ -170,6 +142,7 @@ export interface WhiteboardPlanResponse {
   newlyAddedNodeIds?: string[];
   nextGraph: WhiteboardGraphState;
   action?: string;
+  updatedNodeId?: string;
   suggestedPreset?: PoolPreset;
   filterQuery?: string;
   plannerSource: "llm" | "local";
@@ -211,7 +184,7 @@ function isLlmUsageTelemetry(val: unknown): val is LlmUsageTelemetry {
     typeof r.cacheHitTokens === "number" &&
     typeof r.cacheMissTokens === "number" &&
     typeof r.cacheHitRatePct === "number" &&
-    typeof r.estimatedCostUsd === "number" &&
+    (r.estimatedCostUsd === null || typeof r.estimatedCostUsd === "number") &&
     typeof r.model === "string"
   );
 }
@@ -311,7 +284,7 @@ function formatToolPillLabel(
     return isVi ? "Nến 90 ngày" : "90d OHLCV";
   }
   if (tool.includes("compute_quant_math") || tool.includes("quant")) {
-    return isVi ? "Toán lượng tử" : "Quant Math";
+    return isVi ? "Tính toán định lượng" : "Quant Math";
   }
   if (tool.includes("verify_formula") || tool.includes("math_verifier")) {
     return isVi ? "Kiểm định công thức" : "Formula Check";
@@ -326,7 +299,7 @@ function formatToolPillLabel(
     return "Solana RPC";
   }
   if (tool.includes("jupiter") || tool.includes("swap")) {
-    return "Jupiter Swap";
+    return isVi ? "Báo giá Jupiter" : "Jupiter quote";
   }
   return label || step.tool;
 }
@@ -339,6 +312,7 @@ function getUniqueToolPills(
   const seen = new Set<string>();
   const out: string[] = [];
   for (const step of steps) {
+    if (step.status !== "done") continue;
     const label = formatToolPillLabel(step, isVi, coingeckoModeLabel);
     if (label && !seen.has(label)) {
       seen.add(label);
@@ -349,6 +323,7 @@ function getUniqueToolPills(
 }
 
 export interface RightAiChatPaneProps {
+  onExplorePool: (pool: SolanaPool) => void;
   visible: boolean;
   graph: WhiteboardGraphState;
   activePoolAddress: string;
@@ -379,6 +354,7 @@ function upsertToolStep(
 }
 
 export function RightAiChatPane({
+  onExplorePool,
   visible,
   graph,
   activePoolAddress,
@@ -394,6 +370,10 @@ export function RightAiChatPane({
 }: RightAiChatPaneProps) {
   const { locale, t } = useLanguage();
   const pools = useWorkbenchStore((s) => s.pools);
+  const selectedId = useWorkbenchStore(s => s.selectedNodeId);
+  const simulation = selectedSimulation(graph.nodes, selectedId)?.genUiApp;
+  const questions = simulation?.specId?.startsWith("sim_") && simulation.strategySource
+    ? followUpQuestions(simulation.strategySource.ir, locale === "vi") : [];
   const coingeckoModeLabel = useWorkbenchStore((s) => s.coingeckoModeLabel);
   const [input, setInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -412,14 +392,13 @@ export function RightAiChatPane({
   const lastExternalIdRef = useRef(0);
   const lastPrefillIdRef = useRef(0);
   const lastClearSeqRef = useRef(clearRequestSeq);
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const feedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Latest-prop refs so submitPrompt stays referentially stable
   const graphRef = useRef(graph);
   const activePoolRef = useRef(activePoolAddress);
   const walletAddressRef = useRef(walletAddress);
-  const turnsRef = useRef(turns);
   const localeRef = useRef(locale);
   const sessionIdRef = useRef(sessionId);
   const onPlanAppliedRef = useRef(onPlanApplied);
@@ -435,7 +414,6 @@ export function RightAiChatPane({
     graphRef.current = graph;
     activePoolRef.current = activePoolAddress;
     walletAddressRef.current = walletAddress;
-    turnsRef.current = turns;
     localeRef.current = locale;
     sessionIdRef.current = sessionId;
     onPlanAppliedRef.current = onPlanApplied;
@@ -465,7 +443,7 @@ export function RightAiChatPane({
         // Ignore sessionStorage restrictions
       }
       try {
-        const rawTurns = window.localStorage.getItem(AI_CHAT_TURNS_STORAGE_KEY);
+        const rawTurns = window.sessionStorage.getItem(AI_CHAT_TURNS_STORAGE_KEY);
         if (rawTurns) {
           const parsed = JSON.parse(rawTurns);
           if (Array.isArray(parsed)) {
@@ -498,7 +476,7 @@ export function RightAiChatPane({
           }
         }
       } catch {
-        // Ignore localStorage restrictions
+        // Ignore sessionStorage restrictions
       }
       hydratedChatRef.current = true;
     });
@@ -507,14 +485,14 @@ export function RightAiChatPane({
     };
   }, []);
 
-  // Persist AI chat turns to localStorage so reload never wipes active conversation
+  // Persist AI chat turns to sessionStorage so reload never wipes active conversation
   useEffect(() => {
     if (!hydratedChatRef.current) return;
     try {
       if (turns.length === 0) {
-        window.localStorage.removeItem(AI_CHAT_TURNS_STORAGE_KEY);
+        window.sessionStorage.removeItem(AI_CHAT_TURNS_STORAGE_KEY);
       } else {
-        window.localStorage.setItem(
+        window.sessionStorage.setItem(
           AI_CHAT_TURNS_STORAGE_KEY,
           JSON.stringify(turns.slice(-16))
         );
@@ -573,7 +551,7 @@ export function RightAiChatPane({
     setErrorMsg(null);
     setSessionMenuOpen(false);
     persistSessionId("");
-  }, [cancelActiveRequest, persistSessionId]);
+  }, [cancelActiveRequest, persistSessionId, setErrorMsg]);
 
   useEffect(() => {
     if (!sessionMenuOpen) return;
@@ -605,9 +583,10 @@ export function RightAiChatPane({
   }, [turns, t]);
 
   useEffect(() => {
-    if (visible) {
-      endRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
+    const feed = feedRef.current;
+    if (!visible || !feed) return;
+    // scrollIntoView can also pan the workspace while the mobile drawer slides away.
+    feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
   }, [turns, activeTraceSteps, visible]);
 
   // Reflect 0ms Inspect-to-Edit local patches from GenUiPanel in the chat feed
@@ -749,19 +728,9 @@ export function RightAiChatPane({
     // Zero-latency 0ms local patch fast-path for unambiguous direct shock-row edits
     // on an active GenUI Micro-App (e.g. "thêm dòng sốc -55%", "add -35% shock row"),
     // returning exact computed values for the newly added shock row.
-    if (!forceLlmRetry && hasActiveGenUi) {
+    if (!forceLlmRetry && hasActiveGenUi && pinnedTarget?.kind !== "execution-step") {
       const storeSnap = useWorkbenchStore.getState();
-      const genUiNodes = graphRef.current.nodes.filter(
-        (n) => n.kind === "genui-app" && Boolean(n.genUiApp)
-      );
-      const targetNode =
-        (pinnedTarget?.nodeId
-          ? genUiNodes.find((n) => n.id === pinnedTarget.nodeId)
-          : undefined) ??
-        (storeSnap.selectedNodeId
-          ? genUiNodes.find((n) => n.id === storeSnap.selectedNodeId)
-          : undefined) ??
-        genUiNodes[genUiNodes.length - 1];
+      const targetNode = selectedSimulation(storeSnap.graph.nodes, pinnedTarget?.nodeId ?? storeSnap.selectedNodeId);
 
       if (targetNode?.genUiApp) {
         const isViNow = localeRef.current === "vi";
@@ -827,7 +796,8 @@ export function RightAiChatPane({
             const localResult: WhiteboardPlanResponse = {
               reply: replyText,
               toolTrace: [],
-              newlyAddedNodeIds: [targetNode.id],
+              newlyAddedNodeIds: [],
+              updatedNodeId: targetNode.id,
               nextGraph,
               action: "update_genui",
               plannerSource: "local",
@@ -879,11 +849,6 @@ export function RightAiChatPane({
     setInput("");
     setActiveTraceSteps([]);
 
-    const conversationHistory = turnsRef.current.slice(-6).map((turn) => ({
-      role: turn.role,
-      content: turn.text,
-    }));
-
     turnSeqRef.current += 1;
     const userTurn: PlannerTurn = {
       id: createUniqueTurnId("u", turnSeqRef.current),
@@ -900,41 +865,21 @@ export function RightAiChatPane({
     setTurns((prev) => [...prev.slice(-15), userTurn]);
 
     try {
-      const sanitizedNodes = graphRef.current.nodes.filter(
-        (n) => n.kind !== "new-tab" && n.kind !== "portfolio"
-      );
-      const validNodeIds = new Set(sanitizedNodes.map((n) => n.id));
-      const sanitizedGraph: WhiteboardGraphState = {
-        nodes: sanitizedNodes,
-        edges: graphRef.current.edges.filter(
-          (e) => validNodeIds.has(e.source) && validNodeIds.has(e.target)
-        ),
-      };
-
       const storeSnap = useWorkbenchStore.getState();
+      const context = plannerContext(storeSnap.graph, pinnedTarget?.nodeId ?? storeSnap.selectedNodeId);
       const livePriceMap: Record<string, number> = {};
       for (const pos of Object.values(storeSnap.paperWallet.positions)) {
         if (!pos?.mint) continue;
-        const tick = getMintTickSnapshot(pos.mint);
+        const mint = demoUnderlyingMint(pos.mint);
+        const tick = getMintTickSnapshot(mint);
         if (tick.priceUsd !== null && tick.priceUsd > 0) {
-          livePriceMap[pos.mint] = tick.priceUsd;
+          livePriceMap[mint] = tick.priceUsd;
         }
       }
       const activePoolObj =
         (activePoolRef.current
           ? storeSnap.pools.find((p) => p.address === activePoolRef.current)
           : undefined) ?? storeSnap.pools[0];
-      const activeMintTick = activePoolObj?.baseMint
-        ? getMintTickSnapshot(activePoolObj.baseMint)
-        : null;
-      const activeSpotPriceUsd =
-        activeMintTick &&
-        activeMintTick.priceUsd !== null &&
-        activeMintTick.priceUsd > 0
-          ? activeMintTick.priceUsd
-          : activePoolObj && activePoolObj.priceUsd > 0
-            ? activePoolObj.priceUsd
-            : undefined;
       const demoPortfolio = buildDemoWalletPortfolioSnapshot(
         storeSnap.paperWallet,
         storeSnap.pools,
@@ -947,11 +892,9 @@ export function RightAiChatPane({
         signal: controller.signal,
         body: JSON.stringify({
           prompt,
-          currentGraph: sanitizedGraph,
+          ...context,
           activePoolAddress: activePoolRef.current || undefined,
-          activeSpotPriceUsd,
           locale: localeRef.current === "vi" ? "vi" : "en",
-          conversationHistory,
           sessionId: sessionIdRef.current || undefined,
           walletAddress: walletAddressRef.current || undefined,
           demoPortfolio,
@@ -1143,8 +1086,7 @@ export function RightAiChatPane({
       let groundedTextVi: string | undefined;
       let groundedTextEn: string | undefined;
       const isGenuineExistingSpecEdit =
-        finalPayload.action === "update_genui" ||
-        ((Boolean(pinnedTarget) || isGenUiEdit) && newlyAddedNodeIds.length === 0);
+        finalPayload.action === "update_genui";
       if (isGenuineExistingSpecEdit) {
         const prevNodesById = new Map(
           graphRef.current.nodes.map((n) => [n.id, n])
@@ -1156,6 +1098,7 @@ export function RightAiChatPane({
             Boolean(n.genUiApp) &&
             !addedIdSet.has(n.id) &&
             Boolean(prevNodesById.get(n.id)?.genUiApp) &&
+            (!finalPayload?.updatedNodeId || n.id === finalPayload.updatedNodeId) &&
             (!pinnedTarget?.nodeId || n.id === pinnedTarget.nodeId)
         );
         // Prefer the node whose genUiApp ACTUALLY changed (handles multi-tab workspaces accurately!)
@@ -1202,6 +1145,7 @@ export function RightAiChatPane({
         toolTrace: mergedTrace,
         newlyAddedNodeIds,
         nextGraph: finalPayload.nextGraph,
+        updatedNodeId: finalPayload.updatedNodeId,
         action:
           typeof finalPayload.action === "string" ? finalPayload.action : undefined,
         suggestedPreset:
@@ -1227,7 +1171,13 @@ export function RightAiChatPane({
         return;
       }
 
-      onPlanAppliedRef.current(result, prompt);
+      const latest = useWorkbenchStore.getState();
+      const stale = latest.activePoolAddress !== storeSnap.activePoolAddress ||
+        latest.selectedNodeId !== storeSnap.selectedNodeId || plannerContextChanged(storeSnap.graph, latest.graph);
+      if (stale) throw new Error(localeRef.current === "vi"
+        ? "Bảng hoặc slider vừa thay đổi. Hãy gửi lại để tính theo trạng thái mới."
+        : "Your board or sliders changed. Resubmit to use the latest state.");
+      if (result.action !== "reply") onPlanAppliedRef.current(result, prompt);
       setActiveTraceSteps([]);
 
       turnSeqRef.current += 1;
@@ -1285,7 +1235,7 @@ export function RightAiChatPane({
         onRunningChangeRef.current?.(false);
       }
     }
-  }, [cancelActiveRequest, persistSessionId]);
+  }, [cancelActiveRequest, persistSessionId, setErrorMsg, setInput]);
 
   // Trigger submission when Top Bar Quick-Ask or panels send externalPromptRequest
   useEffect(() => {
@@ -1365,13 +1315,12 @@ export function RightAiChatPane({
 
   const activePool = useMemo(() => {
     if (!activePoolAddress) return pools[0] ?? null;
-    return pools.find((p) => p.address === activePoolAddress) ?? pools[0] ?? null;
+    return pools.find((p) => p.address === activePoolAddress) ?? null;
   }, [pools, activePoolAddress]);
 
   const activePairLabel = activePool
     ? `${activePool.baseSymbol}/${activePool.quoteSymbol}`
-    : "SOL/USDC";
-  const activeBaseSymbol = activePool?.baseSymbol || "SOL";
+    : "";
 
   const walletShortLabel = walletAddress
     ? shortenSolanaAddress(walletAddress)
@@ -1380,39 +1329,34 @@ export function RightAiChatPane({
   const starterCards = useMemo(
     () => [
       {
+        icon: GitFork,
         id: "dag-chain-100sol",
         title: t(
-          "100 SOL: Jito → Kamino 40% → Orca LP",
-          "100 SOL: Jito → Kamino 40% → Orca LP"
+          "100 SOL · Jito → Kamino → Orca LP",
+          "100 SOL · Jito → Kamino → Orca LP"
         ),
-        prompt: t(
-          "Tôi có 100 SOL muốn chạy chuỗi 4 bước liên kết: Bước 1 stake 100 SOL qua Jito nhận jitoSOL (lãi 7%/năm), Bước 2 thế chấp toàn bộ jitoSOL trên Kamino vay USDC ở LTV 40% (lãi vay 8%/năm), Bước 3 dùng 50% số USDC vay được đổi sang SOL qua Jupiter, Bước 4 ghép cặp SOL và phần USDC còn lại nạp LP trên Orca khung ±15% trong 30 ngày. Tính giá thanh lý Kamino, lợi nhuận ròng 30 ngày và bảng sốc giá SOL -30% đến +40%.",
-          "Run a linked 4-step chain with 100 SOL: Step 1 stake 100 SOL via Jito for jitoSOL (7% APY), Step 2 collateralize jitoSOL on Kamino to borrow USDC at 40% LTV (8% borrow APR), Step 3 swap 50% of borrowed USDC to SOL via Jupiter, Step 4 pair SOL with the remaining USDC into Orca ±15% CLMM LP for 30 days. Compute Kamino liquidation price, 30d net PnL, and SOL shock table -30% to +40%."
-        ),
+        prompt: t(chainPrompt.vi, chainPrompt.en),
       },
       {
+        icon: Layers,
         id: "multi-pool-3k",
         title: t(
-          "$3k dòng tiền Crypto + RWA, lỗ ≤$300",
-          "$3k Crypto + RWA yield, $300 max loss"
+          "$3k Crypto + RWA, thử kịch bản lỗ $300",
+          "$3k Crypto + RWA, $300 stress budget"
         ),
-        prompt: t(
-          "Tôi có $3,000 muốn kiếm dòng tiền 30 ngày trên Solana nhưng không muốn lỗ quá $300 nếu thị trường sập — tự quét các pool Crypto + RWA (PAXG / NVDAx) từ CoinGecko đề xuất 3 phương án giúp tôi",
-          "I have $3,000 for 30-day cashflow on Solana with a $300 max loss budget on a crash — scan trusted Crypto + RWA (PAXG / NVDAx) pools from CoinGecko and propose 3 strategy options"
-        ),
+        prompt: t(budgetPrompt.vi, budgetPrompt.en),
       },
-      {
+      ...(activePairLabel ? [{
+        icon: ChartNoAxesCombined,
         id: "backtest-90d",
         title: t(
-          `Backtest 90 ngày: LP ${activeBaseSymbol} ±15% vs Spot`,
-          `90d real backtest: ${activeBaseSymbol} ±15% LP vs Spot`
+          `Backtest LP ${activePairLabel} ±15% · tối đa 90 ngày`,
+          `LP backtest · ${activePairLabel} ±15% · up to 90d`
         ),
-        prompt: t(
-          `Backtest 90 ngày lịch sử thật CoinGecko cho chiến lược LP ${activePairLabel} ±15% vốn $5,000 so với giữ Spot HODL`,
-          `Run a real 90-day CoinGecko historical backtest comparing $5,000 ${activePairLabel} ±15% CLMM LP vs Spot HODL`
-        ),
-      },
+        prompt: t(lpReplayPrompt(activePairLabel, "vi"), lpReplayPrompt(activePairLabel, "en")),
+      }] : []),
       {
+        icon: Wallet,
         id: "wallet-surgery",
         title: walletAddress
           ? t(
@@ -1423,18 +1367,10 @@ export function RightAiChatPane({
               "Kiểm toán & tái cân bằng ví toly.sol",
               "Audit & rebalance toly.sol (PAXG)"
             ),
-        prompt: walletAddress
-          ? t(
-              `Kiểm toán & tái cân bằng ví ${walletAddress}: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với PAXG + USDC`,
-              `Audit and rebalance ${walletAddress}: check Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG + USDC`
-            )
-          : t(
-              "Kiểm toán & tái cân bằng ví toly.sol: kiểm tra Token-2022, trượt giá thoát lệnh Jupiter và mô phỏng tái cân bằng Trước → Sau với PAXG + USDC",
-              "Audit and rebalance toly.sol: check Token-2022 flags, Jupiter exit slippage, and simulate Before → After rebalance with PAXG + USDC"
-            ),
+        prompt: t(walletAuditPrompt(walletAddress, "vi"), walletAuditPrompt(walletAddress, "en")),
       },
     ],
-    [activeBaseSymbol, activePairLabel, walletAddress, walletShortLabel, t]
+    [activePairLabel, walletAddress, walletShortLabel, t]
   );
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1460,31 +1396,30 @@ export function RightAiChatPane({
     <div className="relative z-10 isolate flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-0">
       {/* Conversation Feed */}
       <div
+        ref={feedRef}
         className={`daneon-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3 ${
           turns.length === 0 && !submitting ? "flex flex-col" : "space-y-4"
         }`}
       >
         {turns.length === 0 && !submitting ? (
-          <div className="my-auto flex flex-col items-start gap-3 py-4">
-            <p
-              data-testid="ai-empty-heading"
-              className="px-0.5 text-[13px] leading-snug font-medium text-zinc-300"
-            >
-              {t(
-                "Hỏi về token, LP hoặc chiến lược DeFi Solana",
-                "Ask anything about Solana pools, CLMM LP, or multi-step DeFi flows"
-              )}
-            </p>
-            <div className="flex w-full flex-col items-start gap-2">
+          <div className="flex w-full flex-col items-start gap-3 pt-1 pb-3">
+            {visible && <PoolDiscovery activeAddress={activePoolAddress} onSelect={onExplorePool} />}
+            <h2 data-testid="ai-empty-heading" className="pt-1 text-sm font-semibold text-zinc-100">
+              {t("Thử phân tích", "Try an analysis")}
+            </h2>
+            <div className="flex w-full flex-col items-start gap-1.5">
               {starterCards.map((card) => (
                 <button
                   key={card.id}
                   type="button"
                   data-testid={`ai-starter-${card.id}`}
                   onClick={() => void submitPrompt(card.prompt)}
-                  className="group inline-flex max-w-full cursor-pointer items-center rounded-full bg-surface-2 px-4 py-2.5 text-left text-[12.5px] leading-snug text-zinc-200 transition-colors hover:bg-surface-3 hover:text-zinc-50"
+                  title={card.prompt}
+                  className="group flex min-h-10 w-full items-center gap-2.5 rounded-[var(--radius-control)] border border-border bg-surface-1 px-3 py-2.5 text-left text-[12px] leading-snug text-zinc-200 transition-colors hover:border-border-focus hover:bg-surface-2"
                 >
-                  <span className="min-w-0 truncate">{card.title}</span>
+                  <card.icon className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 break-words">{card.title}</span>
+                  <ArrowUpRight className="size-3.5 shrink-0 text-zinc-500 group-hover:text-accent" aria-hidden="true" />
                 </button>
               ))}
             </div>
@@ -1564,6 +1499,10 @@ export function RightAiChatPane({
                 (turnIdx > 0 && turns[turnIdx - 1]?.role === "user"
                   ? turns[turnIdx - 1].text
                   : undefined);
+              const message = locale === "vi" ? (turn.textVi ?? turn.text) : (turn.textEn ?? turn.text);
+              const starter = turn.role === "user"
+                ? starterCards.find(card => card.prompt === message)
+                : null;
               const showAuditDisclosure = Boolean(
                 (turn.mathAudit && !isMathVerified) ||
                   isSemanticMismatch ||
@@ -1584,11 +1523,18 @@ export function RightAiChatPane({
                         : "w-full max-w-full px-0.5 py-0.5 text-[13px] leading-relaxed text-zinc-200"
                     }
                   >
-                    <p className="whitespace-pre-wrap break-words">
-                      {locale === "vi"
-                        ? (turn.textVi ?? turn.text)
-                        : (turn.textEn ?? turn.text)}
-                    </p>
+                    {starter ? (
+                      <details data-testid="starter-prompt">
+                        <summary className="cursor-pointer font-medium">{starter.title}</summary>
+                        <p className="mt-2 whitespace-pre-wrap break-words text-zinc-300">{message}</p>
+                      </details>
+                    ) : <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message}</p>}
+
+                    {isFallbackTurn && turn.fallbackNotice && !showAuditDisclosure && (
+                      <p className="mt-1.5 text-[11px] text-amber-300">
+                        {humanizeFallbackReason(turn.fallbackNotice.reason, locale)}
+                      </p>
+                    )}
 
                     {/* Collapsible Unsafe Risk Conditions (rendered ONLY when unsafe/warning checks exist) */}
                     {turn.role === "assistant" && verdict && (() => {
@@ -1835,8 +1781,8 @@ export function RightAiChatPane({
                             <span
                               data-testid="chat-llm-usage-pill"
                               title={t(
-                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})${turn.llmCallsUsed ? ` · ${turn.llmCallsUsed} LLM` : ""}${turn.mathAudit ? ` · ${turn.mathAudit.boundaryPointsTested} điểm biên` : ""}`,
-                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out · ~$${turn.llmUsage.estimatedCostUsd.toFixed(4)} (${turn.llmUsage.model})${turn.llmCallsUsed ? ` · ${turn.llmCallsUsed} LLM` : ""}${turn.mathAudit ? ` · ${turn.mathAudit.boundaryPointsTested} boundary pts` : ""}`
+                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out${turn.llmUsage.estimatedCostUsd == null ? "" : " · ~$" + turn.llmUsage.estimatedCostUsd.toFixed(6)} (${turn.llmUsage.model})${turn.llmCallsUsed ? ` · ${turn.llmCallsUsed} LLM` : ""}${turn.mathAudit ? ` · ${turn.mathAudit.boundaryPointsTested} điểm biên` : ""}`,
+                                `${turn.llmUsage.promptTokens.toLocaleString("en-US")} in · ${turn.llmUsage.completionTokens.toLocaleString("en-US")} out${turn.llmUsage.estimatedCostUsd == null ? "" : " · ~$" + turn.llmUsage.estimatedCostUsd.toFixed(6)} (${turn.llmUsage.model})${turn.llmCallsUsed ? ` · ${turn.llmCallsUsed} LLM` : ""}${turn.mathAudit ? ` · ${turn.mathAudit.boundaryPointsTested} boundary pts` : ""}`
                               )}
                               className="font-mono text-[10.5px] tabular-nums text-zinc-500"
                             >
@@ -1845,6 +1791,9 @@ export function RightAiChatPane({
                                 ? ` · ${Math.round(turn.llmUsage.cacheHitRatePct)}% cache`
                                 : ""}
                             </span>
+                          )}
+                          {isFallbackTurn && (
+                            <span>{humanizeFallbackReason(turn.fallbackNotice?.reason, locale)}</span>
                           )}
                           {isFallbackTurn && retryPrompt && (
                             <button
@@ -1873,6 +1822,17 @@ export function RightAiChatPane({
               );
             })}
 
+            {!submitting && !errorMsg && turns.at(-1)?.role === "assistant" && questions.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {questions.filter(q => q !== turns.at(-1)?.sourcePrompt).map(q => (
+                  <button type="button" key={q} onClick={() => void submitPrompt(q)}
+                    className="rounded-full border border-border bg-surface-1 px-2.5 py-1 text-left text-[11px] text-zinc-300 transition hover:border-border-focus hover:text-zinc-100">
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Live Streaming Tool Trace */}
             {submitting && (
               <div className="rounded-2xl bg-surface-1 px-3.5 py-3 text-xs">
@@ -1892,7 +1852,9 @@ export function RightAiChatPane({
                         key={step.id}
                         className="flex items-center gap-1.5 text-[11px] text-zinc-400"
                       >
-                        {step.status === "done" ? (
+                        {step.status === "unavailable" ? (
+                          <AlertTriangle className="h-3 w-3 shrink-0 text-amber-300" aria-hidden="true" />
+                        ) : step.status === "done" ? (
                           <CheckCircle2
                             className="h-3 w-3 shrink-0 text-up"
                             aria-hidden="true"
@@ -1903,7 +1865,11 @@ export function RightAiChatPane({
                             aria-hidden="true"
                           />
                         )}
-                        <span className="truncate">{step.label}</span>
+                        {step.status === "unavailable" ? (
+                          <span role="status" className="min-w-0 break-words text-amber-200">{step.summary || step.label}</span>
+                        ) : (
+                          <span className="truncate">{step.label}</span>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1912,7 +1878,6 @@ export function RightAiChatPane({
             )}
           </>
         )}
-        <div ref={endRef} />
       </div>
 
       {/* Inline Error Banner (429 rate-limit / network error) */}

@@ -1,5 +1,9 @@
+import { measurement } from "@/lib/market-risk/pool-metrics";
+import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
-import { classifyPoolHygiene, getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { amount, fresh, MARKET, time } from "@/lib/market-risk/policy";
+import { observedFeeBps } from "@/lib/market-risk/pool-fees";
+import { classifyPoolHygiene, fetchRawPoolTrades, getCoinGeckoApiConfig } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
@@ -26,8 +30,16 @@ const HOLDERS_TTL_MS = 90_000; // 90s TTL cache for top holders
 const RELATED_POOLS_TTL_MS = 90_000; // 90s TTL cache for related pools
 const FETCH_TIMEOUT_MS = 8_500;
 
-const tradesCache = new Map<string, CacheEntry<TerminalTradeItem[]>>();
-const holdersCache = new Map<string, CacheEntry<TerminalTopHolder[]>>();
+const MAX_TAPE_AGE_MS = 2 * 60_000;
+const tradesCache = new Map<string, CacheEntry<TerminalTradeItem[]> & { observedAt: number }>();
+type HolderRows = {
+  holders: TerminalTopHolder[];
+  source: "coingecko-pro" | "solana-rpc" | "fallback";
+  updatedAt: number | null;
+  slot: number | null;
+};
+const holdersCache = new Map<string, HolderRows & { expiresAt: number }>();
+const pendingHolders = new Map<string, Promise<HolderRows>>();
 const relatedPoolsCache = new Map<string, CacheEntry<TerminalRelatedPool[]>>();
 
 function getOnchainApiConfig() {
@@ -46,7 +58,7 @@ async function fetchJson(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithCoinGeckoBudget(url, {
       headers,
       signal: controller.signal,
       cache: "no-store",
@@ -98,17 +110,6 @@ function toPositive(val: unknown): number | null {
   return parsed !== null && parsed > 0 ? parsed : null;
 }
 
-function inferFeeBps(name: string, dexId: string): number {
-  const match = name.match(/(\d+(?:\.\d+)?)%/);
-  if (match) {
-    return Math.round(parseFloat(match[1]) * 100);
-  }
-  const lowerDex = dexId.toLowerCase();
-  if (lowerDex.includes("meteora")) return 20;
-  if (lowerDex.includes("orca")) return 30;
-  return 25;
-}
-
 function cleanDexName(dexId: string, includedDexName?: string): string {
   if (includedDexName && includedDexName.trim().length > 0) {
     return includedDexName.trim();
@@ -144,7 +145,7 @@ function normalizeTrades(payload: unknown): TerminalTradeItem[] {
 
   for (const item of rawList) {
     const a = item?.attributes;
-    if (!a?.tx_hash) continue;
+    if (!a?.tx_hash || !a.block_timestamp || !["buy", "sell"].includes(a.kind?.toLowerCase() ?? "")) continue;
 
     const kind: "buy" | "sell" =
       a.kind?.toLowerCase() === "sell" ? "sell" : "buy";
@@ -152,10 +153,8 @@ function normalizeTrades(payload: unknown): TerminalTradeItem[] {
     // In GeckoTerminal /trades:
     // - kind === "buy": user buys base token -> base token USD price is price_to_in_usd
     // - kind === "sell": user sells base token -> base token USD price is price_from_in_usd
-    const priceUsd =
-      kind === "buy"
-        ? (toPositive(a.price_to_in_usd) ?? toPositive(a.price_from_in_usd) ?? 0)
-        : (toPositive(a.price_from_in_usd) ?? toPositive(a.price_to_in_usd) ?? 0);
+    const priceUsd = toPositive(kind === "buy" ? a.price_to_in_usd : a.price_from_in_usd);
+    if (priceUsd === null) continue;
 
     const fromTokenAmount = Math.max(0, toNum(a.from_token_amount));
     const toTokenAmount = Math.max(0, toNum(a.to_token_amount));
@@ -163,7 +162,7 @@ function normalizeTrades(payload: unknown): TerminalTradeItem[] {
 
     results.push({
       txHash: a.tx_hash,
-      timestamp: a.block_timestamp || new Date().toISOString(),
+      timestamp: a.block_timestamp,
       kind,
       priceUsd,
       fromTokenAmount,
@@ -171,7 +170,7 @@ function normalizeTrades(payload: unknown): TerminalTradeItem[] {
       volumeUsd,
       makerAddress: a.tx_from_address || "",
       isWhale: volumeUsd >= 10_000,
-      isAnomalous: Boolean(a.is_anomalous),
+      isAnomalous: a.is_anomalous === true,
     });
 
     if (results.length >= 60) break;
@@ -224,22 +223,23 @@ function normalizeProHolders(payload: unknown): TerminalTopHolder[] {
   for (let i = 0; i < rawHolders.length; i++) {
     const entry = rawHolders[i]?.attributes ?? rawHolders[i];
     const address = typeof entry?.address === "string" ? entry.address.trim() : "";
-    if (!address) continue;
-
-    const rankVal = toFinite(entry.rank);
+    const percentage = amount(entry.percentage);
+    const quantity = amount(entry.amount);
+    const rankVal = amount(entry.rank);
+    if (!address || quantity === null) continue;
     const labelStr =
       typeof entry.label === "string" && entry.label.trim().length > 0
         ? entry.label.trim()
         : null;
     const rawValue = entry.value ?? entry.value_usd;
-    const parsedValue = toFinite(rawValue);
+    const parsedValue = amount(rawValue);
 
     results.push({
-      rank: rankVal !== null && rankVal > 0 ? Math.round(rankVal) : results.length + 1,
+      rank: rankVal && Number.isSafeInteger(rankVal) ? rankVal : null,
       address,
       label: labelStr,
-      amount: Math.max(0, toNum(entry.amount)),
-      percentage: Math.max(0, toNum(entry.percentage)),
+      amount: quantity,
+      percentage: percentage !== null && percentage <= 100 ? percentage : null,
       valueUsd: parsedValue !== null ? Number(parsedValue.toFixed(2)) : null,
     });
 
@@ -254,6 +254,7 @@ interface RawRelatedPoolItem {
   attributes?: {
     address?: string;
     name?: string;
+    pool_fee_percentage?: string | number | null;
     base_token_price_usd?: string | number | null;
     quote_token_price_usd?: string | number | null;
     price_change_percentage?: { h24?: string | number | null };
@@ -280,9 +281,8 @@ interface RawIncludedItem {
 
 function normalizeRelatedPools(
   payload: unknown,
-  _targetMint: string
+  targetMint: string
 ): TerminalRelatedPool[] {
-  void _targetMint;
   const root = payload as {
     data?: RawRelatedPoolItem[];
     included?: RawIncludedItem[];
@@ -304,35 +304,34 @@ function normalizeRelatedPools(
 
     const baseId = item.relationships?.base_token?.data?.id || "";
     const quoteId = item.relationships?.quote_token?.data?.id || "";
-    const dexId = item.relationships?.dex?.data?.id || "raydium";
+    const dexId = item.relationships?.dex?.data?.id || "unknown";
 
     const baseMeta = includedMap.get(baseId);
     const quoteMeta = includedMap.get(quoteId);
     const dexMeta = includedMap.get(dexId);
 
-    const rawName = attr?.name || "TOKEN / SOL";
+    const rawName = attr?.name || "TOKEN / TOKEN";
     const cleanedPair = rawName.replace(/\s+\d+(\.\d+)?%$/, "").trim();
     const pairParts = cleanedPair.split("/").map((s) => s.trim());
 
     const baseSymbol = baseMeta?.attributes?.symbol || pairParts[0] || "TOKEN";
-    const quoteSymbol = quoteMeta?.attributes?.symbol || pairParts[1] || "SOL";
+    const quoteSymbol = quoteMeta?.attributes?.symbol || pairParts[1] || "TOKEN";
     const baseAddress =
       baseMeta?.attributes?.address || baseId.replace(/^solana_/, "");
     const quoteAddress =
       quoteMeta?.attributes?.address || quoteId.replace(/^solana_/, "");
 
-    const basePrice = toPositive(attr?.base_token_price_usd) ?? 0;
-    const quotePrice = toPositive(attr?.quote_token_price_usd) ?? 0;
-    // Always display the pool's own base token USD price (e.g. WETH/SOL shows WETH's USD price, not SOL's!)
-    const priceUsd = basePrice > 0 ? basePrice : quotePrice;
+    const priceUsd = toPositive(attr?.base_token_price_usd);
+    // Pool OHLCV, price and percentage change are reported for its base.
+    if (baseAddress !== targetMint || baseId !== `solana_${targetMint}` ||
+        !quoteAddress || priceUsd === null) continue;
 
-    const buys24h = toNum(attr?.transactions?.h24?.buys);
-    const sells24h = toNum(attr?.transactions?.h24?.sells);
-    const volume24hUsd = Math.max(0, toNum(attr?.volume_usd?.h24));
-    const reserveUsd = Math.max(0, toNum(attr?.reserve_in_usd));
-    const priceChange24h = Number(
-      toNum(attr?.price_change_percentage?.h24).toFixed(2)
-    );
+    const buys24h = measurement(attr?.transactions?.h24?.buys, "count");
+    const sells24h = measurement(attr?.transactions?.h24?.sells, "count");
+    const volume24hUsd = measurement(attr?.volume_usd?.h24);
+    const reserveUsd = measurement(attr?.reserve_in_usd);
+    if (volume24hUsd == null || reserveUsd == null) continue;
+    const priceChange24h = measurement(attr?.price_change_percentage?.h24, "signed");
     const dexName = cleanDexName(dexId, dexMeta?.attributes?.name);
 
     const hygiene = classifyPoolHygiene({
@@ -344,18 +343,18 @@ function normalizeRelatedPools(
       quoteMint: quoteAddress,
       dexId,
       dexName,
-      feeTierBps: inferFeeBps(rawName, dexId),
+      feeTierBps: observedFeeBps(rawName, attr?.pool_fee_percentage),
       priceUsd,
       priceChange24h,
       volume24hUsd,
       reserveUsd,
-      fdvUsd: 0,
-      buys24h: Math.max(0, Math.round(buys24h)),
-      sells24h: Math.max(0, Math.round(sells24h)),
+      fdvUsd: null,
+      buys24h,
+      sells24h,
       poolCreatedAt: null,
-      estimatedBaseApr: 0,
-      healthScore: 75,
-      healthLabel: "Moderate",
+      estimatedBaseApr: null,
+      healthScore: null,
+      healthLabel: null,
       isSolPaired: quoteSymbol.toUpperCase() === "SOL",
       geckoTerminalUrl: "",
       jupiterSwapUrl: "",
@@ -370,8 +369,8 @@ function normalizeRelatedPools(
       priceChange24hPct: priceChange24h,
       volume24hUsd,
       reserveUsd,
-      txns24h: Math.max(0, Math.round(buys24h + sells24h)),
-      feeTierBps: inferFeeBps(rawName, dexId),
+      txns24h: buys24h == null || sells24h == null ? null : buys24h + sells24h,
+      feeTierBps: observedFeeBps(rawName, attr?.pool_fee_percentage),
     });
   }
 
@@ -382,38 +381,42 @@ function normalizeRelatedPools(
     .slice(0, 15);
 }
 
-async function getPoolTrades(pool: string): Promise<{
-  trades: TerminalTradeItem[];
-  source: UpstreamSource;
-}> {
+async function getPoolTrades(pool: string) {
   const cached = tradesCache.get(pool);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { trades: cached.data, source: cached.source };
-  }
+  const tape = (entry: NonNullable<typeof cached>, stale: boolean) => ({
+    trades: entry.data, source: entry.source, stale, fetchedAt: new Date(entry.observedAt).toISOString(),
+  });
+  if (cached && cached.expiresAt > Date.now()) return tape(cached, false);
 
-  const { json, source } = await fetchOnchainWithFallback(
-    `/networks/solana/pools/${encodeURIComponent(pool)}/trades`
-  );
-  const trades = normalizeTrades(json);
-  if (trades.length > 0) {
-    setBoundedMap(tradesCache, pool, {
-      data: trades,
-      source,
-      expiresAt: Date.now() + TRADES_TTL_MS,
-    });
+  try {
+    const { json, source, observedAt } = await fetchRawPoolTrades(pool);
+    if (!Array.isArray((json as { data?: unknown })?.data)) throw new Error("Missing trade tape");
+    const entry = { data: normalizeTrades(json), source, observedAt, expiresAt: observedAt + TRADES_TTL_MS };
+    // A real empty tape invalidates the prior trades. Never mix a previous pool into this one.
+    setBoundedMap(tradesCache, pool, entry);
+    return tape(entry, false);
+  } catch (error) {
+    if (cached?.data.length && Date.now() - cached.observedAt < MAX_TAPE_AGE_MS) return tape(cached, true);
+    throw error;
   }
-  return { trades, source };
 }
 
-async function getTokenTopHolders(mint: string): Promise<{
-  holders: TerminalTopHolder[];
-  source: UpstreamSource;
-}> {
+function getTokenTopHolders(mint: string) {
   const cached = holdersCache.get(mint);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { holders: cached.data, source: cached.source };
-  }
+  if (cached && cached.expiresAt > Date.now()) return Promise.resolve<HolderRows>(cached);
+  const pending = pendingHolders.get(mint);
+  if (pending) return pending;
+  const request = loadHolders(mint).then(rows => {
+    if (rows.holders.length) setBoundedMap(holdersCache, mint, { ...rows, expiresAt: Date.now() + HOLDERS_TTL_MS });
+    return rows;
+  }).finally(() => {
+    if (pendingHolders.get(mint) === request) pendingHolders.delete(mint);
+  });
+  setBoundedMap(pendingHolders, mint, request, 64);
+  return request;
+}
 
+async function loadHolders(mint: string): Promise<HolderRows> {
   const cfg = getOnchainApiConfig();
   if (cfg.isPro) {
     try {
@@ -421,15 +424,16 @@ async function getTokenTopHolders(mint: string): Promise<{
         `${cfg.baseUrl}/networks/solana/tokens/${encodeURIComponent(mint)}/top_holders?holders=40`,
         cfg.headers
       );
-      const proHolders = normalizeProHolders(json);
-      if (proHolders.length > 0) {
-        setBoundedMap(holdersCache, mint, {
-          data: proHolders,
-          source: "coingecko-pro",
-          expiresAt: Date.now() + HOLDERS_TTL_MS,
-        });
-        return { holders: proHolders, source: "coingecko-pro" };
+      const row = (json as { data?: { id?: unknown; type?: unknown; attributes?: { last_updated_at?: unknown } } })?.data;
+      const stamp = row?.attributes?.last_updated_at;
+      const matches = row?.id === "solana_" + mint && row.type === "top_holder";
+      const updatedAt = time(stamp);
+      if ((row?.id != null && !matches) || (stamp != null && !fresh(updatedAt, Date.now(), MARKET.holderAgeMs))) {
+        throw new Error("Stale or mismatched holder list");
       }
+      const holders = normalizeProHolders(json);
+      if (holders.length) return { holders, source: "coingecko-pro", slot: null,
+        updatedAt: matches && Number.isFinite(updatedAt) ? updatedAt : null };
     } catch {
       // Fall through cleanly to Solana Mainnet RPC getTokenLargestAccounts
     }
@@ -447,15 +451,11 @@ async function getTokenTopHolders(mint: string): Promise<{
   }));
 
   if (rpcHolders.length > 0) {
-    setBoundedMap(holdersCache, mint, {
-      data: rpcHolders,
-      source: "solana-rpc",
-      expiresAt: Date.now() + HOLDERS_TTL_MS,
-    });
-    return { holders: rpcHolders, source: "solana-rpc" };
+    return { holders: rpcHolders, source: "solana-rpc", slot: onChain.largestAccountsSlot ?? null,
+      updatedAt: Date.parse(onChain.fetchedAt) };
   }
 
-  return { holders: [], source: "fallback" };
+  return { holders: [], source: "fallback", slot: null, updatedAt: null };
 }
 
 async function getTokenRelatedPools(mint: string): Promise<{
@@ -526,27 +526,34 @@ export async function GET(request: NextRequest) {
   const [tradesRes, holdersRes, poolsRes] = await Promise.allSettled([
     pool
       ? getPoolTrades(pool)
-      : Promise.resolve({ trades: [] as TerminalTradeItem[], source: "fallback" as UpstreamSource }),
+      : Promise.resolve({ trades: [] as TerminalTradeItem[], source: "fallback" as UpstreamSource, stale: false, fetchedAt: null }),
     mint
       ? getTokenTopHolders(mint)
-      : Promise.resolve({ holders: [] as TerminalTopHolder[], source: "fallback" as UpstreamSource }),
+      : Promise.resolve<HolderRows>({ holders: [], source: "fallback", slot: null, updatedAt: null }),
     mint
       ? getTokenRelatedPools(mint)
       : Promise.resolve({ relatedPools: [] as TerminalRelatedPool[], source: "fallback" as UpstreamSource }),
   ]);
 
-  const trades =
-    tradesRes.status === "fulfilled" ? tradesRes.value.trades : [];
+  const tape = tradesRes.status === "fulfilled" ? tradesRes.value : null;
+  const trades = tape?.trades ?? [];
   let holders =
     holdersRes.status === "fulfilled" ? holdersRes.value.holders : [];
   const relatedPools =
     poolsRes.status === "fulfilled" ? poolsRes.value.relatedPools : [];
 
-  // Enrich missing holder USD valuations (e.g. from RPC fallback) using live pool/trade price
+  const unavailable = [];
+  if (pool && tradesRes.status === "rejected") unavailable.push("transactions");
+  if (mint && (holdersRes.status === "rejected" || holdersRes.value.source === "fallback")) {
+    unavailable.push("holders");
+  }
+  if (mint && poolsRes.status === "rejected") unavailable.push("pools");
+
+  // The trade tape is scoped to the requested pool, whose base may be a
+  // different asset. Only mint-matched pool metadata can value these holders.
   const referencePriceUsd =
     relatedPools.find((p) => p.address === pool && p.priceUsd > 0)?.priceUsd ??
     relatedPools.find((p) => p.priceUsd > 0)?.priceUsd ??
-    trades.find((t) => t.priceUsd > 0)?.priceUsd ??
     0;
 
   if (referencePriceUsd > 0 && holders.some((h) => h.valueUsd === null && h.amount > 0)) {
@@ -574,11 +581,17 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(
     {
       trades,
+      tradesFetchedAt: tape?.fetchedAt ?? null,
+      tradesStale: tape?.stale ?? false,
       holders,
+      holderSource: holdersRes.status === "fulfilled" ? holdersRes.value.source : "fallback",
+      holderUpdatedAt: holdersRes.status === "fulfilled" ? holdersRes.value.updatedAt : null,
+      holderSlot: holdersRes.status === "fulfilled" ? holdersRes.value.slot : null,
       relatedPools,
+      unavailable,
       source,
       fetchedAt: new Date().toISOString(),
     },
-    { headers: { "Cache-Control": "public, s-maxage=10, stale-while-revalidate=20" } }
+    { headers: { "Cache-Control": unavailable.length || tape?.stale ? "no-store" : "public, s-maxage=10, stale-while-revalidate=20" } }
   );
 }

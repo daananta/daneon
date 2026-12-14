@@ -1,3 +1,4 @@
+import { retainedFraction } from "../allocation";
 import type {
   GenUiComputedVar,
   GenUiExecutionEdgeSpec,
@@ -12,7 +13,9 @@ import {
   resolveBorrowDescendantBudgetExpr,
   resolveKnownMint,
   underlyingOf,
+  modeledThreshold,
 } from "../formula-helpers";
+import { stakingReturnExpr } from "./stake";
 import type { BorrowLeg } from "../schema";
 import type { CompiledLegFragment, LegCompileContext } from "../types";
 import { getLegPrimaryAsset, isStableAsset } from "../validator";
@@ -39,7 +42,7 @@ export function compileBorrowLeg(
   const isSingleBorrow = ir.legs.filter((l) => l.kind === "borrow").length === 1;
   const ltvKey = isSingleBorrow ? "ltvPct" : `${p}_ltvPct`;
   const aprKey = isSingleBorrow ? "borrowAprPct" : `${p}_borrowAprPct`;
-  const liqThresh = leg.liquidationThresholdPct ?? (underlyingOf(colAsset) === "SOL" ? 80 : 75);
+  const liqThresh = modeledThreshold(leg, colAsset);
   const safeCeiling = liqThresh > 10 ? Math.floor(liqThresh - 5) : Math.max(1, Math.floor(liqThresh - 1));
   const ltvMax = Math.max(1, Math.min(85, safeCeiling));
   const ltvDefault = Math.min(ltvMax, Math.max(1, Math.round(leg.ltvPct)));
@@ -82,7 +85,13 @@ export function compileBorrowLeg(
   const repayInfo = repayTriggerByBorrowId.get(leg.id);
   const borrowMultExpr = assetShockMultiplierFormula(leg.borrowAsset, primary.symbol);
   const colMultExpr = assetShockMultiplierFormula(colAsset, primary.symbol);
-  const colPriceExpr = resolveAssetPriceExpr(colAsset, primary, poolBySymbol);
+  // A stake projection starts with SOL quantity. A held LST has its own market price.
+  const priceAxis = colLeg?.kind === "stake" ? colLeg.inputAsset : colAsset;
+  const colPriceExpr = resolveAssetPriceExpr(priceAxis, primary, poolBySymbol);
+  // Hold the debt asset price fixed at the current scenario. Project collateral
+  // units and debt to the same horizon as HF, including any modeled repayment.
+  const liquidationAtHorizon = (collateralValue: string) => samePriceAxis ? "0"
+    : `safeDiv(${colPriceExpr} * ${colMultExpr} * ${p}_debt, (${collateralValue}) * (${liqThresh} / 100))`;
   const loopKey = isSingleBorrow ? "loopCount" : `${p}_loops`;
 
   const pushRepayAndDebt = () => {
@@ -130,13 +139,16 @@ export function compileBorrowLeg(
             : `${colLeg.id}_aprPct`
           : "0";
 
+    const periodicReturn = colLeg?.kind === "stake"
+      ? stakingReturnExpr(colYieldRateKey, horizonVar)
+      : `(${colYieldRateKey} / 100) * (${horizonVar} / 365)`;
     computed.push(
       { key: `${p}_r`, formula: `clamp(${ltvKey} / 100, 0, 0.92)` },
       { key: `${p}_levMult`, formula: `if(${p}_r <= 0.0001, 1, safeDiv(1 - pow(${p}_r, ${loopKey} + 1), max(1 - ${p}_r, 0.05)))` },
       { key: `${p}_debtMult`, formula: `max(${p}_levMult - 1, 0)` },
       { key: `${p}_colGross0`, formula: `${colCapExpr} * ${p}_levMult` },
       { key: `${p}_debt0`, formula: `${colCapExpr} * ${p}_debtMult` },
-      { key: `${p}_colYield`, formula: `${p}_colGross0 * ${colMultExpr} * (${colYieldRateKey} / 100) * (${horizonVar} / 365)` },
+      { key: `${p}_colYield`, formula: `${p}_colGross0 * ${colMultExpr} * ${periodicReturn}` },
       { key: `${p}_colVal`, formula: `${p}_colGross0 * ${colMultExpr} + ${p}_colYield` },
       { key: `${p}_interest`, formula: `${p}_debt0 * ${borrowMultExpr} * (${aprKey} / 100) * (${horizonVar} / 365)` },
       { key: `${p}_debtGross`, formula: `${p}_debt0 * ${borrowMultExpr} + ${p}_interest` },
@@ -144,7 +156,7 @@ export function compileBorrowLeg(
     pushRepayAndDebt();
     computed.push(
       { key: `${p}_effLtvPct`, formula: `pct(${p}_debtMult, max(${p}_levMult, 1))` },
-      { key: `${p}_liq`, formula: samePriceAxis ? "0" : `${colPriceExpr} * safeDiv(${p}_debtMult, max(${p}_levMult * (${liqThresh} / 100), 0.01))` },
+      { key: `${p}_liq`, formula: liquidationAtHorizon(`${p}_colVal`) },
       { key: `${p}_hf`, formula: `if(${p}_debt <= 0.01, 9.99, clamp(safeDiv(${p}_colVal * (${liqThresh} / 100), max(${p}_debt, 0.01)), 0, 9.99))` },
     );
 
@@ -159,7 +171,7 @@ export function compileBorrowLeg(
     );
     if (!samePriceAxis) {
       kpiHighlights.push({
-        label: isVi ? `Giá thanh lý (${colAsset})` : `Liquidation Price (${colAsset})`,
+        label: isVi ? `Giá thanh lý (${priceAxis})` : `Liquidation Price (${priceAxis})`,
         formula: `${p}_liq`,
         format: "price",
         positiveWhen: "neutral",
@@ -171,7 +183,7 @@ export function compileBorrowLeg(
     );
   } else {
     const allocatedSharePct = downstreamShareByLegId.get(leg.id) ?? 0;
-    const unspentFrac = Number(Math.max(0, (100 - allocatedSharePct) / 100).toFixed(4));
+    const unspentFrac = retainedFraction(allocatedSharePct);
     computed.push(
       { key: `${p}_debt0`, formula: `${colCapExpr} * (${ltvKey} / 100)` },
       { key: `${p}_interest`, formula: `${p}_debt0 * ${borrowMultExpr} * (${aprKey} / 100) * (${horizonVar} / 365)` },
@@ -179,19 +191,19 @@ export function compileBorrowLeg(
     );
     pushRepayAndDebt();
     computed.push(
-      { key: `${p}_liq`, formula: samePriceAxis ? "0" : `${colPriceExpr} * safeDiv(${ltvKey}, ${liqThresh})` },
+      { key: `${p}_liq`, formula: liquidationAtHorizon(colValExpr) },
       { key: `${p}_hf`, formula: `if(${p}_debt <= 0.01, 9.99, clamp(safeDiv(${colValExpr} * (${liqThresh} / 100), max(${p}_debt, 0.01)), 0, 9.99))` },
     );
-    if (unspentFrac > 0.0001) {
+    if (unspentFrac !== "0") {
       const cashFormula =
-        unspentFrac >= 0.9999
+        unspentFrac === "1"
           ? `${p}_debt0 * ${borrowMultExpr}`
           : `${p}_debt0 * ${unspentFrac} * ${borrowMultExpr}`;
       computed.push({ key: `${p}_cashHeld`, formula: cashFormula });
       assetValueVar = `${p}_cashHeld`;
     }
     kpiHighlights.push(
-      { label: isVi ? `Giá thanh lý ${proto.label}` : `${proto.label} Liq. Price`, formula: `${p}_liq`, format: "price", positiveWhen: "neutral" },
+      { label: isVi ? `Thanh lý cuối kỳ ${proto.label} (${priceAxis})` : `${proto.label} Est. Liq. at Horizon (${priceAxis})`, formula: `${p}_liq`, format: "price", positiveWhen: "neutral" },
       { label: isVi ? "Chi phí lãi vay" : "Borrow Interest", formula: `-${p}_interest`, format: "usd_signed", positiveWhen: "gt0" },
       { label: isVi ? "Hệ số sức khỏe (HF)" : "Health Factor", formula: `${p}_hf`, format: "number", positiveWhen: "gt0" },
     );
@@ -313,7 +325,7 @@ export function compileBorrowLeg(
       {
         type: "gauge",
         label: isVi ? `Hệ số sức khỏe (${proto.label})` : `${proto.label} Health Factor`,
-        valueFormula: `min(${p}_hf, 3)`,
+        valueFormula: `${p}_hf`,
         min: 0.8,
         max: 3,
         warnAt: 1.5,

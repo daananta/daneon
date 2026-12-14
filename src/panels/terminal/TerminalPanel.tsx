@@ -10,7 +10,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { refreshMarket } from "@/terminal/pool-snapshot";
+import { usePoolFull } from "@/components/terminal/usePoolFull";
 import { toast } from "sonner";
 import { TerminalBottomTabs } from "@/components/terminal/TerminalBottomTabs";
 import { TerminalHeaderStrip } from "@/components/terminal/TerminalHeaderStrip";
@@ -24,7 +25,6 @@ import type {
   SolanaWalletPortfolio,
 } from "@/lib/solana-wallet-client";
 import type { SolanaPool } from "@/lib/types";
-import type { TerminalCoinOverview, TerminalPoolDetail } from "@/terminal/types";
 
 const TradingViewChart = dynamic(
   () => import("@/components/terminal/TradingViewChart"),
@@ -57,30 +57,8 @@ export interface TerminalPanelProps {
   onSelectRelatedPool?: (poolAddress: string, name?: string) => void;
   onSelectMarketCoin?: (symbol: string) => void;
   onSelectPoolForSell?: (poolAddress: string, symbol: string) => void;
-  externalSwapAmount?: { amountUsd: number; seq: number } | null;
+  externalSwapAmount?: import("@/store/workbenchStore").SwapAmountPrefill | null;
   headerActions?: React.ReactNode;
-}
-
-interface PoolFullPayload {
-  poolDetail: TerminalPoolDetail | null;
-  coinOverview: TerminalCoinOverview | null;
-}
-
-async function fetchPoolFull(poolAddress: string): Promise<PoolFullPayload> {
-  const res = await fetch(
-    `/api/terminal/pool-full?pool=${encodeURIComponent(poolAddress)}`
-  );
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-  const json = (await res.json()) as {
-    poolDetail?: TerminalPoolDetail | null;
-    coinOverview?: TerminalCoinOverview | null;
-  };
-  return {
-    poolDetail: json.poolDetail ?? null,
-    coinOverview: json.coinOverview ?? null,
-  };
 }
 
 export function TerminalPanel({
@@ -174,15 +152,11 @@ export function TerminalPanel({
     isLoading,
     isError,
     error,
-    dataUpdatedAt,
+    isStale,
     refetch,
-  } = useQuery<PoolFullPayload, Error>({
-    queryKey: ["terminal-pool-full", pool.address],
-    queryFn: () => fetchPoolFull(pool.address),
-    enabled: Boolean(pool.address),
-    staleTime: 30_000,
-    retry: 1,
-  });
+  } = usePoolFull(pool.address, true);
+  const stalePrice = isError || isStale || poolFullData?.stale;
+  const priceAt = poolFullData?.fetchedAt ?? null;
 
   useEffect(() => {
     if (!isError || !error) {
@@ -201,46 +175,10 @@ export function TerminalPanel({
 
   // Keep global pools store in sync with fresher pool-full 24h% & price so Top Bar matches Chart Sub-Header
   useEffect(() => {
-    if (!poolDetail || !poolDetail.address) return;
-    const freshChange = poolDetail.priceChangePct?.h24;
-    const freshPrice = poolDetail.priceUsd;
-    const freshVol = poolDetail.volumeUsd?.h24;
-    const freshTvl = poolDetail.reserveUsd;
-    const currentPools = useWorkbenchStore.getState().pools;
-    const idx = currentPools.findIndex((p) => p.address === poolDetail.address);
-    if (idx === -1) return;
-    const cur = currentPools[idx];
-    const nextChange =
-      typeof freshChange === "number" && Number.isFinite(freshChange)
-        ? freshChange
-        : cur.priceChange24h;
-    const nextPrice =
-      typeof freshPrice === "number" && Number.isFinite(freshPrice) && freshPrice > 0
-        ? freshPrice
-        : cur.priceUsd;
-    const nextVol =
-      typeof freshVol === "number" && Number.isFinite(freshVol) && freshVol > 0
-        ? freshVol
-        : cur.volume24hUsd;
-    const nextTvl =
-      typeof freshTvl === "number" && Number.isFinite(freshTvl) && freshTvl > 0
-        ? freshTvl
-        : cur.reserveUsd;
-    if (
-      Math.abs(cur.priceChange24h - nextChange) > 0.05 ||
-      Math.abs(cur.priceUsd - nextPrice) / Math.max(cur.priceUsd, 1e-9) > 0.002
-    ) {
-      const updated = [...currentPools];
-      updated[idx] = {
-        ...cur,
-        priceUsd: nextPrice,
-        priceChange24h: nextChange,
-        volume24hUsd: nextVol,
-        reserveUsd: nextTvl,
-      };
-      useWorkbenchStore.getState().setPools(updated);
-    }
-  }, [poolDetail]);
+    const store = useWorkbenchStore.getState();
+    const updated = refreshMarket(store.pools, poolFullData);
+    if (updated !== store.pools) store.setPools(updated);
+  }, [poolFullData]);
 
   const baseSymbol = poolDetail?.baseToken.symbol ?? pool.baseSymbol;
   const quoteSymbol = poolDetail?.quoteToken.symbol ?? pool.quoteSymbol;
@@ -288,8 +226,8 @@ export function TerminalPanel({
             onClose={headerActions ? undefined : onCollapseToCompact}
             livePriceUsd={liveTick.priceUsd}
             liveTickDirection={liveTick.direction}
-            updatedAt={liveTick.updatedAt ?? (dataUpdatedAt || null)}
-            isStale={isError}
+            updatedAt={priceAt}
+            isStale={isError || poolFullData?.stale}
           />
         </div>
         {headerActions && (
@@ -306,7 +244,7 @@ export function TerminalPanel({
             compact
             title={tk("apiError")}
             description={error.message}
-            updatedAt={dataUpdatedAt || null}
+            updatedAt={priceAt}
             onRetry={() => void refetch()}
           />
         </div>
@@ -409,6 +347,8 @@ export function TerminalPanel({
         >
           <TerminalRightStats
             open
+            poolPriceAt={priceAt}
+            poolPriceStale={stalePrice}
             pool={pool}
             poolDetail={poolDetail}
             coinOverview={coinOverview}

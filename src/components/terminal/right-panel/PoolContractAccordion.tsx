@@ -9,7 +9,7 @@ export interface PoolContractAccordionProps {
   marketCapUsd: number | null;
   fdvUsd: number | null;
   reserveUsd: number;
-  volToLiq: number;
+  volToLiq: number | null;
   circulatingSupply: number | null;
   formattedCreatedDate: string;
   baseMint: string;
@@ -74,7 +74,7 @@ export function PoolContractAccordion({
               {t("KL/TVL", "Vol/TVL")}
             </div>
             <div className="mt-0.5 truncate font-semibold text-zinc-100">
-              {volToLiq > 0 ? `${volToLiq.toFixed(2)}x` : "—"}
+              {volToLiq != null ? `${volToLiq.toFixed(2)}x` : "—"}
             </div>
           </div>
           <div className="min-w-0">

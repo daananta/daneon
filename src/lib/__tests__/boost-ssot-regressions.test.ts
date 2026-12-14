@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import {
   clearCoinGeckoCachesForTest,
+  freshPoolSnapshot,
   fetchPoolOhlcv90d,
   fetchSolanaPools,
 } from "@/lib/coingecko";
@@ -39,10 +40,10 @@ import {
   findLatestStrategyRunForNode,
   type StrategyRunRecord,
 } from "@/lib/strategy-runs";
+import { buildSimulateAllToastDescription } from "@/panels/execution/step-presentation";
 import {
-  buildSimulateAllToastDescription,
   sanitizeDuplicateLpPairText,
-} from "@/panels/execution/ExecutionFlowPanel";
+} from "@/lib/execution-step-metrics";
 import type { SolanaPool } from "@/lib/types";
 import { DEFAULT_NODE_PARAMS } from "@/whiteboard/types";
 
@@ -50,6 +51,7 @@ const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const WIF_MINT = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 
+const historyMeta = { base: { address: SOL_MINT }, quote: { address: USDC_MINT } };
 const LIVE_SOL_POOL: SolanaPool = {
   address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
   name: "SOL / USDC",
@@ -149,10 +151,15 @@ describe("Block 1 — Zero Mock / Synthetic CoinGecko Data", () => {
     expect(first.pools).toHaveLength(1);
     expect(first.pools[0].priceUsd).toBe(139.25);
     expect(first.stale).toBe(false);
+    const snapshot = freshPoolSnapshot(LIVE_SOL_POOL.address);
+    expect(snapshot?.json.data.attributes?.address).toBe(LIVE_SOL_POOL.address);
+    expect(snapshot?.json.included).toHaveLength(3);
+    expect(freshPoolSnapshot(LIVE_SOL_POOL.address.toLowerCase())).toBeNull();
 
     // Expire TTL using Date.now spy and trigger 429 upstream failure
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
     try {
+      expect(freshPoolSnapshot(LIVE_SOL_POOL.address)).toBeNull();
       const second = await fetchSolanaPools("SOL", "top-solana");
       expect(second.pools).toHaveLength(1);
       expect(second.pools[0].priceUsd).toBe(139.25); // real cached snapshot, NEVER $184.5
@@ -162,9 +169,31 @@ describe("Block 1 — Zero Mock / Synthetic CoinGecko Data", () => {
     }
   });
 
+  it("coalesces candle reads, differentiates 429 from short history, then recovers", async () => {
+    clearCoinGeckoCachesForTest();
+    vi.stubEnv("COINGECKO_API_TIER", "public");
+    vi.stubEnv("COINGECKO_API_KEY", "");
+    const fetcher = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("Too many requests", { status: 429 }))
+      .mockResolvedValueOnce(Response.json({ meta: historyMeta, data: { attributes: { ohlcv_list: [1, 2, 3].map(i =>
+        [(Math.floor(Date.now() / 86_400_000) - i) * 86400, 99, 101, 98, 100, 12]) } } }));
+    try {
+      const read = () => fetchPoolOhlcv90d(LIVE_SOL_POOL.address, LIVE_SOL_POOL);
+      const results = await Promise.all([read(), read(), read()]);
+      for (const result of results) expect(result).toMatchObject({ candles: [], unavailableReason: "rate-limited" });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect((await read()).candles).toHaveLength(3);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+      fetcher.mockRestore();
+      clearCoinGeckoCachesForTest();
+    }
+  });
+
   it("falls back to real 4h OHLCV candles for new long-tail pools (<3 daily candles) and returns [] (ZERO sine wave) when unavailable", async () => {
     clearCoinGeckoCachesForTest();
-    const nowSec = Math.floor(Date.now() / 1000);
+    const nowSec = (Math.floor(Date.now() / 14_400_000) - 1) * 14400;
     const urlsCalled: string[] = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -173,13 +202,14 @@ describe("Block 1 — Zero Mock / Synthetic CoinGecko Data", () => {
       if (url.includes("/ohlcv/day")) {
         // Only 1 daily candle -> too new
         return new Response(
-          JSON.stringify({ data: { attributes: { ohlcv_list: [[nowSec, 1.0, 1.1, 0.9, 1.05, 50000]] } } }),
+          JSON.stringify({ meta: historyMeta, data: { attributes: { ohlcv_list: [[(Math.floor(Date.now() / 86_400_000) - 1) * 86400, 1.0, 1.1, 0.9, 1.05, 50000]] } } }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url.includes("/ohlcv/hour?aggregate=4&limit=90")) {
+      if (url.includes("/ohlcv/hour?aggregate=4&limit=91")) {
         return new Response(
           JSON.stringify({
+            meta: historyMeta,
             data: {
               attributes: {
                 ohlcv_list: [
@@ -197,14 +227,15 @@ describe("Block 1 — Zero Mock / Synthetic CoinGecko Data", () => {
       return new Response("Not Found", { status: 404 });
     });
 
-    const hourlyRes = await fetchPoolOhlcv90d("NewLongTailPool111111111111111111111111111");
+    const hourlyRes = await fetchPoolOhlcv90d(LIVE_SOL_POOL.address, LIVE_SOL_POOL);
     expect(hourlyRes.candles).toHaveLength(4);
     expect(hourlyRes.timeframe).toBe("hour");
-    expect(urlsCalled.some((u) => u.includes("/ohlcv/hour?aggregate=4&limit=90"))).toBe(true);
+    expect(urlsCalled.some((u) => u.includes("/ohlcv/hour?aggregate=4&limit=91"))).toBe(true);
 
     // When both day & hour fail, NEVER fabricate synthetic sine-wave candles!
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("HTTP 503"));
-    const emptyRes = await fetchPoolOhlcv90d("DeadOrEmptyPool111111111111111111111111111");
+    clearCoinGeckoCachesForTest();
+    const emptyRes = await fetchPoolOhlcv90d(LIVE_SOL_POOL.address, LIVE_SOL_POOL);
     expect(emptyRes.candles).toEqual([]);
     expect(emptyRes.source).toBe("fallback");
   });
@@ -367,8 +398,14 @@ describe("Block 2.3 & 2.4 — SSOT Price Pill, Clean Labels, Tab State Isolation
     expect(unhydrated.symbol).toBe("WIF");
     expect(unhydrated.priceUsd).toBe(0.1172);
     expect(unhydrated.mint).toBe(WIF_MINT);
-    expect(unhydrated.pool?.baseSymbol).toBe("WIF");
-    expect(unhydrated.pool?.priceUsd).toBe(0.1172);
+    expect(unhydrated.pool).toBeNull();
+    expect(unhydrated.poolMatchedTarget).toBe(false);
+    const impostor = { ...LIVE_WIF_POOL, baseMint: SOL_MINT, priceUsd: 138.4 };
+    const differentVenue = { ...LIVE_WIF_POOL, address: LIVE_SOL_POOL.address };
+    const pinned = { ...wifSpec, swapTargetPoolAddress: LIVE_WIF_POOL.address };
+    expect(resolveSpecCoupledPool(pinned, impostor, [differentVenue]).pool).toBeNull();
+    expect(resolveSpecCoupledPool(pinned, differentVenue, [impostor, LIVE_WIF_POOL]).pool).toEqual(LIVE_WIF_POOL);
+    expect(resolveSpecCoupledPool({ ...wifSpec, evaluatedSpotMint: undefined }, impostor, [LIVE_WIF_POOL]).pool).toBeNull();
 
     // Case B: WIF pool present in store -> resolves to exact WIF pool
     const hydrated = resolveSpecCoupledPool(wifSpec, LIVE_SOL_POOL, [LIVE_SOL_POOL, LIVE_WIF_POOL]);
@@ -514,7 +551,7 @@ describe("Review Hardening — End-to-End Edge Cases (Empty History, 4h Scaling,
 
   it("scales 4-hour long-tail OHLCV candles accurately in cache, backtest fees, volatility, and Monte Carlo (no 6x fee inflation)", async () => {
     clearCoinGeckoCachesForTest();
-    const startSec = 1_760_000_000;
+    const startSec = (Math.floor(Date.now() / 14_400_000) - 90) * 14400;
     // 90 bars at 4h cadence = 15 days total (NOT 90 days!)
     const fourHourList: number[][] = [];
     for (let i = 0; i < 90; i += 1) {
@@ -525,25 +562,25 @@ describe("Review Hardening — End-to-End Edge Cases (Empty History, 4h Scaling,
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/ohlcv/day")) {
-        return new Response(JSON.stringify({ data: { attributes: { ohlcv_list: [] } } }), {
+        return new Response(JSON.stringify({ meta: historyMeta, data: { attributes: { ohlcv_list: [] } } }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.includes("/ohlcv/hour?aggregate=4&limit=90")) {
+      if (url.includes("/ohlcv/hour?aggregate=4&limit=91")) {
         return new Response(
-          JSON.stringify({ data: { attributes: { ohlcv_list: fourHourList } } }),
+          JSON.stringify({ meta: historyMeta, data: { attributes: { ohlcv_list: fourHourList } } }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
       return new Response("Not Found", { status: 404 });
     });
 
-    const poolAddr = "FourHourPool1111111111111111111111111111111";
-    const first = await fetchPoolOhlcv90d(poolAddr);
+    const poolAddr = LIVE_SOL_POOL.address;
+    const first = await fetchPoolOhlcv90d(poolAddr, LIVE_SOL_POOL);
     expect(first.timeframe).toBe("hour");
     // Second call (cache hit) MUST preserve timeframe="hour"
-    const second = await fetchPoolOhlcv90d(poolAddr);
+    const second = await fetchPoolOhlcv90d(poolAddr, LIVE_SOL_POOL);
     expect(second.timeframe).toBe("hour");
 
     // Evaluate backtest on flat-ish 90 x 4h candles (15 days): fees MUST be ~15 days, NOT 90 days!

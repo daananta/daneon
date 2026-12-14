@@ -1,3 +1,6 @@
+import Decimal from "decimal.js";
+import { positiveAtoms } from "./swap-intent";
+
 export const SLIPPAGE_PRESETS_BPS = [10, 50, 100, 300] as const;
 
 export const MIN_SLIPPAGE_BPS = 5; // 0.05%
@@ -93,20 +96,16 @@ export function parsePositiveDecimal(raw: string, maxVal = 10_000_000): number {
  */
 export function uiAmountToRawString(amountUi: number, decimals: number): string {
   if (!Number.isFinite(amountUi) || amountUi <= 0) return "0";
-  const safeDec = Math.min(18, Math.max(0, Math.round(decimals)));
-  // Render with extra guard precision so IEEE-754 representation artifacts (e.g. 0.29 -> 0.28999999999999998)
-  // round cleanly at the guard digit, then strictly TRUNCATE (floor) at `safeDec` so Max never exceeds balance.
-  const guardDec = Math.min(20, safeDec + 4);
-  const rawStr = amountUi.toFixed(guardDec);
-  if (/e/i.test(rawStr)) {
-    const scaled = Math.floor(amountUi * 10 ** safeDec);
-    return Number.isFinite(scaled) && scaled > 0 ? BigInt(scaled).toString() : "0";
-  }
-  const [intPartRaw, fracPartRaw = ""] = rawStr.split(".");
-  const intPart = intPartRaw.replace(/^0+(?=\d)/, "") || "0";
-  const fracPart = fracPartRaw.padEnd(safeDec, "0").slice(0, safeDec);
-  const combined = `${intPart}${fracPart}`.replace(/^0+/, "");
-  return combined.length > 0 ? combined : "0";
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) return "0";
+  return new Decimal(amountUi).times(10 ** decimals).floor().toFixed(0);
+}
+
+/** The Demo ledger uses numbers. Refuse any conversion that changes an atom. */
+export function exactAmountUi(raw: unknown, decimals: number): number | null {
+  if (!positiveAtoms(raw) || !Number.isInteger(decimals) || decimals < 0 || decimals > 18) return null;
+  if (BigInt(raw) > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  const amount = new Decimal(raw).div(10 ** decimals).toNumber();
+  return uiAmountToRawString(amount, decimals) === raw ? amount : null;
 }
 
 /**

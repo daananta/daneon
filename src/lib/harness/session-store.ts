@@ -15,8 +15,8 @@ export interface VerifiedPoolFact {
   quoteSymbol: string;
   priceUsd: number;
   reserveUsd: number;
-  volume24hUsd: number;
-  baseApr: number;
+  volume24hUsd: number | null;
+  baseApr: number | null;
   sigmaAnnualPct?: number;
   unifiedRiskScore?: number;
   tokenProgram?: string;
@@ -31,7 +31,12 @@ export interface VerifiedCalculationRecord {
   recordedAt: number;
 }
 
+export type Clarification =
+  | { kind: "size"; topic: "liquidity" | "exit"; symbol?: string }
+  | { kind: "capital"; amount: number; symbol: string };
+
 export interface HarnessSession {
+  pending?: Clarification & { chart: string; at: number };
   sessionId: string;
   createdAt: number;
   updatedAt: number;
@@ -200,7 +205,7 @@ export function recordSessionEvidence(
     quoteSymbol: pool.quoteSymbol,
     priceUsd: pool.priceUsd,
     reserveUsd: Math.round(pool.reserveUsd),
-    volume24hUsd: Math.round(pool.volume24hUsd),
+    volume24hUsd: pool.volume24hUsd == null ? null : Math.round(pool.volume24hUsd),
     baseApr: pool.estimatedBaseApr,
     sigmaAnnualPct: evidence.volatility?.sigmaAnnualPct ?? existing?.sigmaAnnualPct,
     unifiedRiskScore: evidence.risk?.unified.riskScore ?? existing?.unifiedRiskScore,
@@ -294,7 +299,7 @@ export function getSessionSummaryPrompt(session: HarnessSession): string {
         .filter(Boolean)
         .join(", ");
       lines.push(
-        `- ${f.symbol}/${f.quoteSymbol} (${f.poolAddress}): spot=$${f.priceUsd}, TVL=$${f.reserveUsd.toLocaleString("en-US")}, baseApr=${f.baseApr}%${extras ? `, ${extras}` : ""}`,
+        `- ${f.symbol}/${f.quoteSymbol} (${f.poolAddress}): spot=$${f.priceUsd}, TVL=$${f.reserveUsd.toLocaleString("en-US")}, baseApr=${f.baseApr == null ? "unavailable" : f.baseApr + "%"}${extras ? `, ${extras}` : ""}`,
       );
     }
   }

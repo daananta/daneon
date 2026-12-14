@@ -1,3 +1,4 @@
+import { PAXG_POOL as priceOfGold } from "./helpers/pbt-strategy-ir-arbs";
 import { describe, expect, it } from "vitest";
 import { buildGenUiMarketContext, evaluateGenUiApp } from "@/lib/genui-engine";
 import {
@@ -106,7 +107,7 @@ describe("Zero-Trust Visual & Interaction Audit Regression Tests", () => {
       ],
     }).ir!;
     const res = compileStrategyIR(ir, {
-      pools: [MOCK_SOL_POOL],
+      pools: [MOCK_SOL_POOL, priceOfGold],
       primaryPool: MOCK_SOL_POOL,
       risk: null,
       jupiter: null,
@@ -145,7 +146,8 @@ describe("Zero-Trust Visual & Interaction Audit Regression Tests", () => {
       jupiter: null,
       volatility: null,
     }).spec;
-    expect(verdictSpec.notes).toBeUndefined();
+    expect(verdictSpec.notes).toBe("1 USDC = $1 (giả định)");
+    expect(verdictSpec.notes).not.toMatch(/Jupiter|Phán quyết|Verdict/i);
     const localizedEn = localizeGenUiSpecForLocale(
       {
         ...verdictSpec,

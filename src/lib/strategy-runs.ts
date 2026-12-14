@@ -3,9 +3,11 @@ import {
   type ExecutionFlowConfig,
 } from "@/lib/execution-flow";
 import type { ExecutionProtocol } from "@/lib/protocol-simulate";
+import type { DemoPlan } from "@/lib/demo/run";
+import { loadDemoSnapshot } from "@/lib/paper-wallet";
+import type { DemoReceipt } from "@/lib/demo/receipt";
 
-export const STRATEGY_RUNS_STORAGE_KEY = "daneon_strategy_runs_v1";
-const MAX_STRATEGY_RUNS = 40;
+export { STRATEGY_RUNS_STORAGE_KEY } from "@/lib/demo/stored-runs";
 
 export type StrategyRunMode = "step-by-step" | "batch";
 export type StrategyRunStatus =
@@ -22,6 +24,9 @@ export type StrategyStepExecState =
   | "error";
 
 export interface StrategyStepExecutionRecord {
+  demoReceipt?: DemoReceipt;
+  warningVi?: string;
+  warningEn?: string;
   stepId: string;
   stepNumber: number;
   protocol: ExecutionProtocol;
@@ -52,7 +57,9 @@ export interface StrategyRunRecord {
   baseMint: string;
   poolAddress: string;
   executionMode: StrategyRunMode;
+  demoPlan?: DemoPlan;
   tradingMode: "demo" | "real";
+  walletAddress?: string;
   capitalUsd: number;
   entryPriceUsd: number;
   rangePct?: number;
@@ -68,72 +75,13 @@ export interface StrategyRunLiveStatus {
   completedSteps: number;
   totalSteps: number;
   progressPct: number;
-  livePriceUsd: number;
-  priceChangePct: number;
-  rangeState: "in_range" | "below_range" | "above_range" | "none";
-}
-
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function isValidStepRecord(v: unknown): v is StrategyStepExecutionRecord {
-  if (!isPlainRecord(v)) return false;
-  return (
-    typeof v.stepId === "string" &&
-    typeof v.stepNumber === "number" &&
-    typeof v.protocol === "string" &&
-    typeof v.titleVi === "string" &&
-    typeof v.titleEn === "string" &&
-    typeof v.amountUsd === "number" &&
-    Number.isFinite(v.amountUsd) &&
-    typeof v.state === "string"
-  );
-}
-
-function isValidRunRecord(v: unknown): v is StrategyRunRecord {
-  if (!isPlainRecord(v)) return false;
-  return (
-    typeof v.id === "string" &&
-    v.id.length > 0 &&
-    typeof v.titleVi === "string" &&
-    typeof v.titleEn === "string" &&
-    typeof v.baseSymbol === "string" &&
-    typeof v.baseMint === "string" &&
-    typeof v.capitalUsd === "number" &&
-    Number.isFinite(v.capitalUsd) &&
-    typeof v.entryPriceUsd === "number" &&
-    Number.isFinite(v.entryPriceUsd) &&
-    Array.isArray(v.steps) &&
-    v.steps.every(isValidStepRecord) &&
-    typeof v.createdAt === "string" &&
-    typeof v.updatedAt === "string"
-  );
+  livePriceUsd: number | null;
+  priceChangePct: number | null;
+  rangeState: "in_range" | "below_range" | "above_range" | "none" | "unknown";
 }
 
 export function loadStrategyRuns(): StrategyRunRecord[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(STRATEGY_RUNS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isValidRunRecord).slice(0, MAX_STRATEGY_RUNS);
-  } catch {
-    return [];
-  }
-}
-
-export function saveStrategyRuns(runs: StrategyRunRecord[]): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(
-      STRATEGY_RUNS_STORAGE_KEY,
-      JSON.stringify(runs.slice(0, MAX_STRATEGY_RUNS))
-    );
-  } catch {
-    // Ignore storage quota errors
-  }
+  return loadDemoSnapshot().strategyRuns;
 }
 
 export function createStrategyRunId(prefix = "run"): string {
@@ -154,6 +102,7 @@ export function buildInitialStrategyRun(params: {
   >;
   executionMode: StrategyRunMode;
   tradingMode: "demo" | "real";
+  walletAddress?: string;
   entryPriceUsd: number;
   nowIso?: string;
 }): StrategyRunRecord {
@@ -231,6 +180,7 @@ export function buildInitialStrategyRun(params: {
     poolAddress: config.poolAddress,
     executionMode,
     tradingMode,
+    ...(tradingMode === "real" && params.walletAddress ? { walletAddress: params.walletAddress } : {}),
     capitalUsd: Number(capitalUsd.toFixed(2)),
     entryPriceUsd,
     ...(rangePct !== undefined ? { rangePct } : {}),
@@ -269,24 +219,25 @@ export function computeStrategyRunLiveStatus(
     Number.isFinite(livePriceUsd) &&
     livePriceUsd > 0
       ? livePriceUsd
-      : run.entryPriceUsd;
+      : null;
 
   const priceChangePct =
-    run.entryPriceUsd > 0
+    effectiveLivePrice !== null && run.entryPriceUsd > 0
       ? Number(
           (((effectiveLivePrice - run.entryPriceUsd) / run.entryPriceUsd) * 100).toFixed(2)
         )
-      : 0;
+      : null;
 
   let rangeState: StrategyRunLiveStatus["rangeState"] = "none";
   if (
     typeof run.lowerPriceUsd === "number" &&
     typeof run.upperPriceUsd === "number" &&
     run.lowerPriceUsd > 0 &&
-    run.upperPriceUsd > run.lowerPriceUsd &&
-    effectiveLivePrice > 0
+    run.upperPriceUsd > run.lowerPriceUsd
   ) {
-    if (effectiveLivePrice < run.lowerPriceUsd) {
+    if (effectiveLivePrice === null) {
+      rangeState = "unknown";
+    } else if (effectiveLivePrice < run.lowerPriceUsd) {
       rangeState = "below_range";
     } else if (effectiveLivePrice > run.upperPriceUsd) {
       rangeState = "above_range";
@@ -318,6 +269,9 @@ export interface StrategyStepSyncDescriptor {
 }
 
 export interface StrategyStepUpdatePatch {
+  demoReceipt?: DemoReceipt;
+  warningVi?: string;
+  warningEn?: string;
   state: StrategyStepExecState;
   amountUsd?: number;
   slot?: number | null;
@@ -340,6 +294,8 @@ export function findLatestStrategyRunForNode(
     nodeId?: string;
     specId?: string;
     stepIds?: ReadonlyArray<string>;
+    tradingMode?: "demo" | "real";
+    walletAddress?: string;
   }
 ): StrategyRunRecord | null {
   const { nodeId, specId, stepIds } = params;
@@ -349,6 +305,8 @@ export function findLatestStrategyRunForNode(
   const candidates = runs.filter(
     (r) =>
       r.sourceGenUiNodeId === nodeId &&
+      (!params.tradingMode || r.tradingMode === params.tradingMode) &&
+      (params.tradingMode !== "real" || (!!params.walletAddress && params.walletAddress === r.walletAddress)) &&
       r.status !== "closed" &&
       r.steps.length > 0 &&
       (!cleanSpecId || r.specId === cleanSpecId)
@@ -409,11 +367,13 @@ export function applyStepUpdateToStrategyRun(
 ): StrategyRunRecord {
   const nowIso = options?.nowIso ?? new Date().toISOString();
   const existingById = new Map(run.steps.map((s) => [s.stepId, s]));
+  if (existingById.get(stepId)?.demoReceipt) return run;
 
   const baseSteps: StrategyStepExecutionRecord[] =
     options?.syncSteps && options.syncSteps.length > 0
       ? options.syncSteps.map((desc) => {
           const prev = existingById.get(desc.stepId);
+          if (prev?.demoReceipt) return prev;
           if (prev) {
             return {
               ...prev,
@@ -447,9 +407,12 @@ export function applyStepUpdateToStrategyRun(
     return {
       ...s,
       ...(typeof patch.amountUsd === "number"
-        ? { amountUsd: Number(patch.amountUsd.toFixed(2)) }
+        ? { amountUsd: Number(patch.amountUsd.toFixed(patch.demoReceipt ? 6 : 2)) }
         : {}),
       state: patch.state,
+      ...(patch.demoReceipt ? { demoReceipt: patch.demoReceipt } : {}),
+      ...(patch.warningVi ? { warningVi: patch.warningVi } : {}),
+      ...(patch.warningEn ? { warningEn: patch.warningEn } : {}),
       ...(patch.slot !== undefined ? { slot: patch.slot } : {}),
       ...(patch.unitsConsumed !== undefined
         ? { unitsConsumed: patch.unitsConsumed }
@@ -486,6 +449,7 @@ export function resetStrategyRunSteps(
   return {
     ...run,
     status: "in_progress",
+    demoPlan: undefined,
     steps: run.steps.map((s) => ({
       stepId: s.stepId,
       stepNumber: s.stepNumber,

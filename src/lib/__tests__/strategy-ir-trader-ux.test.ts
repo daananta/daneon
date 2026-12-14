@@ -127,8 +127,8 @@ describe("Trader UX & Advisory Semantics — Taxonomy, AST Summary, Compositiona
             { id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC", lowerPct: 15, upperPct: 15, funding: { source: "wallet", weightPct: 100 } },
           ],
         },
-        expectVi: ["không đòn bẩy 0x", "LP SOL/USDC (±15%)"],
-        expectEn: ["unleveraged 0x", "LP SOL/USDC (±15%)"],
+        expectVi: ["không đòn bẩy", "LP SOL/USDC (±15%)"],
+        expectEn: ["unleveraged", "LP SOL/USDC (±15%)"],
       },
       {
         name: "multi-branch defensive 15 SOL portfolio (0x)",
@@ -166,8 +166,8 @@ describe("Trader UX & Advisory Semantics — Taxonomy, AST Summary, Compositiona
             { id: "repay_crash", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: -25, direction: "drop", action: "repay", sourceLegId: "res_usdc", targetLegId: "borrow_k" },
           ],
         },
-        expectVi: ["đòn bẩy LTV 40%", "tự động trả nợ tại -25%"],
-        expectEn: ["40% LTV leverage", "auto-repay at -25%"],
+        expectVi: ["đòn bẩy LTV 40%", "mô phỏng trả nợ tại -25%"],
+        expectEn: ["40% LTV leverage", "modeled repayment at -25%"],
       },
       {
         name: "recursive Loop ×3 (loses more than Spot on crash)",
@@ -300,8 +300,8 @@ describe("Trader UX & Advisory Semantics — Taxonomy, AST Summary, Compositiona
       if (loc === "en") expect(lossCompiled.replySummary).not.toMatch(VI_DIACRITIC_RE);
     }
 
-    // Edge case: primary.pool === null uses primary.priceUsd cleanly without NaN
-    const nullPoolCompiled = compileStrategyIR(
+    // Missing evidence must not produce an audited $30,000 portfolio.
+    expect(() => compileStrategyIR(
       validateStrategyIR({
         mode: "strategy",
         locale: "en",
@@ -312,9 +312,7 @@ describe("Trader UX & Advisory Semantics — Taxonomy, AST Summary, Compositiona
       }).ir!,
       makeEvidence({ primaryPool: null, pools: [], poolsByMint: {} }),
       { targetLocale: "en" },
-    );
-    expect(nullPoolCompiled.replySummary).toContain("$30,000");
-    expect(nullPoolCompiled.replySummary).not.toContain("NaN");
+    )).toThrow("Missing verified pool or price for PAXG");
   });
 
   it("buildDefaultTitle distinguishes single-branch vs multi-branch portfolios cleanly in EN and VI", () => {
@@ -584,7 +582,7 @@ describe("Trader UX & Advisory Semantics — Taxonomy, AST Summary, Compositiona
     expect(lossEn.replySummary).toContain("180d");
     expect(lossEn.replySummary).not.toContain("365d");
 
-    // 2. Clamped borrow LTV (78% with 80% liqThresh -> clamped to 75%) + clamped small token principal (0.01 -> 0.1)
+    // 2. Clamped borrow LTV (78% with 80% liqThresh -> clamped to 75%) + exact small token principal (0.01 SOL)
     const clampedBorIr = parse({
       mode: "strategy", locale: "en", capital: { amount: 0.01, denomination: "token", symbol: "SOL" },
       horizonDays: 30, leverageAllowed: true,
@@ -596,7 +594,7 @@ describe("Trader UX & Advisory Semantics — Taxonomy, AST Summary, Compositiona
     const clampedBorCompiled = compileStrategyIR(clampedBorIr, makeEvidence(), { targetLocale: "en" });
     expect(clampedBorCompiled.replySummary).toContain("75% LTV");
     expect(clampedBorCompiled.replySummary).not.toContain("78% LTV");
-    expect(clampedBorCompiled.replySummary).toContain("0.1 SOL");
+    expect(clampedBorCompiled.replySummary).toContain("0.01 SOL");
 
     // 3. Multi-downstream borrow fan-out (borrow -> 50% LP + 50% PAXG) lists BOTH downstream branches
     const fanoutIr = parse({
@@ -638,8 +636,8 @@ describe("Trader UX & Advisory Semantics — Taxonomy, AST Summary, Compositiona
         { id: "tp1", kind: "conditional-trigger", watchAsset: "SOL", triggerPct: 25, direction: "rise", action: "repay", sourceLegId: "res1", targetLegId: "b1" },
       ],
     });
-    expect(compileStrategyIR(riseTrigIr, makeEvidence(), { targetLocale: "en" }).replySummary).toContain("auto-repay at +25%");
-    expect(compileStrategyIR(riseTrigIr, makeEvidence(), { targetLocale: "vi" }).replySummary).toContain("tự động trả nợ tại +25%");
+    expect(compileStrategyIR(riseTrigIr, makeEvidence(), { targetLocale: "en" }).replySummary).toContain("modeled repayment at +25%");
+    expect(compileStrategyIR(riseTrigIr, makeEvidence(), { targetLocale: "vi" }).replySummary).toContain("mô phỏng trả nợ tại +25%");
 
     // 5. Duplicate-protocol & same-DEX multi-range branch disambiguation in buildDefaultTitle
     const dualSupply = parse({

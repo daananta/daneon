@@ -147,7 +147,7 @@ export function extractRequiredAssets(ir: StrategyIR): RequiredAssetsSummary {
     const norm = normalizeAssetSymbol(raw);
     const upper = norm.toUpperCase();
     if (isStableAsset(upper)) return;
-    const lookup = LST_TO_UNDERLYING_MAP[upper] ?? norm;
+    const lookup = canonicalOnChainAsset(norm);
     const key = lookup.toUpperCase();
     if (!seen.has(key)) {
       seen.add(key);
@@ -155,6 +155,9 @@ export function extractRequiredAssets(ir: StrategyIR): RequiredAssetsSummary {
     }
   };
 
+  // A token audit inspects the requested identity even for a stablecoin ticker.
+  const auditAsset = ir.mode === "token-audit" ? ir.legs.find((leg) => leg.kind === "spot")?.asset : undefined;
+  if (auditAsset && isStableAsset(auditAsset)) orderedVolatile.push(auditAsset);
   if (ir.mode === "compare" && ir.compareSymbols) {
     for (const s of ir.compareSymbols) addSymbol(s);
   }
@@ -267,7 +270,9 @@ export function normalizeLegFields(leg: StrategyLeg): StrategyLeg {
     case "clmm-lp": {
       const rawBase = normalizeAssetSymbol(leg.baseAsset);
       const rawQuote = normalizeAssetSymbol(leg.quoteAsset);
-      const flipped = isStableAsset(rawBase) && !isStableAsset(rawQuote);
+      // Model replays are directional. Flipping a saved pool on translation
+      // would also require inverting all of its historical price bars.
+      const flipped = leg.dex !== "model" && isStableAsset(rawBase) && !isStableAsset(rawQuote);
       return {
         ...leg,
         id,

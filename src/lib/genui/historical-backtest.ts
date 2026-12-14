@@ -1,12 +1,7 @@
 import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
+import { DAY_SECONDS, normalizeReplaySeries, replayCaptureIssue, type HistoricalCandlePoint, type ReplayMarket } from "./replay-series";
 
-export interface HistoricalCandlePoint {
-  t: number; // unix timestamp seconds
-  d: string; // short date label (e.g. "Sep 10")
-  c: number; // daily close price USD
-  h?: number;
-  l?: number;
-}
+export type { HistoricalCandlePoint } from "./replay-series";
 
 export interface HistoricalGoldPoint {
   t: number;
@@ -26,6 +21,8 @@ export interface HistoricalBacktestWidgetInput {
   symbol: string;
   source?: string;
   capitalVar?: string;
+  /** Token quantity, valued using this side's USD mark at the first close. */
+  capitalSide?: "base" | "quote";
   rangeVar?: string;
   defaultRangePct?: number;
   lowerRangeVar?: string;
@@ -37,11 +34,13 @@ export interface HistoricalBacktestWidgetInput {
   goldShareOfHedge?: number;
   rebalanceDirection?: "derisk-to-defense" | "deploy-from-stable" | "deploy-from-gold";
   riskyBeforeUsd?: number;
+  sellableUsd?: number;
   goldBeforeUsd?: number;
   stableBeforeUsd?: number;
   strategyLabel?: string;
   benchmarkLabel?: string;
   isSyntheticFallback?: boolean;
+  market?: ReplayMarket;
   candles: HistoricalCandlePoint[];
   goldCandles?: HistoricalGoldPoint[];
 }
@@ -56,13 +55,28 @@ export interface HistoricalBacktestPoint {
   inRange: boolean;
 }
 
+interface LpInventory {
+  base: number;
+  quote: number;
+}
+
 export interface EvaluatedHistoricalBacktestWidget {
   type: "historical-backtest";
   title: string;
   strategy: HistoricalBacktestStrategy;
   symbol: string;
   source: string;
+  market?: ReplayMarket;
+  /** Legacy rounded bucket coverage. Returns span elapsedSeconds. */
   daysCount: number;
+  elapsedSeconds: number;
+  inRangeBars: number;
+  effectiveFeeAprPct: number;
+  inventory?: {
+    initial: LpInventory;
+    final: LpInventory;
+    atClose: "below" | "above" | "inside";
+  };
   strategyLabel: string;
   benchmarkLabel: string;
   isSyntheticFallback?: boolean;
@@ -163,39 +177,15 @@ function buildGoldMultiplierLookup(
   };
 }
 
-/**
- * Computes intraday fraction of a daily candle inside [pa, pb] using high/low wicks when available,
- * preventing daily-close-only distortion on volatile days that wick out of range.
- */
-function computeDailyInRangeFraction(
-  bar: HistoricalCandlePoint,
-  pa: number,
-  pb: number,
-): { inRange: boolean; feeFraction: number } {
-  const p = bar.c;
-  const hasHL =
-    typeof bar.h === "number" &&
-    typeof bar.l === "number" &&
-    Number.isFinite(bar.h) &&
-    Number.isFinite(bar.l) &&
-    bar.l > 0 &&
-    bar.h >= bar.l;
-  if (!hasHL) {
-    const inside = p > pa && p < pb;
-    return { inRange: inside, feeFraction: inside ? 1 : 0 };
+/** High-low overlap approximates fee participation, not duration.
+ * Count only observed closes for the separate range statistic. */
+function rangeObservation(bar: HistoricalCandlePoint, pa: number, pb: number) {
+  const inRange = bar.c > pa && bar.c < pb;
+  if (bar.h === undefined || bar.l === undefined || bar.h === bar.l) {
+    return { inRange, feeFraction: inRange ? 1 : 0 };
   }
-  const low = bar.l!;
-  const high = bar.h!;
-  if (low >= pa && high <= pb) {
-    return { inRange: true, feeFraction: 1 };
-  }
-  if (high <= pa || low >= pb) {
-    return { inRange: false, feeFraction: 0 };
-  }
-  const span = Math.max(high - low, 1e-12);
-  const overlap = Math.max(0, Math.min(high, pb) - Math.max(low, pa));
-  const frac = clamp(overlap / span, 0, 1);
-  return { inRange: frac >= 0.5 && p > pa && p < pb, feeFraction: frac };
+  const overlap = Math.max(0, Math.min(bar.h, pb) - Math.max(bar.l, pa));
+  return { inRange, feeFraction: clamp(overlap / (bar.h - bar.l), 0, 1) };
 }
 
 function computeV3LpPositionValue(
@@ -206,70 +196,50 @@ function computeV3LpPositionValue(
   sqrtPb: number,
   L: number,
 ): number {
-  const safeP = Math.max(p, 1e-12);
-  if (safeP <= pa) {
-    return L * (1 / sqrtPa - 1 / sqrtPb) * safeP;
+  if (p <= pa) {
+    return L * (1 / sqrtPa - 1 / sqrtPb) * p;
   }
-  if (safeP >= pb) {
+  if (p >= pb) {
     return L * (sqrtPb - sqrtPa);
   }
-  return L * (2 * Math.sqrt(safeP) - sqrtPa - safeP / sqrtPb);
+  return L * (2 * Math.sqrt(p) - sqrtPa - p / sqrtPb);
 }
 
-function estimateCandleDurationDays(
-  candles: ReadonlyArray<HistoricalCandlePoint>,
-): number {
-  if (candles.length < 2) return 1;
-  const deltas: number[] = [];
-  for (let i = 1; i < candles.length; i += 1) {
-    const tPrev = candles[i - 1].t > 1e12 ? candles[i - 1].t / 1000 : candles[i - 1].t;
-    const tCurr = candles[i].t > 1e12 ? candles[i].t / 1000 : candles[i].t;
-    const dt = tCurr - tPrev;
-    if (Number.isFinite(dt) && dt > 0) deltas.push(dt);
-  }
-  if (deltas.length === 0) return 1;
-  deltas.sort((a, b) => a - b);
-  const medianSec = deltas[Math.floor(deltas.length / 2)];
-  // Guard against synthetic/degenerate timestamps (<60s or >7d); daily bars (~86400s) return exact 1
-  if (medianSec < 60 || medianSec > 7 * 86_400) return 1;
-  if (Math.abs(medianSec - 86_400) <= 3_600) return 1;
-  return medianSec / 86_400;
-}
-
-/**
- * Deterministic 90-day historical strategy backtester running instantaneously in the browser
- * on real CoinGecko Pro daily (or sub-daily 4h) OHLCV closes (0 extra LLM calls on slider drag).
- */
+/** Deterministic, close-to-close pricing. Slider edits require no network access. */
 export function evaluateHistoricalBacktest(
   widget: HistoricalBacktestWidgetInput,
   scope: Record<string, number>,
 ): EvaluatedHistoricalBacktestWidget {
-  const cleanCandles = widget.candles
-    .filter((c) => Number.isFinite(c.c) && c.c > 0)
-    .slice()
-    .sort((a, b) => a.t - b.t);
+  const { bars: cleanCandles, intervalSeconds, error } = normalizeReplaySeries(widget.candles, widget.market);
   const barCount = cleanCandles.length;
-  const barDays = estimateCandleDurationDays(cleanCandles);
-  const daysCount =
-    barCount < 2
-      ? barCount
-      : Math.abs(barDays - 1) < 1e-6
-        ? barCount
-        : Math.max(1, Math.round(barCount * barDays));
-  const fallbackSource = widget.source || "CoinGecko Pro 90d OHLCV";
+  const barDays = intervalSeconds / DAY_SECONDS;
+  const daysCount = Math.max(1, Math.round(barCount * barDays));
+  const { market } = widget;
+  let captureIssue: string | undefined;
+  if (market && widget.strategy !== "clmm-lp") {
+    captureIssue = "invalid-replay";
+  } else if (market && cleanCandles.length && (market.provider || market.paths || market.through ||
+      cleanCandles.some(c => c.baseUsd !== undefined || c.directQuoteUsd !== undefined))) {
+    captureIssue = replayCaptureIssue(market, widget.source, widget.isSyntheticFallback);
+  }
+  const fallbackSource = captureIssue ?? error ?? (widget.source || "OHLCV");
   const isSyntheticFallback =
     widget.isSyntheticFallback === true ||
     /fallback|synthetic|dự phòng/i.test(fallbackSource);
 
-  if (barCount < 2) {
+  const unavailable = (source: string): EvaluatedHistoricalBacktestWidget => {
     return {
       type: "historical-backtest",
       title: widget.title,
       strategy: widget.strategy,
       symbol: widget.symbol,
-      source: fallbackSource,
+      source,
       ...(isSyntheticFallback ? { isSyntheticFallback: true } : {}),
-      daysCount,
+      daysCount: 0,
+      market: widget.market,
+      elapsedSeconds: 0,
+      inRangeBars: 0,
+      effectiveFeeAprPct: 0,
       strategyLabel: widget.strategyLabel || "Chiến lược",
       benchmarkLabel: widget.benchmarkLabel || "HODL Spot",
       inRangePct: 0,
@@ -288,7 +258,8 @@ export function evaluateHistoricalBacktest(
       upperBoundPrice: null,
       points: [],
     };
-  }
+  };
+  if (barCount < 2 || isSyntheticFallback || captureIssue) return unavailable(fallbackSource);
 
   const readVar = (varName: string | undefined, fallback: number): number => {
     if (!varName) return fallback;
@@ -308,20 +279,27 @@ export function evaluateHistoricalBacktest(
         )
       : null;
 
-  const capital = Math.max(
-    1,
-    widget.capitalVar
+  const first = cleanCandles[0];
+  let capital: number;
+  if (widget.market) {
+    const amount = scope[widget.capitalVar ?? "capitalUsd"];
+    if (widget.capitalSide) {
+      if (!first.quoteUsd || widget.capitalVar !== "capitalQty") return unavailable("invalid-capital");
+      capital = amount * first.quoteUsd * (widget.capitalSide === "base" ? first.c : 1);
+    } else {
+      if (widget.capitalVar === "capitalQty") return unavailable("invalid-capital");
+      capital = amount;
+    }
+  } else {
+    if (widget.capitalSide) return unavailable("missing-quote");
+    capital = widget.capitalVar
       ? readVar(widget.capitalVar, walletBaseTotal ?? 5_000)
-      : walletBaseTotal !== null
-        ? walletBaseTotal
-        : finiteOr(
-            scope.capitalUsd ??
-              scope.portfolioUsd ??
-              scope.totalBudgetUsd ??
-              scope.entryUsd,
-            5_000,
-          ),
-  );
+      : walletBaseTotal ?? finiteOr(
+          scope.capitalUsd ?? scope.portfolioUsd ?? scope.totalBudgetUsd ?? scope.entryUsd,
+          5_000,
+        );
+  }
+  if (!Number.isFinite(capital) || capital <= 0) return unavailable("invalid-capital");
 
   const defaultBand =
     typeof widget.defaultRangePct === "number" && Number.isFinite(widget.defaultRangePct)
@@ -329,21 +307,21 @@ export function evaluateHistoricalBacktest(
       : finiteOr(scope.rangePct, 15);
   const symRange = clamp(
     Math.abs(readVar(widget.rangeVar, defaultBand)),
-    5,
-    80,
+    2,
+    85,
   );
   const lowerPct = widget.lowerRangeVar
-    ? clamp(Math.abs(readVar(widget.lowerRangeVar, symRange)), 5, 75)
+    ? clamp(Math.abs(readVar(widget.lowerRangeVar, symRange)), 2, 85)
     : symRange;
   const upperPct = widget.upperRangeVar
-    ? clamp(Math.abs(readVar(widget.upperRangeVar, symRange)), 5, 120)
+    ? clamp(Math.abs(readVar(widget.upperRangeVar, symRange)), 2, 500)
     : symRange;
 
   const rawBaseApr = Math.max(
-    5,
+    0,
     readVar(
       widget.baseAprVar,
-      finiteOr(scope.baseAprPct ?? scope.baseApr, 45),
+      finiteOr(scope.baseAprPct ?? (widget.market ? 0 : scope.baseApr), 0),
     ),
   );
 
@@ -355,9 +333,9 @@ export function evaluateHistoricalBacktest(
   const sqrtPb = Math.sqrt(pb);
 
   const { effectiveAprPct } = computeClmmSmoothEffectiveApr({
-    spotPrice: p0,
-    lowerPrice: pa,
-    upperPrice: pb,
+    spotPrice: 1,
+    lowerPrice: pa / p0,
+    upperPrice: pb / p0,
     baseAprPct: rawBaseApr,
   });
 
@@ -366,7 +344,29 @@ export function evaluateHistoricalBacktest(
   let maxDrawdownPct = 0;
   let peakBench = 0;
   let benchMaxDrawdownPct = 0;
-  let inRangeDays = 0;
+  let inRangeBars = 0;
+  let overlapSum = 0;
+  let finalStrategyUsd = 0;
+  let finalBenchmarkUsd = 0;
+
+  // All strategies settle through the same ledger. Round chart points for
+  // display only, never reuse rounded dollar amounts to calculate ROI or alpha.
+  function record(bar: HistoricalCandlePoint, strategyUsd: number, benchmarkUsd: number, inRange: boolean) {
+    const price = bar.c * (bar.quoteUsd ?? 1);
+    if (![price, strategyUsd, benchmarkUsd].every(v => Number.isFinite(v) && v >= 0)) return;
+    if (inRange) inRangeBars += 1;
+    finalStrategyUsd = strategyUsd;
+    finalBenchmarkUsd = benchmarkUsd;
+    peakStrategy = Math.max(peakStrategy, strategyUsd);
+    peakBench = Math.max(peakBench, benchmarkUsd);
+    if (peakStrategy > 0) maxDrawdownPct = Math.min(maxDrawdownPct, (strategyUsd / peakStrategy - 1) * 100);
+    if (peakBench > 0) benchMaxDrawdownPct = Math.min(benchMaxDrawdownPct, (benchmarkUsd / peakBench - 1) * 100);
+    points.push({
+      t: bar.t, d: bar.d, price: rPrice(price),
+      strategyUsd: r2(strategyUsd), benchmarkUsd: r2(benchmarkUsd),
+      diffUsd: r2(strategyUsd - benchmarkUsd), inRange,
+    });
+  }
 
   const goldMultiplierAt = buildGoldMultiplierLookup(
     widget.goldCandles,
@@ -375,53 +375,46 @@ export function evaluateHistoricalBacktest(
 
   let hasActiveLpBounds = widget.strategy === "clmm-lp";
   let totalAccruedFees = 0;
+  let inventory: EvaluatedHistoricalBacktestWidget["inventory"];
 
   if (widget.strategy === "clmm-lp") {
-    const unitBase0 = 1 / sqrtP0 - 1 / sqrtPb;
-    const unitQuote0 = sqrtP0 - sqrtPa;
-    const unitVal0 = unitQuote0 + p0 * unitBase0;
-    const L = capital / Math.max(unitVal0, 1e-12);
-    // Exact initial V3 LP inventory (x0 base + y0 quote) so benchmark is true initial-inventory HODL (not 100% Spot!)
-    const x0 = L * unitBase0;
-    const y0 = L * unitQuote0;
+    // Normalize the pair price to 1 at entry. USD weights of the original
+    // inventories follow directly from x0 and y0 of a concentrated position.
+    const q0 = cleanCandles[0].quoteUsd ?? 1;
+    const sqrtLower = Math.sqrt(pa / p0);
+    const sqrtUpper = Math.sqrt(pb / p0);
+    const liquidityUsd = capital / ((1 - 1 / sqrtUpper) + (1 - sqrtLower));
+    const quantities = (ratio: number): LpInventory => {
+      const root = clamp(Math.sqrt(ratio), sqrtLower, sqrtUpper);
+      return {
+        base: liquidityUsd * (1 / root - 1 / sqrtUpper) / (p0 * q0),
+        quote: liquidityUsd * (root - sqrtLower) / q0,
+      };
+    };
+    const initial = quantities(1);
     const dailyFeeUsd = (capital * (effectiveAprPct / 100)) / 365;
-    const perBarFeeUsd = dailyFeeUsd * barDays;
-    let cumFees = 0;
 
     for (let i = 0; i < barCount; i += 1) {
       const bar = cleanCandles[i];
-      const p = bar.c;
-      const { inRange, feeFraction } = computeDailyInRangeFraction(bar, pa, pb);
-      if (inRange) inRangeDays += 1;
-      if (i > 0 && feeFraction > 0) {
-        cumFees += perBarFeeUsd * feeFraction;
+      const ratio = bar.c / p0;
+      const quoteUsd = bar.quoteUsd ?? 1;
+      const position = quantities(ratio);
+      const { inRange, feeFraction } = rangeObservation(bar, pa, pb);
+      // Entry at the first close earns nothing from the preceding interval.
+      if (i > 0) {
+        overlapSum += feeFraction;
+        if (barDays <= 1) totalAccruedFees += dailyFeeUsd * barDays * feeFraction;
       }
-      const lpPos = computeV3LpPositionValue(p, pa, pb, sqrtPa, sqrtPb, L);
-      const strategyUsd = lpPos + cumFees;
-      const benchmarkUsd = x0 * p + y0;
-
-      if (strategyUsd > peakStrategy) peakStrategy = strategyUsd;
-      if (peakStrategy > 0) {
-        const dd = ((strategyUsd - peakStrategy) / peakStrategy) * 100;
-        if (dd < maxDrawdownPct) maxDrawdownPct = dd;
+      const strategyUsd = (position.base * bar.c + position.quote) * quoteUsd + totalAccruedFees;
+      const benchmarkUsd = (initial.base * bar.c + initial.quote) * quoteUsd;
+      if (i === barCount - 1 && widget.market) {
+        inventory = {
+          initial, final: position,
+          atClose: bar.c <= pa ? "below" : bar.c >= pb ? "above" : "inside",
+        };
       }
-      if (benchmarkUsd > peakBench) peakBench = benchmarkUsd;
-      if (peakBench > 0) {
-        const bdd = ((benchmarkUsd - peakBench) / peakBench) * 100;
-        if (bdd < benchMaxDrawdownPct) benchMaxDrawdownPct = bdd;
-      }
-
-      points.push({
-        t: bar.t,
-        d: bar.d,
-        price: rPrice(p),
-        strategyUsd: r2(strategyUsd),
-        benchmarkUsd: r2(benchmarkUsd),
-        diffUsd: r2(strategyUsd - benchmarkUsd),
-        inRange,
-      });
+      record(bar, strategyUsd, benchmarkUsd, inRange);
     }
-    totalAccruedFees = cumFees;
   } else if (widget.strategy === "spot-lp-hedge") {
     const lpWeightPct = clamp(
       readVar(widget.lpWeightVar, finiteOr(scope.balLpWeightPct ?? scope.lpAllocPct, 0)),
@@ -449,7 +442,7 @@ export function evaluateHistoricalBacktest(
     const usdcCapital = hedgeCapital * (1 - goldShare);
 
     const unitVal0 = sqrtP0 - sqrtPa + p0 * (1 / sqrtP0 - 1 / sqrtPb);
-    const L = lpCapital > 0 ? lpCapital / Math.max(unitVal0, 1e-12) : 0;
+    const L = lpCapital > 0 ? lpCapital / unitVal0 : 0;
     const dailyFeeUsd = (lpCapital * (effectiveAprPct / 100)) / 365;
     const perBarFeeUsd = dailyFeeUsd * barDays;
     let cumFees = 0;
@@ -457,10 +450,10 @@ export function evaluateHistoricalBacktest(
     for (let i = 0; i < barCount; i += 1) {
       const bar = cleanCandles[i];
       const p = bar.c;
-      const { inRange, feeFraction } = computeDailyInRangeFraction(bar, pa, pb);
-      if (inRange) inRangeDays += 1;
-      if (i > 0 && feeFraction > 0 && lpCapital > 0) {
-        cumFees += perBarFeeUsd * feeFraction;
+      const { inRange, feeFraction } = rangeObservation(bar, pa, pb);
+      if (i > 0 && lpCapital > 0) {
+        overlapSum += feeFraction;
+        if (barDays <= 1) cumFees += perBarFeeUsd * feeFraction;
       }
 
       const lpVal =
@@ -469,31 +462,12 @@ export function evaluateHistoricalBacktest(
           : 0;
       const spotVal = spotCapital * (p / p0);
       const goldVal = goldCapital * goldMultiplierAt(bar.t);
-      const usdcVal = usdcCapital * (1 + (0.045 * i * barDays) / 365);
+      const usdcVal = usdcCapital;
 
       const strategyUsd = lpVal + spotVal + goldVal + usdcVal;
       const benchmarkUsd = capital * (p / p0);
 
-      if (strategyUsd > peakStrategy) peakStrategy = strategyUsd;
-      if (peakStrategy > 0) {
-        const dd = ((strategyUsd - peakStrategy) / peakStrategy) * 100;
-        if (dd < maxDrawdownPct) maxDrawdownPct = dd;
-      }
-      if (benchmarkUsd > peakBench) peakBench = benchmarkUsd;
-      if (peakBench > 0) {
-        const bdd = ((benchmarkUsd - peakBench) / peakBench) * 100;
-        if (bdd < benchMaxDrawdownPct) benchMaxDrawdownPct = bdd;
-      }
-
-      points.push({
-        t: bar.t,
-        d: bar.d,
-        price: rPrice(p),
-        strategyUsd: r2(strategyUsd),
-        benchmarkUsd: r2(benchmarkUsd),
-        diffUsd: r2(strategyUsd - benchmarkUsd),
-        inRange,
-      });
+      record(bar, strategyUsd, benchmarkUsd, inRange);
     }
     totalAccruedFees = cumFees;
   } else if (widget.strategy === "wallet-rebalance") {
@@ -541,7 +515,7 @@ export function evaluateHistoricalBacktest(
       rAfter = r0 + shiftUsd * (1 - goldShare);
       sAfter = s0 + shiftUsd * goldShare;
     } else {
-      const shiftUsd = r0 * (shiftPct / 100);
+      const shiftUsd = clamp(widget.sellableUsd ?? r0, 0, r0) * (shiftPct / 100);
       rAfter = r0 - shiftUsd;
       gAfter = g0 + shiftUsd * goldShare;
       sAfter = s0 + shiftUsd * (1 - goldShare);
@@ -552,35 +526,11 @@ export function evaluateHistoricalBacktest(
       const p = bar.c;
       const ratio = p / p0;
       const goldMult = goldMultiplierAt(bar.t);
-      const usdcYield = 1 + (0.045 * i * barDays) / 365;
 
-      const beforeUsd = r0 * ratio + g0 * goldMult + s0 * usdcYield;
-      const afterUsd = rAfter * ratio + gAfter * goldMult + sAfter * usdcYield;
+      const beforeUsd = r0 * ratio + g0 * goldMult + s0;
+      const afterUsd = rAfter * ratio + gAfter * goldMult + sAfter;
 
-      // For wallet rebalance, "inRangeDays" tracks days where rebalanced equity >= original or drawdown protected
-      const protectedDay = afterUsd >= beforeUsd - 1e-6;
-      if (protectedDay) inRangeDays += 1;
-
-      if (afterUsd > peakStrategy) peakStrategy = afterUsd;
-      if (peakStrategy > 0) {
-        const dd = ((afterUsd - peakStrategy) / peakStrategy) * 100;
-        if (dd < maxDrawdownPct) maxDrawdownPct = dd;
-      }
-      if (beforeUsd > peakBench) peakBench = beforeUsd;
-      if (peakBench > 0) {
-        const bdd = ((beforeUsd - peakBench) / peakBench) * 100;
-        if (bdd < benchMaxDrawdownPct) benchMaxDrawdownPct = bdd;
-      }
-
-      points.push({
-        t: bar.t,
-        d: bar.d,
-        price: rPrice(p),
-        strategyUsd: r2(afterUsd),
-        benchmarkUsd: r2(beforeUsd),
-        diffUsd: r2(afterUsd - beforeUsd),
-        inRange: protectedDay,
-      });
+      record(bar, afterUsd, beforeUsd, afterUsd >= beforeUsd - 1e-6);
     }
   } else {
     // "dca": equal-tranche accumulation over real OHLCV closes vs Day-0 lump-sum Spot
@@ -597,71 +547,34 @@ export function evaluateHistoricalBacktest(
 
       const strategyUsd = totalTokens * p + remainingCash;
       const benchmarkUsd = capital * (p / p0);
-      const outperforming = strategyUsd >= benchmarkUsd - 1e-6;
-      if (outperforming) inRangeDays += 1;
-
-      if (strategyUsd > peakStrategy) peakStrategy = strategyUsd;
-      if (peakStrategy > 0) {
-        const dd = ((strategyUsd - peakStrategy) / peakStrategy) * 100;
-        if (dd < maxDrawdownPct) maxDrawdownPct = dd;
-      }
-      if (benchmarkUsd > peakBench) peakBench = benchmarkUsd;
-      if (peakBench > 0) {
-        const bdd = ((benchmarkUsd - peakBench) / peakBench) * 100;
-        if (bdd < benchMaxDrawdownPct) benchMaxDrawdownPct = bdd;
-      }
-
-      points.push({
-        t: bar.t,
-        d: bar.d,
-        price: rPrice(p),
-        strategyUsd: r2(strategyUsd),
-        benchmarkUsd: r2(benchmarkUsd),
-        diffUsd: r2(strategyUsd - benchmarkUsd),
-        inRange: outperforming,
-      });
+      record(bar, strategyUsd, benchmarkUsd, strategyUsd >= benchmarkUsd - 1e-6);
     }
   }
 
-  const last = points[points.length - 1];
-  const finalStrategyUsd = last?.strategyUsd ?? capital;
-  const finalBenchmarkUsd = last?.benchmarkUsd ?? capital;
+  if (points.length !== barCount) return unavailable("invalid-candle");
   const netReturnUsd = r2(finalStrategyUsd - capital);
-  const netReturnPct = r2((netReturnUsd / Math.max(capital, 1)) * 100);
+  const netReturnPct = r2((finalStrategyUsd / capital - 1) * 100);
   const benchmarkReturnUsd = r2(finalBenchmarkUsd - capital);
-  const benchmarkReturnPct = r2((benchmarkReturnUsd / Math.max(capital, 1)) * 100);
+  const benchmarkReturnPct = r2((finalBenchmarkUsd / capital - 1) * 100);
   const totalFeesUsd = r2(totalAccruedFees);
   const alphaVsHodlUsd = r2(finalStrategyUsd - finalBenchmarkUsd);
-  const inRangeFrac = inRangeDays / Math.max(barCount, 1);
+  const inRangeFrac = hasActiveLpBounds ? overlapSum / (barCount - 1) : inRangeBars / barCount;
   const inRangePct = r2(inRangeFrac * 100);
   const resolvedInRangeDays =
     Math.abs(barDays - 1) < 1e-6
-      ? inRangeDays
-      : Math.min(daysCount, Math.round(inRangeFrac * daysCount));
+      ? inRangeBars
+      : Math.min(daysCount, Math.round(inRangeBars * barDays));
 
-  const scopeHorizonDays =
-    typeof scope.horizonDays === "number" && Number.isFinite(scope.horizonDays)
-      ? scope.horizonDays
-      : typeof scope.holdDays === "number" && Number.isFinite(scope.holdDays)
-        ? scope.holdDays
-        : null;
-  const isViTitle =
-    /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]|\bngày\b/i.test(
-      `${widget.title} ${widget.strategyLabel ?? ""}`,
-    );
-  const hasFixedWindowTag = /fixed\s*\d+d|cố\s*định/i.test(widget.title);
-  const resolvedTitle =
-    scopeHorizonDays !== null &&
-    Math.abs(Math.round(scopeHorizonDays) - daysCount) >= 1 &&
-    !hasFixedWindowTag
-      ? isViTitle
-        ? `${widget.title} · cố định ${daysCount} ngày`
-        : `${widget.title} · fixed ${daysCount}d window`
-      : widget.title;
+  const elapsedSeconds = cleanCandles[barCount - 1].t - cleanCandles[0].t;
 
   return {
     type: "historical-backtest",
-    title: resolvedTitle,
+    title: widget.title,
+    market: widget.market,
+    elapsedSeconds,
+    inRangeBars,
+    effectiveFeeAprPct: effectiveAprPct,
+    ...(inventory ? { inventory } : {}),
     strategy: widget.strategy,
     symbol: widget.symbol,
     source: fallbackSource,

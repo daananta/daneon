@@ -1,6 +1,9 @@
 "use client";
 
+import { feePercent, grossFeeApr } from "@/lib/market-risk/pool-fees";
+
 import { useEffect, useMemo, useRef, useState } from "react";
+import { hasUsdcFill, receiptMismatch } from "@/lib/swap-confirmation";
 import {
   AlertTriangle,
   ArrowDown,
@@ -41,13 +44,13 @@ import {
   classifySyntheticDemoDefiMint,
   type DemoDefiPositionKind,
 } from "@/lib/portfolio-analytics";
-import {
-  parseCoinGeckoAuthorityFlag,
-  type SolanaCriticalAlert,
-  type SolanaMintOnChainIntel,
-} from "@/lib/solana-onchain";
+import { parseCoinGeckoAuthorityFlag, type SolanaCriticalAlert } from "@/lib/pretrade-risk";
+import type { SolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
 import type { TokenSafetyIntel } from "@/lib/types";
+import { SOL_MINT } from "@/lib/solana-assets";
+import { CONCENTRATION, fresh, MARKET, topTenShare } from "@/lib/market-risk/policy";
+import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import { useWorkbenchStore } from "@/store/workbenchStore";
 import type {
   TerminalCoinOverview,
@@ -137,21 +140,7 @@ function getDemoDefiTag(kind: DemoDefiPositionKind, locale: Locale): string {
 }
 
 function computePoolEstApr24hPct(pool: TerminalRelatedPool): number | null {
-  if (
-    !Number.isFinite(pool.reserveUsd) ||
-    pool.reserveUsd <= 0 ||
-    !Number.isFinite(pool.feeTierBps) ||
-    pool.feeTierBps <= 0 ||
-    !Number.isFinite(pool.volume24hUsd) ||
-    pool.volume24hUsd < 0
-  ) {
-    return null;
-  }
-  const apr =
-    ((pool.volume24hUsd * (pool.feeTierBps / 10_000)) / pool.reserveUsd) *
-    365 *
-    100;
-  return Number.isFinite(apr) ? apr : null;
+  return grossFeeApr(pool.volume24hUsd, pool.reserveUsd, pool.feeTierBps);
 }
 
 function formatEstApr24h(apr: number | null): string {
@@ -183,8 +172,6 @@ function formatTradeTotalUsd(totalUsd: number): string {
   if (totalUsd < 0.01) return "<$0.01";
   return formatUsdCompact(totalUsd);
 }
-
-const NATIVE_WSOL_MINT = "So11111111111111111111111111111111111111112";
 
 function formatRelativeAge(
   iso: string,
@@ -360,10 +347,10 @@ export function TerminalBottomTabs({
   }, []);
 
   useEffect(() => {
-    if (activeTab !== "positions" || collapsed) return;
+    if (collapsed || (activeTab !== "positions" && activeTab !== "transactions")) return;
     const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 30_000);
+      if (!document.hidden) setNowMs(Date.now());
+    }, activeTab === "transactions" ? 10_000 : 30_000);
     return () => window.clearInterval(timer);
   }, [activeTab, collapsed]);
 
@@ -484,16 +471,22 @@ export function TerminalBottomTabs({
   const [loadedPoolKey, setLoadedPoolKey] = useState<string>("");
   const [trades, setTrades] = useState<TerminalTradeItem[]>([]);
   const [holders, setHolders] = useState<TerminalTopHolder[]>([]);
+  const [holderRead, setHolderRead] = useState({ source: "", at: 0, slot: 0 });
   const [relatedPools, setRelatedPools] = useState<TerminalRelatedPool[]>([]);
   const [poolDataLoading, setPoolDataLoading] = useState(false);
+  const [unavailableTabs, setUnavailableTabs] = useState<BottomTabKey[]>([]);
   const [poolDataError, setPoolDataError] = useState<string | null>(null);
   const [poolDataFetchedAt, setPoolDataFetchedAt] = useState<number>(0);
+  const [tape, setTape] = useState({ observedAt: 0, stale: false });
 
   const isCurrentPoolDataReady =
     Boolean(activePoolKey) && loadedPoolKey === activePoolKey;
+  const tapeAge = nowMs - tape.observedAt;
+  const expiredTape = isCurrentPoolDataReady && tape.observedAt > 0 && tapeAge >= 120_000;
+  const showSnapshot = isCurrentPoolDataReady && (tape.stale || !!poolDataError || tapeAge >= 45_000);
   const scopedTrades = useMemo(
-    () => (isCurrentPoolDataReady ? trades : []),
-    [isCurrentPoolDataReady, trades]
+    () => (isCurrentPoolDataReady && !expiredTape ? trades : []),
+    [isCurrentPoolDataReady, expiredTape, trades]
   );
   const scopedHolders = useMemo(
     () => (isCurrentPoolDataReady ? holders : []),
@@ -507,7 +500,8 @@ export function TerminalBottomTabs({
     poolDataLoading ||
     (Boolean(activePoolKey) && !isCurrentPoolDataReady && !poolDataError);
 
-  // Fetch trades, holders & related pools when poolAddress/baseMint changes
+  // Start with trades only. Defer holder RPC and related pools until the trader opens those views.
+  const needsPoolExtras = activeTab === "holders" || activeTab === "pools";
   useEffect(() => {
     if (!poolAddress || !baseMint) return;
     const reqKey = `${poolAddress}:${baseMint}`;
@@ -518,25 +512,38 @@ export function TerminalBottomTabs({
       setPoolDataError(null);
       try {
         const res = await fetch(
-          `/api/terminal/trades-holders?pool=${encodeURIComponent(poolAddress)}&mint=${encodeURIComponent(baseMint)}`,
+          `/api/terminal/trades-holders?pool=${encodeURIComponent(poolAddress)}${needsPoolExtras ? `&mint=${encodeURIComponent(baseMint)}` : ""}`,
           { signal: controller.signal }
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as {
           trades?: TerminalTradeItem[];
+          tradesFetchedAt?: string | null;
+          tradesStale?: boolean;
+          unavailable?: BottomTabKey[];
           holders?: TerminalTopHolder[];
+          holderSource?: string;
+          holderUpdatedAt?: number | null;
+          holderSlot?: number | null;
           relatedPools?: TerminalRelatedPool[];
         };
         if (controller.signal.aborted) return;
+        const observedAt = Date.parse(json.tradesFetchedAt ?? "");
+        setTape({ observedAt: Number.isFinite(observedAt) ? observedAt : 0, stale: json.tradesStale === true });
+        setNowMs(Date.now());
+        setUnavailableTabs(json.unavailable ?? []);
         setTrades(Array.isArray(json.trades) ? json.trades : []);
         setHolders(Array.isArray(json.holders) ? json.holders : []);
+        setHolderRead({ source: json.holderSource === "coingecko-pro" ? "CoinGecko Pro"
+          : json.holderSource === "solana-rpc" ? "Solana RPC" : "",
+          at: json.holderUpdatedAt ?? 0, slot: json.holderSlot ?? 0 });
         setRelatedPools(
           Array.isArray(json.relatedPools) ? json.relatedPools : []
         );
         setLoadedPoolKey(reqKey);
         setPoolDataFetchedAt(Date.now());
       } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") return;
+        if (controller.signal.aborted) return;
         const msg =
           err instanceof Error
             ? err.message
@@ -559,9 +566,23 @@ export function TerminalBottomTabs({
       }
     };
 
-    void load();
-    return () => controller.abort();
-  }, [poolAddress, baseMint, refreshTick, t]);
+    const timer = window.setTimeout(() => void load(), needsPoolExtras || refreshTick > 0 ? 0 : 400);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [poolAddress, baseMint, refreshTick, t, needsPoolExtras]);
+
+  // Keep a visible tape current without refetching the holder RPC or polling hidden tabs.
+  useEffect(() => {
+    if (collapsed || activeTab !== "transactions" || !activePoolKey) return;
+    const refreshVisible = () => {
+      if (!document.hidden) setRefreshTick(tick => tick + 1);
+    };
+    const timer = window.setInterval(refreshVisible, 60_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [collapsed, activeTab, activePoolKey]);
 
   const toggleTradeSort = (key: TradeSortKey) => {
     setTradeSort((prev) =>
@@ -624,18 +645,16 @@ export function TerminalBottomTabs({
   const sortedHolders = useMemo(() => {
     const mult = holderSort.dir === "asc" ? 1 : -1;
     return [...scopedHolders.slice(0, 40)].sort((a, b) => {
-      if (holderSort.key === "rank") return (a.rank - b.rank) * mult;
-      if (holderSort.key === "amount") return (a.amount - b.amount) * mult;
-      if (holderSort.key === "percentage") {
-        return (a.percentage - b.percentage) * mult;
-      }
-      return ((a.valueUsd ?? 0) - (b.valueUsd ?? 0)) * mult;
+      const av = a[holderSort.key], bv = b[holderSort.key];
+      if (av === null || bv === null) return av === bv ? 0 : av === null ? 1 : -1;
+      return (av - bv) * mult;
     });
   }, [scopedHolders, holderSort]);
 
-  const top10HolderPct = useMemo(() => {
-    return scopedHolders.slice(0, 10).reduce((acc, h) => acc + (h.percentage || 0), 0);
-  }, [scopedHolders]);
+  const holderSource = isCurrentPoolDataReady ? holderRead.source : "";
+  const holderCurrent = !!holderSource && fresh(holderRead.at, nowMs, holderRead.slot ? MARKET.maxAgeMs : MARKET.holderAgeMs);
+  const top10HolderPct = useMemo(() => holderCurrent
+    ? topTenShare(scopedHolders.filter(h => isValidSolanaPubkey(h.address))) : null, [holderCurrent, scopedHolders]);
 
   const sortedPools = useMemo(() => {
     const mult = poolSort.dir === "asc" ? 1 : -1;
@@ -650,6 +669,7 @@ export function TerminalBottomTabs({
       }
       const av = a[poolSort.key];
       const bv = b[poolSort.key];
+      if (av == null || bv == null) return Number(av == null) - Number(bv == null);
       return (av - bv) * mult;
     });
   }, [scopedRelatedPools, poolSort]);
@@ -766,7 +786,7 @@ export function TerminalBottomTabs({
       if (defiKind === null) {
         const matchesSpot =
           (Boolean(baseMint) && pos.mint === baseMint) ||
-          (Boolean(targetSym) && pos.symbol.trim().toUpperCase() === targetSym);
+          (!baseMint && Boolean(targetSym) && pos.symbol.trim().toUpperCase() === targetSym);
         if (!matchesSpot) continue;
 
         const unitPrice =
@@ -806,7 +826,7 @@ export function TerminalBottomTabs({
         const isDebt = defiKind === "kamino-debt";
         const isDirectBaseToken =
           !isDebt &&
-          defiKind !== "clmm-lp" &&
+          (defiKind !== "clmm-lp" || pos.mint.includes(":inventory:")) &&
           Boolean(baseMint) &&
           unwrappedMint === baseMint;
         const unitPrice = isDebt
@@ -867,11 +887,12 @@ export function TerminalBottomTabs({
 
     const pairTrades = paperWallet.trades
       .filter((tr) => {
+        if (tr.demoReceipt) return false;
         const unwrapped = unwrapCanonicalMint(tr.mint);
         return (
           (Boolean(baseMint) &&
             (tr.mint === baseMint || unwrapped === baseMint)) ||
-          (Boolean(targetSym) && tr.symbol.trim().toUpperCase() === targetSym)
+          (!baseMint && Boolean(targetSym) && tr.symbol.trim().toUpperCase() === targetSym)
         );
       })
       .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))
@@ -908,11 +929,11 @@ export function TerminalBottomTabs({
       for (const h of walletPortfolio.holdings) {
         if (!Number.isFinite(h.amount) || h.amount <= DUST_EPSILON) continue;
         const isSolNative =
-          baseMint === NATIVE_WSOL_MINT && h.tokenProgram === "native-sol";
+          baseMint === SOL_MINT && h.tokenProgram === "native-sol";
         const matches =
           (Boolean(baseMint) && h.mint === baseMint) ||
           isSolNative ||
-          (Boolean(targetSym) && h.symbol.trim().toUpperCase() === targetSym);
+          (!baseMint && Boolean(targetSym) && h.symbol.trim().toUpperCase() === targetSym);
         if (!matches) continue;
         if (isSolNative) matchedNativeSol = true;
 
@@ -942,7 +963,7 @@ export function TerminalBottomTabs({
       }
 
       if (
-        baseMint === NATIVE_WSOL_MINT &&
+        baseMint === SOL_MINT &&
         !matchedNativeSol &&
         walletPortfolio.solBalance > DUST_EPSILON
       ) {
@@ -951,7 +972,7 @@ export function TerminalBottomTabs({
         const valueUsd = walletPortfolio.solBalance * unitPrice;
         rows.push({
           id: "live-spot:native-sol",
-          mint: NATIVE_WSOL_MINT,
+          mint: SOL_MINT,
           symbol: "SOL",
           logoUrl: baseLogoUrl,
           tag: null,
@@ -1015,12 +1036,12 @@ export function TerminalBottomTabs({
     const activeAddr = walletPortfolio?.address || walletAddress || "";
     const pairTrades = liveTrades
       .filter((tr) => {
-        if (activeAddr && tr.walletAddress && tr.walletAddress !== activeAddr) {
+        if (!activeAddr || tr.walletAddress !== activeAddr) {
           return false;
         }
         return (
           (Boolean(baseMint) && tr.mint === baseMint) ||
-          (Boolean(targetSym) && tr.symbol.trim().toUpperCase() === targetSym)
+          (!baseMint && Boolean(targetSym) && tr.symbol.trim().toUpperCase() === targetSym)
         );
       })
       .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))
@@ -1053,7 +1074,7 @@ export function TerminalBottomTabs({
   const securityMetrics = useMemo(() => {
     const onChain = scopedIntel?.onChain ?? null;
     const cg = scopedIntel?.coingecko ?? null;
-    const isNativeSol = baseMint === NATIVE_WSOL_MINT;
+    const isNativeSol = baseMint === SOL_MINT;
 
     // 1. Verdict pill (An toàn / Cảnh báo / Rủi ro cao)
     const rawVerdict = scopedIntel?.verdict ?? cg?.verdict ?? null;
@@ -1134,14 +1155,9 @@ export function TerminalBottomTabs({
     }
 
     // 5. Top 10 Supply Concentration
-    const top10Pct =
-      onChain?.top10SupplyPct !== null && onChain?.top10SupplyPct !== undefined
-        ? onChain.top10SupplyPct
-        : cg?.top10HolderPct !== null && cg?.top10HolderPct !== undefined
-          ? cg.top10HolderPct
-          : top10HolderPct > 0
-            ? top10HolderPct
-            : null;
+    const top10Pct = onChain?.top10SupplyPct ?? cg?.top10HolderPct ?? top10HolderPct;
+    const top10Source = onChain?.top10SupplyPct != null ? "Solana RPC" : cg?.top10HolderPct != null
+      ? cg.source === "coingecko-pro" ? "CoinGecko Pro" : "GeckoTerminal" : holderSource;
 
     // 6. Liquidity / FDV & Vol/Liq ratio
     const reserveUsd =
@@ -1169,7 +1185,7 @@ export function TerminalBottomTabs({
         ? scopedIntel.jupiterImpactPct
         : null;
     const feeTierBps =
-      poolDetail?.feeTierBps ?? matchedStorePool?.feeTierBps ?? 0;
+      poolDetail?.feeTierBps ?? matchedStorePool?.feeTierBps ?? null;
     const dexName =
       poolDetail?.dexName ?? matchedStorePool?.dexName ?? "Solana DEX";
 
@@ -1192,7 +1208,7 @@ export function TerminalBottomTabs({
       freezeAuthAddr,
       tokenProgram,
       riskyExtensions,
-      top10Pct,
+      top10Pct, top10Source,
       reserveUsd,
       fdvUsd,
       volToLiq,
@@ -1208,6 +1224,7 @@ export function TerminalBottomTabs({
     baseMint,
     coinOverview,
     top10HolderPct,
+    holderSource,
     poolDetail,
     matchedStorePool,
   ]);
@@ -1280,7 +1297,8 @@ export function TerminalBottomTabs({
     onRetry?.();
   };
 
-  const effectiveUpdatedAt = updatedAt ?? (poolDataFetchedAt || null);
+  const effectiveUpdatedAt = activeTab === "transactions"
+    ? (tape.observedAt || null) : updatedAt ?? (poolDataFetchedAt || null);
 
   const tabs: Array<{
     key: BottomTabKey;
@@ -1329,7 +1347,11 @@ export function TerminalBottomTabs({
 
   const prevLabel = t("Trang trước", "Previous page");
   const nextLabel = t("Trang sau", "Next page");
-  const activePoolError = externalError || poolDataError;
+  const activePoolError = externalError || poolDataError ||
+    (activeTab === "transactions" && expiredTape ? t("Bản lưu đã hết hạn. Tải lại giao dịch.", "Trade snapshot expired. Please refresh.") : null) ||
+    (isCurrentPoolDataReady && unavailableTabs.includes(activeTab)
+      ? t("Không tải được dữ liệu từ nhà cung cấp. Vui lòng thử lại.", "Provider data unavailable. Please retry.")
+      : null);
   const isActiveTabLoading =
     activeTab === "security"
       ? scopedIntelLoading
@@ -1466,12 +1488,12 @@ export function TerminalBottomTabs({
     if (activeTab === "holders") {
       return (
         <>
-          <div className="flex min-w-0 items-center gap-2 text-[11px]">
-            {baseMint === NATIVE_WSOL_MINT ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-[11px]">
+            {baseMint === SOL_MINT ? (
               <span className="truncate text-zinc-400">
-                {t("Kho wSOL Top 10:", "Top-10 wSOL:")}{" "}
+                {t("Top 10 WSOL:", "Top-10 wSOL:")}{" "}
                 <span className="font-mono font-semibold tabular-nums text-accent">
-                  {top10HolderPct.toFixed(1)}%
+                  {top10HolderPct === null ? "—" : top10HolderPct.toFixed(1) + "%"}
                 </span>
               </span>
             ) : (
@@ -1479,17 +1501,22 @@ export function TerminalBottomTabs({
                 {t("Top 10:", "Top 10:")}{" "}
                 <span
                   className={`font-mono font-semibold tabular-nums ${
-                    top10HolderPct >= 55
+                    top10HolderPct !== null && top10HolderPct >= CONCENTRATION.high
                       ? "text-down"
-                      : top10HolderPct >= 35
+                      : top10HolderPct !== null && top10HolderPct >= CONCENTRATION.elevated
                         ? "text-amber-300"
                         : "text-zinc-100"
                   }`}
                 >
-                  {top10HolderPct.toFixed(2)}%
+                  {top10HolderPct === null ? "—" : top10HolderPct.toFixed(2) + "%"}
                 </span>
               </span>
             )}
+            {holderSource && <span data-testid="holder-source" className="truncate text-zinc-400">
+              {holderSource} · {holderRead.slot ? "Slot " + holderRead.slot
+                : holderCurrent ? new Date(holderRead.at).toISOString().slice(11, 19) + " UTC"
+                  : t("Chưa xác minh thời điểm", "Time unverified")}
+            </span>}
           </div>
 
           <CompactPagination
@@ -1593,9 +1620,11 @@ export function TerminalBottomTabs({
             className={`hidden min-w-0 flex-1 items-center justify-end gap-2 overflow-hidden border-l border-border/60 pl-2 ${
               activeTab === "transactions"
                 ? "@[960px]:flex"
-                : activeTab === "positions" || activeTab === "security"
-                  ? "@[680px]:flex"
-                  : "@[740px]:flex"
+                : activeTab === "holders"
+                  ? "@[1040px]:flex"
+                  : activeTab === "positions" || activeTab === "security"
+                    ? "@[680px]:flex"
+                    : "@[740px]:flex"
             }`}
           >
             {renderInlineTabControls(true)}
@@ -1650,10 +1679,12 @@ export function TerminalBottomTabs({
             activeTab === "holders" ||
             activeTab === "pools") && (
             <div
-              className={`flex h-8 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5 ${
-                activeTab === "transactions"
-                  ? "@[960px]:hidden"
-                  : "@[740px]:hidden"
+              className={`flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-surface-0 px-2.5 ${
+                activeTab === "holders"
+                  ? "min-h-8 py-1 @[1040px]:hidden"
+                  : activeTab === "transactions"
+                    ? "h-8 @[960px]:hidden"
+                    : "h-8 @[740px]:hidden"
               }`}
             >
               {renderInlineTabControls(false)}
@@ -1921,7 +1952,7 @@ export function TerminalBottomTabs({
                                               : "border-down/25 bg-down/10 text-down"
                                           }`}
                                         >
-                                          {isBuy
+                                          {tr.inSymbol !== "USDC" && tr.outSymbol !== "USDC" ? t("ĐỔI", "SWAP") : isBuy
                                             ? t("MUA", "BUY")
                                             : t("BÁN", "SELL")}
                                         </span>
@@ -2208,13 +2239,14 @@ export function TerminalBottomTabs({
                                       </span>
                                     </td>
                                     <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
-                                      {formatCompactAmount(qty)}{" "}
+                                      {receiptMismatch(tr) && <strong className="text-down">{t("Lệch lệnh · ", "Mismatch · ")}</strong>}
+                                      {tr.receipt ? "" : t("Báo giá · ", "Quote · ")}{formatCompactAmount(qty)}{" "}
                                       <span className="font-sans text-[10.5px] text-zinc-500">
                                         {qtySym}
                                       </span>
                                     </td>
                                     <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
-                                      {formatUsdCompact(tr.notionalUsd)}
+                                      {hasUsdcFill(tr) ? "" : "≈"}{formatUsdCompact(tr.notionalUsd)}
                                     </td>
                                     <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
                                       {tr.signature ? (
@@ -2250,7 +2282,14 @@ export function TerminalBottomTabs({
             {/* TAB 2: TRANSACTIONS */}
             {activeTab === "transactions" && (
               <div className="flex h-full flex-col overflow-hidden">
-                {scopedTrades.length > 0 && (
+                {scopedTrades.length > 0 && showSnapshot ? (
+                  <div role="status" data-testid="trade-snapshot" className="flex h-7 shrink-0 items-center justify-between border-b border-border px-2.5 text-[11px] text-amber-300">
+                    <span>{t("Giao dịch lưu lúc", "Trade snapshot")} {new Date(tape.observedAt).toLocaleTimeString([], { hour12: false })}</span>
+                    <button type="button" disabled={poolDataLoading} className="underline disabled:opacity-60" onClick={() => setRefreshTick(tick => tick + 1)}>
+                      {t("Tải lại", "Refresh")}
+                    </button>
+                  </div>
+                ) : scopedTrades.length > 0 && (
                   <div className="flex h-7 shrink-0 items-center justify-between gap-2.5 border-b border-border/70 bg-surface-0/40 px-2.5 font-mono text-[11px] tabular-nums">
                     <span className="truncate text-up">
                       {t("Mua", "Buy")} {orderflowStats.buyPct}% ·{" "}
@@ -2301,7 +2340,7 @@ export function TerminalBottomTabs({
                             "No matching transactions for the active filter."
                           ))
                     }
-                    updatedAt={effectiveUpdatedAt}
+                    updatedAt={activePoolError ? null : effectiveUpdatedAt}
                     onRetry={effectivePoolLoading ? undefined : handleRefresh}
                     className="max-w-sm border-0 bg-transparent"
                   />
@@ -2375,7 +2414,7 @@ export function TerminalBottomTabs({
                           <td className="whitespace-nowrap px-2.5 py-1.5 text-[11px] text-zinc-400">
                             {formatRelativeAge(
                               trade.timestamp,
-                              poolDataFetchedAt || Date.parse(trade.timestamp),
+                              nowMs,
                               locale
                             )}
                           </td>
@@ -2392,8 +2431,8 @@ export function TerminalBottomTabs({
                             {trade.isAnomalous && (
                               <span
                                 title={t(
-                                  "Giao dịch bất thường (nghi vấn wash/MEV)",
-                                  "Anomalous trade (possible wash/MEV)"
+                                  "CoinGecko gắn cờ bất thường, chưa xác định nguyên nhân",
+                                  "Flagged by CoinGecko. Cause unknown."
                                 )}
                                 className="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[11px] text-amber-300"
                               >
@@ -2669,7 +2708,7 @@ export function TerminalBottomTabs({
                     {/* 4. Top 10 Holders */}
                     <div className="flex flex-col gap-0.5 rounded-[var(--radius-control)] border border-border/70 bg-surface-0/60 px-2.5 py-1.5">
                       <span className="text-[10.5px] uppercase tracking-wider text-zinc-500">
-                        {t("Top 10 nắm giữ", "Top 10 Holders")}
+                        {securityMetrics.isNativeSol ? t("Top 10 tài khoản WSOL", "Top 10 WSOL accounts") : t("Top 10 nắm giữ", "Top 10 Holders")}
                       </span>
                       <div className="flex items-baseline justify-between gap-1.5">
                         <span
@@ -2678,9 +2717,9 @@ export function TerminalBottomTabs({
                               ? "text-zinc-400"
                               : securityMetrics.isNativeSol
                                 ? "text-zinc-200"
-                                : securityMetrics.top10Pct >= 55
+                                : securityMetrics.top10Pct >= CONCENTRATION.high
                                   ? "text-down"
-                                  : securityMetrics.top10Pct >= 35
+                                  : securityMetrics.top10Pct >= CONCENTRATION.elevated
                                     ? "text-amber-300"
                                     : "text-up"
                           }`}
@@ -2689,9 +2728,9 @@ export function TerminalBottomTabs({
                             ? `${securityMetrics.top10Pct.toFixed(1)}%`
                             : "—"}
                         </span>
-                        {securityMetrics.isNativeSol && (
-                          <span className="truncate text-[10px] text-zinc-500">
-                            {t("Kho wSOL", "wSOL vaults")}
+                        {securityMetrics.top10Pct !== null && (
+                          <span className="truncate text-[10px] text-zinc-400">
+                            {securityMetrics.top10Source}
                           </span>
                         )}
                       </div>
@@ -2733,8 +2772,8 @@ export function TerminalBottomTabs({
                           {securityMetrics.jupiterImpactPct !== null
                             ? `Jupiter ${securityMetrics.jupiterImpactPct.toFixed(2)}%`
                             : `${
-                                securityMetrics.feeTierBps > 0
-                                  ? `${(securityMetrics.feeTierBps / 100).toFixed(2)}%`
+                                securityMetrics.feeTierBps != null
+                                  ? feePercent(securityMetrics.feeTierBps)
                                   : "—"
                               } · ${securityMetrics.dexName}`}
                         </span>
@@ -2812,7 +2851,7 @@ export function TerminalBottomTabs({
                             "Holder distribution unavailable for this mint."
                           ))
                     }
-                    updatedAt={effectiveUpdatedAt}
+                    updatedAt={activePoolError ? null : effectiveUpdatedAt}
                     onRetry={effectivePoolLoading ? undefined : handleRefresh}
                     className="max-w-sm border-0 bg-transparent"
                   />
@@ -2865,11 +2904,11 @@ export function TerminalBottomTabs({
                         className="transition-colors hover:bg-surface-2/60"
                       >
                         <td className="px-2.5 py-1.5 text-zinc-400">
-                          {holder.rank}
+                          {holder.rank ?? "—"}
                         </td>
                         <td className="px-2.5 py-1.5">
                           <div className="flex min-w-0 items-center gap-1.5">
-                            <a
+                            {isValidSolanaPubkey(holder.address) ? <a
                               href={`https://solscan.io/account/${holder.address}`}
                               target="_blank"
                               rel="noopener noreferrer"
@@ -2880,7 +2919,7 @@ export function TerminalBottomTabs({
                                 className="h-3 w-3 text-zinc-500"
                                 aria-hidden="true"
                               />
-                            </a>
+                            </a> : <span>{shortenAddress(holder.address)}</span>}
                             {holder.label && (
                               <span
                                 title={holder.label}
@@ -2895,22 +2934,14 @@ export function TerminalBottomTabs({
                           {formatCompactAmount(holder.amount)}
                         </td>
                         <td className="px-2.5 py-1.5 text-right">
-                          <div className="inline-flex items-center justify-end gap-2">
-                            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-surface-0">
-                              <div
-                                className="h-full rounded-full bg-accent/80"
-                                style={{
-                                  width: `${Math.min(
-                                    100,
-                                    Math.max(2, holder.percentage)
-                                  )}%`,
-                                }}
-                              />
+                          {holder.percentage === null ? "—" : (
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <div className="h-1.5 w-16 overflow-hidden rounded-full bg-surface-0">
+                                <div className="h-full rounded-full bg-accent/80" style={{ width: holder.percentage + "%" }} />
+                              </div>
+                              <span className="w-12 text-right text-zinc-100">{holder.percentage.toFixed(2)}%</span>
                             </div>
-                            <span className="w-12 text-right text-zinc-100">
-                              {holder.percentage.toFixed(2)}%
-                            </span>
-                          </div>
+                          )}
                         </td>
                         <td className="px-2.5 py-1.5 text-right text-zinc-300">
                           {holder.valueUsd !== null
@@ -2954,7 +2985,7 @@ export function TerminalBottomTabs({
                             `No additional DEX pools found for ${baseSymbol}.`
                           ))
                     }
-                    updatedAt={effectiveUpdatedAt}
+                    updatedAt={activePoolError ? null : effectiveUpdatedAt}
                     onRetry={effectivePoolLoading ? undefined : handleRefresh}
                     className="max-w-sm border-0 bg-transparent"
                   />
@@ -3051,21 +3082,21 @@ export function TerminalBottomTabs({
                           <td className="whitespace-nowrap px-2 py-1.5 font-sans font-medium text-zinc-100">
                             <div className="leading-tight">{p.name}</div>
                             <div className="text-[10px] font-normal text-zinc-500 @[640px]/pools:hidden">
-                              {p.dexName} · {(p.feeTierBps / 100).toFixed(2)}%
+                              {p.dexName} · {feePercent(p.feeTierBps)}
                             </div>
                           </td>
                           <td className="hidden whitespace-nowrap px-2 py-1.5 font-sans text-zinc-400 @[640px]/pools:table-cell">
                             {p.dexName}
                           </td>
                           <td className="hidden whitespace-nowrap px-2 py-1.5 text-right text-zinc-400 @[760px]/pools:table-cell">
-                            {(p.feeTierBps / 100).toFixed(2)}%
+                            {feePercent(p.feeTierBps)}
                           </td>
                           <td className="whitespace-nowrap px-2 py-1.5 text-right text-zinc-200">
                             {formatTokenPrice(p.priceUsd)}
                           </td>
                           <td
                             className={`hidden whitespace-nowrap px-2 py-1.5 text-right @[580px]/pools:table-cell ${
-                              p.priceChange24hPct >= 0 ? "text-up" : "text-down"
+                              p.priceChange24hPct == null ? "text-zinc-400" : p.priceChange24hPct >= 0 ? "text-up" : "text-down"
                             }`}
                           >
                             {formatSignedPct(p.priceChange24hPct)}
@@ -3088,7 +3119,7 @@ export function TerminalBottomTabs({
                             {formatUsdCompact(p.reserveUsd)}
                           </td>
                           <td className="hidden whitespace-nowrap px-2 py-1.5 text-right text-zinc-400 @[920px]/pools:table-cell">
-                            {p.txns24h.toLocaleString("en-US")}
+                            {p.txns24h?.toLocaleString("en-US") ?? "—"}
                           </td>
                           <td className="whitespace-nowrap px-2 py-1.5 text-right font-sans">
                             <div className="inline-flex items-center justify-end gap-1">
