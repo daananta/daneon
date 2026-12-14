@@ -2,10 +2,10 @@
 
 # ==============================================================================
 # DaNeon [10 Ne] — Multi-Stage Production Dockerfile (Next.js 16 + pnpm)
-# Compatible with Google Cloud Run, Render, Fly.io, Railway, and VPS.
+# Run a single Node.js process behind a trusted reverse proxy.
 # ==============================================================================
 
-FROM node:22-alpine AS base
+FROM node:22.14-alpine AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -23,21 +23,20 @@ FROM base AS builder
 ENV NEXT_OUTPUT_STANDALONE=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+# Next.js writes the configured response headers into the build output.
+ARG ENABLE_HSTS=false
 RUN pnpm run build
 
 # 3. Minimal non-root production runner
-FROM node:22-alpine AS runner
+FROM node:22.14-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME="0.0.0.0"
 ENV PORT=3000
-# Reverse-proxy IP detection for per-client rate limiting:
-# Cloud Run (K_SERVICE), Fly.io (FLY_APP_NAME), Render (RENDER), and Railway
-# (RAILWAY_ENVIRONMENT) are auto-detected automatically.
-# Only enable proxy trust if the origin is private and the proxy replaces client IP headers.
 
-RUN addgroup --system --gid 1001 nodejs \
+RUN apk add --no-cache tini libc6-compat \
+  && addgroup --system --gid 1001 nodejs \
   && adduser --system --uid 1001 nextjs
 
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
@@ -48,6 +47,7 @@ USER nextjs
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:${PORT:-3000}/api/health || exit 1
+  CMD wget -qO /dev/null "http://127.0.0.1:${PORT:-3000}/api/health" || exit 1
 
+ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "server.js"]

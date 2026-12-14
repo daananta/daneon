@@ -2,8 +2,15 @@
 node_modules
 .next
 out
-coverage
+coverage/
 *.tsbuildinfo
+
+# Documentation, development scripts and tests
+docs/
+scripts/
+src/**/__tests__/
+*.md
+src/**/*.md
 
 # Local secrets — NEVER copy into Docker build context
 .env

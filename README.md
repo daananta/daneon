@@ -85,14 +85,18 @@ Keep secrets out of browser variables and source control. [The environment templ
 | Environment | Behavior |
 | --- | --- |
 | `COINGECKO_API_KEY`, `COINGECKO_API_TIER` | `auto` (default) treats **any** key as Pro, including Demo keys. Like `pro`, it uses `/api/v3/onchain` with `x-cg-pro-api-key`. Select `demo` explicitly for a Demo key. `public` or no key uses public endpoints. |
-| `COINGECKO_WS_DAILY_CREDITS` | Pool candle streaming credits per process per UTC day. Blank or unset defaults to `3000`. Use 1–7 digits. A comma, any other non-digit or a longer value disables streaming by setting the budget to `0`. |
-| `LIVE_CANDLES_MAX_STREAMS_PER_IP` | Distinct pool and timeframe subscriptions per client IP. Defaults to `2`. Use a positive integer. The global limit of four streams still applies. |
+| `COINGECKO_WS_DAILY_CREDITS` | Pool candle streaming credits per process per UTC day. Blank or unset uses the default `COINGECKO_WS_DAILY_CREDITS=3000`. Use 1–7 digits. Zero, commas and other invalid values disable streaming. |
+| `LIVE_CANDLES_MAX_STREAMS_PER_IP` | Distinct pool and timeframe subscriptions per client IP. Defaults to `2` for blank, zero or invalid values. The global limit of four streams still applies. |
 | `JUPITER_API_KEY` | Optional server key for Jupiter. Public requests can be throttled, particularly when resizing orders. |
 | `SOLANA_RPC_URL` | Mainnet RPC for mint checks, portfolios, simulation and transaction status. Public RPC fallbacks have limited capacity. |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_THINKING` | Optional OpenAI-compatible translator. Defaults to `https://api.deepseek.com/v1` and `deepseek-chat`. The legacy `DEEPSEEK_API_KEY` is also accepted. Production requires HTTPS except for HTTP on `localhost`, `127.0.0.1` or `[::1]`. |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_THINKING` | Optional OpenAI-compatible translator. Defaults to `https://api.deepseek.com/v1` and `deepseek-chat`. Production requires HTTPS except for HTTP on `localhost`, `127.0.0.1` or `[::1]`. |
+| `DEEPSEEK_API_KEY` | Legacy fallback sent to the configured `LLM_BASE_URL` when `LLM_API_KEY` is blank. Leave both keys blank to disable model calls. |
 | `LLM_DAILY_MAX_CALLS` | Maximum outbound attempts per process per UTC day. Defaults to `2000` for an unset, blank or invalid value. Set `0` to disable the cap. Failed attempts, retries and label shortening all count. After the cap, the planner can still use supported local plans. |
 | `LLM_CACHE_HIT_USD_PER_M`, `LLM_INPUT_USD_PER_M`, `LLM_OUTPUT_USD_PER_M` | Optional USD rates per million cached input, uncached input and output tokens. The chat displays an estimate only when usage and all three rates are available. |
 | `TRUST_PROXY_PLATFORM` | Trust is automatic on `VERCEL=1` or a nonempty `FLY_APP_NAME`, `K_SERVICE`, `RENDER` or `RAILWAY_ENVIRONMENT`. Opt out with `none`, `false` or `off`. On a VPS behind Nginx, Caddy or Traefik, set `proxy` after securing the [origin](#single-node-deployment-only). |
+| `NODE_OPTIONS` | Optional runtime setting. For example, `NODE_OPTIONS=--max-old-space-size=1536` limits V8 old space to 1536 MiB. Allow additional container memory for other allocations. The image sets no heap override. |
+| `NEXT_OUTPUT_STANDALONE` | Build setting. Docker sets `NEXT_OUTPUT_STANDALONE=1` to generate `.next/standalone/server.js`. Leave unset for local builds served by `pnpm start`. |
+| `ENABLE_HSTS` | Build setting, off by default. Prefer HSTS at the HTTPS proxy. Only `ENABLE_HSTS=true` enables the app header for two years with `includeSubDomains` and `preload`. Ensure every subdomain supports HTTPS first. |
 
 In `demo` mode, wallet reads send `x-cg-demo-api-key` only for batch USD pricing (`/simple/token_price/solana`). Other CoinGecko market and coin detail requests under `/coins/*` can also use this key. Onchain reads stay on unauthenticated public GeckoTerminal. The server does not detect Demo keys automatically.
 
@@ -260,15 +264,18 @@ The [process-wide concurrency limits](src/lib/concurrency-limit.ts) allow 12 sim
 
 The [RPC backoff](src/lib/rpc-backoff.ts) limits a pause to one method on a provider URL for RPC error `-32601` or an HTTP 429, 403 or 401 from `getTokenLargestAccounts`. For other methods, these HTTP errors pause the whole URL. A positive `Retry-After` sets the delay with a one-second minimum. Without a valid delay, the default is 60 seconds for 429 and five minutes for 403, 401 or `-32601`. Concurrent failures cannot shorten an existing pause.
 
-For a VPS behind Nginx, Caddy or Traefik, bind the origin to loopback, overwrite client-supplied forwarding headers at the proxy and set `TRUST_PROXY_PLATFORM=proxy` in the container environment. Keep direct access to the origin blocked. Without a trusted client IP, clients share a [rate-limit bucket](src/lib/rate-limit.ts).
+For a VPS behind Nginx, Caddy or Traefik, bind the origin to loopback and overwrite client-supplied forwarding headers at the proxy before enabling `TRUST_PROXY_PLATFORM=proxy`. Keep direct access to the origin blocked. Without a trusted client IP, clients share a [rate-limit bucket](src/lib/rate-limit.ts).
 
 ```sh
 docker build -t daneon .
-docker run --rm --env-file .env.local -p 127.0.0.1:3000:3000 daneon
-curl -fsS http://127.0.0.1:3000/api/health
+docker run --rm --env-file .env.local -e TRUST_PROXY_PLATFORM=proxy -p 127.0.0.1:3000:3000 daneon
 ```
 
-The container runs as a non-root user. Health checks cover the application process only. Test market data, simulation and wallet behavior separately.
+Once the server is ready, run `curl -fsS http://127.0.0.1:3000/api/health` in another terminal. The container checks the application process on `PORT` (default `3000`). Test market data, simulation and wallet behavior separately.
+
+The [image](Dockerfile) runs Node.js 22.14 Alpine as a non-root user. `tini` forwards `SIGTERM` and `SIGINT` to Node. The [shutdown hook](src/instrumentation.ts) sends active candle viewers a final `unavailable` snapshot and closes upstream WebSockets so Next.js can finish pending HTTP responses.
+
+The production [CSP](next.config.ts) restricts browser fetches, SSE and form submissions to the same origin. The browser uses `/api/*` for provider requests. To serve HSTS from the app, rebuild with `docker build --build-arg ENABLE_HSTS=true -t daneon .`. Passing the flag at container startup leaves the built headers unchanged.
 
 Terminate TLS and set HSTS at the reverse proxy. Redirect HTTP to HTTPS separately. Place this snippet inside the Nginx HTTPS `server` block with your certificate and key configured. It assumes clients connect directly to Nginx. The proxy replaces any upstream HSTS header and forwards SSE events without [response buffering](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffering).
 
