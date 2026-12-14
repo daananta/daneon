@@ -235,7 +235,7 @@ function writeStorageJson(key: string, value: unknown): void {
   }
 }
 
-function stripBulkyBacktestCandlesFromGraph(
+export function stripBulkyBacktestCandlesFromGraph(
   graph: WhiteboardGraphState,
 ): WhiteboardGraphState {
   let anyChanged = false;
@@ -246,19 +246,16 @@ function stripBulkyBacktestCandlesFromGraph(
     let widgetChanged = false;
     const nextWidgets = widgets.map((widget) => {
       if (widget.type !== "historical-backtest") return widget;
-      const hasCandles = Array.isArray(widget.candles) && widget.candles.length > 0;
-      const hasGoldCandles =
-        Array.isArray(widget.goldCandles) && widget.goldCandles.length > 0;
-      if (!hasCandles && !hasGoldCandles && widget.goldCandles === undefined) {
-        return widget;
-      }
+      // The bounded LP series is part of the replay binding checked on restore.
+      const keepCandles =
+        widget.strategy === "clmm-lp" &&
+        Array.isArray(widget.candles) &&
+        widget.candles.length <= 120;
+      if (keepCandles && widget.goldCandles === undefined) return widget;
       widgetChanged = true;
-      const { goldCandles: _omittedGold, ...rest } = widget;
-      void _omittedGold;
-      return {
-        ...rest,
-        candles: [],
-      };
+      const { goldCandles: _dropGold, ...rest } = widget;
+      void _dropGold;
+      return { ...rest, ...(keepCandles ? {} : { candles: [] }) };
     });
 
     if (!widgetChanged) return node;

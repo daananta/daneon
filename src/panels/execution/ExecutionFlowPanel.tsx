@@ -77,6 +77,7 @@ import {
   buildExecutionFlowGraph,
   evaluateStepLockStatus,
 } from "@/lib/execution-graph";
+import { PanelState } from "@/components/ui/PanelState";
 import { formatTokenPrice, formatUsdCompact } from "@/lib/format";
 import { resolveSpecCoupledPool } from "@/lib/genui-engine";
 import type { PinnedGenUiTarget } from "@/lib/genui/element-patch";
@@ -653,14 +654,14 @@ export function ExecutionPipelineRunner({
   const pinnedPlan = isDemoMode ? activeRun?.demoPlan : undefined;
   const planChanged = Boolean(pinnedPlan && !matchesDemoPlan(liveSteps, pinnedPlan));
   const displayedSizesChanged = useMemo(() => Boolean(pinnedPlan &&
-    JSON.stringify(pinDemoPlan(liveSteps)) !== JSON.stringify(pinnedPlan)), [pinnedPlan, liveSteps]);
+    JSON.stringify(pinDemoPlan(liveSteps, 1, paperWallet)) !== JSON.stringify(pinnedPlan)), [pinnedPlan, liveSteps, paperWallet]);
   const resolvedSteps = useMemo(() => {
     if (!isDemoMode || planChanged) return liveSteps;
-    const plan = pinnedPlan ?? pinDemoPlan(liveSteps);
+    const plan = pinnedPlan ?? pinDemoPlan(liveSteps, 1, paperWallet);
     return liveSteps.map(({ step, live }, index) => ({
       step, live: { ...live, ...plan[index].sizing },
     }));
-  }, [liveSteps, isDemoMode, planChanged, pinnedPlan]);
+  }, [liveSteps, isDemoMode, planChanged, pinnedPlan, paperWallet]);
   const hiddenZeroStepsCount = allResolvedSteps.length - graphSteps.length;
 
   // A display-only price. Never inject it into the plan, funding checks, ledger or transactions.
@@ -1213,7 +1214,7 @@ export function ExecutionPipelineRunner({
     ) => {
       const nowIso = new Date().toISOString();
       if (!isDemoMode || useWorkbenchStore.getState().tradingMode !== "demo") return false;
-      const demoPlan = pinDemoPlan(resolvedSteps, scaleFactor);
+      const demoPlan = pinDemoPlan(resolvedSteps, scaleFactor, paperWallet);
       const resolvedMap: Record<
         string,
         {
@@ -1334,6 +1335,7 @@ export function ExecutionPipelineRunner({
       activeRunId,
       config,
       isDemoMode,
+      paperWallet,
       resolvedPool.priceUsd,
       resolvedSteps,
       currentPlanIssue,
@@ -2609,7 +2611,7 @@ export function ExecutionPipelineRunner({
       // A retry is the same run. Reset is the only explicit way to start over.
       const batchRunId = activeRunRef.current?.id ?? createStrategyRunId("wf");
       const generation = scopeGeneration.current;
-      const plan = pinDemoPlan(resolvedSteps, scaleFactor);
+      const plan = pinDemoPlan(resolvedSteps, scaleFactor, paperWallet);
       const sizing = new Map(plan.map(p => [p.id, p.sizing]));
 
       let executedCount = 0;
@@ -2730,6 +2732,7 @@ export function ExecutionPipelineRunner({
     },
     [
       pinnedPlan, planChanged,
+      paperWallet,
       executeSingleStep,
       tradingMode, pipelineLocked,
       flowGraph.executionOrder,
@@ -4350,7 +4353,7 @@ export function ExecutionPipelineRunner({
                                     </div>
                                     <div className="px-2.5 py-1.5">
                                       <div className="font-sans text-[10px] text-zinc-500">
-                                        Compute Units
+                                        {t("Đơn vị tính toán", "Compute Units")}
                                       </div>
                                       <div className="mt-0.5 whitespace-nowrap font-semibold text-zinc-100">
                                         {res.unitsConsumed !== null
@@ -4374,7 +4377,7 @@ export function ExecutionPipelineRunner({
                                       <div className="font-sans text-[10px] text-zinc-500">
                                         {res.priceImpactPct !== null
                                           ? t("Trượt giá", "Impact")
-                                          : "Program"}
+                                          : t("Chương trình", "Program")}
                                       </div>
                                       <div className="mt-0.5 truncate font-semibold text-zinc-100">
                                         {res.priceImpactPct !== null ? (
@@ -4787,13 +4790,16 @@ export function ExecutionFlowPanel({
     if (!curTitle && !recompiledLinked.title) return;
     const stripped = recompiledLinked.title
       ? recompiledLinked.title
-      : curTitle.replace(/^(?:Quy trình|Flow)\s*·\s*/i, "").trim();
+      : localizeGenUiTitle(
+          curTitle.replace(/^(?:(?:Quy trình|Luồng thực thi|Flow|Execution Flow)\s*[·:\-]\s*)+/i, "").trim(),
+          locale,
+        );
     const desiredPrefix = isVi ? "Quy trình · " : "Flow · ";
     const nextTitle = `${desiredPrefix}${stripped}`;
     if (curTitle !== nextTitle) {
       updateNode(node.id, { title: nextTitle });
     }
-  }, [isVi, node.id, node.title, recompiledLinked.title, updateNode]);
+  }, [isVi, locale, node.id, node.title, recompiledLinked.title, updateNode]);
 
   // Lock standalone popped-out flow to linked GenUI's coupled `(symbol, mint, priceUsd)`
   const resolvedPool = useMemo(() => {
@@ -4823,6 +4829,13 @@ export function ExecutionFlowPanel({
       ...node.executionFlowConfig, steps: [], edges: [] };
   }, [node.executionFlowConfig, linkedGenUiNode, resolvedPool, allPools, isVi]);
 
+  if (!linkedGenUiNode?.genUiApp) return (
+    <PanelState
+      status="empty"
+      title={isVi ? "Tab mô phỏng liên kết đã đóng" : "Linked simulation tab closed"}
+      description={isVi ? "Mở lại hoặc tạo kế hoạch mới để chạy các bước thực thi." : "Reopen or create a new plan to run execution steps."}
+    />
+  );
   if (!resolvedPool) return (
     <div role="status" className="p-4 text-sm text-amber-200">
       {isVi ? "Chưa có đúng pool và mint của kế hoạch. Hãy cập nhật dữ liệu để xem các bước."

@@ -52,9 +52,11 @@ export function buildMultiCompareQuery(
 
 export function getCachedMultiCompare(
   cacheKey: string
-): MultiCompareResponse | null {
+): MultiCompareResponse | undefined {
   const cached = MULTI_COMPARE_CACHE.get(cacheKey);
-  return cached ? cached.data : null;
+  if (cached && cached.expiresAt > Date.now()) return cached.data;
+  if (cached) MULTI_COMPARE_CACHE.delete(cacheKey);
+  return undefined;
 }
 
 export function isCachedMultiCompareFresh(cacheKey: string): boolean {
@@ -358,10 +360,15 @@ export function ComparePanel({
       );
     },
     enabled: Boolean(cacheKey),
-    staleTime: 30_000,
+    staleTime: MULTI_COMPARE_TTL_MS,
     retry: 1,
-    initialData: () =>
-      cacheKey ? getCachedMultiCompare(cacheKey) ?? undefined : undefined,
+    initialData: () => cacheKey ? getCachedMultiCompare(cacheKey) : undefined,
+    initialDataUpdatedAt: () => {
+      const cached = cacheKey ? MULTI_COMPARE_CACHE.get(cacheKey) : undefined;
+      return cached && cached.expiresAt > Date.now()
+        ? cached.expiresAt - MULTI_COMPARE_TTL_MS
+        : undefined;
+    },
   });
 
   useEffect(() => {
@@ -384,6 +391,8 @@ export function ComparePanel({
   const tick1 = useLiveMintTick(rawItems[1]?.pool.baseMint ?? null);
   const tick2 = useLiveMintTick(rawItems[2]?.pool.baseMint ?? null);
   const tick3 = useLiveMintTick(rawItems[3]?.pool.baseMint ?? null);
+  const tick4 = useLiveMintTick(rawItems[4]?.pool.baseMint ?? null);
+  const tick5 = useLiveMintTick(rawItems[5]?.pool.baseMint ?? null);
 
   const liveTicksByMint = useMemo(() => {
     const map = new Map<
@@ -395,6 +404,8 @@ export function ComparePanel({
       [rawItems[1]?.pool.baseMint, tick1],
       [rawItems[2]?.pool.baseMint, tick2],
       [rawItems[3]?.pool.baseMint, tick3],
+      [rawItems[4]?.pool.baseMint, tick4],
+      [rawItems[5]?.pool.baseMint, tick5],
     ] as const;
     for (const [mint, st] of entries) {
       if (mint && st.priceUsd !== null) {
@@ -402,7 +413,7 @@ export function ComparePanel({
       }
     }
     return map;
-  }, [rawItems, tick0, tick1, tick2, tick3]);
+  }, [rawItems, tick0, tick1, tick2, tick3, tick4, tick5]);
 
   const sortedItems = useMemo(() => {
     const list = [...rawItems];

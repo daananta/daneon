@@ -19,11 +19,12 @@ const AI_SIDEBAR_MIN_WIDTH = 280;
 const AI_SIDEBAR_MAX_WIDTH = 640;
 
 function clampSidebarWidth(rawWidth: number): number {
-  const viewportMax =
-    typeof window !== "undefined" && window.innerWidth >= 1024
-      ? Math.max(AI_SIDEBAR_MIN_WIDTH, Math.min(AI_SIDEBAR_MAX_WIDTH, Math.floor(window.innerWidth * 0.48)))
-      : AI_SIDEBAR_MAX_WIDTH;
-  return Math.round(Math.max(AI_SIDEBAR_MIN_WIDTH, Math.min(viewportMax, rawWidth)));
+  const isDesktop = window.innerWidth >= 1024;
+  const viewportMax = isDesktop
+    ? Math.max(AI_SIDEBAR_MIN_WIDTH, Math.min(AI_SIDEBAR_MAX_WIDTH, Math.floor(window.innerWidth * 0.48)))
+    : Math.min(360, Math.floor(window.innerWidth * 0.92));
+  const floor = isDesktop ? AI_SIDEBAR_MIN_WIDTH : Math.min(AI_SIDEBAR_MIN_WIDTH, viewportMax);
+  return Math.round(Math.max(floor, Math.min(viewportMax, rawWidth)));
 }
 
 export interface RightSidebarProps {
@@ -63,6 +64,7 @@ export function RightSidebar({
   const [clearRequestSeq, setClearRequestSeq] = useState(0);
   const [turnsCount, setTurnsCount] = useState(0);
   const [drawerWidth, setDrawerWidth] = useState<number | null>(null);
+  const [isDesktopViewport, setIsDesktopViewport] = useState(true);
   const [isResizing, setIsResizing] = useState(false);
   const asideRef = useRef<HTMLElement | null>(null);
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -87,12 +89,14 @@ export function RightSidebar({
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (cancelled) return;
+      const desktop = window.innerWidth >= 1024;
+      setIsDesktopViewport(desktop);
       try {
         const saved = window.localStorage.getItem(AI_SIDEBAR_WIDTH_STORAGE_KEY);
         if (saved) {
           const parsed = Number(saved);
           if (Number.isFinite(parsed) && parsed >= AI_SIDEBAR_MIN_WIDTH) {
-            const clamped = clampSidebarWidth(parsed);
+            const clamped = desktop ? clampSidebarWidth(parsed) : parsed;
             latestWidthRef.current = clamped;
             setDrawerWidth(clamped);
           }
@@ -103,7 +107,9 @@ export function RightSidebar({
     });
 
     const handleWindowResize = () => {
-      if (latestWidthRef.current !== null) {
+      const desktop = window.innerWidth >= 1024;
+      setIsDesktopViewport(desktop);
+      if (desktop && latestWidthRef.current !== null) {
         const clamped = clampSidebarWidth(latestWidthRef.current);
         if (clamped !== latestWidthRef.current) {
           latestWidthRef.current = clamped;
@@ -213,7 +219,7 @@ export function RightSidebar({
   }, [open, onClose]);
 
   const drawerStyle =
-    drawerWidth !== null
+    isDesktopViewport && drawerWidth !== null
       ? ({ "--ai-drawer-w": `${drawerWidth}px` } as React.CSSProperties)
       : undefined;
 

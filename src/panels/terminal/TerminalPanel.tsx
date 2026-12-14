@@ -152,10 +152,9 @@ export function TerminalPanel({
     isLoading,
     isError,
     error,
-    isStale,
     refetch,
   } = usePoolFull(pool.address, true);
-  const stalePrice = isError || isStale || poolFullData?.stale;
+  const stalePrice = Boolean(isError || poolFullData?.stale);
   const priceAt = poolFullData?.fetchedAt ?? null;
 
   useEffect(() => {
@@ -349,6 +348,8 @@ export function TerminalPanel({
             open
             poolPriceAt={priceAt}
             poolPriceStale={stalePrice}
+            error={isError ? (error instanceof Error ? error.message : "Failed to load pool") : null}
+            onRetry={() => void refetch()}
             pool={pool}
             poolDetail={poolDetail}
             coinOverview={coinOverview}

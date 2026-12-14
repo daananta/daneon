@@ -2,6 +2,8 @@
 
 import { prepareUsdcBuy } from "@/terminal/swap-prefill";
 import { marketSnapshot, type PoolResponse } from "@/terminal/pool-snapshot";
+import { normalizePoolFullPayload } from "@/components/terminal/usePoolFull";
+import { parseHttpDateMs } from "@/lib/clock-skew";
 import { ExitReplay, type ReplayData } from "./ExitReplay";
 
 import dynamic from "next/dynamic";
@@ -197,6 +199,17 @@ function findPrimarySolPool(poolList: SolanaPool[]): SolanaPool | null {
   return clean.find(p => p.baseMint === SOL_MINT && CANONICAL_SOLANA_MINTS.USDC.has(p.quoteMint)) ??
     clean.find(p => p.baseMint === SOL_MINT && CANONICAL_SOLANA_MINTS.USDT.has(p.quoteMint)) ??
     clean.find(p => p.baseMint === SOL_MINT) ?? clean[0] ?? null;
+}
+
+async function fetchPoolSnapshot(address: string): Promise<SolanaPool> {
+  const res = await fetch(`/api/terminal/pool-full?pool=${encodeURIComponent(address)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data: PoolResponse | null = await res.json();
+  if (data?.stale) throw new Error("Stale pool snapshot");
+  const normalized = data && normalizePoolFullPayload(data, parseHttpDateMs(res));
+  const pool = marketSnapshot(normalized, address);
+  if (!pool) throw new Error("Pool metadata unavailable");
+  return pool;
 }
 
 export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
@@ -462,44 +475,46 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
 
   // Auto-hydrate any missing poolAddress referenced by activePoolAddress or open pool-root tabs after reload
   const hydratingPoolsRef = useRef<Set<string>>(new Set());
+  const [failedHydratePools, setFailedHydratePools] = useState<Record<string, string>>({});
+  // Both success and an explicit retry clear the in-flight and failure markers.
+  const handleRetryHydratePool = useCallback((addr: string) => {
+    hydratingPoolsRef.current.delete(addr);
+    setFailedHydratePools((prev) => {
+      if (!(addr in prev)) return prev;
+      const next = { ...prev };
+      delete next[addr];
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     if (!hydrated) return;
+    // A sibling request can fail in the render before mergedPools reaches the store.
+    const known = new Set([...pools, ...mergedPools].map(p => p.address));
     const needed = new Set<string>();
-    if (activePoolAddress && !pools.some((p) => p.address === activePoolAddress)) {
+    if (activePoolAddress && !known.has(activePoolAddress)) {
       needed.add(activePoolAddress);
     }
     for (const node of graph.nodes) {
-      if (
-        node.kind === "pool-root" &&
-        node.poolAddress &&
-        !pools.some((p) => p.address === node.poolAddress)
-      ) {
+      if (node.kind === "pool-root" && node.poolAddress && !known.has(node.poolAddress)) {
         needed.add(node.poolAddress);
       }
     }
     for (const addr of needed) {
-      if (hydratingPoolsRef.current.has(addr)) continue;
+      if (hydratingPoolsRef.current.has(addr) || failedHydratePools[addr]) continue;
       hydratingPoolsRef.current.add(addr);
-      void fetch(`/api/terminal/pool-full?pool=${encodeURIComponent(addr)}`)
-        .then((res) => (res.ok ? res.json() : null))
-        .then(
-          (data: PoolResponse | null) => {
-            const hydratedPool = marketSnapshot(data, addr);
-            if (!hydratedPool) {
-              hydratingPoolsRef.current.delete(addr);
-              return;
-            }
-            setExtraPools((prev) => {
-              if (prev.some((p) => p.address === hydratedPool.address)) return prev;
-              return [...prev, hydratedPool];
-            });
-          }
-        )
-        .catch(() => {
+      void fetchPoolSnapshot(addr)
+        .then((hydratedPool) => {
+          setExtraPools((prev) => prev.some((p) => p.address === addr) ? prev : [...prev, hydratedPool]);
+          handleRetryHydratePool(addr);
+        })
+        .catch((err: unknown) => {
           hydratingPoolsRef.current.delete(addr);
+          const message = err instanceof Error && err.message ? err.message : "Failed to load pool";
+          setFailedHydratePools((prev) => ({ ...prev, [addr]: message }));
         });
     }
-  }, [hydrated, activePoolAddress, graph.nodes, pools]);
+  }, [hydrated, activePoolAddress, graph.nodes, pools, mergedPools, failedHydratePools, handleRetryHydratePool]);
 
   // Restore persisted Watch-Only wallet (e.g. toly.sol) silently across reloads
   const restoredWatchWalletRef = useRef(false);
@@ -787,12 +802,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       // Fetch real pool details so related pools not yet in top-pools still switch chart & tab cleanly
       void (async () => {
         try {
-          const res = await fetch(
-            `/api/terminal/pool-full?pool=${encodeURIComponent(trimmed)}`
-          );
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const hydratedPool = marketSnapshot(await res.json(), trimmed);
-          if (!hydratedPool) throw new Error("Missing or stale pool");
+          const hydratedPool = await fetchPoolSnapshot(trimmed);
           handleSelectPrimaryPool(hydratedPool);
         } catch {
           toast.error(
@@ -1488,8 +1498,7 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
       const known = poolsByAddress.get(poolAddress);
       if (known && prepareUsdcBuy(known, poolAddress, outputMint, amountUsd)) { apply(known); return; }
       if (known && known.baseMint !== outputMint) { unavailable(); return; }
-      void fetch(`/api/terminal/pool-full?pool=${encodeURIComponent(poolAddress)}`)
-        .then(async (res) => res.ok ? marketSnapshot(await res.json(), poolAddress) : null)
+      void fetchPoolSnapshot(poolAddress)
         .then(apply, () => { if (isCurrent()) unavailable(); });
     },
     [poolsByAddress, activePoolAddress, registerExtraPools, setActivePoolAddress, requestSwapAmountPrefill, t]
@@ -1622,15 +1631,17 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
   );
 
   const handlePlanApplied = useCallback(
-    (result: WhiteboardPlanResponse, _prompt: string) => {
-      void _prompt;
+    (result: WhiteboardPlanResponse, prompt: string) => {
+      const trimmedPrompt = prompt.trim();
       const curState = useWorkbenchStore.getState();
       const fallbackAddr =
         curState.activePoolAddress || curState.pools[0]?.address || "";
       const hydratedNodes = result.nextGraph.nodes.map(n => {
         const existing = curState.graph.nodes.find(old => old.id === n.id);
         if (existing && n.id !== result.updatedNodeId && !result.newlyAddedNodeIds?.includes(n.id)) return existing;
-        return { ...n, poolAddress: n.poolAddress || fallbackAddr };
+        const sourcePrompt = existing?.sourcePrompt ??
+          (n.kind === "genui-app" && trimmedPrompt ? trimmedPrompt : undefined);
+        return { ...n, poolAddress: n.poolAddress || fallbackAddr, sourcePrompt };
       });
 
       const targetNewTabId = pendingAiNodeIdRef.current;
@@ -1668,7 +1679,9 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
 
       if (targetStillExists && targetNewTabId && primaryNew) {
         const oldPrimaryId = primaryNew.id;
-        const remappedFromResult = hydratedNodes
+        newlyAddedSet.delete(oldPrimaryId);
+        newlyAddedSet.add(targetNewTabId);
+        finalNodes = hydratedNodes
           .filter((n) => !(n.id === targetNewTabId && n.kind === "new-tab"))
           .map((n) => {
             if (n.id === oldPrimaryId) {
@@ -1685,20 +1698,6 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
             }
             return n;
           });
-        const remappedIdSet = new Set(remappedFromResult.map((n) => n.id));
-
-        if (result.action !== "replace") {
-          const preservedExisting = curState.graph.nodes.filter(
-            (n) =>
-              n.id !== targetNewTabId &&
-              n.kind !== "new-tab" &&
-              !remappedIdSet.has(n.id)
-          );
-          finalNodes = [...preservedExisting, ...remappedFromResult];
-        } else {
-          finalNodes = remappedFromResult;
-        }
-
         finalEdges = result.nextGraph.edges.map((e) => ({
           ...e,
           source: e.source === oldPrimaryId ? targetNewTabId : e.source,
@@ -1707,23 +1706,55 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
         focusTargetId = targetNewTabId;
       }
 
-      // plannerContext omits launcher and portfolio tabs. A targeted edit may reuse one launcher ID.
-      const finalIdSet = new Set(finalNodes.map((n) => n.id));
-      const hasPortfolioInFinal = finalNodes.some((n) => n.kind === "portfolio");
-      const localTabs = curState.graph.nodes.filter(
-        (n) => !finalIdSet.has(n.id) &&
-          (n.kind === "new-tab" || (n.kind === "portfolio" && !hasPortfolioInFinal))
-      );
-      if (localTabs.length) finalNodes = [...finalNodes, ...localTabs];
-
-      // A scoped edit only replaces the simulation, preserving other tabs, edges and panel positions.
-      if (result.action === "update_genui" && result.updatedNodeId) {
+      if (result.action === "tail_chain" || result.action === "branch") {
+        // Keep tabs opened during streaming without undoing the planner's wallet deduplication.
+        const rebalanceTitles = new Set<string>();
+        for (const { kind, genUiApp, title } of newlyAddedNodes) {
+          if (kind !== "genui-app" || !genUiApp) continue;
+          if (genUiApp.walletExecution || genUiApp.widgets?.some(w =>
+            w.type === "holdings-audit" || (w.type === "historical-backtest" && w.strategy === "wallet-rebalance")
+          )) rebalanceTitles.add(title.toLowerCase());
+        }
+        const finalIdSet = new Set(finalNodes.map(n => n.id));
+        const preserved = curState.graph.nodes.filter(n => !finalIdSet.has(n.id) &&
+          !(n.kind === "genui-app" && rebalanceTitles.has(n.title.toLowerCase())));
+        finalNodes = [...finalNodes, ...preserved];
+        const edgeIds = new Set(finalEdges.map(e => e.id));
+        const keptIds = new Set(finalNodes.map(n => n.id));
+        finalEdges = [...finalEdges, ...curState.graph.edges.filter(e =>
+          !edgeIds.has(e.id) && keptIds.has(e.source) && keptIds.has(e.target))];
+      } else if (result.action === "replace" && curState.graph.nodes.length) {
+        // A chart can finish bootstrapping while the planner still sees an empty board.
+        const additions = finalNodes.filter(n => newlyAddedSet.has(n.id) && n.kind !== "pool-root");
+        const addedIds = new Set(additions.map(n => n.id));
+        finalNodes = [...curState.graph.nodes.filter(n => !addedIds.has(n.id)), ...additions];
+        const roots = new Map<string, string>();
+        for (const root of newlyAddedNodes.filter(n => n.kind === "pool-root")) {
+          const chart = curState.graph.nodes.find(n => n.kind === "pool-root" && n.poolAddress === root.poolAddress);
+          if (chart) roots.set(root.id, chart.id);
+        }
+        const keptIds = new Set(finalNodes.map(n => n.id));
+        const edgeIds = new Set(curState.graph.edges.map(e => e.id));
+        const addedEdges = finalEdges
+          .filter(e => !edgeIds.has(e.id) && (addedIds.has(e.source) || addedIds.has(e.target)))
+          .map(e => ({ ...e, source: roots.get(e.source) ?? e.source, target: roots.get(e.target) ?? e.target }))
+          .filter(e => keptIds.has(e.source) && keptIds.has(e.target));
+        finalEdges = [...curState.graph.edges, ...addedEdges];
+      } else if (result.action === "update_genui" && result.updatedNodeId) {
+        // A scoped edit only replaces the simulation, preserving the original prompt and panel positions.
         const patch = finalNodes.find(n => n.id === result.updatedNodeId);
         if (!patch?.genUiApp) return;
         finalNodes = curState.graph.nodes.map(n => n.id === patch.id ? {
           ...n, title: patch.title, params: patch.params, genUiApp: patch.genUiApp, genUiValues: patch.genUiValues,
         } : n);
         finalEdges = curState.graph.edges;
+      } else {
+        // plannerContext omits launcher and portfolio tabs.
+        const finalIdSet = new Set(finalNodes.map(n => n.id));
+        const hasPortfolioInFinal = finalNodes.some(n => n.kind === "portfolio");
+        const localTabs = curState.graph.nodes.filter(n => !finalIdSet.has(n.id) &&
+          (n.kind === "new-tab" || (n.kind === "portfolio" && !hasPortfolioInFinal)));
+        if (localTabs.length) finalNodes = [...finalNodes, ...localTabs];
       }
       const nextGraph: WhiteboardGraphState = {
         nodes: finalNodes,
@@ -2120,6 +2151,8 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
             <DockviewWorkspace
               graph={graph}
               pools={pools}
+              failedHydratePools={failedHydratePools}
+              onRetryHydratePool={handleRetryHydratePool}
               poolsError={
                 topPoolsQuery.isError && pools.length === 0
                   ? topPoolsQuery.error instanceof Error

@@ -578,7 +578,11 @@ export function TerminalRightStats({
   const ticketKey = open && baseMint && baseMint !== quoteMint && activeInputAmountUi > 0 && activeAmountRaw !== "0"
     ? JSON.stringify([quoteScopeKey, activeAmountRaw, slippageBps, inputDecimals, outputDecimals])
     : null;
-  const ticket = useTicketQuote(ticketKey, ticketParams(intent, inputDecimals, outputDecimals, reserveUsd, feeTierBps));
+  const ticket = useTicketQuote(
+    ticketKey,
+    ticketParams(intent, inputDecimals, outputDecimals, reserveUsd, feeTierBps),
+    executing,
+  );
   const { jupiterQuote, jupiterError, isQuoteFetching, lastFetchedAt } = ticket;
 
   const handleCopy = async (text: string, key: "mint" | "pool") => {

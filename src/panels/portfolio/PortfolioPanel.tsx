@@ -1718,7 +1718,7 @@ export function PortfolioPanel({
                                         <div className="min-w-0">
                                           <div className="font-medium text-zinc-200">
                                             <span className="mr-1.5 font-mono text-[10px] text-zinc-500">
-                                              B{st.stepNumber}
+                                              {isVi ? `B${st.stepNumber}` : `S${st.stepNumber}`}
                                             </span>
                                             <span>{stepTitle}</span>
                                           </div>

@@ -70,6 +70,7 @@ export interface WhiteboardNodeItem {
   title: string;
   branchLabel?: string;
   agentReasoning?: string;
+  sourcePrompt?: string;
   poolAddress: string;
   collapsed?: boolean;
   expanded?: boolean;

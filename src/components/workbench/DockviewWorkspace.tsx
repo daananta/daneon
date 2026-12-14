@@ -242,6 +242,8 @@ export interface DockviewWorkspaceProps {
   pools: SolanaPool[];
   poolsError?: string | null;
   onRetryPools?: () => void;
+  failedHydratePools?: Record<string, string>;
+  onRetryHydratePool?: (poolAddress: string) => void;
   activePool: SolanaPool | null;
   activePoolAddress: string;
   focusNodeRequest: { nodeId: string; seq: number } | null;
@@ -397,8 +399,27 @@ function localizePersistedTabTitle(
     return suffix ? `DCA ${sym} ${count} lệnh ${suffix}` : `DCA ${sym} ${count} lệnh`;
   }
 
-  text = text.replace(/\bBorrow\s+([A-Za-z0-9x]+)\b/gi, "Vay $1");
-  return text;
+  const riskCheck = /^([^·:]+?)\s+Risk\s+Check(\s*[·:]\s*(.+))?$/i.exec(text);
+  const check = riskCheck ?? /^([^·:]+?)\s+Check(\s*[·:]\s*(.+))?$/i.exec(text);
+  if (check) {
+    const base = (riskCheck ? "Đánh giá rủi ro " : "Đánh giá ") + check[1].trim();
+    text = check[3] ? base + " · " + check[3].trim().replace(/\bRisk Audit\b/gi, "Kiểm tra rủi ro") : base;
+  }
+
+  return text
+    .replace(/\bBorrow\s+([A-Za-z0-9x]+)\b/gi, "Vay $1")
+    .replace(/\b([A-Za-z0-9x]+)\s+Collateral\b/gi, "Thế chấp $1")
+    .replace(/\b(\d+)-Tranche\b/gi, "$1 lệnh")
+    .replace(/\bDemo Wallet\b/gi, "Ví Demo")
+    .replace(/\bPre-Trade\b/gi, "Trước giao dịch")
+    .replace(/\bRebalance\b/gi, "Tái cân bằng")
+    .replace(/\bStrategy\b/gi, "Chiến lược")
+    .replace(/\bHedge\b/gi, "Phòng vệ")
+    .replace(/\bLadder\b/gi, "Bậc thang")
+    .replace(/\bDip\b/gi, "Bắt đáy")
+    .replace(/\bTake Profit\b/gi, "Chốt lời")
+    .replace(/\bStop Loss\b/gi, "Cắt lỗ")
+    .replace(/\bGold\b/gi, "Vàng");
 }
 
 function applyTabStripOverflowMask(tabsEl: HTMLElement): void {
@@ -674,6 +695,8 @@ export function DockviewWorkspace({
   pools,
   poolsError,
   onRetryPools,
+  failedHydratePools,
+  onRetryHydratePool,
   activePool,
   activePoolAddress,
   focusNodeRequest,
@@ -1095,7 +1118,7 @@ export function DockviewWorkspace({
         const { statsTitle, tradesTitle } = getUtilityTitles();
         const totalW = Math.max(containerRef.current?.clientWidth ?? 1120, 900);
         const totalH = Math.max(containerRef.current?.clientHeight ?? 680, 480);
-        const statsW = Math.min(340, Math.max(280, Math.round(totalW * 0.27)));
+        const statsW = Math.min(340, Math.max(292, Math.round(totalW * 0.27)));
         const tradesH = Math.min(320, Math.max(200, Math.round(totalH * 0.34)));
 
         const currentNodes = useWorkbenchStore.getState().graph.nodes;
@@ -1196,9 +1219,13 @@ export function DockviewWorkspace({
           try {
             applyCoreConstraints(api);
             statsPanel.group.api.setSize({ width: statsW });
-            if (api.panels.some((p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX))) {
+            const activePanel = api.panels.find((p) => p.id.startsWith(DYNAMIC_PANEL_PREFIX) && p.api.isActive);
+            const { graph, selectedNodeId } = useWorkbenchStore.getState();
+            const activeId = extractNodeIdFromPanelId(activePanel?.id ?? "") ?? selectedNodeId;
+            const activeNode = graph.nodes.find((n) => n.id === activeId);
+            if (activeNode?.kind === "pool-root") {
               tradesPanel.group.api.setSize({ height: tradesH });
-            } else {
+            } else if (activeNode?.kind !== "portfolio") {
               tradesPanel.group.api.setSize({ height: TRADES_COLLAPSED_HEIGHT });
               setBottomSnapStage("compact");
             }
@@ -2026,7 +2053,9 @@ export function DockviewWorkspace({
             className="w-full"
             pool={activePool}
             poolPriceAt={poolFullQuery.data?.fetchedAt}
-            poolPriceStale={poolFullQuery.isError || poolFullQuery.isStale || poolFullQuery.data?.stale}
+            poolPriceStale={Boolean(poolFullQuery.isError || poolFullQuery.data?.stale)}
+            error={poolFullQuery.isError ? (poolFullQuery.error instanceof Error ? poolFullQuery.error.message : "Failed to load pool") : null}
+            onRetry={() => void poolFullQuery.refetch()}
             poolDetail={poolDetail}
             coinOverview={coinOverview}
             detailLoading={detailLoading}
@@ -2155,6 +2184,17 @@ export function DockviewWorkspace({
           ? poolsByAddress.get(node.poolAddress) ?? null
           : activePool ?? pools[0] ?? null;
         if (!ownPool) {
+          const hydrateErr = node.poolAddress ? failedHydratePools?.[node.poolAddress] : undefined;
+          if (hydrateErr) {
+            return (
+              <PanelState
+                status="error"
+                title={t("Không thể tải " + node.title, "Failed to load " + node.title)}
+                description={hydrateErr}
+                onRetry={onRetryHydratePool && node.poolAddress ? () => onRetryHydratePool(node.poolAddress) : undefined}
+              />
+            );
+          }
           return (
             <div className="h-full w-full p-3">
               <PanelState

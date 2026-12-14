@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   ExternalLink,
@@ -577,6 +577,7 @@ export function WhalePanel({
   headerActions,
 }: WhalePanelProps) {
   const { locale, t, tk } = useLanguage();
+  const queryClient = useQueryClient();
   const fallbackPool = candidate &&
     (!symbol || symbol.toUpperCase() === candidate.baseSymbol.toUpperCase()) &&
     (!poolAddress || poolAddress === candidate.address) &&
@@ -608,7 +609,6 @@ export function WhalePanel({
     isError,
     error,
     dataUpdatedAt,
-    refetch,
   } = useQuery<CrossTabIntelResponse | null, Error>({
     queryKey: ["cross-intel", cacheKey],
     queryFn: () =>
@@ -624,6 +624,12 @@ export function WhalePanel({
     staleTime: query => query.state.data?.source === "fallback" ? 0 : CROSS_INTEL_TTL_MS,
     retry: 1,
     initialData: () => (cacheKey ? getCachedCrossIntel(cacheKey) ?? undefined : undefined),
+    initialDataUpdatedAt: () => {
+      const cached = cacheKey ? CROSS_INTEL_CACHE.get(cacheKey) : undefined;
+      return cached && cached.expiresAt > Date.now()
+        ? cached.expiresAt - CROSS_INTEL_TTL_MS
+        : undefined;
+    },
   });
 
   useEffect(() => {
@@ -699,7 +705,7 @@ export function WhalePanel({
 
   const handleForceRefresh = async () => {
     try {
-      await fetchCrossIntelCached(
+      const fresh = await fetchCrossIntelCached(
         {
           poolAddress: effectivePool,
           mint: effectiveMint,
@@ -707,7 +713,7 @@ export function WhalePanel({
         },
         { force: true }
       );
-      await refetch();
+      if (fresh && cacheKey) queryClient.setQueryData(["cross-intel", cacheKey], fresh);
     } catch (err) {
       toast.error(
         `${tk("apiError")}: ${err instanceof Error ? err.message : t("Tải lại thất bại", "Refresh failed")}`

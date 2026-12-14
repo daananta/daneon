@@ -15,7 +15,7 @@ type Receipt = { key: string } & (
 
 // A change of pool, mints, amount, decimals or tolerance invalidates all three
 // views (quote, error, loading). A pool price update can refresh the same order.
-export function useTicketQuote(key: string | null, query: string) {
+export function useTicketQuote(key: string | null, query: string, paused = false) {
   const { t } = useLanguage();
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [fetching, setFetching] = useState<string | null>(null);
@@ -25,7 +25,7 @@ export function useTicketQuote(key: string | null, query: string) {
   });
 
   useEffect(() => {
-    if (!key) return;
+    if (!key || paused) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setFetching(key);
@@ -45,14 +45,14 @@ export function useTicketQuote(key: string | null, query: string) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [key, query, revision]);
+  }, [key, query, revision, paused]);
 
   const current = receipt?.key === key ? receipt : null;
   return {
     jupiterQuote: current?.quote ?? null,
     lastFetchedAt: current?.observedAt ?? null,
     jupiterError: current?.error ?? null,
-    isQuoteFetching: !!key && fetching === key,
+    isQuoteFetching: !!key && !paused && fetching === key,
     refresh: () => setRevision(v => v + 1),
     expire: () => setReceipt(previous => previous === current ? null : previous),
   };

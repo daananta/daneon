@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { MAX_CLOCK_SKEW_MS } from "@/lib/clock-skew";
 import { useLanguage } from "@/lib/i18n";
 import { breakingPoints, lossLimit, type Boundary, type ReserveScenario } from "@/lib/strategy-ir/breaking-points";
 import { resolveKnownMint } from "@/lib/strategy-ir/formula-helpers";
@@ -89,8 +90,11 @@ export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }
   const data = enabled && !query.isError && returned?.address === params.pool && returned.base === params.mint &&
     returned.quote === params.quote ? query.data : null;
   const spot = data?.pool.price && fresh(data.pool.observedAt, now) ? data.pool.price : null;
+  // Receipt-time normalization can move an observation just before UTC midnight.
+  const obsDay = data?.history ? Math.floor(data.history.observedAt / (DAY_SEC * 1000)) * DAY_SEC : 0;
+  const skewedDay = data?.history ? Math.floor((data.history.observedAt + MAX_CLOCK_SKEW_MS) / (DAY_SEC * 1000)) * DAY_SEC : 0;
   const hist = data?.history && fresh(data.history.observedAt, now, 300_000) &&
-    data.history.through === Math.floor(now / (DAY_SEC * 1000)) * DAY_SEC ? data.history : null;
+    (data.history.through === obsDay || data.history.through === skewedDay) ? data.history : null;
   const label = (kind: Boundary["kind"]) => kind === "loss" ? t("Chạm trần lỗ", "Loss limit") :
     kind === "health" ? t("Mô hình thanh lý · HF ≤ 1", "Modeled liquidation · HF ≤ 1") : t("Chạm biên LP", "LP range edge");
   if (!scan && preview) return <button type="button" onClick={() => setSelected(undefined)} className="p-4 text-amber-300">

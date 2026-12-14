@@ -715,9 +715,9 @@ export function RightAiChatPane({
       const aTurn: PlannerTurn = {
         id: createUniqueTurnId("a", turnSeqRef.current),
         role: "assistant",
-        text: typeof outcome === "string" && outcome.trim() ? outcome : fallbackReply,
-        textVi: replyVi,
-        textEn: replyEn,
+        ...(typeof outcome === "string" && outcome.trim().length > 0
+          ? { text: outcome }
+          : { text: fallbackReply, textVi: replyVi, textEn: replyEn }),
         plannerSource: "local",
         timestamp: nowTime,
       };
@@ -1170,7 +1170,8 @@ export function RightAiChatPane({
       const latest = useWorkbenchStore.getState();
       const stale = latest.activePoolAddress !== storeSnap.activePoolAddress ||
         latest.selectedNodeId !== storeSnap.selectedNodeId || plannerContextChanged(storeSnap.graph, latest.graph);
-      if (stale) throw new Error(localeRef.current === "vi"
+      const editsBoard = result.action === "update_genui" || result.action === "mutate_params" || pinnedTarget !== null;
+      if (editsBoard && stale) throw new Error(localeRef.current === "vi"
         ? "Bảng hoặc slider vừa thay đổi. Hãy gửi lại để tính theo trạng thái mới."
         : "Your board or sliders changed. Resubmit to use the latest state.");
       if (result.action !== "reply") onPlanAppliedRef.current(result, prompt);
@@ -1787,9 +1788,6 @@ export function RightAiChatPane({
                                 ? ` · ${Math.round(turn.llmUsage.cacheHitRatePct)}% cache`
                                 : ""}
                             </span>
-                          )}
-                          {isFallbackTurn && (
-                            <span>{humanizeFallbackReason(turn.fallbackNotice?.reason, locale)}</span>
                           )}
                           {isFallbackTurn && retryPrompt && (
                             <button
