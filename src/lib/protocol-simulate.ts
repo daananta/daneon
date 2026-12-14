@@ -219,18 +219,19 @@ export interface ProtocolSimulateResponse {
   lpDepositSplit?: LpDepositSplitPreview | null;
 }
 
-/** Only settle a complete, full-size USDC leg against the original strategy step. */
+/** Settle only a complete, full-size swap matching the original strategy step. */
 export function verifiedDemoSwap(
   sim: ProtocolSimulateResponse,
   order: { inputMint: string; outputMint: string; sell: boolean; amountUsd: number; tokenQty?: number },
 ) {
   const { inputMint, outputMint, sell, amountUsd, tokenQty } = order;
+  const isTokenToToken = inputMint !== USDC_MINT && outputMint !== USDC_MINT;
   if (sim.ok !== true || sim.protocol !== "jupiter" ||
       sim.simulationMode !== "public-dry-run" || sim.simulatedSigner !== PUBLIC_DRY_RUN_SIGNER ||
       sim.verificationScope !== "bpf-tx-simulation" || !Number.isSafeInteger(sim.slot) || Number(sim.slot) <= 0 ||
       !sim.programIdsInvoked?.includes(PROTOCOL_PROGRAM_IDS.jupiter.programId) ||
       inputMint === outputMint || sim.inputMint !== inputMint || sim.outputMint !== outputMint ||
-      (sell ? outputMint : inputMint) !== USDC_MINT) return null;
+      (!isTokenToToken && (sell ? outputMint : inputMint) !== USDC_MINT)) return null;
 
   const { inAmountUi, outAmountUi, inputDecimals, outputDecimals } = sim;
   if (typeof inAmountUi !== "number" || typeof outAmountUi !== "number" ||
@@ -239,7 +240,9 @@ export function verifiedDemoSwap(
       (KNOWN_MINT_DECIMALS[outputMint] ?? outputDecimals) !== outputDecimals ||
       exactAmountUi(uiAmountToRawString(inAmountUi, inputDecimals), inputDecimals) !== inAmountUi ||
       exactAmountUi(uiAmountToRawString(outAmountUi, outputDecimals), outputDecimals) !== outAmountUi ||
-      (!sell && inAmountUi !== amountUsd) ||
+      (isTokenToToken
+        ? !(tokenQty !== undefined && tokenQty > 0 && inAmountUi === tokenQty && outAmountUi > 0)
+        : (!sell && inAmountUi !== amountUsd)) ||
       (tokenQty !== undefined && inAmountUi !== tokenQty)) return null;
   return { inAmountUi, outAmountUi, inputDecimals, outputDecimals };
 }
@@ -255,6 +258,7 @@ export function computeClmmDepositPreview(
   rangePct: number,
   baseSymbol: string,
   options?: {
+    baseDecimals?: number;
     lowerRangePct?: number;
     upperRangePct?: number;
     poolVerifiedOnChain?: boolean;
@@ -291,9 +295,13 @@ export function computeClmmDepositPreview(
       ? safeCapital / unitTotalValue
       : 0;
   const rawBaseAmount = liquidity * unitBase;
+  const maxBaseDec = safeSpot >= 1 ? 6 : 4;
+  const baseDec = Number.isInteger(options?.baseDecimals)
+    ? Math.min(Math.max(0, options!.baseDecimals!), maxBaseDec)
+    : maxBaseDec;
   const baseTokenAmount =
     Number.isFinite(rawBaseAmount) && rawBaseAmount > 0
-      ? Number(rawBaseAmount.toFixed(safeSpot >= 1 ? 6 : 4))
+      ? Number(rawBaseAmount.toFixed(baseDec))
       : 0;
   const quoteUsdAmount =
     safeCapital > 0

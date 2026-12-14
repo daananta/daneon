@@ -20,6 +20,7 @@ interface NodeOutputState {
 export interface LowerExecutionPlanInput {
   ir: StrategyIR;
   isVi: boolean;
+  resolveMint?: (symbol: string) => string | undefined;
   steps: GenUiExecutionStepSpec[];
   edges: GenUiExecutionEdgeSpec[];
   contracts: Record<string, StepIOContract>;
@@ -70,7 +71,7 @@ function isNonTransferEdge(edge: GenUiExecutionEdgeSpec): boolean {
  *    and conditional chains never lose distinct trigger thresholds.
  */
 export function lowerExecutionPlan(input: LowerExecutionPlanInput): LowerExecutionPlanResult {
-  const { ir, isVi, totalEquityExpr, hasWalletFanOut } = input;
+  const { ir, isVi, totalEquityExpr, hasWalletFanOut, resolveMint } = input;
   const steps: GenUiExecutionStepSpec[] = input.steps.map((s) => ({
     ...s,
     ...(s.dependsOnStepIds ? { dependsOnStepIds: [...s.dependsOnStepIds] } : {}),
@@ -190,7 +191,7 @@ export function lowerExecutionPlan(input: LowerExecutionPlanInput): LowerExecuti
     if (needsSupplyWithdraw && srcState.custodyProtocol) {
       const wId = makeUniqueId(`step_withdraw_${legTag}`, usedStepIds);
       const built = buildLendingWithdrawStep({
-        id: wId, protocol: srcState.custodyProtocol, asset: curAsset,
+        id: wId, protocol: srcState.custodyProtocol, asset: curAsset, resolveMint,
         fromId, amtFormula, condFormula, isVi, legId: contract.legId,
       });
       synthSteps.push(built.step);
@@ -209,7 +210,7 @@ export function lowerExecutionPlan(input: LowerExecutionPlanInput): LowerExecuti
     } else if (needsLpWithdraw) {
       const wId = makeUniqueId(`step_remove_lp_${legTag}`, usedStepIds);
       const built = buildLpWithdrawStep({
-        id: wId, dex: srcState.custodyDex ?? "orca", lpSymbol: curAsset, reqAsset,
+        id: wId, dex: srcState.custodyDex ?? "orca", lpSymbol: curAsset, reqAsset, resolveMint,
         fromId, amtFormula, condFormula, isVi, legId: contract.legId,
       });
       synthSteps.push(built.step);
@@ -232,7 +233,7 @@ export function lowerExecutionPlan(input: LowerExecutionPlanInput): LowerExecuti
       const sId = makeUniqueId(`step_swap_${legTag}`, usedStepIds);
       const isFirst = synthSteps.length === 0;
       const built = buildJupiterSwapStep({
-        id: sId, fromAsset: curAsset, toAsset: reqAsset, cursorId,
+        id: sId, fromAsset: curAsset, toAsset: reqAsset, cursorId, resolveMint,
         amtFormula, condFormula, fundingSource: isFirst ? baseFunding : "prior-step",
         isVi, legId: contract.legId,
       });

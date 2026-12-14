@@ -64,9 +64,34 @@ function validate(order: DemoOrder) {
   }
 }
 
+function fundingParents(step: ExecutionStepSpec) {
+  return new Set([step.dependsOnStepId, ...(step.dependsOnStepIds ?? [])].filter(Boolean));
+}
+
+function remainingLoanCredit(order: DemoOrder, parents = fundingParents(order.step)) {
+  const { step, run } = order;
+  if (step.fundingSource !== "borrowed" && step.fundingSource !== "lp-prep") return;
+  const sources = run?.steps.filter(s => s.state === "executed" && (!parents.size || parents.has(s.stepId)) &&
+    s.demoReceipt?.changes.some(c => c.account === "debt" && c.quantity > 0)) ?? [];
+  if (step.fundingSource === "lp-prep" && (!parents.size || !sources.length)) return;
+  const source = sources.length === 1 ? sources[0] : undefined;
+  const debtKey = source?.demoReceipt?.debtKey;
+  const outstanding = debtKey && order.wallet.positions[debtKey];
+  if (!source || !outstanding) throw new LedgerError("Chưa có khoản vay đang mở tương ứng.", "Missing matching outstanding loan.");
+  // A repayment in another run must never free credit or affect a different loan.
+  let credit = new Decimal(outstanding.amount);
+  for (const record of run?.steps ?? []) {
+    const booked = record.demoReceipt;
+    if (record.state === "executed" && booked?.borrowedFrom === source.stepId) {
+      credit = credit.minus(booked.borrowedSpent ?? 0);
+    }
+  }
+  return { stepId: source.stepId, credit };
+}
+
 function applyFunding(order: DemoOrder, receipt: DemoReceipt) {
   const { step, run } = order;
-  const parents = new Set([step.dependsOnStepId, ...(step.dependsOnStepIds ?? [])].filter(Boolean));
+  const parents = fundingParents(step);
   const funded = step.fundingSource === "prior-step" || step.fundingSource === "borrowed" ||
     (parents.size > 0 && (step.fundingSource === "lp-prep" || step.actionKind === "lp-deposit" ||
       (step.protocol === "kamino" && step.inputMint === JITOSOL_MINT)));
@@ -78,11 +103,14 @@ function applyFunding(order: DemoOrder, receipt: DemoReceipt) {
       const parent = run.steps.find(s => s.stepId === id && s.state === "executed");
       if (!parent || (!parent.demoReceipt && parent.protocol !== "solana-audit" && parent.protocol !== "reserve")) throw missing;
     }
+    // A reserve earmarks wallet cash without generating a swap receipt.
+    const reserveParent = step.actionKind === "kamino-repay" &&
+      run.steps.some(s => parents.has(s.stepId) && s.state === "executed" && s.protocol === "reserve");
     for (const input of inputs) {
       const sources = run.steps.filter(s => parents.has(s.stepId) && s.state === "executed" &&
         s.demoReceipt?.changes.some(c => c.account === "wallet" && c.mint === input.mint && c.quantity > 0));
       // A basket may also use an unencumbered wallet leg. The prep output is mandatory.
-      if (!sources.length && step.actionKind === "lp-deposit") continue;
+      if (!sources.length && (step.actionKind === "lp-deposit" || (reserveParent && input.mint === USDC_MINT))) continue;
       if (sources.length !== 1) throw missing;
       const parent = sources[0];
       let left = new Decimal(parent.demoReceipt!.changes.find(c => c.account === "wallet" &&
@@ -96,29 +124,14 @@ function applyFunding(order: DemoOrder, receipt: DemoReceipt) {
       if (left.lt(-input.quantity)) throw missing;
       (receipt.consumed ??= []).push({ stepId: parent.stepId, mint: input.mint, quantity: -input.quantity });
     }
-    if (inputs.length && !receipt.consumed?.length) throw missing;
+    if (inputs.length && !receipt.consumed?.length && !reserveParent) throw missing;
   }
-  const loans = run?.steps.filter(s => s.state === "executed" &&
-    s.demoReceipt?.changes.some(c => c.account === "debt" && c.quantity > 0)) ?? [];
-  const sources = parents.size ? loans.filter(s => parents.has(s.stepId)) : loans;
   const spending = receipt.changes.find(c => c.account === "wallet" && c.mint === USDC_MINT && c.quantity < 0);
-  if (!spending || (step.fundingSource !== "borrowed" &&
-      !(step.fundingSource === "lp-prep" && parents.size && sources.length))) return;
-  const source = sources.length === 1 ? sources[0] : undefined;
-  const debtKey = source?.demoReceipt?.debtKey;
-  const outstanding = debtKey && order.wallet.positions[debtKey];
-  if (!source || !outstanding) throw new LedgerError("Chưa có khoản vay đang mở tương ứng.", "Missing matching outstanding loan.");
-  // Read current principal from the wallet. A repayment can be recorded by
-  // another run and must never free credit or affect a different loan.
-  let credit = new Decimal(outstanding.amount);
-  for (const record of run?.steps ?? []) {
-    const booked = record.demoReceipt;
-    if (record.state === "executed" && booked?.borrowedFrom === source.stepId) {
-      credit = credit.minus(booked.borrowedSpent ?? 0);
-    }
-  }
-  if (credit.lt(-spending.quantity)) throw new LedgerError("Không đủ USDC còn lại từ khoản vay.", "Insufficient unspent loan proceeds.");
-  receipt.borrowedFrom = source.stepId;
+  if (!spending) return;
+  const loan = remainingLoanCredit(order, parents);
+  if (!loan) return;
+  if (loan.credit.lt(-spending.quantity)) throw new LedgerError("Không đủ USDC còn lại từ khoản vay.", "Insufficient unspent loan proceeds.");
+  receipt.borrowedFrom = loan.stepId;
   receipt.borrowedSpent = -spending.quantity;
 }
 
@@ -147,14 +160,25 @@ function settleSwap(order: DemoOrder, evidence: ReturnType<typeof tradeEvidence>
     });
   } else {
     const sell = step.actionKind === "sell" || outputMint === USDC_MINT;
+    const isTokenToToken = inputMint !== USDC_MINT && outputMint !== USDC_MINT;
     const verified = verifiedDemoSwap(sim, { inputMint, outputMint, sell, tokenQty, amountUsd });
-    if (!verified || (sell && held?.decimals !== verified.inputDecimals)) throw mismatch;
-    fill = sell
-      ? executePaperSell(wallet, { ...evidence, mint: inputMint, tokenSold: input, usdcReceived: output })
-      : executePaperBuy(wallet, {
-          ...evidence, mint: outputMint, symbol: step.outputSymbol, poolAddress: spotPool, decimals: verified.outputDecimals,
-          usdcSpent: input, tokenReceived: output,
-        });
+    if (!verified || ((sell || isTokenToToken) && held?.decimals !== verified.inputDecimals)) throw mismatch;
+    if (isTokenToToken) {
+      requireQuantity(input, verified.inputDecimals);
+      requireQuantity(output, verified.outputDecimals);
+      fill = executePaperAssetSwap(wallet, {
+        ...evidence, fromMint: inputMint, fromSymbol: held?.symbol ?? step.inputSymbol, fromAmount: input,
+        toMint: outputMint, toSymbol: step.outputSymbol, toPoolAddress: spotPool, toDecimals: verified.outputDecimals,
+        toAmount: output, notionalUsd: amountUsd, side: "buy",
+      });
+    } else if (sell) {
+      fill = executePaperSell(wallet, { ...evidence, mint: inputMint, tokenSold: input, usdcReceived: output });
+    } else {
+      fill = executePaperBuy(wallet, {
+        ...evidence, mint: outputMint, symbol: step.outputSymbol, poolAddress: spotPool, decimals: verified.outputDecimals,
+        usdcSpent: input, tokenReceived: output,
+      });
+    }
   }
   if (!fill.ok) throw new LedgerError(fill.error, fill.error);
   if (fill.trade.inAmountUi !== input || fill.trade.outAmountUi !== output) throw mismatch;
@@ -197,20 +221,23 @@ function transition(order: DemoOrder): DemoSettlement | { ok: false; vi: string;
       if (debtKey) receipt.debtKey = debtKey;
       receipt.model = "principal-only";
     } else {
-      const deposit = settleLiquidity(book, order);
+      const loan = step.actionKind === "lp-deposit" ? remainingLoanCredit(order) : undefined;
+      const maxUsdcAvailable = loan ? Math.min(wallet.usdcBalance, loan.credit.toNumber()) : wallet.usdcBalance;
+      const deposit = settleLiquidity(book, order, maxUsdcAvailable);
       receipt.lpScale = deposit.scale;
       bookedUsd = deposit.bookedUsd;
       receipt.model = "lp-inventory";
     }
     applyFunding(order, receipt);
-    const [first, second] = receipt.changes;
-    const debit = first.quantity < 0 ? first : second;
-    const credit = first.quantity > 0 ? first : second;
+    const debit = receipt.changes.find(c => c.account === "wallet" && c.quantity < 0)
+      ?? receipt.changes.find(c => c.quantity < 0)
+      ?? receipt.changes[0];
+    const credit = receipt.changes.find(c => c.quantity > 0);
     const { tradeId, ...details } = evidence;
     const trade: PaperTradeRecord = {
       ...details, id: tradeId, demoReceipt: receipt, side: "transfer",
-      mint: first.mint, symbol: first.symbol, inSymbol: debit.symbol, outSymbol: credit.symbol,
-      inAmountUi: -debit.quantity, outAmountUi: credit.quantity,
+      mint: debit.mint, symbol: debit.symbol, inSymbol: debit.symbol, outSymbol: credit?.symbol ?? step.outputSymbol,
+      inAmountUi: -debit.quantity, outAmountUi: credit ? Math.abs(credit.quantity) : 0,
       notionalUsd: bookedUsd,
       effectivePriceUsd: 0,
     };

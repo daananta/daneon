@@ -8,7 +8,7 @@ import type { DemoOrder } from "./settle";
 /** The simulator supplies a modeled basket, not collectible on-chain LP units.
  * Keep both assets identifiable by venue and pool. Never convert a redemption
  * to cash at a guessed price or report unobserved fees. */
-export function settleLiquidity(book: DemoInventory, order: DemoOrder) {
+export function settleLiquidity(book: DemoInventory, order: DemoOrder, maxUsdcAvailable?: number) {
   const { step, sim, amountUsd, run } = order;
   if (step.protocol !== "orca" && step.protocol !== "raydium" && step.protocol !== "meteora") {
     throw new LedgerError("Giao thức LP không hỗ trợ.", "Unsupported LP protocol.");
@@ -57,15 +57,27 @@ export function settleLiquidity(book: DemoInventory, order: DemoOrder) {
   if (received) {
     const needed = received.mint === mint ? split.baseTokenAmount : received.mint === USDC_MINT ? split.quoteUsdAmount : 0;
     if (!needed) throw new LedgerError("Token chuẩn bị sai cặp LP.", "Prep output does not match the LP pair.");
-    scale = Decimal.min(1, new Decimal(received.quantity).div(needed));
+    const baseHeld = positions[mint].amount;
+    const usdcCap = maxUsdcAvailable ?? book.wallet.usdcBalance;
+    scale = Decimal.min(
+      scale,
+      new Decimal(received.quantity).div(needed),
+      new Decimal(baseHeld).div(split.baseTokenAmount),
+      new Decimal(usdcCap).div(split.quoteUsdAmount),
+    );
   }
   const quantity = (n: number, places: number) => scale.times(n).toDecimalPlaces(places, Decimal.ROUND_DOWN).toNumber();
   const available = (asset: string, requested: number, places: number) =>
-    received?.mint === asset ? Math.min(requested, received.quantity) : quantity(requested, places);
-  book.transfer({ ...base, quantity: available(mint, split.baseTokenAmount, decimals) });
-  book.transfer({ ...quote, quantity: available(USDC_MINT, split.quoteUsdAmount, 6) });
+    received?.mint === asset ? Math.min(quantity(requested, places), received.quantity) : quantity(requested, places);
+  const baseQty = available(mint, split.baseTokenAmount, decimals);
+  const quoteQty = available(USDC_MINT, split.quoteUsdAmount, 6);
   const bookedUsd = quantity(amountUsd, 6);
+  if (scale.lte(0) || baseQty <= 0 || quoteQty <= 0 || bookedUsd <= 0) {
+    throw new LedgerError("Không đủ tài sản để nạp cả hai phần LP.", "Insufficient funds for both LP legs.");
+  }
   requireQuantity(bookedUsd, 6);
+  book.transfer({ ...base, quantity: baseQty });
+  book.transfer({ ...quote, quantity: quoteQty });
   const total = new Decimal(held?.lpPrincipalUsd ?? 0).plus(bookedUsd).toNumber();
   requireQuantity(total, 6);
   positions[base.key] = { ...positions[base.key], lpPrincipalUsd: total };

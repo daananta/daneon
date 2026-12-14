@@ -350,11 +350,11 @@ export function buildWalletSurgerySpec(
   const debitUsd = isStableTreasury ? s0 : isGoldTreasury ? g0 : sellableUsd;
   const holding = rows.find(h => h.mint === debitMint);
   const fundingMismatch = !holding || !(debitUsd > 0) || Math.abs(holding.valueUsd - debitUsd) > 0.005001 ||
-    (isStableTreasury && rows.some(h => STABLE_MINTS.has(h.mint) && (h.mint !== usdcMint || h.priceUsd !== 1))) ||
+    (isStableTreasury && rows.some(h => STABLE_MINTS.has(h.mint) && (h.mint !== usdcMint || Math.abs(h.priceUsd - 1) > 0.005))) ||
     (isGoldTreasury && rows.some(h => CANONICAL_SOLANA_MINTS.PAXG.has(h.mint) && h.mint !== paxgMint));
   const needsSol = isStableTreasury || isGoldTreasury;
   const identityMismatch = !paxgMint || paxgPool?.baseSymbol.toUpperCase() !== "PAXG" ||
-    (needsSol && (solPool?.baseMint !== solMint || solPool.baseSymbol.toUpperCase() !== "SOL")) ||
+    (needsSol && (solPool?.baseMint !== solMint || !["SOL", "WSOL"].includes(solPool.baseSymbol.toUpperCase()))) ||
     (!needsSol && (ambiguous || !riskyMint || riskyMint === usdcMint)) ||
     !rebalanceTargetPool || rebalanceTargetPool.address !== (isStableTreasury ? solPool : paxgPool)?.address ||
     rebalanceTargetPool.baseMint !== (isStableTreasury ? solMint : paxgMint) ||

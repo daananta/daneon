@@ -1051,6 +1051,7 @@ export async function buildOrcaProtocolTx(
         bundleWarningEn: null as string | null,
         tickLower,
         tickUpper,
+        baseDecimals: isInvertedStableBase ? tokenB.decimals : tokenA.decimals,
         baseAmountUi: isInvertedStableBase
           ? Number(quote.tokenEstB.toString()) / 10 ** tokenB.decimals
           : Number(quote.tokenEstA.toString()) / 10 ** tokenA.decimals,
@@ -1073,6 +1074,7 @@ export async function buildOrcaProtocolTx(
             req.rangePct ?? lowerPct,
             baseSymbol,
             {
+              baseDecimals: built.baseDecimals,
               lowerRangePct: lowerPct,
               upperRangePct: upperPct,
               poolVerifiedOnChain: true,
@@ -1483,6 +1485,7 @@ export async function buildRaydiumProtocolTx(
         tickUpper,
         spotPrice,
         previewSpotUsd,
+        baseDecimals: isInvertedStableBase ? poolInfo.mintB.decimals : poolInfo.mintA.decimals,
         baseAmountUi: isInvertedStableBase
           ? Number(liqQuote.amountB.amount.toString()) / 10 ** poolInfo.mintB.decimals
           : effectiveMintAUi,
@@ -1502,6 +1505,7 @@ export async function buildRaydiumProtocolTx(
             req.rangePct ?? lowerPct,
             baseSymbol,
             {
+              baseDecimals: built.baseDecimals,
               lowerRangePct: lowerPct,
               upperRangePct: upperPct,
               poolVerifiedOnChain: true,
@@ -1899,6 +1903,7 @@ export async function buildMeteoraProtocolTx(
         maxBinId,
         spotPrice,
         previewSpotUsd,
+        baseDecimals: isInvertedStableBase ? tokenYDecimals : tokenXDecimals,
         baseAmountUi: isInvertedStableBase
           ? Number(totalYAmount.toString()) / 10 ** tokenYDecimals
           : effectiveXUi,
@@ -1921,6 +1926,7 @@ export async function buildMeteoraProtocolTx(
             effectiveMidRangePct,
             baseSymbol,
             {
+              baseDecimals: built.baseDecimals,
               lowerRangePct: effectiveLowerPct,
               upperRangePct: effectiveUpperPct,
               poolVerifiedOnChain: true,

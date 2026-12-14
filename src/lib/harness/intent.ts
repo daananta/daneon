@@ -165,7 +165,8 @@ export function readIntent(prompt: string, locale: "vi" | "en") {
   const onlyStake = stake && /\b(?:(?:only|chi)(?: want to| muon)? (?:stake|staking|jito)|(?:stake|staking|jito) only)\b/.test(text);
   const borrow = !noBorrow && !onlyStake && (new RegExp("\\b(?:" + debt + ")\\b").test(text) || /\bkamino\s+\d+%/.test(text));
   const ltv = /(?:\bltv\b(?:\s+(?:of|to|at|xuong|con|la|ve|o muc|muc|toi))*\s*[:=]?\s*|\bkamino\s+)(\d+(?:[.,]\d+)?)\s*%/.exec(text)
-    ?? /(\d+(?:[.,]\d+)?)\s*%\s*ltv\b/.exec(text);
+    ?? /(\d+(?:[.,]\d+)?)\s*%\s*ltv\b/.exec(text)
+    ?? (borrow ? /\bvay\s+(\d+(?:[.,]\d+)?)\s*%(?!\s*(?:apr|apy)\b)/i.exec(text) : null);
   const band = /(?:±|\+\/?-)\s*(\d+(?:[.,]\d+)?)\s*%/.exec(text);
   const replay = /\b(?:backtest|replay|kiem thu lich su)\b/.test(text);
   const { days, ambiguousPeriod } = readPeriod(text, replay);

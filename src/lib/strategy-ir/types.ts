@@ -153,6 +153,7 @@ export interface LegCompileContext {
   isVi: boolean;
   primary: PrimaryAssetBinding;
   evidence: GatheredEvidence;
+  resolveMint?: (symbol: string) => string | undefined;
   /** Map from uppercase symbol to resolved SolanaPool (when available). */
   poolBySymbol: ReadonlyMap<string, SolanaPool>;
   /** Formula representing initial total wallet equity in USD (e.g. "capitalUsd" or "capitalQty * spotPrice"). */

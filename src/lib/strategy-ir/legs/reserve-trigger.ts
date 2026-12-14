@@ -46,7 +46,7 @@ export function compileReserveLeg(
   const parentFrag =
     leg.funding.source === "leg" ? ctx.compiledById.get(leg.funding.legId) : undefined;
   const parentStepId = parentFrag?.outputStepId;
-  const mint = resolveKnownMint(leg.asset);
+  const mint = (ctx.resolveMint ?? resolveKnownMint)(leg.asset);
 
   const executionSteps: GenUiExecutionStepSpec[] = [
     {
@@ -135,6 +135,7 @@ export function compileConditionalTriggerLeg(
   ctx: LegCompileContext,
 ): CompiledLegFragment {
   const { ir, isVi, compiledById, legBudgetVarById } = ctx;
+  const resolveMint = ctx.resolveMint ?? resolveKnownMint;
   const p = leg.id;
   const srcFrag = compiledById.get(leg.sourceLegId);
   const tgtFrag = leg.targetLegId ? compiledById.get(leg.targetLegId) : undefined;
@@ -195,7 +196,7 @@ export function compileConditionalTriggerLeg(
     const targetBorrow = ir.legs.find((l) => l.id === leg.targetLegId && l.kind === "borrow");
     const proto = mapLendingProtocol(targetBorrow?.kind === "borrow" ? targetBorrow.protocol : "kamino");
     const repayAsset = targetBorrow?.kind === "borrow" ? targetBorrow.borrowAsset : srcUnderlying;
-    const repayMint = resolveKnownMint(repayAsset);
+    const repayMint = resolveMint(repayAsset);
     const srcLeg = ir.legs.find((l) => l.id === leg.sourceLegId);
     const isAuditSpotSrc = srcLeg?.kind === "spot" && ir.mode === "token-audit" && ir.legs.filter((l) => l.kind === "spot").length === 1;
     const effSrcBudget = isAuditSpotSrc ? `max(${srcBudget} - ${srcBudget} * (slippagePct / 100), 0)` : srcBudget;
@@ -266,8 +267,8 @@ export function compileConditionalTriggerLeg(
     const isTp = leg.action === "take-profit";
     const rawSellAsset = srcFrag?.producedAsset ?? srcFrag?.outputSymbol ?? leg.watchAsset;
     const sellAsset = srcFrag?.producedCustody === "lp" ? splitLpPairAssets(rawSellAsset).base : rawSellAsset;
-    const sellMint = resolveKnownMint(sellAsset);
-    const usdcMint = resolveKnownMint("USDC");
+    const sellMint = resolveMint(sellAsset);
+    const usdcMint = resolveMint("USDC");
     const amtExpr = `${srcBudget} * max(1 + (${trigExpr} / 100), 0.05)`;
     stepContracts[stepId] = { requiredAsset: sellAsset, requiredCustody: "wallet", producedAsset: "USDC", producedCustody: "wallet", legId: leg.id, budgetFormula: amtExpr };
     const sellSameUsdc = sameOnChainAsset(sellAsset, "USDC");
@@ -295,8 +296,8 @@ export function compileConditionalTriggerLeg(
     // buy-dip
     const lpPair = srcFrag?.producedCustody === "lp" ? splitLpPairAssets(srcUnderlying) : null;
     const dipSrcAsset = lpPair ? (sameOnChainAsset(leg.watchAsset, lpPair.base) ? lpPair.quote : lpPair.base) : srcUnderlying;
-    const buyMint = resolveKnownMint(leg.watchAsset);
-    const srcMint = resolveKnownMint(dipSrcAsset);
+    const buyMint = resolveMint(leg.watchAsset);
+    const srcMint = resolveMint(dipSrcAsset);
     stepContracts[stepId] = { requiredAsset: dipSrcAsset, requiredCustody: "wallet", producedAsset: leg.watchAsset, producedCustody: "wallet", legId: leg.id, budgetFormula: srcBudget };
     const buySame = sameOnChainAsset(dipSrcAsset, leg.watchAsset);
     executionSteps.push({

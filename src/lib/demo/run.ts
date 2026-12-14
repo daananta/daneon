@@ -1,5 +1,6 @@
 import Decimal from "decimal.js";
 import type { ExecutionStepSpec } from "@/lib/execution-flow";
+import type { PaperWalletState } from "@/lib/paper-wallet";
 import { JITOSOL_MINT } from "@/lib/protocol-simulate";
 import { KNOWN_MINT_DECIMALS } from "@/lib/solana-assets";
 import type { StrategyRunRecord } from "@/lib/strategy-runs";
@@ -30,7 +31,7 @@ export function matchesDemoPlan(entries: readonly Entry[], plan: DemoPlan) {
   });
 }
 
-export function pinDemoPlan(entries: readonly Entry[], scale = 1): DemoPlan {
+export function pinDemoPlan(entries: readonly Entry[], scale = 1, wallet?: Pick<PaperWalletState, "positions"> | null): DemoPlan {
   const scaled = (value: number, decimals: number) => {
     const result = new Decimal(value).times(scale);
     const rounded = result.toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
@@ -39,12 +40,13 @@ export function pinDemoPlan(entries: readonly Entry[], scale = 1): DemoPlan {
   };
   return entries.map(({ step, live }) => {
     const token = live.tokenAmountUi ?? step.tokenAmountUi;
+    const decimals = wallet?.positions[step.inputMint]?.decimals ?? KNOWN_MINT_DECIMALS[step.inputMint] ?? 6;
     const collateral = live.collateralAmountUsd ?? step.collateralAmountUsd;
     return {
       id: step.id, identity: identity(step),
       sizing: {
         amountUsd: scaled(live.amountUsd, 6),
-        ...(token !== undefined ? { tokenAmountUi: scaled(token, KNOWN_MINT_DECIMALS[step.inputMint] ?? 18) } : {}),
+        ...(token !== undefined ? { tokenAmountUi: scaled(token, decimals) } : {}),
         ...(collateral !== undefined ? { collateralAmountUsd: scaled(collateral, 6) } : {}),
         rangePct: live.rangePct ?? step.rangePct,
         lowerRangePct: live.lowerRangePct ?? step.lowerRangePct,

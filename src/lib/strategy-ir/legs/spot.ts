@@ -47,7 +47,6 @@ export function compileSpotLeg(
           return sameOnChainAsset(leg.asset, pair.quote) ? pair.quote : pair.base;
         })()
       : rawUpstreamAsset;
-  const upstreamMint = resolveKnownMint(upstreamAsset);
 
   const inputs: GenUiInputSpec[] = [];
   const computed: GenUiComputedVar[] = [];
@@ -178,6 +177,7 @@ export function compileSpotLeg(
   // Execution Step
   const entryStepId = `step_${p}`;
   const needsSwap = !sameOnChainAsset(upstreamAsset, leg.asset);
+  const inputMint = needsSwap ? (ctx.resolveMint ?? resolveKnownMint)(upstreamAsset) : assetMint;
   const parentStepId = parentFrag?.outputStepId;
   const fundingSource =
     leg.funding.source === "wallet"
@@ -220,7 +220,7 @@ export function compileSpotLeg(
     amountFormula: budgetVar,
     fundingSource,
     ...(parentStepId ? { dependsOnStepId: parentStepId, dependsOnStepIds: [parentStepId] } : {}),
-    ...(needsSwap && upstreamMint ? { inputMint: upstreamMint } : assetMint ? { inputMint: assetMint } : {}),
+    ...(inputMint ? { inputMint } : {}),
     ...(assetMint ? { outputMint: assetMint } : {}),
     ...(assetPool?.address ? { poolAddress: assetPool.address } : {}),
     deepLinkUrl: needsSwap ? "https://jup.ag/" : "https://solscan.io/",

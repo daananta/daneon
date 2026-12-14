@@ -3,7 +3,7 @@ import type { GenUiStrategySource } from "@/lib/genui-engine";
 import type { GatheredEvidence, MultiPoolScanEvidence } from "@/lib/genui/types";
 import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
 import { matchesLpVenue } from "@/lib/market-risk/pool-fees";
-import { detectTokenImpersonation } from "@/lib/solana-assets";
+import { detectTokenImpersonation, RWA_SYMBOLS } from "@/lib/solana-assets";
 import type { SolanaPool } from "@/lib/types";
 import { canonicalOnChainAsset } from "./assets";
 import { MissingMarketEvidence, resolveKnownMint } from "./formula-helpers";
@@ -82,6 +82,43 @@ export function buildPoolBySymbolMap(evidence: GatheredEvidence): Map<string, So
     for (const p of Object.values(evidence.poolsByMint)) add(p);
   }
   return map;
+}
+
+// The compiler also runs in the browser. Importing genui/tools here would
+// bundle the server RPC SDKs. Keep this predicate in sync via the PR 4.2 tests.
+function isTrustedPoolForBaseSymbol(pool: SolanaPool, symbol: string): boolean {
+  if (!pool.baseMint || pool.suspiciousFlags?.length || !Number.isFinite(pool.priceUsd) || pool.priceUsd <= 0) return false;
+  const target = symbol.trim().replace(/^\$+/, "").toUpperCase();
+  const base = (pool.baseSymbol ?? "").trim().replace(/^\$+/, "").toUpperCase();
+  const sol = target === "SOL" || target === "WSOL";
+  if (!target || (base !== target && !(sol && (base === "SOL" || base === "WSOL")))) return false;
+  if (sol && pool.priceUsd > 2_000) return false;
+  if (RWA_SYMBOLS.has((pool.quoteSymbol ?? "").trim().toUpperCase()) && !RWA_SYMBOLS.has(target)) return false;
+  const identity = detectTokenImpersonation(base, pool.baseMint);
+  return !identity.isFakeCanonical && !identity.isHomograph;
+}
+
+export function resolveMintFromEvidence(
+  symbol: string,
+  evidence?: GatheredEvidence,
+  primary?: PrimaryAssetBinding,
+): string | undefined {
+  const known = resolveKnownMint(symbol);
+  if (known) return known;
+  // canonicalOnChainAsset treats an empty ticker as SOL for display.
+  if (!symbol.trim().replace(/^\$+/, "")) return undefined;
+  const asset = canonicalOnChainAsset(symbol);
+  if (primary && canonicalOnChainAsset(primary.symbol) === asset) return primary.mint;
+
+  const mints = new Set<string>();
+  for (const pool of [...(evidence?.pools ?? []), ...Object.values(evidence?.poolsByMint ?? {})]) {
+    if (!pool) continue;
+    if (isTrustedPoolForBaseSymbol(pool, symbol)) mints.add(pool.baseMint);
+    if (pool.quoteMint && pool.quoteSymbol && canonicalOnChainAsset(pool.quoteSymbol) === asset) {
+      mints.add(pool.quoteMint);
+    }
+  }
+  return mints.size === 1 ? mints.values().next().value : undefined;
 }
 
 export function resolvePrimaryAssetBinding(

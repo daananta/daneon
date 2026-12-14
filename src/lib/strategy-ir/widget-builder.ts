@@ -187,16 +187,22 @@ export function buildStrategyWidgets(params: {
       .slice(0, 2)
       .map((c) => (isVi ? c.detailVi : c.detailEn))
       .join(" · ");
+    const slippage = verdict.checks.find(c => c.id === "slippage");
+    let msg = summaryDetails || (isVi ? slippage?.detailVi : slippage?.detailEn) ||
+      (isVi ? "Xem chi tiết kiểm tra." : "See checklist details.");
+    const oc = evidence.risk?.mint === primary.mint && evidence.risk.onChain?.ok
+      ? evidence.risk.onChain
+      : null;
+    if (oc && oc.mint === primary.mint && oc.mintAuthority === null && oc.freezeAuthority === null && !/mint\/freeze/i.test(msg)) {
+      const status = isVi ? " · Mint/Freeze: Đã hủy" : " · Mint/Freeze: Revoked";
+      msg = clipConcise(msg, 240 - status.length) + status;
+    }
     widgets.push({
       type: "alert",
       conditionFormula: "1",
       severity: sev,
       title: formatConciseVerdictTitle(verdict, isVi),
-      message:
-        summaryDetails ||
-        (isVi ? verdict.checks.find(c => c.id === "slippage")?.detailVi
-          : verdict.checks.find(c => c.id === "slippage")?.detailEn) ||
-        (isVi ? "Xem chi tiết kiểm tra." : "See checklist details."),
+      message: clipConcise(msg, 240),
       metricFormula: "slippagePct",
       metricFormat: "pct",
     });

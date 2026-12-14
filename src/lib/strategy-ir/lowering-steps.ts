@@ -2,7 +2,7 @@ import { WALLET_ROOT_NODE_ID } from "@/lib/execution-graph";
 import type { GenUiExecutionStepSpec } from "@/lib/genui-engine";
 import { canonicalOnChainAsset, sameOnChainAsset } from "./assets";
 import { mapDexProtocol, mapLendingProtocol, resolveKnownMint } from "./formula-helpers";
-import type { LendingProtocolId, StepIOContract } from "./types";
+import type { LegCompileContext, LendingProtocolId, StepIOContract } from "./types";
 
 export function splitLpPairAssets(lpSymbol: string): { base: string; quote: string } {
   const slashIdx = lpSymbol.indexOf("/");
@@ -17,6 +17,7 @@ export function splitLpPairAssets(lpSymbol: string): { base: string; quote: stri
 
 export function buildLendingWithdrawStep(params: {
   id: string;
+  resolveMint?: LegCompileContext["resolveMint"];
   protocol: LendingProtocolId;
   asset: string;
   fromId: string;
@@ -27,7 +28,7 @@ export function buildLendingWithdrawStep(params: {
 }): { step: GenUiExecutionStepSpec; contract: StepIOContract } {
   const { id, protocol, asset, fromId, amtFormula, condFormula, isVi, legId } = params;
   const proto = mapLendingProtocol(protocol);
-  const mint = resolveKnownMint(asset);
+  const mint = (params.resolveMint ?? resolveKnownMint)(asset);
   return {
     step: {
       id,
@@ -60,6 +61,7 @@ export function buildLendingWithdrawStep(params: {
 
 export function buildLpWithdrawStep(params: {
   id: string;
+  resolveMint?: LegCompileContext["resolveMint"];
   dex: "orca" | "raydium" | "meteora";
   lpSymbol: string;
   reqAsset: string;
@@ -77,9 +79,10 @@ export function buildLpWithdrawStep(params: {
     : sameOnChainAsset(reqAsset, pair.base)
       ? pair.base
       : pair.base;
-  const baseMint = resolveKnownMint(pair.base);
-  const quoteMint = resolveKnownMint(pair.quote);
-  const outMint = resolveKnownMint(releasedAsset);
+  const resolveMint = params.resolveMint ?? resolveKnownMint;
+  const baseMint = resolveMint(pair.base);
+  const quoteMint = resolveMint(pair.quote);
+  const outMint = resolveMint(releasedAsset);
 
   return {
     releasedAsset,
@@ -119,6 +122,7 @@ export function buildLpWithdrawStep(params: {
 
 export function buildJupiterSwapStep(params: {
   id: string;
+  resolveMint?: LegCompileContext["resolveMint"];
   fromAsset: string;
   toAsset: string;
   cursorId: string;
@@ -129,8 +133,9 @@ export function buildJupiterSwapStep(params: {
   legId?: string;
 }): { step: GenUiExecutionStepSpec; contract: StepIOContract } {
   const { id, fromAsset, toAsset, cursorId, amtFormula, condFormula, fundingSource, isVi, legId } = params;
-  const inMint = resolveKnownMint(fromAsset);
-  const outMint = resolveKnownMint(toAsset);
+  const resolveMint = params.resolveMint ?? resolveKnownMint;
+  const inMint = resolveMint(fromAsset);
+  const outMint = resolveMint(toAsset);
   return {
     step: {
       id,

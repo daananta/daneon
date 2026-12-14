@@ -217,8 +217,9 @@ export function compileBorrowLeg(
 
   const entryStepId = `step_${p}`;
   const colStepId = colFrag?.outputStepId;
-  const colMint = resolveKnownMint(colAsset);
-  const borrowMint = resolveKnownMint(leg.borrowAsset);
+  const resolveMint = ctx.resolveMint ?? resolveKnownMint;
+  const colMint = resolveMint(colAsset);
+  const borrowMint = resolveMint(leg.borrowAsset);
 
   const executionSteps: GenUiExecutionStepSpec[] = [
     {

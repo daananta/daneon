@@ -42,6 +42,7 @@ import {
   buildPoolBySymbolMap,
   buildStrategySourceSnapshot,
   legShortLabel,
+  resolveMintFromEvidence,
   resolvePrimaryAssetBinding,
   topologicalSortLegs,
 } from "./plan-helpers";
@@ -75,6 +76,7 @@ export function compileStrategyIR(
     return compileLossBudgetStrategy({ ir, scan, primary, evidence, targetLocale: effectiveLocale, now });
   }
 
+  const resolveMint = (symbol: string) => resolveMintFromEvidence(symbol, evidence, primary);
   const poolBySymbol = buildPoolBySymbolMap(evidence);
   const sortedLegs = topologicalSortLegs(ir.legs);
 
@@ -206,6 +208,7 @@ export function compileStrategyIR(
       isVi,
       primary,
       evidence,
+      resolveMint,
       poolBySymbol,
       totalEquityExpr: "capitalUsd",
       compiledById,
@@ -316,7 +319,7 @@ export function compileStrategyIR(
   }
   const lowered = lowerExecutionPlan({
     ir, isVi, steps: rawSteps, edges: rawEdges, contracts: rawContracts,
-    totalEquityExpr: "capitalUsd", hasWalletFanOut,
+    totalEquityExpr: "capitalUsd", hasWalletFanOut, resolveMint,
   });
   const auditOnly = ir.mode === "token-audit" && poolBySymbol.get(primary.symbol.toUpperCase())?.baseMint !== primary.mint;
   const lpIds = new Set(sortedLegs.filter(l => l.kind === "clmm-lp").map(l => l.id));

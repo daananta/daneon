@@ -73,7 +73,7 @@ export function compileSupplyLeg(
   const parentFrag =
     leg.funding.source === "leg" ? ctx.compiledById.get(leg.funding.legId) : undefined;
   const parentStepId = parentFrag?.outputStepId;
-  const inputMint = resolveKnownMint(leg.asset);
+  const inputMint = (ctx.resolveMint ?? resolveKnownMint)(leg.asset);
   const receiptSymbol = leg.protocol === "kamino" ? `k${leg.asset.toUpperCase()}` : leg.asset;
 
   const executionSteps: GenUiExecutionStepSpec[] = [
