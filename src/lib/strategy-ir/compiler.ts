@@ -59,6 +59,7 @@ export function compileStrategyIR(
   const repeated = repeatedCollateral(ir);
   if (repeated !== undefined) throw new Error(`Collateral "${repeated}" backs multiple loans`);
   const effectiveLocale = options?.targetLocale ?? ir.locale;
+  const now = options?.now ?? Date.now();
   const isVi = effectiveLocale === "vi";
   if (!Number.isFinite(ir.capital.amount) || ir.capital.amount <= 0) throw new MissingMarketEvidence("capital");
   const primary = resolvePrimaryAssetBinding(ir, evidence);
@@ -71,7 +72,7 @@ export function compileStrategyIR(
         !Number.isFinite(gold.reserveUsd) || gold.reserveUsd < MIN_RWA_RESERVE_USD) {
       throw new MissingMarketEvidence("PAXG", gold?.reserveUsd ?? scan.goldReserveUsd);
     }
-    return compileLossBudgetStrategy({ ir, scan, primary, evidence, targetLocale: effectiveLocale });
+    return compileLossBudgetStrategy({ ir, scan, primary, evidence, targetLocale: effectiveLocale, now });
   }
 
   const poolBySymbol = buildPoolBySymbolMap(evidence);
@@ -96,11 +97,11 @@ export function compileStrategyIR(
   const replaySpot = replaySpotCapitalExpr(ir, primary.pool);
   const isTokenDenom = ir.capital.denomination === "token";
   const mark = isStableAsset(ir.capital.symbol)
-    ? stableMark(ir.capital.symbol, replaySpot !== undefined && primary.pool ? [primary.pool] : poolBySymbol.values()) : undefined;
+    ? stableMark(ir.capital.symbol, replaySpot !== undefined && primary.pool ? [primary.pool] : poolBySymbol.values(), now) : undefined;
   if (isTokenDenom) {
     const qtyDef = ir.capital.amount;
     const qtyStep = qtyDef >= 10 && Number.isInteger(qtyDef) ? 1 : Math.min(0.1, qtyDef);
-    const capPriceExpr = replaySpot ?? resolveAssetPriceExpr(ir.capital.symbol, primary, poolBySymbol);
+    const capPriceExpr = replaySpot ?? resolveAssetPriceExpr(ir.capital.symbol, primary, poolBySymbol, now);
     globalInputs.push({
       key: "capitalQty", label: isVi ? `Số lượng ${ir.capital.symbol}` : `${ir.capital.symbol} Principal`,
       kind: "slider", min: qtyStep, max: Math.max(500, Math.ceil(qtyDef * 4)), step: qtyStep,
@@ -201,6 +202,7 @@ export function compileStrategyIR(
 
     const legCtx: LegCompileContext = {
       ir,
+      now,
       isVi,
       primary,
       evidence,
@@ -327,7 +329,7 @@ export function compileStrategyIR(
   const markets = [primary.pool, ...evidence.pools];
   let projectionOnly: ProjectionReason | undefined;
   if (auditOnly) projectionOnly = "identity";
-  else if (mark && mark.usd !== 1) projectionOnly = "funding";
+  else if (mark && Math.abs(mark.usd - 1) > 0.005) projectionOnly = "funding";
   else if (spendsLp) projectionOnly = "lp-output";
   else if (executionSteps.length !== lowered.steps.length || executionEdges.length !== lowered.edges.length) projectionOnly = "coverage";
   else if (sortedLegs.some(l => l.kind === "borrow" && (l.loopIterations ?? 1) > 1)) projectionOnly = "loop";

@@ -87,7 +87,7 @@ export function compileBorrowLeg(
   const colMultExpr = assetShockMultiplierFormula(colAsset, primary.symbol);
   // A stake projection starts with SOL quantity. A held LST has its own market price.
   const priceAxis = colLeg?.kind === "stake" ? colLeg.inputAsset : colAsset;
-  const colPriceExpr = resolveAssetPriceExpr(priceAxis, primary, poolBySymbol);
+  const colPriceExpr = resolveAssetPriceExpr(priceAxis, primary, poolBySymbol, ctx.now);
   // Hold the debt asset price fixed at the current scenario. Project collateral
   // units and debt to the same horizon as HF, including any modeled repayment.
   const liquidationAtHorizon = (collateralValue: string) => samePriceAxis ? "0"

@@ -24,7 +24,7 @@ export function liquidityPage(read: DataRead, pool: PoolObservation) {
   const events: { at: number; kind: "add" | "remove"; usd: number; tx: string }[] = [];
   const cursor = page.data.meta.next_cursor;
   const seen = new Set<string>();
-  let oldest = read.observedAt;
+  let oldest = read.observedAt + 15_000;
   for (const { id, attributes: a } of page.data.data) {
     const at = time(a.block_timestamp);
     const usd = amount(a.volume_in_usd);

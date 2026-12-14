@@ -56,7 +56,7 @@ export function compileStakeLeg(
   ];
 
   const multExpr = assetShockMultiplierFormula(leg.inputAsset, primary.symbol);
-  const solPriceExpr = resolveAssetPriceExpr("SOL", primary, ctx.poolBySymbol);
+  const solPriceExpr = resolveAssetPriceExpr("SOL", primary, ctx.poolBySymbol, ctx.now);
   const computed: GenUiComputedVar[] = [
     {
       key: `${p}_yield`,

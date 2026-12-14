@@ -2,8 +2,10 @@ import { outgoingShares } from "./allocation";
 import type { GenUiStrategySource } from "@/lib/genui-engine";
 import type { GatheredEvidence, MultiPoolScanEvidence } from "@/lib/genui/types";
 import { computeClmmSmoothEffectiveApr } from "@/lib/harness/quant-calculator";
+import { matchesLpVenue } from "@/lib/market-risk/pool-fees";
 import { detectTokenImpersonation } from "@/lib/solana-assets";
 import type { SolanaPool } from "@/lib/types";
+import { canonicalOnChainAsset } from "./assets";
 import { MissingMarketEvidence, resolveKnownMint } from "./formula-helpers";
 import type { ConditionalTriggerLeg, StrategyIR, StrategyLeg } from "./schema";
 import { singleLpReplay } from "./lp-replay";
@@ -243,41 +245,42 @@ export function buildStrategySourceSnapshot(params: {
 }): GenUiStrategySource {
   const { ir, compiledLocale, evidence, primary } = params;
   const req = extractRequiredAssets(ir);
-  const wanted = new Set<string>([
-    primary.symbol.toUpperCase(),
-    ir.capital.symbol.toUpperCase(),
-    ...req.poolSymbols.map((s) => s.toUpperCase()),
-  ]);
+  const wanted = new Set([primary.symbol, ir.capital.symbol, ...req.poolSymbols].map(canonicalOnChainAsset));
   for (const leg of ir.legs) {
-    if (leg.kind === "spot" || leg.kind === "supply" || leg.kind === "dca") wanted.add(leg.asset.toUpperCase());
-    else if (leg.kind === "stake") wanted.add(leg.outputAsset.toUpperCase());
-    else if (leg.kind === "borrow") wanted.add(leg.borrowAsset.toUpperCase());
+    if (leg.kind === "spot" || leg.kind === "supply" || leg.kind === "dca") wanted.add(canonicalOnChainAsset(leg.asset));
+    else if (leg.kind === "stake") wanted.add(canonicalOnChainAsset(leg.outputAsset));
+    else if (leg.kind === "borrow") wanted.add(canonicalOnChainAsset(leg.borrowAsset));
     else if (leg.kind === "clmm-lp") {
-      wanted.add(leg.baseAsset.toUpperCase());
-      wanted.add(leg.quoteAsset.toUpperCase());
+      wanted.add(canonicalOnChainAsset(leg.baseAsset));
+      wanted.add(canonicalOnChainAsset(leg.quoteAsset));
     }
   }
 
   const compactPools: SolanaPool[] = [];
   const seenAddr = new Set<string>();
   const addPool = (p: SolanaPool | null | undefined) => {
-    if (!p || !p.address || seenAddr.has(p.address)) return;
-    if (wanted.has(p.baseSymbol.toUpperCase()) || compactPools.length < 4) {
-      seenAddr.add(p.address);
-      compactPools.push(p);
-    }
+    if (compactPools.length >= 12 || !p?.address || seenAddr.has(p.address)) return;
+    seenAddr.add(p.address);
+    compactPools.push(p);
   };
+  // Keep anchors and explicit LP venues before filling the snapshot with alternate pools.
   addPool(primary.pool);
   addPool(evidence.primaryPool);
-  for (const p of evidence.pools) {
-    if (compactPools.length >= 12) break;
-    if (wanted.has(p.baseSymbol.toUpperCase())) addPool(p);
+  for (const leg of ir.legs) {
+    if (leg.kind !== "clmm-lp" || leg.dex === "model") continue;
+    const base = canonicalOnChainAsset(leg.baseAsset);
+    const quote = canonicalOnChainAsset(leg.quoteAsset);
+    addPool(evidence.pools.find(p => canonicalOnChainAsset(p.baseSymbol) === base &&
+      canonicalOnChainAsset(p.quoteSymbol) === quote && matchesLpVenue(p.dexId, leg.dex)));
   }
-  if (evidence.poolsByMint) {
-    for (const p of Object.values(evidence.poolsByMint)) {
-      if (compactPools.length >= 12) break;
-      if (wanted.has(p.baseSymbol.toUpperCase())) addPool(p);
-    }
+  const byMint = Object.values(evidence.poolsByMint ?? {});
+  for (const symbol of wanted) {
+    const matches = (p: SolanaPool) => canonicalOnChainAsset(p.baseSymbol) === symbol;
+    addPool(byMint.find(matches) ?? evidence.pools.find(matches));
+  }
+  for (const p of [...evidence.pools, ...byMint]) {
+    if (compactPools.length >= 12) break;
+    if (wanted.has(canonicalOnChainAsset(p.baseSymbol))) addPool(p);
   }
 
   let compactScan: MultiPoolScanEvidence | undefined;

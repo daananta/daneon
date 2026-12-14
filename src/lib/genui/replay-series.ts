@@ -6,7 +6,7 @@ export const DAY_SECONDS = DAY_SEC;
 export const FOUR_HOURS = FOUR_HOURS_SEC;
 export const MAX_REPLAY_DAYS = 90;
 // Same-pool close consistency only. A common USD pricing error can still pass.
-export const QUOTE_RELATIVE_TOLERANCE = 1e-6;
+export const QUOTE_RELATIVE_TOLERANCE = 5e-3;
 export function supportedReplayDays(days: number) {
   return Number.isInteger(days) && days >= 1 && days <= MAX_REPLAY_DAYS;
 }

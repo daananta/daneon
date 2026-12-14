@@ -65,7 +65,7 @@ export function compileSpotLeg(
   );
 
   const multExpr = assetShockMultiplierFormula(leg.asset, primary.symbol);
-  const priceExpr = resolveAssetPriceExpr(leg.asset, primary, poolBySymbol);
+  const priceExpr = resolveAssetPriceExpr(leg.asset, primary, poolBySymbol, ctx.now);
   const loopingBorrow = findLoopingBorrowForCollateral(ir, leg.id);
   const isLoopedCollateral = Boolean(loopingBorrow);
   let slippageVarExpr = "0";
@@ -73,8 +73,8 @@ export function compileSpotLeg(
   if (isAuditMode) {
     const jupQuote = assetMint && ir.capital.symbol.toUpperCase() === "USDC" &&
       leg.funding.source === "wallet" && !hasWalletFanOut
-      ? plannerBuyQuote(evidence.jupiterByMint?.[assetMint], assetMint, ir.capital.amount)
-        ?? plannerBuyQuote(evidence.jupiter, assetMint, ir.capital.amount)
+      ? plannerBuyQuote(evidence.jupiterByMint?.[assetMint], assetMint, ir.capital.amount, ctx.now)
+        ?? plannerBuyQuote(evidence.jupiter, assetMint, ir.capital.amount, ctx.now)
       : null;
     const defaultSlip = jupQuote?.jupiterPriceImpactPct ?? 0.25;
     inputs.push({

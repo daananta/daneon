@@ -1,4 +1,4 @@
-import { projectionReason } from "./execution-availability";
+import { executionBinding, projectionReason } from "./execution-availability";
 import { replayBindingIssue, type GenUiAppSpec } from "@/lib/genui-engine";
 import type { GatheredEvidence, MultiPoolScanEvidence } from "@/lib/genui/types";
 import type { SolanaPool } from "@/lib/types";
@@ -111,10 +111,29 @@ export function recompileGenUiSpecForLocale(
   targetLocale: "vi" | "en",
 ): { spec: GenUiAppSpec; title?: string; recompiled: boolean } {
   const source = spec.strategySource;
-  if (source?.planVersion !== 2 || replayBindingIssue(spec)) return { spec, recompiled: false };
-  // A language change must not restore a truncated plan or refresh its observation clock.
-  const blocked = projectionReason(spec);
-  if (blocked && blocked !== spec.projectionOnly) return { spec, recompiled: false };
+  if (source?.planVersion !== 2 || !Array.isArray(source.market?.pools) || replayBindingIssue(spec)) {
+    return { spec, recompiled: false };
+  }
+  // Translate at the latest observation in the saved plan. Execution still checks real time.
+  const { market } = source;
+  const timestamps: number[] = [];
+  const collect = (at: unknown) => {
+    if (typeof at === "number" && Number.isFinite(at) && at > 0) timestamps.push(at);
+  };
+  for (const raw of [market.primaryPool, ...market.pools]) {
+    const pool = raw as Partial<SolanaPool> | null;
+    collect(pool?.observation?.observedAt);
+    collect(pool?.clmmObservation?.observedAt);
+  }
+  collect((market.jupiter as GatheredEvidence["jupiter"])?.quote?.observedAt);
+  if ("jupiterByMint" in market && market.jupiterByMint && typeof market.jupiterByMint === "object") {
+    for (const bundle of Object.values(market.jupiterByMint)) collect(bundle?.quote?.observedAt);
+  }
+  const wallNow = Date.now();
+  const maxObs = timestamps.length ? Math.max(...timestamps) : 0;
+  const snapshotNow = maxObs > 0 && maxObs <= wallNow ? maxObs : wallNow;
+  const blocked = projectionReason(spec, snapshotNow);
+  if (maxObs > wallNow || (blocked && blocked !== spec.projectionOnly)) return { spec, recompiled: false };
 
   const validated = validateStrategyIR(source.ir);
   if (!validated.ok || !validated.ir) return { spec, recompiled: false };
@@ -131,7 +150,7 @@ export function recompileGenUiSpecForLocale(
 
   let compiled;
   try {
-    compiled = compileStrategyIR(validated.ir, evidence, { targetLocale });
+    compiled = compileStrategyIR(validated.ir, evidence, { targetLocale, now: snapshotNow });
   } catch (error) {
     // Legacy snapshots without source data can still translate their static labels.
     if (error instanceof MissingMarketEvidence) return { spec, recompiled: false };
@@ -141,6 +160,11 @@ export function recompileGenUiSpecForLocale(
       compiled.spec.swapTargetPoolAddress !== spec.swapTargetPoolAddress ||
       compiled.spec.inputs.some(i => i.defaultValue !== spec.inputs.find(original => original.key === i.key)?.defaultValue)) {
     return { spec, recompiled: false };
+  }
+  // Keep even older snapshots' original pool order and observation timestamps in the binding.
+  if (compiled.spec.strategySource) {
+    compiled.spec.strategySource.market = market;
+    compiled.spec.strategySource.executionBinding = executionBinding(compiled.spec);
   }
   return {
     spec: {

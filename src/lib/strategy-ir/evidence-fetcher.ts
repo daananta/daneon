@@ -1,9 +1,12 @@
+import { comparePoolsActiveFirst } from "@/lib/coingecko";
 import {
   AgentToolRunner,
   isTrustedPoolForBaseSymbol,
   selectBestPoolForSymbol,
 } from "@/lib/genui/tools";
+import { matchesLpVenue } from "@/lib/market-risk/pool-fees";
 import type { SolanaPool } from "@/lib/types";
+import { sameOnChainAsset } from "./assets";
 import { MissingMarketEvidence, stableMark } from "./formula-helpers";
 import { matchesReplayPair, singleLpReplay } from "./lp-replay";
 import type { StrategyIR } from "./schema";
@@ -74,8 +77,9 @@ export async function fetchEvidenceForStrategyIR(params: {
     if (!selected) {
       await runner.searchCoinGeckoPools({ query: lp.baseAsset, preset: inferSearchPreset(lp.baseAsset) });
       const candidates = runner.evidence.pools.filter(matches);
-      if (candidates.length !== 1) throw missing();
-      selected = candidates[0];
+      if (!candidates.length || new Set(candidates.map(p => p.baseMint)).size !== 1 ||
+          new Set(candidates.map(p => p.quoteMint)).size !== 1) throw missing();
+      selected = [...candidates].sort(comparePoolsActiveFirst)[0];
     }
     if (!matches(selected)) throw missing();
     runner.evidence.primaryPool = selected;
@@ -105,6 +109,14 @@ export async function fetchEvidenceForStrategyIR(params: {
   }
 
   // 2. Fetch live CoinGecko pools for every required volatile/RWA asset in parallel
+  const searched = new Set<string>();
+  const searchSymbol = async (symbol: string) => {
+    const key = symbol.toUpperCase();
+    if (searched.has(key)) return;
+    searched.add(key);
+    await runner.searchCoinGeckoPools({ query: symbol, preset: inferSearchPreset(symbol) });
+    params.signal?.throwIfAborted();
+  };
   const resolveSymbolPool = async (symbol: string): Promise<SolanaPool | null> => {
     if (isStableAsset(symbol) && ir.mode !== "token-audit") return null;
     if (activePoolMeta && activePoolMeta.baseSymbol.toUpperCase() === symbol.toUpperCase() &&
@@ -117,11 +129,7 @@ export async function fetchEvidenceForStrategyIR(params: {
       seedPool(existing);
       return existing;
     }
-    await runner.searchCoinGeckoPools({
-      query: symbol,
-      preset: inferSearchPreset(symbol),
-    });
-    params.signal?.throwIfAborted();
+    await searchSymbol(symbol);
     const matches = runner.evidence.pools.filter(p => isTrustedPoolForBaseSymbol(p, symbol));
     if (new Set(matches.map(p => p.baseMint)).size > 1) throw new AmbiguousMint(symbol);
     const found = selectBestPoolForSymbol(matches, symbol);
@@ -131,6 +139,14 @@ export async function fetchEvidenceForStrategyIR(params: {
 
   const resolvedPools = await Promise.all(req.poolSymbols.map(resolveSymbolPool));
   params.signal?.throwIfAborted();
+  // A pinned price anchor may have the right mint but belong to another LP venue.
+  for (const leg of ir.legs) {
+    if (leg.kind !== "clmm-lp" || leg.dex === "model") continue;
+    if (!runner.evidence.pools.some(p => isTrustedPoolForBaseSymbol(p, leg.baseAsset) &&
+        sameOnChainAsset(p.quoteSymbol, leg.quoteAsset) && matchesLpVenue(p.dexId, leg.dex))) {
+      await searchSymbol(leg.baseAsset);
+    }
+  }
   const primaryPool =
     resolvedPools.find((p) => p && isTrustedPoolForBaseSymbol(p, req.primaryAsset)) ??
     null;

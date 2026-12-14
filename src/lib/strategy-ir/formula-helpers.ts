@@ -96,7 +96,7 @@ export class MissingMarketEvidence extends Error {
 }
 
 /** Amounts in stable tokens are quantities. Only a matching mint can price them. */
-export function stableMark(symbol: string, pools: Iterable<SolanaPool>) {
+export function stableMark(symbol: string, pools: Iterable<SolanaPool>, now = Date.now()) {
   const upper = symbol.trim().toUpperCase();
   const mint = resolveKnownMint(upper === "USD" ? "USDC" : upper);
   if (!mint || !isStableAsset(upper)) throw new MissingMarketEvidence(upper);
@@ -106,7 +106,7 @@ export function stableMark(symbol: string, pools: Iterable<SolanaPool>) {
       if ((side === "base" ? pool.baseMint : pool.quoteMint) !== mint) continue;
       const usd = side === "base" ? pool.priceUsd : pool.quotePriceUsd;
       if (usd === undefined) continue;
-      if (!Number.isFinite(usd) || usd <= 0 || (pool.observation && !fresh(pool.observation.observedAt, Date.now()))) {
+      if (!Number.isFinite(usd) || usd <= 0 || (pool.observation && !fresh(pool.observation.observedAt, now))) {
         throw new MissingMarketEvidence(upper);
       }
       return { symbol: upper, mint, usd, side, address: pool.address, observedAt: pool.observation?.observedAt };
@@ -124,9 +124,10 @@ export function resolveAssetPriceUsd(
   symbol: string,
   primary: PrimaryAssetBinding,
   poolBySymbol: ReadonlyMap<string, SolanaPool>,
+  now = Date.now(),
 ): number {
   const upper = symbol.trim().toUpperCase();
-  if (isStableAsset(upper)) return stableMark(upper, poolBySymbol.values()).usd;
+  if (isStableAsset(upper)) return stableMark(upper, poolBySymbol.values(), now).usd;
   if (sameOnChainAsset(upper, primary.symbol)) return primary.priceUsd;
   const pool = poolBySymbol.get(upper) ?? (upper === "SOL" ? poolBySymbol.get("WSOL")
     : upper === "WSOL" ? poolBySymbol.get("SOL") : undefined);
@@ -138,11 +139,12 @@ export function resolveAssetPriceExpr(
   symbol: string,
   primary: PrimaryAssetBinding,
   poolBySymbol: ReadonlyMap<string, SolanaPool>,
+  now = Date.now(),
 ): string {
   const upper = symbol.trim().toUpperCase();
-  if (isStableAsset(upper)) return String(resolveAssetPriceUsd(upper, primary, poolBySymbol));
+  if (isStableAsset(upper)) return String(resolveAssetPriceUsd(upper, primary, poolBySymbol, now));
   if (sameOnChainAsset(upper, primary.symbol)) return "spotPrice";
-  const price = resolveAssetPriceUsd(symbol, primary, poolBySymbol);
+  const price = resolveAssetPriceUsd(symbol, primary, poolBySymbol, now);
   return String(Number(price.toPrecision(8)));
 }
 

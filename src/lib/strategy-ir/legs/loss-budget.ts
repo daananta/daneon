@@ -21,6 +21,7 @@ export interface LossBudgetCompileInput {
   primary: PrimaryAssetBinding;
   evidence: GatheredEvidence;
   targetLocale?: "vi" | "en";
+  now?: number;
 }
 
 function v3CrashLossRate(r: number, crashRatio: number): number {
@@ -49,6 +50,7 @@ function v3ReturnExpr(r: number): string {
  */
 export function compileLossBudgetStrategy(input: LossBudgetCompileInput): CompileStrategyResult {
   const { ir, scan, primary, evidence, targetLocale } = input;
+  const now = input.now ?? Date.now();
   const effectiveLocale = targetLocale ?? ir.locale;
   const isVi = effectiveLocale === "vi";
   const primaryCrypto = scan.primaryCrypto;
@@ -74,10 +76,10 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
     poolMap.set(gold.pool.baseSymbol.toUpperCase(), gold.pool);
   }
   const mark = isStableAsset(ir.capital.symbol)
-    ? stableMark(ir.capital.symbol, poolMap.values()) : undefined;
+    ? stableMark(ir.capital.symbol, poolMap.values(), now) : undefined;
   const effectiveCapitalUsd =
     ir.capital.denomination === "token"
-      ? ir.capital.amount * resolveAssetPriceUsd(ir.capital.symbol, primary, poolMap)
+      ? ir.capital.amount * resolveAssetPriceUsd(ir.capital.symbol, primary, poolMap, now)
       : ir.capital.amount;
   const rawCap = effectiveCapitalUsd;
   const maxCap = Math.max(50_000, Math.ceil((rawCap * 4) / 500) * 500);
@@ -115,7 +117,7 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
   function balancedPlan() {
     if (!lpProtocol || primaryCrypto.pool.baseMint !== primary.mint ||
         primaryCrypto.pool.quoteMint !== resolveKnownMint(quoteSym)) return { executionSteps: [], executionEdges: [] };
-    const lpDexLabel = lpProtocol === "raydium" ? "Raydium CLMM" : "Orca Whirlpool";
+    const lpDexLabel = lpProtocol === "raydium" ? "Raydium CLMM" : lpProtocol === "meteora" ? "Meteora DLMM" : "Orca Whirlpool";
     const goldMint = gold?.pool.baseMint ?? resolveKnownMint(goldSym);
     const usdcMint = resolveKnownMint("USDC");
     const quoteMint = resolveKnownMint(quoteSym);
@@ -150,7 +152,8 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
         fundingSource: "wallet", dependsOnStepId: "step_prep_lp", dependsOnStepIds: ["step_prep_lp"],
         ...(primary.mint ? { inputMint: primary.mint, outputMint: primary.mint } : {}),
         ...(primaryCrypto.pool.address ? { poolAddress: primaryCrypto.pool.address } : {}),
-        deepLinkUrl: lpProtocol === "orca" ? "https://www.orca.so/pools" : "https://raydium.io/clmm/",
+        deepLinkUrl: lpProtocol === "orca" ? "https://www.orca.so/pools"
+          : lpProtocol === "meteora" ? "https://app.meteora.ag/dlmm" : "https://raydium.io/clmm/",
       },
       {
         id: "step_gold_shield", protocol: fundedInGold ? "reserve" : "jupiter", action: fundedInGold ? "hold" : "swap",
@@ -222,7 +225,7 @@ export function compileLossBudgetStrategy(input: LossBudgetCompileInput): Compil
     primaryCrypto.pool.estimatedBaseApr == null && (isVi ? "Chưa có APR. Giả định thu phí bằng 0." : "APR unavailable. Assumes zero fee income."),
     isVi ? "Giả định vàng biến động bằng 10% mức giảm hoặc 25% mức tăng." : "Gold assumes 10% of a decline or 25% of a rise.",
   ].filter(Boolean).join(" · ");
-  const projectionOnly: ProjectionReason | undefined = mark && mark.usd !== 1 ? "funding"
+  const projectionOnly: ProjectionReason | undefined = mark && Math.abs(mark.usd - 1) > 0.005 ? "funding"
     : !verified ? "venue" : !executionSteps.length ? "coverage" : undefined;
   const rawSpec: GenUiAppSpec = {
     version: "1.0",

@@ -68,7 +68,7 @@ export function compileDcaLeg(
   // Each tranche i fills when shockPct <= triggerDropPct_i (e.g. 0% fills immediately, -10% fills on -10% drop).
   // Unfilled tranches remain in USDC reserve!
   const multExpr = assetShockMultiplierFormula(leg.asset, primary.symbol);
-  const assetPriceExpr = resolveAssetPriceExpr(leg.asset, primary, poolBySymbol);
+  const assetPriceExpr = resolveAssetPriceExpr(leg.asset, primary, poolBySymbol, ctx.now);
   const filledUsdTerms: string[] = [];
   const filledTokTerms: string[] = [];
   const fullTokTerms: string[] = [];

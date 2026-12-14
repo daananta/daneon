@@ -15,18 +15,19 @@ export type PoolFee = { feeTierBps: number | null; feeObservation?: FeeObservati
 
 export function matchesLpVenue(dexId: string, venue: string) {
   const dex = dexId.toLowerCase();
-  return dex === venue || dex.startsWith(venue + "-");
+  return dex === venue || dex.startsWith(venue + "-") || dex.startsWith(venue + "_");
 }
 
 export function clmmVenue(dexId: string) {
   if (/^orca(?:[-_]whirlpools?)?$/i.test(dexId)) return "orca" as const;
   if (dexId.toLowerCase() === "raydium-clmm") return "raydium" as const;
+  if (/^meteora(?:[-_]dlmm)?$/i.test(dexId)) return "meteora" as const;
 }
 
 /** The RPC result is tied to the account and pair, independently of its published fee. */
 export type ClmmObservation = {
   source: "solana-rpc";
-  venue: "orca" | "raydium";
+  venue: "orca" | "raydium" | "meteora";
   address: string;
   baseMint: string;
   quoteMint: string;

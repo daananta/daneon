@@ -849,23 +849,25 @@ export async function fetchJupiterLiveQuote(params: {
   slippageBps?: number;
 }): Promise<JupiterLiveQuoteBundle> {
   const { outputMint, amountUsd, poolReserveUsd, feeBps, slippageBps } = params;
-  const atoms = Math.round(amountUsd * 1e6);
-  if (!Number.isSafeInteger(atoms) || atoms <= 0 || atoms / 1e6 !== amountUsd) throw new RangeError("Invalid USDC quantity");
+  if (!Number.isFinite(amountUsd) || amountUsd <= 0) throw new RangeError("Invalid USDC quantity");
+  const normalizedUsd = new Decimal(amountUsd).toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toNumber();
+  const atoms = new Decimal(normalizedUsd).mul(1e6).toNumber();
+  if (!Number.isSafeInteger(atoms) || atoms <= 0) throw new RangeError("Invalid USDC quantity");
   const sizes = feeBps != null && Number.isFinite(feeBps) && feeBps >= 0 && feeBps <= 10_000 &&
     Number.isFinite(poolReserveUsd) && poolReserveUsd > 0 && outputMint !== USDC_MINT
-    ? buildComparisonSizes(amountUsd) : [amountUsd];
+    ? buildComparisonSizes(normalizedUsd) : [normalizedUsd];
   const rows = await Promise.all(sizes.map(size => fetchJupiterDirectSwapQuote({
     inputMint: USDC_MINT, inputDecimals: 6, outputMint, outputDecimals: params.outputDecimals,
-    amountRaw: String(Math.round(size * 1e6)), poolReserveUsd, feeBps, slippageBps,
+    amountRaw: String(size === normalizedUsd ? atoms : size * 1e6), poolReserveUsd, feeBps, slippageBps,
   })));
-  const selected = rows[sizes.indexOf(amountUsd)];
+  const selected = rows[sizes.indexOf(normalizedUsd)];
   if (selected.quote.source !== "jupiter-live") return selected;
   const comparisonCurve: JupiterComparisonPoint[] = [];
   for (const [i, { quote }] of rows.entries()) {
     if (quote.source !== "jupiter-live" || quote.singlePoolImpactPct === null || quote.jupiterPriceImpactPct === null ||
         quote.slippageSavingsPct === null || quote.slippageSavingsUsd === null) continue;
     comparisonCurve.push({
-      sizeUsd: sizes[i], orderSizeUsd: sizes[i], isSelectedSize: sizes[i] === amountUsd,
+      sizeUsd: sizes[i], orderSizeUsd: sizes[i], isSelectedSize: sizes[i] === normalizedUsd,
       jupiterPriceImpactPct: quote.jupiterPriceImpactPct, jupiterImpactPct: quote.jupiterPriceImpactPct,
       singlePoolImpactPct: quote.singlePoolImpactPct, savingsPct: quote.slippageSavingsPct,
       savingsUsd: quote.slippageSavingsUsd, jupiterHopCount: quote.routePlan.length,

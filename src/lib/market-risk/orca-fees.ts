@@ -5,12 +5,18 @@ import { PublicKey } from "@solana/web3.js";
 import { z } from "zod";
 import { resolveSolanaRpcCandidates } from "../jupiter-simulate";
 import { setBoundedMap } from "../rate-limit";
+import { isRpcBackedOff, recordRpcFailure } from "../rpc-backoff";
 import { fresh } from "./policy";
 import { clmmVenue, type ClmmObservation, type PoolFee } from "./pool-fees";
 
 type Pool = { address: string; baseMint: string; quoteMint: string; dexId: string };
+// Meteora DLMM zero-copy LbPair layout, including the Anchor discriminator.
+const METEORA_DLMM_PROGRAM_ID = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+const METEORA_LB_PAIR_SIZE = 904;
+const METEORA_LB_PAIR_DISCRIMINATOR = Buffer.from([33, 11, 49, 98, 181, 101, 177, 13]);
+const RPC_CHUNK_SIZE = 10;
 const rpcResult = z.object({ result: z.object({
-  context: z.object({ slot: z.number().int().positive() }), value: z.array(z.unknown()).max(18),
+  context: z.object({ slot: z.number().int().positive() }), value: z.array(z.unknown()).max(RPC_CHUNK_SIZE),
 }) });
 const account = z.object({
   owner: z.literal(ORCA_WHIRLPOOL_PROGRAM_ID.toBase58()),
@@ -49,6 +55,18 @@ export async function checkClmm(pool: Pool, raw: unknown, slot: number, observed
     const fee = decodeOrcaFee(pool, raw, slot, observedAt);
     return fee ? { clmmObservation, fee } : null;
   }
+  if (venue === "meteora") {
+    const result = account.extend({ owner: z.literal(METEORA_DLMM_PROGRAM_ID) }).safeParse(raw);
+    if (!result.success) return null;
+    const data = Buffer.from(result.data.data[0], "base64");
+    if (data.length !== METEORA_LB_PAIR_SIZE || !data.subarray(0, 8).equals(METEORA_LB_PAIR_DISCRIMINATOR)) return null;
+    const binStep = data.readUInt16LE(80);
+    if (!binStep) return null;
+    const x = new PublicKey(data.subarray(88, 120)).toBase58();
+    const y = new PublicKey(data.subarray(120, 152)).toBase58();
+    return x !== y && ((pool.baseMint === x && pool.quoteMint === y) || (pool.baseMint === y && pool.quoteMint === x))
+      ? { clmmObservation } : null;
+  }
   const { CLMM_PROGRAM_ID, getPdaPoolId, PoolInfoLayout } = await import("@raydium-io/raydium-sdk-v2");
   const result = account.extend({ owner: z.literal(CLMM_PROGRAM_ID.toBase58()) }).safeParse(raw);
   if (!result.success) return null;
@@ -67,16 +85,22 @@ export async function checkClmm(pool: Pool, raw: unknown, slot: number, observed
   }
 }
 
-async function readBatch(pools: Pool[]) {
-  for (const url of resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL).slice(0, 2)) {
+async function readChunk(pools: Pool[]) {
+  const candidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL)
+    .filter(url => !isRpcBackedOff(url, "getMultipleAccounts"))
+    .slice(0, 2);
+  for (const url of candidates) {
     try {
       const res = await fetch(url, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getMultipleAccounts",
           params: [pools.map(p => p.address), { commitment: "confirmed", encoding: "base64" }] }),
-        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(1800),
+        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(3500),
       });
-      if (!res.ok) continue;
+      if (!res.ok) {
+        recordRpcFailure(url, "getMultipleAccounts", res.status, res.headers.get("retry-after"));
+        continue;
+      }
       const { result } = rpcResult.parse(await res.json());
       if (result.value.length !== pools.length) continue;
       const at = Date.now();
@@ -86,6 +110,14 @@ async function readBatch(pools: Pool[]) {
     }
   }
   return pools.map(() => null);
+}
+
+async function readBatch(pools: Pool[]) {
+  const chunks = [];
+  for (let i = 0; i < pools.length; i += RPC_CHUNK_SIZE) {
+    chunks.push(readChunk(pools.slice(i, i + RPC_CHUNK_SIZE)));
+  }
+  return (await Promise.all(chunks)).flat();
 }
 
 const cache = new Map<string, { at: number; result: Promise<PoolCheck | null> }>();
@@ -104,9 +136,14 @@ export async function clmmAccounts(pools: Pool[]) {
   if (missing.length) {
     const batch = readBatch(missing);
     missing.forEach((pool, index) => {
-      const result = batch.then(values => values[index]);
-      setBoundedMap(cache, key(pool), { at: now, result }, 128);
-      jobs.set(key(pool), result);
+      const k = key(pool);
+      const result = batch.then(values => {
+        const val = values[index] ?? null;
+        if (val === null && cache.get(k)?.result === result) cache.delete(k);
+        return val;
+      });
+      setBoundedMap(cache, k, { at: now, result }, 128);
+      jobs.set(k, result);
     });
   }
   const checks = new Map(await Promise.all([...jobs].map(async ([id, result]) => [id, await result] as const)));

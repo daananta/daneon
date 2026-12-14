@@ -31,7 +31,7 @@ export function compileClmmLpLeg(
   const venue = dexMeta?.label ?? "CLMM";
   const lpPool =
     poolBySymbol.get(leg.baseAsset.toUpperCase()) ??
-    (leg.baseAsset.toUpperCase() === primary.symbol.toUpperCase() ? primary.pool : null);
+    (sameOnChainAsset(leg.baseAsset, primary.symbol) ? primary.pool : null);
   const exactDexPool = ir.wantsBacktest90d && ir.legs.length === 1
     ? primary.pool
     : ctx.evidence.pools.find(pool =>
@@ -122,7 +122,7 @@ export function compileClmmLpLeg(
   const shockMult = assetShockMultiplierFormula(leg.baseAsset, primary.symbol);
   const quoteShockMult = assetShockMultiplierFormula(leg.quoteAsset, primary.symbol);
   const alertSrVar = shockMult === "shockRatio" && quoteShockMult === "1" ? "shockRatio" : `${p}_sr`;
-  const basePriceExpr = resolveAssetPriceExpr(leg.baseAsset, primary, poolBySymbol);
+  const basePriceExpr = resolveAssetPriceExpr(leg.baseAsset, primary, poolBySymbol, ctx.now);
   const manualSplit = leg.swapRatioToBasePct !== undefined;
   const deployed = manualSplit ? `${p}_deployed` : budgetVar;
   const computed: GenUiComputedVar[] = buildClmmComputedVars({

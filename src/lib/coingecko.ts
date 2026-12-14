@@ -743,7 +743,7 @@ export async function fetchPoolOhlcv90d(
         ohlcvCache.delete(key);
         continue;
       }
-      const issue = seriesError(candles, boundary(Date.now(), step), step);
+      const issue = seriesError(candles, through, step);
       if (issue || !fresh(observedAt, Date.now(), OHLCV_TTL_MS)) {
         ohlcvCache.delete(key);
         return unavailable(issue ?? "stale-history");

@@ -26,6 +26,7 @@ const batch = z.object({
 });
 const price = z.object({ usd: z.number().finite().positive(), last_updated_at: z.number().int().positive() });
 const prices = z.object({ [SOL_MINT]: price, [USDC_MINT]: price });
+const USDC_MAX_AGE_MS = 900_000;
 
 export function bisonInventory(result: unknown) {
   const data = batch.safeParse(result).data;
@@ -54,12 +55,13 @@ export function valueBisonInventory(inventory: NonNullable<ReturnType<typeof bis
   if (!data) return null;
   const sol = data[SOL_MINT], usdc = data[USDC_MINT];
   const solAt = sol.last_updated_at * 1000, usdcAt = usdc.last_updated_at * 1000;
-  if (![at, solAt, usdcAt].every(ts => fresh(ts, receivedAt, MARKET.maxAgeMs))) return null;
+  if (!fresh(at, receivedAt, MARKET.maxAgeMs) || !fresh(solAt, receivedAt, MARKET.maxAgeMs) ||
+      !fresh(usdcAt, receivedAt, USDC_MAX_AGE_MS)) return null;
   const reserve = new Decimal(inventory.sol).mul(sol.usd).add(new Decimal(inventory.usdc).mul(usdc.usd)).toNumber();
   if (!Number.isFinite(reserve) || reserve <= 0) return null;
   return {
     address: BISON_SOL_USDC, dex: "bisonfi", base: SOL_MINT, quote: USDC_MINT,
-    source: "solana-rpc+coingecko" as const, observedAt: Math.min(solAt, usdcAt, at),
+    source: "solana-rpc+coingecko" as const, observedAt: Math.min(solAt, at),
     reserve, activity: activity({}, at), liquidity: null, tape: null,
     estimate: { ...inventory, solUsd: sol.usd, usdcUsd: usdc.usd, solAt, usdcAt, rpcAt: at },
   };
@@ -108,8 +110,8 @@ export async function bisonReserveEstimate() {
   if (cache && now < cache.until) return cache.value;
   if (!pending) {
     pending = load().catch(() => null).then(value => {
-      const until = value ? Math.min(value.estimate.rpcAt + 30_000, value.observedAt + MARKET.maxAgeMs)
-        : Date.now() + 30_000;
+      const until = value ? Math.min(value.estimate.rpcAt + 30_000, value.observedAt + MARKET.maxAgeMs,
+        value.estimate.usdcAt + USDC_MAX_AGE_MS) : Date.now() + 5_000;
       cache = { value, until };
       return value;
     }).finally(() => { pending = undefined; });

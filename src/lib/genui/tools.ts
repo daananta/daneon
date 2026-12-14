@@ -1,3 +1,4 @@
+import Decimal from "decimal.js";
 import { effectiveFeeBps, verifiedClmm } from "@/lib/market-risk/pool-fees";
 import { DAY_SEC, FOUR_HOURS_SEC } from "@/lib/market-risk/closed-candles";
 import { quantile } from "@/lib/quant-pro";
@@ -62,10 +63,17 @@ export const poolMetadataCache = {
     return entry.data;
   },
   set(key: string, data: SolanaPool) {
+    const now = Date.now();
+    const obs = data.observation?.observedAt;
+    // Leave 5s of the 120s freshness window for planning after a cache hit.
+    const maxByObs = typeof obs === "number" && Number.isFinite(obs) && obs > 0
+      ? obs + 115_000 : now + POOL_METADATA_CACHE_TTL_MS;
+    const expiresAt = Math.min(now + POOL_METADATA_CACHE_TTL_MS, maxByObs);
+    if (expiresAt <= now) return this;
     setBoundedMap(
       poolMetadataStore,
       key,
-      { data, expiresAt: Date.now() + POOL_METADATA_CACHE_TTL_MS },
+      { data, expiresAt },
       POOL_METADATA_CACHE_MAX_SIZE
     );
     return this;
@@ -614,21 +622,22 @@ export class AgentToolRunner {
       (this.evidence.primaryPool?.baseMint === args.outputMint
         ? this.evidence.primaryPool
         : null);
-    const amountUsd = args.amountUsd;
-    const atoms = Math.round(amountUsd * 1e6);
-    if (!Number.isSafeInteger(atoms) || atoms <= 0 || atoms / 1e6 !== amountUsd) return { available: false };
+    if (!Number.isFinite(args.amountUsd) || args.amountUsd <= 0) return { available: false };
+    const normalizedUsd = new Decimal(args.amountUsd).toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toNumber();
+    const atoms = new Decimal(normalizedUsd).mul(1e6).toNumber();
+    if (!Number.isSafeInteger(atoms) || atoms <= 0) return { available: false };
     const poolReserveUsd = args.poolReserveUsd;
     const feeBps = jupPool ? effectiveFeeBps(jupPool) ?? undefined : args.feeBps;
     const step = this.startStep(
       "check_jupiter_execution",
       this.isVi
-        ? `Báo giá Jupiter: Mô phỏng lệnh ${formatUsdCompact(amountUsd)} & trượt giá AMM`
-        : `Jupiter Live Quote: Simulating ${formatUsdCompact(amountUsd)} swap & AMM slippage`
+        ? `Báo giá Jupiter: Mô phỏng lệnh ${formatUsdCompact(normalizedUsd)} & trượt giá AMM`
+        : `Jupiter Live Quote: Simulating ${formatUsdCompact(normalizedUsd)} swap & AMM slippage`
     );
 
     const intent = { inputMint: USDC_MINT, outputMint: args.outputMint, amountRaw: String(atoms), slippageBps: 50 };
     const bundle = await fetchJupiterDirectSwapQuote({ ...intent, inputDecimals: 6, poolReserveUsd, feeBps }).catch(() => null);
-    const live = plannerBuyQuote(bundle, args.outputMint, amountUsd);
+    const live = plannerBuyQuote(bundle, args.outputMint, normalizedUsd);
     if (!bundle || !live) {
       this.finishStep(step, this.isVi ? "Chưa có báo giá Jupiter khớp lệnh" : "No matching Jupiter quote", false);
       return { available: false };
@@ -709,7 +718,7 @@ export class AgentToolRunner {
       txns24h: jupPoolTxns24h,
       jupiterImpactPct: jupImpact,
       isHoneypot: matchedRisk?.coingecko.isHoneypot ?? null,
-      tradeAmountUsd: amountUsd,
+      tradeAmountUsd: normalizedUsd,
     });
 
     this.finishStep(
@@ -719,7 +728,7 @@ export class AgentToolRunner {
 
     return {
       source: bundle.quote.source,
-      amountUsd,
+      amountUsd: normalizedUsd,
       jupiterPriceImpactPct: jupImpact,
       singlePoolImpactPct: singleImpact,
       slippageSavingsPct: bundle.quote.slippageSavingsPct,

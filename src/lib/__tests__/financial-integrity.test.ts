@@ -189,13 +189,24 @@ describe("Whole-plan execution boundary", () => {
     expect(flow(spec).steps).toHaveLength(0);
     expect(evaluate(ir).computed.netEquityUsd).toBeCloseTo(10000, 6);
   });
-  it.each(["pumpswap", "raydium-cpmm", "meteora-dlmm", "orca-cpmm"])("never infers a Whirlpool route from %s", dexId => {
+  it.each(["pumpswap", "raydium-cpmm", "meteora-damm", "orca-cpmm"])("never infers a Whirlpool route from %s", dexId => {
     const primaryPool = { ...SOL_POOL, dexId };
     const { spec } = compileStrategyIR({ ...base, legs: [], maxLossUsd: 1000 }, { ...makeEvidence(), primaryPool });
     expect(spec.projectionOnly).toBe("venue");
     expect(spec.executionSteps).toEqual([]);
     expect(flow(spec).steps).toHaveLength(0);
     expect(spec.swapTargetPoolAddress).toBeUndefined();
+  });
+  it("keeps unverified Meteora DLMM projections off the Orca route and out of execution", () => {
+    const primaryPool = { ...SOL_POOL, dexId: "meteora-dlmm", clmmObservation: undefined };
+    const { spec } = compileStrategyIR({ ...base, legs: [], maxLossUsd: 1000 }, { ...makeEvidence(), primaryPool });
+    expect(spec.executionSteps?.filter(s => s.action === "lp")).toMatchObject([{
+      protocol: "meteora", title: expect.stringContaining("Meteora DLMM"), deepLinkUrl: "https://app.meteora.ag/dlmm",
+    }]);
+    expect(spec.executionSteps?.some(s => s.protocol === "orca" || s.title.includes("Orca Whirlpool"))).toBe(false);
+    expect(spec.projectionOnly).toBe("venue");
+    expect(spec.swapTargetPoolAddress).toBeUndefined();
+    expect(flow(spec, primaryPool).steps).toHaveLength(0);
   });
 });
 

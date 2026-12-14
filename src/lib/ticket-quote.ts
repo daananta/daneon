@@ -1,3 +1,5 @@
+import Decimal from "decimal.js";
+import { normalizeServerTimestamp, parseHttpDateMs } from "./clock-skew";
 import { USDC_MINT } from "./solana-assets";
 import type { JupiterLiveQuote, JupiterLiveQuoteBundle } from "./solana-onchain";
 import { matchesExactIn, type SwapIntent } from "./swap-intent";
@@ -48,10 +50,11 @@ export function isLiveTicketQuote(quote: JupiterLiveQuote, intent: SwapIntent): 
 /** The planner quotes USDC quantities, even when the separate USD valuation is off peg. */
 export function plannerBuyQuote(bundle: JupiterLiveQuoteBundle | null | undefined,
   outputMint: string, usdc: number, now = Date.now()) {
-  if (!bundle?.quote) return null;
+  if (!bundle?.quote || !Number.isFinite(usdc) || usdc <= 0) return null;
   const q = bundle.quote;
-  const atoms = Math.round(usdc * 1e6);
-  if (!Number.isSafeInteger(atoms) || atoms <= 0 || atoms / 1e6 !== usdc ||
+  const normalizedUsdc = new Decimal(usdc).toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toNumber();
+  const atoms = new Decimal(normalizedUsdc).mul(1e6).toNumber();
+  if (!Number.isSafeInteger(atoms) || atoms <= 0 ||
       q.network !== "solana" || q.inputDecimals !== 6 || q.outputDecimals == null ||
       !Number.isInteger(q.outputDecimals) || q.outputDecimals < 0 || q.outputDecimals > 18 ||
       q.observedAt !== Date.parse(bundle.fetchedAt) || !quoteIsCurrent(q.observedAt, now, 29_999) ||
@@ -82,5 +85,12 @@ export async function readTicketQuote(query: string, signal: AbortSignal) {
   const noRoute = quote.source === "amm-fallback" && quote.outAmount === "0" &&
     Array.isArray(quote.routePlan) && quote.routePlan.length === 0;
   if (!matches || (!noRoute && !isLiveTicketQuote(quote, intent))) throw new Error("Unexpected Jupiter quote for this order");
-  return observedQuote(quote, data?.fetchedAt);
+  // Validate the two server timestamps before translating either into client time.
+  const rawFetchedMs = typeof data?.fetchedAt === "string" ? Date.parse(data.fetchedAt) : NaN;
+  if (!Number.isFinite(rawFetchedMs) || quote.observedAt !== rawFetchedMs) {
+    return observedQuote(quote, data?.fetchedAt);
+  }
+  const serverNowMs = parseHttpDateMs(response);
+  const normMs = normalizeServerTimestamp(quote.observedAt, serverNowMs, Date.now(), true);
+  return observedQuote({ ...quote, observedAt: normMs }, new Date(normMs).toISOString());
 }

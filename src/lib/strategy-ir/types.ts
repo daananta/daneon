@@ -57,6 +57,8 @@ export interface EconomicInvariantFinding {
 export interface CompileStrategyOptions {
   /** Explicit UI display locale override (single source of truth for EN/VI output). */
   targetLocale?: "vi" | "en";
+  /** Snapshot time for locale-only recompilation. Execution checks still use the wall clock. */
+  now?: number;
 }
 
 export interface PrimaryAssetBinding {
@@ -147,6 +149,7 @@ export interface CompiledLegFragment {
 
 export interface LegCompileContext {
   ir: StrategyIR;
+  now?: number;
   isVi: boolean;
   primary: PrimaryAssetBinding;
   evidence: GatheredEvidence;

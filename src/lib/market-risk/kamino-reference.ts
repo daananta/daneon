@@ -5,6 +5,7 @@ import { z } from "zod";
 import { SOL_MINT, USDC_MINT, TOKEN_PROGRAM_ID } from "../solana-onchain";
 import { JITOSOL_MINT, PROTOCOL_PROGRAM_IDS } from "../protocol-simulate";
 import { getPrimaryRpcCandidates, JITO_STAKE_POOL_ADDRESS, KAMINO_MAIN_MARKET_ADDRESS as market } from "../protocol-tx/rpc";
+import { isRpcBackedOff, recordRpcFailure } from "../rpc-backoff";
 import { amount, fresh } from "./policy";
 
 // Fixed Main Market, never user-chosen addresses. This reference does not rewrite the plan.
@@ -67,9 +68,10 @@ function stakeRate(raw: unknown) {
   }
 }
 
+const RPC_CHUNK_SIZE = 10;
 const rpcShape = z.object({ result: z.object({
   context: z.object({ slot: z.number().int().positive() }),
-  value: z.array(z.unknown()).max(13),
+  value: z.array(z.unknown()).max(RPC_CHUNK_SIZE),
 }) });
 
 function resolveAccounts(rows: Metric[], collateral: Collateral, result: z.infer<typeof rpcShape>["result"]) {
@@ -99,16 +101,30 @@ function resolveAccounts(rows: Metric[], collateral: Collateral, result: z.infer
 async function thresholds(rows: Metric[], collateral: Collateral) {
   const accounts = rows.map(row => row.reserve);
   if (collateral === "jitoSOL") accounts.push(JITO_STAKE_POOL_ADDRESS);
-  for (const endpoint of getPrimaryRpcCandidates().slice(0, 2)) {
+  const endpoints = getPrimaryRpcCandidates()
+    .filter(url => !isRpcBackedOff(url, "getMultipleAccounts"))
+    .slice(0, 2);
+  for (const endpoint of endpoints) {
     try {
-      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getMultipleAccounts",
-          params: [accounts, { encoding: "base64", commitment: "confirmed" }] }),
-        redirect: "error", cache: "no-store", signal: AbortSignal.timeout(2800) });
-      if (!response.ok) continue;
-      const { result } = rpcShape.parse(await response.json());
-      if (result.value.length !== accounts.length) continue;
-      return resolveAccounts(rows, collateral, result);
+      // Discard all earlier chunks on failover. Never mix reserves from different endpoints.
+      const value: unknown[] = [];
+      const slots: number[] = [];
+      for (let i = 0; i < accounts.length; i += RPC_CHUNK_SIZE) {
+        const chunk = accounts.slice(i, i + RPC_CHUNK_SIZE);
+        const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getMultipleAccounts",
+            params: [chunk, { encoding: "base64", commitment: "confirmed" }] }),
+          redirect: "error", cache: "no-store", signal: AbortSignal.timeout(2800) });
+        if (!response.ok) {
+          recordRpcFailure(endpoint, "getMultipleAccounts", response.status, response.headers.get("retry-after"));
+          throw new Error("Kamino RPC unavailable");
+        }
+        const { result } = rpcShape.parse(await response.json());
+        if (result.value.length !== chunk.length) throw new Error("Incomplete Kamino RPC batch");
+        value.push(...result.value);
+        slots.push(result.context.slot);
+      }
+      return resolveAccounts(rows, collateral, { value, context: { slot: Math.min(...slots) } });
     } catch {
       // Try the next configured RPC. Never infer which candidate was missing.
     }
@@ -133,13 +149,17 @@ async function load(collateral: Collateral) {
   return { ...pair, observedAt, rpc: null };
 }
 export type KaminoReference = Awaited<ReturnType<typeof load>>;
-const cache = new Map<Collateral, { at: number; value: Promise<KaminoReference> }>();
+const cache = new Map<Collateral, { at: number; ttlMs: number; value: Promise<KaminoReference> }>();
 export function kaminoReference(collateral: Collateral) {
+  const now = Date.now();
   const cached = cache.get(collateral);
-  if (cached && fresh(cached.at, Date.now(), 60_000)) return cached.value;
+  if (cached && fresh(cached.at, now, cached.ttlMs)) return cached.value;
   const value = load(collateral);
-  cache.set(collateral, { at: Date.now(), value });
-  void value.catch(() => {
+  const entry = { at: now, ttlMs: 60_000, value };
+  cache.set(collateral, entry);
+  void value.then(result => {
+    if (result.rpc === null) entry.ttlMs = 5_000;
+  }, () => {
     if (cache.get(collateral)?.value === value) cache.delete(collateral);
   });
   return value;

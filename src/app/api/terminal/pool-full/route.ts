@@ -33,7 +33,7 @@ const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 const POOL_FULL_TTL_MS = 30_000;
 const MAX_STALE_MS = 5 * 60_000;
 const COIN_DETAIL_TTL_MS = 60_000;
-const POOL_FULL_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=30";
+const POOL_FULL_CACHE_CONTROL = "public, s-maxage=15, max-age=10";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 
@@ -565,12 +565,19 @@ export async function GET(request: NextRequest) {
       },
     };
 
-    setBoundedMap(poolFullCache, pool, {
-      data: { poolDetail, coinOverview },
-      source: poolRes.source,
-      fetchedAt,
-      expiresAt: Date.now() + POOL_FULL_TTL_MS,
-    });
+    const obsAt = poolDetail.observation?.observedAt ?? Date.parse(fetchedAt);
+    const now = Date.now();
+    const expiresAt = Number.isFinite(obsAt) && obsAt > 0
+      ? Math.min(now + POOL_FULL_TTL_MS, obsAt + 110_000)
+      : now + POOL_FULL_TTL_MS;
+    if (expiresAt > now) {
+      setBoundedMap(poolFullCache, pool, {
+        data: { poolDetail, coinOverview },
+        source: poolRes.source,
+        fetchedAt,
+        expiresAt,
+      });
+    }
 
     return NextResponse.json(
       {

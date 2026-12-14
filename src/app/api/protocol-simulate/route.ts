@@ -38,6 +38,7 @@ import {
   readJsonBodyWithLimit,
   setBoundedMap,
 } from "@/lib/rate-limit";
+import { USD_PEGGED_MINTS } from "@/lib/solana-assets";
 import { matchesExactIn } from "@/lib/swap-intent";
 import { exactAmountUi, uiAmountToRawString } from "@/lib/swap-utils";
 import {
@@ -52,13 +53,6 @@ import {
   TOKEN_PROGRAM_ID,
   USDC_MINT,
 } from "@/lib/solana-onchain";
-
-const USD_PEGGED_INPUT_MINTS = new Set<string>([
-  USDC_MINT,
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
-  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
-  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", // USDS
-]);
 
 export type { ProtocolSimulateResponse };
 export const maxDuration = 60;
@@ -287,7 +281,7 @@ async function resolveInputRawAmountForUsd(
       error: `Unable to verify on-chain decimals for unlisted input mint (${inputMint.slice(0, 8)}…) — refusing unsafe fallback`,
     };
   }
-  if (inputAmountUi !== undefined || USD_PEGGED_INPUT_MINTS.has(inputMint)) {
+  if (inputAmountUi !== undefined || USD_PEGGED_MINTS.has(inputMint)) {
     const requested = inputAmountUi ?? amountUsd;
     const amountRaw = uiAmountToRawString(requested, inDecimals);
     return {
@@ -454,7 +448,7 @@ async function runRealJupiterMainnetSimulation(params: {
     )
   );
   const impliedSpotPriceUsd =
-    USD_PEGGED_INPUT_MINTS.has(inputMint)
+    USD_PEGGED_MINTS.has(inputMint)
       ? inAmountUi / outAmountUi
       : null;
 
@@ -666,7 +660,7 @@ function formatSimulatedInputText(params: {
   inputAmountUi?: number;
 }): string {
   const { inputMint, inSymbol, amountUsd, simInAmountUi, inputAmountUi } = params;
-  if (USD_PEGGED_INPUT_MINTS.has(inputMint)) {
+  if (USD_PEGGED_MINTS.has(inputMint)) {
     return `$${Math.round(amountUsd).toLocaleString("en-US")} ${inSymbol}`;
   }
   const qty =
@@ -1156,7 +1150,7 @@ async function simulate(data: z.infer<typeof ProtocolSimulateRouteRequestSchema>
           /^k(?:usdc|usdt|sol|pyusd|jitosol|msol|usds)$/i.test(explicitOutSym) ||
           /\b(?:vault|earn|supply|lend)\b/i.test(explicitOutSym);
         resolvedActionKind =
-          isVault || USD_PEGGED_INPUT_MINTS.has(inputMint)
+          isVault || USD_PEGGED_MINTS.has(inputMint)
             ? "kamino-supply"
             : "kamino-borrow";
       } else {

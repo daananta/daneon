@@ -1,5 +1,6 @@
 import { replayEvidenceIssue, sameReplayMarket } from "@/lib/genui/replay-series";
 import type { GatheredEvidence } from "@/lib/genui/types";
+import { clmmVenue } from "@/lib/market-risk/pool-fees";
 import { detectTokenImpersonation, USDC_MINT } from "@/lib/solana-assets";
 import type { SolanaPool } from "@/lib/types";
 import { sameOnChainAsset } from "./assets";
@@ -74,7 +75,7 @@ export function bindReplayVenue(ir: StrategyIR, evidence: GatheredEvidence, pool
   if (!lp) return ir;
   const canPlan = pool?.quoteMint === USDC_MINT && !!evidence.ohlcvCandles?.length &&
     !replayIssue(ir, evidence, pool);
-  const dex: ClmmLpLeg["dex"] = canPlan && pool.dexId === "orca" ? "orca"
-    : canPlan && pool.dexId === "raydium-clmm" ? "raydium" : "model";
+  const venue = pool?.dexId ? clmmVenue(pool.dexId) : undefined;
+  const dex: ClmmLpLeg["dex"] = canPlan && venue ? venue : "model";
   return { ...ir, legs: [{ ...lp, dex, ...(evidence.ohlcvMarket ? { poolAprPct: 0 } : {}) }] };
 }

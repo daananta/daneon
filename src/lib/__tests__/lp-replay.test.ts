@@ -16,6 +16,7 @@ import { lpReplayPrompt } from "../genui/replay-starter";
 import { describeLpReplay, unavailableReplay } from "../genui/replay-summary";
 import { rehydratePatchedSpec, stripSpecForLlmPatch } from "../strategy-ir/computed-compactor";
 import { fetchEvidenceForStrategyIR } from "../strategy-ir/evidence-fetcher";
+import { bindReplayVenue } from "../strategy-ir/lp-replay";
 import { recompileGenUiSpecForLocale, reconstructEvidenceFromSpec } from "../strategy-ir/recompile";
 import { evaluateHistoricalBacktest, type HistoricalCandlePoint } from "../genui/historical-backtest";
 import { buildStarterFallbackIR } from "../strategy-ir/starter-fallback";
@@ -42,6 +43,20 @@ describe("LP replay evidence", () => {
     const ir = buildStarterFallbackIR("Run a real 90-day CoinGecko historical backtest comparing $5,000 " +
       pair + " ±15% CLMM LP vs holding the initial token mix (HODL)", "en", base);
     expect(ir.legs[0]).toMatchObject({ baseAsset: base.toUpperCase(), quoteAsset });
+  });
+
+  it.each([
+    ["orca_whirlpool", "orca"],
+    ["raydium-clmm", "raydium"],
+    ["meteora_dlmm", "meteora"],
+    ["meteora-damm-v2", "model"],
+  ] as const)("binds the replay to the supported CLMM venue for %s", (dexId, dex) => {
+    const ir = buildStarterFallbackIR("backtest $500 SOL/USDC ±15%", "en");
+    const primaryPool = { ...SOL_POOL, dexId };
+    const bound = bindReplayVenue(ir, {
+      ...makeEvidence(), primaryPool, ohlcvSource: "coingecko-pro", ohlcvCandles: [bar(0), bar(1), bar(2)],
+    }, primaryPool);
+    expect(bound.legs[0]).toMatchObject({ kind: "clmm-lp", dex });
   });
 
   it("never prices JUP/SOL using JUP/USDC candles", () => {
@@ -819,7 +834,7 @@ describe("Cross-check of token direction and USD units at every close", () => {
     [{ priceFault: "usd-twice" }, "price-mismatch"],
     [{ priceFault: "swapped" }, "price-mismatch"],
     [{ priceFault: "wrong-quote-mints" }, "pool-mismatch"],
-    [{ quoteScale: 1.000002 }, "price-mismatch"],
+    [{ quoteScale: 1.006 }, "price-mismatch"],
     [{ missingDirect: true }, "missing-quote"],
     [{ quoteError: 429 }, "rate-limited"],
     [{ quoteError: 503 }, "provider-error"],
@@ -828,6 +843,13 @@ describe("Cross-check of token direction and USD units at every close", () => {
     const history = await fetchLpReplay(marketPool);
     expect(history.source).toBe(source);
     expect(history.candles).toEqual([]);
+  });
+
+  it("accepts sub-0.5% cross-endpoint rounding while retaining both closing marks", async () => {
+    mockBars({ quoteScale: 1.004 });
+    const history = await fetchLpReplay(marketPool);
+    expect(history.candles.at(-1)?.quoteUsd).toBe(100);
+    expect(history.candles.at(-1)?.directQuoteUsd).toBeCloseTo(100.4, 8);
   });
 
   it("deduplicates requests without conflating the three price series or rounding the model input", async () => {

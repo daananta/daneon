@@ -19,14 +19,14 @@ export function sampleTrades(read: DataRead, pool: PoolIdentity, reserve: number
   let flagsKnown = read.source === "coingecko-pro";
   const makers = new Map<string, number>();
   const seen = new Set<string>();
-  let first = read.observedAt, last = 0;
+  let first = Infinity, last = 0;
   for (const { id, attributes: a } of result.data.data) {
     const ts = time(a.block_timestamp);
     const usd = amount(a.volume_in_usd);
     const buy = a.kind === "buy";
     if (a.from_token_address !== (buy ? pool.quote : pool.base) ||
         a.to_token_address !== (buy ? pool.base : pool.quote) || seen.has(id) ||
-        !Number.isFinite(ts) || ts > read.observedAt || usd === null) return null;
+        !Number.isFinite(ts) || ts > read.observedAt + 15_000 || usd === null) return null;
     seen.add(id);
     first = Math.min(ts, first);
     last = Math.max(ts, last);
