@@ -1,5 +1,7 @@
 import { JUP_POOL, PAXG_POOL as priceOfGold } from "./helpers/pbt-strategy-ir-arbs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as engine from "@/lib/genui-engine";
+import { resolvePipelineMetrics } from "@/lib/execution-step-metrics";
 import {
   buildExecutionFlowFromGenUi,
   computePipelineTotalUsdcRequired,
@@ -8,6 +10,7 @@ import {
   KNOWN_SYMBOL_MINTS,
   NVDAX_SOLANA_MINT,
   PAXG_SOLANA_MINT,
+  resolveLiveExecutionEdges,
   resolveLiveStepMetrics,
 } from "@/lib/execution-flow";
 import {
@@ -102,6 +105,44 @@ function makeJupNvdaxUsdcSpec(): GenUiAppSpec {
 }
 
 describe("Single Source of Truth: GenUiAppSpec.executionSteps", () => {
+  it("evaluates once per pipeline and reuses the current slider scope for steps and edges", () => {
+    const spec = makeSpotLpPaxgSpec();
+    const node: WhiteboardNodeItem = {
+      id: "live", kind: "genui-app", title: "Spot + LP", params: DEFAULT_NODE_PARAMS,
+      poolAddress: MOCK_SOL_POOL.address, genUiApp: spec, genUiValues: { capitalUsd: 8_000 },
+    };
+    const flow = buildExecutionFlowFromGenUi({ genUiNode: node, pool: MOCK_SOL_POOL });
+    expect(flow.steps).toHaveLength(5);
+    expect(flow.edges?.length).toBeGreaterThan(0);
+    const evaluate = vi.spyOn(engine, "evaluateGenUiApp");
+    try {
+      expect(resolvePipelineMetrics({ ...flow, steps: [] }, node, MOCK_SOL_POOL, new Map())).toEqual([]);
+      expect(resolvePipelineMetrics(flow, null, MOCK_SOL_POOL, new Map())[1].live.syncedFromGenUi).toBe(false);
+      expect(evaluate).not.toHaveBeenCalled();
+      const metrics = resolvePipelineMetrics(flow, node, MOCK_SOL_POOL, new Map());
+      expect(evaluate).toHaveBeenCalledTimes(1);
+      expect(metrics[1].live.amountUsd).toBe(4_000);
+
+      const updated = { ...node, genUiValues: { capitalUsd: 6_000 } };
+      const snapshot = evaluateGenUiApp(spec, updated.genUiValues, buildGenUiMarketContext(MOCK_SOL_POOL));
+      const edges = resolveLiveExecutionEdges(flow.edges, updated, MOCK_SOL_POOL);
+      evaluate.mockClear();
+      const preview = buildExecutionFlowFromGenUi({ genUiNode: updated, pool: MOCK_SOL_POOL, preEvaluated: snapshot });
+      expect(preview.steps[1].amountUsd).toBe(3_000);
+      expect(buildExecutionFlowFromGenUi({ genUiNode: updated, pool: JUP_POOL, preEvaluated: snapshot }))
+        .toMatchObject({ titleEn: "Analysis only", steps: [], edges: [] });
+      expect(resolveLiveStepMetrics(flow.steps[1], updated, MOCK_SOL_POOL, snapshot).amountUsd).toBe(3_000);
+      expect(resolveLiveExecutionEdges(flow.edges, updated, MOCK_SOL_POOL, snapshot)).toEqual(edges);
+      expect(evaluate).not.toHaveBeenCalled();
+
+      const refreshed = resolvePipelineMetrics(flow, updated, MOCK_SOL_POOL, new Map());
+      expect(evaluate).toHaveBeenCalledTimes(1);
+      expect(refreshed[1].live.amountUsd).toBe(3_000);
+    } finally {
+      evaluate.mockRestore();
+    }
+  });
+
   it("evaluates 50/30/20 Spot SOL + Orca LP (-15%/+25%) + PAXG directly from AST formulas without keyword override", () => {
     const spec = parseAndNormalizeGenUiAppSpec(makeSpotLpPaxgSpec());
     expect(spec).not.toBeNull();

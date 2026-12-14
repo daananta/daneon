@@ -3,7 +3,8 @@ import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { matchesExactIn } from "./swap-intent";
 import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
 import { setBoundedMap } from "@/lib/rate-limit";
-import { indexedAccounts, mintAccount, supplyShares, type RawParsedExtension } from "./market-risk/mint-rpc";
+import { indexedAccounts, mintAccount, supplyShares } from "./market-risk/mint-rpc";
+import type { RawParsedExtension } from "./market-risk/mint-rpc";
 import { KNOWN_MINT_DECIMALS, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, USDC_MINT } from "./solana-assets";
 import { computeSinglePoolImpactPct } from "./pretrade-risk";
 

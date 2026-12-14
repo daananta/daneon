@@ -11,15 +11,8 @@ import { lpReplayPrompt } from "@/lib/genui/replay-starter";
 import { explicitReplayPair, singleLpReplay } from "@/lib/strategy-ir/lp-replay";
 import { MissingMarketEvidence } from "@/lib/strategy-ir/formula-helpers";
 import { fetchSolanaPools } from "@/lib/coingecko";
-import {
-  buildExecutionFlowFromGenUi,
-  isMultiStepExecutionPrompt,
-  resolveLiveStepMetrics,
-  type ExecutionFlowConfig,
-  type ExecutionStepSpec,
-} from "@/lib/execution-flow";
 import { formatUsdCompact } from "@/lib/format";
-import { buildGenUiMarketContext, evaluateGenUiApp, type GenUiMathAudit } from "@/lib/genui-engine";
+import { buildGenUiMarketContext, evaluateGenUiApp } from "@/lib/genui-engine";
 import {
   fromPinnedElementContext,
   tryApplyLocalGenUiPatch,
@@ -31,21 +24,14 @@ import { AgentToolRunner, selectBestPoolForSymbol, resolvePoolByAddress } from "
 import type {
   AgentGenUiRequest,
   AgentGenUiResponse,
-  ConversationTurn,
   FallbackNotice,
   LlmUsageTelemetry,
-  PinnedElementContext,
 } from "@/lib/genui/types";
 import {
   getOrCreateHarnessSession,
   recordSessionAudit,
   recordSessionEvidence,
 } from "@/lib/harness/session-store";
-import {
-  evaluatePreTradeVerdict,
-  type PreTradeCheckItem,
-  type PreTradeVerdictSummary,
-} from "@/lib/solana-onchain";
 import { KNOWN_SOL_DOMAINS, isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import {
   appendNodeToGraph,
@@ -58,28 +44,26 @@ import {
   mergePreservedGenUiValues,
   translatePromptToStrategyIR,
   tryParseExplicitCommandToIR,
-  type StrategyIR,
 } from "@/lib/strategy-ir";
+import type { StrategyIR } from "@/lib/strategy-ir";
 import type { SolanaPool } from "@/lib/types";
 
 export type {
   AgentGenUiRequest,
   AgentGenUiResponse,
   ConversationTurn,
-  ExecutionFlowConfig,
-  ExecutionStepSpec,
-  GenUiMathAudit,
   LlmUsageTelemetry,
   PinnedElementContext,
-  PreTradeCheckItem,
-  PreTradeVerdictSummary,
-};
+} from "@/lib/genui/types";
+export type { GenUiMathAudit } from "@/lib/genui-engine";
+export type { ExecutionFlowConfig, ExecutionStepSpec } from "@/lib/execution-flow";
+export type { PreTradeCheckItem, PreTradeVerdictSummary } from "@/lib/solana-onchain";
+export { evaluatePreTradeVerdict } from "@/lib/solana-onchain";
 export {
   buildExecutionFlowFromGenUi,
-  evaluatePreTradeVerdict,
   isMultiStepExecutionPrompt,
   resolveLiveStepMetrics,
-};
+} from "@/lib/execution-flow";
 
 const TOLY_WALLET_ADDRESS = "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY";
 

@@ -11,7 +11,8 @@
     "lint": "eslint",
     "test": "vitest run",
     "typecheck": "tsc --noEmit --incremental false",
-    "verify:replays": "node scripts/verify-replays.mjs"
+    "verify:replays": "node scripts/verify-replays.mjs",
+    "check:cycles": "node scripts/check-cycles.mjs"
   },
   "dependencies": {
     "@coral-xyz/anchor": "~0.32.1",

@@ -5,8 +5,9 @@ import {
   isStableSymbol,
   isStableMint,
   resolveLiveStepMetrics,
-  type ExecutionFlowConfig,
 } from "./execution-flow";
+import type { ExecutionFlowConfig } from "./execution-flow";
+import { buildGenUiMarketContext, evaluateGenUiApp } from "./genui-engine";
 import { USDC_MINT } from "./solana-assets";
 import type { SolanaPool } from "./types";
 import type { WhiteboardNodeItem } from "@/whiteboard/types";
@@ -342,9 +343,13 @@ export function resolvePipelineMetrics(
   resolvedPool: SolanaPool,
   bestPoolByMint: ReadonlyMap<string, SolanaPool>,
 ) {
+  if (!config.steps.length) return [];
+  const evaluated = linkedGenUiNode?.genUiApp
+    ? evaluateGenUiApp(linkedGenUiNode.genUiApp, linkedGenUiNode.genUiValues, buildGenUiMarketContext(resolvedPool))
+    : undefined;
   const rawEntries = config.steps.map((step) => ({
     step,
-    live: resolveLiveStepMetrics(step, linkedGenUiNode, resolvedPool),
+    live: resolveLiveStepMetrics(step, linkedGenUiNode, resolvedPool, evaluated),
   }));
 
   const byId = new Map(rawEntries.map((e) => [e.step.id, e]));

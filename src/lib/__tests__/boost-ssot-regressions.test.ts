@@ -451,6 +451,22 @@ describe("Block 2.3 & 2.4 — SSOT Price Pill, Clean Labels, Tab State Isolation
     );
   });
 
+  it("keeps a bound spec without steps analysis only even with LP sliders, a title and a prompt", () => {
+    for (const executionSteps of [undefined, []]) {
+      const spec = { ...makeSolLpSpec(), specId: "analysis", executionSteps, executionEdges: [] };
+      spec.strategySource!.executionBinding = executionBinding(spec);
+      expect(executionIssue(spec, LIVE_SOL_POOL)).toBeUndefined();
+      const flow = buildExecutionFlowFromGenUi({
+        genUiNode: { id: "lp", kind: "genui-app", title: "Orca LP ±15%", params: DEFAULT_NODE_PARAMS,
+          poolAddress: LIVE_SOL_POOL.address, genUiApp: spec, genUiValues: { capitalUsd: 2_000 } },
+        pool: LIVE_SOL_POOL, prompt: "Deposit $2,000 on Orca",
+      });
+      expect(flow).toMatchObject({
+        titleEn: "Analysis only", sourceGenUiNodeId: "lp", specId: "analysis", steps: [], edges: [],
+      });
+    }
+  });
+
   it("isolates StrategyRunRecord & ExecutionScopeKey strictly by (nodeId + specId) so new tabs never inherit ✓ Executed", () => {
     const specA = { ...makeSolLpSpec(), specId: "spec_tab_a" };
     const specB = { ...specA, specId: "spec_tab_b" };

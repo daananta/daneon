@@ -13,12 +13,13 @@ import {
   type DemoSnapshot,
 } from "@/lib/paper-wallet";
 import type { StrategyRunRecord } from "@/lib/strategy-runs";
-import type { SolanaPool } from "@/lib/types";
+import type { LiveTradeRecord, SolanaPool } from "@/lib/types";
 import type { WhiteboardGraphState, WhiteboardNodeItem } from "@/whiteboard/types";
 
 import { MAX_STRATEGY_RUNS } from "@/lib/demo/stored-runs";
 import { reconcilesReceipt } from "@/lib/demo/reconcile";
 
+export type { LiveTradeRecord } from "@/lib/types";
 export type TradingMode = "demo" | "real";
 export type CoingeckoModeLabel =
   | "CoinGecko Pro"
@@ -43,37 +44,6 @@ export interface FocusNodeRequest {
 
 export interface SwapAmountPrefill extends SwapPrefill {
   seq: number;
-}
-
-export interface LiveTradeRecord {
-  receipt?: import("@/lib/swap-receipt").SwapReceipt | null;
-  lastValidBlockHeight?: number | null;
-  messageHash?: string;
-  messageMismatch?: boolean;
-  statusObservedAt?: number;
-  solUsdAtSubmission?: number;
-  quotedOutRaw?: string;
-  minimumOutRaw?: string;
-  inputMint?: string;
-  outputMint?: string;
-  amountRaw?: string;
-  id: string;
-  walletAddress: string;
-  side: "buy" | "sell";
-  mint: string;
-  symbol: string;
-  inAmountUi: number;
-  inSymbol: string;
-  outAmountUi: number;
-  outSymbol: string;
-  notionalUsd: number;
-  priceImpactPct: number;
-  routeLabels: string[];
-  signature: string;
-  mainnetSlot: number | null;
-  unitsConsumed: number | null;
-  confirmationStatus: "finalized" | "confirmed" | "processed" | "submitted" | "expired" | "failed";
-  timestamp: string;
 }
 
 export const GRAPH_STORAGE_KEY = "daneon_whiteboard_graph_v2";

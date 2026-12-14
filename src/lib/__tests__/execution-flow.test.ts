@@ -118,7 +118,29 @@ function makeGenUiNode(
 }
 
 describe("execution-flow multi-protocol strategy pipeline", () => {
-  it("builds accurate multi-step flows for Spot+LP, RWA+PAXG, Kamino Borrow, JitoSOL Staking, and Quick Verdict", () => {
+  it.each([
+    ["Phân bổ $10,000 vào NVDAx và phòng vệ vàng PAXG", MOCK_NVDAX_POOL],
+    ["Stake $4,000 vào JitoSOL qua Jito", MOCK_ORCA_SOL_POOL],
+    ["Phân bổ $4,000 phòng thủ bằng Vàng PAXG", priceOfGold],
+    ["DCA $1,000 into SOL", MOCK_ORCA_SOL_POOL],
+    ["", MOCK_ORCA_SOL_POOL],
+  ] as const)("keeps prompt-only requests analysis only (%s)", (prompt, pool) => {
+    expect(buildExecutionFlowFromGenUi({ genUiNode: null, pool, prompt })).toMatchObject({
+      titleEn: "Analysis only", titleVi: "Chỉ phân tích", steps: [], edges: [],
+    });
+  });
+
+  it("does not infer steps from the title or parameters of a node missing its spec", () => {
+    const genUiNode: WhiteboardNodeItem = {
+      id: "missing", kind: "genui-app", title: "Kamino borrow + Orca LP ±20%",
+      poolAddress: MOCK_ORCA_SOL_POOL.address, params: { ...DEFAULT_NODE_PARAMS, capitalUsd: 5_000 },
+    };
+    expect(buildExecutionFlowFromGenUi({ genUiNode, pool: MOCK_ORCA_SOL_POOL })).toMatchObject({
+      titleEn: "Analysis only", sourceGenUiNodeId: "missing", steps: [], edges: [],
+    });
+  });
+
+  it("builds accurate flows for compiled Spot+LP, Kamino Borrow, and Quick Verdict strategies", () => {
     // 1. Spot + LP (SOL/USDC -> Audit + Jupiter Spot + Orca Whirlpool)
     const spotLpNode = makeGenUiNode(
       "node_genui_spotlp",
@@ -190,25 +212,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     expect(clmmFlow.steps[1].feedsLpStepId).toBe(clmmFlow.steps[2].id);
     expect(clmmFlow.steps[2].amountUsd).toBe(5_000);
 
-    // 3. RWA + PAXG Gold Hedge (NVDAx -> Audit + Jupiter NVDAx + Jupiter PAXG)
-    const rwaFlow = buildExecutionFlowFromGenUi({
-      genUiNode: null,
-      pool: MOCK_NVDAX_POOL,
-      prompt: "Phân bổ $10,000 vào NVDAx và phòng vệ vàng PAXG",
-      isVi: true,
-    });
-    expect(rwaFlow.steps.map((s) => s.protocol)).toEqual([
-      "solana-audit",
-      "jupiter",
-      "jupiter",
-    ]);
-    expect(rwaFlow.steps[1].outputSymbol).toBe("NVDAx");
-    expect(rwaFlow.steps[1].amountUsd).toBe(7_000);
-    expect(rwaFlow.steps[2].outputSymbol).toBe("PAXG");
-    expect(rwaFlow.steps[2].outputMint).toBe(PAXG_SOLANA_MINT);
-    expect(rwaFlow.steps[2].amountUsd).toBe(3_000);
-
-    // 4. Kamino Borrow / Leverage -> Audit + Jupiter Collateral + Kamino Lend
+    // 3. Kamino Borrow / Leverage -> Audit + Jupiter Collateral + Kamino Lend
     const kaminoNode = makeGenUiNode(
       "node_genui_kamino",
       "Kamino Borrow",
@@ -227,19 +231,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
       "kamino",
     ]);
 
-    // 5. JitoSOL Liquid Staking -> Audit + Jito Stake Pool
-    const jitoFlow = buildExecutionFlowFromGenUi({
-      genUiNode: null,
-      pool: MOCK_ORCA_SOL_POOL,
-      prompt: "Stake $4,000 vào JitoSOL qua Jito",
-      isVi: false,
-    });
-    expect(jitoFlow.steps.map((s) => s.protocol)).toEqual(["solana-audit", "jito"]);
-    expect(jitoFlow.steps[1].outputMint).toBe(JITOSOL_SOLANA_MINT);
-    expect(jitoFlow.steps[1].outputSymbol).toBe("JitoSOL");
-    expect(jitoFlow.steps[1].amountUsd).toBe(4_000);
-
-    // 6. Token Audit -> Audit + Jupiter Swap linked to capitalUsd
+    // 4. Token Audit -> Audit + Jupiter Swap linked to capitalUsd
     const verdictIr = validateStrategyIR({
       mode: "token-audit",
       locale: "vi",
@@ -361,7 +353,7 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     ]);
   });
 
-  it("never creates duplicate PAXG + PAXG on NVDAx + PAXG portfolios even if the incoming pool is PAXG/USDC", () => {
+  it("keeps NVDAx and PAXG distinct and rejects the wrong primary pool", () => {
     const prompt =
       "Chia $4,000: 70% NVDAx + 30% Vàng PAXG, tạo Micro-App phòng thủ và luồng hoán đổi Jupiter";
 
@@ -381,45 +373,20 @@ describe("execution-flow multi-protocol strategy pipeline", () => {
     }).ir!;
     expect(extractRequiredAssets(irNvdaxFirst).primaryAsset).toBe("NVDAx");
 
-    const paxgPool: SolanaPool = {
-      ...MOCK_ORCA_SOL_POOL,
-      address: "pool_paxg_usdc",
-      name: "PAXG / USDC",
-      baseSymbol: "PAXG",
-      baseMint: PAXG_SOLANA_MINT,
-      priceUsd: 3_765,
-      isSolPaired: false,
-    };
-
-    const flow = buildExecutionFlowFromGenUi({
-      genUiNode: null,
-      pool: paxgPool,
-      prompt,
-      isVi: true,
+    const pools = [MOCK_NVDAX_POOL, priceOfGold];
+    const { spec, title } = compileStrategyIR(irNvdaxFirst, {
+      pools, primaryPool: MOCK_NVDAX_POOL, risk: null, jupiter: null, volatility: null,
     });
-
-    expect(flow.baseSymbol).toBe("NVDAx");
-    expect(flow.baseMint).toBe(NVDAX_SOLANA_MINT);
-    expect(flow.titleVi).toContain("NVDAx + PAXG");
-    expect(flow.titleVi).not.toContain("PAXG + PAXG");
+    const genUiNode = makeGenUiNode("basket", title, spec, MOCK_NVDAX_POOL);
+    expect(buildExecutionFlowFromGenUi({ genUiNode, pool: priceOfGold, prompt })).toMatchObject({
+      titleEn: "Analysis only", steps: [], edges: [],
+    });
+    const flow = buildExecutionFlowFromGenUi({ genUiNode, pool: MOCK_NVDAX_POOL, allPools: pools, prompt });
     expect(flow.steps.map((s) => s.protocol)).toEqual(["solana-audit", "jupiter", "jupiter"]);
-    expect(flow.steps[0].outputMint).toBe(NVDAX_SOLANA_MINT);
-    expect(flow.steps[1].outputSymbol).toBe("NVDAx");
-    expect(flow.steps[1].outputMint).toBe(NVDAX_SOLANA_MINT);
-    expect(flow.steps[1].amountUsd).toBe(2_800);
-    expect(flow.steps[2].outputSymbol).toBe("PAXG");
-    expect(flow.steps[2].outputMint).toBe(PAXG_SOLANA_MINT);
-    expect(flow.steps[2].amountUsd).toBe(1_200);
-
-    // Pure PAXG-only prompt also never creates PAXG + PAXG
-    const purePaxgFlow = buildExecutionFlowFromGenUi({
-      genUiNode: null,
-      pool: paxgPool,
-      prompt: "Phân bổ $4,000 phòng thủ bằng Vàng PAXG",
-      isVi: true,
-    });
-    expect(purePaxgFlow.steps[1].outputMint).toBe(PAXG_SOLANA_MINT);
-    expect(purePaxgFlow.steps[2].outputMint).not.toBe(PAXG_SOLANA_MINT);
+    expect(flow.steps.slice(1)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ outputSymbol: "NVDAx", outputMint: NVDAX_SOLANA_MINT, amountUsd: 2_800 }),
+      expect.objectContaining({ outputSymbol: "PAXG", outputMint: PAXG_SOLANA_MINT, amountUsd: 1_200 }),
+    ]));
   });
 
   it("interpolates {{triggerPct}} live in Stage 2 step subtitles and updates dynamically when slider changes (VI & EN)", () => {

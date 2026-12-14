@@ -30,7 +30,7 @@ import {
 import { toast } from "sonner";
 import type { SolanaPool } from "@/lib/types";
 import { poolPresetOptions, selectPools } from "./pool-presets";
-import type { GenUiAppSpec } from "@/lib/genui-engine";
+import { resolveSpecCoupledPool, type GenUiAppSpec } from "@/lib/genui-engine";
 import {
   buildPinnedElementEditPrompt,
   toPinnedElementContext,
@@ -1498,45 +1498,26 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
   // Open or focus a linked Multi-Step On-Chain Execution Flow tab from any GenUI Micro-App
   const handleOpenExecutionFlowForNode = useCallback(
     (genUiNodeId: string) => {
-      const curGraph = useWorkbenchStore.getState().graph;
+      const { graph: curGraph, pools: currentPools } = useWorkbenchStore.getState();
+      const genUiNode = curGraph.nodes.find((n) => n.id === genUiNodeId && n.kind === "genui-app");
+      if (!genUiNode) return;
       const existingFlow = curGraph.nodes.find(
         (n) =>
           n.kind === "execution-flow" &&
           n.executionFlowConfig?.sourceGenUiNodeId === genUiNodeId
       );
-      if (existingFlow) {
-        requestFocusNode(existingFlow.id);
-        return;
-      }
-
-      const genUiNode =
-        curGraph.nodes.find((n) => n.id === genUiNodeId) ?? null;
-      const resolvedPool =
-        (genUiNode?.poolAddress
-          ? poolsByAddress.get(genUiNode.poolAddress)
-          : null) ??
-        activePool ??
-        null;
+      const resolvedPool = resolveSpecCoupledPool(
+        genUiNode.genUiApp,
+        currentPools.find((p) => p.address === genUiNode.poolAddress) ?? activePool,
+        currentPools
+      ).pool;
       const isVi = locale === "vi";
-      const rawFlowConfig = buildExecutionFlowFromGenUi({
+      const flowConfig = buildExecutionFlowFromGenUi({
         genUiNode,
         pool: resolvedPool,
-        allPools: pools,
+        allPools: currentPools,
         isVi,
       });
-      const flowConfig = {
-        ...rawFlowConfig,
-        sourceGenUiNodeId: rawFlowConfig.sourceGenUiNodeId ?? genUiNode?.id,
-      };
-
-      const flowId = createUniqueNodeId(
-        "node_flow",
-        curGraph.nodes.map((n) => n.id)
-      );
-      const edgeId = createUniqueNodeId(
-        "edge_flow",
-        curGraph.edges.map((e) => e.id)
-      );
 
       const rawFlowTitle = (isVi ? flowConfig.titleVi : flowConfig.titleEn).trim();
       const strippedFlowTitle = rawFlowTitle
@@ -1557,38 +1538,41 @@ export function DaNeonWorkbench({ replay }: DaNeonWorkbenchProps) {
           ? strippedFlowTitle
           : `${isVi ? "Quy trình · " : "Flow · "}${strippedFlowTitle}`;
 
+      const flowDetails = {
+        title: popoutTitle,
+        poolAddress: flowConfig.poolAddress || resolvedPool?.address || genUiNode.poolAddress,
+        executionFlowConfig: flowConfig,
+      };
+      // An edit can retain the spec ID. Refresh even when the plan is now analysis only.
+      if (existingFlow) {
+        updateNode(existingFlow.id, flowDetails);
+        requestFocusNode(existingFlow.id);
+        return;
+      }
+
+      const flowId = createUniqueNodeId("node_flow", curGraph.nodes.map((n) => n.id));
+      const edgeId = createUniqueNodeId("edge_flow", curGraph.edges.map((e) => e.id));
       const flowNode: WhiteboardNodeItem = {
         id: flowId,
         kind: "execution-flow",
-        title: popoutTitle,
-        poolAddress:
-          flowConfig.poolAddress ||
-          genUiNode?.poolAddress ||
-          activePool?.address ||
-          "",
+        ...flowDetails,
         collapsed: false,
         expanded: true,
         params: { ...DEFAULT_NODE_PARAMS },
-        executionFlowConfig: flowConfig,
       };
 
       setGraph((prev) => ({
         nodes: [...prev.nodes, flowNode],
-        edges: genUiNode
-          ? [
-              ...prev.edges,
-              {
-                id: edgeId,
-                source: genUiNode.id,
-                target: flowId,
-                label: isVi ? "Thực thi" : "Execute",
-              },
-            ]
-          : prev.edges,
+        edges: [...prev.edges, {
+          id: edgeId,
+          source: genUiNode.id,
+          target: flowId,
+          label: isVi ? "Thực thi" : "Execute",
+        }],
       }));
       requestFocusNode(flowId);
     },
-    [poolsByAddress, pools, activePool, locale, setGraph, requestFocusNode]
+    [activePool, locale, setGraph, updateNode, requestFocusNode]
   );
 
   const handleEvolveGenUi = useCallback(

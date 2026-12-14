@@ -1,4 +1,12 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment happy-dom
+import { createElement } from "react";
+import { act, cleanup, render } from "@testing-library/react";
+import { TooltipProvider } from "@radix-ui/react-tooltip";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { describe, expect, it, vi } from "vitest";
+import { DaNeonWorkbench } from "@/components/workbench/DaNeonWorkbench";
+import type { DockviewWorkspaceProps } from "@/components/workbench/DockviewWorkspace";
+import { GRAPH_STORAGE_KEY, useWorkbenchStore } from "@/store/workbenchStore";
 import {
   buildContextualDrillDowns,
   buildExecutionFlowFromGenUi,
@@ -18,6 +26,11 @@ import {
 } from "@/lib/strategy-runs";
 import type { SolanaPool } from "@/lib/types";
 import { DEFAULT_NODE_PARAMS, type WhiteboardNodeItem } from "@/whiteboard/types";
+
+const dock = vi.hoisted(() => vi.fn<(props: DockviewWorkspaceProps) => null>(() => null));
+vi.mock("next/dynamic", () => ({ default: () => dock }));
+vi.mock("@/components/workbench/right/RightSidebar", () => ({ RightSidebar: () => null }));
+vi.mock("@/components/workbench/CoinPickerDropdown", () => ({ CoinPickerDropdown: () => null }));
 
 const MOCK_SOL_POOL: SolanaPool = {
   address: "sol-usdc-orca-pool",
@@ -78,33 +91,36 @@ describe("Strategy Workflow Pipeline & Honest Demo Accounting", () => {
     expect(statsAfter.totalPnlPct).toBe(3);
   });
 
-  it("uses exact computed base-inventory USD for CLMM LP Jupiter prep leg when present in spec", () => {
+  function lpNode(capitalUsd: number, rangePct: number, pool = MOCK_SOL_POOL): WhiteboardNodeItem {
     const ir = validateStrategyIR({
       mode: "strategy",
       locale: "vi",
-      capital: { amount: 7_500, denomination: "usd", symbol: "USDC" },
+      capital: { amount: capitalUsd, denomination: "usd", symbol: "USDC" },
       horizonDays: 90,
       shockRange: { minPct: -40, maxPct: 40 },
       wantsBacktest90d: false,
       leverageAllowed: false,
-      legs: [{ id: "lp_sol", kind: "clmm-lp", dex: "orca", baseAsset: "SOL", quoteAsset: "USDC",
-        lowerPct: 30, upperPct: 30, funding: { source: "wallet", weightPct: 100 } }],
+      legs: [{ id: "lp_sol", kind: "clmm-lp", dex: pool.clmmObservation!.venue, baseAsset: "SOL", quoteAsset: "USDC",
+        lowerPct: rangePct, upperPct: rangePct, funding: { source: "wallet", weightPct: 100 } }],
     }).ir!;
     const lpSpec = compileStrategyIR(ir, {
-      pools: [MOCK_SOL_POOL], primaryPool: MOCK_SOL_POOL, risk: null, jupiter: null, volatility: null,
+      pools: [pool], primaryPool: pool, risk: null, jupiter: null, volatility: null,
     }).spec;
-    const node: WhiteboardNodeItem = {
+    return {
       id: "node_lp_exact",
       kind: "genui-app",
       title: "LP SOL/USDC vs HODL — IL Lab",
-      poolAddress: MOCK_SOL_POOL.address,
+      poolAddress: pool.address,
       collapsed: false,
       expanded: true,
-      params: { ...DEFAULT_NODE_PARAMS, capitalUsd: 7_500, horizonDays: 90 },
-      genUiApp: lpSpec,
-      genUiValues: { capitalUsd: 7_500, rangePct: 30, horizonDays: 90 },
+      params: { ...DEFAULT_NODE_PARAMS, capitalUsd, horizonDays: 90 },
+      genUiApp: { ...lpSpec, specId: "lp_plan" },
+      genUiValues: { capitalUsd, rangePct, horizonDays: 90 },
     };
+  }
 
+  it("uses exact computed base-inventory USD for CLMM LP Jupiter prep leg when present in spec", () => {
+    const node = lpNode(7_500, 30);
     const flow = buildExecutionFlowFromGenUi({
       genUiNode: node,
       pool: MOCK_SOL_POOL,
@@ -126,7 +142,7 @@ describe("Strategy Workflow Pipeline & Honest Demo Accounting", () => {
 
     // Contextual drill-down actions carry tuned $7,500, ±30%, 90 ngày parameters
     const drillDowns = buildContextualDrillDowns({
-      spec: lpSpec,
+      spec: node.genUiApp,
       values: node.genUiValues,
       pool: MOCK_SOL_POOL,
       flowConfig: flow,
@@ -138,22 +154,77 @@ describe("Strategy Workflow Pipeline & Honest Demo Accounting", () => {
     expect(drillDowns[0].prompt).toContain("90 ngày");
   });
 
-  it("tracks multi-step strategy runs, safety-gate halts, and live CLMM In-Range / Out-of-Range state", () => {
-    const flow = buildExecutionFlowFromGenUi({
+  it("leaves CLMM prompts without a spec analysis only", () => {
+    expect(buildExecutionFlowFromGenUi({
       genUiNode: null,
       pool: MOCK_SOL_POOL,
       prompt: "Rải CLMM LP SOL/USDC $5,000 biên ±20%",
       isVi: true,
+    })).toMatchObject({ titleEn: "Analysis only", steps: [], edges: [] });
+  });
+
+  it("refreshes the existing flow and its saved config after a same-ID edit or loss of eligibility", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
+    const store = useWorkbenchStore.getState;
+    const node = lpNode(5_000, 20);
+    try {
+      render(createElement(QueryClientProvider, { client },
+        createElement(TooltipProvider, null, createElement(DaNeonWorkbench))));
+      act(() => {
+        store().setPools([MOCK_SOL_POOL]);
+        store().setGraph({ nodes: [node], edges: [] });
+      });
+      const open = () => dock.mock.lastCall![0].onOpenExecutionFlowForNode!(node.id);
+      act(open);
+      const { nodes, edges } = store().graph;
+      const tab = nodes[1];
+      expect(tab.executionFlowConfig?.steps[2]).toMatchObject({ amountUsd: 5_000, rangePct: 20 });
+      const raydium: SolanaPool = {
+        ...MOCK_SOL_POOL, address: "sol-usdc-raydium", dexId: "raydium-clmm", dexName: "Raydium CLMM",
+        clmmObservation: { ...MOCK_SOL_POOL.clmmObservation!, address: "sol-usdc-raydium", venue: "raydium" },
+      };
+      const edited = lpNode(7_500, 30, raydium);
+      act(() => {
+        // A DEX edit can replace the spec while the node still points at its original pool.
+        store().setPools([MOCK_SOL_POOL, raydium]);
+        store().updateNode(node.id, { genUiApp: edited.genUiApp, genUiValues: edited.genUiValues });
+        open();
+      });
+      expect(store().graph.nodes).toHaveLength(2);
+      expect(store().graph.edges).toEqual(edges);
+      expect(store().selectedNodeId).toBe(tab.id);
+      expect(store().graph.nodes[1].poolAddress).toBe(raydium.address);
+      expect(store().graph.nodes[1].executionFlowConfig?.steps[2]).toMatchObject({
+        protocol: "raydium", poolAddress: raydium.address, amountUsd: 7_500, rangePct: 30,
+      });
+      const stale = { ...edited.genUiApp!, specId: "new_plan", projectionOnly: "stale" as const };
+      act(() => {
+        dock.mock.lastCall![0].onPatchGenUiSpec!(node.id, stale);
+        open();
+      });
+      const saved = JSON.parse(localStorage.getItem(GRAPH_STORAGE_KEY)!);
+      expect(saved.nodes[1]).toMatchObject({ id: tab.id, executionFlowConfig: {
+        titleEn: "Analysis only", sourceGenUiNodeId: node.id, specId: stale.specId, steps: [], edges: [],
+      } });
+    } finally {
+      cleanup();
+      client.clear();
+      localStorage.clear();
+      useWorkbenchStore.setState(useWorkbenchStore.getInitialState(), true);
+      dock.mockClear();
+    }
+  });
+
+  it("tracks multi-step strategy runs, safety-gate halts, and live CLMM In-Range / Out-of-Range state", () => {
+    const flow = buildExecutionFlowFromGenUi({
+      genUiNode: lpNode(5_000, 20),
+      pool: MOCK_SOL_POOL,
     });
 
     const run = buildInitialStrategyRun({
       id: "wf_test_1",
       config: flow,
-      resolvedAmounts: {
-        [flow.steps[0].id]: { amountUsd: 5_000 },
-        [flow.steps[1].id]: { amountUsd: 2_500 },
-        [flow.steps[2].id]: { amountUsd: 5_000, rangePct: 20 },
-      },
+      resolvedAmounts: {},
       executionMode: "batch",
       tradingMode: "demo",
       entryPriceUsd: 60,

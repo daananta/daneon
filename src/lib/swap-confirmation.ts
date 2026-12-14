@@ -1,4 +1,4 @@
-import type { LiveTradeRecord } from "@/store/workbenchStore";
+import type { LiveTradeRecord } from "@/lib/types";
 import type { SolanaConfirmResponse } from "@/app/api/solana-confirm/route";
 import { positiveAtoms, type SwapIntent } from "./swap-intent";
 import { SOL_MINT, USDC_MINT } from "./solana-assets";

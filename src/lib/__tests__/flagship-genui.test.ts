@@ -165,6 +165,12 @@ describe("Flagship 1: AI Multi-Pool 3-Strategy Loss-Budget Desk", () => {
 
     const ctx = buildGenUiMarketContext(solPool);
     const eval300 = evaluateGenUiApp(spec, undefined, ctx);
+    // Balanced allocations are projections when no CLMM venue was verified.
+    expect(buildExecutionFlowFromGenUi({
+      genUiNode: { id: "budget", kind: "genui-app", title: "Balanced LP + PAXG",
+        poolAddress: solPool.address, params: DEFAULT_NODE_PARAMS, genUiApp: spec },
+      pool: solPool, allPools: evidence.pools,
+    })).toMatchObject({ titleEn: "Analysis only", steps: [], edges: [] });
     const cards300 = eval300.widgets.find(
       (w): w is EvaluatedStrategyCardsWidget => w.type === "strategy-cards",
     );
@@ -596,6 +602,7 @@ describe("Flagship 3: Real Wallet Surgery & Before -> After Rebalance", () => {
       pool: solPool,
       isVi: true,
     });
+    expect(flow.steps[0]).toMatchObject({ id: "step_1_audit", actionKind: "audit", outputMint: solPool.baseMint });
     expect(flow.steps.map((s) => s.protocol)).toEqual(["solana-audit", "jupiter", "orca"]);
     const ctx = buildGenUiMarketContext(solPool);
     const ev = evaluateGenUiApp(spec, { shockPct: 0 }, ctx);

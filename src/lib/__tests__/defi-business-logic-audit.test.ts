@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import {
   buildExecutionFlowFromGenUi,
   computePipelineTotalUsdcRequired,
-  JITOSOL_SOLANA_MINT,
   NVDAX_SOLANA_MINT,
   PAXG_SOLANA_MINT,
   resolveLiveStepMetrics,
@@ -356,7 +355,7 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
     expect(computeSinglePoolImpactPct(1_000, 50, 25)).toBeGreaterThan(90);
   });
 
-  it("Rule 6: enforces execution-flow Wallet Surgery sell->buy sequencing, non-inverted PAXG weights, and Jito routing priority", () => {
+  it("Rule 6: preserves wallet sell->buy sequencing and PAXG weights without routing comparison prompts", () => {
     const candles = Array.from({ length: 10 }, (_, idx) => ({
       t: idx + 1,
       d: `D${idx + 1}`,
@@ -452,17 +451,14 @@ describe("Pure Solana DeFi Business-Logic Audit Regressions (Rules 1-9)", () => 
       ),
     ).toBe(0);
 
-    // 2. JitoSOL comparison prompt mentioning Kamino must still route to Jito Stake Pool
+    // 2. Neither protocol mentioned in a comparison authorizes execution.
     const jitoCompareFlow = buildExecutionFlowFromGenUi({
       genUiNode: null,
       pool: MOCK_SOL_POOL,
       prompt: "So sánh stake JitoSOL an toàn thay vì vay đòn bẩy Kamino $4,000",
       isVi: true,
     });
-    expect(jitoCompareFlow.steps.some((s) => s.protocol === "jito")).toBe(true);
-    expect(jitoCompareFlow.steps.find((s) => s.protocol === "jito")?.outputMint).toBe(
-      JITOSOL_SOLANA_MINT,
-    );
+    expect(jitoCompareFlow).toMatchObject({ titleEn: "Analysis only", steps: [], edges: [] });
 
     // 3. Pure PAXG allocation never inverts PAXG/SOL weights
     const paxgIr = validateStrategyIR({

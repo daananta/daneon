@@ -46,6 +46,37 @@ export interface OhlcvCandle {
   volume: number;
 }
 
+export interface LiveTradeRecord {
+  receipt?: import("@/lib/swap-receipt").SwapReceipt | null;
+  lastValidBlockHeight?: number | null;
+  messageHash?: string;
+  messageMismatch?: boolean;
+  statusObservedAt?: number;
+  solUsdAtSubmission?: number;
+  quotedOutRaw?: string;
+  minimumOutRaw?: string;
+  inputMint?: string;
+  outputMint?: string;
+  amountRaw?: string;
+  id: string;
+  walletAddress: string;
+  side: "buy" | "sell";
+  mint: string;
+  symbol: string;
+  inAmountUi: number;
+  inSymbol: string;
+  outAmountUi: number;
+  outSymbol: string;
+  notionalUsd: number;
+  priceImpactPct: number;
+  routeLabels: string[];
+  signature: string;
+  mainnetSlot: number | null;
+  unitsConsumed: number | null;
+  confirmationStatus: "finalized" | "confirmed" | "processed" | "submitted" | "expired" | "failed";
+  timestamp: string;
+}
+
 export interface RecentPoolTrade {
   txHash: string;
   blockTimestamp: string;

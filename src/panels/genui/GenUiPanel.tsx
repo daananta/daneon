@@ -285,9 +285,9 @@ function SimulationPanel({
   }, [coupledBasePool, useLiveSpot, liveTickSpot, effectiveLockedPrice]);
 
   const analysisPool = livePool ?? capturedMarket(effectiveSpec);
-  const evaluatedComputed = useMemo(() => {
+  const evaluated = useMemo(() => {
     const marketCtx = buildGenUiMarketContext(analysisPool);
-    return evaluateGenUiApp(effectiveSpec, values, marketCtx).computed;
+    return evaluateGenUiApp(effectiveSpec, values, marketCtx);
   }, [effectiveSpec, values, analysisPool]);
 
   // Build synthetic linked node so live slider edits update every pipeline step instantaneously
@@ -313,8 +313,9 @@ function SimulationPanel({
         pool: livePool,
         allPools,
         isVi,
+        preEvaluated: evaluated,
       }),
-    [liveLinkedNode, livePool, allPools, isVi]
+    [liveLinkedNode, livePool, allPools, isVi, evaluated]
   );
 
   const liveStepsPreview = useMemo(
@@ -322,10 +323,10 @@ function SimulationPanel({
       flowConfig.steps
         .map((step) => ({
           step,
-          live: resolveLiveStepMetrics(step, liveLinkedNode, livePool),
+          live: resolveLiveStepMetrics(step, liveLinkedNode, livePool, evaluated),
         }))
         .filter((entry) => entry.live.active),
-    [flowConfig.steps, liveLinkedNode, livePool]
+    [flowConfig.steps, liveLinkedNode, livePool, evaluated]
   );
 
   const drillDownActions = useMemo(() => {
@@ -1140,7 +1141,7 @@ function SimulationPanel({
           })()}
           <MathVerifiedPopoverBadge
             spec={effectiveSpec}
-            evaluatedComputed={evaluatedComputed}
+            evaluatedComputed={evaluated.computed}
           />
           {headerActions}
         </div>
