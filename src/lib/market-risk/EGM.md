@@ -48,7 +48,7 @@ Descriptive Solana market-risk observation, validation, and evaluation package. 
   - `[bison-reserves.ts:bisonInventory]` accepts only `BISON_SOL_USDC` owned by `BiSoNHVpsVZW2F7rx2eQ59yQwKxzU5NvBcmKshCSUypi` with exact 2048-byte state, exact vault/mint byte slices at offsets `120..184` and `184..248`, and two 165-byte initialized, non-frozen SPL ATAs with positive balance and no delegate/close authority; `[bison-reserves.ts:load]` runs only on CoinGecko `"pro"` tier.
   - `[orca-fees.ts:decodeOrcaFee]` verifies `ORCA_WHIRLPOOL_PROGRAM_ID` ownership and unordered mint match, returning `feeTierBps: null` for adaptive-fee pools (never zero on error); `[orca-fees.ts:checkClmm]` additionally verifies Raydium `CLMM_PROGRAM_ID` ownership, `PoolInfoLayout.span`, PDA derivation (`getPdaPoolId` address + `bump`), non-zero `tickSpacing`, and non-zero `sqrtPriceX64`; `[pool-fees.ts:effectiveFeeBps]` nullifies adaptive or mismatched `orca-rpc` fees; `[pool-fees.ts:observedFeeBps]` rejects fees `> 25%` (`> 2500` bps) and preserves `0` vs. `null`; `[pool-fees.ts:modelFeeApr]` caps modeled APR at `450%`.
   - `[kamino-reference.ts:resolveAccounts]` locks queries to `KAMINO_MAIN_MARKET_ADDRESS` (`SOL`/`jitoSOL` against `USDC`), verifies `PROTOCOL_PROGRAM_IDS.kamino.programId` ownership, filters to open-term active float-rate reserves (`status === 0`, zero `debtTermSeconds` and `debtMaturityTimestamp`), requires a unique pair with `liquidationThresholdPct > maxLtvPct`, `<= 100`, and `|loanToValuePct - maxLtvPct| <= 1e-6`.
-  - `[mint-rpc.ts:supportsLargestAccounts]` excludes `DEFAULT_SOLANA_RPC_FALLBACKS`; `[mint-rpc.ts:read]` enforces per-`(method, url)` backoff on `429`/`403`/`401`/`-32601` without allowing concurrent errors to shorten an active `Retry-After` window; `[mint-rpc.ts:mintAccount]` halts endpoint failover on `-32602`.
+  - `[mint-rpc.ts:supportsLargestAccounts]` excludes `DEFAULT_SOLANA_RPC_FALLBACKS`; `[mint-rpc.ts:read]` delegates `429`/`403`/`401`/`-32601` backoff to `[../rpc-backoff.ts]` (keying `-32601` and `getTokenLargestAccounts` per `(method, url)` without shortening an active `Retry-After` window); `[mint-rpc.ts:mintAccount]` halts endpoint failover on `-32602`.
 
 ## Side Effects
 - **External HTTP & Solana JSON-RPC Calls**:
@@ -63,7 +63,7 @@ Descriptive Solana market-risk observation, validation, and evaluation package. 
   - `[bison-reserves.ts:bisonReserveEstimate]` — Module-level `cache` (up to 30s TTL capped by `MARKET.maxAgeMs`) and in-flight `pending` promise.
   - `[kamino-reference.ts:kaminoReference]` — Module-level `cache` `Map` (60s TTL; evicts rejected promises).
   - `[orca-fees.ts:clmmAccounts]` — Module-level bounded `cache` `Map` (max 128 entries, 60s TTL).
-  - `[mint-rpc.ts:finalizedMint]`, `[mint-rpc.ts:read]` — Mutate `globalThis.__daNeonMintSnapshots` (bounded 128 entries, 2s coalescing window) and `globalThis.__daNeonMintBackoff` (bounded 32 entries), and allocate/clear `setTimeout` handles when racing caller deadlines.
+  - `[mint-rpc.ts:finalizedMint]`, `[mint-rpc.ts:read]` — Mutate `globalThis.__daNeonMintSnapshots` (bounded 128 entries, 2s coalescing window) and the shared `[../rpc-backoff.ts]` map (`globalSingleton("rpcBackoff")`, bounded 32 entries), and allocate/clear `setTimeout` handles when racing caller deadlines.
 
 ## Verification
 - Run: `pnpm test`
