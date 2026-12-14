@@ -4,6 +4,7 @@ export { observedFeeBps } from "./market-risk/pool-fees";
 import { clmmVenue, marketFee, modelFeeApr } from "./market-risk/pool-fees";
 import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { setBoundedMap } from "./rate-limit";
+import { globalSingleton, raceWithSignal } from "./server-state";
 import { boundary, closedCandles, DAY_SEC, FOUR_HOURS_SEC, poolReplayPath, seriesError, type CandleError } from "./market-risk/closed-candles";
 import { amount, CONCENTRATION, fresh } from "./market-risk/policy";
 import { holderShare, tokenQuality } from "./market-risk/observations";
@@ -34,11 +35,21 @@ interface OhlcvCacheEntry extends CacheEntry<OhlcvCandle[]> {
   timeframe: "day" | "hour";
 }
 
-const poolCache = new Map<string, CacheEntry<SolanaPool[]> & { observedAt: number }>();
 const MAX_SNAPSHOT_MS = 5 * 60_000;
-const ohlcvCache = new Map<string, OhlcvCacheEntry>();
 type TokenIntelEntry = CacheEntry<TokenSafetyIntel> & { verifiedSymbol: string | null };
-const tokenIntelCache = new Map<string, TokenIntelEntry>();
+type MarketBody = { json: unknown; observedAt: number };
+type OnchainRead = MarketBody & { source: "coingecko-pro" | "geckoterminal-public" };
+type CoinRead = MarketBody & { source: "coingecko-pro" | "coingecko-public" };
+const { poolCache, ohlcvCache, tokenIntelCache, poolSnapshots, retryAfter, pendingMarketReads, recentReads } =
+  globalSingleton("coingecko", () => ({
+    poolCache: new Map<string, CacheEntry<SolanaPool[]> & { observedAt: number }>(),
+    ohlcvCache: new Map<string, OhlcvCacheEntry>(),
+    tokenIntelCache: new Map<string, TokenIntelEntry>(),
+    poolSnapshots: new Map<string, CacheEntry<PoolSnapshot> & { fetchedAt: string }>(),
+    retryAfter: new Map<string, number>(),
+    pendingMarketReads: new Map<string, Promise<MarketBody>>(),
+    recentReads: new Map<string, { expiresAt: number; data: OnchainRead }>(),
+  }));
 
 const POOLS_TTL_MS = 60_000; // 60s cache
 const OHLCV_TTL_MS = 120_000; // 2m cache for 90d daily candles
@@ -106,22 +117,6 @@ export function getCoinGeckoApiConfig(): CoinGeckoApiConfig {
   };
 }
 
-function getApiConfig() {
-  const cfg = getCoinGeckoApiConfig();
-  if (cfg.tierMode === "pro") {
-    return {
-      mode: "coingecko-pro" as const,
-      baseUrl: cfg.onchainBaseUrl,
-      headers: cfg.onchainHeaders,
-    };
-  }
-  return {
-    mode: "geckoterminal-public" as const,
-    baseUrl: cfg.onchainBaseUrl,
-    headers: cfg.onchainHeaders,
-  };
-}
-
 export function getCoinGeckoModeLabel(): {
   tier: "Analyst Pro API" | "Demo API" | "Public Onchain API";
   hasKey: boolean;
@@ -185,7 +180,6 @@ interface RawIncludedItem {
 }
 
 type PoolSnapshot = { data: RawPoolItem; included: RawIncludedItem[] };
-const poolSnapshots = new Map<string, CacheEntry<PoolSnapshot> & { fetchedAt: string }>();
 
 // The list response includes the same pool and relationship records used
 // by the terminal. Reuse only a recent, exact case-sensitive address match.
@@ -291,81 +285,80 @@ function normalizePools(payload: {
   return results;
 }
 
-// One upstream request per path while simultaneous readers wait. Never cache an error.
-// Honor upstream Retry-After for this resource only. Other pools and intervals stay usable.
-const retryAfter = new Map<string, number>();
-function deferMarketRead(url: string, hint: string | null) {
-  if (!hint) return;
-  const retryAt = /^\d+$/.test(hint) ? Date.now() + Number(hint) * 1000 : Date.parse(hint);
-  if (Number.isFinite(retryAt) && retryAt > Date.now()) setBoundedMap(retryAfter, url, retryAt, 128);
-}
+// A URL has one outstanding transport, even when callers have different
+// fallback policies. Its deadline is independent of every downstream request.
+const MARKET_TIMEOUT_MS = 9_000;
+const MAX_PENDING_MARKET_READS = 128;
 
-const pendingMarketReads = new Map<string, ReturnType<typeof readMarketJson>>();
-export function fetchJsonWithFallback(proPath: string, publicPath: string | null = proPath) {
-  const key = JSON.stringify([proPath, publicPath]);
-  const existing = pendingMarketReads.get(key);
-  if (existing) return existing;
-  const pending = readMarketJson(proPath, publicPath).finally(() => {
-    if (pendingMarketReads.get(key) === pending) pendingMarketReads.delete(key);
-  });
-  setBoundedMap(pendingMarketReads, key, pending, 128);
-  return pending;
-}
-
-async function readMarketJson(
-  proPath: string,
-  publicPath: string | null = proPath
-): Promise<{
-  json: unknown;
-  source: "coingecko-pro" | "geckoterminal-public";
-  observedAt: number;
-}> {
-  const cfg = getApiConfig();
-  const tryFetch = async (
-    baseUrl: string,
-    path: string,
-    headers: Record<string, string>,
-    source: "coingecko-pro" | "geckoterminal-public"
-  ) => {
-    const url = baseUrl + path;
-    if ((retryAfter.get(url) ?? 0) > Date.now()) throw new Error("HTTP 429");
-    retryAfter.delete(url);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 9_000);
-    try {
-      const res = await fetchWithCoinGeckoBudget(url, {
-        headers,
-        signal: controller.signal,
-        cache: "no-store",
-      });
-      if (!res.ok) {
-        if (res.status === 429) deferMarketRead(url, res.headers?.get("retry-after") ?? null);
-        throw new Error(`HTTP ${res.status}`);
+async function readMarketJson(url: string, headers: Record<string, string>): Promise<MarketBody> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MARKET_TIMEOUT_MS);
+  try {
+    const res = await fetchWithCoinGeckoBudget(url, {
+      headers, signal: controller.signal, cache: "no-store",
+    });
+    if (!res.ok) {
+      const hint = res.status === 429 && res.headers?.get("retry-after");
+      if (hint) {
+        const retryAt = /^\d+$/.test(hint) ? Date.now() + Number(hint) * 1000 : Date.parse(hint);
+        if (Number.isFinite(retryAt) && retryAt > Date.now()) setBoundedMap(retryAfter, url, retryAt, 128);
       }
-      const json = await res.json();
-      return { json, source, observedAt: Date.now() };
-    } finally {
-      clearTimeout(timer);
+      throw new Error(`HTTP ${res.status}`);
     }
-  };
+    const json: unknown = await res.json();
+    return { json, observedAt: Date.now() };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
-  if (cfg.mode === "coingecko-pro") {
+function marketRead(url: string, headers: Record<string, string>, timeoutMs: number) {
+  let pending = pendingMarketReads.get(url);
+  if (!pending) {
+    if ((retryAfter.get(url) ?? 0) > Date.now()) return Promise.reject(new Error("HTTP 429"));
+    if (pendingMarketReads.size >= MAX_PENDING_MARKET_READS) return Promise.reject(new Error("Market reads at capacity"));
+    retryAfter.delete(url);
+    pending = readMarketJson(url, headers).finally(() => {
+      if (pendingMarketReads.get(url) === pending) pendingMarketReads.delete(url);
+    });
+    pendingMarketReads.set(url, pending);
+  }
+  return timeoutMs < MARKET_TIMEOUT_MS ? raceWithSignal(pending, AbortSignal.timeout(timeoutMs)) : pending;
+}
+
+type MarketOptions<Api extends "coins" | "onchain"> = { api: Api; accept?: (json: unknown) => boolean };
+export function fetchJsonWithFallback(path: string, options: MarketOptions<"coins">, timeoutMs?: number): Promise<CoinRead>;
+export function fetchJsonWithFallback(
+  path: string, publicPath?: string | null | MarketOptions<"onchain">, timeoutMs?: number
+): Promise<OnchainRead>;
+export async function fetchJsonWithFallback(
+  path: string, fallback: string | null | MarketOptions<"coins" | "onchain"> = path, timeoutMs = MARKET_TIMEOUT_MS
+): Promise<CoinRead | OnchainRead> {
+  const cfg = getCoinGeckoApiConfig();
+  const options = typeof fallback === "object" ? fallback : null;
+  const coins = options?.api === "coins";
+  const publicPath = typeof fallback === "string" || fallback === null ? fallback : path;
+  if (cfg.tierMode === "pro" || (coins && cfg.tierMode === "demo")) {
     try {
-      return await tryFetch(cfg.baseUrl, proPath, cfg.headers, "coingecko-pro");
+      const data = coins
+        ? await marketRead(cfg.coinsBaseUrl + path, cfg.coinsHeaders, timeoutMs)
+        : await marketRead(cfg.onchainBaseUrl + path, cfg.onchainHeaders, timeoutMs);
+      if (!options?.accept || options.accept(data.json)) {
+        return { ...data, source: cfg.tierMode === "pro" ? "coingecko-pro" : "coingecko-public" };
+      }
     } catch (error) {
       if (!publicPath) throw error;
-      // Automatic fallback to public GeckoTerminal if Pro path fails or rate-limits
-      return await tryFetch(
-        "https://api.geckoterminal.com/api/v2",
-        publicPath,
-        { Accept: "application/json;version=20230302" },
-        "geckoterminal-public"
-      );
     }
   }
-
   if (!publicPath) throw new Error("CoinGecko Pro data unavailable");
-  return await tryFetch(cfg.baseUrl, publicPath, cfg.headers, "geckoterminal-public");
+  if (coins) {
+    const data = await marketRead("https://api.coingecko.com/api/v3" + publicPath,
+      { Accept: "application/json" }, timeoutMs);
+    return { ...data, source: "coingecko-public" };
+  }
+  const data = await marketRead("https://api.geckoterminal.com/api/v2" + publicPath,
+    { Accept: "application/json;version=20230302" }, timeoutMs);
+  return { ...data, source: "geckoterminal-public" };
 }
 
 const SOLANA_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -525,7 +518,12 @@ function mergeUniquePools(lists: SolanaPool[][]): SolanaPool[] {
   return merged;
 }
 
-export async function fetchSolanaPools(
+export async function fetchSolanaPools(query?: string, preset: PoolPreset = "top-solana", signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  return raceWithSignal(loadSolanaPools(query, preset), signal);
+}
+
+async function loadSolanaPools(
   query?: string,
   preset: PoolPreset = "top-solana"
 ): Promise<{
@@ -818,17 +816,13 @@ function isActiveAuthority(val: string | null): boolean {
 }
 
 // Deduplicate simultaneous requests for the same public market data.
-const recentReads = new Map<string, { expiresAt: number; request: ReturnType<typeof fetchJsonWithFallback> }>();
-function sharedRead(path: string, publicPath: string | null = path) {
+async function sharedRead(path: string, publicPath: string | null = path) {
   const key = JSON.stringify([path, publicPath]);
   const cached = recentReads.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.request;
-  const request = fetchJsonWithFallback(path, publicPath);
-  setBoundedMap(recentReads, key, { expiresAt: Date.now() + 10_000, request }, 64);
-  void request.catch(() => {
-    if (recentReads.get(key)?.request === request) recentReads.delete(key);
-  });
-  return request;
+  if (cached && cached.expiresAt > Date.now()) return cached.data;
+  const data = await fetchJsonWithFallback(path, publicPath);
+  setBoundedMap(recentReads, key, { expiresAt: data.observedAt + 10_000, data }, 64);
+  return data;
 }
 
 export async function fetchPoolReplayBars(

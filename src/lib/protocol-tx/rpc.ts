@@ -1,6 +1,5 @@
 import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { supportsLargestAccounts } from "../market-risk/mint-rpc";
-import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import {
   Connection,
@@ -8,7 +7,8 @@ import {
   type VersionedTransaction,
 } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { fetchJsonWithFallback, fetchRawPoolTrades } from "@/lib/coingecko";
+import { raceWithSignal } from "@/lib/server-state";
 import {
   extractInvokedProgramIdsFromLogs,
   extractInvokedProgramsFromLogs,
@@ -21,6 +21,7 @@ import {
 } from "@/lib/jupiter-simulate";
 import { PROTOCOL_PROGRAM_IDS } from "@/lib/protocol-simulate";
 import { setBoundedMap } from "@/lib/rate-limit";
+import { isRpcBackedOff, recordRpcFailure } from "@/lib/rpc-backoff";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import {
   JITOSOL_SOLANA_MINT as JITOSOL_MINT, KNOWN_MINT_DECIMALS, MSOL_MINT, PYUSD_MINT,
@@ -223,14 +224,17 @@ export async function withFailoverConnection<T>(
   const candidates = getPrimaryRpcCandidates();
   let lastErr: unknown = null;
   for (const rpcUrl of candidates) {
+    if (isRpcBackedOff(rpcUrl)) continue;
     const ctx = createMainnetConnection(rpcUrl);
     try {
       return await fn(ctx);
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
-      const isRetryableRpc =
-        /429|403|502|503|504|timeout|timed?\s*out|fetch failed|ECONNRESET|ETIMEDOUT|aborted/i.test(
+      const status = msg.match(/(?:^|:\s*|\bHTTP\s+)(429|403|401)\b/i)?.[1];
+      if (status) recordRpcFailure(rpcUrl, undefined, Number(status));
+      const isRetryableRpc = status ||
+        /502|503|504|timeout|timed?\s*out|fetch failed|ECONNRESET|ETIMEDOUT|aborted/i.test(
           msg
         );
       if (!isRetryableRpc) {
@@ -299,6 +303,7 @@ export async function simulateVersionedTxBase64(params: {
     candidates.length > 0 ? sanitizeRpcEndpointLabel(candidates[0]) : "solana-rpc";
 
   for (const rpcUrl of candidates) {
+    if (isRpcBackedOff(rpcUrl, "simulateTransaction")) continue;
     const rpcLabel = sanitizeRpcEndpointLabel(rpcUrl);
     lastLabel = rpcLabel;
     const controller = new AbortController();
@@ -328,7 +333,8 @@ export async function simulateVersionedTxBase64(params: {
         cache: "no-store",
       });
 
-      if (res.status === 429 || res.status === 403 || res.status >= 500 || !res.ok) {
+      if (!res.ok) {
+        recordRpcFailure(rpcUrl, "simulateTransaction", res.status, res.headers?.get("retry-after"));
         lastErr = `${rpcLabel} returned HTTP ${res.status}`;
         continue;
       }
@@ -348,12 +354,15 @@ export async function simulateVersionedTxBase64(params: {
       };
 
       if (json.error) {
+        if (typeof json.error.code === "number") {
+          recordRpcFailure(rpcUrl, "simulateTransaction", json.error.code, res.headers?.get("retry-after"));
+        }
         lastErr = sanitizeProtocolTxError(
           json.error.message,
           `${rpcLabel} simulation RPC error`
         );
         // Retry another RPC only for transient RPC errors, otherwise return failure
-        if (/rate|limit|busy|timeout|429|blockhash/i.test(lastErr)) {
+        if (isRpcBackedOff(rpcUrl, "simulateTransaction") || /rate|limit|busy|timeout|429|blockhash/i.test(lastErr)) {
           continue;
         }
         return {
@@ -652,81 +661,55 @@ export async function resolveVerifiedDexPoolAddress(params: {
   const counterMint =
     searchMint === params.tokenMintA ? params.tokenMintB : params.tokenMintA;
 
-  const cgCfg = getCoinGeckoApiConfig();
   const path = `/networks/solana/tokens/${encodeURIComponent(searchMint)}/pools?page=1`;
-  const endpoints: Array<{ url: string; headers: Record<string, string> }> = [];
-  if (cgCfg.tierMode === "pro") {
-    endpoints.push({
-      url: `${cgCfg.onchainBaseUrl}${path}`,
-      headers: cgCfg.onchainHeaders,
-    });
-  }
-  endpoints.push({
-    url: `https://api.geckoterminal.com/api/v2${path}`,
-    headers: { Accept: "application/json;version=20230302" },
-  });
-
-  for (const endpoint of endpoints) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), POOL_DISCOVERY_TIMEOUT_MS);
-    try {
-      const res = await fetchWithCoinGeckoBudget(endpoint.url, {
-        method: "GET",
-        headers: endpoint.headers,
-        signal: controller.signal,
-        cache: "no-store",
-      });
-      if (!res.ok) continue;
-      const json = (await res.json()) as {
-        data?: Array<{
-          attributes?: { address?: string };
-          relationships?: {
-            dex?: { data?: { id?: string } };
-            base_token?: { data?: { id?: string } };
-            quote_token?: { data?: { id?: string } };
-          };
-        }>;
-      };
-      const pools = Array.isArray(json.data) ? json.data : [];
-      for (const item of pools) {
-        const poolAddr = item.attributes?.address?.trim();
-        const dexId = item.relationships?.dex?.data?.id ?? "";
-        const baseId = (item.relationships?.base_token?.data?.id ?? "").replace(
-          /^solana_/,
-          ""
-        );
-        const quoteId = (
-          item.relationships?.quote_token?.data?.id ?? ""
-        ).replace(/^solana_/, "");
-        if (!poolAddr || !dexSlugMatchesProtocol(dexId, params.protocol)) {
-          continue;
-        }
-        const matchesPair =
-          (baseId === searchMint && quoteId === counterMint) ||
-          (baseId === counterMint && quoteId === searchMint);
-        if (!matchesPair) continue;
-
-        const onChainOk = await verifyPoolOwnerOnChain(
-          params.connection,
-          poolAddr,
-          expectedProgramId
-        );
-        if (onChainOk) {
-          setBoundedMap(
-            resolvedPoolCache,
-            key,
-            { address: poolAddr, expiresAt: Date.now() + POOL_CACHE_TTL_MS },
-            100
-          );
-          return poolAddr;
-        }
+  try {
+    const reading = await fetchJsonWithFallback(path, path, POOL_DISCOVERY_TIMEOUT_MS);
+    const json = reading.json as {
+      data?: Array<{
+        attributes?: { address?: string };
+        relationships?: {
+          dex?: { data?: { id?: string } };
+          base_token?: { data?: { id?: string } };
+          quote_token?: { data?: { id?: string } };
+        };
+      }>;
+    };
+    const pools = Array.isArray(json.data) ? json.data : [];
+    for (const item of pools) {
+      const poolAddr = item.attributes?.address?.trim();
+      const dexId = item.relationships?.dex?.data?.id ?? "";
+      const baseId = (item.relationships?.base_token?.data?.id ?? "").replace(
+        /^solana_/,
+        ""
+      );
+      const quoteId = (
+        item.relationships?.quote_token?.data?.id ?? ""
+      ).replace(/^solana_/, "");
+      if (!poolAddr || !dexSlugMatchesProtocol(dexId, params.protocol)) {
+        continue;
       }
-      break;
-    } catch {
-      // Try next endpoint
-    } finally {
-      clearTimeout(timer);
+      const matchesPair =
+        (baseId === searchMint && quoteId === counterMint) ||
+        (baseId === counterMint && quoteId === searchMint);
+      if (!matchesPair) continue;
+
+      const onChainOk = await verifyPoolOwnerOnChain(
+        params.connection,
+        poolAddr,
+        expectedProgramId
+      );
+      if (onChainOk) {
+        setBoundedMap(
+          resolvedPoolCache,
+          key,
+          { address: poolAddr, expiresAt: Date.now() + POOL_CACHE_TTL_MS },
+          100
+        );
+        return poolAddr;
+      }
     }
+  } catch {
+    // Without provider evidence there is no verified pool to return.
   }
 
   return null;
@@ -762,7 +745,7 @@ export async function resolvePublicDryRunTokenHolder(
     const found = await withFailoverConnection(async ({ connection, rpcUrl }) => {
       // Indexed reads are unavailable on the default public endpoints.
       try {
-        const largest = supportsLargestAccounts(rpcUrl)
+        const largest = supportsLargestAccounts(rpcUrl) && !isRpcBackedOff(rpcUrl, "getTokenLargestAccounts")
           ? await connection.getTokenLargestAccounts(mintPk, "processed") : null;
         const topAccounts = (largest?.value ?? [])
           .filter((entry) => Number(entry.uiAmountString ?? "0") >= minUiAmount)
@@ -805,81 +788,71 @@ export async function resolvePublicDryRunTokenHolder(
       // 2. Fallback for jitoSOL on RPCs without `getTokenLargestAccounts`:
       // inspect recent public on-curve traders on the canonical Orca SOL/jitoSOL pool
       if (mint === JITOSOL_MINT) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3_500);
         try {
-          const res = await fetch(
-            "https://api.geckoterminal.com/api/v2/networks/solana/pools/Hp53XEtt4S8SvPCXarsLSdGfZBuUr5mMmZmX2DRNXQKp/trades",
-            {
-              headers: { Accept: "application/json;version=20230302" },
-              signal: controller.signal,
-              cache: "no-store",
-            }
+          const { json: trades } = await raceWithSignal(
+            fetchRawPoolTrades(CANONICAL_DEX_POOLS.orca[pairKey(SOL_MINT, JITOSOL_MINT)]),
+            AbortSignal.timeout(3_500)
           );
-          if (res.ok) {
-            const json = (await res.json()) as {
-              data?: Array<{ attributes?: { tx_from_address?: string } }>;
-            };
-            const uniqueAddrs = Array.from(
-              new Set(
-                (json.data ?? [])
-                  .map((t) => t.attributes?.tx_from_address?.trim())
-                  .filter((a): a is string => Boolean(a))
-              )
-            );
-            const candidates: Array<{
-              addr: string;
-              pk: PublicKey;
-              ata: PublicKey;
-            }> = [];
-            for (const addr of uniqueAddrs) {
-              try {
-                const pk = new PublicKey(addr);
-                if (!PublicKey.isOnCurve(pk.toBytes())) continue;
-                candidates.push({
-                  addr,
-                  pk,
-                  ata: getAssociatedTokenAddressSync(mintPk, pk),
-                });
-                if (candidates.length >= 20) break;
-              } catch {
-                // Skip invalid addresses
-              }
+          const json = trades as {
+            data?: Array<{ attributes?: { tx_from_address?: string } }>;
+          };
+          const uniqueAddrs = Array.from(
+            new Set(
+              (json.data ?? [])
+                .map((t) => t.attributes?.tx_from_address?.trim())
+                .filter((a): a is string => Boolean(a))
+            )
+          );
+          const candidates: Array<{
+            addr: string;
+            pk: PublicKey;
+            ata: PublicKey;
+          }> = [];
+          for (const addr of uniqueAddrs) {
+            try {
+              const pk = new PublicKey(addr);
+              if (!PublicKey.isOnCurve(pk.toBytes())) continue;
+              candidates.push({
+                addr,
+                pk,
+                ata: getAssociatedTokenAddressSync(mintPk, pk),
+              });
+              if (candidates.length >= 20) break;
+            } catch {
+              // Skip invalid addresses
             }
+          }
 
-            for (let i = 0; i < candidates.length; i += 10) {
-              const chunk = candidates.slice(i, i + 10);
-              const parsed = await connection.getMultipleParsedAccounts(
-                chunk.map((c) => c.ata),
-                { commitment: "processed" }
-              );
-              for (let j = 0; j < chunk.length; j += 1) {
-                const data = parsed.value[j]?.data as
-                  | {
-                      parsed?: {
-                        info?: { tokenAmount?: { uiAmountString?: string } };
-                      };
-                    }
-                  | undefined;
-                const balUi = Number(
-                  data?.parsed?.info?.tokenAmount?.uiAmountString ?? "0"
-                );
-                if (balUi >= minUiAmount) {
-                  const solLamports = await connection.getBalance(
-                    chunk[j].pk,
-                    "processed"
-                  );
-                  if (solLamports >= 100_000_000) {
-                    return { owner: chunk[j].addr, balanceUi: balUi };
+          for (let i = 0; i < candidates.length; i += 10) {
+            const chunk = candidates.slice(i, i + 10);
+            const parsed = await connection.getMultipleParsedAccounts(
+              chunk.map((c) => c.ata),
+              { commitment: "processed" }
+            );
+            for (let j = 0; j < chunk.length; j += 1) {
+              const data = parsed.value[j]?.data as
+                | {
+                    parsed?: {
+                      info?: { tokenAmount?: { uiAmountString?: string } };
+                    };
                   }
+                | undefined;
+              const balUi = Number(
+                data?.parsed?.info?.tokenAmount?.uiAmountString ?? "0"
+              );
+              if (balUi >= minUiAmount) {
+                const solLamports = await connection.getBalance(
+                  chunk[j].pk,
+                  "processed"
+                );
+                if (solLamports >= 100_000_000) {
+                  return { owner: chunk[j].addr, balanceUi: balUi };
                 }
               }
             }
           }
         } catch {
           // Ignore optional public dry-run holder lookup failure
-        } finally {
-          clearTimeout(timer);
         }
       }
 

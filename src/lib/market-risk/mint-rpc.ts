@@ -1,5 +1,6 @@
 import { DEFAULT_SOLANA_RPC_FALLBACKS } from "../jupiter-simulate";
 import { setBoundedMap } from "../rate-limit";
+import { recordRpcFailure, rpcBackoffStatus } from "../rpc-backoff";
 import { isValidSolanaPubkey } from "../solana-wallet-client";
 
 export interface RawParsedExtension {
@@ -26,7 +27,6 @@ interface RawParsedMintAccount {
 }
 
 type Method = "getAccountInfo" | "getTokenLargestAccounts";
-type Backoff = { until: number; status: number };
 type Reading<T> = {
   ok: boolean; status: number; value: T | null; slot: number | null;
   errorCode: number | null; errorMessage: string | null;
@@ -34,11 +34,9 @@ type Reading<T> = {
 
 type Snapshot = { until: number; deadline: number; response: Promise<Reading<RawParsedMintAccount>> };
 const runtime = globalThis as typeof globalThis & {
-  __daNeonMintBackoff?: Map<string, Backoff>;
   __daNeonMintSnapshots?: Map<string, Snapshot>;
 };
 const snapshots = runtime.__daNeonMintSnapshots ??= new Map<string, Snapshot>();
-const backoff = runtime.__daNeonMintBackoff ??= new Map<string, Backoff>();
 
 // The cluster endpoint disables getTokenLargestAccounts. The shared secondary
 // also refuses indexed reads. Use a configured provider for this method only.
@@ -47,20 +45,13 @@ export function supportsLargestAccounts(url: string) {
   return !DEFAULT_SOLANA_RPC_FALLBACKS.some(endpoint => new URL(endpoint).hostname === host);
 }
 
-function retryDelay(header: string | null, now: number, status: number) {
-  const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header ?? "") - now;
-  const fallback = status === 429 ? 60_000 : 300_000;
-  return Number.isFinite(delay) && delay > 0 ? Math.max(1000, delay) : fallback;
-}
-
 function error(status: number, code = status): Reading<never> {
   return { ok: false, value: null, slot: null, status, errorCode: code, errorMessage: "Solana RPC unavailable (" + code + ")" };
 }
 
 async function read<T>(url: string, method: Method, mint: string, timeoutMs: number): Promise<Reading<T>> {
-  const key = method + ":" + url;
-  const paused = backoff.get(key);
-  if (paused && paused.until > Date.now()) return error(paused.status);
+  const paused = rpcBackoffStatus(url, method);
+  if (paused !== undefined) return error(paused);
   const params = method === "getAccountInfo"
     ? [mint, { encoding: "jsonParsed", commitment: "finalized" }] : [mint, { commitment: "finalized" }];
   try {
@@ -72,12 +63,7 @@ async function read<T>(url: string, method: Method, mint: string, timeoutMs: num
     });
     const body = await res.json().catch(() => null);
     const code = res.ok ? (Number.isInteger(body?.error?.code) ? body.error.code : null) : res.status;
-    if (code === 429 || code === 403 || code === 401 || code === -32601) {
-      const now = Date.now();
-      const until = now + retryDelay(res.headers?.get("retry-after") ?? null, now, code);
-      // Concurrent errors cannot shorten a provider's Retry-After window.
-      if ((backoff.get(key)?.until ?? 0) < until) setBoundedMap(backoff, key, { until, status: code }, 32);
-    }
+    if (code !== null) recordRpcFailure(url, method, code, res.headers?.get("retry-after"));
     if (!res.ok || body?.error || !body?.result || !("value" in body.result)) {
       return error(res.status, code ?? -1);
     }

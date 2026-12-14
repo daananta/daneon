@@ -1,8 +1,7 @@
 import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { measurement } from "@/lib/market-risk/pool-metrics";
-import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
-import { fetchSolanaPools, getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { fetchJsonWithFallback, fetchSolanaPools } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import type { PoolPreset, SolanaPool } from "@/lib/types";
 import type { TerminalMarketCoin } from "@/terminal/types";
@@ -19,7 +18,6 @@ interface CacheEntry<T> {
 }
 
 const MARKETS_TTL_MS = 60_000; // 60s TTL cache for market screener
-const FETCH_TIMEOUT_MS = 9_000;
 
 const marketsCache = new Map<MarketCategory, CacheEntry<TerminalMarketCoin[]>>();
 
@@ -136,27 +134,6 @@ function normalizeMarketCoins(payload: unknown): TerminalMarketCoin[] {
   return coins;
 }
 
-async function fetchMarketsJson(
-  url: string,
-  headers: Record<string, string>
-): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetchWithCoinGeckoBudget(url, {
-      headers,
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function fetchCategoryMarkets(category: MarketCategory): Promise<{
   coins: TerminalMarketCoin[];
   source: MarketsSource;
@@ -171,43 +148,14 @@ async function fetchCategoryMarkets(category: MarketCategory): Promise<{
     cgCategory
   )}&order=market_cap_desc&per_page=40&page=1&sparkline=true&price_change_percentage=1h,24h,7d`;
 
-  const cgCfg = getCoinGeckoApiConfig();
-
-  if (cgCfg.tierMode === "pro" || cgCfg.tierMode === "demo") {
-    try {
-      const json = await fetchMarketsJson(
-        `${cgCfg.coinsBaseUrl}${queryPath}`,
-        cgCfg.coinsHeaders
-      );
-      const coins = normalizeMarketCoins(json);
-      if (coins.length > 0) {
-        const source: MarketsSource =
-          cgCfg.tierMode === "pro" ? "coingecko-pro" : "coingecko-public";
-        marketsCache.set(category, {
-          data: coins,
-          source,
-          expiresAt: Date.now() + MARKETS_TTL_MS,
-        });
-        return { coins, source };
-      }
-    } catch {
-      // Automatic fallback to public CoinGecko markets API
-    }
-  }
-
   try {
-    const json = await fetchMarketsJson(
-      `https://api.coingecko.com/api/v3${queryPath}`,
-      { Accept: "application/json" }
-    );
+    const { json, source, observedAt } = await fetchJsonWithFallback(queryPath, {
+      api: "coins", accept: raw => normalizeMarketCoins(raw).length > 0,
+    });
     const coins = normalizeMarketCoins(json);
     if (coins.length > 0) {
-      marketsCache.set(category, {
-        data: coins,
-        source: "coingecko-public",
-        expiresAt: Date.now() + MARKETS_TTL_MS,
-      });
-      return { coins, source: "coingecko-public" };
+      marketsCache.set(category, { data: coins, source, expiresAt: observedAt + MARKETS_TTL_MS });
+      return { coins, source };
     }
   } catch {
     // Fall back to mapping real Solana pools into TerminalMarketCoin rows

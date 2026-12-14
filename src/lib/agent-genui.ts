@@ -4,6 +4,7 @@ import { groundPlannerRates, mismatch } from "@/lib/harness/intent-check";
 import { marketAdvice } from "@/lib/harness/market-advice";
 import { readChange, rememberStrategy, reviseStrategy, selectedStrategy } from "@/lib/harness/strategy-context";
 import { validateStrategyIR } from "@/lib/strategy-ir/validator";
+import { resolveLlmConfig } from "@/lib/strategy-ir/llm-translator";
 import { followUpQuestions } from "@/lib/genui/assistant-starters";
 import { supportedReplayDays } from "@/lib/genui/replay-series";
 import { lpReplayPrompt } from "@/lib/genui/replay-starter";
@@ -56,7 +57,6 @@ import {
   inferPresetForAsset,
   mergePreservedGenUiValues,
   patchPinnedGenUiSpecWithLlm,
-  stripTrailingSlashes,
   translatePromptToStrategyIR,
   tryParseExplicitCommandToIR,
   type StrategyIR,
@@ -190,11 +190,7 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
   const session = getOrCreateHarnessSession(incomingSessionId);
   const runner = new AgentToolRunner(step => { if (!signal?.aborted) onTrace?.(step); }, session.sessionId, uiLocale);
 
-  const apiKey = process.env.LLM_API_KEY?.trim() || process.env.DEEPSEEK_API_KEY?.trim() || "";
-  const baseUrl = stripTrailingSlashes(process.env.LLM_BASE_URL?.trim() || "https://api.deepseek.com/v1");
-  const model = process.env.LLM_MODEL?.trim() || "deepseek-chat";
-  const isThinkingDisabled =
-    process.env.LLM_THINKING?.toLowerCase() === "disabled" || baseUrl.includes("deepseek.com");
+  const llm = resolveLlmConfig();
 
   const isVi = uiLocale === "vi";
   const tr = (vi: string, en: string) => isVi ? vi : en;
@@ -275,9 +271,9 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
     const pool = ctx?.node.id === node.id ? ctx.evidence.primaryPool : null;
     const editable = ctx?.spec ?? node.genUiApp;
     const local = tryApplyLocalGenUiPatch(editable, target, comment, pool, isVi, node.genUiValues);
-    const proposed = !local.applied && apiKey ? await patchPinnedGenUiSpecWithLlm({
+    const proposed = !local.applied && llm.ok && llm.config.apiKey ? await patchPinnedGenUiSpecWithLlm({
       prompt: comment, currentSpec: editable, pinnedTarget, pool, locale: uiLocale,
-      config: { apiKey, baseUrl, model, isThinkingDisabled, signal },
+      config: { ...llm.config, signal },
     }) : null;
     llmCallsUsed = proposed?.llmCallsUsed ?? 0;
     llmUsage = proposed?.usage ?? null;
@@ -375,10 +371,13 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
   const starter = buildStarterFallbackIR(prompt, uiLocale, activePoolMeta?.baseSymbol, activePoolMeta?.quoteSymbol);
   const local = starter.mode !== "out-of-scope" && !mismatch(terms, starter) ? starter : null;
   let ir: StrategyIR | null = direct ?? (isReplayCard || !req.forceLlmRetry ? local : null);
-  if (!ir && apiKey) {
+  if (!ir && !llm.ok) {
+    fallbackNotice = { isFallback: true, tier: "generic-fallback", reason: llm.error };
+    ir = local;
+  } else if (!ir && llm.ok && llm.config.apiKey) {
     const translated = await translatePromptToStrategyIR({
       prompt, uiLocale, activeSymbol: activePoolMeta?.baseSymbol, conversationHistory,
-      config: { apiKey, baseUrl, model, isThinkingDisabled, signal },
+      config: { ...llm.config, signal },
     });
     signal?.throwIfAborted();
     llmCallsUsed = translated.llmCallsUsed;
@@ -541,8 +540,8 @@ async function planTurn(req: AgentGenUiRequest & { signal?: AbortSignal }): Prom
         label: target.label,
         portfolioOverride: target.useDemo ? demoPortfolio : null,
       }),
-      fetchSolanaPools("", "rwa").catch(() => ({ pools: [] as SolanaPool[] })),
-      fetchSolanaPools("", "top-solana").catch(() => ({ pools: [] as SolanaPool[] })),
+      fetchSolanaPools("", "rwa", signal).catch(() => ({ pools: [] as SolanaPool[] })),
+      fetchSolanaPools("", "top-solana", signal).catch(() => ({ pools: [] as SolanaPool[] })),
     ]);
     signal?.throwIfAborted();
     const ledger = report.ledger;

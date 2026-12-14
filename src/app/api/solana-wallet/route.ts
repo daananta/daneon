@@ -1,4 +1,6 @@
 import { sanitizeUpstreamError } from "@/lib/error-sanitize";
+import { isRpcBackedOff, recordRpcFailure } from "@/lib/rpc-backoff";
+import { raceWithSignal } from "@/lib/server-state";
 import { createHash } from "crypto";
 import { PublicKey } from "@solana/web3.js";
 import { NextRequest, NextResponse } from "next/server";
@@ -43,6 +45,7 @@ async function resolveSolDomainOnChain(domain: string): Promise<string | null> {
 
   const rpcCandidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
   for (const rpcUrl of rpcCandidates) {
+    if (isRpcBackedOff(rpcUrl, "getAccountInfo")) continue;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SNS_RPC_TIMEOUT_MS);
     try {
@@ -58,7 +61,8 @@ async function resolveSolDomainOnChain(domain: string): Promise<string | null> {
         signal: controller.signal,
         cache: "no-store",
       });
-      if (res.status === 429 || res.status >= 500 || !res.ok) {
+      if (!res.ok) {
+        recordRpcFailure(rpcUrl, "getAccountInfo", res.status, res.headers?.get("retry-after"));
         continue;
       }
       const json = (await res.json()) as {
@@ -68,9 +72,12 @@ async function resolveSolDomainOnChain(domain: string): Promise<string | null> {
             data?: [string, string] | string;
           } | null;
         };
-        error?: { message?: string };
+        error?: { code?: number; message?: string };
       };
       if (json.error) {
+        if (typeof json.error.code === "number") {
+          recordRpcFailure(rpcUrl, "getAccountInfo", json.error.code, res.headers?.get("retry-after"));
+        }
         continue;
       }
       const value = json.result?.value;
@@ -114,6 +121,17 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  if (request.signal.aborted) return new Response(null, { status: 499, headers: NO_STORE_HEADERS });
+  const work = walletResponse(request);
+  try {
+    return await raceWithSignal(work, request.signal);
+  } catch (err) {
+    if (request.signal.aborted) return new Response(null, { status: 499, headers: NO_STORE_HEADERS });
+    throw err;
+  }
+}
+
+async function walletResponse(request: NextRequest) {
   const rawSlot = request.nextUrl.searchParams.get("minContextSlot");
   const minSlot = Number(rawSlot ?? 0);
   if (rawSlot !== null && (!/^[1-9]\d*$/.test(rawSlot) || !Number.isSafeInteger(minSlot))) {
@@ -157,6 +175,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  if (request.signal.aborted) return new Response(null, { status: 499, headers: NO_STORE_HEADERS });
   try {
     const portfolio = await fetchSolanaWalletPortfolio(resolvedAddress, minSlot);
     return NextResponse.json(

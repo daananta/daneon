@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { globalSingleton } from "@/lib/server-state";
 import type { GenUiMathAudit } from "@/lib/genui-engine";
 import type { GatheredEvidence } from "@/lib/genui/types";
 
 export const MAX_SESSIONS = 200;
-export const MAX_SESSIONS_PER_CLIENT = 8;
+export const MAX_SESSIONS_PER_CLIENT = 32;
 export const SESSION_TTL_MS = 30 * 60_000;
 
 const DEFAULT_CLIENT_SCOPE = "local";
@@ -52,8 +53,10 @@ interface StoredSessionEntry {
   session: HarnessSession;
 }
 
-const sessionMap = new Map<string, StoredSessionEntry>();
-const clientScopeStorage = new AsyncLocalStorage<string>();
+const { sessionMap, clientScopeStorage } = globalSingleton("harnessSessions", () => ({
+  sessionMap: new Map<string, StoredSessionEntry>(),
+  clientScopeStorage: new AsyncLocalStorage<string>(),
+}));
 
 /**
  * Derives a compact, non-reversible client scope key from a client IP so
@@ -92,13 +95,11 @@ export function runWithSessionClientScope<T>(
 }
 
 function generateSessionId(): string {
-  return `ses_${randomUUID().replace(/-/g, "")}`;
+  return `ses_${randomBytes(16).toString("hex")}`;
 }
 
 function sanitizeSessionId(raw?: string): string {
-  if (typeof raw !== "string") return "";
-  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
-  return cleaned.length >= 4 ? cleaned : "";
+  return typeof raw === "string" && /^ses_[a-f0-9]{32}$/.test(raw) ? raw : "";
 }
 
 function pruneSessions(now: number, activeScope?: string): void {
@@ -167,7 +168,8 @@ export function getOrCreateHarnessSession(
     }
   }
 
-  const resolvedId = cleanId || generateSessionId();
+  // Only an existing entry in this client scope can resume a session.
+  const resolvedId = generateSessionId();
   const created: HarnessSession = {
     sessionId: resolvedId,
     createdAt: now,

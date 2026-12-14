@@ -1,10 +1,9 @@
 import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { includedById, solanaPoolIdentity } from "@/lib/market-risk/pool-identity";
-import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { measurement } from "@/lib/market-risk/pool-metrics";
 import { clmmVenue, marketFee } from "@/lib/market-risk/pool-fees";
 import { NextRequest, NextResponse } from "next/server";
-import { freshPoolSnapshot, fetchJsonWithFallback, getCoinGeckoApiConfig, fetchRawTokenInfo } from "@/lib/coingecko";
+import { freshPoolSnapshot, fetchJsonWithFallback, fetchRawTokenInfo } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import type {
@@ -28,7 +27,7 @@ interface PoolFullPayload {
 }
 
 const poolFullCache = new Map<string, CacheEntry<PoolFullPayload> & { fetchedAt: string }>();
-const coinDetailCache = new Map<string, CacheEntry<RawCoinGeckoCoin>>();
+const coinDetailCache = new Map<string, { data: RawCoinGeckoCoin; expiresAt: number }>();
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 const POOL_FULL_TTL_MS = 30_000;
@@ -41,40 +40,6 @@ const SOL_MINT = "So11111111111111111111111111111111111111112";
 function mintDecimals(value: unknown) {
   const n = toNullableNum(value);
   return n !== null && Number.isInteger(n) && n >= 0 && n <= 18 ? n : null;
-}
-
-function getOnchainApiConfig() {
-  const cfg = getCoinGeckoApiConfig();
-  return {
-    mode: cfg.tierMode === "pro" ? ("coingecko-pro" as const) : ("geckoterminal-public" as const),
-    tierMode: cfg.tierMode,
-    onchainBaseUrl: cfg.onchainBaseUrl,
-    onchainHeaders: cfg.onchainHeaders,
-    coinsBaseUrl: cfg.coinsBaseUrl,
-    coinsHeaders: cfg.coinsHeaders,
-  };
-}
-
-async function fetchJsonTimeout(
-  url: string,
-  headers: Record<string, string>,
-  timeoutMs = 9_000
-): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchWithCoinGeckoBudget(url, {
-      headers,
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 interface RawCoinGeckoCoin {
@@ -119,43 +84,17 @@ async function fetchCoinGeckoCoinOverview(
     return cached.data;
   }
 
-  const cfg = getOnchainApiConfig();
   const queryPath = `/coins/${encodeURIComponent(
     canonicalId
   )}?localization=false&tickers=false&community_data=false&developer_data=false`;
 
   try {
-    let json: unknown;
-    let source: DataSource = "geckoterminal-public";
-    if (cfg.tierMode === "pro" || cfg.tierMode === "demo") {
-      try {
-        json = await fetchJsonTimeout(
-          `${cfg.coinsBaseUrl}${queryPath}`,
-          cfg.coinsHeaders,
-          8_000
-        );
-        source = cfg.tierMode === "pro" ? "coingecko-pro" : "geckoterminal-public";
-      } catch {
-        json = await fetchJsonTimeout(
-          `https://api.coingecko.com/api/v3${queryPath}`,
-          { Accept: "application/json" },
-          7_000
-        );
-      }
-    } else {
-      json = await fetchJsonTimeout(
-        `https://api.coingecko.com/api/v3${queryPath}`,
-        { Accept: "application/json" },
-        7_000
-      );
-    }
-
+    const { json, observedAt } = await fetchJsonWithFallback(queryPath, { api: "coins" }, 8_000);
     const coin = json as RawCoinGeckoCoin;
     if (coin && (coin.id || coin.market_data)) {
       setBoundedMap(coinDetailCache, canonicalId, {
         data: coin,
-        source,
-        expiresAt: Date.now() + COIN_DETAIL_TTL_MS,
+        expiresAt: observedAt + COIN_DETAIL_TTL_MS,
       });
       return coin;
     }

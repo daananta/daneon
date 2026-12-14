@@ -1,10 +1,12 @@
 import { sanitizeUpstreamError } from "@/lib/error-sanitize";
-import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
+import { acquireConcurrencySlot } from "@/lib/concurrency-limit";
+import { raceWithSignal } from "@/lib/server-state";
 import { NextRequest, NextResponse } from "next/server";
 import {
   comparePoolsActiveFirst,
   fetchSolanaPools,
-  getCoinGeckoApiConfig,
+  fetchJsonWithFallback,
+  fetchRawTokenInfo,
 } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
@@ -131,70 +133,17 @@ function computeRsi14(closes: number[]): number | null {
   return Number(Math.max(0, Math.min(100, rsi)).toFixed(1));
 }
 
-function getApiConfig() {
-  const cfg = getCoinGeckoApiConfig();
-  return {
-    isPro: cfg.tierMode === "pro",
-    tierMode: cfg.tierMode,
-    onchainBaseUrl: cfg.onchainBaseUrl,
-    onchainHeaders: cfg.onchainHeaders,
-    coinsBaseUrl: cfg.coinsBaseUrl,
-    coinsHeaders: cfg.coinsHeaders,
-  };
-}
-
-async function fetchJsonTimed(
-  url: string,
-  headers: Record<string, string>,
-  timeoutMs: number
-): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchWithCoinGeckoBudget(url, {
-      headers,
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function fetchOhlcv15m(
   poolAddress: string,
   limit = 36
 ): Promise<TerminalCandle[]> {
-  const cfg = getApiConfig();
   const path = `/networks/solana/pools/${encodeURIComponent(
     poolAddress
   )}/ohlcv/minute?aggregate=15&limit=${limit}&currency=usd`;
 
-  let json: unknown = null;
+  let json: unknown;
   try {
-    if (cfg.isPro) {
-      try {
-        json = await fetchJsonTimed(
-          `${cfg.onchainBaseUrl}${path}`,
-          cfg.onchainHeaders,
-          OHLCV_TIMEOUT_MS
-        );
-      } catch {
-        json = await fetchJsonTimed(
-          `https://api.geckoterminal.com/api/v2${path}`,
-          { Accept: "application/json;version=20230302" },
-          OHLCV_TIMEOUT_MS
-        );
-      }
-    } else {
-      json = await fetchJsonTimed(
-        `${cfg.onchainBaseUrl}${path}`,
-        cfg.onchainHeaders,
-        OHLCV_TIMEOUT_MS
-      );
-    }
+    json = (await fetchJsonWithFallback(path, path, OHLCV_TIMEOUT_MS)).json;
   } catch {
     return [];
   }
@@ -245,34 +194,11 @@ async function fetchOhlcv15m(
 }
 
 async function fetchCategoryTopSymbols(category: string): Promise<string[]> {
-  const cfg = getApiConfig();
   const path = `/coins/markets?vs_currency=usd&category=${encodeURIComponent(
     category
   )}&order=volume_desc&per_page=15&page=1`;
   try {
-    let json: unknown;
-    if (cfg.tierMode === "pro" || cfg.tierMode === "demo") {
-      try {
-        json = await fetchJsonTimed(
-          `${cfg.coinsBaseUrl}${path}`,
-          cfg.coinsHeaders,
-          CATEGORY_TIMEOUT_MS
-        );
-      } catch {
-        // Fall back cleanly to public CoinGecko v3 when Pro/Demo fails or rate-limits
-        json = await fetchJsonTimed(
-          `https://api.coingecko.com/api/v3${path}`,
-          { Accept: "application/json" },
-          CATEGORY_TIMEOUT_MS
-        );
-      }
-    } else {
-      json = await fetchJsonTimed(
-        `https://api.coingecko.com/api/v3${path}`,
-        { Accept: "application/json" },
-        CATEGORY_TIMEOUT_MS
-      );
-    }
+    const { json } = await fetchJsonWithFallback(path, { api: "coins" }, CATEGORY_TIMEOUT_MS);
     if (!Array.isArray(json)) return [];
     return (json as Array<{ symbol?: string }>)
       .map((item) => (item?.symbol || "").trim().toUpperCase())
@@ -463,34 +389,8 @@ async function fetchTokenMetaLight(mint: string): Promise<{
   holdersCount: number | null;
   gtScore: number | null;
 }> {
-  const cfg = getApiConfig();
-  const path = `/networks/solana/tokens/${encodeURIComponent(mint)}/info`;
-  let json: unknown = null;
-  try {
-    if (cfg.isPro) {
-      try {
-        json = await fetchJsonTimed(
-          `${cfg.onchainBaseUrl}${path}`,
-          cfg.onchainHeaders,
-          OHLCV_TIMEOUT_MS
-        );
-      } catch {
-        json = await fetchJsonTimed(
-          `https://api.geckoterminal.com/api/v2${path}`,
-          { Accept: "application/json;version=20230302" },
-          OHLCV_TIMEOUT_MS
-        );
-      }
-    } else {
-      json = await fetchJsonTimed(
-        `${cfg.onchainBaseUrl}${path}`,
-        cfg.onchainHeaders,
-        OHLCV_TIMEOUT_MS
-      );
-    }
-  } catch {
-    return { top10HolderPct: null, holdersCount: null, gtScore: null };
-  }
+  const reading = await withTimeout(fetchRawTokenInfo(mint), OHLCV_TIMEOUT_MS);
+  const json = reading?.json;
 
   const attr = (
     json as {
@@ -616,7 +516,7 @@ async function buildCompareResponse(params: {
 export async function GET(request: NextRequest) {
   const clientIp = getClientIp(request);
   const rl = checkRateLimit(`terminal-compare:${clientIp}`, {
-    limit: 60,
+    limit: 20,
     windowMs: 60_000,
   });
   if (!rl.ok) {
@@ -659,6 +559,26 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  if (request.signal.aborted) return new Response(null, { status: 499, headers: { "Cache-Control": "no-store" } });
+  const release = acquireConcurrencySlot("compare", 6);
+  if (!release) {
+    return NextResponse.json({ error: "Comparisons at capacity" }, {
+      status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "5" },
+    });
+  }
+
+  // The owner still populates the cache and releases its slot when shared work
+  // settles, even if the client stops waiting first.
+  const work = compareResponse(cacheKey, selected, validPreset).finally(release);
+  try {
+    return await raceWithSignal(work, request.signal);
+  } catch (err) {
+    if (request.signal.aborted) return new Response(null, { status: 499, headers: { "Cache-Control": "no-store" } });
+    throw err;
+  }
+}
+
+async function compareResponse(cacheKey: string, selected: string[], validPreset?: string) {
   let promise = inFlightCompare.get(cacheKey);
   const isOwner = !promise;
   if (!promise) {

@@ -75,8 +75,9 @@ describe("Architecture & blind-stress-test hardening regressions", () => {
     const clientB = hashClientKey("198.51.100.20");
 
     const sessA = getOrCreateHarnessSession("shared-id-1", Date.now(), clientA);
+    expect(sessA.sessionId).not.toBe("shared-id-1");
     recordSessionCalculation(
-      "shared-id-1",
+      sessA.sessionId,
       "quant",
       "secret strategy A",
       { capitalUsd: 12000 },
@@ -84,7 +85,8 @@ describe("Architecture & blind-stress-test hardening regressions", () => {
       clientA,
     );
 
-    const sessB = getOrCreateHarnessSession("shared-id-1", Date.now(), clientB);
+    const sessB = getOrCreateHarnessSession(sessA.sessionId, Date.now(), clientB);
+    expect(sessB.sessionId).not.toBe(sessA.sessionId);
     expect(getSessionSummaryPrompt(sessB)).not.toContain("secret strategy A");
     expect(getSessionSummaryPrompt(sessA)).toContain("secret strategy A");
 
@@ -92,7 +94,8 @@ describe("Architecture & blind-stress-test hardening regressions", () => {
     for (let i = 0; i < MAX_SESSIONS_PER_CLIENT + 5; i += 1) {
       getOrCreateHarnessSession(`flood-${i}`, Date.now(), clientB);
     }
-    const sessAAfterFlood = getOrCreateHarnessSession("shared-id-1", Date.now(), clientA);
+    const sessAAfterFlood = getOrCreateHarnessSession(sessA.sessionId, Date.now(), clientA);
+    expect(sessAAfterFlood).toBe(sessA);
     expect(getSessionSummaryPrompt(sessAAfterFlood)).toContain("secret strategy A");
   });
 

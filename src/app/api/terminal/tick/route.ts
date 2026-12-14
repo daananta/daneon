@@ -2,7 +2,7 @@ import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { NextRequest, NextResponse } from "next/server";
 import { includedById, solanaPoolIdentity } from "@/lib/market-risk/pool-identity";
 import { measurement } from "@/lib/market-risk/pool-metrics";
-import { classifyPoolHygiene, getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { classifyPoolHygiene, fetchJsonWithFallback } from "@/lib/coingecko";
 import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
@@ -191,33 +191,14 @@ async function fetchCoinGeckoPoolPrice(pool: string): Promise<{
   source: "CoinGecko Pro" | "GeckoTerminal";
 } | null> {
   if (!pool) return null;
-  const cgCfg = getCoinGeckoApiConfig();
-  const hasProKey = cgCfg.tierMode === "pro";
-  const path = `/networks/solana/pools/${encodeURIComponent(pool)}?include=base_token,quote_token`;
-
-  let json: RawPoolPricePayload | null = null;
-  let resolvedSource: "CoinGecko Pro" | "GeckoTerminal" = "GeckoTerminal";
-
-  if (hasProKey) {
-    const proJson = (await fetchJsonTimed(
-      `${cgCfg.onchainBaseUrl}${path}`,
-      { headers: cgCfg.onchainHeaders },
-      COINGECKO_TIMEOUT_MS
-    )) as RawPoolPricePayload | null;
-    if (proJson?.data?.attributes) {
-      json = proJson;
-      resolvedSource = "CoinGecko Pro";
-    }
-  }
-
-  if (!json) {
-    json = (await fetchJsonTimed(
-      `https://api.geckoterminal.com/api/v2${path}`,
-      { headers: { Accept: "application/json;version=20230302" } },
-      COINGECKO_TIMEOUT_MS
-    )) as RawPoolPricePayload | null;
-    resolvedSource = "GeckoTerminal";
-  }
+  const path = `/networks/solana/pools/${encodeURIComponent(pool)}?include=base_token,quote_token,dex`;
+  const reading = await fetchJsonWithFallback(path, {
+    api: "onchain",
+    accept: raw => Boolean((raw as RawPoolPricePayload | null)?.data?.attributes),
+  }, COINGECKO_TIMEOUT_MS).catch(() => null);
+  if (!reading) return null;
+  const json = reading.json as RawPoolPricePayload | null;
+  const resolvedSource = reading.source === "coingecko-pro" ? "CoinGecko Pro" : "GeckoTerminal";
 
   if (!json?.data || json.data.attributes?.address !== pool) return null;
   const included = includedById(Array.isArray(json.included) ? json.included : []);

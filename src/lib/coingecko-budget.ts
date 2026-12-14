@@ -149,7 +149,7 @@ export function coinGeckoBudget() {
 export async function fetchWithCoinGeckoBudget(url: string, init: RequestInit) {
   const pro = url.startsWith(PRO_BASE);
   const key = new Headers(init.headers).get("x-cg-pro-api-key");
-  if (!key && !pro) return fetch(url, init);
+  if (!key && !pro) return fetch(url, { ...init, redirect: "error" });
   if (!pro || !key || key !== process.env.COINGECKO_API_KEY?.trim()) {
     throw new Error("Invalid CoinGecko destination or credentials");
   }

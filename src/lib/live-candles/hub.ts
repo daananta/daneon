@@ -8,8 +8,15 @@ type Budget = Pick<CoinGeckoBudget, "canStream" | "recordFrame">;
 type Feed = { viewers: Set<Send>; subscribed: boolean; close: () => void };
 const identifier = JSON.stringify({ channel: "OnchainOHLCV" });
 const MAX_STREAMS = 4;
+const MAX_STREAMS_PER_IP = 2;
 const MAX_VIEWERS = 96;
 const MAX_PER_IP = 8;
+
+function streamsPerIp() {
+  const raw = process.env.LIVE_CANDLES_MAX_STREAMS_PER_IP?.trim();
+  const limit = raw && /^\d+$/.test(raw) ? Number(raw) : 0;
+  return Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, MAX_STREAMS) : MAX_STREAMS_PER_IP;
+}
 
 function connect() {
   const key = process.env.COINGECKO_API_KEY?.trim();
@@ -24,7 +31,8 @@ function connect() {
 // Only normalized candles and feed status ever leave this module.
 export class CandleHub {
   private feeds = new Map<string, Feed>();
-  private clients = new Map<string, number>();
+  private readonly maxStreamsPerIp = streamsPerIp();
+  private clients = new Map<string, Map<string, number>>();
   private viewers = 0;
   private shuttingDown = false;
 
@@ -64,21 +72,25 @@ export class CandleHub {
       return () => {};
     }
     const key = pool + ":" + tf;
-    const count = this.clients.get(ip) ?? 0;
+    const streams = this.clients.get(ip) ?? new Map<string, number>();
+    const count = [...streams.values()].reduce((sum, n) => sum + n, 0);
     const existing = this.feeds.get(key);
-    if ((!existing && this.feeds.size >= MAX_STREAMS) || this.viewers >= MAX_VIEWERS || count >= MAX_PER_IP) {
+    if ((!existing && this.feeds.size >= MAX_STREAMS) || this.viewers >= MAX_VIEWERS ||
+        count >= MAX_PER_IP || (!streams.has(key) && streams.size >= this.maxStreamsPerIp)) {
       send({ type: "snapshot", reason: "capacity" });
       return () => {};
     }
     const feed = existing ?? { viewers: new Set<Send>(), subscribed: false, close: () => {} };
-    this.clients.set(ip, count + 1);
+    streams.set(key, (streams.get(key) ?? 0) + 1);
+    this.clients.set(ip, streams);
     this.viewers += 1;
     const leave = () => {
       if (!feed.viewers.delete(notify)) return;
       this.viewers -= 1;
-      const remaining = (this.clients.get(ip) ?? 1) - 1;
-      if (remaining > 0) this.clients.set(ip, remaining);
-      else this.clients.delete(ip);
+      const remaining = (streams.get(key) ?? 1) - 1;
+      if (remaining > 0) streams.set(key, remaining);
+      else streams.delete(key);
+      if (!streams.size) this.clients.delete(ip);
       if (feed.viewers.size === 0) {
         this.feeds.delete(key);
         feed.close();

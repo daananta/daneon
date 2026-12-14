@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { acquireConcurrencySlot } from "@/lib/concurrency-limit";
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { uiAmountToRawString } from "@/lib/swap-utils";
 import { SOL_MINT } from "@/lib/solana-assets";
 import {
@@ -485,6 +487,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  let release: (() => void) | null = null;
   try {
     const body =
       bodyRes.data && typeof bodyRes.data === "object" && !Array.isArray(bodyRes.data)
@@ -523,9 +526,6 @@ export async function POST(request: NextRequest) {
       typeof body.sessionId === "string" && /^ses_[a-f0-9]{32}$/.test(body.sessionId)
         ? body.sessionId.trim().slice(0, 64)
         : undefined;
-    const scopeKey = hashClientKey(clientIp);
-    const scopedSession = getOrCreateSession(requestedSessionId, scopeKey);
-    const sessionId = scopedSession.sessionId;
     if (hasUnsafeDeepLinkInGraph(body.currentGraph)) {
       return NextResponse.json(
         { error: "Invalid deepLinkUrl: must use https: or http: URL scheme" },
@@ -536,14 +536,17 @@ export async function POST(request: NextRequest) {
       body.currentGraph,
       activePoolAddress
     );
-    if (!currentGraph) return NextResponse.json({ error: "Invalid workspace. No changes applied." }, { status: 400 });
+    if (!currentGraph) return NextResponse.json({ error: "Invalid workspace. No changes applied." }, {
+      status: 400, headers: { "Cache-Control": "no-store" },
+    });
     const selectedNodeId = typeof body.selectedNodeId === "string" ? sanitizeNodeId(body.selectedNodeId, "node") : undefined;
     const conversationHistory = parseConversationHistory(
       body.conversationHistory
     );
     const rawWalletAddress =
       typeof body.walletAddress === "string" ? body.walletAddress.trim() : "";
-    if (rawWalletAddress && !isValidSolanaPubkey(rawWalletAddress)) {
+    if ((body.walletAddress != null && typeof body.walletAddress !== "string") ||
+        (rawWalletAddress && !isValidSolanaPubkey(rawWalletAddress))) {
       return NextResponse.json(
         { error: "Invalid walletAddress: must be a valid Solana address" },
         { status: 400, headers: { "Cache-Control": "no-store" } }
@@ -562,14 +565,32 @@ export async function POST(request: NextRequest) {
     const forceLlmRetry = body.forceLlmRetry === true;
     const pinnedTarget = parsePinnedTarget(body.pinnedTarget);
     if (body.pinnedTarget != null && !pinnedTarget) {
-      return NextResponse.json({ error: "Invalid pinned target. No changes applied." }, { status: 400 });
+      return NextResponse.json({ error: "Invalid pinned target. No changes applied." }, {
+        status: 400, headers: { "Cache-Control": "no-store" },
+      });
     }
-    const wantsStream = body.stream === true;
+    if (request.signal.aborted) return new Response(null, { status: 499, headers: { "Cache-Control": "no-store" } });
 
-    if (wantsStream) {
+    release = acquireConcurrencySlot("whiteboard-plan", 12);
+    if (!release) {
+      return NextResponse.json({ error: "Planner at capacity" }, {
+        status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "5" },
+      });
+    }
+    const scopeKey = hashClientKey(clientIp);
+    const { sessionId } = getOrCreateSession(requestedSessionId, scopeKey);
+    const turn = createTurnAbortController(request.signal);
+    const run = (onTrace?: (step: AgentToolStep) => void) =>
+      runWithSessionClientScope(scopeKey, () => runAgentGenUi({
+        prompt, currentGraph, selectedNodeId, activePoolAddress, activeSpotPriceUsd,
+        locale, sessionId, conversationHistory, walletAddress, demoPortfolio,
+        forceLlmRetry, pinnedTarget, signal: turn.controller.signal, onTrace,
+      }));
+
+    if (body.stream === true) {
       const encoder = new TextEncoder();
       let closed = false;
-      const turn = createTurnAbortController(request.signal);
+      let keepalive: ReturnType<typeof setInterval> | undefined;
       const readableStream = new ReadableStream<Uint8Array>({
         async start(controller) {
           const emit = (payload: unknown) => {
@@ -582,36 +603,13 @@ export async function POST(request: NextRequest) {
           };
 
           try {
-            const result = await runWithSessionClientScope(scopeKey, () =>
-              runAgentGenUi({
-                prompt,
-                currentGraph, selectedNodeId,
-                activePoolAddress,
-                ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
-                locale,
-                sessionId,
-                conversationHistory,
-                walletAddress,
-                demoPortfolio,
-                ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
-                ...(pinnedTarget ? { pinnedTarget } : {}),
-                signal: turn.controller.signal,
-                onTrace: (step: AgentToolStep) => {
-                  emit({ type: "trace", step });
-                },
-              })
-            );
-            emit({
-              type: "result",
-              data: {
-                ...result,
-                ...(result.fallbackNotice !== undefined
-                  ? { fallbackNotice: result.fallbackNotice }
-                  : {}),
-              },
-            });
-          } catch {
+            keepalive = setInterval(() => emit({ type: "keepalive" }), 15_000);
+            keepalive.unref?.();
+            const result = await run(step => emit({ type: "trace", step }));
+            emit({ type: "result", data: result });
+          } catch (err) {
             if (!closed && !request.signal.aborted) {
+              if (!turn.isDeadlineExceeded()) console.error("[whiteboard-plan] Stream failed", sanitizeUpstreamError(err));
               emit({
                 type: "error",
                 error: turn.isDeadlineExceeded()
@@ -620,6 +618,7 @@ export async function POST(request: NextRequest) {
               });
             }
           } finally {
+            clearInterval(keepalive);
             turn.cleanup();
             if (!closed) {
               closed = true;
@@ -629,12 +628,15 @@ export async function POST(request: NextRequest) {
                 // Stream already closed or cancelled by client
               }
             }
+            release?.();
           }
         },
         cancel() {
           closed = true;
+          clearInterval(keepalive);
           turn.controller.abort(new Error("Stream cancelled by client"));
           turn.cleanup();
+          release?.();
         },
       });
 
@@ -647,26 +649,9 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const turn = createTurnAbortController(request.signal);
-    let result;
     try {
-      result = await runWithSessionClientScope(scopeKey, () =>
-        runAgentGenUi({
-          prompt,
-          currentGraph, selectedNodeId,
-          activePoolAddress,
-          ...(activeSpotPriceUsd !== undefined ? { activeSpotPriceUsd } : {}),
-          locale,
-          sessionId,
-          conversationHistory,
-          walletAddress,
-          demoPortfolio,
-          ...(forceLlmRetry ? { forceLlmRetry: true } : {}),
-          ...(pinnedTarget ? { pinnedTarget } : {}),
-          signal: turn.controller.signal,
-        })
-      );
-    } catch {
+      return NextResponse.json(await run(), { headers: { "Cache-Control": "no-store" } });
+    } catch (err) {
       if (turn.isDeadlineExceeded()) {
         return NextResponse.json(
           { error: "Request timed out after 50s — please retry." },
@@ -679,21 +664,17 @@ export async function POST(request: NextRequest) {
           { status: 499, headers: { "Cache-Control": "no-store" } }
         );
       }
-      return NextResponse.json({ error: "Analysis unavailable. Workspace unchanged." }, { status: 503 });
+      throw err;
     } finally {
       turn.cleanup();
+      release();
     }
-
-    return NextResponse.json({
-      ...result,
-      ...(result.fallbackNotice !== undefined
-        ? { fallbackNotice: result.fallbackNotice }
-        : {}),
-    }, { headers: { "Cache-Control": "no-store" } });
-  } catch {
+  } catch (err) {
+    release?.();
+    console.error("[whiteboard-plan] Request failed", sanitizeUpstreamError(err));
     return NextResponse.json(
-      { error: "Invalid whiteboard plan request payload" },
-      { status: 400 }
+      { error: "Analysis unavailable. Workspace unchanged." },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

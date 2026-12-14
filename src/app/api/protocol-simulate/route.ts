@@ -3,7 +3,10 @@ import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { plannerBuyQuote } from "@/lib/ticket-quote";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { fetchTokenSafetyAndTrades, getCoinGeckoApiConfig, observedFeeBps } from "@/lib/coingecko";
+import { fetchJsonWithFallback, fetchTokenSafetyAndTrades, freshPoolSnapshot, observedFeeBps } from "@/lib/coingecko";
+import { acquireConcurrencySlot } from "@/lib/concurrency-limit";
+import { isRpcBackedOff, recordRpcFailure } from "@/lib/rpc-backoff";
+import { raceWithSignal } from "@/lib/server-state";
 import {
   extractInvokedProgramIdsFromLogs,
   extractInvokedProgramsFromLogs,
@@ -226,66 +229,43 @@ async function fetchPoolLiveMeta(
   if (!poolAddress) {
     return { tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
   }
-  const cgCfg = getCoinGeckoApiConfig();
-  const path = `/networks/solana/pools/${encodeURIComponent(poolAddress)}`;
-
-  const urls: Array<{ url: string; headers: Record<string, string> }> = [];
-  if (cgCfg.tierMode === "pro") {
-    urls.push({
-      url: `${cgCfg.onchainBaseUrl}${path}`,
-      headers: cgCfg.onchainHeaders,
-    });
-  }
-  urls.push({
-    url: `https://api.geckoterminal.com/api/v2${path}`,
-    headers: { Accept: "application/json;version=20230302" },
-  });
-
-  for (const target of urls) {
-    try {
-      const res = await fetchWithTimeout(
-        target.url,
-        { method: "GET", headers: target.headers },
-        POOL_META_TIMEOUT_MS
-      );
-      if (!res.ok) continue;
-      const json = (await res.json()) as {
-        data?: {
-          attributes?: {
-            name?: string;
-            pool_fee_percentage?: string | number | null;
-            reserve_in_usd?: string | number | null;
-            base_token_price_usd?: string | number | null;
-            volume_usd?: { h24?: string | number | null } | null;
-            transactions?: {
-              h24?: { buys?: number | null; sells?: number | null } | null;
-            } | null;
-          };
+  const path = `/networks/solana/pools/${encodeURIComponent(poolAddress)}?include=base_token,quote_token,dex`;
+  try {
+    const reading = freshPoolSnapshot(poolAddress) ?? await fetchJsonWithFallback(path, path, POOL_META_TIMEOUT_MS);
+    const json = reading.json as {
+      data?: {
+        attributes?: {
+          name?: string;
+          pool_fee_percentage?: string | number | null;
+          reserve_in_usd?: string | number | null;
+          base_token_price_usd?: string | number | null;
+          volume_usd?: { h24?: string | number | null } | null;
+          transactions?: {
+            h24?: { buys?: number | null; sells?: number | null } | null;
+          } | null;
         };
       };
-      const attrs = json.data?.attributes;
-      const tvl = Number(attrs?.reserve_in_usd);
-      const price = Number(attrs?.base_token_price_usd);
-      const vol24h = Number(attrs?.volume_usd?.h24);
-      const buys24h = Number(attrs?.transactions?.h24?.buys ?? NaN);
-      const sells24h = Number(attrs?.transactions?.h24?.sells ?? NaN);
-      const txns24h =
-        Number.isFinite(buys24h) || Number.isFinite(sells24h)
-          ? Math.max(0, (Number.isFinite(buys24h) ? buys24h : 0) + (Number.isFinite(sells24h) ? sells24h : 0))
-          : null;
-      return {
-        feeBps: observedFeeBps(attrs?.name ?? "", attrs?.pool_fee_percentage),
-        tvlUsd: Number.isFinite(tvl) && tvl > 0 ? tvl : null,
-        priceUsd: Number.isFinite(price) && price > 0 ? price : null,
-        volume24hUsd: Number.isFinite(vol24h) && vol24h > 0 ? vol24h : null,
-        txns24h,
-      };
-    } catch {
-      // Try next endpoint cleanly
-    }
+    };
+    const attrs = json.data?.attributes;
+    const tvl = Number(attrs?.reserve_in_usd);
+    const price = Number(attrs?.base_token_price_usd);
+    const vol24h = Number(attrs?.volume_usd?.h24);
+    const buys24h = Number(attrs?.transactions?.h24?.buys ?? NaN);
+    const sells24h = Number(attrs?.transactions?.h24?.sells ?? NaN);
+    const txns24h =
+      Number.isFinite(buys24h) || Number.isFinite(sells24h)
+        ? Math.max(0, (Number.isFinite(buys24h) ? buys24h : 0) + (Number.isFinite(sells24h) ? sells24h : 0))
+        : null;
+    return {
+      feeBps: observedFeeBps(attrs?.name ?? "", attrs?.pool_fee_percentage),
+      tvlUsd: Number.isFinite(tvl) && tvl > 0 ? tvl : null,
+      priceUsd: Number.isFinite(price) && price > 0 ? price : null,
+      volume24hUsd: Number.isFinite(vol24h) && vol24h > 0 ? vol24h : null,
+      txns24h,
+    };
+  } catch {
+    return { tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
   }
-
-  return { tvlUsd: null, priceUsd: null, volume24hUsd: null, txns24h: null };
 }
 
 /**
@@ -550,6 +530,7 @@ async function runRealJupiterMainnetSimulation(params: {
     }
 
     for (const rpcUrl of rpcCandidates) {
+      if (isRpcBackedOff(rpcUrl, "simulateTransaction")) continue;
       const rpcLabel = sanitizeRpcEndpointLabel(rpcUrl);
       lastRpcLabel = rpcLabel;
 
@@ -580,13 +561,17 @@ async function runRealJupiterMainnetSimulation(params: {
           RPC_TIMEOUT_MS
         );
 
-        if (rpcRes.status === 429 || rpcRes.status >= 500 || !rpcRes.ok) {
+        if (!rpcRes.ok) {
+          recordRpcFailure(rpcUrl, "simulateTransaction", rpcRes.status, rpcRes.headers?.get("retry-after"));
           lastRpcError = `${rpcLabel} returned HTTP ${rpcRes.status}`;
           continue;
         }
 
         const rpcJson = (await rpcRes.json()) as RawRpcSimulateResponse;
         if (rpcJson.error) {
+          if (typeof rpcJson.error.code === "number") {
+            recordRpcFailure(rpcUrl, "simulateTransaction", rpcJson.error.code, rpcRes.headers?.get("retry-after"));
+          }
           lastRpcError = sanitizeRpcErrorMessage(
             rpcJson.error.message,
             `${rpcLabel} RPC error (${rpcJson.error.code ?? "unknown"})`
@@ -721,6 +706,17 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (request.signal.aborted) return new Response(null, { status: 499, headers: NO_STORE_HEADERS });
+  const work = handleSimulation(request, startedAt);
+  try {
+    return await raceWithSignal(work, request.signal);
+  } catch (err) {
+    if (request.signal.aborted) return new Response(null, { status: 499, headers: NO_STORE_HEADERS });
+    throw err;
+  }
+}
+
+async function handleSimulation(request: NextRequest, startedAt: number) {
   const bodyRes = await readJsonBodyWithLimit(request, 65_536);
   if (!bodyRes.ok) {
     return NextResponse.json(
@@ -741,7 +737,18 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const data = parsed.data;
+  if (request.signal.aborted) return new Response(null, { status: 499, headers: NO_STORE_HEADERS });
+  const release = acquireConcurrencySlot("protocol-simulate", 10);
+  if (!release) {
+    return NextResponse.json({ error: "Simulations at capacity" }, {
+      status: 503, headers: { ...NO_STORE_HEADERS, "Retry-After": "5" },
+    });
+  }
+  // Disconnecting a waiter must not free capacity still used by RPC work.
+  return simulate(parsed.data, startedAt).finally(release);
+}
+
+async function simulate(data: z.infer<typeof ProtocolSimulateRouteRequestSchema>, startedAt: number) {
   const rawActionKind = data.actionKind?.trim() ?? "";
   const {
     inputAmountUi,

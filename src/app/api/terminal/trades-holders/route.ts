@@ -1,10 +1,9 @@
 import { includedById, solanaPoolIdentity } from "@/lib/market-risk/pool-identity";
 import { measurement } from "@/lib/market-risk/pool-metrics";
-import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
 import { amount, fresh, MARKET, time } from "@/lib/market-risk/policy";
 import { observedFeeBps } from "@/lib/market-risk/pool-fees";
-import { classifyPoolHygiene, fetchRawPoolTrades, getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { classifyPoolHygiene, fetchJsonWithFallback, fetchRawPoolTrades, getCoinGeckoApiConfig } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
@@ -43,58 +42,6 @@ const holdersCache = new Map<string, HolderRows & { expiresAt: number }>();
 const MAX_INFLIGHT = 64;
 const pendingHolders = new Map<string, Promise<HolderRows>>();
 const relatedPoolsCache = new Map<string, CacheEntry<TerminalRelatedPool[]>>();
-
-function getOnchainApiConfig() {
-  const cfg = getCoinGeckoApiConfig();
-  return {
-    isPro: cfg.tierMode === "pro",
-    baseUrl: cfg.onchainBaseUrl,
-    headers: cfg.onchainHeaders,
-  };
-}
-
-async function fetchJson(
-  url: string,
-  headers: Record<string, string>
-): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetchWithCoinGeckoBudget(url, {
-      headers,
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function fetchOnchainWithFallback(path: string): Promise<{
-  json: unknown;
-  source: "coingecko-pro" | "geckoterminal-public";
-}> {
-  const cfg = getOnchainApiConfig();
-  if (cfg.isPro) {
-    try {
-      const json = await fetchJson(`${cfg.baseUrl}${path}`, cfg.headers);
-      return { json, source: "coingecko-pro" };
-    } catch {
-      const json = await fetchJson(
-        `https://api.geckoterminal.com/api/v2${path}`,
-        { Accept: "application/json;version=20230302" }
-      );
-      return { json, source: "geckoterminal-public" };
-    }
-  }
-
-  const json = await fetchJson(`${cfg.baseUrl}${path}`, cfg.headers);
-  return { json, source: "geckoterminal-public" };
-}
 
 function toFinite(val: unknown): number | null {
   if (val === null || val === undefined || val === "") return null;
@@ -420,12 +367,11 @@ function getTokenTopHolders(mint: string) {
 }
 
 async function loadHolders(mint: string): Promise<HolderRows> {
-  const cfg = getOnchainApiConfig();
-  if (cfg.isPro) {
+  if (getCoinGeckoApiConfig().tierMode === "pro") {
     try {
-      const json = await fetchJson(
-        `${cfg.baseUrl}/networks/solana/tokens/${encodeURIComponent(mint)}/top_holders?holders=40`,
-        cfg.headers
+      const { json } = await fetchJsonWithFallback(
+        `/networks/solana/tokens/${encodeURIComponent(mint)}/top_holders?holders=40`,
+        null, FETCH_TIMEOUT_MS
       );
       const { holders, updatedAt } = normalizeProHolders(json, mint);
       if (holders.length) return { holders, source: "coingecko-pro", slot: null, updatedAt };
@@ -462,8 +408,9 @@ async function getTokenRelatedPools(mint: string): Promise<{
     return { relatedPools: cached.data, source: cached.source };
   }
 
-  const { json, source } = await fetchOnchainWithFallback(
-    `/networks/solana/tokens/${encodeURIComponent(mint)}/pools?include=base_token,quote_token,dex&page=1`
+  const { json, source } = await fetchJsonWithFallback(
+    `/networks/solana/tokens/${encodeURIComponent(mint)}/pools?include=base_token,quote_token,dex&page=1`,
+    undefined, FETCH_TIMEOUT_MS
   );
   const relatedPools = normalizeRelatedPools(json, mint);
   if (relatedPools.length > 0) {

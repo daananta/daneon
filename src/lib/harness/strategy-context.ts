@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { buildGenUiMarketContext, evaluateGenUiApp, type GenUiAppSpec } from "@/lib/genui-engine";
 import { selectedSimulation } from "@/lib/genui/planner-context";
 import type { AgentGenUiRequest } from "@/lib/genui/types";
+import { globalSingleton } from "@/lib/server-state";
 import { compileStrategyIR } from "@/lib/strategy-ir/compiler";
 import { mergePreservedGenUiValues } from "@/lib/strategy-ir/graph-builder";
 import { preservePresentation, reconstructEvidenceFromSpec } from "@/lib/strategy-ir/recompile";
@@ -14,7 +15,7 @@ import type { Intent } from "./intent";
 type Revision = { spec: GenUiAppSpec; at: number; previous?: { id: string; values: Record<string, number> } };
 // Same scope, expiry and eviction as session-store. The browser selects a revision
 // and slider values. It cannot provide the price, evidence or formulas for advice.
-const sessions = new WeakMap<HarnessSession, Map<string, Revision>>();
+const sessions = globalSingleton("strategyContext", () => new WeakMap<HarnessSession, Map<string, Revision>>());
 
 export function rememberStrategy(session: HarnessSession, spec: GenUiAppSpec, previous?: Revision["previous"], at = Date.now()) {
   if (!spec.strategySource || !spec.mathAudit?.verified) return;

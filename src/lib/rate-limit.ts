@@ -1,3 +1,5 @@
+import { globalSingleton } from "./server-state";
+
 export interface RateLimitOptions {
   limit: number;
   windowMs: number;
@@ -24,14 +26,19 @@ interface BucketEntry {
 const MAX_BUCKETS = 2_000;
 const PRUNE_EVERY_CALLS = 64;
 
-const buckets = new Map<string, BucketEntry>();
-let checksSincePrune = 0;
+const state = globalSingleton("rateLimit", () => ({
+  buckets: new Map<string, BucketEntry>(),
+  checksSincePrune: 0,
+  warnedMissingProxyTrust: false,
+  warnedVercel: false,
+}));
+const { buckets } = state;
 
 function pruneBuckets(nowMs: number, force = false): void {
-  if (!force && checksSincePrune < PRUNE_EVERY_CALLS && buckets.size <= MAX_BUCKETS) {
+  if (!force && state.checksSincePrune < PRUNE_EVERY_CALLS && buckets.size <= MAX_BUCKETS) {
     return;
   }
-  checksSincePrune = 0;
+  state.checksSincePrune = 0;
 
   for (const [key, entry] of buckets) {
     const cutoff = nowMs - entry.windowMs;
@@ -64,7 +71,7 @@ export function checkRateLimit(
   const nowMs = options.nowMs ?? Date.now();
   const safeKey = key.trim() || "default";
 
-  checksSincePrune += 1;
+  state.checksSincePrune += 1;
   pruneBuckets(nowMs);
 
   const cutoff = nowMs - windowMs;
@@ -115,7 +122,8 @@ export function checkRateLimit(
  */
 export function resetRateLimitStore(): void {
   buckets.clear();
-  checksSincePrune = 0;
+  state.checksSincePrune = 0;
+  resetProxyTrustWarningForTest();
 }
 
 /**
@@ -217,13 +225,12 @@ function extractRightmostPublicXff(rawHeader: string | null): string | null {
   return null;
 }
 
-let warnedMissingProxyTrust = false;
-
 /**
- * Resets the one-time production proxy-trust warning flag (intended for tests).
+ * Resets the one-time production warnings (intended for tests).
  */
 export function resetProxyTrustWarningForTest(): void {
-  warnedMissingProxyTrust = false;
+  state.warnedMissingProxyTrust = false;
+  state.warnedVercel = false;
 }
 
 /**
@@ -244,6 +251,12 @@ export function resetProxyTrustWarningForTest(): void {
 export function getClientIp(
   req: Pick<Request, "headers"> & { ip?: string }
 ): string {
+  if (!state.warnedVercel && process.env.NODE_ENV === "production" && process.env.VERCEL === "1") {
+    state.warnedVercel = true;
+    console.warn(
+      "[rate-limit] Vercel detected. DaNeon requires a single Node process to share sessions, rate limits and budgets across routes."
+    );
+  }
   const trustPlatform = (process.env.TRUST_PROXY_PLATFORM || "")
     .trim()
     .toLowerCase();
@@ -324,12 +337,12 @@ export function getClientIp(
   }
 
   if (
-    !warnedMissingProxyTrust &&
+    !state.warnedMissingProxyTrust &&
     process.env.NODE_ENV === "production" &&
     !hasTrustedProxy &&
     !isExplicitOptOut
   ) {
-    warnedMissingProxyTrust = true;
+    state.warnedMissingProxyTrust = true;
     console.warn(
       "[rate-limit] TRUST_PROXY_PLATFORM is unset and no managed proxy platform (Vercel/Cloud Run/Fly/Render/Railway) was detected while req.ip is absent; all clients will share the 127.0.0.1 rate-limit bucket. Set TRUST_PROXY_PLATFORM=proxy (or cloudflare/vercel) when running behind a reverse proxy."
     );

@@ -1,10 +1,12 @@
 import { sanitizeUpstreamError } from "@/lib/error-sanitize";
-import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
+import { raceWithSignal } from "@/lib/server-state";
 import { NextRequest, NextResponse } from "next/server";
 import {
   comparePoolsActiveFirst,
   fetchSolanaPools,
-  getCoinGeckoApiConfig,
+  fetchJsonWithFallback,
+  fetchRawPoolTrades,
+  fetchRawTokenInfo,
 } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
@@ -118,74 +120,6 @@ const SYMBOL_ALIAS_MAP: Record<string, string> = {
   WSOL: "SOL",
 };
 
-function getApiConfig() {
-  const cfg = getCoinGeckoApiConfig();
-  return {
-    isPro: cfg.tierMode === "pro",
-    tierMode: cfg.tierMode,
-    onchainBaseUrl: cfg.onchainBaseUrl,
-    onchainHeaders: cfg.onchainHeaders,
-    coinsBaseUrl: cfg.coinsBaseUrl,
-    coinsHeaders: cfg.coinsHeaders,
-  };
-}
-
-async function fetchJsonTimed(
-  url: string,
-  headers: Record<string, string>,
-  timeoutMs = FETCH_TIMEOUT_MS
-): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchWithCoinGeckoBudget(url, {
-      headers,
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function fetchOnchain(
-  path: string,
-  timeoutMs = FETCH_TIMEOUT_MS
-): Promise<{
-  json: unknown;
-  source: "coingecko-pro" | "geckoterminal-public";
-}> {
-  const cfg = getApiConfig();
-  if (cfg.isPro) {
-    try {
-      const json = await fetchJsonTimed(
-        `${cfg.onchainBaseUrl}${path}`,
-        cfg.onchainHeaders,
-        timeoutMs
-      );
-      return { json, source: "coingecko-pro" };
-    } catch {
-      const json = await fetchJsonTimed(
-        `https://api.geckoterminal.com/api/v2${path}`,
-        { Accept: "application/json;version=20230302" },
-        timeoutMs
-      );
-      return { json, source: "geckoterminal-public" };
-    }
-  }
-
-  const json = await fetchJsonTimed(
-    `${cfg.onchainBaseUrl}${path}`,
-    cfg.onchainHeaders,
-    timeoutMs
-  );
-  return { json, source: "geckoterminal-public" };
-}
-
 interface RawCoinDetail {
   id?: string;
   symbol?: string;
@@ -204,32 +138,13 @@ interface RawCoinDetail {
 
 async function fetchCoinDetail(coinId: string): Promise<RawCoinDetail | null> {
   const canonical = coinId === "wrapped-solana" ? "solana" : coinId;
-  const cfg = getApiConfig();
   const path = `/coins/${encodeURIComponent(
     canonical
   )}?localization=false&tickers=false&community_data=false&developer_data=false`;
 
   try {
-    if (cfg.tierMode === "pro" || cfg.tierMode === "demo") {
-      try {
-        return (await fetchJsonTimed(
-          `${cfg.coinsBaseUrl}${path}`,
-          cfg.coinsHeaders,
-          COIN_TIMEOUT_MS
-        )) as RawCoinDetail;
-      } catch {
-        return (await fetchJsonTimed(
-          `https://api.coingecko.com/api/v3${path}`,
-          { Accept: "application/json" },
-          COIN_TIMEOUT_MS
-        )) as RawCoinDetail;
-      }
-    }
-    return (await fetchJsonTimed(
-      `https://api.coingecko.com/api/v3${path}`,
-      { Accept: "application/json" },
-      COIN_TIMEOUT_MS
-    )) as RawCoinDetail;
+    const { json } = await fetchJsonWithFallback(path, { api: "coins" }, COIN_TIMEOUT_MS);
+    return json as RawCoinDetail;
   } catch {
     return null;
   }
@@ -735,21 +650,15 @@ async function computeCrossIntel(params: {
 
   const encodedPool = encodeURIComponent(poolAddress);
 
-  // Parallel live fetches: 15m OHLCV (48 bars), real trade tape, pool details, and token info (if mint already known)
+  const poolPath = `/networks/solana/pools/${encodedPool}`;
   const [ohlcvRes, tradesRes, poolDetailRes, initialTokenInfoRes] =
     await Promise.allSettled([
-      fetchOnchain(
-        `/networks/solana/pools/${encodedPool}/ohlcv/minute?aggregate=15&limit=48&currency=usd`
+      fetchJsonWithFallback(`${poolPath}/ohlcv/minute?aggregate=15&limit=48&currency=usd`, undefined, FETCH_TIMEOUT_MS),
+      fetchRawPoolTrades(poolAddress),
+      fetchJsonWithFallback(
+        `${poolPath}?include=base_token,quote_token,dex`, undefined, FETCH_TIMEOUT_MS
       ),
-      fetchOnchain(`/networks/solana/pools/${encodedPool}/trades`),
-      fetchOnchain(
-        `/networks/solana/pools/${encodedPool}?include=base_token,quote_token,dex`
-      ),
-      baseMint
-        ? fetchOnchain(
-            `/networks/solana/tokens/${encodeURIComponent(baseMint)}/info`
-          )
-        : Promise.resolve(null),
+      baseMint ? fetchRawTokenInfo(baseMint) : null,
     ]);
 
   let source: "coingecko-pro" | "geckoterminal-public" | "fallback" = "fallback";
@@ -855,9 +764,7 @@ async function computeCrossIntel(params: {
 
   // 4. Only metadata for the verified mint may supply the CoinGecko id.
   const initial = initialTokenInfoRes.status === "fulfilled" ? initialTokenInfoRes.value : null;
-  const tokenInfoJson = initial?.json ?? (await fetchOnchain(
-    `/networks/solana/tokens/${encodeURIComponent(baseMint)}/info`, COIN_TIMEOUT_MS
-  ).catch(() => null))?.json;
+  const tokenInfoJson = initial?.json ?? (await fetchRawTokenInfo(baseMint).catch(() => null))?.json;
   const tokenCandidate = (
     tokenInfoJson as {
       data?: {
@@ -1058,6 +965,17 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  if (request.signal.aborted) return new Response(null, { status: 499, headers: NO_STORE_HEADERS });
+  const work = crossIntelResponse(poolParam, mintParam, symbolParam);
+  try {
+    return await raceWithSignal(work, request.signal);
+  } catch (err) {
+    if (request.signal.aborted) return new Response(null, { status: 499, headers: NO_STORE_HEADERS });
+    throw err;
+  }
+}
+
+async function crossIntelResponse(poolParam: string, mintParam: string, symbolParam: string) {
   const cacheKey = poolParam ? "pool:" + poolParam : mintParam ? "mint:" + mintParam : "sym:" + symbolParam.toUpperCase();
   const cached = crossIntelCache.get(cacheKey);
   let promise = inFlightRequests.get(cacheKey);
