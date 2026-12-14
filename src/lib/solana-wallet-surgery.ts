@@ -24,24 +24,10 @@ import type {
 } from "@/lib/solana-wallet-client";
 import { fetchSolanaWalletPortfolio } from "@/lib/solana-wallet-rpc";
 
-import { STABLE_MINTS, walletLedger } from "./wallet-ledger";
-
-const STABLE_SYMBOLS = new Set<string>([
-  "USDC",
-  "USDT",
-  "PYUSD",
-  "USDS",
-  "DAI",
-  "USDG",
-  "EURC",
-  "FDUSD",
-  "USDY",
-]);
-const GOLD_MINTS = new Set<string>([
-  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
-  "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG (Wormhole)
-]);
-const GOLD_SYMBOLS = new Set<string>(["PAXG", "XAUT"]);
+import { walletLedger } from "./wallet-ledger";
+import {
+  STABLE_PORTFOLIO_MINTS, STABLE_PORTFOLIO_SYMBOLS, GOLD_RWA_MINTS, GOLD_RWA_SYMBOLS,
+} from "./solana-assets";
 
 export interface AuditedWalletHolding {
   mint: string;
@@ -88,11 +74,11 @@ export interface WalletSurgeryReport {
 }
 
 function isStableHolding(h: SolanaWalletHolding): boolean {
-  return STABLE_MINTS.has(h.mint);
+  return STABLE_PORTFOLIO_MINTS.has(h.mint);
 }
 
 function isGoldHolding(h: SolanaWalletHolding): boolean {
-  return GOLD_MINTS.has(h.mint);
+  return GOLD_RWA_MINTS.has(h.mint);
 }
 
 function r2(n: number): number {
@@ -119,7 +105,7 @@ async function fetchSolAndGoldOhlcv90d(): Promise<{
       );
     const paxgPool = rwaRes.pools.find(
       (p) =>
-        GOLD_MINTS.has(p.baseMint) &&
+        GOLD_RWA_MINTS.has(p.baseMint) &&
         !(p.suspiciousFlags && p.suspiciousFlags.length > 0),
     );
 
@@ -330,7 +316,7 @@ export async function runWalletSurgeryAudit(params: {
         const identity = detectTokenImpersonation(h.symbol, h.mint);
         const sym = h.symbol.trim().toUpperCase();
         const unverified = identity.isFakeCanonical || identity.isHomograph ||
-          (!stable && STABLE_SYMBOLS.has(sym)) || (!gold && GOLD_SYMBOLS.has(sym));
+          (!stable && STABLE_PORTFOLIO_SYMBOLS.has(sym)) || (!gold && GOLD_RWA_SYMBOLS.has(sym));
         if (unverified) {
           flagsVi.push("Mint không khớp với mã tài sản đã xác minh");
           flagsEn.push("Unverified mint for this symbol");
@@ -389,8 +375,8 @@ export async function runWalletSurgeryAudit(params: {
   }
 
   for (const p of ledger.assets) {
-    if (p.mint && STABLE_MINTS.has(p.mint)) stableBeforeUsd += p.valueUsd;
-    else if (p.mint && GOLD_MINTS.has(p.mint)) goldBeforeUsd += p.valueUsd;
+    if (p.mint && STABLE_PORTFOLIO_MINTS.has(p.mint)) stableBeforeUsd += p.valueUsd;
+    else if (p.mint && GOLD_RWA_MINTS.has(p.mint)) goldBeforeUsd += p.valueUsd;
     else riskyBeforeUsd += p.valueUsd;
   }
   riskyBeforeUsd = r2(riskyBeforeUsd);

@@ -425,6 +425,13 @@ export async function GET(request: NextRequest) {
 
     const initialCoinId = toNonEmptyStr(baseInc?.coingecko_coin_id);
 
+    const conflictsWithSol = (id: string | null | undefined) =>
+      baseMint !== SOL_MINT && (id === "solana" || id === "wrapped-solana");
+    const conflictingId = () => NextResponse.json({ error: "Token identifier conflicts with SOL mint" }, {
+      status: 502, headers: NO_STORE_HEADERS,
+    });
+    if (conflictsWithSol(initialCoinId)) return conflictingId();
+
     // Fetch token info & (if known already) CoinGecko coin overview in parallel
     const [tokenInfoSettled, earlyCoinSettled] = await Promise.allSettled([
       fetchRawTokenInfo(baseMint),
@@ -448,6 +455,7 @@ export async function GET(request: NextRequest) {
     const resolvedCoinId =
       initialCoinId || toNonEmptyStr(tokenInfoAttr?.coingecko_coin_id);
 
+    if (conflictsWithSol(resolvedCoinId)) return conflictingId();
     let cgCoin: RawCoinGeckoCoin | null =
       earlyCoinSettled.status === "fulfilled" ? earlyCoinSettled.value : null;
 
@@ -456,9 +464,6 @@ export async function GET(request: NextRequest) {
     }
 
     if (cgCoin?.id && resolvedCoinId && normalizeId(cgCoin.id) !== normalizeId(resolvedCoinId)) cgCoin = null;
-    if (baseMint !== SOL_MINT && (resolvedCoinId === "wrapped-solana" || resolvedCoinId === "solana")) {
-      return NextResponse.json({ error: "Token identifier conflicts with SOL mint" }, { status: 502, headers: NO_STORE_HEADERS });
-    }
     const isWrappedSol = baseMint === SOL_MINT;
     const displayCoinId = isWrappedSol ? "solana" : resolvedCoinId;
 

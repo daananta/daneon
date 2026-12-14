@@ -1,3 +1,4 @@
+import { sanitizeUpstreamError } from "@/lib/error-sanitize";
 import { measurement } from "@/lib/market-risk/pool-metrics";
 import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
@@ -254,15 +255,10 @@ function pickBestPoolForSymbol(
   if (pools.length === 0) return null;
   const target = symbol.trim().toUpperCase();
 
-  const exactMatches = pools.filter((p) => {
-    const base = p.baseSymbol.toUpperCase();
-    if (base === target) return true;
-    if (target === "SOL" && base === "WSOL") return true;
-    return false;
-  });
-
-  const candidates = exactMatches.length > 0 ? exactMatches : pools;
-  const scored = [...candidates].sort((a, b) => {
+  const exactMatches = pools.filter(p =>
+    !p.suspiciousFlags?.length && p.baseSymbol.trim().toUpperCase() === target
+  );
+  const scored = exactMatches.sort((a, b) => {
     const aTx = Math.max(0, (a.buys24h || 0) + (a.sells24h || 0));
     const bTx = Math.max(0, (b.buys24h || 0) + (b.sells24h || 0));
     const aActive = (a.volume24hUsd ?? 0) > 0 && aTx > 0 ? 1 : 0;
@@ -282,6 +278,16 @@ function pickBestPoolForSymbol(
 const MARKETS_CACHE_CONTROL = "public, s-maxage=20, stale-while-revalidate=40";
 
 export async function GET(request: NextRequest) {
+  try {
+    return await getMarkets(request);
+  } catch (err) {
+    return NextResponse.json({ error: sanitizeUpstreamError(err, "Failed to load markets") }, {
+      status: 502, headers: { "Cache-Control": "no-store" },
+    });
+  }
+}
+
+async function getMarkets(request: NextRequest) {
   const clientIp = getClientIp(request);
   const rl = checkRateLimit(`terminal-markets:${clientIp}`, {
     limit: 120,
@@ -301,21 +307,22 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const resolveSymbol = (
-    request.nextUrl.searchParams.get("resolveSymbol")?.trim() || ""
-  ).slice(0, 64);
-
-  // Mode A: Resolve a CoinGecko screener coin symbol into its highest-liquidity Solana DEX pool
-  if (resolveSymbol) {
-    const { pools, source } = await fetchSolanaPools(resolveSymbol, "top-solana");
-    const resolvedPool = pickBestPoolForSymbol(pools, resolveSymbol);
+  const resolveSymbol = request.nextUrl.searchParams.get("resolveSymbol")?.trim();
+  if (resolveSymbol !== undefined) {
+    if (resolveSymbol.length < 2 || resolveSymbol.length > 64) {
+      return NextResponse.json({ error: "Invalid symbol" }, {
+        status: 400, headers: { "Cache-Control": "no-store" },
+      });
+    }
+    const { pools, source, stale } = await fetchSolanaPools(resolveSymbol, "top-solana");
+    const resolvedPool = source === "fallback" || stale ? null : pickBestPoolForSymbol(pools, resolveSymbol);
     return NextResponse.json(
       {
-        resolvedPool: resolvedPool ?? null,
+        resolvedPool,
         source,
         fetchedAt: new Date().toISOString(),
       },
-      { headers: { "Cache-Control": MARKETS_CACHE_CONTROL } }
+      { headers: { "Cache-Control": resolvedPool ? MARKETS_CACHE_CONTROL : "no-store" } }
     );
   }
 
@@ -341,6 +348,6 @@ export async function GET(request: NextRequest) {
       source,
       fetchedAt: new Date().toISOString(),
     },
-    { headers: { "Cache-Control": MARKETS_CACHE_CONTROL } }
+    { headers: { "Cache-Control": source === "fallback" ? "no-store" : MARKETS_CACHE_CONTROL } }
   );
 }

@@ -11,6 +11,7 @@ import { DAY_SEC, touchCount } from "@/lib/market-risk/threshold-history";
 import type { KaminoReference } from "@/lib/market-risk/kamino-reference";
 import type { ThresholdEvidence } from "@/lib/market-risk/provider";
 import type { StrategyContext } from "./StrategyInsights";
+import { parseLocaleNumber } from "@/lib/format";
 import { ageLabel, pct, sourceLabel, usd } from "./insight-format";
 
 type Props = StrategyContext & { now: number };
@@ -68,15 +69,15 @@ function LoanTerms({ loan, now: clock, matched, apply }: {
 }
 
 export function BreakingPointPanel({ spec, evaluated, market, pool, now: clock }: Props) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
   const [limit] = useState(() => lossLimit(spec, evaluated.scope));
   const [draft, setDraft] = useState(String(limit.usd));
   const [loss, setLoss] = useState(limit.usd);
   const [selected, setSelected] = useState<Preview>();
   const panel = useRef<HTMLDivElement>(null);
   const preview = selected && fresh(selected.observedAt, Math.max(clock, selected.observedAt)) ? selected : undefined;
-  const entered = /^\d+(?:[.,]\d+)?$/.test(draft.trim()) ? Number(draft.trim().replace(",", ".")) : NaN;
-  const valid = Number.isFinite(entered) && entered > 0;
+  const entered = parseLocaleNumber(draft, locale);
+  const valid = entered !== null && entered > 0;
   const scan = useMemo(() => pool && spec.evaluatedSpotMint && pool.baseMint !== spec.evaluatedSpotMint
     ? null : breakingPoints(spec, evaluated.values, market, loss, preview), [pool, spec, evaluated.values, market, loss, preview]);
   const params = { pool: pool?.address ?? "", mint: pool?.baseMint ?? "", quote: pool?.quoteMint ?? "" };

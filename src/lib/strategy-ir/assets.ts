@@ -1,22 +1,9 @@
 import type { LegFunding, StrategyIR, StrategyLeg } from "./schema";
 
-export const STABLE_ASSET_SYMBOLS = new Set([
-  "USDC",
-  "USDT",
-  "PYUSD",
-  "USDY",
-  "USDS",
-  "USD",
-]);
+import { GOLD_RWA_SYMBOLS, LST_TO_UNDERLYING_MAP, USD_PEGGED_SYMBOLS } from "../solana-assets";
 
-export const GOLD_RWA_SYMBOLS = new Set(["PAXG", "XAUT", "XAUT0"]);
-
-export const LST_TO_UNDERLYING_MAP: Readonly<Record<string, string>> = {
-  JITOSOL: "SOL",
-  MSOL: "SOL",
-  BSOL: "SOL",
-  WSOL: "SOL",
-};
+export { GOLD_RWA_SYMBOLS, LST_TO_UNDERLYING_MAP };
+export const STABLE_ASSET_SYMBOLS = new Set([...USD_PEGGED_SYMBOLS, "USD"]);
 
 export function normalizeAssetSymbol(raw: string): string {
   const trimmed = raw.trim();
@@ -224,7 +211,7 @@ export function extractRequiredAssets(ir: StrategyIR): RequiredAssetsSummary {
 export function defaultLiqThresholdForAsset(asset: string): number {
   const upper = asset.trim().toUpperCase();
   if (isStableAsset(upper)) return 90;
-  if (upper === "SOL" || upper === "JITOSOL" || upper === "MSOL" || upper === "BSOL") return 80;
+  if (upper === "SOL" || LST_TO_UNDERLYING_MAP[upper] === "SOL") return 80;
   return 75;
 }
 

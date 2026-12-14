@@ -140,9 +140,9 @@ function SizeResults({ limit, setLimit, dismiss, ...props }: Controls & { dismis
   const capBps = cap.trim() ? costLimitBps(cap) : null;
   const report = useMarketEvidence(market, current?.rows ?? [], true, allowEstimate && !!capBps);
   useLayoutEffect(() => {
-    const panel = ref.current!;
-    panel.showModal();
-    return () => panel.close();
+    const node = ref.current;
+    if (node && !node.open) node.showModal();
+    return () => node?.close();
   }, []);
   return (
     <dialog ref={ref} aria-labelledby={titleId} data-testid="size-results"

@@ -46,13 +46,7 @@ import {
 } from "@/lib/solana-wallet-client";
 import { runWalletSurgeryAudit } from "@/lib/solana-wallet-surgery";
 import { clampNum as clamp } from "@/lib/strategy-ir/formula-helpers";
-import { isGoldRwaAsset } from "@/lib/strategy-ir/assets";
-
-function isRwaTokenSymbol(sym?: string | null): boolean {
-  if (!sym) return false;
-  const upper = sym.trim().toUpperCase();
-  return isGoldRwaAsset(upper) || ["NVDAX", "AAPLX", "TSLAX", "SPYX", "GOOGLX", "ONDO", "USDY"].includes(upper);
-}
+import { RWA_SYMBOLS, USD_PEGGED_SYMBOLS } from "@/lib/solana-assets";
 import type {
   GatheredEvidence,
   MultiPoolScanCandidate,
@@ -136,11 +130,12 @@ export async function resolvePoolByAddress(
   return poolMetadataCache.get(poolAddress) ?? null;
 }
 
-const GOLD_OR_RWA_QUOTE_RE = /^(?:xaut0?|paxg|nvdax|aaplx|tslax|spyx|googlx)$/i;
-const USD_STABLE_QUOTE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDG", "USDY"]);
+function isRwaTokenSymbol(sym?: string | null): boolean {
+  return RWA_SYMBOLS.has((sym ?? "").trim().toUpperCase());
+}
 
 export function isCrossAssetGoldOrRwaQuotedPool(pool: SolanaPool): boolean {
-  return GOLD_OR_RWA_QUOTE_RE.test((pool.quoteSymbol || "").trim());
+  return isRwaTokenSymbol(pool.quoteSymbol);
 }
 
 /**
@@ -163,7 +158,7 @@ export function isTrustedPoolForBaseSymbol(
   if (!baseMatches || !pool.baseMint || pool.suspiciousFlags?.length) return false;
   const identity = detectTokenImpersonation(base, pool.baseMint);
   if (identity.isFakeCanonical || identity.isHomograph) return false;
-  if (isCrossAssetGoldOrRwaQuotedPool(pool) && !GOLD_OR_RWA_QUOTE_RE.test(target)) {
+  if (isCrossAssetGoldOrRwaQuotedPool(pool) && !isRwaTokenSymbol(target)) {
     return false;
   }
   // Sanity guard preventing inverted gold/BTC price pollution onto SOL ($3,757.37)
@@ -179,7 +174,7 @@ export function selectBestPoolForSymbol(
 ): SolanaPool | null {
   const trusted = pools.filter((p) => isTrustedPoolForBaseSymbol(p, targetBaseSymbol));
   if (!trusted.length || new Set(trusted.map(p => p.baseMint)).size !== 1) return null;
-  const stable = (p: SolanaPool) => Number(USD_STABLE_QUOTE_SYMBOLS.has(p.quoteSymbol.toUpperCase()));
+  const stable = (p: SolanaPool) => Number(USD_PEGGED_SYMBOLS.has(p.quoteSymbol.toUpperCase()));
   return trusted.sort((a, b) => stable(b) - stable(a) || b.reserveUsd - a.reserveUsd ||
     (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1) || a.address.localeCompare(b.address))[0];
 }
@@ -400,7 +395,7 @@ export class AgentToolRunner {
       source = top.source;
       const solBase = (top.stale ? [] : top.pools).filter((p) => isTrustedPoolForBaseSymbol(p, "SOL"));
       const solUsd = solBase.filter((p) =>
-        USD_STABLE_QUOTE_SYMBOLS.has(p.quoteSymbol.toUpperCase())
+        USD_PEGGED_SYMBOLS.has(p.quoteSymbol.toUpperCase())
       );
       const ranked = (solUsd.length > 0 ? solUsd : solBase)
         .slice()
@@ -421,8 +416,8 @@ export class AgentToolRunner {
         (p) => p.baseSymbol.toUpperCase() !== upper && !isCrossAssetGoldOrRwaQuotedPool(p),
       );
       const rankPool = (a: SolanaPool, b: SolanaPool) => {
-        const aUsd = USD_STABLE_QUOTE_SYMBOLS.has(a.quoteSymbol.toUpperCase()) ? 1 : 0;
-        const bUsd = USD_STABLE_QUOTE_SYMBOLS.has(b.quoteSymbol.toUpperCase()) ? 1 : 0;
+        const aUsd = USD_PEGGED_SYMBOLS.has(a.quoteSymbol.toUpperCase()) ? 1 : 0;
+        const bUsd = USD_PEGGED_SYMBOLS.has(b.quoteSymbol.toUpperCase()) ? 1 : 0;
         if (aUsd !== bUsd) return bUsd - aUsd;
         return (
           b.reserveUsd * 0.45 + (b.volume24hUsd ?? 0) * 0.55 - (a.reserveUsd * 0.45 + (a.volume24hUsd ?? 0) * 0.55)
@@ -898,7 +893,7 @@ export class AgentToolRunner {
       cleanTop.find(
         (p) =>
           isTrustedPoolForBaseSymbol(p, "SOL") &&
-          ["USDC", "USDT", "PYUSD"].includes(p.quoteSymbol.toUpperCase()),
+          USD_PEGGED_SYMBOLS.has(p.quoteSymbol.toUpperCase()),
       ) ??
       null;
 
@@ -918,10 +913,9 @@ export class AgentToolRunner {
       cleanTop.find(
         (p) =>
           p.address !== solPool.address &&
-          !["SOL", "WSOL", "USDC", "USDT", "PYUSD"].includes(
-            p.baseSymbol.toUpperCase(),
-          ) &&
-          ["USDC", "SOL", "USDT"].includes(p.quoteSymbol.toUpperCase()),
+          !["SOL", "WSOL"].includes(p.baseSymbol.toUpperCase()) &&
+          !USD_PEGGED_SYMBOLS.has(p.baseSymbol.toUpperCase()) &&
+          (p.quoteSymbol.toUpperCase() === "SOL" || USD_PEGGED_SYMBOLS.has(p.quoteSymbol.toUpperCase())),
       ) ?? null;
 
     const goldPool =

@@ -11,7 +11,7 @@ In a recorded Punch/SOL comparison, **one of three sizes** met a 0.60% cost limi
 ## Try it in 30 seconds
 
 1. Stay in **Demo** and click **See why**, or open [the replay on localhost](http://localhost:3000/?replay=exit) after setup. **Exit replay** in the footer brings it back.
-2. Switch **Cost only** to **+ TVL cap**. Watch the 50 USDC row change. Open **Show the math and sources** to see the exact sell-back amount, pool TVL and Solana slot.
+2. The dialog opens with **+ TVL cap** active and shows **0/3 · 50 USDC fits on cost but exceeds the TVL cap**. Switch to **Cost only** and back to **+ TVL cap** to see how the cap changes the verdict for 50 USDC. Open **Show the math and sources** to see the exact sell-back amount, pool TVL and Solana slot.
 3. Select **Quote refresh** for a separate recording. Change the cost limit from **0.60%** to **0.75%**. The cost verdict changes while the volume alert remains.
 
 ![DaNeon compares three Punch order sizes using Jupiter quotes and CoinGecko TVL. The 50 USDC size passes the cost test but exceeds the sell pool cap.](public/screenshots/20-exit-replay.png)
@@ -84,13 +84,17 @@ Keep secrets out of browser variables and source control. [The environment templ
 
 | Environment | Behavior |
 | --- | --- |
-| `COINGECKO_API_KEY`, `COINGECKO_API_TIER` | Use `auto`, `public`, `demo` or `pro`. Without a key the terminal uses public endpoints. Availability, history, holder data and request limits depend on the tier. |
-| `COINGECKO_WS_DAILY_CREDITS` | Pool candle streaming budget per Node process per UTC day. Defaults to 3,000 credits. Set to `0` to use snapshots only. |
+| `COINGECKO_API_KEY`, `COINGECKO_API_TIER` | `auto` (default) treats **any** key as Pro, including Demo keys. Like `pro`, it uses `/api/v3/onchain` with `x-cg-pro-api-key`. Select `demo` explicitly for a Demo key. `public` or no key uses public endpoints. |
+| `COINGECKO_WS_DAILY_CREDITS` | Pool candle streaming credits per process per UTC day. Blank or unset defaults to `3000`. Use 1–7 digits. A comma, any other non-digit or a longer value disables streaming by setting the budget to `0`. |
 | `JUPITER_API_KEY` | Optional server key for Jupiter. Public requests can be throttled, particularly when resizing orders. |
 | `SOLANA_RPC_URL` | Mainnet RPC for mint checks, portfolios, simulation and transaction status. Public RPC fallbacks have limited capacity. |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_THINKING` | Optional OpenAI-compatible strategy translator. The legacy `DEEPSEEK_API_KEY` is also accepted. Recognized requests run locally. Translation sends the current request, locale, parsed constraints and an optional ticker. A label-shortening request sends just that label and locale. |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_THINKING` | Optional OpenAI-compatible translator. Defaults to `https://api.deepseek.com/v1` and `deepseek-chat`. The legacy `DEEPSEEK_API_KEY` is also accepted. |
 | `LLM_CACHE_HIT_USD_PER_M`, `LLM_INPUT_USD_PER_M`, `LLM_OUTPUT_USD_PER_M` | Optional USD rates per million cached input, uncached input and output tokens. The chat displays an estimate only when usage and all three rates are available. |
-| `TRUST_PROXY_PLATFORM` | Only trust forwarded addresses behind a controlled proxy that overwrites them and prevents direct access to the origin. See the deployment notes below. |
+| `TRUST_PROXY_PLATFORM` | Trust is automatic on `VERCEL=1` or a nonempty `FLY_APP_NAME`, `K_SERVICE`, `RENDER` or `RAILWAY_ENVIRONMENT`. Opt out with `none`, `false` or `off`. On a VPS behind Nginx, Caddy or Traefik, set `proxy` after securing the [origin](#single-node-deployment-only). |
+
+In `demo` mode, wallet reads send `x-cg-demo-api-key` only for batch USD pricing (`/simple/token_price/solana`). Other CoinGecko market and coin detail requests under `/coins/*` can also use this key. Onchain reads stay on unauthenticated public GeckoTerminal. The server does not detect Demo keys automatically.
+
+Recognized strategy requests run locally. [Translation](src/lib/strategy-ir/llm-translator.ts) sends the current request, locale, parsed constraints and an optional ticker. It allows two attempts with an 18-second timeout each and rejects response content longer than 16,000 characters. A base URL containing `deepseek.com` forces `thinking: { type: "disabled" }` regardless of `LLM_THINKING`. Set `LLM_THINKING=disabled` to send that field to another compatible provider. A label-shortening request sends just that label and locale.
 
 ## How CoinGecko API is used
 
@@ -98,27 +102,27 @@ Keep secrets out of browser variables and source control. [The environment templ
 
 | Question | Data | Where to inspect |
 | --- | --- | --- |
-| Which pools are active? | `/pools/megafilter`, `/networks/solana/pools`, `/trending_pools` and `/search/pools` | [Pool discovery](src/app/api/pools/route.ts) and search by symbol, pool or mint |
+| Which pools are active? | `/pools/megafilter`, `/networks/solana/pools`, `/networks/solana/trending_pools` and `/search/pools` | [Pool discovery](src/app/api/pools/route.ts) and search by symbol, pool or mint |
 | What changed in the open candle? | [OnchainOHLCV (G3)](https://docs.coingecko.com/websocket/onchainohlcv) for the selected Solana pool, base token in USD, with [REST history](https://docs.coingecko.com/reference/pool-ohlcv-contract-address) | [Shared feed](src/lib/live-candles/hub.ts) and [candle reconciliation](src/lib/live-candles/series.ts) |
 | Which pools would this order touch? | [Multiple pools](https://docs.coingecko.com/reference/pools-addresses), checked against each Jupiter AMM key and both mints | [Buy and sell routes](src/lib/market-risk/route-exposure.ts) |
 | Did trading slow or did liquidity leave? | Pool volume, transaction counts, [flagged trades](https://docs.coingecko.com/reference/pool-trades-contract-address) and [LP events](https://docs.coingecko.com/reference/pool-liquidity-events-contract-address) | [Evidence API](src/app/api/terminal/market-risk/route.ts) and [alert rules](src/lib/market-risk/evaluate.ts) |
 | Who holds the supply? What did a bad hour cost? | [Mint distribution](https://docs.coingecko.com/reference/token-info-contract-address), holder counts, largest holder and [closed USD candles](https://docs.coingecko.com/reference/pool-ohlcv-contract-address) | [Price stress and holders](src/lib/market-risk/historical-stress.ts) |
 | What happened to LP versus holding? | Pool OHLCV over up to 90 days. A full window spans 91 daily closes. Young pools may have shorter histories or four-hour bars. | [Pool and candle validation](src/lib/genui/pool-replay.ts) and [LP accounting](src/lib/genui/historical-backtest.ts) |
-| What is the wallet exposed to? | Batch token prices and metadata combined with RPC balances, grouped by mint | [Portfolio](src/lib/solana-wallet-rpc.ts) and [wallet audit](src/lib/solana-wallet-surgery.ts) |
+| What is the wallet exposed to? | RPC balances with USD pricing for up to 30 mints including SOL and metadata for up to 12 unknown tokens | [Portfolio](src/lib/solana-wallet-rpc.ts) and [wallet audit](src/lib/solana-wallet-surgery.ts) |
 
-The [evidence panel](src/components/terminal/right-panel/MarketEvidence.tsx) separates the token, selected pool and routed pools. The public path can lack flags, LP events and holder data. Missing observations stay unknown. The full recording used CoinGecko Pro. Market warnings and the comparison limit are advisory. Neither changes the quoted amount or authorizes a swap.
+The [evidence panel](src/components/terminal/right-panel/MarketEvidence.tsx) separates the token, selected pool and routed pools. The public path can lack flags, LP events and holder data. Missing observations stay unknown. The full recording used CoinGecko Pro. The comparison’s cost and TVL limits are advisory. [Live buy checks](#how-solana-is-used) can block signing even when a size meets both limits.
 
 Select **1m** to watch a one-minute candle form. **Live** means a recent pool update arrived. The chart renders up to once a second when CoinGecko sends data. **Idle** means the connection is open and awaiting a new observation. **60s** means the chart checks REST once a minute. A quiet pool can have gaps. The chart replaces cumulative volume on each update and reconciles closed candles against history. The Jupiter price in the header never rewrites a pool candle.
 
-Visible charts share a [server-side subscription](src/app/api/terminal/candles/live/route.ts) for the same pool and interval. Pausing, hiding or closing the last chart releases it. The server limits streaming to four distinct subscriptions per process. Additional pairs use snapshots. Keep reverse-proxy buffering off for the event stream.
+Live candle SSE is Pro-only. When present, the browser’s `Sec-Fetch-Site` header must be `same-origin`. Visible charts share a [subscription](src/app/api/terminal/candles/live/route.ts) per pool and interval. The [hub](src/lib/live-candles/hub.ts) allows four distinct streams (`MAX_STREAMS=4`), 96 viewers in total (`MAX_VIEWERS=96`) and eight viewers per IP (`MAX_PER_IP=8`). Additional viewers use snapshots. Each five-minute lease ends with a jittered reconnect after 250–1499 ms. Pausing, hiding or closing the last chart releases the subscription.
 
-The [credit guard](src/lib/coingecko-budget.ts) checks [account usage](https://docs.coingecko.com/reference/api-usage) before using Pro and rechecks during use every five minutes or after about 250 credits. It reserves 30% of the total monthly allocation plus a buffer of 0.2% (at least 10 credits). With a 500,000-credit plan this stops paid reads around 151,000 remaining. Missing or invalid usage data pauses Pro access. Public data is used where available. Pro-only observations can become unavailable.
+The [credit guard](src/lib/coingecko-budget.ts) checks [account usage](https://docs.coingecko.com/reference/api-usage) before using Pro and rechecks during use every five minutes or after about 250 credits. It reserves 30% of the total monthly allocation plus a buffer of 0.2% (at least 10 credits). With a 500,000-credit plan this stops paid reads around 151,000 remaining. A per-key monthly cap, when present, can further reduce the allowance. A failed usage probe pauses Pro access for 60 seconds before retry, or 15 minutes if the budget is depleted. Public data is used where available. Pro-only observations can become unavailable.
 
-The server counts REST attempts and [WebSocket responses](https://docs.coingecko.com/websocket) conservatively, including control messages. The daily stream counter resets on process restart. Each process reads the account balance on first use. Other applications, delayed usage reports and concurrent replicas can spend credits between checks. Use a single instance or a shared metering gateway for a coordinated deployment.
+The server counts REST attempts and charges its local budget 0.1 credit per upstream [WebSocket frame](https://docs.coingecko.com/websocket), including control messages. Restarting clears the local daily stream counter and triggers a balance check on first use. Other applications and delayed usage reports can reduce the actual balance between checks.
 
-If a refresh fails, the server can return a labeled snapshot of pool data or candles for up to five minutes from observation. The trade tape has a two-minute limit. Shared market reads honor a provider’s `Retry-After` for the affected URL. [Outage tests](src/lib/__tests__/market-resilience.test.ts) cover throttling, recovery and expiry. These snapshots cannot substitute for a Jupiter quote.
+If a refresh fails, the server can return a labeled snapshot of pool data or candles for up to five minutes from observation. The trade tape has a two-minute limit. Only reads through [`fetchJsonWithFallback` in `coingecko.ts`](src/lib/coingecko.ts) share a per-URL cooldown from an HTTP 429 `Retry-After` header. Direct terminal fetches have no such shared cooldown. [Outage tests](src/lib/__tests__/market-resilience.test.ts) cover throttling, recovery and expiry. These snapshots cannot substitute for a Jupiter quote.
 
-An unavailable pool fee or volume leaves Quant’s fee estimate and fee-dependent projection unavailable. An explicit zero APR is a scenario input. A published zero tier represents an observation. Strategy assumptions such as no fee income, constant USDC parity or a gold shock factor are separate from quoted results. The public data path can return throttling errors. Cached market snapshots may lag. An unavailable exit quote carries no measured exit impact. Missing history produces an unavailable replay. The scenario model can still run when a trustworthy spot price exists.
+An unavailable pool fee or volume leaves Quant’s fee estimate and fee-dependent projection unavailable. An explicit zero APR is a scenario input. A published zero tier represents an observation. Strategy assumptions such as no fee income, constant USDC parity or a gold shock factor are separate from quoted results. The public data path can return throttling errors. Cached market snapshots may lag. An unavailable exit quote leaves exit impact unknown and blocks a live buy. Missing history produces an unavailable replay. The scenario model can still run when a trustworthy spot price exists.
 
 ### From a quote to a decision
 
@@ -133,14 +137,21 @@ An unavailable pool fee or volume leaves Quant’s fee estimate and fee-dependen
 | --- | --- |
 | Demo swap | Virtual balances in local storage. The order uses a full-size Jupiter quote and [Solana simulation](https://solana.com/docs/rpc/http/simulatetransaction). A verified public dry-run signer balance limitation can qualify for paper settlement. It does not establish that a wallet can fill the order. |
 | Connected wallet | Read balances, inspect positions and check mint authorities, Token-2022 extensions and concentration. A watched address has no signing authority. |
-| Live execution | Only **Terminal → single Jupiter ExactIn swap** can request a signature. Supported Jupiter v6 route formats are deliberately limited. The wallet signs and submits. No live-money execution is certified by this repository's tests. |
+| Live execution | Only **Terminal → single Jupiter ExactIn swap** can request a signature. Supported Jupiter v6 route formats are deliberately limited. The ticket and server both gate signing. The wallet signs and submits. No live-money execution is certified by this repository's tests. |
 | Strategy graph | Scenario planning, paper steps and protocol dry runs for supported operations. Pipeline signing, portfolio rebalance and quick-sell signing, relay and live Jito tips are disabled. Conditional TP/SL scenarios have no automated watcher. |
 
-[The swap route](src/app/api/jupiter-swap/route.ts) refreshes the quote, requests static account keys and simulates the original [blockhash](https://solana.com/docs/rpc/http/simulatetransaction). The [verifier](src/lib/verify-swap-transaction.ts) checks the unsigned message on both server and client. It accepts a limited subset of Jupiter v6 `route` and `shared_accounts_route` instructions. The server checks the Mainnet genesis hash, requires at least 15 blocks before the reported expiry and blocks a swap that would close an existing wrapped SOL account. Complex routes can be unavailable. Simulation cannot guarantee the state, price or fee when the wallet submits.
+**Live buy gates**
+
+- The [ticket](src/components/terminal/TerminalRightStats.tsx) requires a matching entry quote and a verified exit quote. A `danger` verdict or price impact of 10% or more on either leg blocks signing. Buying a token other than SOL or USDC also requires successful on-chain RPC checks.
+- [The swap route](src/app/api/jupiter-swap/route.ts) rejects `riskOverrideConfirmed: true`, `jitoMev: true` and missing, invalid or ≥10% price impact. For outputs other than SOL and USDC, it also rejects missing RPC verification or an unresolved token symbol. It refreshes the quote and aborts on excessive downward drift from the reviewed output, a changed intent or an output below the displayed minimum.
+
+The server forces `asLegacyTransaction=true` for the Jupiter quote and swap, requires static account keys (zero address lookup tables) and simulates the original [blockhash](https://solana.com/docs/rpc/http/simulatetransaction). The [verifier](src/lib/verify-swap-transaction.ts) checks the unsigned message on both server and client. It accepts a limited subset of Jupiter v6 `route` and `shared_accounts_route` instructions. The server checks the Mainnet genesis hash, requires at least 15 blocks before the reported expiry and blocks a swap that would close an existing wrapped SOL account. Complex routes can be unavailable. Simulation cannot guarantee the state, price or fee when the wallet submits.
 
 [Confirmation](src/lib/swap-confirmation.ts) records the signature and a SHA-256 digest of the reviewed message in this browser. A matching pending order blocks another submission. After reconnecting, status reads resume without resubmitting. A [confirmed signature](https://solana.com/docs/rpc/http/getsignaturestatuses) can arrive before a [transaction receipt](https://solana.com/docs/rpc/http/gettransaction). The active wallet retries missing receipts and finality for up to five minutes after confirmation. Check wallet history before retrying if the blockhash expires, the wallet disconnects or no signature returns.
 
-[Receipts](src/lib/swap-receipt.ts) compare the message digest, payer, signature, slot and token deltas. Native SOL also requires matching temporary WSOL transfers and a balance change adjusted for network fees and account rent. Unproven amounts stay labeled **Quote**. Review any mismatch on Solscan. The [wallet snapshot](src/lib/solana-wallet-rpc.ts) requires SOL, SPL and Token-2022 reads from a single node at or after the requested slot. Missing token prices are excluded from the priced subtotal, including missing stablecoin prices.
+[Receipts](src/lib/swap-receipt.ts) compare the message digest, payer, signature, slot and token deltas. Native SOL also requires matching temporary WSOL transfers and a balance change adjusted for network fees and account rent. Unproven amounts stay labeled **Quote**. Review any mismatch on Solscan.
+
+The [wallet snapshot](src/lib/solana-wallet-rpc.ts) requires SOL, SPL and Token-2022 reads from a single node at or after the requested slot. It returns at most 100 holdings. Pricing covers up to 30 mints including SOL, and metadata lookup covers up to 12 unknown tokens. Missing prices are excluded from the priced subtotal, including missing stablecoin prices. Kamino and CLMM scans run in parallel with a 3.5-second timeout each. The CLMM scan covers up to 24 candidate NFTs. A timeout or excess candidates leave coverage incomplete.
 
 ## Would holding the tokens have been better?
 
@@ -150,7 +161,7 @@ Select **Assistant → LP backtest** on the same Punch/SOL pool. In a separate 9
 
 CoinGecko Pro supplied 91 daily candles opening September 12 through December 11, 2026 UTC. The CLMM model assumes $0 fees earned and excludes trading, network, slippage and rebalancing costs. The modeled LP trailed by **$16,203.24**. The calculation uses unrounded end values, so subtracting displayed amounts differs by one cent.
 
-Ask for one period of **1 to 90 whole days**. Seven days need eight daily closes. On a young pool the replay can use 43 four-hour closes for the same seven days. The first close sets the starting inventory and the band. A shorter history leaves the requested return unavailable. Without a stated period, check the measured span shown on the chart. **What-if scenario** uses a separate spot snapshot.
+Ask for one period of **1 to 90 whole days**. Seven days need eight daily closes. On a young pool the replay can use 43 four-hour closes for the same seven days. This fallback covers at most 15 days (90 × 4 hours). Longer requests require daily history. The first close sets the starting inventory and the band. A shorter history leaves the requested return unavailable. Without a stated period, check the measured span shown on the chart. **What-if scenario** uses a separate spot snapshot.
 
 Expand **Price source & assumptions** to check the pool, mints and UTC dates. For Punch/SOL, the replay divides USD per Punch by SOL per Punch at each close. It compares that result with a third series, direct USD per SOL, from the same pool and provider. This adds one OHLCV read to a successful uncached replay. A relative difference above one part per million, missing observations or inconsistent sources block the historical result. This check can miss an error shared by both USD series. Rerun older saved replays that lack the required evidence. [Review the replay tests](src/lib/__tests__/lp-replay.test.ts).
 
@@ -172,7 +183,7 @@ The [stress scan](src/lib/strategy-ir/breaking-points.ts) starts at 0%, checks b
 
 [RPC holder coverage](src/lib/market-risk/mint-rpc.ts) is independent of mint verification. The default public providers skip [getTokenLargestAccounts](https://solana.com/developers/docs/rpc/http/gettokenlargestaccounts). Set `SOLANA_RPC_URL` to a provider that supports indexed reads for SPL account concentration. Token accounts can include protocol vaults. The Security panel labels the source of the displayed Top 10. The Top Holders tab can use [CoinGecko Pro](https://docs.coingecko.com/reference/top-token-holders-token-address) and labels RPC rows separately. A missing list stays unknown.
 
-[BisonFi WSOL/USDC](src/lib/market-risk/bison-reserves.ts) can be absent from CoinGecko pool data. Opening **Exit intelligence** on a matching route can request a reserve estimate using the exact market and both token vaults in one RPC snapshot. DaNeon checks the program, market layout, vault owners and mints. The estimate uses [CoinGecko Pro USD prices by mint](https://docs.coingecko.com/reference/simple-token-price) for both balances, including USDC. One price request is shared for 30 seconds per process, subject to the existing credit reserve. The comparison excludes estimates by default. To include one, enter a TVL cap and enable **Use BisonFi estimate**. The setting lasts until the comparison closes. Missing, stale or mismatched evidence cannot satisfy the cap. Inventory does not establish executable depth, volume or trade quality.
+The [BisonFi WSOL/USDC estimate](src/lib/market-risk/bison-reserves.ts) covers only `8FnX3xo2yYw3EUE6w3nQA4GfXGS9wpK6oj3veJpbFzLo`. It relies on unpublished vault and mint offsets `120..248` (end exclusive). A layout change can invalidate the estimate. Opening **Exit intelligence** on a matching route can request a reserve estimate using the exact market and both token vaults in one RPC snapshot. DaNeon checks the program, market layout, vault owners and mints. The estimate uses [CoinGecko Pro USD prices by mint](https://docs.coingecko.com/reference/simple-token-price) for both balances, including USDC. The process shares results for up to 30 seconds and caches an unavailable estimate for 30 seconds before retrying. The credit reserve still applies. The comparison excludes estimates by default. To include one, enter a TVL cap and enable **Use BisonFi estimate**. The setting lasts until the comparison closes. Missing, stale or mismatched evidence cannot satisfy the cap. Inventory does not establish executable depth, volume or trade quality.
 
 For supported SOL or jitoSOL collateral against USDC, the [Kamino comparison](src/lib/market-risk/kamino-reference.ts) reads Main Market max LTV and borrow APY. Solana RPC independently checks the reserve owners, market, mints and liquidation threshold. If the threshold differs, a second calculation changes just that threshold and holds modeled APR fixed. Jito backing uses pool lamports divided by token supply before fees. Neither figure is a wallet-specific oracle or execution quote. Opening the panel requests market evidence on demand. Changing the loss limit uses local calculations.
 
@@ -206,7 +217,7 @@ The [Quant endpoint](src/app/api/quant/route.ts) matches the Solana pool address
 
 The Assistant and Quant both interpolate the fifth percentile of sorted arithmetic returns at rank `0.05 × (n − 1)`, with ranks starting at zero. The API field `var95Pct` is a **signed return** per bar. A positive number means the observed fifth percentile was positive. Quant uses daily returns. The Assistant identifies daily or 4-hour bars and shows the worst observed bar separately. Short samples can miss severe losses.
 
-A [wallet valuation](src/lib/wallet-ledger.ts) counts available balances, locked assets and debts once, keyed by mint and position. A partial valuation cannot support whole-wallet risk claims. Historical wallet and Assistant checks in `docs/` describe their dated runs. To test this copy offline after installing dependencies, run
+A [wallet valuation](src/lib/wallet-ledger.ts) counts available balances, locked assets and debts once, keyed by mint and position. Recognized CLMM receipt NFTs count through their positions only. A partial valuation cannot support whole-wallet risk claims. Wallet audits are read-only when coverage is partial or **any active Kamino or CLMM position** exists, even if fully valued. Historical wallet and Assistant checks in `docs/` describe their dated runs. To test this copy offline after installing dependencies, run
 
 ```sh
 pnpm exec vitest run financial-integrity observation-integrity quant-history-integrity demo-settlement wallet-snapshot wallet-execution
@@ -216,7 +227,7 @@ pnpm exec vitest run financial-integrity observation-integrity quant-history-int
 
 ```sh
 pnpm test
-pnpm exec tsc --noEmit --incremental false
+pnpm run typecheck
 pnpm lint
 pnpm build
 ```
@@ -239,10 +250,46 @@ With the local app running, the optional [unsigned check](scripts/check-unsigned
 node scripts/check-unsigned-swap.mjs 3000
 ```
 
+## Single-Node Deployment Only
+
+Run one standalone Next.js process (`node server.js` in the container). Active assistant sessions, Undo revisions, rate limits and stream subscriptions live in memory. A restart clears them. A browser tab can retain a session ID, but the server can no longer recover that session or its Undo history. Replicas and multiple Node workers are unsupported.
+
+For a VPS behind Nginx, Caddy or Traefik, bind the origin to loopback, overwrite client-supplied forwarding headers at the proxy and set `TRUST_PROXY_PLATFORM=proxy` in the container environment. Keep direct access to the origin blocked. Without a trusted client IP, clients share a [rate-limit bucket](src/lib/rate-limit.ts).
+
 ```sh
 docker build -t daneon .
 docker run --rm --env-file .env.local -p 127.0.0.1:3000:3000 daneon
 curl -fsS http://127.0.0.1:3000/api/health
 ```
 
-The container uses a standalone Next.js build and a non-root user. Health only checks the application process. Test market data, simulation and wallet behavior separately. [Rate limits](src/lib/rate-limit.ts) are in memory per process. When no trusted client address is available, clients share one bucket. Use gateway limits for multi-instance deployments and verify the proxy chain before enabling header trust.
+The container runs as a non-root user. Health checks cover the application process only. Test market data, simulation and wallet behavior separately.
+
+Terminate TLS and set HSTS at the reverse proxy. Redirect HTTP to HTTPS separately. Place this snippet inside the Nginx HTTPS `server` block with your certificate and key configured. It assumes clients connect directly to Nginx. The proxy replaces any upstream HSTS header and forwards SSE events without [response buffering](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffering).
+
+```nginx
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header Connection "";
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_hide_header Strict-Transport-Security;
+add_header Strict-Transport-Security "max-age=31536000" always;
+
+location = /api/terminal/candles/live {
+    proxy_buffering off;
+    proxy_read_timeout 360s;
+    proxy_pass http://127.0.0.1:3000;
+}
+
+location = /api/whiteboard-plan {
+    proxy_read_timeout 65s;
+    proxy_pass http://127.0.0.1:3000;
+}
+
+location / {
+    proxy_pass http://127.0.0.1:3000;
+}
+```
+
+The snippet passed `nginx -t` on Nginx 1.31.11 and a loopback HTTPS check with a mock upstream for health, planner POST and unbuffered SSE. Run `nginx -t` against your complete configuration before reloading it. Check that the first SSE event arrives while the connection is still open and that the origin receives the actual client IP even if a request supplies its own `X-Forwarded-For`.

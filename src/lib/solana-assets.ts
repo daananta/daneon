@@ -3,50 +3,123 @@ export const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuE
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 
+// The primary mint is explicit. Recognizing a second bridge never changes
+// which mint a symbol-only request resolves to, or that mint's precision.
+const primary = {
+  USDC: [USDC_MINT, 6],
+  USDT: ["Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", 6],
+  USDS: ["USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", 6],
+  USDG: ["2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH", 6],
+  EURC: ["HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr", 6],
+  FDUSD: ["9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u", 6],
+  USDY: ["A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6", 6],
+  SOL: [SOL_MINT, 9],
+  JITOSOL: ["J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", 9],
+  MSOL: ["mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", 9],
+  BSOL: ["bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1", 9],
+  INF: ["5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm", 9],
+  JUPSOL: ["jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v", 9],
+  DSOL: ["Dso1bDeDjCQxTrWHqUUi63oBvV7Mdm6WaobLbQ7gnPQ", 9],
+  CBBTC: ["cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", 8],
+  WBTC: ["3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", 8],
+  WETH: ["7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs", 8],
+  JUP: ["JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", 6],
+  RAY: ["4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R", 6],
+  ORCA: ["orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE", 6],
+  JTO: ["jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL", 9],
+  PYTH: ["HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3", 6],
+  KMNO: ["KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS", 6],
+  DRIFT: ["DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7", 6],
+  RENDER: ["rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof", 8],
+  PYUSD: ["2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", 6],
+  WIF: ["EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", 6],
+  BONK: ["DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", 5],
+  POPCAT: ["7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", 9],
+  MEW: ["MEW1gQWJ3nEXg2qgERiKu7FAFj79PHvQVREQUzScPP5", 5],
+  NVDAX: ["Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", 8],
+  TSLAX: ["XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", 8],
+  AAPLX: ["XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", 8],
+  MSFTX: ["XspzcW1PRtgf6Wj92HCiZdjzKCyFekVD8P5Ueh3dRMX", 8],
+  GOOGLX: ["XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN", 8],
+  SPYX: ["XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", 8],
+  QQQX: ["Xs8S1uUs1zvS2p7iwtsG3b6fkhpvmwz4GYU3gWAmWHZ", 8],
+  MSTRX: ["XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ", 8],
+  PAXG: ["5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", 6],
+  JLP: ["27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4", 6],
+  ZEC: ["A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS", 8],
+  TRUMP: ["6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN", 6],
+  PENGU: ["2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv", 6],
+} as const;
+
+const PAXG_WORMHOLE = "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe";
+const WBTC_SOLLET = "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E";
+const bySymbol = { ...primary, WSOL: primary.SOL, ETH: primary.WETH };
+export const KNOWN_SYMBOL_MINTS: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(bySymbol).map(([symbol, [mint]]) => [symbol, mint]),
+);
 export const KNOWN_MINT_DECIMALS: Readonly<Record<string, number>> = {
-  [USDC_MINT]: 6,
-  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6, // USDT
-  USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA: 6, // USDS
-  "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH": 6, // USDG
-  HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr: 6, // EURC
-  "9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u": 6, // FDUSD
-  A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6: 6, // USDY (Ondo)
-  [SOL_MINT]: 9,
-  J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: 9, // JitoSOL
-  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 9, // mSOL
-  bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: 9, // bSOL
-  "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm": 9, // INF (Sanctum Infinity)
-  jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v: 9, // jupSOL (Jupiter Staked SOL)
-  Dso1bDeDjCQxTrWHqUUi63oBvV7Mdm6WaobLbQ7gnPQ: 9, // dSOL (Drift Staked SOL)
-  cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij: 8, // cbBTC
-  "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh": 8, // WBTC (Wormhole)
-  "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs": 8, // WETH
-  JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 6, // JUP
-  "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": 6, // RAY
-  orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE: 6, // ORCA
-  jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL: 9, // JTO
-  HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: 6, // PYTH
-  KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS: 6, // KMNO
-  DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7: 6, // DRIFT
-  rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof: 8, // RENDER
-  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": 6, // PYUSD
-  EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: 6, // WIF
-  DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: 5, // BONK
-  "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr": 9, // POPCAT
-  MEW1gQWJ3nEXg2qgERiKu7FAFj79PHvQVREQUzScPP5: 5, // MEW
-  Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh: 8, // NVDAx
-  XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB: 8, // TSLAx
-  XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp: 8, // AAPLx
-  XspzcW1PRtgf6Wj92HCiZdjzKCyFekVD8P5Ueh3dRMX: 8, // MSFTx
-  XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN: 8, // GOOGLx
-  XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W: 8, // SPYx
-  Xs8S1uUs1zvS2p7iwtsG3b6fkhpvmwz4GYU3gWAmWHZ: 8, // QQQx
-  XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ: 8, // MSTRx
-  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW": 6, // PAXG (Token-2022, 6 decimals on-chain)
-  C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe: 8, // PAXG Wormhole
-  "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": 6, // JLP
-  A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS: 8, // ZEC (OmniBridge wrapped Zcash)
+  ...Object.fromEntries(Object.values(primary)),
+  [PAXG_WORMHOLE]: 8,
+  [WBTC_SOLLET]: 6,
 };
+export const CANONICAL_SOLANA_MINTS: Readonly<Record<string, ReadonlySet<string>>> = {
+  ...Object.fromEntries(Object.entries(KNOWN_SYMBOL_MINTS).map(([symbol, mint]) => [symbol, new Set([mint])])),
+  PAXG: new Set([primary.PAXG[0], PAXG_WORMHOLE]),
+  WBTC: new Set([primary.WBTC[0], WBTC_SOLLET]),
+};
+
+export const USDT_MINT = primary.USDT[0];
+export const PYUSD_MINT = primary.PYUSD[0];
+export const MSOL_MINT = primary.MSOL[0];
+export const EURC_MINT = primary.EURC[0];
+export const USDY_MINT = primary.USDY[0];
+export const PAXG_SOLANA_MINT = primary.PAXG[0];
+export const JITOSOL_SOLANA_MINT = primary.JITOSOL[0];
+export const NVDAX_SOLANA_MINT = primary.NVDAX[0];
+
+function mintsFor(symbols: Iterable<keyof typeof bySymbol>): ReadonlySet<string> {
+  return new Set(Array.from(symbols, symbol => bySymbol[symbol][0]));
+}
+
+// Dollar parity is a pricing assumption, distinct from portfolio grouping.
+const dollarPegs = ["USDC", "USDT", "PYUSD", "USDS", "USDG", "FDUSD"] as const;
+export const USD_PEGGED_SYMBOLS: ReadonlySet<string> = new Set(dollarPegs);
+export const USD_PEGGED_MINTS = mintsFor(dollarPegs);
+export const NON_USD_FIAT_MINTS: ReadonlySet<string> = new Set([EURC_MINT]);
+export const STABLE_PORTFOLIO_MINTS: ReadonlySet<string> = new Set([...USD_PEGGED_MINTS, ...NON_USD_FIAT_MINTS]);
+export const STABLE_PORTFOLIO_SYMBOLS: ReadonlySet<string> = new Set([...USD_PEGGED_SYMBOLS, "EURC"]);
+
+export const GOLD_RWA_MINTS = CANONICAL_SOLANA_MINTS.PAXG;
+export const GOLD_RWA_SYMBOLS: ReadonlySet<string> = new Set(["PAXG", "XAUT", "XAUT0"]);
+const equities = ["NVDAX", "TSLAX", "AAPLX", "MSFTX", "GOOGLX", "SPYX", "QQQX", "MSTRX"] as const;
+export const EQUITY_RWA_MINTS = mintsFor(equities);
+export const RWA_MINTS: ReadonlySet<string> = new Set([...GOLD_RWA_MINTS, ...EQUITY_RWA_MINTS, USDY_MINT]);
+export const RWA_SYMBOLS: ReadonlySet<string> = new Set([
+  ...GOLD_RWA_SYMBOLS, ...equities, "USDY", "AMZNX", "METAX", "CRCLX", "COINX", "OUSG", "ONDO", "GLDX",
+]);
+export const KNOWN_TOKEN_2022_MINTS: ReadonlySet<string> = new Set([
+  PAXG_SOLANA_MINT, ...EQUITY_RWA_MINTS, PYUSD_MINT,
+]);
+
+const lstSymbols = ["JITOSOL", "MSOL", "BSOL", "INF", "JUPSOL", "DSOL"] as const;
+export const NATIVE_SOLANA_LST_MINTS = mintsFor(lstSymbols);
+export const LST_TO_UNDERLYING_MAP: Readonly<Record<string, string>> = Object.fromEntries(
+  [...lstSymbols, "WSOL"].map(symbol => [symbol, "SOL"]),
+);
+
+// Authority exceptions have a narrower purpose than portfolio or pricing buckets.
+export const REGULATED_RWA_MINTS: ReadonlySet<string> = new Set([...RWA_MINTS, PYUSD_MINT]);
+export const REGULATED_STABLE_AND_RWA_MINTS: ReadonlySet<string> = new Set([
+  ...USD_PEGGED_MINTS, ...NON_USD_FIAT_MINTS, ...REGULATED_RWA_MINTS,
+]);
+export const TRUSTED_BRIDGED_AND_LST_MINTS: ReadonlySet<string> = new Set([
+  ...mintsFor(["ZEC", "CBBTC", "WETH", "JLP"]), ...CANONICAL_SOLANA_MINTS.WBTC, ...NATIVE_SOLANA_LST_MINTS,
+]);
+export const MAJOR_ECOSYSTEM_MINTS = mintsFor(["SOL", "JUP", "RAY", "ORCA", "JTO", "PYTH", "BONK", "WIF"]);
+export const REGULATED_CUSTODY_FREEZE_MINTS: ReadonlySet<string> = new Set([
+  ...REGULATED_STABLE_AND_RWA_MINTS, KNOWN_SYMBOL_MINTS.CBBTC, ...CANONICAL_SOLANA_MINTS.WBTC,
+  JITOSOL_SOLANA_MINT, MSOL_MINT, KNOWN_SYMBOL_MINTS.BSOL,
+]);
 
 const HOMOGLYPH_MAP: Readonly<Record<string, string>> = {
   // Armenian
@@ -210,111 +283,6 @@ export function normalizeConfusableSymbol(raw: string): string {
   }
   return mapped.toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
-
-export const CANONICAL_SOLANA_MINTS: Readonly<Record<string, ReadonlySet<string>>> = {
-  SOL: new Set([SOL_MINT]),
-  WSOL: new Set([SOL_MINT]),
-  USDC: new Set([USDC_MINT]),
-  USDT: new Set(["Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]),
-  USDS: new Set(["USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA"]),
-  CBBTC: new Set(["cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"]),
-  WBTC: new Set([
-    "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
-    "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E",
-  ]),
-  WETH: new Set(["7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs"]),
-  ZEC: new Set(["A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS"]),
-  JUP: new Set(["JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"]),
-  PYUSD: new Set(["2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo"]),
-  PAXG: new Set([
-    "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe",
-    "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW",
-  ]),
-  NVDAX: new Set(["Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"]),
-  TSLAX: new Set(["XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB"]),
-  AAPLX: new Set(["XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp"]),
-  MSFTX: new Set(["XspzcW1PRtgf6Wj92HCiZdjzKCyFekVD8P5Ueh3dRMX"]),
-  SPYX: new Set(["XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W"]),
-  QQQX: new Set(["Xs8S1uUs1zvS2p7iwtsG3b6fkhpvmwz4GYU3gWAmWHZ"]),
-  BONK: new Set(["DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"]),
-  WIF: new Set(["EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"]),
-  RAY: new Set(["4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R"]),
-  ORCA: new Set(["orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE"]),
-  JTO: new Set(["jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL"]),
-  PYTH: new Set(["HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3"]),
-  JITOSOL: new Set(["J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn"]),
-  MSOL: new Set(["mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So"]),
-  BSOL: new Set(["bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1"]),
-  INF: new Set(["5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm"]),
-  JUPSOL: new Set(["jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v"]),
-  DSOL: new Set(["Dso1bDeDjCQxTrWHqUUi63oBvV7Mdm6WaobLbQ7gnPQ"]),
-  JLP: new Set(["27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4"]),
-};
-
-export const REGULATED_RWA_MINTS: ReadonlySet<string> = new Set([
-  "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", // NVDAx
-  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
-  "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG (Wormhole)
-  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
-  "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6", // USDY (Ondo Treasury RWA)
-  "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", // TSLAx
-  "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", // AAPLx
-  "XspzcW1PRtgf6Wj92HCiZdjzKCyFekVD8P5Ueh3dRMX", // MSFTx
-  "XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN", // GOOGLx
-  "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", // SPYx
-  "Xs8S1uUs1zvS2p7iwtsG3b6fkhpvmwz4GYU3gWAmWHZ", // QQQx
-  "XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ", // MSTRx
-]);
-
-export const REGULATED_STABLE_AND_RWA_MINTS: ReadonlySet<string> = new Set([
-  USDC_MINT,
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
-  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", // USDS
-  "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH", // USDG (Paxos)
-  "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr", // EURC (Circle)
-  "9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u", // FDUSD (First Digital)
-  ...REGULATED_RWA_MINTS,
-]);
-
-export const NATIVE_SOLANA_LST_MINTS: ReadonlySet<string> = new Set([
-  "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", // jitoSOL
-  "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", // mSOL
-  "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1", // bSOL
-  "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm", // INF (Sanctum Infinity)
-  "jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v", // jupSOL (Jupiter Staked SOL)
-  "Dso1bDeDjCQxTrWHqUUi63oBvV7Mdm6WaobLbQ7gnPQ", // dSOL (Drift Staked SOL)
-]);
-
-export const TRUSTED_BRIDGED_AND_LST_MINTS: ReadonlySet<string> = new Set([
-  "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS", // ZEC (OmniBridge)
-  "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", // cbBTC
-  "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", // WBTC (Wormhole)
-  "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E", // WBTC (Sollet)
-  "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs", // WETH (Wormhole)
-  ...NATIVE_SOLANA_LST_MINTS,
-  "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4", // JLP
-]);
-
-export const MAJOR_ECOSYSTEM_MINTS: ReadonlySet<string> = new Set([
-  SOL_MINT,
-  "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", // JUP
-  "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R", // RAY
-  "orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE", // ORCA
-  "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL", // JTO
-  "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3", // PYTH
-  "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", // BONK
-  "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", // WIF
-]);
-
-export const REGULATED_CUSTODY_FREEZE_MINTS: ReadonlySet<string> = new Set([
-  ...REGULATED_STABLE_AND_RWA_MINTS,
-  "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", // cbBTC (Coinbase regulated institutional custody)
-  "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", // WBTC (BitGo / Wormhole institutional custody)
-  "9n4nbM75f5Ui33ZbPYXn59EwSgE8CGsHtAeTH5YFeJ9E", // WBTC (Sollet)
-  "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", // jitoSOL
-  "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", // mSOL
-  "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1", // bSOL
-]);
 
 export interface TokenImpersonationResult {
   isHomograph: boolean;

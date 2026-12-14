@@ -19,17 +19,13 @@ import {
   simulationEvidenceError,
   summarizeSimulationError,
 } from "@/lib/jupiter-simulate";
-import {
-  JITOSOL_MINT,
-  PROTOCOL_PROGRAM_IDS,
-} from "@/lib/protocol-simulate";
+import { PROTOCOL_PROGRAM_IDS } from "@/lib/protocol-simulate";
 import { setBoundedMap } from "@/lib/rate-limit";
+import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
 import {
-  fetchSolanaMintOnChainIntel,
-  KNOWN_MINT_DECIMALS,
-  SOL_MINT,
-  USDC_MINT,
-} from "@/lib/solana-onchain";
+  JITOSOL_SOLANA_MINT as JITOSOL_MINT, KNOWN_MINT_DECIMALS, MSOL_MINT, PYUSD_MINT,
+  SOL_MINT, USDC_MINT, USDT_MINT, USD_PEGGED_MINTS,
+} from "@/lib/solana-assets";
 import type { ProtocolSimulationEvidence, TxBuildableProtocol } from "./types";
 
 import { checkSigningWindow, type SigningWindow } from "@/lib/swap-rpc";
@@ -40,22 +36,13 @@ const POOL_DISCOVERY_TIMEOUT_MS = 5_000;
 const POOL_CACHE_TTL_MS = 5 * 60_000;
 const SPOT_PRICE_CACHE_TTL_MS = 20_000;
 
-export const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
-export const MSOL_MINT = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So";
-export const PYUSD_MINT = "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo";
+export { USDT_MINT, MSOL_MINT, PYUSD_MINT, USD_PEGGED_MINTS };
 export const JITO_STAKE_POOL_ADDRESS =
   "Jito4APyf642JPZPx3hGc6WWJ8zPKtRbRs4P815Awbb";
 export const KAMINO_MAIN_MARKET_ADDRESS =
   "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
 export const KAMINO_MAIN_MARKET_ALT_ADDRESS =
   "284iwGtA9X9aLy3KsyV8uT2pXLARhYbiSi5SiM2g47M2";
-
-export const USD_PEGGED_MINTS = new Set<string>([
-  USDC_MINT,
-  USDT_MINT,
-  PYUSD_MINT,
-  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",
-]);
 
 /**
  * Curated canonical high-liquidity Mainnet CLMM/DLMM pools verified on Solana Mainnet.
@@ -465,11 +452,9 @@ export async function simulateVersionedTxBase64(params: {
 export async function resolveMintDecimalsOnChain(
   mint: string
 ): Promise<number> {
-  if (mint === SOL_MINT || mint === JITOSOL_MINT || mint === MSOL_MINT) {
-    return 9;
-  }
-  if (mint === USDC_MINT || mint === USDT_MINT || mint === PYUSD_MINT) {
-    return 6;
+  if (mint === SOL_MINT || mint === JITOSOL_MINT || mint === MSOL_MINT ||
+      mint === USDC_MINT || mint === USDT_MINT || mint === PYUSD_MINT) {
+    return KNOWN_MINT_DECIMALS[mint];
   }
   const cached = decimalsCache.get(mint);
   if (typeof cached === "number") return cached;

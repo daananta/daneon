@@ -1,20 +1,22 @@
 import { fetchWithJupiterKey } from "@/lib/jupiter-gateway";
 import { NextRequest, NextResponse } from "next/server";
-import { getCoinGeckoApiConfig } from "@/lib/coingecko";
+import { includedById, solanaPoolIdentity } from "@/lib/market-risk/pool-identity";
+import { measurement } from "@/lib/market-risk/pool-metrics";
+import { classifyPoolHygiene, getCoinGeckoApiConfig } from "@/lib/coingecko";
 import { resolveSolanaRpcCandidates } from "@/lib/jupiter-simulate";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
 import { mintAccount } from "@/lib/market-risk/mint-rpc";
 import {
   KNOWN_MINT_DECIMALS,
-  SOL_MINT,
+  KNOWN_SYMBOL_MINTS,
+  USDT_MINT,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   USDC_MINT,
 } from "@/lib/solana-assets";
 
-const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
-
+const MAX_INFLIGHT = 64;
 const JUPITER_QUOTE_URL = "https://api.jup.ag/swap/v1/quote";
 const TICK_CACHE_TTL_MS = 900;
 const TICK_CACHE_CONTROL = "public, s-maxage=1, stale-while-revalidate=2";
@@ -34,40 +36,8 @@ export interface TerminalTickPayload {
   routeLabel?: string;
 }
 
-const KNOWN_SYMBOL_TO_MINT: Record<string, string> = {
-  SOL: SOL_MINT,
-  WSOL: SOL_MINT,
-  USDC: USDC_MINT,
-  USDT: USDT_MINT,
-  CBBTC: "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
-  WETH: "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
-  JUP: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
-  BONK: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
-  WIF: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
-  NVDAX: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
-  PAXG: "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe",
-  PYUSD: "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
-  JLP: "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
-  MSOL: "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
-  JITOSOL: "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
-  RAY: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
-  RENDER: "rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof",
-  PYTH: "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
-  ORCA: "orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE",
-  JTO: "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
-};
-
-// Preserve the tick allowlist. Symbol lookup defaults to Wormhole PAXG,
-// but direct mint lookup also supports the 6-decimal Token-2022 asset.
+// Only RPC-verified unknown mints enter this bounded cache.
 const mintDecimalsCache = new Map<string, number>();
-for (const mint of [
-  ...Object.values(KNOWN_SYMBOL_TO_MINT),
-  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW",
-]) {
-  const decimals = KNOWN_MINT_DECIMALS[mint];
-  if (decimals !== undefined) mintDecimalsCache.set(mint, decimals);
-}
-
 const poolToMintCache = new Map<string, string>();
 const mintToPoolCache = new Map<string, string>();
 const tickCache = new Map<
@@ -100,7 +70,7 @@ async function fetchJsonTimed(
 }
 
 async function resolveMintDecimals(mint: string): Promise<number | null> {
-  const cached = mintDecimalsCache.get(mint);
+  const cached = KNOWN_MINT_DECIMALS[mint] ?? mintDecimalsCache.get(mint);
   if (cached !== undefined) return cached;
 
   const rpcCandidates = resolveSolanaRpcCandidates(process.env.SOLANA_RPC_URL);
@@ -156,11 +126,6 @@ async function fetchJupiterSlotPrice(
     return { priceUsd, ...(routeLabel ? { routeLabel } : {}) };
   }
 
-  // For USDC itself, fall back cleanly to pool quote or 1.0
-  if (mint === USDC_MINT) {
-    return null;
-  }
-
   const decimals = await resolveMintDecimals(mint);
   if (decimals === null) return null;
 
@@ -196,24 +161,39 @@ async function fetchJupiterSlotPrice(
 
 interface RawPoolPricePayload {
   data?: {
-    attributes?: { base_token_price_usd?: string | number | null };
-    relationships?: { base_token?: { data?: { id?: string } } };
+    id?: string;
+    attributes?: {
+      address?: string;
+      name?: string;
+      base_token_price_usd?: unknown;
+      reserve_in_usd?: unknown;
+      volume_usd?: { h24?: unknown };
+      price_change_percentage?: { h24?: unknown };
+      transactions?: { h24?: { buys?: unknown; sells?: unknown } };
+    };
+    relationships?: {
+      base_token?: { data?: { id?: string } };
+      quote_token?: { data?: { id?: string } };
+      dex?: { data?: { id?: string } };
+    };
   };
   included?: Array<{
     id?: string;
-    attributes?: { address?: string; decimals?: number };
+    type?: string;
+    attributes?: { address?: string; symbol?: string };
   }>;
 }
 
 async function fetchCoinGeckoPoolPrice(pool: string): Promise<{
   priceUsd: number;
-  baseMint?: string;
+  baseMint: string;
+  eligibleForMint: boolean;
   source: "CoinGecko Pro" | "GeckoTerminal";
 } | null> {
   if (!pool) return null;
   const cgCfg = getCoinGeckoApiConfig();
   const hasProKey = cgCfg.tierMode === "pro";
-  const path = `/networks/solana/pools/${encodeURIComponent(pool)}?include=base_token`;
+  const path = `/networks/solana/pools/${encodeURIComponent(pool)}?include=base_token,quote_token`;
 
   let json: RawPoolPricePayload | null = null;
   let resolvedSource: "CoinGecko Pro" | "GeckoTerminal" = "GeckoTerminal";
@@ -239,29 +219,43 @@ async function fetchCoinGeckoPoolPrice(pool: string): Promise<{
     resolvedSource = "GeckoTerminal";
   }
 
-  const rawPrice = Number(json?.data?.attributes?.base_token_price_usd);
-  const baseRelId = json?.data?.relationships?.base_token?.data?.id;
-  const baseInc = json?.included?.find((item) => item.id === baseRelId);
-  const baseMint =
-    baseInc?.attributes?.address ||
-    (baseRelId ? baseRelId.replace(/^solana_/, "") : undefined);
-  const baseDec = baseInc?.attributes?.decimals;
+  if (!json?.data || json.data.attributes?.address !== pool) return null;
+  const included = includedById(Array.isArray(json.included) ? json.included : []);
+  const identity = solanaPoolIdentity(json.data, included);
+  if (!identity) return null;
+  const { baseMint, quoteMint } = identity;
+  const attr = json.data.attributes;
+  const priceUsd = baseMint === USDC_MINT ? 1 : measurement(attr.base_token_price_usd);
+  if (!priceUsd) return null;
 
-  if (baseMint) {
-    setBoundedMap(poolToMintCache, pool, baseMint);
-    setBoundedMap(mintToPoolCache, baseMint, pool);
-    if (
-      typeof baseDec === "number" &&
-      Number.isInteger(baseDec) &&
-      baseDec >= 0 &&
-      baseDec <= 18
-    ) {
-      setBoundedMap(mintDecimalsCache, baseMint, baseDec);
-    }
+  setBoundedMap(poolToMintCache, pool, baseMint);
+  const reserveUsd = measurement(attr.reserve_in_usd);
+  const baseSymbol = included.get("solana_" + baseMint)?.attributes?.symbol;
+  const quoteSymbol = included.get("solana_" + quoteMint)?.attributes?.symbol;
+  let eligibleForMint = false;
+  if (baseMint !== USDC_MINT && reserveUsd !== null && reserveUsd >= 50_000 &&
+      typeof baseSymbol === "string" && baseSymbol.trim() &&
+      typeof quoteSymbol === "string" && quoteSymbol.trim()) {
+    const hygiene = classifyPoolHygiene({
+      ...identity, baseSymbol, quoteSymbol, priceUsd, reserveUsd,
+      name: attr.name ?? "", dexId: json.data.relationships?.dex?.data?.id ?? "", dexName: "",
+      volume24hUsd: measurement(attr.volume_usd?.h24),
+      priceChange24h: measurement(attr.price_change_percentage?.h24, "signed"),
+      buys24h: measurement(attr.transactions?.h24?.buys, "count"),
+      sells24h: measurement(attr.transactions?.h24?.sells, "count"),
+      fdvUsd: null, feeTierBps: null, poolCreatedAt: null, estimatedBaseApr: null,
+      healthScore: null, healthLabel: null, isSolPaired: quoteSymbol.toUpperCase() === "SOL",
+      geckoTerminalUrl: "", jupiterSwapUrl: "",
+    });
+    eligibleForMint = !hygiene.suspicious;
   }
-
-  if (!Number.isFinite(rawPrice) || rawPrice <= 0) return null;
-  return { priceUsd: rawPrice, baseMint, source: resolvedSource };
+  if (eligibleForMint) {
+    setBoundedMap(mintToPoolCache, baseMint, pool);
+  } else if (baseMint !== USDC_MINT && mintToPoolCache.get(baseMint) === pool) {
+    // A previously healthy pool may have lost liquidity since discovery.
+    mintToPoolCache.delete(baseMint);
+  }
+  return { priceUsd, baseMint, eligibleForMint, source: resolvedSource };
 }
 
 function normalizePrice(priceUsd: number): number {
@@ -346,18 +340,15 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const resolvedMint =
-    rawMint ||
-    (pool ? poolToMintCache.get(pool) : undefined) ||
-    (symbol ? KNOWN_SYMBOL_TO_MINT[symbol] : undefined) ||
-    "";
-
-  // Never trust client-supplied (pool, mint) pairs blindly into global caches;
-  // only verified on-chain CoinGecko/GeckoTerminal pool metadata populates poolToMintCache/mintToPoolCache.
-  const effectivePool =
-    pool || (resolvedMint ? mintToPoolCache.get(resolvedMint) : undefined) || "";
-
-  const cacheKey = resolvedMint || effectivePool || symbol;
+  const resolvedMint = rawMint || (pool ? poolToMintCache.get(pool) : KNOWN_SYMBOL_MINTS[symbol]);
+  if (resolvedMint === USDC_MINT) {
+    return NextResponse.json(buildTickPayload(USDC_MINT, 1, "USDC Peg"), {
+      headers: { "Cache-Control": COINGECKO_FALLBACK_CACHE_CONTROL },
+    });
+  }
+  const effectivePool = pool || (resolvedMint && mintToPoolCache.get(resolvedMint));
+  // An explicit thin pool must not populate, or share work with, a mint-wide price.
+  const cacheKey = pool ? `pool:${pool}:${resolvedMint ?? ""}` : `mint:${resolvedMint || symbol}`;
   const cached = tickCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     const cacheControl =
@@ -372,6 +363,11 @@ export async function GET(request: NextRequest) {
   let pending = inFlightTicks.get(cacheKey);
   const isOwner = !pending;
   if (!pending) {
+    if (inFlightTicks.size >= MAX_INFLIGHT) {
+      return NextResponse.json({ error: "Tick requests at capacity" }, {
+        status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "3" },
+      });
+    }
     pending = (async (): Promise<TerminalTickPayload | null> => {
       let result: TerminalTickPayload | null = null;
 
@@ -391,17 +387,11 @@ export async function GET(request: NextRequest) {
       // Fallback / pool-to-mint discovery via CoinGecko Pro Onchain or public GeckoTerminal
       if (!result && effectivePool) {
         const cg = await fetchCoinGeckoPoolPrice(effectivePool);
-        const mintMatches =
-          !resolvedMint ||
-          (Boolean(cg?.baseMint) && cg!.baseMint === resolvedMint);
-        if (cg && mintMatches) {
-          result = buildTickPayload(cacheKey, cg.priceUsd, cg.source);
+        if (cg && (pool || cg.eligibleForMint) && (!resolvedMint || cg.baseMint === resolvedMint)) {
+          result = cg.baseMint === USDC_MINT
+            ? buildTickPayload(USDC_MINT, 1, "USDC Peg")
+            : buildTickPayload(cacheKey, cg.priceUsd, cg.source);
         }
-      }
-
-      // USDC identity safeguard if baseMint is USDC without pool
-      if (!result && resolvedMint === USDC_MINT) {
-        result = buildTickPayload(cacheKey, 1.0, "USDC Peg");
       }
 
       if (result) {

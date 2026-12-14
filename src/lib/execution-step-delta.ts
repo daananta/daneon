@@ -1,3 +1,4 @@
+import { USD_PEGGED_SYMBOLS } from "@/lib/solana-assets";
 import type {
   ExecutionStepSpec,
   resolveLiveStepMetrics,
@@ -19,20 +20,9 @@ export interface ExpectedStepBalanceDelta {
   isSimulated: boolean;
 }
 
-const STABLE_SET = new Set([
-  "USDC",
-  "USDT",
-  "USDG",
-  "USDS",
-  "PYUSD",
-  "FDUSD",
-  "DAI",
-  "UXD",
-]);
-
 function isStableSym(symbol: string | undefined): boolean {
   if (!symbol) return false;
-  return STABLE_SET.has(symbol.trim().toUpperCase());
+  return USD_PEGGED_SYMBOLS.has(symbol.trim().toUpperCase());
 }
 
 function cleanSym(symbol: string | undefined, fallback = "TOKEN"): string {

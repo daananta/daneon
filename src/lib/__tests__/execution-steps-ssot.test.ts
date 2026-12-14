@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildExecutionFlowFromGenUi,
   computePipelineTotalUsdcRequired,
+  computePipelineDemoFundingCheck,
+  type ExecutionStepSpec,
   KNOWN_SYMBOL_MINTS,
   NVDAX_SOLANA_MINT,
   PAXG_SOLANA_MINT,
@@ -350,5 +352,36 @@ describe("Single Source of Truth: GenUiAppSpec.executionSteps", () => {
     const audit = verifyGenUiSpecMath(normalized!, MOCK_SOL_POOL);
     expect(audit.verified).toBe(true);
     expect(audit.issues).toEqual([]);
+  });
+});
+
+describe("Wallet funding across pipeline summaries and Demo", () => {
+  const stake: ExecutionStepSpec = {
+    id: "stake", stepNumber: 1, protocol: "jito", actionKind: "stake", fundingSource: "wallet",
+    titleEn: "Stake 10 SOL", titleVi: "Stake 10 SOL", subtitleEn: "", subtitleVi: "",
+    inputSymbol: "SOL", inputMint: SOL_MINT, outputSymbol: "jitoSOL", outputMint: KNOWN_SYMBOL_MINTS.JITOSOL,
+    tokenAmountUi: 10, tokenAmountUnit: "SOL", amountUsd: 850, deepLinkUrl: "", deepLinkLabel: "",
+  };
+  const wallet = { usdcBalance: 1_000, positions: {} };
+
+  it("requires 10 SOL from the wallet even if USDC covers the notional", () => {
+    const steps = [{ step: stake, live: { amountUsd: 850, tokenAmountUi: 10 } }];
+    expect(computePipelineTotalUsdcRequired(steps)).toBe(0);
+    expect(computePipelineDemoFundingCheck(steps, wallet)).toMatchObject({
+      requiredUsdc: 0, hasShortfall: true, tokenShortfalls: [{ mint: SOL_MINT, requiredQty: 10 }],
+    });
+  });
+
+  it("deducts completed LP prep only once, to the USDC atom", () => {
+    const prep: ExecutionStepSpec = { ...stake, protocol: "jupiter", actionKind: "buy", id: "prep",
+      inputMint: USDC_MINT, inputSymbol: "USDC", outputMint: SOL_MINT, outputSymbol: "SOL", feedsLpStepId: "lp" };
+    const lp: ExecutionStepSpec = { ...stake, id: "lp", protocol: "orca", actionKind: "lp-deposit" };
+    const steps = [
+      { step: prep, live: { amountUsd: 20.000002 }, alreadyExecuted: true },
+      { step: lp, live: { amountUsd: 40.000003 } },
+      { step: stake, live: { amountUsd: 850, active: false } },
+    ];
+    expect(computePipelineTotalUsdcRequired(steps)).toBe(20.000001);
+    expect(computePipelineDemoFundingCheck(steps, wallet).requiredUsdc).toBe(20.000001);
   });
 });

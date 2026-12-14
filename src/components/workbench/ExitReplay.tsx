@@ -20,6 +20,10 @@ const cost = (quote: PunchReplay["first"]) => Number(quote.cost).toFixed(2) + "%
 const money = (usd: number) => usd.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 const stamp = (at: number) => new Date(at).toISOString().slice(11, 19);
 
+function openReplay(node: HTMLDialogElement | null) {
+  if (node && !node.open) node.showModal();
+}
+
 function initiallyHidden() {
   try { return window.localStorage.getItem(HIDE_KEY) === "1"; }
   catch { return false; }
@@ -39,7 +43,7 @@ export function ExitReplay({ recording: { pool, price }, dialog, onViewOrder }: 
   const first = pool.rows[0];
   const pricing = scene === "price";
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("replay") === "exit") dialog.current?.showModal();
+    if (new URLSearchParams(window.location.search).get("replay") === "exit") openReplay(dialog.current);
   }, [dialog]);
   const date = (at: number) => new Date(at).toLocaleDateString(locale === "vi" ? "vi-VN" : "en-GB",
     { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
@@ -55,7 +59,7 @@ export function ExitReplay({ recording: { pool, price }, dialog, onViewOrder }: 
   return <>
     {!hidden && <section data-testid="replay-strip" className={styles.strip}>
       <button type="button" aria-haspopup="dialog" className={styles.preview}
-        data-testid="open-replay" onClick={() => dialog.current?.showModal()}>
+        data-testid="open-replay" onClick={() => openReplay(dialog.current)}>
         <span className={styles.lead}>
           <span className={styles.meta}><b className={styles.mobileBrand}>DaNeon</b>{label(pool.at)}<span>Punch/SOL</span></span>
           <strong>{headline}</strong>

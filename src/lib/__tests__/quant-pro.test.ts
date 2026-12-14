@@ -663,9 +663,9 @@ describe("GET /api/terminal/trades-holders & /api/terminal/markets routes", () =
           JSON.stringify({
             data: [
               {
-                id: "solana_POOL_A",
+                id: "solana_8sLbNZoA1cfnvMJLPfp98ZLAnFSYCFApfJKMbiXNLwxj",
                 attributes: {
-                  address: "POOL_A",
+                  address: "8sLbNZoA1cfnvMJLPfp98ZLAnFSYCFApfJKMbiXNLwxj",
                   name: "JUP / USDC 0.25%",
                   base_token_price_usd: "1.10",
                   quote_token_price_usd: "1.00",
@@ -676,14 +676,14 @@ describe("GET /api/terminal/trades-holders & /api/terminal/markets routes", () =
                 },
                 relationships: {
                   base_token: { data: { id: "solana_JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" } },
-                  quote_token: { data: { id: "solana_USDC_MINT" } },
+                  quote_token: { data: { id: "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" } },
                   dex: { data: { id: "raydium-clmm" } },
                 },
               },
             ],
             included: [
               { id: "solana_JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", type: "token", attributes: { symbol: "JUP", address: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" } },
-              { id: "solana_USDC_MINT", type: "token", attributes: { symbol: "USDC", address: "USDC_MINT" } },
+              { id: "solana_EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", type: "token", attributes: { symbol: "USDC", address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" } },
               { id: "raydium-clmm", type: "dex", attributes: { name: "Raydium CLMM" } },
             ],
           }),
@@ -725,7 +725,7 @@ describe("GET /api/terminal/trades-holders & /api/terminal/markets routes", () =
 
       expect(body.relatedPools).toHaveLength(1);
       expect(body.relatedPools[0]).toMatchObject({
-        address: "POOL_A",
+        address: "8sLbNZoA1cfnvMJLPfp98ZLAnFSYCFApfJKMbiXNLwxj",
         name: "JUP / USDC",
         dexName: "Raydium CLMM",
         priceUsd: 1.1,

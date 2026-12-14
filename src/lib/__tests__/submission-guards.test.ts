@@ -87,7 +87,7 @@ describe("Order intent and execution gates", () => {
 describe("Data boundaries", () => {
   it("escapes token names, CSV delimiters and spreadsheet formulas but preserves numeric PnL", () => {
     expect(exportOrdersCsv(["Symbol","Route","PnL"], [['=X("a")', "pool,1", "-2.40"]]))
-      .toBe('Symbol,Route,PnL\n"\'=X(""a"")","pool,1","-2.40"');
+      .toBe('"Symbol","Route","PnL"\n"\'=X(""a"")","pool,1","-2.40"');
   });
   it("never sends the Jupiter API key to RPC or CoinGecko", async () => {
     const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());

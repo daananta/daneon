@@ -3,8 +3,8 @@ import {
   computePaperPortfolioStats,
   type PaperWalletState,
 } from "@/lib/paper-wallet";
-import { STABLE_MINTS, walletLedger } from "./wallet-ledger";
-import { KNOWN_MINT_DECIMALS } from "./solana-assets";
+import { classifyWalletAsset, walletLedger } from "./wallet-ledger";
+import { KNOWN_MINT_DECIMALS, KNOWN_TOKEN_2022_MINTS, SOL_MINT, USDC_MINT } from "./solana-assets";
 import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
 import {
   DEMO_DEFI_MINT_PREFIX, DEMO_KAMINO_COLLATERAL_PREFIX, DEMO_KAMINO_SUPPLY_PREFIX,
@@ -14,8 +14,8 @@ import {
 export type PortfolioAssetGroup = "stable" | "crypto" | "rwa";
 export type PortfolioRiskLevel = "low" | "medium" | "high" | "unknown";
 
-export const PORTFOLIO_USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-export const PORTFOLIO_SOL_MINT = "So11111111111111111111111111111111111111112";
+export const PORTFOLIO_USDC_MINT = USDC_MINT;
+export const PORTFOLIO_SOL_MINT = SOL_MINT;
 
 export * from "@/lib/demo/positions";
 
@@ -39,60 +39,6 @@ export function classifySyntheticDemoDefiMint(
 export function isSyntheticDemoDefiMint(mint: string): boolean {
   return Boolean(mint && mint.startsWith(DEMO_DEFI_MINT_PREFIX));
 }
-
-const STABLE_SYMBOLS = new Set<string>([
-  "USDC",
-  "USDT",
-  "PYUSD",
-  "USDS",
-  "DAI",
-  "FDUSD",
-  "EURC",
-]);
-
-const RWA_MINTS = new Set<string>([
-  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
-  "C6oFsE8nXRDThzrMEQ5SxaNFGKoyyfWDDVPw37JKvPTe", // PAXG (Wormhole)
-  "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", // NVDAx
-  "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", // TSLAx
-  "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", // AAPLx
-  "XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN", // GOOGLx
-  "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", // SPYx
-  "XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ", // MSTRx
-  "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6", // USDY
-]);
-
-const KNOWN_TOKEN_2022_MINTS = new Set<string>([
-  "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW", // PAXG (Token-2022)
-  "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", // NVDAx
-  "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", // TSLAx
-  "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", // AAPLx
-  "XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN", // GOOGLx
-  "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", // SPYx
-  "XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ", // MSTRx
-  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
-]);
-
-const RWA_SYMBOLS = new Set<string>([
-  "PAXG",
-  "XAUT",
-  "NVDAX",
-  "TSLAX",
-  "AAPLX",
-  "GOOGLX",
-  "AMZNX",
-  "METAX",
-  "MSFTX",
-  "SPYX",
-  "MSTRX",
-  "QQQX",
-  "CRCLX",
-  "COINX",
-  "USDY",
-  "OUSG",
-  "ONDO",
-  "GLDX",
-]);
 
 export const GROUP_COLORS: Record<PortfolioAssetGroup, string> = {
   stable: "#38bdf8",
@@ -137,15 +83,7 @@ export function classifyPortfolioAssetGroup(
   symbol: string,
   mint?: string,
 ): PortfolioAssetGroup {
-  const cleanSym = symbol.trim().toUpperCase();
-  if (mint) {
-    const asset = demoUnderlyingMint(mint);
-    if (STABLE_MINTS.has(asset)) return "stable";
-    if (RWA_MINTS.has(asset)) return "rwa";
-    return "crypto";
-  }
-  if (STABLE_SYMBOLS.has(cleanSym)) return "stable";
-  return RWA_SYMBOLS.has(cleanSym) ? "rwa" : "crypto";
+  return classifyWalletAsset(symbol, mint ? demoUnderlyingMint(mint) : undefined);
 }
 
 export function resolveAssetColor(

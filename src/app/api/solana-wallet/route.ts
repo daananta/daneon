@@ -64,32 +64,35 @@ async function resolveSolDomainOnChain(domain: string): Promise<string | null> {
       const json = (await res.json()) as {
         result?: {
           value?: {
+            owner?: string;
             data?: [string, string] | string;
           } | null;
         };
         error?: { message?: string };
       };
-      if (json.error && !json.result) {
+      if (json.error) {
         continue;
       }
       const value = json.result?.value;
-      if (!value) {
+      if (value === null) {
         // Account definitively does not exist on-chain
         return null;
       }
+      if (!value || value.owner !== SNS_NAME_PROGRAM_ID.toBase58()) continue;
+      if (Array.isArray(value.data) && value.data[1] !== "base64") continue;
       const b64 = Array.isArray(value.data) ? value.data[0] : value.data;
-      if (typeof b64 !== "string" || !b64) return null;
+      if (typeof b64 !== "string" || !b64) continue;
       const raw = Buffer.from(b64, "base64");
-      if (raw.length < 64) return null;
+      if (raw.length < 64 || raw.toString("base64") !== b64) continue;
       const ownerPubkey = new PublicKey(raw.subarray(32, 64)).toBase58();
-      return isValidSolanaPubkey(ownerPubkey) ? ownerPubkey : null;
+      if (isValidSolanaPubkey(ownerPubkey)) return ownerPubkey;
     } catch {
       // Try next RPC candidate
     } finally {
       clearTimeout(timer);
     }
   }
-  return null;
+  throw new Error("Solana domain lookup unavailable");
 }
 
 export async function GET(request: NextRequest) {
@@ -130,7 +133,14 @@ export async function GET(request: NextRequest) {
 
   if (!isValidSolanaPubkey(rawInput)) {
     if (isValidSolDomain(rawInput)) {
-      const resolved = await resolveSolDomainOnChain(rawInput);
+      let resolved: string | null;
+      try {
+        resolved = await resolveSolDomainOnChain(rawInput);
+      } catch {
+        return NextResponse.json({ error: "Solana domain lookup unavailable" }, {
+          status: 502, headers: NO_STORE_HEADERS,
+        });
+      }
       if (!resolved) {
         return NextResponse.json(
           { error: `Could not resolve Solana domain "${rawInput}"` },

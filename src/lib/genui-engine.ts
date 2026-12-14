@@ -1,3 +1,4 @@
+import { USD_PEGGED_SYMBOLS } from "./solana-assets";
 import { effectiveFeeBps } from "./market-risk/pool-fees";
 import { completeGraph, matchesCapturedMarket, projectionReasons } from "./strategy-ir/execution-availability";
 import { z } from "zod";
@@ -1206,7 +1207,7 @@ const EXEC_ACTION_ALIASES: Record<string, GenUiExecutionStepAction> = {
   reserve: "hold",
 };
 
-const STABLE_EXEC_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USD"]);
+const STABLE_EXEC_SYMBOLS = new Set([...USD_PEGGED_SYMBOLS, "USD"]);
 const TOKEN_QTY_FORMULA_RE =
   /(?:qty|quantity|tokens?|units?|sol(?:Qty|Sold|ToSell|Amount|Units?|Tokens?)|(?:tp\d*|sell|buy|stake|trim)[a-zA-Z0-9_]*Sol\b)/i;
 const USD_NOTIONAL_FORMULA_RE =
@@ -1336,7 +1337,8 @@ function normalizeExecutionStep(
   const rawOutSym = str(raw.outputSymbol);
   const stepMetaText = `${title} ${str(raw.subtitle)} ${rawInSym} ${rawOutSym}`;
   const isStableInputHint = STABLE_EXEC_SYMBOLS.has(rawInSym.toUpperCase());
-  const isKaminoVaultOutputHint = /^k(?:USDC|USDT|PYUSD|SOL|USDY)$/i.test(rawOutSym);
+  const isKaminoVaultOutputHint = /^kSOL$/i.test(rawOutSym) ||
+    (/^k/i.test(rawOutSym) && USD_PEGGED_SYMBOLS.has(rawOutSym.slice(1).toUpperCase()));
   const hasBorrowOrCollateralCue =
     /(?:\bborrow\b|\bdebt\b|\bltv\b|collateral|th[eế]\s*ch[aấ]p|(?<!\bcho\s+)\bvay\b)/i.test(
       stepMetaText,
@@ -1748,7 +1750,7 @@ export function resolveSpecCoupledPool(
   const evalMint = spec?.evaluatedSpotMint?.trim() || "";
   const targetPoolAddr = spec?.swapTargetPoolAddress?.trim() || "";
   const swapSym = spec?.swapTargetSymbol?.trim() || "";
-  const isStableSwapTarget = /^(?:USDC|USDT|PYUSD|USDY|USDS)$/i.test(swapSym);
+  const isStableSwapTarget = USD_PEGGED_SYMBOLS.has(swapSym.toUpperCase());
 
   // Explicit evaluatedSpotSymbol/Mint stamped at materialize time is authoritative;
   // otherwise use non-stable swapTargetSymbol when present.

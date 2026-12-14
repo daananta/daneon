@@ -8,6 +8,8 @@ import {
 } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { isValidSolanaPubkey } from "@/lib/solana-wallet-client";
+import { includedById, solanaPoolIdentity } from "@/lib/market-risk/pool-identity";
+import { SOL_MINT } from "@/lib/solana-assets";
 import type { TerminalCandle } from "@/terminal/types";
 
 export const maxDuration = 60;
@@ -106,10 +108,13 @@ const COIN_TIMEOUT_MS = 4_500;
 const crossIntelCache = new Map<string, CacheEntry>();
 const inFlightRequests = new Map<string, Promise<CrossTabIntelResponse>>();
 
-const SOL_MINT = "So11111111111111111111111111111111111111112";
+const MAX_INFLIGHT = 64;
+class CrossIntelBadRequestError extends Error {}
+class CrossIntelNotFoundError extends Error {}
+
 const SYMBOL_ALIAS_MAP: Record<string, string> = {
   ETH: "WETH",
-  BTC: "cbBTC",
+  BTC: "CBBTC",
   WSOL: "SOL",
 };
 
@@ -687,87 +692,20 @@ function buildTimeline(params: {
   return events.slice(0, 6);
 }
 
-async function resolvePoolFromSymbol(symbolInput: string): Promise<{
-  poolAddress: string;
-  baseMint: string;
-  baseSymbol: string;
-  quoteSymbol: string;
-  dexName: string;
-  imageUrl: string | null;
-  coingeckoCoinId: string | null;
-  priceUsd: number;
-  priceChange24h: number | null;
-  volume24hUsd: number | null;
-  reserveUsd: number;
-} | null> {
-  const clean = symbolInput.replace(/^\$+/, "").trim().toUpperCase();
+async function resolvePool(mint: string, symbol: string) {
+  const clean = symbol.replace(/^\$+/, "").trim().toUpperCase();
   const normalized = SYMBOL_ALIAS_MAP[clean] || clean;
-  if (!normalized) return null;
-
-  const { pools } = await fetchSolanaPools(normalized, "top-solana");
-  const exact = pools.filter((p) => {
-    const sym = p.baseSymbol.replace(/^\$+/, "").toUpperCase();
-    return sym === normalized || sym === clean;
+  const { pools, source, stale } = await fetchSolanaPools(mint || normalized, "top-solana");
+  const matches = pools.filter(p => {
+    if (!isValidSolanaPubkey(p.address) || !isValidSolanaPubkey(p.baseMint)) return false;
+    if (mint) return p.baseMint === mint;
+    const sym = p.baseSymbol.replace(/^\$+/, "").trim().toUpperCase();
+    return !p.suspiciousFlags?.length && (sym === normalized || sym === clean);
   });
-  if (exact.length > 0) {
-    // Prefer active liquid pools above dead $0-volume / 0-trade pools
-    exact.sort(comparePoolsActiveFirst);
-    const pick = exact[0];
-    return {
-      poolAddress: pick.address,
-      baseMint: pick.baseMint,
-      baseSymbol: pick.baseSymbol,
-      quoteSymbol: pick.quoteSymbol,
-      dexName: pick.dexName,
-      imageUrl: pick.baseImageUrl ?? null,
-      coingeckoCoinId: pick.coingeckoCoinId ?? null,
-      priceUsd: pick.priceUsd,
-      priceChange24h: pick.priceChange24h,
-      volume24hUsd: pick.volume24hUsd,
-      reserveUsd: pick.reserveUsd,
-    };
+  if (source === "fallback" || stale || !matches.length) {
+    throw new CrossIntelNotFoundError("No verified pool for the requested asset");
   }
-
-  if (pools.length > 0) {
-    const pick = pools[0];
-    return {
-      poolAddress: pick.address,
-      baseMint: pick.baseMint,
-      baseSymbol: pick.baseSymbol,
-      quoteSymbol: pick.quoteSymbol,
-      dexName: pick.dexName,
-      imageUrl: pick.baseImageUrl ?? null,
-      coingeckoCoinId: pick.coingeckoCoinId ?? null,
-      priceUsd: pick.priceUsd,
-      priceChange24h: pick.priceChange24h,
-      volume24hUsd: pick.volume24hUsd,
-      reserveUsd: pick.reserveUsd,
-    };
-  }
-
-  // Fallback to meme trending pool scan
-  const memeRes = await fetchSolanaPools("", "meme");
-  const memeMatch = memeRes.pools.find((p) => {
-    const sym = p.baseSymbol.replace(/^\$+/, "").toUpperCase();
-    return sym === normalized || sym === clean;
-  });
-  if (memeMatch) {
-    return {
-      poolAddress: memeMatch.address,
-      baseMint: memeMatch.baseMint,
-      baseSymbol: memeMatch.baseSymbol,
-      quoteSymbol: memeMatch.quoteSymbol,
-      dexName: memeMatch.dexName,
-      imageUrl: memeMatch.baseImageUrl ?? null,
-      coingeckoCoinId: memeMatch.coingeckoCoinId ?? null,
-      priceUsd: memeMatch.priceUsd,
-      priceChange24h: memeMatch.priceChange24h,
-      volume24hUsd: memeMatch.volume24hUsd,
-      reserveUsd: memeMatch.reserveUsd,
-    };
-  }
-
-  return null;
+  return matches.sort(comparePoolsActiveFirst)[0];
 }
 
 async function computeCrossIntel(params: {
@@ -775,38 +713,24 @@ async function computeCrossIntel(params: {
   mintParam: string;
   symbolParam: string;
 }): Promise<CrossTabIntelResponse> {
-  let poolAddress = params.poolParam;
-  let baseMint = params.mintParam;
-  let baseSymbol = params.symbolParam.replace(/^\$+/, "").trim().toUpperCase();
-  let quoteSymbol = "USDC";
-  let dexName = "Solana DEX";
-  let imageUrl: string | null = null;
-  let coingeckoCoinId: string | null = null;
-  let priceUsd = 0;
-  let priceChange24h: number | null = null;
-  let volume24hUsd: number | null = null;
-  let reserveUsd = 0;
+  // Pool-keyed work is shared even by callers with conflicting hints. Bind the
+  // pool to provider metadata first and check each caller's mint separately.
+  const resolved = params.poolParam ? null : await resolvePool(params.mintParam, params.symbolParam);
+  const poolAddress = resolved?.address ?? params.poolParam;
+  let baseMint = resolved?.baseMint ?? "";
+  let baseSymbol = resolved?.baseSymbol ?? "";
+  let quoteSymbol = resolved?.quoteSymbol ?? "";
+  let dexName = resolved?.dexName ?? "Solana DEX";
+  let imageUrl = resolved?.baseImageUrl ?? null;
+  let coingeckoCoinId = resolved?.coingeckoCoinId ?? null;
+  let priceUsd = resolved?.priceUsd ?? 0;
+  let priceChange24h = resolved?.priceChange24h ?? null;
+  let volume24hUsd = resolved?.volume24hUsd ?? null;
+  let reserveUsd = resolved?.reserveUsd ?? 0;
 
-  if (!poolAddress) {
-    const resolved = await resolvePoolFromSymbol(baseSymbol || "SOL");
-    if (resolved) {
-      poolAddress = resolved.poolAddress;
-      baseMint = baseMint || resolved.baseMint;
-      baseSymbol = resolved.baseSymbol;
-      quoteSymbol = resolved.quoteSymbol;
-      dexName = resolved.dexName;
-      imageUrl = resolved.imageUrl;
-      coingeckoCoinId = resolved.coingeckoCoinId;
-      priceUsd = resolved.priceUsd;
-      priceChange24h = resolved.priceChange24h;
-      volume24hUsd = resolved.volume24hUsd;
-      reserveUsd = resolved.reserveUsd;
-    } else {
-      // Ultimate safe default to SOL / USDC Orca pool
-      poolAddress = "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
-      baseMint = baseMint || SOL_MINT;
-      baseSymbol = baseSymbol || "SOL";
-    }
+  if (baseMint) {
+    const cached = crossIntelCache.get(`${poolAddress}::${baseMint}`);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
   }
 
   const encodedPool = encodeURIComponent(poolAddress);
@@ -835,7 +759,9 @@ async function computeCrossIntel(params: {
     source = poolDetailRes.value.source;
     const payload = poolDetailRes.value.json as {
       data?: {
+        id?: string;
         attributes?: {
+          address?: string;
           name?: string;
           base_token_price_usd?: string | number | null;
           price_change_percentage?: { h24?: string | number | null };
@@ -862,9 +788,14 @@ async function computeCrossIntel(params: {
 
     const attr = payload?.data?.attributes;
     const rel = payload?.data?.relationships;
-    const incMap = new Map(
-      (payload?.included || []).filter((i) => i.id).map((i) => [i.id!, i])
-    );
+    const incMap = includedById(Array.isArray(payload?.included) ? payload.included : []);
+    const identity = payload?.data && solanaPoolIdentity(payload.data, incMap);
+    if (!identity || identity.address !== poolAddress ||
+        (baseMint && baseMint !== identity.baseMint) ||
+        (resolved && resolved.quoteMint !== identity.quoteMint)) {
+      throw new Error("Pool identity mismatch");
+    }
+    baseMint = identity.baseMint;
 
     const baseId = rel?.base_token?.data?.id || "";
     const quoteId = rel?.quote_token?.data?.id || "";
@@ -874,11 +805,6 @@ async function computeCrossIntel(params: {
     const quoteInc = incMap.get(quoteId);
     const dexInc = incMap.get(dexId);
 
-    if (baseInc?.attributes?.address) {
-      baseMint = baseInc.attributes.address;
-    } else if (!baseMint && baseId) {
-      baseMint = baseId.replace(/^solana_/, "");
-    }
     if (baseInc?.attributes?.symbol) {
       baseSymbol = baseInc.attributes.symbol;
     }
@@ -903,16 +829,18 @@ async function computeCrossIntel(params: {
     if (Number.isFinite(res) && res > 0) reserveUsd = res;
   }
 
+  if (!baseMint) throw new Error("Pool identity unavailable");
+
   // 2. Parse OHLCV candles
   let candles: TerminalCandle[] = [];
   if (ohlcvRes.status === "fulfilled" && ohlcvRes.value) {
-    if (source === "fallback") source = ohlcvRes.value.source;
     const rawList = (
       ohlcvRes.value.json as {
         data?: { attributes?: { ohlcv_list?: unknown } };
       }
     )?.data?.attributes?.ohlcv_list;
     candles = normalizeOhlcv(rawList);
+    if (source === "fallback" && candles.length) source = ohlcvRes.value.source;
     if (priceUsd <= 0 && candles.length > 0) {
       priceUsd = candles[candles.length - 1].close;
     }
@@ -921,38 +849,20 @@ async function computeCrossIntel(params: {
   // 3. Parse trades tape
   let trades: NormalizedTrade[] = [];
   if (tradesRes.status === "fulfilled" && tradesRes.value) {
-    if (source === "fallback") source = tradesRes.value.source;
     trades = normalizeTrades(tradesRes.value.json);
+    if (source === "fallback" && trades.length) source = tradesRes.value.source;
   }
 
-  // 4. Token info & CoinGecko coin detail (parallel if mint was discovered from poolDetail)
-  let tokenInfoJson: unknown =
-    initialTokenInfoRes.status === "fulfilled" && initialTokenInfoRes.value
-      ? initialTokenInfoRes.value.json
-      : null;
-
-  const [lateTokenInfoRes, coinDetailRes] = await Promise.allSettled([
-    !tokenInfoJson && baseMint
-      ? fetchOnchain(
-          `/networks/solana/tokens/${encodeURIComponent(baseMint)}/info`,
-          COIN_TIMEOUT_MS
-        )
-      : Promise.resolve(null),
-    coingeckoCoinId ? fetchCoinDetail(coingeckoCoinId) : Promise.resolve(null),
-  ]);
-
-  if (
-    !tokenInfoJson &&
-    lateTokenInfoRes.status === "fulfilled" &&
-    lateTokenInfoRes.value
-  ) {
-    tokenInfoJson = lateTokenInfoRes.value.json;
-  }
-
-  const tokenAttr = (
+  // 4. Only metadata for the verified mint may supply the CoinGecko id.
+  const initial = initialTokenInfoRes.status === "fulfilled" ? initialTokenInfoRes.value : null;
+  const tokenInfoJson = initial?.json ?? (await fetchOnchain(
+    `/networks/solana/tokens/${encodeURIComponent(baseMint)}/info`, COIN_TIMEOUT_MS
+  ).catch(() => null))?.json;
+  const tokenCandidate = (
     tokenInfoJson as {
       data?: {
         attributes?: {
+          address?: string;
           gt_score?: number | string | null;
           categories?: string[] | null;
           coingecko_coin_id?: string | null;
@@ -966,6 +876,7 @@ async function computeCrossIntel(params: {
     } | null
   )?.data?.attributes;
 
+  const tokenAttr = tokenCandidate?.address === baseMint ? tokenCandidate : undefined;
   if (!coingeckoCoinId && tokenAttr?.coingecko_coin_id) {
     coingeckoCoinId = tokenAttr.coingecko_coin_id;
   }
@@ -993,8 +904,10 @@ async function computeCrossIntel(params: {
     ? Math.round(parsedHolders)
     : null;
 
-  const coinDetail =
-    coinDetailRes.status === "fulfilled" ? coinDetailRes.value : null;
+  if (baseMint !== SOL_MINT && (coingeckoCoinId === "solana" || coingeckoCoinId === "wrapped-solana")) {
+    coingeckoCoinId = null;
+  }
+  const coinDetail = coingeckoCoinId ? await fetchCoinDetail(coingeckoCoinId) : null;
 
   const rawSentUp = coinDetail?.sentiment_votes_up_percentage;
   const sentimentUpPct =
@@ -1031,8 +944,9 @@ async function computeCrossIntel(params: {
   const buySharePct =
     totalFlow > 0 ? Number(((totalBuyUsd / totalFlow) * 100).toFixed(1)) : 50;
 
-  const finalSymbol = (baseSymbol || "SOL").replace(/^\$+/, "") || "SOL";
-  const finalMint = baseMint || SOL_MINT;
+  const finalSymbol = baseSymbol.replace(/^\$+/, "") || baseMint;
+  const finalMint = baseMint;
+  if (!priceUsd && !reserveUsd && !volume24hUsd && !candles.length && !trades.length) source = "fallback";
   const geckoTerminalUrl = `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(poolAddress)}`;
   const canonicalCoinId =
     coingeckoCoinId === "wrapped-solana" ? "solana" : coingeckoCoinId;
@@ -1144,33 +1058,46 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const cacheKey = `${poolParam}::${mintParam}::${symbolParam.toUpperCase()}`;
+  const cacheKey = poolParam ? "pool:" + poolParam : mintParam ? "mint:" + mintParam : "sym:" + symbolParam.toUpperCase();
   const cached = crossIntelCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return NextResponse.json(cached.data, {
-      headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" },
-    });
-  }
-
   let promise = inFlightRequests.get(cacheKey);
-  const isOwner = !promise;
-  if (!promise) {
-    promise = computeCrossIntel({ poolParam, mintParam, symbolParam });
-    inFlightRequests.set(cacheKey, promise);
-  }
-
+  let isOwner = false;
   try {
-    const data = await promise;
-    if (isOwner) {
-      setBoundedMap(crossIntelCache, cacheKey, {
-        data,
-        expiresAt: Date.now() + CACHE_TTL_MS,
-      });
+    let data: CrossTabIntelResponse;
+    if (cached && cached.expiresAt > Date.now()) {
+      data = cached.data;
+    } else {
+      if (!promise) {
+        if (inFlightRequests.size >= MAX_INFLIGHT) {
+          return NextResponse.json({ error: "Cross-intel at capacity" }, {
+            status: 503, headers: { ...NO_STORE_HEADERS, "Retry-After": "3" },
+          });
+        }
+        promise = computeCrossIntel({ poolParam, mintParam, symbolParam });
+        inFlightRequests.set(cacheKey, promise);
+        isOwner = true;
+      }
+      data = await promise;
+    }
+    if (poolParam && mintParam && data.baseMint !== mintParam) {
+      throw new CrossIntelBadRequestError("Pool and mint refer to different assets");
+    }
+    if (data.source === "fallback") return NextResponse.json(data, { headers: NO_STORE_HEADERS });
+    if (crossIntelCache.get(cacheKey)?.data !== data) {
+      // A new lookup alias must not renew the age of an earlier observation.
+      const entry = { data, expiresAt: Date.parse(data.fetchedAt) + CACHE_TTL_MS };
+      setBoundedMap(crossIntelCache, cacheKey, entry);
+      setBoundedMap(crossIntelCache, `${data.poolAddress}::${data.baseMint}`, entry);
     }
     return NextResponse.json(data, {
       headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" },
     });
   } catch (err) {
+    if (err instanceof CrossIntelBadRequestError || err instanceof CrossIntelNotFoundError) {
+      return NextResponse.json({ error: err.message }, {
+        status: err instanceof CrossIntelBadRequestError ? 400 : 404, headers: NO_STORE_HEADERS,
+      });
+    }
     return NextResponse.json(
       { error: sanitizeUpstreamError(err, "Failed to compute cross-tab intel") },
       { status: 502, headers: NO_STORE_HEADERS }

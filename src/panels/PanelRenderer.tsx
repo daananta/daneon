@@ -146,18 +146,25 @@ export function PanelRenderer({
         />
       );
 
-    case "whale-catalyst":
+    case "whale-catalyst": {
+      const config = node.whaleConfig;
+      const requestedPool = config?.poolAddress || (!config?.symbol && !config?.mint ? node.poolAddress : undefined);
+      const matches = (!config?.symbol || config.symbol.toUpperCase() === resolvedPool.baseSymbol.toUpperCase()) &&
+        (!config?.mint || config.mint === resolvedPool.baseMint) &&
+        (!requestedPool || requestedPool === resolvedPool.address);
+      const fallback = matches ? resolvedPool : null;
       return (
         <WhalePanel
-          poolAddress={node.whaleConfig?.poolAddress || node.poolAddress || resolvedPool.address}
-          mint={node.whaleConfig?.mint || resolvedPool.baseMint}
-          symbol={node.whaleConfig?.symbol || resolvedPool.baseSymbol}
-          fallbackPool={resolvedPool}
+          poolAddress={requestedPool || fallback?.address}
+          mint={config?.mint || fallback?.baseMint}
+          symbol={config?.symbol || fallback?.baseSymbol}
+          fallbackPool={fallback}
           mode={mode}
           onInspectWalletAddress={onInspectWalletAddress}
           headerActions={headerActions}
         />
       );
+    }
 
     case "multi-compare":
       return (

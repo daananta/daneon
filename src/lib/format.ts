@@ -1,3 +1,24 @@
+/** Parse plain decimal input without silently turning a decimal comma into a larger order. */
+export function parseLocaleNumber(
+  raw: string,
+  locale: "vi" | "en",
+  opts?: { allowNegative?: boolean },
+): number | null {
+  let value = raw.trim().replace(/[\s$₫]/g, "");
+  if (!value || (value.startsWith("-") && opts?.allowNegative !== true)) return null;
+  // A Vietnamese fraction such as 0,125 overlaps the thousands pattern.
+  if (locale === "vi" && /^-?0,\d+$/.test(value)) {
+    value = value.replace(",", ".");
+  } else if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(value)) {
+    value = value.replaceAll(",", "");
+  } else if (/^-?\d+,\d{1,2}$/.test(value) || (locale === "vi" && /^-?\d+,\d+$/.test(value))) {
+    value = value.replace(",", ".");
+  }
+  if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function formatUsdCompact(value: number | null): string {
   if (value === null) return "—";
   if (!Number.isFinite(value)) return "$0";

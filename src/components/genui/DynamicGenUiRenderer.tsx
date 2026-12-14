@@ -49,7 +49,7 @@ import {
   type ProvenancePopoverSource,
 } from "@/components/ui/ProvenancePopover";
 import { UiTooltip } from "@/components/ui/Tooltip";
-import { formatTokenPrice } from "@/lib/format";
+import { formatTokenPrice, parseLocaleNumber } from "@/lib/format";
 import {
   buildGenUiMarketContext,
   evaluateGenUiApp,
@@ -513,7 +513,7 @@ function GenUiInputControl({
   helperText?: string | null;
   onChange: (val: number) => void;
 }) {
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
   const sliderId = useId();
   const pctPanelId = useId();
   const [customDraft, setCustomDraft] = useState<string | null>(null);
@@ -630,55 +630,23 @@ function GenUiInputControl({
     "--slider-pct": `${sliderPct.toFixed(2)}%`,
   } as CSSProperties;
 
-  const sanitizeDraftInput = (raw: string): string => {
-    let cleaned = raw.replace(allowNegative ? /[^0-9.,-]/g : /[^0-9.,]/g, "");
-    if (allowNegative) {
-      const hasLeadingMinus = cleaned.startsWith("-");
-      cleaned = (hasLeadingMinus ? "-" : "") + cleaned.replace(/-/g, "");
-    }
-    if (isPercentSlider) {
-      // Accept both "." and "," as decimal separator, keeping only the first separator
-      let seenDecimalSep = false;
-      let normalized = "";
-      for (const ch of cleaned) {
-        if (ch === "." || ch === ",") {
-          if (!seenDecimalSep) {
-            seenDecimalSep = true;
-            normalized += ch;
-          }
-        } else {
-          normalized += ch;
-        }
-      }
-      cleaned = normalized;
-    }
-    return cleaned;
-  };
-
-  const normalizeNumericDraft = (draft: string): string => {
-    const trimmed = draft.trim();
-    if (isPercentSlider) {
-      return trimmed.replace(",", ".");
-    }
-    return trimmed.replace(/,/g, "");
-  };
-
   const roundClean = (n: number): number => {
     const rounded = Math.round(n * 10_000) / 10_000;
     return Object.is(rounded, -0) ? 0 : rounded;
   };
 
+  const updateCustomDraft = (draft: string) => {
+    setCustomDraft(draft);
+    const parsed = parseLocaleNumber(draft, locale, { allowNegative });
+    if (parsed !== null && !draft.endsWith(".") && parsed >= input.min && parsed <= input.max) {
+      onChange(roundClean(parsed));
+    }
+  };
+
   const commitCustomDraft = () => {
     if (customDraft === null) return;
-    const cleaned = normalizeNumericDraft(customDraft);
-    const parsed = Number(cleaned);
-    if (
-      cleaned !== "" &&
-      cleaned !== "-" &&
-      cleaned !== "." &&
-      cleaned !== "-." &&
-      Number.isFinite(parsed)
-    ) {
+    const parsed = parseLocaleNumber(customDraft, locale, { allowNegative });
+    if (parsed !== null) {
       const clamped = Math.min(input.max, Math.max(input.min, parsed));
       onChange(roundClean(clamped));
     }
@@ -787,20 +755,7 @@ function GenUiInputControl({
                 }}
                 onChange={(e) => {
                   e.stopPropagation();
-                  const cleaned = sanitizeDraftInput(e.target.value);
-                  setCustomDraft(cleaned);
-                  const numericStr = normalizeNumericDraft(cleaned);
-                  const parsed = Number(numericStr);
-                  if (
-                    numericStr !== "" &&
-                    numericStr !== "-" &&
-                    !numericStr.endsWith(".") &&
-                    Number.isFinite(parsed) &&
-                    parsed >= input.min &&
-                    parsed <= input.max
-                  ) {
-                    onChange(roundClean(parsed));
-                  }
+                  updateCustomDraft(e.target.value);
                 }}
                 onBlur={() => {
                   if (skipNextBlurCommitRef.current) {
@@ -894,20 +849,7 @@ function GenUiInputControl({
               }}
               onChange={(e) => {
                 e.stopPropagation();
-                const cleaned = sanitizeDraftInput(e.target.value);
-                setCustomDraft(cleaned);
-                const numericStr = normalizeNumericDraft(cleaned);
-                const parsed = Number(numericStr);
-                if (
-                  numericStr !== "" &&
-                  numericStr !== "-" &&
-                  !numericStr.endsWith(".") &&
-                  Number.isFinite(parsed) &&
-                  parsed >= input.min &&
-                  parsed <= input.max
-                ) {
-                  onChange(roundClean(parsed));
-                }
+                updateCustomDraft(e.target.value);
               }}
               onBlur={() => {
                 if (skipNextBlurCommitRef.current) {

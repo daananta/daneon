@@ -1,3 +1,4 @@
+import { USD_PEGGED_SYMBOLS } from "./solana-assets";
 import type {
   ExecutionStepActionKind,
   ExecutionStepSpec,
@@ -92,11 +93,9 @@ export type ExecutionGraphStepInput =
   | EvaluatedExecutionStep
   | ExecutionGraphStepLiveInput;
 
-const STABLE_GRAPH_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USDS", "USD"]);
-
 function isStableSym(symbol: string | null | undefined): boolean {
   const upper = (symbol ?? "").trim().toUpperCase();
-  return upper.length > 0 && STABLE_GRAPH_SYMBOLS.has(upper);
+  return upper === "USD" || USD_PEGGED_SYMBOLS.has(upper);
 }
 
 function cleanBaseSymbol(symbol: string | null | undefined): string {

@@ -52,9 +52,9 @@ function InsightDialog({ title, dismiss, children }: { title: string; dismiss: (
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
-    return () => node.close();
+    const node = dialog.current;
+    if (node && !node.open) node.showModal();
+    return () => node?.close();
   }, []);
   return createPortal(
     <dialog ref={dialog} aria-labelledby={id} data-testid="strategy-insight" onCancel={dismiss}

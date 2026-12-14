@@ -12,6 +12,8 @@ import {
   classifyPortfolioAssetGroup,
   normalizeAllocationPercentages,
 } from "@/lib/portfolio-analytics";
+import { EURC_MINT, USDY_MINT } from "../solana-assets";
+import { classifyWalletAsset, STABLE_MINTS, walletLedger } from "../wallet-ledger";
 import type { SolanaWalletPortfolio } from "@/lib/solana-wallet-client";
 
 const CBBTC_MINT = "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij";
@@ -37,6 +39,19 @@ describe("portfolio-analytics", () => {
     expect(classifyPortfolioAssetGroup("TSLAx")).toBe("rwa");
     expect(classifyPortfolioAssetGroup("SOL", PORTFOLIO_SOL_MINT)).toBe("crypto");
     expect(classifyPortfolioAssetGroup("cbBTC", CBBTC_MINT)).toBe("crypto");
+  });
+
+  it("groups EURC as fiat and USDY as a treasury RWA even without mint metadata", () => {
+    for (const classify of [classifyWalletAsset, classifyPortfolioAssetGroup]) {
+      expect(classify("USDY")).toBe("rwa");
+      expect(classify("USDY", USDY_MINT)).toBe("rwa");
+      expect(classify("USDC", USDY_MINT)).toBe("rwa");
+      expect(classify("USDY", "unknown")).toBe("crypto");
+      expect(classify("EURC", EURC_MINT)).toBe("stable");
+      expect(classify("USDG")).toBe("stable");
+    }
+    expect(STABLE_MINTS.has(EURC_MINT)).toBe(true);
+    expect(STABLE_MINTS.has(USDY_MINT)).toBe(false);
   });
 
   it("computes multi-asset Demo portfolio breakdown, live PnL, and updates cleanly after selling", () => {
@@ -227,6 +242,23 @@ describe("Reconciliation by mint, position and obligation", () => {
     expect(insolvent.totalEquityUsd).toBe(-30);
     expect(insolvent.riskLevel).toBe("high");
   });
+  it("accounts for a recognized LP receipt only through its locked position", () => {
+    const receipt = { ...wallet.holdings[0], mint: "receipt", symbol: "LP", decimals: 0,
+      amount: 1, priceUsd: 0, valueUsd: 0 };
+    const lp: SolanaWalletPortfolio = {
+      ...wallet, tokenCount: 2, unpricedCount: 1, holdings: [...wallet.holdings, receipt],
+      defiPositions: [{ ...wallet.defiPositions![0], kind: "clmm-lp", protocol: "orca",
+        id: "lp", positionAddress: "position", mint: receipt.mint, valueUsd: 25 }],
+    };
+    expect(walletLedger(lp)).toMatchObject({ locked: 25, spot: 100, readOnly: true, partial: false });
+    const snapshot = buildLivePortfolioAnalytics(lp, {}, {});
+    expect(snapshot).toMatchObject({ partial: false, totalEquityUsd: 125 });
+    expect(snapshot.rows.filter(row => row.mint === "receipt")).toMatchObject([{ isDefiPosition: true }]);
+    expect(walletLedger({ ...lp, unpricedCount: 2 }).partial).toBe(true);
+    expect(walletLedger({ ...lp, defiPositions: [] }).partial).toBe(true);
+    expect(walletLedger({ ...lp, tokenCount: 3 }).partial).toBe(true);
+  });
+
   it("marks duplicates and missing valuations partial without inflating the priced subtotal", () => {
     const [deposit, loan] = wallet.defiPositions!;
     for (const bad of [

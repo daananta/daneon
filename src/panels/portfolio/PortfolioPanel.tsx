@@ -44,6 +44,7 @@ import {
   sanitizePositionPoolAddress,
   type PaperTradeRecord,
 } from "@/lib/paper-wallet";
+import { clmmReceiptMints } from "@/lib/wallet-ledger";
 import { KNOWN_MINT_DECIMALS } from "@/lib/solana-assets";
 import type { JupiterLiveQuote } from "@/lib/solana-onchain";
 import { verifiedSimulationOutput, type JupiterSimulateResponse } from "@/lib/jupiter-simulate";
@@ -1153,10 +1154,13 @@ export function PortfolioPanel({
   // The analytics sample may exclude unpriced, sub-cent and non-displayed
   // holdings. Never infer an empty wallet or low risk from that subtotal.
   const pricedSpotRows = snapshot.rows.filter(row => !row.isDefiPosition);
-  const omittedHoldings = sourceMode === "live"
-    ? Math.max(0, (walletPortfolio?.tokenCount ?? 0) - pricedSpotRows.length) : 0;
+  const receipts = clmmReceiptMints(walletPortfolio?.defiPositions);
+  const spotHoldings = (walletPortfolio?.holdings ?? []).filter(h => !receipts.has(h.mint));
+  const truncated = Math.max(0, (walletPortfolio?.tokenCount ?? 0) - (walletPortfolio?.holdings.length ?? 0));
+  const spotCount = spotHoldings.length + truncated;
+  const omittedHoldings = sourceMode === "live" ? Math.max(0, spotCount - pricedSpotRows.length) : 0;
   const incomplete = snapshot.partial || omittedHoldings > 0;
-  const unvaluedRows = omittedHoldings ? (walletPortfolio?.holdings ?? []).filter(h =>
+  const unvaluedRows = omittedHoldings ? spotHoldings.filter(h =>
     !pricedSpotRows.some(row => row.mint === h.mint && row.tokenProgram === h.tokenProgram)) : [];
   const noValuation = incomplete && snapshot.rows.length === 0 && !snapshot.defiDebtUsd;
   const emptyHoldingsLabel = noValuation
@@ -1518,8 +1522,8 @@ export function PortfolioPanel({
                     : snapshot.defiDebtUsd
                       ? t(`Nợ đã ghi nhận −${formatUsdExact(snapshot.defiDebtUsd)}`, `Recorded debt −${formatUsdExact(snapshot.defiDebtUsd)}`)
                     : omittedHoldings > 0
-                      ? t(`Đã tính ${pricedSpotRows.length}/${walletPortfolio?.tokenCount} tài sản`,
-                          `${pricedSpotRows.length} of ${walletPortfolio?.tokenCount} valued`)
+                      ? t(`Đã tính ${pricedSpotRows.length}/${spotCount} tài sản`,
+                          `${pricedSpotRows.length} of ${spotCount} valued`)
                     : (walletPortfolio?.defiPositions?.length ?? 0) > 0
                       ? t(
                           `${snapshot.rows.length} tài sản · ${walletPortfolio!.defiPositions!.length} DeFi`,

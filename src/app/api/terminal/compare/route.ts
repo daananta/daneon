@@ -8,6 +8,7 @@ import {
 } from "@/lib/coingecko";
 import { checkRateLimit, getClientIp, setBoundedMap } from "@/lib/rate-limit";
 import { fetchSolanaMintOnChainIntel } from "@/lib/solana-onchain";
+import { USD_PEGGED_SYMBOLS } from "@/lib/solana-assets";
 import type { SolanaPool } from "@/lib/types";
 import type { TerminalCandle } from "@/terminal/types";
 
@@ -33,6 +34,7 @@ export interface MultiCompareResponse {
   title: string;
   preset?: string;
   items: MultiCompareItem[];
+  source: "coingecko-pro" | "geckoterminal-public" | "fallback";
   fetchedAt: string;
 }
 
@@ -46,7 +48,8 @@ const OHLCV_TIMEOUT_MS = 5_500;
 const ONCHAIN_BUDGET_MS = 3_000;
 const CATEGORY_TIMEOUT_MS = 4_000;
 const MAX_COMPARE_SYMBOLS = 8;
-const VALID_COMPARE_SYMBOL_RE = /^[A-Za-z0-9._-]{1,16}$/;
+const MAX_INFLIGHT = 64;
+const VALID_COMPARE_SYMBOL_RE = /^[A-Za-z0-9._-]{2,16}$/;
 
 const compareCache = new Map<string, CacheEntry>();
 const inFlightCompare = new Map<string, Promise<MultiCompareResponse>>();
@@ -54,9 +57,7 @@ const inFlightCompare = new Map<string, Promise<MultiCompareResponse>>();
 const EXCLUDED_MEME_SYMBOLS = new Set([
   "SOL",
   "WSOL",
-  "USDC",
-  "USDT",
-  "PYUSD",
+  ...USD_PEGGED_SYMBOLS,
   "WETH",
   "ETH",
   "CBBTC",
@@ -68,15 +69,12 @@ const EXCLUDED_MEME_SYMBOLS = new Set([
   "BSOL",
   "PAXG",
   "NVDAX",
-  "USDS",
-  "USDG",
 ]);
 
 const SOLANA_SYMBOL_ALIASES: Record<string, string[]> = {
   ETH: ["WETH", "ETH"],
   WETH: ["WETH", "ETH"],
   BTC: ["CBBTC", "WBTC", "BTC"],
-  CBBTC: ["CBBTC", "WBTC", "BTC"],
   SOL: ["SOL", "WSOL"],
   WSOL: ["SOL", "WSOL"],
 };
@@ -307,14 +305,15 @@ function dedupeDistinctTokens(pools: SolanaPool[], limit: number): SolanaPool[] 
 
 async function resolvePoolForSymbol(rawSym: string): Promise<SolanaPool | null> {
   const clean = normalizeSym(rawSym);
-  if (!clean) return null;
+  if (!VALID_COMPARE_SYMBOL_RE.test(clean)) return null;
 
   const aliases = SOLANA_SYMBOL_ALIASES[clean] || [clean];
   const primaryQuery = aliases[0];
-  const { pools, source } = await fetchSolanaPools(primaryQuery, "top-solana");
+  const { pools, source, stale } = await fetchSolanaPools(primaryQuery, "top-solana");
+  if (source === "fallback" || stale) return null;
 
   const exactMatches = pools.filter((p) =>
-    aliases.includes(normalizeSym(p.baseSymbol))
+    !p.suspiciousFlags?.length && aliases.includes(normalizeSym(p.baseSymbol))
   );
 
   if (exactMatches.length > 0) {
@@ -341,12 +340,7 @@ async function resolvePoolForSymbol(rawSym: string): Promise<SolanaPool | null> 
     return exactMatches[0];
   }
 
-  // Do not return unrelated fallback pools when upstream search fell back
-  if (source === "fallback") {
-    return null;
-  }
-
-  return pools[0] ?? null;
+  return null;
 }
 
 async function resolveAiMemePools(): Promise<SolanaPool[]> {
@@ -358,7 +352,8 @@ async function resolveAiMemePools(): Promise<SolanaPool[]> {
   const aiSymbols =
     aiCatRes.status === "fulfilled" ? aiCatRes.value.slice(0, 6) : [];
   const trendingPools =
-    memePoolsRes.status === "fulfilled" ? memePoolsRes.value.pools : [];
+    memePoolsRes.status === "fulfilled" && memePoolsRes.value.source !== "fallback" && !memePoolsRes.value.stale
+      ? memePoolsRes.value.pools : [];
 
   const filteredTrending = trendingPools.filter(
     (p) => !EXCLUDED_MEME_SYMBOLS.has(normalizeSym(p.baseSymbol))
@@ -418,11 +413,12 @@ async function resolveRwaPools(): Promise<SolanaPool[]> {
     resolvePoolForSymbol("PAXG"),
   ]);
 
-  const basePools = rwaRes.status === "fulfilled" ? rwaRes.value.pools : [];
+  const basePools = rwaRes.status === "fulfilled" && rwaRes.value.source !== "fallback" && !rwaRes.value.stale
+    ? rwaRes.value.pools : [];
   const extras: SolanaPool[] = [];
   if (paxgRes.status === "fulfilled" && paxgRes.value) extras.push(paxgRes.value);
   if (tslaRes.status === "fulfilled" && tslaRes.value) extras.push(tslaRes.value);
-  const cleanQuotes = new Set(["USDC", "USDT", "SOL", "WSOL", "USDG", "PYUSD"]);
+  const cleanQuotes = new Set([...USD_PEGGED_SYMBOLS, "SOL", "WSOL"]);
   const merged = [...basePools, ...extras]
     .filter((p) => cleanQuotes.has(p.quoteSymbol.trim().toUpperCase()))
     .sort(comparePoolsActiveFirst);
@@ -438,9 +434,10 @@ async function resolveRwaPools(): Promise<SolanaPool[]> {
 }
 
 async function resolveTopPools(): Promise<SolanaPool[]> {
-  const { pools } = await fetchSolanaPools("", "top-solana");
+  const { pools, source, stale } = await fetchSolanaPools("", "top-solana");
+  if (source === "fallback" || stale) return [];
   const nonStable = pools.filter(
-    (p) => !["USDC", "USDT", "PYUSD", "USDS"].includes(p.baseSymbol.toUpperCase())
+    (p) => !USD_PEGGED_SYMBOLS.has(p.baseSymbol.toUpperCase())
   );
   const sorted = nonStable.sort((a, b) => (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1));
   return dedupeDistinctTokens(sorted, 3);
@@ -499,6 +496,7 @@ async function fetchTokenMetaLight(mint: string): Promise<{
     json as {
       data?: {
         attributes?: {
+          address?: string;
           gt_score?: number | string | null;
           holders?: {
             count?: number | string | null;
@@ -509,6 +507,7 @@ async function fetchTokenMetaLight(mint: string): Promise<{
     } | null
   )?.data?.attributes;
 
+  if (attr?.address !== mint) return { top10HolderPct: null, holdersCount: null, gtScore: null };
   const parsedGt = attr?.gt_score != null ? Number(attr.gt_score) : NaN;
   const parsedTop10 =
     attr?.holders?.distribution_percentage?.top_10 != null
@@ -608,6 +607,8 @@ async function buildCompareResponse(params: {
     title,
     ...(preset ? { preset } : {}),
     items,
+    source: !items.length ? "fallback" :
+      pools.every(pool => pool.observation?.source === "coingecko-pro") ? "coingecko-pro" : "geckoterminal-public",
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -636,35 +637,20 @@ export async function GET(request: NextRequest) {
   const rawSymbols = (sp.get("symbols") || "").trim();
   const rawPreset = (sp.get("preset") || "").trim().toLowerCase();
 
-  const symbols = rawSymbols
-    ? Array.from(
-        new Set(
-          rawSymbols
-            .slice(0, 512)
-            .split(/[,\s]+/)
-            .map((s) => s.replace(/^\$+/, "").trim())
-            .filter((s) => VALID_COMPARE_SYMBOL_RE.test(s))
-            .map((s) => s.toUpperCase())
-        )
-      ).slice(0, MAX_COMPARE_SYMBOLS)
-    : [];
-
-  if (rawSymbols.length > 0 && symbols.length === 0) {
+  const symbols = [...new Set(rawSymbols.split(/[,\s]+/).filter(Boolean).map(normalizeSym))].sort();
+  if (rawSymbols.length > 512 || (rawSymbols && !symbols.length) ||
+      symbols.some(symbol => !VALID_COMPARE_SYMBOL_RE.test(symbol))) {
     return NextResponse.json(
       { error: "Invalid symbols query parameter" },
       { status: 400, headers: { "Cache-Control": "no-store" } }
     );
   }
 
-  const validPreset =
-    rawPreset === "ai-meme" || rawPreset === "rwa" || rawPreset === "top"
-      ? rawPreset
-      : symbols.length === 0
-        ? "top"
-        : undefined;
-
+  const validPreset = symbols.length ? undefined :
+    rawPreset === "ai-meme" || rawPreset === "rwa" ? rawPreset : "top";
+  const selected = symbols.slice(0, MAX_COMPARE_SYMBOLS);
   const cacheKey =
-    symbols.length > 0 ? `symbols:${symbols.join(",")}` : `preset:${validPreset}`;
+    symbols.length > 0 ? `symbols:${selected.join(",")}` : `preset:${validPreset}`;
 
   const cached = compareCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
@@ -676,12 +662,20 @@ export async function GET(request: NextRequest) {
   let promise = inFlightCompare.get(cacheKey);
   const isOwner = !promise;
   if (!promise) {
-    promise = buildCompareResponse({ symbols, preset: validPreset });
+    if (inFlightCompare.size >= MAX_INFLIGHT) {
+      return NextResponse.json({ error: "Comparisons at capacity" }, {
+        status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "3" },
+      });
+    }
+    promise = buildCompareResponse({ symbols: selected, preset: validPreset });
     inFlightCompare.set(cacheKey, promise);
   }
 
   try {
     const data = await promise;
+    if (!data.items.length || data.source === "fallback") {
+      return NextResponse.json(data, { headers: { "Cache-Control": "no-store" } });
+    }
     if (isOwner) {
       setBoundedMap(compareCache, cacheKey, {
         data,

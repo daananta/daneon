@@ -61,7 +61,7 @@ export function getCachedCrossIntel(
   cacheKey: string
 ): CrossTabIntelResponse | null {
   const cached = CROSS_INTEL_CACHE.get(cacheKey);
-  return cached ? cached.data : null;
+  return cached && cached.expiresAt > Date.now() ? cached.data : null;
 }
 
 export function isCachedCrossIntelFresh(cacheKey: string): boolean {
@@ -94,10 +94,9 @@ export async function fetchCrossIntelCached(
       throw new Error(`HTTP ${res.status}`);
     }
     const json = (await res.json()) as CrossTabIntelResponse;
-    CROSS_INTEL_CACHE.set(cacheKey, {
-      data: json,
-      expiresAt: Date.now() + CROSS_INTEL_TTL_MS,
-    });
+    if (json.source !== "fallback") {
+      CROSS_INTEL_CACHE.set(cacheKey, { data: json, expiresAt: Date.now() + CROSS_INTEL_TTL_MS });
+    }
     return json;
   })();
 
@@ -572,12 +571,16 @@ export function WhalePanel({
   poolAddress,
   mint,
   symbol,
-  fallbackPool,
+  fallbackPool: candidate,
   mode,
   onInspectWalletAddress,
   headerActions,
 }: WhalePanelProps) {
   const { locale, t, tk } = useLanguage();
+  const fallbackPool = candidate &&
+    (!symbol || symbol.toUpperCase() === candidate.baseSymbol.toUpperCase()) &&
+    (!poolAddress || poolAddress === candidate.address) &&
+    (!mint || mint === candidate.baseMint) ? candidate : null;
   const effectivePool = poolAddress || fallbackPool?.address || "";
   const effectiveMint = mint || fallbackPool?.baseMint || "";
   const effectiveSym = symbol || fallbackPool?.baseSymbol || "";
@@ -618,7 +621,7 @@ export function WhalePanel({
         { force: false }
       ),
     enabled: Boolean(cacheKey),
-    staleTime: 30_000,
+    staleTime: query => query.state.data?.source === "fallback" ? 0 : CROSS_INTEL_TTL_MS,
     retry: 1,
     initialData: () => (cacheKey ? getCachedCrossIntel(cacheKey) ?? undefined : undefined),
   });
@@ -648,9 +651,7 @@ export function WhalePanel({
     data?.pairName ??
     (fallbackPool
       ? `${fallbackPool.baseSymbol} / ${fallbackPool.quoteSymbol}`
-      : symbol
-        ? `${symbol.toUpperCase()} / USDC`
-        : "SOL / USDC");
+      : effectiveSym.toUpperCase() || "—");
 
   const liveTick = useLiveMintTick(
     data?.baseMint || effectiveMint || null,

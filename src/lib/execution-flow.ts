@@ -14,73 +14,27 @@ import { localizeGenUiTitle } from "@/lib/genui/localize-spec";
 import { computeClmmBaseWeight } from "@/lib/harness/quant-calculator";
 import type { PaperWalletState } from "@/lib/paper-wallet";
 import type { ExecutionProtocol } from "@/lib/protocol-simulate";
-import { SOL_MINT, USDC_MINT } from "@/lib/solana-assets";
+import {
+  JITOSOL_SOLANA_MINT, KNOWN_SYMBOL_MINTS, NVDAX_SOLANA_MINT, PAXG_SOLANA_MINT,
+  SOL_MINT, USDC_MINT, USD_PEGGED_MINTS, USD_PEGGED_SYMBOLS,
+} from "@/lib/solana-assets";
 import type { SolanaPool } from "@/lib/types";
 import type { WhiteboardNodeItem } from "@/whiteboard/types";
 
-export const PAXG_SOLANA_MINT = "5GgRAEmv8ZxF2PR5hY72Qs5x1bnQ6UK2RbTPoqJ3wSwW";
-export const JITOSOL_SOLANA_MINT = "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn";
-export const NVDAX_SOLANA_MINT = "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh";
-
-export const KNOWN_SYMBOL_MINTS: Readonly<Record<string, string>> = {
-  SOL: SOL_MINT,
-  WSOL: SOL_MINT,
-  USDC: USDC_MINT,
-  USDS: "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",
-  USDT: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-  PYUSD: "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
-  PAXG: PAXG_SOLANA_MINT,
-  JITOSOL: JITOSOL_SOLANA_MINT,
-  BSOL: "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1",
-  MSOL: "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
-  NVDAX: NVDAX_SOLANA_MINT,
-  AAPLX: "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp",
-  TSLAX: "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
-  SPYX: "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W",
-  GOOGLX: "XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN",
-  JUP: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
-  WIF: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
-  WETH: "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
-  ETH: "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
-  CBBTC: "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
-  WBTC: "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
-  BONK: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
-  RAY: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
-  ORCA: "orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE",
-  JTO: "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
-  PYTH: "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
-  RENDER: "rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof",
-  KMNO: "KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS",
-  DRIFT: "DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7",
-  ZEC: "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
-  JLP: "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
-  USDY: "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6",
-  TRUMP: "6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN",
-  PENGU: "2zMMhcVQEXDtdEjfvsFS7oBbD79t5uE83X9F9P3y9999",
-  POPCAT: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",
-};
-
-const STABLE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDY", "USDS"]);
-const STABLE_MINTS = new Set([
-  USDC_MINT,
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
-  "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6",
-  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",
-]);
+export { JITOSOL_SOLANA_MINT, KNOWN_SYMBOL_MINTS, NVDAX_SOLANA_MINT, PAXG_SOLANA_MINT };
 
 export function isStableMint(mint: string): boolean {
-  return STABLE_MINTS.has(mint);
+  return USD_PEGGED_MINTS.has(mint);
 }
 
 export function isStableSymbol(symbol: string | null | undefined): boolean {
   const upper = (symbol ?? "").trim().toUpperCase();
-  return upper.length > 0 && STABLE_SYMBOLS.has(upper);
+  return upper.length > 0 && USD_PEGGED_SYMBOLS.has(upper);
 }
 
 function isKaminoReceiptSymbol(symbol: string | null | undefined): boolean {
   const upper = (symbol ?? "").trim().toUpperCase();
-  return /^K(?:USDC|USDT|SOL|PYUSD|JITOSOL|MSOL|USDS)$/.test(upper);
+  return /^K(?:SOL|JITOSOL|MSOL)$/.test(upper) || (upper.startsWith("K") && USD_PEGGED_SYMBOLS.has(upper.slice(1)));
 }
 
 function resolveMintForSymbol(
@@ -235,15 +189,15 @@ const KNOWN_PRIMARY_ASSETS: ReadonlyArray<{
 }> = [
   { re: /\bnvdax\b/i, symbol: "NVDAx", mint: NVDAX_SOLANA_MINT },
   { re: /\bsol\b/i, symbol: "SOL", mint: SOL_MINT },
-  { re: /\bjup\b/i, symbol: "JUP", mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" },
-  { re: /\bwif\b/i, symbol: "WIF", mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm" },
-  { re: /\bweth\b/i, symbol: "WETH", mint: "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs" },
-  { re: /\bcbbtc\b/i, symbol: "cbBTC", mint: "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij" },
-  { re: /\bbonk\b/i, symbol: "BONK", mint: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263" },
-  { re: /\bray\b/i, symbol: "RAY", mint: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R" },
-  { re: /\borca\b/i, symbol: "ORCA", mint: "orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE" },
-  { re: /\bjto\b/i, symbol: "JTO", mint: "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL" },
-  { re: /\bpyth\b/i, symbol: "PYTH", mint: "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3" },
+  { re: /\bjup\b/i, symbol: "JUP", mint: KNOWN_SYMBOL_MINTS.JUP },
+  { re: /\bwif\b/i, symbol: "WIF", mint: KNOWN_SYMBOL_MINTS.WIF },
+  { re: /\bweth\b/i, symbol: "WETH", mint: KNOWN_SYMBOL_MINTS.WETH },
+  { re: /\bcbbtc\b/i, symbol: "cbBTC", mint: KNOWN_SYMBOL_MINTS.CBBTC },
+  { re: /\bbonk\b/i, symbol: "BONK", mint: KNOWN_SYMBOL_MINTS.BONK },
+  { re: /\bray\b/i, symbol: "RAY", mint: KNOWN_SYMBOL_MINTS.RAY },
+  { re: /\borca\b/i, symbol: "ORCA", mint: KNOWN_SYMBOL_MINTS.ORCA },
+  { re: /\bjto\b/i, symbol: "JTO", mint: KNOWN_SYMBOL_MINTS.JTO },
+  { re: /\bpyth\b/i, symbol: "PYTH", mint: KNOWN_SYMBOL_MINTS.PYTH },
 ];
 
 function resolveExplicitNonPaxgPrimary(
@@ -551,11 +505,11 @@ export function selectAuditTargetToken(params: {
     if (!clean) return;
     const sym = clean.includes("/") ? clean.split("/")[0].trim() : clean;
     const upper = sym.toUpperCase();
-    if (!upper || upper === "LP" || STABLE_SYMBOLS.has(upper) || isKaminoReceiptSymbol(upper)) {
+    if (!upper || upper === "LP" || USD_PEGGED_SYMBOLS.has(upper) || isKaminoReceiptSymbol(upper)) {
       return;
     }
     const mint = resolveMintForSymbol(sym, explicitMint, pool, allPools);
-    if (!mint || STABLE_MINTS.has(mint) || seenMints.has(mint)) return;
+    if (!mint || USD_PEGGED_MINTS.has(mint) || seenMints.has(mint)) return;
     seenMints.add(mint);
     const matchedPoolAddr = resolvePoolAddressForSymbol(
       sym,
@@ -595,7 +549,7 @@ export function selectAuditTargetToken(params: {
   if (candidates.length > 0) return candidates[0];
 
   // Fallback: pool base asset if non-stable
-  if (pool && pool.baseMint && !STABLE_MINTS.has(pool.baseMint) && !isStableSymbol(pool.baseSymbol)) {
+  if (pool && pool.baseMint && !USD_PEGGED_MINTS.has(pool.baseMint) && !isStableSymbol(pool.baseSymbol)) {
     return {
       symbol: pool.baseSymbol,
       mint: pool.baseMint,
@@ -987,7 +941,7 @@ export function buildExecutionFlowFromGenUi(params: {
           if (basePart) lpStepByOutput.set(basePart, s.id);
         }
         const inClean = s.inputSymbol.trim().toUpperCase();
-        if (inClean && !STABLE_SYMBOLS.has(inClean)) {
+        if (inClean && !USD_PEGGED_SYMBOLS.has(inClean)) {
           lpStepByOutput.set(inClean, s.id);
         }
       }
@@ -997,13 +951,13 @@ export function buildExecutionFlowFromGenUi(params: {
       (s) =>
         s.action !== "hold" &&
         s.protocol !== "reserve" &&
-        ((!STABLE_SYMBOLS.has(s.outputSymbol.trim().toUpperCase()) &&
+        ((!USD_PEGGED_SYMBOLS.has(s.outputSymbol.trim().toUpperCase()) &&
           !isKaminoReceiptSymbol(s.outputSymbol)) ||
-          (!STABLE_SYMBOLS.has(s.inputSymbol.trim().toUpperCase()) &&
+          (!USD_PEGGED_SYMBOLS.has(s.inputSymbol.trim().toUpperCase()) &&
             !isKaminoReceiptSymbol(s.inputSymbol))),
     );
     const primarySymRaw = firstVolatileStep
-      ? !STABLE_SYMBOLS.has(firstVolatileStep.outputSymbol.trim().toUpperCase()) &&
+      ? !USD_PEGGED_SYMBOLS.has(firstVolatileStep.outputSymbol.trim().toUpperCase()) &&
         !isKaminoReceiptSymbol(firstVolatileStep.outputSymbol)
         ? firstVolatileStep.outputSymbol
         : firstVolatileStep.inputSymbol
@@ -1134,7 +1088,7 @@ export function buildExecutionFlowFromGenUi(params: {
       const upstreamLstSym = upstreamJitoForLp?.outputSymbol.trim() || "";
       const reconcileLpToLst = Boolean(
         upstreamLstSym &&
-          !STABLE_SYMBOLS.has(upstreamLstSym.toUpperCase()) &&
+          !USD_PEGGED_SYMBOLS.has(upstreamLstSym.toUpperCase()) &&
           cleanAssetBase(rawInSym) !== cleanAssetBase(upstreamLstSym),
       );
 
@@ -1153,7 +1107,7 @@ export function buildExecutionFlowFromGenUi(params: {
         rawAction === "lp"
           ? rawOutSymClean.includes("/")
             ? rawOutSymClean.split("/")[0].trim()
-            : /\blp\b/i.test(rawOutSym) && !STABLE_SYMBOLS.has(baseInSym.toUpperCase())
+            : /\blp\b/i.test(rawOutSym) && !USD_PEGGED_SYMBOLS.has(baseInSym.toUpperCase())
               ? baseInSym
               : rawOutSymClean
           : baseOutSym;
@@ -1162,10 +1116,10 @@ export function buildExecutionFlowFromGenUi(params: {
         rawAction === "lp" &&
         (!rawLpBaseCandidate ||
           rawLpBaseCandidate.toUpperCase() === rawQuoteSym.toUpperCase() ||
-          (STABLE_SYMBOLS.has(rawLpBaseCandidate.toUpperCase()) &&
-            STABLE_SYMBOLS.has(rawQuoteSym.toUpperCase())));
+          (USD_PEGGED_SYMBOLS.has(rawLpBaseCandidate.toUpperCase()) &&
+            USD_PEGGED_SYMBOLS.has(rawQuoteSym.toUpperCase())));
       const lpBaseSym = hasDegenerateLpPair
-        ? pool?.baseSymbol && !STABLE_SYMBOLS.has(pool.baseSymbol.toUpperCase())
+        ? pool?.baseSymbol && !USD_PEGGED_SYMBOLS.has(pool.baseSymbol.toUpperCase())
           ? pool.baseSymbol
           : "SOL"
         : rawLpBaseCandidate;
@@ -1264,8 +1218,8 @@ export function buildExecutionFlowFromGenUi(params: {
 
       const inSymUpper = inSym.toUpperCase();
       const outSymUpper = outSym.toUpperCase();
-      const isInStable = STABLE_SYMBOLS.has(inSymUpper);
-      const isOutStable = STABLE_SYMBOLS.has(outSymUpper);
+      const isInStable = USD_PEGGED_SYMBOLS.has(inSymUpper);
+      const isOutStable = USD_PEGGED_SYMBOLS.has(outSymUpper);
       const stepSignalText = `${rawStep.id} ${rawStep.title} ${rawStep.subtitle ?? ""}`.toLowerCase();
       const hasBorrowCue =
         /\b(?:borrow|ltv|collateral|debt|leverage)\b|vay\b|thế\s*chấp|đòn\s*bẩy/i.test(
@@ -3148,61 +3102,21 @@ export function resolveLiveExecutionEdges(
   });
 }
 
-/**
- * Computes exact total remaining USDC required to fund a pipeline without
- * double-counting LP base-prep swaps (`feedsLpStepId`), swaps funded by
- * prior sells (`fundedByPriorSell`), or chained/borrowed legs
- * (`fundingSource: "prior-step" | "borrowed" | "lp-prep"`).
- * When a `feedsLpStepId` prep swap has already been executed, its USDC cost
- * has already been converted to the base token, so only the remaining quote
- * USDC leg of the paired LP step is still required.
- */
-export function computePipelineTotalUsdcRequired(
-  stepsWithLive: Array<{
-    step: ExecutionStepSpec;
-    live: { amountUsd: number; active?: boolean };
-    alreadyExecuted?: boolean;
-  }>,
-): number {
-  const executedPrepByLpId = new Map<string, number>();
-  for (const { step, live, alreadyExecuted } of stepsWithLive) {
-    if (live.active === false) continue;
-    if (alreadyExecuted && step.feedsLpStepId) {
-      executedPrepByLpId.set(
-        step.feedsLpStepId,
-        (executedPrepByLpId.get(step.feedsLpStepId) ?? 0) + Math.max(0, live.amountUsd),
-      );
-    }
-  }
+interface PipelineFundingStep {
+  step: ExecutionStepSpec;
+  live: {
+    amountUsd: number;
+    tokenAmountUi?: number;
+    tokenAmountUnit?: string;
+    collateralAmountUsd?: number;
+    active?: boolean;
+  };
+  alreadyExecuted?: boolean;
+}
 
-  let total = 0;
-  for (const { step, live, alreadyExecuted } of stepsWithLive) {
-    if (alreadyExecuted || live.active === false) continue;
-    const amt = Math.max(0, live.amountUsd);
-    if (amt < 1) continue;
-    if (step.protocol === "solana-audit" || step.actionKind === "audit") continue;
-    if (step.protocol === "reserve" || step.actionKind === "hold") continue;
-    if (
-      step.actionKind === "sell" ||
-      step.actionKind === "unstake" ||
-      step.actionKind === "lp-withdraw"
-    ) {
-      continue;
-    }
-    if (step.fundedByPriorSell) continue;
-    if (step.feedsLpStepId) continue; // Already counted in full inside the paired LP step
-    if (
-      step.fundingSource === "prior-step" ||
-      step.fundingSource === "borrowed" ||
-      step.fundingSource === "lp-prep"
-    ) {
-      continue; // Funded from an earlier step's output or borrowed Kamino debt
-    }
-    if (isKaminoBorrowAction(step) && step.inputMint !== USDC_MINT) continue; // Collateral already acquired in prior step
-    const alreadyPrepped = executedPrepByLpId.get(step.id) ?? 0;
-    total += Math.max(0, amt - alreadyPrepped);
-  }
-  return Math.round(total * 100) / 100;
+/** Remaining USDC only. A wallet-funded token cannot be replaced by its dollar value. */
+export function computePipelineTotalUsdcRequired(stepsWithLive: readonly PipelineFundingStep[]): number {
+  return classifyPipelineFunding(stepsWithLive).requiredUsdc;
 }
 
 export interface PipelineDemoTokenShortfall {
@@ -3238,198 +3152,145 @@ function computeMicroShortfall(requiredUsd: number, availableUsd: number): numbe
   return Math.max(0, requiredMicros - availableMicros) / 1e6;
 }
 
-/**
- * Unified honest Demo wallet funding guard checking BOTH wallet-funded USDC steps
- * AND wallet-funded non-USDC token steps (e.g. `Stake 97 SOL (~$6,013)` or direct
- * `SOL` collateral on Kamino) against `paperWallet.usdcBalance` and `paperWallet.positions`.
- */
+function classifyPipelineFunding(steps: readonly PipelineFundingStep[]) {
+  const executedPrepByLpId = new Map<string, Decimal>();
+  for (const { step, live, alreadyExecuted } of steps) {
+    if (live.active === false || !alreadyExecuted || !step.feedsLpStepId) continue;
+    const prepped = executedPrepByLpId.get(step.feedsLpStepId) ?? new Decimal(0);
+    executedPrepByLpId.set(step.feedsLpStepId, prepped.plus(Math.max(0, live.amountUsd)));
+  }
+
+  const producedMints = new Set<string>();
+  const producedSymbols = new Set<string>();
+  const tokenSteps: PipelineFundingStep[] = [];
+  let cash = new Decimal(0);
+  for (const item of steps) {
+    const { step, live, alreadyExecuted } = item;
+    if (alreadyExecuted || live.active === false ||
+        step.protocol === "solana-audit" || step.actionKind === "audit" ||
+        step.protocol === "reserve" || step.actionKind === "hold") continue;
+
+    const input = cleanAssetBase(step.inputSymbol);
+    const producedEarlier = step.fundingSource !== "wallet" &&
+      (step.inputMint ? producedMints.has(step.inputMint) : producedSymbols.has(input));
+    if (step.actionKind === "buy" || step.actionKind === "stake" || step.actionKind === "unstake") {
+      if (step.outputMint) producedMints.add(step.outputMint);
+      const output = cleanAssetBase(step.outputSymbol);
+      if (output) producedSymbols.add(output);
+    }
+
+    if (step.actionKind === "sell" || step.actionKind === "unstake" || step.actionKind === "lp-withdraw" ||
+        step.fundedByPriorSell || step.feedsLpStepId ||
+        step.fundingSource === "prior-step" || step.fundingSource === "borrowed" ||
+        step.fundingSource === "lp-prep") continue;
+
+    // An LP budget includes the prep swap until that leg has settled.
+    const tokenInput = step.inputMint ? step.inputMint !== USDC_MINT : input && input !== "USDC" && input !== "USD";
+    if (step.actionKind !== "lp-deposit" && tokenInput) {
+      if (!producedEarlier) tokenSteps.push(item);
+      continue;
+    }
+    if (isKaminoBorrowAction(step) && step.inputMint !== USDC_MINT) continue;
+    if (live.amountUsd >= 1) {
+      const remaining = new Decimal(live.amountUsd).minus(executedPrepByLpId.get(step.id) ?? 0);
+      cash = cash.plus(Decimal.max(0, remaining));
+    }
+  }
+  return { requiredUsdc: cash.toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toNumber(), tokenSteps };
+}
+
+/** Check cash and exact-mint token requirements against the Demo wallet independently. */
 export function computePipelineDemoFundingCheck(
-  stepsWithLive: ReadonlyArray<{
-    step: ExecutionStepSpec;
-    live: {
-      amountUsd: number;
-      tokenAmountUi?: number;
-      tokenAmountUnit?: string;
-      collateralAmountUsd?: number;
-      active?: boolean;
-    };
-    alreadyExecuted?: boolean;
-  }>,
+  stepsWithLive: readonly PipelineFundingStep[],
   paperWallet: Pick<PaperWalletState, "usdcBalance" | "positions">,
   fallbackSpotPriceUsd?: number | null,
 ): PipelineDemoFundingCheck {
-  const executedPrepByLpId = new Map<string, number>();
-  for (const { step, live, alreadyExecuted } of stepsWithLive) {
-    if (live.active === false) continue;
-    if (alreadyExecuted && step.feedsLpStepId) {
-      executedPrepByLpId.set(
-        step.feedsLpStepId,
-        (executedPrepByLpId.get(step.feedsLpStepId) ?? 0) + Math.max(0, live.amountUsd),
-      );
-    }
-  }
-
-  // Track non-USDC outputs produced by earlier active steps in this pipeline so chained
-  // steps (e.g. Step 2 Buy SOL -> Step 3 Stake SOL) are never double-counted.
-  const producedMints = new Set<string>();
-  const producedSymbols = new Set<string>();
+  const { requiredUsdc: cleanRequiredUsdc, tokenSteps } = classifyPipelineFunding(stepsWithLive);
   const remainingHeldQtyByKey = new Map<string, number>();
-
-  let requiredUsdc = 0;
   let totalRequiredTokenUsd = 0;
   let usableHeldTokenUsd = 0;
   const tokenShortfalls: PipelineDemoTokenShortfall[] = [];
 
-  for (const { step, live, alreadyExecuted } of stepsWithLive) {
-    if (live.active === false) continue;
-
-    const recordProducedOutput = () => {
-      if (
-        step.actionKind === "buy" ||
-        step.actionKind === "stake" ||
-        step.actionKind === "unstake"
-      ) {
-        if (step.outputMint) producedMints.add(step.outputMint);
-        const outBase = cleanAssetBase(step.outputSymbol);
-        if (outBase) producedSymbols.add(outBase);
-      }
-    };
-
-    if (alreadyExecuted) {
-      continue;
-    }
-    if (step.protocol === "solana-audit" || step.actionKind === "audit") {
-      continue;
-    }
-    if (step.protocol === "reserve" || step.actionKind === "hold") {
-      continue;
-    }
-    if (
-      step.actionKind === "sell" ||
-      step.actionKind === "unstake" ||
-      step.actionKind === "lp-withdraw"
-    ) {
-      recordProducedOutput();
-      continue;
-    }
-    if (
-      step.fundedByPriorSell ||
-      step.feedsLpStepId ||
-      step.fundingSource === "prior-step" ||
-      step.fundingSource === "borrowed" ||
-      step.fundingSource === "lp-prep"
-    ) {
-      recordProducedOutput();
-      continue;
-    }
-
-    const isLpDeposit = step.actionKind === "lp-deposit";
-    const isKaminoBorrow = isKaminoBorrowAction(step);
+  for (const { step, live } of tokenSteps) {
     const inBaseUpper = cleanAssetBase(step.inputSymbol);
-    const isNonStableInput =
-      Boolean(inBaseUpper) &&
-      !isStableSymbol(inBaseUpper) &&
-      step.inputMint !== USDC_MINT;
+    const isKaminoBorrow = isKaminoBorrowAction(step);
+    // Wallet-funded non-USDC token step (e.g. Stake 97 SOL -> jitoSOL, or root SOL collateral on Kamino)
+    const rawReqUsd = isKaminoBorrow
+      ? (live.collateralAmountUsd ?? step.collateralAmountUsd ?? live.amountUsd)
+      : live.amountUsd;
+    const rawQty = live.tokenAmountUi ?? step.tokenAmountUi;
+    const hasPositiveQty =
+      typeof rawQty === "number" && Number.isFinite(rawQty) && rawQty > 0;
+    const hasPositiveUsd =
+      typeof rawReqUsd === "number" && Number.isFinite(rawReqUsd) && rawReqUsd >= 1;
 
-    const producedEarlier =
-      step.fundingSource !== "wallet" &&
-      (step.inputMint ? producedMints.has(step.inputMint) : Boolean(inBaseUpper) && producedSymbols.has(inBaseUpper));
+    if (hasPositiveQty || hasPositiveUsd) {
+      const heldPos = paperWallet.positions[step.inputMint];
+      const unitPriceUsd =
+        hasPositiveQty && hasPositiveUsd
+          ? rawReqUsd / (rawQty as number)
+          : typeof fallbackSpotPriceUsd === "number" &&
+              Number.isFinite(fallbackSpotPriceUsd) &&
+              fallbackSpotPriceUsd > 0 &&
+              (inBaseUpper === "SOL" ||
+                inBaseUpper === "WSOL" ||
+                step.inputMint === SOL_MINT ||
+                !heldPos)
+            ? fallbackSpotPriceUsd
+            : heldPos && heldPos.lastPriceUsd > 0
+              ? heldPos.lastPriceUsd
+              : heldPos && heldPos.avgEntryPriceUsd > 0
+                ? heldPos.avgEntryPriceUsd
+                : typeof fallbackSpotPriceUsd === "number" &&
+                    Number.isFinite(fallbackSpotPriceUsd) &&
+                    fallbackSpotPriceUsd > 0
+                  ? fallbackSpotPriceUsd
+                  : 0;
 
-    if (!isLpDeposit && isNonStableInput && !producedEarlier) {
-      // Wallet-funded non-USDC token step (e.g. Stake 97 SOL -> jitoSOL, or root SOL collateral on Kamino)
-      const rawReqUsd = isKaminoBorrow
-        ? (live.collateralAmountUsd ?? step.collateralAmountUsd ?? live.amountUsd)
-        : live.amountUsd;
-      const rawQty = live.tokenAmountUi ?? step.tokenAmountUi;
-      const hasPositiveQty =
-        typeof rawQty === "number" && Number.isFinite(rawQty) && rawQty > 0;
-      const hasPositiveUsd =
-        typeof rawReqUsd === "number" && Number.isFinite(rawReqUsd) && rawReqUsd >= 1;
+      const requiredQty = hasPositiveQty
+        ? (rawQty as number)
+        : unitPriceUsd > 0
+          ? rawReqUsd / unitPriceUsd
+          : 0;
+      const requiredUsd = hasPositiveUsd
+        ? roundMicros(rawReqUsd)
+        : unitPriceUsd > 0
+          ? roundMicros(requiredQty * unitPriceUsd)
+          : 0;
 
-      if (hasPositiveQty || hasPositiveUsd) {
-        const heldPos = paperWallet.positions[step.inputMint];
-        const unitPriceUsd =
-          hasPositiveQty && hasPositiveUsd
-            ? rawReqUsd / (rawQty as number)
-            : typeof fallbackSpotPriceUsd === "number" &&
-                Number.isFinite(fallbackSpotPriceUsd) &&
-                fallbackSpotPriceUsd > 0 &&
-                (inBaseUpper === "SOL" ||
-                  inBaseUpper === "WSOL" ||
-                  step.inputMint === SOL_MINT ||
-                  !heldPos)
-              ? fallbackSpotPriceUsd
-              : heldPos && heldPos.lastPriceUsd > 0
-                ? heldPos.lastPriceUsd
-                : heldPos && heldPos.avgEntryPriceUsd > 0
-                  ? heldPos.avgEntryPriceUsd
-                  : typeof fallbackSpotPriceUsd === "number" &&
-                      Number.isFinite(fallbackSpotPriceUsd) &&
-                      fallbackSpotPriceUsd > 0
-                    ? fallbackSpotPriceUsd
-                    : 0;
-
-        const requiredQty = hasPositiveQty
-          ? (rawQty as number)
-          : unitPriceUsd > 0
-            ? rawReqUsd / unitPriceUsd
-            : 0;
-        const requiredUsd = hasPositiveUsd
-          ? roundMicros(rawReqUsd)
-          : unitPriceUsd > 0
-            ? roundMicros(requiredQty * unitPriceUsd)
-            : 0;
-
-        const tokenKey = step.inputMint || heldPos?.mint || inBaseUpper;
-        if (!remainingHeldQtyByKey.has(tokenKey)) {
-          remainingHeldQtyByKey.set(tokenKey, Math.max(0, heldPos?.amount ?? 0));
-        }
-        const heldQtyForStep = remainingHeldQtyByKey.get(tokenKey) ?? 0;
-        const usedHeldQty = Math.min(heldQtyForStep, requiredQty);
-        remainingHeldQtyByKey.set(
-          tokenKey,
-          new Decimal(heldQtyForStep).minus(usedHeldQty).toNumber(),
-        );
-
-        const heldUsdForStep = roundMicros(heldQtyForStep * unitPriceUsd);
-        const usableForStep = Math.min(requiredUsd, heldUsdForStep);
-        const tokenShortfallUsd = computeMicroShortfall(requiredUsd, heldUsdForStep);
-
-        totalRequiredTokenUsd += requiredUsd;
-        usableHeldTokenUsd += usableForStep;
-
-        if (requiredQty > heldQtyForStep || (requiredQty === 0 && tokenShortfallUsd > 0)) {
-          tokenShortfalls.push({
-            stepId: step.id,
-            symbol: step.inputSymbol.trim() || inBaseUpper,
-            mint: step.inputMint || heldPos?.mint || "",
-            requiredQty,
-            heldQty: heldQtyForStep,
-            requiredUsd,
-            heldUsd: heldUsdForStep,
-            shortfallUsd: tokenShortfallUsd,
-          });
-        }
+      const tokenKey = step.inputMint || heldPos?.mint || inBaseUpper;
+      if (!remainingHeldQtyByKey.has(tokenKey)) {
+        remainingHeldQtyByKey.set(tokenKey, Math.max(0, heldPos?.amount ?? 0));
       }
+      const heldQtyForStep = remainingHeldQtyByKey.get(tokenKey) ?? 0;
+      const usedHeldQty = Math.min(heldQtyForStep, requiredQty);
+      remainingHeldQtyByKey.set(
+        tokenKey,
+        new Decimal(heldQtyForStep).minus(usedHeldQty).toNumber(),
+      );
 
-      recordProducedOutput();
-      continue;
-    }
+      const heldUsdForStep = roundMicros(heldQtyForStep * unitPriceUsd);
+      const usableForStep = Math.min(requiredUsd, heldUsdForStep);
+      const tokenShortfallUsd = computeMicroShortfall(requiredUsd, heldUsdForStep);
 
-    if (isKaminoBorrow && step.inputMint !== USDC_MINT) {
-      recordProducedOutput();
-      continue;
-    }
+      totalRequiredTokenUsd += requiredUsd;
+      usableHeldTokenUsd += usableForStep;
 
-    const amt = Math.max(0, live.amountUsd);
-    if (amt >= 1) {
-      const alreadyPrepped = executedPrepByLpId.get(step.id) ?? 0;
-      requiredUsdc += Math.max(0, amt - alreadyPrepped);
+      if (requiredQty > heldQtyForStep || (requiredQty === 0 && tokenShortfallUsd > 0)) {
+        tokenShortfalls.push({
+          stepId: step.id,
+          symbol: step.inputSymbol.trim() || inBaseUpper,
+          mint: step.inputMint || heldPos?.mint || "",
+          requiredQty,
+          heldQty: heldQtyForStep,
+          requiredUsd,
+          heldUsd: heldUsdForStep,
+          shortfallUsd: tokenShortfallUsd,
+        });
+      }
     }
-    recordProducedOutput();
   }
 
-  const cleanRequiredUsdc = roundMicros(requiredUsdc);
   const cleanAvailableUsdc = roundMicros(paperWallet.usdcBalance);
   const usdcShortfall = computeMicroShortfall(cleanRequiredUsdc, cleanAvailableUsdc);
   const totalRequiredUsd = roundMicros(cleanRequiredUsdc + totalRequiredTokenUsd);

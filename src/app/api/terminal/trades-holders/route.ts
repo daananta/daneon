@@ -1,3 +1,4 @@
+import { includedById, solanaPoolIdentity } from "@/lib/market-risk/pool-identity";
 import { measurement } from "@/lib/market-risk/pool-metrics";
 import { fetchWithCoinGeckoBudget } from "@/lib/coingecko-budget";
 import { NextRequest, NextResponse } from "next/server";
@@ -39,6 +40,7 @@ type HolderRows = {
   slot: number | null;
 };
 const holdersCache = new Map<string, HolderRows & { expiresAt: number }>();
+const MAX_INFLIGHT = 64;
 const pendingHolders = new Map<string, Promise<HolderRows>>();
 const relatedPoolsCache = new Map<string, CacheEntry<TerminalRelatedPool[]>>();
 
@@ -180,6 +182,9 @@ function normalizeTrades(payload: unknown): TerminalTradeItem[] {
 }
 
 interface RawHolderEntry {
+  id?: string;
+  type?: string;
+  last_updated_at?: unknown;
   rank?: number | string | null;
   address?: string | null;
   label?: string | null;
@@ -188,6 +193,9 @@ interface RawHolderEntry {
   value?: number | string | null;
   value_usd?: number | string | null;
   attributes?: {
+    last_updated_at?: unknown;
+    holders?: RawHolderEntry[];
+    top_holders?: RawHolderEntry[];
     rank?: number | string | null;
     address?: string | null;
     label?: string | null;
@@ -198,34 +206,34 @@ interface RawHolderEntry {
   };
 }
 
-function normalizeProHolders(payload: unknown): TerminalTopHolder[] {
-  const root = payload as {
-    data?:
-      | RawHolderEntry[]
-      | {
-          attributes?: {
-            holders?: RawHolderEntry[];
-            top_holders?: RawHolderEntry[];
-          };
-        };
-  };
-
-  let rawHolders: RawHolderEntry[] = [];
-  if (Array.isArray(root?.data)) {
-    rawHolders = root.data;
-  } else if (Array.isArray(root?.data?.attributes?.holders)) {
-    rawHolders = root.data.attributes.holders;
-  } else if (Array.isArray(root?.data?.attributes?.top_holders)) {
-    rawHolders = root.data.attributes.top_holders;
+function normalizeProHolders(payload: unknown, mint: string) {
+  const data = (payload as { data?: RawHolderEntry | RawHolderEntry[] })?.data;
+  const rawHolders: RawHolderEntry[] = [];
+  let updatedAt: number | null = null;
+  let fullyDated = true;
+  for (const item of Array.isArray(data) ? data : [data]) {
+    if (!item || typeof item !== "object") continue;
+    const stamp = item.attributes?.last_updated_at ?? item.last_updated_at;
+    const at = time(stamp);
+    const matches = item.id === "solana_" + mint && item.type === "top_holder";
+    if ((item.id != null && !matches) || (stamp != null && !fresh(at, Date.now(), MARKET.holderAgeMs))) {
+      throw new Error("Stale or mismatched holder list");
+    }
+    if (matches && Number.isFinite(at)) updatedAt = Math.min(updatedAt ?? at, at);
+    else fullyDated = false;
+    const nested = item.attributes?.holders ?? item.attributes?.top_holders;
+    if (Array.isArray(nested)) rawHolders.push(...nested);
+    else rawHolders.push(item);
   }
 
   const results: TerminalTopHolder[] = [];
-  for (let i = 0; i < rawHolders.length; i++) {
-    const entry = rawHolders[i]?.attributes ?? rawHolders[i];
+  for (const item of rawHolders) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item.attributes ?? item;
     const address = typeof entry?.address === "string" ? entry.address.trim() : "";
     const percentage = amount(entry.percentage);
     const quantity = amount(entry.amount);
-    const rankVal = amount(entry.rank);
+    const rankVal = amount(entry.rank) ?? NaN;
     if (!address || quantity === null) continue;
     const labelStr =
       typeof entry.label === "string" && entry.label.trim().length > 0
@@ -235,7 +243,7 @@ function normalizeProHolders(payload: unknown): TerminalTopHolder[] {
     const parsedValue = amount(rawValue);
 
     results.push({
-      rank: rankVal && Number.isSafeInteger(rankVal) ? rankVal : null,
+      rank: Number.isSafeInteger(rankVal) && rankVal > 0 ? rankVal : null,
       address,
       label: labelStr,
       amount: quantity,
@@ -246,7 +254,7 @@ function normalizeProHolders(payload: unknown): TerminalTopHolder[] {
     if (results.length >= 40) break;
   }
 
-  return results;
+  return { holders: results, updatedAt: fullyDated ? updatedAt : null };
 }
 
 interface RawRelatedPoolItem {
@@ -288,18 +296,17 @@ function normalizeRelatedPools(
     included?: RawIncludedItem[];
   };
 
-  const includedMap = new Map<string, RawIncludedItem>();
-  for (const inc of root?.included || []) {
-    if (inc?.id) includedMap.set(inc.id, inc);
-  }
-
+  if (!Array.isArray(root?.data)) throw new Error("Missing related pools");
+  const includedMap = includedById(Array.isArray(root.included) ? root.included : []);
   const seen = new Set<string>();
   const pools: TerminalRelatedPool[] = [];
 
-  for (const item of root?.data || []) {
-    const attr = item?.attributes;
-    const address = attr?.address?.trim();
-    if (!address || seen.has(address)) continue;
+  for (const item of root.data) {
+    if (!item || typeof item !== "object") continue;
+    const identity = solanaPoolIdentity(item, includedMap);
+    if (!identity || identity.baseMint !== targetMint || seen.has(identity.address)) continue;
+    const { address, baseMint: baseAddress, quoteMint: quoteAddress } = identity;
+    const attr = item.attributes;
     seen.add(address);
 
     const baseId = item.relationships?.base_token?.data?.id || "";
@@ -316,15 +323,8 @@ function normalizeRelatedPools(
 
     const baseSymbol = baseMeta?.attributes?.symbol || pairParts[0] || "TOKEN";
     const quoteSymbol = quoteMeta?.attributes?.symbol || pairParts[1] || "TOKEN";
-    const baseAddress =
-      baseMeta?.attributes?.address || baseId.replace(/^solana_/, "");
-    const quoteAddress =
-      quoteMeta?.attributes?.address || quoteId.replace(/^solana_/, "");
-
-    const priceUsd = toPositive(attr?.base_token_price_usd);
-    // Pool OHLCV, price and percentage change are reported for its base.
-    if (baseAddress !== targetMint || baseId !== `solana_${targetMint}` ||
-        !quoteAddress || priceUsd === null) continue;
+    const priceUsd = measurement(attr?.base_token_price_usd);
+    if (!priceUsd) continue;
 
     const buys24h = measurement(attr?.transactions?.h24?.buys, "count");
     const sells24h = measurement(attr?.transactions?.h24?.sells, "count");
@@ -407,12 +407,15 @@ function getTokenTopHolders(mint: string) {
   const pending = pendingHolders.get(mint);
   if (pending) return pending;
   const request = loadHolders(mint).then(rows => {
-    if (rows.holders.length) setBoundedMap(holdersCache, mint, { ...rows, expiresAt: Date.now() + HOLDERS_TTL_MS });
+    if (rows.holders.length) {
+      const expiresAt = Math.min(Date.now() + HOLDERS_TTL_MS, (rows.updatedAt ?? Infinity) + MARKET.holderAgeMs);
+      setBoundedMap(holdersCache, mint, { ...rows, expiresAt });
+    }
     return rows;
   }).finally(() => {
     if (pendingHolders.get(mint) === request) pendingHolders.delete(mint);
   });
-  setBoundedMap(pendingHolders, mint, request, 64);
+  pendingHolders.set(mint, request);
   return request;
 }
 
@@ -424,16 +427,8 @@ async function loadHolders(mint: string): Promise<HolderRows> {
         `${cfg.baseUrl}/networks/solana/tokens/${encodeURIComponent(mint)}/top_holders?holders=40`,
         cfg.headers
       );
-      const row = (json as { data?: { id?: unknown; type?: unknown; attributes?: { last_updated_at?: unknown } } })?.data;
-      const stamp = row?.attributes?.last_updated_at;
-      const matches = row?.id === "solana_" + mint && row.type === "top_holder";
-      const updatedAt = time(stamp);
-      if ((row?.id != null && !matches) || (stamp != null && !fresh(updatedAt, Date.now(), MARKET.holderAgeMs))) {
-        throw new Error("Stale or mismatched holder list");
-      }
-      const holders = normalizeProHolders(json);
-      if (holders.length) return { holders, source: "coingecko-pro", slot: null,
-        updatedAt: matches && Number.isFinite(updatedAt) ? updatedAt : null };
+      const { holders, updatedAt } = normalizeProHolders(json, mint);
+      if (holders.length) return { holders, source: "coingecko-pro", slot: null, updatedAt };
     } catch {
       // Fall through cleanly to Solana Mainnet RPC getTokenLargestAccounts
     }
@@ -521,6 +516,13 @@ export async function GET(request: NextRequest) {
       { error: "mint query parameter must be a valid Solana address" },
       { status: 400 }
     );
+  }
+
+  if (mint && pendingHolders.size >= MAX_INFLIGHT && !pendingHolders.has(mint) &&
+      (holdersCache.get(mint)?.expiresAt ?? 0) <= Date.now()) {
+    return NextResponse.json({ error: "Holder requests at capacity" }, {
+      status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "3" },
+    });
   }
 
   const [tradesRes, holdersRes, poolsRes] = await Promise.allSettled([

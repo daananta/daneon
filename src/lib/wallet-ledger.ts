@@ -1,16 +1,27 @@
 import type { SolanaWalletPortfolio, SolanaWalletDefiPosition, SolanaWalletHolding } from "./solana-wallet-client";
-import { SOL_MINT, USDC_MINT } from "./solana-assets";
+import {
+  RWA_MINTS, RWA_SYMBOLS, SOL_MINT, STABLE_PORTFOLIO_MINTS, STABLE_PORTFOLIO_SYMBOLS,
+} from "./solana-assets";
 
-export const STABLE_MINTS = new Set([
-  USDC_MINT,
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
-  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",
-  "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH",
-  "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr",
-  "9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u",
-  "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6",
-]);
+export const STABLE_MINTS = STABLE_PORTFOLIO_MINTS;
+
+export function classifyWalletAsset(symbol: string, mint?: string): "stable" | "rwa" | "crypto" {
+  if (mint) {
+    if (STABLE_MINTS.has(mint)) return "stable";
+    return RWA_MINTS.has(mint) ? "rwa" : "crypto";
+  }
+  const upper = symbol.trim().toUpperCase();
+  if (STABLE_PORTFOLIO_SYMBOLS.has(upper)) return "stable";
+  return RWA_SYMBOLS.has(upper) ? "rwa" : "crypto";
+}
+
+export function clmmReceiptMints(positions: readonly SolanaWalletDefiPosition[] = []) {
+  const receipts = new Set<string>();
+  for (const p of positions) {
+    if (p.kind === "clmm-lp" && p.positionAddress && p.mint) receipts.add(p.mint);
+  }
+  return receipts;
+}
 
 const rounded = (n: number) => Number(n.toFixed(6));
 
@@ -19,11 +30,13 @@ export function walletLedger(portfolio: SolanaWalletPortfolio) {
   const positions = portfolio.defiPositions ?? [];
   const ids = new Set<string>();
   let locked = 0, debt = 0, spot = 0;
-  let partial = Boolean(portfolio.unpricedCount || portfolio.defiIncomplete ||
+  const receiptMints = clmmReceiptMints(positions);
+  // RPC counts unpriced NFTs too. Their value is already in the LP position.
+  const unpricedReceipts = portfolio.holdings.filter(h => receiptMints.has(h.mint) && h.priceUsd === 0).length;
+  let partial = Boolean((portfolio.unpricedCount ?? 0) > unpricedReceipts || portfolio.defiIncomplete ||
     portfolio.tokenCount !== portfolio.holdings.length);
   const assets: SolanaWalletDefiPosition[] = [];
   const spotRows: SolanaWalletHolding[] = [];
-  const receiptMints = new Set(positions.filter(p => p.kind === "clmm-lp" && p.positionAddress && p.mint).map(p => p.mint));
   for (const p of positions) {
     if (!p.id || ids.has(p.id) || !Number.isFinite(p.valueUsd) || p.valueUsd === 0 ||
         (p.kind === "lending-borrow") !== (p.valueUsd < 0)) {
